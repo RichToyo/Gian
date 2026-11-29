@@ -1,0 +1,80 @@
+/* The shared .actions rule sets display:flex, which would beat [hidden]. */
+[hidden] { display: none !important; }
+
+body.starting main {
+  text-align: center;
+}
+
+body.starting .logo {
+  margin: 0 auto 28px;
+  animation: gian-breathe 2.4s ease-in-out infinite;
+}
+
+body.starting h1 {
+  margin: 0 auto;
+  font-size: 26px;
+}
+
+body.starting .message {
+  margin: 12px auto 18px;
+  min-height: 24px;
+}
+
+.progress {
+  position: relative;
+  width: min(320px, 70vw);
+  height: 4px;
+  margin: 0 auto;
+  overflow: hidden;
+  border-radius: 2px;
+  background: #deddd7;
+}
+
+.progress span {
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 30%;
+  border-radius: 2px;
+  background: #2f8064;
+  animation: gian-indeterminate 1.4s ease-in-out infinite;
+}
+
+.progress.determinate span {
+  animation: none;
+  transition: width 0.4s ease;
+}
+
+.hint {
+  max-width: 420px;
+  margin: 22px auto 0;
+  color: #6c6b65;
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+body.starting .actions {
+  justify-content: center;
+}
+
+@keyframes gian-indeterminate {
+  0% { left: -30%; }
+  100% { left: 100%; }
+}
+
+@keyframes gian-breathe {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.72; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  body.starting .logo,
+  .progress span {
+    animation: none;
+  }
+}
+
+@media (prefers-color-scheme: dark) {
+  .progress { background: #2a2b28; }
+  .progress span { background: #79bfa4; }
+  .hint { color: #aaa9a3; }
+}

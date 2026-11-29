@@ -14,6 +14,7 @@ import type {
   ProxyCatalog,
   Session,
   UserAgent,
+  UserAgentStatus,
   Workspace,
 } from '@gian/shared';
 import {
@@ -116,12 +117,21 @@ function questionMap(record: ApprovalRecord): Array<{
   return Array.isArray(questions) ? questions as ReturnType<typeof questionMap> : [];
 }
 
+/** Actions the Proxy marked as needing no input values (e.g. Cancel/Dismiss). */
+function cancelInputOptional(record: ApprovalRecord, optionId: string | undefined): boolean {
+  const actions = record.payload?.['cancelInputOptionalActions'];
+  return optionId !== undefined && Array.isArray(actions) && actions.includes(optionId);
+}
+
 function validateInteractionAnswers(
   record: ApprovalRecord,
   answers: Record<string, string | boolean | string[]> | undefined,
+  optionId?: string,
 ): void {
+  const valuesOptional = cancelInputOptional(record, optionId);
   for (const question of questionMap(record)) {
     const answer = answers?.[question.question];
+    if (answer === undefined && valuesOptional) continue;
     if (answer === undefined) fail('INVALID_INTERACTION_RESPONSE', `Missing answer: ${question.question}`);
     const selected = Array.isArray(answer) ? answer : [answer];
     if (selected.some(value => typeof value !== 'string')) {
@@ -138,7 +148,7 @@ function validateInteractionAnswers(
   for (const input of inputMap(record)) {
     const answer = answers?.[input.id];
     if (answer === undefined) {
-      if (input.required) fail('INVALID_INTERACTION_RESPONSE', `Missing answer: ${input.label}`);
+      if (input.required && !valuesOptional) fail('INVALID_INTERACTION_RESPONSE', `Missing answer: ${input.label}`);
       continue;
     }
     if (input.type === 'boolean' && typeof answer !== 'boolean') {
@@ -395,27 +405,16 @@ export class GianToolService {
     if (!this.deps.agents) return { workspaces, agents: [] };
     const agents: GianToolCatalogAgent[] = [];
     for (const agent of this.deps.agents.listAgents()) {
-      const status = await this.deps.agents.agentStatus(agent.id, params.refresh === true);
-      // Identity is `agent.pluginId`; a null legacy `proxy` alias never means
-      // "not ready" or "unsupported". Catalogs resolve per exact Agent
-      // (pluginId + HOME), not per kind.
+      // One Agent that cannot be checked or inspected must not hide the
+      // others: it is listed without choices, and the next call tries again.
+      let status: UserAgentStatus | null = null;
       let options: ConfigOption[] = [];
-      if (status.ready) {
-        const fingerprint = [
-          agent.pluginId,
-          status.plugin.version ?? '',
-          status.runtimeProfile?.id ?? '',
-          agent.home?.path ?? '',
-        ].join('\u0000');
-        const cached = this.agentCatalogs.get(agent.id);
-        let catalog = !params.refresh && cached?.fingerprint === fingerprint ? cached.catalog : null;
-        if (catalog === null) {
-          catalog = (await this.deps.sessions.agentCapabilities(agent.pluginId, agent.id)).catalog;
-          this.agentCatalogs.set(agent.id, { fingerprint, catalog });
-        }
-        options = catalog.configOptions;
-      } else {
+      try {
+        status = await this.deps.agents.agentStatus(agent.id, params.refresh === true);
+        options = await this.agentConfigOptions(agent, status, params.refresh === true);
+      } catch (error) {
         this.agentCatalogs.delete(agent.id);
+        console.warn(`[tool] create options unavailable for Agent ${agent.id}: ${error instanceof Error ? error.message : String(error)}`);
       }
       const efforts = configChoices(options, 'effort').map(choice => choice.id);
       agents.push({
@@ -423,7 +422,7 @@ export class GianToolService {
         name: agent.name,
         plugin_id: agent.pluginId,
         proxy: agent.proxy,
-        ready: status.ready,
+        ready: status?.ready ?? false,
         defaults: {
           model: agent.defaults.model || null,
           thinking: agent.defaults.thinking || null,
@@ -445,6 +444,30 @@ export class GianToolService {
       });
     }
     return { workspaces, agents };
+  }
+
+  /** The Agent's config options, cached per exact Agent (pluginId + HOME). */
+  private async agentConfigOptions(agent: UserAgent, status: UserAgentStatus, refresh: boolean): Promise<ConfigOption[]> {
+    // Identity is `agent.pluginId`; a null legacy `proxy` alias never means
+    // "not ready" or "unsupported". Catalogs resolve per exact Agent
+    // (pluginId + HOME), not per kind.
+    if (!status.ready) {
+      this.agentCatalogs.delete(agent.id);
+      return [];
+    }
+    const fingerprint = [
+      agent.pluginId,
+      status.plugin.version ?? '',
+      status.runtimeProfile?.id ?? '',
+      agent.home?.path ?? '',
+    ].join('\u0000');
+    const cached = this.agentCatalogs.get(agent.id);
+    let catalog = !refresh && cached?.fingerprint === fingerprint ? cached.catalog : null;
+    if (catalog === null) {
+      catalog = (await this.deps.sessions.agentCapabilities(agent.pluginId, agent.id)).catalog;
+      this.agentCatalogs.set(agent.id, { fingerprint, catalog });
+    }
+    return catalog.configOptions;
   }
 
   private taskList(params: GianToolMethodParams['task.list']): GianToolMethodData['task.list'] {
@@ -1012,7 +1035,7 @@ export class GianToolService {
     }
     if (!record) fail('INTERACTION_ALREADY_RESOLVED', `interaction is not pending: ${params.interaction_id}`);
     if (record.sessionId !== params.session_id) fail('INVALID_ARGUMENT', 'interaction does not belong to session');
-    validateInteractionAnswers(record, params.answers);
+    validateInteractionAnswers(record, params.answers, params.native_option_id);
     let decision = params.decision as ApprovalDecision | undefined;
     if ((record.nativeOptions?.length ?? 0) > 0) {
       if (decision !== undefined) {

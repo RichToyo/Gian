@@ -5,7 +5,8 @@ import { OFFICIAL_QUOTA_INTERVAL_MS, OfficialQuotaService, QuotaReadError, type 
 import { menubarQuotaBindings } from '../src/agents/menubar-quota-bindings.js';
 import { createOfficialQuotaService, OfficialQuotaReader } from '../src/agents/official-quota-reader.js';
 import { inspectionProfileMatches, type InspectionHostOptions, type ProxyManager } from '../src/proxy/manager.js';
-import { prepareInspectionLaunch } from '../src/proxy/inspection-launch.js';
+import { prepareInspectionLaunch, RUNTIME_CONTENT_CHANGED_MESSAGE } from '../src/proxy/inspection-launch.js';
+import { toolError } from '../src/tool/errors.js';
 import { SessionBindingPlanner } from '../src/session/binding-planner.js';
 import type { RuntimeResolver } from '../src/runtime/resolver.js';
 import type { RuntimeLease } from '../src/runtime/types.js';
@@ -120,6 +121,22 @@ describe('inspection launch identity domains (real binding planner, synthetic Ru
     assert.deepEqual(f.counts(), { resolutions: 0, released: 0 });
   });
 
+  it('marks a custom CLI that changed on disk and says so, instead of keeping a stale ready state', async () => {
+    const f = fixture();
+    // A custom CLI: the status holds the last probe's digest, the launch sees live content.
+    f.status.cli.source = 'override';
+    const marked: Array<[string, string | null]> = [];
+    const agents = { ...f.agents, markRuntimeChanged: async (id: string, path: string | null) => { marked.push([id, path]); } };
+    const error = await prepareInspectionLaunch(f.agent.pluginId, f.options, { agents, planner: f.planner })
+      .then(() => null, (value: unknown) => value);
+    assert.match(String(error), /changed on disk/);
+    assert.deepEqual(marked, [[f.agent.id, f.profile.path]]);
+    assert.deepEqual(f.counts(), { resolutions: 1, released: 1 });
+    // Other Macs and Tool callers get the real reason, not "operation failed".
+    const mapped = toolError(error);
+    assert.deepEqual([mapped.code, mapped.message], ['AGENT_NOT_READY', RUNTIME_CONTENT_CHANGED_MESSAGE]);
+  });
+
   it('rejects a status HOME that does not match the actual Agent HOME', async () => {
     const f = fixture();
     f.profile.configHome = f.options.configHome = '/fixture/other-account';
@@ -175,7 +192,7 @@ describe('inspection launch identity domains (real binding planner, synthetic Ru
     const f = fixture();
     f.status.cli.source = 'override';
     f.agent.runtime = { kind: 'custom', path: f.profile.path! };
-    await assert.rejects(f.prepare(), /binding changed/);
+    await assert.rejects(f.prepare(), /changed on disk/);
     assert.deepEqual(f.counts(), { resolutions: 1, released: 1 });
   });
 

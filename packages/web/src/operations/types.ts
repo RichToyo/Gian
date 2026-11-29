@@ -97,12 +97,8 @@ export type OperationName =
   | 'files.openExternal'
   | 'browser.openExternal'
   | 'browser.clearData'
-  // Native Session
-  | 'native.adopt'
-  | 'native.delete'
-  // Settings / Agents / Onboarding / Auth
+  // Settings / Agents / Auth
   | 'settings.save'
-  | 'settings.resetOnboarding'
   | 'agent.installCli'
   | 'agent.installProxy'
   | 'agent.checkProxyUpdate'
@@ -111,10 +107,11 @@ export type OperationName =
   | 'agent.pickRuntime'
   | 'agent.create'
   | 'agent.delete'
+  | 'agent.recheckRuntime'
   | 'agent.patch'
   | 'agent.setPath'
   | 'agent.switchProxy'
-  | 'agent.restartApp'
+  | 'agent.refreshQuota'
   // Proxy Catalog (WP4) + Runtime control plane (WP6)
   | 'catalog.sync'
   | 'catalog.installProxy'
@@ -124,8 +121,6 @@ export type OperationName =
   | 'catalog.uninstallProxy'
   | 'catalog.discoverRuntime'
   | 'catalog.probeRuntime'
-  | 'onboarding.saveProjectRoot'
-  | 'onboarding.complete'
   | 'auth.login'
   | 'auth.logout'
   | 'auth.githubLogin'
@@ -224,22 +219,20 @@ export const OPERATION_POLICIES = {
   'files.openExternal': 'pending',
   'browser.openExternal': 'pending',
   'browser.clearData': 'pending',
-  'native.adopt': 'pending',
-  'native.delete': 'pending',
   'settings.save': 'optimistic',
-  'settings.resetOnboarding': 'pending',
   'agent.installCli': 'pending',
   'agent.installProxy': 'pending',
   'agent.checkProxyUpdate': 'pending',
   'agent.create': 'pending',
   'agent.delete': 'pending',
+  'agent.recheckRuntime': 'pending',
   'agent.patch': 'pending',
   'agent.setPath': 'pending',
   'agent.switchProxy': 'pending',
+  'agent.refreshQuota': 'pending',
   'agent.pickCliPath': 'pending',
   'agent.pickHome': 'pending',
   'agent.pickRuntime': 'pending',
-  'agent.restartApp': 'pending',
   'catalog.sync': 'pending',
   'catalog.installProxy': 'pending',
   'catalog.installRuntime': 'pending',
@@ -248,8 +241,6 @@ export const OPERATION_POLICIES = {
   'catalog.uninstallProxy': 'pending',
   'catalog.discoverRuntime': 'pending',
   'catalog.probeRuntime': 'pending',
-  'onboarding.saveProjectRoot': 'pending',
-  'onboarding.complete': 'pending',
   'auth.login': 'pending',
   'auth.logout': 'pending',
   'auth.githubLogin': 'pending',

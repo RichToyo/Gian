@@ -11,7 +11,8 @@ import test from 'node:test';
 // and Proxy Catalog ADR numbers.
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
-const INTERNAL_DOCS = join(__dirname, '..', 'docs');
+// The curated source keeps docs/ for its public file only; the ADRs are internal.
+const INTERNAL_DOCS = join(__dirname, '..', 'docs', 'adr');
 const ADR = join(__dirname, '..', 'docs', 'adr', '0054-customization-inventory-protocol-v23.md');
 const PROTOCOL_DOC = join(__dirname, '..', 'docs', 'protocol-customization-inventory.md');
 const internalDocsTestOptions = {

@@ -394,6 +394,22 @@ describe('Settings › Remote — devices', () => {
     await waitFor(() => expect(fixture.getState().pairing.kind).toBe('awaiting-claim'));
   }
 
+  it('shows a finished pairing only where it was started, not every time Settings opens', async () => {
+    const fixture = createRemoteSettingsFixture({ enrolled: true });
+    const first = renderRemote(fixture);
+    await createGrant(fixture);
+    act(() => fixture.simulateExpire());
+    await waitFor(() => expect(fixture.getState().pairing.kind).toBe('expired'));
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
+
+    // Settings closed and opened again: the Host still reports the outcome.
+    first.unmount();
+    renderRemote(fixture);
+    await screen.findByTestId('settings-remote-devices');
+    expect(fixture.getState().pairing.kind).toBe('expired');
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+  });
+
   it('Add opens the grant dialog with one QR + one Crockford short code + countdown', async () => {
     const fixture = createRemoteSettingsFixture({ enrolled: true });
     renderRemote(fixture);

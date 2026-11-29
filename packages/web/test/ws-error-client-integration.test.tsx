@@ -672,13 +672,7 @@ describe('WS-003: Host dispatch failure through the real Web client chain', () =
     }
   });
 
-  it('skips native adoption in both delivery orders but lets a known ordinary create consume', async () => {
-    const wsFirstAdopted = sessionContractFixture({
-      id: 'session-adopted-ws-first', name: 'Adopted before HTTP',
-    });
-    const httpFirstAdopted = sessionContractFixture({
-      id: 'session-adopted-http-first', name: 'Adopted over HTTP',
-    });
+  it('lets an ordinary create already known from state_sync consume its pending first message', async () => {
     const nextCreated = sessionContractFixture({ id: 'session-next-create', name: 'Next create' });
     const ws = new GianWs('ws://test.invalid/ws', () => 'token');
     const store = createOperationStore();
@@ -703,21 +697,7 @@ describe('WS-003: Host dispatch failure through the real Web client chain', () =
       act(() => socket.fakeMessage({ type: 'auth_ok', user: 'dev' }));
       act(() => socket.fakeMessage({
         ...stateSyncFixture(),
-        sessions: [httpFirstAdopted, nextCreated],
-      }));
-
-      // WS-first: the adopted id is not in sessionsRef yet.
-      act(() => socket.fakeMessage({
-        type: 'session:created', session: wsFirstAdopted, origin: 'native-adopt',
-      }));
-      expect(snapshot()).toMatchObject({
-        activeSessionId: 'session-user-selected',
-        pendingFirstMessage: 'first message for the next create',
-      });
-
-      // HTTP-first: the adopted id is already canonical.
-      act(() => socket.fakeMessage({
-        type: 'session:created', session: httpFirstAdopted, origin: 'native-adopt',
+        sessions: [nextCreated],
       }));
       expect(snapshot()).toMatchObject({
         activeSessionId: 'session-user-selected',

@@ -1,21 +1,16 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
-import type { Executor, NativeSession, Session, Workspace } from '@gian/shared';
-import {
-  loadArchivedSessions,
-  loadNativeSessions,
-} from '../api.js';
+import { useEffect, useMemo, useState } from 'react';
+import type { Session, Workspace } from '@gian/shared';
+import { loadArchivedSessions } from '../api.js';
 import { confirm, toast } from '../feedback.js';
 import {
   useOperationDispatch,
   useOperationStore,
   waitForRunSettle,
 } from '../operations/use-operations.js';
-import { AdoptDialog } from '../views/spaces-native-sessions.js';
 import { useT } from '../i18n/index.js';
 
 const ICONS = {
   archive: 'M21 8v13H3V8 M1 3h22v5H1z M10 12h4',
-  refresh: 'M20 11a8 8 0 1 0-2.3 5.7 M20 4v7h-7',
   search: 'M21 21l-4.3-4.3 M19 11a8 8 0 1 1-16 0 8 8 0 0 1 16 0z',
   trash: 'M4 7h16 M9 7V4h6v3 M6 7l1 13h10l1-13',
 } as const;
@@ -186,158 +181,6 @@ function groupSessions(sessions: Session[], workspaces: Workspace[]) {
   return [...grouped.entries()]
     .sort(([left], [right]) => (order.get(left) ?? Number.MAX_SAFE_INTEGER) - (order.get(right) ?? Number.MAX_SAFE_INTEGER))
     .map(([key, items]) => ({ key, name: workspaceLabel(workspaces, key === 'unfiled' ? null : key), sessions: items }));
-}
-
-interface NativeEntry {
-  workspace: Workspace;
-  session: NativeSession;
-}
-
-export function SettingsAdoptPage({
-  workspaces,
-  onSessionOpened,
-  active = true,
-}: {
-  workspaces: Workspace[];
-  onSessionOpened?(session: Session): void;
-  active?: boolean;
-}) {
-  const t = useT();
-  const dispatch = useOperationDispatch();
-  const store = useOperationStore();
-  const refreshGeneration = useRef(0);
-  const [entries, setEntries] = useState<NativeEntry[]>([]);
-  const [query, setQuery] = useState('');
-  const [provider, setProvider] = useState<'none' | 'all' | Executor>('none');
-  const [workspaceId, setWorkspaceId] = useState('none');
-  const [loading, setLoading] = useState(active);
-  const [adopting, setAdopting] = useState<NativeEntry | null>(null);
-  const [deleting, setDeleting] = useState<string | null>(null);
-
-  async function refresh() {
-    const generation = ++refreshGeneration.current;
-    setLoading(true);
-    const visible = workspaces.filter(workspace => workspace.name !== '__gian_root__');
-    const lists = await Promise.all(visible.map(async workspace => ({
-      workspace,
-      sessions: await loadNativeSessions(workspace.id),
-    })));
-    if (generation !== refreshGeneration.current) return;
-    setEntries(lists.flatMap(result => result.sessions.map(session => ({ workspace: result.workspace, session }))));
-    setLoading(false);
-  }
-
-  useEffect(() => {
-    if (!active) return;
-    void refresh();
-    return () => { refreshGeneration.current += 1; };
-  }, [active, workspaces.map(workspace => workspace.id).join(':')]);
-
-  const filtered = entries.filter(entry => {
-    if (entry.session.adoptedBy || provider === 'none' || workspaceId === 'none') return false;
-    const needle = query.trim().toLocaleLowerCase();
-    if (needle && !`${entry.session.firstUserMessage} ${entry.session.id}`.toLocaleLowerCase().includes(needle)) return false;
-    if (provider !== 'all' && entry.session.executor !== provider) return false;
-    if (workspaceId !== 'all' && entry.workspace.id !== workspaceId) return false;
-    return true;
-  });
-  const providers = [...new Set(entries.map(entry => entry.session.executor))]
-    .sort((left, right) => left.localeCompare(right));
-  const grouped = workspaces
-    .filter(workspace => filtered.some(entry => entry.workspace.id === workspace.id))
-    .map(workspace => ({ workspace, entries: filtered.filter(entry => entry.workspace.id === workspace.id) }));
-
-  async function removeNative(entry: NativeEntry) {
-    const accepted = await confirm({
-      title: t('settings.adopt.deleteTitle'),
-      message: t('settings.adopt.deleteMessage'),
-      confirmLabel: t('common.delete'),
-      danger: true,
-    });
-    if (!accepted) return;
-    const key = `${entry.workspace.id}:${entry.session.executor}:${entry.session.id}`;
-    setDeleting(key);
-    const run = dispatch('native.delete', {
-      workspaceId: entry.workspace.id,
-      executor: entry.session.executor,
-      nativeId: entry.session.id,
-    });
-    const settled = await waitForRunSettle(store, run.id);
-    setDeleting(null);
-    if (settled.phase !== 'confirmed') {
-      toast({ kind: 'error', message: settled.error ?? t('settings.adopt.deleteFailed') });
-      return;
-    }
-    setEntries(current => current.filter(candidate => candidate !== entry));
-  }
-
-  return (
-    <section className="settings-page adopt-page" data-testid="settings-adopt-page">
-      <PageHeading title={t('settings.adopt.title')} action={(
-        <button className="btn secondary" disabled={loading} onClick={() => void refresh()}>
-          <Icon path={ICONS.refresh} /> {t('settings.adopt.refresh')}
-        </button>
-      )} />
-      <div className="management-toolbar adopt-toolbar">
-        <SearchField value={query} onChange={setQuery} placeholder={t('settings.adopt.search')} />
-        <select value={provider} onChange={event => setProvider(event.target.value as 'none' | 'all' | Executor)} aria-label={t('settings.adopt.providerFilter')}>
-          <option value="none">{t('settings.adopt.selectProvider')}</option>
-          <option value="all">{t('settings.adopt.allProviders')}</option>
-          {providers.map(pluginId => (
-            <option key={pluginId} value={pluginId}>{pluginId}</option>
-          ))}
-        </select>
-        <select value={workspaceId} onChange={event => setWorkspaceId(event.target.value)} aria-label={t('settings.adopt.workspaceFilter')}>
-          <option value="none">{t('settings.archive.selectWorkspace')}</option>
-          <option value="all">{t('settings.archive.allWorkspaces')}</option>
-          {workspaces.filter(workspace => workspace.name !== '__gian_root__').map(workspace => (
-            <option key={workspace.id} value={workspace.id}>{workspace.name}</option>
-          ))}
-        </select>
-      </div>
-      {loading ? <ManagementEmpty>{t('common.loading')}</ManagementEmpty>
-        : grouped.length === 0 ? <ManagementEmpty>{t('settings.adopt.empty')}</ManagementEmpty>
-          : grouped.map(group => (
-            <ManagementGroup key={group.workspace.id} name={group.workspace.name}
-                             count={group.entries.length} countLabel={t('settings.adopt.sessions')}>
-              {group.entries.map(entry => {
-                const native = entry.session;
-                const deleteKey = `${entry.workspace.id}:${native.executor}:${native.id}`;
-                return (
-                  <div className="management-row native-management-row" key={`${native.executor}:${native.id}`}>
-                    <span className={`native-provider-dot ${native.executor}`} />
-                    <div className="management-row-copy">
-                      <strong>{native.firstUserMessage || t('settings.adopt.untitled')}</strong>
-                      <span>{native.executor} · {displayDate(native.updatedAt)} · {native.turnCount} {t('settings.adopt.turns')}{native.gitBranch ? ` · ${native.gitBranch}` : ''}</span>
-                    </div>
-                    <div className="management-row-actions">
-                      <button className="iconbtn management-trash" title={t('common.delete')} aria-label={t('common.delete')}
-                              disabled={deleting === deleteKey} onClick={() => void removeNative(entry)}>
-                        <Icon path={ICONS.trash} />
-                      </button>
-                      <button className="btn sm primary management-primary-action" onClick={() => setAdopting(entry)}>
-                        {t('settings.adopt.action')}
-                      </button>
-                    </div>
-                  </div>
-                );
-              })}
-            </ManagementGroup>
-          ))}
-      {adopting && (
-        <AdoptDialog
-          source={adopting.session}
-          workspaceId={adopting.workspace.id}
-          onCancel={() => setAdopting(null)}
-          onAdopted={session => {
-            setAdopting(null);
-            void refresh();
-            onSessionOpened?.(session);
-          }}
-        />
-      )}
-    </section>
-  );
 }
 
 function ManagementGroup({ name, count, countLabel, children }: {

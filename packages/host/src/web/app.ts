@@ -50,7 +50,6 @@ import { registerTaskRoutes } from './routes/tasks.js';
 import { registerProxyRoutes } from './routes/proxy.js';
 import { registerSessionRoutes } from './routes/sessions.js';
 import { registerReconnectRoutes } from './routes/reconnect.js';
-import { registerNativeSessionRoutes } from './routes/native-sessions.js';
 import { registerWorkspaceFileRoutes } from './routes/workspace-files.js';
 import { registerWorkingTreeRoutes } from './routes/working-trees.js';
 import { registerAbsoluteFileRoutes } from './routes/absolute-files.js';
@@ -58,7 +57,6 @@ import { registerLinkPreviewRoutes, type LinkPreviewRouteOptions } from './route
 import { registerAgentRoutes } from './routes/agents.js';
 import type { CatalogService } from '../catalog/service.js';
 import { registerCustomizationRoutes } from './routes/customizations.js';
-import { registerOnboardingRoutes } from './routes/onboarding.js';
 import { bootJsonlWatchers } from './watcher-bootstrap.js';
 import { resolveWebDistDir, staticFiles } from './static-files.js';
 import { buildHealthPayload } from './health.js';
@@ -284,11 +282,6 @@ export function createApp(ctx: AppContext): AppHandle {
             if (!status.ready) throw new Error(`agent is not ready: ${status.name}`);
             return status.runtimeProfile;
           },
-          agentsForKind: executor => (
-            ctx.agentManager!.listAgents().filter(agent => (
-              agent.pluginId === executor || agent.proxy === executor
-            ))
-          ),
         }
       : undefined,
     sessionHostServices,
@@ -591,16 +584,6 @@ export function createApp(ctx: AppContext): AppHandle {
   registerMenubarRoutes(app, { db: ctx.db, sessions, approvals, quota: officialQuota,
     ...(ctx.agentManager ? { agentExists: (id: string) => ctx.agentManager!.listAgents().some(agent => agent.id === id) } : {}),
   });
-  registerNativeSessionRoutes(app, {
-    db: ctx.db,
-    sessions,
-    broadcaster,
-    catalogPluginIds: async () => {
-      if (!ctx.catalogService) return [];
-      const list = await ctx.catalogService.list();
-      return list.items.map(item => item.pluginId);
-    },
-  });
   registerWorkspaceFileRoutes(app, ctx.db);
   const { listWorkingTrees } = registerWorkingTreeRoutes(app, ctx.db, broadcaster, {
     applicationRoutes: ctx.applicationRouteOptions,
@@ -618,10 +601,6 @@ export function createApp(ctx: AppContext): AppHandle {
   registerLinkPreviewRoutes(app, ctx.linkPreviewOptions ?? {});
   registerReconnectRoutes(app, proxy);
   if (ctx.agentManager) {
-    registerOnboardingRoutes(app, {
-      db: ctx.db,
-      agents: ctx.agentManager,
-    });
     registerAgentRoutes(app, {
       agents: ctx.agentManager,
       ...(ctx.runtimeResolver ? { resolver: ctx.runtimeResolver } : {}),

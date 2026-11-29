@@ -2,7 +2,7 @@ import { strict as assert } from 'node:assert';
 import { test } from 'node:test';
 import {
   acceptRemoteHello, assertFrameClassMatchesInner, createRemoteHello, generateCanonicalId, parseRemoteControlMessage,
-  validateRemoteHelloReply,
+  executionHistoryEntrySchema, remoteInteractionSchema, validateRemoteHelloReply,
 } from '../src/index.js';
 
 test('business hello is bound to the authenticated device, connection and generation', () => {
@@ -103,4 +103,32 @@ test('execution detail needs its own explicit controller opt-in, never the defau
   const older = { ...reply, negotiated_capabilities: reply.negotiated_capabilities.filter(feature => feature !== 'wire.execution_detail_v1') };
   assert.deepEqual(validateRemoteHelloReply(older, controller, identity.connectionId, identity.hostGeneration), older);
   assert.throws(() => validateRemoteHelloReply(reply, remoteWeb, identity.connectionId, identity.hostGeneration), /offered protocol/);
+});
+
+test('interaction detail is negotiated only by controllers that opt in, and its fields parse', () => {
+  const identity = { deviceId: generateCanonicalId(), connectionId: generateCanonicalId(), hostGeneration: generateCanonicalId(), hostVersion: 'test-host' };
+  const remoteWeb = createRemoteHello(identity.deviceId, 'test-web');
+  assert.equal(remoteWeb.capabilities.includes('wire.interaction_detail_v1'), false, 'the default hello never asks for interaction detail');
+  const controller = createRemoteHello(identity.deviceId, 'gian-native', { interactionDetailV1: true });
+  assert.ok(acceptRemoteHello(controller, identity).negotiated_capabilities.includes('wire.interaction_detail_v1'));
+
+  const card = {
+    id: generateCanonicalId(), revision: '1', session_id: generateCanonicalId(), turn_id: generateCanonicalId(),
+    kind: 'native_choice', created_at: new Date(0).toISOString(),
+    presentation: {
+      title: 'Mock form interaction', description: 'd', risk: 'low',
+      actions: [
+        { id: generateCanonicalId(), label: 'Submit', tone: 'default', intent: 'approve' },
+        { id: generateCanonicalId(), label: 'Cancel', tone: 'danger', values_optional: true, intent: 'reject' },
+      ],
+      inputs: [
+        { id: generateCanonicalId(), label: 'Details', type: 'multiline_text', required: false, placeholder: 'Say more' },
+        { id: generateCanonicalId(), label: 'Confirmed', type: 'boolean', required: true, description: 'Tick to confirm' },
+      ],
+    },
+  };
+  assert.equal(remoteInteractionSchema.safeParse(card).success, true);
+  const resolution = { sequence: 1, resolution: { interaction_id: card.id, decision: 'allow_once', auto: false, turn: 1, ts: 1,
+    answers: { confirmed: true, details: 'x', tags: ['a'] } } };
+  assert.equal(executionHistoryEntrySchema.safeParse(resolution).success, true);
 });

@@ -10,7 +10,7 @@ import type { RemoteConnector } from '../src/remote/connector.js';
 import type { ReplayEnvelope } from '../src/remote/replay-buffer.js';
 import { RemoteExecutionBindings } from '../src/remote/execution-bindings.js';
 import { RemoteExecutionJournal, RemoteExecutionReplicas } from '../src/remote/execution-journal.js';
-import { remoteHistoryEvent } from '../src/remote/controller-hub.js';
+import { dropRepeatedHistoryEvents, remoteHistoryEvent } from '../src/remote/controller-hub.js';
 import { remoteInteractionResourceId, remoteStableUuid } from '../src/remote/projection.js';
 import { command, seedDevice, setupRemoteHarness, teardownRemoteHarness } from './fixtures/remote-harness.js';
 
@@ -101,6 +101,63 @@ test('an accountless paired device creates, catalogs, lists and resumes only its
     f.runtime.devices.revoke(device.id);
     assert.throws(() => f.runtime.executions.sync(f.runtime.devices.get(device.id)!, { session_id: remote.id, after: 0 }), /revoked/);
   } finally { teardownRemoteHarness(f); }
+});
+
+test('a rebuilt replay or a repeated snapshot does not export the same item again', async () => {
+  const f = setupRemoteHarness();
+  try {
+    const device = seedDevice(f);
+    const created = await f.runtime.commands.execute(device, command('execution.create', {
+      catalog_revision: f.runtime.projector.catalogRevision(), workspace_id: f.workspaceId,
+      agent_id: remoteStableUuid('agent', 'agent-claude-review'), name: 'Rebuilt replay',
+    }));
+    assert.equal(created.ok, true, created.error?.message);
+    const sessionId = (created.data as ExecutionSession).id;
+    const before = f.runtime.executions.sync(device, { session_id: sessionId, after: 0 }).cursor;
+    let ts = 1_000;
+    const append = (turn: number, callId: string, event: string, display?: EventEnvelope['display'], data: Record<string, unknown> = {}) =>
+      f.runtime.executions.append({ session_id: sessionId, turn, call_id: callId, ts: ++ts, event, data, ...(display ? { display } : {}) } as EventEnvelope);
+    const longText = 'L'.repeat(9_000);
+    const turnOnce = (rebuild: number) => {
+      append(7, 'user-7', 'user_message', undefined, { text: 'p'.repeat(10_800) });
+      append(7, 'tool-7', 'tool', { type: 'activity.tool', data: { itemId: 'tool-7', title: 'Read', status: 'running' } } as never);
+      append(7, 'tool-7', 'tool', { type: 'activity.tool', data: { itemId: 'tool-7', title: 'Read', status: 'success' } } as never);
+      append(7, 'long-7', 'message', { type: 'message', data: { itemId: 'long-7', text: longText, delta: false } } as never);
+      // A rebuild gives the same turn a fresh turn id.
+      append(7, 'end-7', 'turn_completed', { type: 'state.turn-completed', data: { turnId: `rebuild-${rebuild}`, status: 'completed' } } as never);
+    };
+    for (let rebuild = 0; rebuild < 37; rebuild += 1) turnOnce(rebuild);
+    // Streamed deltas are never de-duplicated: identical chunks are real text.
+    append(8, 'stream-8', 'message', { type: 'message', data: { itemId: 'stream-8', text: '\n\n', delta: true } } as never);
+    append(8, 'stream-8', 'message', { type: 'message', data: { itemId: 'stream-8', text: '\n\n', delta: true } } as never);
+
+    const page = f.runtime.executions.sync(device, { session_id: sessionId, after: before });
+    const kinds = page.events.flatMap(entry => 'item' in entry ? [`${entry.item.kind}:${entry.item.turn}`] : []);
+    const count = (key: string) => kinds.filter(kind => kind === key).length;
+    assert.equal(count('user:7'), 1);
+    assert.equal(count('tool:7'), 2, 'running and success once each');
+    assert.equal(count('turn-end:7'), 1);
+    assert.equal(count('assistant:7'), 2, 'the long message once, as its two chunks');
+    assert.equal(count('assistant:8'), 2);
+  } finally { teardownRemoteHarness(f); }
+});
+
+test('mirrored history keeps one copy of events repeated by an older Host', () => {
+  const event = (ts: number, extra: Partial<EventEnvelope> = {}): EventEnvelope => ({
+    session_id: 's', turn: 3, call_id: 'u', ts, event: 'user_message', data: { text: 'same prompt' }, ...extra,
+  } as EventEnvelope);
+  const tool = (ts: number, status: string): EventEnvelope => event(ts, {
+    call_id: 't', event: 'remote.activity', data: {}, display: { type: 'activity.tool', data: { itemId: 't', title: 'Read', status } } as never,
+  });
+  const end = (ts: number): EventEnvelope => event(ts, { call_id: 'end', event: 'remote.turn', data: {},
+    display: { type: 'state.turn-completed', data: { turnId: 'local-turn-3', status: 'completed' } } as never });
+  const kept = dropRepeatedHistoryEvents([
+    event(1), tool(2, 'running'), tool(3, 'success'), end(4),
+    event(5), tool(6, 'running'), tool(7, 'success'), end(8),
+  ]);
+  // User messages and turn ends are never updated: one copy. Activity rows can
+  // repeat for real (a command's updates without detail) and stay as they were.
+  assert.deepEqual(kept.map(item => item.ts), [1, 2, 3, 4, 6, 7]);
 });
 
 test('legacy exports migrate only with one exact creation/device receipt and keep account evidence', async () => {

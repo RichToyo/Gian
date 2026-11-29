@@ -10,7 +10,12 @@ const retry = document.querySelector('#retry');
 const logs = document.querySelector('#logs');
 const status = document.querySelector('#status');
 
-if (reason === 'web') {
+if (reason === 'exited') {
+  title.textContent = 'Gian could not start';
+  message.textContent =
+    'The background service stopped while it was starting. Open the logs to see why, then try again.';
+  target.textContent = host;
+} else if (reason === 'web') {
   title.textContent = 'The Gian interface is unavailable';
   message.textContent =
     'The host is healthy, but the desktop app could not load the interface.';

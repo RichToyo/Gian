@@ -8,7 +8,9 @@ import { fileURLToPath } from 'node:url';
 // Never run an installer or resolve a semver range again while packaging.
 export function bundleRuntime(output, sourceRoot = process.cwd()) {
   sourceRoot = realpathSync(sourceRoot);
-  const target = resolve(output);
+  // Compare real locations: a symlinked path (macOS /var is /private/var)
+  // must not slip a target inside the source tree past the check below.
+  const target = realLocation(output);
   const targetRelative = relative(sourceRoot, target);
   if (targetRelative === '' || (targetRelative !== '..' && !targetRelative.startsWith(`..${sep}`))) throw new Error('Runtime target must be outside the source tree');
   if (existsSync(target)) throw new Error('Runtime target must not exist');
@@ -71,4 +73,18 @@ export function bundleRuntime(output, sourceRoot = process.cwd()) {
   verify(target);
   return { packages: nodes.size, output: target };
 }
+/** The real path of `path`, which may not exist yet: its nearest existing
+ *  ancestor resolved, plus the missing remainder. */
+function realLocation(path) {
+  const missing = [];
+  let current = resolve(path);
+  while (!existsSync(current)) {
+    const parent = dirname(current);
+    if (parent === current) break;
+    missing.unshift(basename(current));
+    current = parent;
+  }
+  return join(realpathSync(current), ...missing);
+}
+
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) console.log(JSON.stringify(bundleRuntime(process.argv[2])));

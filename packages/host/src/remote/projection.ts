@@ -23,6 +23,8 @@ import {
   isTranslationConfigured,
   type EventEnvelope,
   type InputItem,
+  type InteractionInput,
+  type NativeApprovalOption,
   type MessageContextItem,
   type Session,
   type TranslationPreferences,
@@ -322,19 +324,51 @@ export const REMOTE_DECISION_LABELS: Readonly<Record<string, string>> = {
   keep_planning: 'Keep planning',
 };
 
-export function projectRemoteInteraction(record: ApprovalRecord, revision: string): RemoteInteraction {
+/** The one native option a one-click approve/reject may pick: exactly one
+ *  allow_once (approve) or reject_once (reject) option, as the local Inbox
+ *  does; anything else has no honest mapping. */
+function nativeIntent(options: readonly NativeApprovalOption[], option: NativeApprovalOption): 'approve' | 'reject' | undefined {
+  for (const [kind, intent] of [['allow_once', 'approve'], ['reject_once', 'reject']] as const) {
+    if (option.kind === kind && options.filter(item => item.kind === kind).length === 1) return intent;
+  }
+  return undefined;
+}
+
+export interface RemoteInteractionProjectionOptions {
+  /** wire.interaction_detail_v1 was negotiated with the receiving peer. */
+  detail?: boolean;
+}
+
+export function projectRemoteInteraction(
+  record: ApprovalRecord,
+  revision: string,
+  options: RemoteInteractionProjectionOptions = {},
+): RemoteInteraction {
   const tool = projectInteraction(record);
   const resourceId = remoteInteractionResourceId(record.sessionId, record.turnId, record.id);
+  const valuesOptional = new Set(Array.isArray(record.payload?.['cancelInputOptionalActions'])
+    ? (record.payload['cancelInputOptionalActions'] as unknown[]).filter((id): id is string => typeof id === 'string')
+    : []);
+  const protocolInputs = new Map((Array.isArray(record.payload?.['inputs'])
+    ? record.payload['inputs'] as InteractionInput[]
+    : []).map(input => [input.id, input]));
   const actions = tool.native_options?.length
-    ? tool.native_options.map((option) => ({
-      id: remoteActionId(resourceId, `native:${option.optionId}`),
-      label: option.label || option.optionId,
-      tone: option.kind.startsWith('reject') ? 'danger' as const : 'default' as const,
-    }))
+    ? tool.native_options.map((option) => {
+      const intent = options.detail ? nativeIntent(tool.native_options!, option) : undefined;
+      return {
+        id: remoteActionId(resourceId, `native:${option.optionId}`),
+        label: option.label || option.optionId,
+        tone: option.kind.startsWith('reject') ? 'danger' as const : 'default' as const,
+        ...(options.detail && valuesOptional.has(option.optionId) ? { values_optional: true as const } : {}),
+        ...(intent ? { intent } : {}),
+      };
+    })
     : tool.allowed_decisions.map((decision) => ({
       id: remoteActionId(resourceId, decision),
       label: REMOTE_DECISION_LABELS[decision] ?? decision,
       tone: decision === 'decline' || decision === 'keep_planning' ? 'danger' as const : 'default' as const,
+      ...(options.detail && decision === 'allow_once' ? { intent: 'approve' as const } : {}),
+      ...(options.detail && decision === 'decline' ? { intent: 'reject' as const } : {}),
     }));
   return {
     id: resourceId,
@@ -344,7 +378,9 @@ export function projectRemoteInteraction(record: ApprovalRecord, revision: strin
     kind: tool.kind,
     created_at: new Date(record.createdAt).toISOString(),
     presentation: {
-      title: (tool.subject ?? tool.category).slice(0, 256),
+      // The Agent's own title (e.g. "Allow file edit?"); older records fall back
+      // to the subject (a path or command) or the category.
+      title: (record.title?.trim() || tool.subject || tool.category).slice(0, 256),
       description: tool.description.slice(0, 16_000) || tool.category,
       risk: tool.risk,
       actions,
@@ -353,11 +389,8 @@ export function projectRemoteInteraction(record: ApprovalRecord, revision: strin
         inputs: tool.questions.map((question) => ({
           id: UUID_RE.test(question.id) ? question.id : remoteStableUuid('input', `${resourceId}:${question.id}`),
           label: question.prompt.slice(0, 256),
-          type: question.input_type === 'multi_select'
-            ? 'multi_select' as const
-            : question.input_type === 'single_select'
-              ? 'single_select' as const
-              : 'text' as const,
+          type: question.input_type ?? (question.multiple ? 'multi_select' as const : 'single_select' as const),
+          ...(options.detail ? inputDetail(protocolInputs.get(question.id)) : {}),
           ...(question.options?.length ? {
             options: question.options.map((option) => ({
               value: option.value,
@@ -368,6 +401,23 @@ export function projectRemoteInteraction(record: ApprovalRecord, revision: strin
         })),
       } : {}),
     },
+  };
+}
+
+/** wire.interaction_detail_v1 hints for one input. An AskUserQuestion
+ *  question (no protocol input) must always be answered. */
+function inputDetail(input: InteractionInput | undefined): {
+  required: boolean;
+  placeholder?: string;
+  description?: string;
+} {
+  if (!input) return { required: true };
+  const placeholder = input.placeholder?.trim().slice(0, 256);
+  const description = input.description?.trim().slice(0, 16_000);
+  return {
+    required: input.required === true,
+    ...(placeholder ? { placeholder } : {}),
+    ...(description ? { description } : {}),
   };
 }
 
@@ -590,7 +640,7 @@ export class RemoteProjector {
       });
       return projected ? [projected] : [];
     });
-    const items = capRemoteTranscriptItems(projectedItems);
+    const items = capRemoteTranscriptItems(foldRemoteTranscriptItems(projectedItems));
     let translations: RemoteTranslation[] | undefined;
     if (options.includeTranslations && this.deps.translations) {
       const turnKeys = new Set(page.events.map(event => `turn:${Number.isSafeInteger(event.turn) ? event.turn : 0}`));
@@ -601,13 +651,13 @@ export class RemoteProjector {
     }
     assertNoLeak(items);
     if (translations?.length) assertNoLeak(translations);
-    return {
+    return fitRemoteTranscriptPage({
       session_id: sessionId,
       items,
       has_more: page.hasMore,
       ...(page.nextCursor !== null ? { cursor: String(page.nextCursor) } : {}),
       ...(translations?.length ? { translations } : {}),
-    };
+    });
   }
 
   /**
@@ -954,6 +1004,121 @@ function commandStatus(value: unknown): 'running' | 'success' | 'error' {
 
 function toolStatus(value: unknown): 'pending' | 'running' | 'success' | 'error' {
   return value === 'pending' || value === 'success' || value === 'error' ? value : 'running';
+}
+
+/** Longest text one transcript item carries (the projection's own clamp). */
+const TRANSCRIPT_ITEM_TEXT_CHARS = 16_000;
+
+/**
+ * Fold items that share an id the way clients hydrate a page: a later
+ * non-delta item replaces the earlier state (keeping its first position and
+ * time), and an assistant delta appends to it. Mirrored histories can repeat
+ * one logical item many times; sending every copy only grows the frame. A
+ * folded assistant text longer than one item goes out as a head plus delta
+ * continuations under the same id, which clients fold back losslessly.
+ */
+export function foldRemoteTranscriptItems(items: RemoteTranscriptItem[]): RemoteTranscriptItem[] {
+  const out: RemoteTranscriptItem[] = [];
+  const positions = new Map<string, number>();
+  for (const item of items) {
+    const at = positions.get(item.id);
+    if (at === undefined) {
+      positions.set(item.id, out.length);
+      out.push(item);
+      continue;
+    }
+    const previous = out[at]!;
+    out[at] = item.kind === 'assistant' && previous.kind === 'assistant' && item.delta
+      ? { ...item, ts: previous.ts, text: previous.text + item.text, delta: previous.delta }
+      : { ...item, ts: previous.ts };
+  }
+  return out.flatMap(item => {
+    if (item.kind !== 'assistant' || item.text.length <= TRANSCRIPT_ITEM_TEXT_CHARS) return [item];
+    const pieces: RemoteTranscriptItem[] = [];
+    for (let offset = 0; offset < item.text.length;) {
+      let end = Math.min(offset + TRANSCRIPT_ITEM_TEXT_CHARS, item.text.length);
+      if (end < item.text.length && /[\uD800-\uDBFF]/.test(item.text[end - 1]!)) end -= 1;
+      pieces.push({ ...item, text: item.text.slice(offset, end), delta: offset === 0 ? item.delta : true });
+      offset = end;
+    }
+    return pieces;
+  });
+}
+
+/** A session.page result stays far below one relay frame: sealing adds a
+ *  tag and base64url grows it by a third (MAX_RELAY_PLAINTEXT_BYTES). */
+export const TRANSCRIPT_PAGE_BYTES = 256 * 1024;
+
+interface RemoteTranscriptPage {
+  session_id: string;
+  cursor?: string;
+  has_more: boolean;
+  items: RemoteTranscriptItem[];
+  translations?: RemoteTranslation[];
+}
+
+function jsonBytes(value: unknown): number {
+  return Buffer.byteLength(JSON.stringify(value), 'utf8');
+}
+
+/**
+ * Bound a page's serialized size. Over budget, the page first gives up its
+ * oldest turns, moving `cursor` to the oldest turn it keeps so the next page
+ * starts exactly where this one stopped (nothing is skipped). A single turn
+ * still over budget sheds activity before conversation, oldest first, and
+ * translations last; it always keeps at least its newest item.
+ */
+export function fitRemoteTranscriptPage(page: RemoteTranscriptPage, budget = TRANSCRIPT_PAGE_BYTES): RemoteTranscriptPage {
+  const itemBytes = new Map(page.items.map(item => [item, jsonBytes(item) + 1]));
+  const translationBytes = new Map((page.translations ?? []).map(item => [item, jsonBytes(item) + 1]));
+  // Envelope plus room for a cursor that may be added below.
+  const base = jsonBytes({ ...page, items: [], translations: [], cursor: '9'.repeat(20) });
+  let items = page.items;
+  let translations = page.translations ?? [];
+  let total = base + items.reduce((sum, item) => sum + itemBytes.get(item)!, 0)
+    + translations.reduce((sum, item) => sum + translationBytes.get(item)!, 0);
+  if (total <= budget) return page;
+
+  let hasMore = page.has_more;
+  let cursor = page.cursor;
+  const turns = [...new Set(items.map(item => item.turn))].sort((a, b) => a - b);
+  while (total > budget && turns.length > 1) {
+    const oldest = turns.shift()!;
+    const turnKey = `turn:${oldest}`;
+    for (const item of items) if (item.turn === oldest) total -= itemBytes.get(item)!;
+    for (const item of translations) if (item.source_id === turnKey) total -= translationBytes.get(item)!;
+    items = items.filter(item => item.turn !== oldest);
+    translations = translations.filter(item => item.source_id !== turnKey);
+    hasMore = true;
+    cursor = String(turns[0]);
+  }
+  const essential = (item: RemoteTranscriptItem) => item.kind === 'user' || item.kind === 'assistant'
+    || item.kind === 'turn-end' || item.kind === 'error';
+  for (const keep of [(item: RemoteTranscriptItem) => essential(item), () => false]) {
+    if (total <= budget) break;
+    const kept: RemoteTranscriptItem[] = [];
+    for (let index = 0; index < items.length; index += 1) {
+      const item = items[index]!;
+      const last = index === items.length - 1;
+      if (total > budget && !keep(item) && !last) {
+        total -= itemBytes.get(item)!;
+        continue;
+      }
+      kept.push(item);
+    }
+    items = kept;
+  }
+  while (total > budget && translations.length > 0) {
+    total -= translationBytes.get(translations[0]!)!;
+    translations = translations.slice(1);
+  }
+  return {
+    session_id: page.session_id,
+    items,
+    has_more: hasMore,
+    ...(cursor !== undefined ? { cursor } : {}),
+    ...(translations.length ? { translations } : {}),
+  };
 }
 
 /** Keep the conversational spine intact when one turn contains hundreds of

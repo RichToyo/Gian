@@ -462,7 +462,7 @@ test('8. a normal send while busy queues, renders, and drains into the next turn
   await screenshot(page, '08-queue-drained');
 });
 
-test('9. rename plus native adopt/replay cross the generic Proxy client', async ({ page }) => {
+test('9. rename crosses the generic Proxy client', async ({ page }) => {
   await openSession(page);
   await page.locator('.path-seg.session').click();
   await page.getByText(/Rename/, { exact: true }).click();
@@ -482,61 +482,6 @@ test('9. rename plus native adopt/replay cross the generic Proxy client', async 
     expect((await capturedRequests()).some(request => request.method === 'session.rename')).toBe(false);
   }
   await screenshot(page, '09-session-renamed');
-
-  if (await page.getByTestId('settings-body').count() === 0) {
-    await page.getByTestId('dock-settings').click();
-  }
-  await expect(page.getByTestId('settings-body')).toBeVisible();
-  const adoptNavigation = page.locator('.s2-navitem').filter({ hasText: /Adopt/ });
-  await expect(adoptNavigation).toBeVisible();
-  await adoptNavigation.evaluate((element: HTMLElement) => element.click());
-  await expect(page.getByTestId('settings-adopt-page')).toBeVisible();
-  const loading = page.getByText('Loading…', { exact: true });
-  await expect(loading).toBeHidden({ timeout: 20_000 });
-  const providerFilter = page.getByLabel(/Filter native sessions by provider/);
-  if (!providerCapabilities.has('session.native.list')) {
-    await expect(providerFilter.locator(`option[value="${pluginId}"]`)).toHaveCount(0);
-    expect((await capturedRequests()).some(request => request.method === 'session.native.list')).toBe(false);
-    await screenshot(page, '09-native-list-not-advertised');
-    return;
-  }
-  await providerFilter.selectOption(pluginId);
-  await page.getByLabel(/Filter native sessions by Repo/)
-    .selectOption(workspaceId);
-  const refreshed = page.waitForResponse(response => (
-    response.request().method() === 'GET'
-    && response.url().endsWith(`/api/workspaces/${workspaceId}/native-sessions`)
-  ));
-  await page.getByTestId('settings-adopt-page')
-    .getByRole('button', { name: /Refresh/ })
-    .click();
-  const refreshResponse = await refreshed;
-  expect(refreshResponse.ok()).toBe(true);
-  const refreshPayload = await refreshResponse.json() as {
-    sessions?: Array<{ executor?: string; firstUserMessage?: string }>;
-  };
-  expect(
-    refreshPayload.sessions?.some(session => (
-      session.executor === pluginId
-      && session.firstUserMessage === 'Existing mock native session'
-    )),
-    JSON.stringify(refreshPayload),
-  ).toBe(true);
-  await expect(loading).toBeHidden({ timeout: 20_000 });
-  const nativeRow = page.locator('.native-management-row').filter({
-    hasText: 'Existing mock native session',
-  });
-  await expect(nativeRow).toBeVisible({ timeout: 20_000 });
-  await nativeRow.getByRole('button', { name: /Adopt/ }).click();
-  const adoptDialog = page.locator('.adopt-dialog');
-  await adoptDialog.getByPlaceholder('auto-generated').fill('proxy-v2-mock-adopted');
-  await adoptDialog.getByRole('button', { name: /Adopt/ }).click();
-  await expect(page.getByText('Historical mock question')).toBeVisible();
-  await expect(page.getByText('Historical mock answer')).toBeVisible();
-  const methods = (await capturedRequests()).map(request => request.method);
-  if (processScope === 'shared') expect(methods).toContain('session.native.list');
-  expect(methods).toContain('session.replay');
-  await screenshot(page, '09-native-adopt-replay');
 });
 
 test('10. catalog/history invalidation refetches catalog and replay', async ({ page }) => {

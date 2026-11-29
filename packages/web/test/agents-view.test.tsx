@@ -32,6 +32,7 @@ vi.mock('../src/api.js', async () => {
   return {
     ...actual,
     loadAgents: vi.fn(),
+    recheckAgentRuntime: vi.fn(),
     loadProxies: vi.fn(),
     loadProxyCatalog: vi.fn(),
     loadCatalogDocument: vi.fn(),
@@ -1484,6 +1485,42 @@ describe('AgentsView (My Agents + Agent Integrations)', () => {
     const panel = await screen.findByTestId('agents-detail-panel');
     expect(within(panel).getByTestId('agent-runtime-path').textContent)
       .toBe('/Users/test/bin/claude-company');
+  });
+
+  it('offers Check again when a custom Runtime changed on disk', async () => {
+    const changed = agent({
+      name: 'Company Claude',
+      runtime: { kind: 'custom', path: '/Users/test/bin/claude-company' },
+      ready: false,
+      cli: { state: 'invalid', path: '/Users/test/bin/claude-company', version: null, source: 'override',
+        readinessIssue: { code: 'RUNTIME_MUTATED', message: 'Runtime content changed after the last trusted probe.', repairable: true } },
+    } as Partial<UserAgentStatus>);
+    mockApi([changed]);
+    vi.mocked(api.recheckAgentRuntime).mockResolvedValue({ ...changed, ready: true,
+      cli: { state: 'ready', path: '/Users/test/bin/claude-company', version: '2.1.0', source: 'override' } } as UserAgentStatus);
+    renderAgents();
+    fireEvent.click(await screen.findByTestId(/^agent-row-/));
+    const panel = await screen.findByTestId('agents-detail-panel');
+    expect(within(panel).getByText('Runtime content changed after the last trusted probe.')).toBeTruthy();
+    const loads = vi.mocked(api.loadProxyCapabilities).mock.calls.length;
+    fireEvent.click(within(panel).getByTestId('agent-recheck-runtime'));
+    await waitFor(() => expect(api.recheckAgentRuntime).toHaveBeenCalledWith(changed.id));
+    // Trusted again: its options load again without a manual retry.
+    await waitFor(() => expect(vi.mocked(api.loadProxyCapabilities).mock.calls.length).toBeGreaterThan(loads));
+  });
+
+  it('re-reads the Agent status when a custom CLI fails to load its options', async () => {
+    mockApi([agent({ name: 'Company Claude', runtime: { kind: 'custom', path: '/Users/test/bin/claude-company' } })]);
+    vi.mocked(api.loadProxyCapabilities).mockRejectedValue(
+      new Error("This Agent's CLI changed on disk since it was last checked. Open Agents and choose Check again."),
+    );
+    renderAgents();
+    const row = await screen.findByTestId(/^agent-row-/);
+    await waitFor(() => expect(api.loadAgents).toHaveBeenCalled());
+    const before = vi.mocked(api.loadAgents).mock.calls.length;
+    fireEvent.click(row);
+    await screen.findByTestId('agents-detail-panel');
+    await waitFor(() => expect(vi.mocked(api.loadAgents).mock.calls.length).toBeGreaterThan(before));
   });
 
   it('Add Agent on an empty catalog opens a disabled modal and starts Catalog sync', async () => {

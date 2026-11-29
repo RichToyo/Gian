@@ -47,7 +47,8 @@ test.describe('01 · App shell', () => {
     await expect(page.getByTestId('workbench-sheet')).toBeVisible();
     await expect(page.getByTestId('settings-body')).toContainText(/Appearance/);
     const management = page.locator('.s2-group').last().locator('.s2-navitem');
-    await expect(management).toHaveText([/Archive/, /Adopt/]);
+    // The Data group holds Archive only (Adopt was removed).
+    await expect(management).toHaveText([/Archive/]);
 
     await page.getByTestId('dock-settings').click();
     await expect(page.getByTestId('workbench-sheet')).not.toBeVisible();

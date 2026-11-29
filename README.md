@@ -33,7 +33,7 @@
 - Review assistant messages, plans, tool calls, commands, approvals, and errors as structured events.
 - Group related sessions into Tasks without adding an autonomous manager between you and your agents.
 - Work across repositories and isolated Git worktrees with Files, Diffs, and a workspace terminal close at hand.
-- Resume supported native CLI sessions while each provider keeps its own authentication, subscription, configuration, and billing.
+- Use each provider's official CLI, which keeps its own authentication, subscription, configuration, and billing.
 
 ## Beta scope
 
@@ -47,7 +47,6 @@ Gian's current beta focuses on a reliable local coding loop:
   supported Agent sessions at explicit turn boundaries.
 - Create or adopt workspaces, discover worktrees, and review changed files and diffs.
 - Create, rename, pin, complete, reopen, and delete Tasks and their grouped sessions.
-- Discover and resume supported native sessions from the official agent CLIs.
 - Configure AI Agents, appearance, project roots, and desktop notifications.
 
 Beta intentionally does not include an autonomous Task Manager or Discord/Slack bots.

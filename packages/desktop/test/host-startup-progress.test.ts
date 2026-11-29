@@ -1,0 +1,70 @@
+import assert from 'node:assert/strict';
+import { appendFileSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test from 'node:test';
+import { bundledRuntimeCount, HostStartupProgress } from '../src/host-startup-progress.js';
+
+function tempDir(): string {
+  return mkdtempSync(join(tmpdir(), 'gian-startup-progress-'));
+}
+
+test('reports only Runtime preparation written after the Host started', () => {
+  const dir = tempDir();
+  try {
+    const log = join(dir, 'desktop-host.log');
+    writeFileSync(log, '[gian] provisioning claude 2.1.0 into /old/runtimes\n');
+    let now = 1_000;
+    const progress = new HostStartupProgress(log, 3, () => now);
+    progress.start();
+    assert.deepEqual(progress.poll(), { detail: null, step: 0, total: 3, elapsedMs: 0 });
+
+    appendFileSync(log, '[gian] applied migration 097_remote_environment_removal.sql\n');
+    assert.equal(progress.poll().detail, 'Updating your local data');
+
+    appendFileSync(log, '[gian] provisioning claude 2.1.330 into /data/runtimes\n[gian] provisioning codex 0.171');
+    now = 4_000;
+    // The second line is still being written: only complete lines count.
+    assert.deepEqual(progress.poll(), { detail: 'Preparing Claude Code', step: 1, total: 3, elapsedMs: 3_000 });
+
+    appendFileSync(log, '.0 into /data/runtimes\n');
+    assert.deepEqual(progress.poll(), { detail: 'Preparing Codex', step: 2, total: 3, elapsedMs: 3_000 });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('a missing log and a truncated log do not break progress', () => {
+  const dir = tempDir();
+  try {
+    const log = join(dir, 'logs', 'desktop-host.log');
+    const progress = new HostStartupProgress(log);
+    progress.start();
+    assert.equal(progress.poll().detail, null);
+    rmSync(dir, { recursive: true, force: true });
+    const again = tempDir();
+    const other = join(again, 'desktop-host.log');
+    writeFileSync(other, 'x'.repeat(100));
+    const rotated = new HostStartupProgress(other);
+    rotated.start();
+    writeFileSync(other, '[gian] provisioning grok 1.0.92 into /data/runtimes\n');
+    assert.equal(rotated.poll().detail, 'Preparing Grok');
+    rmSync(again, { recursive: true, force: true });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('counts the Runtimes a GianDev bundle carries', () => {
+  const dir = tempDir();
+  try {
+    const inventory = join(dir, 'runtime-assets.json');
+    assert.equal(bundledRuntimeCount(inventory), null);
+    writeFileSync(inventory, JSON.stringify({ runtimes: [{}, {}, {}, {}, {}, {}, {}] }));
+    assert.equal(bundledRuntimeCount(inventory), 7);
+    writeFileSync(inventory, '{');
+    assert.equal(bundledRuntimeCount(inventory), null);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

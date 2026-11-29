@@ -63,6 +63,8 @@ import { makeWorkbenchWire } from './components/terminal-wire.js';
 import { ChatContextPanel } from './components/ChatContextPanel.js';
 import { SessionSurface } from './views/SessionSurface.js';
 import { WorkspaceDialog } from './views/workspace-dialog.js';
+import { GettingStarted } from './getting-started/GettingStarted.js';
+import { SHOW_GETTING_STARTED_EVENT, useGettingStartedHidden } from './getting-started/state.js';
 import type { WorkspaceDialogState } from './views/workspace-dialog.js';
 import { TasksView, reorderableSubtasks } from './views/TasksView.js';
 import { PageWithSidebar } from './views/PageWithSidebar.js';
@@ -78,9 +80,7 @@ import { ChatPanelOpenContext } from './presentation/chat-panel.js';
 import { decideWorktreeViewRequest, readWtAutoApplied, worktreeDisplayName, writeWtAutoApplied } from './presentation/wt-view.js';
 import { useSessionCommands } from './controllers/use-session-commands.js';
 import { reloadFailedSessionMetadata } from './controllers/session-failure-reload.js';
-import { remoteEntryDecision } from './auth/remote-entry.js';
 import { useAppAuth } from './controllers/use-app-auth.js';
-import { useOnboarding } from './controllers/use-onboarding.js';
 import { useAppSocket } from './controllers/use-app-socket.js';
 import { useCatalogActions } from './controllers/use-catalog-actions.js';
 import { useTranscriptHydration } from './controllers/use-transcript-hydration.js';
@@ -140,13 +140,12 @@ import {
 // message/queue/approval via use-session-commands.js below; task/workspace
 // via the entity-key/sink imports here and via use-operations.js; auth via
 // use-app-auth.js; settings via use-operations.js; agents/git via
-// SettingsBody/Inspector; native via spaces-native-sessions). terminal.js
+// SettingsBody/Inspector). terminal.js
 // and files.js have no importing call site that pulls the definitions in
 // (their dispatches are by name), so they are imported here explicitly.
 import './operations/terminal.js';
 import './operations/files.js';
 import './operations/browser.js';
-import './operations/onboarding.js';
 import './operations/sidechat.js';
 import './operations/schedule.js';
 import './operations/translation.js';
@@ -212,10 +211,6 @@ const WorkspaceDetailBody = lazy(() =>
   import('./components/WorkspacesPanel.js').then(module => ({ default: module.WorkspaceDetailBody })));
 const LoginView = lazy(() =>
   import('./views/LoginView.js').then(module => ({ default: module.LoginView })));
-const RemoteEntryShell = lazy(() =>
-  import('./views/RemoteEntryShell.js').then(module => ({ default: module.RemoteEntryShell })));
-const OnboardingView = lazy(() =>
-  import('./views/OnboardingView.js').then(module => ({ default: module.OnboardingView })));
 const AgentsView = lazy(() =>
   import('./views/AgentsView.js').then(module => ({ default: module.AgentsView })));
 // Timer (Issue #51): the conversation-bound Schedule management surface.
@@ -304,11 +299,9 @@ export function App() {
     return dispatch(name, input);
   }, []);
   const { status: authStatus, identity, signOut } = useAppAuth(authDispatch);
-  const [remoteChosen, setRemoteChosen] = useState(false);
-  const onboarding = useOnboarding(authStatus);
-  const runtimeAuthStatus = authStatus === 'authenticated' && onboarding.status === 'complete'
-    ? 'authenticated'
-    : 'checking';
+  // The app opens on the main page as soon as the Host session is known:
+  // there is no setup gate (the getting-started guide lives on the page).
+  const runtimeAuthStatus = authStatus === 'authenticated' ? 'authenticated' : 'checking';
   // The token getter runs every reconnect, after the HTTP login boundary has
   // admitted the app shell.
   const ws = useMemo(
@@ -1979,7 +1972,7 @@ export function App() {
   // Settings deep link from search: same rail activation as the desktop
   // settings target, then scroll the real anchor — a control anchor when the
   // hit is control-level, else the section anchor. Standalone sections
-  // (archive/adopt) render their own page: select, never scroll-spin.
+  // (archive) render their own page: select, never scroll-spin.
   const settingsScrollTimerRef = useRef<number | null>(null);
   const settingsScrollRequestRef = useRef(0);
   const settingsSectionRef = useRef(settingsSection);
@@ -1993,8 +1986,8 @@ export function App() {
   };
   retireSettingsScrollRef.current = retireSettingsScroll;
   const openSettingsSection = useCallback((key: NavKey, anchorId?: string | null) => {
-    // Drop any previous scroll before this command's own reveal. Archive and
-    // Adopt have no anchor; they must still clear a font-size timer.
+    // Drop any previous scroll before this command's own reveal. Archive
+    // has no anchor; it must still clear a font-size timer.
     retireSettingsScrollRef.current();
     setPaletteOpen(false);
     revealConversationWorkbench();
@@ -2139,7 +2132,11 @@ export function App() {
     // record is NOT SYNCED (or whose options have no honest mapping) opens
     // the canonical card instead of dispatching a guaranteed failure.
     let nativeOptionId: string | undefined;
-    if (!isPlan) {
+    // A remote card's record lives on the other Host: this Host's controller
+    // maps the plain decision to that Host's action for it, or refuses when
+    // only the card can choose honestly.
+    const remote = Boolean(sessionsRef.current.find(session => session.id === sessionId)?.remote_execution);
+    if (!isPlan && !remote) {
       const record = peekPendingApproval(sessionId, interactionId);
       if (!record) {
         openInboxItemTarget(item);
@@ -2173,6 +2170,9 @@ export function App() {
     if (settled.phase === 'failed' && settled.error?.includes('PRECONDITION_FAILED')) {
       invalidateInbox();
       toast({ kind: 'warning', message: appT('inbox.staleRefresh') });
+    } else if (settled.phase === 'failed' && remote) {
+      openInboxItemTarget(item);
+      toast({ kind: 'info', message: appT('inbox.action.openCard') });
     }
   }, [appT, ops, remoteController, operationStore, openInboxItemTarget]);
 
@@ -2250,21 +2250,6 @@ export function App() {
       navigationRetryRef.current,
     );
   }, []);
-
-  const openAdoptedSession = useCallback((session: Session) => {
-    // Make the HTTP result available synchronously for selection and unread
-    // handling. The Host marks the independent WS broadcast with
-    // origin=native-adopt, so either network delivery order is safe.
-    sessionsRef.current = [
-      session,
-      ...sessionsRef.current.filter(candidate => candidate.id !== session.id),
-    ];
-    setSessions(previous => [
-      session,
-      ...previous.filter(candidate => candidate.id !== session.id),
-    ]);
-    openExistingSession({ sessionId: session.id });
-  }, [openExistingSession]);
 
   // A Gian Tool request is an intentional view change and opens immediately.
   // Direct git worktree evidence is weaker: wait for the Turn to finish, then
@@ -2463,7 +2448,7 @@ export function App() {
   }, [activeSessionId, activeSubtaskId, mode, viewState, locale]);
 
   const panelLayout = usePanelLayout({
-    enabled: authStatus === 'authenticated' && onboarding.status === 'complete',
+    enabled: authStatus === 'authenticated',
     panel1Visible: mode === 'spaces' || mode === 'custom' || mode === 'timer' || viewState !== 'workbench',
     panel2Visible: (chatPanel !== null && workbenchActive) || sheetVisible,
     inspectorVisible,
@@ -2663,6 +2648,33 @@ export function App() {
   const surfaceSessionWorkspace = surfaceSession
     ? displayWorkspaces.find(w => w.id === surfaceSession.workspace_id) ?? null
     : null;
+  // Beginner guide on the main page (Tasks, nothing selected). "Show
+  // getting started guide" in Settings brings the main page back to it.
+  const gettingStartedHidden = useGettingStartedHidden();
+  useEffect(() => {
+    const show = () => {
+      cancelNavigationIntent();
+      setActiveTaskId(null);
+      setActiveSubtaskId(null);
+      chooseMode('tasks');
+    };
+    window.addEventListener(SHOW_GETTING_STARTED_EVENT, show);
+    return () => window.removeEventListener(SHOW_GETTING_STARTED_EVENT, show);
+  }, [cancelNavigationIntent, chooseMode]);
+  const gettingStarted = gettingStartedHidden ? null : (
+    <GettingStarted
+      ws={ws}
+      workspaces={displayWorkspaces}
+      sessions={displaySessions}
+      githubConnected={identity?.provider === 'github'}
+      terminalPreferences={displayConfig?.terminal ?? DEFAULT_TERMINAL_PREFERENCES}
+      onAddProject={() => setWsDialog({ kind: 'create' })}
+      onNewChat={() => handleKeymapCommand('session.new')}
+      onOpenAgents={() => { cancelNavigationIntent(); startTransition(() => setMode('agents')); }}
+      onOpenRemoteSettings={() => onSettingsNavSelect('remote')}
+    />
+  );
+
   const surfaceSessionMain = surfaceSession ? (
     <SessionSurface
       session={surfaceSession}
@@ -2712,13 +2724,7 @@ export function App() {
     />
   ) : null;
 
-  const entry = remoteEntryDecision({
-    authStatus,
-    githubDesktop: Boolean(desktopBridge()?.githubAuth),
-    remoteChosen,
-  });
-
-  if (entry === 'checking') {
+  if (authStatus === 'checking') {
     return (
       <LocaleProvider locale={locale}>
         <div className="app-loading" role="status" data-testid="auth-checking" />
@@ -2726,59 +2732,17 @@ export function App() {
     );
   }
 
-  if (entry === 'remote') {
+  if (authStatus === 'login') {
+    // Only a browser on a password Host gets here: the desktop's own Host
+    // needs no password. Login dispatches auth.login (Phase 3b), so it
+    // renders inside the operation providers even though the rest of the
+    // app shell is not mounted yet.
     return (
       <LocaleProvider locale={locale}>
       <OperationStoreProvider store={operationStore}>
       <OperationDispatcherProvider dispatcher={ops}>
         <Suspense fallback={<div className="app-loading" role="status" />}>
-          <RemoteEntryShell localController={remoteController} onBack={() => setRemoteChosen(false)} />
-        </Suspense>
-      </OperationDispatcherProvider>
-      </OperationStoreProvider>
-      </LocaleProvider>
-    );
-  }
-
-  if (entry === 'login') {
-    // Login dispatches auth.login / auth.githubLogin operations (Phase 3b),
-    // so it renders inside the operation providers even though the rest of
-    // the app shell is not mounted yet. Password login has no Remote bypass.
-    return (
-      <LocaleProvider locale={locale}>
-      <OperationStoreProvider store={operationStore}>
-      <OperationDispatcherProvider dispatcher={ops}>
-        <Suspense fallback={<div className="app-loading" role="status" />}>
-          <LoginView onOpenRemote={desktopBridge()?.githubAuth ? () => setRemoteChosen(true) : undefined} />
-        </Suspense>
-      </OperationDispatcherProvider>
-      </OperationStoreProvider>
-      </LocaleProvider>
-    );
-  }
-
-  if (onboarding.status === 'checking') {
-    return (
-      <LocaleProvider locale={locale}>
-        <div className="app-loading" role="status" data-testid="onboarding-checking" />
-      </LocaleProvider>
-    );
-  }
-
-  if (onboarding.status === 'required') {
-    // Onboarding dispatches agent.*/onboarding.*/workspace.pickFolder
-    // operations (Phase 3b) — providers for the same reason as login.
-    return (
-      <LocaleProvider locale={locale}>
-      <OperationStoreProvider store={operationStore}>
-      <OperationDispatcherProvider dispatcher={ops}>
-        <Suspense fallback={<div className="app-loading" role="status" />}>
-          <OnboardingView
-            identity={identity}
-            initialState={onboarding.state}
-            initialError={onboarding.error}
-            onComplete={onboarding.complete}
-          />
+          <LoginView />
         </Suspense>
       </OperationDispatcherProvider>
       </OperationStoreProvider>
@@ -3003,7 +2967,6 @@ export function App() {
               ws={ws}
               onChange={() => void loadWorkspaces().then(setWorkspaces)}
               railLayout={panelLayout.railLayout}
-              onSessionAdopted={openAdoptedSession}
             />
             </Suspense>
           )}
@@ -3029,6 +2992,7 @@ export function App() {
               onConsumeOpenNewForTaskId={() => setNewSubtaskForTaskId(null)}
               subtaskMain={surfaceSessionMain}
               railLayout={panelLayout.railLayout}
+              emptyMain={gettingStarted}
             />
           )}
           {(mode === 'agents' || mode === 'timer' || mode === 'custom') && (
@@ -3199,7 +3163,6 @@ export function App() {
                       activeSection={settingsSection}
                       onSectionChange={onSettingsNavSelect}
                       workspaces={displayWorkspaces}
-                      onSessionOpened={openAdoptedSession}
                       identity={identity}
                       onSignOut={signOut}
                       onOpenAgentsPage={() => { cancelNavigationIntent(); startTransition(() => setMode('agents')); }}
@@ -3229,7 +3192,6 @@ export function App() {
                       ws={ws}
                       systemConfig={systemConfig}
                       onChange={() => void loadWorkspaces().then(setWorkspaces)}
-                      onSessionAdopted={openAdoptedSession}
                       focusTreeId={t.workingTreeId}
                       focusNonce={t.focusNonce}
                       focusVisible={sheetVisible

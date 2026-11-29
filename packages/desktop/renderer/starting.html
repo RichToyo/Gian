@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; img-src 'self'; script-src 'self'; style-src 'self'"
+    />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Starting Gian</title>
+    <link rel="stylesheet" href="./unavailable.css" />
+    <link rel="stylesheet" href="./starting.css" />
+  </head>
+  <body class="starting">
+    <div class="window-drag-region" aria-hidden="true"></div>
+    <main>
+      <img class="logo" src="./gian-icon.svg" alt="" width="72" height="72" />
+      <h1>Starting Gian</h1>
+      <p class="message" id="detail" role="status" aria-live="polite">Starting the background service…</p>
+      <div class="progress" id="progress" aria-hidden="true"><span id="bar"></span></div>
+      <p class="hint" id="hint" hidden>
+        The first launch prepares the Agents bundled with Gian. This can take a few minutes; later launches are quick.
+      </p>
+      <div class="actions" id="actions" hidden>
+        <button id="logs" class="secondary" type="button">Open logs</button>
+      </div>
+    </main>
+    <script src="./starting.js"></script>
+  </body>
+</html>

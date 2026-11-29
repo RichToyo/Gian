@@ -1,14 +1,12 @@
 import { fireEvent, screen, waitFor, within } from '@testing-library/react';
-import { useState } from 'react';
 import {
   DEFAULT_LAYOUT_PREFERENCES,
   DEFAULT_TERMINAL_PREFERENCES,
   DEFAULT_TOOL_PREFERENCES,
 } from '@gian/shared';
 import type { SystemConfig } from '@gian/shared';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SettingsBody } from '../src/components/SettingsBody.js';
-import type { NavKey } from '../src/components/SettingsBody.js';
 import * as api from '../src/api.js';
 import { renderWithOperations } from './operation-test-utils.js';
 
@@ -49,22 +47,40 @@ describe('Panel-2 Settings redesign', () => {
     );
     expect(container.querySelector('.settings2-internal-nav')).not.toBeNull();
     expect(container.querySelector('.settings-nav-inspector')).toBeNull();
-    fireEvent.click(screen.getByRole('button', { name: 'Layout' }));
-    expect(onSectionChange).toHaveBeenCalledWith('layout');
+    fireEvent.click(screen.getByRole('button', { name: 'Chat' }));
+    expect(onSectionChange).toHaveBeenCalledWith('chat');
   });
 
-  it('exposes every non-Settings Dock tool plus Archive, Adopt, and Workspaces', () => {
+  it('shows one page at a time: General holds Appearance and Layout only', () => {
+    renderWithOperations(<SettingsBody config={config()} activeSection="layout" />);
+    const visible = [...document.querySelectorAll<HTMLElement>('[data-settings-section]')]
+      .filter(section => !section.hidden)
+      .map(section => section.dataset.settingsSection);
+    expect(visible).toEqual(['appearance', 'layout']);
+    expect(screen.getByRole('button', { name: 'General' })).toHaveAttribute('aria-current', 'page');
+  });
+
+  it('opens the page that holds a deep-linked section', () => {
+    renderWithOperations(<SettingsBody config={config()} activeSection="updates" />);
+    expect(document.getElementById('settings-section-updates')!.hidden).toBe(false);
+    expect(document.getElementById('settings-section-notifications')!.hidden).toBe(false);
+    expect(document.getElementById('settings-section-appearance')!.hidden).toBe(true);
+    expect(screen.getByRole('button', { name: 'Notifications & Updates' })).toHaveAttribute('aria-current', 'page');
+  });
+
+  it('lists pages, not sections, in the side list', () => {
     const { container } = renderWithOperations(<SettingsBody config={config()} />);
     const navigation = container.querySelector('.settings2-internal-nav')!;
-    for (const label of [
-      'Files', 'Diffs', 'History', 'Side Chat', 'Browser', 'Terminal',
-      'Archive', 'Adopt',
-    ]) {
-      expect(within(navigation as HTMLElement).getByRole('button', { name: label })).toBeTruthy();
-    }
+    const labels = [...navigation.querySelectorAll<HTMLButtonElement>('.s2-navitem')].map(button => button.textContent);
+    expect(labels).toEqual([
+      'General', 'Chat', 'Workbench', 'Browser & Terminal', 'Open with', 'Shortcuts', 'Notifications & Updates',
+      'Remote', 'Account', 'Archive',
+    ]);
+    // Adopt (native CLI session adoption) was removed.
+    expect(labels).not.toContain('Adopt');
   });
 
-  it('keeps Archive and Adopt as standalone pages at the bottom (Workspaces moved to the rail)', () => {
+  it('keeps Archive as the standalone page at the bottom (Workspaces moved to the rail)', () => {
     const { container } = renderWithOperations(
       <SettingsBody config={config()} activeSection="archive" workspaces={[]} />,
     );
@@ -73,7 +89,7 @@ describe('Panel-2 Settings redesign', () => {
     const navigation = container.querySelector('.settings2-internal-nav')!;
     const labels = [...navigation.querySelectorAll<HTMLButtonElement>('.s2-navitem')]
       .map(button => button.textContent);
-    expect(labels.slice(-2)).toEqual(['Archive', 'Adopt']);
+    expect(labels.at(-1)).toBe('Archive');
     // The Workspaces management page is gone (2026-09-06): its section key is
     // unknown to the nav, so a stale value falls back to the continuous doc.
     expect(screen.queryByTestId('settings-workspaces-page')).toBeNull();
@@ -92,20 +108,6 @@ describe('Panel-2 Settings redesign', () => {
     renderWithOperations(<SettingsBody config={config()} activeSection="files" />);
     expect(screen.getAllByText('Compact folders')).toHaveLength(1);
     expect(screen.getByRole('checkbox', { name: 'Compact folders' })).toBeTruthy();
-  });
-
-  it('shows the AI Agents link-out card after the section is selected', async () => {
-    function ControlledSettings() {
-      const [section, setSection] = useState<NavKey>('appearance');
-      return <SettingsBody config={config()} activeSection={section} onSectionChange={setSection} />;
-    }
-    const { container } = renderWithOperations(<ControlledSettings />);
-    fireEvent.click(screen.getByRole('button', { name: 'AI Agents' }));
-    // WP4: Agent management moved to the top-level Agents page; Settings
-    // keeps only a link-out (no deferred management block anymore).
-    expect(await screen.findByText(/moved to the Agents page/)).toBeTruthy();
-    expect(screen.getByTestId('settings-open-agents-page')).toBeTruthy();
-    expect(container.querySelector('#settings-section-executors .settings-section-deferred')).toBeNull();
   });
 
   it('uses command-based Keymap entries without Provider or approval commands', () => {
@@ -129,5 +131,48 @@ describe('Panel-2 Settings redesign', () => {
         diffs: { ...DEFAULT_TOOL_PREFERENCES.diffs, layout: 'stacked' },
       },
     }));
+  });
+});
+
+describe('Settings account without GitHub (GianDev)', () => {
+  afterEach(() => { delete (window as { gianDesktop?: unknown }).gianDesktop; });
+
+  it('shows this Mac and the guide, with no GitHub controls, in GianDev', () => {
+    (window as { gianDesktop?: unknown }).gianDesktop = { appVariant: 'development' };
+    renderWithOperations(
+      <SettingsBody config={config()} activeSection="account" identity={{ provider: 'host', username: 'dev' }} onSignOut={vi.fn()} />,
+    );
+    const account = document.getElementById('settings-section-account')!;
+    expect(within(account).getByText('This Mac')).toBeTruthy();
+    expect(within(account).queryByText('dev')).toBeNull();
+    expect(within(account).getByRole('button', { name: 'Show getting started guide' })).toBeTruthy();
+    expect(within(account).queryByRole('button', { name: /GitHub|Sign out/ })).toBeNull();
+  });
+
+  it('offers GitHub as an optional connection on production Gian', async () => {
+    (window as { gianDesktop?: unknown }).gianDesktop = { appVariant: 'production', githubAuth: {
+      getState: vi.fn().mockResolvedValue({ status: 'signed_out' }), start: vi.fn(), finish: vi.fn(), cancel: vi.fn(), signOut: vi.fn(),
+    } };
+    renderWithOperations(
+      <SettingsBody config={config()} activeSection="account" identity={{ provider: 'host', username: 'dev' }} onSignOut={vi.fn()} />,
+    );
+    const account = document.getElementById('settings-section-account')!;
+    expect(within(account).getByText('This Mac')).toBeTruthy();
+    expect(within(account).getByText(/GitHub is optional/)).toBeTruthy();
+    await waitFor(() => expect(within(account).getByRole('button', { name: 'Connect GitHub' })).toBeEnabled());
+  });
+
+  it('lets production Gian disconnect a connected GitHub account', () => {
+    (window as { gianDesktop?: unknown }).gianDesktop = { appVariant: 'production', githubAuth: { getState: vi.fn().mockResolvedValue({ status: 'signed_in' }), cancel: vi.fn() } };
+    renderWithOperations(
+      <SettingsBody config={config()} activeSection="account" onSignOut={vi.fn()} identity={{ provider: 'github', user: {
+        id: 42, login: 'octocat', name: 'The Octocat',
+        avatarUrl: 'https://avatars.githubusercontent.com/u/42', profileUrl: 'https://github.com/octocat',
+      } }} />,
+    );
+    const account = document.getElementById('settings-section-account')!;
+    expect(within(account).getByText('The Octocat')).toBeTruthy();
+    expect(within(account).getByRole('button', { name: 'Disconnect GitHub' })).toBeTruthy();
+    expect(within(account).queryByRole('button', { name: 'Connect GitHub' })).toBeNull();
   });
 });

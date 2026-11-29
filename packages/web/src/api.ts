@@ -1,5 +1,5 @@
 import { remoteAgentIdentity, loadRemoteAgentCatalog, optionModels, remoteRequest, RemotePairingError, RemoteRequestError,
-  RemoteServerIdentityChangedError, type RemoteEnvironment } from './remote-environments.js';
+  RemoteServerIdentityChangedError, splitRemoteSteer, type RemoteEnvironment } from './remote-environments.js';
 import type {
   AgentInstallResult,
   AgentProxyDefaults,
@@ -16,8 +16,6 @@ import type {
   TraceSnapshot,
   UserAgentStatus,
   Workspace,
-  OnboardingState,
-  OnboardingProjectRootResult,
   ProxyCapabilities,
   RuntimeDiscoverResponse,
   RuntimeProbeRequest,
@@ -28,7 +26,6 @@ import type {
   ManagedRuntimeGeneration,
 } from '@gian/shared';
 import {
-  parseListNativeSessionsResponse,
   parseSessionList,
   isInboxItemPublic,
 } from '@gian/shared';
@@ -571,12 +568,13 @@ export async function loadProxyCapabilities(
   agentId?: string | null,
 ): Promise<ProxyCapabilities> {
   if (remoteAgentIdentity(agentId)) {
-    const catalog = await loadRemoteAgentCatalog(agentId!);
+    const { catalog, steer } = splitRemoteSteer(await loadRemoteAgentCatalog(agentId!));
     const mode = catalog.configOptions.find(option => option.role === 'approval_mode');
     return { ...catalog, models: optionModels(catalog.configOptions), slashCommands: [],
       modes: mode?.choices?.map(choice => ({ id: String(choice.value), label: choice.displayName,
         description: choice.description ?? '', isDefault: choice.value === mode.defaultValue })) ?? [],
-      capabilities: catalog.resolveSupported ? { 'catalog.resolve': 1 } : {} } as unknown as ProxyCapabilities;
+      capabilities: { ...(catalog.resolveSupported ? { 'catalog.resolve': 1 } : {}),
+        ...(steer ? { 'turn.steer': 1 } : {}) } } as unknown as ProxyCapabilities;
   }
   const query = agentId ? `?agent=${encodeURIComponent(agentId)}` : '';
   const response = await fetch(`/api/proxy/${executor}/capabilities${query}`);
@@ -605,7 +603,7 @@ export async function loadResolvedProxyCatalog(
   agentId?: string | null,
 ): Promise<import('@gian/shared').ResolvedProxyCatalog> {
   if (remoteAgentIdentity(agentId)) {
-    const catalog = await loadRemoteAgentCatalog(agentId!, params);
+    const { catalog } = splitRemoteSteer(await loadRemoteAgentCatalog(agentId!, params));
     if (!catalog.resolvedDefaults) throw new Error('Remote catalog resolution unavailable');
     return { ...catalog, slashCommands: [], resolvedDefaults: catalog.resolvedDefaults };
   }
@@ -673,6 +671,18 @@ export async function loadAgents(options: { refresh?: boolean } = {}): Promise<U
 }
 
 /** Static Proxy-kind catalog metadata (no spawn, no probe). */
+/** Official-account state per Agent (the menu-bar quota snapshot): it is
+ *  where the Host reports an Agent CLI that still needs `auth_required`. */
+export async function loadOfficialQuota(): Promise<import('@gian/shared').OfficialQuotaSnapshot> {
+  const response = await fetch('/api/agents/official-quota');
+  return agentResponse<import('@gian/shared').OfficialQuotaSnapshot>(response);
+}
+
+export async function refreshOfficialQuota(agentId: string): Promise<import('@gian/shared').OfficialQuotaSnapshot> {
+  const response = await fetch(`/api/agents/${encodeURIComponent(agentId)}/official-quota/refresh`, { method: 'POST' });
+  return agentResponse<import('@gian/shared').OfficialQuotaSnapshot>(response);
+}
+
 export async function loadProxies(): Promise<ProxyCatalogEntry[]> {
   const response = await fetch('/api/proxies');
   const body = await agentResponse<{ proxies: ProxyCatalogEntry[] }>(response);
@@ -1038,6 +1048,20 @@ export async function updateAgent(
   return cacheAgent(body.agent!);
 }
 
+/** Agents › Check again: probe an Agent's custom CLI again after it changed
+ *  on disk (the Host trusts it again only after this explicit check). */
+export async function recheckAgentRuntime(agentId: string): Promise<UserAgentStatus> {
+  const response = await fetch(`/api/agents/${encodeURIComponent(agentId)}/check-runtime`, { method: 'POST' });
+  const { agent } = await agentResponse<{ agent: UserAgentStatus }>(response);
+  if (agentCache) {
+    agentCache = {
+      agents: agentCache.agents.map(candidate => candidate.id === agentId ? agent : candidate),
+      expiresAt: agentCache.expiresAt,
+    };
+  }
+  return agent;
+}
+
 export async function deleteAgent(agentId: string): Promise<void> {
   const response = await fetch(`/api/agents/${agentId}`, { method: 'DELETE' });
   await agentResponse<{ ok: boolean }>(response);
@@ -1083,32 +1107,6 @@ export async function checkAgentProxyUpdate(
     method: 'POST',
   });
   return agentResponse<AgentProxyUpdateCheck>(response);
-}
-
-export async function loadOnboarding(): Promise<OnboardingState> {
-  const response = await fetch('/api/onboarding');
-  return agentResponse<OnboardingState>(response);
-}
-
-export async function saveOnboardingProjectRoot(
-  path: string,
-): Promise<OnboardingProjectRootResult> {
-  const response = await fetch('/api/onboarding/project-root', {
-    method: 'PUT',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ path }),
-  });
-  return agentResponse<OnboardingProjectRootResult>(response);
-}
-
-export async function completeOnboarding(): Promise<OnboardingState> {
-  const response = await fetch('/api/onboarding/complete', { method: 'POST' });
-  return agentResponse<OnboardingState>(response);
-}
-
-export async function resetOnboarding(): Promise<void> {
-  const response = await fetch('/api/onboarding/reset', { method: 'POST' });
-  await agentResponse<{ ok: boolean }>(response);
 }
 
 export async function loadSlashCommands(
@@ -1510,52 +1508,6 @@ export async function login(username: string, password: string): Promise<{ user:
 
 export async function logout(): Promise<void> {
   await fetch('/api/auth/logout', { method: 'POST' });
-}
-
-// ---------------------------------------------------------------------------
-// Native Sessions (Spaces view → Native Sessions tab)
-// ---------------------------------------------------------------------------
-
-export async function loadNativeSessions(
-  workspaceId: string,
-): Promise<import('@gian/shared').NativeSession[]> {
-  const res = await fetch(`/api/workspaces/${workspaceId}/native-sessions`);
-  if (!res.ok) return [];
-  try {
-    return parseListNativeSessionsResponse(await res.json()).sessions;
-  } catch {
-    return [];
-  }
-}
-
-export async function adoptNativeSession(
-  workspaceId: string,
-  body: import('@gian/shared').AdoptNativeSessionRequest,
-): Promise<{ session: Session | null; error?: string }> {
-  const res = await fetch(`/api/workspaces/${workspaceId}/native-sessions/adopt`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(body),
-  });
-  const data = (await res.json().catch(() => ({}))) as { session?: Session; error?: string };
-  if (!res.ok) {
-    return { session: null, error: data.error ?? `Adopt failed: ${res.status}` };
-  }
-  return { session: data.session ?? null };
-}
-
-export async function deleteNativeSession(
-  workspaceId: string,
-  executor: import('@gian/shared').Executor,
-  nativeId: string,
-): Promise<{ ok: boolean; error?: string }> {
-  const res = await fetch(
-    `/api/workspaces/${workspaceId}/native-sessions/${nativeId}?executor=${executor}`,
-    { method: 'DELETE' },
-  );
-  const data = (await res.json().catch(() => ({}))) as { error?: string };
-  if (!res.ok) return { ok: false, error: data.error ?? `Delete failed: ${res.status}` };
-  return { ok: true };
 }
 
 // ---------------------------------------------------------------------------

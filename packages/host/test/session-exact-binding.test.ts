@@ -410,9 +410,6 @@ function resolverFor(agents: UserAgent[]): SessionAgentResolver {
       return { agent, cliPath: agent.cliPath };
     },
     agentRuntimeProfile: async () => null,
-    agentsForKind: executor => agents.filter(agent => (
-      agent.proxy === executor || (!agent.proxy && agent.pluginId === executor)
-    )),
   };
 }
 
@@ -608,7 +605,6 @@ test('unknown fixture Session follows the current package after Agent deletion a
         if (!status.ready) throw new Error(`agent is not ready: ${status.name}`);
         return status.runtimeProfile;
       },
-      agentsForKind: () => agents.listAgents(),
     },
     undefined,
     planner,
@@ -663,7 +659,6 @@ test('unknown fixture Session follows the current package after Agent deletion a
       requireCliPathForSession: () => null,
       agentRuntime: () => { throw Object.assign(new Error('Agent was deleted'), { code: 'AGENT_DELETED' }); },
       agentRuntimeProfile: async () => { throw new Error('Agent was deleted'); },
-      agentsForKind: () => [],
     },
     undefined,
     planner,
@@ -705,7 +700,6 @@ test('unknown fixture Session follows the current package after Agent deletion a
       requireCliPathForSession: () => null,
       agentRuntime: () => { throw new Error('unused'); },
       agentRuntimeProfile: async () => null,
-      agentsForKind: () => [],
     },
     undefined,
     planner,

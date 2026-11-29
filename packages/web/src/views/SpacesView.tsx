@@ -1,8 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
-import type { NativeSession, Session, SystemConfig, Workspace } from '@gian/shared';
+import type { Session, SystemConfig, Workspace } from '@gian/shared';
 import {
   loadClaudeMd,
-  loadNativeSessions,
   loadSessions,
 } from '../api.js';
 import { useT } from '../i18n/index.js';
@@ -16,10 +15,9 @@ import {
 import type { GianWs } from '../ws.js';
 import { NewWorkspaceForm, useNewWorkspace } from './workspace-create.js';
 import { GitPane } from './spaces-git-pane.js';
-import { NativeSessionsPane } from './spaces-native-sessions.js';
 import { ArchivedSessionsPane } from './spaces-archived-sessions.js';
 
-type WsTab = 'overview' | 'native' | 'archived';
+type WsTab = 'overview' | 'archived';
 
 export function SpacesView({
   workspaces,
@@ -27,7 +25,6 @@ export function SpacesView({
   ws,
   onChange,
   railLayout,
-  onSessionAdopted,
 }: {
   workspaces: Workspace[];
   systemConfig: SystemConfig | null;
@@ -35,7 +32,6 @@ export function SpacesView({
   onChange: () => void;
   /** App-owned shell rail. Optional for isolated Spaces renders. */
   railLayout?: RailLayoutController;
-  onSessionAdopted: (session: Session) => void;
 }) {
   const workspaceRoot = systemConfig?.workspace_root ?? '~/Coding';
   const [selectedId, setSelectedId] = useState<string | null>(
@@ -123,7 +119,6 @@ export function SpacesView({
         allSessions={sessions}
         ws={ws}
         onChange={onChange}
-        onSessionAdopted={onSessionAdopted}
         onDeleted={() => { /* selection re-syncs via the visible-list effect */ }}
         onOpenClaudeMd={() => setClaudeMdOpen(true)}
       />
@@ -225,7 +220,6 @@ export function SpaceDetail({
   allSessions,
   ws,
   onChange,
-  onSessionAdopted,
   onDeleted,
   onOpenClaudeMd,
   focusTreeId,
@@ -236,7 +230,6 @@ export function SpaceDetail({
   allSessions: Session[];
   ws: GianWs;
   onChange: () => void;
-  onSessionAdopted: (session: Session) => void;
   onDeleted: () => void;
   onOpenClaudeMd: () => void;
   /** Search deep link: exact working-tree inventory id for the Git pane. */
@@ -249,7 +242,6 @@ export function SpaceDetail({
   const dispatch = useOperationDispatch();
   const [nameEdit, setNameEdit] = useState<string | null>(null);
   const [tab, setTab] = useState<WsTab>('overview');
-  const [nativeCount, setNativeCount] = useState<number | null>(null);
   // Delete runs as a pending operation (Phase 3a): `deleting` reflects the
   // in-flight run (and blocks a duplicate submission), a failure surfaces
   // inline from the run's error. The row/list converge via the definition's
@@ -267,16 +259,6 @@ export function SpaceDetail({
   }, [deleteRun?.phase]);
   // A stale delete error must not leak onto another workspace's detail.
   useEffect(() => { setDeleteRunId(undefined); }, [workspace?.id]);
-
-  // Refresh native-session badge count when workspace changes.
-  useEffect(() => {
-    if (!workspace) { setNativeCount(null); return; }
-    let cancelled = false;
-    void loadNativeSessions(workspace.id).then(list => {
-      if (!cancelled) setNativeCount(list.length);
-    });
-    return () => { cancelled = true; };
-  }, [workspace?.id]);
 
   if (!workspace) {
     return (
@@ -360,12 +342,6 @@ export function SpaceDetail({
             >
               Archived
             </button>
-            <button
-              className={`detail-tab ${tab === 'native' ? 'active' : ''}`}
-              onClick={() => setTab('native')}
-            >
-              Adopt {nativeCount !== null && <span className="count">{nativeCount}</span>}
-            </button>
           </div>
           {tab === 'overview' && (
             <>
@@ -384,13 +360,6 @@ export function SpaceDetail({
                 focusVisible={focusVisible}
               />
             </>
-          )}
-          {tab === 'native' && (
-            <NativeSessionsPane
-              workspace={workspace}
-              onChange={onChange}
-              onSessionAdopted={onSessionAdopted}
-            />
           )}
           {tab === 'archived' && (
             <ArchivedSessionsPane key={workspace.id} workspace={workspace} onChange={onChange} />
@@ -458,21 +427,6 @@ function OverviewPane({
 }) {
   void t;
   void relatedSessions;
-  const [native, setNative] = useState<NativeSession[]>([]);
-
-  useEffect(() => {
-    let cancelled = false;
-    void loadNativeSessions(workspace.id).then(n => {
-      if (!cancelled) setNative(n);
-    });
-    return () => { cancelled = true; };
-  }, [workspace.id]);
-
-  const adoptedCount = native.filter(n => n.adoptedBy).length;
-  const lastNative = native[0];
-  const lastNativeRel = lastNative ? relTime(lastNative.updatedAt) : '—';
-  const lastNativeAdopted = lastNative?.adoptedBy?.gianSessionName
-    || (lastNative?.adoptedBy ? lastNative.adoptedBy.gianSessionId.slice(0, 6) : null);
   const created = new Date(workspace.created_at);
   const createdMonth = created.toLocaleString('en', { month: 'short', day: 'numeric' });
 
@@ -480,34 +434,12 @@ function OverviewPane({
     <>
       <div className="stat-grid">
         <div className="stat-card">
-          <div className="k">Native sessions</div>
-          <div className="v">{native.length}</div>
-        </div>
-        <div className="stat-card">
-          <div className="k">Adopted</div>
-          <div className="v">{adoptedCount}<span className="sub">/ {native.length}</span></div>
-        </div>
-        <div className="stat-card">
-          <div className="k">Last activity</div>
-          <div className="v">{lastNativeRel}{lastNativeAdopted && <span className="sub">via {lastNativeAdopted}</span>}</div>
-        </div>
-        <div className="stat-card">
           <div className="k">Created</div>
           <div className="v">{createdMonth}</div>
         </div>
       </div>
     </>
   );
-}
-
-function relTime(iso: string): string {
-  const elapsedMs = Date.now() - Date.parse(iso);
-  const minutes = Math.floor(elapsedMs / 60_000);
-  if (minutes < 1) return 'now';
-  if (minutes < 60) return `${minutes}m ago`;
-  const hours = Math.floor(minutes / 60);
-  if (hours < 24) return `${hours}h ago`;
-  return `${Math.floor(hours / 24)}d ago`;
 }
 
 export function ClaudeMdInspector({

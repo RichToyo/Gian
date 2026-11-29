@@ -4,6 +4,7 @@ import {
   sessionBoundRuntimeCliPath,
   sessionExactBindingError,
   sessionProxyPluginVersion,
+  type Executor,
   type Session,
 } from '@gian/shared';
 import { locateCcJsonl } from '../native/locate-jsonl.js';
@@ -11,7 +12,17 @@ import type { ProxyManager } from '../proxy/manager.js';
 import type { Db } from '../storage/db.js';
 import type { SessionHistoryStore } from './history-store.js';
 import type { SessionRepository } from './repository.js';
-import { nativeSessionsCacheKey } from './native-session-service.js';
+
+/** Native-title lookup facade per immutable runtime pair — two Agents on one
+ *  kind with different CLI paths or Proxy versions never share a process. */
+function nativeSessionsCacheKey(
+  executor: Executor,
+  cliPath?: string | null,
+  proxyVersion?: string | null,
+): string {
+  const base = `__native_sessions_${executor}__${cliPath ?? ''}`;
+  return proxyVersion ? `${base}\u0000${proxyVersion}` : base;
+}
 
 /**
  * Issue #57: derive a session name automatically from an accepted/completed
@@ -193,7 +204,7 @@ export class AutoTitleService {
       );
       await client.initialize();
       if (!client.listNativeSessions) return null;
-      // Same pagination pattern as NativeSessionService.listFromProxy.
+      // Follow the Proxy's cursor pages; a repeated cursor ends the walk.
       const seenCursors = new Set<string>();
       let cursor: string | undefined;
       for (let pageIndex = 0; pageIndex < 100; pageIndex += 1) {

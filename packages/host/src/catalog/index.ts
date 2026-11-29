@@ -23,7 +23,11 @@ export {
 } from './bounded-body.js';
 export { createPluginArtifactNetwork } from './artifact-client.js';
 export { CatalogService, isCatalogDocumentKey } from './service.js';
-export { CatalogRefreshController, DEFAULT_CATALOG_REFRESH_MS } from './refresh.js';
+export {
+  CatalogRefreshController,
+  DEFAULT_CATALOG_REFRESH_MS,
+  DEFAULT_CATALOG_RETRY_DELAYS_MS,
+} from './refresh.js';
 export { classifyCatalogCompatibility, hostProtocolVersions } from './compatibility.js';
 export type {
   CatalogErrorState,

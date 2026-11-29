@@ -612,7 +612,7 @@ export class RemoteControllerClient {
       // Only this controller asks for change hints and item detail; Hosts
       // that predate them answer without the features, keep being polled and
       // send bare history items.
-      hello: { executionHintsV1: true, executionDetailV1: true },
+      hello: { executionHintsV1: true, executionDetailV1: true, interactionDetailV1: true },
       identity: { hostId: environment.host_id, publicJwk: publicKey, sign: bytes => this.sign(bytes) },
       handlers: {
         onNotice: notice => {

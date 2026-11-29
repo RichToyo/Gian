@@ -11,6 +11,8 @@ import {
   RELAY_PROTOCOL,
   CONTENT_WINDOW_CHUNKS,
   MAX_CONTENT_CHUNK_PLAINTEXT_BYTES,
+  MAX_RELAY_FRAME_BYTES,
+  MAX_RELAY_PLAINTEXT_BYTES,
   MAX_STRING_CHARS,
   canonicalEventSchema,
   PRESENCE_LEASE_MS,
@@ -280,6 +282,59 @@ test('Host relay drops frames of a closed route instead of sending them later', 
   await new Promise(resolve => setTimeout(resolve, 30));
   assert.equal(sentAt.length, 0);
   relay.close();
+});
+
+test('a frame at the plaintext limit fits the relay; one byte more fails only that message', async () => {
+  const crypto = await pairCrypto();
+  const transports = MemoryDuplexTransport.pair();
+  const frames: unknown[] = [];
+  transports.device.onMessage(frame => frames.push(frame));
+  const connector = new RemoteConnector(transports.host, crypto.host, new RemoteReplayBuffer(), async () => ({}),
+    { id: crypto.host.deviceId } as never);
+  const sized = (bytes: number) => {
+    const empty = JSON.stringify({ type: 'event', pad: '' }).length;
+    return { type: 'event', pad: 'x'.repeat(bytes - empty) };
+  };
+  await connector.sendControl(sized(MAX_RELAY_PLAINTEXT_BYTES));
+  await assert.rejects(connector.sendControl(sized(MAX_RELAY_PLAINTEXT_BYTES + 1)),
+    (error: unknown) => (error as { code?: string }).code === 'FRAME_TOO_LARGE');
+  await connector.sendControl({ type: 'event', after: true });
+  await waitUntil(() => frames.length === 2);
+  // The relay accepts the largest frame, and nothing was sealed for the refused
+  // one: the device opens both frames with no transport sequence gap.
+  assert.ok(Buffer.byteLength(JSON.stringify(frames[0])) <= MAX_RELAY_FRAME_BYTES);
+  const opened = await openHostFrames(crypto.device, frames);
+  assert.deepEqual(opened.map(entry => [entry.frame.transport_sequence, entry.message.type]), [[0, 'event'], [1, 'event']]);
+  assert.equal(transports.host.closed, false);
+  connector.close();
+});
+
+test('an oversized command result answers that command FRAME_TOO_LARGE and keeps the connection', async () => {
+  const crypto = await pairCrypto();
+  const transports = MemoryDuplexTransport.pair();
+  const replies: unknown[] = [];
+  transports.device.onMessage(frame => replies.push(frame));
+  const connector = new RemoteConnector(transports.host, crypto.host, new RemoteReplayBuffer(),
+    async (_device, request) => request.method === 'session.page'
+      ? { ok: true, data: { items: [], blob: 'x'.repeat(MAX_RELAY_PLAINTEXT_BYTES) } }
+      : { ok: true, data: { small: true } },
+    { id: crypto.host.deviceId } as never);
+  const page = command('session.page', { session_id: generateCanonicalId(), turns: 10 });
+  const refresh = command('state.refresh', {});
+  await sendDeviceFrame(transports.device, crypto.device, page);
+  await sendDeviceFrame(transports.device, crypto.device, refresh);
+  const opened: Array<{ message: { type?: string } }> = [];
+  const results = await waitUntil(async () => {
+    opened.push(...await openHostFrames(crypto.device, replies.splice(0)));
+    const found = opened.map(entry => entry.message as { type?: string; command_id?: string; ok?: boolean; error?: { code: string } })
+      .filter(message => message.type === 'command.result');
+    return found.length >= 2 ? found : null;
+  }, 5_000);
+  const byId = new Map(results.map(result => [result.command_id, result]));
+  assert.deepEqual([byId.get(page.command_id)?.ok, byId.get(page.command_id)?.error?.code], [false, 'FRAME_TOO_LARGE']);
+  assert.equal(byId.get(refresh.command_id)?.ok, true, 'other commands keep working on the same connection');
+  assert.equal(transports.host.closed, false);
+  connector.close();
 });
 
 async function sendDeviceFrame(

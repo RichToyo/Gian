@@ -25,7 +25,7 @@ export const proxyReleaseNotes = {
   },
   kimi: {
     id: 'kimi', directory: 'kimi',
-    text: 'Port to Kimi Code 2.7 and upgrade the managed Runtime from 2.6.3 to 2.7.2 with pinned archive bytes: kimi web --json, the 2.7 session API and context usage frame, and native forks for Side Chat and turn forks. Only Kimi Code 2.7.1 and 2.7.2 are accepted. Serve sessions on per-session lanes, keep Kimi\'s own error text, report authentication errors as sign-in required, and report usage as one delta per Gian turn, which Gian 0.6.16 or later records. Use Proxy Protocol SDK 1.0.5 and the shared proxy-kit wire server. Exact artifacts pass hosted qualification; real account, Provider and Desktop acceptance are not claimed.',
+    text: 'Never end a Kimi turn with work still open, which the Host rejects by protocol and answers by quarantining the turn: close a background task whose end was lost across a reconnect, and close the running tools, tasks and text of a fenced, unconfirmed-interrupt or Host-abandoned turn before its terminal. Send nothing on a stream the Host replaced, and never repeat an event ID on a stream. Retains the 0.5.1 fixes for leftover Kimi servers, Host re-attach and steering. The managed Runtime stays Kimi Code 2.7.2. Use Proxy Protocol SDK 1.0.5 and the shared proxy-kit wire server. Exact artifacts pass hosted qualification; real account, Provider and Desktop acceptance are not claimed.',
   },
   grok: {
     id: 'grok', directory: 'grok',

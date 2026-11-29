@@ -68,16 +68,4 @@ describe('new Session screenshot ownership', () => {
       remote_execution: { ...remote.remote_execution!, environment_id: 'remote-b' },
     }), 'interactive-create')).toBeNull();
   });
-
-  it('never consumes an interactive draft for native adoption', () => {
-    expect(pendingFirstMessageForCreatedSession(
-      {
-        scope: { kind: 'workspace', id: 'workspace-1' },
-        text: 'keep me',
-        attachments: [],
-      },
-      session(),
-      'native-adopt',
-    )).toBeNull();
-  });
 });

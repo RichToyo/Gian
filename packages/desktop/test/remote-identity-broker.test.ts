@@ -149,7 +149,7 @@ test('broker socket path stays short and namespaced', () => {
   assert.match(path, /gian-remote-[a-f0-9]{24}\.sock$/);
 });
 
-test('broker binds account credentials to the Desktop login and keeps controller keys isolated', async t => {
+test('broker binds account credentials to the Desktop login, keeps controller keys isolated and signs without GitHub', async t => {
   const directory = await mkdtemp(join(tmpdir(), 'gian-remote-account-broker-'));
   const socketPath = join(directory, 'broker.sock');
   const store = new MemoryStore();
@@ -186,8 +186,14 @@ test('broker binds account credentials to the Desktop login and keeps controller
     assert.deepEqual(revoked, ['Bearer fixture-opaque-token']);
     assert.deepEqual(store.secret!.accounts, {});
     assert.equal((await call({ op: 'controller.sign', scope: firstScope, bytes_b64: 'YWJj' })).status, 500);
+    assert.equal((await call({ op: 'sign', bytes_b64: 'YWJj' })).status, 500, 'a sign-out in progress pauses the Host key');
     broker.resumeAccountSessions();
+    // Without a GitHub sign-in, Remote keeps working on its device keys,
+    // while account credentials stay bound to the login.
     accountId = null;
-    assert.equal((await call({ op: 'controller.ensure', scope: firstScope })).status, 500);
+    assert.equal((await call({ op: 'controller.ensure', scope: firstScope })).status, 200);
+    assert.equal((await call({ op: 'controller.sign', scope: firstScope, bytes_b64: 'YWJj' })).status, 200);
+    assert.equal((await call({ op: 'sign', bytes_b64: 'YWJj' })).status, 200);
+    assert.equal((await call({ op: 'account.set', origin, role: 'controller', account: credential })).status, 403);
   } finally { await broker.close(); await rm(directory, { recursive: true, force: true }); }
 });

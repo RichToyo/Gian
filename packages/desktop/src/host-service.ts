@@ -15,6 +15,8 @@ export interface HostReadiness {
   ready: boolean;
   checks: number;
   startAttempted: boolean;
+  /** Set when the Host this Desktop started exited before it became ready. */
+  exited?: true;
 }
 
 export interface EnsureHostAvailableOptions {
@@ -32,7 +34,21 @@ export interface EnsureHostAvailableOptions {
   maxChecks?: number;
   intervalMs?: number;
   requestTimeoutMs?: number;
+  /**
+   * True while the Host process this Desktop started is still alive. A first
+   * launch can spend minutes preparing bundled Runtimes before it listens, so
+   * polling continues past `maxChecks` while the process lives, up to
+   * `maxStartupMs`. Without it, `maxChecks` is the whole budget.
+   */
+  hostStarting?: () => boolean;
+  /** True once the Host process this Desktop started has exited: stop at once. */
+  hostExited?: () => boolean;
+  maxStartupMs?: number;
+  now?: () => number;
 }
+
+/** Upper bound for a live but not yet listening Host (first-run Runtime copy). */
+export const MAX_HOST_STARTUP_MS = 10 * 60_000;
 
 const defaultSleep = (delayMs: number): Promise<void> =>
   new Promise(resolve => setTimeout(resolve, delayMs));
@@ -85,11 +101,16 @@ export async function ensureHostAvailable({
   maxChecks = 16,
   intervalMs = 500,
   requestTimeoutMs = 1_500,
+  hostStarting,
+  hostExited,
+  maxStartupMs = MAX_HOST_STARTUP_MS,
+  now = Date.now,
 }: EnsureHostAvailableOptions): Promise<HostReadiness> {
   const checks = Math.max(1, maxChecks);
+  const deadline = now() + maxStartupMs;
   let startAttempted = false;
 
-  for (let index = 0; index < checks; index += 1) {
+  for (let index = 0; ; index += 1) {
     if (index > 0) await sleep(intervalMs);
     if (await isHostHealthy(
       healthUrl,
@@ -110,7 +131,16 @@ export async function ensureHostAvailable({
         // Poll anyway: the child may have started despite a noisy spawn hook.
       }
     }
-  }
 
-  return { ready: false, checks, startAttempted };
+    // A Host that already exited will never answer: report it now instead of
+    // polling out the budget behind a blank window.
+    if (startAttempted && hostExited?.()) {
+      return { ready: false, checks: index + 1, startAttempted, exited: true };
+    }
+    if (index + 1 < checks) continue;
+    // Out of quick checks: keep waiting only for a live Host this Desktop
+    // started (it may still be preparing Runtimes), never past the deadline.
+    if (startAttempted && hostStarting?.() && now() < deadline) continue;
+    return { ready: false, checks: index + 1, startAttempted };
+  }
 }

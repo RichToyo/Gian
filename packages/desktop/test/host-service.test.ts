@@ -239,3 +239,66 @@ test('an explicitly pinned custom Host identity is still verified', async () => 
     maxChecks: 1,
   })).ready, false);
 });
+
+test('a live Host that is still preparing keeps the Desktop waiting past the quick checks', async () => {
+  let now = 0;
+  const result = await ensureHostAvailable({
+    healthUrl: 'http://gian.test/health',
+    manageHost: true,
+    request: healthRequest([false, false, false, false, false, false, true]),
+    startHost: () => undefined,
+    sleep: async delay => { now += delay; },
+    now: () => now,
+    maxChecks: 2,
+    intervalMs: 30_000,
+    hostStarting: () => true,
+    hostExited: () => false,
+  });
+  assert.deepEqual(result, { ready: true, checks: 7, startAttempted: true });
+});
+
+test('waiting for a live Host still ends at the startup deadline', async () => {
+  let now = 0;
+  const result = await ensureHostAvailable({
+    healthUrl: 'http://gian.test/health',
+    manageHost: true,
+    request: healthRequest([false]),
+    startHost: () => undefined,
+    sleep: async delay => { now += delay; },
+    now: () => now,
+    maxChecks: 2,
+    intervalMs: 60_000,
+    maxStartupMs: 300_000,
+    hostStarting: () => true,
+  });
+  assert.equal(result.ready, false);
+  assert.equal(result.exited, undefined);
+  assert.equal(result.checks, 6);
+});
+
+test('a Host that exits while starting is reported at once', async () => {
+  let checks = 0;
+  const result = await ensureHostAvailable({
+    healthUrl: 'http://gian.test/health',
+    manageHost: true,
+    request: async () => { checks += 1; return { ok: false, json: async () => ({}) }; },
+    startHost: () => undefined,
+    sleep: async () => undefined,
+    maxChecks: 16,
+    hostStarting: () => false,
+    hostExited: () => checks >= 2,
+  });
+  assert.deepEqual(result, { ready: false, checks: 2, startAttempted: true, exited: true });
+});
+
+test('a development Desktop that never started the Host keeps its quick budget', async () => {
+  const result = await ensureHostAvailable({
+    healthUrl: 'http://gian.test/health',
+    manageHost: false,
+    request: healthRequest([false]),
+    sleep: async () => undefined,
+    maxChecks: 3,
+    hostStarting: () => true,
+  });
+  assert.deepEqual(result, { ready: false, checks: 3, startAttempted: false });
+});

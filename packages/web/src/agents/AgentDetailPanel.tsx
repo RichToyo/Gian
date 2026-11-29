@@ -97,6 +97,8 @@ export function AgentDetailPanel({
   onSetDefaults,
   onSetEnabled,
   onChangeHome,
+  onRecheckRuntime,
+  onCustomRuntimeFailed,
   onLogin,
   onDelete,
   onOpenProxy,
@@ -111,6 +113,11 @@ export function AgentDetailPanel({
   onSetEnabled: (enabled: boolean) => Promise<boolean>;
   /** Native HOME picker + patch, wired by the view. */
   onChangeHome?: () => Promise<void>;
+  /** Probe a custom CLI again (it changed on disk, or was put back). */
+  onRecheckRuntime?: () => Promise<boolean>;
+  /** A custom CLI failed to load its options: the Host may just have found
+   *  it changed on disk, so the view re-reads the Agent's status. */
+  onCustomRuntimeFailed?: () => void;
   onLogin?: () => void;
   onDelete: () => void;
   /** Present only when the Agent's pluginId has a Catalog entry. */
@@ -177,6 +184,7 @@ export function AgentDetailPanel({
         if (!alive || capabilityGeneration.current !== generation || agentIdRef.current !== requestedId) return;
         setCapabilities(null);
         setCapabilityNotice(capabilityNoticeFromError(error));
+        if (agent.runtime?.kind === 'custom') onCustomRuntimeFailed?.();
       })
       .finally(() => {
         if (!alive || capabilityGeneration.current !== generation || agentIdRef.current !== requestedId) return;
@@ -357,6 +365,17 @@ export function AgentDetailPanel({
               <p className="field-error" role="alert">
                 {agent.cli.readinessIssue?.message ?? agent.cli.error ?? t('agents.detail.customRuntimeInvalid')}
               </p>
+            )}
+            {agent.cli.state !== 'ready' && onRecheckRuntime && (
+              <button className="btn sm secondary" type="button" data-testid="agent-recheck-runtime"
+                      disabled={busy} onClick={() => {
+                        // A CLI trusted again can load its options again.
+                        void onRecheckRuntime().then(ok => { if (ok) setCapabilityAttempt(attempt => attempt + 1); });
+                      }}>
+                {agentRuns.some(run => run.name === 'agent.recheckRuntime')
+                  ? t('agents.detail.recheckingRuntime')
+                  : t('agents.detail.recheckRuntime')}
+              </button>
             )}
           </section>
         )}

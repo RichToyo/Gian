@@ -8,7 +8,7 @@ import { RemoteControllerClient, type RemoteConnectionHooks, type RemoteControll
 import { RemoteControllerHub, RemoteEnvironmentRemovedError, RemoteServerIdentityChangedError, localInteractionId,
   remoteHistoryEvent } from '../src/remote/controller-hub.js';
 import { localRemoteTurnId } from '../src/remote/execution-journal.js';
-import { remoteActionId, remoteInteractionResourceId } from '../src/remote/projection.js';
+import { remoteActionId, remoteInteractionResourceId, remoteStableUuid } from '../src/remote/projection.js';
 import { InboxService } from '../src/inbox/service.js';
 import { SessionInboxAdapter } from '../src/inbox/session-adapter.js';
 import { publishFreshSessionAttention } from '../src/session/attention.js';
@@ -360,6 +360,50 @@ async function deviceExecution(f: ReturnType<typeof setupRemoteHarness>, hub: Re
 function availability(hub: RemoteControllerHub, localId: string) {
   return (hub as unknown as { availability: Map<string, unknown> }).availability.get(localId);
 }
+
+test('the Host says whether its Agent can steer, and a steer from this Mac joins the running remote turn', async t => {
+  const f = setupRemoteHarness();
+  const hub = new RemoteControllerHub(f.db, { broadcast() {} } as unknown as WsBroadcaster, f.identity);
+  try {
+    const { environment, device, remote, localId } = await deviceExecution(f, hub);
+    const sends: Array<{ params: Record<string, unknown>; result: { delivery_state?: string } }> = [];
+    t.mock.method(hub, 'client', () => ({ environment, connected: true,
+      async connect() {},
+      supports(feature: string) { return feature === 'wire.device_execution_target'; },
+      async request(method: RemoteMethod, params: unknown, commandId?: string) {
+        const result = await f.runtime.commands.execute(device, command(method, params, commandId), {
+          wireFeatures: ['wire.device_execution_target'],
+        });
+        if (!result.ok) throw new RemoteProtocolError(result.error!.code as 'UNKNOWN_OUTCOME', result.error!.message);
+        if (method === 'session.send') {
+          sends.push({ params: params as Record<string, unknown>, result: result.data as { delivery_state?: string } });
+        }
+        return result.data;
+      },
+    }) as unknown as RemoteControllerClient);
+    const agentId = remoteStableUuid('agent', 'agent-claude-review');
+    const steerAction = async () => (await hub.agentCatalog(environment.id, agentId)).actions
+      ?.filter(action => action.id === 'turn.steer');
+
+    // The catalog carries the Agent's live steer support next to the
+    // Proxy's own actions.
+    assert.deepEqual(await steerAction(),
+      [{ id: 'turn.steer', supported: false, reason: 'This Agent cannot take messages during a turn' }]);
+    f.proxy.client.steerAdvertised = true;
+    assert.deepEqual(await steerAction(), [{ id: 'turn.steer', supported: true }]);
+
+    // While the remote turn runs, a steer goes into it: no new turn, no queue.
+    await hub.sync(localId);
+    await hub.handleMessage({ type: 'message:send', session_id: localId, text: 'Start the review' });
+    assert.equal(f.proxy.client.startTurnCalls.length, 1);
+    await hub.handleMessage({ type: 'message:steer', session_id: localId, text: 'Also check the tests' });
+    assert.equal(sends.at(-1)?.params['busy'], 'steer');
+    assert.equal(sends.at(-1)?.result.delivery_state, 'steered');
+    assert.match(JSON.stringify(f.proxy.client.steerCalls.at(-1)?.input), /Also check the tests/);
+    assert.equal(f.proxy.client.startTurnCalls.length, 1, 'steering never starts another turn');
+    assert.equal(f.sessions.getQueue(remote.id).length, 0, 'nothing waits in the Host queue');
+  } finally { hub.close(); teardownRemoteHarness(f); }
+});
 
 test('re-pairing the same device key re-attaches its sessions and never replays an uncertain send', async t => {
   const f = setupRemoteHarness();

@@ -10,7 +10,7 @@
     {
       "id": "auth-onboarding",
       "prefixes": ["FT-AUTH", "FT-ONB"],
-      "evidence": ["packages/host/test/auth.test.ts", "packages/host/test/onboarding-state.test.ts", "packages/host/test/onboarding-pure.test.ts", "packages/host/test/agent-instruction-targets.test.ts", "packages/desktop/test/github-auth.test.ts", "packages/web/test/app-auth.test.tsx", "packages/web/test/github-login-view.test.tsx", "packages/web/test/onboarding-view.test.tsx", "scripts/run-packaged-app-smoke.mjs"]
+      "evidence": ["packages/host/test/auth.test.ts", "packages/host/test/agent-instruction-targets.test.ts", "packages/desktop/test/github-auth.test.ts", "packages/web/test/app-auth.test.tsx", "packages/web/test/github-connect.test.tsx", "packages/web/test/getting-started.test.tsx", "scripts/run-packaged-app-smoke.mjs"]
     },
     {
       "id": "agent-runtime",
@@ -70,7 +70,7 @@
     {
       "id": "native-sessions",
       "prefixes": ["FT-NATIVE"],
-      "evidence": ["packages/host/test/native-*.test.ts", "packages/host/test/events-lifecycle.test.ts", "packages/host/test/locate-jsonl-pure.test.ts", "packages/host/test/parse-cc-line-pure.test.ts", "packages/web/test/native-sessions.test.tsx", "e2e/specs/10-native-sessions.spec.ts"]
+      "evidence": ["packages/host/test/events-lifecycle.test.ts", "packages/host/test/locate-jsonl-pure.test.ts", "packages/host/test/parse-cc-line-pure.test.ts"]
     },
     {
       "id": "settings-navigation-experience",

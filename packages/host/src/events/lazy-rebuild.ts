@@ -17,8 +17,8 @@ import { hasEventStorageV3 } from '../storage/event-storage-v3-schema.js';
  * Lazy rebuild of the events hot-cache from JSONL.
  *
  * If a session's `events` rows have been swept (cold session), we rebuild
- * them on demand from the on-disk native JSONL using the same parser the
- * adoption flow uses. This is called from the events list endpoint so the
+ * them on demand from the on-disk native JSONL using the native replay
+ * parser. This is called from the events list endpoint so the
  * user gets a fully populated transcript on first cold-session open.
  *
  * Idempotent: if events already exist for the session, this is a no-op.

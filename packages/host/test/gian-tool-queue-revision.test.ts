@@ -191,7 +191,6 @@ function setup(executor: 'claude' | 'codex' = 'claude') {
       return { agent, cliPath: null };
     },
     agentRuntimeProfile: async () => null,
-    agentsForKind: kind => kind === agent.proxy ? [agent] : [],
   };
   const sessions = new SessionManager(
     db,

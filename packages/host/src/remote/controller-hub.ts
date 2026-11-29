@@ -14,7 +14,7 @@ import type {
   ApprovalResolvedData, ChatDisplay, ClientToServerMessage, CommandExecutionData, EventEnvelope, NoticeData, Session, RemoteSettingsSnapshot,
   RemoteEnvironmentStatus,
 } from '@gian/shared';
-import type { ComposerDocument, InputItem, MessageContextItem } from '@gian/shared';
+import type { ApprovalCategory, ComposerDocument, InputItem, MessageContextItem } from '@gian/shared';
 import { createHash } from 'node:crypto';
 import { basename, join } from 'node:path';
 import { resolveDataDir } from '../storage/paths.js';
@@ -941,8 +941,7 @@ export class RemoteControllerHub {
         turnNumber: turn, origin: 'live', source: 'native', writer: 'host', method: 'interaction.requested',
         raw: { interactionId: localInteractionId(localId, interaction.id) },
         displayType: isRemoteQuestion(interaction) ? 'interaction.question' : 'interaction.approval',
-        // Without a subject the Host's title is only its category name.
-        displayData: { title: p.subject ? p.title : p.description, description: p.description,
+        displayData: { title: remoteInboxTitle(interaction), description: p.description,
           ...(p.subject ? { subject: p.subject } : {}), category: remoteInteractionCategory(interaction) },
         userPending: true, userSource: false });
       changed = true;
@@ -1077,11 +1076,14 @@ export class RemoteControllerHub {
         await this.command(localId, 'queue.update', { queue_id: msg.queue_id, text: msg.text, expected_queue_revision: snapshot.session.queue.revision }); return true;
       case 'approval:resolve': {
         const interaction = snapshot.interactions.find(item => localInteractionId(localId, item.id) === msg.approval_id);
-        // The card sends the Host's exact action. A plain decision (the Inbox
-        // plan actions) maps only to the Host's own action for that decision,
-        // never to an Agent option it would have to guess.
-        const actionId = msg.native_option_id ?? (interaction && msg.decision ? remoteActionId(interaction.id, msg.decision) : undefined);
-        if (!interaction || !actionId || !interaction.presentation.actions.some(item => item.id === actionId)) throw new Error('remote interaction changed');
+        // The card sends the Host's exact action. A plain decision (Inbox
+        // approve/reject) maps to the Host's own action for that decision, or
+        // to the one Agent option the Host marked with that intent; it never
+        // guesses among Agent options.
+        if (!interaction) throw new Error('remote interaction changed');
+        const actionId = msg.native_option_id ?? (msg.decision ? remoteDecisionAction(interaction, msg.decision) : undefined);
+        if (!actionId) throw new Error('remote interaction needs its card');
+        if (!interaction.presentation.actions.some(item => item.id === actionId)) throw new Error('remote interaction changed');
         // Marked first: the sync that follows the answer may already close its Inbox row.
         this.answered.add(interaction.id);
         try {
@@ -1457,7 +1459,7 @@ export class RemoteControllerHub {
     const turns = [...new Set(stored.map(item => item.turn))].filter(turn => before === null || turn < before).sort((a, b) => b - a);
     const selected = turns.slice(0, Math.max(1, Math.min(10, count)));
     const selectedSet = new Set(selected);
-    const events = compactHistoryEnvelopes(stored.filter(item => selectedSet.has(item.turn)));
+    const events = dropRepeatedHistoryEvents(compactHistoryEnvelopes(stored.filter(item => selectedSet.has(item.turn))));
     if (before === null) {
       const snapshot = this.replicas.snapshot(localId);
       for (const interaction of snapshot?.interactions ?? []) {
@@ -1608,10 +1610,40 @@ function remoteInteractionEvent(localId: string, interaction: RemoteInteraction,
         ...(question ? { interactionKind: 'question' } : {}),
         actions: p.actions.map(action => ({ id: action.id, label: remoteActionLabel(interaction, action),
           style: action.tone === 'danger' ? 'danger' : 'secondary' })),
-        inputs: p.inputs?.map(input => ({ id: input.id, type: input.type, label: input.label, required: false,
+        inputs: p.inputs?.map(input => ({ id: input.id, type: input.type, label: input.label,
+          // Hosts without wire.interaction_detail_v1 send no `required`; the
+          // Host still validates, so the card does not block on it.
+          required: input.required === true,
+          ...(input.placeholder ? { placeholder: input.placeholder } : {}),
+          ...(input.description ? { description: input.description } : {}),
           choices: input.options?.map(option => ({ value: option.value, displayName: option.label })) })),
+        ...(p.actions.some(action => action.values_optional)
+          ? { cancelInputOptionalActions: p.actions.filter(action => action.values_optional).map(action => action.id) }
+          : {}),
       },
     } };
+}
+
+/** Hosts before wire.interaction_detail_v1 titled a card without a subject
+ *  with its bare category name; the description reads better there. */
+const REMOTE_CATEGORY_TITLES: ReadonlySet<string> = new Set<ApprovalCategory>([
+  'command', 'network', 'file_write_outside_ws', 'browser_capture', 'exit_plan_mode', 'question', 'other',
+]);
+
+export function remoteInboxTitle(interaction: RemoteInteraction): string {
+  const p = interaction.presentation;
+  return p.subject || !REMOTE_CATEGORY_TITLES.has(p.title) ? p.title : p.description;
+}
+
+/** The action for a plain approve/reject: the Host's own decision action, or
+ *  the single Agent option the Host marked with that intent. */
+export function remoteDecisionAction(interaction: RemoteInteraction, decision: string): string | undefined {
+  const own = remoteActionId(interaction.id, decision);
+  if (interaction.presentation.actions.some(action => action.id === own)) return own;
+  const intent = decision === 'allow_once' ? 'approve' : decision === 'decline' ? 'reject' : null;
+  if (!intent) return undefined;
+  const matches = interaction.presentation.actions.filter(action => action.intent === intent);
+  return matches.length === 1 ? matches[0]!.id : undefined;
 }
 
 /** Questions from current Agents arrive as native choices that carry inputs. */
@@ -1697,6 +1729,25 @@ function remoteActivityNotice(item: Exclude<RemoteTranscriptItem,
     case 'notice':
       return { severity: item.severity, code: '', title: 'Notice', message: item.code };
   }
+}
+
+/** Mirrored history can hold many identical copies of one item: a Host before
+ *  0.6.17 exported every rebuilt provider replay again (37 copies of one turn
+ *  in the wild). A user message and a turn end are never updated, so a copy
+ *  that differs only in time is dropped. Activity rows are left alone: without
+ *  detail, a command's real updates arrive as identical rows, and a reload
+ *  must show what the live view showed. Streamed text is already folded by
+ *  compactHistoryEnvelopes. */
+export function dropRepeatedHistoryEvents(events: EventEnvelope[]): EventEnvelope[] {
+  const seen = new Set<string>();
+  return events.filter(event => {
+    if (event.event !== 'user_message' && event.display?.type !== 'state.turn-completed') return true;
+    const { ts: _ts, ...content } = event;
+    const key = JSON.stringify(content);
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
 }
 
 export function remoteHistoryEvent(localId: string, entry: ExecutionHistoryEntry): EventEnvelope {

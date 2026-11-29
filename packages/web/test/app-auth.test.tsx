@@ -65,7 +65,8 @@ describe('useAppAuth', () => {
     expect(result.current.identity).toBeNull();
   });
 
-  it('uses the encrypted desktop GitHub identity instead of host password auth', async () => {
+  it('opens the desktop through its Host and shows a connected GitHub profile', async () => {
+    mockedWhoAmI.mockResolvedValue({ user: 'dev' });
     window.gianDesktop = {
       githubAuth: {
         getState: vi.fn().mockResolvedValue({
@@ -89,6 +90,52 @@ describe('useAppAuth', () => {
 
     await waitFor(() => expect(result.current.status).toBe('authenticated'));
     expect(result.current.identity?.provider).toBe('github');
-    expect(mockedWhoAmI).not.toHaveBeenCalled();
+    expect(mockedWhoAmI).toHaveBeenCalled();
+  });
+
+  it('opens a production desktop without GitHub: GitHub is optional', async () => {
+    mockedWhoAmI.mockResolvedValue({ user: 'dev' });
+    window.gianDesktop = {
+      githubAuth: {
+        getState: vi.fn().mockResolvedValue({ status: 'signed_out' }),
+        start: vi.fn(), finish: vi.fn(), cancel: vi.fn(), signOut: vi.fn(),
+      },
+    };
+
+    const { result } = renderHook(() => useAppAuth(vi.fn()));
+
+    await waitFor(() => expect(result.current.status).toBe('authenticated'));
+    expect(result.current.identity).toEqual({ provider: 'host', username: 'dev' });
+  });
+
+  it('keeps the desktop open when GitHub is disconnected', async () => {
+    mockedWhoAmI.mockResolvedValue({ user: 'dev' });
+    const signOut = vi.fn().mockResolvedValue(undefined);
+    window.gianDesktop = {
+      githubAuth: {
+        getState: vi.fn().mockResolvedValue({
+          status: 'signed_in',
+          user: { id: 1, login: 'octocat', name: 'Octo', avatarUrl: 'https://example.invalid/a.png', profileUrl: 'https://github.com/octocat' },
+        }),
+        start: vi.fn(), finish: vi.fn(), cancel: vi.fn(), signOut,
+      },
+    };
+    const { dispatcher } = createOperationHarness();
+    const { result } = renderHook(() => useAppAuth(dispatcher.dispatch));
+    await waitFor(() => expect(result.current.identity?.provider).toBe('github'));
+
+    act(() => result.current.signOut());
+
+    await waitFor(() => expect(result.current.identity).toEqual({ provider: 'host', username: 'dev' }));
+    expect(result.current.status).toBe('authenticated');
+    expect(signOut).toHaveBeenCalledOnce();
+  });
+
+  it('opens GianDev (no GitHub bridge) straight to the app', async () => {
+    mockedWhoAmI.mockResolvedValue({ user: 'dev' });
+    window.gianDesktop = { appVariant: 'development' } as NonNullable<Window['gianDesktop']>;
+    const { result } = renderHook(() => useAppAuth(vi.fn()));
+    await waitFor(() => expect(result.current.status).toBe('authenticated'));
+    expect(result.current.identity).toEqual({ provider: 'host', username: 'dev' });
   });
 });

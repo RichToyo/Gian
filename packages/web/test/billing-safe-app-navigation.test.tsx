@@ -52,6 +52,8 @@ function json(body: unknown, status = 200): Response {
 describe('BILLING-001: read-only App navigation', () => {
   beforeEach(() => {
     localStorage.clear();
+    // Navigation coverage, not the main-page guide (getting-started.test.tsx).
+    localStorage.setItem('gian.gettingStarted.hidden', '1');
   });
 
   it('opens Settings and a Claude Composer without dispatching a paid turn', async () => {
@@ -129,11 +131,9 @@ describe('BILLING-001: read-only App navigation', () => {
 
     await user.click(screen.getByTestId('dock-settings'));
     expect(await screen.findByTestId('settings-body')).toBeInTheDocument();
-    await user.click(screen.getByRole('button', { name: 'AI Agents' }));
-    // WP4: Settings keeps only a link-out; the management surface is the
-    // top-level Agents page (read-only GET loads: agents + proxy catalog).
-    expect(await screen.findByText(/moved to the Agents page/)).toBeInTheDocument();
-    await user.click(screen.getByTestId('settings-open-agents-page'));
+    // Settings links out to the top-level Agents page from its side list
+    // (read-only GET loads: agents + proxy catalog).
+    await user.click(screen.getAllByTestId('settings-open-agents-page')[0]!);
     expect(await screen.findByText(/My Agents · 1/)).toBeInTheDocument();
     // The saved Agent card renders its name and its bound Proxy's name.
     expect((await screen.findAllByText('Claude Code')).length).toBeGreaterThan(0);

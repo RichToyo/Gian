@@ -12,9 +12,6 @@
  *   (`wireSettingsSink`, wired by App); the overlay absorbs on result
  *   arrival. An explicit failure rolls the overlay back (the prior value is
  *   restored) and toasts — a visible save failure, never a silent wait.
- * - `settings.resetOnboarding` (PENDING, REST `resetOnboarding`): the
- *   account-section "reconfigure" action. `reconcile` preserves the
- *   pre-migration completion behavior: `window.location.reload()`.
  *
  * Rendering merges `canonical + overlays` via `applySettingsOverlays` (hook
  * `useStoreSettingsWithOverlays` in use-operations.ts); App feeds the merged
@@ -23,15 +20,13 @@
  */
 import type { SystemConfig } from '@gian/shared';
 
-import { resetOnboarding, saveSettings } from '../api.js';
+import { saveSettings } from '../api.js';
 import { toast } from '../feedback.js';
 import { registry } from './registry.js';
 import type { OperationDefinition, OptimisticOverlay } from './types.js';
 
 /** Entity key of the single system-config entity. */
 export const SETTINGS_ENTITY_KEY = 'settings:system';
-/** Distinct key for the onboarding reset — never collides with a save. */
-export const SETTINGS_ONBOARDING_ENTITY_KEY = 'settings:onboarding';
 
 /** REST round-trips are normally well under this; expiry marks the outcome
  *  unknown (never failed) per proposal §4.3. */
@@ -70,21 +65,7 @@ const settingsSave: OperationDefinition<{ patch: Partial<SystemConfig> }, System
   timeoutMs: REST_TIMEOUT_MS,
 };
 
-const settingsResetOnboarding: OperationDefinition<Record<string, never>> = {
-  policy: 'pending',
-  entityKey: () => SETTINGS_ONBOARDING_ENTITY_KEY,
-  execute: async () => {
-    await resetOnboarding();
-  },
-  // Pre-migration completion behavior: a full reload re-enters the app
-  // through the onboarding gate.
-  reconcile: () => { window.location.reload(); },
-  rollback: error => toast({ kind: 'error', message: error.message }),
-  timeoutMs: REST_TIMEOUT_MS,
-};
-
 registry.register('settings.save', settingsSave);
-registry.register('settings.resetOnboarding', settingsResetOnboarding);
 
 /**
  * Render merge (proposal §4.3): `canonical + overlays`, the overlay always

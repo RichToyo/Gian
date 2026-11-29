@@ -1,6 +1,6 @@
 /**
- * Phase 3b Settings/Agent/Git/Native/Files/Terminal operations on the real
- * product definitions (`src/operations/{settings,agents,git,native,files,
+ * Phase 3b Settings/Agent/Git/Files/Terminal operations on the real
+ * product definitions (`src/operations/{settings,agents,git,files,
  *terminal}.ts`), proving the proposal §8 contract per migrated class:
  *
  * - settings.save: optimistic overlay committed BEFORE the REST promise
@@ -9,13 +9,12 @@
  * - agent install: pending busy → confirmed with the entity as run.result;
  * - git stage/unstage/fetch: pending lifecycle; stage/unstage failures toast
  *   (no inline surface), fetch failures do not (the pane renders inline);
- * - native adopt/delete: pending lifecycle, adopted session as run.result;
  * - files.openExternal: launch failure surfaced via toast;
  * - term.spawn/term.close: pending lifecycle over a fake WS transport with
  *   request_id correlation and the duplicate pending guard.
  */
 import { waitFor } from '@testing-library/react';
-import type { Session, SystemConfig } from '@gian/shared';
+import type { SystemConfig } from '@gian/shared';
 import { DEFAULT_TERMINAL_PREFERENCES } from '@gian/shared';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as api from '../src/api.js';
@@ -37,8 +36,6 @@ vi.mock('../src/api.js', async () => {
     fetchRemotes: vi.fn(),
     stageFile: vi.fn(),
     unstageFile: vi.fn(),
-    adoptNativeSession: vi.fn(),
-    deleteNativeSession: vi.fn(),
     openFileWith: vi.fn(),
     openAbsoluteFile: vi.fn(),
   };
@@ -67,10 +64,6 @@ function agentStatus(id: string) {
     proxy: { state: 'ready', path: `/proxy/${id}`, version: '0.1.0', source: 'github-release', defaults: { model: '', thinking: '', mode: '' } },
     officialInstallUrl: 'https://example.invalid',
   } as Awaited<ReturnType<typeof api.loadAgents>>[number];
-}
-
-function adoptedSession(id: string): Session {
-  return { id, name: 'adopted' } as unknown as Session;
 }
 
 /** Deferred promise handle for controlling settle timing in a test. */
@@ -220,24 +213,6 @@ describe('Phase 3b settings/files operations', () => {
     await waitFor(() => expect(store.getRun(failed.id)?.phase).toBe('failed'));
     expect(store.getRun(failed.id)?.error).toBe('remote unreachable');
     expect(getSnapshot().toasts).toHaveLength(0);
-  });
-
-  it('native.adopt resolves the adopted session; native.delete failure is surfaced on the run', async () => {
-    vi.mocked(api.adoptNativeSession).mockResolvedValue({ session: adoptedSession('s1') });
-    const adopt = dispatcher.dispatch('native.adopt', {
-      workspaceId: 'w1',
-      executor: 'claude',
-      nativeId: 'n1',
-      request: { executor: 'claude', native_session_id: 'n1', approval_mode: 'ask' },
-    });
-    expect(adopt.phase).toBe('pending');
-    await waitFor(() => expect(store.getRun(adopt.id)?.phase).toBe('confirmed'));
-    expect((store.getRun(adopt.id)?.result as Session).id).toBe('s1');
-
-    vi.mocked(api.deleteNativeSession).mockResolvedValue({ ok: false, error: 'Delete failed' });
-    const del = dispatcher.dispatch('native.delete', { workspaceId: 'w1', executor: 'claude', nativeId: 'n1' });
-    await waitFor(() => expect(store.getRun(del.id)?.phase).toBe('failed'));
-    expect(store.getRun(del.id)?.error).toBe('Delete failed');
   });
 
   it('files.openExternal confirms on success and toasts the host error on a launch failure', async () => {

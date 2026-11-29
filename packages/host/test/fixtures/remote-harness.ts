@@ -211,7 +211,6 @@ export function setupRemoteHarness(options?: { translationModel?: TranslateModel
       return { agent: HARNESS_AGENT, cliPath: null };
     },
     agentRuntimeProfile: async () => null,
-    agentsForKind: executor => executor === HARNESS_AGENT.proxy ? [HARNESS_AGENT] : [],
   };
   const sessions = new SessionManager(
     db,

@@ -22,7 +22,7 @@
  * whole-list order overlay, see operations/workspace.ts). Phase 3b adds the
  * SystemConfig render merge (`useStoreSettingsWithOverlays`) and
  * `waitForRunSettle` for views that sequence operations promise-style
- * (Settings agent flows, onboarding's save-then-complete chain).
+ * (Settings agent flows, the getting-started guide's add-then-install chain).
  */
 import {
   createContext,
@@ -381,7 +381,7 @@ export function useSettingsWithOverlays(config: SystemConfig | null): SystemConf
 /**
  * Promise-style settle wait (Phase 3b): resolves with the run once it leaves
  * its in-flight phase (`confirmed` / `failed` / `timed-out`). For views that
- * sequence operations (`onboarding.saveProjectRoot` → `onboarding.complete`)
+ * sequence operations (`agent.create` → `catalog.installRuntime`)
  * or need the settled result/phase in a promise contract (the Settings agent
  * flows' success boolean). UI busy states should derive from
  * `useOperationRun`/`usePendingOperations` instead — this helper is for

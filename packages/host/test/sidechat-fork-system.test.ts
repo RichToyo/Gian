@@ -231,7 +231,7 @@ test('Fake Proxy subprocess covers head/atTurn Fork, restart recovery, and rejec
   assert.ok(recovered.status === 'open' || recovered.status === 'unavailable');
 });
 
-test('Fake Proxy can withhold Provider deletion and keep Side Chat out of native list', async (t) => {
+test('Fake Proxy can withhold Provider deletion of a closed Side Chat', async (t) => {
   const dir = await mkdtemp(join(tmpdir(), 'gian-sidechat-del-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const db = openDatabase(dir);
@@ -263,6 +263,4 @@ test('Fake Proxy can withhold Provider deletion and keep Side Chat out of native
   const sidechat = await sessions.createSidechat(parent.id, 'sc_keep');
   const closed = await sessions.closeSidechat(sidechat.id);
   assert.equal(closed.providerDataDeleted, false);
-  const natives = await sessions.listPluginNativeSessions('claude', '/tmp/sidechat-sys');
-  assert.ok(natives === null || natives.every((item) => item.id !== sidechat.id));
 });

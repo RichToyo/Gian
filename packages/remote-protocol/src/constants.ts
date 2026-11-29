@@ -34,6 +34,13 @@ export const WIRE_FEATURES = [
    *  execution.sync history items. Advertised only by desktop controllers,
    *  never by the legacy/default client hello helpers Remote Web uses. */
   'wire.execution_detail_v1',
+  /** Explicitly opted-in interaction detail in execution.sync: inputs carry
+   *  required/placeholder/description, actions carry `values_optional`
+   *  (Cancel-like actions that need no input values) and an approve/reject
+   *  `intent`, and history answers may hold booleans. Advertised only by
+   *  desktop controllers, never by the legacy/default client hello helpers
+   *  Remote Web uses; older peers parse every frame closed. */
+  'wire.interaction_detail_v1',
 ] as const;
 
 export const REMOTE_METHODS = [
@@ -136,6 +143,13 @@ export const FRAME_CLASSES = ['control', 'content'] as const;
 export const CROCKFORD_ALPHABET = '0123456789ABCDEFGHJKMNPQRSTVWXYZ' as const;
 
 export const MAX_RELAY_FRAME_BYTES = 512 * 1024;
+/** Room a relay frame needs beside its ciphertext (ids, sequences, times). */
+export const RELAY_FRAME_ENVELOPE_RESERVE_BYTES = 2 * 1024;
+/** Largest inner plaintext whose sealed frame still fits MAX_RELAY_FRAME_BYTES:
+ *  AES-GCM adds a 16-byte tag and base64url grows the ciphertext by a third.
+ *  Senders check it before sealing, because a sealed frame that is never sent
+ *  leaves a transport sequence gap that closes the session. */
+export const MAX_RELAY_PLAINTEXT_BYTES = Math.floor((MAX_RELAY_FRAME_BYTES - RELAY_FRAME_ENVELOPE_RESERVE_BYTES) * 3 / 4) - 16;
 export const MAX_CONTENT_CHUNK_PLAINTEXT_BYTES = 256 * 1024;
 export const MAX_ATTACHMENT_BYTES = 20 * 1024 * 1024;
 export const MAX_FILE_PREVIEW_BYTES = 1 * 1024 * 1024;

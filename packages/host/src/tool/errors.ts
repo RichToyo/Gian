@@ -98,6 +98,8 @@ export function toolError(error: unknown): GianToolError {
       ? 'CAPABILITY_NOT_SUPPORTED'
       : code === 'AGENT_DELETED' || /Agent was deleted/i.test(message)
         ? 'AGENT_DELETED'
+        : /CLI changed on disk since it was last checked/.test(message)
+          ? 'AGENT_NOT_READY'
         : code === 'INVALID_APPROVAL_OPTION'
           ? 'INVALID_INTERACTION_RESPONSE'
           : /TASK_HAS_ACTIVE_SUBTASKS/.test(message)

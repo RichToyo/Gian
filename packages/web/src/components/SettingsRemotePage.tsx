@@ -61,6 +61,17 @@ function SettingsRemoteLoaded({ controller }: { controller: RemoteSettingsContro
   const enrolled = enrollment.kind === 'connected' || enrollment.kind === 'disconnected'
     || enrollment.kind === 'disconnecting';
   const online = enrollment.kind === 'connected' && enrollment.link === 'online';
+  // A finished pairing (paired, expired, rejected) is news only to whoever
+  // started it here; otherwise the Host's last outcome reopened the dialog
+  // every time Settings opened. A live code or a claim still shows.
+  const [pairingStartedHere, setPairingStartedHere] = useState(false);
+  const startPairing = () => {
+    setPairingStartedHere(true);
+    void controller.startPairing();
+  };
+  const pairingFinished = state.pairing.kind === 'expired' || state.pairing.kind === 'rejected'
+    || state.pairing.kind === 'consumed';
+  const showPairing = state.pairing.kind !== 'idle' && (!pairingFinished || pairingStartedHere);
 
   return (
     <>
@@ -92,7 +103,7 @@ function SettingsRemoteLoaded({ controller }: { controller: RemoteSettingsContro
               className="btn sm primary"
               disabled={!online}
               title={online ? undefined : t('settings.remote.pair.requiresConnection')}
-              onClick={() => void controller.startPairing()}
+              onClick={startPairing}
             >
               {t('settings.remote.devices.add')}
             </button>
@@ -104,8 +115,8 @@ function SettingsRemoteLoaded({ controller }: { controller: RemoteSettingsContro
         <EnvironmentsBlock state={state} />
       </div>
       </fieldset>
-      {state.pairing.kind !== 'idle' && (
-        <PairingDialog controller={controller} state={state} />
+      {showPairing && (
+        <PairingDialog controller={controller} state={state} onRestart={startPairing} />
       )}
       {state.pairing.kind === 'claimed' && (
         <PairingClaimDialog controller={controller} pairing={{ ...state.pairing, decision: state.busy ? 'pending' : state.pairing.decision }} />
@@ -569,9 +580,11 @@ function DeviceRow({
 function PairingDialog({
   controller,
   state,
+  onRestart,
 }: {
   controller: RemoteSettingsController;
   state: RemoteSettingsState;
+  onRestart: () => void;
 }) {
   const t = useT();
   const pairing = state.pairing;
@@ -595,7 +608,7 @@ function PairingDialog({
             <button type="button" className="btn sm ghost" onClick={close}>
               {t('settings.remote.pair.cancel')}
             </button>
-            <button type="button" className="btn sm primary" onClick={() => void controller.startPairing()}>
+            <button type="button" className="btn sm primary" onClick={onRestart}>
               {t('settings.remote.pair.new')}
             </button>
           </div>

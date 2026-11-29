@@ -1423,7 +1423,7 @@ export class AgentManager {
         } catch (currentError) {
           if ((currentError as NodeJS.ErrnoException).code === 'ENOENT') {
             // A fresh profile has no managed Proxy yet. The Host still needs
-            // to reach onboarding, where installation is offered; this
+            // to list the Agent so the app can offer installation; this
             // nominal path is not spawned until the Agent becomes ready.
             return { entryPath: this.proxyEntry(id) };
           }
@@ -1483,7 +1483,7 @@ export class AgentManager {
   }
 
   /** Kind-level statuses for the PRODUCT catalog (no Grok). Used by draft
-   *  Agents and onboarding; saved-Agent statuses go through agentStatus(). */
+   *  Agents and the getting-started guide; saved-Agent statuses go through agentStatus(). */
   async list(refresh = false): Promise<AgentInstallStatus[]> {
     return Promise.all(PRODUCT_EXECUTORS.map(id => this.status(id, refresh)));
   }
@@ -2459,6 +2459,37 @@ export class AgentManager {
   /** Live Runtime/Proxy status for one saved Agent. Production projects only
    * the active certified generation; GianDev keeps the legacy path probe for
    * compatibility fixtures. */
+  /** A launch found this Agent's CLI content differs from its last trusted
+   *  probe: a custom or probed CLI can change on disk without any Agent edit.
+   *  Mark it now, as the Runtime guardian would on its next pass, so the Agent
+   *  shows "content changed, check again" instead of a stale ready state that
+   *  fails every launch. */
+  async markRuntimeChanged(id: string, selectedPath: string | null): Promise<void> {
+    const agent = this.getAgent(id);
+    const trusted = await this.trustedLaunch(agent.pluginId);
+    if (trusted && selectedPath) {
+      this.options.readinessCache?.invalidate(agent.pluginId, trusted.pluginVersion, selectedPath);
+    }
+    if (selectedPath) this.options.runtimeResolver?.invalidate(agent.pluginId, selectedPath);
+    this.invalidateAgentStatus(id);
+  }
+
+  /** Agents › Check again: probe this Agent's custom CLI with its own HOME.
+   *  After the CLI changed on disk, only this explicit check trusts it again
+   *  (a refresh or restart of the status view never does it silently). */
+  async recheckCustomRuntime(id: string): Promise<UserAgentStatus> {
+    const agent = this.getAgent(id);
+    if (agent.runtime?.kind !== 'custom') {
+      throw Object.assign(new Error('Only an Agent with a custom CLI can be checked again.'), { code: 'INVALID_ARGUMENT' });
+    }
+    try {
+      await this.probeAgentRuntimePath(agent.pluginId, agent.runtime.path, { configHome: agent.home?.path ?? null });
+    } finally {
+      this.invalidateAgentStatus(id);
+    }
+    return this.agentStatus(id);
+  }
+
   async agentStatus(id: string, refresh = false): Promise<UserAgentStatus> {
     const agent = this.getAgent(id);
     if (refresh) this.invalidateAgentStatus(id);

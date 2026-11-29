@@ -23,7 +23,8 @@ test('capture authors English RichToyo release notes without rewriting historica
   assert.match(proxyReleaseNotes.zcode.text, /without altering original upstream source or notices/);
   assert.match(proxyReleaseNotes.codex.text, /0\.169\.1 to official 0\.171\.0/);
   assert.match(proxyReleaseNotes.dsh.text, /0\.2\.2-rc\.3 to 0\.2\.2-rc\.5/);
-  assert.match(proxyReleaseNotes.kimi.text, /2\.6\.3 to 2\.7\.2/);
+  assert.match(proxyReleaseNotes.kimi.text, /Kimi Code 2\.7\.2/);
+  assert.match(proxyReleaseNotes.kimi.text, /quarantining the turn/);
   assert.match(proxyReleaseNotes.grok.text, /1\.0\.89 to 1\.0\.92/);
   assert.match(proxyReleaseNotes.zcode.text, /CLI 0\.17\.1/);
   assert.match(proxyReleaseNotes.antigravity.text, /agy 1\.5\.14 to the official Antigravity CLI 1\.5\.16/);

@@ -4,6 +4,7 @@ import {
   CONTENT_WINDOW_CHUNKS,
   MAX_ATTACHMENT_BYTES,
   MAX_CONCURRENT_TRANSFERS_PER_DEVICE,
+  MAX_RELAY_PLAINTEXT_BYTES,
   MAX_STRING_CHARS,
   RemoteProtocolError,
   acceptRemoteHello,
@@ -214,11 +215,12 @@ export class RemoteConnector {
   }
 
   async sendControl(message: object): Promise<void> {
+    const plaintext = relayPlaintext(message);
     await this.enqueueOutbound(async () => {
       if (this.closed) return;
       await this.checkAuthorization();
       assertFrameClassMatchesInner('control', (message as { type?: string }).type);
-      const sealed = await this.crypto.seal(new TextEncoder().encode(JSON.stringify(message)));
+      const sealed = await this.crypto.seal(plaintext);
       const frame: RelayFrame = {
         protocol: 'gian.relay/1',
         frame_id: generateCanonicalId(),
@@ -373,12 +375,27 @@ export class RemoteConnector {
             if (this.closed) return;
             await this.checkAuthorization();
             const result = await this.onCommand(this.device, command, hooks);
-            await this.sendControl({
-              type: 'command.result',
-              command_id: command.command_id,
-              attempt_id: command.attempt_id,
-              ...(result as object),
-            });
+            try {
+              await this.sendControl({
+                type: 'command.result',
+                command_id: command.command_id,
+                attempt_id: command.attempt_id,
+                ...(result as object),
+              });
+            } catch (error) {
+              if (!(error instanceof RemoteProtocolError) || error.code !== 'FRAME_TOO_LARGE') throw error;
+              // Only this command fails: the relay would otherwise drop the
+              // whole Host connection, for every device, on every retry.
+              console.warn(`[remote] ${command.method} result is larger than one relay frame; answered FRAME_TOO_LARGE`);
+              await this.sendControl({
+                type: 'command.result',
+                command_id: command.command_id,
+                attempt_id: command.attempt_id,
+                ok: false,
+                error: { code: 'FRAME_TOO_LARGE', message: 'The result is too large for one relay frame.' },
+              });
+              return;
+            }
             await hooks.onResultSent?.();
           } catch (error) {
             await this.sendTransferFailure(transferId, error);
@@ -637,6 +654,7 @@ export class RemoteConnector {
   }
 
   private async sendContentMessage(message: object): Promise<void> {
+    const plaintext = relayPlaintext(message);
     await this.checkAuthorization();
     assertFrameClassMatchesInner('content', (message as { type?: string }).type);
     assertInnerContentPlaintext(message);
@@ -644,7 +662,7 @@ export class RemoteConnector {
     await this.enqueueOutbound(async () => {
       if (this.closed) return;
       await this.checkAuthorization();
-      const sealed = await this.crypto.seal(new TextEncoder().encode(JSON.stringify(message)));
+      const sealed = await this.crypto.seal(plaintext);
       const frame: RelayFrame = {
         protocol: 'gian.relay/1',
         frame_id: generateCanonicalId(),
@@ -750,4 +768,18 @@ function isOtherSessionTranscript(message: object, subscribedSessionId: string):
   return payload.type === 'event'
     && payload.event?.kind === 'transcript.item'
     && payload.event.session_id !== subscribedSessionId;
+}
+
+/** One inner message's UTF-8 plaintext, refused before sealing when its frame
+ *  would exceed MAX_RELAY_FRAME_BYTES. The relay closes the whole Host
+ *  connection on an oversized frame, and a sealed frame that is never sent
+ *  leaves a transport sequence gap; refusing here fails only this message. */
+function relayPlaintext(message: object): Uint8Array {
+  const plaintext = new TextEncoder().encode(JSON.stringify(message));
+  if (plaintext.byteLength > MAX_RELAY_PLAINTEXT_BYTES) {
+    const type = (message as { type?: unknown }).type;
+    throw new RemoteProtocolError('FRAME_TOO_LARGE',
+      `${typeof type === 'string' ? type : 'message'} is too large for one relay frame (${plaintext.byteLength} bytes)`);
+  }
+  return plaintext;
 }

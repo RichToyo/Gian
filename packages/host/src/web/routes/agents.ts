@@ -778,6 +778,17 @@ export function registerAgentRoutes(
     }
   });
 
+  app.post('/api/agents/:id/check-runtime', async c => {
+    const id = c.req.param('id');
+    if (executor(id)) return c.json({ error: 'unsupported agent' }, 404);
+    try {
+      const status = await options.agents.recheckCustomRuntime(id);
+      return c.json({ agent: publicAgentStatus(status, managesRuntimePaths(options.agents)) });
+    } catch (error) {
+      return c.json(errorResponse(error), agentErrorStatus(error));
+    }
+  });
+
   app.delete('/api/agents/:id', async c => {
     const id = c.req.param('id');
     if (executor(id)) return c.json({ error: 'unsupported agent' }, 404);

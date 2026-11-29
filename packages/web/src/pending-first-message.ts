@@ -24,9 +24,9 @@ export type PendingFirstMessageValue = string | PendingFirstMessage | null;
 export function pendingFirstMessageForCreatedSession(
   value: PendingFirstMessageValue,
   session: Session,
-  origin?: 'interactive-create' | 'native-adopt' | 'task-create' | 'session-fork' | 'tool-create',
+  origin?: 'interactive-create' | 'task-create' | 'session-fork' | 'tool-create',
 ): PendingFirstMessage | null {
-  if (!value || origin === 'native-adopt' || origin === 'session-fork' || origin === 'tool-create') return null;
+  if (!value || origin === 'session-fork' || origin === 'tool-create') return null;
   if (typeof value === 'string') {
     if (session.remote_execution) return null;
     const scope = session.task_id

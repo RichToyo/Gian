@@ -38,6 +38,14 @@ contextBridge.exposeInMainWorld(
     appVersion,
     platform: process.platform,
     retryConnection: () => ipcRenderer.invoke('desktop:retry-connection'),
+    // The local starting page listens while the Host is not listening yet.
+    startup: Object.freeze({
+      onStatus: (listener: (status: unknown) => void) => {
+        const handler = (_event: Electron.IpcRendererEvent, status: unknown) => listener(status);
+        ipcRenderer.on('desktop:startup-status', handler);
+        return () => ipcRenderer.removeListener('desktop:startup-status', handler);
+      },
+    }),
     openLogs: () => ipcRenderer.invoke('desktop:open-logs'),
     restartApp: () => ipcRenderer.invoke('desktop:restart-app'),
     setDockIcon: (dataUrl: string) => ipcRenderer.invoke('desktop:set-dock-icon', dataUrl),
@@ -242,12 +250,18 @@ contextBridge.exposeInMainWorld(
         return () => ipcRenderer.removeListener('desktop:remote-transport:socket', handler);
       },
     }),
-    githubAuth: Object.freeze({
-      getState: () => ipcRenderer.invoke('desktop:github-auth:get-state'),
-      start: () => ipcRenderer.invoke('desktop:github-auth:start'),
-      finish: () => ipcRenderer.invoke('desktop:github-auth:finish'),
-      cancel: () => ipcRenderer.invoke('desktop:github-auth:cancel'),
-      signOut: () => ipcRenderer.invoke('desktop:github-auth:sign-out'),
-    }),
+    // GitHub sign-in only spares production Gian anonymous GitHub rate
+    // limits when it pulls Releases. GianDev bundles its Proxies and
+    // Runtimes and Remote is accountless, so GianDev starts without GitHub:
+    // no bridge means the Host session authenticates and setup skips GitHub.
+    ...(appVariant === 'production' ? {
+      githubAuth: Object.freeze({
+        getState: () => ipcRenderer.invoke('desktop:github-auth:get-state'),
+        start: () => ipcRenderer.invoke('desktop:github-auth:start'),
+        finish: () => ipcRenderer.invoke('desktop:github-auth:finish'),
+        cancel: () => ipcRenderer.invoke('desktop:github-auth:cancel'),
+        signOut: () => ipcRenderer.invoke('desktop:github-auth:sign-out'),
+      }),
+    } : {}),
   }),
 );

@@ -5,8 +5,7 @@
  * `agent:id:<uuid>`. All PENDING REST operations.
  *
  * Agent create/delete/path/Proxy-switch mutations take effect for future
- * Sessions immediately — they never restart Desktop. App-level
- * `agent.restartApp` stays available for onboarding/install completion only.
+ * Sessions immediately — they never restart Desktop.
  */
 import type {
   AgentInstallResult,
@@ -19,8 +18,10 @@ import type {
 
 import {
   checkAgentProxyUpdate,
+  refreshOfficialQuota,
   createAgent,
   deleteAgent,
+  recheckAgentRuntime,
   installAgentCli,
   installAgentProxy,
   pickAgentCliPath,
@@ -30,7 +31,6 @@ import {
   type CreateAgentInput,
   type UpdateAgentInput,
 } from '../api.js';
-import { desktopBridge } from '../desktop-bridge.js';
 import { registry } from './registry.js';
 import type { OperationDefinition } from './types.js';
 
@@ -158,6 +158,13 @@ const agentDelete: OperationDefinition<DeleteAgentOperationInput, boolean> = {
   timeoutMs: REST_TIMEOUT_MS,
 };
 
+const agentRecheckRuntime: OperationDefinition<{ agentId: string }, UserAgentStatus> = {
+  policy: 'pending',
+  entityKey: input => agentIdEntityKey(input.agentId),
+  execute: input => recheckAgentRuntime(input.agentId),
+  timeoutMs: REST_TIMEOUT_MS,
+};
+
 /** Write-through Agent patches: name and Defaults never touch the
  *  boot load set, so they never restart. */
 export interface PatchAgentOperationInput extends AgentIdInput {
@@ -197,23 +204,21 @@ export interface SwitchAgentProxyOperationInput extends AgentIdInput {
   previousCliPath: string | null;
 }
 
+/** Re-read an Agent's official-account state right after its CLI sign-in
+ *  (the getting-started guide's Sign in). */
+const agentRefreshQuota: OperationDefinition<AgentIdInput, import('@gian/shared').OfficialQuotaSnapshot> = {
+  policy: 'pending',
+  entityKey: input => `agent:quota:${input.agentId}`,
+  execute: input => refreshOfficialQuota(input.agentId),
+  timeoutMs: REST_TIMEOUT_MS,
+};
+
 const agentSwitchProxy: OperationDefinition<SwitchAgentProxyOperationInput, UserAgentStatus> = {
   policy: 'pending',
   entityKey: input => agentIdEntityKey(input.agentId),
   execute: async input => {
     const updated = await updateAgent(input.agentId, { proxy: input.proxy, cliPath: input.cliPath });
     return updated;
-  },
-  timeoutMs: REST_TIMEOUT_MS,
-};
-
-const agentRestartApp: OperationDefinition<Record<string, never>, boolean> = {
-  policy: 'pending',
-  entityKey: () => 'agent:app:restart',
-  execute: async () => {
-    const restarting = await desktopBridge()?.restartApp?.() ?? false;
-    if (!restarting) throw new Error('Restart failed');
-    return true;
   },
   timeoutMs: REST_TIMEOUT_MS,
 };
@@ -226,7 +231,8 @@ registry.register('agent.pickHome', agentPickHome);
 registry.register('agent.pickRuntime', agentPickRuntime);
 registry.register('agent.create', agentCreate);
 registry.register('agent.delete', agentDelete);
+registry.register('agent.recheckRuntime', agentRecheckRuntime);
 registry.register('agent.patch', agentPatch);
 registry.register('agent.setPath', agentSetPath);
 registry.register('agent.switchProxy', agentSwitchProxy);
-registry.register('agent.restartApp', agentRestartApp);
+registry.register('agent.refreshQuota', agentRefreshQuota);

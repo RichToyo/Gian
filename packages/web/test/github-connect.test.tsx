@@ -4,10 +4,11 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { GitHubAuthFinishResult } from '@gian/shared';
 import { LocaleProvider } from '../src/i18n/index.js';
 import { wireAuthSink, type AuthIdentity } from '../src/operations/auth.js';
+import { GitHubConnect } from '../src/components/GitHubConnect.js';
 import { LoginView } from '../src/views/LoginView.js';
 import { createOperationHarness } from './operation-test-utils.js';
 
-describe('GitHub LoginView', () => {
+describe('GitHubConnect (optional GitHub on production desktops)', () => {
   afterEach(() => {
     delete window.gianDesktop;
     wireAuthSink(null);
@@ -41,12 +42,12 @@ describe('GitHub LoginView', () => {
     const { wrapper } = createOperationHarness();
     render(
       <LocaleProvider locale="en">
-        <LoginView />
+        <GitHubConnect />
       </LocaleProvider>,
       { wrapper },
     );
 
-    await userEvent.click(await screen.findByRole('button', { name: 'Continue with GitHub' }));
+    await userEvent.click(await screen.findByRole('button', { name: 'Connect GitHub' }));
     expect(await screen.findByText('ABCD-EFGH')).toBeInTheDocument();
     expect(finish).toHaveBeenCalledOnce();
 
@@ -65,5 +66,19 @@ describe('GitHub LoginView', () => {
       provider: 'github',
       user: expect.objectContaining({ id: 42, login: 'octocat' }),
     });
+  });
+
+  it('renders nothing where the desktop has no GitHub bridge (GianDev, browser)', () => {
+    window.gianDesktop = { appVariant: 'development' } as NonNullable<Window['gianDesktop']>;
+    const { wrapper } = createOperationHarness();
+    const { container } = render(<LocaleProvider locale="en"><GitHubConnect /></LocaleProvider>, { wrapper });
+    expect(container.textContent).toBe('');
+  });
+
+  it('keeps the browser password login free of GitHub', () => {
+    const { wrapper } = createOperationHarness();
+    render(<LocaleProvider locale="en"><LoginView /></LocaleProvider>, { wrapper });
+    expect(screen.getByLabelText(/password/i)).toBeInTheDocument();
+    expect(screen.queryByText(/GitHub/)).not.toBeInTheDocument();
   });
 });

@@ -42,9 +42,11 @@ function baseConfig(overrides: Partial<SystemConfig> = {}): SystemConfig {
 describe('SettingsBody Terminal', () => {
   beforeEach(() => vi.clearAllMocks());
 
-  it('adds Terminal to Settings navigation', () => {
-    renderWithOperations(<SettingsNavInspector active="appearance" onSelect={() => {}} />);
-    expect(screen.getByRole('button', { name: 'Terminal' })).toBeTruthy();
+  it('reaches Terminal through the Browser & Terminal page', () => {
+    const onSelect = vi.fn();
+    renderWithOperations(<SettingsNavInspector active="appearance" onSelect={onSelect} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Browser & Terminal' }));
+    expect(onSelect).toHaveBeenCalledWith('browser');
   });
 
   it('renders the complete default terminal preference surface', () => {

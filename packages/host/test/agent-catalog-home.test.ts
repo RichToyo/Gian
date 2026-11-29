@@ -233,3 +233,105 @@ test('capability failures return a generic message plus an allowlisted reason', 
     index += 1;
   }
 });
+
+test('DSH capabilities route returns its Protocol 2 Catalog and unknown executors stay 400', async () => {
+  const catalog: ProxyCatalog = {
+    catalogRevision: 'dsh-route-v2',
+    input: [{ type: 'text' }],
+    configOptions: [{
+      id: 'model',
+      displayName: 'Model',
+      binding: 'turn',
+      role: 'model',
+      control: 'select',
+      required: true,
+      defaultValue: 'deepseek-chat',
+      choices: [{ value: 'deepseek-chat', displayName: 'DeepSeek Chat' }],
+    }],
+    slashCommands: [],
+  };
+  const app = new Hono();
+  const sessions = {
+    warmCapabilities: async (executor: string) => {
+      assert.equal(executor, 'ai.deepseek.harness');
+      return catalog;
+    },
+    getProtocolCapabilities: () => ({ 'catalog.resolve': 1 }),
+  } as unknown as SessionManager;
+  registerProxyRoutes(app, {} as never, sessions);
+
+  const response = await app.request('/api/proxy/dsh/capabilities');
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), {
+    ...catalog,
+    capabilities: { 'catalog.resolve': 1 },
+  });
+
+  const unknown = await app.request('/api/proxy/other/capabilities');
+  assert.equal(unknown.status, 400);
+  assert.deepEqual(await unknown.json(), { error: 'invalid pluginId' });
+});
+
+test('catalog.resolve derives the owning Agent path from an existing Session', async () => {
+  const app = new Hono();
+  const observedPaths: Array<string | null | undefined> = [];
+  const db = {
+    prepare: () => ({
+      get: (sessionId: string) => sessionId === 'session-zcode'
+        ? {
+            executor: 'zcode',
+            proxy_plugin_id: 'com.zhipu.zcode',
+            agent_id: 'agent-zcode',
+          }
+        : undefined,
+    }),
+  };
+  const sessions = {
+    warmCapabilities: async (_executor: string, cliPath?: string | null) => {
+      observedPaths.push(cliPath);
+      return { configOptions: [], input: [], slashCommands: [] };
+    },
+    getProtocolCapabilities: (_executor: string, cliPath?: string | null) => (
+      cliPath === '/Applications/ZCode.app/zcode.cjs' ? { 'catalog.resolve': 1 } : {}
+    ),
+    resolveCatalog: async (
+      _executor: string,
+      params: Record<string, unknown>,
+      sessionId?: string,
+      cliPath?: string | null,
+    ) => ({ ...params, sessionId, cliPath }),
+  } as unknown as SessionManager;
+  registerProxyRoutes(
+    app,
+    db as never,
+    sessions,
+    agentId => {
+      assert.equal(agentId, 'agent-zcode');
+      return {
+        pluginId: 'com.zhipu.zcode',
+        cliPath: '/Applications/ZCode.app/zcode.cjs',
+      };
+    },
+  );
+
+  const response = await app.request('/api/proxy/zcode/catalog/resolve', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      catalogRevision: 'zcode-revision',
+      sessionConfig: {},
+      turnConfig: { thinking: 'high' },
+      sessionId: 'session-zcode',
+    }),
+  });
+
+  assert.equal(response.status, 200);
+  assert.deepEqual(observedPaths, ['/Applications/ZCode.app/zcode.cjs']);
+  assert.deepEqual(await response.json(), {
+    catalogRevision: 'zcode-revision',
+    sessionConfig: {},
+    turnConfig: { thinking: 'high' },
+    sessionId: 'session-zcode',
+    cliPath: '/Applications/ZCode.app/zcode.cjs',
+  });
+});

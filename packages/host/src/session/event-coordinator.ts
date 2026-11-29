@@ -1427,6 +1427,9 @@ export class SessionEventCoordinator {
           ...(d.wireActions ? { wireActions: d.wireActions } : {}),
           ...(d.actions ? { actions: d.actions } : {}),
           ...(d.inputs ? { inputs: d.inputs } : {}),
+          ...(d.cancelInputOptionalActions?.length
+            ? { cancelInputOptionalActions: d.cancelInputOptionalActions }
+            : {}),
         },
         nativeOptions: d.nativeOptions,
       }).catch(err => {

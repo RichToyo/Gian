@@ -604,12 +604,8 @@ export function useAppSocket(input: UseAppSocketInput): void {
           invalidateAllChangesDiffs();
           return;
         case 'session:created': {
-          // Native adoption has an independent HTTP result and WS broadcast.
-          // The Host-originated cause makes both delivery orders safe: this
-          // frame only converges canonical state, while ordinary create
-          // frames still own selection and pendingFirstMessage even if a
+          // Create frames own selection and pendingFirstMessage even if a
           // reconnect state_sync already exposed their session id.
-          const nativeAdopt = message.origin === 'native-adopt';
           const sessionFork = message.origin === 'session-fork';
           current.sessionsRef.current = [
             message.session,
@@ -619,7 +615,6 @@ export function useAppSocket(input: UseAppSocketInput): void {
             message.session,
             ...previous.filter(session => session.id !== message.session.id),
           ]);
-          if (nativeAdopt) return;
           const selectCreatedSession = () => {
             current.setActiveSessionId(message.session.id);
             if (message.session.type === 'subtask' && message.session.task_id) {
@@ -659,11 +654,8 @@ export function useAppSocket(input: UseAppSocketInput): void {
             // The operation path is async; selection already happened above.
             void deliverCreatedSessionFirstMessage(pending, message.session, current);
           } else {
-            // Native adoption broadcasts session:created around the same time
-            // its HTTP response selects the session and hydrates replayed
-            // history. The WS and HTTP connections may arrive in either
-            // order, so never erase a transcript that hydration already
-            // populated; initialize only a genuinely unseen session.
+            // Never erase a transcript already hydrated for this id;
+            // initialize only a genuinely unseen session.
             current.setItemsBySession(previous => (
               previous[message.session.id] === undefined
                 ? { ...previous, [message.session.id]: [] }

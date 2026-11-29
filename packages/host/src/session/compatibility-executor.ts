@@ -34,24 +34,3 @@ export function officialKindForSession(input: {
   return officialExecutor(input.proxy) ?? officialExecutor(input.executor);
 }
 
-export function agentMatchesSessionKind(
-  agent: { proxy?: string | null; pluginId: string },
-  executor: string,
-): boolean {
-  if (agent.proxy === executor || agent.pluginId === executor) return true;
-  const official = officialExecutor(executor);
-  return official !== null && agent.pluginId === pluginIdForExecutorId(official);
-}
-
-export function existingNativeSessionSql(): string {
-  return `SELECT id, name FROM sessions
-          WHERE native_session_id = ?
-            AND (
-              proxy_plugin_id = ?
-              OR (proxy_plugin_id IS NULL AND executor = ?)
-            )`;
-}
-
-export function isUniqueConstraintError(error: unknown): boolean {
-  return error instanceof Error && /UNIQUE constraint failed/i.test(error.message);
-}

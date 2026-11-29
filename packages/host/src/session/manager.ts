@@ -21,9 +21,9 @@ import type {
   TraceSnapshot,
   UserAgent,
 } from '@gian/shared';
-import { catalogOptionUsesProviderNativeMode, isApprovalMode, sessionRuntimeCliPath, resolvePluginIdInput } from '@gian/shared';
+import { catalogOptionUsesProviderNativeMode, isApprovalMode, resolvePluginIdInput } from '@gian/shared';
 import type { SessionBindingPlanner } from './binding-planner.js';
-import { agentMatchesSessionKind, pluginIdForSessionIdentity } from './compatibility-executor.js';
+import { pluginIdForSessionIdentity } from './compatibility-executor.js';
 import { existsSync } from 'node:fs';
 import { ensureSessionAttachmentDir, purgeSessionAttachments } from '../storage/attachments.js';
 import type { Db } from '../storage/db.js';
@@ -83,7 +83,6 @@ import type {
   SteerReceipt,
 } from './delivery-lifecycle.js';
 export type { SendQueuedNowReceipt, SteerReceipt } from './delivery-lifecycle.js';
-import { NativeSessionService } from './native-session-service.js';
 import {
   assertLocalFilesBelongToSession,
   buildAttachmentsFromItems,
@@ -123,8 +122,6 @@ export interface SessionAgentResolver {
    *  unknown (deleted Agents cannot start new sessions). */
   agentRuntime(agentId: string): { agent: UserAgent; cliPath: string | null };
   agentRuntimeProfile(agentId: string): Promise<SessionRuntimeProfile | null>;
-  /** Saved Agents of one Proxy kind (native adopt binds one explicitly). */
-  agentsForKind(executor: Executor): UserAgent[];
 }
 
 function assertSessionAcceptsInput(session: Session): void {
@@ -206,7 +203,6 @@ export class SessionManager {
   private autoTitle: AutoTitleService;
   private events: SessionEventCoordinator;
   private subtasks: SubtaskLifecycle;
-  private nativeSessions: NativeSessionService;
   private traceEvidence: TraceEvidenceStore;
   /** Response idempotency ids keyed by host session + the original interaction id. */
   private readonly interactionResponseIds = new Map<string, string>();
@@ -227,7 +223,7 @@ export class SessionManager {
     attention?: AttentionDispatcher,
     private agentResolver?: SessionAgentResolver,
     hostServices?: GianSessionHostServiceIssuer,
-    private bindingPlanner?: SessionBindingPlanner,
+    bindingPlanner?: SessionBindingPlanner,
   ) {
     this.sessions = new SessionRepository(db);
     this.history = new SessionHistoryStore(db);
@@ -326,19 +322,6 @@ export class SessionManager {
     this.subtasks = new SubtaskLifecycle(db, this.sessions, {
       broadcastUpdated: (sessionId, partial) => this.broadcastSessionUpdated(sessionId, partial),
     });
-    this.nativeSessions = new NativeSessionService(
-      db,
-      proxy,
-      this.proxySessions,
-      this.sessions,
-      broadcaster,
-      {
-        persistKimiReplay: (sessionId, updates, timestamp, replayStreamId) =>
-          this.persistKimiReplay(sessionId, updates, timestamp, replayStreamId),
-      },
-      agentResolver ? executor => agentResolver.cliPathForKind(executor) : undefined,
-      bindingPlanner,
-    );
     this.lifecycle = new SessionLifecycleService(
       db,
       this.sessions,
@@ -629,118 +612,6 @@ export class SessionManager {
       }
     }
     return { sessionId, origin };
-  }
-
-  async listKimiNativeSessions(cwd: string): Promise<import('@gian/shared').NativeSession[]> {
-    return this.nativeSessions.listKimi(cwd);
-  }
-
-  async listPluginNativeSessions(
-    executor: Executor,
-    cwd: string,
-  ): Promise<import('@gian/shared').NativeSession[] | null> {
-    return this.nativeSessions.listPlugin(executor, cwd);
-  }
-
-  async adoptKimiNativeSession(input: {
-    workspaceId: string;
-    cwd: string;
-    nativeSessionId: string;
-    name?: string;
-    agentId?: string;
-  }): Promise<{ session: Session; replay: { turns: number; events: number } }> {
-    const binding = await this.resolveAdoptAgent('kimi', input.agentId);
-    return this.nativeSessions.adoptKimi({ ...input, ...binding });
-  }
-
-  async deletePluginNativeSession(
-    executor: Executor,
-    nativeSessionId: string,
-    cwd: string,
-  ): Promise<void> {
-    return this.nativeSessions.deletePluginNativeSession(executor, nativeSessionId, cwd);
-  }
-
-  async adoptPluginNativeSession(input: {
-    workspaceId: string;
-    cwd: string;
-    executor: Executor;
-    nativeSessionId: string;
-    name?: string;
-    approvalMode?: ApprovalMode;
-    agentId?: string;
-  }): Promise<{ session: Session; replay: { turns: number; events: number } }> {
-    const binding = await this.resolveAdoptAgent(input.executor, input.agentId);
-    return this.nativeSessions.adopt({ ...input, ...binding });
-  }
-
-  /** Bind an adopted native session to its Agent. `AGENT_REQUIRED` when the
-   *  kind has several saved Agents and the caller did not choose one —
-   *  never silently bind the first. */
-  async resolveAdoptAgent(
-    executor: Executor,
-    agentId?: string,
-  ): Promise<{
-    agentId: string | null;
-    agentName: string | null;
-    cliPath: string | null;
-    runtimeProfile: SessionRuntimeProfile | null;
-    agent?: UserAgent;
-  }> {
-    const none = { agentId: null, agentName: null, cliPath: null, runtimeProfile: null };
-    if (!this.agentResolver) {
-      if (this.bindingPlanner) {
-        throw Object.assign(
-          new Error(`choose an Agent for this ${executor} session`),
-          { code: 'AGENT_REQUIRED', agents: [] },
-        );
-      }
-      return none;
-    }
-    if (agentId !== undefined) {
-      const { agent, cliPath } = this.agentResolver.agentRuntime(agentId);
-      if (agent.enabled === false) {
-        throw new Error(`agent is disabled: ${agentId}`);
-      }
-      const matches = agentMatchesSessionKind(agent, executor);
-      if (!matches) {
-        throw new Error(`agent ${agentId} is a ${agent.proxy ?? agent.pluginId} Agent, not ${executor}`);
-      }
-      const runtimeProfile = await this.agentResolver.agentRuntimeProfile(agent.id);
-      return {
-        agentId: agent.id,
-        agentName: agent.name,
-        cliPath: sessionRuntimeCliPath(runtimeProfile) ?? cliPath,
-        runtimeProfile,
-        agent,
-      };
-    }
-    const candidates = this.agentResolver.agentsForKind(executor)
-      .filter(agent => agent.enabled !== false);
-    if (candidates.length > 1 || (candidates.length === 0 && this.bindingPlanner)) {
-      throw Object.assign(
-        new Error(`choose an Agent for this ${executor} session`),
-        {
-          code: 'AGENT_REQUIRED',
-          agents: candidates.map(agent => ({ id: agent.id, name: agent.name })),
-        },
-      );
-    }
-    const only = candidates[0];
-    if (!only) return none;
-    const runtimeProfile = await this.agentResolver.agentRuntimeProfile(only.id);
-    return {
-      agentId: only.id,
-      agentName: only.name,
-      cliPath: sessionRuntimeCliPath(runtimeProfile) ?? this.agentResolver.agentRuntime(only.id).cliPath,
-      runtimeProfile,
-      agent: only,
-    };
-  }
-
-  /** Saved Agents of one Proxy kind (native adopt chooser). */
-  agentsForExecutor(executor: Executor): UserAgent[] {
-    return this.agentResolver?.agentsForKind(executor) ?? [];
   }
 
   /** Replace the missing Agent identity on a historical Session without

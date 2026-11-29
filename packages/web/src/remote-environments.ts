@@ -84,6 +84,18 @@ export async function loadRemoteAgentCatalog(agentId: string, input?: {
   return remoteRequest(`/environments/${identity.environmentId}/agents/${identity.agentId}/catalog`, input);
 }
 
+/** The controlled Host reports whether its Agent can steer as an extra
+ *  `turn.steer` catalog action; a Host without that report never steers.
+ *  Split it out: it is a turn capability here, not one of the Side Chat /
+ *  Fork actions the rest of the catalog describes. */
+export function splitRemoteSteer(catalog: RemoteAgentCatalog): { catalog: RemoteAgentCatalog; steer: boolean } {
+  if (!catalog.actions) return { catalog, steer: false };
+  return {
+    catalog: { ...catalog, actions: catalog.actions.filter(action => action.id !== 'turn.steer') },
+    steer: catalog.actions.some(action => action.id === 'turn.steer' && action.supported === true),
+  };
+}
+
 export function remotePickerAgents(environmentId: string, catalog: RemoteEnvironmentCatalog): UserAgentStatus[] {
   return catalog.agents.map(agent => {
     const defaults = { model: agent.defaults?.model ?? '', thinking: agent.defaults?.thinking ?? '',

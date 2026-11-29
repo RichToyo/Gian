@@ -7,6 +7,38 @@ not listed.
 Releases through 0.5.5 were unsigned macOS Apple Silicon beta builds. Version
 0.6.0 establishes the Developer ID signed and Apple-notarized stable channel.
 
+## [0.6.17] - 2026-11-29
+
+### Added
+
+- Open straight on the main page, with a getting-started guide there instead of sign-in and setup screens. The guide lists every Agent on equal footing; set one up, sign in to it, add a project and start a first chat without leaving the page.
+- Recommend signing in to GitHub in the guide, with Skip for now. Gian works without it; signing in avoids GitHub's download limits on shared networks.
+- Steer a running turn on another Gian with Cmd+Enter, as on this Mac.
+- Check again on an Agent whose custom CLI changed on disk, so it can be used again without restarting Gian.
+
+### Changed
+
+- Show a starting page while Gian starts, with progress while it prepares its Agents on first launch, instead of an error that the Host is unavailable.
+- Settings shows one page at a time (General, Chat, Workbench, Browser & Terminal, Open with, Shortcuts, Notifications & Updates, Remote, Account, Archive), with calmer rows and a layout that fits a narrow window.
+- Download Agent Integrations and the Catalog without using up GitHub's API limit: a Catalog check now makes one request instead of one per file.
+- Retry a failed Catalog download within minutes instead of six hours.
+- Control another Gian from a Mac that is not signed in to GitHub.
+- Remove Adopt (bringing in sessions started outside Gian).
+
+### Fixed
+
+- Show the Agent's own title on approval cards from another Gian, and every kind of form field: multi-line text and checkboxes work, and required fields must be filled before Submit.
+- Let Cancel and Dismiss on Kimi, Grok and other questions from another Gian go through without an answer.
+- Approve or reject an approval from another Gian directly in the Inbox when it has one clear allow-once or reject option; otherwise the Inbox opens the card.
+- Keep a Gian's other Agents available to another Mac when one Agent cannot be checked, instead of showing none of them.
+- Mark an Agent whose custom CLI changed on disk as needing a new check right away, and say so, instead of calling it ready while every use failed.
+- Keep paired devices connected while they page a long conversation: a page no longer outgrows a relay frame, which dropped the connection for every device and retried forever.
+- Stop repeating messages, tool steps and turn ends in conversations on another Gian after the Agent's history was reloaded.
+
+### Known Limitations
+
+- Field details on remote approval cards, one-click Inbox decisions for Agent options and the end of repeated items need 0.6.17 on the Gian running the session; items already repeated by an older version are hidden in pages but stay in its history.
+
 ## [0.6.16] - 2026-11-24
 
 ### Fixed

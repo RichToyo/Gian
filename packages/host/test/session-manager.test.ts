@@ -1912,132 +1912,19 @@ test('Kimi session creation rejects legacy Gian approval_mode', async () => {
   }
 });
 
-test('Kimi native session discovery follows ACP cursors', async () => {
-  const { dir, db, proxyMgr, sessions } = setupKimi();
-  try {
-    const native = await sessions.listKimiNativeSessions('/tmp/test-ws');
-    assert.deepEqual(native.map(item => item.id), [
-      'kimi-native-1',
-      'kimi-native-2',
-    ]);
-    assert.deepEqual(proxyMgr.client.nativeListCalls, [
-      { cwd: '/tmp/test-ws' },
-      { cwd: '/tmp/test-ws', cursor: 'page-2' },
-    ]);
-  } finally {
-    db.close();
-    rmSync(dir, { recursive: true, force: true });
-  }
-});
-
-test('failed Kimi native discovery disposes its unattached facade for retry', async () => {
-  const { dir, db, proxyMgr, sessions } = setupKimi();
-  proxyMgr.client.failNativeList = true;
-  try {
-    await assert.rejects(
-      sessions.listKimiNativeSessions('/tmp/test-ws'),
-      /login required/,
-    );
-    assert.deepEqual(proxyMgr.disposeCalls, ['__native_sessions_kimi__']);
-  } finally {
-    db.close();
-    rmSync(dir, { recursive: true, force: true });
-  }
-});
-
-test('Kimi adoption coalesces replay chunks and keeps assistant IDs turn-local', async () => {
-  const { dir, db, wsId, proxyMgr, broadcaster, sessions } = setupKimi();
-  proxyMgr.client.replayEvents = [
-    {
-      sessionId: 'kimi-history',
-      update: {
-        sessionUpdate: 'user_message_chunk',
-        content: { type: 'text', text: 'hel' },
-      },
-    },
-    {
-      sessionId: 'kimi-history',
-      update: {
-        sessionUpdate: 'user_message_chunk',
-        content: { type: 'text', text: 'lo' },
-      },
-    },
-    {
-      sessionId: 'kimi-history',
-      update: {
-        sessionUpdate: 'agent_message_chunk',
-        content: { type: 'text', text: 'first answer' },
-      },
-    },
-    {
-      sessionId: 'kimi-history',
-      update: {
-        sessionUpdate: 'user_message_chunk',
-        content: { type: 'text', text: 'second' },
-      },
-    },
-    {
-      sessionId: 'kimi-history',
-      update: {
-        sessionUpdate: 'agent_message_chunk',
-        content: { type: 'text', text: 'second answer' },
-      },
-    },
-  ];
-
-  try {
-    const adopted = await sessions.adoptKimiNativeSession({
-      workspaceId: wsId,
-      cwd: '/tmp/test-ws',
-      nativeSessionId: 'kimi-history',
-    });
-    assert.deepEqual(adopted.replay, { turns: 2, events: 8 });
-    assert.ok(broadcaster.messages.some(message => (
-      message.type === 'session:created'
-      && message.session.id === adopted.session.id
-      && message.origin === 'native-adopt'
-    )));
-
-    const events = sessions.listEvents(adopted.session.id);
-    assert.deepEqual(
-      events.filter(event => event.event === 'user_message').map(event => event.data.text),
-      ['hello', 'second'],
-    );
-    const assistantIds = events
-      .filter(event => event.display?.type === 'message')
-      .map(event => event.display?.data.itemId);
-    assert.equal(new Set(assistantIds).size, 2);
-    assert.deepEqual(
-      events.filter(event => event.display?.type === 'state.turn-started').map(event => event.turn),
-      [1, 2],
-    );
-    assert.deepEqual(
-      events.filter(event => event.display?.type === 'state.turn-completed').map(event => event.turn),
-      [1, 2],
-    );
-  } finally {
-    db.close();
-    rmSync(dir, { recursive: true, force: true });
-  }
-});
-
 test('protocol v1 replay deduplicates events already persisted from the live stream', async () => {
   const { dir, db, wsId, proxyMgr, broadcaster, sessions } = setupKimi();
   try {
-    const adopted = await sessions.adoptKimiNativeSession({
-      workspaceId: wsId,
-      cwd: '/tmp/test-ws',
-      nativeSessionId: 'native-live-replay-overlap',
-    });
-    await sessions.sendMessage(adopted.session.id, 'live question');
+    const session = await sessions.createSession({ workspace_id: wsId, executor: 'kimi' });
+    await sessions.sendMessage(session.id, 'live question');
     const turn = db.prepare(
       'SELECT id, turn_number FROM turns WHERE session_id = ? ORDER BY turn_number DESC LIMIT 1',
-    ).get(adopted.session.id) as { id: string; turn_number: number };
+    ).get(session.id) as { id: string; turn_number: number };
     assert.deepEqual(db.prepare(
       `SELECT turn_id, replay_owned
        FROM proxy_replay_turns
        WHERE session_id = ? AND provider_turn_id = ?`,
-    ).get(adopted.session.id, turn.id), { turn_id: turn.id, replay_owned: 0 });
+    ).get(session.id, turn.id), { turn_id: turn.id, replay_owned: 0 });
     const streamId = 'replay-live-overlap';
     const replay = [
       replayEvent({
@@ -2045,7 +1932,7 @@ test('protocol v1 replay deduplicates events already persisted from the live str
         eventId: 'overlap-start',
         replayStreamId: streamId,
         sequence: 1,
-        sessionId: adopted.session.id,
+        sessionId: session.id,
         sourceTurnId: turn.id,
         emittedAt: '2026-08-10T01:00:00.000Z',
         data: {},
@@ -2055,7 +1942,7 @@ test('protocol v1 replay deduplicates events already persisted from the live str
         eventId: 'overlap-input',
         replayStreamId: streamId,
         sequence: 2,
-        sessionId: adopted.session.id,
+        sessionId: session.id,
         sourceTurnId: turn.id,
         emittedAt: '2026-08-10T01:00:00.100Z',
         data: {
@@ -2067,7 +1954,7 @@ test('protocol v1 replay deduplicates events already persisted from the live str
         eventId: 'overlap-content',
         replayStreamId: streamId,
         sequence: 3,
-        sessionId: adopted.session.id,
+        sessionId: session.id,
         sourceTurnId: turn.id,
         emittedAt: '2026-08-10T01:00:01.000Z',
         data: { contentId: 'overlap-answer', kind: 'text', content: 'live answer' },
@@ -2077,7 +1964,7 @@ test('protocol v1 replay deduplicates events already persisted from the live str
         eventId: 'overlap-end',
         replayStreamId: streamId,
         sequence: 4,
-        sessionId: adopted.session.id,
+        sessionId: session.id,
         sourceTurnId: turn.id,
         emittedAt: '2026-08-10T01:00:02.000Z',
         data: { stopReason: 'completed' },
@@ -2092,7 +1979,7 @@ test('protocol v1 replay deduplicates events already persisted from the live str
         eventId: 'overlap-history-changed',
         streamId: 'attached-stream',
         sequence: 1,
-        sessionId: adopted.session.id,
+        sessionId: session.id,
         emittedAt: '2026-08-10T01:00:03.000Z',
         data: { reason: 'native-history-changed' },
       },
@@ -2100,7 +1987,7 @@ test('protocol v1 replay deduplicates events already persisted from the live str
 
     await waitFor(() => (
       db.prepare('SELECT COUNT(*) AS count FROM proxy_replay_events WHERE session_id = ?')
-        .get(adopted.session.id) as { count: number }
+        .get(session.id) as { count: number }
     ).count === 4);
     assert.equal(
       broadcaster.messages.filter(message => message.type === 'attention').length,
@@ -2109,19 +1996,19 @@ test('protocol v1 replay deduplicates events already persisted from the live str
     );
     const beforeLiveEvents = (db.prepare(
       'SELECT COUNT(*) AS count FROM events WHERE session_id = ?',
-    ).get(adopted.session.id) as { count: number }).count;
+    ).get(session.id) as { count: number }).count;
     for (const event of [replay[0]!, replay[2]!, replay[3]!]) {
       proxyMgr.client.fire(liveFromReplay(event));
     }
     assert.equal((db.prepare(
       'SELECT COUNT(*) AS count FROM events WHERE session_id = ?',
-    ).get(adopted.session.id) as { count: number }).count, beforeLiveEvents);
+    ).get(session.id) as { count: number }).count, beforeLiveEvents);
     assert.equal((db.prepare(
       'SELECT COUNT(*) AS count FROM turns WHERE session_id = ?',
-    ).get(adopted.session.id) as { count: number }).count, 1);
-    assert.equal(sessions.listEvents(adopted.session.id)
+    ).get(session.id) as { count: number }).count, 1);
+    assert.equal(sessions.listEvents(session.id)
       .filter(event => event.event === 'user_message').length, 1);
-    assert.equal(sessions.getSession(adopted.session.id).status, 'done');
+    assert.equal(sessions.getSession(session.id).status, 'done');
     assert.equal(proxyMgr.client.forceKillCalls, 0);
   } finally {
     db.close();
@@ -2132,11 +2019,7 @@ test('protocol v1 replay deduplicates events already persisted from the live str
 test('protocol v1 native-history refresh retries a transient replay failure', async () => {
   const { dir, db, wsId, proxyMgr, sessions } = setupKimi();
   try {
-    const adopted = await sessions.adoptKimiNativeSession({
-      workspaceId: wsId,
-      cwd: '/tmp/test-ws',
-      nativeSessionId: 'native-transient-replay',
-    });
+    const session = await sessions.createSession({ workspace_id: wsId, executor: 'kimi' });
     const streamId = 'replay-transient';
     const events = [
       replayEvent({
@@ -2144,7 +2027,7 @@ test('protocol v1 native-history refresh retries a transient replay failure', as
         eventId: 'transient-start',
         replayStreamId: streamId,
         sequence: 1,
-        sessionId: adopted.session.id,
+        sessionId: session.id,
         sourceTurnId: 'transient-turn',
         emittedAt: '2026-08-10T01:00:00.000Z',
         data: {},
@@ -2154,7 +2037,7 @@ test('protocol v1 native-history refresh retries a transient replay failure', as
         eventId: 'transient-end',
         replayStreamId: streamId,
         sequence: 2,
-        sessionId: adopted.session.id,
+        sessionId: session.id,
         sourceTurnId: 'transient-turn',
         emittedAt: '2026-08-10T01:00:01.000Z',
         data: { stopReason: 'completed' },
@@ -2173,7 +2056,7 @@ test('protocol v1 native-history refresh retries a transient replay failure', as
         eventId: 'transient-history-changed',
         streamId: 'attached-stream',
         sequence: 1,
-        sessionId: adopted.session.id,
+        sessionId: session.id,
         emittedAt: '2026-08-10T01:00:02.000Z',
         data: { reason: 'native-history-changed' },
       },
@@ -2182,7 +2065,7 @@ test('protocol v1 native-history refresh retries a transient replay failure', as
     await waitFor(() => replayCalls === 2);
     await waitFor(() => (
       db.prepare('SELECT COUNT(*) AS count FROM proxy_replay_events WHERE session_id = ?')
-        .get(adopted.session.id) as { count: number }
+        .get(session.id) as { count: number }
     ).count === 2);
     assert.equal(proxyMgr.client.forceKillCalls, 0);
   } finally {
@@ -2251,11 +2134,7 @@ test('protocol v2 live sourceTurnId replaces the provisional Host Fork boundary'
 test('protocol v1 native-history refresh persists new replay eventIds exactly once', async () => {
   const { dir, db, wsId, proxyMgr, broadcaster, sessions } = setupKimi();
   try {
-    const adopted = await sessions.adoptKimiNativeSession({
-      workspaceId: wsId,
-      cwd: '/tmp/test-ws',
-      nativeSessionId: 'native-protocol-history',
-    });
+    const session = await sessions.createSession({ workspace_id: wsId, executor: 'kimi' });
     broadcaster.messages.length = 0;
     let streamId = 'replay-native-protocol-history';
     const replayTurn = (turnId: string, startSequence: number) => [
@@ -2264,7 +2143,7 @@ test('protocol v1 native-history refresh persists new replay eventIds exactly on
         eventId: `start-${turnId}`,
         replayStreamId: streamId,
         sequence: startSequence,
-        sessionId: adopted.session.id,
+        sessionId: session.id,
         sourceTurnId: turnId,
         emittedAt: '2026-08-10T01:00:00.000Z',
         data: {},
@@ -2274,7 +2153,7 @@ test('protocol v1 native-history refresh persists new replay eventIds exactly on
         eventId: `input-${turnId}`,
         replayStreamId: streamId,
         sequence: startSequence + 1,
-        sessionId: adopted.session.id,
+        sessionId: session.id,
         sourceTurnId: turnId,
         emittedAt: '2026-08-10T01:00:00.000Z',
         data: {
@@ -2286,7 +2165,7 @@ test('protocol v1 native-history refresh persists new replay eventIds exactly on
         eventId: `content-${turnId}`,
         replayStreamId: streamId,
         sequence: startSequence + 2,
-        sessionId: adopted.session.id,
+        sessionId: session.id,
         sourceTurnId: turnId,
         emittedAt: '2026-08-10T01:00:01.000Z',
         data: { contentId: `content-${turnId}`, kind: 'text', content: 'answer' },
@@ -2296,7 +2175,7 @@ test('protocol v1 native-history refresh persists new replay eventIds exactly on
         eventId: `end-${turnId}`,
         replayStreamId: streamId,
         sequence: startSequence + 3,
-        sessionId: adopted.session.id,
+        sessionId: session.id,
         sourceTurnId: turnId,
         emittedAt: '2026-08-10T01:00:02.000Z',
         data: { stopReason: 'completed' },
@@ -2317,7 +2196,7 @@ test('protocol v1 native-history refresh persists new replay eventIds exactly on
         eventId: randomUUID(),
         streamId: 'attached-stream',
         sequence: 1,
-        sessionId: adopted.session.id,
+        sessionId: session.id,
         emittedAt: new Date().toISOString(),
         data: { reason: 'native-history-changed' },
       },
@@ -2400,78 +2279,6 @@ test('protocol v1 native-history refresh persists new replay eventIds exactly on
       db.prepare('SELECT COUNT(*) AS count FROM proxy_replay_turns')
         .get() as { count: number }
     ).count, 1, 'a conflicting replay also rolls back its newly allocated turn');
-  } finally {
-    db.close();
-    rmSync(dir, { recursive: true, force: true });
-  }
-});
-
-test('Kimi adoption replaces replayed tool snapshots instead of amplifying history', async () => {
-  const { dir, db, wsId, proxyMgr, sessions } = setupKimi(undefined, true);
-  proxyMgr.client.replayEvents = [
-    {
-      sessionId: 'kimi-tool-history',
-      update: {
-        sessionUpdate: 'user_message_chunk',
-        content: { type: 'text', text: 'run it' },
-      },
-    },
-    {
-      sessionId: 'kimi-tool-history',
-      update: {
-        sessionUpdate: 'tool_call',
-        toolCallId: 'tool-1',
-        kind: 'execute',
-        title: 'Run command',
-        status: 'pending',
-        rawInput: { command: 'printf done' },
-      },
-    },
-    {
-      sessionId: 'kimi-tool-history',
-      update: {
-        sessionUpdate: 'tool_call_update',
-        toolCallId: 'tool-1',
-        kind: 'execute',
-        title: 'Run command',
-        status: 'in_progress',
-        rawInput: { command: 'printf done' },
-        rawOutput: 'do',
-      },
-    },
-    {
-      sessionId: 'kimi-tool-history',
-      update: {
-        sessionUpdate: 'tool_call_update',
-        toolCallId: 'tool-1',
-        kind: 'execute',
-        title: 'Run command',
-        status: 'completed',
-        rawInput: { command: 'printf done' },
-        rawOutput: 'done',
-      },
-    },
-  ];
-
-  try {
-    const adopted = await sessions.adoptKimiNativeSession({
-      workspaceId: wsId,
-      cwd: '/tmp/test-ws',
-      nativeSessionId: 'kimi-tool-history',
-    });
-    assert.deepEqual(adopted.replay, { turns: 1, events: 4 });
-
-    const toolEvents = sessions.listEvents(adopted.session.id)
-      .filter(event => event.event === 'acp.sessionUpdate');
-    assert.equal(toolEvents.length, 1, 'one persisted row per replayed tool identity');
-    assert.equal(toolEvents[0]!.display?.type, 'activity.command');
-    assert.equal(toolEvents[0]!.display?.data.status, 'success');
-    assert.equal(toolEvents[0]!.display?.data.stdout, 'done');
-    assert.equal(
-      (toolEvents[0]!.data.update as { status?: string }).status,
-      'completed',
-      'the retained native payload is the final provider snapshot',
-    );
   } finally {
     db.close();
     rmSync(dir, { recursive: true, force: true });

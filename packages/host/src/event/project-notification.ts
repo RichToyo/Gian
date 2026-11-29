@@ -55,7 +55,7 @@ export function projectNotification(
       .join('\n\n');
     const data: Record<string, unknown> = { text, input };
     // Replayed provider history only carries the compiled text payload (fork,
-    // native adopt, replay refresh). Recover the structured context fields so
+    // replay refresh). Recover the structured context fields so
     // reference chips render instead of raw GianReference/attachment markers.
     // Live user-typed text never matches the compiled format and stays as-is.
     const decompiled = decompileContextFromText(text);

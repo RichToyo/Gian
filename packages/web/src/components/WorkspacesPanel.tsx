@@ -137,7 +137,7 @@ export function WorkspacesInspector({
 // ─── Workspace detail rendered inside a Workbench tab (zone 3) ────────────────
 // Mirrors design/gian-design-v2/js/views.jsx → WorkspaceDetailBody, which reuses
 // the existing Spaces detail bodies under a compact tab header. We reuse the real
-// app's SpaceDetail (Overview / Git / Native panes + all their API wiring)
+// app's SpaceDetail (Overview / Git / Archived panes + all their API wiring)
 // verbatim — only the surrounding chrome differs (it lives in a Sheet tab, not
 // the Spaces split view). CLAUDE.md editing surfaces as an inline drawer, same
 // as in Spaces mode.
@@ -146,7 +146,6 @@ export function WorkspaceDetailBody({
   ws,
   systemConfig,
   onChange,
-  onSessionAdopted,
   focusTreeId,
   focusNonce,
   focusVisible,
@@ -155,7 +154,6 @@ export function WorkspaceDetailBody({
   ws: GianWs;
   systemConfig: SystemConfig | null;
   onChange: () => void;
-  onSessionAdopted: (session: Session) => void;
   /** Search deep link: exact working-tree inventory id for the Git pane. */
   focusTreeId?: string | null;
   focusNonce?: number;
@@ -181,7 +179,6 @@ export function WorkspaceDetailBody({
         allSessions={sessions}
         ws={ws}
         onChange={onChange}
-        onSessionAdopted={onSessionAdopted}
         onDeleted={onChange}
         onOpenClaudeMd={() => setClaudeMdOpen(true)}
         focusTreeId={focusTreeId}

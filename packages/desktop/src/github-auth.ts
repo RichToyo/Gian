@@ -338,6 +338,19 @@ export class GitHubAuthService {
     if (!request.tag || !request.asset) {
       return new Response(JSON.stringify({ error: 'invalid_request' }), { status: 400 });
     }
+    // Public release download URLs are deterministic, and the Catalog
+    // signature / package SHA-256 checks authorize the bytes anyway. Fetching
+    // them directly costs no GitHub API call: looking each one up through the
+    // Releases API cost one call per file, so a fresh Catalog sync (100+
+    // files) exceeded GitHub's 60 requests/hour for anonymous clients.
+    const direct = await fetchApprovedAsset(
+      this.fetchImpl,
+      releaseDownloadUrl(request.repository, request.tag, encodeGitHubCatalogAssetName(request.asset)),
+      signal,
+    );
+    if (direct.status !== 404) return direct;
+    await direct.body?.cancel().catch(() => undefined);
+    // Not at the conventional name: resolve it through the Releases API.
     const metadata = await this.githubJson(releaseMetadataUrl({
       repository: request.repository,
       tag: request.tag,
@@ -492,6 +505,14 @@ function releaseMetadataUrl(request: GitHubReleaseMetadataRequest): string {
     throw new Error('invalid GitHub release tag');
   }
   return `https://api.github.com/repos/${repository}/releases/tags/${encodeURIComponent(request.tag)}`;
+}
+
+/** `https://github.com/<owner>/<repo>/releases/download/<tag>/<asset>`. */
+function releaseDownloadUrl(repository: string, tag: string, asset: string): string {
+  // Validates the repository and tag exactly as the API path does.
+  releaseMetadataUrl({ repository, tag });
+  const path = repository.split('/').map(segment => encodeURIComponent(segment)).join('/');
+  return `https://github.com/${path}/releases/download/${encodeURIComponent(tag)}/${encodeURIComponent(asset)}`;
 }
 
 const APPROVED_ASSET_HOSTS = new Set([

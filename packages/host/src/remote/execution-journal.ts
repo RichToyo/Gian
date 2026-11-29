@@ -1,9 +1,11 @@
+import { createHash } from 'node:crypto';
 import {
   RemoteProtocolError, canonicalJson, executionSessionSchema, executionSyncResultSchema,
   generateCanonicalId, parseClosed,
   redactRemoteConversationText,
   type ExecutionSession, type ExecutionSyncResult,
   executionHistoryEntrySchema,
+  type RemoteTranscriptItem,
 } from '@gian/remote-protocol';
 import type { EventEnvelope } from '@gian/shared';
 import type { Db } from '../storage/db.js';
@@ -194,30 +196,42 @@ export class RemoteExecutionJournal {
     if (!this.contains(event.session_id)) return;
     const resolution = event.display?.type === 'interaction.resolved';
     const request = event.display?.type === 'interaction.approval' || event.display?.type === 'interaction.question';
-    if (!resolution && !request && !this.projector.projectTranscriptEvent(event)) return;
+    const item = resolution || request ? null : this.projector.projectTranscriptEvent(event);
+    if (!resolution && !request && !item) return;
     // One close per card: a Provider resolution that arrives after this
     // journal already closed a released card is not exported a second time.
     if (event.display?.type === 'interaction.resolved'
       && this.latestInteractionEntry(event.session_id, event.display.data.approvalId)?.open === false) return;
     if (event.display?.type === 'state.turn-completed') this.closeOpenRequests(event.session_id, event.turn);
+    // A rebuilt provider replay re-broadcasts whole turns, and unchanged
+    // snapshot updates are re-broadcast too: an item already exported with
+    // the same content is not exported again (one copy per item, not dozens).
+    const itemKey = item ? journalItemKey(item, event) : null;
+    if (itemKey && this.db.prepare('SELECT 1 FROM remote_execution_events WHERE session_id = ? AND item_key = ? LIMIT 1')
+      .get(event.session_id, itemKey)) return;
     if (event.display?.type === 'message' && event.display.data.text.length > 8000) {
       const original = event.display.data;
       const text = redactRemoteConversationText(original.text);
       for (let offset = 0; offset < text.length;) {
         let end = Math.min(offset + 8000, text.length);
         if (end < text.length && /[\uD800-\uDBFF]/.test(text[end - 1]!)) end -= 1;
-        this.append({ ...event, display: { type: 'message', data: { ...original,
-          text: text.slice(offset, end), delta: offset === 0 ? original.delta : true } } });
+        // The whole message's key goes on its first chunk only.
+        this.insert({ ...event, display: { type: 'message', data: { ...original,
+          text: text.slice(offset, end), delta: offset === 0 ? original.delta : true } } }, offset === 0 ? itemKey : null);
         offset = end;
       }
       return;
     }
+    this.insert(event, itemKey);
+  }
+
+  private insert(event: EventEnvelope, itemKey: string | null): void {
     this.db.transaction(() => {
       this.db.prepare('UPDATE remote_execution_exports SET sequence = sequence + 1 WHERE session_id = ?').run(event.session_id);
       const row = this.db.prepare('SELECT sequence FROM remote_execution_exports WHERE session_id = ?')
         .get(event.session_id) as { sequence: number };
-      this.db.prepare('INSERT INTO remote_execution_events (session_id, sequence, event_json) VALUES (?, ?, ?)')
-        .run(event.session_id, row.sequence, JSON.stringify(event));
+      this.db.prepare('INSERT INTO remote_execution_events (session_id, sequence, event_json, item_key) VALUES (?, ?, ?, ?)')
+        .run(event.session_id, row.sequence, JSON.stringify(event), itemKey);
     })();
     this.onAppended?.(event.session_id);
   }
@@ -284,9 +298,10 @@ export class RemoteExecutionJournal {
   /** One page of history. `detail` (negotiated wire.execution_detail_v1)
    *  adds bounded, redacted detail beside command, file-change, tool and
    *  error items; without it every entry is exactly what older controllers
-   *  parse closed. */
+   *  parse closed. `interactionDetail` (wire.interaction_detail_v1) adds
+   *  input/action hints to cards and keeps boolean answers as booleans. */
   sync(device: RemoteDeviceRecord, input: { session_id: string; after: number; stream_id?: string },
-    options: { detail?: boolean } = {}): ExecutionSyncResult {
+    options: { detail?: boolean; interactionDetail?: boolean } = {}): ExecutionSyncResult {
     this.authorize(input.session_id, device);
     const stream = this.db.prepare('SELECT stream_id, sequence FROM remote_execution_exports WHERE session_id = ?')
       .get(input.session_id) as { stream_id: string; sequence: number };
@@ -313,9 +328,10 @@ export class RemoteExecutionJournal {
         id: requested.approvalId, sessionId: event.session_id,
         turnId, turnNumber: event.turn,
         status: 'pending', createdAt: event.ts, category: requested.category, risk: requested.risk,
-        description: requested.description, subject: requested.subject, nativeOptions: requested.nativeOptions,
+        description: requested.description, subject: requested.subject, title: requested.title,
+        nativeOptions: requested.nativeOptions,
         payload: { ...requested },
-      }, '0') : null;
+      }, '0', { detail: options.interactionDetail === true }) : null;
       if (!item && !resolution && !interaction) throw new RemoteProtocolError('INVALID_FRAME', 'execution event cannot be projected');
       const detail = options.detail && item && !interaction && !resolution ? projectExecutionDetail(event, item, [root]) : null;
       // Detail never costs a controller its history: one that fails the
@@ -326,7 +342,9 @@ export class RemoteExecutionJournal {
         ? { sequence: row.sequence, resolution: {
           interaction_id: remoteInteractionResourceId(event.session_id, turnId, resolution.approvalId),
           decision: resolution.decision, auto: resolution.auto, turn: event.turn, ts: event.ts,
-          ...(resolution.answers ? { answers: resolution.answers } : {}) } }
+          ...(resolution.answers
+            ? { answers: options.interactionDetail ? resolution.answers : stringAnswers(resolution.answers) }
+            : {}) } }
         : { sequence: row.sequence, item });
       const bytes = Buffer.byteLength(JSON.stringify(entry));
       if (events.length && size + bytes > EXECUTION_SYNC_PAGE_BYTES) break;
@@ -341,7 +359,8 @@ export class RemoteExecutionJournal {
       .map(item => {
         const row = this.db.prepare('SELECT resource_revision FROM proxy_interactions WHERE session_id = ? AND interaction_id = ?')
           .get(item.sessionId, item.id) as { resource_revision: number } | undefined;
-        return projectRemoteInteraction(item, String(row?.resource_revision ?? 0));
+        return projectRemoteInteraction(item, String(row?.resource_revision ?? 0),
+          { detail: options.interactionDetail === true });
       });
     return parseClosed(executionSyncResultSchema, {
       stream_id: stream.stream_id, cursor, has_more: cursor < stream.sequence,
@@ -470,4 +489,25 @@ function isDevicePublicKey(value: unknown): boolean {
 
 export function localRemoteTurnId(localSessionId: string, turn: number): string {
   return remoteStableUuid('remote-execution-turn', `${localSessionId}:${turn}`);
+}
+
+/** Answers can hold booleans (a form's checkbox); peers without
+ *  wire.interaction_detail_v1 parse history answers as strings only. */
+function stringAnswers(answers: Record<string, unknown>): Record<string, string | string[]> {
+  return Object.fromEntries(Object.entries(answers)
+    .map(([key, value]) => [key, typeof value === 'boolean' ? String(value) : value])) as Record<string, string | string[]>;
+}
+
+/** `<item id>:<event hash>` for an exported transcript item. The hash covers
+ *  the whole source event (an item's detail, such as command output, lives
+ *  beside the projected item) except its time and a turn end's turn id, which
+ *  a rebuilt replay issues afresh. Streamed assistant deltas get none:
+ *  identical chunks ("\n\n") are real text. */
+function journalItemKey(item: RemoteTranscriptItem, event: EventEnvelope): string | null {
+  if (item.kind === 'assistant' && item.delta) return null;
+  const display = event.display?.type === 'state.turn-completed'
+    ? { ...event.display, data: { ...event.display.data, turnId: null } }
+    : event.display ?? null;
+  const content = canonicalJson(JSON.parse(JSON.stringify({ event: event.event, data: event.data ?? null, display })));
+  return `${item.id}:${createHash('sha256').update(content).digest('hex').slice(0, 32)}`;
 }

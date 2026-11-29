@@ -56,6 +56,19 @@ export function hostServiceTier(value: 'standard' | 'fast'): 'fast' | null {
   return value === 'fast' ? 'fast' : null;
 }
 
+/** Steering is a Proxy capability (`turn.steer` at initialize), which the
+ *  remote Agent catalog has no field for. The Host reports it as this extra
+ *  catalog action, so a controller knows whether a mid-turn message can steer
+ *  without a protocol change; clients that do not know the id ignore it. */
+export const REMOTE_STEER_ACTION = 'turn.steer';
+
+export function remoteSteerAction(capabilities: Record<string, unknown>):
+  { id: typeof REMOTE_STEER_ACTION; supported: boolean; reason?: string } {
+  return capabilities[REMOTE_STEER_ACTION] !== undefined
+    ? { id: REMOTE_STEER_ACTION, supported: true }
+    : { id: REMOTE_STEER_ACTION, supported: false, reason: 'This Agent cannot take messages during a turn' };
+}
+
 export interface RemoteCommandAdapterDeps {
   gitRead?: (params: unknown) => Promise<unknown>;
   executions?: RemoteExecutionJournal;
@@ -262,7 +275,10 @@ export class RemoteCommandAdapter {
       case 'execution.sync':
         if (!this.deps.executions) throw new RemoteProtocolError('REMOTE_CAPABILITY_DENIED', 'execution is unavailable');
         return this.deps.executions.sync(device, params as { session_id: string; after: number; stream_id?: string },
-          { detail: hooks?.wireFeatures?.includes('wire.execution_detail_v1') === true });
+          {
+            detail: hooks?.wireFeatures?.includes('wire.execution_detail_v1') === true,
+            interactionDetail: hooks?.wireFeatures?.includes('wire.interaction_detail_v1') === true,
+          });
       case 'catalog.read':
         return this.catalog(device, command);
       case 'state.refresh':
@@ -398,8 +414,11 @@ export class RemoteCommandAdapter {
       ...(catalog.catalogRevision ? { catalogRevision: catalog.catalogRevision } : {}),
       configOptions: (catalog.configOptions ?? []).filter(option => !option.presentation?.sensitive),
       input: catalog.input ?? [], specialCatalogs: catalog.specialCatalogs,
-      actions: (catalog.actions ?? []).map(action => ({ ...action,
-        ...(action.id === 'sidechat.create' ? { supported: false, reason: 'Remote Sidechat is unavailable' } : {}) })),
+      actions: [
+        ...(catalog.actions ?? []).filter(action => action.id !== REMOTE_STEER_ACTION).map(action => ({ ...action,
+          ...(action.id === 'sidechat.create' ? { supported: false, reason: 'Remote Sidechat is unavailable' } : {}) })),
+        remoteSteerAction(inspected.capabilities),
+      ],
       resolveSupported: false,
     };
   }

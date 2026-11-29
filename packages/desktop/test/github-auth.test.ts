@@ -335,6 +335,8 @@ test('catalog asset download refuses unapproved redirects and never forwards Aut
     fetch: (async (input, init) => {
       const url = String(input);
       headers.push(new Headers(init?.headers).get('authorization'));
+      // Not at the conventional download name: the API lookup decides.
+      if (url.startsWith('https://github.com/')) return new Response('missing', { status: 404 });
       if (url.includes('/releases/tags/')) {
         return Response.json({
           tag_name: 'catalog-v1.1.0',
@@ -356,10 +358,11 @@ test('catalog asset download refuses unapproved redirects and never forwards Aut
   });
   assert.equal(response.status, 502);
   assert.deepEqual(await response.json(), { error: 'redirect_not_allowed' });
-  assert.deepEqual(headers, [`Bearer github-token-sentinel`]);
+  // The direct download never carries Authorization; the API lookup does.
+  assert.deepEqual(headers, [null, `Bearer github-token-sentinel`]);
 });
 
-test('catalog asset download lets Electron follow an approved GitHub URL without Authorization', async () => {
+test('catalog asset download goes straight to the release URL without a GitHub API call', async () => {
   const calls: Array<{ url: string; authorization: string | null; redirect?: RequestRedirect }> = [];
   const store = memoryStore();
   store.saved = { token: 'github-token-sentinel', user };
@@ -397,14 +400,63 @@ test('catalog asset download lets Electron follow an approved GitHub URL without
   assert.equal(await response.text(), 'signed Catalog asset');
   assert.deepEqual(calls, [
     {
-      url: 'https://api.github.com/repos/RichLogic/Gian-Proxy-Catalog/releases/tags/catalog-v1.2.0',
-      authorization: 'Bearer github-token-sentinel',
-      redirect: 'error',
-    },
-    {
       url: 'https://github.com/RichLogic/Gian-Proxy-Catalog/releases/download/catalog-v1.2.0/catalog-assets-v1.json',
       authorization: null,
       redirect: 'follow',
     },
+  ]);
+});
+
+test('catalog bundle files keep their encoded release names on the direct URL', async () => {
+  const urls: string[] = [];
+  const service = new GitHubAuthService({
+    clientId: 'Ov23liExampleClient',
+    store: memoryStore(),
+    fetch: (async (input: RequestInfo | URL) => {
+      urls.push(String(input));
+      return new Response('bytes');
+    }) as typeof fetch,
+  });
+  const response = await service.fetchReleaseMetadata({
+    repository: 'RichToyo/Gian-Proxies',
+    operation: 'catalog-asset',
+    tag: 'catalog-v1.76.0',
+    asset: 'docs/claude/tutorial.md',
+  });
+  assert.equal(response.status, 200);
+  assert.deepEqual(urls, [
+    'https://github.com/RichToyo/Gian-Proxies/releases/download/catalog-v1.76.0/docs__claude__tutorial.md',
+  ]);
+});
+
+test('a missing conventional download falls back to the Releases API lookup', async () => {
+  const urls: string[] = [];
+  const service = new GitHubAuthService({
+    clientId: 'Ov23liExampleClient',
+    store: memoryStore(),
+    fetch: (async (input: RequestInfo | URL) => {
+      const url = String(input);
+      urls.push(url);
+      if (url.endsWith('/catalog-v1.json') && url.includes('/releases/download/')) return new Response('', { status: 404 });
+      if (url.includes('/releases/tags/')) {
+        return Response.json({ tag_name: 'catalog-v1.3.0', assets: [{
+          name: 'catalog-v1.json',
+          browser_download_url: 'https://release-assets.githubusercontent.com/github-production-release-asset/1/catalog-v1.json',
+        }] });
+      }
+      return new Response('resolved bytes');
+    }) as typeof fetch,
+  });
+  const response = await service.fetchReleaseMetadata({
+    repository: 'RichLogic/Gian-Proxy-Catalog',
+    operation: 'catalog-asset',
+    tag: 'catalog-v1.3.0',
+    asset: 'catalog-v1.json',
+  });
+  assert.equal(await response.text(), 'resolved bytes');
+  assert.deepEqual(urls, [
+    'https://github.com/RichLogic/Gian-Proxy-Catalog/releases/download/catalog-v1.3.0/catalog-v1.json',
+    'https://api.github.com/repos/RichLogic/Gian-Proxy-Catalog/releases/tags/catalog-v1.3.0',
+    'https://release-assets.githubusercontent.com/github-production-release-asset/1/catalog-v1.json',
   ]);
 });

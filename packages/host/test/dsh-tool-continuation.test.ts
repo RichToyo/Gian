@@ -59,7 +59,6 @@ test('session.send completes twice in one DSH Session after authenticated reatta
   const resolver: SessionAgentResolver = {
     cliPathForKind: () => null, cliPathForSession: () => null, requireCliPathForSession: () => null,
     agentRuntime: () => ({ agent, cliPath: null }), agentRuntimeProfile: async () => null,
-    agentsForKind: () => [agent],
   };
   const sessions = new SessionManager(db, proxy, broadcaster, approvals, new QueueManager(db), dir, null, undefined, undefined, resolver);
   const agents = {

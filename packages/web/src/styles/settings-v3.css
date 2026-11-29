@@ -345,9 +345,6 @@
   gap: 10px;
   margin-bottom: 26px;
 }
-.management-toolbar.adopt-toolbar {
-  grid-template-columns: minmax(200px, 1fr) repeat(2, minmax(130px, auto));
-}
 .management-toolbar select,
 .settings-search {
   min-height: 38px;
@@ -423,11 +420,6 @@
 .management-trash { color: var(--text-3); }
 .management-trash:hover { color: var(--danger); }
 .management-empty { padding: 28px 16px; text-align: center; color: var(--text-3); font: var(--fz-13)/1.4 var(--font-sans); }
-.native-management-row { grid-template-columns: 12px minmax(0, 1fr) auto; }
-.native-provider-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--text-3); }
-.native-provider-dot.claude { background: var(--claude); }
-.native-provider-dot.codex { background: var(--codex); }
-.native-provider-dot.kimi { background: var(--kimi, #239b65); }
 .workspace-management-row { grid-template-columns: minmax(0, 1fr) 34px 34px auto; }
 .workspace-settings-section:last-child .workspace-management-row { grid-template-columns: minmax(0, 1fr) auto; }
 
@@ -441,14 +433,11 @@
 .tool-settings-grid .select { width: 100%; }
 
 @container (max-width: 540px) {
-  .management-toolbar,
-  .management-toolbar.adopt-toolbar { grid-template-columns: minmax(0, 1fr); }
+  .management-toolbar { grid-template-columns: minmax(0, 1fr); }
   .management-row,
-  .native-management-row,
   .workspace-management-row { grid-template-columns: minmax(0, 1fr) auto; }
   .management-row-copy { grid-column: 1 / -1; }
   .management-row-actions { grid-column: 1 / -1; }
-  .native-provider-dot { display: none; }
   .workspace-management-row .management-row-copy { grid-column: 1 / -1; }
 }
 
@@ -501,6 +490,7 @@
   font: var(--fz-12)/1.4 var(--font-mono);
 }
 .settings-account .s2-help { margin: 0; }
+.settings-account-actions { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 8px; }
 
 /* CLI path row: the input fills the cell so long paths stay visible, with
    Browse trailing (2026-08-04; was an unsized input clipped to ~20 chars).
@@ -695,3 +685,207 @@
 }
 .s2-card .hint.danger-hint,
 .danger-text { color: var(--danger); }
+
+/* ============================================================
+   Settings refresh (2026-11): one page at a time, calm rows.
+   - The side list shows pages (several related sections each); only the
+     active page renders, so there is no long scroll and no scrollspy.
+   - Every row: label (and gray help under it) on the left, the control on
+     the right; one sans type scale; no monospace micro-labels.
+   - Content keeps a readable width inside wide panels and stacks rows in a
+     narrow one.
+   ============================================================ */
+.settings2 [hidden] { display: none !important; }
+
+/* Wide panel only: the compact (<= 680px) layout above stacks header + main. */
+@container (min-width: 681px) {
+  .settings2-frame { grid-template-columns: 208px minmax(0, 1fr); }
+}
+
+.settings2-internal-nav {
+  padding: 22px 12px 28px;
+  background: var(--surface-2);
+}
+.settings2-nav-title {
+  padding: 0 10px 20px;
+  font: 600 var(--fz-16)/1.2 var(--font-sans);
+}
+.settings2-internal-nav .settings-nav-body,
+.settings2-mobile-nav .settings-nav-body { gap: 18px; }
+.s2-grouplabel {
+  padding: 0 10px 6px;
+  font: 600 var(--fz-11)/1.2 var(--font-sans);
+  letter-spacing: 0;
+  color: var(--text-3);
+}
+.s2-navitem {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 10px;
+  font: 500 var(--fz-13)/1.25 var(--font-sans);
+}
+.s2-navitem.active {
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: 0 0 0 1px var(--hairline);
+}
+.s2-navitem .s2-nav-external { color: var(--text-3); font-size: var(--fz-12); }
+
+.settings2-main {
+  gap: 28px;
+  padding: 28px clamp(18px, 4cqi, 40px) 44px;
+}
+.settings2-main > * {
+  width: 100%;
+  max-width: 700px;
+  margin-inline: auto;
+}
+.settings2-page-head h2 {
+  margin: 0;
+  font: 600 var(--fz-20)/1.25 var(--font-sans);
+  color: var(--text);
+}
+.settings2-page-head p {
+  margin: 6px 0 0;
+  color: var(--text-2);
+  font: var(--fz-13)/1.5 var(--font-sans);
+}
+
+.s2-sectiontitle {
+  margin: 0 0 10px;
+  font: 600 var(--fz-14)/1.3 var(--font-sans);
+  color: var(--text);
+}
+.s2-subhead {
+  margin: 4px 0 8px;
+  font: 600 var(--fz-12)/1.3 var(--font-sans);
+  letter-spacing: 0;
+  color: var(--text-2);
+}
+.s2-help {
+  margin: 0 0 12px;
+  font: var(--fz-12)/1.5 var(--font-sans);
+  color: var(--text-3);
+  overflow-wrap: break-word;
+  word-break: normal;
+}
+
+.s2-card {
+  padding: 6px 18px;
+  border-radius: var(--r-3);
+}
+.s2-card + .s2-card { margin-top: 12px; }
+.s2-card > .s2-help:first-child { margin-top: 12px; }
+
+/* Tool and management pages title their sections with their own heading;
+   match the section titles above. */
+.settings2 .settings-page-heading { min-height: 0; margin-bottom: 10px; }
+.settings2 .settings-page-heading h2 {
+  font: 600 var(--fz-14)/1.3 var(--font-sans);
+  color: var(--text);
+}
+
+/* Rows: label left, control right, a hairline across each row. */
+.settings2 .kv-grid,
+.s2-card .kv-grid {
+  grid-template-columns: minmax(150px, 0.85fr) minmax(0, 1.15fr);
+  row-gap: 0;
+  column-gap: 0;
+}
+.settings2 .kv-grid dt,
+.s2-card .kv-grid dt {
+  padding: 12px 18px 12px 0;
+  color: var(--text);
+  font: 500 var(--fz-13)/1.4 var(--font-sans);
+  text-transform: none;
+  letter-spacing: normal;
+  align-self: stretch;
+  display: flex;
+  align-items: center;
+}
+.settings2 .kv-grid dd,
+.s2-card .kv-grid dd {
+  margin: 0;
+  padding: 10px 0;
+  font-family: var(--font-sans);
+  align-self: stretch;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  align-items: flex-start;
+  overflow-wrap: break-word;
+  word-break: normal;
+}
+.settings2 .kv-grid > dt:not(:first-child):not(.settings-toggle-spacer),
+.settings2 .kv-grid > dt:not(:first-child):not(.settings-toggle-spacer) + dd,
+.settings2 .kv-grid > dt.settings-toggle-spacer:not(:first-child) + dd {
+  border-top: 1px solid var(--hairline);
+}
+.settings2 .kv-grid dd .s2-help,
+.settings2 .kv-grid dd .settings-help { margin: 6px 0 0; }
+
+/* The spacer label in front of a labelled switch stays hidden (the row
+   rules above would otherwise show it as an empty row). */
+.settings2 .kv-grid > dt.settings-toggle-spacer { display: none; }
+
+/* A labelled switch row (the switch carries its own text): the text sits in
+   the label column and the switch in the control column. */
+.settings2 .kv-grid dd.settings-toggle-row {
+  display: grid;
+  grid-column: 1 / -1;
+  grid-template-columns: subgrid;
+  align-items: center;
+}
+.settings2 .kv-grid dd.settings-toggle-row > .switch { display: contents; }
+.settings2 .kv-grid dd.settings-toggle-row > .switch > input { grid-column: 2; grid-row: 1; justify-self: start; }
+.settings2 .kv-grid dd.settings-toggle-row > .switch > span {
+  grid-column: 1;
+  grid-row: 1;
+  padding-right: 18px;
+  overflow-wrap: break-word;
+  word-break: normal;
+  color: var(--text);
+  font: 500 var(--fz-13)/1.4 var(--font-sans);
+}
+/* A switch under its own label (Notifications): stay in the control column. */
+.settings2 .kv-grid > dt:not(.settings-toggle-spacer) + dd.settings-toggle-row {
+  display: flex;
+  grid-column: 2;
+  align-items: flex-start;
+}
+.settings2 .kv-grid > dt:not(.settings-toggle-spacer) + dd.settings-toggle-row > .switch { display: inline-flex; }
+.settings2 .kv-grid > dt:not(.settings-toggle-spacer) + dd.settings-toggle-row > .switch > span {
+  color: var(--text-3);
+  font-weight: 400;
+}
+
+/* Controls share one width so the right column lines up. */
+.settings2 .kv-grid dd > .select,
+.settings2 .kv-grid dd > select,
+.settings2 .kv-grid dd > .input,
+.settings2 .kv-grid dd > input:not([type="checkbox"]):not([type="radio"]) {
+  width: 100%;
+  max-width: 280px;
+  font-family: var(--font-sans);
+}
+
+/* Shortcut rows keep their two-column key layout. */
+.s2-card .kv-grid.shortcuts { grid-template-columns: minmax(0, 1fr) auto; }
+
+.settings2 .btn.link-button {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--accent-text, var(--accent));
+}
+
+/* Narrow panel: stack each label above its control. */
+@container (max-width: 520px) {
+  .settings2 .kv-grid,
+  .s2-card .kv-grid { grid-template-columns: minmax(0, 1fr); }
+  .settings2 .kv-grid dt { padding-bottom: 2px; }
+  .settings2 .kv-grid dd { padding-top: 4px; }
+  .settings2 .kv-grid dt ~ dt + dd { border-top: 0; }
+}

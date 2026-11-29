@@ -76,16 +76,6 @@ const BASELINE = {
       ]
     }
   },
-  "packages/host/src/session/native-session-service.ts": {
-    "executor\\s*===\\s*['\"](?:claude|codex|kimi|grok|dsh|zcode)['\"]": {
-      "count": 3,
-      "snippets": [
-        "executor === 'codex'",
-        "executor === 'kimi'",
-        "executor === 'grok'"
-      ]
-    }
-  },
   "packages/host/src/session/proxy-session-coordinator.ts": {
     "executor\\s*===\\s*['\"](?:claude|codex|kimi|grok|dsh|zcode)['\"]": {
       "count": 1,
@@ -112,14 +102,6 @@ const BASELINE = {
         "isProductExecutor",
         "isProductExecutor",
         "isProductExecutor"
-      ]
-    }
-  },
-  "packages/host/src/web/routes/native-sessions.ts": {
-    "executor\\s*===\\s*['\"](?:claude|codex|kimi|grok|dsh|zcode)['\"]": {
-      "count": 1,
-      "snippets": [
-        "executor === 'kimi'"
       ]
     }
   },
@@ -174,15 +156,6 @@ const BASELINE = {
         "executor === 'codex'",
         "executor === 'codex'",
         "executor === 'codex'",
-        "executor === 'codex'"
-      ]
-    }
-  },
-  "packages/web/src/views/spaces-native-sessions.tsx": {
-    "executor\\s*===\\s*['\"](?:claude|codex|kimi|grok|dsh|zcode)['\"]": {
-      "count": 2,
-      "snippets": [
-        "executor === 'claude'",
         "executor === 'codex'"
       ]
     }

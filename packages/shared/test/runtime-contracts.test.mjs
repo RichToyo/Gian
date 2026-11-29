@@ -3,7 +3,6 @@ import { test } from 'node:test';
 
 import {
   RuntimeContractError,
-  parseListNativeSessionsResponse,
   parseSession,
   parseSessionList,
   parseSideChatInfo,
@@ -239,27 +238,6 @@ test('CONTRACT-005: malformed nested model/web fields are rejected at runtime', 
   oversizedTerminal.config.terminal.font_size = 23;
   assert.throws(() => parseStateSyncMessage(oversizedTerminal), error =>
     error instanceof RuntimeContractError && error.contract === 'StateSyncMessage');
-});
-
-test('CONTRACT-005: native-session REST response has positive and negative runtime evidence', () => {
-  const fixture = {
-    sessions: [{
-      id: 'native-1',
-      executor: 'claude',
-      filePath: '/home/test/.claude/native-1.jsonl',
-      cwd: '/workspaces/project',
-      updatedAt: '2026-08-08T00:00:00.000Z',
-      fileSize: 1024,
-      turnCount: 3,
-      firstUserMessage: 'Please fix the tests',
-      adoptedBy: { gianSessionId: 'session-1', gianSessionName: null },
-    }],
-  };
-  assert.equal(parseListNativeSessionsResponse(fixture), fixture);
-
-  const malformed = structuredClone(fixture);
-  malformed.sessions[0].fileSize = '1024';
-  assert.throws(() => parseListNativeSessionsResponse(malformed), RuntimeContractError);
 });
 
 // ── Side Chat / Fork amendment (gian.proxy/2.0 proposal §10.2–§10.6) ──────

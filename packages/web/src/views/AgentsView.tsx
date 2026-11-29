@@ -34,6 +34,7 @@ import { agentProxyDisplay, catalogInstallationStatus } from '../agents/catalog-
 import { CatalogBadgeList } from '../agents/badges.js';
 import { AgentDetailPanel } from '../agents/AgentDetailPanel.js';
 import { AgentLoginTerminal } from '../agents/AgentLoginTerminal.js';
+import { CLI_LOGIN_PLUGIN_IDS } from '../agents/login-support.js';
 import type { GianWs } from '../ws.js';
 import type { TerminalPreferences } from '@gian/shared';
 import {
@@ -169,7 +170,7 @@ export function AgentsView({ ws, terminalPreferences, focusAgent }: {
 
   useEffect(() => { void refresh(); }, []);
   async function run(
-    name: 'agent.delete' | 'agent.patch',
+    name: 'agent.delete' | 'agent.patch' | 'agent.recheckRuntime',
     input: Parameters<typeof dispatch>[1],
   ): Promise<boolean> {
     setError('');
@@ -637,8 +638,12 @@ export function AgentsView({ ws, terminalPreferences, focusAgent }: {
                   patch: { home: { kind: 'custom', path } },
                 });
               } : undefined}
+              onRecheckRuntime={selectedAgent.runtime?.kind === 'custom'
+                ? () => run('agent.recheckRuntime', { agentId: selectedAgent.id })
+                : undefined}
+              onCustomRuntimeFailed={() => { void refreshAgents().catch(() => undefined); }}
               onLogin={ws && selectedAgent.home?.path
-                && ['claude', 'codex', 'kimi', 'grok', 'zcode'].includes(selectedAgent.proxy ?? '')
+                && CLI_LOGIN_PLUGIN_IDS.includes(selectedAgent.proxy ?? '')
                 ? () => setLoginTerminal({
                   agentId: selectedAgent.id,
                   termId: `agent-login-${Date.now()}-${Math.random().toString(36).slice(2)}`,

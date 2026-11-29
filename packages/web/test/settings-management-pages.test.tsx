@@ -1,5 +1,5 @@
 import { act, fireEvent, screen, waitFor } from '@testing-library/react';
-import type { NativeSession, Session, Workspace } from '@gian/shared';
+import type { Session, Workspace } from '@gian/shared';
 import {
   DEFAULT_TERMINAL_PREFERENCES,
 } from '@gian/shared';
@@ -15,7 +15,6 @@ vi.mock('../src/api.js', async () => {
   return {
     ...actual,
     loadArchivedSessions: vi.fn(),
-    loadNativeSessions: vi.fn(),
     loadAgents: vi.fn().mockResolvedValue([]),
     updateWorkspace: vi.fn(),
     reorderWorkspaces: vi.fn().mockResolvedValue(undefined),
@@ -95,69 +94,3 @@ describe('Settings Archive management', () => {
     expect(screen.getAllByText('Beta')).toHaveLength(2);
   });
 });
-
-describe('Settings Adopt management', () => {
-  beforeEach(() => vi.clearAllMocks());
-
-  it('starts the scope selectors at None and has no status selector', async () => {
-    vi.mocked(api.loadNativeSessions).mockResolvedValue([]);
-    renderWithOperations(<SettingsBody config={config()} activeSection="adopt" workspaces={workspaces} />);
-    await waitFor(() => expect(api.loadNativeSessions).toHaveBeenCalled());
-    expect(screen.getByLabelText('Filter native sessions by provider')).toHaveValue('none');
-    expect(screen.getByLabelText('Filter native sessions by Repo')).toHaveValue('none');
-    expect(screen.queryByLabelText('Filter native sessions by status')).toBeNull();
-  });
-
-  it('aggregates native sessions across workspaces and opens the adopt dialog', async () => {
-    const native: NativeSession = {
-      id: 'native-a', executor: 'codex', filePath: '/tmp/native.jsonl', cwd: '/repo/a',
-      updatedAt: '2026-08-26T10:00:00.000Z', fileSize: 100, turnCount: 3,
-      firstUserMessage: 'Continue the settings redesign', gitBranch: 'feat/settings',
-    };
-    const adopted: NativeSession = {
-      ...native,
-      id: 'native-adopted',
-      firstUserMessage: 'Already adopted session',
-      adoptedBy: { gianSessionId: 'gian-session', gianSessionName: 'Gian session' },
-    };
-    vi.mocked(api.loadNativeSessions).mockImplementation(async workspaceId =>
-      workspaceId === 'ws-a' ? [native, adopted] : []);
-    renderWithOperations(<SettingsBody config={config()} activeSection="adopt" workspaces={workspaces} />);
-    fireEvent.change(screen.getByLabelText('Filter native sessions by provider'), { target: { value: 'all' } });
-    fireEvent.change(screen.getByLabelText('Filter native sessions by Repo'), { target: { value: 'all' } });
-    expect(await screen.findByText('Continue the settings redesign')).toBeTruthy();
-    expect(screen.queryByText('Already adopted session')).toBeNull();
-    const row = screen.getByText('Continue the settings redesign').closest('.management-row')!;
-    expect(row.querySelector('.management-trash')?.parentElement)
-      .toBe(row.querySelector('.management-primary-action')?.parentElement);
-    fireEvent.click(screen.getAllByRole('button', { name: 'Adopt' }).at(-1)!);
-    expect(await screen.findByText('Adopt as Gian session')).toBeTruthy();
-  });
-
-  it('derives provider filters from canonical pluginIds returned by the Host', async () => {
-    vi.mocked(api.loadNativeSessions).mockImplementation(async workspaceId => workspaceId === 'ws-a'
-      ? [{
-          id: 'native-zcode',
-          executor: 'com.zhipu.zcode',
-          filePath: '',
-          cwd: '/repo/a',
-          updatedAt: '2026-09-04T00:00:00.000Z',
-          fileSize: 0,
-          turnCount: 1,
-          firstUserMessage: 'Canonical ZCode session',
-        }]
-      : []);
-    renderWithOperations(<SettingsBody config={config()} activeSection="adopt" workspaces={workspaces} />);
-
-    const provider = screen.getByLabelText('Filter native sessions by provider');
-    await waitFor(() => expect(provider.querySelector(
-      'option[value="com.zhipu.zcode"]',
-    )).not.toBeNull());
-    fireEvent.change(provider, { target: { value: 'com.zhipu.zcode' } });
-    fireEvent.change(screen.getByLabelText('Filter native sessions by Repo'), {
-      target: { value: 'ws-a' },
-    });
-    expect(await screen.findByText('Canonical ZCode session')).toBeTruthy();
-  });
-});
-

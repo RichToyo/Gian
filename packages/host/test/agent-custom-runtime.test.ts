@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
@@ -292,12 +292,24 @@ test('custom readiness and retained status never cross managed policy, HOME or i
   assert.equal(readinessCache.get('claude', '0.2.4', path, { configHome: homeB }), null);
   const afterHomeChange = await manager.agentStatus(agent.id, true);
   assert.equal(afterHomeChange.ready, true);
-  assert.equal(afterHomeChange.runtimeProfile?.configHome, homeB);
+  // A custom HOME is stored resolved (macOS temp dirs live under /private).
+  assert.equal(afterHomeChange.runtimeProfile?.configHome, await realpath(homeB));
   assert.notEqual(afterHomeChange.runtimeProfile?.id, snapshot.profile?.id);
+  // A launch that finds the CLI changed on disk marks it at once: even the
+  // cached status stops claiming ready and asks for a new check.
+  await manager.markRuntimeChanged(agent.id, path);
+  const marked = await manager.agentStatus(agent.id);
+  assert.equal(marked.ready, false);
+  assert.match(JSON.stringify(marked), /RUNTIME_MUTATED/);
   readinessCache.invalidate('claude', '0.2.4', path);
   const invalidated = await manager.agentStatus(agent.id, true);
   assert.equal(invalidated.ready, false);
   assert.equal(invalidated.runtimeProfile, null, 'Retained path-only profiles must not resurrect invalidated readiness');
+  // Only the explicit Agents › Check again probes it and trusts it again.
+  const rechecked = await manager.recheckCustomRuntime(agent.id);
+  assert.equal(rechecked.ready, true);
+  assert.equal(rechecked.runtimeProfile?.configHome, await realpath(homeB));
+  assert.equal((await manager.agentStatus(agent.id)).ready, true);
   assert.equal(invalidated.cli.readinessIssue?.code, 'RUNTIME_MUTATED');
   await executable(path, 'claude 2.1.310');
   const fresh = await AgentManager.create(options as never);

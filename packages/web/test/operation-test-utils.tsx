@@ -3,7 +3,7 @@
  * the OperationStore/Dispatcher providers with a real dispatcher bound to a
  * fake transport, and registers EVERY product operation definition as a side
  * effect. Tests for components that dispatch operations (Settings, git/
- * native panes, Inspector, login/onboarding) render through
+ * native panes, Inspector, login, the getting-started guide) render through
  * `renderWithOperations` (or `operationWrapper`) instead of mounting
  * provider-less.
  */
@@ -22,12 +22,10 @@ import '../src/operations/settings.js';
 import '../src/operations/agents.js';
 import '../src/operations/git.js';
 import '../src/operations/git-history.js';
-import '../src/operations/native.js';
 import '../src/operations/files.js';
 import '../src/operations/browser.js';
 import '../src/operations/terminal.js';
 import '../src/operations/auth.js';
-import '../src/operations/onboarding.js';
 import '../src/operations/schedule.js';
 import '../src/operations/translation.js';
 import { OperationDispatcherProvider, OperationStoreProvider } from '../src/operations/use-operations.js';

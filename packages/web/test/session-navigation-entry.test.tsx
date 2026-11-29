@@ -505,6 +505,8 @@ function deliverSideChats(sidechats: SideChatInfo[]): void {
 describe('P1a session navigation entries', () => {
   beforeEach(() => {
     localStorage.clear();
+    // Navigation coverage, not the main-page guide (getting-started.test.tsx).
+    localStorage.setItem('gian.gettingStarted.hidden', '1');
     requests.length = 0;
     inboxRows.clear();
     world.sessions = [];
@@ -2258,6 +2260,8 @@ function resolveFrames(): ResolveFrame[] {
 describe('Inbox approval decisions bind the exact native option (issue #1)', () => {
   beforeEach(() => {
     localStorage.clear();
+    // Navigation coverage, not the main-page guide (getting-started.test.tsx).
+    localStorage.setItem('gian.gettingStarted.hidden', '1');
     requests.length = 0;
     inboxRows.clear();
     world.sessions = [];

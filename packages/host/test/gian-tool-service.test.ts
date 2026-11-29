@@ -210,7 +210,6 @@ function setup(agentDefaults?: AgentProxyDefaults) {
       return { agent, cliPath: null };
     },
     agentRuntimeProfile: async () => null,
-    agentsForKind: executor => (agent.pluginId === executor || agent.proxy === executor) ? [agent] : [],
   };
   const sessions = new SessionManager(
     db,
@@ -825,6 +824,52 @@ test('GIAN-TOOL-001: native choices expose only native_option_id responses', asy
   }
 });
 
+test('GIAN-TOOL-001: an action the Proxy marks cancel-input-optional needs no values', async () => {
+  const context = setup();
+  try {
+    const sessionId = await createToolSession(context);
+    await call(context, 'session.send', { session_id: sessionId, text: 'request a form' }, 'send-form');
+    const turnId = context.sessions.getActiveTurn(sessionId)!.id;
+    void context.approvals.request({
+      sessionId,
+      turnId,
+      category: 'other',
+      risk: 'low',
+      description: 'Give the Agent one instruction.',
+      payload: {
+        approvalId: 'form-cancel-1',
+        inputs: [{ id: 'answer', type: 'text', label: 'Answer', required: true }],
+        cancelInputOptionalActions: ['cancel'],
+      },
+      nativeOptions: [
+        { optionId: 'submit', label: 'Submit', kind: 'other' },
+        { optionId: 'cancel', label: 'Cancel', kind: 'reject_once' },
+      ],
+    });
+    await tick();
+    const listed = await call(context, 'interaction.list', { session_id: sessionId });
+    const interaction = (listed.data as { interactions: Array<{ id: string }> }).interactions[0]!;
+
+    const submitEmpty = await call(context, 'interaction.respond', {
+      session_id: sessionId,
+      interaction_id: interaction.id,
+      native_option_id: 'submit',
+    }, 'form-submit-empty');
+    assert.equal(submitEmpty.ok, false);
+    assert.match(submitEmpty.error?.message ?? '', /Missing answer: Answer/);
+
+    const cancelled = await call(context, 'interaction.respond', {
+      session_id: sessionId,
+      interaction_id: interaction.id,
+      native_option_id: 'cancel',
+    }, 'form-cancel');
+    assert.equal(cancelled.ok, true, JSON.stringify(cancelled.error));
+    assert.equal(context.proxy.client.interactionResponses[0]!.actionId, 'cancel');
+  } finally {
+    teardown(context);
+  }
+});
+
 test('GIAN-TOOL-001: minimum public-contract journey reaches a completed Task', async () => {
   const context = setup();
   try {
@@ -981,6 +1026,30 @@ test('GIAN-TOOL-001: catalog.get_create_options exposes Agent option_defaults', 
     assert.equal(agents[0]!.defaults.model, 'sonnet');
     assert.deepEqual(agents[0]!.defaults.option_defaults, { provider: 'vendor-b' });
   } finally {
+    teardown(context);
+  }
+});
+
+test('GIAN-TOOL-001: one Agent that cannot be inspected does not hide the others', async () => {
+  const context = setup();
+  const sessions = context.sessions as unknown as { agentCapabilities: (...args: unknown[]) => Promise<unknown> };
+  const original = sessions.agentCapabilities;
+  sessions.agentCapabilities = async () => {
+    throw new Error('Inspection Runtime binding changed: the CLI changed on disk since it was last checked.');
+  };
+  try {
+    const catalog = await call(context, 'catalog.get_create_options', { refresh: false });
+    assert.equal(catalog.ok, true, JSON.stringify(catalog.error));
+    const agents = (catalog.data as { agents: Array<{ id: string; ready: boolean; models: unknown[] }> }).agents;
+    assert.deepEqual(agents.map(agent => agent.id), [AGENT.id, 'agent-fixture-1']);
+    assert.deepEqual(agents[0]!.models, [], 'the failing Agent is listed without choices');
+
+    // Nothing failed is cached: the next call inspects again.
+    sessions.agentCapabilities = original;
+    const again = await call(context, 'catalog.get_create_options', { refresh: false });
+    assert.equal(again.ok, true);
+  } finally {
+    sessions.agentCapabilities = original;
     teardown(context);
   }
 });

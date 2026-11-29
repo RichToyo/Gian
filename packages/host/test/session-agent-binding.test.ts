@@ -335,7 +335,6 @@ function setup(options?: {
       return { agent, cliPath: cliPaths[agentId] ?? agent.cliPath };
     },
     agentRuntimeProfile: async agentId => options?.runtimeProfiles?.[agentId] ?? null,
-    agentsForKind: executor => agents.filter(agent => agent.proxy === executor),
   };
 
   const proxyMgr = new FakeProxyManager(
@@ -1350,115 +1349,6 @@ test('a deleted Agent cannot be rebound during an active Turn', async () => {
       (error: unknown) => (error as { code?: unknown }).code === 'SESSION_AGENT_REBIND_BUSY',
     );
     assert.equal(sessions.getSession(session.id).agent_id, deletedAgent.id);
-  } finally {
-    db.close();
-    rmSync(dir, { recursive: true, force: true });
-  }
-});
-
-test('native adopt binds one Agent explicitly and never silently picks the first', async () => {
-  const kindAgents = [
-    makeAgent({ proxy: 'kimi', name: 'Kimi A' }),
-    makeAgent({ proxy: 'kimi', name: 'Kimi B' }),
-  ];
-  const { dir, sessions } = setup({ agents: kindAgents });
-  try {
-    await assert.rejects(
-      sessions.resolveAdoptAgent('kimi'),
-      (error: unknown) => {
-        const value = error as { code?: unknown; agents?: unknown };
-        assert.equal(value.code, 'AGENT_REQUIRED');
-        assert.deepEqual(value.agents, [
-          { id: kindAgents[0]!.id, name: 'Kimi A' },
-          { id: kindAgents[1]!.id, name: 'Kimi B' },
-        ]);
-        return true;
-      },
-    );
-    const binding = await sessions.resolveAdoptAgent('kimi', kindAgents[1]!.id);
-    assert.equal(binding.agentId, kindAgents[1]!.id);
-    assert.equal(binding.agentName, 'Kimi B');
-    assert.equal(binding.cliPath, null);
-    assert.equal(binding.runtimeProfile, null);
-    assert.equal(binding.agent?.id, kindAgents[1]!.id);
-    await assert.rejects(
-      sessions.resolveAdoptAgent('claude', kindAgents[0]!.id),
-      /is a kimi Agent, not claude/,
-    );
-
-    const solo = makeAgent({ proxy: 'codex', name: 'Only Codex' });
-    const second = setup({ agents: [solo] });
-    try {
-      const single = await second.sessions.resolveAdoptAgent('codex');
-      assert.equal(single.agentId, solo.id);
-      assert.deepEqual(await second.sessions.resolveAdoptAgent('dsh'), {
-        agentId: null,
-        agentName: null,
-        cliPath: null,
-        runtimeProfile: null,
-      });
-    } finally {
-      rmSync(second.dir, { recursive: true, force: true });
-    }
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
-});
-
-test('native adopt rejects a disabled Agent and never auto-binds one', async () => {
-  const disabled = makeAgent({ proxy: 'kimi', name: 'Kimi Off', enabled: false });
-  const active = makeAgent({ proxy: 'kimi', name: 'Kimi On' });
-  const { dir, sessions } = setup({ agents: [disabled, active] });
-  try {
-    await assert.rejects(
-      sessions.resolveAdoptAgent('kimi', disabled.id),
-      /agent is disabled/,
-    );
-    // The disabled Agent is excluded from the candidates, so the single
-    // remaining enabled Agent auto-binds without an AGENT_REQUIRED chooser.
-    const binding = await sessions.resolveAdoptAgent('kimi');
-    assert.equal(binding.agentId, active.id);
-    assert.equal(binding.agentName, 'Kimi On');
-
-    const solo = setup({
-      agents: [makeAgent({ proxy: 'codex', name: 'Off Codex', enabled: false })],
-    });
-    try {
-      assert.deepEqual(await solo.sessions.resolveAdoptAgent('codex'), {
-        agentId: null,
-        agentName: null,
-        cliPath: null,
-        runtimeProfile: null,
-      });
-    } finally {
-      rmSync(solo.dir, { recursive: true, force: true });
-    }
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
-});
-
-test('Codex native adoption activates the injected Session identity after publication', async () => {
-  const agent = makeAgent({ proxy: 'codex', name: 'Codex Adopt' });
-  const { dir, db, wsId, proxyMgr, sessions, credentials } = setup({
-    agents: [agent],
-    injectHostServices: true,
-  });
-  try {
-    const adopted = await sessions.adoptPluginNativeSession({
-      workspaceId: wsId,
-      cwd: '/tmp/test-ws',
-      executor: 'codex',
-      nativeSessionId: 'native-adopt-host-service',
-      agentId: agent.id,
-    });
-    const client = proxyMgr.get(adopted.session.id)!;
-    const services = client.lastCreateParams?.['hostServices'] as Array<{
-      transport: { headers: { Authorization: string } };
-    }>;
-    const actor = credentials.authenticate(services[0]!.transport.headers.Authorization);
-    assert.equal(actor?.provisioning, undefined);
-    assert.equal(actor?.kind === 'internal_session' && actor.sessionId, adopted.session.id);
   } finally {
     db.close();
     rmSync(dir, { recursive: true, force: true });

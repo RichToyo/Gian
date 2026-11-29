@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import type { Session, Task, Workspace } from '@gian/shared';
 import { useT } from '../i18n/index.js';
+import { showGettingStarted } from '../getting-started/state.js';
 import { useResizableWidth, RailSplitter } from '../components/RailLayout.js';
 import type { RailLayoutController } from '../components/RailLayout.js';
 import {
@@ -162,6 +163,7 @@ export function TasksView({
   openNewForTaskId,
   onConsumeOpenNewForTaskId,
   railLayout,
+  emptyMain,
 }: {
   /** Top-level app mode — the persistent sidebar navigation reads/drives this. */
   mode: Mode;
@@ -197,6 +199,8 @@ export function TasksView({
   onConsumeOpenNewForTaskId?: () => void;
   /** App-owned four-panel layout. Optional for isolated component renders. */
   railLayout?: RailLayoutController;
+  /** Main page content when nothing is selected (the getting-started guide). */
+  emptyMain?: React.ReactNode;
 }) {
   const t = useT();
   const dispatch = useOperationDispatch();
@@ -377,6 +381,7 @@ export function TasksView({
         />
       ) : (
         <TaskDetail
+          emptyMain={emptyMain}
           task={activeTask}
           subtask={activeSubtask}
           subtaskMain={subtaskMain}
@@ -1495,10 +1500,12 @@ function TaskDetail({
   task,
   subtask,
   subtaskMain,
+  emptyMain,
 }: {
   task: Task | null;
   subtask: Session | null;
   subtaskMain: React.ReactNode;
+  emptyMain?: React.ReactNode;
 }) {
   const t = useT();
 
@@ -1507,9 +1514,14 @@ function TaskDetail({
   if (subtaskMain) return <>{subtaskMain}</>;
 
   if (!task) {
-    return (
+    return emptyMain ? (
+      <main className="main tasks-detail-empty has-guide">{emptyMain}</main>
+    ) : (
       <main className="main tasks-detail-empty">
         <p>{t('tasks.detail.empty')}</p>
+        <button className="gs-link gs-show" type="button" onClick={showGettingStarted}>
+          {t('gettingStarted.show')}
+        </button>
       </main>
     );
   }

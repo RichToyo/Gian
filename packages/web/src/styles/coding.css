@@ -1943,7 +1943,7 @@ button.proxy-pop-row:hover { background: var(--surface-2); }
 .rail-fchip-opt.active { background: var(--accent-soft); color: var(--accent-text); }
 
 /* ============================================================
-   Spaces — Workspace tabs + kebab menu (Native Sessions feature)
+   Spaces — Workspace tabs + kebab menu
    ============================================================ */
 
 .ws-kebab-anchor { position: relative; }
@@ -1995,89 +1995,7 @@ button.proxy-pop-row:hover { background: var(--surface-2); }
    Config tab — stats strip + repository / workspace trees cards
    ============================================================ */
 
-/* ============================================================
-   Native Sessions pane — list + filter + adopt + delete
-   ============================================================ */
-.ns-exec-dot {
-  width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0;
-}
-.ns-exec-dot.claude { background: var(--claude); box-shadow: 0 0 0 2px var(--claude-soft); }
-.ns-exec-dot.codex { background: var(--codex); box-shadow: 0 0 0 2px var(--codex-soft); }
-.ns-exec-dot.kimi {
-  background: var(--kimi);
-  box-shadow: 0 0 0 1px oklch(0.65 0 0 / 0.55), 0 0 0 3px var(--kimi-soft);
-}
-.ns-exec-dot.grok {
-  background: var(--surface-1);
-  box-shadow: inset 0 0 0 1px var(--text), 0 0 0 2px var(--hairline-2);
-}
-
-/* ============================================================
-   Adopt dialog
-   ============================================================ */
-.adopt-dialog-backdrop {
-  position: fixed; inset: 0;
-  background: oklch(0.30 0.04 55 / 0.30);
-  display: flex; align-items: center; justify-content: center;
-  z-index: 200;
-  animation: pop-in 100ms var(--ease);
-}
-.adopt-dialog {
-  width: 480px;
-  background: var(--surface);
-  border-radius: var(--r-3);
-  box-shadow: var(--shadow-2);
-  overflow: hidden;
-  animation: pop-in 120ms var(--ease);
-}
-.adopt-dialog-head {
-  padding: 18px 20px 12px;
-}
-.adopt-dialog-title {
-  font-size: var(--fz-16);
-  font-weight: 600; color: var(--text);
-  margin: 0; letter-spacing: -0.005em;
-}
-.adopt-dialog-sub {
-  margin: 6px 0 0; font-size: var(--fz-12);
-  color: var(--text-3); line-height: 1.55;
-}
-.adopt-dialog-body {
-  padding: 16px 20px;
-  display: flex; flex-direction: column; gap: 14px;
-}
-.adopt-source {
-  display: flex; align-items: flex-start; gap: 10px;
-  padding: 10px 12px;
-  background: var(--surface-inset);
-  border-radius: var(--r-2);
-  border: 1px solid var(--hairline-2);
-}
-.adopt-source .ns-exec-dot { margin-top: 5px; }
-.adopt-source-info { flex: 1; min-width: 0; }
-.adopt-source-meta {
-  display: flex; align-items: center; gap: 8px;
-  font-family: var(--font-mono);
-  font-size: 11px; color: var(--text-3);
-}
-.adopt-source-exec { color: var(--text); font-weight: 500; }
-.adopt-source-id { color: var(--text-2); }
-.adopt-source-msg {
-  margin-top: 4px; font-size: var(--fz-12);
-  color: var(--text); font-style: italic;
-  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
-}
-.adopt-field { display: flex; flex-direction: column; gap: 6px; }
-.adopt-label {
-  font-family: var(--font-mono);
-  font-size: 10px; color: var(--text-3);
-  text-transform: none; letter-spacing: 0.06em;
-}
-.adopt-dialog-foot {
-  display: flex; justify-content: flex-end; gap: 8px;
-  padding: 14px 20px;
-  background: var(--surface-2);
-}
+/* Dialog entrance. This last pop-in definition in the file is the one in effect. */
 @keyframes pop-in {
   from { opacity: 0; transform: scale(0.96); }
   to   { opacity: 1; transform: scale(1); }
@@ -2129,8 +2047,8 @@ button.proxy-pop-row:hover { background: var(--surface-2); }
 }
 
 /* ============================================================
-   Workspace dialog (2026-09-09): centered New/Edit Repo modal —
-   same idiom as the adopt dialog. Inside, the shared .wsn-form
+   Workspace dialog (2026-09-09): centered New/Edit Repo modal.
+   Inside, the shared .wsn-form
    drops its panel-2 centering (max-width/auto margins/padding).
    ============================================================ */
 .ws-dialog-backdrop {

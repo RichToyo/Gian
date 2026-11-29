@@ -49,7 +49,8 @@ import {
 } from '../notifications.js';
 import { confirm, toast } from '../feedback.js';
 import { AUTH_ENTITY_KEY } from '../operations/auth.js';
-import { SETTINGS_ONBOARDING_ENTITY_KEY } from '../operations/settings.js';
+import { showGettingStarted } from '../getting-started/state.js';
+import { GitHubConnect } from './GitHubConnect.js';
 import { BROWSER_PROFILE_ENTITY_KEY } from '../operations/browser.js';
 import {
   useOperationDispatch,
@@ -59,10 +60,7 @@ import { AppIcon } from './AppIcon.js';
 import { DEFAULT_OPEN_TARGET } from './sheet-model.js';
 import { useT } from '../i18n/index.js';
 import type { AppIdentity } from '../controllers/use-app-auth.js';
-import {
-  SettingsAdoptPage,
-  SettingsArchivePage,
-} from './SettingsManagementPages.js';
+import { SettingsArchivePage } from './SettingsManagementPages.js';
 import { SettingsRemotePage } from './SettingsRemotePage.js';
 import type { RemoteSettingsController } from '../remote-settings/types.js';
 import {
@@ -95,7 +93,6 @@ export type NavKey =
   | 'terminal'
   | 'openwith'
   | 'archive'
-  | 'adopt'
   | 'notifications'
   | 'updates'
   | 'account'
@@ -122,67 +119,57 @@ const CHAT_FONT_FAMILY_LABEL_KEYS: Record<ChatFontFamily, string> = {
   mono: 'settings.chat.font.mono',
 };
 
-/** Left-nav groups (locator). `labelKey` is an i18n key; `items` map a
- *  section anchor id (`sec-<key>`) to its nav label key. */
-const NAV_GROUPS: Array<{
+/** A Settings page: related sections shown together, one page at a time.
+ *  `key` is the page's first section — what the side list selects and what
+ *  a deep link to any of its sections resolves to. */
+interface SettingsPage {
+  key: NavKey;
   labelKey: string;
-  items: Array<[NavKey, string]>;
-}> = [
+  sections: readonly NavKey[];
+}
+
+/** Side list: pages in three groups. Connections also links out to the
+ *  Agents page (Agent management lives there, not in Settings). */
+const NAV_GROUPS: Array<{ labelKey: string; pages: SettingsPage[]; agentsLink?: true }> = [
   {
-    labelKey: 'settings.nav.group.general',
-    items: [
-      ['appearance', 'settings.section.appearance'],
-      ['layout', 'settings.section.layout'],
-      ['keymap', 'settings.section.keymap'],
+    labelKey: 'settings.nav.group.app',
+    pages: [
+      { key: 'appearance', labelKey: 'settings.page.general', sections: ['appearance', 'layout'] },
+      { key: 'chat', labelKey: 'settings.page.chat', sections: ['chat', 'translation'] },
+      { key: 'files', labelKey: 'settings.page.workbench', sections: ['files', 'diffs', 'history', 'sidechat'] },
+      { key: 'browser', labelKey: 'settings.page.browserTerminal', sections: ['browser', 'terminal'] },
+      { key: 'openwith', labelKey: 'settings.section.openwith', sections: ['openwith'] },
+      { key: 'keymap', labelKey: 'settings.page.shortcuts', sections: ['keymap'] },
+      { key: 'notifications', labelKey: 'settings.page.notifications', sections: ['notifications', 'updates'] },
     ],
   },
   {
-    labelKey: 'settings.nav.group.ai',
-    items: [
-      ['executors', 'settings.section.executor'],
-      ['chat', 'settings.section.chat'],
-      ['translation', 'translation.title'],
+    labelKey: 'settings.nav.group.connections',
+    agentsLink: true,
+    pages: [
+      { key: 'remote', labelKey: 'settings.section.remote', sections: ['remote'] },
+      { key: 'account', labelKey: 'settings.section.account', sections: ['account'] },
     ],
   },
   {
-    labelKey: 'settings.nav.group.tools',
-    items: [
-      ['files', 'settings.section.files'],
-      ['diffs', 'settings.section.diffs'],
-      ['history', 'settings.section.history'],
-      ['sidechat', 'settings.section.sidechat'],
-      ['browser', 'settings.section.browser'],
-      ['terminal', 'settings.section.terminal'],
-      ['openwith', 'settings.section.openwith'],
-    ],
-  },
-  {
-    labelKey: 'settings.nav.group.application',
-    items: [
-      ['notifications', 'settings.section.notifications'],
-      ['updates', 'settings.section.updates'],
-    ],
-  },
-  {
-    labelKey: 'settings.nav.group.account',
-    items: [['account', 'settings.section.account']],
-  },
-  {
-    labelKey: 'settings.nav.group.remote',
-    items: [['remote', 'settings.section.remote']],
-  },
-  {
-    labelKey: 'settings.nav.group.management',
-    items: [
-      ['archive', 'settings.section.archive'],
-      ['adopt', 'settings.section.adopt'],
+    labelKey: 'settings.nav.group.data',
+    pages: [
+      { key: 'archive', labelKey: 'settings.section.archive', sections: ['archive'] },
     ],
   },
 ];
 
+const SETTINGS_PAGES = NAV_GROUPS.flatMap(group => group.pages);
+
+/** The page that shows `section`; unknown keys (the retired AI Agents card)
+ *  open General. */
+export function settingsPageOf(section: NavKey): SettingsPage {
+  return SETTINGS_PAGES.find(page => page.sections.includes(section)) ?? SETTINGS_PAGES[0]!;
+}
+
 // Workspace management moved to the Project rail's group menu (2026-09-06);
-// Settings keeps only Archive and Adopt as standalone management pages.
-const STANDALONE_SECTIONS = new Set<NavKey>(['archive', 'adopt']);
+// Settings keeps only Archive as a standalone management page.
+const STANDALONE_SECTIONS = new Set<NavKey>(['archive']);
 
 /** Standalone sections render their own page — there is no
  *  `settings-section-*` anchor to scroll to. Deep links must not spin a
@@ -219,7 +206,6 @@ interface Props {
   activeSection?: NavKey;
   onSectionChange?: (section: NavKey) => void;
   workspaces?: Workspace[];
-  onSessionOpened?: (session: import('@gian/shared').Session) => void;
   identity?: AppIdentity | null;
   onSignOut?: () => void;
   /** WP4: Agent management lives on the top-level Agents page; the Settings
@@ -231,14 +217,14 @@ interface Props {
 }
 
 /** Settings v4 — a Panel-2-owned surface. Ordinary preferences form one
- *  continuous document with an internal scroll locator; Archive and Adopt
- *  remain standalone management pages (Workspaces moved to the Project
+ *  continuous document with an internal scroll locator; Archive remains a
+ *  standalone management page (Workspaces moved to the Project
  *  rail's group menu, 2026-09-06). Narrow Panel 2 widths fold
  *  the locator into the local header instead of borrowing Panel 3.
  *
  *  Phase 3b (UI Operation Layer): every mutation here dispatches a registered
  *  operation — `settings.save` (optimistic overlays on the rendered config),
- *  `settings.resetOnboarding`, and `auth.logout`. Busy states derive from the
+ *  `auth.githubLogin` and `auth.logout`. Busy states derive from the
  *  runs, not local flags. Agent management moved to the top-level Agents page
  *  (WP4, issue #146); the AI Agents section is a link-out card. */
 export function SettingsBody({
@@ -250,7 +236,6 @@ export function SettingsBody({
   onSignOut,
   onSectionChange,
   workspaces = [],
-  onSessionOpened,
   onOpenAgentsPage,
   remoteController = null,
 }: Props) {
@@ -266,7 +251,6 @@ export function SettingsBody({
       onSignOut={onSignOut}
       onSectionChange={onSectionChange}
       workspaces={workspaces}
-      onSessionOpened={onSessionOpened}
       onOpenAgentsPage={onOpenAgentsPage}
       remoteController={remoteController}
     />
@@ -275,7 +259,7 @@ export function SettingsBody({
 
 function SettingsBodyInner({
   config, apps, terminalOptions, activeSection, identity, onSignOut,
-  onSectionChange, workspaces, onSessionOpened,
+  onSectionChange, workspaces,
   onOpenAgentsPage, remoteController,
 }: {
   config: SystemConfig;
@@ -286,7 +270,6 @@ function SettingsBodyInner({
   onSignOut?: () => void;
   onSectionChange?: (section: NavKey) => void;
   workspaces: Workspace[];
-  onSessionOpened?: (session: import('@gian/shared').Session) => void;
   onOpenAgentsPage?: () => void;
   remoteController: RemoteSettingsController | null;
 }) {
@@ -309,12 +292,19 @@ function SettingsBodyInner({
   const activeSectionRef = useRef(activeSection);
   const standaloneSection = STANDALONE_SECTIONS.has(activeSection) ? activeSection : null;
   activeSectionRef.current = activeSection;
+  // One page at a time: only the active page's sections render visibly.
+  const page = settingsPageOf(activeSection);
+  const onPage = (section: NavKey) => page.sections.includes(section);
 
   function navigateToSection(section: NavKey) {
     onSectionChange?.(section);
     setMobileNavOpen(false);
     if (STANDALONE_SECTIONS.has(section)) return;
     requestAnimationFrame(() => {
+      if (settingsPageOf(section).sections[0] === section) {
+        mainRef.current?.scrollTo?.({ top: 0 });
+        return;
+      }
       document.getElementById(`settings-section-${section}`)?.scrollIntoView({
         behavior: 'smooth',
         block: 'start',
@@ -322,31 +312,10 @@ function SettingsBodyInner({
     });
   }
 
+  // A new page starts at its top.
   useEffect(() => {
-    const scroller = mainRef.current;
-    if (!scroller || !onSectionChange) return;
-    let frame = 0;
-    const sync = () => {
-      frame = 0;
-      const top = scroller.getBoundingClientRect().top;
-      const sections = [...scroller.querySelectorAll<HTMLElement>('[data-settings-section]')]
-        .sort((left, right) => left.offsetTop - right.offsetTop);
-      let current = sections[0]?.dataset.settingsSection as NavKey | undefined;
-      for (const section of sections) {
-        if (section.getBoundingClientRect().top - top > 72) break;
-        current = section.dataset.settingsSection as NavKey;
-      }
-      if (current && current !== activeSectionRef.current) onSectionChange(current);
-    };
-    const onScroll = () => {
-      if (!frame) frame = requestAnimationFrame(sync);
-    };
-    scroller.addEventListener('scroll', onScroll, { passive: true });
-    return () => {
-      scroller.removeEventListener('scroll', onScroll);
-      if (frame) cancelAnimationFrame(frame);
-    };
-  }, [onSectionChange]);
+    mainRef.current?.scrollTo?.({ top: 0 });
+  }, [page.key]);
 
   // Sync local editor state when config is replaced from outside (e.g. initial
   // load, or a settings.save rollback restoring the canonical list).
@@ -406,17 +375,17 @@ function SettingsBodyInner({
       </header>
       <aside className="settings2-internal-nav" aria-label={t('settings.title')}>
         <div className="settings2-nav-title">{t('settings.title')}</div>
-        <SettingsNavList active={activeSection} onSelect={navigateToSection} />
+        <SettingsNavList active={activeSection} onSelect={navigateToSection} onOpenAgents={onOpenAgentsPage} />
       </aside>
       {mobileNavOpen && (
         <div className="settings2-mobile-nav" role="dialog" aria-label={t('settings.title')}>
-          <SettingsNavList active={activeSection} onSelect={navigateToSection} />
+          <SettingsNavList active={activeSection} onSelect={navigateToSection} onOpenAgents={onOpenAgentsPage} />
         </div>
       )}
       <div className="settings2-main" ref={mainRef}>
         {standaloneSection === null ? <>
         {/* ── Appearance ── */}
-        <section id="settings-section-appearance" data-settings-section="appearance"
+        <section id="settings-section-appearance" data-settings-section="appearance" hidden={!onPage('appearance')}
                  className="s2-section" style={{ order: 1 }}>
           <h3 className="s2-sectiontitle">{t('settings.section.appearance')}</h3>
           <div className="s2-card">
@@ -517,12 +486,12 @@ function SettingsBodyInner({
           </div>
         </section>
 
-        <div id="settings-section-layout" data-settings-section="layout" className="s2-section" style={{ order: 2 }}>
+        <div id="settings-section-layout" data-settings-section="layout" hidden={!onPage('layout')} className="s2-section" style={{ order: 2 }}>
           <LayoutSettingsPage config={config} onPatch={patch} />
         </div>
 
         {/* ── Chat ── */}
-        <section id="settings-section-chat" data-settings-section="chat"
+        <section id="settings-section-chat" data-settings-section="chat" hidden={!onPage('chat')}
                  className="s2-section" style={{ order: 5 }}>
           <h3 className="s2-sectiontitle">{t('settings.section.chat')}</h3>
           <div className="s2-card">
@@ -570,12 +539,12 @@ function SettingsBodyInner({
           </div>
         </section>
 
-        <section id="settings-section-translation" data-settings-section="translation" className="s2-section" style={{ order: 5 }}>
+        <section id="settings-section-translation" data-settings-section="translation" hidden={!onPage('translation')} className="s2-section" style={{ order: 5 }}>
           <SettingsTranslation config={config} onPatch={patch} />
         </section>
 
         {/* ── Terminal ── */}
-        <section id="settings-section-terminal" data-settings-section="terminal"
+        <section id="settings-section-terminal" data-settings-section="terminal" hidden={!onPage('terminal')}
                  className="s2-section" style={{ order: 11 }}>
           <div className="s2-section-heading">
             <h3 className="s2-sectiontitle">{t('settings.section.terminal')}</h3>
@@ -602,7 +571,7 @@ function SettingsBodyInner({
         </section>
 
         {/* ── Notifications ── */}
-        <section id="settings-section-notifications" data-settings-section="notifications"
+        <section id="settings-section-notifications" data-settings-section="notifications" hidden={!onPage('notifications')}
                  className="s2-section" style={{ order: 16 }}>
           <h3 className="s2-sectiontitle">{t('settings.section.notifications')}</h3>
           <div className="s2-card">
@@ -611,7 +580,7 @@ function SettingsBodyInner({
         </section>
 
         {/* ── Updates ── */}
-        <section id="settings-section-updates" data-settings-section="updates"
+        <section id="settings-section-updates" data-settings-section="updates" hidden={!onPage('updates')}
                  className="s2-section" style={{ order: 17 }}>
           <h3 className="s2-sectiontitle">{t('settings.section.updates')}</h3>
           <div className="s2-card">
@@ -620,7 +589,7 @@ function SettingsBodyInner({
         </section>
 
         {/* ── Keymap ── */}
-        <section id="settings-section-keymap" data-settings-section="keymap"
+        <section id="settings-section-keymap" data-settings-section="keymap" hidden={!onPage('keymap')}
                  className="s2-section" style={{ order: 3 }}>
           <h3 className="s2-sectiontitle">{t('settings.section.keymap')}</h3>
           <div className="s2-card">
@@ -678,38 +647,19 @@ function SettingsBodyInner({
           </div>
         </section>
 
-        {/* ── AI Agents (WP4): management lives on the top-level Agents
-             page; Settings keeps only a link-out. ── */}
-        <section id="settings-section-executors" data-settings-section="executors"
-                 className="s2-section" style={{ order: 4 }}>
-          <h3 className="s2-sectiontitle">{t('settings.section.executor')}</h3>
-          <div className="s2-card">
-            <p className="s2-help">{t('settings.agents.moved')}</p>
-            <button
-              type="button"
-              className="btn sm secondary"
-              data-testid="settings-open-agents-page"
-              disabled={!onOpenAgentsPage}
-              onClick={() => onOpenAgentsPage?.()}
-            >
-              {t('settings.agents.openPage')}
-            </button>
-          </div>
-        </section>
-
-        <div id="settings-section-files" data-settings-section="files" className="s2-section" style={{ order: 6 }}>
+        <div id="settings-section-files" data-settings-section="files" hidden={!onPage('files')} className="s2-section" style={{ order: 6 }}>
           <ToolSettingsPage tool="files" config={config} onPatch={patch} />
         </div>
-        <div id="settings-section-diffs" data-settings-section="diffs" className="s2-section" style={{ order: 7 }}>
+        <div id="settings-section-diffs" data-settings-section="diffs" hidden={!onPage('diffs')} className="s2-section" style={{ order: 7 }}>
           <ToolSettingsPage tool="diffs" config={config} onPatch={patch} />
         </div>
-        <div id="settings-section-history" data-settings-section="history" className="s2-section" style={{ order: 8 }}>
+        <div id="settings-section-history" data-settings-section="history" hidden={!onPage('history')} className="s2-section" style={{ order: 8 }}>
           <ToolSettingsPage tool="history" config={config} onPatch={patch} />
         </div>
-        <div id="settings-section-sidechat" data-settings-section="sidechat" className="s2-section" style={{ order: 9 }}>
+        <div id="settings-section-sidechat" data-settings-section="sidechat" hidden={!onPage('sidechat')} className="s2-section" style={{ order: 9 }}>
           <ToolSettingsPage tool="side_chat" config={config} onPatch={patch} />
         </div>
-        <div id="settings-section-browser" data-settings-section="browser" className="s2-section" style={{ order: 10 }}>
+        <div id="settings-section-browser" data-settings-section="browser" hidden={!onPage('browser')} className="s2-section" style={{ order: 10 }}>
           <ToolSettingsPage
             tool="browser"
             config={config}
@@ -727,7 +677,7 @@ function SettingsBodyInner({
         </div>
 
         {/* ── Open with (merged: external editors + default app by file type) ── */}
-        <section id="settings-section-openwith" data-settings-section="openwith"
+        <section id="settings-section-openwith" data-settings-section="openwith" hidden={!onPage('openwith')}
                  className="s2-section" style={{ order: 12 }}>
           <h3 className="s2-sectiontitle">{t('settings.section.openwith')}</h3>
           <div className="s2-card">
@@ -811,7 +761,7 @@ function SettingsBodyInner({
           </div>
         </section>
 
-        <section id="settings-section-account" data-settings-section="account"
+        <section id="settings-section-account" data-settings-section="account" hidden={!onPage('account')}
                  className="s2-section" style={{ order: 18 }}>
           <h3 className="s2-sectiontitle">{t('settings.section.account')}</h3>
           <div className="s2-card">
@@ -820,15 +770,13 @@ function SettingsBodyInner({
         </section>
 
         {/* ── Remote (WP5): enrollment, pairing, devices, audit ── */}
-        <section id="settings-section-remote" data-settings-section="remote"
+        <section id="settings-section-remote" data-settings-section="remote" hidden={!onPage('remote')}
                  className="s2-section" style={{ order: 19 }}>
           <h3 className="s2-sectiontitle">{t('settings.section.remote')}</h3>
           <SettingsRemotePage controller={remoteController} />
         </section>
-        </> : standaloneSection === 'archive' ? (
+        </> : (
           <SettingsArchivePage workspaces={workspaces} />
-        ) : (
-          <SettingsAdoptPage workspaces={workspaces} onSessionOpened={onSessionOpened} />
         )}
       </div>
       </div>
@@ -1014,21 +962,27 @@ function AccountBlock({
   onSignOut?: () => void;
 }) {
   const t = useT();
-  const dispatch = useOperationDispatch();
-  // Busy states are the runs (Phase 3b) — no local flags.
+  // Busy state is the run (Phase 3b) — no local flag.
   const signingOut = useOperationPending(AUTH_ENTITY_KEY, 'auth.logout');
-  const resettingSetup = useOperationPending(SETTINGS_ONBOARDING_ENTITY_KEY, 'settings.resetOnboarding');
   const githubUser = identity?.provider === 'github' ? identity.user : null;
+  const desktop = desktopBridge();
+  // Production desktops may connect GitHub (optional, only for download rate
+  // limits); GianDev has no GitHub bridge; a browser has a password session.
+  const githubAvailable = Boolean(desktop?.githubAuth);
   const displayName = githubUser
     ? githubUser.name || githubUser.login
-    : identity?.provider === 'host'
-      ? identity.username
-      : t('settings.account.signedIn');
-
-  function restartSetup() {
-    // The definition's reconcile preserves the reload-on-success behavior.
-    dispatch('settings.resetOnboarding', {});
-  }
+    : desktop
+      ? t('settings.account.localName')
+      : identity?.provider === 'host'
+        ? identity.username
+        : t('settings.account.signedIn');
+  const help = githubUser
+    ? t('settings.account.local')
+    : githubAvailable
+      ? t('settings.account.githubOptional')
+      : desktop
+        ? t('settings.account.localHelp')
+        : null;
 
   return (
     <div className="settings-account">
@@ -1052,25 +1006,35 @@ function AccountBlock({
           )}
         </div>
       </div>
-      <p className="s2-help">{t('settings.account.local')}</p>
-      {githubUser && (
-        <button
-          className="btn secondary"
-          type="button"
-          disabled={signingOut || resettingSetup}
-          onClick={restartSetup}
-        >
-          {resettingSetup ? t('settings.account.reconfiguring') : t('settings.account.reconfigure')}
-        </button>
-      )}
-      <button
-        className="btn danger-ghost"
-        type="button"
-        disabled={signingOut || resettingSetup || !onSignOut}
-        onClick={() => onSignOut?.()}
-      >
-        {signingOut ? t('settings.account.signingOut') : t('settings.account.signOut')}
-      </button>
+      {help && <p className="s2-help">{help}</p>}
+      <div className="settings-account-actions">
+        {githubAvailable && !githubUser && <GitHubConnect />}
+        {githubUser && (
+          <button
+            className="btn danger-ghost"
+            type="button"
+            disabled={signingOut || !onSignOut}
+            onClick={() => onSignOut?.()}
+          >
+            {signingOut ? t('settings.account.disconnecting') : t('settings.account.disconnectGitHub')}
+          </button>
+        )}
+        {!desktop && (
+          <button
+            className="btn danger-ghost"
+            type="button"
+            disabled={signingOut || !onSignOut}
+            onClick={() => onSignOut?.()}
+          >
+            {signingOut ? t('settings.account.signingOut') : t('settings.account.signOut')}
+          </button>
+        )}
+        {desktop && (
+          <button className="btn secondary" type="button" onClick={showGettingStarted}>
+            {t('settings.account.showGuide')}
+          </button>
+        )}
+      </div>
     </div>
   );
 }
@@ -1180,15 +1144,12 @@ function NotificationsBlock({
             disabled={saving}
             onChange={event => { void setMasterEnabled(event.target.checked); }}
           />
-          <span>{
+          {/* The switch shows on/off; words only when macOS stands in the way. */}
+          {(!supported || permissionDenied) && <span>{
             !supported
               ? t('settings.notifications.status.unsupported')
-              : permissionDenied
-                ? t('settings.notifications.status.denied')
-                : preferences.enabled
-                  ? t('settings.notifications.status.enabled')
-                  : t('settings.notifications.status.disabled')
-          }</span>
+              : t('settings.notifications.status.denied')
+          }</span>}
         </label>
         {permissionDenied && native && notifications && (
           <button
@@ -1199,8 +1160,8 @@ function NotificationsBlock({
             {t('settings.notifications.openSettings')}
           </button>
         )}
+        <p className="s2-help">{t('settings.notifications.scopeHint')}</p>
       </dd>
-      <dd className="shortcut-hint">{t('settings.notifications.scopeHint')}</dd>
       {([
         ['session_done', 'settings.notifications.sessionDone'],
         ['approval_needed', 'settings.notifications.approvalNeeded'],
@@ -1217,11 +1178,6 @@ function NotificationsBlock({
                 disabled={kindControlsDisabled}
                 onChange={event => setKind(key, event.target.checked)}
               />
-              <span>{
-                preferences[key]
-                  ? t('settings.notifications.on')
-                  : t('settings.notifications.off')
-              }</span>
             </label>
           </dd>
         </Fragment>
@@ -1236,11 +1192,6 @@ function NotificationsBlock({
             disabled={saving || !supported}
             onChange={event => { void setSound(event.target.checked); }}
           />
-          <span>{
-            device.sound
-              ? t('settings.notifications.on')
-              : t('settings.notifications.off')
-          }</span>
         </label>
       </dd>
       {lastError === 'delivery_failed' && (
@@ -1334,13 +1285,13 @@ function UpdatesBlock() {
       <dt>{t('settings.updates.actions')}</dt>
       <dd>
         {state.status === 'downloaded' ? (
-          <button type="button" className="btn-primary" onClick={() => { void restartAndInstall(); }}>
+          <button type="button" className="btn sm primary" onClick={() => { void restartAndInstall(); }}>
             {t('settings.updates.restartInstall')}
           </button>
         ) : (
           <button
             type="button"
-            className="btn-secondary"
+            className="btn sm secondary"
             disabled={!updater || state.status === 'disabled' || busy}
             onClick={() => { void checkNow(); }}
           >
@@ -1550,28 +1501,37 @@ function ScreenshotShortcutEditor({
 
 
 function navLabelKey(active: NavKey): string {
-  for (const group of NAV_GROUPS) {
-    const item = group.items.find(([key]) => key === active);
-    if (item) return item[1];
-  }
-  return 'settings.title';
+  return settingsPageOf(active).labelKey;
 }
 
-function SettingsNavList({ active, onSelect }: { active: NavKey; onSelect: (key: NavKey) => void }) {
+function SettingsNavList({ active, onSelect, onOpenAgents }: {
+  active: NavKey;
+  onSelect: (key: NavKey) => void;
+  onOpenAgents?: () => void;
+}) {
   const t = useT();
+  const activePage = settingsPageOf(active).key;
   return (
     <div className="settings-nav-body">
         {NAV_GROUPS.map(group => (
           <div className="s2-group" key={group.labelKey}>
             <div className="s2-grouplabel">{t(group.labelKey)}</div>
-            {group.items.map(([key, labelKey]) => (
+            {group.agentsLink && onOpenAgents && (
+              <button type="button" className="s2-navitem" onClick={onOpenAgents}
+                      data-testid="settings-open-agents-page">
+                <span>{t('settings.nav.agents')}</span>
+                <span className="s2-nav-external" aria-hidden>↗</span>
+              </button>
+            )}
+            {group.pages.map(page => (
               <button
-                key={key}
+                key={page.key}
                 type="button"
-                className={`s2-navitem ${active === key ? 'active' : ''}`}
-                onClick={() => onSelect(key)}
+                className={`s2-navitem ${activePage === page.key ? 'active' : ''}`}
+                aria-current={activePage === page.key ? 'page' : undefined}
+                onClick={() => onSelect(page.key)}
               >
-                {t(labelKey)}
+                {t(page.labelKey)}
               </button>
             ))}
           </div>

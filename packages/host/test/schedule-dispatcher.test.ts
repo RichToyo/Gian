@@ -210,7 +210,6 @@ async function setup(): Promise<Fixture> {
     },
     agentRuntime: () => { throw new Error('not in this test'); },
     agentRuntimeProfile: async () => null,
-    agentsForKind: () => [],
   };
   const sessions = new SessionManager(
     db,

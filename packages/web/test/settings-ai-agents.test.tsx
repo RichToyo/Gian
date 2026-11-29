@@ -33,8 +33,8 @@ function config(): SystemConfig {
   };
 }
 
-describe('Settings AI Agents section (link-out)', () => {
-  it('renders the link-out card instead of the management block', () => {
+describe('Settings › Agents (side-list link to the Agents page)', () => {
+  it('opens the Agents page from the side list; Settings holds no Agent card', () => {
     __resetFeedback();
     const onOpenAgentsPage = vi.fn();
     renderWithOperations(
@@ -44,20 +44,18 @@ describe('Settings AI Agents section (link-out)', () => {
         onOpenAgentsPage={onOpenAgentsPage}
       />,
     );
-    expect(screen.getByText(/moved to the Agents page/)).toBeTruthy();
-    const button = screen.getByTestId('settings-open-agents-page');
-    expect(button.textContent).toMatch(/Open Agents page/);
-    // No management affordances remain in Settings.
-    expect(screen.queryByText(/Save & Restart/)).toBeNull();
+    // The retired AI Agents section opens General instead.
+    expect(document.getElementById('settings-section-executors')).toBeNull();
+    expect(document.getElementById('settings-section-appearance')!.hidden).toBe(false);
+    expect(screen.queryByText(/moved to the Agents page/)).toBeNull();
 
-    fireEvent.click(button);
+    fireEvent.click(screen.getAllByTestId('settings-open-agents-page')[0]!);
     expect(onOpenAgentsPage).toHaveBeenCalledTimes(1);
   });
 
-  it('disables the link-out when no host handler is wired', () => {
+  it('shows no Agents link when no handler is wired', () => {
     __resetFeedback();
-    renderWithOperations(<SettingsBody config={config()} activeSection="executors" />);
-    const button = screen.getByTestId('settings-open-agents-page') as HTMLButtonElement;
-    expect(button.disabled).toBe(true);
+    renderWithOperations(<SettingsBody config={config()} activeSection="appearance" />);
+    expect(screen.queryByTestId('settings-open-agents-page')).toBeNull();
   });
 });

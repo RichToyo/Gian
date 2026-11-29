@@ -196,11 +196,14 @@ describe('SettingsBody Chat section', () => {
     expect(localStorage.getItem('gian.transcript.minimap')).toBe('1');
   });
 
-  it('keeps Chat controls in their own section of the continuous settings page', () => {
-    renderWithOperations(<SettingsBody config={baseConfig()} activeSection="appearance" />);
-    const appearance = document.getElementById('settings-section-appearance')!;
+  it('keeps Chat controls on the Chat page, not on General', () => {
+    const { unmount } = renderWithOperations(<SettingsBody config={baseConfig()} activeSection="appearance" />);
+    expect(screen.queryByRole('combobox', { name: 'Font size' })).toBeNull();
+    expect(document.getElementById('settings-section-chat')!.hidden).toBe(true);
+    unmount();
+    renderWithOperations(<SettingsBody config={baseConfig()} activeSection="chat" />);
     const chat = document.getElementById('settings-section-chat')!;
-    expect(within(appearance).queryByRole('combobox', { name: 'Font size' })).toBeNull();
+    expect(chat.hidden).toBe(false);
     expect(within(chat).getByRole('combobox', { name: 'Font size' })).toBeTruthy();
   });
 });

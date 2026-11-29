@@ -203,12 +203,21 @@ export const remoteInteractionSchema = z.strictObject({
       id: canonicalIdSchema,
       label: nameSchema,
       tone: z.enum(['default', 'danger']),
+      /** wire.interaction_detail_v1: this action needs no input values. */
+      values_optional: z.literal(true).optional(),
+      /** wire.interaction_detail_v1: the single action a one-click approve
+       *  or reject (Inbox) may choose; absent when no honest mapping exists. */
+      intent: z.enum(['approve', 'reject']).optional(),
     })).max(16),
     subject: boundedStringSchema.optional(),
     inputs: z.array(z.strictObject({
       id: canonicalIdSchema,
       label: nameSchema,
       type: z.enum(['text', 'multiline_text', 'single_select', 'multi_select', 'boolean']),
+      /** wire.interaction_detail_v1 */
+      required: z.boolean().optional(),
+      placeholder: nameSchema.optional(),
+      description: boundedStringSchema.optional(),
       options: z.array(z.strictObject({
         value: boundedStringSchema,
         label: nameSchema,
@@ -795,7 +804,8 @@ export const executionHistoryEntrySchema = z.union([
   z.strictObject({ sequence: positiveSafeIntegerSchema, resolution: z.strictObject({
     interaction_id: canonicalIdSchema, decision: z.enum(['allow_once', 'allow_session', 'decline']),
     auto: z.boolean(), turn: nonNegativeSafeIntegerSchema, ts: unixMsSchema,
-    answers: z.record(z.string().min(1).max(256), z.union([z.string().max(4000), z.array(z.string().max(4000)).max(16)]))
+    // Booleans only under wire.interaction_detail_v1; older peers get strings.
+    answers: z.record(z.string().min(1).max(256), z.union([z.string().max(4000), z.boolean(), z.array(z.string().max(4000)).max(16)]))
       .refine(value => Object.keys(value).length <= 16).optional(),
   }) }),
 ]);

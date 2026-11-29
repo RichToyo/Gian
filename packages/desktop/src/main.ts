@@ -48,7 +48,8 @@ import {
   resolveDesktopTargets,
   resolveDesktopWindowChrome,
 } from './config.js';
-import { ensureHostAvailable } from './host-service.js';
+import { ensureHostAvailable, isHostHealthy } from './host-service.js';
+import { bundledRuntimeCount, HostStartupProgress } from './host-startup-progress.js';
 import {
   FileGitHubCredentialStore,
   GitHubAuthService,
@@ -66,6 +67,7 @@ import {
 } from './remote-identity-broker.js';
 import { FileRemoteIdentityStore } from './remote-identity-store.js';
 import { TranslationKeyStore } from './translation-key-store.js';
+import { fileOnlySecretCodec, migrateKeychainSecretFiles, type SecretCodec } from './secret-codec.js';
 import {
   DesktopRemoteTransport,
   type RemoteNativeRequest,
@@ -199,6 +201,10 @@ let screenshotController: ScreenshotController | null = null;
 let screenshotPreferencesStore: FileScreenshotPreferenceStore | null = null;
 let screenshotPreferences: ScreenshotPreferences = { ...DEFAULT_SCREENSHOT_PREFERENCES };
 let managedHost: ChildProcess | null = null;
+/** Exit of the Host this Desktop last started, until it starts another. */
+let managedHostExit: { code: number | null; signal: NodeJS.Signals | null } | null = null;
+/** Startup lines of the Host this Desktop last started, for the starting page. */
+let hostStartupProgress: HostStartupProgress | null = null;
 let legacyHostRetirement: Promise<void> | null = null;
 let githubAuthService: GitHubAuthService | null = null;
 let githubReleaseBroker: GitHubReleaseMetadataBroker | null = null;
@@ -257,6 +263,43 @@ function logDirectory(): string {
   );
 }
 
+/** Production Gian encrypts credentials with a Keychain key. GianDev keeps
+ *  them in private files instead: each ad-hoc-signed build would otherwise
+ *  ask for the login password again (see secret-codec.ts). */
+const keychainSecrets: SecretCodec = {
+  encryptionAvailable: () => safeStorage.isEncryptionAvailable(),
+  encrypt: value => safeStorage.encryptString(value),
+  decrypt: value => safeStorage.decryptString(value),
+};
+const credentialSecrets: SecretCodec = applicationIdentity.variant === 'development'
+  ? fileOnlySecretCodec()
+  : keychainSecrets;
+let credentialMigration: Promise<void> | null = null;
+
+function credentialPath(name: 'github-auth.json' | 'remote-identity.json' | 'translation-key.json'): string {
+  return join(app.getPath('userData'), name);
+}
+
+/** GianDev: once, before any store reads them, convert credentials an older
+ *  build saved with the Keychain. Folders without such files never touch it. */
+function migrateDevCredentials(): Promise<void> {
+  if (applicationIdentity.variant !== 'development') return Promise.resolve();
+  credentialMigration ??= migrateKeychainSecretFiles({
+    files: [
+      { path: credentialPath('remote-identity.json'), field: 'encrypted' },
+      { path: credentialPath('translation-key.json'), field: 'encrypted' },
+      { path: credentialPath('github-auth.json'), field: 'encryptedToken' },
+    ],
+    keychain: keychainSecrets,
+    fileOnly: credentialSecrets,
+    log: message => console.log(`[desktop] credentials: ${message}`),
+  }).then(
+    () => undefined,
+    error => { console.error('[desktop] credential migration failed', error); },
+  );
+  return credentialMigration;
+}
+
 function getGitHubAuthService(): GitHubAuthService {
   if (githubAuthService) return githubAuthService;
   githubAuthService = new GitHubAuthService({
@@ -265,12 +308,7 @@ function getGitHubAuthService(): GitHubAuthService {
       isPackaged: app.isPackaged,
       resourcesPath: process.resourcesPath,
     }),
-    store: new FileGitHubCredentialStore({
-      path: join(app.getPath('userData'), 'github-auth.json'),
-      encryptionAvailable: () => safeStorage.isEncryptionAvailable(),
-      encrypt: value => safeStorage.encryptString(value),
-      decrypt: value => safeStorage.decryptString(value),
-    }),
+    store: new FileGitHubCredentialStore({ path: credentialPath('github-auth.json'), ...credentialSecrets }),
     fetch: net.fetch,
   });
   return githubAuthService;
@@ -324,12 +362,7 @@ function remoteIdentityBrokerSocketPath(): string {
 }
 
 function translationKeyStore(): TranslationKeyStore {
-  return new TranslationKeyStore({
-    path: join(app.getPath('userData'), 'translation-key.json'),
-    encryptionAvailable: () => safeStorage.isEncryptionAvailable(),
-    encrypt: value => safeStorage.encryptString(value),
-    decrypt: value => safeStorage.decryptString(value),
-  });
+  return new TranslationKeyStore({ path: credentialPath('translation-key.json'), ...credentialSecrets });
 }
 
 async function startRemoteIdentityBroker(): Promise<void> {
@@ -340,12 +373,7 @@ async function startRemoteIdentityBroker(): Promise<void> {
       const state = await getGitHubAuthService().getState();
       return state.status === 'signed_in' ? String(state.user.id) : null;
     },
-    store: new FileRemoteIdentityStore({
-      path: join(app.getPath('userData'), 'remote-identity.json'),
-      encryptionAvailable: () => safeStorage.isEncryptionAvailable(),
-      encrypt: value => safeStorage.encryptString(value),
-      decrypt: value => safeStorage.decryptString(value),
-    }),
+    store: new FileRemoteIdentityStore({ path: credentialPath('remote-identity.json'), ...credentialSecrets }),
     translationKeyStore: translationKeyStore(),
   });
   await broker.start();
@@ -432,6 +460,23 @@ function startProductionHost(): void {
     dataDir: dataDirectory(),
     sourceFirstDev: devArtifact && !productionDataSelected,
   });
+  const provisionDevRuntimes = shouldProvisionPackagedDevRuntimes({
+    devArtifact,
+    productionDataSelected,
+    smoke: process.env['GIAN_DESKTOP_SMOKE_MANAGE_HOST'] === '1',
+    dataDir: dataDirectory(),
+    devDataDir: environmentSettings('dev', homedir()).dataDir,
+  });
+  // Follow only what this Host writes: its first launch copies the bundled
+  // Runtimes before it listens, and the starting page reports that progress.
+  hostStartupProgress = new HostStartupProgress(
+    paths.logFile,
+    provisionDevRuntimes && paths.devRuntimeAssetsDir
+      ? bundledRuntimeCount(join(paths.devRuntimeAssetsDir, 'runtime-assets.json'))
+      : null,
+  );
+  hostStartupProgress.start();
+  managedHostExit = null;
   const child = startManagedHost({
     electronExecutable: join(process.resourcesPath, 'runtime', 'node'),
     paths,
@@ -447,13 +492,7 @@ function startProductionHost(): void {
       ...process.env,
       GIAN_RELEASE_VERSION: app.getVersion(),
       GIAN_RELEASE_REPOSITORY: releaseRepository(),
-      ...(shouldProvisionPackagedDevRuntimes({
-        devArtifact,
-        productionDataSelected,
-        smoke: process.env['GIAN_DESKTOP_SMOKE_MANAGE_HOST'] === '1',
-        dataDir: dataDirectory(),
-        devDataDir: environmentSettings('dev', homedir()).dataDir,
-      }) ? { GIAN_PROVISION_DEV_RUNTIMES: '1' } : {}),
+      ...(provisionDevRuntimes ? { GIAN_PROVISION_DEV_RUNTIMES: '1' } : {}),
       ...(devArtifact && process.env['GIAN_DESKTOP_SMOKE_MANAGE_HOST'] === '1'
         ? { GIAN_DEV_RUNTIME_PROVISION_MODE: 'isolated' } : {}),
     },
@@ -463,7 +502,10 @@ function startProductionHost(): void {
     console.error('[desktop] managed host failed to start', error);
   });
   child.once('exit', (code, signal) => {
-    if (managedHost === child) managedHost = null;
+    if (managedHost === child) {
+      managedHost = null;
+      managedHostExit = { code, signal };
+    }
     if (code !== 0 && signal !== 'SIGTERM') {
       console.error(`[desktop] managed host exited (${code ?? signal ?? 'unknown'})`);
     }
@@ -1016,9 +1058,16 @@ function installDesktopTitlebar(contents: WebContents): void {
   });
 }
 
+/** Local page shown while the Host starts, so the window never opens on an
+ *  error just because the Host is still preparing (first-run Runtime copy). */
+async function showStarting(window: BrowserWindow): Promise<void> {
+  await window.loadFile(join(app.getAppPath(), 'renderer', 'starting.html'));
+  if (mainWindow === window) notificationService?.setContext({ visibleSessionId: null });
+}
+
 async function showUnavailable(
   window: BrowserWindow,
-  reason: 'host' | 'web',
+  reason: 'host' | 'web' | 'exited',
 ): Promise<void> {
   const path = join(app.getAppPath(), 'renderer', 'unavailable.html');
   await window.loadFile(path, {
@@ -1050,6 +1099,7 @@ async function loadGianSurface(window: BrowserWindow): Promise<boolean> {
       });
       await legacyHostRetirement;
     }
+    await migrateDevCredentials();
     await ensureGitHubReleaseBroker();
     await ensureRemoteIdentityBroker();
     await ensureBrowserUseBroker();
@@ -1057,20 +1107,39 @@ async function loadGianSurface(window: BrowserWindow): Promise<boolean> {
       dialog.showErrorBox('GianDev', 'Quit production Gian completely first (port 8990 is still in use).');
       return false;
     }
-    const readiness = await ensureHostAvailable({
-      healthUrl: targets.healthUrl,
-      manageHost: targets.manageHost,
-      startHost: startProductionHost,
-      ...(desktopToken
-        ? { requestHeaders: { [DESKTOP_TOKEN_HEADER]: desktopToken } }
-        : {}),
-      ...(desktopInstanceId ? { managedInstanceId: desktopInstanceId } : {}),
-      expectedVersion: app.getVersion(),
-    });
+    const requestHeaders = desktopToken ? { [DESKTOP_TOKEN_HEADER]: desktopToken } : undefined;
+    const managedInstanceId = desktopInstanceId ?? undefined;
+    // A running Host loads at once. Otherwise show the starting page first:
+    // the Host may need minutes (first-run Runtime copy) before it listens.
+    const healthyNow = await isHostHealthy(targets.healthUrl, fetch, 1_500, requestHeaders ?? {},
+      targets.manageHost ? managedInstanceId : undefined, app.getVersion());
+    let startingShown = false;
+    if (!healthyNow && !window.isDestroyed()) {
+      await showStarting(window).then(() => { startingShown = true; }, () => undefined);
+    }
+    const reportProgress = setInterval(() => {
+      if (!startingShown || window.isDestroyed() || !hostStartupProgress) return;
+      window.webContents.send('desktop:startup-status', hostStartupProgress.poll());
+    }, 500);
+    let readiness: Awaited<ReturnType<typeof ensureHostAvailable>>;
+    try {
+      readiness = await ensureHostAvailable({
+        healthUrl: targets.healthUrl,
+        manageHost: targets.manageHost,
+        startHost: startProductionHost,
+        ...(requestHeaders ? { requestHeaders } : {}),
+        ...(managedInstanceId ? { managedInstanceId } : {}),
+        expectedVersion: app.getVersion(),
+        hostStarting: () => managedHost !== null && managedHost.exitCode === null && !managedHost.killed,
+        hostExited: () => managedHost === null && managedHostExit !== null,
+      });
+    } finally {
+      clearInterval(reportProgress);
+    }
     if (window.isDestroyed()) return false;
 
     if (!readiness.ready) {
-      await showUnavailable(window, 'host');
+      await showUnavailable(window, readiness.exited ? 'exited' : 'host');
       return false;
     }
 

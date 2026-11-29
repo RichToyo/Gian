@@ -78,9 +78,7 @@ describe('Agent mutations do not restart Desktop', () => {
     expect(restartApp).not.toHaveBeenCalled();
   });
 
-  it('keeps agent.restartApp as the explicit App restart operation', async () => {
-    restartApp.mockResolvedValue(true);
-    await expect(registry.get('agent.restartApp').execute({})).resolves.toBe(true);
-    expect(restartApp).toHaveBeenCalledTimes(1);
+  it('has no App restart operation: Agent changes never restart Desktop', () => {
+    expect(() => registry.get('agent.restartApp')).toThrow();
   });
 });

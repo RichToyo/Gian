@@ -109,7 +109,9 @@ export class RemoteIdentityBroker {
         sendJson(response, 200, { ok: true }); return;
       }
       if (body.op === 'controller.ensure' || body.op === 'controller.sign') {
-        if (this.loggingOut || (this.options.githubAccountId && !await this.options.githubAccountId())) throw new Error('signed out');
+        // Device keys do not depend on GitHub: Remote enrolls, pairs and
+        // controls without a sign-in. Only a sign-out in progress pauses them.
+        if (this.loggingOut) throw new Error('signed out');
         if (typeof body.scope !== 'string' || !/^[0-9a-f-]{36}$/.test(body.scope)) throw new Error('invalid controller scope');
         await this.ensure();
         const stored = (await this.options.store.load())!;
@@ -212,8 +214,9 @@ export class RemoteIdentityBroker {
   }
 
   private async sign(bytes: Buffer): Promise<string> {
-    if (this.loggingOut) throw new Error('GitHub sign-in required');
-    if (this.options.githubAccountId && !await this.options.githubAccountId()) throw new Error('GitHub sign-in required');
+    // The Host connector key is accountless like the device keys; only
+    // account-scoped credentials (account.get/set) follow the GitHub login.
+    if (this.loggingOut) throw new Error('signed out');
     const stored = await this.options.store.load();
     if (!stored) throw new Error('identity is not initialized');
     const key = await crypto.subtle.importKey('jwk', stored.identity, ECDSA, false, ['sign']);

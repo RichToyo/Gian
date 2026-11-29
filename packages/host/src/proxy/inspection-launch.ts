@@ -7,11 +7,15 @@ interface InspectionLaunchDependencies {
   agents: {
     getAgent(id: string): UserAgent;
     agentStatus(id: string, refresh?: boolean): Promise<UserAgentStatus>;
+    markRuntimeChanged?(id: string, selectedPath: string | null): Promise<void>;
   };
   planner: Pick<SessionBindingPlanner, 'prepareCurrent'>;
 }
 
 const bindingChanged = () => new Error('Inspection Runtime binding changed; retry with the current Agent.');
+export const RUNTIME_CONTENT_CHANGED_MESSAGE =
+  "This Agent's CLI changed on disk since it was last checked. Open Agents and choose Check again.";
+const runtimeContentChanged = () => new Error(RUNTIME_CONTENT_CHANGED_MESSAGE);
 
 /** Installation snapshots and resolved launch profiles have different identity
  * namespaces. Fence each against its own source, not against the other's hash. */
@@ -67,7 +71,10 @@ export async function prepareInspectionLaunch(
     if (expected && status.cli.source !== 'managed'
       && expected.contentFingerprint !== ('contentFingerprint' in resolved
         ? resolved.contentFingerprint : resolved.cliFingerprint)) {
-      throw bindingChanged();
+      // Nothing else re-checks the file until the guardian's next pass (or a
+      // restart); until then every launch would fail with a stale "ready".
+      await agents.markRuntimeChanged?.(agent.id, selectedPath);
+      throw runtimeContentChanged();
     }
     return {
       binding: prepared.launchBinding,

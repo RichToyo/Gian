@@ -7,12 +7,11 @@ import { EventStore } from '../session/event-store.js';
 
 /**
  * Replay a native (claude / codex) JSONL session into Gian's `turns` and
- * `events` tables, so an adopted Gian session has a populated transcript
- * the moment the user opens it.
+ * `events` tables, so a Gian session whose events were swept has a populated
+ * transcript the moment the user opens it again.
  *
- * Idempotency: caller must guarantee this runs ONCE per Gian session — we
- * don't dedup events here. Typical flow: adopt endpoint creates the Gian
- * session row in same transaction as this replay.
+ * Rebuild, not append: the session's existing turns and events are replaced
+ * in the same transaction (see below), so a repeated replay never duplicates.
  */
 
 export interface NormalizedEvent {
@@ -66,7 +65,7 @@ export function replayNativeJsonl(
     // replay can never layer a second copy on top of live/structured events
     // (the root cause of the "every turn duplicated" bug). Children (events)
     // before parents (turns) to respect the FK. Idempotent: a no-op when the
-    // session is already empty (adoption / cold-rebuild). The JSONL is the
+    // session is already empty (cold rebuild). The JSONL is the
     // authoritative source for a native session, so a clean normalized rebuild
     // is always correct.
     db.prepare('DELETE FROM events WHERE session_id = ?').run(sessionId);

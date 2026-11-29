@@ -247,7 +247,7 @@ async function waitForHostExit(origin, timeoutMs = 15_000) {
 async function launchPackagedApp({
   executable,
   env,
-  expectedSelector = '.login-shell',
+  expectedSelector = '[data-testid="app-shell"]',
   hostLogPath,
   origin,
   screenshotPath,
@@ -644,45 +644,39 @@ async function seedPackagedGitHubCredential(electronApp, token) {
   return user;
 }
 
-async function completePackagedOnboarding({
+async function completePackagedFirstRun({
   dataDir,
   desktopToken,
   electronApp,
   expectedClaudeRuntimeVersion,
   githubToken,
   origin,
-  projectRoot,
   window,
 }) {
-  const user = await seedPackagedGitHubCredential(electronApp, githubToken);
+  // The app opens straight on the main page; GitHub is an optional
+  // connection. The release smoke still connects it so Agent downloads on a
+  // shared CI runner avoid GitHub's anonymous rate limits.
+  await seedPackagedGitHubCredential(electronApp, githubToken);
   await window.reload();
-  const onboarding = window.getByTestId('onboarding-shell');
-  await onboarding.waitFor({ timeout: 30_000 });
-  assert.match(await onboarding.innerText(), new RegExp(`@${user.login}`));
-
-  // Step 1 remains explicit even for an already connected account.
-  await onboarding.locator('.onboarding-actions .btn.primary').click();
-  const addClaude = onboarding.getByTestId('onboarding-add-claude');
-  if (await addClaude.isVisible()) {
-    await addClaude.getByRole('button').click();
-  }
-  const claude = onboarding.locator('.onboarding-agent').filter({ hasText: 'Claude Code' }).first();
+  const guide = window.getByTestId('getting-started');
+  await guide.waitFor({ timeout: 30_000 });
+  const claude = guide.getByTestId('getting-started-agent-claude');
   await claude.waitFor({ timeout: 30_000 });
-  const setup = claude.locator('.onboarding-agent-summary button');
-  await setup.waitFor({ timeout: 30_000 });
-  await setup.click();
+  // A fresh profile lists Claude as Add (no Agent yet) or Set up (the default
+  // Agent exists without its Runtime); either button installs the certified
+  // Proxy + Runtime generation.
+  const initialState = await claude.getAttribute('data-state');
+  assert.ok(['add', 'setup'].includes(initialState ?? ''), `unexpected first-run Claude state: ${initialState}`);
+  await claude.getByRole('button').click();
   const runtimeInstallTimeoutMs = 5 * 60_000;
   try {
-    await Promise.race([
-      setup.waitFor({ state: 'detached', timeout: runtimeInstallTimeoutMs }),
-      onboarding.getByRole('alert').waitFor({ timeout: runtimeInstallTimeoutMs }).then(async () => {
-        throw new Error(`Runtime installation failed: ${await onboarding.getByRole('alert').innerText()}`);
-      }),
-    ]);
+    // Installed: ready, or waiting for a CLI sign-in this smoke never does.
+    await expect.poll(async () => (await guide.getByTestId('getting-started-agent-claude').getAttribute('data-state')) ?? '',
+      { timeout: runtimeInstallTimeoutMs, intervals: [1_000] }).toMatch(/^(ready|signin)$/);
   } catch (error) {
-    const [hostLog, onboardingState, catalogState] = await Promise.all([
+    const [hostLog, guideState, catalogState] = await Promise.all([
       readFile(join(dataDir, 'logs', 'desktop-host.log'), 'utf8').catch(() => '<unavailable>'),
-      onboarding.innerText().catch(() => '<unavailable>'),
+      guide.innerText().catch(() => '<unavailable>'),
       desktopFetch(origin, desktopToken, '/api/proxies').then(async response => ({
         status: response.status,
         body: await response.json(),
@@ -690,15 +684,17 @@ async function completePackagedOnboarding({
     ]);
     throw new Error([
       `Packaged Claude Runtime installation did not become ready: ${error}`,
-      `Onboarding state:\n${onboardingState}`,
+      `Getting-started state:\n${guideState}`,
       `Catalog state:\n${JSON.stringify(catalogState, null, 2)}`,
       `Host log tail:\n${hostLog.slice(-8_000)}`,
     ].join('\n\n'));
   }
-  const agentText = await claude.innerText();
-  const installedVersion = agentText.match(/Proxy\s+(\d+\.\d+\.\d+)/)?.[1];
-  assert.ok(installedVersion, `could not read installed Claude Proxy version: ${agentText}`);
-  assert.match(agentText, /GitHub/);
+  const agentsResponse = await desktopFetch(origin, desktopToken, '/api/agents');
+  assert.equal(agentsResponse.status, 200);
+  const configuredClaude = (await agentsResponse.json()).agents.find(agent => agent.proxy === 'claude');
+  const installedVersion = configuredClaude?.plugin.version;
+  assert.ok(installedVersion, `could not read installed Claude Proxy version: ${JSON.stringify(configuredClaude)}`);
+  assert.equal(configuredClaude.plugin.source, 'github-release');
 
   const activatedProxy = await realpath(join(dataDir, 'plugins', 'claude', 'current'));
   assert.equal(
@@ -720,39 +716,20 @@ async function completePackagedOnboarding({
     `publish stable proxy-claude-v${expectedClaudeManifest.pluginVersion} before packaged verification`,
   );
   assert.equal(activatedManifest.schemaVersion, 4);
-  assert.ok(agentText.includes(expectedClaudeRuntimeVersion));
+  assert.equal(configuredClaude.cli.version, expectedClaudeRuntimeVersion);
   assert.ok(
-    agentText.includes(join(dataDir, 'runtimes')),
-    `packaged Runtime was not installed below the Gian data directory: ${agentText}`,
+    configuredClaude.cli.path?.startsWith(join(dataDir, 'runtimes')),
+    `packaged Runtime was not installed below the Gian data directory: ${configuredClaude.cli.path}`,
   );
 
-  // Any one ready Agent unlocks directory setup; Codex/Kimi stay installable
-  // later and must not block completion.
-  await onboarding.locator('.onboarding-actions .btn.primary').click();
-  const rootInput = onboarding.locator('#onboarding-root');
-  await rootInput.fill(projectRoot);
-  assert.match(await onboarding.innerText(), new RegExp(
-    `${projectRoot.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}/worktrees`,
-  ));
+  // Adding an Agent never restarts Gian. Exercise one real restart anyway
+  // before validating persistence.
   const windowClosed = window.waitForEvent('close', { timeout: 30_000 });
-  const appShellReady = window.getByTestId('app-shell').waitFor({ timeout: 30_000 })
-    .then(() => 'ready');
-  await onboarding.locator('.onboarding-actions .btn.primary').click();
-  // Creating an Agent relaunches after onboarding.complete. A fresh profile
-  // can also begin with the default Claude Agent already present; installing
-  // its Runtime needs no Agent-file rewrite, so onboarding completes in place.
-  // Exercise one real restart either way before validating persistence.
-  const outcome = await Promise.race([
-    windowClosed.then(() => 'closed'),
-    appShellReady,
-  ]);
-  if (outcome === 'ready') {
-    assert.equal(
-      await window.evaluate(() => window.gianDesktop?.restartApp()),
-      true,
-    );
-    await windowClosed;
-  }
+  assert.equal(
+    await window.evaluate(() => window.gianDesktop?.restartApp()),
+    true,
+  );
+  await windowClosed;
 }
 
 function seedPriorVersionFixture(databasePath) {
@@ -878,36 +855,33 @@ export async function main(args = process.argv.slice(2)) {
     const firstHostInstance = await currentHostInstance(origin, desktopToken);
     await assertFile(join(dataDir, 'gian.db'));
     await assertFile(join(dataDir, 'logs', 'desktop-host.log'));
-    const onboardingDesktopExit = new Promise(resolveExit => {
+    const firstRunDesktopExit = new Promise(resolveExit => {
       electronApp.process().once('exit', resolveExit);
     });
-    await completePackagedOnboarding({
+    await completePackagedFirstRun({
       dataDir,
       desktopToken,
       electronApp,
       expectedClaudeRuntimeVersion,
       githubToken,
       origin,
-      projectRoot,
       window: firstLaunch.window,
     });
-    await onboardingDesktopExit;
+    await firstRunDesktopExit;
     electronApp = undefined;
-    const onboardingReplacementHost = await waitForReplacementHost(
+    const firstRunReplacementHost = await waitForReplacementHost(
       origin,
       desktopToken,
       firstHostInstance,
     );
-    assert.notEqual(onboardingReplacementHost, firstHostInstance);
+    assert.notEqual(firstRunReplacementHost, firstHostInstance);
 
-    const onboardingResponse = await desktopFetch(origin, desktopToken, '/api/onboarding');
-    assert.equal(onboardingResponse.status, 200);
-    const finalState = await onboardingResponse.json();
-    assert.equal(finalState.completed, true);
-    assert.equal(finalState.projectRoot, projectRoot);
+    const agentsResponse = await desktopFetch(origin, desktopToken, '/api/agents');
+    assert.equal(agentsResponse.status, 200);
+    const finalState = await agentsResponse.json();
     const configuredClaude = finalState.agents.find(agent => agent.proxy === 'claude');
     assert.equal(configuredClaude?.ready, true);
-    assert.equal(configuredClaude?.cliPath, null);
+    assert.equal(configuredClaude?.cliPath ?? null, null);
     assert.equal(configuredClaude?.cli.source, 'managed');
     assert.equal(configuredClaude?.cli.version, expectedClaudeRuntimeVersion);
     assert.ok(configuredClaude?.cli.path?.startsWith(join(dataDir, 'runtimes')));
@@ -964,7 +938,7 @@ export async function main(args = process.argv.slice(2)) {
       expectedSelector: '[data-testid="app-shell"]',
       hostLogPath: join(dataDir, 'logs', 'desktop-host.log'),
       origin,
-      screenshotPath: join(screenshotDir, 'gian-packaged-onboarding-complete.png'),
+      screenshotPath: join(screenshotDir, 'gian-packaged-first-run-complete.png'),
     });
     electronApp = activeLaunch.electronApp;
     const activeHostInstance = await currentHostInstance(origin, desktopToken);
