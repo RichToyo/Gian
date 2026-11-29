@@ -3,7 +3,7 @@
   "product": "Gian",
   "repository": "RichToyo/Gian",
   "sourceRepository": "RichToyo/Gian-Dev",
-  "sourceCommit": "0f2ef8971c32cc2c3d27a0880150fde74ca463c0",
+  "sourceCommit": "b5d6a9182490b64e5355ad8600aa22dc94088b83",
   "workingTree": false,
   "files": [
     {
@@ -6614,7 +6614,7 @@
     {
       "path": "packages/proxies/kimi-proxy/test/conversation-orphan-servers.test.ts",
       "mode": 420,
-      "sha256": "c41649d59befd51dc1be8ef02f537d56dee206c8d465279ad55bf1cf5d02e33c"
+      "sha256": "1b07acef897bbe5f5ecfe8d505a3f6d70cecb25362021812283090d65c352e6d"
     },
     {
       "path": "packages/proxies/kimi-proxy/test/conversation-recovery.test.ts",
