@@ -134,8 +134,8 @@ describe('Composer mode dropdown from proxy capabilities', () => {
     await userEvent.click(await screen.findByText('Low', { selector: '.think-pop .mp-row-title' }));
     expect(callbacks.onSetEffort).toHaveBeenCalledWith('low');
     await userEvent.click(document.querySelector('.cmp-approval-btn')!);
-    await userEvent.click(await screen.findByText('Auto Edit', { selector: '.approval-pop .mp-row-title' }));
-    expect(callbacks.onSetTurnConfig).toHaveBeenCalledWith('mode', 'auto_edit');
+    await userEvent.click(await screen.findByText('Accept edits', { selector: '.approval-pop .mp-row-title' }));
+    expect(callbacks.onSetTurnConfig).toHaveBeenCalledWith('mode', 'accept-edits');
     expect(callbacks.onSetMode).not.toHaveBeenCalled();
     await userEvent.click(screen.getByTestId('composer-model-chip'));
     expect(screen.queryByText('Gemini 3.8 Flash (High)', { selector: '.model-pop .mp-row-title' })).toBeNull();

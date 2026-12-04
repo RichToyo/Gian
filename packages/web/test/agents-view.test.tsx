@@ -2480,14 +2480,14 @@ describe('AgentsView (My Agents + Agent Integrations)', () => {
     expect(view.onSetDefaults).not.toHaveBeenCalled();
     await userEvent.selectOptions(screen.getByRole('combobox', { name: 'Effort' }), 'low');
     expect(view.onSetDefaults).toHaveBeenLastCalledWith({ thinking: 'low' });
-    await userEvent.selectOptions(screen.getByRole('combobox', { name: 'Mode' }), 'auto_edit');
-    expect(view.onSetDefaults).toHaveBeenLastCalledWith({ mode: 'auto_edit' });
-    const stored = { ...initial, defaults: { model: 'gemini-3.8-flash', thinking: 'low', mode: 'auto_edit' } };
+    await userEvent.selectOptions(screen.getByRole('combobox', { name: 'Mode' }), 'accept-edits');
+    expect(view.onSetDefaults).toHaveBeenLastCalledWith({ mode: 'accept-edits' });
+    const stored = { ...initial, defaults: { model: 'gemini-3.8-flash', thinking: 'low', mode: 'accept-edits' } };
     view.unmount();
     const reopened = renderDetail(stored);
     await waitFor(() => expect(screen.getByRole('combobox', { name: 'Model' })).toBeEnabled());
     expect(screen.getByRole('combobox', { name: 'Effort' })).toHaveValue('low');
-    expect(screen.getByRole('combobox', { name: 'Mode' })).toHaveValue('auto_edit');
+    expect(screen.getByRole('combobox', { name: 'Mode' })).toHaveValue('accept-edits');
     expect(reopened.onSetDefaults).not.toHaveBeenCalled();
     expect(api.loadResolvedProxyCatalog).not.toHaveBeenCalled();
   });

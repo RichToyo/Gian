@@ -85,7 +85,7 @@ test('Antigravity source preparation builds the pinned CLI and stays fail-closed
   let builds = 0;
   const buildAntigravity = async (output, _work, options) => {
     builds += 1;
-    assert.equal(options.archivePath, '/cache/agy-cli-1.5.16.tar.gz');
+    assert.equal(options.archivePath, '/cache/agy-cli-1.5.22.tar.gz');
     const path = join(output, 'runtime.tar.gz');
     await writeFile(path, bytes);
     return {
@@ -96,7 +96,7 @@ test('Antigravity source preparation builds the pinned CLI and stays fail-closed
     };
   };
   const options = {
-    root, coordinates: [coordinate], directory: join(root, 'cache'), archivePath: '/cache/agy-cli-1.5.16.tar.gz',
+    root, coordinates: [coordinate], directory: join(root, 'cache'), archivePath: '/cache/agy-cli-1.5.22.tar.gz',
     prepareAssets: async ({ coordinates, download }) => {
       assert.deepEqual(coordinates, [coordinate]);
       assert.deepEqual(await download(coordinate.asset), bytes);
@@ -163,6 +163,6 @@ test('the Dev Antigravity coordinate follows the Manifest and publishes no asset
   assert.equal(coordinate.build.kind, 'antigravity-cli');
   assert.equal(coordinate.build.sourceSha256, antigravityRuntimeSource.sourceSha256);
   assert.equal(Object.hasOwn(coordinate.build, 'sourceUrl'), false);
-  assert.equal(coordinate.asset.sha256, '42490dbd4ff469c3a651731c37dafb45153c5bb3dcc8f0b8141742d1be322290');
-  assert.equal(coordinate.asset.size, 86463263);
+  assert.equal(coordinate.asset.sha256, 'f7975f29a8860c9b98e12f2f89f650429dc4c732323706bd52176824224965ef');
+  assert.equal(coordinate.asset.size, 87058065);
 });

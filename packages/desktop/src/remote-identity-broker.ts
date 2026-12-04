@@ -24,11 +24,18 @@ export function resolveRemoteIdentityBrokerSocketPath(
 export class RemoteIdentityBroker {
   private server: Server | null = null;
   private tail: Promise<unknown> = Promise.resolve();
+  private translationTail: Promise<unknown> = Promise.resolve();
   private loggingOut = false;
 
   private exclusive<T>(work: () => Promise<T>): Promise<T> {
     const result = this.tail.then(work, work);
     this.tail = result.then(() => undefined, () => undefined);
+    return result;
+  }
+
+  private exclusiveTranslation<T>(work: () => Promise<T>): Promise<T> {
+    const result = this.translationTail.then(work, work);
+    this.translationTail = result.then(() => undefined, () => undefined);
     return result;
   }
 
@@ -46,7 +53,7 @@ export class RemoteIdentityBroker {
     await mkdir(dirname(this.options.socketPath), { recursive: true, mode: 0o700 });
     await removeStaleSocket(this.options.socketPath);
     const server = createServer((request, response) => {
-      request.setTimeout(2000, () => request.destroy());
+      request.setTimeout(5000, () => request.destroy());
       void this.handle(request, response);
     });
     this.server = server;
@@ -94,20 +101,23 @@ export class RemoteIdentityBroker {
       }
       const body = await readJson(request) as { op?: string; bytes_b64?: string; refresh_secret?: string;
         origin?: string; role?: string; account?: RemoteAccountCredential | null; scope?: string; key?: unknown };
-      await this.exclusive(async () => {
       if (body.op === 'translation-key.get' || body.op === 'translation-key.set') {
-        const store = this.options.translationKeyStore;
-        if (!store) throw new Error('secure storage unavailable');
-        if (body.op === 'translation-key.get') {
-          sendJson(response, 200, { key: await store.get() }); return;
-        }
-        if (body.key !== null && (typeof body.key !== 'string' || body.key.length < 1 || body.key.length > 4096
-          || /[\r\n]/.test(body.key))) {
-          sendJson(response, 400, { error: 'invalid_key' }); return;
-        }
-        await store.set(body.key as string | null);
-        sendJson(response, 200, { ok: true }); return;
+        await this.exclusiveTranslation(async () => {
+          const store = this.options.translationKeyStore;
+          if (!store) throw new Error('secure storage unavailable');
+          if (body.op === 'translation-key.get') {
+            sendJson(response, 200, { key: await store.get() }); return;
+          }
+          if (body.key !== null && (typeof body.key !== 'string' || body.key.length < 1 || body.key.length > 4096
+            || /[\r\n]/.test(body.key))) {
+            sendJson(response, 400, { error: 'invalid_key' }); return;
+          }
+          await store.set(body.key as string | null);
+          sendJson(response, 200, { ok: true }); return;
+        });
+        return;
       }
+      await this.exclusive(async () => {
       if (body.op === 'controller.ensure' || body.op === 'controller.sign') {
         // Device keys do not depend on GitHub: Remote enrolls, pairs and
         // controls without a sign-in. Only a sign-out in progress pauses them.

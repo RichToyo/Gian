@@ -7,6 +7,14 @@ not listed.
 Releases through 0.5.5 were unsigned macOS Apple Silicon beta builds. Version
 0.6.0 establishes the Developer ID signed and Apple-notarized stable channel.
 
+## [0.6.18] - 2026-12-04
+
+### Fixed
+
+- Make OpenAI API conversation translation faster and far more reliable: use the lowest supported reasoning effort (`none` for `gpt-6-luna`, `gpt-6.1-sol` and `gpt-6.1-terra`; `low` for `gpt-6-astra`), request strict JSON schema output with separated instructions, and retry transient network errors, rate limits and 5xx responses automatically.
+- Queue bursts of more than four concurrent translations (prioritizing outgoing messages ahead of background reading translations) instead of rejecting them immediately, and tolerate alternate JSON code fences when decoding model output.
+- Isolate Desktop translation API key lookups from Remote identity operations so translation does not time out behind Remote handshakes or account checks.
+
 ## [0.6.17] - 2026-11-29
 
 ### Added

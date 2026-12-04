@@ -68,7 +68,7 @@ test('cancelling while secure storage is pending never starts an OpenAI request'
   assert.equal(calls, 0);
 });
 
-test('OpenAI translation uses an isolated, non-stored Responses request and completed output', async () => {
+test('OpenAI translation uses an isolated, non-stored Responses request with structured JSON and lowest reasoning effort', async () => {
   const calls: Array<{ url: string; init?: RequestInit }> = [];
   const keys = { getTranslationKey: async () => 'test-key', setTranslationKey: async (_key: string | null) => {} };
   const model = createOpenAITranslationModel(keys, async (url, init) => {
@@ -76,14 +76,93 @@ test('OpenAI translation uses an isolated, non-stored Responses request and comp
     return Response.json({ status: 'completed', output: [{ type: 'message', content: [
       { type: 'output_text', text: '{"translations":["Hello"]}' },
     ] }] });
-  });
-  const prefs = { ...preferences, agent_id: OPENAI_TRANSLATION_AGENT_ID, model: 'example-model' };
-  const result = await model(prefs, 'prompt', new AbortController().signal);
+  }, { retryDelaysMs: [0], log: () => {} });
+  const expectedFormat = {
+    type: 'json_schema',
+    name: 'translation_result',
+    strict: true,
+    schema: {
+      type: 'object',
+      properties: { translations: { type: 'array', items: { type: 'string' } } },
+      required: ['translations'],
+      additionalProperties: false,
+    },
+  };
+  const lunaPrefs = { ...preferences, agent_id: OPENAI_TRANSLATION_AGENT_ID, model: 'gpt-6-luna' };
+  const result = await model(lunaPrefs, '{"sources":["bonjour"]}', new AbortController().signal, 'Translate into en.');
   assert.equal(result, '{"translations":["Hello"]}');
   assert.equal(calls[0]?.url, 'https://api.openai.com/v1/responses');
-  assert.deepEqual(JSON.parse(String(calls[0]?.init?.body)), { model: 'example-model', input: 'prompt', store: false });
+  assert.deepEqual(JSON.parse(String(calls[0]?.init?.body)), {
+    model: 'gpt-6-luna',
+    input: '{"sources":["bonjour"]}',
+    instructions: 'Translate into en.',
+    store: false,
+    reasoning: { effort: 'none' },
+    text: { format: expectedFormat },
+  });
   assert.equal((calls[0]?.init?.headers as Record<string, string>).authorization, 'Bearer test-key');
   assert.equal(calls[0]?.init?.redirect, 'error');
+
+  const astraPrefs = { ...preferences, agent_id: OPENAI_TRANSLATION_AGENT_ID, model: 'gpt-6-astra' };
+  await model(astraPrefs, 'prompt', new AbortController().signal);
+  assert.deepEqual(JSON.parse(String(calls[1]?.init?.body)), {
+    model: 'gpt-6-astra',
+    input: 'prompt',
+    store: false,
+    reasoning: { effort: 'low' },
+    text: { format: expectedFormat },
+  });
+
+  const customPrefs = { ...preferences, agent_id: OPENAI_TRANSLATION_AGENT_ID, model: 'example-model' };
+  await model(customPrefs, 'prompt', new AbortController().signal);
+  assert.deepEqual(JSON.parse(String(calls[2]?.init?.body)), {
+    model: 'example-model',
+    input: 'prompt',
+    store: false,
+    text: { format: expectedFormat },
+  });
+});
+
+test('OpenAI translation retries transient network and server failures without retrying fatal errors', async () => {
+  const signal = new AbortController().signal;
+  const keys = { getTranslationKey: async () => 'test-key', setTranslationKey: async (_key: string | null) => {} };
+  const prefs = { ...preferences, agent_id: OPENAI_TRANSLATION_AGENT_ID, model: 'gpt-6-luna' };
+  const logs: string[] = [];
+  let attempts = 0;
+  const recovering = createOpenAITranslationModel(keys, async () => {
+    attempts += 1;
+    if (attempts === 1) throw Object.assign(new TypeError('fetch failed'), { cause: { code: 'ECONNRESET' } });
+    if (attempts === 2) return Response.json({ error: { code: 'server_error' } }, { status: 503 });
+    return Response.json({ status: 'completed', output: [{ type: 'message', content: [
+      { type: 'output_text', text: '{"translations":["Recovered"]}' },
+    ] }] });
+  }, { retryDelaysMs: [0, 0], log: message => logs.push(message) });
+  assert.equal(await recovering(prefs, 'prompt', signal), '{"translations":["Recovered"]}');
+  assert.equal(attempts, 3);
+  assert.ok(logs.some(line => line.includes('code=ECONNRESET')));
+  assert.ok(logs.some(line => line.includes('http=503')));
+
+  let quotaCalls = 0;
+  const quotaExceeded = createOpenAITranslationModel(keys, async () => {
+    quotaCalls += 1;
+    return Response.json({ error: { code: 'insufficient_quota', message: 'secret-key-should-not-leak' } }, { status: 429 });
+  }, { retryDelaysMs: [0, 0], log: () => {} });
+  await assert.rejects(quotaExceeded(prefs, 'prompt', signal), error => {
+    assert.match(String(error), /HTTP 429: insufficient quota/);
+    assert.doesNotMatch(String(error), /secret-key/);
+    return true;
+  });
+  assert.equal(quotaCalls, 1);
+
+  const cancelController = new AbortController();
+  let cancelAttempts = 0;
+  const cancelledDuringBackoff = createOpenAITranslationModel(keys, async () => {
+    cancelAttempts += 1;
+    queueMicrotask(() => cancelController.abort());
+    return new Response('temporary outage', { status: 503 });
+  }, { retryDelaysMs: [5_000], log: () => {} });
+  await assert.rejects(cancelledDuringBackoff(prefs, 'prompt', cancelController.signal), /cancelled/i);
+  assert.equal(cancelAttempts, 1);
 });
 
 test('OpenAI translation fails closed on missing key, incomplete response, and provider errors', async () => {
@@ -91,9 +170,9 @@ test('OpenAI translation fails closed on missing key, incomplete response, and p
   const noKey = { getTranslationKey: async () => null, setTranslationKey: async (_key: string | null) => {} };
   const withKey = { ...noKey, getTranslationKey: async () => 'test-key' };
   const prefs = { ...preferences, agent_id: OPENAI_TRANSLATION_AGENT_ID };
-  await assert.rejects(createOpenAITranslationModel(noKey)(prefs, 'prompt', signal), /API key/);
-  await assert.rejects(createOpenAITranslationModel(withKey, async () => Response.json({ status: 'incomplete', output: [] }))(prefs, 'prompt', signal), /did not complete/);
-  await assert.rejects(createOpenAITranslationModel(withKey, async () => new Response('test-key sensitive', { status: 401 }))(prefs, 'prompt', signal), error => {
+  await assert.rejects(createOpenAITranslationModel(noKey, fetch, { log: () => {} })(prefs, 'prompt', signal), /API key/);
+  await assert.rejects(createOpenAITranslationModel(withKey, async () => Response.json({ status: 'incomplete', output: [] }), { log: () => {} })(prefs, 'prompt', signal), /did not complete/);
+  await assert.rejects(createOpenAITranslationModel(withKey, async () => new Response('test-key sensitive', { status: 401 }), { log: () => {} })(prefs, 'prompt', signal), error => {
     assert.match(String(error), /HTTP 401/);
     assert.doesNotMatch(String(error), /test-key|sensitive/);
     return true;
@@ -361,9 +440,55 @@ test('translation prompt treats source as data and requires complete ordered JSO
   assert.match(prompt, /Never answer questions/);
   assert.match(prompt, /Preserve code blocks/);
   assert.deepEqual(decodeTranslation('{"translations":["ok"]}', ['text']), ['ok']);
+  assert.deepEqual(decodeTranslation('```\n{"translations":["ok"]}\n```', ['text']), ['ok']);
+  assert.deepEqual(decodeTranslation('```JSON \r\n{"translations":["ok"]}\r\n```', ['text']), ['ok']);
+  assert.throws(() => decodeTranslation('null', ['text']));
   assert.throws(() => decodeTranslation('{"translations":[]}', ['text']));
   assert.throws(() => decodeTranslation('{"translations":[""]}', ['text']));
   assert.throws(() => decodeTranslation('An explanation instead of JSON', ['text']));
+});
+
+test('translation service queues bursts above 4 concurrent jobs, prioritizes sends, and cancels queued jobs cleanly', async () => {
+  const resolvers: Array<{ label: string; resolve: (value: string) => void }> = [];
+  const started: string[] = [];
+  const { db, service } = fixture((_prefs, _prompt, _signal, structured) => {
+    const label = JSON.parse(structured!.input).sources[0] as string;
+    started.push(label);
+    return new Promise<string>(resolve => { resolvers.push({ label, resolve }); });
+  });
+  try {
+    const reads = [1, 2, 3, 4, 5, 6].map(index => service.translate({
+      sessionId: 's1', requestId: `read-${index}`, text: `read-${index}`, purpose: 'read',
+    }, preferences));
+    const send = service.translate({
+      sessionId: 's1', requestId: 'send-1', text: 'send-1', purpose: 'send',
+    }, preferences);
+    await Promise.resolve();
+    assert.deepEqual(started, ['read-1', 'read-2', 'read-3', 'read-4']);
+
+    // Cancel a queued read job before it ever starts.
+    const cancelledRead = assert.rejects(reads[5]!, /cancelled/);
+    service.cancel('s1', 'read-6');
+    await cancelledRead;
+
+    // Finishing one active slot starts the prioritized send job ahead of read-5.
+    resolvers.shift()!.resolve('{"translations":["done-1"]}');
+    await reads[0];
+    assert.deepEqual(started, ['read-1', 'read-2', 'read-3', 'read-4', 'send-1']);
+
+    // Finishing the next slot starts read-5; cancelled read-6 never runs.
+    resolvers.shift()!.resolve('{"translations":["done-2"]}');
+    await reads[1];
+    assert.deepEqual(started, ['read-1', 'read-2', 'read-3', 'read-4', 'send-1', 'read-5']);
+
+    while (resolvers.length) {
+      const next = resolvers.shift()!;
+      next.resolve(JSON.stringify({ translations: [`ok:${next.label}`] }));
+    }
+    assert.equal((await send).text, 'ok:send-1');
+    assert.equal((await reads[4]).text, 'ok:read-5');
+    assert.equal(started.includes('read-6'), false);
+  } finally { db.close(); }
 });
 
 test('translation persists original and translated documents without changing reference positions', async () => {

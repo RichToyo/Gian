@@ -13,11 +13,11 @@ const repository = 'RichToyo/Gian-Proxies';
 export const proxyReleaseNotes = {
   claude: {
     id: 'claude', directory: 'claude',
-    text: 'Keep the Claude Code process while a Bash command or subagent started in the background, or a run Claude starts on its own when one finishes, is in progress, instead of stopping it 10 minutes after the last turn and killing that work. Runs Claude starts on its own reach Gian through native history replay. The streaming-input mode, native control requests and turn.steer are unchanged, and the managed Runtime stays Claude Code 2.1.330. Use Proxy Protocol SDK 1.0.5 and the shared proxy-kit wire server. Exact artifacts pass hosted qualification; real account, Provider and Desktop acceptance are not claimed.',
+    text: 'Upgrade the managed Claude Code Runtime from 2.1.330 to 2.1.334 with independently verified official binary bytes. Retain background-task lifecycle handling, streaming-input mode, native control requests, and turn.steer. Use Proxy Protocol SDK 1.0.5 and the shared proxy-kit wire server. Exact artifacts pass hosted qualification; real account, Provider and Desktop acceptance are not claimed.',
   },
   codex: {
     id: 'codex', directory: 'codex',
-    text: 'Upgrade the managed Codex Runtime from 0.169.1 to official 0.171.0 with pinned archive bytes. Serve sessions on per-session lanes so a slow session no longer stalls others; a timed-out request fails only itself instead of restarting the shared app-server; interrupts are bounded and end as interrupted. Keep Codex\'s own error text, report sign-in failures and HTTP 401 as sign-in required, refuse unknown server requests, and map the Agent HOME onto CODEX_HOME in the Proxy. Retain read-only ChatGPT subscription quota inspection with failure causes logged. Use Proxy Protocol SDK 1.0.5 and the shared proxy-kit wire server. Exact artifacts pass hosted qualification; real account, Provider and Desktop acceptance are not claimed.',
+    text: 'Upgrade the managed Codex Runtime from 0.171.0 to official 0.173.0 with pinned archive bytes. Retain per-session lanes, bounded interrupts, CODEX_HOME mapping, and read-only ChatGPT subscription quota inspection. Use Proxy Protocol SDK 1.0.5 and the shared proxy-kit wire server. Exact artifacts pass hosted qualification; real account, Provider and Desktop acceptance are not claimed.',
   },
   dsh: {
     id: 'ai.deepseek.harness', directory: 'ai.deepseek.harness',
@@ -25,15 +25,15 @@ export const proxyReleaseNotes = {
   },
   kimi: {
     id: 'kimi', directory: 'kimi',
-    text: 'Never end a Kimi turn with work still open, which the Host rejects by protocol and answers by quarantining the turn: close a background task whose end was lost across a reconnect, and close the running tools, tasks and text of a fenced, unconfirmed-interrupt or Host-abandoned turn before its terminal. Send nothing on a stream the Host replaced, and never repeat an event ID on a stream. Retains the 0.5.1 fixes for leftover Kimi servers, Host re-attach and steering. The managed Runtime stays Kimi Code 2.7.2. Use Proxy Protocol SDK 1.0.5 and the shared proxy-kit wire server. Exact artifacts pass hosted qualification; real account, Provider and Desktop acceptance are not claimed.',
+    text: 'Upgrade the managed Kimi Code Runtime from 2.7.2 to official 2.8.1 with pinned archive bytes and admit 2.8.1 in the supported version set. Retain open-work closure before turn terminals, replaced-stream fencing, and unique event IDs. Use Proxy Protocol SDK 1.0.5 and the shared proxy-kit wire server. Exact artifacts pass hosted qualification; real account, Provider and Desktop acceptance are not claimed.',
   },
   grok: {
     id: 'grok', directory: 'grok',
-    text: 'Upgrade the managed Grok CLI from 1.0.89 to 1.0.92 with independently matched official distribution bytes. Keep Grok\'s own error text and decide sign-in by the ACP authentication code. Resume the native session in a new child after a crash, a forced interrupt or an idle stop; bound interrupts with a watchdog; stop an idle child after 10 minutes but never while a background task or a turn Grok runs on its own is in progress; change model and effort through set_config_option; and take turn usage from the prompt response. Use Proxy Protocol SDK 1.0.5 and the shared proxy-kit wire server. Exact artifacts pass hosted qualification; real account, Provider and Desktop acceptance are not claimed.',
+    text: 'Upgrade the managed Grok CLI from 1.0.92 to 1.0.98 with independently matched official distribution bytes. Retain ACP authentication classification, per-session lanes, bounded interrupts, and idle-stop guards for background tasks. Use Proxy Protocol SDK 1.0.5 and the shared proxy-kit wire server. Exact artifacts pass hosted qualification; real account, Provider and Desktop acceptance are not claimed.',
   },
   antigravity: {
     id: 'io.gian.antigravity', directory: 'io.gian.antigravity',
-    text: 'Upgrade the managed Runtime from agy 1.5.14 to the official Antigravity CLI 1.5.16, repacked byte-for-byte as agy from Google\'s pinned release archive. Upstream agy acp fixes keep a turn open until the background tasks and subagents it started finish, close in-progress tool calls on cancel, and finish history replay before answering session/load. Sessions, the model list and quota keep reusing the user\'s own agy sign-in, and Gian-launched agy processes never update themselves. No Proxy code change; use Proxy Protocol SDK 1.0.5 and the shared proxy-kit wire server. Exact artifacts pass hosted qualification; real account, Provider and Desktop acceptance are not claimed.',
+    text: 'Upgrade the managed Runtime from agy 1.5.20 to the official Antigravity CLI 1.5.22, repacked byte-for-byte as agy from Google\'s pinned release archive. Retain steering, non-expiring approvals, native agy modes, and Force recover. Use Proxy Protocol SDK 1.0.5. Exact artifacts pass hosted qualification; real account, Provider and Desktop acceptance are not claimed.',
   },
   zcode: {
     id: 'com.zhipu.zcode', directory: 'com.zhipu.zcode',

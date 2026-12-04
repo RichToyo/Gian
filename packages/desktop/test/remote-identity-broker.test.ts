@@ -71,6 +71,50 @@ test('translation key broker operations do not require a Remote identity', async
   }
 });
 
+test('translation key lookups do not wait behind slow Remote identity operations', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'gian-translation-broker-isolation-'));
+  const socketPath = join(directory, 'broker.sock');
+  let releaseAccount!: () => void;
+  let accountStarted!: () => void;
+  const accountGate = new Promise<void>(resolve => { releaseAccount = resolve; });
+  const accountRunning = new Promise<void>(resolve => { accountStarted = resolve; });
+  const store = new MemoryStore();
+  const translationKeyStore = new TranslationKeyStore({
+    path: join(directory, 'key.json'), encryptionAvailable: () => true,
+    encrypt: value => Buffer.from(value).reverse(),
+    decrypt: value => Buffer.from(value).reverse().toString(),
+  });
+  await translationKeyStore.set('fast-key');
+  const broker = new RemoteIdentityBroker({
+    socketPath,
+    store,
+    translationKeyStore,
+    githubAccountId: async () => {
+      accountStarted();
+      await accountGate;
+      return '42';
+    },
+  });
+  try {
+    await broker.start();
+    await requestBroker({ socketPath, body: { op: 'ensure' } });
+    const slowAccount = requestBroker({
+      socketPath,
+      body: { op: 'account.get', origin: 'https://remote.example', role: 'controller' },
+    });
+    await accountRunning;
+    const keyResponse = await requestBroker({ socketPath, body: { op: 'translation-key.get' } });
+    assert.equal(keyResponse.status, 200);
+    assert.equal(JSON.parse(keyResponse.body).key, 'fast-key');
+    releaseAccount();
+    assert.equal((await slowAccount).status, 200);
+  } finally {
+    releaseAccount();
+    await broker.close();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
 function requestBroker(options: {
   socketPath: string;
   body: unknown;

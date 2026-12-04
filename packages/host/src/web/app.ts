@@ -307,10 +307,10 @@ export function createApp(ctx: AppContext): AppHandle {
     } finally { await prepared.releaseUnusedLease(); }
   });
   const openAITranslation = ctx.translationKeys && createOpenAITranslationModel(ctx.translationKeys);
-  const translations = new TranslationService(ctx.db, (preferences, prompt, signal) => {
+  const translations = new TranslationService(ctx.db, (preferences, prompt, signal, structured) => {
     if (preferences.agent_id !== OPENAI_TRANSLATION_AGENT_ID) return agentTranslation(preferences, prompt, signal);
     if (!openAITranslation) throw new Error('OpenAI translation secure storage is unavailable.');
-    return openAITranslation(preferences, prompt, signal);
+    return openAITranslation(preferences, structured?.input ?? prompt, signal, structured?.instructions);
   }, async (preferences, signal) => preferences.agent_id !== OPENAI_TRANSLATION_AGENT_ID
     || !!(ctx.translationKeys && await ctx.translationKeys.getTranslationKey(signal)));
   sessions.setTranslationService(translations);

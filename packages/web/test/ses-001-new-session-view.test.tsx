@@ -260,19 +260,19 @@ describe('NewSessionView', () => {
     await userEvent.click(await screen.findByText('Low', { selector: '.think-pop .mp-row-title' }));
     await waitFor(() => expect(screen.getByTestId('ns-thinking-chip')).toHaveTextContent('Low'));
     await userEvent.click(screen.getByTestId('ns-mode-chip'));
-    await userEvent.click(await screen.findByText('Auto Edit', { selector: '.approval-pop .mp-row-title' }));
-    await waitFor(() => expect(screen.getByTestId('ns-mode-chip')).toHaveTextContent('Auto Edit'));
+    await userEvent.click(await screen.findByText('Accept edits', { selector: '.approval-pop .mp-row-title' }));
+    await waitFor(() => expect(screen.getByTestId('ns-mode-chip')).toHaveTextContent('Accept edits'));
     first.unmount();
     const reopened = renderView({ initialAgentId: agy.id });
     await waitFor(() => {
       expect(screen.getByTestId('ns-thinking-chip')).toHaveTextContent('Low');
-      expect(screen.getByTestId('ns-mode-chip')).toHaveTextContent('Auto Edit');
+      expect(screen.getByTestId('ns-mode-chip')).toHaveTextContent('Accept edits');
     });
     typeInlineComposer(screen.getByTestId('ns-message-input'), 'use this exact pair and mode');
     await userEvent.click(screen.getByTestId('ns-send'));
     expect(reopened.onCreate).toHaveBeenCalledWith(expect.objectContaining({
       agentId: agy.id, executor: 'io.gian.antigravity', model: 'gemini-3.8-flash', thinkingEffort: 'low',
-      turnConfig: { model: 'gemini-3.8-flash', thinking: 'low', mode: 'auto_edit' },
+      turnConfig: { model: 'gemini-3.8-flash', thinking: 'low', mode: 'accept-edits' },
     }));
     expect(reopened.onCreate.mock.calls[0]?.[0].approvalMode).toBeUndefined();
   });

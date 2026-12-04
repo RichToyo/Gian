@@ -15,7 +15,7 @@ test('capture authors English RichToyo release notes without rewriting historica
   assert.match(proxyReleaseNotes.claude.text, /background/);
   assert.match(proxyReleaseNotes.claude.text, /Claude Code 2\.1\.330/);
   assert.match(proxyReleaseNotes.codex.text, /ChatGPT subscription quota/);
-  assert.match(proxyReleaseNotes.antigravity.text, /agy acp/);
+  assert.match(proxyReleaseNotes.antigravity.text, /agy 1\.5\.16 to the official Antigravity CLI 1\.5\.20/);
   for (const provider of ['claude', 'codex', 'dsh', 'kimi', 'grok', 'zcode', 'antigravity']) {
     assert.match(proxyReleaseNotes[provider].text, /Proxy Protocol SDK 1\.0\.5/);
     assert.match(proxyReleaseNotes[provider].text, /acceptance are not claimed/);
@@ -27,7 +27,7 @@ test('capture authors English RichToyo release notes without rewriting historica
   assert.match(proxyReleaseNotes.kimi.text, /quarantining the turn/);
   assert.match(proxyReleaseNotes.grok.text, /1\.0\.89 to 1\.0\.92/);
   assert.match(proxyReleaseNotes.zcode.text, /CLI 0\.17\.1/);
-  assert.match(proxyReleaseNotes.antigravity.text, /agy 1\.5\.14 to the official Antigravity CLI 1\.5\.16/);
+  assert.match(proxyReleaseNotes.antigravity.text, /steering/);
   for (const note of Object.values(proxyReleaseNotes)) {
     assert.equal(typeof note.text, 'string');
     assert.equal(Object.hasOwn(note, 'zh'), false);
