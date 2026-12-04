@@ -3,7 +3,7 @@
   "product": "Gian",
   "repository": "RichToyo/Gian",
   "sourceRepository": "RichToyo/Gian-Dev",
-  "sourceCommit": "a35504c2de2bc42dd3c855a1f49c8098a9689591",
+  "sourceCommit": "7e8cbe65e90bca66d397294d153c62a1d472fa8d",
   "workingTree": false,
   "files": [
     {
@@ -11464,7 +11464,7 @@
     {
       "path": "scripts/capture-proxy-release-evidence.test.mjs",
       "mode": 420,
-      "sha256": "9867a3049c958ac02e7a22dc0d432a31d50a75535fca61b18665dec5cd7ede98"
+      "sha256": "4f7dfd23f82f4afaf8da7ae1dca79bc5a0f5d940c27404428695ec8fd54d3671"
     },
     {
       "path": "scripts/catalog-release.test.mjs",
