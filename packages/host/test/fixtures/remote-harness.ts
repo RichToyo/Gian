@@ -17,12 +17,14 @@ import { openDatabase } from '../../src/storage/db.js';
 import { TaskManager } from '../../src/task/manager.js';
 import { GianToolAccessController } from '../../src/tool/access.js';
 import { GianToolService } from '../../src/tool/service.js';
+import { GianToolCredentialManager } from '../../src/tool/credentials.js';
+import { GianSessionHostServiceIssuer } from '../../src/tool/session-host-services.js';
 import type { WsBroadcaster } from '../../src/web/ws-broadcast.js';
 import { TranslationService, type TranslateModel } from '../../src/translation/service.js';
 import { loadConfig, saveConfig } from '../../src/storage/config.js';
 import { DEFAULT_TRANSLATION_PREFERENCES } from '@gian/shared';
 import { MemoryRemoteIdentity } from '../../src/remote/identity.js';
-import { RemoteRuntime } from '../../src/remote/runtime.js';
+import { RemoteRuntime, type RemoteRuntimeDeps } from '../../src/remote/runtime.js';
 import { defaultRemoteDeviceGrants } from '../../src/remote/grants.js';
 
 export const HARNESS_AGENT: UserAgent = {
@@ -64,6 +66,8 @@ class FakeProxyClient implements ProxyClient {
   /** Tests opt into steer support explicitly; off by default so existing
    *  harness behavior (no turn.steer advertised) is unchanged. */
   steerAdvertised = false;
+  /** Gian's tools over MCP, as a bot's Agent offers them (opt-in). */
+  hostServices = false;
   steerCalls: Array<{ sessionId: string; input: unknown }> = [];
 
   isExited() { return false; }
@@ -72,7 +76,10 @@ class FakeProxyClient implements ProxyClient {
       protocol: { name: 'gian.proxy' as const, version: '2.0' as const },
       plugin: { id: 'claude', name: 'Claude', version: 'test' },
       process: { scope: 'session' as const },
-      capabilities: this.steerAdvertised ? { 'turn.steer': {} } : {},
+      capabilities: {
+        ...(this.steerAdvertised ? { 'turn.steer': {} } : {}),
+        ...(this.hostServices ? { 'integration.mcp.streamableHttp': 1 } : {}),
+      },
     };
   }
   async catalog() {
@@ -188,7 +195,13 @@ function agentStatus(): UserAgentStatus {
   };
 }
 
-export function setupRemoteHarness(options?: { translationModel?: TranslateModel }) {
+export function setupRemoteHarness(options?: {
+  translationModel?: TranslateModel;
+  gitRead?: (params: unknown) => Promise<unknown>;
+  pushDelivery?: RemoteRuntimeDeps['pushDelivery'];
+  /** The Agent offers Gian's tools over MCP, so a bot conversation can run. */
+  botTools?: boolean;
+}) {
   const dir = mkdtempSync(join(tmpdir(), 'gian-remote-'));
   const previousDataDir = process.env['GIAN_DATA_DIR'];
   process.env['GIAN_DATA_DIR'] = dir;
@@ -199,6 +212,7 @@ export function setupRemoteHarness(options?: { translationModel?: TranslateModel
   const tasks = new TaskManager(db);
   const taskId = tasks.createTask({ name: 'Remote active task' }).id;
   const proxy = new FakeProxyManager();
+  proxy.client.hostServices = options?.botTools === true;
   const broadcaster = new CapturingBroadcaster();
   const approvals = new ApprovalManager(broadcaster as unknown as WsBroadcaster);
   const queue = new QueueManager(db);
@@ -223,6 +237,9 @@ export function setupRemoteHarness(options?: { translationModel?: TranslateModel
     undefined,
     undefined,
     resolver,
+    ...(options?.botTools
+      ? [new GianSessionHostServiceIssuer(new GianToolCredentialManager(db), 'http://127.0.0.1:8991/internal/mcp')]
+      : []),
   );
   approvals.setRespondFn((sessionId, approvalId, decision) => (
     sessions.respondApproval(sessionId, approvalId, decision)
@@ -255,6 +272,8 @@ export function setupRemoteHarness(options?: { translationModel?: TranslateModel
   const translations = new TranslationService(db, options?.translationModel ?? createHarnessTranslationModel());
   sessions.setTranslationService(translations);
   const runtime = new RemoteRuntime({
+    ...(options?.gitRead ? { gitRead: options.gitRead } : {}),
+    ...(options?.pushDelivery ? { pushDelivery: options.pushDelivery } : {}),
     db,
     sessions,
     tasks,

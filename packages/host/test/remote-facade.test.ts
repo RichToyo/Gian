@@ -92,7 +92,8 @@ test('RemoteMethod registry is exhaustive and rejects crafted params', async () 
   const context = setupRemoteHarness();
   try {
     const device = seedDevice(context);
-    assert.equal(REMOTE_METHODS.length, 32);
+    assert.equal(REMOTE_METHODS.length, 36);
+    assert.deepEqual(REMOTE_METHODS.filter(method => method.startsWith('bots.')), ['bots.list', 'bots.read', 'bots.answer']);
     const translationMethods = [
       'translation.state', 'translation.set_auto', 'translation.request',
       'translation.cancel', 'translation.result_text', 'translation.request_status',

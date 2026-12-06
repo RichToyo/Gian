@@ -54,7 +54,7 @@ test('export is reproducible, verifies dependencies and never overwrites an exis
   const put = (path, value) => { const p = join(source, path); mkdirSync(resolve(p, '..'), { recursive: true }); writeFileSync(p, typeof value === 'string' ? value : JSON.stringify(value)); };
   put('package.json', { packageManager: 'pnpm@10.33.2', engines: { node: '>=24 <25' }, devDependencies: {} });
   put('pnpm-workspace.yaml', "packages:\n  - 'packages/*'\n  - 'packages/proxies/*'\n\nonlyBuiltDependencies:\n  - better-sqlite3\n");
-  put('delivery/remote/release.json', { product: 'Gian Remote', repository: 'RichToyo/Gian-Remote', version: '1.0.0' });
+  put('delivery/remote/release.json', JSON.stringify({ product: 'Gian Remote', repository: 'RichToyo/Gian-Remote', version: '1.0.0' }, null, 2) + '\n');
   put('delivery/remote/protocol-package.json', protocolFixture());
   put('packages/remote-protocol/package.json', { name: '@gian/remote-protocol', version: protocolFixture().version });
   put('pnpm-lock.yaml', protocolLockFixture());
@@ -66,7 +66,7 @@ test('export is reproducible, verifies dependencies and never overwrites an exis
   put('packages/remote-protocol/src/index.ts', 'protocol source must stay in Gian');
   put('AGENTS.md', 'private'); put('packages/remote-server/src/index.ts', 'export const fixture = true;');
   const sourceRoot = fileURLToPath(new URL('..', import.meta.url));
-  for (const relative of ['scripts/public-english.mjs', 'scripts/check-public-english.mjs', 'scripts/media-review.json', 'delivery/remote/.github/workflows/public-english.yml']) {
+  for (const relative of ['scripts/public-english.mjs', 'scripts/check-public-english.mjs', 'scripts/media-review.json', 'delivery/remote/.github/workflows/public-english.yml', 'delivery/remote/scripts/verify-source.mjs', 'delivery/remote/scripts/protocol-dependency.mjs']) {
     const target = join(source, relative);
     mkdirSync(dirname(target), { recursive: true });
     writeFileSync(target, readFileSync(join(sourceRoot, relative)));
@@ -95,6 +95,14 @@ test('export is reproducible, verifies dependencies and never overwrites an exis
   assert.equal(JSON.parse(readFileSync(join(first.output, 'packages/remote-server/package.json'))).dependencies['@gian/remote-protocol'], protocolFixture().url);
   for (const file of manifest.files) assert.equal(createHash('sha256').update(readFileSync(join(first.output, file.path))).digest('hex'), file.sha256);
   assert.match(readFileSync(join(first.output, 'pnpm-workspace.yaml'), 'utf8'), /packages\/remote-server/);
+  assert.equal(verifySource(first.output).sourceCommit, first.commit);
+  // Gian-Remote owns its release version: a release commit there may bump it.
+  assert.equal(manifest.exportedReleaseVersion, '1.0.0');
+  assert.equal(manifest.releasePolicySha256, createHash('sha256').update(readFileSync(join(first.output, 'scripts/verify-source.mjs'))).digest('hex'));
+  for (const path of ['package.json', 'release.json']) {
+    const metadata = JSON.parse(readFileSync(join(first.output, path), 'utf8'));
+    writeFileSync(join(first.output, path), JSON.stringify({ ...metadata, version: '1.0.1' }, null, 2) + '\n');
+  }
   assert.equal(verifySource(first.output).sourceCommit, first.commit);
   put('packages/remote-protocol/package.json', { name: '@gian/remote-protocol', version: '1.4.0' });
   assert.throws(() => exportRemote({ source, output: join(temporary, 'stale-protocol'), workingTree: true }), /selected Remote Protocol source version/);

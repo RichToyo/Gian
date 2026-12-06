@@ -1715,3 +1715,147 @@ input, select, textarea {
 
 /* Image attachments in the transcript open in the file viewer. */
 .user-attachments .msg-att { padding: 0; border: none; background: none; cursor: zoom-in; }
+
+/* ---------- Bots (wire.bots_v1) ----------
+   A bot's avatar is its icon in a rounded tile tinted with its colour, the
+   same palette as desktop (packages/web assistant-avatar.css). */
+
+.rw-bot-avatar {
+  --bot-c: oklch(0.54 0.13 320);
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--bot-size);
+  height: var(--bot-size);
+  border-radius: calc(var(--bot-size) * 0.28);
+  background: color-mix(in oklch, var(--bot-c) 16%, var(--surface, #fff));
+  box-shadow: inset 0 0 0 1px color-mix(in oklch, var(--bot-c) 26%, transparent);
+  color: var(--bot-c);
+}
+.rw-bot-avatar[data-color="plum"] { --bot-c: oklch(0.54 0.13 320); }
+.rw-bot-avatar[data-color="rose"] { --bot-c: oklch(0.57 0.16 5); }
+.rw-bot-avatar[data-color="brick"] { --bot-c: oklch(0.55 0.15 35); }
+.rw-bot-avatar[data-color="amber"] { --bot-c: oklch(0.62 0.14 70); }
+.rw-bot-avatar[data-color="olive"] { --bot-c: oklch(0.56 0.11 115); }
+.rw-bot-avatar[data-color="green"] { --bot-c: oklch(0.55 0.12 150); }
+.rw-bot-avatar[data-color="teal"] { --bot-c: oklch(0.55 0.09 195); }
+.rw-bot-avatar[data-color="blue"] { --bot-c: oklch(0.55 0.13 245); }
+.rw-bot-avatar[data-color="indigo"] { --bot-c: oklch(0.53 0.14 280); }
+.rw-bot-avatar[data-color="slate"] { --bot-c: oklch(0.5 0.03 250); }
+body[data-theme="dark"] .rw-bot-avatar {
+  background: color-mix(in oklch, var(--bot-c) 30%, var(--surface, #222));
+  color: oklch(from var(--bot-c) calc(l + 0.2) c h);
+}
+
+/* Bot rows sit flush left (no group indent for an avatar). */
+.rw-bots .rw-row { padding-left: 10px; gap: 10px; }
+.rw-bot-row.disabled { cursor: default; opacity: 0.6; }
+.rw-bot-row.disabled:hover { background: none; }
+.rw-bot-word { font: 500 11px/1 var(--font-sans); color: var(--text-3); white-space: nowrap; }
+.rw-bot-word.need { color: var(--warn); }
+.rw-bot-word.work { color: var(--accent-text); }
+.rw-bot-word.fail { color: var(--danger); }
+
+.rw-bot-title { display: inline-flex; align-items: center; gap: 8px; min-width: 0; }
+.rw-bot-title > span:last-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* The Activity pill: "2 running · 1 needs you · watching 3". */
+.rw-bot-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 22px;
+  padding: 0 9px;
+  border-radius: var(--r-pill);
+  background: var(--surface-2);
+  color: var(--text-2);
+  font: 550 11.5px/1 var(--font-sans);
+  white-space: nowrap;
+}
+.rw-bot-pill::before { content: ''; width: 6px; height: 6px; border-radius: 50%; background: var(--text-3); }
+.rw-bot-pill.busy::before { background: var(--accent); }
+.rw-bot-pill.attention::before { background: var(--warn); }
+.rw-bot-pill-part.busy { color: var(--accent-text); }
+.rw-bot-pill-part.attention { color: var(--warn); }
+.rw-bot-pill-sep { margin: 0 4px; color: var(--text-3); }
+
+/* IM states under the owner's messages (desktop .me-st). */
+.rw-me-st {
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 4px;
+  margin-top: 3px;
+  font: 400 11px/1.3 var(--font-sans);
+  color: var(--text-3);
+}
+.rw-me-st.seen svg { color: var(--accent); }
+.rw-me-st.work { color: var(--accent-text); }
+.rw-me-st.work i { width: 6px; height: 6px; border-radius: 50%; background: var(--accent); animation: rw-bot-pulse 1.4s ease-in-out infinite; }
+.rw-me-st.failed { color: var(--danger); }
+.rw-me-st-retry {
+  margin-left: 4px;
+  padding: 1px 6px;
+  border-radius: var(--r-1);
+  color: var(--accent-text);
+  font: 550 11px/1.3 var(--font-sans);
+}
+.rw-me-st-retry:hover { background: var(--surface-2); }
+@keyframes rw-bot-pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
+@media (prefers-reduced-motion: reduce) { .rw-me-st.work i { animation: none; } }
+
+/* A Worker's line opens the Worker. */
+.rw-chat .event-line.has-target { cursor: pointer; border-radius: var(--r-2); }
+.rw-chat .event-line.has-target:hover .event-text { color: var(--text); text-decoration: underline; text-decoration-color: var(--hairline, var(--border)); }
+.rw-chat .event-line.has-target:focus-visible { outline: 2px solid var(--accent-ring); outline-offset: 2px; }
+
+/* A Worker's first message is its bot's task. */
+.rw-bot-from {
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 4px;
+  font: 500 11.5px/1.3 var(--font-sans);
+  color: var(--text-3);
+}
+
+/* The bot's open questions sit above the composer. */
+.rw-bot-asks { display: flex; flex-direction: column; gap: 6px; margin-bottom: 8px; }
+.rw-bot-ask {
+  padding: 10px 12px;
+  border-radius: var(--r-2);
+  background: var(--surface-2);
+  box-shadow: inset 3px 0 0 0 var(--warn);
+}
+.rw-bot-ask-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font: 600 11.5px/1.3 var(--font-sans);
+  color: var(--warn);
+}
+.rw-bot-ask-task { margin-left: 2px; font-weight: 400; color: var(--text-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rw-bot-ask-question { margin: 6px 0 8px; font: 400 13px/1.45 var(--font-sans); color: var(--text); }
+.rw-bot-ask-options { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
+/* The card is surface-2 already: its buttons stand on the page surface. */
+.rw-bot-ask .btn.secondary { background: var(--surface); box-shadow: inset 0 0 0 1px var(--hairline, var(--border)); }
+.rw-bot-ask .btn.secondary:hover:not(:disabled) { background: var(--surface-3, var(--surface)); }
+/* Narrow headers carry the pill as the subtitle. */
+.rw-bot-pill.inline { height: auto; padding: 0; background: none; font: inherit; color: inherit; }
+.rw-bot-pill.inline::before { display: none; }
+.rw-bot-ask-form { display: flex; align-items: center; gap: 6px; }
+.rw-bot-ask-input {
+  flex: 1;
+  min-width: 0;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: var(--r-2);
+  border: 1px solid var(--hairline, var(--border));
+  background: var(--surface);
+  color: var(--text);
+  font: 400 12.5px/1 var(--font-sans);
+}
+.rw-bot-ask-input:focus { outline: none; border-color: var(--accent-ring); }
+.rw-bot-ask-error { margin-top: 6px; font: 500 11.5px/1.3 var(--font-sans); color: var(--danger); }

@@ -26,6 +26,15 @@
       "reason": "Explicitly opted-in Tasks/Repos/search and taskless creation preserve legacy closed snapshots, device principals and canonical replay; bounded cursor and create recovery regressions remain separately selected."
     },
     {
+      "id": "remote-bots-v1",
+      "patterns": ["packages/host/src/remote/bots.ts", "packages/host/src/remote/bot-lines.ts", "packages/host/test/remote-bots.test.ts", "packages/remote-protocol/src/bots.ts", "packages/remote-protocol/test/bots.test.ts", "packages/remote-web/src/controller/bots.ts", "packages/remote-web/src/ui/bots.tsx", "packages/remote-web/test/bots.test.tsx", "docs/remote-bots.md"],
+      "optionalPatterns": ["docs/remote-bots.md"],
+      "modules": ["host", "remote-protocol", "remote-web"],
+      "scopes": ["unit", "integration"],
+      "checks": ["typecheck", "quality:test-catalog"],
+      "reason": "Opted-in Remote bots: bots.list/read/answer, the live-only bots.changed hint and bot parts on transcript items stay closed for older peers, follow directory access and the assistants switch, and route sends into the bot's IM delivery."
+    },
+    {
       "id": "inspection-launch-identity",
       "patterns": ["packages/host/src/proxy/inspection-launch.ts"],
       "modules": ["host"],

@@ -725,7 +725,7 @@ const URGENT_COMMAND_METHODS: ReadonlySet<RemoteMethod> = new Set<RemoteMethod>(
 const BACKGROUND_READ_METHODS: ReadonlySet<RemoteMethod> = new Set<RemoteMethod>([
   'execution.list', 'catalog.read', 'catalog.agent', 'state.refresh', 'directory.list', 'session.page',
   'translation.state', 'translation.result_text', 'file.preview', 'file.resolve', 'file.tree', 'file.list',
-  'git.read', 'proxy.logo',
+  'git.read', 'proxy.logo', 'bots.list', 'bots.read',
 ]);
 
 function commandSessionId(command: CommandRequest): string | null {

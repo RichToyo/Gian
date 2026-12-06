@@ -16,12 +16,15 @@ import type { MsgItem, TranscriptItem } from '@gian/chat-ui';
 import {
   DIRECTORY_RECENT_MS,
   generateCanonicalId,
+  type BotsReadResult,
   type EffectiveCapabilities,
+  type RemoteBot,
   type RemoteDirectoryEntry,
   type RemoteInteraction,
   type RemoteQueueEntry,
   type RemoteSession,
   type RemoteTask,
+  type RemoteTranscriptItem,
 } from '@gian/remote-protocol';
 import type { Locale } from '../i18n/messages.js';
 import type {
@@ -43,10 +46,12 @@ import type {
   RemoteUiController,
   RemoteUiState,
 } from './types.js';
-import { emptyDirectoryList, emptyDirectoryState, emptyDraft, emptyTranslationUiState, mutationsEnabled } from './types.js';
+import { emptyBotsState, emptyDirectoryList, emptyDirectoryState, emptyDraft, emptyTranslationUiState, mutationsEnabled } from './types.js';
+import type { BotsUiState } from './types.js';
+import { botForSession, botKnowsSession, withPendingMessage } from './bots.js';
 import type { DirectoryUiState } from './types.js';
 import type { RemoteTranslationUiState } from './types.js';
-import { applyCanonicalEvent } from './apply-control.js';
+import { applyCanonicalEvent, applyRemoteTranscriptItem } from './apply-control.js';
 
 // ---------------------------------------------------------------------------
 // Scenario / scripting
@@ -97,6 +102,8 @@ export interface HostData {
   thumbnails?: Record<string, string>;
   /** Uploads to show in the composer, per session. */
   uploads?: RemoteUiState['uploads'];
+  /** The Host's bots (wire.bots_v1); undefined = a Host without bots. */
+  bots?: { enabled?: boolean; list: RemoteBot[]; details?: Record<string, BotsReadResult> };
 }
 
 export interface FixtureTestHooks {
@@ -352,6 +359,8 @@ type Op =
   | { op: 'send'; sessionId: string; text: string; queued: boolean }
   | { op: 'create'; input: CreateSessionInput }
   | { op: 'respond'; interactionId: string }
+  | { op: 'bot-send'; botId: string; key: string; text: string }
+  | { op: 'bot-answer'; botId: string; askId: string }
   | { op: 'stop'; sessionId: string }
   | {
       op: 'session-config';
@@ -443,6 +452,13 @@ export function createFixtureController(scenario: FixtureScenario = {}): Fixture
     };
   }
 
+  /** The fixture answers bot reads synchronously from HostData. */
+  function botsOf(data: HostData, hostId: string | null): BotsUiState {
+    if (!data.bots) return emptyBotsState(hostId);
+    return { ...emptyBotsState(hostId), supported: true, enabled: data.bots.enabled ?? true, status: 'ready',
+      bots: data.bots.list, details: { ...(data.bots.details ?? {}) } };
+  }
+
   const initial = loadHost(currentHostId);
 
   let state: RemoteUiState = {
@@ -479,6 +495,7 @@ export function createFixtureController(scenario: FixtureScenario = {}): Fixture
     unknownCommandId: scenario.unknownCommandId ?? null,
     settings: scenario.settings ?? { theme: 'light', accent: 'plum' },
     directory: directoryOf(initial, currentHostId),
+    bots: botsOf(initial, currentHostId),
     uploads: initial.uploads ?? {},
     thumbnails: {},
   };
@@ -534,6 +551,7 @@ export function createFixtureController(scenario: FixtureScenario = {}): Fixture
     if (op.op === 'send') return { outcome: sendOutcome };
     if (op.op === 'create') return createOutcome;
     if (op.op === 'respond') return { outcome: respondOutcome };
+    if (op.op === 'bot-send') return { outcome: sendOutcome };
     return { outcome: 'success' };
   }
 
@@ -571,6 +589,11 @@ export function createFixtureController(scenario: FixtureScenario = {}): Fixture
     if (outcome !== 'success') {
       if (op.op === 'respond') {
         update({ interactionPhases: { ...state.interactionPhases, [op.interactionId]: 'pending' } });
+      }
+      if (op.op === 'bot-send') setBotSend(op.botId, op.key, { key: op.key, text: op.text, at: Date.now(), state: 'failed', error: errorMessage });
+      if (op.op === 'bot-answer') {
+        const bots = state.bots ?? emptyBotsState();
+        update({ bots: { ...bots, answering: { ...bots.answering, [op.askId]: { phase: 'failed', error: errorMessage } } } });
       }
       return;
     }
@@ -702,9 +725,31 @@ export function createFixtureController(scenario: FixtureScenario = {}): Fixture
         });
         return;
       }
+      case 'bot-send': {
+        // The Host has the message: Sent, on its way to the bot.
+        const bots = state.bots ?? emptyBotsState();
+        setBotSend(op.botId, op.key, null);
+        const detail = withPendingMessage(bots.details[op.botId], { id: generateCanonicalId(), text: op.text, at: Date.now() });
+        if (detail) update({ bots: { ...(state.bots ?? bots), details: { ...(state.bots ?? bots).details, [op.botId]: detail } } });
+        return;
+      }
+      case 'bot-answer': {
+        const bots = state.bots ?? emptyBotsState();
+        const { [op.askId]: _done, ...answering } = bots.answering;
+        const detail = bots.details[op.botId];
+        update({ bots: { ...bots, answering,
+          ...(detail ? { details: { ...bots.details, [op.botId]: { ...detail, asks: detail.asks.filter(ask => ask.id !== op.askId) } } } : {}) } });
+        return;
+      }
       case 'other':
         return;
     }
+  }
+
+  function setBotSend(botId: string, key: string, entry: BotsUiState['sending'][string][number] | null): void {
+    const bots = state.bots ?? emptyBotsState();
+    const others = (bots.sending[botId] ?? []).filter(item => item.key !== key);
+    update({ bots: { ...bots, sending: { ...bots.sending, [botId]: entry ? [...others, entry] : others } } });
   }
 
   function sessionById(sessionId: string): RemoteSession | undefined {
@@ -760,6 +805,7 @@ export function createFixtureController(scenario: FixtureScenario = {}): Fixture
         drafts: {},
         translations: translationsOf(data),
         directory: directoryOf(data, hostId, state.directory),
+        bots: botsOf(data, hostId),
         queueNotice: null,
         fileViewer: null,
         fileDownload: { status: 'idle' },
@@ -777,7 +823,17 @@ export function createFixtureController(scenario: FixtureScenario = {}): Fixture
     selectSession(sessionId) {
       if (!sessionById(sessionId)) {
         const entry = (hostData.get(state.currentHostId ?? '')?.directory ?? []).find(row => row.id === sessionId);
-        if (!entry || !state.directory) return;
+        if (!entry || !state.directory) {
+          if (!botKnowsSession(state, sessionId)) return;
+          const bot = botForSession(state, sessionId);
+          update({ sessions: [...state.sessions, sampleSession({ id: sessionId, name: bot?.name ?? 'Worker',
+            ...(bot?.agent ? { agent: bot.agent } : {}) })],
+            transcripts: { ...state.transcripts, [sessionId]: state.transcripts[sessionId] ?? {
+              items: [], hydrated: true, streaming: false, hasOlder: false, loadingOlder: false, historyError: null,
+            } } });
+          update({ view: { kind: 'chat', sessionId }, mobilePage: 'chat', fileViewer: null });
+          return;
+        }
         // A directory chat outside the snapshot: pinned like production.
         update({
           sessions: [...state.sessions, sampleSession({
@@ -895,6 +951,16 @@ export function createFixtureController(scenario: FixtureScenario = {}): Fixture
       const draft = state.drafts[sessionId] ?? emptyDraft();
       if (!session) return;
       if (draft.text.trim() === '' && draft.attachments.length === 0 && draft.contextItems.length === 0 && !draft.document) return;
+      const bot = botForSession(state, sessionId);
+      if (bot) {
+        // IM: the composer clears and the message shows as Sending until the
+        // Host has it, whatever the bot is doing.
+        const key = generateCanonicalId();
+        setBotSend(bot.id, key, { key, text: draft.text, at: Date.now(), state: 'sending', draft });
+        update({ drafts: { ...state.drafts, [sessionId]: emptyDraft() } });
+        startMutation('session.send', { op: 'bot-send', botId: bot.id, key, text: draft.text });
+        return;
+      }
       const queued = Boolean(session.active_turn);
       startMutation('session.send', { op: 'send', sessionId, text: draft.text, queued });
       // The draft clears once the command is accepted for transport; the
@@ -918,6 +984,20 @@ export function createFixtureController(scenario: FixtureScenario = {}): Fixture
     },
 
     retryTranscript() {},
+
+    answerBotAsk(botId, askId, answer) {
+      if (!guardMutation() || !answer.trim()) return;
+      const bots = state.bots ?? emptyBotsState();
+      if (bots.answering[askId]?.phase === 'pending') return;
+      update({ bots: { ...bots, answering: { ...bots.answering, [askId]: { phase: 'pending' } } } });
+      startMutation('bots.answer', { op: 'bot-answer', botId, askId });
+    },
+
+    retryBotSend(botId, text, key) {
+      if (!guardMutation()) return;
+      setBotSend(botId, key, { key, text, at: Date.now(), state: 'sending' });
+      startMutation('session.send', { op: 'bot-send', botId, key, text });
+    },
 
     loadOlderTranscript() {},
 
@@ -1243,4 +1323,148 @@ export function createFixtureController(scenario: FixtureScenario = {}): Fixture
   };
 
   return controller;
+}
+
+// ---------------------------------------------------------------------------
+// Bots (wire.bots_v1) sample data: a Host with four bots; the Release bot's
+// conversation (an IM chat) and two of its Workers.
+// ---------------------------------------------------------------------------
+
+export const SAMPLE_BOT_SESSION = 'bot-release-chat';
+export const SAMPLE_WORKER_SESSION = 'worker-flaky-test';
+
+export function sampleBots(now = Date.now()): RemoteBot[] {
+  const codex = { id: 'agent-codex', name: 'Codex', proxy: 'codex' };
+  const claude = { id: 'agent-claude', name: 'Claude', proxy: 'claude' };
+  const bot = (partial: Partial<RemoteBot> & { id: string; name: string }): RemoteBot => ({
+    icon: 'bot', color: 'plum', agent: codex, session_id: null, state: 'idle',
+    counts: { working: 0, needs_you: 0, watching: 0 }, unread: false, unseen_messages: 0, active_workers: 0,
+    last_activity_at: now - 3_600_000, ...partial,
+  });
+  return [
+    bot({ id: 'bot-release', name: 'Release bot', icon: 'rocket', color: 'teal', session_id: SAMPLE_BOT_SESSION,
+      state: 'needs_you', counts: { working: 2, needs_you: 1, watching: 3 }, unseen_messages: 1, active_workers: 1,
+      last_activity_at: now - 30_000 }),
+    bot({ id: 'bot-research', name: 'Research bot', icon: 'telescope', color: 'amber', agent: claude,
+      session_id: 'bot-research-chat', state: 'working', counts: { working: 1, needs_you: 0, watching: 0 },
+      last_activity_at: now - 4 * 60_000 }),
+    bot({ id: 'bot-inbox', name: 'Inbox bot', icon: 'mail', color: 'blue', agent: claude, session_id: 'bot-inbox-chat',
+      counts: { working: 0, needs_you: 0, watching: 2 }, last_activity_at: now - 2 * 3_600_000 }),
+    bot({ id: 'bot-ops', name: 'Ops bot', icon: 'server', color: 'slate', session_id: 'bot-ops-chat', state: 'paused',
+      counts: { working: 0, needs_you: 0, watching: 1 }, last_activity_at: now - 26 * 3_600_000 }),
+  ];
+}
+
+/** The Release bot's state (bots.read). */
+export function sampleBotDetail(now = Date.now()): BotsReadResult {
+  const release = sampleBots(now)[0]!;
+  return {
+    version: 1,
+    bot: release,
+    working: true,
+    last_seen_at: now - 6 * 60_000,
+    pending: [{ id: 'msg-pending-1', text: 'And ping me before you tag it.', created_at: now - 30_000, state: 'sent' }],
+    asks: [{
+      id: 'ask-1',
+      question: 'Notarization needs the Apple ID password from the Keychain. Approve the Keychain prompt on the Mac, or ship this build without notarization?',
+      options: ['Approve on the Mac', 'Skip notarization'],
+      task_title: 'Release 0.7.1',
+      session_id: null,
+      created_at: now - 2 * 60_000,
+    }],
+    tasks: [
+      { id: 'job-release', title: 'Release 0.7.1', state: 'needs_you', step: { index: 3, total: 4, title: 'Sign and notarize' },
+        workers: { active: 1, total: 2 }, updated_at: now - 2 * 60_000 },
+      { id: 'job-changelog', title: 'Changelog for 0.7.1', state: 'working', step: null,
+        workers: { active: 0, total: 0 }, updated_at: now - 5 * 60_000 },
+    ],
+    workers: [
+      { session_id: 'worker-release-checks', title: 'Run release checks', status: 'active', awaiting_reply: false, updated_at: now - 3 * 60_000 },
+      { session_id: SAMPLE_WORKER_SESSION, title: 'Fix flaky relay test', status: 'completed', awaiting_reply: false, updated_at: now - 12 * 60_000 },
+    ],
+    notes: [
+      { at: now - 14 * 60_000, part: { type: 'note', id: 'note-approval', tag: 'approval',
+        text: 'Allowed Fix flaky relay test: pnpm --filter @gian/host test', session_id: SAMPLE_WORKER_SESSION } },
+      { at: now - 2 * 60_000, part: { type: 'note', id: 'note-ask', tag: 'needs_you',
+        text: 'Asked you: Notarization needs the Apple ID password from the Keychain.' } },
+    ],
+  };
+}
+
+/** The Release bot's conversation as the Host pages it (bot deliveries
+ *  carry `bot.parts`), mapped the way Remote Web maps every page. */
+export function sampleBotTranscript(now = Date.now()): TranscriptItem[] {
+  const turn = (n: number) => ({ turn_id: `turn-bot-${n}`, turn: n });
+  const remote: RemoteTranscriptItem[] = [
+    { id: 'bot-u-1', ...turn(1), ts: now - 20 * 60_000, kind: 'user', text: 'Can you get 0.7.1 ready to ship today?',
+      bot: { bot_id: 'bot-release', parts: [{ type: 'owner', id: 'msg-1',
+        text: 'Can you get 0.7.1 ready to ship today? CI was flaky on the relay test again.' }] } },
+    { id: 'bot-a-1', ...turn(1), ts: now - 19 * 60_000, kind: 'assistant', delta: false,
+      text: "On it. I'm starting a Worker on the flaky relay test first; the release checks follow once it is green." },
+    { id: 'bot-u-2', ...turn(2), ts: now - 12 * 60_000, kind: 'user', text: 'Fix flaky relay test finished',
+      bot: { bot_id: 'bot-release', parts: [
+        { type: 'task', id: 'ev-task', title: 'Release 0.7.1', task_id: 'job-release' },
+        { type: 'note', id: 'ev-worker', tag: 'worker', session_id: SAMPLE_WORKER_SESSION,
+          text: 'Fix flaky relay test finished: all 12 relay tests pass (missing await in the reconnect path)' },
+      ] } },
+    { id: 'bot-a-2', ...turn(2), ts: now - 11 * 60_000, kind: 'assistant', delta: false,
+      text: 'The flaky test is fixed — a missing `await` in the reconnect path. Release checks are running now in a second Worker; I will tell you when the build is signed.' },
+    { id: 'bot-u-3', ...turn(3), ts: now - 6 * 60_000, kind: 'user', text: 'Great, also update the changelog.',
+      bot: { bot_id: 'bot-release', parts: [{ type: 'owner', id: 'msg-3', text: 'Great — also update the changelog for 0.7.1.' }] } },
+  ];
+  return remote.reduce<TranscriptItem[]>((items, item) => applyRemoteTranscriptItem(items, item, 'codex'), []);
+}
+
+/** A Worker the Release bot started: its first message is the bot's task. */
+export function sampleWorkerTranscript(now = Date.now()): TranscriptItem[] {
+  const remote: RemoteTranscriptItem[] = [
+    { id: 'w-u-1', turn_id: 'turn-w-1', turn: 1, ts: now - 18 * 60_000, kind: 'user',
+      text: 'Fix the flaky relay test in packages/host/test/remote-host-relay.test.ts. It times out about one run in ten on CI; find the race, fix it, and run the host relay tests three times.',
+      bot: { bot_id: 'bot-release' } },
+    { id: 'w-a-1', turn_id: 'turn-w-1', turn: 1, ts: now - 13 * 60_000, kind: 'assistant', delta: false,
+      text: 'Found it: `reconnect()` resolved before the socket finished closing, so the next bind raced the old one. Awaiting the close fixes it; the relay tests passed 3/3.' },
+  ];
+  return remote.reduce<TranscriptItem[]>((items, item) => applyRemoteTranscriptItem(items, item, 'codex'), []);
+}
+
+/** A Host whose bots are on: the Release bot's Task holds its conversation
+ *  and two Workers; the directory lists them as ordinary conversations. */
+export function sampleBotsHostData(now = Date.now()): HostData {
+  const botTask: RemoteTask = { id: 'task-bot-release', name: 'Release bot', updated_at: new Date(now).toISOString(),
+    session_ids: [SAMPLE_BOT_SESSION, SAMPLE_WORKER_SESSION, 'worker-release-checks'] };
+  const botSession = sampleSession({ id: SAMPLE_BOT_SESSION, name: 'Release bot', task_id: botTask.id, status: 'running',
+    active_turn: { id: 'turn-bot-3', turn_number: 3 } });
+  const worker = sampleSession({ id: SAMPLE_WORKER_SESSION, name: 'Fix flaky relay test', task_id: botTask.id, status: 'done' });
+  const checks = sampleSession({ id: 'worker-release-checks', name: 'Run release checks', task_id: botTask.id, status: 'running',
+    active_turn: { id: 'turn-checks', turn_number: 1 } });
+  const ws1 = { id: 'ws-1', name: '~/Coding/Gian-Dev' };
+  const codex = { id: 'agent-codex', name: 'Codex', proxy: 'codex' };
+  const task = { id: botTask.id, name: botTask.name, status: 'open' as const };
+  const entry = (partial: Partial<RemoteDirectoryEntry> & { id: string; name: string }): RemoteDirectoryEntry => ({
+    revision: 'rev-1', workspace: ws1, task, agent: codex, status: 'done', unread: false,
+    waiting_for_user: false, last_activity_at: now - 3_600_000, completed_at: null, ...partial,
+  });
+  return {
+    workspaces: sampleCatalog().workspaces,
+    tasks: [botTask, ...sampleTasks()],
+    sessions: [botSession, worker, checks, ...sampleSessions()],
+    interactions: [],
+    capabilities: sampleCapabilities(),
+    catalogRevision: 'cat-1',
+    catalog: sampleCatalog(),
+    snapshotReceivedAt: now,
+    transcripts: {
+      [SAMPLE_BOT_SESSION]: sampleBotTranscript(now),
+      [SAMPLE_WORKER_SESSION]: sampleWorkerTranscript(now),
+      's-1': sampleTranscript(),
+    },
+    transcriptsStreaming: { [SAMPLE_BOT_SESSION]: true },
+    directory: [
+      entry({ id: SAMPLE_BOT_SESSION, name: 'Release bot', status: 'running', last_activity_at: now - 30_000 }),
+      entry({ id: 'worker-release-checks', name: 'Run release checks', status: 'running', last_activity_at: now - 3 * 60_000 }),
+      entry({ id: SAMPLE_WORKER_SESSION, name: 'Fix flaky relay test', last_activity_at: now - 12 * 60_000 }),
+      ...sampleDirectory(),
+    ],
+    bots: { list: sampleBots(now), details: { 'bot-release': sampleBotDetail(now) } },
+  };
 }

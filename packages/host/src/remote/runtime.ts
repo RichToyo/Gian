@@ -1,5 +1,6 @@
 import { hostname } from 'node:os';
 import {
+  BOTS_HINT_COALESCE_MS,
   EXECUTION_HINT_COALESCE_MS,
   EXECUTION_HINT_HISTORY_COALESCE_MS,
   MAX_NAME_CHARS,
@@ -27,7 +28,7 @@ import {
   type AccountLoginStarted,
 } from '@gian/remote-protocol';
 import type { ServerToClientMessage, RemoteSettingsSnapshot, RemoteSettingsPairing } from '@gian/shared';
-import { DEFAULT_TRANSLATION_PREFERENCES, OPENAI_TRANSLATION_AGENT_ID, type TranslationPreferences, type TranslationRecord } from '@gian/shared';
+import { DEFAULT_NOTIFICATION_PREFERENCES, DEFAULT_TRANSLATION_PREFERENCES, OPENAI_TRANSLATION_AGENT_ID, type TranslationPreferences, type TranslationRecord } from '@gian/shared';
 import { loadConfig } from '../storage/config.js';
 import { PeerCryptoSession } from './crypto-session.js';
 import type { GianToolAccessController } from '../tool/access.js';
@@ -42,6 +43,7 @@ import { RemoteAttachmentService } from './attachment-stream.js';
 import { effectiveRemoteCapabilities } from './capability.js';
 import { RemoteCommandAdapter } from './command-adapter.js';
 import { RemoteDirectory } from './directory.js';
+import { BOTS_FEATURE, RemoteBots, botsEffective, type RemoteBotsSource } from './bots.js';
 import { RemoteConnector, type RemotePeerTransport } from './connector.js';
 import { RemoteDeviceStore, devicePublicKeyCanonical } from './device-store.js';
 import type { RemoteDeviceRecord } from './device-store.js';
@@ -63,6 +65,8 @@ import {
   projectReadyTranslationState,
   remoteInteractionResourceId,
 } from './projection.js';
+import { RemotePushBotRules, RemotePushNotifier, RemotePushStore, type RemotePushNotifierDeps } from './push.js';
+import { attentionKindEnabled } from '../session/attention.js';
 import { RemoteReplayBuffer } from './replay-buffer.js';
 import { HttpRemoteServerAuthClient } from './server-client.js';
 import type { RemoteControllerAdmission } from './controller-client.js';
@@ -104,6 +108,10 @@ export interface RemoteRuntimeDeps {
   translation?: TranslationService;
   /** Live Host translation preferences; defaults to loadConfig at call time. */
   translationPreferences?: () => TranslationPreferences;
+  /** Replaces how push notices (wire.push_v1) leave the Host: the enrolled
+   *  Host id, whether it is logged in to the Server, the post and the settle
+   *  delay. Tests only; the Host uses its enrollment and connector. */
+  pushDelivery?: Pick<RemotePushNotifierDeps, 'hostId' | 'online' | 'send' | 'settleMs'>;
 }
 
 /** A heartbeat that failed while the relay stayed bound is retried after
@@ -130,7 +138,19 @@ export class RemoteRuntime {
   readonly replay = new RemoteReplayBuffer();
   readonly commands: RemoteCommandAdapter;
   readonly directory: RemoteDirectory;
+  /** Per-device push notice settings (wire.push_v1). */
+  readonly push: RemotePushStore;
+  private readonly pushNotifier: RemotePushNotifier;
+  /** What bots' conversations and Workers may notify (push notices). */
+  private readonly pushBots: RemotePushBotRules;
   private directoryHintQueued = false;
+  /** Remote bots (wire.bots_v1); the bots engine attaches with attachBots. */
+  readonly bots: RemoteBots;
+  /** bots.changed coalescing: when the last hint went out, and the
+   *  trailing one waiting for the window to end. */
+  private botsHintSentAt = 0;
+  private botsHintTimer: ReturnType<typeof setTimeout> | null = null;
+  private botsHintQueued = false;
   /** Open execution.changed coalescing windows by exported session id. */
   private readonly executionHints = new Map<string, ExecutionHintWindow>();
   private readonly connectors = new Map<string, RemoteConnector>();
@@ -277,6 +297,24 @@ export class RemoteRuntime {
       executions: this.executions,
       hostGeneration: this.generation, now: () => deps.now?.().getTime() ?? Date.now(),
       negotiated: deviceId => this.connectors.get(deviceId)?.supportsFeature('wire.session_directory_v1') === true });
+    this.push = new RemotePushStore(deps.db);
+    this.pushBots = new RemotePushBotRules(deps.db);
+    this.pushNotifier = new RemotePushNotifier({
+      bots: this.pushBots,
+      store: this.push,
+      devices: this.devices,
+      sessions: deps.sessions,
+      hostId: () => this.enrollment.current()?.hostId ?? null,
+      // The connector is logged in only while the connection is up; it is
+      // dropped with it.
+      online: () => this.authClient !== null && !this.shuttingDown,
+      isConnected: deviceId => this.connectors.get(deviceId)?.connected === true,
+      canSee: (sessionId, device) => this.pushSessionVisible(sessionId, device),
+      send: notifications => this.withConnectorAccess(auth => auth.push(notifications)),
+      now: this.clock,
+      ...deps.pushDelivery,
+    });
+    this.bots = new RemoteBots({ sessions: deps.sessions, directory: this.directory, hostGeneration: this.generation });
     this.commands = new RemoteCommandAdapter({
       gitRead: deps.gitRead,
       executions: this.executions,
@@ -290,6 +328,8 @@ export class RemoteRuntime {
       audit: this.audit,
       hostGeneration: this.generation,
       directory: this.directory,
+      push: this.push,
+      bots: this.bots,
       pushSnapshotParts: async (deviceId, part) => {
         await this.connectors.get(deviceId)?.sendControl(part);
       },
@@ -711,6 +751,7 @@ export class RemoteRuntime {
           return this.projector.transcriptPage(sessionId, 3, {
             deviceId,
             includeTranslations: options?.wireFeatures?.includes('wire.conversation_translation') === true,
+            ...(botsEffective(options?.wireFeatures) ? { bot: this.botDecorator(deviceId) } : {}),
           });
         },
         ...(this.translationService ? {
@@ -1174,6 +1215,7 @@ export class RemoteRuntime {
 
   observeHostBroadcast(message: ServerToClientMessage): void {
     try {
+      this.observeBots(message);
       if (message.type === 'event' || message.type.startsWith('session:') || message.type.startsWith('task:')
         || message.type === 'queue:updated' || message.type.startsWith('approval:')) this.directoryChanged();
       const execution = changedExecution(message);
@@ -1210,6 +1252,14 @@ export class RemoteRuntime {
         return;
       }
       if (message.type === 'attention') {
+        // Push notices choose their own targets: phones that aren't connected
+        // and can see this conversation by their directory access rules, so
+        // conversations without a Task notify too. Never throws.
+        void this.pushNotifier.attention({
+          sessionId: message.session_id,
+          kind: message.kind,
+          ...('turn' in message ? { turn: message.turn } : {}),
+        });
         if (!this.projector.isSessionIdVisible(message.session_id)) {
           const filtered = this.attention.filter(item => item.session_id !== message.session_id);
           if (filtered.length !== this.attention.length) {
@@ -1452,6 +1502,7 @@ export class RemoteRuntime {
       if (!this.connectionSessionVisible(message.session_id, deviceId)) continue;
       const item = this.projector.projectTranscriptEvent(message, deviceId, {
         translation: connector.supportsFeature('wire.conversation_translation'),
+        ...(this.connectionBotsEffective(connector) ? { bot: this.botDecorator(deviceId) } : {}),
       });
       if (!item) continue;
       connector.sendTranscript({
@@ -1475,6 +1526,108 @@ export class RemoteRuntime {
     if (!this.directory.negotiated(deviceId)) return this.projector.isSessionIdVisible(sessionId);
     const device = this.devices.getActive(deviceId);
     return !!device && this.directory.canAccess(sessionId, device);
+  }
+
+  /** Whether a push target that isn't connected may see a conversation: the
+   *  directory access rules for a device that may read sessions, else the
+   *  legacy Remote visibility. */
+  private pushSessionVisible(sessionId: string, device: RemoteDeviceRecord): boolean {
+    try {
+      return device.grants.includes('session.read')
+        ? this.directory.canAccess(sessionId, device)
+        : this.projector.isSessionIdVisible(sessionId);
+    } catch {
+      return false;
+    }
+  }
+
+  /** The bots engine exists: Remote devices may list and talk to bots. */
+  attachBots(source: RemoteBotsSource): void {
+    this.bots.attach(source);
+    this.pushBots.attach(source.enabled);
+    this.botsChanged();
+  }
+
+  /** A bot asked the owner something (pa.ask; see onBotAsks): paired phones
+   *  get one notice with the question, under the same Host notification
+   *  preference as questions in conversations. */
+  botAsked(askId: string): void {
+    try {
+      const ask = this.pushBots.openAsk(askId);
+      if (!ask) return;
+      const preferences = loadConfig(this.db).notifications ?? DEFAULT_NOTIFICATION_PREFERENCES;
+      if (!attentionKindEnabled(preferences, 'question')) return;
+      void this.pushNotifier.ask(ask);
+    } catch (error) {
+      console.error('[remote] bot question notice failed', error);
+    }
+  }
+
+  /** The assistants switch flipped (bots appear or disappear). */
+  notifyAssistantsChanged(): void {
+    this.botsChanged();
+  }
+
+  private connectionBotsEffective(connector: RemoteConnector): boolean {
+    return connector.supportsFeature(BOTS_FEATURE) && connector.supportsFeature('wire.session_directory_v1');
+  }
+
+  private botDecorator(deviceId: string) {
+    return (sessionId: string, item: Parameters<RemoteBots['decorate']>[1], raw: string) =>
+      this.bots.decorate(sessionId, item, raw, this.devices.getActive(deviceId) ?? undefined);
+  }
+
+  /** Host broadcasts that change what bots.list or bots.read return. */
+  private observeBots(message: ServerToClientMessage): void {
+    if (!this.bots.attached) return;
+    if (message.type === 'pa:changed') {
+      this.botsChanged();
+      return;
+    }
+    const sessionId = message.type === 'session:created' || message.type === 'session:updated'
+      ? message.session.id
+      : message.type === 'session:deleted' ? message.session_id
+        : message.type === 'approval:created' || message.type === 'approval:updated' ? message.approval.session_id
+          : null;
+    if (sessionId && this.bots.botForSession(sessionId)) this.botsChanged();
+  }
+
+  /**
+   * Something bots.list or bots.read return may have changed. Each connection
+   * that negotiated wire.bots_v1 (with the directory) and may read gets a
+   * live-only bots.changed: the first right after the current tick, later
+   * ones coalesced into one trailing hint per BOTS_HINT_COALESCE_MS. A lost
+   * hint is covered by the reads a client makes after every connect.
+   */
+  private botsChanged(): void {
+    this.bots.invalidate();
+    if (this.botsHintQueued || this.botsHintTimer || this.shuttingDown) return;
+    const wait = this.botsHintSentAt + BOTS_HINT_COALESCE_MS - Date.now();
+    if (wait > 0) {
+      this.botsHintTimer = setTimeout(() => {
+        this.botsHintTimer = null;
+        this.flushBotsHint();
+      }, wait);
+      this.botsHintTimer.unref?.();
+      return;
+    }
+    this.botsHintQueued = true;
+    queueMicrotask(() => {
+      this.botsHintQueued = false;
+      this.flushBotsHint();
+    });
+  }
+
+  private flushBotsHint(): void {
+    if (this.shuttingDown) return;
+    this.botsHintSentAt = Date.now();
+    for (const [deviceId, connector] of this.connectors) {
+      if (!this.connectionBotsEffective(connector)) continue;
+      const device = this.devices.getActive(deviceId);
+      if (!device?.grants.includes('session.read')) continue;
+      void connector.sendControl({ type: 'bots.changed', version: 1,
+        host_generation: this.generation, revision: this.bots.revision }).catch(() => undefined);
+    }
   }
 
   private directoryChanged(): void {
@@ -1713,6 +1866,7 @@ export class RemoteRuntime {
   close(): void {
     if (this.translationHealthTimer) clearInterval(this.translationHealthTimer);
     this.translationHealthTimer = null;
+    this.pushNotifier.close();
     this.stopConnection();
     this.detachHostEvents?.();
     this.detachHostEvents = null;
@@ -1730,6 +1884,8 @@ export class RemoteRuntime {
     this.reconnectTimer = null;
     for (const pending of this.executionHints.values()) if (pending.timer) clearTimeout(pending.timer);
     this.executionHints.clear();
+    if (this.botsHintTimer) clearTimeout(this.botsHintTimer);
+    this.botsHintTimer = null;
     this.subscriptions.clear();
     for (const connector of this.connectors.values()) connector.close();
     this.connectors.clear();

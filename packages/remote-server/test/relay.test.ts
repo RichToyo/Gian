@@ -660,7 +660,7 @@ test('Host WS lifecycle broadcasts host.online and host.offline to devices', asy
     handle.services.repos.createWsTicket({ role: 'host', hostId, ticket: hostTicket });
     const host = openRelaySocket(listened.wsUrl, hostTicket, () => undefined);
     await host.bound;
-    await new Promise(resolve => setTimeout(resolve, 30));
+    await waitUntil(() => deviceNotices.length >= 1);
     assert.deepEqual(deviceNotices, ['host.online']);
     assert.equal(handle.services.presence.isOnline(hostId), true);
 
@@ -677,7 +677,7 @@ test('Host WS lifecycle broadcasts host.online and host.offline to devices', asy
     assert.equal(handle.services.presence.isOnline(hostId), true);
 
     replacement.close();
-    await new Promise(resolve => setTimeout(resolve, 30));
+    await waitUntil(() => deviceNotices.length >= 3);
     assert.deepEqual(deviceNotices, ['host.online', 'host.online', 'host.offline']);
     assert.equal(handle.services.presence.isOnline(hostId), false);
     device.close();
@@ -715,3 +715,10 @@ test('host frames for a stale route answer route.not_bound instead of dropping s
   assert.equal(notices[0]?.device_id, deviceId);
   assert.equal(notices[0]?.route_id, deviceBinding.route);
 });
+
+/** Polls until `done()` holds (at most ~2 s): a relay notice can take more
+ *  than a few milliseconds on a loaded machine. */
+async function waitUntil(done: () => boolean, limitMs = 2000): Promise<void> {
+  const end = Date.now() + limitMs;
+  while (!done() && Date.now() < end) await new Promise(resolve => setTimeout(resolve, 10));
+}

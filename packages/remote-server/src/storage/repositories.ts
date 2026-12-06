@@ -89,6 +89,17 @@ export interface ControllerDeviceRow {
   revoked_at: number | null;
 }
 
+export type PushEnvironment = 'sandbox' | 'production';
+
+export interface DevicePushTokenRow {
+  device_id: string;
+  host_id: string;
+  token: string;
+  environment: PushEnvironment;
+  topic: string;
+  updated_at: number;
+}
+
 export type ControllerEnrollmentClaim =
   | { status: 'claimed'; device: ControllerDeviceRow }
   | { status: 'invalid' | 'expired' | 'consumed' | 'conflict' };
@@ -852,6 +863,41 @@ export class RemoteRepositories {
        WHERE host_id = ? AND device_id = ? AND delivered_at IS NULL
     `).run(this.now(), hostId, deviceId);
     return Number(result.changes ?? 0);
+  }
+
+  /** A device's APNs token. A new one replaces the previous. */
+  upsertPushToken(input: {
+    deviceId: string;
+    hostId: string;
+    token: string;
+    environment: PushEnvironment;
+    topic: string;
+  }): void {
+    this.db.prepare(`
+      INSERT INTO device_push_tokens(device_id, host_id, token, environment, topic, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?)
+      ON CONFLICT(device_id) DO UPDATE SET
+        host_id = excluded.host_id,
+        token = excluded.token,
+        environment = excluded.environment,
+        topic = excluded.topic,
+        updated_at = excluded.updated_at
+    `).run(input.deviceId, input.hostId, input.token, input.environment, input.topic, this.now());
+  }
+
+  getPushToken(deviceId: string): DevicePushTokenRow | undefined {
+    return this.db.prepare('SELECT * FROM device_push_tokens WHERE device_id = ?')
+      .get(deviceId) as DevicePushTokenRow | undefined;
+  }
+
+  /** With a token, only while the device still holds that token, so a token
+   *  registered while a push was in flight survives that push's failure. */
+  deletePushToken(deviceId: string, token?: string): void {
+    if (token === undefined) {
+      this.db.prepare('DELETE FROM device_push_tokens WHERE device_id = ?').run(deviceId);
+      return;
+    }
+    this.db.prepare('DELETE FROM device_push_tokens WHERE device_id = ? AND token = ?').run(deviceId, token);
   }
 
   cleanupExpired(): void {

@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { ChevronDown, Compass, Ellipsis, ListChecks, Plus } from 'lucide-react';
+import { ChevronDown, Compass, Ellipsis, ListChecks, Pin, Plus } from 'lucide-react';
 import { ICON_SIZE_SMALL } from '@gian/chat-ui';
 import type { ProductExecutor, Session, Task, Workspace } from '@gian/shared';
 import { useT } from '../i18n/index.js';
@@ -417,6 +417,7 @@ function TaskMenu({
   onRename,
   onToggleDone,
   onDelete,
+  onTogglePin,
 }: {
   task: Task;
   /** Trigger button class — `sb-act` on both the group header and done rows. */
@@ -427,6 +428,8 @@ function TaskMenu({
   onRename: () => void;
   onToggleDone: () => void;
   onDelete: () => void;
+  /** Messages (owner 2026-12-06): a Task can be pinned. */
+  onTogglePin?: () => void;
 }) {
   const t = useT();
   const [open, setOpen] = useState(false);
@@ -512,9 +515,19 @@ function TaskMenu({
           >
             {t(done ? 'tasks.reopen' : 'tasks.markDone')}
           </button>
+          <span className="ws-kebab-divider" />
+          {onTogglePin && (
+            <button
+              className="ws-kebab-item"
+              role="menuitem"
+              data-testid={`task-pin-${task.id}`}
+              onClick={() => { setOpen(false); onTogglePin(); }}
+            >
+              {t(task.pinned_at ? 'tasks.menu.unpin' : 'tasks.menu.pin')}
+            </button>
+          )}
           {!done && (
             <>
-              <span className="ws-kebab-divider" />
               <button
                 className="ws-kebab-item"
                 role="menuitem"
@@ -538,7 +551,6 @@ function TaskMenu({
           )}
           {done && (
             <>
-              <span className="ws-kebab-divider" />
               <button
                 className="ws-kebab-item danger"
                 role="menuitem"
@@ -1148,6 +1160,10 @@ function OpenTaskGroup({
   onAssignDragEnd,
   onAssignDrop,
   byActivity = false,
+  chats,
+  onPinSession,
+  onTogglePin,
+  awaitingReply,
 }: {
   task: Task;
   sessions: Session[];
@@ -1186,6 +1202,16 @@ function OpenTaskGroup({
   /** Messages (owner 2026-12-05): the chats by latest activity (finished
    *  ones still last), so they drag only to change their task. */
   byActivity?: boolean;
+  /** Messages (owner 2026-12-06): the chats listed under the task, chosen
+   *  by the list (a pinned chat shows among the pinned rows instead; a
+   *  bot's Task holds its Workers and earlier chats). */
+  chats?: Session[];
+  /** Messages: a chat row's menu pins it. */
+  onPinSession?: (sessionId: string, pinned: boolean) => void;
+  /** Messages: the task's menu pins it; the row says it is pinned. */
+  onTogglePin?: () => void;
+  /** Workers that finished by asking something. */
+  awaitingReply?: ReadonlySet<string>;
 }) {
   const t = useT();
   const dispatch = useOperationDispatch();
@@ -1195,7 +1221,7 @@ function OpenTaskGroup({
   // `task_order` sort; on confirm the Host column reproduces it.
   const orderOverlay = useSessionOrderOverlay('task', task.id);
   const rows = useMemo(() => {
-    const base = subtasksFor(sessions, task.id)
+    const base = (chats ?? subtasksFor(sessions, task.id))
       .filter(session => !completedSessionsHidden || session.completed_at == null);
     if (byActivity) {
       return [
@@ -1209,7 +1235,7 @@ function OpenTaskGroup({
       ...orderByIds(sortable, orderOverlay),
       ...base.filter(s => s.completed_at != null),
     ];
-  }, [sessions, task.id, completedSessionsHidden, orderOverlay, byActivity]);
+  }, [sessions, chats, task.id, completedSessionsHidden, orderOverlay, byActivity]);
   const subDnd = useDragReorder((dragId, targetId, place) => {
     const current = rows
       .filter(s => s.completed_at == null)
@@ -1293,6 +1319,16 @@ function OpenTaskGroup({
             ) : (
               <span className="ri-title task-group-name">{task.name}</span>
             )}
+            {onTogglePin && task.pinned_at && (
+              <span
+                className="ri-pin-badge"
+                title={t('coding.sidebar.section.pinned')}
+                aria-label={t('coding.sidebar.section.pinned')}
+                data-testid={`task-pinned-${task.id}`}
+              >
+                <Pin size={ICON_SIZE_SMALL} aria-hidden />
+              </span>
+            )}
           </div>
           <div className="ri-sub">
             {t('chats.task')} · <span className={`ri-wtog${isCollapsed ? '' : ' open'}`}>
@@ -1319,6 +1355,7 @@ function OpenTaskGroup({
             onRename={taskActions.rename(task)}
             onToggleDone={taskActions.toggleDone(task)}
             onDelete={taskActions.remove(task)}
+            {...(onTogglePin ? { onTogglePin } : {})}
           />
           {!closed && (
             <button
@@ -1356,7 +1393,7 @@ function OpenTaskGroup({
                   }
                   event.dataTransfer.effectAllowed = 'move';
                   event.dataTransfer.setData('text/plain', st.id);
-                  onAssignDragStart(st.id, task.id);
+                  onAssignDragStart(st.id, st.task_id ?? null);
                 },
                 onDragOver: () => undefined,
                 onDrop: () => undefined,
@@ -1372,6 +1409,8 @@ function OpenTaskGroup({
           workspaceName={st.workspace_id != null ? wsById.get(st.workspace_id)?.name : undefined}
           delegatedCaller={delegatedCallers.has(st.id)}
           onSelect={() => onSelectSubtask(task.id, st.id)}
+          {...(onPinSession ? { onPin: (pinned: boolean) => onPinSession(st.id, pinned) } : {})}
+          awaitingReply={awaitingReply?.has(st.id) ?? false}
           drag={assignOnly ?? (reorderDrag
             ? {
                 className: subDnd.rowClass(st.id),
@@ -1418,14 +1457,16 @@ function loadCompletedHidden(): Set<string> {
 }
 
 /**
- * A plain Task in Messages (owner 2026-12-05): one row in All's Tasks, its
- * chats folded under it by latest activity. The row toggles the fold; its ⋯
- * menu and "+" work as in the Tasks rail. A chat dragged from All onto the
- * row joins the task; a task chat dragged onto another task's row moves
- * there, and onto Repos (or its repo's row) leaves the task.
+ * A Task in Messages (owner 2026-12-06): one row in All's Tasks view, the
+ * chats the list gives it folded under it by latest activity. The row
+ * toggles the fold; its ⋯ menu (with Pin) and "+" work as in the Tasks
+ * rail. A chat dragged onto an open Task's row joins it; a task chat
+ * dragged onto another task's row moves there, and onto "No task" leaves
+ * its task.
  */
 export function MessagesTaskGroup({
   task,
+  chats,
   sessions,
   mode,
   activeSessionId,
@@ -1434,10 +1475,15 @@ export function MessagesTaskGroup({
   revealSessionId,
   wsById,
   delegatedCallers,
+  awaitingReply,
   onSelectSubtask,
   onNewSession,
+  onPinSession,
 }: {
   task: Task;
+  /** The chats listed under it (a pinned chat is listed with the pinned
+   *  rows instead). */
+  chats: Session[];
   /** The listed conversations (archived ones left out). */
   sessions: Session[];
   mode: Mode;
@@ -1447,8 +1493,10 @@ export function MessagesTaskGroup({
   revealSessionId?: string | null;
   wsById: Map<string, Workspace>;
   delegatedCallers: Set<string>;
+  awaitingReply?: ReadonlySet<string>;
   onSelectSubtask: (taskId: string, sessionId: string) => void;
   onNewSession: (taskId: string) => void;
+  onPinSession?: (sessionId: string, pinned: boolean) => void;
 }) {
   const dispatch = useOperationDispatch();
   const assignDrag = useAssignDrag();
@@ -1488,6 +1536,10 @@ export function MessagesTaskGroup({
         setAssignDrag(null);
       }}
       byActivity
+      chats={chats}
+      {...(onPinSession ? { onPinSession } : {})}
+      onTogglePin={() => dispatch('task.pin', { taskId: task.id, pinned: !task.pinned_at })}
+      {...(awaitingReply ? { awaitingReply } : {})}
     />
   );
 }
@@ -1550,6 +1602,8 @@ function SubtaskRow({
   workspaceName,
   delegatedCaller,
   onSelect,
+  onPin,
+  awaitingReply = false,
   drag,
 }: {
   subtask: Session;
@@ -1560,6 +1614,11 @@ function SubtaskRow({
    *  session.create tool (compass badge, same as the Repos rail). */
   delegatedCaller?: boolean;
   onSelect: () => void;
+  /** Messages (owner 2026-12-06): the row's menu pins the chat (a pinned
+   *  chat is then listed with the pinned rows, not here). */
+  onPin?: (pinned: boolean) => void;
+  /** A Worker that finished by asking something: it waits for a reply. */
+  awaitingReply?: boolean;
   /** Drag-reorder wiring (OpenTaskGroup's controller); absent for completed
    *  rows, which sit outside the draggable range. */
   drag?: { props: RowDragProps; className: string };
@@ -1578,12 +1637,17 @@ function SubtaskRow({
   // pending run correlates the REST result; canonical state converges via
   // the session:updated broadcast plus the definition's direct canonical
   // patch (operations/task.ts). A running subtask cannot be completed.
-  const menu = useChatRowMenu(subtask, running ? {} : {
-    complete: {
-      done,
-      disabled: updating,
-      onToggle: () => dispatch(done ? 'task.reopenSubtask' : 'task.completeSubtask', { sessionId: subtask.id }),
-    },
+  const menu = useChatRowMenu(subtask, {
+    ...(onPin ? { pinned: subtask.pinned_at != null, onPin } : {}),
+    // Only a Task's own chat completes (a bot's earlier chat under its
+    // Task is in no Task).
+    ...(running || subtask.type !== 'subtask' ? {} : {
+      complete: {
+        done,
+        disabled: updating,
+        onToggle: () => dispatch(done ? 'task.reopenSubtask' : 'task.completeSubtask', { sessionId: subtask.id }),
+      },
+    }),
   });
   return (
     <div
@@ -1635,7 +1699,9 @@ function SubtaskRow({
         {done
           ? <span className="ri-state done">{t('chats.state.done')}</span>
           : (() => {
-            const state = sessionRowState(subtask, active, t);
+            const state = awaitingReply && !running && subtask.status !== 'pending'
+              ? { label: t('chatStatus.worker.awaiting-reply'), tone: 'need' as const }
+              : sessionRowState(subtask, active, t);
             return state && <span className={`ri-state ${state.tone}`} data-testid={`session-state-${subtask.id}`}>{state.label}</span>;
           })()}
       </div>

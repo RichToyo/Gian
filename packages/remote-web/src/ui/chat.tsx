@@ -19,6 +19,8 @@ import {
   TranslationToggleButton,
   languageName,
   renderChatItem,
+  transcriptItemIdentity,
+  UserMessage,
 } from '@gian/chat-ui';
 import type { TranscriptItem } from '@gian/chat-ui';
 import type { RemoteSession } from '@gian/remote-protocol';
@@ -33,6 +35,8 @@ import { useRemoteActions, useRemoteState } from './controller-context.js';
 import { interactionResponder, projectInteraction } from './interaction.js';
 import { QueueCollapsedRow, QueueDrawer } from './queue.js';
 import { useViewportMode } from './viewport.js';
+import { BotAsks, BotAvatar, BotMessageStatus, botTranscriptExtras } from './bots.js';
+import { botByIdIn, botForSession, botsState, type BotMsgItem } from '../controller/bots.js';
 
 export function ChatPage({ session }: { session: RemoteSession }) {
   const t = useT();
@@ -44,7 +48,12 @@ export function ChatPage({ session }: { session: RemoteSession }) {
   const online = mutationsEnabled(state.connection);
   const stale = !online;
   const translationUi = translationUiFor(state.translations, session.id);
-  const translation = translationUi.supported ? translationUi : null;
+  // A bot's conversation reads like IM (wire.bots_v1): no send translation,
+  // no queue; messages on their way, "Seen" / "Working on it…", its notes.
+  const bot = botForSession(state, session.id);
+  const bots = botsState(state);
+  const botDetail = bot ? bots.details[bot.id] : undefined;
+  const translation = translationUi.supported && !bot ? translationUi : null;
 
   const items = useMemo<TranscriptItem[]>(() => {
     const base = transcript?.items ?? [];
@@ -112,6 +121,34 @@ export function ChatPage({ session }: { session: RemoteSession }) {
   const echoTs = sendGate
     ? transcript?.items.find(item => item.id === `translation-echo:${sendGate.submissionId}`)?.ts
     : undefined;
+  const botExtras = useMemo(() => (bot ? botTranscriptExtras({
+    bot,
+    detail: botDetail,
+    local: bots.sending[bot.id] ?? [],
+    items,
+    hasOlder: transcript?.hasOlder ?? false,
+    labels: {
+      sending: t('bots.message.sending'),
+      sent: t('bots.message.sent'),
+      failed: t('bots.message.failed'),
+      cancelled: t('bots.message.cancelled'),
+      retry: t('bots.message.retry'),
+    },
+    onRetry: message => actions.retryBotSend?.(bot.id, message.text, message.key),
+  }) : []), [bot, botDetail, bots.sending, items, transcript?.hasOlder, t, actions]);
+  // Under the owner's last delivered message: "Working on it…" while the bot
+  // works, else "Seen" with the time it picked the message up.
+  const lastOwnerIdentity = useMemo(() => {
+    if (!bot) return null;
+    for (let index = items.length - 1; index >= 0; index -= 1) {
+      const item = items[index]!;
+      if (item.kind === 'user') return { identity: transcriptItemIdentity(item), next: items[index + 1]?.ts ?? null };
+    }
+    return null;
+  }, [bot, items]);
+  const botWorking = bot ? (botDetail?.working ?? bot.state === 'working') || session.status === 'running' : false;
+  const botSeenAt = botDetail?.last_seen_at ?? lastOwnerIdentity?.next ?? null;
+
   const translationExtras = sendGate && echoTs !== undefined
     ? [{
       id: `translation-send-row:${sendGate.requestId}`,
@@ -140,7 +177,22 @@ export function ChatPage({ session }: { session: RemoteSession }) {
       <ConnectionBanner connection={state.connection} />
       {state.unknownCommandId && <UnknownOutcomeBanner commandId={state.unknownCommandId} />}
       <div className="main-scroll transcript-scroll">
-        <div className="rw-chat">
+        <div
+          className={`rw-chat${bot ? ' rw-bot-chat' : ''}`}
+          // A Worker's line in its bot's chat opens the Worker.
+          onClick={(event) => {
+            const target = (event.target as HTMLElement).closest<HTMLElement>('[data-target-session]');
+            if (!target?.dataset.targetSession) return;
+            actions.selectSession(target.dataset.targetSession);
+          }}
+          onKeyDown={(event) => {
+            if (event.key !== 'Enter' && event.key !== ' ') return;
+            const target = (event.target as HTMLElement).closest<HTMLElement>('[data-target-session]');
+            if (!target?.dataset.targetSession) return;
+            event.preventDefault();
+            actions.selectSession(target.dataset.targetSession);
+          }}
+        >
           {!transcript?.hydrated && !transcript?.historyError && (
             <div className="rw-history-loading" role="status">
               <span className="spinner" aria-hidden="true" />
@@ -175,7 +227,8 @@ export function ChatPage({ session }: { session: RemoteSession }) {
                   historyError={transcript?.historyError}
                   onLoadOlder={() => actions.loadOlderTranscript(session.id)}
                   onRetryHistory={() => actions.retryTranscript(session.id)}
-                  {...(translationExtras ? { extras: translationExtras } : {})}
+                  {...(translationExtras || botExtras.length
+                    ? { extras: [...(translationExtras ?? []), ...botExtras] } : {})}
                   onApprove={interactionResponder((interactionId, actionId, values) => {
                     if (!online || responding.has(interactionId)) return;
                     actions.respondToInteraction(interactionId, actionId, values);
@@ -228,14 +281,38 @@ export function ChatPage({ session }: { session: RemoteSession }) {
                       );
                     }
                     : undefined}
-                  renderItem={(item, ctx) =>
-                    renderChatItem(item, {
+                  renderItem={(item, ctx) => {
+                    if (item.kind === 'user' && (item as BotMsgItem).botOrigin) {
+                      const origin = botByIdIn(state, (item as BotMsgItem).botOrigin!);
+                      return (
+                        <div key={transcriptItemIdentity(item)} className="rw-bot-from-wrap">
+                          {origin && (
+                            <div className="rw-bot-from" data-testid="rw-bot-from">
+                              <BotAvatar bot={origin} size={14} />
+                              {t('bots.from', { name: origin.name })}
+                            </div>
+                          )}
+                          <UserMessage item={item} />
+                        </div>
+                      );
+                    }
+                    if (bot && item.kind === 'user' && lastOwnerIdentity
+                      && transcriptItemIdentity(item) === lastOwnerIdentity.identity && (botWorking || botSeenAt !== null)) {
+                      return (
+                        <UserMessage
+                          key={transcriptItemIdentity(item)}
+                          item={item}
+                          sendStatus={<BotMessageStatus working={botWorking} seenAt={botSeenAt} />}
+                        />
+                      );
+                    }
+                    return renderChatItem(item, {
                       ...ctx,
                       // `responding` renders the card disabled with the
                       // resolving affordance until the canonical result lands.
                       isApprovalResolving: (approvalId) => responding.has(approvalId),
-                    })
-                  }
+                    });
+                  }}
                 />
                 </TranslationTextRetryContext.Provider>
               </ChatPanelOpenContext.Provider>
@@ -250,8 +327,9 @@ export function ChatPage({ session }: { session: RemoteSession }) {
         </div>
       </div>
       <div className={mode === 'narrow' ? 'rw-m-bottom' : 'rw-bottom'}>
-        {mode === 'narrow' ? <QueueCollapsedRow session={session} /> : <QueueDrawer session={session} />}
-        <Composer session={session} />
+        {bot ? <BotAsks bot={bot} detail={botDetail} />
+          : mode === 'narrow' ? <QueueCollapsedRow session={session} /> : <QueueDrawer session={session} />}
+        <Composer session={session} bot={bot} />
       </div>
     </div>
   );

@@ -572,8 +572,9 @@ describe('P1a session navigation entries', () => {
     // Navigation coverage, not the main-page guide (getting-started.test.tsx).
     localStorage.setItem('gian.gettingStarted.hidden', '1');
     // Messages folds a repo's or a Task's chats under its row; these tests
-    // click them.
+    // click them, by Task (chats in no Task are under No task).
     localStorage.setItem('gian.messages.open', JSON.stringify(['repo:workspace-nav', 'task:task-1', 'task:task-2', 'task:task-old', 'task:task-new']));
+    localStorage.setItem('gian.messages.view', 'tasks');
     requests.length = 0;
     inboxRows.clear();
     world.sessions = [];
@@ -1586,10 +1587,10 @@ describe('P1a session navigation entries', () => {
       expect(row).not.toBeNull();
       return row!;
     });
-    // Dropped on Messages' Repos header, the chat leaves its task.
+    // Dropped on Messages' No task header, the chat leaves its task.
     const dataTransfer = { effectAllowed: '', dropEffect: '', setData: () => {} };
     fireEvent.dragStart(source, { dataTransfer });
-    const section = await screen.findByTestId('messages-section-repos');
+    const section = await screen.findByTestId('messages-section-notask');
     fireEvent.dragOver(section, { dataTransfer, clientY: 0 });
     fireEvent.drop(section, { dataTransfer });
     const moved = await screen.findByTestId('session-row-alpha');

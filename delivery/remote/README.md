@@ -92,6 +92,33 @@ before confirming. Pairing still requires approval on the corresponding Mac.
 Deploy a Server supporting `/api/v1/host/profile` before a Desktop offering
 Rename. Names are metadata; renaming preserves Host identity and pairings.
 
+## iOS push notifications
+
+A paired iPhone can get a system notification when a conversation finishes,
+waits for the user or fails while the app is away. The Host encrypts each
+notice with a key only it and that phone hold; the Server relays the
+ciphertext to Apple Push Notification service (APNs) and never reads it.
+Without APNs settings the rest of Remote works as before: phones can still
+register their APNs token, and every notice is answered `unavailable`.
+
+Create an APNs authentication key (`.p8`) in the Apple Developer account
+that signs the app, then add to `runtime.env`:
+
+- `GIAN_REMOTE_APNS_KEY`: the key's PEM text on one line, its line breaks
+  written as `\n`. The shipped container's root filesystem is read-only, so
+  this is simpler than `GIAN_REMOTE_APNS_KEY_FILE`, which instead names a
+  `.p8` file the container can read.
+- `GIAN_REMOTE_APNS_KEY_ID`: the key's 10-character ID.
+- `GIAN_REMOTE_APNS_TEAM_ID`: the Apple Developer team ID.
+- Optional `GIAN_REMOTE_APNS_TOPICS`: bundle IDs a phone may register,
+  comma-separated (for example `dev.gian.ios`). Empty allows any.
+
+The key, its ID and the team ID are all needed; a key that is not a P-256
+private key stops startup. The Server needs outbound HTTPS (HTTP/2) to
+`api.push.apple.com` and `api.sandbox.push.apple.com`: Xcode installs use the
+sandbox, TestFlight and App Store builds production. Each Host may send 120
+notices a minute.
+
 ## Stable release
 
 The Remote version in release.json is independent of Desktop and Protocol.

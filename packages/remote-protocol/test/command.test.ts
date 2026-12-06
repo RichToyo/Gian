@@ -49,6 +49,10 @@ test('RemoteMethod registry is closed and exhaustive', () => {
     'file.list',
     'git.read',
     'proxy.logo',
+    'push.configure',
+    'bots.list',
+    'bots.read',
+    'bots.answer',
   ]);
   assert.throws(() => parseRemoteMethodParams('session.send', { session_id: generateCanonicalId() }));
   assert.doesNotThrow(() => parseRemoteMethodParams('catalog.read', {}));

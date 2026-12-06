@@ -10,7 +10,7 @@
 
 import { useRef, useState } from 'react';
 import type { DragEvent } from 'react';
-import type { RemoteSession } from '@gian/remote-protocol';
+import type { RemoteBot, RemoteSession } from '@gian/remote-protocol';
 import type { EffectiveCapabilities } from '@gian/remote-protocol';
 import { ChevronDown, ShieldPlus } from 'lucide-react';
 import { AutoTranslationChip, ICON_SIZE_SMALL, isNativeImageMime } from '@gian/chat-ui';
@@ -482,7 +482,12 @@ function modeLabelKey(proxy: string, value: string): string {
   return APPROVAL_MODES[proxy]?.find(mode => mode.id === value)?.labelKey ?? 'chat.mode.ask';
 }
 
-export function Composer({ session }: { session: RemoteSession }) {
+export function Composer({ session, bot = null }: {
+  session: RemoteSession;
+  /** A bot's conversation: messages go to the bot whatever it is doing
+   *  (never "queued"), and there is no send translation. */
+  bot?: RemoteBot | null;
+}) {
   const t = useT();
   const state = useRemoteState();
   const actions = useRemoteActions();
@@ -518,7 +523,8 @@ export function Composer({ session }: { session: RemoteSession }) {
   const contextLabel = contextPercent === null ? t('chat.context.pending')
     : t('chat.context.usage', { percent: String(contextPercent), used: session.context_tokens_used!.toLocaleString('en'),
       capacity: session.context_window_tokens!.toLocaleString('en') });
-  const translation = translationUiFor(state.translations, session.id);
+  const translationState = translationUiFor(state.translations, session.id);
+  const translation = bot ? { ...translationState, supported: false } : translationState;
   const translationSaving = Object.values(state.mutations).some(
     (mutation) => mutation.label === 'translation.set_auto' && mutation.phase === 'pending',
   );
@@ -531,9 +537,11 @@ export function Composer({ session }: { session: RemoteSession }) {
 
   const placeholder = !online
     ? t('chat.placeholder.offline')
-    : running
-      ? t('chat.placeholder.busy')
-      : t('chat.placeholder.idle');
+    : bot
+      ? t('bots.placeholder', { name: bot.name })
+      : running
+        ? t('chat.placeholder.busy')
+        : t('chat.placeholder.idle');
 
   return (
     <div
@@ -670,8 +678,8 @@ export function Composer({ session }: { session: RemoteSession }) {
           <button
             type="button"
             className={`composer-act primary${isStop ? ' danger' : ''}`}
-            title={isStop ? t('chat.stop.title') : t(running ? 'chat.send.title.busy' : 'chat.send.title')}
-            aria-label={isStop ? t('chat.stop.title') : t(running ? 'chat.send.title.busy' : 'chat.send.title')}
+            title={isStop ? t('chat.stop.title') : t(running && !bot ? 'chat.send.title.busy' : 'chat.send.title')}
+            aria-label={isStop ? t('chat.stop.title') : t(running && !bot ? 'chat.send.title.busy' : 'chat.send.title')}
             disabled={!online || !primaryCapable || sendPending || (!isStop && (empty || uploading))}
             onClick={() => {
               if (isStop) actions.stopSession(session.id);

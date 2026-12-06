@@ -14,7 +14,9 @@
 
 import type { TranscriptHistoryErrorState, TranscriptItem } from '@gian/chat-ui';
 import type {
+  BotsReadResult,
   EffectiveCapabilities,
+  RemoteBot,
   RemoteDirectoryEntry,
   RemoteInteraction,
   RemoteSession,
@@ -376,6 +378,44 @@ export function emptyDirectoryState(hostId: string | null = null): DirectoryUiSt
 }
 
 // ---------------------------------------------------------------------------
+// Bots (wire.bots_v1, docs/remote-bots.md). A bot is listed above the
+// conversation directory; its conversation opens as an IM chat. Hosts that
+// predate the feature leave `supported` false and nothing bot-shaped shows.
+// ---------------------------------------------------------------------------
+
+/** An owner message on its way to the bot that the Host has not listed yet:
+ *  sending, or refused before the Host took it. */
+export interface BotLocalSend {
+  key: string;
+  text: string;
+  at: number;
+  state: 'sending' | 'failed';
+  error?: string;
+  /** The whole draft (attachments too), so Send again sends the same. */
+  draft?: DraftState;
+}
+
+export interface BotsUiState {
+  /** The Host this state belongs to; nothing survives a Host switch. */
+  hostId: string | null;
+  supported: boolean;
+  /** The Host's assistants switch (bots.list `enabled`). */
+  enabled: boolean;
+  status: 'idle' | 'loading' | 'ready' | 'error';
+  bots: RemoteBot[];
+  /** bots.read per bot id, for bot chats opened on this device. */
+  details: Record<string, BotsReadResult>;
+  /** Local sends per bot id. */
+  sending: Record<string, BotLocalSend[]>;
+  /** bots.answer in flight or failed, per question id. */
+  answering: Record<string, { phase: 'pending' | 'failed'; error?: string }>;
+}
+
+export function emptyBotsState(hostId: string | null = null): BotsUiState {
+  return { hostId, supported: false, enabled: false, status: 'idle', bots: [], details: {}, sending: {}, answering: {} };
+}
+
+// ---------------------------------------------------------------------------
 // Views / navigation (state-driven; no router dependency)
 // ---------------------------------------------------------------------------
 
@@ -445,6 +485,8 @@ export interface RemoteUiState {
   interactions: RemoteInteraction[];
   /** Conversation directory; optional so legacy fixtures and caches stay valid. */
   directory?: DirectoryUiState;
+  /** Bots (wire.bots_v1); optional so legacy fixtures and caches stay valid. */
+  bots?: BotsUiState;
   /** Per-interaction UI phase, keyed by interaction id. */
   interactionPhases: Record<string, InteractionPhase>;
   /** Last `interaction.respond` failure per interaction id; cleared on retry. */
@@ -520,6 +562,13 @@ export interface RemoteUiActions {
   setDirectoryQuery(query: string): void;
   loadMoreDirectory(list: DirectoryList): void;
   refreshDirectory(): void;
+
+  // Bots (no-ops when the Host predates them). Talking to a bot is the
+  // ordinary sendDraft on its conversation.
+  /** Answer one of the bot's open questions (Needs you). */
+  answerBotAsk?(botId: string, askId: string, answer: string): void;
+  /** Send a message that was not delivered again. */
+  retryBotSend?(botId: string, text: string, key: string): void;
 
   // New chat
   refreshCatalog(): void;

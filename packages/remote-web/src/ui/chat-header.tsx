@@ -9,6 +9,8 @@ import { useT } from '../i18n/index.js';
 import { useRemoteActions, useRemoteState } from './controller-context.js';
 import { workspaceLabel } from './format.js';
 import { HeaderButton, PageHeader } from './page.js';
+import { BotAvatar, BotPill } from './bots.js';
+import { botForSession, botPillParts } from '../controller/bots.js';
 import { useViewportMode } from './viewport.js';
 
 function useSessionPlace(session: RemoteSession): { task: string | null; workspace: string | null } {
@@ -45,6 +47,7 @@ export function ChatHeader({ session }: { session: RemoteSession }) {
   const actions = useRemoteActions();
   const mode = useViewportMode();
   const place = useSessionPlace(session);
+  const bot = botForSession(state, session.id);
   const model = session.model || session.agent.name;
   const subtitle = [
     place.task,
@@ -54,14 +57,21 @@ export function ChatHeader({ session }: { session: RemoteSession }) {
   const online = state.connection.kind === 'online';
   return (
     <PageHeader
-      title={session.name ?? t('chat.untitled')}
-      subtitle={subtitle}
+      title={bot
+        ? <span className="rw-bot-title"><BotAvatar bot={bot} size={20} /><span>{bot.name}</span></span>
+        : session.name ?? t('chat.untitled')}
+      subtitle={bot
+        // Narrow: the pill reads as the subtitle; the header has no room for both.
+        ? mode === 'narrow' && botPillParts(bot).length
+          ? <BotPill bot={bot} inline />
+          : t('bots.chat.subtitle', { agent: bot.agent?.name ?? session.agent.name })
+        : subtitle}
       leading={mode === 'narrow'
         ? <HeaderButton icon="menu" label={t('shell.menu')} onClick={() => actions.openMobilePage('rail')} />
         : undefined}
       trailing={(
         <>
-          <StatusPill session={session} />
+          {bot ? mode !== 'narrow' && <BotPill bot={bot} /> : <StatusPill session={session} />}
           {mode === 'narrow' && (
             <button
               type="button"

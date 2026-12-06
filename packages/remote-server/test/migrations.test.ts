@@ -50,6 +50,7 @@ test('migrations create only identity/relay tables and survive reopen', () => {
     'controller_migration_challenges',
     'device_challenges',
     'device_host_pairings',
+    'device_push_tokens',
     'device_sessions',
     'enrollment_password_sessions',
     'enrollment_sessions',

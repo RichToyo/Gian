@@ -23,6 +23,8 @@ import { Icon } from './icons.js';
 import { HeaderButton, PageHeader } from './page.js';
 import { ProxyLogo } from './proxy-logo.js';
 import { RemoteStatusIcon, remoteStatusGlyphShown } from './session-status.js';
+import { BotsSection } from './bots.js';
+import { botSessionIds } from '../controller/bots.js';
 import { useViewportMode } from './viewport.js';
 
 interface RowModel {
@@ -281,9 +283,11 @@ function TasksView({ stale }: { stale: boolean }) {
     };
     // Open Tasks from the snapshot, even before (or without) conversations.
     for (const task of state.tasks) ensure(task.id, task.name, parseTime(task.updated_at) ?? 0);
-    const seen = new Set<string>();
+    // A bot's conversation is listed in Bots above; its Workers stay here.
+    const bots = botSessionIds(state);
+    const seen = new Set<string>(bots);
     for (const entry of list?.entries ?? []) {
-      if (!entry.task || entry.task.status !== 'open') continue;
+      if (!entry.task || entry.task.status !== 'open' || bots.has(entry.id)) continue;
       ensure(entry.task.id, entry.task.name).rows.push(rowFromEntry(state, entry));
       seen.add(entry.id);
     }
@@ -340,7 +344,9 @@ function RecentView({ stale }: { stale: boolean }) {
   const list = state.directory?.lists.repos;
   const groups = useMemo(() => {
     const byWorkspace = new Map<string, { id: string; name: string; rows: RowModel[] }>();
+    const bots = botSessionIds(state);
     for (const entry of list?.entries ?? []) {
+      if (bots.has(entry.id)) continue;
       const group = byWorkspace.get(entry.workspace.id)
         ?? { id: entry.workspace.id, name: entry.workspace.name, rows: [] };
       group.rows.push(rowFromEntry(state, entry));
@@ -472,6 +478,7 @@ export function RailBody() {
         )}
       </div>
       <div className="rw-rail-scroll">
+        {!searching && <BotsSection />}
         {searching ? <SearchView stale={stale} />
           : view === 'repos' ? <RecentView stale={stale} />
             : <TasksView stale={stale} />}

@@ -18,6 +18,7 @@ import type {
 } from '@gian/remote-protocol';
 import type { Executor } from '@gian/shared';
 import type { RemoteHostEntry, RemoteUiState, TranscriptState } from './types.js';
+import { expandBotTranscriptItem } from './bots.js';
 
 function isActiveTurnTerminal(session: RemoteSession | undefined, item: TranscriptItem): boolean {
   const active = session?.active_turn;
@@ -339,16 +340,21 @@ export function applyRemoteTranscriptItem(
   exec: Executor,
 ): TranscriptItem[] {
   if (item.kind === 'user') {
+    const attachments = item.attachments?.length
+      ? item.attachments.map(attachment => ({
+        name: attachment.name,
+        mime: attachment.mime,
+        url: attachment.reference ?? attachment.id,
+        size: attachment.size,
+      }))
+      : undefined;
+    // wire.bots_v1: a delivery into a bot's conversation reads as the
+    // owner's words and one-line notes; a Worker's task keeps its bot.
+    const fromBot = expandBotTranscriptItem(item, exec, attachments);
+    if (fromBot) return fromBot.reduce<TranscriptItem[]>((current, row) => upsertDisplayItem(current, row), items);
     return upsertDisplayItem(items, {
       kind: 'user', id: item.id, text: item.text, exec, ts: item.ts, turn: item.turn,
-      ...(item.attachments?.length ? {
-        attachments: item.attachments.map(attachment => ({
-          name: attachment.name,
-          mime: attachment.mime,
-          url: attachment.reference ?? attachment.id,
-          size: attachment.size,
-        })),
-      } : {}),
+      ...(attachments ? { attachments } : {}),
       // Identity-first echo adoption: the wire delivery_id, never text
       // equality, links the canonical user message to a gated send.
       ...(item.delivery_id ? { deliveryId: item.delivery_id } : {}),

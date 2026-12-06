@@ -40,6 +40,9 @@ import {
   transferErrorSchema,
   remoteTranslationStateSchema,
   directoryListResultSchema,
+  botsListResultSchema,
+  botsReadResultSchema,
+  type RemoteBot,
   type RemoteDirectoryEntry,
   type RemoteInteraction,
   type RemoteSession,
@@ -98,6 +101,7 @@ import {
   type RecoverableCommand,
 } from './pending-commands.js';
 import { sessionSendParams } from './session-send.js';
+import { botForSession, botKnowsSession, botsState, withPendingMessage } from './bots.js';
 import {
   applyTranslationAutomatic,
   applyTranslationFullText,
@@ -120,9 +124,12 @@ import {
   connectionHeld,
   draftIsEmpty,
   emptyDirectoryList,
+  emptyBotsState,
   emptyDirectoryState,
   emptyDraft,
   mutationsEnabled,
+  type BotLocalSend,
+  type BotsUiState,
   type DirectoryList,
   type DirectoryListState,
   type DirectoryUiState,
@@ -157,6 +164,8 @@ const DIRECTORY_READS_PER_LOAD = 4;
 const DIRECTORY_PAGE_SIZE = 64;
 /** Directory chats kept pinned (drafts and transcripts survive) per Host. */
 const MAX_PINNED_SESSIONS = 30;
+/** bots.changed comes in bursts while a bot works; re-read at most this often. */
+export const BOTS_REFRESH_DEBOUNCE_MS = 500;
 
 interface HostAuthSession {
   accessToken: string;
@@ -271,6 +280,9 @@ export function createProductionController(options: ProductionControllerOptions)
    *  makes an older one's pages land nowhere. */
   const directoryGenerations: Record<DirectoryList, number> = { tasks: 0, repos: 0, search: 0 };
   let directoryRefreshTimer: ReturnType<typeof setTimeout> | null = null;
+  let botsRefreshTimer: ReturnType<typeof setTimeout> | null = null;
+  let botsGeneration = 0;
+  const botDetailGenerations = new Map<string, number>();
   let directorySearchTimer: ReturnType<typeof setTimeout> | null = null;
   const hostSessions = new Map<string, HostAuthSession>();
   const hostDrafts = new Map<string, RemoteUiState['drafts']>();
@@ -403,6 +415,9 @@ export function createProductionController(options: ProductionControllerOptions)
   function prepareHostView(hostId: string): void {
     refreshInFlight = null;
     cancelDirectoryTimers();
+    cancelBotsTimer();
+    botsGeneration += 1;
+    botDetailGenerations.clear();
     for (const list of ['tasks', 'repos', 'search'] as const) directoryGenerations[list] += 1;
     if (state.currentHostId && state.currentHostId !== hostId) hostDrafts.set(state.currentHostId, state.drafts);
     const drafts = state.currentHostId === hostId ? state.drafts : hostDrafts.get(hostId) ?? {};
@@ -423,6 +438,7 @@ export function createProductionController(options: ProductionControllerOptions)
       catalog: null, catalogInvalidated: true, transcripts: {}, drafts,
       translations: {},
       directory: { ...emptyDirectoryState(hostId), view: state.directory?.view ?? 'tasks' },
+      bots: emptyBotsState(hostId),
       thumbnails: {}, uploads: {},
       logos: {},
       queueNotice: null, unknownCommandId, interactionErrors: {}, interactionPhases: {},
@@ -501,6 +517,7 @@ export function createProductionController(options: ProductionControllerOptions)
     replayHeldFrames(snapshot.host.id);
     void cache.put(snapshot.host.id, snapshot);
     if (directoryState().supported) loadVisibleDirectory(true);
+    if (botsState(state).supported) void loadBots();
     if (next.view.kind === 'chat') hydrateSessionDetached(next.view.sessionId, 'initial', true);
     recoverTranslationGates();
     // The first snapshot may land after the catalog; retry the lazy logo
@@ -675,7 +692,7 @@ export function createProductionController(options: ProductionControllerOptions)
       || method === 'translation.result_text'
       || method === 'translation.request_status'
       || method === 'proxy.logo' || method === 'file.preview' || method === 'file.resolve' || method === 'file.tree'
-      || method === 'directory.list';
+      || method === 'directory.list' || method === 'bots.list' || method === 'bots.read';
     const transport = boundRelay();
     if (!transport) {
       if (!readable) throw new RemoteProtocolError('HOST_OFFLINE', 'Host relay is not connected');
@@ -749,7 +766,8 @@ export function createProductionController(options: ProductionControllerOptions)
 
   async function sendReadCommand(
     method: 'catalog.read' | 'state.refresh' | 'session.subscribe' | 'session.page' | 'proxy.logo' | 'command.status'
-      | 'translation.state' | 'translation.result_text' | 'translation.request_status' | 'directory.list',
+      | 'translation.state' | 'translation.result_text' | 'translation.request_status' | 'directory.list'
+      | 'bots.list' | 'bots.read',
     params: unknown,
     label: string,
     recoverOnDisconnect = true,
@@ -921,6 +939,124 @@ export function createProductionController(options: ProductionControllerOptions)
         downloads.delete(transferId);
       }
     });
+  }
+
+  // ── Bots (wire.bots_v1, docs/remote-bots.md) ─────────────────────────────
+
+  function patchBots(patch: Partial<BotsUiState>): void {
+    update({ bots: { ...botsState(state), ...patch } });
+  }
+
+  function cancelBotsTimer(): void {
+    if (botsRefreshTimer) clearTimeout(botsRefreshTimer);
+    botsRefreshTimer = null;
+  }
+
+  function botsUsable(): boolean {
+    return botsState(state).supported && Boolean(boundRelay());
+  }
+
+  /** The bot whose chat is on screen. */
+  function openBot(): RemoteBot | null {
+    return state.view.kind === 'chat' ? botForSession(state, state.view.sessionId) : null;
+  }
+
+  /** bots.list, then bots.read for a bot chat on screen. */
+  async function loadBots(): Promise<void> {
+    if (!botsUsable()) return;
+    const hostId = state.currentHostId;
+    const generation = ++botsGeneration;
+    const live = () => !closed && state.currentHostId === hostId && botsGeneration === generation;
+    if (botsState(state).status === 'idle') patchBots({ status: 'loading' });
+    try {
+      const list = parseClosed(botsListResultSchema, await sendReadCommand('bots.list', {}, 'bots.list', false));
+      if (!live()) return;
+      patchBots({ status: 'ready', enabled: list.enabled, bots: list.bots,
+        ...(list.enabled ? {} : { details: {}, sending: {}, answering: {} }) });
+      const open = openBot();
+      if (open) void readBot(open.id);
+    } catch {
+      if (live()) patchBots({ status: 'error' });
+    }
+  }
+
+  async function readBot(botId: string): Promise<void> {
+    if (!botsUsable()) return;
+    const hostId = state.currentHostId;
+    const generation = (botDetailGenerations.get(botId) ?? 0) + 1;
+    botDetailGenerations.set(botId, generation);
+    const live = () => !closed && state.currentHostId === hostId && botDetailGenerations.get(botId) === generation;
+    try {
+      const detail = parseClosed(botsReadResultSchema, await sendReadCommand('bots.read', { bot_id: botId }, 'bots.read', false));
+      if (!live()) return;
+      const bots = botsState(state);
+      // A local send the Host now lists (same words, sent around then) is done.
+      const hostMessages = detail.pending;
+      const sending = (bots.sending[botId] ?? []).filter(local => !hostMessages.some(message => message.text === local.text
+        && message.created_at >= local.at - 5_000));
+      patchBots({
+        details: { ...bots.details, [botId]: detail },
+        bots: bots.bots.map(bot => (bot.id === botId ? detail.bot : bot)),
+        sending: { ...bots.sending, [botId]: sending },
+      });
+    } catch (error) {
+      if (!live()) return;
+      if (errorCode(error) === 'RESOURCE_NOT_FOUND' || errorCode(error) === 'REMOTE_CAPABILITY_DENIED') {
+        const { [botId]: _gone, ...details } = botsState(state).details;
+        patchBots({ details });
+      }
+    }
+  }
+
+  /** bots.changed: coalesce a burst into one re-read. */
+  function scheduleBotsRefresh(): void {
+    if (botsRefreshTimer || !botsState(state).supported) return;
+    botsRefreshTimer = setTimeout(() => {
+      botsRefreshTimer = null;
+      if (!closed) void loadBots();
+    }, BOTS_REFRESH_DEBOUNCE_MS);
+  }
+
+  function setLocalSend(botId: string, entry: BotLocalSend | null, key: string): void {
+    const bots = botsState(state);
+    const others = (bots.sending[botId] ?? []).filter(item => item.key !== key);
+    patchBots({ sending: { ...bots.sending, [botId]: entry ? [...others, entry] : others } });
+  }
+
+  /**
+   * IM: the composer clears at once and the message shows as Sending; the
+   * Host's answer lists it as Sent (on its way to the bot) until the bot's
+   * conversation has it. The ordinary session.send carries it; the Host
+   * routes it into the bot's queue whatever the bot is doing.
+   */
+  function sendToBot(bot: RemoteBot, sessionId: string, draft: RemoteUiState['drafts'][string], options: { retry?: boolean } = {}): void {
+    if (!mutationsEnabled(state.connection)) return;
+    const hostId = state.currentHostId;
+    const key = generateCanonicalId();
+    const params = sessionSendParams(sessionId, draft);
+    // The words travel as the message text; only real attachments ride along.
+    const items = params.items?.filter(item => item.type !== 'text');
+    const { busy: _busy, items: _items, ...rest } = params;
+    const at = Date.now();
+    setLocalSend(bot.id, { key, text: draft.text, at, state: 'sending', draft }, key);
+    if (!options.retry) update({ drafts: { ...state.drafts, [sessionId]: emptyDraft() } });
+    void sendCommand('session.send', { ...rest, ...(items?.length ? { items } : {}) }, 'session.send')
+      .then((data) => {
+        if (closed || state.currentHostId !== hostId) return;
+        const deliveryId = (data as { delivery_id?: unknown } | undefined)?.delivery_id;
+        setLocalSend(bot.id, null, key);
+        const bots = botsState(state);
+        const detail = typeof deliveryId === 'string'
+          ? withPendingMessage(bots.details[bot.id], { id: deliveryId, text: draft.text, at })
+          : bots.details[bot.id];
+        if (detail) patchBots({ details: { ...botsState(state).details, [bot.id]: detail } });
+        void readBot(bot.id);
+      })
+      .catch((error) => {
+        if (closed || state.currentHostId !== hostId) return;
+        setLocalSend(bot.id, { key, text: draft.text, at, state: 'failed', draft,
+          error: errorCode(error) === 'UNKNOWN_OUTCOME' ? 'Status unconfirmed' : error instanceof Error ? error.message : undefined }, key);
+      });
   }
 
   // ── Conversation directory (wire.session_directory_v1) ──────────────────
@@ -1921,6 +2057,11 @@ export function createProductionController(options: ProductionControllerOptions)
       scheduleDirectoryRefresh();
       return;
     }
+    if (message.type === 'bots.changed') {
+      if (state.currentHostId !== boundHostId) return;
+      scheduleBotsRefresh();
+      return;
+    }
     if (message.type === 'resume.ok') {
       if (state.currentHostId !== boundHostId) return;
       const runtime = hostRuntime(boundHostId);
@@ -1928,6 +2069,8 @@ export function createProductionController(options: ProductionControllerOptions)
       // resume.ok describes the replay destination, not the state already
       // applied here. Each replayed patch advances the local revision.
       update({ connection: { kind: 'online' } });
+      // A resume replays no bots.changed: read the bots again.
+      if (botsState(state).supported) void loadBots();
       if (state.view.kind === 'chat' && message.transcript_included !== true) hydrateSessionDetached(state.view.sessionId, 'initial', true);
       recoverTranslationGates();
       return;
@@ -2576,7 +2719,7 @@ export function createProductionController(options: ProductionControllerOptions)
       cryptoConnectionId: session.cryptoConnectionId,
       // The directory lists every conversation this device may open (not
       // only the Doing snapshot), adds search and chats outside a Task.
-      hello: { sessionDirectoryV1: true },
+      hello: { sessionDirectoryV1: true, botsV1: true },
       handlers: {
         onControl(message: { type?: string; [key: string]: unknown }) {
           return onControl(message, boundHostId, boundEpoch);
@@ -2632,6 +2775,14 @@ export function createProductionController(options: ProductionControllerOptions)
       const runtime = hostRuntime(hostId);
       runtime.translationFeature = nextRelay.negotiatedCapabilities?.includes('wire.conversation_translation') === true;
       const directorySupported = nextRelay.negotiatedCapabilities?.includes('wire.session_directory_v1') === true;
+      // Bots ride on the directory (docs/remote-bots.md).
+      const botsSupported = directorySupported && nextRelay.negotiatedCapabilities?.includes('wire.bots_v1') === true;
+      if (botsState(state).hostId !== hostId) {
+        botsGeneration += 1;
+        update({ bots: { ...emptyBotsState(hostId), supported: botsSupported } });
+      } else if (botsState(state).supported !== botsSupported) {
+        patchBots({ supported: botsSupported });
+      }
       if (directoryState().hostId !== hostId) {
         // A Host reached without prepareHostView (a just-paired one): start
         // from an empty directory so nothing of the previous Host remains.
@@ -2982,9 +3133,11 @@ export function createProductionController(options: ProductionControllerOptions)
     },
     selectSession(sessionId) {
       const known = state.sessions.some((session) => session.id === sessionId);
-      const listed = directoryState().supported && Object.values(directoryState().lists)
-        .some(list => list.entries.some(entry => entry.id === sessionId));
+      const listed = directoryState().supported && (Object.values(directoryState().lists)
+        .some(list => list.entries.some(entry => entry.id === sessionId)) || botKnowsSession(state, sessionId));
       if (!known && !listed) return;
+      const bot = botForSession(state, sessionId);
+      if (bot) void readBot(bot.id);
       update({ view: { kind: 'chat', sessionId }, mobilePage: 'chat', fileViewer: null,
         ...(known ? {} : { directory: { ...directoryState(), opening: sessionId } }) });
       // A directory chat outside the snapshot arrives with session.subscribe;
@@ -3212,6 +3365,12 @@ export function createProductionController(options: ProductionControllerOptions)
       // Never send while a file the user attached is still on its way.
       if (state.uploads?.[sessionId]?.some(upload => upload.status === 'uploading')) return;
       const session = state.sessions.find((item) => item.id === sessionId);
+      // A bot takes the owner's words whatever it is doing (IM delivery).
+      const bot = botForSession(state, sessionId);
+      if (bot) {
+        sendToBot(bot, sessionId, draft);
+        return;
+      }
       const ui = state.translations[sessionId];
       // Automatic translated sending gates ONLY a text-bearing send on an
       // idle session. A busy session queues plainly and the Host's drain
@@ -3241,6 +3400,38 @@ export function createProductionController(options: ProductionControllerOptions)
         })
         .catch(() => undefined)
         .finally(() => sendingSessions.delete(sessionId));
+    },
+    answerBotAsk(botId, askId, answer) {
+      const text = answer.trim();
+      if (!text || !botsState(state).supported || !mutationsEnabled(state.connection)) return;
+      if (botsState(state).answering[askId]?.phase === 'pending') return;
+      const hostId = state.currentHostId;
+      patchBots({ answering: { ...botsState(state).answering, [askId]: { phase: 'pending' } } });
+      void sendCommand('bots.answer', { bot_id: botId, ask_id: askId, answer: text }, 'bots.answer')
+        .then(() => {
+          if (closed || state.currentHostId !== hostId) return;
+          const bots = botsState(state);
+          const { [askId]: _done, ...answering } = bots.answering;
+          const detail = bots.details[botId];
+          patchBots({
+            answering,
+            ...(detail ? { details: { ...bots.details, [botId]: { ...detail, asks: detail.asks.filter(ask => ask.id !== askId) } } } : {}),
+          });
+          void readBot(botId);
+        })
+        .catch((error) => {
+          if (closed || state.currentHostId !== hostId) return;
+          patchBots({ answering: { ...botsState(state).answering,
+            [askId]: { phase: 'failed', error: error instanceof Error ? error.message : undefined } } });
+        });
+    },
+    retryBotSend(botId, text, key) {
+      const bot = botsState(state).bots.find(item => item.id === botId);
+      if (!bot?.session_id) return;
+      const local = (botsState(state).sending[botId] ?? []).find(item => item.key === key);
+      const bots = botsState(state);
+      patchBots({ sending: { ...bots.sending, [botId]: (bots.sending[botId] ?? []).filter(item => item.key !== key) } });
+      sendToBot(bot, bot.session_id, local?.draft ?? { ...emptyDraft(), text }, { retry: true });
     },
     setAutoTranslation(sessionId, enabled) {
       const ui = state.translations[sessionId];
@@ -3710,6 +3901,7 @@ export function createProductionController(options: ProductionControllerOptions)
 function emptyUiState(): RemoteUiState {
   return {
     directory: emptyDirectoryState(),
+    bots: emptyBotsState(),
     auth: { kind: 'pairing', pairing: { kind: 'enter-code', attemptsLeft: 5 } },
     connection: { kind: 'browser_offline' },
     hosts: [],
@@ -3811,7 +4003,8 @@ function showsUnknownOutcome(method: RemoteMethod): boolean {
     || method === 'queue.clear'
     || method === 'queue.send_now'
     || method === 'interaction.respond'
-    || method === 'translation.set_auto';
+    || method === 'translation.set_auto'
+    || method === 'bots.answer';
 }
 
 function connectionAfterFailure(error: unknown): RemoteUiState['connection'] {

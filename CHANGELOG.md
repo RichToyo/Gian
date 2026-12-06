@@ -7,6 +7,22 @@ not listed.
 Releases through 0.5.5 were unsigned macOS Apple Silicon beta builds. Version
 0.6.0 establishes the Developer ID signed and Apple-notarized stable channel.
 
+## [0.7.1] - 2026-12-06
+
+### Added
+
+- Talk to your bots from your phone: Remote Web and the Gian iOS app list your bots above your chats and open a bot's conversation as a chat, with the bot's Activity, its questions to answer, and Sent, Seen and Working on it for your messages. Needs a Remote Web or iOS version with bots.
+- iPhone notifications: a paired iPhone gets a system notification when a conversation finishes, waits for you or fails while the app isn't open. A bot notifies only when it replies to you or asks you something, with its question in the notice; its Workers stay quiet. The notice is end-to-end encrypted; the Remote Server only relays it. Needs a Remote Server and iOS app with push support.
+
+### Changed
+
+- Messages: Bots lists only your bots (pin a bot to keep it on top). Below it, one switch shows your chats by Repos or by Tasks: Repos lists every chat under its repo, including chats in a Task and a bot's Workers; Tasks lists open Tasks, then chats without a Task, then Done. Pinned chats and Tasks come first in either view, and a Task can be pinned from its menu.
+- A paired device can show the changes of any conversation it can see.
+
+### Fixed
+
+- Done Tasks no longer fill Messages: they sit in a Done group, folded, at the end of the Tasks view, and their chats are left out of the Repos view.
+
 ## [0.7.0] - 2026-12-06
 
 ### Added

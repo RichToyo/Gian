@@ -277,6 +277,7 @@
         "packages/host/test/remote-content.test.ts",
         "packages/host/test/remote-directory.test.ts",
         "packages/host/test/remote-directory-create.test.ts",
+        "packages/host/test/remote-bots.test.ts",
         "packages/host/test/remote-enrollment.test.ts",
         "packages/host/test/remote-settings.test.ts",
         "packages/host/test/remote-web-controller.test.ts",
@@ -294,6 +295,7 @@
         "packages/host/test/remote-interaction-detail.test.ts",
         "packages/host/test/remote-interaction-scope.test.ts",
         "packages/host/test/remote-transcript-page.test.ts",
+        "packages/host/test/remote-push.test.ts",
         "packages/host/test/search-index.test.ts",
         "packages/host/test/search-repair.test.ts",
         "packages/host/test/search-assembly.test.ts"

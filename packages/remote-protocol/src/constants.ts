@@ -41,6 +41,16 @@ export const WIRE_FEATURES = [
    *  desktop controllers, never by the legacy/default client hello helpers
    *  Remote Web uses; older peers parse every frame closed. */
   'wire.interaction_detail_v1',
+  /** Explicitly opted-in push notifications: the client may send
+   *  push.configure, and the Host sends end-to-end encrypted notices for it
+   *  through the Remote Server while it isn't connected. Advertised only by
+   *  clients that can receive pushes (the iOS app); older Hosts ignore it. */
+  'wire.push_v1',
+  /** Explicitly opted-in bots (docs/remote-bots.md): bots.list, bots.read,
+   *  bots.answer, the live-only bots.changed hint and the `bot` field on user
+   *  transcript items. Effective only together with
+   *  wire.session_directory_v1; older peers parse every frame closed. */
+  'wire.bots_v1',
 ] as const;
 
 export const REMOTE_METHODS = [
@@ -76,7 +86,23 @@ export const REMOTE_METHODS = [
   'file.list',
   'git.read',
   'proxy.logo',
+  'push.configure',
+  'bots.list',
+  'bots.read',
+  'bots.answer',
 ] as const;
+
+/** Push notifications (wire.push_v1): the events a device can ask for. */
+export const PUSH_EVENTS = ['completed', 'waiting', 'failed'] as const;
+/** A device's AES-256-GCM notice key. */
+export const PUSH_KEY_BYTES = 32;
+/** base64url(nonce ‖ ciphertext ‖ tag) of one encrypted notice. */
+export const MAX_PUSH_CIPHERTEXT_CHARS = 3000;
+/** Notices per /api/v1/host/push request. */
+export const MAX_PUSH_BATCH = 20;
+/** The notice's visible text, before encryption. */
+export const MAX_PUSH_TITLE_CHARS = 120;
+export const MAX_PUSH_BODY_CHARS = 240;
 
 export const BUSINESS_CAPABILITY_IDS = [
   'catalog.read',

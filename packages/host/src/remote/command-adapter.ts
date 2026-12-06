@@ -15,6 +15,7 @@ import {
   uuidV7TimestampMs,
   type CommandRequest,
   type CommandStatusResult,
+  type PushConfigureParams,
   type RemoteErrorCode,
   type RemoteMethod,
   type RemoteSession,
@@ -48,6 +49,8 @@ import type { RemoteDeviceRecord } from './device-store.js';
 import type { RemoteFileRefService } from './file-ref.js';
 import type { RemoteExecutionJournal } from './execution-journal.js';
 import type { RemoteDirectory } from './directory.js';
+import type { RemotePushStore } from './push.js';
+import { botsEffective, type RemoteBots } from './bots.js';
 import { RemoteProjector, assertNoLeak, projectRemoteTranslation, projectRemoteTranslationState, projectReadyTranslationState, remoteInteractionResourceId, remoteStableUuid, resolveRemoteAction, resolveRemoteAnswerValues, REMOTE_TRANSLATION_INLINE_TEXT_LIMIT } from './projection.js';
 
 const UUID_V7_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
@@ -82,6 +85,11 @@ export interface RemoteCommandAdapterDeps {
   audit: RemoteMutationAudit;
   hostGeneration: string;
   directory: RemoteDirectory;
+  /** Per-device push notice settings (wire.push_v1). When absent,
+   *  push.configure is refused. */
+  push?: RemotePushStore;
+  /** Remote bots (wire.bots_v1); absent in minimal tests. */
+  bots?: RemoteBots;
   snapshot: (device: RemoteDeviceRecord, options: { wireFeatures: readonly string[] }) => unknown;
   /** Oversized state.refresh payloads follow a pending snapshot receipt. */
   pushSnapshotParts?: (deviceId: string, part: StateSnapshotPart) => Promise<void>;
@@ -213,7 +221,8 @@ export class RemoteCommandAdapter {
     if (command.method !== 'directory.list' && command.method !== 'command.status' && command.method !== 'state.refresh' && command.method !== 'catalog.read'
       && command.method !== 'proxy.logo' && command.method !== 'execution.list' && command.method !== 'execution.sync'
       && command.method !== 'translation.state' && command.method !== 'translation.result_text'
-      && command.method !== 'translation.request_status' && command.method !== 'translation.cancel') {
+      && command.method !== 'translation.request_status' && command.method !== 'translation.cancel'
+      && command.method !== 'bots.list' && command.method !== 'bots.read') {
       this.upsertLedger(device.id, command, 'accepted', this.createReceipt(device, command));
     }
     return { kind: 'accepted', params };
@@ -338,17 +347,43 @@ export class RemoteCommandAdapter {
       }
       case 'git.read': {
         const input = params as { session_id: string };
-        if (!this.deps.executions || !this.deps.gitRead) throw new RemoteProtocolError('REMOTE_CAPABILITY_DENIED', 'remote Git unavailable');
-        this.deps.executions.authorize(input.session_id, device);
+        if (!this.deps.gitRead) throw new RemoteProtocolError('REMOTE_CAPABILITY_DENIED', 'remote Git unavailable');
+        if (this.deps.executions?.contains(input.session_id)) {
+          // An exported execution answers only to the controller it belongs to.
+          this.deps.executions.authorize(input.session_id, device);
+        } else {
+          // Any other conversation the device can see, like file.tree/file.list.
+          this.requireDeviceGrant(device, 'session.read');
+          this.assertVisibleSession(input.session_id, device);
+        }
         return this.deps.gitRead(params);
       }
       case 'proxy.logo':
         return this.proxyLogo(params as { proxy: string; variant: 'light' | 'dark' });
+      case 'push.configure': {
+        if (!(hooks?.wireFeatures ?? []).includes('wire.push_v1')) {
+          throw new RemoteProtocolError('REMOTE_CAPABILITY_DENIED', 'push notifications were not negotiated');
+        }
+        this.requireDeviceGrant(device, 'session.read');
+        if (!this.deps.push) throw new RemoteProtocolError('REMOTE_CAPABILITY_DENIED', 'push notifications are unavailable');
+        return this.deps.push.configure(device.id, params as PushConfigureParams);
+      }
+      case 'bots.list':
+        return this.requireBots().list(device, hooks?.wireFeatures ?? []);
+      case 'bots.read':
+        return this.requireBots().read(device, params, hooks?.wireFeatures ?? []);
+      case 'bots.answer':
+        return this.requireBots().answer(device, params, hooks?.wireFeatures ?? []);
       default: {
         const _exhaustive: never = method;
         throw new RemoteProtocolError('INVALID_FRAME', `unsupported method ${String(_exhaustive)}`);
       }
     }
+  }
+
+  private requireBots(): RemoteBots {
+    if (!this.deps.bots) throw new RemoteProtocolError('REMOTE_CAPABILITY_DENIED', 'bots are unavailable');
+    return this.deps.bots;
   }
 
   private async catalog(device: RemoteDeviceRecord, command: CommandRequest): Promise<unknown> {
@@ -459,10 +494,14 @@ export class RemoteCommandAdapter {
     hooks?: RemoteCommandHooks,
   ): unknown {
     this.assertVisibleSession(params.session_id, device);
+    const bots = this.deps.bots;
     return this.deps.projector.transcriptPage(params.session_id, params.turns ?? 3, {
       cursor: params.cursor,
       deviceId: device.id,
       includeTranslations: hooks?.wireFeatures?.includes('wire.conversation_translation') === true,
+      ...(bots && botsEffective(hooks?.wireFeatures)
+        ? { bot: (sessionId: string, item: Parameters<RemoteBots['decorate']>[1], raw: string) => bots.decorate(sessionId, item, raw, device) }
+        : {}),
     });
   }
 
@@ -764,6 +803,11 @@ export class RemoteCommandAdapter {
       }
       if (!this.deps.translation) {
         throw new RemoteProtocolError('REMOTE_CAPABILITY_DENIED', 'conversation translation is unavailable');
+      }
+      // A bot's conversation takes the owner's words as typed (IM delivery
+      // has no translation receipt to honour); never drop one silently.
+      if (params['translation_id'] !== 'original' && this.deps.bots?.botForSession(sessionId)) {
+        throw new RemoteProtocolError('PRECONDITION_FAILED', 'A bot gets your message as you wrote it; send it untranslated');
       }
     }
     const items = [
@@ -1258,6 +1302,7 @@ export class RemoteCommandAdapter {
       'session.stop': 'session.stop', 'queue.update': 'queue.update', 'queue.remove': 'queue.remove',
       'queue.clear': 'queue.clear', 'queue.send_now': 'queue.send_now', 'interaction.respond': 'interaction.respond',
       'translation.request': 'session.send', 'translation.set_auto': 'session.send',
+      'bots.answer': 'session.send',
     };
     const grant = grants[method];
     if (grant) this.requireDeviceGrant(device, grant);
@@ -1308,7 +1353,11 @@ function isMutation(method: RemoteMethod): boolean {
     // Ledger dedup: a retried translation command must never start a second
     // paid model call or flip the persisted switch twice.
     || method === 'translation.set_auto'
-    || method === 'translation.request';
+    || method === 'translation.request'
+    // Stores or deletes the device's push key: a retry answers from the
+    // ledger, which keeps only the { enabled } result, never the key.
+    || method === 'push.configure'
+    || method === 'bots.answer';
 }
 
 function isPostAuthorizationFailure(code: string): boolean {

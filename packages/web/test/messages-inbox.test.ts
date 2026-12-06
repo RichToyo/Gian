@@ -15,8 +15,12 @@ import {
   messagesCounts,
   remindPresets,
   saveMessagesFilter,
+  saveMessagesView,
   sessionPlace,
+  loadMessagesView,
   MESSAGES_FILTER_KEY,
+  MESSAGES_VIEW_KEY,
+  type AllView,
 } from '../src/presentation/messages-inbox.js';
 import type { BotView } from '../src/bots/bots-client.js';
 import { EN } from '../src/i18n/en.js';
@@ -81,10 +85,20 @@ describe('Messages counts and badge', () => {
 
 describe('the All list', () => {
   const repos = [{ id: 'ws-1', name: 'gian-app' }, { id: 'ws-2', name: 'pa-repo' }];
-  const keys = (model: ReturnType<typeof buildInbox>) =>
-    model.sections.map(section => `${section.id}: ${section.entries.map(entry => entry.key).join(' ')}`);
+  const groups = (model: ReturnType<typeof buildInbox>, view: AllView) =>
+    model.views[view].map(group => `${group.id}: ${group.entries.map(entry => entry.key).join(' ')}`);
 
-  it('lists Pinned (latest pin on top), then Repos by their newest chat, chats with no repo last', () => {
+  it('remembers the Repos | Tasks choice on this device, Repos by default', () => {
+    localStorage.removeItem(MESSAGES_VIEW_KEY);
+    expect(loadMessagesView()).toBe('repos');
+    saveMessagesView('tasks');
+    expect(loadMessagesView()).toBe('tasks');
+    localStorage.setItem(MESSAGES_VIEW_KEY, 'bogus');
+    expect(loadMessagesView()).toBe('repos');
+    localStorage.removeItem(MESSAGES_VIEW_KEY);
+  });
+
+  it('lists the Repos view: pinned chats (latest pin on top), then repos by their newest chat, chats with no repo last', () => {
     const model = buildInbox({
       sessions: [
         session('a', { updated_at: '2026-12-01T08:00:00.000Z' }),
@@ -97,90 +111,158 @@ describe('the All list', () => {
       ],
       workspaces: repos,
     });
-    expect(keys(model)).toEqual([
+    expect(model.bots.entries).toEqual([]);
+    expect(groups(model, 'repos')).toEqual([
       'pinned: chat:p2 chat:p1',
       'repos: repo:ws-1 repo:ws-2 chat:loose chat:unknown-repo',
     ]);
-    const repo = model.sections[1]!.entries[0]!;
+    const repo = model.views.repos[1]!.entries[0]!;
     if (repo.kind !== 'repo') throw new Error('expected a repo');
     expect(repo.workspace).toEqual({ id: 'ws-1', name: 'gian-app' });
+    // A pinned chat is not repeated under its repo.
     expect(repo.chats.map(chat => chat.id)).toEqual(['b', 'a']);
     expect(repo.activity).toBe('2026-12-03T08:00:00.000Z');
-    // A pinned chat is not repeated under its repo.
-    expect(model.repoOf.get('a')).toBe('ws-1');
-    expect(model.repoOf.has('p1')).toBe(false);
-    expect(model.repoOf.has('loose')).toBe(false);
+    // The same chats in the Tasks view: none is in a Task.
+    expect(groups(model, 'tasks')).toEqual([
+      'pinned: chat:p2 chat:p1',
+      'notask: chat:loose chat:unknown-repo chat:b chat:c chat:a',
+    ]);
   });
 
-  it('folds a bot, its Workers and earlier chats into one entry in Bots, sorted by their newest activity', () => {
-    const { sections, botOf, repoOf } = buildInbox({
+  it('lists one row per bot, nothing under it: pinned bots first (latest pin on top), then by its conversation', () => {
+    const model = buildInbox({
       sessions: [
-        session('bot-chat', { task_id: 'bot-task', updated_at: '2026-11-02T08:00:00.000Z' }),
-        session('worker', { task_id: 'bot-task', updated_at: '2026-12-05T08:00:00.000Z' }),
-        session('spawned', { created_by_session_id: 'bot-chat', updated_at: '2026-11-03T08:00:00.000Z' }),
-        session('old-job', { updated_at: '2026-10-01T08:00:00.000Z' }),
-        session('plain', { updated_at: '2026-12-04T08:00:00.000Z' }),
+        session('bot-chat', { type: 'subtask', task_id: 'bot-task', updated_at: '2026-11-02T08:00:00.000Z' }),
+        session('pinned-chat', { type: 'subtask', task_id: 'pinned-task', updated_at: '2026-10-02T08:00:00.000Z', pinned_at: '2026-11-01T08:00:00.000Z' }),
+        session('later-pin-chat', { updated_at: '2026-10-01T08:00:00.000Z', pinned_at: '2026-11-05T08:00:00.000Z' }),
+        session('worker', { type: 'subtask', task_id: 'bot-task', updated_at: '2026-12-05T08:00:00.000Z' }),
       ],
-      bots: [bot({}), bot({ id: 'bot-2', sessionId: null, taskId: null, createdAt: Date.UTC(2026, 11, 6) })],
-      botHistory: [{ botId: 'bot-1', sessionId: 'old-job' }],
-      tasks: [task('bot-task')],
+      bots: [
+        bot({}),
+        bot({ id: 'bot-2', sessionId: null, taskId: null, createdAt: Date.UTC(2026, 11, 6) }),
+        bot({ id: 'bot-3', sessionId: 'pinned-chat', taskId: 'pinned-task' }),
+        bot({ id: 'bot-4', sessionId: 'later-pin-chat', taskId: null }),
+      ],
+      tasks: [task('bot-task'), task('pinned-task')],
       workspaces: repos,
     });
-    expect(sections.map(section => section.id)).toEqual(['bots', 'repos']);
-    expect(sections[0]!.entries.map(entry => entry.key)).toEqual(['bot:bot-2', 'bot:bot-1']);
-    const entry = sections[0]!.entries[1]!;
+    expect(model.bots.entries.map(entry => entry.key)).toEqual(['bot:bot-4', 'bot:bot-3', 'bot:bot-2', 'bot:bot-1']);
+    const entry = model.bots.entries[3]!;
     if (entry.kind !== 'bot') throw new Error('expected the bot');
-    expect(entry.workers.map(worker => worker.id)).toEqual(['worker', 'spawned']);
-    expect(entry.history.map(chat => chat.id)).toEqual(['old-job']);
-    expect(botOf.get('worker')?.id).toBe('bot-1');
-    // Bot chats are never a repo's.
-    expect(repoOf.has('worker')).toBe(false);
-    expect(repoOf.get('plain')).toBe('ws-1');
+    expect(entry.chat?.id).toBe('bot-chat');
+    // A Worker no longer moves its bot: the bot sorts by its conversation.
+    expect(entry.activity).toBe('2026-11-02T08:00:00.000Z');
+    // A bot's own conversation is in Bots only, never in a view.
+    for (const view of ['repos', 'tasks'] as const) {
+      expect(model.views[view].flatMap(group => group.entries).some(item => item.key.endsWith('bot-chat'))).toBe(false);
+    }
   });
 
-  it("folds a plain Task's chats under it in Tasks, sorted by the newest; a finished Task stays, an archived one goes", () => {
-    const { sections, taskOf } = buildInbox({
+  it("lists a bot's Workers and earlier chats with the other chats: under their repo, and under the bot's Task", () => {
+    const model = buildInbox({
+      sessions: [
+        session('bot-chat', { type: 'subtask', task_id: 'bot-task', updated_at: '2026-11-02T08:00:00.000Z' }),
+        session('worker', { type: 'subtask', task_id: 'bot-task', updated_at: '2026-12-05T08:00:00.000Z' }),
+        session('spawned', { created_by_session_id: 'bot-chat', updated_at: '2026-11-03T08:00:00.000Z' }),
+        session('old-job', { workspace_id: 'ws-2', updated_at: '2026-10-01T08:00:00.000Z' }),
+        session('elsewhere', { type: 'subtask', task_id: 'task-1', created_by_session_id: 'bot-chat', updated_at: '2026-11-04T08:00:00.000Z' }),
+        session('plain', { updated_at: '2026-12-04T08:00:00.000Z' }),
+      ],
+      bots: [bot({}), bot({ id: 'bot-2', sessionId: 'quiet-chat', taskId: 'quiet-task' })],
+      botHistory: [{ botId: 'bot-1', sessionId: 'old-job' }],
+      tasks: [task('bot-task', { name: 'Lead' }), task('quiet-task'), task('task-1')],
+      workspaces: repos,
+    });
+    expect(groups(model, 'repos')).toEqual(['repos: repo:ws-1 repo:ws-2']);
+    const repo = model.views.repos[0]!.entries[0]!;
+    if (repo.kind !== 'repo') throw new Error('expected a repo');
+    expect(repo.chats.map(chat => chat.id)).toEqual(['worker', 'plain', 'elsewhere', 'spawned']);
+    // The bot's Task holds its Workers and earlier chats, never its
+    // conversation; a Worker in another Task stays there. A bot's Task with
+    // nothing in it is left out.
+    expect(groups(model, 'tasks')).toEqual([
+      'open: task:bot-task task:task-1',
+      'notask: chat:plain',
+    ]);
+    const botTask = model.views.tasks[0]!.entries[0]!;
+    if (botTask.kind !== 'task') throw new Error('expected the bot Task');
+    expect(botTask.bot?.id).toBe('bot-1');
+    expect(botTask.chats.map(chat => chat.id)).toEqual(['worker', 'spawned', 'old-job']);
+    expect(model.taskOf.get('old-job')?.id).toBe('bot-task');
+    expect(model.taskOf.get('elsewhere')?.id).toBe('task-1');
+    expect(model.taskOf.has('bot-chat')).toBe(false);
+    expect(model.botOf.get('old-job')?.id).toBe('bot-1');
+  });
+
+  it('lists the Tasks view: open Tasks by their newest chat, then chats in no Task, then Done by last update; archived Tasks go', () => {
+    const model = buildInbox({
       sessions: [
         session('t1-a', { type: 'subtask', task_id: 'task-1', updated_at: '2026-12-02T08:00:00.000Z' }),
         session('t1-b', { type: 'subtask', task_id: 'task-1', updated_at: '2026-12-04T08:00:00.000Z' }),
         session('t2-a', { type: 'subtask', task_id: 'task-2', updated_at: '2026-11-04T08:00:00.000Z' }),
+        session('t4-a', { type: 'subtask', task_id: 'task-4', updated_at: '2026-11-05T08:00:00.000Z' }),
         session('gone', { type: 'subtask', task_id: 'task-3', updated_at: '2026-12-05T08:00:00.000Z' }),
         session('plain', { updated_at: '2026-12-03T08:00:00.000Z' }),
       ],
       tasks: [
         task('task-1'),
-        task('task-2', { status: 'done' }),
+        task('task-2', { status: 'done', updated_at: '2026-11-10T08:00:00.000Z' }),
+        task('task-4', { status: 'done', updated_at: '2026-11-20T08:00:00.000Z' }),
         task('task-3', { status: 'archived' }),
         task('empty', { updated_at: '2026-11-20T08:00:00.000Z' }),
       ],
       workspaces: repos,
     });
-    expect(sections.map(section => `${section.id}: ${section.entries.map(entry => entry.key).join(' ')}`)).toEqual([
-      'repos: repo:ws-1',
-      'tasks: task:task-1 task:empty task:task-2',
+    expect(groups(model, 'tasks')).toEqual([
+      'open: task:task-1 task:empty',
+      'notask: chat:gone chat:plain',
+      'done: task:task-4 task:task-2',
     ]);
-    const repo = sections[0]!.entries[0]!;
+    const open = model.views.tasks[0]!.entries[0]!;
+    if (open.kind !== 'task') throw new Error('expected a Task');
+    expect(open.chats.map(chat => chat.id)).toEqual(['t1-b', 't1-a']);
+    expect(model.taskOf.get('t1-a')?.id).toBe('task-1');
+    expect(model.taskOf.has('gone')).toBe(false);
+    // The Repos view holds every chat but a finished Task's; a chat whose
+    // Task was archived is the repo's again.
+    const repo = model.views.repos[0]!.entries[0]!;
     if (repo.kind !== 'repo') throw new Error('expected a repo');
-    // A chat whose Task was archived is the repo's again.
-    expect(repo.chats.map(chat => chat.id)).toEqual(['gone', 'plain']);
-    expect(taskOf.get('t1-a')?.id).toBe('task-1');
-    expect(taskOf.has('gone')).toBe(false);
+    expect(repo.chats.map(chat => chat.id)).toEqual(['gone', 't1-b', 'plain', 't1-a']);
   });
 
-  it('puts a pinned bot or Task in Pinned only', () => {
+  it('leads each view with its pinned rows, most recently pinned first, and never repeats them in a group', () => {
     const model = buildInbox({
       sessions: [
-        session('bot-chat', { task_id: 'bot-task', pinned_at: '2026-11-01T08:00:00.000Z' }),
+        session('bot-chat', { type: 'subtask', task_id: 'bot-task', pinned_at: '2026-11-09T08:00:00.000Z' }),
         session('t1-a', { type: 'subtask', task_id: 'task-1' }),
+        session('t1-pinned', { type: 'subtask', task_id: 'task-1', pinned_at: '2026-11-02T08:00:00.000Z' }),
+        session('done-pinned', { type: 'subtask', task_id: 'task-done', pinned_at: '2026-11-04T08:00:00.000Z' }),
+        session('done-chat', { type: 'subtask', task_id: 'task-done' }),
+        session('plain-pinned', { pinned_at: '2026-11-01T08:00:00.000Z' }),
       ],
       bots: [bot({})],
-      tasks: [task('bot-task'), task('task-1', { pinned_at: '2026-11-03T08:00:00.000Z' }), task('task-2')],
+      tasks: [
+        task('bot-task'),
+        task('task-1', { pinned_at: '2026-11-03T08:00:00.000Z' }),
+        task('task-2'),
+        task('task-done', { status: 'done' }),
+        task('done-and-pinned', { status: 'done', pinned_at: '2026-11-05T08:00:00.000Z' }),
+      ],
       workspaces: repos,
     });
-    expect(keys(model)).toEqual([
-      'pinned: task:task-1 bot:bot-1',
-      'tasks: task:task-2',
+    expect(model.bots.entries.map(entry => `${entry.key} ${entry.pinnedAt}`)).toEqual(['bot:bot-1 2026-11-09T08:00:00.000Z']);
+    expect(groups(model, 'repos')).toEqual([
+      'pinned: chat:done-pinned chat:t1-pinned chat:plain-pinned',
+      'repos: repo:ws-1',
     ]);
+    expect(groups(model, 'tasks')).toEqual([
+      'pinned: task:done-and-pinned chat:done-pinned task:task-1 chat:t1-pinned chat:plain-pinned',
+      'open: task:task-2',
+      'done: task:task-done',
+    ]);
+    const pinnedTask = model.views.tasks[0]!.entries[2]!;
+    if (pinnedTask.kind !== 'task') throw new Error('expected a Task');
+    expect(pinnedTask.chats.map(chat => chat.id)).toEqual(['t1-a']);
   });
 
   it('leaves the internal root workspace out of Repos', () => {
@@ -188,31 +270,39 @@ describe('the All list', () => {
       sessions: [session('root-chat', { workspace_id: 'ws-root' })],
       workspaces: [{ id: 'ws-root', name: '__gian_root__' }],
     });
-    expect(keys(model)).toEqual(['repos: chat:root-chat']);
+    expect(groups(model, 'repos')).toEqual(['repos: chat:root-chat']);
   });
 
-  it("finds a conversation's section, its row and the fold to open", () => {
+  it("finds a conversation's group, its row and the fold to open in the current view", () => {
     const model = buildInbox({
       sessions: [
-        session('bot-chat', { task_id: 'bot-task' }),
-        session('worker', { task_id: 'bot-task' }),
-        session('in-task', { type: 'subtask', task_id: 'task-1' }),
+        session('bot-chat', { type: 'subtask', task_id: 'bot-task' }),
+        session('worker', { type: 'subtask', task_id: 'bot-task' }),
+        session('in-task', { type: 'subtask', task_id: 'task-1', updated_at: '2026-12-02T08:00:00.000Z' }),
+        session('in-done', { type: 'subtask', task_id: 'task-done' }),
         session('new', { updated_at: '2026-12-03T08:00:00.000Z' }),
         session('old', { workspace_id: 'ws-2', updated_at: '2026-11-03T08:00:00.000Z' }),
         session('loose', { workspace_id: null }),
         session('pinned', { pinned_at: '2026-11-01T08:00:00.000Z' }),
       ],
       bots: [bot({})],
-      tasks: [task('bot-task'), task('task-1')],
+      tasks: [task('bot-task'), task('task-1'), task('task-done', { status: 'done' })],
       workspaces: repos,
     });
-    expect(locateInAll(model, 'worker')).toEqual({ section: 'bots', key: 'bot:bot-1', index: 0, unfold: 'bot:bot-1' });
-    expect(locateInAll(model, 'bot-chat')).toEqual({ section: 'bots', key: 'bot:bot-1', index: 0, unfold: null });
-    expect(locateInAll(model, 'in-task')).toEqual({ section: 'tasks', key: 'task:task-1', index: 0, unfold: 'task:task-1' });
-    expect(locateInAll(model, 'old')).toEqual({ section: 'repos', key: 'repo:ws-2', index: 1, unfold: 'repo:ws-2' });
-    expect(locateInAll(model, 'loose')).toEqual({ section: 'repos', key: 'chat:loose', index: 2, unfold: null });
-    expect(locateInAll(model, 'pinned')).toEqual({ section: 'pinned', key: 'chat:pinned', index: 0, unfold: null });
-    expect(locateInAll(model, 'nowhere')).toBeNull();
+    expect(locateInAll(model, 'repos', 'bot-chat')).toEqual({ group: 'bots', key: 'bot:bot-1', index: 0, unfold: null });
+    expect(locateInAll(model, 'tasks', 'bot-chat')).toEqual({ group: 'bots', key: 'bot:bot-1', index: 0, unfold: null });
+    expect(locateInAll(model, 'repos', 'worker')).toEqual({ group: 'repos', key: 'repo:ws-1', index: 0, unfold: 'repo:ws-1' });
+    expect(locateInAll(model, 'tasks', 'worker')).toEqual({ group: 'open', key: 'task:bot-task', index: 1, unfold: 'task:bot-task' });
+    expect(locateInAll(model, 'tasks', 'in-task')).toEqual({ group: 'open', key: 'task:task-1', index: 0, unfold: 'task:task-1' });
+    expect(locateInAll(model, 'tasks', 'in-done')).toEqual({ group: 'done', key: 'task:task-done', index: 0, unfold: 'task:task-done' });
+    // A finished Task's chat is not in the Repos view.
+    expect(locateInAll(model, 'repos', 'in-done')).toBeNull();
+    expect(locateInAll(model, 'repos', 'old')).toEqual({ group: 'repos', key: 'repo:ws-2', index: 1, unfold: 'repo:ws-2' });
+    expect(locateInAll(model, 'repos', 'loose')).toEqual({ group: 'repos', key: 'chat:loose', index: 2, unfold: null });
+    expect(locateInAll(model, 'tasks', 'loose')).toEqual({ group: 'notask', key: 'chat:loose', index: 1, unfold: null });
+    expect(locateInAll(model, 'repos', 'pinned')).toEqual({ group: 'pinned', key: 'chat:pinned', index: 0, unfold: null });
+    expect(locateInAll(model, 'tasks', 'pinned')).toEqual({ group: 'pinned', key: 'chat:pinned', index: 0, unfold: null });
+    expect(locateInAll(model, 'repos', 'nowhere')).toBeNull();
   });
 
   it("gives a repo its chats' most pressing word, never Idle, and an unread dot", () => {

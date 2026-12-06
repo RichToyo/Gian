@@ -1,5 +1,9 @@
 import { z } from 'zod';
 import { directoryChangedSchema, directoryListParamsSchema, directoryListResultSchema } from './directory.js';
+import {
+  botsAnswerParamsSchema, botsAnswerResultSchema, botsChangedSchema, botsListParamsSchema,
+  botsListResultSchema, botsReadParamsSchema, botsReadResultSchema, remoteBotTranscriptSchema,
+} from './bots.js';
 import { remoteAgentCatalogSchema, remoteConfigMapSchema, remoteConfigValueSchema, remoteConfigOptionSchema } from './catalog.js';
 
 import {
@@ -22,6 +26,10 @@ import {
   MAX_FILE_PREVIEW_BYTES,
   MAX_HELLO_CAPABILITIES,
   MAX_PROXY_LOGO_BASE64_CHARS,
+  MAX_PUSH_BODY_CHARS,
+  MAX_PUSH_TITLE_CHARS,
+  PUSH_EVENTS,
+  PUSH_KEY_BYTES,
   MAX_QUEUE_ENTRIES,
   MAX_SESSION_PAGE_TURNS,
   MAX_SNAPSHOT_PARTS,
@@ -47,6 +55,7 @@ import {
 } from './serialize.js';
 import {
   base64Schema,
+  base64UrlSchema,
   boundedStringSchema,
   canonicalIdSchema,
   nameSchema,
@@ -517,6 +526,41 @@ export const proxyLogoParamsSchema = z.strictObject({
   proxy: nameSchema,
   variant: z.enum(['light', 'dark']),
 });
+/** wire.push_v1: which notices the device wants, and the key the Host
+ *  encrypts them with (sent only over this end-to-end encrypted relay).
+ *  `enabled: false` deletes the device's push configuration. */
+export const pushConfigureParamsSchema = z.strictObject({
+  enabled: z.boolean(),
+  key: base64UrlSchema.optional(),
+  key_id: canonicalIdSchema.optional(),
+  events: z.strictObject({ completed: z.boolean(), waiting: z.boolean(), failed: z.boolean() }).optional(),
+}).refine(
+  (value) => !value.enabled || (value.key !== undefined && value.key_id !== undefined && value.events !== undefined
+    && pushKeyByteLength(value.key) === PUSH_KEY_BYTES),
+  'enabled push needs a 32-byte key, a key id and events.',
+);
+/** The refinement also runs after a failed (non-aborting) regex check on
+ *  `key`, so decoding must not throw: a throw would escape safeParse. */
+function pushKeyByteLength(key: string): number {
+  try {
+    return base64UrlToBytes(key).length;
+  } catch {
+    return -1;
+  }
+}
+/** The plaintext of one encrypted push notice (AES-256-GCM, AAD
+ *  `gian.push/1:<host_id>:<device_id>:<key_id>`). */
+export const pushNoticeSchema = z.strictObject({
+  v: z.literal(1),
+  kind: z.enum(PUSH_EVENTS),
+  host_id: canonicalIdSchema,
+  session_id: canonicalIdSchema,
+  title: z.string().max(MAX_PUSH_TITLE_CHARS),
+  body: z.string().max(MAX_PUSH_BODY_CHARS),
+  at: nonNegativeSafeIntegerSchema,
+});
+export type PushConfigureParams = z.infer<typeof pushConfigureParamsSchema>;
+export type PushNotice = z.infer<typeof pushNoticeSchema>;
 
 export const REMOTE_METHOD_PARAMS = {
   'execution.create': sessionCreateParamsSchema.omit({ task_id: true }).extend({ approval_mode: nameSchema.optional(),
@@ -564,6 +608,10 @@ export const REMOTE_METHOD_PARAMS = {
     limit: z.number().int().min(1).max(100).optional(),
   }),
   'proxy.logo': proxyLogoParamsSchema,
+  'push.configure': pushConfigureParamsSchema,
+  'bots.list': botsListParamsSchema,
+  'bots.read': botsReadParamsSchema,
+  'bots.answer': botsAnswerParamsSchema,
 } as const;
 
 export const catalogReadResultSchema = z.strictObject({
@@ -649,6 +697,9 @@ export const transcriptItemSchema = z.discriminatedUnion('kind', [
      *  receipt. Present only when wire.conversation_translation was
      *  negotiated AND this message was dispatched translated. */
     translation: remoteSentTranslationSchema.optional(),
+    /** wire.bots_v1 only: what a delivery into a bot's conversation carried
+     *  (`parts`), or a bot's task in a Worker conversation (no `parts`). */
+    bot: remoteBotTranscriptSchema.optional(),
   }),
   z.strictObject({
     ...transcriptItemBaseSchema,
@@ -918,6 +969,10 @@ export const REMOTE_METHOD_RESULTS = {
   'file.list': z.strictObject({ references: z.array(z.string().max(4096)).max(200), has_more: z.boolean() }),
   'git.read': z.strictObject({ result_json: z.string().max(192 * 1024) }),
   'proxy.logo': proxyLogoResultSchema,
+  'push.configure': z.strictObject({ enabled: z.boolean() }),
+  'bots.list': botsListResultSchema,
+  'bots.read': botsReadResultSchema,
+  'bots.answer': botsAnswerResultSchema,
 } as const;
 
 export function parseRemoteMethodParams(method: RemoteMethod, params: unknown): unknown {
@@ -1173,6 +1228,7 @@ export const remoteErrorMessageSchema = z.strictObject({
 
 export const remoteControlMessageSchema = z.discriminatedUnion('type', [
   directoryChangedSchema,
+  botsChangedSchema,
   executionChangedSchema,
   helloSchema,
   helloOkSchema,
@@ -1233,6 +1289,7 @@ export const CONTENT_INNER_MESSAGE_TYPES = ['attachment.chunk'] as const;
 
 export const CONTROL_INNER_MESSAGE_TYPES = [
   'directory.changed',
+  'bots.changed',
   'execution.changed',
   'hello',
   'hello.ok',

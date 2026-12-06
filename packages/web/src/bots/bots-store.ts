@@ -231,6 +231,21 @@ export function useBotDetail(botId: string | null | undefined): BotDetail | null
   return botId ? snapshot.details[botId] ?? null : null;
 }
 
+/** Several bots' details, kept fresh while the caller is mounted (the
+ *  Messages list reads the bots whose Workers wait for a reply). */
+export function useBotDetails(botIds: readonly string[]): Record<string, BotDetail> {
+  const details = useSyncExternalStore(subscribe, () => state.details, () => state.details);
+  const key = botIds.join('\u0000');
+  useEffect(() => {
+    if (!key) return;
+    const ids = key.split('\u0000');
+    const stops = ids.map(id => watch(watched, id));
+    for (const id of ids) void refreshBot(id);
+    return () => { for (const stop of stops) stop(); };
+  }, [key]);
+  return details;
+}
+
 function watch(counts: Map<string, number>, key: string): () => void {
   counts.set(key, (counts.get(key) ?? 0) + 1);
   return () => {

@@ -797,6 +797,18 @@ export class PaStore {
     const row = this.db.prepare<[string], RawEvent>(events + ' WHERE id=?').get(id);
     return row ? parseEvent(row) : null;
   }
+  /** The events one delivery carried into the bot's conversation, in the
+   *  order the delivery listed them. */
+  eventsForDelivery(botId: string, deliveryId: string): PaEvent[] {
+    return this.db
+      .prepare<[string, string], RawEvent>(events + ' WHERE bot_id=? AND delivery_id=? ORDER BY created_at,rowid')
+      .all(botId, deliveryId)
+      .map(parseEvent);
+  }
+  /** When the bot's newest event was recorded. */
+  latestEventAt(botId: string): number | null {
+    return this.db.prepare<[string], number | null>('SELECT max(created_at) FROM pa_events WHERE bot_id=?').pluck().get(botId) ?? null;
+  }
   enqueue(input: PaEventInput): PaEvent {
     return this.db.transaction(() => {
       const prior = this.findEvent(input.botId, input.source, input.key);

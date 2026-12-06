@@ -15,6 +15,9 @@ import {
   adminCreateEnrollmentRequestSchema,
   deviceChallengeRequestSchema,
   deviceLoginRequestSchema,
+  devicePushTokenDeleteRequestSchema,
+  devicePushTokenRequestSchema,
+  devicePushTokenResultSchema,
   generateCanonicalId,
   healthResultSchema,
   identityFingerprint,
@@ -24,6 +27,8 @@ import {
   hostEnrollmentClaimRequestSchema,
   hostControllerEnrollmentClaimRequestSchema,
   hostHeartbeatRequestSchema,
+  hostPushRequestSchema,
+  hostPushResultSchema,
   hostUpdateProfileRequestSchema,
   hostRevokeDeviceRequestSchema,
   parseClosed,
@@ -43,6 +48,8 @@ import {
   sessionRefreshRequestSchema,
   signBytes,
   wsTicketRequestSchema,
+  type HostPushRequest,
+  type HostPushStatus,
 } from '@gian/remote-protocol';
 
 import { type RemoteServerConfig } from './config.js';
@@ -65,6 +72,7 @@ import { loadAndVerifyManifest, type StaticManifest } from './static/manifest.js
 import { serveRuntimeConfig, serveStaticArtifact } from './static/serve.js';
 import { openRemoteDatabase, type RemoteDb } from './storage/db.js';
 import { RemoteRepositories, type DevicePairingRow } from './storage/repositories.js';
+import { apnsNoticePayload, createApnsSender } from './push/apns.js';
 import { installEnrollmentRoutes } from './enrollment-routes.js';
 import { installControllerEnrollmentRoutes } from './controller-enrollment-routes.js';
 
@@ -143,6 +151,8 @@ const AUTH_RATE_RULES = new Map<string, AuthRateRule>([
   ['/api/v1/sessions/refresh', REFRESH_IDENTITY],
   ['/api/v1/sessions/logout', REFRESH_IDENTITY],
   ['/api/v1/ws-tickets', BEARER_IDENTITY],
+  // POST registers the device's APNs token, DELETE removes it.
+  ['/api/v1/devices/push-token', BEARER_IDENTITY],
 ]);
 
 /** One address may front several identities: a desktop with several
@@ -152,9 +162,31 @@ const IDENTITY_ADDRESS_LIMIT_FACTOR = 6;
 /** A guarded path takes this many per-address limits from everyone together. */
 const GUARDED_GLOBAL_LIMIT_FACTOR = 10;
 const MAX_RATE_IDENTITY_CHARS = 64;
+/** Push notices one Host may send through /api/v1/host/push per minute. */
+const HOST_PUSH_LIMIT_PER_MINUTE = 120;
+/** APNs requests in flight for one /api/v1/host/push request. */
+const PUSH_SEND_CONCURRENCY = 5;
+/** How long APNs keeps trying to deliver a notice. */
+const PUSH_EXPIRY_MS = 24 * 60 * 60_000;
 
 function rateIdentityPart(value: unknown): string | undefined {
   return typeof value === 'string' && value && value.length <= MAX_RATE_IDENTITY_CHARS ? value : undefined;
+}
+
+/** Run each item through run, at most limit at a time; results keep the
+ *  items' order. */
+async function mapWithConcurrency<T, R>(items: readonly T[], limit: number, run: (item: T) => Promise<R>): Promise<R[]> {
+  const results: R[] = new Array<R>(items.length);
+  let next = 0;
+  const worker = async (): Promise<void> => {
+    while (next < items.length) {
+      const index = next;
+      next += 1;
+      results[index] = await run(items[index]!);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, () => worker()));
+  return results;
 }
 
 function jsonError(code: string) {
@@ -209,6 +241,11 @@ function authenticateRefreshCookie(input: {
 
 export async function createRemoteApp(config: RemoteServerConfig): Promise<RemoteAppHandle> {
   let shuttingDown = false;
+  // Push notices are off without the operator's APNs key. A key that cannot
+  // sign fails here, before anything opens.
+  const apnsSender = config.apns
+    ? config.apnsSender ?? createApnsSender(config.apns, config.now)
+    : undefined;
   const db = openRemoteDatabase(config.dataDir);
   const repos = new RemoteRepositories(db, config.now);
   const tokens = new TokenStore(config.now);
@@ -224,6 +261,7 @@ export async function createRemoteApp(config: RemoteServerConfig): Promise<Remot
     config.authRateLimitPerMinute * IDENTITY_ADDRESS_LIMIT_FACTOR);
   const guardedGlobalLimiter = new SlidingWindowLimiter(config.now,
     config.authRateLimitPerMinute * GUARDED_GLOBAL_LIMIT_FACTOR);
+  const pushLimiter = new SlidingWindowLimiter(config.now, HOST_PUSH_LIMIT_PER_MINUTE);
   const manifest = config.staticDir ? loadAndVerifyManifest(config.staticDir) : undefined;
   const services = {
     db, repos, tokens, accounts, presence, relay, identity, config, limiter, manifest,
@@ -508,6 +546,7 @@ export async function createRemoteApp(config: RemoteServerConfig): Promise<Remot
   const endPairingAccess = (hostId: string, pairing: DevicePairingRow): void => {
     relay.closeDevice(hostId, pairing.id);
     tokens.revokeDevice(pairing.id);
+    repos.deletePushToken(pairing.id);
     const remaining = repos.listPairingsForBrowser(pairing.browser_installation_id)
       .filter((row) => row.confirmed_at && !row.revoked_at);
     if (remaining.length === 0) {
@@ -821,6 +860,47 @@ export async function createRemoteApp(config: RemoteServerConfig): Promise<Remot
     });
   });
 
+  app.post('/api/v1/devices/push-token', async (context) => {
+    context.header('Cache-Control', 'no-store');
+    if (!originAllowed(config, context.req.header('origin'))) {
+      return context.json(jsonError('AUTH_REQUIRED'), 403);
+    }
+    const device = requireDevice(context);
+    if (!device) return context.json(jsonError('AUTH_REQUIRED'), 401);
+    const body = parseClosed(devicePushTokenRequestSchema, await context.req.json());
+    const pairing = repos.getPairing(device.deviceId!);
+    if (device.hostId !== body.host_id || !pairing || pairing.host_id !== body.host_id
+      || repos.isDeviceRouteClosed(pairing.id)) {
+      return context.json(jsonError('DEVICE_REVOKED'), 401);
+    }
+    if (config.apns?.topics && !config.apns.topics.includes(body.topic)) {
+      return context.json(jsonError('INVALID_FRAME'), 400);
+    }
+    repos.upsertPushToken({
+      deviceId: pairing.id,
+      hostId: pairing.host_id,
+      token: body.token.toLowerCase(),
+      environment: body.environment,
+      topic: body.topic,
+    });
+    return context.json(parseClosed(devicePushTokenResultSchema, { protocol: AUTH_PROTOCOL, ok: true }));
+  });
+
+  app.delete('/api/v1/devices/push-token', async (context) => {
+    context.header('Cache-Control', 'no-store');
+    if (!originAllowed(config, context.req.header('origin'))) {
+      return context.json(jsonError('AUTH_REQUIRED'), 403);
+    }
+    const device = requireDevice(context);
+    if (!device) return context.json(jsonError('AUTH_REQUIRED'), 401);
+    const body = parseClosed(devicePushTokenDeleteRequestSchema, await context.req.json());
+    if (device.hostId !== body.host_id) return context.json(jsonError('DEVICE_REVOKED'), 401);
+    // Removing a token is always allowed while the device can still sign in,
+    // even with its route closed.
+    repos.deletePushToken(device.deviceId!);
+    return context.json(parseClosed(devicePushTokenResultSchema, { protocol: AUTH_PROTOCOL, ok: true }));
+  });
+
   const signedRevokeNotice = (input: {
     hostId: string;
     deviceId: string;
@@ -1000,6 +1080,67 @@ export async function createRemoteApp(config: RemoteServerConfig): Promise<Remot
     parseClosed(hostHeartbeatRequestSchema, await context.req.json().catch(() => ({ protocol: AUTH_PROTOCOL })));
     const lease = presence.heartbeat(hostAuth.hostId);
     return context.json({ protocol: AUTH_PROTOCOL, lease_expires_at: lease });
+  });
+
+  /** A push goes only to an active, key-admitted pairing of the sending Host:
+   *  the checks a device route passes, and no self-revoke pending. */
+  const pushTargetAllowed = (hostId: string, deviceId: string): boolean => {
+    const pairing = repos.getPairing(deviceId);
+    if (!pairing || pairing.host_id !== hostId || !repos.keyAdmittedPairing(pairing)) return false;
+    if (repos.getController(pairing.browser_installation_id)?.revoked_at) return false;
+    return !repos.isDeviceRouteClosed(pairing.id);
+  };
+
+  const deliverPush = async (
+    hostId: string,
+    notice: HostPushRequest['notifications'][number],
+  ): Promise<HostPushStatus> => {
+    if (!apnsSender) return 'unavailable';
+    if (!pushTargetAllowed(hostId, notice.device_id)) return 'rejected';
+    const target = repos.getPushToken(notice.device_id);
+    if (!target || target.host_id !== hostId) return 'no_token';
+    const result = await apnsSender.send({
+      token: target.token,
+      environment: target.environment,
+      topic: target.topic,
+      collapseId: notice.collapse_id,
+      payload: apnsNoticePayload({
+        hostId,
+        deviceId: notice.device_id,
+        keyId: notice.key_id,
+        collapseId: notice.collapse_id,
+        ciphertext: notice.ciphertext,
+      }),
+      expiresAt: config.now() + PUSH_EXPIRY_MS,
+    }).catch(() => ({ status: 'failed' as const, reason: 'send_error' }));
+    // Only the token APNs refused goes: one registered meanwhile stays.
+    if (result.status === 'unregistered') repos.deletePushToken(notice.device_id, target.token);
+    if (result.status === 'rejected' || result.status === 'failed') {
+      config.logger.warn(`apns push ${result.status}: ${result.reason ?? 'unknown'}`);
+    }
+    return result.status;
+  };
+
+  app.post('/api/v1/host/push', async (context) => {
+    const hostAuth = requireHost(context);
+    if (!hostAuth) return context.json(jsonError('AUTH_REQUIRED'), 401);
+    const body = parseClosed(hostPushRequestSchema, await context.req.json());
+    // The cap counts notices, not requests.
+    const limitKey = hostAuth.hostId;
+    if (pushLimiter.remaining(limitKey) < body.notifications.length) {
+      context.header('Retry-After', String(pushLimiter.retryAfterSeconds(limitKey)));
+      return context.json(jsonError('RATE_LIMITED'), 429);
+    }
+    for (let index = 0; index < body.notifications.length; index += 1) pushLimiter.record(limitKey);
+    const statuses = await mapWithConcurrency(body.notifications, PUSH_SEND_CONCURRENCY,
+      (notice) => deliverPush(hostAuth.hostId, notice));
+    return context.json(parseClosed(hostPushResultSchema, {
+      protocol: AUTH_PROTOCOL,
+      results: body.notifications.map((notice, index) => ({
+        device_id: notice.device_id,
+        status: statuses[index] ?? 'failed',
+      })),
+    }));
   });
 
   app.post('/api/v1/host/ws-tickets', async (context) => {
@@ -1195,6 +1336,7 @@ export async function createRemoteApp(config: RemoteServerConfig): Promise<Remot
       accountLogin.close();
       closeEnrollment();
       accounts.close();
+      apnsSender?.close();
       for (const route of liveRoutes.values()) route.close();
       liveRoutes.clear();
       relay.restart();

@@ -11,6 +11,7 @@ import {
   type AccountLoginResult,
   hostConnectorChallengeResultSchema,
   hostEnrollmentClaimResultSchema,
+  hostPushResultSchema,
   controllerChallengeResultSchema,
   controllerEnrollmentClaimResultSchema,
   controllerLoginResultSchema,
@@ -18,6 +19,8 @@ import {
   parseClosed,
   RemoteProtocolError,
   type HostEnrollmentClaimResult,
+  type HostPushRequest,
+  type HostPushResult,
 } from '@gian/remote-protocol';
 import type { RemoteServerAuthClient } from './connector.js';
 import type { RemoteIdentityMaterial } from './identity.js';
@@ -210,6 +213,16 @@ export class HttpRemoteServerAuthClient implements RemoteServerAuthClient {
       throw new RemoteProtocolError('AUTH_REQUIRED', 'Host connector is not logged in');
     }
     await this.request('/api/v1/host/heartbeat', { protocol: AUTH_PROTOCOL }, this.accessToken);
+  }
+
+  /** Hand end-to-end encrypted notices (wire.push_v1) to the Server, which
+   *  delivers them through APNs without reading them. */
+  async push(notifications: HostPushRequest['notifications']): Promise<HostPushResult> {
+    if (!this.accessToken) {
+      throw new RemoteProtocolError('AUTH_REQUIRED', 'Host connector is not logged in');
+    }
+    const response = await this.request('/api/v1/host/push', { protocol: AUTH_PROTOCOL, notifications }, this.accessToken);
+    return parseClosed(hostPushResultSchema, response);
   }
 
   async hostWsTicket(): Promise<string> {

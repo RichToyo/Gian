@@ -29,6 +29,7 @@ import { makeWsHandlers } from './ws-handler.js';
 import { LaterReminders } from '../session/later.js';
 import { RemoteControllerHub } from '../remote/controller-hub.js';
 import { RemoteReadOnlyGit } from '../remote/read-only-git.js';
+import { onBotAsks } from '../remote/push.js';
 import { registerRemoteControllerRoutes } from '../remote/controller-routes.js';
 import { requireAuth, AUTH_REQUIRED } from '../auth/middleware.js';
 import { WorkbenchTerminalManager } from '../term/manager.js';
@@ -597,6 +598,19 @@ export function createApp(ctx: AppContext): AppHandle {
   const paConnectors = isLoopbackMcpHost(ctx.config.host)
     ? new PaConnectors(ctx.db, paStore, () => pa.wake()) : null;
   if (paConnectors) registerPaIngress(app, paConnectors);
+  const paActivity = new PaActivity({ db: ctx.db, store: paStore, engine: pa, sessions, schedules: scheduleService,
+    connectors: paConnectors, memory: botMemory });
+  // Paired Remote devices list and talk to bots (wire.bots_v1).
+  remote.attachBots({
+    enabled: assistantsEnabled,
+    store: paStore,
+    engine: pa,
+    activity: paActivity,
+    agents: () => (ctx.agentManager?.listAgents() ?? []).filter(agent => agent.enabled !== false)
+      .map(agent => ({ id: agent.id, name: agent.name, pluginId: agent.pluginId })),
+  });
+  // A bot's question to the owner reaches paired phones (wire.push_v1).
+  onBotAsks(paStore, askId => remote.botAsked(askId));
   const desktopOrigin = `http://${ctx.config.host}:${ctx.config.port}`;
   app.use('*', requireDesktopClient(
     process.env['GIAN_DESKTOP_TOKEN']?.trim() ?? '',
@@ -625,7 +639,10 @@ export function createApp(ctx: AppContext): AppHandle {
     broadcaster.broadcast({ type: 'translation:updated', session_id: '', preferences_changed: true });
     remote.notifyTranslationPreferencesChanged();
   };
-  registerSettingsRoutes(app, ctx.db, { onTranslationPreferencesChanged });
+  registerSettingsRoutes(app, ctx.db, {
+    onTranslationPreferencesChanged,
+    onAssistantsChanged: () => remote.notifyAssistantsChanged(),
+  });
   registerTranslationRoutes(app, ctx.db, translations, ctx.translationKeys, onTranslationPreferencesChanged);
   translations.subscribe(notification => {
     broadcaster.broadcast({
@@ -659,8 +676,7 @@ export function createApp(ctx: AppContext): AppHandle {
   registerInboxRoutes(app, inbox);
   registerPaRoutes(app, { store: paStore, engine: pa, sessions, broadcaster, connectors: paConnectors,
     conversations: botConversations, memory: botMemory, enabled: assistantsEnabled,
-    activity: new PaActivity({ db: ctx.db, store: paStore, engine: pa, sessions, schedules: scheduleService,
-      connectors: paConnectors, memory: botMemory }),
+    activity: paActivity,
     listAgents: () => (ctx.agentManager?.listAgents() ?? []).filter(a => a.enabled !== false)
       .map(({ id, name }) => ({ id, name })),
     workspaceExists: (id: string) => !!ctx.db.prepare('SELECT 1 FROM workspaces WHERE id = ?').get(id),

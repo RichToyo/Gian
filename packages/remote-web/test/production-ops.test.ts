@@ -12,7 +12,9 @@ import {
   splitSnapshotParts,
   type RemoteMethod,
   type RemoteStateSnapshot,
+  type RemoteTranscriptItem,
 } from '@gian/remote-protocol';
+import type { TranscriptItem } from '@gian/chat-ui';
 import { MemoryEncryptedHostCache, type EncryptedHostCache } from '../src/cache/encrypted-cache.js';
 import { serverIdentityFetch } from './server-identity-fetch.js';
 import { createProductionController } from '../src/controller/create.js';
@@ -21,7 +23,7 @@ import {
   READ_STALL_RECONNECT_MS,
   SNAPSHOT_ASSEMBLY_TIMEOUT_MS,
 } from '../src/controller/production.js';
-import { applyCanonicalEvent, applySnapshotToState, applyStatePatch } from '../src/controller/apply-control.js';
+import { applyCanonicalEvent, applyRemoteTranscriptItem, applySnapshotToState, applyStatePatch } from '../src/controller/apply-control.js';
 import { advanceCanonicalSequence, occupiesCanonicalSequence } from '../src/controller/event-sequence.js';
 import { viewerFromPreviewError } from '../src/controller/file-preview.js';
 import {
@@ -2746,7 +2748,7 @@ describe('Remote Web directory and attachments', () => {
     try {
       controller.actions.challengeLogin(hostId);
       await viWait(async () => controller.state.connection.kind === 'online');
-      expect(helloOptions).toEqual({ sessionDirectoryV1: true });
+      expect(helloOptions).toEqual({ sessionDirectoryV1: true, botsV1: true });
       expect(controller.state.directory?.supported).toBe(true);
       await answer(relays[0]!, 'state.refresh', sampleSnapshot(hostId, 'Office'));
       const first = entry(generateCanonicalId());
@@ -3056,6 +3058,163 @@ describe('Remote Web directory and attachments', () => {
     } finally { controller.close(); }
   });
 });
+
+describe('Remote Web bots (wire.bots_v1)', () => {
+  const botId = generateCanonicalId();
+  const botSession = generateCanonicalId();
+
+  function bot(partial: Record<string, unknown> = {}) {
+    return {
+      id: botId, name: 'Release bot', icon: 'rocket', color: 'teal',
+      agent: { id: generateCanonicalId(), name: 'Codex', proxy: 'codex' }, session_id: botSession, state: 'idle',
+      counts: { working: 0, needs_you: 0, watching: 0 }, unread: false, unseen_messages: 0, active_workers: 0,
+      last_activity_at: Date.now(), ...partial,
+    };
+  }
+
+  function detail(partial: Record<string, unknown> = {}) {
+    return { version: 1, bot: bot(), working: false, last_seen_at: null, pending: [], asks: [], tasks: [], workers: [], notes: [], ...partial };
+  }
+
+  async function connected(capabilities = ['wire.session_directory_v1', 'wire.bots_v1']) {
+    const relays: FakeRelay[] = [];
+    let hello: unknown;
+    const paired = await pairedController({ createRelay: (input: DeviceRelayClientOptions) => {
+      hello = (input as { hello?: unknown }).hello;
+      const relay = new FakeRelay(input);
+      relay.negotiatedCapabilities = capabilities;
+      relays.push(relay);
+      return relay;
+    } });
+    paired.controller.actions.challengeLogin(hostId);
+    await viWait(async () => paired.controller.state.connection.kind === 'online');
+    return { ...paired, relays, hello };
+  }
+
+  async function answer(relay: FakeRelay, method: string, data: unknown, nth = 0): Promise<{ params?: unknown; command_id?: string }> {
+    await viWait(async () => relay.sent.filter(message => message.method === method).length > nth);
+    const request = relay.sent.filter(message => message.method === method)[nth]!;
+    await relay.emit({ type: 'command.result', command_id: String(request.command_id), ok: true, data });
+    return request;
+  }
+
+  /** Answer every request of a method sent so far (an opened chat may read
+   *  a bot twice: once after bots.list, once on selection). */
+  const answered = new Set<string>();
+  async function answerAll(relay: FakeRelay, method: string, data: unknown): Promise<void> {
+    await viWait(async () => relay.sent.some(message => message.method === method && !answered.has(String(message.command_id))));
+    for (const request of relay.sent.filter(message => message.method === method && !answered.has(String(message.command_id)))) {
+      answered.add(String(request.command_id));
+      await relay.emit({ type: 'command.result', command_id: String(request.command_id), ok: true, data });
+    }
+  }
+
+  it('lists bots after the snapshot when the Host negotiated bots with the directory', async () => {
+    const { controller, relays, hello } = await connected();
+    try {
+      expect(hello).toEqual({ sessionDirectoryV1: true, botsV1: true });
+      expect(controller.state.bots?.supported).toBe(true);
+      await answer(relays[0]!, 'state.refresh', { ...sampleSnapshot(hostId, 'Office'), sessions: [{ ...remoteSession(botSession), name: 'Release bot' }] });
+      await answer(relays[0]!, 'bots.list', { version: 1, enabled: true, revision: 'g:1', bots: [bot({ state: 'working' })] });
+      await viWait(async () => controller.state.bots?.status === 'ready');
+      expect(controller.state.bots?.bots.map(item => item.name)).toEqual(['Release bot']);
+    } finally { controller.close(); }
+  });
+
+  it('never asks for bots when the Host did not negotiate them', async () => {
+    const { controller, relays } = await connected(['wire.session_directory_v1']);
+    try {
+      await answer(relays[0]!, 'state.refresh', sampleSnapshot(hostId, 'Office'));
+      await new Promise(resolve => setTimeout(resolve, 20));
+      expect(controller.state.bots?.supported).toBe(false);
+      expect(relays[0]!.sent.some(message => message.method === 'bots.list')).toBe(false);
+    } finally { controller.close(); }
+  });
+
+  it('coalesces bots.changed hints and re-reads the open bot chat', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const { controller, relays } = await connected();
+    try {
+      await answer(relays[0]!, 'state.refresh', { ...sampleSnapshot(hostId, 'Office'), sessions: [remoteSession(botSession)] });
+      await answer(relays[0]!, 'bots.list', { version: 1, enabled: true, revision: 'g:1', bots: [bot()] });
+      await viWait(async () => controller.state.bots?.status === 'ready');
+      controller.actions.selectSession(botSession);
+      await answerAll(relays[0]!, 'bots.read', detail());
+      for (let index = 0; index < 10; index += 1) {
+        await relays[0]!.emit({ type: 'bots.changed', version: 1, host_generation: generateCanonicalId(), revision: `g:${index + 2}` });
+      }
+      await vi.advanceTimersByTimeAsync(600);
+      await answer(relays[0]!, 'bots.list', { version: 1, enabled: true, revision: 'g:12', bots: [bot({ state: 'working' })] }, 1);
+      await answerAll(relays[0]!, 'bots.read', detail({ working: true }));
+      expect(relays[0]!.sent.filter(message => message.method === 'bots.list')).toHaveLength(2);
+      await viWait(async () => controller.state.bots?.details[botId]?.working === true);
+    } finally { controller.close(); vi.useRealTimers(); }
+  });
+
+  it('sends to a bot through session.send without queue or steer, and lists the message as Sent', async () => {
+    const { controller, relays } = await connected();
+    try {
+      await answer(relays[0]!, 'state.refresh', { ...sampleSnapshot(hostId, 'Office'),
+        sessions: [{ ...remoteSession(botSession), active_turn: { id: generateCanonicalId(), turn_number: 2 } }] });
+      await answer(relays[0]!, 'bots.list', { version: 1, enabled: true, revision: 'g:1', bots: [bot({ state: 'working' })] });
+      await viWait(async () => controller.state.bots?.status === 'ready');
+      controller.actions.selectSession(botSession);
+      await answerAll(relays[0]!, 'bots.read', detail({ working: true }));
+      controller.actions.setDraftText(botSession, 'Also update the changelog');
+      controller.actions.sendDraft(botSession);
+      expect(controller.state.drafts[botSession]?.text ?? '').toBe('');
+      expect(controller.state.bots?.sending[botId]?.map(item => item.state)).toEqual(['sending']);
+      const deliveryId = generateCanonicalId();
+      const sent = await answer(relays[0]!, 'session.send', { session: { ...remoteSession(botSession) }, delivery_state: 'queued', delivery_id: deliveryId });
+      expect(sent.params).toEqual({ session_id: botSession, text: 'Also update the changelog' });
+      await viWait(async () => (controller.state.bots?.sending[botId] ?? []).length === 0);
+      expect(controller.state.bots?.details[botId]?.pending.map(item => ({ id: item.id, state: item.state })))
+        .toEqual([{ id: deliveryId, state: 'sent' }]);
+    } finally { controller.close(); }
+  });
+
+  it('answers an open question with bots.answer', async () => {
+    const { controller, relays } = await connected();
+    try {
+      await answer(relays[0]!, 'state.refresh', { ...sampleSnapshot(hostId, 'Office'), sessions: [remoteSession(botSession)] });
+      await answer(relays[0]!, 'bots.list', { version: 1, enabled: true, revision: 'g:1', bots: [bot({ state: 'needs_you' })] });
+      await viWait(async () => controller.state.bots?.status === 'ready');
+      controller.actions.selectSession(botSession);
+      const askId = generateCanonicalId();
+      await answerAll(relays[0]!, 'bots.read', detail({ asks: [{ id: askId, question: 'Merge now?', options: ['Yes', 'No'],
+        task_title: null, session_id: null, created_at: Date.now() }] }));
+      await viWait(async () => controller.state.bots?.details[botId]?.asks.length === 1);
+      controller.actions.answerBotAsk?.(botId, askId, 'Yes');
+      expect(controller.state.bots?.answering[askId]?.phase).toBe('pending');
+      const request = await answer(relays[0]!, 'bots.answer', { ask_id: askId, status: 'answered' });
+      expect(request.params).toEqual({ bot_id: botId, ask_id: askId, answer: 'Yes' });
+      await viWait(async () => controller.state.bots?.answering[askId] === undefined);
+      expect(controller.state.bots?.details[botId]?.asks).toEqual([]);
+    } finally { controller.close(); }
+  });
+
+  it('a bot delivery in a page reads as the owner\'s words and tagged lines', () => {
+    const items = [{
+      id: generateCanonicalId(), turn_id: generateCanonicalId(), turn: 2, ts: 10, kind: 'user' as const, text: 'Ship it',
+      bot: { bot_id: botId, parts: [
+        { type: 'owner' as const, id: generateCanonicalId(), text: 'Ship it' },
+        { type: 'note' as const, id: generateCanonicalId(), tag: 'worker' as const, text: 'Fix flaky test finished', session_id: botSession },
+        { type: 'task' as const, id: generateCanonicalId(), title: 'Release 0.7.1' },
+      ] },
+    }];
+    const state = applyTranscriptPageForTest(items);
+    expect(state.map(item => ({ kind: item.kind, text: 'text' in item ? item.text : '' }))).toEqual([
+      { kind: 'user', text: 'Ship it' },
+      { kind: 'status', text: 'Fix flaky test finished' },
+      { kind: 'status', text: 'Started work: Release 0.7.1' },
+    ]);
+    expect(state[1]).toMatchObject({ tag: 'Worker', targetSessionId: botSession });
+  });
+});
+
+function applyTranscriptPageForTest(items: RemoteTranscriptItem[]) {
+  return items.reduce<TranscriptItem[]>((current, item) => applyRemoteTranscriptItem(current, item, 'codex'), []);
+}
 
 class FakeRelay implements DeviceRelayLike {
   isOpen = false;

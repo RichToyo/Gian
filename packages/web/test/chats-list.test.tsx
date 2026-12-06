@@ -1,6 +1,7 @@
 // Messages list (Panel 1, 0.7.0; IM inbox, owner 2026-12-05): the All ·
 // Unread · Later · Needs you filters over two-line rows with the Agent,
-// state and age on every row; All in Pinned / Bots / Repos / Tasks.
+// state and age on every row; All lists Bots, then the chats by Repos or by
+// Tasks (owner 2026-12-06).
 import { describe, expect, it, vi, beforeEach } from 'vitest';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type { ReactNode } from 'react';
@@ -84,6 +85,7 @@ function list(sessions: Session[], extra: {
   tasks?: Task[];
   onSelect?: (id: string) => void;
   onSelectSubtask?: (taskId: string, sessionId: string) => void;
+  onPinSession?: (sessionId: string, pinned: boolean) => void;
   activeSessionId?: string | null;
   actions?: ChatRowActions | null;
 } = {}): ReactNode {
@@ -94,7 +96,7 @@ function list(sessions: Session[], extra: {
       sessions={sessions}
       tasks={extra.tasks ?? []}
       activeSessionId={extra.activeSessionId ?? null}
-      onPinSession={vi.fn()}
+      onPinSession={extra.onPinSession ?? vi.fn()}
       onArchiveSession={vi.fn()}
       onSelect={extra.onSelect ?? vi.fn()}
       {...(extra.onSelectSubtask ? { onSelectSubtask: extra.onSelectSubtask } : {})}
@@ -116,15 +118,15 @@ function renderList(sessions: Session[], extra: Parameters<typeof list>[1] = {})
   return { ...view, update: (next: Session[], more: Parameters<typeof list>[1] = extra) => view.rerender(list(next, more)) };
 }
 
-/** The section headers and row test ids of the list, top to bottom
- *  (folded children are not listed). */
+/** The section headers, the Repos | Tasks switch and the row test ids of
+ *  the list, top to bottom (folded children are not listed). */
 function rowOrder(): string[] {
   return [...screen.getByTestId('messages-list').querySelectorAll(
-    '[data-testid^="messages-section-"], [data-testid^="session-row-"], [data-testid^="task-row-"], [data-testid^="repo-row-"]',
+    '[data-testid^="messages-section-"], [data-testid="messages-views"], [data-testid^="session-row-"], [data-testid^="task-row-"], [data-testid^="repo-row-"]',
   )].map(node => node.getAttribute('data-testid')!);
 }
 
-/** Unfold these bots, repos and Tasks before the list renders. */
+/** Unfold these repos and Tasks (and `group:done`) before the list renders. */
 function unfold(...keys: string[]) {
   localStorage.setItem('gian.messages.open', JSON.stringify(keys));
 }
@@ -188,8 +190,8 @@ describe('Messages list', () => {
     expect(screen.getByTestId('messages-empty')).toHaveTextContent('Nothing set aside');
   });
 
-  it('lists All in sections: Pinned, then Repos by their newest chat, each repo folded with its chats newest first', () => {
-    renderList([
+  it('lists All: the Repos | Tasks switch, Repos first, leading with pinned chats, then repos by their newest chat, each folded', () => {
+    const view = renderList([
       session({ id: 'old', name: 'Old', updated_at: '2026-12-01T08:00:00.000Z' }),
       session({ id: 'newest', name: 'Newest', updated_at: '2026-12-03T08:00:00.000Z' }),
       session({ id: 'pinned-old', name: 'Pinned long ago', updated_at: '2026-11-01T08:00:00.000Z', pinned_at: '2026-11-02T08:00:00.000Z' }),
@@ -199,19 +201,19 @@ describe('Messages list', () => {
       session({ id: 'gone', name: 'Archived', archived: 1, updated_at: '2026-12-04T08:00:00.000Z' }),
     ]);
     expect(rowOrder()).toEqual([
-      'messages-section-pinned',
+      'messages-views',
       'session-row-pinned-new',
       'session-row-pinned-old',
-      'messages-section-repos',
       'repo-row-ws-1',
       'repo-row-ws-2',
       'session-row-no-repo',
     ]);
-    // No Bots or Tasks section while there is none.
+    // No Bots section while there is none, and no Pinned section at all.
     expect(screen.queryByTestId('messages-section-bots')).toBeNull();
-    expect(screen.queryByTestId('messages-section-tasks')).toBeNull();
-    expect(screen.getByTestId('messages-section-pinned')).toHaveTextContent('Pinned');
-    expect(screen.getByTestId('messages-section-repos')).toHaveTextContent('Repos');
+    expect(screen.queryByTestId('messages-section-pinned')).toBeNull();
+    const views = screen.getByTestId('messages-views');
+    expect(within(views).getAllByRole('tab').map(tab => tab.textContent)).toEqual(['Repos', 'Tasks']);
+    expect(screen.getByTestId('messages-view-repos')).toHaveAttribute('aria-selected', 'true');
     // A pinned row says so after its title.
     expect(screen.getByTestId('session-pinned-pinned-new')).toBeInTheDocument();
     const repo = screen.getByTestId('repo-row-ws-1');
@@ -220,15 +222,39 @@ describe('Messages list', () => {
     expect(repo).toHaveAttribute('aria-expanded', 'false');
     fireEvent.click(repo);
     expect(repo).toHaveAttribute('aria-expanded', 'true');
-    expect(rowOrder().slice(4, 7)).toEqual(['repo-row-ws-1', 'session-row-newest', 'session-row-old']);
+    expect(rowOrder().slice(3, 6)).toEqual(['repo-row-ws-1', 'session-row-newest', 'session-row-old']);
     expect(screen.getByTestId('session-row-newest')).toHaveClass('child');
+    // Nothing drags in the Repos view: there is no Task row to drop on.
+    expect(screen.getByTestId('session-row-newest')).not.toHaveAttribute('draggable');
     // A pinned chat is not repeated under its repo; the fold is kept on this device.
     expect(screen.getAllByTestId('session-row-pinned-new')).toHaveLength(1);
     expect(JSON.parse(localStorage.getItem('gian.messages.open') ?? '[]')).toContain('repo:ws-1');
-    // A section folds away and stays folded.
-    fireEvent.click(screen.getByTestId('messages-section-pinned'));
-    expect(screen.queryByTestId('session-row-pinned-new')).toBeNull();
-    expect(JSON.parse(localStorage.getItem('gian.messages.sections.collapsed') ?? '[]')).toEqual(['pinned']);
+
+    // The same chats by Task: none is in one. The choice is kept.
+    fireEvent.click(screen.getByTestId('messages-view-tasks'));
+    expect(localStorage.getItem('gian.messages.view')).toBe('tasks');
+    expect(screen.getByTestId('messages-view-tasks')).toHaveAttribute('aria-selected', 'true');
+    expect(rowOrder()).toEqual([
+      'messages-views',
+      'session-row-pinned-new',
+      'session-row-pinned-old',
+      'messages-section-notask',
+      'session-row-no-repo',
+      'session-row-newest',
+      'session-row-middle',
+      'session-row-old',
+    ]);
+    expect(screen.getByTestId('messages-section-notask')).toHaveTextContent('No task');
+    // Here it says where it lives.
+    expect(screen.getByTestId('session-sub-newest')).toHaveTextContent('Codex · Gian-Dev');
+    // A group folds away and stays folded; pinned rows stay.
+    fireEvent.click(screen.getByTestId('messages-section-notask'));
+    expect(screen.queryByTestId('session-row-newest')).toBeNull();
+    expect(screen.getByTestId('session-row-pinned-new')).toBeInTheDocument();
+    expect(JSON.parse(localStorage.getItem('gian.messages.sections.collapsed') ?? '[]')).toEqual(['notask']);
+    view.unmount();
+    renderList([session({ id: 'one', name: 'One' })]);
+    expect(screen.getByTestId('messages-view-tasks')).toHaveAttribute('aria-selected', 'true');
   });
 
   it("shows a repo's most pressing state, an unread dot and its latest activity, never Idle", () => {
@@ -272,7 +298,7 @@ describe('Messages list', () => {
     expect(screen.getByTestId('session-row-c-7')).toBeInTheDocument();
   });
 
-  it('lists one row per bot, by its newest activity, opening its one conversation', async () => {
+  it('lists one row per bot above the switch, opening its one conversation', async () => {
     installPa([{ id: 'bot-1', name: 'Release bot', sessionId: 'bot-chat', taskId: 'bot-task' }]);
     const onSelect = vi.fn();
     renderList([
@@ -282,8 +308,8 @@ describe('Messages list', () => {
     ], { onSelect });
     const bot = await screen.findByTestId('bot-row-bot-1');
     const row = within(bot).getByTestId('session-row-bot-chat');
-    expect(rowOrder()).toEqual(['messages-section-bots', 'session-row-bot-chat', 'messages-section-repos', 'repo-row-ws-1']);
-    expect(screen.getByTestId('session-sub-bot-chat')).toHaveTextContent('Claude Code');
+    expect(rowOrder()).toEqual(['messages-section-bots', 'session-row-bot-chat', 'messages-views', 'repo-row-ws-1']);
+    expect(screen.getByTestId('session-sub-bot-chat')).toHaveTextContent(/^Claude Code$/);
     // Idle shows nothing (owner 2026-12-05): only Running, Needs you, Failed, Done.
     expect(screen.queryByTestId('session-state-bot-chat')).toBeNull();
     expect(screen.getAllByTestId('session-row-bot-chat')).toHaveLength(1);
@@ -291,31 +317,85 @@ describe('Messages list', () => {
     expect(onSelect).toHaveBeenCalledWith('bot-chat');
   });
 
-  it("folds a bot's Workers under it; the Worker count opens them and their activity moves the bot", async () => {
-    installPa([{ id: 'bot-1', name: 'Release bot', sessionId: 'bot-chat', taskId: 'bot-task', activity: 'working' }]);
-    renderList([
-      session({ id: 'bot-chat', name: 'Release bot', task_id: 'bot-task', updated_at: '2026-12-01T08:00:00.000Z' }),
-      session({ id: 'w-1', name: 'Fix the flaky test', agent_name: 'Kimi Code', status: 'running', task_id: 'bot-task', updated_at: '2026-12-05T08:00:00.000Z' }),
-      session({ id: 'w-2', name: 'Spawned by the bot', created_by_session_id: 'bot-chat', updated_at: '2026-12-01T09:00:00.000Z' }),
-      session({ id: 'plain', name: 'Plain chat', updated_at: '2026-12-03T08:00:00.000Z' }),
+  it('pins a bot from its row menu; pinned bots lead Bots, latest pin first, then by activity', async () => {
+    installPa([
+      { id: 'bot-1', name: 'Busy bot', sessionId: 'busy-chat' },
+      { id: 'bot-2', name: 'Pinned first', sessionId: 'pin-old-chat' },
+      { id: 'bot-3', name: 'Pinned last', sessionId: 'pin-new-chat' },
+      { id: 'bot-4', name: 'Quiet bot', sessionId: 'quiet-chat' },
     ]);
-    await screen.findByTestId('bot-row-bot-1');
-    expect(screen.getByTestId('session-sub-bot-chat')).toHaveTextContent('Claude Code · 2 Workers');
-    expect(screen.getByTestId('session-state-bot-chat')).toHaveTextContent('Running');
-    // Folded: one row for the bot in Bots; its Workers are not a repo's.
-    expect(screen.queryByTestId('session-row-w-1')).toBeNull();
-    expect(rowOrder()).toEqual(['messages-section-bots', 'session-row-bot-chat', 'messages-section-repos', 'repo-row-ws-1']);
-    expect(screen.getByTestId('repo-sub-ws-1')).toHaveTextContent('Repo · 1 chat');
-    fireEvent.click(screen.getByTestId('bot-workers-toggle-bot-1'));
-    expect(screen.getByTestId('session-row-w-1')).toHaveClass('child');
-    expect(screen.getByTestId('session-row-w-2')).toHaveClass('child');
-    expect(screen.getByTestId('session-sub-w-1')).toHaveTextContent('Worker · Kimi Code · Gian-Dev');
-    expect(screen.getAllByTestId('session-row-w-1')).toHaveLength(1);
-    fireEvent.click(screen.getByTestId('bot-workers-toggle-bot-1'));
-    expect(screen.queryByTestId('session-row-w-1')).toBeNull();
+    const onPinSession = vi.fn();
+    renderList([
+      session({ id: 'busy-chat', name: 'Busy bot', updated_at: '2026-12-05T08:00:00.000Z' }),
+      session({ id: 'pin-old-chat', name: 'Pinned first', updated_at: '2026-11-01T08:00:00.000Z', pinned_at: '2026-11-10T08:00:00.000Z' }),
+      session({ id: 'pin-new-chat', name: 'Pinned last', updated_at: '2026-10-01T08:00:00.000Z', pinned_at: '2026-11-20T08:00:00.000Z' }),
+      session({ id: 'quiet-chat', name: 'Quiet bot', updated_at: '2026-12-01T08:00:00.000Z' }),
+    ], { onPinSession });
+    await screen.findByTestId('bot-row-bot-4');
+    expect(rowOrder()).toEqual([
+      'messages-section-bots',
+      'session-row-pin-new-chat',
+      'session-row-pin-old-chat',
+      'session-row-busy-chat',
+      'session-row-quiet-chat',
+    ]);
+    expect(screen.getByTestId('session-pinned-pin-new-chat')).toBeInTheDocument();
+    fireEvent.contextMenu(screen.getByTestId('session-row-quiet-chat'));
+    fireEvent.click(await screen.findByTestId('ctx-pin'));
+    expect(onPinSession).toHaveBeenCalledWith('quiet-chat', true);
+    fireEvent.contextMenu(screen.getByTestId('session-row-pin-new-chat'));
+    fireEvent.click(await screen.findByTestId('ctx-unpin'));
+    expect(onPinSession).toHaveBeenCalledWith('pin-new-chat', false);
+    // The section folds away and stays folded.
+    fireEvent.click(screen.getByTestId('messages-section-bots'));
+    expect(screen.queryByTestId('session-row-busy-chat')).toBeNull();
+    expect(JSON.parse(localStorage.getItem('gian.messages.sections.collapsed') ?? '[]')).toEqual(['bots']);
   });
 
-  it("folds a bot's pre-0.7 job chats under it as earlier chats", async () => {
+  it("lists a bot's Workers with the other chats: under their repo, and under the bot's Task, never its conversation", async () => {
+    installPa([{ id: 'bot-1', name: 'Release bot', sessionId: 'bot-chat', taskId: 'bot-task', activity: 'working' }]);
+    const onSelectSubtask = vi.fn();
+    const view = renderList([
+      session({ id: 'bot-chat', name: 'Release bot', type: 'subtask', task_id: 'bot-task', updated_at: '2026-12-01T08:00:00.000Z' }),
+      session({ id: 'w-1', name: 'Fix the flaky test', agent_name: 'Kimi Code', type: 'subtask', status: 'running', task_id: 'bot-task', updated_at: '2026-12-05T08:00:00.000Z' }),
+      session({ id: 'w-2', name: 'Spawned by the bot', created_by_session_id: 'bot-chat', updated_at: '2026-12-01T09:00:00.000Z' }),
+      session({ id: 'plain', name: 'Plain chat', updated_at: '2026-12-03T08:00:00.000Z' }),
+    ], { tasks: [task({ id: 'bot-task', name: 'Release bot' })], onSelectSubtask });
+    await screen.findByTestId('bot-row-bot-1');
+    // Nothing under the bot: no Worker count to open.
+    expect(screen.getByTestId('session-sub-bot-chat')).toHaveTextContent(/^Claude Code$/);
+    expect(screen.queryByTestId('bot-workers-toggle-bot-1')).toBeNull();
+    expect(screen.getByTestId('session-state-bot-chat')).toHaveTextContent('Running');
+    expect(rowOrder()).toEqual(['messages-section-bots', 'session-row-bot-chat', 'messages-views', 'repo-row-ws-1']);
+    expect(screen.getByTestId('repo-sub-ws-1')).toHaveTextContent('Repo · 3 chats');
+    fireEvent.click(screen.getByTestId('repo-row-ws-1'));
+    expect(rowOrder().slice(4)).toEqual(['session-row-w-1', 'session-row-plain', 'session-row-w-2']);
+    // Under its repo a Worker names its bot.
+    expect(screen.getByTestId('session-sub-w-1')).toHaveTextContent(/^Kimi Code · Release bot$/);
+    expect(screen.getByTestId('session-sub-plain')).toHaveTextContent(/^Codex$/);
+    fireEvent.click(screen.getByTestId('session-row-w-1'));
+    expect(onSelectSubtask).toHaveBeenCalledWith('bot-task', 'w-1');
+
+    // By Task: the bot's Task holds its Workers, not its conversation.
+    fireEvent.click(screen.getByTestId('messages-view-tasks'));
+    expect(rowOrder()).toEqual([
+      'messages-section-bots', 'session-row-bot-chat', 'messages-views',
+      'task-row-bot-task', 'messages-section-notask', 'session-row-plain',
+    ]);
+    const botTask = screen.getByTestId('task-row-bot-task');
+    expect(botTask).toHaveTextContent('Task · 2 chats');
+    fireEvent.click(botTask);
+    expect(rowOrder().slice(4, 6)).toEqual(['session-row-w-1', 'session-row-w-2']);
+    expect(screen.getAllByTestId('session-row-bot-chat')).toHaveLength(1);
+    // A bot's Task with nothing but its conversation is left out.
+    view.update([
+      session({ id: 'bot-chat', name: 'Release bot', type: 'subtask', task_id: 'bot-task' }),
+      session({ id: 'plain', name: 'Plain chat' }),
+    ]);
+    expect(screen.queryByTestId('task-row-bot-task')).toBeNull();
+  });
+
+  it("lists a bot's pre-0.7 job chats under their repo and the bot's Task, not under the bot", async () => {
     installPa(
       [{ id: 'bot-1', name: 'Release bot', sessionId: 'bot-chat', taskId: 'bot-task', activity: 'idle' }],
       {},
@@ -328,19 +408,20 @@ describe('Messages list', () => {
       session({ id: 'bot-chat', name: 'Release bot', task_id: 'bot-task' }),
       session({ id: 'old-job-chat', name: 'Ship 0.6.17' }),
       session({ id: 'plain', name: 'Plain chat' }),
-    ]);
-    await waitFor(() => expect(screen.getByTestId('session-sub-bot-chat')).toHaveTextContent('Earlier chats'));
-    expect(screen.queryByTestId('session-row-old-job-chat')).toBeNull();
-    fireEvent.click(screen.getByTestId('bot-workers-toggle-bot-1'));
-    const history = screen.getByTestId('bot-history-bot-1');
-    expect(history).toHaveTextContent('Earlier chats');
-    expect(within(history).getByTestId('session-row-old-job-chat')).toHaveClass('child');
-    expect(screen.getByTestId('session-sub-old-job-chat')).toHaveTextContent('Earlier chat');
+    ], { tasks: [task({ id: 'bot-task', name: 'Release bot' })] });
+    await screen.findByTestId('bot-row-bot-1');
+    expect(screen.queryByTestId('bot-history-bot-1')).toBeNull();
+    expect(screen.getByTestId('repo-sub-ws-1')).toHaveTextContent('Repo · 2 chats');
+    fireEvent.click(screen.getByTestId('messages-view-tasks'));
+    await waitFor(() => expect(screen.getByTestId('task-row-bot-task')).toHaveTextContent('Task · 1 chat'));
+    fireEvent.click(screen.getByTestId('task-row-bot-task'));
+    expect(screen.getByTestId('session-row-old-job-chat')).toHaveClass('child');
     expect(screen.getAllByTestId('session-row-old-job-chat')).toHaveLength(1);
-    expect(screen.getByTestId('repo-sub-ws-1')).toHaveTextContent('Repo · 1 chat');
+    expect(rowOrder().slice(-2)).toEqual(['messages-section-notask', 'session-row-plain']);
   });
 
-  it("folds a Task's chats under its row in Tasks, newest first, and opens them as the task's", () => {
+  it("lists the Tasks view: open Tasks with their chats folded, newest first, then No task, then Done folded", () => {
+    localStorage.setItem('gian.messages.view', 'tasks');
     const onSelectSubtask = vi.fn();
     renderList([
       session({ id: 'in-task-old', name: 'Older task chat', type: 'subtask', task_id: 'task-1', updated_at: '2026-11-04T08:00:00.000Z', created_at: '2026-10-01T08:00:00.000Z' }),
@@ -348,9 +429,11 @@ describe('Messages list', () => {
       session({ id: 'free', name: 'Free chat', updated_at: '2026-12-03T08:00:00.000Z' }),
       session({ id: 'other', name: 'Other task chat', type: 'subtask', task_id: 'task-2', updated_at: '2026-12-05T08:00:00.000Z' }),
     ], { tasks: [task({ updated_at: '2026-11-01T08:00:00.000Z' }), task({ id: 'task-2', name: 'Docs', status: 'done' })], onSelectSubtask });
-    expect(rowOrder()).toEqual(['messages-section-repos', 'repo-row-ws-1', 'messages-section-tasks', 'task-row-task-2', 'task-row-task-1']);
-    // A finished Task is quieter.
-    expect(screen.getByTestId('task-row-task-2')).toHaveClass('task-closed');
+    expect(rowOrder()).toEqual(['messages-views', 'task-row-task-1', 'messages-section-notask', 'session-row-free', 'messages-section-done']);
+    // Done is folded at first and says how many it holds.
+    const done = screen.getByTestId('messages-section-done');
+    expect(done).toHaveTextContent('Done1');
+    expect(done).toHaveAttribute('aria-expanded', 'false');
     const header = screen.getByTestId('task-row-task-1');
     expect(header).toHaveTextContent('Task · 2 chats');
     expect(header).toHaveTextContent('Failed');
@@ -358,13 +441,90 @@ describe('Messages list', () => {
     fireEvent.click(header);
     expect(header).toHaveAttribute('aria-expanded', 'true');
     // Its chats by latest activity, not by when they were made.
-    expect(rowOrder().slice(5)).toEqual(['session-row-in-task', 'session-row-in-task-old']);
+    expect(rowOrder().slice(2, 4)).toEqual(['session-row-in-task', 'session-row-in-task-old']);
     expect(screen.getByTestId('session-row-in-task')).toHaveClass('child');
     expect(screen.getByTestId('session-row-in-task').textContent).toContain('Codex · Gian-Dev');
     fireEvent.click(screen.getByTestId('session-row-in-task'));
     expect(onSelectSubtask).toHaveBeenCalledWith('task-1', 'in-task');
-    // The fold is kept on this device.
+    // The folds are kept on this device.
     expect(JSON.parse(localStorage.getItem('gian.messages.open') ?? '[]')).toContain('task:task-1');
+    // A finished Task opens to its chats.
+    fireEvent.click(done);
+    expect(JSON.parse(localStorage.getItem('gian.messages.open') ?? '[]')).toContain('group:done');
+    const finished = screen.getByTestId('task-row-task-2');
+    expect(finished).toHaveClass('task-closed');
+    fireEvent.click(finished);
+    expect(screen.getByTestId('session-row-other')).toHaveClass('child');
+    // A finished Task's chat is left out of the Repos view.
+    fireEvent.click(screen.getByTestId('messages-view-repos'));
+    fireEvent.click(screen.getByTestId('repo-row-ws-1'));
+    expect(screen.queryByTestId('session-row-other')).toBeNull();
+    expect(screen.getByTestId('repo-sub-ws-1')).toHaveTextContent('Repo · 3 chats');
+  });
+
+  it('shows 5 finished Tasks, most recently updated first, then Show more', () => {
+    localStorage.setItem('gian.messages.view', 'tasks');
+    unfold('group:done');
+    renderList([session({ id: 'free', name: 'Free chat' })], {
+      tasks: Array.from({ length: 7 }, (_, index) => task({
+        id: `done-${index + 1}`,
+        name: `Done ${index + 1}`,
+        status: 'done',
+        updated_at: new Date(Date.UTC(2026, 11, 1) - index * 60_000).toISOString(),
+      })),
+    });
+    expect(rowOrder().filter(id => id.startsWith('task-row-'))).toEqual([
+      'task-row-done-1', 'task-row-done-2', 'task-row-done-3', 'task-row-done-4', 'task-row-done-5',
+    ]);
+    fireEvent.click(screen.getByTestId('messages-show-more-done'));
+    expect(screen.getByTestId('task-row-done-7')).toBeInTheDocument();
+  });
+
+  it('leads the Tasks view with pinned Tasks and chats, latest pin first; a pinned chat is not repeated and shows while its group is folded', async () => {
+    localStorage.setItem('gian.messages.view', 'tasks');
+    const onPinSession = vi.fn();
+    unfold('task:task-1');
+    const { transport } = renderList([
+      session({ id: 'in-task', name: 'Task chat', type: 'subtask', task_id: 'task-1', updated_at: '2026-12-04T08:00:00.000Z' }),
+      session({ id: 'pinned-in-task', name: 'Pinned task chat', type: 'subtask', task_id: 'task-1', pinned_at: '2026-11-03T08:00:00.000Z' }),
+      session({ id: 'pinned-done', name: 'Pinned in a finished Task', type: 'subtask', task_id: 'task-done', pinned_at: '2026-11-05T08:00:00.000Z' }),
+      session({ id: 'free', name: 'Free chat' }),
+    ], {
+      onPinSession,
+      tasks: [
+        task({ pinned_at: '2026-11-04T08:00:00.000Z' }),
+        task({ id: 'task-2', name: 'Docs' }),
+        task({ id: 'task-done', name: 'Shipped', status: 'done' }),
+      ],
+    });
+    expect(rowOrder()).toEqual([
+      'messages-views',
+      'session-row-pinned-done',
+      'task-row-task-1',
+      'session-row-in-task',
+      'session-row-pinned-in-task',
+      'task-row-task-2',
+      'messages-section-notask',
+      'session-row-free',
+      'messages-section-done',
+    ]);
+    // The pinned chat is not repeated under its Task.
+    expect(screen.getByTestId('task-row-task-1')).toHaveTextContent('Task · 1 chat');
+    expect(screen.getByTestId('task-pinned-task-1')).toBeInTheDocument();
+    expect(screen.queryByTestId('task-pinned-task-2')).toBeNull();
+    expect(screen.getByTestId('session-sub-pinned-done')).toHaveTextContent('Codex · Shipped');
+    // A Task pins and unpins from its menu.
+    fireEvent.click(screen.getByTestId('task-menu-task-2'));
+    fireEvent.click(screen.getByTestId('task-pin-task-2'));
+    expect(transport.sent).toContainEqual(expect.objectContaining({ type: 'task:update', task_id: 'task-2', pinned: true }));
+    fireEvent.click(screen.getByTestId('task-menu-task-1'));
+    expect(screen.getByTestId('task-pin-task-1')).toHaveTextContent('Unpin task');
+    fireEvent.click(screen.getByTestId('task-pin-task-1'));
+    expect(transport.sent).toContainEqual(expect.objectContaining({ type: 'task:update', task_id: 'task-1', pinned: false }));
+    // A Task's chat pins from its row menu.
+    fireEvent.contextMenu(screen.getByTestId('session-row-in-task'));
+    fireEvent.click(await screen.findByTestId('ctx-pin'));
+    expect(onPinSession).toHaveBeenCalledWith('in-task', true);
   });
 
   it('lists unread Done chats in Unread and keeps a just-read row until the filter changes', () => {
@@ -488,7 +648,7 @@ describe('Messages list', () => {
     await waitFor(() => expect(screen.getByTestId('session-state-scout-chat')).toHaveTextContent('Paused'));
   });
 
-  it('marks a Worker that finished by asking something as waiting for a reply', async () => {
+  it('marks a Worker that finished by asking something as waiting for a reply, under its repo and its Task', async () => {
     installPa(
       [{ id: 'bot-1', name: 'Lead', sessionId: 'bot-chat', taskId: 'bot-task', workersAwaitingReply: 1 }],
       {
@@ -498,11 +658,13 @@ describe('Messages list', () => {
         },
       },
     );
-    localStorage.setItem('gian.messages.open', JSON.stringify(['bot:bot-1']));
+    unfold('repo:ws-1', 'task:bot-task');
     renderList([
-      session({ id: 'bot-chat', name: 'Lead', task_id: 'bot-task' }),
-      session({ id: 'w-1', name: 'Fix', task_id: 'bot-task' }),
-    ]);
+      session({ id: 'bot-chat', name: 'Lead', type: 'subtask', task_id: 'bot-task' }),
+      session({ id: 'w-1', name: 'Fix', type: 'subtask', task_id: 'bot-task' }),
+    ], { tasks: [task({ id: 'bot-task', name: 'Lead' })] });
+    await waitFor(() => expect(screen.getByTestId('session-state-w-1')).toHaveTextContent('Waits for a reply'));
+    fireEvent.click(screen.getByTestId('messages-view-tasks'));
     await waitFor(() => expect(screen.getByTestId('session-state-w-1')).toHaveTextContent('Waits for a reply'));
   });
 
@@ -520,64 +682,50 @@ describe('Messages list', () => {
     pickFilter('unread');
     fireEvent.click(screen.getByTestId('messages-more'));
     fireEvent.click(await screen.findByTestId('ctx-new-task'));
-    // A new Task shows in All, so the form opens there.
+    // A new Task is a row of the Tasks view, so the form opens there.
     expect(screen.getByTestId('messages-filter-all')).toHaveAttribute('aria-selected', 'true');
+    expect(screen.getByTestId('messages-view-tasks')).toHaveAttribute('aria-selected', 'true');
     expect(screen.getByLabelText('Task name')).toBeInTheDocument();
     fireEvent.click(screen.getByTestId('messages-more'));
     fireEvent.click(await screen.findByTestId('ctx-new-bot'));
     expect(await screen.findByTestId('new-assistant-form')).toBeInTheDocument();
   });
 
-  it('takes a dragged task chat out of its task on the Repos header, even with no repo listed', () => {
+  it('takes a dragged task chat out of its task on the No task header, even while No task is empty', () => {
+    localStorage.setItem('gian.messages.view', 'tasks');
     unfold('task:task-1');
     const { transport } = renderList([
       session({ id: 'in-task', name: 'Task chat', type: 'subtask', task_id: 'task-1' }),
     ], { tasks: [task({})] });
-    expect(screen.queryByTestId('messages-section-repos')).toBeNull();
+    expect(screen.queryByTestId('messages-section-notask')).toBeNull();
     const dataTransfer = { effectAllowed: '', dropEffect: '', setData: () => {} };
     fireEvent.dragStart(screen.getByTestId('session-row-in-task'), { dataTransfer });
-    const header = screen.getByTestId('messages-section-repos');
+    const header = screen.getByTestId('messages-section-notask');
     expect(header).toHaveClass('dnd-assign-target');
     fireEvent.dragOver(header, { dataTransfer });
     fireEvent.drop(header, { dataTransfer });
     expect(transport.sent).toContainEqual(expect.objectContaining({ type: 'session:assign_task', session_id: 'in-task', task_id: null }));
-    expect(screen.queryByTestId('messages-section-repos')).toBeNull();
-    // No strip any more.
-    expect(screen.queryByTestId('messages-drop-out-of-task')).toBeNull();
+    expect(screen.queryByTestId('messages-section-notask')).toBeNull();
   });
 
-  it("takes a dragged task chat out of its task on its own repo's row only", () => {
-    unfold('task:task-1');
-    const { transport } = renderList([
-      session({ id: 'in-task', name: 'Task chat', type: 'subtask', task_id: 'task-1', workspace_id: 'ws-2' }),
-      session({ id: 'here', name: 'Plain here', workspace_id: 'ws-1' }),
-      session({ id: 'there', name: 'Plain there', workspace_id: 'ws-2' }),
-    ], { tasks: [task({})] });
-    const dataTransfer = { effectAllowed: '', dropEffect: '', setData: () => {} };
-    fireEvent.dragStart(screen.getByTestId('session-row-in-task'), { dataTransfer });
-    // It would land in pa-repo, so only pa-repo takes it.
-    expect(screen.getByTestId('repo-row-ws-1')).not.toHaveClass('dnd-assign-target');
-    const own = screen.getByTestId('repo-row-ws-2');
-    expect(own).toHaveClass('dnd-assign-target');
-    fireEvent.dragOver(own, { dataTransfer });
-    fireEvent.drop(own, { dataTransfer });
-    expect(transport.sent).toContainEqual(expect.objectContaining({ type: 'session:assign_task', session_id: 'in-task', task_id: null }));
-  });
-
-  it("files a repo's chat into a Task by dropping it on the Task's row", () => {
-    unfold('repo:ws-1');
+  it("files a chat into a Task by dropping it on the Task's row, a pinned one too", () => {
+    localStorage.setItem('gian.messages.view', 'tasks');
     const { transport } = renderList([
       session({ id: 'plain', name: 'Plain chat', type: 'coding' }),
+      session({ id: 'pinned', name: 'Pinned chat', type: 'coding', pinned_at: '2026-11-01T08:00:00.000Z' }),
     ], { tasks: [task({})] });
     const dataTransfer = { effectAllowed: '', dropEffect: '', setData: () => {} };
     fireEvent.dragStart(screen.getByTestId('session-row-plain'), { dataTransfer });
     // Not a drop target for a chat that is in no task.
-    expect(screen.getByTestId('messages-section-repos')).not.toHaveClass('dnd-assign-target');
+    expect(screen.getByTestId('messages-section-notask')).not.toHaveClass('dnd-assign-target');
     const target = screen.getByTestId('task-row-task-1');
     expect(target).toHaveClass('dnd-assign-target');
     fireEvent.dragOver(target, { dataTransfer });
     fireEvent.drop(target, { dataTransfer });
     expect(transport.sent).toContainEqual(expect.objectContaining({ type: 'session:assign_task', session_id: 'plain', task_id: 'task-1' }));
+    fireEvent.dragStart(screen.getByTestId('session-row-pinned'), { dataTransfer });
+    fireEvent.drop(screen.getByTestId('task-row-task-1'), { dataTransfer });
+    expect(transport.sent).toContainEqual(expect.objectContaining({ type: 'session:assign_task', session_id: 'pinned', task_id: 'task-1' }));
   });
 
   it('picks a reminder time in the future only', () => {

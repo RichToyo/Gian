@@ -1,5 +1,23 @@
 # Remote Protocol package
 
+## [1.7.0]
+
+- Add the opt-in negotiated `wire.push_v1` capability: `push.configure` for a
+  device's notice key and events, end-to-end encrypted notice schemas, the
+  device APNs token requests and the Host push request the Server relays
+  without reading. Limits: `PUSH_EVENTS`, `MAX_PUSH_BATCH`,
+  `MAX_PUSH_CIPHERTEXT_CHARS`, `MAX_PUSH_TITLE_CHARS`, `MAX_PUSH_BODY_CHARS`.
+- Add the opt-in negotiated `wire.bots_v1` capability (with
+  `wire.session_directory_v1`): `bots.list`, `bots.read`, `bots.answer`, the
+  live-only `bots.changed` hint and the `bot` field on user transcript items.
+- Add the opt-in negotiated `wire.interaction_detail_v1` capability for
+  desktop controllers: input `required`, `placeholder` and `description`,
+  action `values_optional` and `intent`, and boolean answers.
+- Add `MAX_RELAY_PLAINTEXT_BYTES`, the largest plaintext whose sealed relay
+  frame still fits `MAX_RELAY_FRAME_BYTES`.
+- Default hellos are unchanged, so existing clients and Remote Web negotiate
+  none of these unless they opt in.
+
 ## [1.6.0]
 
 - Add the opt-in negotiated `wire.execution_hints_v1` capability: content-free

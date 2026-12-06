@@ -47,7 +47,9 @@ def prepare(container, directory, tooling):
     required = ["GIAN_REMOTE_PUBLIC_ORIGIN", "GIAN_REMOTE_ADMIN_TOKEN"]
     if any(not values.get(key) for key in required):
         raise ValueError("Existing runtime configuration is incomplete")
-    env_keys = required + ["GIAN_REMOTE_ALLOWED_ORIGINS", "GIAN_REMOTE_TRUSTED_PROXY"]
+    env_keys = required + ["GIAN_REMOTE_ALLOWED_ORIGINS", "GIAN_REMOTE_TRUSTED_PROXY",
+                           "GIAN_REMOTE_APNS_KEY", "GIAN_REMOTE_APNS_KEY_FILE", "GIAN_REMOTE_APNS_KEY_ID",
+                           "GIAN_REMOTE_APNS_TEAM_ID", "GIAN_REMOTE_APNS_TOPICS"]
     runtime = ""
     for key in env_keys:
         if key not in values:

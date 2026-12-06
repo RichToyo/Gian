@@ -7,6 +7,9 @@
 import type { RemoteInteraction } from '@gian/remote-protocol';
 import type { FixtureScenario } from './controller/fixture.js';
 import {
+  SAMPLE_BOT_SESSION,
+  SAMPLE_WORKER_SESSION,
+  sampleBotsHostData,
   sampleHosts,
   sampleSessions,
   sampleTasks,
@@ -72,6 +75,34 @@ export const FIXTURE_SCENARIOS: Record<string, FixtureScenario> = {
       },
     },
     view: { kind: 'chat', sessionId: 's-2' },
+  },
+
+  /** Bots (wire.bots_v1): the Bots section above the conversations and the
+   *  Release bot's conversation as an IM chat (Sent, Working on it…, notes,
+   *  a question that needs you). */
+  bots: {
+    hostData: { 'host-home': sampleBotsHostData() },
+    view: { kind: 'chat', sessionId: SAMPLE_BOT_SESSION },
+  },
+
+  /** Narrow: the list with Bots on top. */
+  'bots-rail-mobile': {
+    hostData: { 'host-home': sampleBotsHostData() },
+    view: { kind: 'chat', sessionId: SAMPLE_BOT_SESSION },
+    mobilePage: 'rail',
+  },
+
+  /** Narrow: the bot's chat. */
+  'bots-chat-mobile': {
+    hostData: { 'host-home': sampleBotsHostData() },
+    view: { kind: 'chat', sessionId: SAMPLE_BOT_SESSION },
+    mobilePage: 'chat',
+  },
+
+  /** A Worker the bot started opens as an ordinary chat, from its bot. */
+  'bots-worker': {
+    hostData: { 'host-home': sampleBotsHostData() },
+    view: { kind: 'chat', sessionId: SAMPLE_WORKER_SESSION },
   },
 
   /** Idle session (no active turn), plain Send. */

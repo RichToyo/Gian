@@ -46,6 +46,13 @@ export const UNFILED_WORKSPACE_ID = '00000000-0000-4000-8000-000000000000';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
+/** Adds the wire.bots_v1 `bot` field to a user transcript item (RemoteBots.decorate). */
+export type RemoteBotDecorator = (
+  sessionId: string,
+  item: Extract<RemoteTranscriptItem, { kind: 'user' }>,
+  rawText: string,
+) => Extract<RemoteTranscriptItem, { kind: 'user' }>;
+
 /** Deterministic Remote DTO id for Host identifiers that are not already UUIDs. */
 export function remoteStableUuid(kind: string, raw: string): string {
   if (UUID_RE.test(raw)) return raw;
@@ -625,6 +632,8 @@ export class RemoteProjector {
     /** Negotiated wire.conversation_translation: attach sent translations on
      *  user items and the page's reading translations. */
     includeTranslations?: boolean;
+    /** Effective wire.bots_v1: what bot deliveries carried (RemoteBots.decorate). */
+    bot?: RemoteBotDecorator;
   } = {}): {
     session_id: string;
     cursor?: string;
@@ -637,6 +646,7 @@ export class RemoteProjector {
     const projectedItems = page.events.flatMap((event) => {
       const projected = this.projectTranscriptEvent(event, options.deviceId, {
         translation: options.includeTranslations === true,
+        ...(options.bot ? { bot: options.bot } : {}),
       });
       return projected ? [projected] : [];
     });
@@ -665,7 +675,7 @@ export class RemoteProjector {
    * vocabulary. Unknown and non-transcript display events are omitted instead
    * of being mislabeled as generic notices.
    */
-  projectTranscriptEvent(event: EventEnvelope, deviceId?: string, features?: { translation?: boolean }): RemoteTranscriptItem | null {
+  projectTranscriptEvent(event: EventEnvelope, deviceId?: string, features?: { translation?: boolean; bot?: RemoteBotDecorator }): RemoteTranscriptItem | null {
     const data = event.display?.data as unknown as Record<string, unknown> | undefined;
     const type = event.display?.type;
     const turn = Number.isSafeInteger(event.turn) && event.turn >= 0 ? event.turn : 0;
@@ -692,7 +702,7 @@ export class RemoteProjector {
         : this.deps.db.prepare(`SELECT d.id FROM turns t JOIN tool_deliveries d ON d.request_id = t.tool_request_id
           WHERE t.session_id = ? AND t.turn_number = ? LIMIT 1`).get(event.session_id, turn)) as { id: string } | undefined;
       const sentTranslation = features?.translation ? projectRemoteSentTranslation(event.data.translation) : null;
-      return {
+      const item: Extract<RemoteTranscriptItem, { kind: 'user' }> = {
         ...base('user'),
         kind: 'user',
         text: redactRemoteConversationText(stripGianRolePrefix(stripManagerSystemPrefix(event.data.text))).slice(0, 16_000),
@@ -700,6 +710,7 @@ export class RemoteProjector {
         ...(attachments.length > 0 ? { attachments } : {}),
         ...(sentTranslation ? { translation: sentTranslation } : {}),
       };
+      return features?.bot ? features.bot(event.session_id, item, event.data.text) : item;
     }
     if (!type || !data) return null;
 

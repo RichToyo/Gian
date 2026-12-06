@@ -7,6 +7,7 @@ export * from './ciphertext-pacer.js';
 export * from './constants.js';
 export * from './control.js';
 export * from './directory.js';
+export * from './bots.js';
 export * from './crypto.js';
 export * from './errors.js';
 export * from './redact.js';

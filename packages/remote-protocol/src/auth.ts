@@ -1,6 +1,6 @@
 import { z } from 'zod';
 
-import { AUTH_PROTOCOL } from './constants.js';
+import { AUTH_PROTOCOL, MAX_PUSH_BATCH, MAX_PUSH_CIPHERTEXT_CHARS } from './constants.js';
 import { canonicalJson } from './serialize.js';
 import { githubAccountIdSchema } from './account.js';
 import {
@@ -380,6 +380,48 @@ export const hostHeartbeatResultSchema = z.strictObject({
   lease_expires_at: unixMsSchema,
 });
 
+/** A device's APNs token for wire.push_v1 notices (device access token). */
+export const devicePushTokenRequestSchema = z.strictObject({
+  ...authRequestBase,
+  host_id: canonicalIdSchema,
+  token: z.string().regex(/^[0-9a-fA-F]{64,200}$/, 'Expected an APNs device token in hex.'),
+  environment: z.enum(['sandbox', 'production']),
+  /** The app's bundle id (the APNs topic). */
+  topic: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9.-]{0,154}$/, 'Expected a bundle id.'),
+});
+
+export const devicePushTokenDeleteRequestSchema = z.strictObject({
+  ...authRequestBase,
+  host_id: canonicalIdSchema,
+});
+
+export const devicePushTokenResultSchema = z.strictObject({
+  protocol: authProtocolSchema,
+  ok: z.literal(true),
+});
+
+/** End-to-end encrypted notices the Host asks the Server to deliver
+ *  (Host connector access token). The Server never reads them. */
+export const hostPushRequestSchema = z.strictObject({
+  ...authRequestBase,
+  notifications: z.array(z.strictObject({
+    device_id: canonicalIdSchema,
+    key_id: canonicalIdSchema,
+    collapse_id: z.string().min(1).max(64).regex(/^[A-Za-z0-9._:-]+$/),
+    ciphertext: base64UrlSchema.max(MAX_PUSH_CIPHERTEXT_CHARS),
+  })).min(1).max(MAX_PUSH_BATCH),
+});
+
+export const HOST_PUSH_STATUSES = ['sent', 'no_token', 'unregistered', 'rejected', 'failed', 'unavailable'] as const;
+
+export const hostPushResultSchema = z.strictObject({
+  protocol: authProtocolSchema,
+  results: z.array(z.strictObject({
+    device_id: canonicalIdSchema,
+    status: z.enum(HOST_PUSH_STATUSES),
+  })).max(MAX_PUSH_BATCH),
+});
+
 export type AdminCreateEnrollmentRequest = z.infer<typeof adminCreateEnrollmentRequestSchema>;
 export type AdminCreateEnrollmentResult = z.infer<typeof adminCreateEnrollmentResultSchema>;
 export type HostEnrollmentClaimRequest = z.infer<typeof hostEnrollmentClaimRequestSchema>;
@@ -422,6 +464,11 @@ export type HostsResult = z.infer<typeof hostsResultSchema>;
 export type HealthResult = z.infer<typeof healthResultSchema>;
 export type HostHeartbeatRequest = z.infer<typeof hostHeartbeatRequestSchema>;
 export type HostHeartbeatResult = z.infer<typeof hostHeartbeatResultSchema>;
+export type DevicePushTokenRequest = z.infer<typeof devicePushTokenRequestSchema>;
+export type DevicePushTokenDeleteRequest = z.infer<typeof devicePushTokenDeleteRequestSchema>;
+export type HostPushRequest = z.infer<typeof hostPushRequestSchema>;
+export type HostPushResult = z.infer<typeof hostPushResultSchema>;
+export type HostPushStatus = (typeof HOST_PUSH_STATUSES)[number];
 export type ServerIdentity = z.infer<typeof serverIdentitySchema>;
 export type ServerIdentityProofRequest = z.infer<typeof serverIdentityProofRequestSchema>;
 export type ServerIdentityProofResult = z.infer<typeof serverIdentityProofResultSchema>;

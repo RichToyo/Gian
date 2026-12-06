@@ -11,6 +11,17 @@ import {
 
 import { type Clock, systemClock } from './clock.js';
 import { type LogSink, createLogger } from './logging.js';
+import type { ApnsSender } from './push/apns.js';
+
+/** The operator's APNs provider key. Push notices stay off without it. */
+export interface RemoteApnsConfig {
+  keyId: string;
+  teamId: string;
+  /** The .p8 key (PKCS#8 PEM, P-256). */
+  privateKeyPem: string;
+  /** Bundle ids a device may register as its topic. Absent allows any. */
+  topics?: string[];
+}
 
 export interface RemoteServerConfig {
   dataDir: string;
@@ -36,6 +47,9 @@ export interface RemoteServerConfig {
   enrollmentGithubIds: string[];
   /** scrypt verifier for /enrollment. Absent means issuance is disabled. */
   enrollmentPasswordHash?: string;
+  apns?: RemoteApnsConfig;
+  /** Replaces the APNs client built from apns (tests). Used only with apns. */
+  apnsSender?: ApnsSender;
 }
 
 export function createConfig(overrides: Partial<RemoteServerConfig> & Pick<RemoteServerConfig, 'dataDir' | 'publicOrigin' | 'adminToken'>): RemoteServerConfig {
@@ -62,6 +76,8 @@ export function createConfig(overrides: Partial<RemoteServerConfig> & Pick<Remot
     githubFetch: overrides.githubFetch,
     enrollmentGithubIds: parseEnrollmentGithubIds((overrides.enrollmentGithubIds ?? []).join(',')),
     enrollmentPasswordHash: overrides.enrollmentPasswordHash,
+    apns: overrides.apns,
+    apnsSender: overrides.apnsSender,
   };
 }
 

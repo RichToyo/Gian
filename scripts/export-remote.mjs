@@ -95,7 +95,11 @@ export function exportRemote({ source = root, output, revision = 'HEAD', working
       }
     }
   }
-  const manifest = { schema: 1, product: release.product, sourceRepository: SOURCE_REPOSITORY, sourceCommit: commit, workingTree, sharedPackages: ['shared', 'chat-ui'], externalPackages: [protocol], sourceEntries, files: [...files].sort(([a], [b]) => a.localeCompare(b)).map(([path, file]) => ({ path, mode: file.mode, sha256: createHash('sha256').update(file.bytes).digest('hex') })) };
+  const policy = files.get('scripts/verify-source.mjs');
+  if (!policy) throw new Error('Missing Remote source verification policy');
+  // Gian-Remote owns its release notes and version; verify-source checks the
+  // code against this exported version and policy.
+  const manifest = { schema: 1, exportedReleaseVersion: release.version, releasePolicySha256: createHash('sha256').update(policy.bytes).digest('hex'), product: release.product, sourceRepository: SOURCE_REPOSITORY, sourceCommit: commit, workingTree, sharedPackages: ['shared', 'chat-ui'], externalPackages: [protocol], sourceEntries, files: [...files].sort(([a], [b]) => a.localeCompare(b)).map(([path, file]) => ({ path, mode: file.mode, sha256: createHash('sha256').update(file.bytes).digest('hex') })) };
   files.set('.gian-source.json', { bytes: Buffer.from(JSON.stringify(manifest, null, 2) + '\n'), mode: 0o644 });
   assertPublicEnglish([...files].map(([path, file]) => ({ path, bytes: file.bytes })), loadMediaReviews());
   mkdirSync(target, { recursive: true });

@@ -468,6 +468,8 @@ function parseSettingsPatch(value: unknown): EditableSettingsPatch {
 export function registerSettingsRoutes(app: Hono, db: Db, hooks?: {
   /** Called after a settings save that touched translation preferences. */
   onTranslationPreferencesChanged?: () => void;
+  /** Called after a settings save that touched the assistants switch. */
+  onAssistantsChanged?: () => void;
 }): void {
   app.get('/api/settings/terminal-options', c => c.json(terminalOptions()));
   app.get('/api/settings', c => c.json(loadConfig(db)));
@@ -486,6 +488,7 @@ export function registerSettingsRoutes(app: Hono, db: Db, hooks?: {
     }
     saveConfig(db, patch);
     if (patch.translation !== undefined) hooks?.onTranslationPreferencesChanged?.();
+    if (patch.assistants_enabled !== undefined) hooks?.onAssistantsChanged?.();
     return c.json(loadConfig(db));
   });
 }

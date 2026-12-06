@@ -28,6 +28,11 @@ export class SlidingWindowLimiter {
     this.#hits.set(key, next);
   }
 
+  /** Hits the key may still take in the current window. */
+  remaining(key: string): number {
+    return Math.max(0, this.limit - this.prune(key).length);
+  }
+
   retryAfterSeconds(key: string): number {
     const oldest = this.prune(key)[0];
     return oldest === undefined ? 1 : Math.max(1, Math.ceil((oldest + this.windowMs - this.now()) / 1_000));

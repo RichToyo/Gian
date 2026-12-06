@@ -1,17 +1,15 @@
 /**
  * The Messages list as an IM inbox (owner 2026-12-05). All lists every
- * conversation in sections — Pinned, Bots, Repos, Tasks — each by latest
- * activity; three filters list the same conversations flat:
+ * conversation: Bots, then the same chats grouped by repo or by Task
+ * (owner 2026-12-06); three filters list the same conversations flat:
  *
  * - Unread: Done conversations not yet read.
  * - Later: Done conversations the owner set aside (Host `later_at`).
  * - Needs you: conversations waiting on an approval or an answer
  *   (`pending`), plus a bot with an open question. Failed stays in All.
  *
- * In All a bot is one row with its Workers and earlier chats under it, a
- * repo one row with its plain chats under it, and a plain Task one row with
- * its chats under it. Everything here is pure so the sidebar, the
- * activity-bar badge and the tests share one reading.
+ * Everything here is pure so the sidebar, the activity-bar badge and the
+ * tests share one reading.
  */
 import type { Session, Task } from '@gian/shared';
 import type { BotView } from '../bots/bots-client.js';
@@ -109,27 +107,56 @@ export function byActivityDesc(a: Pick<Session, 'updated_at' | 'id'>, b: Pick<Se
 
 export type AllEntry =
   | { kind: 'chat'; key: string; session: Session; pinnedAt: string | null; activity: string }
+  | { kind: 'bot'; key: string; bot: BotView; chat: Session | undefined; pinnedAt: string | null; activity: string }
   | {
-      kind: 'bot';
+      kind: 'task';
       key: string;
-      bot: BotView;
-      chat: Session | undefined;
-      workers: Session[];
-      history: Session[];
+      task: Task;
+      /** Its chats in the Tasks view (a pinned one shows only among the
+       *  pinned rows). */
+      chats: Session[];
+      /** The bot whose Task this is (its Workers and earlier chats). */
+      bot: BotView | null;
       pinnedAt: string | null;
       activity: string;
     }
-  | { kind: 'task'; key: string; task: Task; chats: Session[]; pinnedAt: string | null; activity: string }
   | { kind: 'repo'; key: string; workspace: RepoRef; chats: Session[]; pinnedAt: null; activity: string };
 
 export interface RepoRef { id: string; name: string }
 
-/** All's sections, in this order (owner 2026-12-05). */
-export type AllSectionId = 'pinned' | 'bots' | 'repos' | 'tasks';
-export const ALL_SECTIONS: readonly AllSectionId[] = ['pinned', 'bots', 'repos', 'tasks'];
+type TaskEntry = Extract<AllEntry, { kind: 'task' }>;
 
-export interface AllSection {
-  id: AllSectionId;
+/** Under Bots, All shows the same chats one of two ways (owner 2026-12-06):
+ *  by repo or by Task. The choice is kept on this device; Repos first. */
+export type AllView = 'repos' | 'tasks';
+export const ALL_VIEWS: readonly AllView[] = ['repos', 'tasks'];
+export const MESSAGES_VIEW_KEY = 'gian.messages.view';
+
+export function loadMessagesView(): AllView {
+  try {
+    return globalThis.localStorage?.getItem(MESSAGES_VIEW_KEY) === 'tasks' ? 'tasks' : 'repos';
+  } catch {
+    return 'repos';
+  }
+}
+
+export function saveMessagesView(view: AllView): void {
+  try { globalThis.localStorage?.setItem(MESSAGES_VIEW_KEY, view); } catch { /* not essential */ }
+}
+
+/**
+ * The groups of All, top to bottom:
+ * - bots: one row per bot (its section, above the switch);
+ * - pinned: the pinned rows of the view (chats; in Tasks also Tasks);
+ * - repos: (Repos view) one row per repo, then chats with no listed repo;
+ * - open: (Tasks view) the open Tasks;
+ * - notask: (Tasks view) chats in no Task;
+ * - done: (Tasks view) the finished Tasks.
+ */
+export type AllGroupId = 'bots' | 'pinned' | 'repos' | 'open' | 'notask' | 'done';
+
+export interface AllGroup {
+  id: AllGroupId;
   entries: AllEntry[];
 }
 
@@ -139,21 +166,21 @@ export interface InboxInput {
   /** A bot's pre-0.7 job chats ({ botId, sessionId }). */
   botHistory?: ReadonlyArray<{ botId: string; sessionId: string }>;
   tasks?: readonly Task[];
-  /** The repos a plain chat can be filed under; a chat whose repo is not
-   *  here is listed on its own at the end of Repos. */
+  /** The repos a chat can be filed under; a chat whose repo is not here is
+   *  listed on its own at the end of the Repos view. */
   workspaces?: readonly RepoRef[];
 }
 
 export interface InboxModel {
-  /** All's sections with something in them: Pinned, Bots, Repos, Tasks. */
-  sections: AllSection[];
+  /** Bots: one row per bot, pinned ones first. */
+  bots: AllGroup;
+  /** The area under Bots, by view: each view's non-empty groups in order. */
+  views: Record<AllView, AllGroup[]>;
   /** The bot each bot-owned conversation belongs to (its own chat, its
    *  Workers, its earlier chats). */
   botOf: Map<string, BotView>;
-  /** The plain Task each task chat is listed under. */
+  /** The Task each chat is listed under in the Tasks view. */
   taskOf: Map<string, Task>;
-  /** The repo (workspace id) each plain chat is folded under. */
-  repoOf: Map<string, string>;
 }
 
 /** The internal root workspace: never a repo of its own in the list. */
@@ -175,18 +202,39 @@ function byEntryActivity(a: AllEntry, b: AllEntry): number {
   return b.activity.localeCompare(a.activity) || a.key.localeCompare(b.key);
 }
 
+function byPinDesc(a: AllEntry, b: AllEntry): number {
+  return (b.pinnedAt ?? '').localeCompare(a.pinnedAt ?? '') || a.key.localeCompare(b.key);
+}
+
+function chatEntry(session: Session): AllEntry {
+  return {
+    kind: 'chat',
+    key: `chat:${session.id}`,
+    session,
+    pinnedAt: session.pinned_at ?? null,
+    activity: session.updated_at,
+  };
+}
+
 /**
- * All, in sections (owner 2026-12-05): Pinned (only when something is
- * pinned; most recently pinned on top), then Bots, Repos and Tasks, each by
- * latest activity. A pinned row is not repeated in its own section.
+ * All (owner 2026-12-06): Bots, then one area that groups the same chats
+ * by repo or by Task.
  *
- * - Bots: one entry per bot, its Workers and earlier chats folded under it;
- *   it sorts by the newest activity in its conversation and Workers.
- * - Repos: one entry per repo holding its plain chats (not a bot's, not a
- *   Task's), sorted by its newest chat; chats with no known repo follow as
- *   plain rows.
- * - Tasks: one entry per plain Task with its chats folded under it, sorted
- *   by its newest chat; archived Tasks are left out.
+ * - Bots: one row per bot, nothing under it; pinned bots first (latest pin
+ *   on top), then by its conversation's latest activity.
+ * - Every other listed chat (not a bot's own conversation) is in both
+ *   views. A pinned one leads either view, most recently pinned first, and
+ *   is not repeated in its group.
+ * - Repos view: one entry per repo holding its chats — Task chats, bot
+ *   Workers and earlier chats included — then chats with no listed repo as
+ *   plain rows; chats of a finished Task are left out.
+ * - Tasks view: pinned Tasks and chats, then open Tasks, then chats in no
+ *   Task, then finished Tasks (most recently updated first). A bot's Task
+ *   is an ordinary Task holding its Workers and earlier chats, but never
+ *   its conversation; while it holds nothing it is left out. A chat whose
+ *   own Task is listed stays there; else a bot's Worker or earlier chat is
+ *   its bot's Task's. Archived Tasks are left out (their chats are in no
+ *   Task).
  */
 export function buildInbox({ sessions, bots = [], botHistory = [], tasks = [], workspaces = [] }: InboxInput): InboxModel {
   const listed = sessions.filter(isListed);
@@ -199,77 +247,75 @@ export function buildInbox({ sessions, bots = [], botHistory = [], tasks = [], w
     const history = botHistory
       .filter(entry => entry.botId === bot.id)
       .map(entry => byId.get(entry.sessionId))
-      .filter((session): session is Session => !!session && !botChatIds.has(session.id))
-      .sort(byActivityDesc);
-    const historyIds = new Set(history.map(session => session.id));
-    const workers = botWorkers(bot, listed).filter(worker => !historyIds.has(worker.id) && !botChatIds.has(worker.id));
+      .filter((session): session is Session => !!session && !botChatIds.has(session.id));
+    const workers = botWorkers(bot, listed).filter(worker => !botChatIds.has(worker.id));
     if (chat) botOf.set(chat.id, bot);
-    for (const session of [...workers, ...history]) botOf.set(session.id, bot);
-    const created = isoFromMs(bot.createdAt);
+    for (const session of [...workers, ...history]) if (!botOf.has(session.id)) botOf.set(session.id, bot);
     botEntries.push({
       kind: 'bot',
       key: `bot:${bot.id}`,
       bot,
       chat,
-      workers,
-      history,
       pinnedAt: chat?.pinned_at ?? null,
-      activity: latest([chat?.updated_at ?? '', ...workers.map(worker => worker.updated_at)], created),
+      activity: chat?.updated_at || isoFromMs(bot.createdAt),
     });
   }
-  const botTaskIds = new Set(bots.flatMap(bot => (bot.taskId ? [bot.taskId] : [])));
-  const plainTasks = tasks.filter(task => task.status !== 'archived' && !botTaskIds.has(task.id));
-  const taskById = new Map(plainTasks.map(task => [task.id, task]));
+
+  const shownTasks = tasks.filter(task => task.status !== 'archived');
+  const taskById = new Map(shownTasks.map(task => [task.id, task]));
   const repoById = new Map(workspaces
     .filter(workspace => workspace.name !== ROOT_WORKSPACE_NAME)
     .map(workspace => [workspace.id, workspace]));
   const taskOf = new Map<string, Task>();
-  const repoOf = new Map<string, string>();
+  const membersByTask = new Map<string, Session[]>();
   const chatsByTask = new Map<string, Session[]>();
   const chatsByRepo = new Map<string, Session[]>();
-  const chatEntries: AllEntry[] = [];
+  const pinnedChats: AllEntry[] = [];
   const looseEntries: AllEntry[] = [];
+  const noTaskEntries: AllEntry[] = [];
+  const push = (map: Map<string, Session[]>, key: string, session: Session) => {
+    const list = map.get(key) ?? [];
+    list.push(session);
+    map.set(key, list);
+  };
   for (const session of listed) {
-    if (botOf.has(session.id)) continue;
-    const task = session.task_id ? taskById.get(session.task_id) : undefined;
+    if (botChatIds.has(session.id)) continue;
+    const bot = botOf.get(session.id);
+    const task = (session.task_id ? taskById.get(session.task_id) : undefined)
+      ?? (bot?.taskId ? taskById.get(bot.taskId) : undefined);
     if (task) {
       taskOf.set(session.id, task);
-      const list = chatsByTask.get(task.id) ?? [];
-      list.push(session);
-      chatsByTask.set(task.id, list);
+      push(membersByTask, task.id, session);
+    }
+    if (session.pinned_at) {
+      pinnedChats.push(chatEntry(session));
       continue;
     }
-    const entry: AllEntry = {
-      kind: 'chat',
-      key: `chat:${session.id}`,
-      session,
-      pinnedAt: session.pinned_at ?? null,
-      activity: session.updated_at,
-    };
-    if (entry.pinnedAt) {
-      chatEntries.push(entry);
-      continue;
-    }
+    // Tasks view.
+    if (task) push(chatsByTask, task.id, session);
+    else noTaskEntries.push(chatEntry(session));
+    // Repos view: a finished Task's chats stay in that Task.
+    if (task?.status === 'done') continue;
     const repo = session.workspace_id != null ? repoById.get(session.workspace_id) : undefined;
-    if (!repo) {
-      looseEntries.push(entry);
-      continue;
-    }
-    repoOf.set(session.id, repo.id);
-    const list = chatsByRepo.get(repo.id) ?? [];
-    list.push(session);
-    chatsByRepo.set(repo.id, list);
+    if (repo) push(chatsByRepo, repo.id, session);
+    else looseEntries.push(chatEntry(session));
   }
-  const taskEntries: AllEntry[] = plainTasks.map(task => {
-    const chats = (chatsByTask.get(task.id) ?? []).sort(byActivityDesc);
-    return {
+
+  const botByTask = new Map(bots.flatMap(bot => (bot.taskId ? [[bot.taskId, bot] as const] : [])));
+  const taskEntries: TaskEntry[] = shownTasks.flatMap(task => {
+    const members = membersByTask.get(task.id) ?? [];
+    const bot = botByTask.get(task.id) ?? null;
+    // A bot's Task with nothing but the bot's conversation says nothing.
+    if (bot && members.length === 0 && !task.pinned_at) return [];
+    return [{
       kind: 'task',
       key: `task:${task.id}`,
       task,
-      chats,
+      chats: (chatsByTask.get(task.id) ?? []).sort(byActivityDesc),
+      bot,
       pinnedAt: task.pinned_at ?? null,
-      activity: chats.length > 0 ? latest(chats.map(chat => chat.updated_at), '') : task.updated_at,
-    };
+      activity: members.length > 0 ? latest(members.map(chat => chat.updated_at), '') : task.updated_at,
+    }];
   });
   const repoEntries: AllEntry[] = [...chatsByRepo].map(([id, chats]) => {
     chats.sort(byActivityDesc);
@@ -282,37 +328,55 @@ export function buildInbox({ sessions, bots = [], botHistory = [], tasks = [], w
       activity: chats[0]!.updated_at,
     };
   });
-  const all = [...chatEntries, ...botEntries, ...taskEntries];
-  const pinned = all.filter(entry => entry.pinnedAt)
-    .sort((a, b) => b.pinnedAt!.localeCompare(a.pinnedAt!) || a.key.localeCompare(b.key));
-  const sections: AllSection[] = [
-    { id: 'pinned', entries: pinned },
-    { id: 'bots', entries: botEntries.filter(entry => !entry.pinnedAt).sort(byEntryActivity) },
-    { id: 'repos', entries: [...repoEntries.sort(byEntryActivity), ...looseEntries.sort(byEntryActivity)] },
-    { id: 'tasks', entries: taskEntries.filter(entry => !entry.pinnedAt).sort(byEntryActivity) },
-  ];
-  return { sections: sections.filter(section => section.entries.length > 0), botOf, taskOf, repoOf };
+
+  const pinnedBots = botEntries.filter(entry => entry.pinnedAt).sort(byPinDesc);
+  const restBots = botEntries.filter(entry => !entry.pinnedAt).sort(byEntryActivity);
+  const unpinnedTasks = taskEntries.filter(entry => !entry.pinnedAt);
+  const nonEmpty = (groups: AllGroup[]) => groups.filter(group => group.entries.length > 0);
+  return {
+    bots: { id: 'bots', entries: [...pinnedBots, ...restBots] },
+    views: {
+      repos: nonEmpty([
+        { id: 'pinned', entries: [...pinnedChats].sort(byPinDesc) },
+        { id: 'repos', entries: [...repoEntries.sort(byEntryActivity), ...looseEntries.sort(byEntryActivity)] },
+      ]),
+      tasks: nonEmpty([
+        { id: 'pinned', entries: [...pinnedChats, ...taskEntries.filter(entry => entry.pinnedAt)].sort(byPinDesc) },
+        { id: 'open', entries: unpinnedTasks.filter(entry => entry.task.status !== 'done').sort(byEntryActivity) },
+        { id: 'notask', entries: noTaskEntries.sort(byEntryActivity) },
+        {
+          id: 'done',
+          entries: unpinnedTasks.filter(entry => entry.task.status === 'done')
+            .sort((a, b) => b.task.updated_at.localeCompare(a.task.updated_at) || a.key.localeCompare(b.key)),
+        },
+      ]),
+    },
+    botOf,
+    taskOf,
+  };
 }
 
-/** Where a conversation's row sits in All: its section, the top-level entry
- *  that holds it (and that entry's index in the section), and the fold to
- *  open to show it (null when the row is the entry itself). */
+/** Where a conversation's row sits in All's current view: its group, the
+ *  top-level entry that holds it (and that entry's index in the group),
+ *  and the fold to open to show it (null when the row is the entry
+ *  itself). A bot's own conversation is in Bots. Null when the view does
+ *  not list it (a finished Task's chat in the Repos view). */
 export interface AllLocation {
-  section: AllSectionId;
+  group: AllGroupId;
   key: string;
   index: number;
   unfold: string | null;
 }
 
-export function locateInAll(model: InboxModel, sessionId: string): AllLocation | null {
-  const bot = model.botOf.get(sessionId);
-  const task = model.taskOf.get(sessionId);
-  const repo = model.repoOf.get(sessionId);
-  const key = bot ? `bot:${bot.id}` : task ? `task:${task.id}` : repo ? `repo:${repo}` : `chat:${sessionId}`;
-  const folded = (!!bot && bot.sessionId !== sessionId) || !!task || !!repo;
-  for (const section of model.sections) {
-    const index = section.entries.findIndex(entry => entry.key === key);
-    if (index >= 0) return { section: section.id, key, index, unfold: folded ? key : null };
+export function locateInAll(model: InboxModel, view: AllView, sessionId: string): AllLocation | null {
+  for (const group of [model.bots, ...model.views[view]]) {
+    for (const [index, entry] of group.entries.entries()) {
+      if (entry.kind === 'chat' && entry.session.id === sessionId) return { group: group.id, key: entry.key, index, unfold: null };
+      if (entry.kind === 'bot' && entry.chat?.id === sessionId) return { group: group.id, key: entry.key, index, unfold: null };
+      if ((entry.kind === 'repo' || entry.kind === 'task') && entry.chats.some(chat => chat.id === sessionId)) {
+        return { group: group.id, key: entry.key, index, unfold: entry.key };
+      }
+    }
   }
   return null;
 }

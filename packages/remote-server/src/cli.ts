@@ -46,6 +46,7 @@ export function loadRemoteServerEnv(env: NodeJS.ProcessEnv = process.env): {
       githubClientId: env.GIAN_REMOTE_GITHUB_CLIENT_ID?.trim() || undefined,
       enrollmentGithubIds: parseEnrollmentGithubIds(env.GIAN_REMOTE_ENROLLMENT_GITHUB_IDS),
       enrollmentPasswordHash: loadEnrollmentPasswordHash(env, resolve(dataDir)),
+      apns: loadApnsConfig(env),
       allowedOrigins,
       ...(staticDir ? { staticDir: resolve(staticDir) } : {}),
       trustedProxy: env.GIAN_REMOTE_TRUSTED_PROXY === '1',
@@ -138,6 +139,25 @@ export function loadEnrollmentPasswordHash(env: NodeJS.ProcessEnv, dataDir: stri
   if (!value) return undefined;
   if (!isEnrollmentPasswordHash(value)) throw new Error('enrollment password hash is not a supported scrypt verifier');
   return value;
+}
+
+/** Push notices need the APNs provider key (GIAN_REMOTE_APNS_KEY_FILE, the
+ *  .p8 path, or GIAN_REMOTE_APNS_KEY, its PEM text), its key id and the team
+ *  id. Without all three they stay off. GIAN_REMOTE_APNS_TOPICS optionally
+ *  limits the bundle ids a device may register. */
+export function loadApnsConfig(env: NodeJS.ProcessEnv): RemoteServerConfig['apns'] {
+  const keyFile = env.GIAN_REMOTE_APNS_KEY_FILE?.trim();
+  // An env file often carries the PEM's line breaks as literal \n.
+  const privateKeyPem = keyFile
+    ? readFileSync(resolve(keyFile), 'utf8').trim()
+    : env.GIAN_REMOTE_APNS_KEY?.replace(/\\n/g, '\n').trim();
+  const keyId = env.GIAN_REMOTE_APNS_KEY_ID?.trim();
+  const teamId = env.GIAN_REMOTE_APNS_TEAM_ID?.trim();
+  if (!privateKeyPem || !keyId || !teamId) return undefined;
+  const topics = env.GIAN_REMOTE_APNS_TOPICS
+    ? env.GIAN_REMOTE_APNS_TOPICS.split(',').map((item) => item.trim()).filter(Boolean)
+    : [];
+  return { keyId, teamId, privateKeyPem, ...(topics.length ? { topics } : {}) };
 }
 
 function parsePort(raw: string | undefined, fallback: number): number {

@@ -165,6 +165,9 @@ export class RemoteDeviceStore {
   revoke(id: string): RemoteDeviceRecord {
     const current = this.get(id);
     if (!current) throw new Error(`remote device not found: ${id}`);
+    // The record's push notice key and events (wire.push_v1) go with it;
+    // every revoke path (Settings, self-revoke, re-pair, Remote off) ends here.
+    this.db.prepare('DELETE FROM remote_device_push WHERE device_id = ?').run(id);
     if (current.revokedAt) return current;
     this.db.prepare(
       `UPDATE remote_devices
