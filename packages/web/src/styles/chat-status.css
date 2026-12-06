@@ -1,0 +1,256 @@
+/* Chat status, right of Panel 2's header (0.7.0 mockup): one pill of
+   segments that opens the Summary below it. */
+.chat-status {
+  /* The Summary anchors to the chat header (mockup: right under it, 8px
+     from the card's right edge), not to the pill. */
+  position: static;
+  flex: 0 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  max-width: min(460px, 60%);
+}
+.chat-status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  max-width: 100%;
+  height: 26px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--surface-2);
+  box-shadow: 0 0 0 1px var(--hairline);
+  color: var(--text-2);
+  font: 500 var(--fz-12)/1 var(--font-sans);
+  cursor: pointer;
+  transition: background 120ms var(--ease), color 120ms var(--ease);
+}
+.chat-status-pill:hover,
+.chat-status-pill[aria-expanded="true"] {
+  background: var(--surface-2);
+  color: var(--text);
+}
+.chat-status-pill:focus-visible { outline: 2px solid var(--accent-ring); outline-offset: 2px; }
+.chat-status-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.chat-status-dot {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: var(--text-3);
+}
+.chat-status-pill[data-tone="busy"] .chat-status-dot {
+  background: var(--accent);
+  animation: chat-status-pulse 1.6s ease-in-out infinite;
+}
+.chat-status-pill[data-tone="attention"] .chat-status-dot { background: var(--warn, oklch(0.72 0.16 70)); }
+@keyframes chat-status-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.35; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .chat-status-pill[data-tone="busy"] .chat-status-dot { animation: none; }
+}
+
+/* Pill segments, split by hairlines; working and needs-you are tinted. */
+.chat-status-text { display: inline-flex; align-items: center; gap: 9px; }
+.cs-sep { flex: none; width: 1px; height: 12px; background: var(--hairline); }
+.cs-part { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
+.cs-part[data-tone="busy"] { color: var(--accent-text); }
+.cs-part[data-tone="attention"] { color: var(--warn-text, oklch(0.5 0.14 60)); font-weight: 600; }
+.cs-part .add { color: var(--ok); }
+.cs-part .del { color: var(--danger); }
+
+/* The Summary (0.7.0 mockup): a 332px card under the pill. The first line
+   says who works here and how it is going; small-caps headers split
+   Workers, Follow-ups, Connectors, Plan, Sub-agents, Changes and Usage. */
+.chat-status-summary {
+  position: absolute;
+  top: calc(100% + 4px);
+  right: 8px;
+  width: min(332px, calc(100vw - 48px));
+  max-height: min(72vh, 620px);
+  overflow-y: auto;
+  padding: 4px 0 8px;
+  border-radius: var(--r-3);
+  background: var(--surface);
+  box-shadow: var(--shadow-2);
+  animation: gian-pop-in var(--dur-fast) var(--ease-soft);
+  text-align: left;
+}
+.cs-top-row { display: flex; align-items: center; padding-right: 8px; }
+.cs-top {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px 4px;
+}
+.cs-top-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font: 400 var(--fz-13)/1.3 var(--font-sans);
+  color: var(--text);
+}
+.cs-top-text b { font-weight: 600; }
+.cs-top-text span { font-size: var(--fz-12); color: var(--text-3); }
+.cs-pin {
+  flex: none;
+  width: 26px;
+  height: 26px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  border-radius: var(--r-2);
+  background: transparent;
+  color: var(--text-3);
+  cursor: pointer;
+}
+.cs-pin:hover { background: var(--surface-2); color: var(--text); }
+.cs-section { padding: 0; }
+.cs-h {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  padding: 9px 12px 3px;
+  font: 600 11px/1.3 var(--font-sans);
+  letter-spacing: .04em;
+  text-transform: uppercase;
+  color: var(--text-3);
+}
+.cs-h .n { font-weight: 500; letter-spacing: 0; text-transform: none; }
+.cs-h-act {
+  margin-left: auto;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--text-3);
+  font: 500 11px/1.3 var(--font-sans);
+  letter-spacing: 0;
+  text-transform: none;
+  cursor: pointer;
+}
+.cs-h-act:hover { color: var(--text); }
+.cs-empty { margin: 2px 12px 4px; font-size: var(--fz-12); color: var(--text-3); }
+
+/* A Worker or sub-agent: logo, title, what it does now, a meta line, state. */
+.cs-wk {
+  display: grid;
+  grid-template-columns: 20px minmax(0, 1fr) auto;
+  column-gap: 8px;
+  align-items: start;
+  width: 100%;
+  padding: 6px 12px;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  font: 400 var(--fz-13)/1.35 var(--font-sans);
+  text-align: left;
+}
+button.cs-wk { cursor: pointer; }
+button.cs-wk:hover:not(:disabled) { background: var(--surface-2); }
+button.cs-wk:disabled { cursor: default; }
+.cs-wk.need { background: var(--warn-soft, oklch(0.95 0.04 80)); }
+.cs-wk .cs-logo { margin-top: 1px; }
+.cs-wk-text { min-width: 0; display: flex; flex-direction: column; }
+.cs-wk-text b,
+.cs-wk-text .now,
+.cs-wk-text .meta { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cs-wk-text b { font-weight: 550; }
+.cs-wk-text .now { font-size: var(--fz-12); color: var(--text-2); }
+.cs-wk-text .meta { font-size: 11px; color: var(--text-3); }
+.cs-agent-glyph { display: inline-flex; color: var(--text-3); }
+.cs-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-top: 2px;
+  font: 500 11px/1.3 var(--font-sans);
+  white-space: nowrap;
+  color: var(--text-3);
+}
+.cs-state::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--text-3);
+}
+.cs-state[data-state="working"],
+.cs-state[data-state="running"] { color: var(--accent-text); }
+.cs-state[data-state="working"]::before,
+.cs-state[data-state="running"]::before { background: var(--accent); }
+.cs-state[data-state="needs-you"],
+.cs-state[data-state="awaiting-reply"] { color: var(--warn-text, oklch(0.5 0.14 60)); font-weight: 600; }
+.cs-state[data-state="needs-you"]::before,
+.cs-state[data-state="awaiting-reply"]::before { background: var(--warn, oklch(0.72 0.16 70)); }
+.cs-state[data-state="done"] { color: var(--ok); }
+.cs-state[data-state="done"]::before { background: var(--ok); }
+.cs-state[data-state="failed"],
+.cs-state[data-state="error"] { color: var(--danger, #d33); }
+.cs-state[data-state="failed"]::before,
+.cs-state[data-state="error"]::before { background: var(--danger, #d33); }
+.cs-state[data-state="waiting"]::before,
+.cs-state[data-state="stopped"]::before,
+.cs-state[data-state="ended"]::before { background: transparent; box-shadow: inset 0 0 0 1px var(--text-3); }
+
+/* One-line facts: a follow-up, a connector, the changes, a usage meter. */
+.cs-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 4px 12px;
+  border: 0;
+  background: transparent;
+  color: var(--text-2);
+  font: 400 12.5px/1.4 var(--font-sans);
+  text-align: left;
+}
+.cs-line .cs-glyph { flex: none; color: var(--text-3); }
+.cs-line-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cs-line .r {
+  margin-left: auto;
+  flex: none;
+  color: var(--text-3);
+  font-size: 11.5px;
+  white-space: nowrap;
+}
+.cs-line.click { cursor: pointer; }
+.cs-line.click:hover { background: var(--surface-2); }
+.cs-usage-label { flex: none; }
+.cs-meter { flex: 1; height: 4px; border-radius: 2px; background: var(--surface-3); overflow: hidden; }
+.cs-meter i { display: block; height: 100%; background: var(--accent); }
+.chat-status-summary .add,
+.chat-status-panel .add { color: var(--ok); }
+.chat-status-summary .del,
+.chat-status-panel .del { color: var(--danger); }
+
+/* The plan as a checklist; struck when done. */
+.cs-plan-list { padding: 2px 12px; font-size: 12.5px; color: var(--text-2); }
+.cs-plan-list > div { display: flex; gap: 7px; padding: 1.5px 0; }
+.cs-plan-list > div.d { color: var(--text-3); text-decoration: line-through; }
+.cs-plan {
+  max-height: 200px;
+  overflow-y: auto;
+  margin: 0 12px;
+  font-size: var(--fz-12);
+}
+.cs-actions { display: flex; justify-content: flex-end; margin: 6px 12px 0; }
+.cs-stop { color: var(--danger, #d33); }
+
+/* Pinned in Panel 3, the Summary fills the panel instead of floating. */
+.chat-status-panel { padding: 2px 0; }
+.cs-panel-empty { margin: 8px 12px; }

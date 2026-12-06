@@ -1,6 +1,8 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import type { Session, Task, Workspace } from '@gian/shared';
+import { ChevronDown, Compass, Ellipsis, ListChecks, Plus } from 'lucide-react';
+import { ICON_SIZE_SMALL } from '@gian/chat-ui';
+import type { ProductExecutor, Session, Task, Workspace } from '@gian/shared';
 import { useT } from '../i18n/index.js';
 import { showGettingStarted } from '../getting-started/state.js';
 import { useResizableWidth, RailSplitter } from '../components/RailLayout.js';
@@ -8,15 +10,18 @@ import type { RailLayoutController } from '../components/RailLayout.js';
 import {
   GROUP_INITIAL_SHOWN,
   GROUP_SHOW_MORE_STEP,
-  LeftRail,
-  SidebarListSwitch,
-  SidebarNavRows,
   SidebarSection,
-  type SidebarListMode,
 } from '../components/SidebarChrome.js';
 import type { Mode } from '../components/Topbar.js';
-import { StatusIcon, statusGlyphShown } from './session-list-status.js';
-import { SessionRow, SessionHoverCard, useSessionHoverCard } from '../components/SessionsSidebar.js';
+import {
+  SessionRow,
+  sessionRowState,
+  sessionRowSubtitle,
+  type RowState,
+} from '../components/SessionsSidebar.js';
+import { useChatRowMenu } from '../components/chat-row-menu.js';
+import { AgentLogo } from '../components/AgentLogo.js';
+import { useBots } from '../bots/bots-store.js';
 import { clearNewSessionDraft, NewSessionView } from './new-session-view.js';
 import type { CreateSessionInput } from './new-session-view.js';
 import { confirm as confirmDialog, toast } from '../feedback.js';
@@ -24,6 +29,7 @@ import { sessionEntityKey } from '../operations/session.js';
 import { taskEntityKey } from '../operations/task.js';
 import { sessionNeedsAttention, orderByIds, delegatedCallerIds } from '../session-routing.js';
 import { moveById, useDragReorder } from '../dnd-reorder.js';
+import { setAssignDrag, useAssignDrag } from '../presentation/assign-drag.js';
 import type { RowDragProps } from '../dnd-reorder.js';
 import {
   useOperationDispatch,
@@ -34,6 +40,7 @@ import {
   useTaskOrderOverlay,
 } from '../operations/use-operations.js';
 import type { PendingFirstMessage } from '../pending-first-message.js';
+import { byActivityDesc } from '../presentation/messages-inbox.js';
 import {
   consumeSessionReveal,
   notifyRevealRowReady,
@@ -42,49 +49,6 @@ import {
   subscribeRevealRowReady,
   subscribeSessionReveal,
 } from '../presentation/session-reveal.js';
-
-// ── V2 icon paths (verbatim subset from design/gian-design-v2/js/data.jsx) ──
-const I = {
-  plus: 'M12 5v14 M5 12h14',
-  check: 'M5 12l5 5L20 7',
-  caretRight: 'M9 6l6 6-6 6',
-  caretDown: 'M6 9l6 6 6-6',
-  // kebab (horizontal ⋯) — the per-task "more actions" menu trigger.
-  kebab: 'M5 12.01v-.02 M12 12.01v-.02 M19 12.01v-.02',
-  // list-todo — the expanded task-group icon (2026-08-03, replaces
-  // list-checks). The rect+check reads as "an open checklist".
-  listTodo: 'M4 5h4a1 1 0 0 1 1 1v4a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1z M3 17l2 2 4-4 M13 6h8 M13 12h8 M13 18h8',
-  // list-collapse — the collapsed task-group icon (2026-08-03).
-  listCollapse: 'M10 5h11 M10 12h11 M10 19h11 M3 10l3-3-3-3 M3 20l3-3-3-3',
-  // list-checks — the done-task row icon (2026-07-31). A checklist reads as "a
-  // task with steps" and avoids overloading the pin, which already means
-  // "pinned to top" in the task menu.
-  listChecks: 'M3 17l2 2 4-4 M3 7l2 2 4-4 M13 6h8 M13 12h8 M13 18h8',
-  // lucide "compass" — the subtask created a child conversation via the Gian
-  // MCP session.create delegation tool (same glyph as the Repos rail badge).
-  compass: 'M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0z M16.24 7.76l-1.804 5.411a2 2 0 0 1-1.265 1.265L7.76 16.24l1.804-5.411a2 2 0 0 1 1.265-1.265z',
-  // lucide lock-open — the done subtask's hover toggle (2026-08-04): the
-  // action is "reopen", so a plain check (which reads as "complete") was
-  // misleading.
-  lockOpen: 'M5 11h14a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2z M7 11V7a5 5 0 0 1 9.9-1',
-};
-
-function Icon({ d, size = 14, stroke = 1.8, filled = false }: { d: string; size?: number; stroke?: number; filled?: boolean }) {
-  return (
-    <svg
-      viewBox="0 0 24 24"
-      width={size}
-      height={size}
-      fill={filled ? 'currentColor' : 'none'}
-      stroke="currentColor"
-      strokeWidth={stroke}
-      strokeLinecap="round"
-      strokeLinejoin="round"
-    >
-      <path d={d} />
-    </svg>
-  );
-}
 
 /** A Subtask is a Session with type==='subtask' and a matching task_id.
  *  Order (2026-09-06 owner call): open subtasks follow the manual drag order
@@ -146,7 +110,6 @@ export function compareSessionsByUpdatedDesc(a: Session, b: Session): number {
 
 export function TasksView({
   mode,
-  onSetMode,
   tasks,
   sessions,
   workspaces,
@@ -164,7 +127,16 @@ export function TasksView({
   onConsumeOpenNewForTaskId,
   railLayout,
   emptyMain,
+  sidebar,
+  layout = 'rail',
+  onCancelNew,
 }: {
+  /** 'tab': the Task page alone, as a workbench tab (0.7.0 IDE shell). */
+  layout?: 'rail' | 'tab';
+  /** The new-subtask form's Cancel in the tab layout. */
+  onCancelNew?: () => void;
+  /** The shared Chats list (App-owned); omitted, the view shows its own. */
+  sidebar?: React.ReactNode;
   /** Top-level app mode — the persistent sidebar navigation reads/drives this. */
   mode: Mode;
   onSetMode: (mode: Mode) => void;
@@ -331,26 +303,43 @@ export function TasksView({
     });
   }
 
+  const detail = newForTask ? (
+    <NewSessionView
+      key={`task:${newForTask.id}`}
+      workspaces={workspaces}
+      initialAgentId={newForAgentId}
+      draftScope={{ kind: 'task', id: newForTask.id }}
+      draftLabel={newForTask.name}
+      onNewWorkspace={onNewWorkspace}
+      creating={creatingSubtask}
+      onCancel={() => {
+        setNewForTaskId(null);
+        setNewForAgentId(undefined);
+        onCancelNew?.();
+      }}
+      onCreate={input => { submitNewSubtask(newForTask.id, input); }}
+    />
+  ) : (
+    <TaskDetail
+      emptyMain={emptyMain}
+      task={activeTask}
+      subtask={activeSubtask}
+      subtaskMain={subtaskMain}
+    />
+  );
+
+  if (layout === 'tab') {
+    return <div className="view view-tab" data-testid="task-tab">{detail}</div>;
+  }
+
   return (
     <div
       className={`view${rail.collapsed ? ' rail-collapsed' : ''}`}
       style={{ '--rail-w': `${rail.width}px` } as React.CSSProperties}
     >
-      {/* Collapsed (2026-08-31 redesign): the full sidebar swaps for the 38px
-          icon rail (Agents / Timer / Custom / Messages). */}
-      {rail.collapsed ? (
-        <LeftRail
-          mode={mode}
-          listMode="tasks"
-          onSetMode={onSetMode}
-          onExpand={() => rail.setCollapsed(false)}
-        />
-      ) : (
+      {!rail.collapsed && (sidebar ?? (
         <TasksSidebar
           mode={mode}
-          onSetMode={onSetMode}
-          listMode="tasks"
-          onSetListMode={onSetMode}
           tasks={tasks}
           sessions={sessions}
           workspaces={workspaces}
@@ -362,37 +351,15 @@ export function TasksView({
           onArchiveSession={onArchiveSession}
           onNewSession={openNewForTask}
         />
-      )}
+      ))}
       <RailSplitter onMouseDown={rail.onMouseDown} ariaLabel="Resize tasks list" />
-      {newForTask ? (
-        <NewSessionView
-          key={`task:${newForTask.id}`}
-          workspaces={workspaces}
-          initialAgentId={newForAgentId}
-          draftScope={{ kind: 'task', id: newForTask.id }}
-          draftLabel={newForTask.name}
-          onNewWorkspace={onNewWorkspace}
-          creating={creatingSubtask}
-          onCancel={() => {
-            setNewForTaskId(null);
-            setNewForAgentId(undefined);
-          }}
-          onCreate={input => { submitNewSubtask(newForTask.id, input); }}
-        />
-      ) : (
-        <TaskDetail
-          emptyMain={emptyMain}
-          task={activeTask}
-          subtask={activeSubtask}
-          subtaskMain={subtaskMain}
-        />
-      )}
+      {detail}
     </div>
   );
 }
 
 /** Inline new-task form — a small single-field card under the sidebar head. */
-function NewTaskForm({
+export function NewTaskForm({
   onSubmit,
   onCancel,
 }: {
@@ -526,7 +493,7 @@ function TaskMenu({
         aria-expanded={open}
         onClick={e => { e.stopPropagation(); setOpen(o => !o); }}
       >
-        <Icon d={I.kebab} size={14} stroke={2.6} />
+        <Ellipsis size={ICON_SIZE_SMALL} aria-hidden />
       </button>
       {open && createPortal(
         <span
@@ -676,9 +643,7 @@ const TASKS_SECTIONS_KEY = 'gian.tasks.sections.collapsed';
 
 export function TasksSidebar({
   mode,
-  onSetMode,
-  listMode,
-  onSetListMode,
+  embedded = false,
   tasks,
   sessions,
   workspaces,
@@ -691,9 +656,10 @@ export function TasksSidebar({
   onNewSession,
 }: {
   mode: Mode;
-  onSetMode: (mode: Mode) => void;
-  listMode: SidebarListMode;
-  onSetListMode: (mode: SidebarListMode) => void;
+  /** Inside the shared Chats list (0.7.0): only the Tasks group (open
+   *  tasks with their chats, then done tasks). Bots and untasked chats are
+   *  the list's own groups there. */
+  embedded?: boolean;
   tasks: Task[];
   sessions: Session[];
   workspaces: Workspace[];
@@ -744,7 +710,7 @@ export function TasksSidebar({
   // subtask dropped on another task's header moves it, and dropped on the
   // Untasked section header releases it back to standalone. The row's own list
   // reorder controller still owns same-list drops.
-  const [assignDrag, setAssignDrag] = useState<{ id: string; taskId: string | null } | null>(null);
+  const assignDrag = useAssignDrag();
   const unassignedDrag = (id: string): { props: RowDragProps; className: string } => ({
     className: assignDrag?.id === id ? ' dnd-dragging' : '',
     props: {
@@ -802,7 +768,21 @@ export function TasksSidebar({
   };
 
   // Archived tasks are hidden from the list (they're a soft-delete state).
-  const visible = useMemo(() => tasks.filter(task => task.status !== 'archived'), [tasks]);
+  // A bot's Task holds its conversation and Workers, which the Bots group
+  // lists, so it is no task row here.
+  const bots = useBots();
+  const botTaskIds = useMemo(
+    () => new Set((bots ?? []).flatMap(bot => (bot.taskId ? [bot.taskId] : []))),
+    [bots],
+  );
+  const botOwnedIds = useMemo(
+    () => new Set((bots ?? []).flatMap(bot => (bot.sessionId ? [bot.sessionId] : []))),
+    [bots],
+  );
+  const visible = useMemo(
+    () => tasks.filter(task => task.status !== 'archived' && !botTaskIds.has(task.id)),
+    [tasks, botTaskIds],
+  );
   // Sort on render (not by array order) so the list matches the host snapshot
   // after a refresh — no more "jump on reload".
   const open = useMemo(
@@ -826,11 +806,11 @@ export function TasksSidebar({
     () => sessions
       .filter(s => s.task_id === null
         && s.archived === 0
-        && s.type !== 'manager')
+        && s.type !== 'manager'
+        && !botOwnedIds.has(s.id))
       .sort(compareSessionsByUpdatedDesc),
-    [sessions, wsById],
+    [sessions, wsById, botOwnedIds],
   );
-
   // ── Explicit-navigation reveal (Issue #53/#168) ─────────────────────────
   // Same contract as the Repos rail: only a pending bus intent (posted by an
   // explicit session navigation) reveals a row here; WS refreshes never do.
@@ -902,7 +882,8 @@ export function TasksSidebar({
       setRevealSessionId(null);
       return;
     }
-    const container = scrollRef.current;
+    // Embedded, the rows scroll with the shared list.
+    const container = scrollRef.current?.closest<HTMLDivElement>('.sb-scroll') ?? scrollRef.current;
     if (!container) return;
     const row = container.querySelector(`[data-testid="session-row-${pending.sessionId}"]`);
     if (!(row instanceof HTMLElement)) return;
@@ -955,28 +936,12 @@ export function TasksSidebar({
   // <OpenTaskGroup> — the header drags for task reorder (taskDnd), the
   // subtask rows drag within the task (the group's own controller).
 
-  return (
-    <aside className="sidebar tasks-rail">
-      {/* 2026-10-08: the nav rows + list-switch row are pinned chrome ABOVE
-          the scroll area (`.sb-pin`), so scrolling list rows are hard-clipped
-          at the scroll container's top edge — nothing can render behind the
-          switch row (supersedes the 2026-09-08 sticky + 2026-09-23
-          transparent-backdrop arrangement, which let rows bleed through). */}
-      <div className="sb-pin">
-        <SidebarNavRows mode={mode} onSetMode={onSetMode} />
-        <SidebarListSwitch listMode={listMode} onSetListMode={onSetListMode} />
-      </div>
-      <div className="sb-scroll" ref={scrollRef}>
-        {creating && (
-          <NewTaskForm onSubmit={createTaskNow} onCancel={() => setCreating(false)} />
-        )}
-        {visible.length === 0 && !creating && (
-          <p className="tasks-list-empty">{t('tasks.empty')}</p>
-        )}
+  const doingGroup = (
+    <>
         {/* In progress always renders — even with zero open tasks — so its hover
             "+" (new task) stays reachable. */}
         <SidebarSection
-          label={t('tasks.group.doing')}
+          label={t(embedded ? 'chats.group.tasks' : 'tasks.group.doing')}
           collapsed={collapsedSections.has('doing')}
           onToggle={() => toggleSection('doing')}
           onAdd={() => setCreating(true)}
@@ -1016,6 +981,79 @@ export function TasksSidebar({
             }}
           />
         ))}
+    </>
+  );
+  const doneGroup = (
+    <>
+        {done.length > 0 && (
+          <>
+            <SidebarSection
+              label={t('tasks.group.done')}
+              collapsed={collapsedSections.has('done')}
+              onToggle={() => toggleSection('done')}
+              testid="tasks-section-done"
+            />
+            {!collapsedSections.has('done') && done.slice(0, doneShown).map(task => (
+              <DoneTaskRow
+                key={task.id}
+                task={task}
+                needsAttention={subtasksFor(sessions, task.id).some(sessionNeedsAttention)}
+                renaming={renamingTaskId === task.id}
+                deleting={deletingTaskIds.has(task.id)}
+                onRenameDone={() => setRenamingTaskId(null)}
+                menu={(
+                  <TaskMenu
+                    task={task}
+                    anchorClass="sb-act"
+                    onRename={taskActions.rename(task)}
+                    onToggleDone={taskActions.toggleDone(task)}
+                    onDelete={taskActions.remove(task)}
+                  />
+                )}
+              />
+            ))}
+            {!collapsedSections.has('done') && done.length > doneShown && (
+              <button
+                type="button"
+                className="sb-showmore"
+                data-testid="sb-showmore-done"
+                onClick={() => setDoneShown(n => n + GROUP_SHOW_MORE_STEP)}
+              >
+                {t('coding.sidebar.showMore').replace('{n}', String(done.length - doneShown))}
+              </button>
+            )}
+          </>
+        )}
+    </>
+  );
+
+  if (embedded) {
+    return (
+      <div className="tasks-embedded" ref={scrollRef} data-testid="chats-tasks">
+        {creating && (
+          <NewTaskForm onSubmit={createTaskNow} onCancel={() => setCreating(false)} />
+        )}
+        {doingGroup}
+        {doneGroup}
+      </div>
+    );
+  }
+
+  return (
+    <aside className="sidebar tasks-rail">
+      {/* 2026-10-08: the nav rows + list-switch row are pinned chrome ABOVE
+          the scroll area (`.sb-pin`), so scrolling list rows are hard-clipped
+          at the scroll container's top edge — nothing can render behind the
+          switch row (supersedes the 2026-09-08 sticky + 2026-09-23
+          transparent-backdrop arrangement, which let rows bleed through). */}
+      <div className="sb-scroll" ref={scrollRef}>
+        {creating && (
+          <NewTaskForm onSubmit={createTaskNow} onCancel={() => setCreating(false)} />
+        )}
+        {visible.length === 0 && !creating && (
+          <p className="tasks-list-empty">{t('tasks.empty')}</p>
+        )}
+        {doingGroup}
         {unassigned.length > 0 && (
           <>
             <SidebarSection
@@ -1067,45 +1105,7 @@ export function TasksSidebar({
             )}
           </>
         )}
-        {done.length > 0 && (
-          <>
-            <SidebarSection
-              label={t('tasks.group.done')}
-              collapsed={collapsedSections.has('done')}
-              onToggle={() => toggleSection('done')}
-              testid="tasks-section-done"
-            />
-            {!collapsedSections.has('done') && done.slice(0, doneShown).map(task => (
-              <DoneTaskRow
-                key={task.id}
-                task={task}
-                needsAttention={subtasksFor(sessions, task.id).some(sessionNeedsAttention)}
-                renaming={renamingTaskId === task.id}
-                deleting={deletingTaskIds.has(task.id)}
-                onRenameDone={() => setRenamingTaskId(null)}
-                menu={(
-                  <TaskMenu
-                    task={task}
-                    anchorClass="sb-act"
-                    onRename={taskActions.rename(task)}
-                    onToggleDone={taskActions.toggleDone(task)}
-                    onDelete={taskActions.remove(task)}
-                  />
-                )}
-              />
-            ))}
-            {!collapsedSections.has('done') && done.length > doneShown && (
-              <button
-                type="button"
-                className="sb-showmore"
-                data-testid="sb-showmore-done"
-                onClick={() => setDoneShown(n => n + GROUP_SHOW_MORE_STEP)}
-              >
-                {t('coding.sidebar.showMore').replace('{n}', String(done.length - doneShown))}
-              </button>
-            )}
-          </>
-        )}
+        {doneGroup}
       </div>
     </aside>
   );
@@ -1134,7 +1134,7 @@ function OpenTaskGroup({
   renaming,
   deleting,
   dragProps,
-  dragClass,
+  dragClass = '',
   wsById,
   delegatedCallers,
   onToggleCollapsed,
@@ -1147,6 +1147,7 @@ function OpenTaskGroup({
   onAssignDragStart,
   onAssignDragEnd,
   onAssignDrop,
+  byActivity = false,
 }: {
   task: Task;
   sessions: Session[];
@@ -1159,9 +1160,10 @@ function OpenTaskGroup({
   revealSessionId?: string | null;
   renaming: boolean;
   deleting: boolean;
-  /** Task-level drag (owned by TasksList's controller) on the group header. */
-  dragProps: RowDragProps;
-  dragClass: string;
+  /** Task-level drag (owned by TasksList's controller) on the group header;
+   *  absent in Messages, whose list is ordered by activity. */
+  dragProps?: RowDragProps;
+  dragClass?: string;
   /** T3 hover-card context (project names) for the subtask rows. */
   wsById: Map<string, Workspace>;
   /** Sessions that created a child via the Gian MCP session.create tool — the
@@ -1181,9 +1183,13 @@ function OpenTaskGroup({
   onAssignDragStart: (sessionId: string, taskId: string | null) => void;
   onAssignDragEnd: () => void;
   onAssignDrop: () => void;
+  /** Messages (owner 2026-12-05): the chats by latest activity (finished
+   *  ones still last), so they drag only to change their task. */
+  byActivity?: boolean;
 }) {
   const t = useT();
   const dispatch = useOperationDispatch();
+  const assignDrag = useAssignDrag();
   // Subtask drag reorder: while the `session.reorder` run is in flight its
   // whole-range overlay (the dragged id order) wins over the canonical
   // `task_order` sort; on confirm the Host column reproduces it.
@@ -1191,13 +1197,19 @@ function OpenTaskGroup({
   const rows = useMemo(() => {
     const base = subtasksFor(sessions, task.id)
       .filter(session => !completedSessionsHidden || session.completed_at == null);
+    if (byActivity) {
+      return [
+        ...base.filter(s => s.completed_at == null).sort(byActivityDesc),
+        ...base.filter(s => s.completed_at != null).sort(byActivityDesc),
+      ];
+    }
     if (!orderOverlay) return base;
     const sortable = base.filter(s => s.completed_at == null);
     return [
       ...orderByIds(sortable, orderOverlay),
       ...base.filter(s => s.completed_at != null),
     ];
-  }, [sessions, task.id, completedSessionsHidden, orderOverlay]);
+  }, [sessions, task.id, completedSessionsHidden, orderOverlay, byActivity]);
   const subDnd = useDragReorder((dragId, targetId, place) => {
     const current = rows
       .filter(s => s.completed_at == null)
@@ -1228,39 +1240,77 @@ function OpenTaskGroup({
     }
   }, [revealSessionId, rows, completedShown]);
   const completedCount = rows.length - rows.filter(s => s.completed_at == null).length;
+  // The task's word is its chats' (owner 2026-12-05): Needs you, Running,
+  // Failed, then Done while one of them is unread or all are completed.
+  const isActive = (s: Session) => (mode === 'tasks' || mode === 'sessions') && s.id === activeSubtaskId;
+  const taskState: RowState | null = rows.some(s => s.status === 'pending')
+    ? { label: t('chats.state.needsYou'), tone: 'need' }
+    : rows.some(s => s.status === 'running')
+      ? { label: t('chats.state.running'), tone: 'work' }
+      : rows.some(s => s.status === 'error' && s.completed_at == null)
+        ? { label: t('chats.state.failed'), tone: 'fail' }
+        : rows.some(s => s.status === 'done' && s.unread === 1 && !isActive(s))
+          || (rows.length > 0 && rows.every(s => s.completed_at != null))
+          ? { label: t('chats.state.done'), tone: 'done' }
+          : task.status === 'done'
+            ? { label: t('chats.state.done'), tone: 'idle' }
+            : null;
+  const closed = task.status === 'done';
   const visibleRows = rows.filter(s => s.completed_at == null)
     .concat(rows.filter(s => s.completed_at != null).slice(0, completedShown));
 
   return (
     <div className="tasks-list-task">
       <div
-        className={`sb-group task-group${isCollapsed ? '' : ' open'}${dragClass}${assignDragActive ? ' dnd-assign-target' : ''}`}
+        className={`rail-item session-row task-group${isCollapsed ? '' : ' open'}${closed ? ' task-closed' : ''}${dragClass}${assignDragActive ? ' dnd-assign-target' : ''}`}
+        data-testid={`task-row-${task.id}`}
+        role="button"
+        tabIndex={0}
+        aria-expanded={!isCollapsed}
         onClick={onToggleCollapsed}
-        {...dragProps}
+        onKeyDown={event => {
+          if (event.target !== event.currentTarget) return;
+          if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); onToggleCollapsed(); }
+        }}
+        {...(dragProps ?? {})}
         // T2 drop target: while an unassigned-group row is dragged, this
         // header accepts it as a `session.assignTask` (the row's own list
         // drag controller is untouched by the cross-list gesture).
         onDragOver={assignDragActive
           ? event => { event.preventDefault(); event.dataTransfer.dropEffect = 'move'; }
-          : dragProps.onDragOver}
+          : dragProps?.onDragOver}
         onDrop={assignDragActive
           ? event => { event.preventDefault(); onAssignDrop(); }
-          : dragProps.onDrop}
+          : dragProps?.onDrop}
       >
-        <span className="sb-group-ico"><Icon d={isCollapsed ? I.listCollapse : I.listTodo} size={17} /></span>
-        {renaming ? (
-          <TaskRenameInput task={task} onDone={onRenameDone} />
-        ) : (
-          <span className="task-group-name">{task.name}</span>
-        )}
-        {deleting && (
-          <span className="ri-age" data-testid={`task-deleting-${task.id}`}>{t('tasks.deleting')}</span>
-        )}
+        {/* Mockup task row: a "T" badge, the name over "Task · 2 chats",
+            and the task's state from its chats. */}
+        <span className="ri-agent task-badge" aria-hidden="true">T</span>
+        <div className="ri-body">
+          <div className="ri-row1">
+            {renaming ? (
+              <TaskRenameInput task={task} onDone={onRenameDone} />
+            ) : (
+              <span className="ri-title task-group-name">{task.name}</span>
+            )}
+          </div>
+          <div className="ri-sub">
+            {t('chats.task')} · <span className={`ri-wtog${isCollapsed ? '' : ' open'}`}>
+              {t(rows.length === 1 ? 'chats.task.chats.one' : 'chats.task.chats.many').replace('{n}', String(rows.length))}
+              {rows.length > 0 && <ChevronDown size={12} aria-hidden />}
+            </span>
+          </div>
+        </div>
+        <div className="ri-meta">
+          {deleting
+            ? <span className="ri-age" data-testid={`task-deleting-${task.id}`}>{t('tasks.deleting')}</span>
+            : taskState && <span className={`ri-state ${taskState.tone}`}>{taskState.label}</span>}
+        </div>
         {/* 2026-08-04: the needs attention count badge was removed from task
             headers — attention is conveyed per subtask row (StatusIcon),
             not rolled up onto the task title. */}
         {!deleting && (
-        <span className="sb-group-acts">
+        <span className="ri-acts task-acts">
           <TaskMenu
             task={task}
             anchorClass="sb-act"
@@ -1270,16 +1320,18 @@ function OpenTaskGroup({
             onToggleDone={taskActions.toggleDone(task)}
             onDelete={taskActions.remove(task)}
           />
-          <button
-            type="button"
-            className="sb-act"
-            data-testid={`task-new-session-${task.id}`}
-            aria-label={t('tasks.menu.newSession')}
-            title={t('tasks.menu.newSession')}
-            onClick={e => { e.stopPropagation(); onNewSession(task.id); }}
-          >
-            <Icon d={I.plus} size={14} />
-          </button>
+          {!closed && (
+            <button
+              type="button"
+              className="sb-act"
+              data-testid={`task-new-session-${task.id}`}
+              aria-label={t('tasks.menu.newSession')}
+              title={t('tasks.menu.newSession')}
+              onClick={e => { e.stopPropagation(); onNewSession(task.id); }}
+            >
+              <Plus size={ICON_SIZE_SMALL} aria-hidden />
+            </button>
+          )}
         </span>
         )}
       </div>
@@ -1287,9 +1339,31 @@ function OpenTaskGroup({
         // Compose the reorder drag with the cross-list assign drag: the row
         // starts both; same-list drops reorder (subDnd), a drop on another
         // task's header or the Untasked section header assigns.
-        const reorderDrag = st.completed_at == null
+        const reorderDrag = st.completed_at == null && !byActivity
           ? subDnd.rowProps(st.id)
           : null;
+        // Ordered by activity there is no order to change: the row only
+        // drags to another task or out of this one.
+        const assignOnly: { props: RowDragProps; className: string } | undefined = byActivity && st.completed_at == null
+          ? {
+              className: assignDrag?.id === st.id ? ' dnd-dragging' : '',
+              props: {
+                draggable: true,
+                onDragStart: event => {
+                  if ((event.target as HTMLElement).closest('button, input, textarea, a, [contenteditable]')) {
+                    event.preventDefault();
+                    return;
+                  }
+                  event.dataTransfer.effectAllowed = 'move';
+                  event.dataTransfer.setData('text/plain', st.id);
+                  onAssignDragStart(st.id, task.id);
+                },
+                onDragOver: () => undefined,
+                onDrop: () => undefined,
+                onDragEnd: () => onAssignDragEnd(),
+              },
+            }
+          : undefined;
         return (
         <SubtaskRow
           key={st.id}
@@ -1298,7 +1372,7 @@ function OpenTaskGroup({
           workspaceName={st.workspace_id != null ? wsById.get(st.workspace_id)?.name : undefined}
           delegatedCaller={delegatedCallers.has(st.id)}
           onSelect={() => onSelectSubtask(task.id, st.id)}
-          drag={reorderDrag
+          drag={assignOnly ?? (reorderDrag
             ? {
                 className: subDnd.rowClass(st.id),
                 props: {
@@ -1313,7 +1387,7 @@ function OpenTaskGroup({
                   },
                 },
               }
-            : undefined}
+            : undefined)}
         />
         );
       })}
@@ -1331,6 +1405,90 @@ function OpenTaskGroup({
         </button>
       )}
     </div>
+  );
+}
+
+const COMPLETED_HIDDEN_KEY = 'gian.tasks.completed-hidden';
+
+function loadCompletedHidden(): Set<string> {
+  try {
+    const raw = localStorage.getItem(COMPLETED_HIDDEN_KEY);
+    return new Set(raw ? (JSON.parse(raw) as string[]) : []);
+  } catch { return new Set(); }
+}
+
+/**
+ * A plain Task in Messages (owner 2026-12-05): one row in All's Tasks, its
+ * chats folded under it by latest activity. The row toggles the fold; its ⋯
+ * menu and "+" work as in the Tasks rail. A chat dragged from All onto the
+ * row joins the task; a task chat dragged onto another task's row moves
+ * there, and onto Repos (or its repo's row) leaves the task.
+ */
+export function MessagesTaskGroup({
+  task,
+  sessions,
+  mode,
+  activeSessionId,
+  open,
+  onToggle,
+  revealSessionId,
+  wsById,
+  delegatedCallers,
+  onSelectSubtask,
+  onNewSession,
+}: {
+  task: Task;
+  /** The listed conversations (archived ones left out). */
+  sessions: Session[];
+  mode: Mode;
+  activeSessionId: string | null;
+  open: boolean;
+  onToggle: () => void;
+  revealSessionId?: string | null;
+  wsById: Map<string, Workspace>;
+  delegatedCallers: Set<string>;
+  onSelectSubtask: (taskId: string, sessionId: string) => void;
+  onNewSession: (taskId: string) => void;
+}) {
+  const dispatch = useOperationDispatch();
+  const assignDrag = useAssignDrag();
+  const [renaming, setRenaming] = useState(false);
+  const [completedHidden, setCompletedHidden] = useState(() => loadCompletedHidden().has(task.id));
+  const taskActions = useTaskActions(sessions, () => setRenaming(true));
+  const deleting = useOperationPending(taskEntityKey(task.id), 'task.delete');
+  return (
+    <OpenTaskGroup
+      task={task}
+      sessions={sessions}
+      mode={mode}
+      activeSubtaskId={activeSessionId}
+      isCollapsed={!open}
+      completedSessionsHidden={completedHidden}
+      revealSessionId={revealSessionId}
+      renaming={renaming}
+      deleting={deleting}
+      wsById={wsById}
+      delegatedCallers={delegatedCallers}
+      onToggleCollapsed={onToggle}
+      onToggleCompletedSessions={() => {
+        const next = loadCompletedHidden();
+        if (completedHidden) next.delete(task.id); else next.add(task.id);
+        try { localStorage.setItem(COMPLETED_HIDDEN_KEY, JSON.stringify([...next])); } catch { /* ignore */ }
+        setCompletedHidden(!completedHidden);
+      }}
+      onRenameDone={() => setRenaming(false)}
+      onSelectSubtask={onSelectSubtask}
+      onNewSession={onNewSession}
+      taskActions={taskActions}
+      assignDragActive={assignDrag !== null && assignDrag.taskId !== task.id && task.status === 'open'}
+      onAssignDragStart={(sessionId, taskId) => setAssignDrag({ id: sessionId, taskId })}
+      onAssignDragEnd={() => setAssignDrag(null)}
+      onAssignDrop={() => {
+        if (assignDrag) dispatch('session.assignTask', { sessionId: assignDrag.id, taskId: task.id });
+        setAssignDrag(null);
+      }}
+      byActivity
+    />
   );
 }
 
@@ -1356,7 +1514,7 @@ function DoneTaskRow({ task, needsAttention, renaming, deleting, onRenameDone, m
   const t = useT();
   return (
     <div className="sb-group task-group done-task-group">
-      <span className="sb-group-ico"><Icon d={I.listChecks} size={17} /></span>
+      <span className="sb-group-ico"><ListChecks size={ICON_SIZE_SMALL} aria-hidden /></span>
       {renaming ? (
         <TaskRenameInput task={task} onDone={onRenameDone} />
       ) : (
@@ -1416,36 +1574,50 @@ function SubtaskRow({
     sessionEntityKey(subtask.id),
     done ? 'task.reopenSubtask' : 'task.completeSubtask',
   );
-  const hover = useSessionHoverCard();
+  // Complete/reopen routes through the operation layer (Phase 3a): the
+  // pending run correlates the REST result; canonical state converges via
+  // the session:updated broadcast plus the definition's direct canonical
+  // patch (operations/task.ts). A running subtask cannot be completed.
+  const menu = useChatRowMenu(subtask, running ? {} : {
+    complete: {
+      done,
+      disabled: updating,
+      onToggle: () => dispatch(done ? 'task.reopenSubtask' : 'task.completeSubtask', { sessionId: subtask.id }),
+    },
+  });
   return (
     <div
-      className={`rail-item session-row${done ? ' subtask-done' : ''}${active ? ' active' : ''}${running ? ' is-running' : ''}${statusGlyphShown(subtask.status, subtask.unread === 1) ? ' has-status' : ''}${drag?.className ?? ''}`}
+      className={`rail-item session-row child${done ? ' subtask-done' : ''}${active ? ' active' : ''}${running ? ' is-running' : ''}${subtask.unread === 1 && !active ? ' unread' : ''}${drag?.className ?? ''}`}
       role="button"
       tabIndex={0}
       data-testid={`session-row-${subtask.id}`}
+      title={subtask.name || (workspaceName ?? undefined)}
       onClick={onSelect}
-      onMouseEnter={hover.onMouseEnter}
-      onMouseLeave={hover.onMouseLeave}
+      onDoubleClick={menu.onDoubleClick}
+      onContextMenu={menu.onContextMenu}
       onKeyDown={e => {
         if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onSelect(); }
       }}
       {...(drag?.props ?? {})}
     >
-      {hover.rect && (
-        <SessionHoverCard
-          session={subtask}
-          rect={hover.rect}
-          workspaceName={workspaceName}
-          keepOpen={hover.keepOpen}
-          scheduleClose={hover.onMouseLeave}
-          close={hover.close}
+      <span
+        className="ri-agent"
+        title={subtask.agent_name || subtask.executor}
+        aria-label={subtask.agent_name || subtask.executor}
+        data-testid={`session-agent-${subtask.id}`}
+      >
+        <AgentLogo
+          proxy={(subtask.proxy_plugin_id ?? subtask.executor) as ProductExecutor | null}
+          fallback={subtask.agent_name || subtask.executor}
+          size={20}
         />
-      )}
+      </span>
       <div className="ri-body">
         <div className="ri-row1">
+          <span className="ri-title">{subtask.name || t('coding.session.untitled')}</span>
           {/* Delegation glyph: this subtask CREATED a child conversation via
               the Gian MCP session.create tool — the badge marks the caller,
-              same gutter as the Repos rail's delegation/remote badges. */}
+              after the title like the Repos rows' markers. */}
           {delegatedCaller && (
             <span
               className="ri-delegate-badge"
@@ -1453,45 +1625,20 @@ function SubtaskRow({
               aria-label={t('coding.session.delegatedCaller')}
               data-testid={`session-delegated-${subtask.id}`}
             >
-              <Icon d={I.compass} size={13} />
+              <Compass size={ICON_SIZE_SMALL} aria-hidden />
             </span>
           )}
-          <span className="ri-title">{subtask.name || t('coding.session.untitled')}</span>
-          {/* Row-end: the status glyph only (T4, 2026-09-06 — the Tasks rail
-              dropped the relative-time stamp; the 38px reservation is scoped
-              away in tasks-v3.css and comes back only on glyph-carrying rows
-              via `has-status`, so a long title never runs under the glyph). */}
-          {statusGlyphShown(subtask.status, subtask.unread === 1) && (
-            <StatusIcon status={subtask.status} unread={subtask.unread === 1} />
-          )}
         </div>
+        <div className="ri-sub">{sessionRowSubtitle(subtask, workspaceName)}</div>
       </div>
-      {/* Hover action: the complete toggle only (the Tasks rail has no pin
-          concept, 2026-09-06). It covers the row-end glyph on hover (CSS) —
-          EXCEPT while a turn is running: then it is not rendered at all (a
-          disabled check next to the spinner read as "done"). */}
-      <span className="ri-acts">
-        {!running && (
-          <button
-            type="button"
-            className="ri-act"
-            data-testid={`subtask-complete-${subtask.id}`}
-            aria-label={t(done ? 'tasks.subtask.reopen' : 'tasks.subtask.complete')}
-            title={t(done ? 'tasks.subtask.reopen' : 'tasks.subtask.complete')}
-            disabled={updating}
-            onClick={e => {
-              e.stopPropagation();
-              // Complete/reopen routes through the operation layer (Phase
-              // 3a): the pending run correlates the REST result; canonical
-              // state converges via the session:updated broadcast plus the
-              // definition's direct canonical patch (operations/task.ts).
-              dispatch(done ? 'task.reopenSubtask' : 'task.completeSubtask', { sessionId: subtask.id });
-            }}
-          >
-            <Icon d={done ? I.lockOpen : I.check} size={14} stroke={2.2} />
-          </button>
-        )}
-      </span>
+      <div className="ri-meta">
+        {done
+          ? <span className="ri-state done">{t('chats.state.done')}</span>
+          : (() => {
+            const state = sessionRowState(subtask, active, t);
+            return state && <span className={`ri-state ${state.tone}`} data-testid={`session-state-${subtask.id}`}>{state.label}</span>;
+          })()}
+      </div>
     </div>
   );
 }

@@ -23,6 +23,7 @@ import {
   openFileWith,
   openFileWithApp,
   revealWorkingTree,
+  writeWorkingTreeFile,
 } from '../api.js';
 import { toast } from '../feedback.js';
 import { registry } from './registry.js';
@@ -90,3 +91,34 @@ const filesOpenExternal: OperationDefinition<OpenExternalInput> = {
 };
 
 registry.register('files.openExternal', filesOpenExternal);
+
+export interface FileWriteInput {
+  workingTreeId: string;
+  /** Path inside the working tree. */
+  path: string;
+  content: string;
+  /** SHA-256 of what the editor loaded (refuses a file changed on disk). */
+  baseSha256: string | null;
+}
+
+/** A save that the Host refused because the file changed on disk since it
+ *  was loaded. */
+export class FileChangedOnDiskError extends Error {}
+
+/** The editor's ⌘S: one save per file at a time; a failure is shown by the
+ *  editor itself (it keeps the edits). */
+const filesWrite: OperationDefinition<FileWriteInput, { sha256: string }> = {
+  policy: 'pending',
+  entityKey: input => `files:write:${input.workingTreeId}:${input.path}`,
+  execute: async input => {
+    const result = await writeWorkingTreeFile(input.workingTreeId, input.path, input.content, input.baseSha256);
+    if (!result.ok) {
+      if (result.status === 409) throw new FileChangedOnDiskError(result.error);
+      throw new Error(result.error);
+    }
+    return { sha256: result.sha256 };
+  },
+  timeoutMs: REST_TIMEOUT_MS,
+};
+
+registry.register('files.write', filesWrite);

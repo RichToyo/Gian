@@ -12,9 +12,11 @@ import {
   type Executor,
 } from '@gian/shared';
 import { createApp } from './web/app.js';
+import { exitHost, markHostDrained, runShutdownStep, SHUTDOWN_STEP_MS } from './lifecycle/shutdown.js';
 import { startGianToolRpc } from './tool/rpc-server.js';
 import { openDatabase } from './storage/db.js';
 import {
+  adoptChatFontDefault,
   configureUserSettingsFile,
   ensureUserSettingsFile,
   loadConfig,
@@ -76,24 +78,27 @@ async function main(): Promise<void> {
   assertNoEventStorageMaintenance(dataDir);
   const db = openDatabase(dataDir);
   configureUserSettingsFile(dataDir);
+  adoptChatFontDefault(db);
   const config = loadConfig(db);
   ensureUserSettingsFile(config);
 
-  // Sweep cold events on every boot. Sessions whose events haven't been
-  // touched in 30 days (or that are archived) get their events / turns
-  // rows evicted; the session row itself is preserved with
-  // native_session_id intact, and the events list endpoint will lazy
-  // rebuild from JSONL when the user reopens it.
-  try {
-    const swept = sweepColdEvents(db);
-    if (swept.sessionsSwept > 0) {
-      console.log(
-        `[gian] swept events cache: ${swept.sessionsSwept} session(s), ` +
-          `${swept.eventsDeleted} event(s), ${swept.turnsDeleted} turn(s)`,
-      );
+  // Gian keeps every conversation's record (owner 2026-12-04): archived and
+  // idle conversations are no longer swept at boot. Rebuilding them from
+  // the Agent's JSONL lost attachments, approvals and errors, and was
+  // impossible once the Agent had deleted its own transcript. The sweep
+  // stays available as explicit maintenance via GIAN_EVENT_SWEEP_TTL_DAYS.
+  if (process.env['GIAN_EVENT_SWEEP_TTL_DAYS']) {
+    try {
+      const swept = sweepColdEvents(db);
+      if (swept.sessionsSwept > 0) {
+        console.log(
+          `[gian] swept events cache: ${swept.sessionsSwept} session(s), ` +
+            `${swept.eventsDeleted} event(s), ${swept.turnsDeleted} turn(s)`,
+        );
+      }
+    } catch (err) {
+      console.warn('[gian] event sweep failed:', err);
     }
-  } catch (err) {
-    console.warn('[gian] event sweep failed:', err);
   }
 
   // Retire the old global instruction mutation. Dynamic Gian identity and
@@ -331,12 +336,21 @@ async function main(): Promise<void> {
     if (shuttingDown) return;
     shuttingDown = true;
     console.log('[gian] shutting down…');
-    await catalogRefresh.stop();
-    await toolRpc.close();
-    await handle.shutdown();
-    db.close();
+    const outcomes = [
+      await runShutdownStep('catalog refresh', () => catalogRefresh.stop(), SHUTDOWN_STEP_MS.catalog),
+      await runShutdownStep('tool RPC', () => toolRpc.close(), SHUTDOWN_STEP_MS.toolRpc),
+      await runShutdownStep('services', () => handle.shutdown(), SHUTDOWN_STEP_MS.services),
+    ];
+    try { db.close(); } catch (error) {
+      console.error('[gian] shutdown: database close failed:', error instanceof Error ? error.message : error);
+    }
     server.close();
-    process.exit(0);
+    markHostDrained(
+      process.env.GIAN_HOST_DRAINED_MARKER,
+      outcomes.every(outcome => outcome === 'done') ? 'clean' : 'partial',
+    );
+    console.log('[gian] shutdown complete');
+    exitHost(0);
   };
 
   process.on('SIGINT', () => void shutdown());

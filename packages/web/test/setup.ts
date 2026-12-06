@@ -6,11 +6,20 @@
 import '@testing-library/jest-dom/vitest';
 import { afterEach, beforeEach, vi } from 'vitest';
 import { cleanup } from '@testing-library/react';
+import { __resetBotsStoreForTests } from '../src/bots/bots-store.js';
+import { __resetDirtyTabsForTests } from '../src/workbench/dirty-tabs.js';
+import { __resetEventSubscriptionsForTests } from '../src/controllers/event-subscriptions.js';
+import { __resetConnectorTokensForTests } from '../src/bots/connector-tokens.js';
 
 // React Testing Library — tear down any rendered tree after each test
-// so the next test sees a clean document.
+// so the next test sees a clean document. Module stores (the bots list,
+// unsaved tabs) start empty for the next test.
 afterEach(() => {
   cleanup();
+  __resetBotsStoreForTests();
+  __resetDirtyTabsForTests();
+  __resetEventSubscriptionsForTests();
+  __resetConnectorTokensForTests();
 });
 
 // ---------------------------------------------------------------------------

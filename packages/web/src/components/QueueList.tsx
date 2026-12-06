@@ -1,4 +1,6 @@
 import { useContext, useEffect, useState } from 'react';
+import { Check, File as FileIcon, Pencil, X } from 'lucide-react';
+import { ICON_SIZE_SMALL } from '@gian/chat-ui';
 import { isNativeImageMime } from '../attachments.js';
 import { useT } from '../i18n/index.js';
 import { useQueueWithOverlays, useSessionOperationPending } from '../operations/use-operations.js';
@@ -151,10 +153,7 @@ export function QueueList({
                           </button>
                         ) : (
                           <span key={j} className="qd-att-file" title={name}>
-                            <svg viewBox="0 0 16 16" fill="none" aria-hidden="true">
-                              <path d="M4 1.75h5l3 3V14.25H4z" stroke="currentColor" strokeWidth="1.2" />
-                              <path d="M9 1.75v3h3" stroke="currentColor" strokeWidth="1.2" />
-                            </svg>
+                            <FileIcon size={ICON_SIZE_SMALL} aria-hidden />
                             {name}
                           </span>
                         );
@@ -172,9 +171,7 @@ export function QueueList({
                       title={t('queue.save')}
                       aria-label={t('queue.save')}
                     >
-                      <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-                        <path d="M3 8.5l3.5 3.5L13 4.5" />
-                      </svg>
+                      <Check size={ICON_SIZE_SMALL} aria-hidden />
                     </button>
                   ) : !entry.composer_document ? (
                     <button
@@ -183,9 +180,7 @@ export function QueueList({
                       title={t('queue.edit')}
                       aria-label={t('queue.edit')}
                     >
-                      <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
-                        <path d="M11.3 2.7l2 2L6 12H4v-2l7.3-7.3z" />
-                      </svg>
+                      <Pencil size={ICON_SIZE_SMALL} aria-hidden />
                     </button>
                   ) : null}
                   <button
@@ -194,9 +189,7 @@ export function QueueList({
                     title={t('queue.remove')}
                     aria-label={t('queue.remove')}
                   >
-                    <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round">
-                      <path d="M4 4l8 8M12 4l-8 8" />
-                    </svg>
+                    <X size={ICON_SIZE_SMALL} aria-hidden />
                   </button>
                 </div>
               ) : null}

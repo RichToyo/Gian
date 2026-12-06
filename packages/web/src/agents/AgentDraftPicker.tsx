@@ -1,3 +1,4 @@
+import { ChevronLeft, X } from 'lucide-react';
 import type { ProxyCatalogItem } from '@gian/shared';
 import { useT } from '../i18n/index.js';
 import { AgentLogo } from '../components/AgentLogo.js';
@@ -30,20 +31,14 @@ export function AgentDraftPicker({
         {showBack && (
           <button type="button" className="btn icon ghost" aria-label={t('agents.detail.back')}
                   onClick={onClose}>
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor"
-                 strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-              <path d="m15 18-6-6 6-6" />
-            </svg>
+            <ChevronLeft aria-hidden />
           </button>
         )}
         <span className="p2-title">{t('settings.agents.add')}</span>
         <span className="spacer" />
         <button type="button" className="btn icon ghost" aria-label={t('agents.detail.close')}
                 onClick={onClose}>
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor"
-               strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-            <path d="M18 6 6 18" /><path d="m6 6 12 12" />
-          </svg>
+          <X aria-hidden />
         </button>
       </div>
       <div className="p2-body">

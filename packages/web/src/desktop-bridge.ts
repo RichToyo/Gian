@@ -118,6 +118,8 @@ export interface GianDesktopBridge {
   platform?: string;
   retryConnection?: () => Promise<boolean>;
   openLogs?: () => Promise<string>;
+  /** macOS Quick Look for a local file. */
+  quickLook?: (path: string) => Promise<'shown' | 'denied' | 'unsupported' | 'invalid' | 'missing'>;
   restartApp?: () => Promise<boolean>;
   setDockIcon?: (dataUrl: string) => Promise<boolean>;
   setFrameVibrancy?: (theme: 'light' | 'warm' | 'dark', system: boolean) => Promise<boolean>;

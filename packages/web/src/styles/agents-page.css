@@ -125,6 +125,7 @@
 .ellip { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .catalog-item .grow { flex: 1; min-width: 0; }
 .agents-view .page-body .s2-subhead { padding: 10px 4px 4px; }
+.agents-view .page-body .agents-assistants-head,
 .agents-view .page-body .agents-integrations-head {
   display: flex;
   align-items: center;
@@ -379,3 +380,6 @@ button.catalog-item .grow { flex: 1; min-width: 0; display: flex; flex-direction
   background: var(--surface);
 }
 .agent-login-tty .gian-terminal { width: 100%; height: 100%; }
+
+.agents-view .page-body .agents-assistants-head { justify-content: space-between; }
+.agents-view .page-body .agents-assistants-actions { display: inline-flex; gap: 6px; }

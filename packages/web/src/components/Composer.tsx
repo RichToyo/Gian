@@ -1,5 +1,17 @@
 import { useCallback, useContext, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import {
+  ArrowUp,
+  ChevronRight,
+  Crop,
+  MessageSquare,
+  Paperclip,
+  Plus,
+  ShieldPlus,
+  Square,
+  TriangleAlert,
+} from 'lucide-react';
+import { ICON_SIZE_SMALL } from '@gian/chat-ui';
 import type { ApprovalMode, ComposerDocument, ComposerReferenceSegment, ConfigOption, ConfigValue, Executor, MessageContextItem, PickComposerResourcesResult, NativeConfigValue, ProductExecutor, ProxyModeCapabilities, Session, SlashCommand, ThinkingEffort } from '@gian/shared';
 import { MAX_MESSAGE_CONTEXT_ITEMS, MAX_PASTED_TEXT_BYTES, attachmentReferenceNumbers, catalogOptionUsesProviderNativeMode, composerDocumentUserText, isApprovalMode, normalizeBrowserElementCapture, normalizeComposerDocument, numberImageAttachmentLabels, usesCliCapabilitySurface, usesNativeExecutorConfig } from '@gian/shared';
 import { MAX_FILE_BYTES, dedupeAttachmentName, fmtBytes, isNativeImageMime, servedAttachmentUrl } from '../attachments.js';
@@ -479,10 +491,6 @@ function persistableDraftAttachments(files: PendingFile[]): DraftAttachment[] {
     .map(f => ({ id: f.id, name: f.name, mime: f.mime, size: f.size, path: f.path }));
 }
 
-function ControlSeparator() {
-  return <span className="cmp-control-sep" aria-hidden="true">|</span>;
-}
-
 /** A concrete Claude id like `claude-opus-4-8` (synced from the native
  *  session) maps to its `opus`/`sonnet`/`haiku` alias family so the static
  *  alias menu can still highlight the matching row. Returns the input
@@ -497,6 +505,9 @@ export function Composer({
   footer,
   disabledSubmitBehavior = 'queue',
   variant = 'full',
+  hideContextUsage = false,
+  contextPercent = false,
+  trailing,
   placeholder,
   busyPlaceholder,
 }: {
@@ -572,6 +583,13 @@ export function Composer({
    *  actions. `fixed` renders all config as inherited; `sidechat` makes only
    *  Proxy-advertised Turn-bound controls interactive. */
   variant?: 'full' | 'fixed' | 'sidechat';
+  /** The chat shows context use elsewhere. */
+  hideContextUsage?: boolean;
+  /** The context ring also shows its percentage (0.7.0 IDE shell). */
+  contextPercent?: boolean;
+  /** Controls that lead the right side of the control row, before the
+   *  mode (0.7.0 IDE shell: the auto-translate toggle). */
+  trailing?: React.ReactNode;
   /** Override the idle placeholder text (defaults to `composer.placeholder.idle`). */
   placeholder?: string;
   /** Override the DISABLED placeholder (defaults to `composer.placeholder.busy`,
@@ -1808,12 +1826,7 @@ export function Composer({
 
         {oneShotBypass && (
           <div className="composer-bypass-banner" role="status">
-            <svg viewBox="0 0 24 24" width={12} height={12} fill="none" stroke="currentColor"
-                 strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-              <path d="M12 2L1 22h22z" />
-              <path d="M12 9v6" />
-              <path d="M12 18v.01" />
-            </svg>
+            <TriangleAlert size={ICON_SIZE_SMALL} aria-hidden />
             <span>{t('composer.bypass.banner')}</span>
           </div>
         )}
@@ -2003,7 +2016,7 @@ export function Composer({
                           <span className="proxy-pop-value">
                             {modelLabel(displayModels, activeModel) || activeModel}
                           </span>
-                          <span className={`proxy-pop-caret${proxySection === 'model' ? ' open' : ''}`}>›</span>
+                          <ChevronRight className={`proxy-pop-caret${proxySection === 'model' ? ' open' : ''}`} size={ICON_SIZE_SMALL} aria-hidden />
                         </button>
                         {proxySection === 'model' && (
                           <div className="mp-list">
@@ -2043,7 +2056,7 @@ export function Composer({
                         >
                           <span className="proxy-pop-label">{t('composer.reasoning.effort')}</span>
                           <span className="proxy-pop-value">{effortLabel(executor, thinkLevel)}</span>
-                          <span className={`proxy-pop-caret${proxySection === 'effort' ? ' open' : ''}`}>›</span>
+                          <ChevronRight className={`proxy-pop-caret${proxySection === 'effort' ? ' open' : ''}`} size={ICON_SIZE_SMALL} aria-hidden />
                         </button>
                         {proxySection === 'effort' && (
                           <div className="mp-list">
@@ -2104,8 +2117,6 @@ export function Composer({
               testId="composer-catalog-options"
             />
           )}
-
-          {catalogOptionsMenuVisible && modelControlVisible && <ControlSeparator />}
 
           {fixed && modelControlVisible && !modelControlInteractive && (
             <span
@@ -2183,8 +2194,6 @@ export function Composer({
             </>
           )}
 
-          {!narrowBar && modelControlVisible && effortControlVisible && <ControlSeparator />}
-
           {fixed && effortControlVisible && !effortControlInteractive && (
             <span
               className="composer-opt cmp-static cmp-think-btn"
@@ -2252,8 +2261,6 @@ export function Composer({
             </>
           )}
 
-          {!narrowBar && fastControlVisible && (modelControlVisible || effortControlVisible) && <ControlSeparator />}
-
           {fixed && fastControlVisible && !fastControlInteractive && (
             <span
               className={`composer-opt cmp-static cmp-fast${session.service_tier === 'fast' ? ' on' : ''}`}
@@ -2282,12 +2289,16 @@ export function Composer({
             </button>
           )}
 
-          {/* The context-usage ring trails the LAST left-cluster control —
-              after fast, or after thinking when no fast chip is shown — with
-              no separator (2026-09-15 owner call). */}
-          {!fixed && <ContextUsageIndicator session={session} />}
+          {/* The context-usage ring (and its percentage) trails the LAST
+              left-cluster control — after fast, or after thinking when the
+              Agent offers no speed option. Spacing only, no separators
+              (owner 2026-12-05): Agent · effort · fast · ring | Translate ·
+              mode · + · Send. */}
+          {!fixed && !hideContextUsage && <ContextUsageIndicator session={session} withPercent={contextPercent} />}
 
           <span className="spacer" />
+
+          {trailing}
 
           {/* Permission mode leads the right-side cluster for Claude and Codex. */}
           {approvalControlInteractive && showApprovalChip && (
@@ -2302,12 +2313,7 @@ export function Composer({
               >
                 {/* shield-plus leads the mode label (2026-09-10 owner call). */}
                 <span className="cmp-approval-ico" aria-hidden="true">
-                  <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor"
-                       strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
-                    <path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z" />
-                    <path d="M9 12h6" />
-                    <path d="M12 9v6" />
-                  </svg>
+                  <ShieldPlus />
                 </span>
                 {/* Icon-only in the narrow bar (2026-09-15 owner). */}
                 {!narrowBar && (
@@ -2432,9 +2438,7 @@ export function Composer({
                 {resourcePicking ? (
                   <span className="spinner" aria-hidden="true" />
                 ) : (
-                  <svg viewBox="0 0 16 16" fill="none" aria-hidden="true">
-                    <path d="M8 3v10M3 8h10" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
-                  </svg>
+                  <Plus aria-hidden />
                 )}
               </button>
               {addDrop.open && addDrop.pos && createPortal(
@@ -2456,9 +2460,7 @@ export function Composer({
                       }}
                     >
                       <span className="composer-add-icon" aria-hidden="true">
-                        <svg viewBox="0 0 16 16" fill="none">
-                          <path d="M5.25 8.75 9.8 4.2a2 2 0 0 1 2.8 2.8l-5.35 5.35a3 3 0 0 1-4.25-4.25l5-5" stroke="currentColor" strokeWidth="1.25" strokeLinecap="round" strokeLinejoin="round" />
-                        </svg>
+                        <Paperclip size={ICON_SIZE_SMALL} />
                       </span>
                       <span className="mp-row-body">
                         <span className="mp-row-title">
@@ -2478,9 +2480,7 @@ export function Composer({
                       onClick={openSessionReferencePicker}
                     >
                       <span className="composer-add-icon" aria-hidden="true">
-                        <svg viewBox="0 0 16 16" fill="none">
-                          <path d="M2.25 3.25h11.5v8H8.75l-3.5 3v-3h-3z" stroke="currentColor" strokeWidth="1.25" strokeLinejoin="round" />
-                        </svg>
+                        <MessageSquare size={ICON_SIZE_SMALL} />
                       </span>
                       <span className="mp-row-body">
                         <span className="mp-row-title">{t('composer.context.referenceSession')}</span>
@@ -2493,9 +2493,7 @@ export function Composer({
                         onClick={() => { void startComposerScreenshot(); }}
                       >
                         <span className="composer-add-icon" aria-hidden="true">
-                          <svg viewBox="0 0 16 16" fill="none">
-                            <path d="M5 1.75v8.75a1.5 1.5 0 0 0 1.5 1.5h8.75M1.75 5h8.75a1.5 1.5 0 0 1 1.5 1.5v8.75" stroke="currentColor" strokeWidth="1.25" strokeLinecap="round" />
-                          </svg>
+                          <Crop size={ICON_SIZE_SMALL} />
                         </span>
                         <span className="mp-row-body">
                           <span className="mp-row-title">{t('screenshot.capture')}</span>
@@ -2530,9 +2528,7 @@ export function Composer({
               {stopping ? (
                 <span className="spinner" aria-hidden="true" />
               ) : (
-                <svg viewBox="0 0 14 14" fill="currentColor" aria-hidden="true">
-                  <rect x="3" y="3" width="8" height="8" rx="1" />
-                </svg>
+                <Square size={ICON_SIZE_SMALL} fill="currentColor" aria-hidden />
               )}
             </button>
           ) : (
@@ -2544,9 +2540,7 @@ export function Composer({
               title={t('composer.send.button')}
               aria-label={t('composer.send.button')}
             >
-              <svg viewBox="0 0 14 14" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                <path d="M2.5 7l9-4.5-3 9-2-3.5-4-1.5z" fill="currentColor" stroke="currentColor" />
-              </svg>
+              <ArrowUp aria-hidden />
             </button>
           )}
         </div>

@@ -1,5 +1,7 @@
 import { Fragment, useEffect, useRef, useState } from 'react';
 import type { MouseEvent as ReactMouseEvent } from 'react';
+import { ChevronRight, RefreshCw, Search, X } from 'lucide-react';
+import { ICON_SIZE_SMALL } from '@gian/chat-ui';
 import { loadTree, loadCommits, loadAllFiles } from '../api.js';
 import type { TreeEntry, ChangedEntry, BranchCommit, WorkingTree, ChangeScope } from '../api.js';
 import {
@@ -32,21 +34,6 @@ import { useT } from '../i18n/index.js';
 // components; the generic Inspector below only handles the working-tree-scoped
 // 'files' / 'changes' tabs.
 export type InspectorTab = 'files' | 'changes';
-
-function Icon({ d, size = 13, stroke = 1.5 }: { d: string; size?: number; stroke?: number }) {
-  return (
-    <svg viewBox="0 0 24 24" width={size} height={size} fill="none" stroke="currentColor"
-         strokeWidth={stroke} strokeLinecap="round" strokeLinejoin="round">
-      {Array.isArray(d) ? d.map((p, i) => <path key={i} d={p} />) : <path d={d} />}
-    </svg>
-  );
-}
-
-const I = {
-  refresh: 'M20 12a8 8 0 1 1-2.34-5.66 M20 4v4h-4',
-  chev: 'M9 5l7 7-7 7',
-  search: 'M10.5 4.5a6 6 0 1 0 0 12 6 6 0 0 0 0-12z M19.5 19.5l-4.6-4.6',
-};
 
 // Per-extension badge swatch shared by the tree files and the search hits.
 const EXT_COLORS: Record<string, string> = {
@@ -165,11 +152,11 @@ function FilesInspector({
         <button className="iconbtn" title={t('common.refresh')} onClick={() => {
           if (ownerKey) refreshFilesInspector(ownerKey);
         }}>
-          <Icon d={I.refresh} />
+          <RefreshCw aria-hidden />
         </button>
       </div>
       <div className="insp-search">
-        <Icon d={I.search} size={12} stroke={1.7} />
+        <Search size={ICON_SIZE_SMALL} aria-hidden />
         <input
           value={query}
           onChange={e => { if (ownerKey) setFilesInspectorQuery(ownerKey, e.target.value); }}
@@ -181,7 +168,7 @@ function FilesInspector({
           <button className="insp-search-x" aria-label={t('common.clear')} onClick={() => {
             if (ownerKey) setFilesInspectorQuery(ownerKey, '');
           }}>
-            ✕
+            <X size={ICON_SIZE_SMALL} aria-hidden />
           </button>
         )}
       </div>
@@ -302,7 +289,7 @@ function TreeFolder({
       <div className={`tree-item folder ${open ? 'open' : ''}`}
            style={{ paddingLeft: 6 + depth * 10 }}
            onClick={() => toggleFilesFolder(ownerKey, relPath, openInitial)}>
-        <span className="tree-caret"><Icon d={I.chev} size={10} /></span>
+        <span className="tree-caret"><ChevronRight size={ICON_SIZE_SMALL} aria-hidden /></span>
         <span className="tree-name">{name}</span>
       </div>
       {/* Row-level loader while loadTree is in flight (proposal §4.5) — the
@@ -470,7 +457,7 @@ function ChangeFolder({ node, depth, ctx }: { node: ChangeNode; depth: number; c
         onClick={() => toggleChangesFolder(ctx.workingTreeId, node.path, ctx.ownerSessionId)}
         title={node.path}
       >
-        <span className="tree-caret"><Icon d={I.chev} size={10} /></span>
+        <span className="tree-caret"><ChevronRight size={ICON_SIZE_SMALL} aria-hidden /></span>
         <span className="tree-name">{node.name}</span>
       </div>
       {open && node.children.map(ch => (

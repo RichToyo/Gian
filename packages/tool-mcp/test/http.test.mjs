@@ -3,6 +3,23 @@ import test from 'node:test';
 import { MCP_MAX_INPUT_ELEMENTS, MCP_MAX_REQUEST_BYTES } from '@gian/shared';
 import { handleGianToolMcpHttpRequest } from '../dist/http.js';
 
+test('discovery observer sees only credential-scoped counts, not request content', async () => {
+  for (const methods of [['pa.delegate'], ['task.list']]) {
+    const observations = [];
+    const request = new Request('http://localhost/internal/mcp', {
+      method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' },
+      body: JSON.stringify({ jsonrpc:'2.0', id:1, method:'tools/list', params:{} }),
+    });
+    const response = await handleGianToolMcpHttpRequest({
+      request, dataDir:'/unused',callerId:'unused',allowedMethods:methods,
+      onListTools: summary => observations.push(summary),
+      call: async () => { throw new Error('discovery must not execute tools'); },
+    });
+    assert.equal(response.status,200);
+    assert.deepEqual(observations,[{count:2,pa:methods[0]==='pa.delegate'}]);
+  }
+});
+
 test('HTTP MCP rejects bounded-size shape bombs and oversized streamed bodies before dispatch', async () => {
   let calls = 0;
   for (const body of [

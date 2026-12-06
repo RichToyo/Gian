@@ -21,6 +21,8 @@
  * `session:created` / `state_sync`; other windows keep their current Session.
  */
 import { useEffect, useRef, useState } from 'react';
+import { GitFork } from 'lucide-react';
+import { ICON_SIZE_SMALL } from '@gian/chat-ui';
 import { useT } from '../i18n/index.js';
 import { toast } from '../feedback.js';
 import type { OperationDispatcher } from '../operations/dispatcher.js';
@@ -62,22 +64,15 @@ export function dispatchHeadFork(
   return dispatchFork(dispatch, sourceSessionId, { type: 'head' });
 }
 
-// ─── Inline icons (same 24-grid / 1.5px stroke idiom as CodingView) ───────
-function SvgIcon({ d, size = 16, stroke = 1.5 }: { d: string; size?: number; stroke?: number }) {
-  return (
-    <svg viewBox="0 0 24 24" width={size} height={size} fill="none" stroke="currentColor"
-         strokeWidth={stroke} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      {d.split(' M').map((seg, i) => (
-        <path key={i} d={i === 0 ? seg : `M${seg}`} />
-      ))}
-    </svg>
-  );
+/** Fork at one Terminal Turn, with the Host-flowed boundary ids verbatim
+ *  (§10.6) — the message menu's "Fork from here". */
+export function dispatchTurnFork(
+  dispatch: OperationDispatcher['dispatch'],
+  sourceSessionId: string,
+  boundary: { turnId: string; sourceTurnId: string },
+): OperationRun {
+  return dispatchFork(dispatch, sourceSessionId, { type: 'turn', ...boundary });
 }
-
-const ICON = {
-  // Lucide git-fork — distinct from the git-branch glyph used for worktrees.
-  fork: 'M15 18a3 3 0 1 1-6 0 3 3 0 0 1 6 0z M9 6a3 3 0 1 1-6 0 3 3 0 0 1 6 0z M21 6a3 3 0 1 1-6 0 3 3 0 0 1 6 0z M18 9v2c0 .6-.4 1-1 1H7c-.6 0-1-.4-1-1V9 M12 12v3',
-};
 
 /**
  * Toast a fork run's settled failure exactly once (§15): a confirmed fork
@@ -176,7 +171,7 @@ export function ForkFromTurnControl({
         setRunId(run.id);
       }}
     >
-      <SvgIcon d={ICON.fork} size={12} />
+      <GitFork size={ICON_SIZE_SMALL} aria-hidden />
     </button>
   );
 }

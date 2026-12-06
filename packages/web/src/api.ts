@@ -13,7 +13,6 @@ import type {
   SystemConfig,
   TerminalOptions,
   Task,
-  TraceSnapshot,
   UserAgentStatus,
   Workspace,
   ProxyCapabilities,
@@ -105,16 +104,6 @@ export async function loadSessions(): Promise<Session[]> {
   const res = await fetch('/api/sessions');
   if (!res.ok) throw new Error(`Session list load failed (${res.status})`);
   return parseSessionList(await res.json());
-}
-
-/** Read Core's persisted Trace projection for one Session. */
-export async function loadSessionTrace(
-  sessionId: string,
-  signal?: AbortSignal,
-): Promise<TraceSnapshot> {
-  const response = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}/trace`, { signal });
-  if (!response.ok) throw new Error(`Trace snapshot load failed (${response.status})`);
-  return await response.json() as TraceSnapshot;
 }
 
 export async function loadArchivedSessions(): Promise<Session[]> {
@@ -1278,6 +1267,27 @@ export async function loadClaudeMd(workspaceId: string): Promise<string> {
   return body.content ?? '';
 }
 
+/** Saves an edited text file inside a working tree (the editor's ⌘S).
+ *  `baseSha256` is the hash of what the editor loaded: a file changed on
+ *  disk since is refused (409) instead of overwritten. */
+export async function writeWorkingTreeFile(
+  workingTreeId: string,
+  path: string,
+  content: string,
+  baseSha256: string | null,
+): Promise<{ ok: true; sha256: string } | { ok: false; status: number; error: string }> {
+  const res = await fetch(`/api/working_trees/${encodeURIComponent(workingTreeId)}/file`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ path, content, ...(baseSha256 ? { base_sha256: baseSha256 } : {}) }),
+  });
+  const body = await res.json().catch(() => ({})) as { sha256?: string; error?: string };
+  if (!res.ok || typeof body.sha256 !== 'string') {
+    return { ok: false, status: res.status, error: typeof body.error === 'string' ? body.error : `Save failed (${res.status})` };
+  }
+  return { ok: true, sha256: body.sha256 };
+}
+
 export async function saveClaudeMd(workspaceId: string, content: string): Promise<boolean> {
   const res = await fetch(`/api/workspaces/${workspaceId}/claude_md`, {
     method: 'PUT',
@@ -2346,4 +2356,95 @@ export async function loadSearchStatus(
     throw new SearchApiError({ code: 'invalid_response', message: 'Search status response had an invalid shape.', status: 200 });
   }
   return body as import('@gian/shared').SearchStatus;
+}
+
+// ---- Bots and assistants (`/api/pa/*`) -------------------------------------
+// Reads go through `loadPaResource`; every write is its own function below,
+// run by a registered `bot.*` operation (operations/bots.ts), never called
+// from a view directly.
+
+type BotView = import('./bots/bots-client.js').BotView;
+type BotEvent = import('./bots/bots-client.js').BotEvent;
+type BotAsk = import('./bots/bots-client.js').BotAsk;
+type BotWorkItem = import('./bots/bots-client.js').BotWorkItem;
+type BotConnector = import('./bots/bots-client.js').BotConnector;
+type BotMemoryFile = import('./bots/bots-client.js').BotMemoryFile;
+
+/** A read under `/api/pa/` (bots, their Activity and tasks, memory,
+ *  connectors, settings, assistant jobs). */
+export async function loadPaResource<T>(path: string, signal?: AbortSignal): Promise<T> {
+  if (!path.startsWith('/api/pa/')) throw new Error('Only bot and assistant reads go through this transport.');
+  const response = await fetch(path, { credentials: 'same-origin', cache: 'no-store', signal });
+  if (!response.ok) throw new Error(`${path} failed (${response.status})`);
+  return await response.json() as T;
+}
+
+async function paWrite<T>(path: string, method: 'POST' | 'PATCH' | 'PUT' | 'DELETE', body: unknown): Promise<T> {
+  const response = await fetch(path, {
+    method,
+    credentials: 'same-origin',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  const result = await response.json().catch(() => undefined) as (T & { error?: unknown }) | undefined;
+  if (!response.ok || !result) {
+    throw new Error(typeof result?.error === 'string' ? result.error : `Request failed (${response.status})`);
+  }
+  return result;
+}
+
+const paBotPath = (botId: string) => `/api/pa/bots/${encodeURIComponent(botId)}`;
+
+export function createPaBot(input: { name: string; agentId: string; instructions: string; icon?: string; color?: string }): Promise<{ bot: BotView; conversationError?: string }> {
+  return paWrite('/api/pa/bots', 'POST', input);
+}
+
+export function ensurePaBotConversation(botId: string): Promise<{ bot: BotView }> {
+  return paWrite(`${paBotPath(botId)}/conversation`, 'POST', {});
+}
+
+export function sendPaBotMessage(botId: string, text: string, key: string): Promise<{ event: BotEvent }> {
+  return paWrite(`${paBotPath(botId)}/messages`, 'POST', { text, key });
+}
+
+export function answerPaBotAsk(botId: string, askId: string, answer: string): Promise<{ ask: BotAsk }> {
+  return paWrite(`${paBotPath(botId)}/asks/${encodeURIComponent(askId)}/answer`, 'POST', { answer });
+}
+
+/** The bot's instructions, or its icon and colour. */
+export function updatePaBot(botId: string, change: { instructions: string } | { icon: string; color: string }): Promise<{ bot: BotView }> {
+  return paWrite(paBotPath(botId), 'PATCH', change);
+}
+
+export function pausePaBot(botId: string, paused: boolean): Promise<{ bot: BotView }> {
+  return paWrite(`${paBotPath(botId)}/pause`, 'POST', { paused });
+}
+
+export function deletePaBot(botId: string): Promise<{ deleted?: boolean }> {
+  return paWrite(paBotPath(botId), 'DELETE', {});
+}
+
+export function openPaBotWork(botId: string, input: { title: string; goal: string; key: string }): Promise<{ job: BotWorkItem }> {
+  return paWrite(`${paBotPath(botId)}/work`, 'POST', input);
+}
+
+export function createPaBotConnector(botId: string, name: string, wake: boolean): Promise<{ binding: BotConnector; token: string }> {
+  return paWrite(`${paBotPath(botId)}/connectors`, 'POST', { name, wake });
+}
+
+export function revokePaBotConnector(botId: string, bindingId: string): Promise<{ revoked?: boolean }> {
+  return paWrite(`${paBotPath(botId)}/connectors/${encodeURIComponent(bindingId)}/revoke`, 'POST', {});
+}
+
+export function savePaBotMemoryFile(botId: string, path: string, content: string): Promise<BotMemoryFile> {
+  return paWrite(`${paBotPath(botId)}/memory/file`, 'PUT', { path, content });
+}
+
+export function savePaSettings(input: { workerStallMinutes: number }): Promise<{ workerStallMinutes: number }> {
+  return paWrite('/api/pa/settings', 'PUT', input);
+}
+
+/** Stops a pre-0.7 assistant job and its Workers. */
+export function cancelPaJobRequest(jobId: string): Promise<{ stopErrors?: string[] }> {
+  return paWrite(`/api/pa/jobs/${encodeURIComponent(jobId)}/cancel`, 'POST', {});
 }

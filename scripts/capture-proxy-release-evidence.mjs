@@ -33,7 +33,7 @@ export const proxyReleaseNotes = {
   },
   antigravity: {
     id: 'io.gian.antigravity', directory: 'io.gian.antigravity',
-    text: 'Upgrade the managed Runtime from agy 1.5.20 to the official Antigravity CLI 1.5.22, repacked byte-for-byte as agy from Google\'s pinned release archive. Retain steering, non-expiring approvals, native agy modes, and Force recover. Use Proxy Protocol SDK 1.0.5. Exact artifacts pass hosted qualification; real account, Provider and Desktop acceptance are not claimed.',
+    text: 'Attach files, and images when agy accepts them; report the diff of every edit agy completes; open native agy conversations with their history; fork a conversation and open Side Chats with agy\'s ACP session/fork; close agy\'s own session when Gian closes one; and show clear quota labels without a 1970 reset for unused limits. Upgrade the managed Runtime from agy 1.5.22 to the official Antigravity CLI 1.5.24, repacked byte-for-byte as agy from Google\'s pinned release archive. Use Proxy Protocol SDK 1.0.5. A real-account Proxy run against agy 1.5.24 passed 30 checks; exact artifacts pass hosted qualification; Provider and Desktop acceptance are not claimed.',
   },
   zcode: {
     id: 'com.zhipu.zcode', directory: 'com.zhipu.zcode',

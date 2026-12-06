@@ -345,7 +345,6 @@
         "packages/shared/src/trace.ts",
         "packages/host/src/trace/**",
         "packages/host/src/event/project-protocol-v2.ts",
-        "packages/web/src/trace/**",
         "scripts/fixtures/fake-catalog-ui-proxy.mjs"
       ],
       "modules": [
@@ -564,6 +563,25 @@
       ],
       "checks": [],
       "reason": "Main-session questions and approvals mirror into Inbox only after a real pending registration, and close only after the domain accepts the outcome."
+    },
+    {
+      "id": "personal-assistant-work",
+      "patterns": [
+        "packages/host/src/pa/**", "packages/host/src/web/routes/pa*.ts",
+        "packages/host/test/pa-*.test.ts", "packages/web/src/bots/**",
+        "packages/web/src/assistants/**", "packages/web/test/bot*.test.tsx",
+        "packages/web/test/assistant*.test.ts*",
+        "scripts/fixtures/pa-e2e-scenarios.mjs", "scripts/run-pa-desktop-smoke.mjs",
+        "scripts/pa-effect-eval*.mjs", "scripts/run-pa-real-eval*.mjs",
+        "scripts/pa-connector-effect*.mjs", "scripts/run-pa-agy-subscription-eval.mjs",
+        "scripts/pa-agy-guard*.mjs",
+        "scripts/pa-github-connector*.mjs", "scripts/run-pa-github-canary.mjs",
+        "test/e2e/specs/13-pa.spec.ts"
+      ],
+      "modules": ["host", "web", "tool-mcp", "scripts"],
+      "scopes": ["unit", "integration"],
+      "checks": [],
+      "reason": "PA work binds a real Worker delivery to a durable owner conversation across timers, restarts and provider interruptions."
     },
     {
       "id": "attention-inbox-contract",

@@ -42,6 +42,7 @@ import '../src/operations/task.js';
 import { createOperationStore } from '../src/operations/store.js';
 import { OperationDispatcherProvider, OperationStoreProvider } from '../src/operations/use-operations.js';
 import { TasksView, subtasksFor } from '../src/views/TasksView.js';
+import { ContextMenuProvider } from '../src/components/ContextMenu.js';
 
 vi.mock('../src/api.js', () => ({
   completeSubtask: vi.fn(),
@@ -156,6 +157,7 @@ function renderTasks(props: Partial<Parameters<typeof TasksView>[0]> = {}) {
   const harness = operationHarness();
   const view = render(
     <LocaleProvider locale="en">
+      <ContextMenuProvider>
       <harness.wrapper>
         <TasksView
           mode="tasks"
@@ -177,6 +179,7 @@ function renderTasks(props: Partial<Parameters<typeof TasksView>[0]> = {}) {
           {...props}
         />
       </harness.wrapper>
+      </ContextMenuProvider>
     </LocaleProvider>,
   );
   return {
@@ -567,11 +570,13 @@ describe('unassigned group (Untasked)', () => {
         subtask({ id: 'sess-child', name: 'Loose child', type: 'coding', task_id: null, created_by_session_id: 'sess-loose' }),
       ],
     });
-    // Task-bound caller: badge inside .ri-row1, immediately before the title.
+    // Task-bound caller: badge inside .ri-row1, right after the title.
     const badge = await screen.findByTestId('session-delegated-sub-1');
     expect(badge).toHaveClass('ri-delegate-badge');
     expect(badge.parentElement?.classList.contains('ri-row1')).toBe(true);
-    expect(badge.nextElementSibling?.classList.contains('ri-title')).toBe(true);
+    expect(badge.parentElement?.firstElementChild).toHaveClass('ri-title');
+    // The Agent logo leads the row (0.7.0); the avatar column stays clean.
+    expect(badge.closest('.session-row')?.querySelector(':scope > .ri-agent')).not.toBeNull();
     // The child itself gets no badge.
     expect(screen.queryByTestId('session-delegated-sub-2')).toBeNull();
     // The unassigned group reuses SessionRow — the caller badge shows there too.
@@ -702,14 +707,20 @@ describe('subtask row actions', () => {
     });
     expect(screen.queryByTestId('subtask-pin-sub-1')).toBeNull();
     expect(screen.queryByTestId('subtask-pin-sub-2')).toBeNull();
-    // The complete/reopen toggles stay (hover actions).
-    expect(screen.getByTestId('subtask-complete-sub-1')).toBeInTheDocument();
-    expect(screen.getByTestId('subtask-complete-sub-2')).toBeInTheDocument();
+    // No hover actions (0.7.0 IDE shell): complete / reopen live in the
+    // row's right-click menu.
+    expect(screen.getByTestId('session-row-sub-1').querySelector('.ri-acts')).toBeNull();
+    fireEvent.contextMenu(screen.getByTestId('session-row-sub-1'));
+    expect(screen.getByRole('menuitem', { name: 'Mark complete' })).toBeInTheDocument();
+    expect(screen.queryByRole('menuitem', { name: /Pin/ })).toBeNull();
+    fireEvent.keyDown(screen.getByRole('menu'), { key: 'Escape' });
+    fireEvent.contextMenu(screen.getByTestId('session-row-sub-2'));
+    expect(screen.getByRole('menuitem', { name: 'Reopen' })).toBeInTheDocument();
   });
 
-  it('marks glyph-carrying rows has-status and reserves the row-end space (2026-09-08 overlap regression)', () => {
-    // The status glyph is an absolutely-positioned overlay at the row end;
-    // without the reservation a long title runs under it (owner report).
+  it('gives every chat row its state in its own column, so a long title never runs under it', () => {
+    // 0.7.0 mockup rows: the state sits in the row's last grid column (the
+    // 2026-09-08 overlap regression cannot come back).
     renderTasks({
       tasks: [task()],
       sessions: [
@@ -717,17 +728,20 @@ describe('subtask row actions', () => {
         subtask({ id: 'plain-1', name: 'Plain sub' }),
       ],
     });
-    expect(screen.getByText('Running sub').closest('.session-row')).toHaveClass('has-status');
-    expect(screen.getByText('Plain sub').closest('.session-row')).not.toHaveClass('has-status');
-    const css = readFileSync('src/styles/tasks-v3.css', 'utf8');
-    expect(css.match(/\.tasks-rail \.session-row\.has-status \.ri-row1\s*\{([^}]*)\}/)?.[1] ?? '')
-      .toMatch(/padding-right:\s*26px/);
+    const running = screen.getByText('Running sub').closest('.session-row')!;
+    expect(running.querySelector(':scope > .ri-meta .ri-state.work')).toHaveTextContent('Running');
+    // A read, finished chat shows no state word (no "Idle").
+    expect(screen.getByText('Plain sub').closest('.session-row')!.querySelector('.ri-state')).toBeNull();
+    const css = readFileSync('src/styles/chat-list.css', 'utf8');
+    expect(css.match(/\.sidebar \.rail-item\.session-row\s*\{([^}]*)\}/)?.[1] ?? '')
+      .toMatch(/grid-template-columns:\s*20px minmax\(0, 1fr\) auto/);
   });
 
   it('completes via REST /complete and reopens via /reopen (operation layer)', async () => {
     const harness = operationHarness();
     const { rerender } = render(
       <LocaleProvider locale="en">
+        <ContextMenuProvider>
         <harness.wrapper>
           <TasksView
             mode="tasks"
@@ -743,13 +757,16 @@ describe('subtask row actions', () => {
             onNewWorkspace={vi.fn()}
           />
         </harness.wrapper>
+        </ContextMenuProvider>
       </LocaleProvider>,
     );
-    await userEvent.click(screen.getByTestId('subtask-complete-sub-1'));
+    fireEvent.contextMenu(screen.getByTestId('session-row-sub-1'));
+    await userEvent.click(screen.getByRole('menuitem', { name: 'Mark complete' }));
     expect(completeSubtask).toHaveBeenCalledWith('sub-1');
 
     rerender(
       <LocaleProvider locale="en">
+        <ContextMenuProvider>
         <harness.wrapper>
           <TasksView
             mode="tasks"
@@ -765,16 +782,18 @@ describe('subtask row actions', () => {
             onNewWorkspace={vi.fn()}
           />
         </harness.wrapper>
+        </ContextMenuProvider>
       </LocaleProvider>,
     );
-    await userEvent.click(screen.getByTestId('subtask-complete-sub-1'));
+    fireEvent.contextMenu(screen.getByTestId('session-row-sub-1'));
+    await userEvent.click(screen.getByRole('menuitem', { name: 'Reopen' }));
     expect(reopenSubtask).toHaveBeenCalledWith('sub-1');
   });
 
-  it('hides the complete toggle while the turn is running (no other action shows)', () => {
+  it('offers no complete toggle while the turn is running', () => {
     renderTasks({ tasks: [task()], sessions: [subtask({ status: 'running' })] });
-    expect(screen.queryByTestId('subtask-complete-sub-1')).toBeNull();
-    expect(screen.queryByTestId('subtask-pin-sub-1')).toBeNull();
+    fireEvent.contextMenu(screen.getByTestId('session-row-sub-1'));
+    expect(screen.queryByRole('menuitem', { name: 'Mark complete' })).toBeNull();
   });
 });
 

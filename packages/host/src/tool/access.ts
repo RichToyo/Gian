@@ -83,6 +83,36 @@ export class GianToolAccessController {
       return denied(call.request_id, 'Gian Session identity is not active yet');
     }
     if (!actor.grants.includes(call.method)) return denied(call.request_id);
+    // Workers report to their bot; a bot's own follow-ups are pa.deadline,
+    // its recurring Automations go through the owner's confirmation card.
+    if (actor.kind === 'internal_session' && (call.method === 'schedule.create' || call.method === 'schedule.preview')
+      && this.db.prepare('SELECT 1 FROM pa_assignments WHERE session_id=? UNION ALL SELECT 1 FROM pa_jobs WHERE session_id=? LIMIT 1')
+        .get(actor.sessionId,actor.sessionId)) {
+      return denied(call.request_id,'A supervised Worker reports to its bot, which registers follow-ups with pa.deadline. Do not create a separate scheduled conversation.');
+    }
+    // A pre-0.7 job chat is read-only history; its bot carries the work on.
+    if (actor.kind === 'internal_session' && (call.method.startsWith('pa.') && call.method !== 'pa.progress'
+        || ['session.create','session.update','session.send','interaction.respond'].includes(call.method))
+      && this.db.prepare('SELECT 1 FROM pa_jobs WHERE session_id=?').get(actor.sessionId)) {
+      return denied(call.request_id, "This assistant job chat is read-only history; the bot's conversation carries the work");
+    }
+    const botId = actor.kind === 'internal_session' ? this.botOf(actor.sessionId) : null;
+    if (botId) {
+      if (call.method === 'session.create') return denied(call.request_id, 'Use pa.delegate to create a tracked Worker');
+      if (call.method === 'session.update' && (call.params as {config?:unknown}).config !== undefined) {
+        return denied(call.request_id, 'PA Worker execution policy changes require a new explicit route');
+      }
+      if (call.method === 'interaction.respond') {
+        // The bot decides its Workers' approvals and questions (owner
+        // decision 3, 2026-12-04), and only theirs. The providers' own
+        // harnesses stay the safety layer; every answer is recorded.
+        const target = (call.params as { session_id?: unknown }).session_id;
+        if (typeof target !== 'string' || !this.ownsWorker(botId, target)) {
+          return denied(call.request_id, 'A bot answers approvals and questions only for Workers it owns');
+        }
+        return this.service.call({ ...call, caller_id: actor.callerId }, { actor, paBotResponse: true });
+      }
+    }
     let params = { ...(call.params as Record<string, unknown>) };
 
     if (TASK_MUTATIONS.has(call.method) && actor.role !== 'admin') {
@@ -214,12 +244,28 @@ export class GianToolAccessController {
     ).get(id) as OwnedSessionRow | undefined) ?? null;
   }
 
+  /** The bot whose one conversation this session is. */
+  private botOf(sessionId: string): string | null {
+    const row = this.db.prepare('SELECT id FROM pa_bots WHERE session_id = ? AND deleted_at IS NULL').get(sessionId) as
+      { id: string } | undefined;
+    return row?.id ?? null;
+  }
+
+  /** A Worker belongs to the bot that dispatched it, including Workers a
+   *  pre-0.7 job chat of the same bot started. */
+  private ownsWorker(botId: string, sessionId: string): boolean {
+    return !!this.db.prepare('SELECT 1 FROM pa_assignments WHERE bot_id = ? AND session_id = ? LIMIT 1')
+      .get(botId, sessionId);
+  }
+
   private canManage(actor: GianToolActor, target: OwnedSessionRow): boolean {
     if (actor.kind === 'internal_session' && target.id === actor.sessionId) return false;
     if (actor.role === 'admin') return true;
     if (actor.kind === 'internal_session') {
-      return target.created_by_actor_kind === 'internal_session'
-        && target.created_by_actor_id === actor.sessionId;
+      if (target.created_by_actor_kind === 'internal_session'
+        && target.created_by_actor_id === actor.sessionId) return true;
+      const botId = this.botOf(actor.sessionId);
+      return !!botId && this.ownsWorker(botId, target.id);
     }
     return target.created_by_actor_kind === 'external_controller'
       && target.created_by_actor_id === actor.clientId;

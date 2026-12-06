@@ -19,6 +19,7 @@ import {
   readBoundedFile,
 } from '../../workspace/bounded-file.js';
 import { resolveWithinWorkspace } from '../../workspace/safe-path.js';
+import { writeWorkingTreeFile } from '../../workspace/file-write.js';
 import type { WsBroadcaster } from '../ws-broadcast.js';
 import {
   registerApplicationRoutes,
@@ -814,6 +815,32 @@ export function registerWorkingTreeRoutes(
       const failure = fileReadFailure(err);
       return c.json({ error: failure.error }, failure.status);
     }
+  });
+
+  // Save an edited text file (the editor's ⌘S): an existing regular file
+  // inside the working tree, never under .git, at most 1 MiB, replaced
+  // atomically; `base_sha256` (what the editor loaded) refuses to overwrite
+  // a file changed on disk since (409).
+  app.put('/api/working_trees/:id/file', async c => {
+    const id = c.req.param('id');
+    const body = await c.req.json<Record<string, unknown>>().catch(() => null);
+    if (!body || typeof body.path !== 'string' || typeof body.content !== 'string') {
+      return c.json({ error: 'expected path and content' }, 400);
+    }
+    if (body.base_sha256 !== undefined && body.base_sha256 !== null
+      && (typeof body.base_sha256 !== 'string' || !/^[0-9a-f]{64}$/.test(body.base_sha256))) {
+      return c.json({ error: 'invalid base_sha256' }, 400);
+    }
+    const wt = await resolveWorkingTree(id);
+    if (!wt) return c.json({ error: 'working tree not found' }, 404);
+    const result = await writeWorkingTreeFile(
+      wt.path,
+      body.path,
+      body.content,
+      typeof body.base_sha256 === 'string' ? body.base_sha256 : null,
+    );
+    if (!result.ok) return c.json({ error: result.error }, result.status);
+    return c.json({ path: body.path, size: result.size, sha256: result.sha256, mtime_ms: result.mtimeMs });
   });
 
   // Serve a file's raw bytes with a real Content-Type so the browser can

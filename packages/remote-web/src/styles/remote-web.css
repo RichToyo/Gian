@@ -936,7 +936,7 @@ input, select, textarea {
   white-space: nowrap;  overflow: hidden;
   text-overflow: ellipsis;
 }
-.composer-model .caret { color: var(--text-3); font-size: 9px; }
+.composer-model .caret { flex: none; color: var(--text-3); }
 /* Gian-composer framework on remote-web (2026-09-15 owner sync): separate
    model / thinking / fast chips + the audit shield chip; narrow collapses
    to icon-only triggers. */
@@ -957,7 +957,7 @@ input, select, textarea {
 }
 .composer-opt:hover { color: var(--text); }
 .composer-opt:disabled { opacity: 0.5; cursor: default; }
-.composer-opt .caret { color: var(--text-3); font-size: 9px; }
+.composer-opt .caret { flex: none; color: var(--text-3); }
 .composer-opt .name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .composer-sep {
   width: 1px;
@@ -969,8 +969,6 @@ input, select, textarea {
 .composer-model.icon-only { padding: 0 7px; }
 .composer-model.icon-only .rw-agent-dot { width: 9px; height: 9px; }
 .rw-approval svg {
-  width: 16px;
-  height: 16px;
   flex: none;
   color: var(--text-3);
 }

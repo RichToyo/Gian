@@ -1,4 +1,6 @@
 import { Fragment, useEffect, useRef, useState } from 'react';
+import { ExternalLink, X } from 'lucide-react';
+import { ICON_SIZE_SMALL } from '@gian/chat-ui';
 import type {
   ChatFontFamily,
   ExternalEditor,
@@ -17,6 +19,7 @@ import {
   FRAME_OPACITY_DEFAULT,
   FRAME_OPACITY_MIN,
   KEYMAP_COMMANDS,
+  DEFAULT_CHAT_FONT_SIZE,
   MAX_CHAT_FONT_SIZE,
   MIN_CHAT_FONT_SIZE,
 } from '@gian/shared';
@@ -63,10 +66,7 @@ import type { AppIdentity } from '../controllers/use-app-auth.js';
 import { SettingsArchivePage } from './SettingsManagementPages.js';
 import { SettingsRemotePage } from './SettingsRemotePage.js';
 import type { RemoteSettingsController } from '../remote-settings/types.js';
-import {
-  LayoutSettingsPage,
-  ToolSettingsPage,
-} from './SettingsPreferencePages.js';
+import { ToolSettingsPage } from './SettingsPreferencePages.js';
 import { SettingsStepper } from './SettingsStepper.js';
 import { SettingsTranslation } from '../translation/SettingsTranslation.js';
 
@@ -80,7 +80,6 @@ const OPEN_CATEGORIES: Array<{ key: OpenFileCategory; labelKey: string }> = [
 
 export type NavKey =
   | 'appearance'
-  | 'layout'
   | 'keymap'
   | 'executors'
   | 'chat'
@@ -109,7 +108,9 @@ const ZOOM_OPTIONS: readonly number[] = (() => {
 const CHAT_FONT_SIZE_OPTIONS: readonly number[] = (() => {
   const options: number[] = [];
   for (let px = MIN_CHAT_FONT_SIZE; px <= MAX_CHAT_FONT_SIZE; px += 1) options.push(px);
-  return options;
+  // The default is a half pixel (17.5px), so it joins the whole-pixel steps.
+  if (!options.includes(DEFAULT_CHAT_FONT_SIZE)) options.push(DEFAULT_CHAT_FONT_SIZE);
+  return options.sort((a, b) => a - b);
 })();
 
 const CHAT_FONT_FAMILY_LABEL_KEYS: Record<ChatFontFamily, string> = {
@@ -130,11 +131,11 @@ interface SettingsPage {
 
 /** Side list: pages in three groups. Connections also links out to the
  *  Agents page (Agent management lives there, not in Settings). */
-const NAV_GROUPS: Array<{ labelKey: string; pages: SettingsPage[]; agentsLink?: true }> = [
+const NAV_GROUPS: Array<{ labelKey: string; pages: SettingsPage[] }> = [
   {
     labelKey: 'settings.nav.group.app',
     pages: [
-      { key: 'appearance', labelKey: 'settings.page.general', sections: ['appearance', 'layout'] },
+      { key: 'appearance', labelKey: 'settings.page.general', sections: ['appearance'] },
       { key: 'chat', labelKey: 'settings.page.chat', sections: ['chat', 'translation'] },
       { key: 'files', labelKey: 'settings.page.workbench', sections: ['files', 'diffs', 'history', 'sidechat'] },
       { key: 'browser', labelKey: 'settings.page.browserTerminal', sections: ['browser', 'terminal'] },
@@ -145,7 +146,6 @@ const NAV_GROUPS: Array<{ labelKey: string; pages: SettingsPage[]; agentsLink?: 
   },
   {
     labelKey: 'settings.nav.group.connections',
-    agentsLink: true,
     pages: [
       { key: 'remote', labelKey: 'settings.section.remote', sections: ['remote'] },
       { key: 'account', labelKey: 'settings.section.account', sections: ['account'] },
@@ -214,6 +214,9 @@ interface Props {
   /** Remote Settings backend contract (WP5). Null = Host remote subsystem not
    *  available in this build; the section renders its unavailable state. */
   remoteController?: RemoteSettingsController | null;
+  /** The Settings section (0.7.0): the page list lives in Panel 1, so the body
+   *  renders only the selected page. */
+  listInPanel1?: boolean;
 }
 
 /** Settings v4 — a Panel-2-owned surface. Ordinary preferences form one
@@ -238,6 +241,7 @@ export function SettingsBody({
   workspaces = [],
   onOpenAgentsPage,
   remoteController = null,
+  listInPanel1 = false,
 }: Props) {
   const t = useT();
   if (!config) return <div style={{ padding: 20, color: 'var(--text-3)' }}>{t('common.loading')}</div>;
@@ -253,6 +257,7 @@ export function SettingsBody({
       workspaces={workspaces}
       onOpenAgentsPage={onOpenAgentsPage}
       remoteController={remoteController}
+      listInPanel1={listInPanel1}
     />
   );
 }
@@ -260,8 +265,9 @@ export function SettingsBody({
 function SettingsBodyInner({
   config, apps, terminalOptions, activeSection, identity, onSignOut,
   onSectionChange, workspaces,
-  onOpenAgentsPage, remoteController,
+  onOpenAgentsPage, remoteController, listInPanel1,
 }: {
+  listInPanel1: boolean;
   config: SystemConfig;
   apps: string[];
   terminalOptions: TerminalOptions | null;
@@ -362,8 +368,9 @@ function SettingsBodyInner({
   const editorAppNames = [...new Set(editors.map(e => e.name.trim()).filter(Boolean))];
 
   return (
-    <div className="settings2" data-testid="settings-body">
+    <div className={`settings2${listInPanel1 ? ' in-section' : ''}`} data-testid="settings-body">
       <div className="settings2-frame">
+      {!listInPanel1 && <>
       <header className="settings2-mobile-head">
         <button type="button" className="iconbtn settings2-nav-toggle"
                 aria-label={t('settings.navigation.open')}
@@ -382,6 +389,7 @@ function SettingsBodyInner({
           <SettingsNavList active={activeSection} onSelect={navigateToSection} onOpenAgents={onOpenAgentsPage} />
         </div>
       )}
+      </>}
       <div className="settings2-main" ref={mainRef}>
         {standaloneSection === null ? <>
         {/* ── Appearance ── */}
@@ -485,10 +493,6 @@ function SettingsBodyInner({
             </dl>
           </div>
         </section>
-
-        <div id="settings-section-layout" data-settings-section="layout" hidden={!onPage('layout')} className="s2-section" style={{ order: 2 }}>
-          <LayoutSettingsPage config={config} onPatch={patch} />
-        </div>
 
         {/* ── Chat ── */}
         <section id="settings-section-chat" data-settings-section="chat" hidden={!onPage('chat')}
@@ -697,7 +701,7 @@ function SettingsBodyInner({
                     className="ee-remove"
                     onClick={() => patchEditors(editors.filter(x => x.id !== ed.id))}
                   >
-                    ✕
+                    <X size={ICON_SIZE_SMALL} aria-hidden />
                   </button>
                 </div>
               ))}
@@ -741,7 +745,7 @@ function SettingsBodyInner({
                     <span className="open-cat-label">{t(labelKey)}</span>
                     <span className="open-cat-pick">
                       {cur === '@browser' || cur === '@newtab'
-                        ? <span className="app-icon app-icon-newtab" aria-hidden>↗</span>
+                        ? <span className="app-icon app-icon-newtab" aria-hidden><ExternalLink size={ICON_SIZE_SMALL} /></span>
                         : <AppIcon name={cur === '@finder' ? 'Finder' : cur} />}
                       <select
                         aria-label={t(labelKey)}
@@ -1391,7 +1395,7 @@ function KeymapRow({
         </button>
         {combo && (
           <button type="button" className="shortcut-reset" aria-label={t('settings.keymap.unassign')}
-                  title={t('settings.keymap.unassign')} onClick={() => save(null)}>×</button>
+                  title={t('settings.keymap.unassign')} onClick={() => save(null)}><X size={ICON_SIZE_SMALL} aria-hidden /></button>
         )}
         {isKeymapCustomized(command, preferences) && (
           <button
@@ -1504,25 +1508,41 @@ function navLabelKey(active: NavKey): string {
   return settingsPageOf(active).labelKey;
 }
 
-function SettingsNavList({ active, onSelect, onOpenAgents }: {
+export function SettingsNavList({ active, onSelect, onOpenAgents, agentsActive = false, onOpenMcp, mcpActive = false }: {
   active: NavKey;
   onSelect: (key: NavKey) => void;
   onOpenAgents?: () => void;
+  /** Settings › Agents is on screen. */
+  agentsActive?: boolean;
+  /** The MCP servers Agents use (moved here from Connectors, 0.7.0). */
+  onOpenMcp?: () => void;
+  /** Settings › MCP servers is on screen. */
+  mcpActive?: boolean;
 }) {
   const t = useT();
-  const activePage = settingsPageOf(active).key;
+  const activePage = agentsActive || mcpActive ? null : settingsPageOf(active).key;
   return (
     <div className="settings-nav-body">
+        {/* Agents leads Settings (owner 2026-12-03). */}
+        {onOpenAgents && (
+          <div className="s2-group">
+            <button type="button" className={`s2-navitem ${agentsActive ? 'active' : ''}`} onClick={onOpenAgents}
+                    aria-current={agentsActive ? 'page' : undefined}
+                    data-testid="settings-open-agents-page">
+              {t('settings.nav.agents')}
+            </button>
+            {onOpenMcp && (
+              <button type="button" className={`s2-navitem ${mcpActive ? 'active' : ''}`} onClick={onOpenMcp}
+                      aria-current={mcpActive ? 'page' : undefined}
+                      data-testid="settings-open-mcp-page">
+                {t('settings.nav.mcp')}
+              </button>
+            )}
+          </div>
+        )}
         {NAV_GROUPS.map(group => (
           <div className="s2-group" key={group.labelKey}>
             <div className="s2-grouplabel">{t(group.labelKey)}</div>
-            {group.agentsLink && onOpenAgents && (
-              <button type="button" className="s2-navitem" onClick={onOpenAgents}
-                      data-testid="settings-open-agents-page">
-                <span>{t('settings.nav.agents')}</span>
-                <span className="s2-nav-external" aria-hidden>↗</span>
-              </button>
-            )}
             {group.pages.map(page => (
               <button
                 key={page.key}

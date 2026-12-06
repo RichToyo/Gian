@@ -17,6 +17,7 @@ const ADMIN_ONLY_METHODS = new Set<GianToolMethod>(['task.create', 'task.update'
 // schedule.* is conversation-bound: only internal Gian Sessions may hold the
 // grants; external controllers manage Schedules via the Desktop REST API.
 const INTERNAL_ONLY_METHODS = new Set<GianToolMethod>([
+  'pa.routes', 'pa.status', 'pa.delegate', 'pa.progress', 'pa.deadline', 'pa.finish', 'pa.work', 'pa.ask', 'pa.search',
   'worktree.create_and_bind',
   'browser.tabs',
   'browser.open',

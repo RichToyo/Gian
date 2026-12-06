@@ -760,33 +760,6 @@ describe('Issue #46 Session-owned workbench state', () => {
     expect(result.current.activeRail).toBeNull();
   });
 
-  it('restores Side Chat only for its owning Session after page and Session navigation', () => {
-    const { result, rerender } = renderSwitchableWorkbench();
-
-    act(() => result.current.openChatPanel('s1', { kind: 'sidechat' }));
-    expect(result.current.chatPanel).toEqual({ kind: 'sidechat', sessionId: 's1' });
-
-    act(() => rerender({ sessionId: 's1', mode: 'spaces' }));
-    expect(result.current.chatPanel).toBeNull();
-    act(() => rerender({ sessionId: 's1', mode: 'sessions' }));
-    expect(result.current.chatPanel).toEqual({ kind: 'sidechat', sessionId: 's1' });
-
-    act(() => rerender({ sessionId: 's2', mode: 'sessions' }));
-    expect(result.current.chatPanel).toBeNull();
-    act(() => rerender({ sessionId: 's1', mode: 'sessions' }));
-    expect(result.current.chatPanel).toEqual({ kind: 'sidechat', sessionId: 's1' });
-
-    act(() => result.current.activateRail('files'));
-    expect(result.current.chatPanel).toBeNull();
-    act(() => result.current.restoreChatPanelForSession('s1'));
-    expect(result.current.chatPanel).toEqual({ kind: 'sidechat', sessionId: 's1' });
-
-    act(() => result.current.setChatPanel(null));
-    act(() => rerender({ sessionId: 's1', mode: 'spaces' }));
-    act(() => rerender({ sessionId: 's1', mode: 'sessions' }));
-    expect(result.current.chatPanel).toBeNull();
-  });
-
   it('isolates Session-owned tabs and active content even when Sessions share one working tree', async () => {
     vi.mocked(api.loadAllFiles).mockResolvedValue(['src/a.ts', 'src/b.ts']);
     vi.mocked(api.loadFile).mockImplementation(async (_workingTreeId, path) => ({

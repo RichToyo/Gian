@@ -1,40 +1,35 @@
-import { Fragment, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode, type RefObject } from 'react';
+import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { useChatUiT } from './i18n.js';
-import { ChatPanelOpenContext, ScrollerSelectorContext } from './contexts.js';
+import { ScrollerSelectorContext } from './contexts.js';
 import type { ApprovalItem, MsgItem, StatusItem, TranscriptItem, OnApprove } from './types.js';
-import { formatElapsed, formatTime } from './utils.js';
+import { formatElapsed } from './utils.js';
 import {
   AgentSpawnRow, ApprovalCard, AssistantMessage, AutoNoticeCard, Caret, CommandCard,
   CompactionRow, DiffCard, FileReadCard, FileSearchCard, MinimalErrorCard, ReasoningCard,
   ToolEvent, UserMessage, useStableExpand, WebSearchRow,
 } from './items.js';
 import { TURN_WORK_KINDS, isTurnWorkItem } from './event-feed.js';
-import { EventLine } from './event-lines.js';
+import { ActivityFold, ThinkingLine, segmentTurnWork } from './turn-activity.js';
 import { transcriptItemIdentity } from './identity.js';
 
 /**
- * One stable Turn work boundary (Issue #116; interaction redesign
- * 2026-08-27): process events fold into one `Working <elapsed>` block while
- * live; when `turn-end` arrives the same key/component becomes
- * Worked/Failed/Stopped between the Turn's process prose and its final
- * assistant result. Providers normally emit that result before `turn-end`,
- * so terminal grouping deliberately reorders the boundary ahead of the last
- * non-empty assistant message. A dangling idle turn stays flat history.
+ * One stable Turn work boundary (Issue #116). Process events of a turn fold
+ * into one block that keeps its key from the first event to the end of the
+ * turn. Presentation follows the Codex app (2026-12 redesign):
  *
- * Interaction model (Working / terminal aligned):
- * - collapsed = head only (state + elapsed [+ end time]); expanded = the
- *   turn's FULL tool-row list in a capped scroll area (`.turn-work-scroll`)
- *   of single, never-expandable EventLine rows;
- * - Working defaults expanded; a manual collapse is remembered (new events
- *   never re-expand); the Working→terminal handoff auto-collapses unless
- *   the user manually expanded during the turn; terminal defaults
- *   collapsed, the user's choice persisting across re-renders;
- * - with a detail surface (ChatPanelOpenContext), clicking a row jumps to it
- *   anchored at that row (`{kind:'event-feed', anchorId}`). Without one the
- *   rows are inert and terminal blocks fall back to the original in-place
- *   card expansion;
- * - exception: the RUNNING command row keeps its streaming output block
- *   (`.turn-work-live-stream`) until the command ends.
+ * - while the turn runs, the block shows its steps directly: one line per
+ *   stretch of thinking ("Thinking", then "Thought for 8s") and one line per
+ *   stretch of tool work ("Read files and ran a command"). The stretch still
+ *   running shimmers and names what is happening now;
+ * - when `turn-end` arrives the same block becomes a single "Worked for 2m"
+ *   line (Failed / Stopped likewise), collapsed, placed between the turn's
+ *   process prose and its final assistant result. Providers normally emit
+ *   that result before `turn-end`, so terminal grouping deliberately
+ *   reorders the boundary ahead of the last non-empty assistant message;
+ * - every line expands IN PLACE, inside the chat: a thinking line to its
+ *   trace (short, fading, scrollable), a work line to its rows, a row to
+ *   its detail. Nothing opens in a side panel;
+ * - a dangling idle turn stays flat history.
  *
  * Fold rules (docs/work-items/transcript-redesign-acd.md §3):
  * - tool / command / diff / file-read / file-search / web-search / reasoning
@@ -264,6 +259,27 @@ export function renderChatItem(item: TranscriptItem, ctx: RenderItemContext): Re
     case 'error':
       return <TranscriptErrorCard key={identity} item={item} />;
     case 'status':
+      if (item.tag) {
+        return (
+          <div
+            key={identity}
+            className={`event-line${item.targetSessionId ? ' has-target' : ''}`}
+            data-testid="event-line"
+            {...(item.targetSessionId
+              ? { 'data-target-session': item.targetSessionId, role: 'button', tabIndex: 0 }
+              : {})}
+          >
+            <span className="event-tag">{item.tag}</span>
+            {item.icon && (
+              <span className="event-icon" aria-hidden="true">
+                <img className="event-icon-light" src={item.icon.light} alt="" />
+                <img className="event-icon-dark" src={item.icon.dark} alt="" />
+              </span>
+            )}
+            <span className="event-text">{item.text}</span>
+          </div>
+        );
+      }
       return <div key={identity} className="status-line">{item.text}</div>;
     case 'compaction':
       return <CompactionRow key={identity} item={item} />;
@@ -299,140 +315,81 @@ function useTurnWorkNow(active: boolean): number {
   return now;
 }
 
-/** One stable Turn boundary: Working while live, terminal label in place. */
+/** One stable Turn boundary: its steps while live, one "Worked for…" line after. */
 export function TurnWorkBlock({
   block,
-  onApprove,
-  renderItem,
   renderInlineEventDetails,
 }: {
   block: Extract<RenderableItem, { kind: 'turn-work' }>;
-  onApprove: OnApprove;
-  /** Item renderer for the no-detail-surface terminal fallback body. */
-  renderItem: (item: TranscriptItem, ctx: RenderItemContext) => ReactNode;
-  /** Inline detail renderer for surfaces that already own the detail panel. */
+  /** Replaces the default in-place row (host apps with their own row). */
   renderInlineEventDetails?: (item: TranscriptItem) => ReactNode;
 }) {
   const t = useChatUiT();
-  // Working mounts expanded, terminal mounts collapsed; the stable component
-  // key keeps the user's choice across re-renders and live event appends.
-  const { open, setOpen, toggle } = useStableExpand(block.state === 'working');
-  const openChatPanel = useContext(ChatPanelOpenContext);
   const live = block.state === 'working';
-  const hasPanel = openChatPanel !== null;
-  // The last manual toggle while Working. At the Working→terminal handoff
-  // the block auto-collapses UNLESS the user manually expanded during the
-  // turn; a manual collapse is simply the already-collapsed state.
-  const manualRef = useRef<'expanded' | 'collapsed' | null>(null);
+  // A finished turn mounts collapsed. The stable component key keeps the
+  // user's choice across re-renders; the live → finished handoff folds the
+  // steps away again.
+  const { open, setOpen, toggle } = useStableExpand(false);
   const wasLiveRef = useRef(live);
   useEffect(() => {
-    if (wasLiveRef.current && !live) {
-      if (manualRef.current !== 'expanded') setOpen(false);
-      manualRef.current = null;
-    } else if (!wasLiveRef.current && live) {
-      // A block that (re-)becomes Working takes the Working default: expanded.
-      setOpen(true);
-      manualRef.current = null;
-    }
+    if (wasLiveRef.current && !live) setOpen(false);
     wasLiveRef.current = live;
   }, [live, setOpen]);
+  const segments = useMemo(
+    () => segmentTurnWork(block.items, block.endTs),
+    [block.items, block.endTs],
+  );
   const now = useTurnWorkNow(live);
   const elapsed = formatElapsed((block.endTs ?? now) - block.startTs);
   const label = t(`transcript.turnsum.${block.state}`);
-  // Chat-style bottom pinning: new rows keep the scroll area at its tail
-  // until the user scrolls up; never yank it back afterwards.
-  const scrollRef = useRef<HTMLDivElement>(null);
-  const pinnedRef = useRef(true);
-  const lastRowId = block.items.length > 0
-    ? transcriptItemIdentity(block.items[block.items.length - 1]!)
-    : '';
-  useLayoutEffect(() => {
-    const el = scrollRef.current;
-    if (el && pinnedRef.current) el.scrollTop = el.scrollHeight;
-  }, [open, block.items.length, lastRowId]);
-  const onBodyScroll = () => {
-    const el = scrollRef.current;
-    if (!el) return;
-    pinnedRef.current = el.scrollHeight - el.scrollTop - el.clientHeight <= AT_BOTTOM_PX;
-  };
-  const activate = (event: MouseEvent<HTMLElement>) => {
-    // Clicks inside the expanded body (rows jump to the panel or are inert,
-    // the live stream is output) never toggle the block.
-    if ((event.target as HTMLElement).closest('.turn-work-scroll')) return;
-    manualRef.current = open ? 'collapsed' : 'expanded';
-    if (!open) pinnedRef.current = true; // re-opening lands on the newest rows
-    toggle(event);
-  };
-  return (
-    <>
+  const actions = `${block.actions} ${t(
+    block.actions === 1 ? 'transcript.turnsum.action' : 'transcript.turnsum.actions',
+  )}`;
+  // A finished turn with a single step has nothing to choose between:
+  // opening "Worked for…" shows that step's content straight away.
+  const soleStep = !live && segments.length === 1;
+  const steps = segments.map((segment, index) => {
+    const running = live && index === segments.length - 1;
+    return segment.kind === 'thinking'
+      ? <ThinkingLine key={segment.id} segment={segment} live={running} defaultOpen={soleStep} />
+      : (
+        <ActivityFold
+          key={segment.id}
+          segment={segment}
+          live={running}
+          turnLive={live}
+          renderRow={renderInlineEventDetails}
+          defaultOpen={soleStep}
+        />
+      );
+  });
+  if (live) {
+    return (
       <div
-        className={`turnsum turn-work-block is-${block.state}${open ? ' open' : ''}`}
+        className="turn-work-block is-working"
         data-testid="turn-work"
-        data-state={block.state}
-        aria-label={`${label} ${elapsed}; ${block.actions} ${t(
-          block.actions === 1 ? 'transcript.turnsum.action' : 'transcript.turnsum.actions',
-        )}`}
-        onClick={activate}
+        data-state="working"
+        aria-label={`${label} ${elapsed}; ${actions}`}
       >
-        <div className="turnsum-head turn-work">
-          <Caret className="turnsum-caret" />
-          <span className="turnsum-lead">
-            <span>{label}</span>
-            <span className="turn-work-duration">{elapsed}</span>
-          </span>
-          {!live && block.endTs !== undefined && (
-            <span className="turnsum-time">{formatTime(block.endTs)}</span>
-          )}
-        </div>
-        {open && (live || hasPanel || renderInlineEventDetails) && (
-          <div
-            className="turnsum-body turn-work-preview turn-work-scroll"
-            data-testid="turn-work-preview"
-            ref={scrollRef}
-            onScroll={onBodyScroll}
-          >
-            {block.items.map(child => {
-              const rowId = transcriptItemIdentity(child);
-              const liveCommand = live
-                && child.kind === 'command'
-                && child.status === 'running'
-                && child.stdout.length > 0;
-              return (
-                <Fragment key={rowId}>
-                  {renderInlineEventDetails && !liveCommand ? (
-                    renderInlineEventDetails(child)
-                  ) : (
-                    <EventLine
-                      item={child}
-                      turnCompleted={!live}
-                      onRowClick={!renderInlineEventDetails && hasPanel
-                        ? () => openChatPanel({ kind: 'event-feed', turn: block.turn, anchorId: rowId })
-                        : undefined}
-                    />
-                  )}
-                  {liveCommand && (
-                    <div className="trow-detail cmd turn-work-live-stream">
-                      <div className="cmd-stream">
-                        <span>{child.stdout}</span>
-                        <span className="cmd-cursor" />
-                      </div>
-                    </div>
-                  )}
-                </Fragment>
-              );
-            })}
-          </div>
-        )}
+        <div className="turn-work-steps" data-testid="turn-work-preview">{steps}</div>
       </div>
-      {!live && !hasPanel && !renderInlineEventDetails && open && (
-        <div className="turnsum-body">
-          {block.items.map(child => renderItem(child, {
-            onApprove,
-            turnCompleted: !live,
-          }))}
-        </div>
-      )}
-    </>
+    );
+  }
+  return (
+    <div
+      className={`turn-work-block is-${block.state}${open ? ' open' : ''}`}
+      data-testid="turn-work"
+      data-state={block.state}
+      aria-label={`${label} ${elapsed}; ${actions}`}
+    >
+      <button type="button" className="turn-work-head" aria-expanded={open} onClick={toggle}>
+        <span className="turn-work-label">
+          {t(`transcript.turnsum.${block.state}.for`).replace('{time}', elapsed)}
+        </span>
+        <Caret className="turn-work-caret" />
+      </button>
+      {open && <div className="turn-work-steps" data-testid="turn-work-preview">{steps}</div>}
+    </div>
   );
 }
 
@@ -780,8 +737,6 @@ export function Transcript({
                 <TurnWorkBlock
                   key={item.id}
                   block={item}
-                  onApprove={onApprove}
-                  renderItem={renderItem}
                   renderInlineEventDetails={renderInlineEventDetails}
                 />,
               );

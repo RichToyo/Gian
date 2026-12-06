@@ -69,6 +69,9 @@ interface SessionSurfaceProps {
     textRevision?: string;
   } | null;
   onConsumeMessageFocus?: () => void;
+  /** Link handling for the transcript; defaults to opening files through
+   *  `onOpenFile` and leaving web links to the browser. */
+  linkBehavior?: LinkBehavior;
   onLoadMessageContext?: (focus: {
     turnId?: string;
     turn?: number;
@@ -111,13 +114,15 @@ export function SessionSurface({
   onConsumeMessageFocus,
   onLoadMessageContext,
   onReturnToLatest,
+  linkBehavior: linkBehaviorOverride,
 }: SessionSurfaceProps) {
-  const linkBehavior = useMemo<LinkBehavior>(() => ({
+  const defaultLinkBehavior = useMemo<LinkBehavior>(() => ({
     openWebUrl: null,
     openFile: onOpenFile,
     fileHref: fileLinkHref,
     openRelative: onOpenRelativeFile,
   }), [onOpenFile, onOpenRelativeFile]);
+  const linkBehavior = linkBehaviorOverride ?? defaultLinkBehavior;
   const content = (
     <LinkBehaviorContext.Provider value={linkBehavior}>
       <FileRefRehypeContext.Provider value={fileRehype}>

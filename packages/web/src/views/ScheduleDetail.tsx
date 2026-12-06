@@ -15,6 +15,7 @@
  *   rail) and Back returns here.
  */
 import { useEffect, useMemo, useState } from 'react';
+import { ChevronLeft, Pause, Play, X } from 'lucide-react';
 import type { Executor, Session } from '@gian/shared';
 import type {
   Schedule,
@@ -120,10 +121,7 @@ export function ScheduleDetail({
             aria-label={t('timer.back')}
             onClick={onBack}
           >
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor"
-                 strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-              <path d="m15 18-6-6 6-6" />
-            </svg>
+            <ChevronLeft aria-hidden />
           </button>
         )}
         {schedule && (
@@ -150,10 +148,7 @@ export function ScheduleDetail({
           aria-label={t('common.close')}
           onClick={onBack}
         >
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor"
-               strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-            <path d="M18 6 6 18" /><path d="m6 6 12 12" />
-          </svg>
+          <X aria-hidden />
         </button>
       </div>
       {schedule && (
@@ -225,12 +220,19 @@ export function ScheduleDetail({
  *  (confirmed). All are pending schedule.* operations keyed to the entity;
  *  a confirmed run refreshes the canonical definition (the Host's
  *  `schedule:changed` broadcast does the same for every other client). */
-function ScheduleDetailActions({
+export function ScheduleDetailActions({
   schedule,
   onChanged,
+  page = false,
+  only,
 }: {
   schedule: Schedule;
   onChanged: () => void;
+  /** The automation page (mockup): Run now, then Pause / Resume, as outlined
+   *  buttons with icons; Archive is in its Options instead. */
+  page?: boolean;
+  /** Just this action (the page's Archive). */
+  only?: 'archive';
 }) {
   const t = useT();
   const dispatch = useOperationDispatch();
@@ -249,9 +251,32 @@ function ScheduleDetailActions({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [run?.phase]);
 
+  const paused = schedule.status === 'paused';
+  if (page) {
+    return (
+      <span className="schedule-detail-actions">
+        {!archived && (
+          <button type="button" className="btn sm outline" data-testid="schedule-action-run" disabled={busy}
+                  onClick={() => setRunId(dispatch('schedule.runNow', { scheduleId: schedule.id }).id)}>
+            <Play size={14} aria-hidden />{t('timer.action.runNow')}
+          </button>
+        )}
+        {!archived && !completed && (
+          <button type="button" className="btn sm outline" data-testid="schedule-action-toggle" disabled={busy}
+                  onClick={() => setRunId(dispatch(paused ? 'schedule.resume' : 'schedule.pause', {
+                    scheduleId: schedule.id,
+                    expectedRevision: schedule.revision,
+                  }).id)}>
+            {paused ? <Play size={14} aria-hidden /> : <Pause size={14} aria-hidden />}
+            {paused ? t('timer.action.resume') : t('timer.action.pause')}
+          </button>
+        )}
+      </span>
+    );
+  }
   return (
     <span className="schedule-detail-actions">
-      {!archived && !completed && (
+      {!archived && !completed && !only && (
         <button
           type="button"
           className="btn sm ghost"
@@ -268,7 +293,7 @@ function ScheduleDetailActions({
           {schedule.status === 'paused' ? t('timer.action.resume') : t('timer.action.pause')}
         </button>
       )}
-      {!archived && (
+      {!archived && !only && (
         <button
           type="button"
           className="btn sm ghost"
@@ -382,7 +407,7 @@ function systemTimezone(): string {
   return Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
 }
 
-function DefinitionForm({
+export function DefinitionForm({
   schedule,
   controlSession,
   onOpenConversation,

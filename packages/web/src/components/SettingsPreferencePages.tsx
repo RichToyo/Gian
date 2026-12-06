@@ -1,10 +1,6 @@
-import type { LayoutPreferences, SystemConfig, ToolPreferences } from '@gian/shared';
-import {
-  DEFAULT_LAYOUT_PREFERENCES,
-  DEFAULT_TOOL_PREFERENCES,
-} from '@gian/shared';
+import type { SystemConfig, ToolPreferences } from '@gian/shared';
+import { DEFAULT_TOOL_PREFERENCES } from '@gian/shared';
 import { useT } from '../i18n/index.js';
-import { SettingsStepper } from './SettingsStepper.js';
 
 type Patch = (partial: Partial<SystemConfig>) => void;
 
@@ -27,51 +23,6 @@ function Switch({ checked, onChange, label }: {
       <input type="checkbox" checked={checked} onChange={event => onChange(event.target.checked)} />
       <span>{label}</span>
     </label>
-  );
-}
-
-export function LayoutSettingsPage({ config, onPatch }: { config: SystemConfig; onPatch: Patch }) {
-  const t = useT();
-  const layout = config.layout ?? DEFAULT_LAYOUT_PREFERENCES;
-  const update = (change: Partial<LayoutPreferences>) => onPatch({ layout: { ...layout, ...change } });
-  const decrease = (label: string) => t('settings.stepper.decrease').replace('{label}', label);
-  const increase = (label: string) => t('settings.stepper.increase').replace('{label}', label);
-  const sidebarWidth = t('settings.layout.sidebarWidth');
-  const panel2Ratio = t('settings.layout.panel2Ratio');
-  const panel3Width = t('settings.layout.panel3Width');
-  return (
-    <Page title={t('settings.layout.title')}>
-      <div className="s2-card">
-        <dl className="kv-grid layout-settings-grid">
-          <dt>{sidebarWidth}</dt>
-          <dd><SettingsStepper label={sidebarWidth} value={layout.sidebar_width} min={200} max={480} step={8}
-                               decreaseLabel={decrease(sidebarWidth)} increaseLabel={increase(sidebarWidth)}
-                               formatValue={value => `${value}px`}
-                               onChange={sidebar_width => update({ sidebar_width })} /></dd>
-          <ToggleRow label={t('settings.layout.sidebarCollapsedHint')} value={layout.sidebar_start_collapsed}
-                     onChange={sidebar_start_collapsed => update({ sidebar_start_collapsed })} />
-          <dt>{panel2Ratio}</dt>
-          <dd><SettingsStepper label={panel2Ratio} value={layout.main_panel_ratio} min={0.25} max={0.75} step={0.05}
-                               decreaseLabel={decrease(panel2Ratio)} increaseLabel={increase(panel2Ratio)}
-                               formatValue={value => `${Math.round(value * 100)}%`}
-                               onChange={main_panel_ratio => update({ main_panel_ratio })} /></dd>
-          <dt>{panel3Width}</dt>
-          <dd><SettingsStepper label={panel3Width} value={layout.inspector_width} min={220} max={500} step={10}
-                               decreaseLabel={decrease(panel3Width)} increaseLabel={increase(panel3Width)}
-                               formatValue={value => `${value}px`}
-                               onChange={inspector_width => update({ inspector_width })} /></dd>
-          <ToggleRow label={t('settings.layout.panel3AutoHint')} value={layout.inspector_auto_open}
-                     onChange={inspector_auto_open => update({ inspector_auto_open })} />
-          <ToggleRow label={t('settings.layout.rememberHint')} value={layout.remember_sizes}
-                     onChange={remember_sizes => update({ remember_sizes })} />
-        </dl>
-      </div>
-      <button className="btn secondary settings-reset-layout"
-              disabled={JSON.stringify(layout) === JSON.stringify(DEFAULT_LAYOUT_PREFERENCES)}
-              onClick={() => onPatch({ layout: { ...DEFAULT_LAYOUT_PREFERENCES } })}>
-        {t('settings.layout.reset')}
-      </button>
-    </Page>
   );
 }
 

@@ -56,7 +56,7 @@ import {
   catalogChoiceDowngradeWarning,
   droppedCatalogChoice,
 } from './proxy-session-coordinator.js';
-import { SessionEventCoordinator } from './event-coordinator.js';
+import { SessionEventCoordinator, nativeSessionContinuationCallId } from './event-coordinator.js';
 import type { AttentionDispatcher } from './attention.js';
 import { AutoTitleService } from './auto-title.js';
 import {
@@ -90,8 +90,10 @@ import {
 } from './input-items.js';
 import {
   compileContextIntoInput,
+  compileContinuationContext,
   normalizeMessageComposerDocument,
   normalizeMessageContextItems,
+  prependContinuationContext,
   type SessionTranscriptSlice,
 } from './context-items.js';
 export type { CreateSessionInput } from './lifecycle-service.js';
@@ -262,6 +264,9 @@ export class SessionManager {
           void this.sidechats.recoverForParent(sessionId).catch((error) => {
             console.error(`[sidechat] recover failed for ${sessionId}: ${String(error)}`);
           });
+        },
+        onNativeSessionContinued: (sessionId, previousNativeSessionId, nativeSessionId, reason) => {
+          this.events.recordNativeSessionContinuation(sessionId, previousNativeSessionId, nativeSessionId, reason);
         },
       },
       this.dataDir,
@@ -783,12 +788,30 @@ export class SessionManager {
    * that failure is rethrown so the caller can retry.
    */
   async stopTurnOrRecover(sessionId: string): Promise<void> {
+    if (
+      !this.remoteController?.owns(sessionId)
+      && !this.sidechats.has(sessionId)
+      && !this.turns.has(sessionId)
+      && this.sessions.find(sessionId)
+      && this.hasRunningTurn(sessionId)
+    ) {
+      // The database still calls a Turn running but no runtime in this Host
+      // owns it (Host restart, lost Proxy): no interrupt can ever reach it.
+      this.translations?.cancelSession(sessionId);
+      console.warn(`[session] stop found no live Turn runtime; force-recovering session=${sessionId}`);
+      await this.forceRecover(sessionId);
+      return;
+    }
     try {
       await this.stopTurn(sessionId);
     } catch (error) {
       if (this.remoteController?.owns(sessionId) || this.sidechats.has(sessionId)) throw error;
-      // A terminal that raced the failed interrupt already settled the Turn.
-      if (!this.turns.has(sessionId)) return;
+      if (!this.turns.has(sessionId)) {
+        // Unknown sessions keep their error. Otherwise a terminal that raced
+        // the failed interrupt already settled the Turn.
+        if (!this.sessions.find(sessionId)) throw error;
+        return;
+      }
       if (!this.turnUnreachable(sessionId, error)) throw error;
       console.warn(`[session] stop could not reach the Agent; force-recovering session=${sessionId}: `
         + (error instanceof Error ? error.message : String(error)));
@@ -1416,6 +1439,9 @@ export class SessionManager {
     // path used to overwrite session.status to 'error' even though the
     // prior turn is still legitimately running on the proxy side.
     // Callers (WS handler) should route to enqueueMessage when this throws.
+    // A Gian-started Turn that no runtime in this Host owns any more (Host
+    // restart, lost Proxy) can never finish: settle it instead of blocking.
+    this.settleOrphanedTurns(sessionId);
     if (this.hasRunningTurn(sessionId)) {
       throw new Error(`turn already in flight for session ${sessionId}; enqueue instead`);
     }
@@ -1466,6 +1492,19 @@ export class SessionManager {
     if (this.hasRunningTurn(sessionId)) {
       throw new Error(`turn already in flight for session ${sessionId}; enqueue instead`);
     }
+
+    // A conversation that moved to a fresh native session carries Gian's
+    // transcript (prior Turns only) until the new native session has a
+    // completed Turn of its own.
+    const continued = this.nativeContinuationPending(sessionId);
+    // A preface provider (bots) supplies its own seed and standing context;
+    // otherwise a continued native session gets Gian's transcript.
+    const preface = this.turnPreface?.(sessionId, continued ? 'continued' : this.hasCompletedTurn(sessionId) ? 'current' : 'new');
+    const continuationContext = preface !== undefined
+      ? preface
+      : continued
+        ? compileContinuationContext(sessionId, this.resolveSessionTranscript)
+        : null;
 
     const turnId = randomUUID();
     const now = new Date().toISOString();
@@ -1622,15 +1661,18 @@ export class SessionManager {
       turn: { ...config },
     };
     this.turns.setConfig(sessionId, turnId, configSnapshot);
+    const compiledItems = compileContextIntoInput(
+      translation?.text ?? text,
+      translation ? items?.map(item => item.type === 'text' ? { ...item, text: translation.text } : item) : items,
+      normalizedContextItems,
+      translation?.translatedDocument ?? normalizedDocument,
+      this.resolveSessionTranscript,
+    );
     const dispatchItems = translateItemsForExecutor(
       session.executor,
-      compileContextIntoInput(
-        translation?.text ?? text,
-        translation ? items?.map(item => item.type === 'text' ? { ...item, text: translation.text } : item) : items,
-        normalizedContextItems,
-        translation?.translatedDocument ?? normalizedDocument,
-        this.resolveSessionTranscript,
-      ),
+      continuationContext
+        ? prependContinuationContext(compiledItems, continuationContext)
+        : compiledItems,
     );
     try {
       const started = await client.startTurn({
@@ -2337,7 +2379,7 @@ export class SessionManager {
 
   /** `undefined` when the Proxy client is missing or its initialize result
    *  cannot be read. An explicit capabilities map without `turn.steer` is false. */
-  private async turnSteerAdvertised(sessionId: string): Promise<boolean | undefined> {
+  async turnSteerAdvertised(sessionId: string): Promise<boolean | undefined> {
     const client = this.proxy.get(sessionId);
     if (!client) return undefined;
     try {
@@ -2496,6 +2538,76 @@ export class SessionManager {
     assertSessionAcceptsInput(session);
     this.agentResolver?.requireCliPathForSession(session);
     return session;
+  }
+
+  private turnPreface?: (sessionId: string, native: 'new' | 'continued' | 'current') => string | null | undefined;
+  /**
+   * Text sent ahead of each new Turn's input, never shown in the transcript.
+   * `native` tells whether the native session is brand new, continued from
+   * Gian's record, or already running. Returning undefined keeps the default
+   * (a continued session gets Gian's transcript); null sends nothing.
+   */
+  setTurnPreface(
+    provider: (sessionId: string, native: 'new' | 'continued' | 'current') => string | null | undefined,
+  ): void {
+    this.turnPreface = provider;
+  }
+
+  /** Extra directories an Agent may use besides the working directory. */
+  setExtraWorkspaceRoots(provider: (sessionId: string) => string[]): void {
+    this.proxySessions.extraWorkspaceRoots = provider;
+  }
+
+  private hasCompletedTurn(sessionId: string): boolean {
+    return !!this.db.prepare("SELECT 1 FROM turns WHERE session_id = ? AND status = 'completed' LIMIT 1").get(sessionId);
+  }
+
+  /** The most recent user and assistant messages of a conversation, from
+   *  Gian's own record (oldest first). */
+  recentExchanges(sessionId: string, count: number): Array<{ role: 'user' | 'assistant'; text: string }> {
+    try {
+      const slice = this.resolveSessionTranscript(sessionId);
+      return (slice?.entries ?? []).slice(-count).map(entry => ({ role: entry.role, text: entry.text }));
+    } catch {
+      return [];
+    }
+  }
+
+  /**
+   * The next attach of this idle conversation starts a fresh native session
+   * (seeded from Gian's own record) instead of resuming the stored one. Used
+   * for bots: their context is rotated, or their workspace moved.
+   */
+  requestFreshNativeSession(
+    sessionId: string,
+    reason: import('./proxy-session-coordinator.js').FreshNativeReason,
+  ): void {
+    const session = this.getSession(sessionId);
+    if (session.remote_execution || this.remoteController?.owns(sessionId)) {
+      throw new Error('A remote conversation cannot start a fresh Agent session here');
+    }
+    if (this.isBusyForScheduledTurn(sessionId)) throw new Error(`session is busy: ${sessionId}`);
+    this.proxySessions.requestFreshNative(sessionId, reason);
+  }
+
+  freshNativeSessionPending(sessionId: string): boolean {
+    return this.proxySessions.freshNativePending(sessionId);
+  }
+
+  /** Moves an idle conversation to another workspace; its next turn runs
+   *  there in a fresh native session. */
+  moveToWorkspace(sessionId: string, workspaceId: string): void {
+    const session = this.getSession(sessionId);
+    if (session.workspace_id === workspaceId) return;
+    if (!this.db.prepare('SELECT 1 FROM workspaces WHERE id = ?').get(workspaceId)) {
+      throw new Error(`workspace not found: ${workspaceId}`);
+    }
+    if (session.worktree_path) throw new Error('A conversation in a worktree cannot change workspace');
+    if (this.isBusyForScheduledTurn(sessionId)) throw new Error(`session is busy: ${sessionId}`);
+    const now = new Date().toISOString();
+    this.db.prepare('UPDATE sessions SET workspace_id = ?, updated_at = ? WHERE id = ?').run(workspaceId, now, sessionId);
+    this.broadcastSessionUpdated(sessionId, { workspace_id: workspaceId, updated_at: now });
+    this.requestFreshNativeSession(sessionId, 'workspace');
   }
 
   /** Busy check for the idle-vs-fork decision (contract G): a live Turn or a
@@ -2713,6 +2825,12 @@ export class SessionManager {
     this.lifecycle.setUnread(sessionId, unread);
   }
 
+  /** Put a Done conversation in Later or take it out (0.7 Messages). Throws
+   *  SessionLaterError (code SESSION_NOT_DONE) for any other state. */
+  setLater(sessionId: string, input: import('./later.js').SetLaterInput): import('./later.js').LaterPatch {
+    return this.lifecycle.setLater(sessionId, input);
+  }
+
   /** Toggle the pinned marker (sidebar ordering). See LifecycleService. */
   setPinned(sessionId: string, pinned: boolean): void {
     this.lifecycle.setPinned(sessionId, pinned);
@@ -2897,6 +3015,30 @@ export class SessionManager {
     }
   }
 
+  /**
+   * True while the conversation continues in a native session that replaced
+   * one the Agent could not resume (marked by the continuation notice for the
+   * current native session) and that native session has no completed Turn
+   * yet: the next send must carry Gian's transcript.
+   */
+  private nativeContinuationPending(sessionId: string): boolean {
+    const nativeSessionId = this.sessions.find(sessionId)?.native_session_id;
+    if (!nativeSessionId) return false;
+    const marker = this.db.prepare(
+      `SELECT t.turn_number AS number
+         FROM events e
+         JOIN turns t ON t.id = e.turn_id
+        WHERE e.session_id = ? AND e.call_id = ?
+        LIMIT 1`,
+    ).get(sessionId, nativeSessionContinuationCallId(nativeSessionId)) as { number: number } | undefined;
+    if (!marker) return false;
+    return !this.db.prepare(
+      `SELECT 1 FROM turns
+        WHERE session_id = ? AND turn_number > ? AND status = 'completed'
+        LIMIT 1`,
+    ).get(sessionId, marker.number);
+  }
+
   private hasRunningTurn(sessionId: string): boolean {
     if (this.turns.has(sessionId)) return true;
     return !!this.db
@@ -2907,6 +3049,71 @@ export class SessionManager {
          LIMIT 1`,
       )
       .get(sessionId);
+  }
+
+  /**
+   * Settle Gian-started Turns that are still `running` in the database while
+   * no runtime in this Host owns them (the Host restarted mid-Turn, or the
+   * Proxy was lost). Nothing can finish such a Turn any more, and a `running`
+   * row would block every later send. Not settled here: Turns Live Sync
+   * mirrors from an external CLI (not Gian-started; the watcher closes them),
+   * Remote replicas, and the Turn of a live Schedule Run (Schedule
+   * reconciliation reattaches it or settles it after bounded attempts).
+   * Settled Turns end as `stopped`, like any other lost-runtime Turn.
+   */
+  settleOrphanedTurns(sessionId?: string): number {
+    const rows = this.db.prepare(
+      `SELECT t.session_id AS sessionId, t.id AS id, t.turn_number AS number
+         FROM turns t
+         JOIN proxy_replay_turns r
+           ON r.turn_id = t.id AND r.session_id = t.session_id AND r.replay_owned = 0
+         JOIN sessions s ON s.id = t.session_id
+        WHERE t.status = 'running'
+          AND s.remote_environment_id IS NULL
+          AND (? IS NULL OR t.session_id = ?)
+          AND NOT EXISTS (
+            SELECT 1 FROM schedule_runs sr
+             WHERE sr.turn_id = t.id
+               AND sr.status IN ('scheduled', 'starting', 'running', 'waiting_interaction'))
+        ORDER BY t.session_id, t.turn_number`,
+    ).all(sessionId ?? null, sessionId ?? null) as Array<{
+      sessionId: string;
+      id: string;
+      number: number;
+    }>;
+    const bySession = new Map<string, Array<{ id: string; number: number }>>();
+    for (const row of rows) {
+      if (this.turns.has(row.sessionId)) continue;
+      if (this.remoteController?.owns(row.sessionId) || this.sidechats.has(row.sessionId)) continue;
+      const list = bySession.get(row.sessionId) ?? [];
+      list.push({ id: row.id, number: row.number });
+      bySession.set(row.sessionId, list);
+    }
+    let settledCount = 0;
+    for (const [orphanSessionId, candidates] of bySession) {
+      const now = new Date().toISOString();
+      const settled = this.db.transaction(() => candidates.filter(turn => (
+        this.db.prepare(
+          `UPDATE turns SET status = 'stopped', completed_at = ? WHERE id = ? AND status = 'running'`,
+        ).run(now, turn.id).changes > 0
+      )))();
+      if (settled.length === 0) continue;
+      settledCount += settled.length;
+      console.warn(
+        `[session] settled ${settled.length} orphaned running Turn(s) session=${orphanSessionId}`,
+      );
+      this.events.settleOrphanedTurns(orphanSessionId, settled, 'stopped', now);
+      if (!this.hasRunningTurn(orphanSessionId)) {
+        const updated = this.db.prepare(
+          `UPDATE sessions SET status = 'done', updated_at = ?
+            WHERE id = ? AND status IN ('running', 'pending')`,
+        ).run(now, orphanSessionId);
+        if (updated.changes > 0) {
+          this.broadcastSessionUpdated(orphanSessionId, { status: 'done', updated_at: now });
+        }
+      }
+    }
+    return settledCount;
   }
 
   /** Persist and broadcast one canonical user-message envelope. Both paths

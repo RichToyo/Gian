@@ -1,7 +1,9 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { createPortal } from 'react-dom';
+import { FileIcon, FileText, Folder, MessageSquare, SquareMousePointer, X } from 'lucide-react';
 import type { MessageContextItem } from '@gian/shared';
+import { ICON_SIZE_SMALL } from './icons.js';
 import { formatBytes } from './utils.js';
 import { useChatUiT } from './i18n.js';
 import { MarkdownText } from './markdown.js';
@@ -176,42 +178,20 @@ export function ReferencePopoverHead({
         onClick={onClose}
         aria-label={t('common.close')}
       >
-        <svg viewBox="0 0 16 16" fill="none" aria-hidden="true">
-          <path d="m4.5 4.5 7 7m0-7-7 7" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" />
-        </svg>
+        <X size={ICON_SIZE_SMALL} aria-hidden />
       </button>
     </div>
   );
 }
 
+/** Reference-kind glyphs for popover heads and inline reference chips
+ *  (14px: menus and inline-in-text). */
 export const REFERENCE_ICONS = {
-  folder: (
-    <svg viewBox="0 0 16 16" fill="none">
-      <path d="M1.75 4.25h4l1.2 1.5h7.3v7.5H1.75z" stroke="currentColor" strokeWidth="1.2" strokeLinejoin="round" />
-      <path d="M1.75 5.75v-3h4l1.2 1.5h3" stroke="currentColor" strokeWidth="1.2" strokeLinejoin="round" />
-    </svg>
-  ),
-  browserElement: (
-    <svg viewBox="0 0 16 16" fill="none">
-      <path d="M2.25 6V2.25H6M10 2.25h3.75V6M13.75 10v3.75H10M6 13.75H2.25V10M5.25 5.25h5.5v5.5h-5.5z" stroke="currentColor" strokeWidth="1.15" strokeLinecap="round" strokeLinejoin="round" />
-    </svg>
-  ),
-  pastedText: (
-    <svg viewBox="0 0 16 16" fill="none">
-      <path d="M3 1.75h10v12.5H3zM5.25 5h5.5M5.25 7.75h5.5M5.25 10.5h3.5" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" />
-    </svg>
-  ),
-  file: (
-    <svg viewBox="0 0 16 16" fill="none">
-      <path d="M4 1.75h5l3 3V14.25H4z" stroke="currentColor" strokeWidth="1.2" />
-      <path d="M9 1.75v3h3" stroke="currentColor" strokeWidth="1.2" />
-    </svg>
-  ),
-  session: (
-    <svg viewBox="0 0 16 16" fill="none">
-      <path d="M2.25 3.25h11.5v8H8.75l-3.5 3v-3h-3z" stroke="currentColor" strokeWidth="1.2" strokeLinejoin="round" />
-    </svg>
-  ),
+  folder: <Folder size={ICON_SIZE_SMALL} />,
+  browserElement: <SquareMousePointer size={ICON_SIZE_SMALL} />,
+  pastedText: <FileText size={ICON_SIZE_SMALL} />,
+  file: <FileIcon size={ICON_SIZE_SMALL} />,
+  session: <MessageSquare size={ICON_SIZE_SMALL} />,
 };
 
 function clipLines(text: string): string {

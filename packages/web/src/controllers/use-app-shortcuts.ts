@@ -4,6 +4,7 @@ import type { KeymapCommand, Session } from '@gian/shared';
 import type { OperationDispatcher } from '../operations/dispatcher.js';
 import { peekSteerCached, queueSendNowEnabled } from '../components/composer/capabilities.js';
 import { comboMatches, useKeymap } from '../shortcut-prefs.js';
+import { canToggleLater } from '../workbench/tab-status.js';
 
 interface UseAppShortcutsInput {
   authenticated: boolean;
@@ -79,7 +80,11 @@ export function useAppShortcuts({
       if (comboMatches(event, keymap['session.later'])) {
         if (activeSessionId) {
           event.preventDefault();
-          ops.dispatch('session.setUnread', { sessionId: activeSessionId, unread: true });
+          // Later toggles: a Done conversation goes in, one in Later comes out.
+          const session = sessionsRef.current?.find(candidate => candidate.id === activeSessionId);
+          if (session && canToggleLater(session)) {
+            ops.dispatch('session.setLater', { sessionId: activeSessionId, later: !session.later_at });
+          }
         }
         return;
       }

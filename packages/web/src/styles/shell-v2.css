@@ -102,26 +102,7 @@
 
 /* Hairline between the window-chrome button cluster and the path breadcrumb —
    restored per Owner call (2026-08-21), reverting the 2363ae8 blanking. */
-.tb-divider {
-  width: 1px;
-  height: 16px;
-  flex: none;
-  background: var(--hairline);
-  margin: 0 4px;
-}
 
-.brand {
-  display: inline-flex; align-items: center; gap: 6px;
-  color: var(--text);
-  text-decoration: none;
-  padding: 3px 8px 3px 6px;
-  margin: 0 2px;
-  border-radius: var(--r-2);
-  cursor: pointer;
-  background: transparent;
-  border: 0;
-}
-.brand:hover { background: var(--surface); }
 
 /* mode dropdown — switches Sessions / Spaces / Bots */
 .mode-anchor { position: relative; }
@@ -293,7 +274,7 @@
 .session-menu .item:hover { background: var(--surface-2); }
 .session-menu .item.danger { color: var(--danger); }
 .session-menu .item.danger:hover { background: var(--danger-soft); }
-.session-menu .item svg { width: 13px; height: 13px; color: var(--text-3); }
+.session-menu .item svg { flex: none; color: var(--text-3); }
 .session-menu .item.danger svg { color: var(--danger); }
 .session-menu .item .sub {
   margin-left: auto;
@@ -308,7 +289,7 @@
 .session-menu .item.active { font-weight: 600; }
 /* Fixed-width slot for the active check so all labels align (2026-08-03). */
 .session-menu .item .item-check {
-  width: 13px;
+  width: 14px;
   flex: none;
   display: inline-flex;
   align-items: center;
@@ -337,100 +318,13 @@
 .session-menu .rule { height: 1px; margin: 4px 10px; background: var(--hairline); }
 
 /* ---------- Dock (right icon strip) — frame surface ---------- */
-.dock {
-  width: var(--dock-w, 38px);
-  flex: none;
-  display: flex; flex-direction: column;
-  align-items: center;
-  padding: 6px 3px;
-  gap: 2px;
-  background: transparent;
-}
-.dock-group {
-  display: flex; flex-direction: column;
-  align-items: center;
-  gap: 2px;
-  width: 100%;
-}
-.dock-divider {
-  width: 18px;
-  height: 1px;
-  margin: 4px auto;
-  /* Owner call (2026-08-21): dock group dividers stay VISIBLE — reverts the
-     2363ae8 blanking for the right rail only. */
-  background: var(--hairline);
-  flex: none;
-}
-.dock-spacer { flex: 1; }
-.dock-btn {
-  position: relative;
-  width: 32px; height: 32px;
-  display: inline-flex; align-items: center; justify-content: center;
-  border-radius: var(--r-2);
-  color: var(--text-3);
-  background: transparent; border: 0;
-  cursor: pointer;
-}
-.dock-btn:hover { background: var(--surface); color: var(--text); }
-.dock-btn.active {
-  background: var(--accent-soft);
-  color: var(--accent-text);
-}
-.dock-btn:disabled { opacity: 0.35; cursor: not-allowed; }
-.dock-btn svg { width: 17px; height: 17px; }
 /* hover label — floats to the LEFT of the dock so it doesn't get clipped */
-.dock-btn .lbl {
-  position: absolute;
-  right: calc(100% + 6px);
-  top: 50%;
-  transform: translateY(-50%);
-  padding: 4px 8px;
-  border-radius: var(--r-2);
-  background: var(--text);
-  color: var(--text-inv);
-  font: 500 11px/1 var(--font-sans);
-  white-space: nowrap;
-  opacity: 0;
-  pointer-events: none;
-  transition: opacity 80ms ease;
-  z-index: 60;
-  box-shadow: var(--shadow-2);
-}
-.dock-btn:hover .lbl { opacity: 1; transition-delay: 200ms; }
 /* per-group hover affordance to reinforce visual difference */
-.dock-btn.panel:hover    { background: oklch(from var(--text) l c h / 0.06); }
-.dock-btn.wb:hover       { background: oklch(from var(--accent) l c h / 0.10); }
-.dock-btn.panel.active   { background: oklch(from var(--text) l c h / 0.10); color: var(--text); }
-.dock-btn.wb.active      { background: var(--accent-soft); color: var(--accent-text); }
 /* ---------- Runner chip (V1-style, anchored bottom of the Dock) ----------
    Clicking the chip pops out a V1-style runner-pop panel to the left of the
    Dock with host info (latency, agents, disk, versions, workspace root).
    The chip itself is just a colored dot — the Dock is narrow (38px) and a
    text label would either truncate or push past the column. */
-.runner-anchor {
-  position: relative;
-  width: 100%;
-  display: flex;
-  justify-content: center;
-  margin-top: 2px;
-  margin-bottom: 4px;
-}
-.runner-chip {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 26px;
-  height: 26px;
-  padding: 0;
-  border: 0;
-  border-radius: 999px;
-  background: transparent;
-  cursor: pointer;
-  color: var(--text-3);
-  transition: background 120ms var(--ease);
-}
-.runner-chip:hover { background: var(--surface-3); }
-.runner-chip[aria-expanded="true"] { background: var(--surface-3); }
 .runner-dot {
   display: inline-block;
   width: 8px; height: 8px;
@@ -541,19 +435,6 @@
   overflow: visible !important;
 }
 
-/* CSS class name collision: V2's `.sheet-tab.preview` (italic preview-tab
-   indicator) and shell.css `.preview` (the legacy 400px right-column
-   file preview drawers) share the `.preview` class. The legacy `.preview` rule
-   sets width:400px + display:flex + flex-direction:column, which leaks onto
-   the tab button and makes a single preview tab fill the whole row. Restore
-   V2 tab layout explicitly. */
-.sheet-tab.preview {
-  width: auto !important;
-  display: inline-flex !important;
-  flex-direction: row !important;
-  flex: none !important;
-  background: oklch(from var(--text) l c h / 0.02) !important;
-}
 
 .sheet-content { position: relative; }
 
@@ -620,7 +501,6 @@
 /* Notice for non-previewable files (PDF, …) — centered card + open buttons. */
 
 /* ---------- Diff tab body (Changes inspector → Sheet) ---------- */
-.sheet-tab .ext-ico.diff { background: oklch(0.55 0.12 145); }
 .sheet-diff {
   font: var(--fz-12)/1.55 var(--font-mono);
   padding: 8px 0 14px;

@@ -124,25 +124,6 @@ export interface SessionNavigationContext {
   allowArchivedReadOnly?: boolean;
 }
 
-/**
- * List mode that makes the workbench sheet visible.
- *
- * Current Tasks or Repos wins. Otherwise the last explicit choice. Agents,
- * Timer, and Custom with no explicit choice use Repos. The startup Tasks
- * default is not a choice — callers must not pass it as `explicitListMode`.
- */
-export function workbenchListMode(context: {
-  mode: Mode;
-  explicitListMode?: ConversationListMode | null;
-}): ConversationListMode {
-  const surface = conversationSurface({
-    mode: context.mode,
-    explicitListMode: context.explicitListMode ?? null,
-    session: null,
-  });
-  return surface === 'tasks' ? 'tasks' : 'sessions';
-}
-
 function conversationSurface(
   context: SessionNavigationContext,
 ): ConversationListMode | 'fallback' {

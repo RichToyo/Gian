@@ -44,10 +44,19 @@ import {
 } from './token-usage.js';
 import { kimiContentText } from './input-items.js';
 import { AttentionDispatcher } from './attention.js';
+import { withLaterCleared } from './later.js';
 import { recordLocalUsage, warnUsageFailure } from '../usage/ingestion.js';
 import { usageRecorderFor, usageSourceKey } from '../usage/recorder.js';
 
 export { attentionMessageForEvent } from './attention.js';
+
+/** Notice code of the transcript marker for a conversation that continues in
+ *  a new native session (rendered by Web as an inline status line). */
+export const NATIVE_SESSION_CONTINUED_CODE = 'NATIVE_SESSION_CONTINUED';
+
+export function nativeSessionContinuationCallId(nativeSessionId: string): string {
+  return `gian:native-continued:${nativeSessionId}`;
+}
 
 function isReplaceableSnapshot(event: ChatEvent): boolean {
   if (event.event === 'diff.updated') return true;
@@ -102,7 +111,22 @@ function replayEventAsNotification(event: ReplayEvent): ProtocolNotification {
   } as ProtocolNotification;
 }
 
+/**
+ * Ledger identity of one Proxy event: the protocol's canonical fingerprint
+ * (method, sourceTurnId, data). The Host turn id and the emission time are
+ * delivery facts, not content: live delivery carries the Host turn id and the
+ * wall clock, while replay of the same eventId carries the native turn id and
+ * the native record's timestamp.
+ */
 function protocolEventPayloadHash(notification: ProtocolNotification): string {
+  return createHash('sha256')
+    .update(`canonical-v1\0${canonicalFingerprint(notification)}`)
+    .digest('hex');
+}
+
+/** The pre-canonical ledger hash. Rows written before the canonical form
+ *  keep comparing equal to an unchanged event. */
+function legacyProtocolEventPayloadHash(notification: ProtocolNotification): string {
   return createHash('sha256').update(JSON.stringify({
     method: notification.method,
     fingerprint: canonicalFingerprint(notification),
@@ -110,6 +134,11 @@ function protocolEventPayloadHash(notification: ProtocolNotification): string {
     emittedAt: notification.params.emittedAt,
     data: notification.params.data,
   })).digest('hex');
+}
+
+function persistedPayloadMatches(stored: string, notification: ProtocolNotification): boolean {
+  return stored === protocolEventPayloadHash(notification)
+    || stored === legacyProtocolEventPayloadHash(notification);
 }
 
 const SNAPSHOT_FLUSH_MS = 120;
@@ -145,6 +174,8 @@ export class SessionEventCoordinator {
   private replayRetryAttempts = new Map<string, number>();
   private replayRetryTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private replayRefreshCancelled = new Set<string>();
+  /** session\0eventId pairs whose payload drift was already logged. */
+  private reportedPayloadDrift = new Set<string>();
   private attention: AttentionDispatcher;
   private traceEvidence: TraceEvidenceStore;
   /** Pending interaction optionId -> ACP kind, recorded from requested
@@ -538,10 +569,12 @@ export class SessionEventCoordinator {
          WHERE session_id = ? AND event_id = ?`,
       ).get(sessionId, notification.params.eventId) as { payload_sha256: string } | undefined;
       if (existingEvent) {
-        if (existingEvent.payload_sha256 !== payloadHash) {
-          throw protocolViolation(
-            `Proxy replay event ${notification.params.eventId} changed after persistence.`,
-          );
+        if (!persistedPayloadMatches(existingEvent.payload_sha256, notification)) {
+          // Gian's persisted record is the conversation of record. A Proxy
+          // that re-derives an event differently later (a native record that
+          // kept growing, a changed parser) is drift, not a broken
+          // connection: keep the stored event and continue.
+          this.reportPayloadDrift(sessionId, 'replay', notification.params.eventId);
         }
         // Already persisted: no new projection, but interaction kind tracking
         // must still observe the stream so a later resolved event maps to the
@@ -850,7 +883,7 @@ export class SessionEventCoordinator {
           this.interactionKinds.forgetSession(sessionId);
           this.proxySessions.quarantine(sessionId, error);
         }
-        else if (error.fatal) this.proxySessions.abort(sessionId);
+        else if (error.fatal) this.proxySessions.abort(sessionId, error);
         else throw error;
         return;
       }
@@ -860,6 +893,17 @@ export class SessionEventCoordinator {
     }
 
     this.handleLifecycle(sessionId, notification);
+  }
+
+  /** Log a stored-vs-received payload difference once per event. */
+  private reportPayloadDrift(sessionId: string, source: 'live' | 'replay', eventId: string): void {
+    const key = `${sessionId}\0${eventId}`;
+    if (this.reportedPayloadDrift.has(key)) return;
+    if (this.reportedPayloadDrift.size >= 10_000) this.reportedPayloadDrift.clear();
+    this.reportedPayloadDrift.add(key);
+    console.warn(
+      `[proxy-${source}] ${sessionId} event ${eventId} differs from the persisted record; keeping the persisted record.`,
+    );
   }
 
   private persistProtocolV1LiveEvent(
@@ -877,10 +921,11 @@ export class SessionEventCoordinator {
        WHERE session_id = ? AND event_id = ?`,
     ).get(sessionId, eventId) as { payload_sha256: string } | undefined;
     if (existing) {
-      if (existing.payload_sha256 !== payloadHash) {
-        throw protocolViolation(
-          `Proxy live event ${eventId} changed after persistence.`,
-        );
+      // Same eventId already persisted. A different payload is drift (for
+      // example a replayed copy that landed first); the stored record wins
+      // and lifecycle handling still runs for this notification.
+      if (!persistedPayloadMatches(existing.payload_sha256, notification)) {
+        this.reportPayloadDrift(sessionId, 'live', eventId);
       }
       return false;
     }
@@ -1008,7 +1053,7 @@ export class SessionEventCoordinator {
       fatal = error instanceof ProxyProtocolError && error.fatal;
       if (error instanceof ProxyProtocolError && error.faultClass === 'session') {
         this.proxySessions.quarantine(sessionId, error);
-      } else if (fatal) this.proxySessions.abort(sessionId);
+      } else if (fatal) this.proxySessions.abort(sessionId, error);
       else transientFailure = true;
     }).finally(() => {
       if (this.replayRefreshes.get(sessionId) === pending) {
@@ -1640,6 +1685,61 @@ export class SessionEventCoordinator {
     this.broadcastSessionUpdated(sessionId, { status: 'error', updated_at: now });
   }
 
+  /**
+   * Record, after the latest Turn, that the conversation continues in a new
+   * native session. The notice is both the visible transcript marker and the
+   * durable record of the previous native session id; its presence for the
+   * current native session also tells the next send to carry Gian's
+   * transcript into the new native session.
+   */
+  recordNativeSessionContinuation(
+    sessionId: string,
+    previousNativeSessionId: string,
+    nativeSessionId: string,
+    reason?: import('./proxy-session-coordinator.js').FreshNativeReason,
+  ): void {
+    const latest = this.db.prepare(
+      `SELECT id, turn_number AS number FROM turns
+        WHERE session_id = ? ORDER BY turn_number DESC LIMIT 1`,
+    ).get(sessionId) as { id: string; number: number } | undefined;
+    if (!latest) return;
+    const session = this.sessions.get(sessionId);
+    const notice: ChatEvent<'activity.notice'> = {
+      session_id: sessionId,
+      turn: latest.number,
+      call_id: nativeSessionContinuationCallId(nativeSessionId),
+      ts: Date.now(),
+      provider: session.executor,
+      event: 'gian.session.native-continued',
+      data: { previousNativeSessionId, nativeSessionId, ...(reason ? { reason } : {}) },
+      display: {
+        type: 'activity.notice',
+        data: reason
+          ? {
+            severity: 'info',
+            code: NATIVE_SESSION_CONTINUED_CODE,
+            title: reason === 'workspace'
+              ? 'Continued in a fresh Agent session in the new workspace'
+              : 'Continued in a fresh Agent session',
+            message: 'Gian started a fresh Agent session for this conversation '
+              + (reason === 'workspace' ? 'because its workspace changed'
+                : reason === 'context' ? 'because its context grew large'
+                  : reason === 'daily' ? 'for a new day' : 'on request')
+              + '. It continues from Gian\'s own record.',
+          }
+          : {
+            severity: 'warning',
+            code: NATIVE_SESSION_CONTINUED_CODE,
+            title: 'Continued in a new Agent session',
+            message: 'The Agent could not resume its earlier session for this conversation. '
+              + 'Your next message continues in a new Agent session, and Gian sends this '
+              + 'conversation from its own record along with it.',
+          },
+      },
+    };
+    this.persistAndBroadcast(notice, latest.id);
+  }
+
   /** Finish DB-only turns recovered after the in-memory runtime was lost. */
   settleOrphanedTurns(
     sessionId: string,
@@ -1794,7 +1894,8 @@ export class SessionEventCoordinator {
   broadcastSessionUpdated(id: string, partial: Partial<Session>): void {
     this.broadcaster.broadcast({
       type: 'session:updated',
-      session: { id, ...partial },
+      // Leaving Done also leaves Later (migration 109 clears the columns).
+      session: { id, ...withLaterCleared(partial) },
     });
   }
 

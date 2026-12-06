@@ -1153,6 +1153,78 @@ test('exact Runtime with a vanished stored path re-resolves the current generati
   await prepared.releaseUnusedLease();
 });
 
+test('resume moves a managed Agent off a saved Runtime the current Proxy no longer supports', async () => {
+  // Source-first GianDev has no active generation: after an update that pins a
+  // newer CLI, the older provisioned CLI is still on disk but incompatible.
+  const digest = '5'.repeat(64);
+  const stored = openProfile('agent-managed', '/tmp/fixture-runtime-old');
+  const binding: SessionProxyBinding = {
+    schemaVersion: 1,
+    pluginId: parseProxyPluginId('io.gian.fixture'),
+    pluginVersion: '1.0.0',
+    manifestSha256: digest,
+    protocolVersion: '2.2',
+    processScope: 'session',
+    runtimeProfile: stored,
+  };
+  const current = openProfile('agent-managed', '/tmp/fixture-runtime');
+  const plannerFor = (custom: boolean, currentPath?: string) => {
+    const resolveCalls: Array<string | null> = [];
+    let released = 0;
+    const planner = new SessionBindingPlanner({
+      resolveCurrent: async () => fakeExternalLaunch('io.gian.fixture', '1.0.0', digest, '/tmp/proxy.mjs'),
+      resolveExact: async () => { throw new Error('No active generation in source-first GianDev'); },
+      resolveActiveGeneration: async () => null,
+      agentHasCustomRuntime: () => custom,
+      ...(currentPath ? { currentRuntimePath: () => currentPath } : {}),
+      runtimeResolver: {
+        resolve: async (input: { selectedPath: string | null }) => {
+          resolveCalls.push(input.selectedPath);
+          const profile = input.selectedPath === '/tmp/fixture-runtime-old'
+            ? { ...stored, version: '0.9.0', verification: 'incompatible' as const }
+            : current;
+          return {
+            profile,
+            lease: {
+              binaryPath: profile.path ?? '/tmp/fixture-runtime',
+              version: profile.version ?? '1.0.0',
+              source: 'managed' as const,
+              env: Object.freeze({}),
+              release: async () => { released += 1; },
+            },
+          };
+        },
+      } as unknown as RuntimeResolver,
+    });
+    return { planner, resolveCalls, released: () => released };
+  };
+
+  const managed = plannerFor(false);
+  const prepared = await managed.planner.prepareResume(binding);
+  assert.deepEqual(managed.resolveCalls, ['/tmp/fixture-runtime-old', null]);
+  assert.equal(managed.released(), 1, 'the rejected old Runtime lease is released');
+  assert.ok(prepared.remintedBinding, 'the moved Runtime re-mints the stored binding');
+  assert.deepEqual(prepared.sessionBinding.runtimeProfile, current);
+  const lease = await prepared.acquireLease();
+  assert.equal(lease?.binaryPath, '/tmp/fixture-runtime');
+  await lease?.release();
+  await prepared.releaseUnusedLease();
+
+  // GianDev: the Host-provisioned CLI a new session would use, without asking the Proxy.
+  const provisioned = plannerFor(false, '/tmp/fixture-runtime');
+  const moved = await provisioned.planner.prepareResume(binding);
+  assert.deepEqual(provisioned.resolveCalls, ['/tmp/fixture-runtime-old', '/tmp/fixture-runtime']);
+  assert.deepEqual(moved.sessionBinding.runtimeProfile, current);
+  await moved.releaseUnusedLease();
+
+  const custom = plannerFor(true, '/tmp/fixture-runtime');
+  await assert.rejects(
+    () => custom.planner.prepareResume(binding),
+    (error: unknown) => error instanceof Error && 'code' in error && error.code === 'BINDING_RUNTIME_INCOMPATIBLE',
+  );
+  assert.deepEqual(custom.resolveCalls, ['/tmp/fixture-runtime-old'], 'a custom Runtime never silently moves');
+});
+
 test('exact Runtime rediscovery failure still surfaces instead of resurrecting a dead path', async () => {
   const entry = '/tmp/proxy.mjs';
   const digest = '4'.repeat(64);

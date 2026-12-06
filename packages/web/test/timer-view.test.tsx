@@ -118,7 +118,7 @@ describe('TimerView list', () => {
     delete (window as { matchMedia?: unknown }).matchMedia;
   });
 
-  it('renders the four quiet columns with row content (no conversation, no raw cron)', async () => {
+  it('renders schedule rows in Panel 1: name, frequency, status and actions (no conversation, no raw cron)', async () => {
     const router = createFetchRouter([{
       match: url => url.startsWith('/api/schedules'),
       respond: () => scheduleListResponse([makeSchedule()]),
@@ -128,11 +128,7 @@ describe('TimerView list', () => {
 
     const list = await screen.findByTestId('timer-list');
     expect(list).toBeInTheDocument();
-    // Column headers (2026-09-15 owner): name/frequency · status · next run ·
-    // actions — the owning conversation moved to the detail exclusively.
-    expect(screen.getByText('Name / Frequency')).toBeInTheDocument();
-    expect(screen.getByText('Status')).toBeInTheDocument();
-    expect(screen.getByText('Next run')).toBeInTheDocument();
+    // The owning conversation lives in the detail exclusively.
     expect(screen.queryByText('Conversation')).not.toBeInTheDocument();
 
     const row = screen.getByTestId('timer-row-sch-1');
@@ -148,21 +144,30 @@ describe('TimerView list', () => {
     expect(screen.getByTestId('timer-action-archive-sch-1')).toHaveAttribute('title', 'Archive');
   });
 
-  it('filters statuses by default (archived excluded) and refetches on toggle', async () => {
+  it('lists active and paused automations only, without filter chips; a one-off that already ran is hidden', async () => {
     const router = createFetchRouter([{
       match: url => url.startsWith('/api/schedules'),
-      respond: () => scheduleListResponse([]),
+      respond: () => scheduleListResponse([
+        makeSchedule(),
+        makeSchedule({ id: 'sch-paused', name: 'Weekly memory review', status: 'paused' }),
+        makeSchedule({
+          id: 'sch-followup', name: 'Re-check CI on PR #231',
+          trigger: { kind: 'once', at: '2026-09-03T06:30:00.000Z' },
+          last_run_at: '2026-09-03T06:30:00.000Z', next_run_at: null,
+        }),
+      ]),
     }]);
     mockFetch(router.handler);
     renderTimer(createOperationHarness());
 
-    await screen.findByTestId('timer-empty');
-    expect(router.calls[0]!.url).toContain('status=active%2Cpaused%2Ccompleted');
-
-    await userEvent.click(screen.getByTestId('timer-filter-archived'));
-    await waitFor(() => {
-      expect(router.calls.some(call => call.url.includes('archived'))).toBe(true);
-    });
+    await screen.findByTestId('timer-row-sch-1');
+    expect(router.calls[0]!.url).toContain('status=active%2Cpaused');
+    expect(router.calls[0]!.url).not.toContain('completed');
+    expect(router.calls[0]!.url).not.toContain('archived');
+    expect(screen.getByTestId('timer-row-sch-paused')).toBeInTheDocument();
+    expect(screen.queryByTestId('timer-row-sch-followup')).toBeNull();
+    expect(document.querySelector('.timer-filters')).toBeNull();
+    expect(screen.queryByTestId('timer-refresh')).toBeNull();
   });
 
   it('paginates with the cursor and appends rows', async () => {
@@ -241,42 +246,22 @@ describe('TimerView list', () => {
     expect(onSelectSchedule).toHaveBeenCalledWith('sch-1');
   });
 
-  it('a row click opens the detail in panel 2 beside the list; Close deselects', async () => {
+  it('a row click opens the detail in Panel 2 beside the Panel 1 list; Close deselects', async () => {
     const router = detailRoutes();
     mockFetch(router.handler);
     renderStatefulTimer(createOperationHarness());
 
     await userEvent.click(await screen.findByTestId('timer-row-sch-1'));
     const panel = await screen.findByTestId('schedule-detail-panel');
-    // Master/detail: the list stays mounted beside the shared `.p2` shell.
+    // The list stays in Panel 1; the detail is the Panel 2 card.
     expect(screen.getByTestId('timer-list')).toBeInTheDocument();
-    expect(panel.className).toContain('p2');
-    expect(panel.className).not.toContain('replacing');
+    expect(panel.tagName).toBe('MAIN');
+    expect(screen.getByTestId('timer-row-sch-1')).toHaveClass('active');
     await screen.findByTestId('schedule-field-name');
     // Wide layout: no Back button; the Close (X) deselects.
     expect(screen.queryByTestId('schedule-back')).toBeNull();
     await userEvent.click(screen.getByTestId('schedule-close'));
     await waitFor(() => expect(screen.queryByTestId('schedule-detail-panel')).toBeNull());
-    expect(screen.getByTestId('timer-list')).toBeInTheDocument();
-  });
-
-  it('narrow windows swap the list for the detail panel and Back returns', async () => {
-    mockViewport({ narrow: true });
-    const router = detailRoutes();
-    mockFetch(router.handler);
-    const { container } = renderStatefulTimer(createOperationHarness());
-
-    await screen.findByTestId('timer-row-sch-1');
-    await userEvent.click(screen.getByTestId('timer-row-sch-1'));
-    const panel = await screen.findByTestId('schedule-detail-panel');
-    // The list column is replaced, not squeezed.
-    expect(panel.className).toContain('replacing');
-    expect(container.querySelector('main.timer-main')).toBeNull();
-    await screen.findByTestId('schedule-field-name');
-
-    await userEvent.click(screen.getByTestId('schedule-back'));
-    await waitFor(() => expect(screen.queryByTestId('schedule-detail-panel')).toBeNull());
-    expect(container.querySelector('main.timer-main')).not.toBeNull();
     expect(screen.getByTestId('timer-list')).toBeInTheDocument();
   });
 
@@ -386,8 +371,7 @@ describe('TimerView list', () => {
     renderTimer(createOperationHarness(), {}, 'zh-CN');
 
     await screen.findByTestId('timer-row-sch-1');
-    expect(screen.getByText('Timer')).toBeInTheDocument();
-    expect(screen.getByRole('group', { name: 'Status filter' })).toBeInTheDocument();
+    expect(screen.getByText('Automations')).toBeInTheDocument();
   });
 
   it('offers the New scheduled task CTA in the head, wired to the create handoff', async () => {
@@ -415,26 +399,13 @@ describe('TimerView list', () => {
     renderTimer(createOperationHarness(), { onCreateSchedule });
 
     const empty = await screen.findByTestId('timer-empty');
-    expect(empty).toHaveTextContent('No scheduled tasks yet');
+    expect(empty).toHaveTextContent('No automations yet');
     // The Gian-held semantics paragraph (bound conversation / fork / quit).
-    expect(empty).toHaveTextContent('owning conversation');
+    expect(empty).toHaveTextContent('bound to a conversation');
+    expect(empty).toHaveTextContent('hidden fork');
+    expect(empty).toHaveTextContent('stop running when Gian quits');
     await userEvent.click(screen.getByTestId('timer-create-empty'));
     expect(onCreateSchedule).toHaveBeenCalledTimes(1);
-  });
-
-  it('keeps the fixed four-column layout inside a horizontal scroll wrapper', async () => {
-    const router = createFetchRouter([{
-      match: url => url.startsWith('/api/schedules'),
-      respond: () => scheduleListResponse([makeSchedule()]),
-    }]);
-    mockFetch(router.handler);
-    renderTimer(createOperationHarness());
-    const list = await screen.findByTestId('timer-list');
-    // Narrow-window contract: the wrapper scrolls horizontally; the table
-    // keeps stable widths via table-layout: fixed + colgroup.
-    expect(list.className).toContain('timer-table-wrap');
-    expect(list.querySelectorAll('colgroup col')).toHaveLength(4);
-    expect(list.querySelector('table')!.className).toContain('timer-table');
   });
 
   it('resets shared rail-action positioning and restores pointer input', () => {

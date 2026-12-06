@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { MessageSquare } from 'lucide-react';
+import { ICON_SIZE_SMALL } from '@gian/chat-ui';
 import type { Session, Workspace } from '@gian/shared';
 import { loadSessions, loadWorkspaces } from '../../api.js';
 import { useT } from '../../i18n/index.js';
@@ -16,11 +18,7 @@ export function sessionReferenceTitle(session: Pick<Session, 'id' | 'name'>): st
   return session.name?.trim() || `session ${session.id.slice(0, 6)}`;
 }
 
-const SESSION_ROW_ICON = (
-  <svg viewBox="0 0 16 16" fill="none" aria-hidden="true">
-    <path d="M2.25 3.25h11.5v8H8.75l-3.5 3v-3h-3z" stroke="currentColor" strokeWidth="1.2" strokeLinejoin="round" />
-  </svg>
-);
+const SESSION_ROW_ICON = <MessageSquare size={ICON_SIZE_SMALL} aria-hidden />;
 
 export const SESSION_PICKER_WIDTH = 340;
 

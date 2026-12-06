@@ -26,6 +26,7 @@ import {
 } from '../session/attention.js';
 import { loadConfig } from '../storage/config.js';
 import { makeWsHandlers } from './ws-handler.js';
+import { LaterReminders } from '../session/later.js';
 import { RemoteControllerHub } from '../remote/controller-hub.js';
 import { RemoteReadOnlyGit } from '../remote/read-only-git.js';
 import { registerRemoteControllerRoutes } from '../remote/controller-routes.js';
@@ -79,6 +80,16 @@ import { ScheduleCommandLedger } from '../schedule/command-ledger.js';
 import { ScheduleRunDispatcher } from '../schedule/dispatcher.js';
 import { ScheduleOrchestrator } from '../schedule/orchestrator.js';
 import { registerScheduleRoutes } from './routes/schedules.js';
+import { PaStore } from '../pa/store.js';
+import { PaEngine } from '../pa/engine.js';
+import { PaRouter } from '../pa/routing.js';
+import { registerPaRoutes } from './routes/pa.js';
+import { fullAccessConfig } from '../pa/full-access.js';
+import { PaConnectors } from '../pa/connectors.js';
+import { PaBotConversations } from '../pa/bot-conversation.js';
+import { PaMemory } from '../pa/memory.js';
+import { PaActivity } from '../pa/activity.js';
+import { registerPaIngress } from './routes/pa-ingress.js';
 import { InboxService } from '../inbox/service.js';
 import { accountRepairInboxObserver } from '../inbox/account-repair-producer.js';
 import { catalogUpdateInboxObserver } from '../inbox/catalog-update-producer.js';
@@ -161,6 +172,13 @@ export function createApp(ctx: AppContext): AppHandle {
             return ctx.agentManager!.getAgent(agentId).runtime?.kind === 'custom';
           } catch {
             return undefined;
+          }
+        },
+        currentRuntimePath: agentId => {
+          try {
+            return ctx.agentManager!.agentRuntimePath(agentId).cliPath;
+          } catch {
+            return null;
           }
         },
         ...(ctx.runtimeResolver ? { runtimeResolver: ctx.runtimeResolver } : {}),
@@ -320,7 +338,16 @@ export function createApp(ctx: AppContext): AppHandle {
     assertControlSessionReady: sessionId => sessions.assertReadyForScheduledTurn(sessionId),
   });
   const scheduleLedger = new ScheduleCommandLedger(ctx.db);
-  const scheduleDispatcher = new ScheduleRunDispatcher(scheduleService, sessions, ctx.db, {});
+  const scheduleDispatcher = new ScheduleRunDispatcher(scheduleService, sessions, ctx.db, {
+    // A bot's one conversation never forks: its Automations wait while it is busy.
+    waitWhileBusy: sessionId => !!ctx.db.prepare('SELECT 1 FROM pa_bots WHERE session_id = ? AND deleted_at IS NULL').get(sessionId),
+    // A paused bot's Automations wait until it is resumed.
+    onBoundRunStarted: (controlSessionId, schedule, runId) =>
+      ownerSendRouting.automationRan?.(controlSessionId, schedule.id, schedule.name, runId),
+    holdRuns: sessionId => !!ctx.db.prepare(
+      'SELECT 1 FROM pa_bots WHERE session_id = ? AND deleted_at IS NULL AND paused_at IS NOT NULL',
+    ).get(sessionId),
+  });
   const scheduleOrchestrator = new ScheduleOrchestrator(
     { service: scheduleService, dispatcher: scheduleDispatcher, broadcaster, db: ctx.db, sessions },
     {
@@ -329,6 +356,13 @@ export function createApp(ctx: AppContext): AppHandle {
     },
   );
   scheduleService.setWake(() => scheduleOrchestrator.wake());
+  // Later reminders (0.7 Messages) ride the same pulse; no timer of their own.
+  const laterReminders = new LaterReminders({
+    db: ctx.db,
+    broadcaster,
+    clock: scheduleOrchestrator,
+    gate: attentionGate,
+  });
   scheduleService.setConfirmationInbox(scheduleConfirmationInboxObserver(ctx.db, inbox));
   scheduleService.setConfirmationAttention((confirmation, inboxRef) => {
     publishFreshScheduleConfirmationAttention({
@@ -451,6 +485,15 @@ export function createApp(ctx: AppContext): AppHandle {
     executors: [],
   });
 
+  // A fresh Host owns no Turn runtime. Gian-started Turns still `running`
+  // from the previous Host can never finish; settle them so the next send
+  // is not refused. Live Schedule Runs are left to Schedule reconciliation.
+  try {
+    sessions.settleOrphanedTurns();
+  } catch (error) {
+    console.error('[session] failed to settle orphaned running Turns at boot', error);
+  }
+
   // Break the circular dependency: ApprovalManager needs to call back into
   // SessionManager to forward auto-approve decisions to the proxy, but we
   // can't import SessionManager from ApprovalManager. Inject the callbacks
@@ -494,7 +537,13 @@ export function createApp(ctx: AppContext): AppHandle {
     );
   }
 
+  // Bound once the bot engine exists (below).
+  const ownerSendRouting: {
+    route?: (sessionId: string, input: { text: string; items?: readonly unknown[]; contextItems?: readonly unknown[] }) => boolean;
+    automationRan?: (controlSessionId: string, scheduleId: string, scheduleName: string, runId: string) => void;
+  } = {};
   const handlers = makeWsHandlers({
+    routeOwnerSend: (sessionId, input) => ownerSendRouting.route?.(sessionId, input) ?? false,
     sessions,
     tasks,
     broadcaster,
@@ -518,6 +567,36 @@ export function createApp(ctx: AppContext): AppHandle {
     ...(ctx.toolMcpBeforeCall ? { beforeCall: ctx.toolMcpBeforeCall } : {}),
   });
 
+  const officialQuota = createOfficialQuotaService({ manager: proxy, agents: ctx.agentManager ?? null,
+    catalog: async () => (await ctx.catalogService?.listLocal())?.items ?? [],
+  });
+  const paStore = new PaStore(ctx.db);
+  const assistantsEnabled = () => loadConfig(ctx.db).assistants_enabled !== false;
+  const botMemory = new PaMemory(ctx.dataDir);
+  const botConversations = new PaBotConversations(ctx.db, paStore, {
+    dataDir: ctx.dataDir,
+    sessions,
+    tasks,
+    // A bot's conversation starts in Full access when its Agent offers it.
+    modeConfigFor: async (agentId: string) => {
+      const agent = ctx.agentManager?.listAgents().find(candidate => candidate.id === agentId);
+      if (!agent) return null;
+      return fullAccessConfig((await sessions.agentCapabilities(agent.pluginId, agent.id)).catalog.configOptions);
+    },
+    onTaskCreated: task => broadcaster.broadcast({ type: 'task:created', task }),
+    onSessionCreated: session => broadcaster.broadcast({ type: 'session:created', session }),
+  });
+  const pa = new PaEngine({ db: ctx.db, store: paStore, tools: toolService, sessions,
+    broadcaster, clock: scheduleOrchestrator, enabled: assistantsEnabled, schedules: scheduleService,
+    conversations: botConversations, memory: botMemory, ...(ctx.agentManager ? {
+      router: new PaRouter({ agents: ctx.agentManager, sessions, quota: officialQuota }),
+    } : {}) });
+  ownerSendRouting.route = (sessionId, input) => !!pa.routeOwnerSend(sessionId, input);
+  ownerSendRouting.automationRan = (controlSessionId, scheduleId, name, runId) =>
+    pa.journalAutomationRun(controlSessionId, scheduleId, name, runId);
+  const paConnectors = isLoopbackMcpHost(ctx.config.host)
+    ? new PaConnectors(ctx.db, paStore, () => pa.wake()) : null;
+  if (paConnectors) registerPaIngress(app, paConnectors);
   const desktopOrigin = `http://${ctx.config.host}:${ctx.config.port}`;
   app.use('*', requireDesktopClient(
     process.env['GIAN_DESKTOP_TOKEN']?.trim() ?? '',
@@ -578,8 +657,13 @@ export function createApp(ctx: AppContext): AppHandle {
   registerSessionRoutes(app, ctx.db, sessions);
   registerScheduleRoutes(app, { service: scheduleService, ledger: scheduleLedger });
   registerInboxRoutes(app, inbox);
-  const officialQuota = createOfficialQuotaService({ manager: proxy, agents: ctx.agentManager ?? null,
-    catalog: async () => (await ctx.catalogService?.listLocal())?.items ?? [],
+  registerPaRoutes(app, { store: paStore, engine: pa, sessions, broadcaster, connectors: paConnectors,
+    conversations: botConversations, memory: botMemory, enabled: assistantsEnabled,
+    activity: new PaActivity({ db: ctx.db, store: paStore, engine: pa, sessions, schedules: scheduleService,
+      connectors: paConnectors, memory: botMemory }),
+    listAgents: () => (ctx.agentManager?.listAgents() ?? []).filter(a => a.enabled !== false)
+      .map(({ id, name }) => ({ id, name })),
+    workspaceExists: (id: string) => !!ctx.db.prepare('SELECT 1 FROM workspaces WHERE id = ?').get(id),
   });
   registerMenubarRoutes(app, { db: ctx.db, sessions, approvals, quota: officialQuota,
     ...(ctx.agentManager ? { agentExists: (id: string) => ctx.agentManager!.listAgents().some(agent => agent.id === id) } : {}),
@@ -662,7 +746,10 @@ export function createApp(ctx: AppContext): AppHandle {
   // Timer ownership starts only after the app is fully assembled so boot
   // recovery never races route registration (contract K).
   search.start();
+  pa.start();
   scheduleOrchestrator.start();
+  // Reminders that fell due while the Host was down fire now.
+  laterReminders.start();
   remoteController.start();
 
   return {
@@ -677,6 +764,8 @@ export function createApp(ctx: AppContext): AppHandle {
     search,
     startQuotaRefresh: () => officialQuota.start(),
     shutdown: async () => {
+      laterReminders.stop();
+      await pa.stop();
       await officialQuota.stop();
       await ctx.catalogService?.closeInboxObservation();
       await search.dispose();

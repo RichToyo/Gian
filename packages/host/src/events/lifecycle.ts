@@ -2,15 +2,14 @@ import type { Db } from '../storage/db.js';
 import { hasEventStorageV3 } from '../storage/event-storage-v3-schema.js';
 
 /**
- * Hot-cache lifecycle for the events table.
+ * Events-table lifecycle.
  *
- * Post-PR2 the proxies are stateless and JSONL on disk is the source of
- * truth for the transcript. The `events` / `turns` rows in our SQLite are
- * a *hot cache* layer used to make the Coding view render instantly: we
- * keep events for recently active sessions, and evict (sweep) events for
- * old / archived ones. The sessions row itself stays — only its events /
- * turns rows go. When the user later reopens the cold session, the events
- * list endpoint lazily rehydrates from JSONL.
+ * The `events` / `turns` rows are Gian's own record of a conversation and
+ * are kept (owner 2026-12-04): a JSONL rebuild is lossy (no attachments,
+ * approvals or errors) and impossible once the Agent deletes its
+ * transcript. `sweepColdEvents` is explicit maintenance only — the Host
+ * runs it at boot just when GIAN_EVENT_SWEEP_TTL_DAYS is set. Sessions with
+ * no rows (swept by older versions) still lazily rehydrate from JSONL.
  */
 
 export interface SweepResult {

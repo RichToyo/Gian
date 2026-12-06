@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { Plus, RefreshCw } from 'lucide-react';
 import type {
   ManagedRuntimeInstallProgress,
   ManagedRuntimeStatus,
@@ -28,8 +29,8 @@ import type { OperationRun } from '../operations/types.js';
 import { useT } from '../i18n/index.js';
 import { localizeCatalogItem } from '../agents/catalog-model.js';
 import { AgentLogo } from '../components/AgentLogo.js';
-import { Splitter } from '../components/Splitter.js';
-import { usePanel2Width } from '../components/RailLayout.js';
+import { useResizableWidth, type RailLayoutController } from '../components/RailLayout.js';
+import { SectionListHead, SectionPage } from './SectionPage.js';
 import { agentProxyDisplay, catalogInstallationStatus } from '../agents/catalog-model.js';
 import { CatalogBadgeList } from '../agents/badges.js';
 import { AgentDetailPanel } from '../agents/AgentDetailPanel.js';
@@ -43,11 +44,12 @@ import {
 } from '../agents/IntegrationInstallTerminal.js';
 import { ProxyDetailPanel } from '../agents/ProxyDetailPanel.js';
 import { AgentDialog, type AgentDialogFieldErrors, type CreateAgentDialogInput } from './agent-dialog.js';
+import { AssistantsSection } from '../assistants/AssistantsSection.js';
+import { AssistantDetailPanel } from '../assistants/AssistantDetailPanel.js';
+import type { PaBotDetail } from '../assistants/pa-client.js';
+import { AgentsSettingsPage, sameSelection, type AgentsSelection } from './AgentsSettingsPage.js';
 
-type Selection =
-  | { kind: 'agent'; id: string }
-  | { kind: 'proxy'; pluginId: string }
-  | null;
+type Selection = AgentsSelection;
 
 /** Installation progress survives closing/reopening Agents inside one renderer.
  * The authorized Host operation itself continues independently. */
@@ -57,49 +59,24 @@ export function __resetIntegrationInstallTerminals(): void {
   liveIntegrationTerminals.clear();
 }
 
-function useMediaQuery(queryText: string): boolean {
-  const [matches, setMatches] = useState(() => (
-    typeof window.matchMedia === 'function' && window.matchMedia(queryText).matches
-  ));
-  useEffect(() => {
-    if (typeof window.matchMedia !== 'function') return;
-    const query = window.matchMedia(queryText);
-    const onChange = (event: MediaQueryListEvent) => setMatches(event.matches);
-    setMatches(query.matches);
-    query.addEventListener('change', onChange);
-    return () => query.removeEventListener('change', onChange);
-  }, [queryText]);
-  return matches;
-}
-
-function PlusIcon() {
-  return (
-    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor"
-         strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      <path d="M12 5v14" /><path d="M5 12h14" />
-    </svg>
-  );
-}
-
-function RefreshIcon() {
-  return (
-    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor"
-         strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      <path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8" />
-      <path d="M21 3v5h-5" />
-      <path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16" />
-      <path d="M3 21v-5h5" />
-    </svg>
-  );
-}
-
-export function AgentsView({ ws, terminalPreferences, focusAgent }: {
+export function AgentsView({ ws, terminalPreferences, focusAgent, railLayout, onOpenConversation, onBack, layout = 'section' }: {
   ws?: GianWs;
+  /** 'settings' (0.7.0): one column inside Settings' Panel 2, rows opening
+   *  in place; 'section': the list in Panel 1 and the detail in Panel 2. */
+  layout?: 'section' | 'settings';
+  /** Agents is a page under Settings (0.7.0): back to the Settings list. */
+  onBack?: () => void;
+  /** Opens a chat (an assistant's work). */
+  onOpenConversation?: (sessionId: string) => void;
   terminalPreferences?: TerminalPreferences;
+  /** App-owned Panel 1 geometry (shared with Chats); standalone renders keep their own. */
+  railLayout?: RailLayoutController;
   /** Search deep link (Issue #168): select this exact Agent row. */
   focusAgent?: { id: string; nonce: number } | null;
 } = {}) {
   const t = useT();
+  const fallbackRail = useResizableWidth('rail.w', 272, 200, 480, 'left');
+  const rail = railLayout ?? fallbackRail;
   const dispatch = useOperationDispatch();
   const store = useOperationStore();
   const [agents, setAgents] = useState<UserAgentStatus[]>([]);
@@ -110,6 +87,7 @@ export function AgentsView({ ws, terminalPreferences, focusAgent }: {
   const [catalogLoadError, setCatalogLoadError] = useState('');
   const [error, setError] = useState('');
   const [selection, setSelection] = useState<Selection>(null);
+  const [assistantsReload, setAssistantsReload] = useState(0);
   // Search deep link: select the exact Agent once the list has loaded.
   useEffect(() => {
     if (!focusAgent) return;
@@ -125,10 +103,8 @@ export function AgentsView({ ws, terminalPreferences, focusAgent }: {
   const [integrationTerminals, setIntegrationTerminals] = useState<
     Record<string, IntegrationInstallTerminalState>
   >(() => Object.fromEntries(liveIntegrationTerminals));
-  const narrow = useMediaQuery('(max-width: 1100px)');
   const catalogSyncRuns = usePendingOperations(CATALOG_SYNC_ENTITY_KEY);
   const catalogSyncing = catalogSyncRuns.length > 0;
-  const p2Width = usePanel2Width();
 
   async function refreshAgents() {
     setAgents(await loadAgents({ refresh: true }));
@@ -473,7 +449,12 @@ export function AgentsView({ ws, terminalPreferences, focusAgent }: {
   const selectedProxy = selection?.kind === 'proxy'
     ? integrationItems.find(item => item.pluginId === selection.pluginId) ?? null
     : null;
-  const panelOpen = !!selectedAgent || !!selectedProxy;
+  const selectedAssistant = selection?.kind === 'assistant' ? selection.bot : null;
+  const panelOpen = !!selectedAgent || !!selectedProxy || !!selectedAssistant;
+  const agentById = (agentId: string) => {
+    const agent = agents.find(candidate => candidate.id === agentId);
+    return agent ? { name: agent.name, proxy: agent.proxy ?? null } : undefined;
+  };
   const source = catalog?.source ?? null;
   const errorNotice = error ? <div className="notice danger" role="alert">{error}</div> : null;
   const catalogNotice = (
@@ -493,44 +474,191 @@ export function AgentsView({ ws, terminalPreferences, focusAgent }: {
     </>
   );
 
+  // Shared by both layouts: an item's details, and the dialogs.
+  const renderProxyDetail = (item: ProxyCatalogItem, showBack = false) => (
+      <ProxyDetailWithBusy
+        item={item}
+        runtime={runtimeByPlugin[item.pluginId] ?? null}
+        developmentFallback={agents.find(agent => agent.plugin.source === 'development'
+          && (agent.pluginId === item.pluginId
+            || (agent.proxy !== null && agent.proxy === productExecutorForPluginId(item.pluginId))))}
+        docGeneration={catalog?.source.sequence ?? null}
+        docSourceId={catalog?.source.id ?? null}
+        showBack={showBack}
+        installTerminal={integrationTerminals[item.pluginId]}
+        onInstallTerminalHide={() => setIntegrationTerminalVisibility(item.pluginId, false)}
+        onInstallTerminalShow={() => setIntegrationTerminalVisibility(item.pluginId, true)}
+        errorNotice={errorNotice}
+        onRefresh={() => { void syncCatalog(); }}
+        onUninstall={() => { void uninstallIntegration(item); }}
+        onAction={action => { void runCatalog(
+          action === 'install_runtime' ? 'catalog.installRuntime'
+            : action === 'install_proxy' ? 'catalog.installProxy'
+            : action === 'update_proxy' ? 'catalog.updateProxy' : 'catalog.rollbackProxy',
+          item.pluginId,
+        ); }}
+        onClose={() => setSelection(null)}
+      />
+  );
+  const renderAgentDetail = (agent: UserAgentStatus) => (
+      <AgentDetailPanel
+        agent={agent}
+        display={agentProxyDisplay(agent, catalogItems, legacyProxies)}
+        showBack={false}
+        errorNotice={errorNotice}
+        onRename={name => run('agent.patch', { agentId: agent.id, patch: { name } })}
+        onSetDefaults={defaults => run('agent.patch', {
+          agentId: agent.id,
+          patch: { defaults },
+        })}
+        onSetEnabled={enabled => setAgentEnabled(agent, enabled)}
+        onChangeHome={agent.home !== null ? async () => {
+          const path = await pickHome(agent.id);
+          if (!path) return;
+          await run('agent.patch', {
+            agentId: agent.id,
+            patch: { home: { kind: 'custom', path } },
+          });
+        } : undefined}
+        onRecheckRuntime={agent.runtime?.kind === 'custom'
+          ? () => run('agent.recheckRuntime', { agentId: agent.id })
+          : undefined}
+        onCustomRuntimeFailed={() => { void refreshAgents().catch(() => undefined); }}
+        onLogin={ws && agent.home?.path
+          && CLI_LOGIN_PLUGIN_IDS.includes(agent.proxy ?? '')
+          ? () => setLoginTerminal({
+            agentId: agent.id,
+            termId: `agent-login-${Date.now()}-${Math.random().toString(36).slice(2)}`,
+          })
+          : undefined}
+        onDelete={() => { void removeAgent(agent); }}
+        onOpenProxy={integrationItems.some(item => item.pluginId === agent.pluginId)
+          ? () => { setSelection({ kind: 'proxy', pluginId: agent.pluginId }); }
+          : undefined}
+        onClose={() => setSelection(null)}
+      />
+  );
+  const renderAssistantDetail = (bot: PaBotDetail) => (
+      <AssistantDetailPanel
+        bot={bot}
+        agent={agentById(bot.agentId)}
+        onSaved={bot => {
+          setSelection({ kind: 'assistant', bot });
+          setAssistantsReload(n => n + 1);
+        }}
+        onOpenConversation={onOpenConversation}
+        onClose={() => setSelection(null)}
+      />
+  );
+  const dialogs = (
+    <>
+      {addDialogPluginId !== null && (
+        <AgentDialog
+          integrations={installedIntegrationItems}
+          customIntegrations={customIntegrationItems}
+          agents={agents}
+          initialPluginId={addDialogPluginId}
+          busy={addSaving}
+          error={addError}
+          fieldErrors={addFieldErrors}
+          onPickHome={() => pickHome()}
+          onPickRuntime={() => pickRuntime()}
+          onSubmit={input => { void createAgentFromDialog(input); }}
+          onClose={() => { if (!addSaving) setAddDialogPluginId(null); }}
+        />
+      )}
+      {ws && loginTerminal && (() => {
+        const agent = agents.find(candidate => candidate.id === loginTerminal.agentId);
+        return agent?.home?.path ? (
+          <AgentLoginTerminal
+            ws={ws}
+            agentId={agent.id}
+            agentName={agent.name}
+            homePath={agent.home.path}
+            termId={loginTerminal.termId}
+            preferences={terminalPreferences}
+            onClose={() => setLoginTerminal(null)}
+          />
+        ) : null;
+      })()}
+    </>
+  );
+  const refreshButton = (
+    <button type="button" className="btn icon ghost" data-testid="agents-page-refresh"
+            aria-label={t('agents.page.refresh')}
+            title={t('agents.page.refresh')}
+            disabled={catalogSyncing}
+            onClick={() => { void syncCatalog(); }}>
+      {catalogSyncing ? <span className="spinner" aria-hidden="true" /> : <RefreshCw aria-hidden />}
+    </button>
+  );
+
+  if (layout === 'settings') {
+    return (
+      <AgentsSettingsPage
+        t={t}
+        loading={loading}
+        agents={agents}
+        catalogItems={catalogItems}
+        legacyProxies={legacyProxies}
+        integrationItems={integrationItems}
+        selection={selection}
+        onSelect={next => setSelection(current => sameSelection(current, next) ? null : next)}
+        agentById={agentById}
+        assistantsReload={assistantsReload}
+        errorNotice={errorNotice}
+        catalogNotice={catalogNotice}
+        refreshButton={refreshButton}
+        onAddAgent={() => openAddAgent()}
+        onSetAgentEnabled={(agent, enabled) => { void setAgentEnabled(agent, enabled); }}
+        renderAgentDetail={renderAgentDetail}
+        renderProxyDetail={item => renderProxyDetail(item)}
+        renderAssistantDetail={renderAssistantDetail}
+        dialogs={dialogs}
+      />
+    );
+  }
+
   return (
-    <div
-      className={`agents-view${!narrow && panelOpen && p2Width.customized ? ' p2-sized' : ''}`}
-      data-testid="agents-view"
-      data-loading={loading ? 'true' : 'false'}
-    >
-      {(!narrow || !panelOpen) && (
-        <main className="main main-pane">
-          <div className="page">
-            <div className="page-head">
-              <div className="ph-row">
-                <h1>{t('nav.agents')}</h1>
-                {!loading && (
-                  <span className="sub">
-                    {t('agents.agentCount').replace('{count}', String(agents.length))}
-                  </span>
-                )}
-                <span className="spacer" />
+    <SectionPage
+      railLayout={rail}
+      listLabel={t('nav.agents')}
+      className="agents-section"
+      list={(
+        <div className="agents-view agents-list" data-testid="agents-view"
+             data-loading={loading ? 'true' : 'false'}>
+          <SectionListHead
+            title={t('nav.agents')}
+            {...(onBack ? { onBack, backLabel: t('nav.backToSettings') } : {})}
+            actions={(
+              <>
                 <button type="button" className="btn icon ghost" data-testid="agents-page-refresh"
                         aria-label={t('agents.page.refresh')}
                         title={t('agents.page.refresh')}
                         disabled={catalogSyncing}
                         onClick={() => { void syncCatalog(); }}>
-                  {catalogSyncing ? <span className="spinner" aria-hidden="true" /> : <RefreshIcon />}
+                  {catalogSyncing ? <span className="spinner" aria-hidden="true" /> : <RefreshCw aria-hidden />}
                 </button>
-                <button type="button" className="btn sm primary" data-testid="agents-add"
+                <button type="button" className="btn icon ghost" data-testid="agents-add"
+                        aria-label={t('settings.agents.add')} title={t('settings.agents.add')}
                         onClick={() => openAddAgent()}>
-                  <PlusIcon />{t('settings.agents.add')}
+                  <Plus aria-hidden />
                 </button>
-              </div>
-            </div>
-
-            <div className="page-body">
+              </>
+            )}
+          />
+          <div className="section-list-scroll page-body">
               {loading && agents.length === 0 && catalogItems.length === 0 ? (
                 <p className="s2-help">{t('settings.agents.loading')}</p>
               ) : (
                 <>
                   {!panelOpen && errorNotice}
+                  <AssistantsSection
+                    agentById={agentById}
+                    selectedId={selectedAssistant?.id ?? null}
+                    onSelect={bot => { setSelection({ kind: 'assistant', bot }); }}
+                    reloadKey={assistantsReload}
+                  />
                   <div className="s2-subhead">
                     {t('agents.myAgents').replace('{count}', String(agents.length))}
                   </div>
@@ -576,118 +704,33 @@ export function AgentsView({ ws, terminalPreferences, focusAgent }: {
                   </div>
                 </>
               )}
-            </div>
           </div>
-        </main>
+        </div>
       )}
-
-      {panelOpen && !narrow && (
-        <Splitter seam="main-panel2" className="p2-splitter"
-                  onMouseDown={p2Width.onMouseDown} ariaLabel={t('common.resize.panel')} />
-      )}
-
-      {panelOpen && (
-        <aside className={`p2 agents-detail ${narrow ? 'replacing' : ''}`}
-               style={!narrow && p2Width.customized
-                 // The inline geometry must win over the `.p2` 50/50 flex +
-                 // min-width clamp or dragging the seam does nothing.
-                 ? { width: p2Width.width, minWidth: 340, flex: '0 0 auto' }
-                 : undefined}
-               data-testid={selection?.kind === 'proxy' ? 'proxy-detail-panel' : 'agents-detail-panel'}>
-          {selectedProxy ? (
-            <ProxyDetailWithBusy
-              item={selectedProxy}
-              runtime={runtimeByPlugin[selectedProxy.pluginId] ?? null}
-              developmentFallback={agents.find(agent => agent.plugin.source === 'development'
-                && (agent.pluginId === selectedProxy.pluginId
-                  || (agent.proxy !== null && agent.proxy === productExecutorForPluginId(selectedProxy.pluginId))))}
-              docGeneration={catalog?.source.sequence ?? null}
-              docSourceId={catalog?.source.id ?? null}
-              showBack={narrow}
-              installTerminal={integrationTerminals[selectedProxy.pluginId]}
-              onInstallTerminalHide={() => setIntegrationTerminalVisibility(selectedProxy.pluginId, false)}
-              onInstallTerminalShow={() => setIntegrationTerminalVisibility(selectedProxy.pluginId, true)}
-              errorNotice={errorNotice}
-              onRefresh={() => { void syncCatalog(); }}
-              onUninstall={() => { void uninstallIntegration(selectedProxy); }}
-              onAction={action => { void runCatalog(
-                action === 'install_runtime' ? 'catalog.installRuntime'
-                  : action === 'install_proxy' ? 'catalog.installProxy'
-                  : action === 'update_proxy' ? 'catalog.updateProxy' : 'catalog.rollbackProxy',
-                selectedProxy.pluginId,
-              ); }}
-              onClose={() => setSelection(null)}
-            />
+    >
+      <main className={`main agents-detail-main${panelOpen ? '' : ' is-empty'}`}
+            data-testid={panelOpen
+              ? (selection?.kind === 'proxy' ? 'proxy-detail-panel'
+                : selection?.kind === 'assistant' ? 'assistant-detail-panel' : 'agents-detail-panel')
+              : 'agents-detail-empty'}>
+        {panelOpen ? (
+          <div className="agents-detail-body">
+          {selectedAssistant ? (
+            renderAssistantDetail(selectedAssistant)
+          ) : selectedProxy ? (
+            renderProxyDetail(selectedProxy)
           ) : selectedAgent ? (
-            <AgentDetailPanel
-              agent={selectedAgent}
-              display={agentProxyDisplay(selectedAgent, catalogItems, legacyProxies)}
-              showBack={narrow}
-              errorNotice={errorNotice}
-              onRename={name => run('agent.patch', { agentId: selectedAgent.id, patch: { name } })}
-              onSetDefaults={defaults => run('agent.patch', {
-                agentId: selectedAgent.id,
-                patch: { defaults },
-              })}
-              onSetEnabled={enabled => setAgentEnabled(selectedAgent, enabled)}
-              onChangeHome={selectedAgent.home !== null ? async () => {
-                const path = await pickHome(selectedAgent.id);
-                if (!path) return;
-                await run('agent.patch', {
-                  agentId: selectedAgent.id,
-                  patch: { home: { kind: 'custom', path } },
-                });
-              } : undefined}
-              onRecheckRuntime={selectedAgent.runtime?.kind === 'custom'
-                ? () => run('agent.recheckRuntime', { agentId: selectedAgent.id })
-                : undefined}
-              onCustomRuntimeFailed={() => { void refreshAgents().catch(() => undefined); }}
-              onLogin={ws && selectedAgent.home?.path
-                && CLI_LOGIN_PLUGIN_IDS.includes(selectedAgent.proxy ?? '')
-                ? () => setLoginTerminal({
-                  agentId: selectedAgent.id,
-                  termId: `agent-login-${Date.now()}-${Math.random().toString(36).slice(2)}`,
-                })
-                : undefined}
-              onDelete={() => { void removeAgent(selectedAgent); }}
-              onOpenProxy={integrationItems.some(item => item.pluginId === selectedAgent.pluginId)
-                ? () => { setSelection({ kind: 'proxy', pluginId: selectedAgent.pluginId }); }
-                : undefined}
-              onClose={() => setSelection(null)}
-            />
+            renderAgentDetail(selectedAgent)
           ) : null}
-        </aside>
-      )}
-      {addDialogPluginId !== null && (
-        <AgentDialog
-          integrations={installedIntegrationItems}
-          customIntegrations={customIntegrationItems}
-          agents={agents}
-          initialPluginId={addDialogPluginId}
-          busy={addSaving}
-          error={addError}
-          fieldErrors={addFieldErrors}
-          onPickHome={() => pickHome()}
-          onPickRuntime={() => pickRuntime()}
-          onSubmit={input => { void createAgentFromDialog(input); }}
-          onClose={() => { if (!addSaving) setAddDialogPluginId(null); }}
-        />
-      )}
-      {ws && loginTerminal && (() => {
-        const agent = agents.find(candidate => candidate.id === loginTerminal.agentId);
-        return agent?.home?.path ? (
-          <AgentLoginTerminal
-            ws={ws}
-            agentId={agent.id}
-            agentName={agent.name}
-            homePath={agent.home.path}
-            termId={loginTerminal.termId}
-            preferences={terminalPreferences}
-            onClose={() => setLoginTerminal(null)}
-          />
-        ) : null;
-      })()}
-    </div>
+          </div>
+        ) : (
+          <div className="section-empty">
+            <p>{t('agents.pickOne')}</p>
+          </div>
+        )}
+      </main>
+      {dialogs}
+    </SectionPage>
   );
 }
 

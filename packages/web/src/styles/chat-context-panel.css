@@ -32,7 +32,7 @@
   display: block;
   margin-bottom: 3px;
   color: var(--text-3);
-  font: 600 9.5px/1 var(--font-mono);
+  font: 600 10px/1 var(--font-sans);
 }
 
 .chat-context-head h2 {
@@ -98,7 +98,8 @@
   margin: 4px 0 18px;
   padding-bottom: 10px;
   color: var(--text-3);
-  font: 500 var(--fz-11)/1 var(--font-mono);
+  font: 500 var(--fz-11)/1 var(--font-sans);
+  font-variant-numeric: tabular-nums;
 }
 
 .chat-context-progress strong {
@@ -128,7 +129,7 @@
   align-items: center;
   gap: 6px;
   color: var(--text-2);
-  font: 600 var(--fz-11)/1 var(--font-mono);
+  font: 600 var(--fz-11)/1 var(--font-sans);
 }
 
 .chat-agent-provider > span {
@@ -210,7 +211,7 @@
 .chat-agent-section h4 {
   margin: 0 0 10px;
   color: var(--text-3);
-  font: 600 var(--fz-11)/1 var(--font-mono);
+  font: 600 var(--fz-11)/1 var(--font-sans);
 }
 
 .chat-agent-markdown {

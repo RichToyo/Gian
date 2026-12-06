@@ -53,6 +53,15 @@ export const GIAN_TOOL_METHODS = [
   'browser.close',
   'interaction.list',
   'interaction.respond',
+  'pa.routes',
+  'pa.status',
+  'pa.delegate',
+  'pa.progress',
+  'pa.deadline',
+  'pa.finish',
+  'pa.work',
+  'pa.ask',
+  'pa.search',
   'schedule.preview',
   'schedule.create',
   'schedule.list',
@@ -90,6 +99,12 @@ export const GIAN_TOOL_MUTATION_METHODS = [
   'browser.reload',
   'browser.close',
   'interaction.respond',
+  'pa.delegate',
+  'pa.progress',
+  'pa.deadline',
+  'pa.finish',
+  'pa.work',
+  'pa.ask',
   'schedule.create',
   'schedule.update',
   'schedule.pause',
@@ -197,6 +212,16 @@ export interface GianToolCatalogAgent {
   config_kind: 'gian' | 'executor-native';
   session_config: ConfigOption[];
   turn_config: ConfigOption[];
+}
+
+export interface GianPaRouteInput {
+  difficulty: 'simple' | 'standard' | 'complex';
+  agent_id?: string;
+  model?: string;
+  effort?: string;
+  required_capabilities?: string[];
+  deadline_at?: string;
+  estimated_minutes?: number;
 }
 
 export type GianToolAgentSnapshot = Pick<UserAgent, 'id' | 'name' | 'proxy' | 'defaults'>;
@@ -313,6 +338,23 @@ export interface GianToolMethodParams {
     archived?: 'active' | 'archived' | 'all';
     limit?: number;
   };
+  'pa.routes': GianPaRouteInput;
+  'pa.status': Record<string,never>;
+  /** `job_id`: the bot's work item the Worker belongs to (optional). */
+  'pa.delegate': GianPaRouteInput & { title: string; spec: string; reason: string; job_id?: string;
+    /** The plan step (0-based index or its title) the Worker works on. */
+    step?: number | string };
+  'pa.deadline': { due_at: string; note: string; assignment_id?: string; job_id?: string };
+  'pa.progress': { note: string };
+  /** Without `job_id`, closes the bot's only open work item. */
+  'pa.finish': { summary: string; job_id?: string; outcome?: 'succeeded' | 'failed' };
+  /** Opens a work item (title, goal) inside the bot; it has no chat. */
+  'pa.work': { title: string; goal?: string };
+  /** A Needs-you item for the owner; the answer returns to the bot. */
+  'pa.ask': { question: string; options?: string[]; job_id?: string; session_id?: string; interaction_id?: string };
+  /** Searches the bot's own history: its conversation, its Workers'
+   *  transcripts and its pre-0.7 job chats. */
+  'pa.search': { query: string; limit?: number };
   'session.get': { session_id: string };
   'session.read': {
     session_id: string;
@@ -501,6 +543,26 @@ export interface GianToolMethodData {
   'interaction.list': { interactions: GianToolInteraction[] };
   'interaction.respond': { interaction_id: string; resolved: true };
   'schedule.preview': import('./schedule.js').SchedulePreviewResponse;
+  'pa.routes': { candidates: Array<{agentId:string; agentName:string; model:string|null; effort:string|null; reasons:string[]}> };
+  'pa.delegate': { assignment_id:string; session_id:string; delivery_id:string; agent_id:string; model:string|null; effort:string|null };
+  /** `automation_id`: the one-shot Automation carrying the follow-up. */
+  'pa.deadline': { timer_id:string; due_at:string; automation_id?:string };
+  'pa.finish': { job_id:string; status:'done' };
+  'pa.work': { job_id:string; status:string };
+  'pa.ask': { ask_id:string; status:string };
+  'pa.search': { results: Array<{ session_id:string; scope:'bot'|'worker'|'history'; title:string; turn:number|null;
+    role:string; excerpt:string; at:string }>; complete:boolean };
+  /** Bot-level since 0.7: `job_id` is the only open work item, if exactly
+   *  one is open, and `status` the bot's activity. */
+  'pa.status': {job_id:string|null; status:string; bot_id?:string;
+    work_items?:Array<{job_id:string; title:string; goal:string; status:string}>;
+    open_questions?:Array<{ask_id:string; question:string; session_id:string|null; interaction_id:string|null}>;
+    follow_ups?:Array<{timer_id:string; due_at:string; note:string; job_id:string|null; assignment_id:string|null; status:string}>;
+    connector_facts:Array<{source:'connector';kind:string;at:number;data_excerpt:string}>;
+    assignments:Array<{assignment_id:string; session_id:string; delivery_id:string; status:string; title:string; agent_id:string|null; model:string|null; effort:string|null; recent_note:string|null; note_at:number|null; job_id?:string|null;
+      /** The Worker's last turn ended by asking something; it waits. */
+      awaiting_reply?:boolean}>};
+  'pa.progress': { assignment_id:string; event_id:string };
   'schedule.create': {
     schedule: import('./schedule.js').Schedule;
     confirmation_id: string;
@@ -561,6 +623,11 @@ function optionalString(value: unknown, label: string, nullable = false): void {
 
 function optionalBoolean(value: unknown, label: string): void {
   if (value !== undefined && typeof value !== 'boolean') invalid(`${label} must be a boolean`);
+}
+
+function paInstant(value: unknown): void {
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2})$/i.test(value)
+    || !Number.isFinite(Date.parse(value))) invalid('PA deadline must be an ISO instant with a timezone');
 }
 
 function finiteInteger(value: unknown, label: string, min: number, max: number): void {
@@ -814,6 +881,7 @@ export function validateGianToolParams<M extends GianToolMethod>(
       }
       break;
     }
+    case 'pa.status':
     case 'browser.tabs':
       exact(input, [], 'params');
       break;
@@ -905,6 +973,64 @@ export function validateGianToolParams<M extends GianToolMethod>(
       }
       break;
     }
+    case 'pa.routes':
+    case 'pa.delegate': {
+      const fields = ['difficulty', 'agent_id', 'model', 'effort', 'required_capabilities', 'deadline_at', 'estimated_minutes'];
+      if (method === 'pa.delegate') fields.push('title', 'spec', 'reason', 'job_id', 'step');
+      exact(input, fields, 'params');
+      if (input['step'] !== undefined) {
+        if (typeof input['step'] === 'number') finiteInteger(input['step'], 'params.step', 0, 99);
+        else if (typeof input['step'] !== 'string' || !input['step'].trim() || input['step'].length > 300) invalid('params.step must be a step index or title');
+      }
+      enumValue(input['difficulty'], new Set(['simple', 'standard', 'complex']), 'params.difficulty');
+      for (const key of fields.filter(k => !['difficulty','estimated_minutes','required_capabilities','step'].includes(k))) {
+        if (input[key] !== undefined || ['title','spec','reason'].includes(key)) {
+          if (string(input[key], 'params.' + key).length > (key === 'spec' ? 32_000 : 2048)) invalid('PA input is too long');
+        }
+      }
+      if (input['required_capabilities'] !== undefined && (!Array.isArray(input['required_capabilities'])
+        || input['required_capabilities'].length > 64 || input['required_capabilities'].some(v => typeof v !== 'string' || !v.trim()))) invalid('Invalid capabilities');
+      if (input['estimated_minutes'] !== undefined) finiteInteger(input['estimated_minutes'], 'params.estimated_minutes', 1, 525600);
+      if (input['deadline_at'] !== undefined) paInstant(input['deadline_at']);
+      break;
+    }
+    case 'pa.deadline':
+      exact(input, ['due_at','note','assignment_id','job_id'], 'params');
+      paInstant(input['due_at']);
+      if (string(input['note'], 'params.note').length > 4096) invalid('PA note is too long');
+      optionalString(input['assignment_id'], 'params.assignment_id');
+      optionalString(input['job_id'], 'params.job_id');
+      break;
+    case 'pa.progress':
+      exact(input,['note'],'params');
+      if (string(input['note'],'params.note').length > 2048) invalid('PA progress note is too long');
+      break;
+    case 'pa.finish':
+      exact(input, ['summary', 'job_id', 'outcome'], 'params');
+      if (string(input['summary'], 'params.summary').length > 16384) invalid('PA summary is too long');
+      optionalString(input['job_id'], 'params.job_id');
+      if (input['outcome'] !== undefined) enumValue(input['outcome'], new Set(['succeeded', 'failed']), 'params.outcome');
+      break;
+    case 'pa.work':
+      exact(input, ['title', 'goal'], 'params');
+      if (string(input['title'], 'params.title').length > 240) invalid('PA work title is too long');
+      if (input['goal'] !== undefined && string(input['goal'], 'params.goal').length > 8000) invalid('PA work goal is too long');
+      break;
+    case 'pa.search':
+      exact(input, ['query', 'limit'], 'params');
+      if (string(input['query'], 'params.query').trim().length < 2 || (input['query'] as string).length > 200) invalid('params.query must be 2 to 200 characters');
+      if (input['limit'] !== undefined) finiteInteger(input['limit'], 'params.limit', 1, 50);
+      break;
+    case 'pa.ask':
+      exact(input, ['question', 'options', 'job_id', 'session_id', 'interaction_id'], 'params');
+      if (string(input['question'], 'params.question').length > 8000) invalid('PA question is too long');
+      if (input['options'] !== undefined && (!Array.isArray(input['options']) || input['options'].length > 12
+        || input['options'].some(v => typeof v !== 'string' || !v.trim() || v.length > 500))) invalid('Invalid PA question options');
+      optionalString(input['job_id'], 'params.job_id');
+      optionalString(input['session_id'], 'params.session_id');
+      optionalString(input['interaction_id'], 'params.interaction_id');
+      if (input['interaction_id'] !== undefined && input['session_id'] === undefined) invalid('params.interaction_id requires params.session_id');
+      break;
     case 'schedule.preview': {
       exact(input, ['trigger', 'timezone', 'after', 'limit'], 'params');
       isScheduleTrigger(input['trigger']) || invalid('params.trigger is invalid');

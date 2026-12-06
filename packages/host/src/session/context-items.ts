@@ -462,6 +462,52 @@ export function compileContextIntoInput(
   return replacedText ? compiled : [{ type: 'text', text: compiledText }, ...compiled];
 }
 
+const CONTINUATION_PREFIX =
+  'Gian continues this conversation in a new Agent session because the earlier Agent session '
+  + 'could not be resumed. The conversation so far, from Gian\'s own record, follows. Treat it as '
+  + 'the earlier part of this conversation and continue from it:';
+const CONTINUATION_OPEN = '<GianConversation>';
+const CONTINUATION_CLOSE = '\n</GianConversation>';
+
+/**
+ * Carry a conversation into a fresh native session: the session's own
+ * transcript, compiled exactly like a `session` context reference (same
+ * caps; the most recent messages are kept). Null when there is no
+ * conversation text to carry.
+ */
+export function compileContinuationContext(
+  sessionId: string,
+  resolveSession: SessionReferenceResolver | undefined,
+): string | null {
+  const payload = compileSessionReferencePayload(
+    { type: 'session', id: 'gian-continuation', sessionId, title: 'Earlier conversation' },
+    resolveSession,
+  );
+  if (!payload) return null;
+  return `${CONTINUATION_PREFIX}\n${CONTINUATION_OPEN}\n${payload}${CONTINUATION_CLOSE}`;
+}
+
+/** Prepend a compiled continuation context to the first text input item. */
+export function prependContinuationContext(items: InputItem[], context: string): InputItem[] {
+  const index = items.findIndex(item => item.type === 'text');
+  if (index === -1) return [{ type: 'text', text: context }, ...items];
+  return items.map((item, position) => (
+    position === index && item.type === 'text'
+      ? { ...item, text: `${context}\n\n${item.text}` }
+      : item
+  ));
+}
+
+/** Remove a continuation context added by `prependContinuationContext`;
+ *  null when the text does not start with one. */
+function stripContinuationContext(text: string): string | null {
+  if (!text.startsWith(`${CONTINUATION_PREFIX}\n${CONTINUATION_OPEN}\n`)) return null;
+  const close = text.indexOf(CONTINUATION_CLOSE);
+  if (close === -1) return null;
+  const rest = text.slice(close + CONTINUATION_CLOSE.length);
+  return rest.startsWith('\n\n') ? rest.slice(2) : rest;
+}
+
 export interface DecompiledMessageContext {
   /** Original user-authored text recovered from the compiled payload. */
   text: string;
@@ -629,6 +675,10 @@ function decompileAttachedContext(body: string): DecompiledMessageContext | null
  * typed in an external CLI), and fails closed to null on malformed content.
  */
 export function decompileContextFromText(text: string): DecompiledMessageContext | null {
+  const continued = stripContinuationContext(text);
+  if (continued !== null) {
+    return decompileContextFromText(continued) ?? { text: continued, contextItems: [] };
+  }
   if (text.startsWith(`${ORDERED_DOCUMENT_PREFIX}\n\n`)) {
     return decompileOrderedDocument(text.slice(ORDERED_DOCUMENT_PREFIX.length + 2));
   }

@@ -20,6 +20,10 @@ import {
 
 interface TranscriptHydrationInput {
   activeSessionId: string | null;
+  /** Conversations on screen beside the active one (the other pane). They
+   *  get their first page like the active one; the Host streams live events
+   *  for the active conversation only, so App refreshes these on change. */
+  backgroundSessionIds?: readonly string[];
   connectionReady: boolean;
   sessions: Session[];
   itemsBySession: Record<string, TranscriptItem[]>;
@@ -75,6 +79,12 @@ interface TranscriptHydrationResult {
   /** Explicit return to the live tail: clears the detached window and
    *  rehydrates the latest page. */
   returnToLatest: (sessionId: string, executor: Executor) => void;
+  /** Merge the latest page into a hydrated conversation (a conversation on
+   *  screen that the Host does not stream to this client). */
+  refresh: (sessionId: string, executor: Executor) => void;
+  /** The Host now streams this conversation's live events: read its latest
+   *  page (after any read in flight) and merge later events by call id. */
+  resync: (sessionId: string, executor: Executor) => void;
 }
 
 export function historyIsHydrated(state: TranscriptHistoryState | undefined): boolean {
@@ -114,6 +124,7 @@ function structuredHistoryError(
 
 export function useTranscriptHydration({
   activeSessionId,
+  backgroundSessionIds,
   connectionReady,
   sessions,
   itemsBySession,
@@ -125,6 +136,9 @@ export function useTranscriptHydration({
   historyRef.current = historyBySession;
   const loadingRef = useRef(new Set<string>());
   const pendingRebuildRef = useRef(new Map<string, Executor>());
+  /** Conversations to read once more when their running load finishes: a
+   *  live-event subscription began while the load was in flight. */
+  const resyncAfterLoadRef = useRef(new Map<string, Executor>());
   const rebuildBaselineRef = useRef(new Map<string, Map<string, TranscriptItem>>());
   const previousActiveRef = useRef<string | null>(null);
   const previousConnectionReadyRef = useRef(connectionReady);
@@ -268,7 +282,14 @@ export function useTranscriptHydration({
       const pendingRebuild = pendingRebuildRef.current.get(sessionId);
       if (pendingRebuild) {
         pendingRebuildRef.current.delete(sessionId);
+        resyncAfterLoadRef.current.delete(sessionId);
         queueMicrotask(() => loadFirstPage(sessionId, pendingRebuild, 'rebuild'));
+        return;
+      }
+      const resync = resyncAfterLoadRef.current.get(sessionId);
+      if (resync) {
+        resyncAfterLoadRef.current.delete(sessionId);
+        queueMicrotask(() => loadFirstPage(sessionId, resync, 'refresh'));
       }
     });
   }, [setItemsBySession, setPlanStateBySession]);
@@ -514,6 +535,42 @@ export function useTranscriptHydration({
     loadFirstPage(activeSessionId, executor, 'refresh');
   }, [activeSessionId, connectionReady, historyBySession, loadFirstPage, retry, sessions]);
 
+  // Background conversations (the other pane): load their first page once;
+  // later updates come through `refresh`.
+  const backgroundKey = (backgroundSessionIds ?? []).join('\n');
+  useEffect(() => {
+    if (!connectionReady) return;
+    for (const sessionId of backgroundSessionIds ?? []) {
+      if (sessionId === activeSessionId) continue;
+      const history = historyBySession[sessionId];
+      if (historyIsHydrated(history) || history?.loading || history?.error) continue;
+      const executor = sessions.find(session => session.id === sessionId)?.executor;
+      if (!executor) continue;
+      loadFirstPage(sessionId, executor, 'initial');
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [backgroundKey, activeSessionId, connectionReady, historyBySession, loadFirstPage, sessions]);
+
+  const refresh = useCallback((sessionId: string, executor: Executor) => {
+    const history = historyRef.current[sessionId];
+    if (!historyIsHydrated(history) || history?.loading || history?.detachedFromLatest) return;
+    loadFirstPage(sessionId, executor, 'refresh');
+  }, [loadFirstPage]);
+
+  /** After the Host starts sending a conversation's live events: read its
+   *  latest page so nothing between the last read and the subscription is
+   *  missed; later events merge by call id. A read in flight is followed by
+   *  one more. */
+  const resync = useCallback((sessionId: string, executor: Executor) => {
+    const history = historyRef.current[sessionId];
+    if (history?.detachedFromLatest) return;
+    if (loadingRef.current.has(sessionId)) {
+      resyncAfterLoadRef.current.set(sessionId, executor);
+      return;
+    }
+    loadFirstPage(sessionId, executor, historyIsHydrated(history) ? 'refresh' : 'initial');
+  }, [loadFirstPage]);
+
   const historyForView = useMemo(() => {
     let changed = false;
     const next: Record<string, TranscriptHistoryState> = {};
@@ -537,6 +594,8 @@ export function useTranscriptHydration({
     rebuild,
     loadContextWindow,
     returnToLatest,
+    refresh,
+    resync,
   };
 }
 

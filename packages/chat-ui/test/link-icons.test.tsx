@@ -1,7 +1,7 @@
 // links/link-icons.tsx — per-target link icons: the web domain→brand map
 // with the globe fallback, the favicon upgrade fed by completed hover
-// previews (rendering never fetches), and the file extension→letter-square
-// map with the plain document fallback.
+// previews (rendering never fetches), and the file extension→Lucide file
+// icon map with the plain document fallback.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, fireEvent, render } from '@testing-library/react';
@@ -56,12 +56,11 @@ describe('LinkKindIcon web domain map', () => {
     expect(icon?.querySelector('circle')).not.toBeNull();
   });
 
-  it('renders monochrome brand marks (github/x/mdn/localhost) in currentColor so they follow the theme', () => {
+  it('renders monochrome brand marks (github/x/mdn) in currentColor so they follow the theme', () => {
     for (const href of [
       'https://github.com/a',
       'https://x.com/a',
       'https://developer.mozilla.org/a',
-      'http://localhost:8991/',
     ]) {
       const { container } = render(<LinkAnchor href={href}>link</LinkAnchor>);
       const icon = webIcon(container)!;
@@ -75,6 +74,13 @@ describe('LinkKindIcon web domain map', () => {
         expect(stroke && stroke !== 'none' ? stroke : fill).toBe('currentColor');
       }
     }
+  });
+
+  it('draws localhost links with the Lucide monitor glyph in currentColor', () => {
+    const { container } = render(<LinkAnchor href="http://localhost:8991/">link</LinkAnchor>);
+    const icon = webIcon(container)!;
+    expect(icon.classList.contains('lucide-monitor')).toBe(true);
+    expect(icon.getAttribute('stroke')).toBe('currentColor');
   });
 
   it('renders hue-brand marks with fixed colors on both themes', () => {
@@ -113,12 +119,13 @@ describe('LinkKindIcon file extension map', () => {
     expect(fileIcon(container)?.getAttribute('data-link-icon')).toBe(expected);
   });
 
-  it('draws the extension letter square with white-on-hue lettering', () => {
+  it('draws a muted Lucide file icon, not a colored letter square', () => {
     const node = { properties: { dataFileAbs: '/repo/src/a.ts' } };
     const { container } = render(<LinkAnchor node={node} href="./a.ts">a.ts</LinkAnchor>);
     const icon = container.querySelector('[data-link-icon="file-ts"]')!;
-    expect(icon.querySelector('rect')?.getAttribute('fill')).toBe('#3178c6');
-    expect(icon.querySelector('text')?.textContent).toBe('TS');
+    expect(icon.classList.contains('lucide-file-code')).toBe(true);
+    expect(icon.getAttribute('stroke')).toBe('currentColor');
+    expect(icon.querySelector('text')).toBeNull();
   });
 
   it('uses the relative href when no absolute path exists', () => {

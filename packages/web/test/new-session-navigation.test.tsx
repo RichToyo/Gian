@@ -147,13 +147,15 @@ describe('New Session navigation lifecycle', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     localStorage.clear();
+    // Messages folds a repo's chats under its row; these tests click them.
+    localStorage.setItem('gian.messages.open', JSON.stringify(['repo:ws-1']));
   });
 
   it('lets an existing Session replace the draft, restores it on return, and clears it on confirm', async () => {
     const initial = props();
     const view = render(<CodingView {...initial} />, { wrapper });
 
-    await userEvent.click(screen.getByTestId('sb-new-session-ws-1'));
+    await userEvent.click(screen.getByTestId('chats-new'));
     await screen.findByText('Kimi Code');
     await userEvent.type(screen.getByTestId('ns-title-input'), 'Recoverable draft');
     typeInlineComposer(screen.getByTestId('ns-message-input'), 'keep this work');
@@ -162,7 +164,7 @@ describe('New Session navigation lifecycle', () => {
     expect(initial.onSelectSession).toHaveBeenCalledWith('session-1');
     expect(screen.queryByTestId('ns-message-input')).toBeNull();
 
-    await userEvent.click(screen.getByTestId('sb-new-session-ws-1'));
+    await userEvent.click(screen.getByTestId('chats-new'));
     expect(await screen.findByTestId('ns-title-input')).toHaveValue('Recoverable draft');
     expect(screen.getByTestId('ns-message-input')).toHaveTextContent('keep this work');
     await userEvent.click(screen.getByTestId('ns-send'));
@@ -175,7 +177,7 @@ describe('New Session navigation lifecycle', () => {
     view.rerender(<CodingView {...initial} sessionCreateRun={confirmedRun} />);
     await waitFor(() => expect(screen.queryByTestId('ns-message-input')).toBeNull());
 
-    await userEvent.click(screen.getByTestId('sb-new-session-ws-1'));
+    await userEvent.click(screen.getByTestId('chats-new'));
     expect(await screen.findByTestId('ns-title-input')).toHaveValue('');
     expect(screen.getByTestId('ns-message-input')).toHaveTextContent('');
   });

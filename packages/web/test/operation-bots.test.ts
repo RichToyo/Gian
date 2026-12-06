@@ -1,0 +1,79 @@
+/**
+ * Bot writes run as registered `pending` operations (operations/bots.ts):
+ * the bots client still hands its callers the Host's answer, a double submit
+ * of the same write joins the run in flight, a Host refusal keeps its words,
+ * and the app's dispatcher shows the runs once wired.
+ */
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { answerBotAsk, saveBotMemoryFile, updateBotInstructions } from '../src/bots/bots-client.js';
+import { cancelPaJob } from '../src/assistants/pa-client.js';
+import { createOperationDispatcher } from '../src/operations/dispatcher.js';
+import { registry } from '../src/operations/registry.js';
+import { wireBotOperations } from '../src/operations/bots.js';
+import { OPERATION_POLICIES } from '../src/operations/types.js';
+import { mockFetch } from './setup.js';
+
+describe('bot operations', () => {
+  let unwire: (() => void) | null = null;
+  afterEach(() => { unwire?.(); unwire = null; });
+
+  it('registers every bot write as a pending operation', () => {
+    const names = Object.keys(OPERATION_POLICIES).filter(name => name.startsWith('bot.'));
+    expect(names.length).toBeGreaterThan(10);
+    for (const name of names) {
+      expect(registry.has(name as never)).toBe(true);
+      expect(registry.get(name as never).policy).toBe('pending');
+    }
+  });
+
+  it('answers once for a double click and hands both callers the Host answer', async () => {
+    const posts: string[] = [];
+    mockFetch(async (input, init) => {
+      posts.push(`${init?.method} ${String(input)} ${String(init?.body)}`);
+      await new Promise(resolve => setTimeout(resolve, 5));
+      return Response.json({ ask: { id: 'ask-1', status: 'answered', answer: 'Yes' } });
+    });
+    const [first, second] = await Promise.all([
+      answerBotAsk('lead', 'ask-1', 'Yes'),
+      answerBotAsk('lead', 'ask-1', 'Yes'),
+    ]);
+    expect(posts).toEqual(['POST /api/pa/bots/lead/asks/ask-1/answer {"answer":"Yes"}']);
+    expect(first).toEqual({ id: 'ask-1', status: 'answered', answer: 'Yes' });
+    expect(second).toEqual(first);
+  });
+
+  it('runs two different saves of one file on their own', async () => {
+    const bodies: unknown[] = [];
+    mockFetch(async (_input, init) => {
+      bodies.push(JSON.parse(String(init?.body)));
+      return Response.json({ path: 'MEMORY.md', size: 1, modifiedAt: 1 });
+    });
+    await Promise.all([
+      saveBotMemoryFile('lead', 'MEMORY.md', 'one'),
+      saveBotMemoryFile('lead', 'MEMORY.md', 'two'),
+    ]);
+    expect(bodies).toEqual([{ path: 'MEMORY.md', content: 'one' }, { path: 'MEMORY.md', content: 'two' }]);
+  });
+
+  it('keeps the Host words when it refuses', async () => {
+    mockFetch(async () => new Response('{"error":"Instructions are too long"}', { status: 400 }));
+    await expect(updateBotInstructions('lead', 'x')).rejects.toThrow('Instructions are too long');
+    mockFetch(async () => new Response('', { status: 502 }));
+    await expect(cancelPaJob('job-1')).rejects.toThrow('Request failed (502)');
+  });
+
+  it('runs on the app dispatcher once wired', async () => {
+    const dispatcher = createOperationDispatcher();
+    unwire = wireBotOperations(dispatcher, vi.fn());
+    let release: () => void = () => {};
+    mockFetch(() => new Promise(resolve => {
+      release = () => resolve(Response.json({ stopErrors: ['w-1 did not stop'] }));
+    }));
+    const stopping = cancelPaJob('job-1');
+    // In flight on the app's dispatcher, where the app shows its busy state.
+    await vi.waitFor(() => expect(dispatcher.store.getPendingRuns('bot-job:job-1').map(run => run.name)).toEqual(['bot.cancelJob']));
+    release();
+    await expect(stopping).resolves.toEqual({ stopErrors: ['w-1 did not stop'] });
+    expect(dispatcher.store.getPendingRuns('bot-job:job-1')).toEqual([]);
+  });
+});

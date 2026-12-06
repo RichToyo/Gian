@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
+import { Check, Copy } from 'lucide-react';
 import { useChatUiT } from './i18n.js';
+import { ICON_SIZE_SMALL } from './icons.js';
 
 export function CopyButton({ text, title, className }: { text: string; title?: string; className?: string }) {
   const t = useChatUiT();
@@ -26,16 +28,9 @@ export function CopyButton({ text, title, className }: { text: string; title?: s
       aria-label={defaultTitle}
       onClick={onClick}
     >
-      {copied ? (
-        <svg viewBox="0 0 16 16" width="11" height="11" aria-hidden="true">
-          <path d="M3 8l3 3 7-7" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
-        </svg>
-      ) : (
-        <svg viewBox="0 0 16 16" width="11" height="11" aria-hidden="true">
-          <rect x="5" y="3" width="8" height="10" rx="1.5" fill="none" stroke="currentColor" strokeWidth="1.4" />
-          <path d="M3 5v7.5A1.5 1.5 0 0 0 4.5 14H10" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
-        </svg>
-      )}
+      {copied
+        ? <Check size={ICON_SIZE_SMALL} aria-hidden />
+        : <Copy size={ICON_SIZE_SMALL} aria-hidden />}
     </button>
   );
 }

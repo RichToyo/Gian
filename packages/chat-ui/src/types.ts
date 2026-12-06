@@ -167,6 +167,14 @@ export interface StatusItem {
    *  VERBATIM by per-turn actions — never derived from rendered text. */
   turn_id?: string;
   source_turn_id?: string;
+  /** A tagged line about another conversation (a Worker's report): the
+   *  host app opens that conversation when the line is clicked. */
+  targetSessionId?: string;
+  /** A status line that reports an outside event (an assistant's Worker,
+   *  connector or follow-up) renders as a tagged event row: the tag, an
+   *  optional Agent logo (light/dark URLs), then the text. */
+  tag?: string;
+  icon?: { light: string; dark: string };
 }
 
 /** Context compaction marker (render-side; no producer emits it yet). */

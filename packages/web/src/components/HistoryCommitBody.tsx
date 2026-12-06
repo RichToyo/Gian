@@ -19,6 +19,17 @@
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ChevronDown,
+  ChevronsDownUp,
+  ChevronsUpDown,
+  Copy,
+  EllipsisVertical,
+  FileIcon,
+  GitCompare,
+  TriangleAlert,
+} from 'lucide-react';
+import { ICON_SIZE_SMALL } from '@gian/chat-ui';
+import {
   loadGitHistoryCommit,
   loadGitHistoryFileDiff,
   type GitHistoryChangedFile,
@@ -43,26 +54,6 @@ import {
 } from './DiffViewControls.js';
 import { DiffBody } from './Sheet.js';
 import type { SheetTab } from './sheet-model.js';
-
-function Icon({ d, size = 13, stroke = 1.5 }: { d: string; size?: number; stroke?: number }) {
-  return (
-    <svg viewBox="0 0 24 24" width={size} height={size} fill="none" stroke="currentColor"
-         strokeWidth={stroke} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      <path d={d} />
-    </svg>
-  );
-}
-
-const I = {
-  copy: 'M8 8h11v13H8z M5 16V3h11',
-  kebab: 'M12 5.01v-.02 M12 12.01v-.02 M12 19.01v-.02',
-  fold: 'M8.5 3.5L12 7l3.5-3.5 M8.5 20.5L12 17l3.5 3.5',
-  unfold: 'M8.5 7L12 3.5 15.5 7 M8.5 17l3.5 3.5 3.5-3.5',
-  warnTri: 'M12 4l9.5 16.5h-19z M12 10v4.5 M12 17.8h.01',
-  file: 'M6.5 3.5h6L17 8v12.5h-10.5z M12.5 3.5V8H17',
-  caret: 'M7 10l5 5 5-5',
-  diff: 'M8.5 4v13 M8.5 4l-3 3 M8.5 4l3 3 M15.5 20V7 M15.5 20l3-3 M15.5 20l-3-3',
-};
 
 /** Status badge for one changed file — letter + color double-code the kind
  *  (never color alone). */
@@ -148,7 +139,7 @@ function FileDiffBlock({
   const body: React.ReactNode = collapsed ? null : file.binary ? (
     <div className="cs-file-body">
       <div className="cs-file-note">
-        <Icon d={I.file} size={12} stroke={1.6} />
+        <FileIcon size={ICON_SIZE_SMALL} aria-hidden />
         <span>{t('history.file.binary')}</span>
       </div>
     </div>
@@ -164,7 +155,7 @@ function FileDiffBlock({
   ) : state.status === 'error' ? (
     <div className="cs-file-body">
       <div className="cs-file-note err" role="alert">
-        <Icon d={I.warnTri} size={12} stroke={1.7} />
+        <TriangleAlert size={ICON_SIZE_SMALL} aria-hidden />
         <span style={{ flex: 1, minWidth: 0 }}>{t('history.file.failed')}</span>
         <button className="btn secondary sm" onClick={e => { e.stopPropagation(); startLoad(); }}>
           {t('common.retry')}
@@ -175,7 +166,7 @@ function FileDiffBlock({
     <div className="cs-file-body">
       {state.diff?.truncated && (
         <div className="cs-file-note warn" role="status">
-          <Icon d={I.warnTri} size={12} stroke={1.7} />
+          <TriangleAlert size={ICON_SIZE_SMALL} aria-hidden />
           <span>{t('history.file.truncated')}</span>
         </div>
       )}
@@ -189,7 +180,7 @@ function FileDiffBlock({
            title={file.oldPath ? `${file.oldPath} → ${file.path}` : file.path}
            onClick={onToggle}
            onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onToggle(); } }}>
-        <span className="caret"><Icon d={I.caret} size={11} stroke={2.2} /></span>
+        <span className="caret"><ChevronDown size={ICON_SIZE_SMALL} aria-hidden /></span>
         <span className={`cs-badge ${badge.cls}`}>{badge.txt}</span>
         <span className="cs-file-path">
           {file.oldPath
@@ -295,7 +286,7 @@ export function HistoryCommitBody({ tab }: { tab: SheetTab }) {
     <div className={`cs-root${wrap ? '' : ' cs-nowrap'}`} ref={rootRef}>
       {tab.orphaned && (
         <div className="cs-banner" role="alert">
-          <Icon d={I.warnTri} stroke={1.7} />
+          <TriangleAlert size={ICON_SIZE_SMALL} aria-hidden />
           <span><b>{t('history.orphaned.title')}</b> {t('history.orphaned.sub')}</span>
         </div>
       )}
@@ -318,7 +309,7 @@ export function HistoryCommitBody({ tab }: { tab: SheetTab }) {
               <div className="cs-subject">{detail.subject}</div>
               <div className="cs-meta">
                 <button className="cs-sha-btn" title={t('history.copySha')} onClick={() => copy(sha, 'history.copied.sha')}>
-                  {short}<Icon d={I.copy} size={11} stroke={1.6} />
+                  {short}<Copy size={ICON_SIZE_SMALL} aria-hidden />
                 </button>
                 <span className="cs-author">
                   <span className="cs-avatar">{(detail.author.name || '?').slice(0, 1)}</span>
@@ -329,13 +320,13 @@ export function HistoryCommitBody({ tab }: { tab: SheetTab }) {
                 </span>
                 {detail.isMerge && (
                   <span className="cs-base" title={t('history.base.mergeTitle')}>
-                    <Icon d={I.diff} size={11} stroke={1.6} />
+                    <GitCompare size={ICON_SIZE_SMALL} aria-hidden />
                     {t('history.base.merge')} <b>&nbsp;{detail.base.slice(0, 7)}</b>
                   </span>
                 )}
                 {detail.isRoot && (
                   <span className="cs-base" title={t('history.base.rootTitle')}>
-                    <Icon d={I.diff} size={11} stroke={1.6} />
+                    <GitCompare size={ICON_SIZE_SMALL} aria-hidden />
                     {t('history.base.root')}
                   </span>
                 )}
@@ -358,7 +349,7 @@ export function HistoryCommitBody({ tab }: { tab: SheetTab }) {
                         title={allCollapsed ? t('history.expandAll') : t('history.collapseAll')}
                         aria-label={allCollapsed ? t('history.expandAll') : t('history.collapseAll')}
                         onClick={toggleAllFiles}>
-                  <Icon d={allCollapsed ? I.unfold : I.fold} size={12} stroke={1.6} />
+                  {allCollapsed ? <ChevronsUpDown aria-hidden /> : <ChevronsDownUp aria-hidden />}
                 </button>
                 <DiffViewControls split={split} wrap={wrap}
                                   onToggleSplit={toggleSplit} onToggleWrap={toggleWrap} />
@@ -366,17 +357,17 @@ export function HistoryCommitBody({ tab }: { tab: SheetTab }) {
                   <button className={`sheet-tabs-act${menuOpen ? ' active' : ''}`} title={t('sheet.more')}
                           aria-label={t('sheet.more')} aria-haspopup="menu" aria-expanded={menuOpen}
                           onClick={() => setMenuOpen(o => !o)}>
-                    <Icon d={I.kebab} size={14} stroke={2.4} />
+                    <EllipsisVertical aria-hidden />
                   </button>
                   {menuOpen && (
                     <>
                       <div className="h-menu-backdrop" onClick={() => setMenuOpen(false)} />
                       <div className="h-menu cs-menu" role="menu">
                         <button role="menuitem" onClick={() => copy(sha, 'history.copied.sha')}>
-                          <Icon d={I.copy} size={12} stroke={1.6} /> {t('history.copySha')}
+                          <Copy size={ICON_SIZE_SMALL} aria-hidden /> {t('history.copySha')}
                         </button>
                         <button role="menuitem" onClick={() => copy(detail.subject, 'history.copied.subject')}>
-                          <Icon d={I.copy} size={12} stroke={1.6} /> {t('history.copySubject')}
+                          <Copy size={ICON_SIZE_SMALL} aria-hidden /> {t('history.copySubject')}
                         </button>
                       </div>
                     </>

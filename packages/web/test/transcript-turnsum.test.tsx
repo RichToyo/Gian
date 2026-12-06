@@ -122,7 +122,7 @@ describe('P2 turnsum: fold on completion', () => {
       view.rerender(<Transcript items={items} pending={false} onApprove={vi.fn()} />);
 
       expect(view.container.querySelectorAll('.transcript > .trow[data-variant="full"]')).toHaveLength(0);
-      expect(view.container.querySelectorAll('.turnsum')).toHaveLength(1);
+      expect(view.container.querySelectorAll('[data-testid="turn-work"]')).toHaveLength(1);
       expect(screen.getByText('The fix is ready.')).toBeInTheDocument();
       expect(consoleError.mock.calls.flat().join(' ')).not.toMatch(/same key|unique "key"/i);
     } finally {
@@ -136,25 +136,25 @@ describe('P2 turnsum: fold on completion', () => {
     ];
     const { container, rerender } = renderTranscript(completed);
 
-    const sum = container.querySelector('.turnsum');
+    const sum = container.querySelector('[data-testid="turn-work"]');
     expect(sum).not.toBeNull();
     // Duration: first process event (cmd @1s) → turn-end (@63s) = 62s.
-    expect(sum!.querySelector('.turnsum-lead')).toHaveTextContent('Worked');
-    expect(sum!.querySelector('.turn-work-duration')).toHaveTextContent('1m 02s');
-    // Folded rows are not visible until the summary is expanded.
-    expect(container.querySelector('.turnsum-body')).toBeNull();
+    expect(sum!.querySelector('.turn-work-label')).toHaveTextContent('Worked for 1m 02s');
+    // Folded steps are not visible until the line is expanded.
+    expect(container.querySelector('[data-testid="turn-work-preview"]')).toBeNull();
     expect(screen.queryByText('pnpm test')).toBeNull();
-    expect(container.querySelector('.turnsum-time')).not.toBeNull();
 
-    // Same items minus the turn-end keep one compact live boundary.
+    // Same items minus the turn-end keep one live boundary showing its steps.
     rerender(<Transcript
       items={[userMsg(), command(), fileRead(), diff()]}
       pending
       onApprove={vi.fn()}
     />);
-    expect(container.querySelector('.turnsum')).toHaveTextContent('Working');
+    const live = container.querySelector('[data-testid="turn-work"]')!;
+    expect(live).toHaveAttribute('data-state', 'working');
+    expect(live.getAttribute('aria-label')).toContain('Working');
     expect(container.querySelector('[data-testid="turn-work-preview"]')).not.toBeNull();
-    expect(screen.getByText('pnpm test')).toBeInTheDocument();
+    expect(screen.getByTestId('activity-fold')).toHaveTextContent('Ran a command, read a file and edited a file');
   });
 
   it('expanding the summary restores the process rows on the guide rail; resolved approvals are .approval-line rows', async () => {
@@ -163,8 +163,8 @@ describe('P2 turnsum: fold on completion', () => {
       userMsg(), command(), approval(), turnEnd(), assistantMsg(),
     ]);
 
-    await user.click(container.querySelector('.turnsum') as HTMLElement);
-    const body = container.querySelector('.turnsum-body');
+    await user.click(container.querySelector('.turn-work-head') as HTMLElement);
+    const body = container.querySelector('[data-testid="turn-work-preview"]');
     expect(body).not.toBeNull();
     expect(within(body as HTMLElement).getByText('pnpm test')).toBeInTheDocument();
     // Resolved approval folds as a single ✓ line, not a card.
@@ -173,13 +173,13 @@ describe('P2 turnsum: fold on completion', () => {
     expect(line!.querySelector('.al-mark.ok')).not.toBeNull();
     expect(line!.querySelector('.al-subject')).toHaveTextContent('$ pnpm dev:web');
 
-    await user.click(container.querySelector('.turnsum') as HTMLElement);
-    expect(container.querySelector('.turnsum-body')).toBeNull();
+    await user.click(container.querySelector('.turn-work-head') as HTMLElement);
+    expect(container.querySelector('[data-testid="turn-work-preview"]')).toBeNull();
   });
 
   it('a turn with no process events (messages only) renders no summary row', () => {
     const { container } = renderTranscript([userMsg(), assistantMsg(), turnEnd()]);
-    expect(container.querySelector('.turnsum')).toBeNull();
+    expect(container.querySelector('[data-testid="turn-work"]')).toBeNull();
     expect(screen.getByText('do the thing')).toBeInTheDocument();
     expect(screen.getByText('done.')).toBeInTheDocument();
   });
@@ -191,7 +191,7 @@ describe('P2 turnsum: fold on completion', () => {
     const kids = Array.from(container.querySelector('.transcript')!.children);
     const order = kids.map(el =>
       el.querySelector('.msg.user') ? 'user'
-      : el.classList.contains('turnsum') ? 'turnsum'
+      : el.getAttribute('data-testid') === 'turn-work' ? 'turnsum'
       : el.querySelector('.msg:not(.user)') || el.classList.contains('msg') ? 'assistant'
       : 'other');
     expect(order).toEqual(['user', 'turnsum', 'assistant']);
@@ -214,7 +214,7 @@ describe('P2 turnsum: compact summary', () => {
       turnEnd(),
       assistantMsg(),
     ]);
-    const summary = container.querySelector('.turnsum')!;
+    const summary = container.querySelector('[data-testid="turn-work"]')!;
     expect(summary).not.toHaveTextContent('actions');
     expect(summary).not.toHaveTextContent('files');
     expect(summary.getAttribute('aria-label')).toContain('5 actions');
@@ -229,15 +229,15 @@ describe('P2 turnsum: compact summary', () => {
       agent({ status: 'error' }),
       turnEnd(),
     ]);
-    expect(container.querySelector('.turnsum')).toHaveTextContent('Worked');
-    await user.click(container.querySelector('.turnsum') as HTMLElement);
-    expect(container.querySelectorAll('.turnsum-body .trow')).toHaveLength(3);
+    expect(container.querySelector('[data-testid="turn-work"]')).toHaveTextContent('Worked');
+    await user.click(container.querySelector('.turn-work-head') as HTMLElement);
+    expect(container.querySelectorAll('[data-testid="turn-work-preview"] .trow')).toHaveLength(3);
   });
 
   it('a single-action turn uses the singular label', () => {
     const { container } = renderTranscript([userMsg(), command(), turnEnd()]);
-    expect(container.querySelector('.turnsum')?.getAttribute('aria-label')).toContain('1 action');
-    expect(container.querySelector('.turnsum')?.getAttribute('aria-label')).not.toContain('1 actions');
+    expect(container.querySelector('[data-testid="turn-work"]')?.getAttribute('aria-label')).toContain('1 action');
+    expect(container.querySelector('[data-testid="turn-work"]')?.getAttribute('aria-label')).not.toContain('1 actions');
   });
 });
 
@@ -256,13 +256,13 @@ describe('P2 turnsum: pending approvals never fold', () => {
     ]);
 
     // Summary exists (the command folds) and counts the pending approval.
-    expect(container.querySelector('.turnsum')).not.toBeNull();
-    expect(container.querySelector('.turnsum')?.getAttribute('aria-label')).toContain('2 actions');
+    expect(container.querySelector('[data-testid="turn-work"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="turn-work"]')?.getAttribute('aria-label')).toContain('2 actions');
 
     // The pending card renders outside the fold, right after the summary.
     const transcript = container.querySelector('.transcript')!;
     const kids = Array.from(transcript.children);
-    const sumIdx = kids.findIndex(el => el.classList.contains('turnsum'));
+    const sumIdx = kids.findIndex(el => el.getAttribute('data-testid') === 'turn-work');
     const approvalIdx = kids.findIndex(el => el.classList.contains('ap2'));
     expect(sumIdx).toBeGreaterThanOrEqual(0);
     expect(approvalIdx).toBe(sumIdx + 1);
@@ -270,8 +270,8 @@ describe('P2 turnsum: pending approvals never fold', () => {
 
     // Expanding the summary shows only the command — the pending card is
     // not inside the body.
-    await user.click(container.querySelector('.turnsum') as HTMLElement);
-    const body = container.querySelector('.turnsum-body') as HTMLElement;
+    await user.click(container.querySelector('.turn-work-head') as HTMLElement);
+    const body = container.querySelector('[data-testid="turn-work-preview"]') as HTMLElement;
     expect(within(body).queryByRole('button', { name: /Allow once/i })).toBeNull();
     expect(within(body).getByText('pnpm test')).toBeInTheDocument();
   });
@@ -282,7 +282,7 @@ describe('P2 turnsum: pending approvals never fold', () => {
       approval({ status: 'pending', scopeOptions: ['once'] }),
       turnEnd(),
     ]);
-    expect(container.querySelector('.turnsum')).toBeNull();
+    expect(container.querySelector('[data-testid="turn-work"]')).toBeNull();
     expect(screen.getByRole('button', { name: /Allow once/i })).toBeInTheDocument();
   });
 });
@@ -361,7 +361,7 @@ describe('P2 edge cases', () => {
     };
     const compaction: CompactionItem = { kind: 'compaction', id: 'cmp-2', ts: 1_600, turn: 1 };
     const { container } = renderTranscript([userMsg(), command(), notice, compaction, turnEnd()]);
-    expect(container.querySelector('.turnsum')?.getAttribute('aria-label')).toContain('3 actions');
+    expect(container.querySelector('[data-testid="turn-work"]')?.getAttribute('aria-label')).toContain('3 actions');
   });
 });
 
@@ -372,13 +372,13 @@ describe('P2 edge cases', () => {
 // block keeps the original in-place card expansion.
 // ---------------------------------------------------------------------------
 
-describe('turnsum: expanded body and panel routing', () => {
+describe('turn work: expanded body stays in the chat', () => {
   function manyCommands(n: number): TranscriptItem[] {
     return Array.from({ length: n }, (_, i) =>
       command({ id: `cmd-${i}`, command: `run-${i}`, ts: 1_000 + i * 100 }));
   }
 
-  it('>10 folded rows: the expanded body lists every row in a scroll area; no head panel hint', async () => {
+  it('>10 folded rows: the expanded body lists every row; nothing opens in a panel', async () => {
     const user = userEvent.setup();
     const open = vi.fn();
     const { container } = render(
@@ -392,19 +392,19 @@ describe('turnsum: expanded body and panel routing', () => {
     );
 
     // Terminal blocks default to collapsed; the click expands in place.
-    await user.click(container.querySelector('.turnsum') as HTMLElement);
+    await user.click(container.querySelector('.turn-work-head') as HTMLElement);
     expect(open).not.toHaveBeenCalled();
-    const body = container.querySelector('.turnsum-body.turn-work-scroll');
+    // One stretch of work: opening "Worked for…" shows its rows directly.
+    const body = container.querySelector('[data-testid="turn-work-preview"]');
     expect(body).not.toBeNull();
+    expect(within(body as HTMLElement).getByTestId('activity-fold')).toHaveTextContent('Ran commands');
     expect(body!.querySelectorAll('.trow')).toHaveLength(11);
     expect(within(body as HTMLElement).getByText('run-0')).toBeInTheDocument();
     expect(within(body as HTMLElement).getByText('run-10')).toBeInTheDocument();
-
-    // No ⇥ panel hint on the head — rows open the anchored feed instead.
-    expect(container.querySelector('.turnsum .trow-ext')).toBeNull();
+    expect(container.querySelector('[data-testid="turn-work"] .trow-ext')).toBeNull();
   });
 
-  it('clicking an expanded terminal row opens the feed anchored at that row', async () => {
+  it('clicking an expanded terminal row opens its detail under the row, not in a panel', async () => {
     const user = userEvent.setup();
     const open = vi.fn();
     const { container } = render(
@@ -417,12 +417,15 @@ describe('turnsum: expanded body and panel routing', () => {
       </ChatPanelOpenContext.Provider>,
     );
 
-    await user.click(container.querySelector('.turnsum') as HTMLElement);
-    await user.click(within(container.querySelector('.turnsum-body') as HTMLElement).getByText('run-1'));
-    expect(open).toHaveBeenCalledWith({ kind: 'event-feed', turn: 1, anchorId: '1:command:cmd-1' });
+    await user.click(container.querySelector('.turn-work-head') as HTMLElement);
+    const steps = container.querySelector('[data-testid="turn-work-preview"]') as HTMLElement;
+    await user.click(within(steps).getByText('run-1'));
+    expect(open).not.toHaveBeenCalled();
+    expect(steps.querySelectorAll('.trow-detail')).toHaveLength(1);
+    expect(steps.querySelector('.trow-detail')).toHaveTextContent('ok');
   });
 
-  it('≤10 folded rows expand inline the same way (scroll area, not panel)', async () => {
+  it('≤10 folded rows expand inline the same way', async () => {
     const user = userEvent.setup();
     const open = vi.fn();
     const { container } = render(
@@ -435,22 +438,21 @@ describe('turnsum: expanded body and panel routing', () => {
       </ChatPanelOpenContext.Provider>,
     );
 
-    await user.click(container.querySelector('.turnsum') as HTMLElement);
+    await user.click(container.querySelector('.turn-work-head') as HTMLElement);
     expect(open).not.toHaveBeenCalled();
-    const body = container.querySelector('.turnsum-body');
+    const body = container.querySelector('[data-testid="turn-work-preview"]');
     expect(body).not.toBeNull();
     expect(within(body as HTMLElement).getByText('run-9')).toBeInTheDocument();
   });
 
-  it('falls back to the original in-place card expansion when no chat-panel context exists', async () => {
+  it('renders the same rows when no chat-panel context exists', async () => {
     const user = userEvent.setup();
     const { container } = renderTranscript([userMsg(), ...manyCommands(11), turnEnd()]);
 
-    await user.click(container.querySelector('.turnsum') as HTMLElement);
-    const body = container.querySelector('.turnsum-body');
+    await user.click(container.querySelector('.turn-work-head') as HTMLElement);
+    const body = container.querySelector('[data-testid="turn-work-preview"]');
     expect(body).not.toBeNull();
-    // The fallback body renders full cards, not the single-line scroll area.
-    expect(body!.classList.contains('turn-work-scroll')).toBe(false);
+    expect(body!.querySelectorAll('.trow')).toHaveLength(11);
     expect(within(body as HTMLElement).getByText('run-10')).toBeInTheDocument();
   });
 });

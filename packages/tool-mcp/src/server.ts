@@ -23,11 +23,13 @@ export function createGianToolMcpServer(options: {
   callerId?: string;
   allowedMethods?: readonly import('@gian/shared').GianToolMethod[];
   call?: import('./adapter.js').GianMcpRpcCall;
+  onListTools?: (summary: { count: number; pa: boolean }) => void;
 }): Server {
   const instructions: string[] = [];
   if (options.allowedMethods === undefined || options.allowedMethods.includes('schedule.create')) {
     instructions.push(
       'Gian schedules are created through the advertised schedule tools and bound to this conversation. Gian must remain running; scheduled work never auto-approves Provider permission requests.',
+      'Exception: a bot uses pa.deadline for its own one-time check-ins (they become Automations of its conversation without a confirmation card). A supervised Worker reports the need to its bot rather than scheduling itself.',
       'When the user has supplied what to do and when/how often, use schedule.preview when available, then call schedule.create. Ask only for missing essential information; do not ask again for details already supplied.',
       'Generate a concise name and a durable prompt from the request. Results appear in the bound conversation by default; output destination and formatting are not prerequisites unless the user specifically requests something different.',
       `Use the Host timezone ${Intl.DateTimeFormat().resolvedOptions().timeZone} unless the user specifies another timezone. For a simple repeating cadence, use an interval trigger.`,
@@ -56,9 +58,10 @@ export function createGianToolMcpServer(options: {
     ? gianMcpToolDefinitions(options.allowedMethods)
     : GIAN_MCP_TOOL_DEFINITIONS;
 
-  server.setRequestHandler(ListToolsRequestSchema, async () => ({
-    tools,
-  }));
+  server.setRequestHandler(ListToolsRequestSchema, async () => {
+    options.onListTools?.({ count: tools.length, pa: tools.some(tool => tool.name === 'pa.delegate') });
+    return { tools };
+  });
   server.setRequestHandler(CallToolRequestSchema, async (request, extra) => {
     if (request.params.name === 'gian_call') {
       return dispatchGianMcpCall({

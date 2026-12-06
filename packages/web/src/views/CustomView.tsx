@@ -23,7 +23,27 @@
  * configured / unknown) fold into Not active and are explained through
  * item warnings and result diagnostics, never through new status labels.
  */
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import {
+  Bot,
+  Check,
+  ChevronDown,
+  Copy,
+  Download,
+  ExternalLink,
+  Filter,
+  Folder,
+  Globe,
+  Info,
+  Package,
+  RefreshCw,
+  Search,
+  TriangleAlert,
+  X,
+  Zap,
+  type LucideIcon,
+} from 'lucide-react';
+import { ICON_SIZE_SMALL } from '@gian/chat-ui';
 import type { UserAgentStatus, Workspace } from '@gian/shared';
 import {
   loadAgents,
@@ -38,39 +58,10 @@ import {
 } from '../api.js';
 import { useT } from '../i18n/index.js';
 import { AgentLogo } from '../components/AgentLogo.js';
-import { Splitter } from '../components/Splitter.js';
-import { usePanel2Width } from '../components/RailLayout.js';
-import { customDetailLayout } from '../presentation/custom-layout.js';
+import { useResizableWidth, type RailLayoutController } from '../components/RailLayout.js';
+import { SectionListHead, SectionPage } from './SectionPage.js';
 
 const KINDS: readonly CustomizationKind[] = ['skill', 'mcp', 'hook', 'rule'];
-
-const I = {
-  search: ['M11 19a8 8 0 1 0 0-16 8 8 0 0 0 0 16z', 'M21 21l-4.3-4.3'],
-  refresh: ['M23 4v6h-6', 'M1 20v-6h6', 'M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15'],
-  caretDown: ['M6 9l6 6 6-6'],
-  filter: ['M22 3H2l8 9.46V19l4 2v-8.54L22 3z'],
-  globe: ['M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20z', 'M2 12h20', 'M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z'],
-  folder: ['M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z'],
-  check: ['M20 6L9 17l-5-5'],
-  close: ['M18 6L6 18', 'M6 6l12 12'],
-  back: ['M19 12H5', 'M12 19l-7-7 7-7'],
-  copy: ['M20 9h-9a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h9a2 2 0 0 0 2-2v-9a2 2 0 0 0-2-2z', 'M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1'],
-  ext: ['M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6', 'M15 3h6v6', 'M10 14L21 3'],
-  info: ['M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20z', 'M12 16v-4', 'M12 8h.01'],
-  alert: ['M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z', 'M12 9v4', 'M12 17h.01'],
-  box: ['M16.5 9.4L7.55 4.24', 'M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z', 'M3.29 7L12 12l8.71-5', 'M12 22V12'],
-  zap: ['M13 2L3 14h9l-1 8 10-12h-9l1-8z'],
-  download: ['M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4', 'M7 10l5 5 5-5', 'M12 15V3'],
-  bot: ['M12 8V4H8', 'M20 8H4a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-8a2 2 0 0 0-2-2z', 'M9 13v2', 'M15 13v2'],
-} as const;
-
-function Icon({ d, size = 14 }: { d: readonly string[]; size?: number }) {
-  return (
-    <svg viewBox="0 0 24 24" width={size} height={size} fill="none" stroke="currentColor" strokeWidth={1.5} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      {d.map((path, idx) => <path key={idx} d={path} />)}
-    </svg>
-  );
-}
 
 type StatusTone = 'ok' | 'warn' | 'err' | 'muted';
 interface RowStatus { tone: StatusTone; label: string }
@@ -133,12 +124,33 @@ type StatusChip = readonly [id: string, label: string, matches: readonly string[
 export function CustomView({
   workspaces,
   onOpenAgents,
+  kinds = KINDS,
+  title,
+  overview,
+  listHeading,
+  headAction,
+  railLayout,
 }: {
   workspaces: Workspace[];
   /** Opens the Agents management surface (Settings → AI executors). */
   onOpenAgents: () => void;
+  /** Which customizations the page lists (the Connectors page: MCP only). */
+  kinds?: readonly CustomizationKind[];
+  /** Page title; defaults to Custom. */
+  title?: string;
+  /** A first Panel 1 row whose page fills Panel 2 while no item is
+   *  selected (the Connectors page's assistant connectors). */
+  overview?: { label: string; content: ReactNode };
+  /** Subheading above the inventory in Panel 1. */
+  listHeading?: string;
+  /** An extra control in the Panel 1 title row. */
+  headAction?: ReactNode;
+  /** Panel 1 geometry shared with the conversation list. */
+  railLayout?: RailLayoutController;
 }) {
   const t = useT();
+  const fallbackRail = useResizableWidth('rail.w', 272, 200, 480, 'left');
+  const rail = railLayout ?? fallbackRail;
 
   const visibleWorkspaces = useMemo(() => workspaces, [workspaces]);
 
@@ -253,7 +265,7 @@ export function CustomView({
   }
 
   // --- Tab / search / filter (all local — never re-probe) -----------------
-  const [tab, setTab] = useState<CustomizationKind>('skill');
+  const [tab, setTab] = useState<CustomizationKind>(kinds[0] ?? 'skill');
   const [search, setSearch] = useState('');
   const [scopeFilter, setScopeFilter] = useState<ReadonlySet<'workspace' | 'global'>>(new Set());
   const [originFilter, setOriginFilter] = useState<ReadonlySet<string>>(new Set());
@@ -340,20 +352,6 @@ export function CustomView({
     return result.items.find(item => item.id === selectedId) ?? null;
   }, [inventory, selectedId, tab]);
 
-  // --- Detail layout: side-by-side tracks, swap when they cannot fit -------
-  const contentRef = useRef<HTMLDivElement>(null);
-  const [detailLayout, setDetailLayout] = useState<'side' | 'swap'>('side');
-  const p2Width = usePanel2Width();
-  useEffect(() => {
-    const el = contentRef.current;
-    if (!el) return;
-    const measure = () => setDetailLayout(customDetailLayout(el.clientWidth));
-    measure();
-    const observer = new ResizeObserver(measure);
-    observer.observe(el);
-    return () => observer.disconnect();
-  }, []);
-
   // --- Derived list data ----------------------------------------------------
   const result = inventory?.kinds[tab];
   const filtersActive = scopeFilter.size + originFilter.size + statusFilter.size > 0;
@@ -438,36 +436,34 @@ export function CustomView({
 
   // --- Render ---------------------------------------------------------------
   const detailOpen = selectedId !== null;
-  const swapDetail = detailOpen && detailLayout === 'swap';
   const showSkeleton = !agentsError && (agents === null
     || (agents.length > 0 && agent?.ready === true && inventory === null && !inventoryError && !refreshError));
   const pageError = inventoryError;
 
   const head = (
-    <div className="custom-page-head">
-      <div>
-        <h1>{t('custom.title')}</h1>
-        {inventory && (
-          <div className="sub">
-            {t('custom.sub.refreshed').replace('{time}', relTime(inventory.fetchedAt))}
-          </div>
-        )}
-      </div>
-      <span className="custom-spacer" />
-      {agent?.ready && (
-        <button
-          type="button"
-          className="btn icon ghost"
-          data-testid="custom-refresh"
-          title={t('custom.refresh.title')}
-          aria-label={t('custom.refresh.title')}
-          disabled={inventoryLoading}
-          onClick={refresh}
-        >
-          <Icon d={I.refresh} size={15} />
-        </button>
+    <SectionListHead
+      title={title ?? t('custom.title')}
+      actions={(
+        <>
+          {headAction}
+          {agent?.ready && (
+            <button
+              type="button"
+              className="btn icon ghost xs"
+              data-testid="custom-refresh"
+              title={inventory
+                ? `${t('custom.refresh.title')} · ${t('custom.sub.refreshed').replace('{time}', relTime(inventory.fetchedAt))}`
+                : t('custom.refresh.title')}
+              aria-label={t('custom.refresh.title')}
+              disabled={inventoryLoading}
+              onClick={refresh}
+            >
+              <RefreshCw aria-hidden />
+            </button>
+          )}
+        </>
       )}
-    </div>
+    />
   );
 
   const selectors = (
@@ -492,11 +488,11 @@ export function CustomView({
             aria-checked={candidate.id === agentId}
             onClick={() => selectAgent(candidate.id)}
           >
-            <AgentLogo proxy={candidate.proxy} size={16} />
+            <AgentLogo proxy={candidate.pluginId} size={16} />
             {candidate.name}
             <span className={`custom-dot ${candidate.ready ? 'ok' : 'warn'}`} />
             {!candidate.ready && <span className="sub">{t('custom.agent.setupRequired')}</span>}
-            {candidate.id === agentId && <span className="check"><Icon d={I.check} size={12} /></span>}
+            {candidate.id === agentId && <span className="check"><Check size={ICON_SIZE_SMALL} aria-hidden /></span>}
           </button>
         ))}
       </CustomSelect>
@@ -504,7 +500,7 @@ export function CustomView({
         label={t('custom.selector.scope')}
         buttonContent={
           <>
-            <span className="custom-lead"><Icon d={scopeWorkspace ? I.folder : I.globe} size={13} /></span>
+            <span className="custom-lead">{scopeWorkspace ? <Folder size={ICON_SIZE_SMALL} aria-hidden /> : <Globe size={ICON_SIZE_SMALL} aria-hidden />}</span>
             <span className="custom-select-name" title={scopeLabel}>{scopeLabel}</span>
           </>
         }
@@ -517,9 +513,9 @@ export function CustomView({
           aria-checked={workspaceId === null}
           onClick={() => selectScope(null)}
         >
-          <span className="custom-pop-ic"><Icon d={I.globe} size={13} /></span>
+          <span className="custom-pop-ic"><Globe size={ICON_SIZE_SMALL} aria-hidden /></span>
           {t('custom.scope.globalOnly')}
-          {workspaceId === null && <span className="check"><Icon d={I.check} size={12} /></span>}
+          {workspaceId === null && <span className="check"><Check size={ICON_SIZE_SMALL} aria-hidden /></span>}
         </button>
         {visibleWorkspaces.length > 0 && <div className="custom-pop-rule" />}
         {visibleWorkspaces.length > 0 && <div className="custom-pop-label">{t('custom.scope.workspaces')}</div>}
@@ -532,19 +528,34 @@ export function CustomView({
             aria-checked={workspaceId === ws.id}
             onClick={() => selectScope(ws.id)}
           >
-            <span className="custom-pop-ic"><Icon d={I.folder} size={13} /></span>
+            <span className="custom-pop-ic"><Folder size={ICON_SIZE_SMALL} aria-hidden /></span>
             {t('custom.scope.globalPlus').replace('{name}', ws.name)}
-            {workspaceId === ws.id && <span className="check"><Icon d={I.check} size={12} /></span>}
+            {workspaceId === ws.id && <span className="check"><Check size={ICON_SIZE_SMALL} aria-hidden /></span>}
           </button>
         ))}
       </CustomSelect>
     </div>
   );
 
-  const tabs = (
+  const filterButton = (
+    <FilterPopover
+      t={t}
+      active={filtersActive}
+      statusChips={statusChips}
+      scopeFilter={scopeFilter}
+      originFilter={originFilter}
+      statusFilter={statusFilter}
+      onScopeFilter={setScopeFilter}
+      onOriginFilter={setOriginFilter}
+      onStatusFilter={setStatusFilter}
+    />
+  );
+
+  // One kind needs no tab strip; its filter sits beside the search field.
+  const tabs = kinds.length > 1 && (
     <div className="custom-tabs-row">
-      <div className="segm custom-tabs" role="tablist" aria-label={t('custom.title')}>
-        {KINDS.map(kind => (
+      <div className="segm custom-tabs" role="tablist" aria-label={title ?? t('custom.title')}>
+        {kinds.map(kind => (
           <button
             key={kind}
             type="button"
@@ -559,17 +570,7 @@ export function CustomView({
           </button>
         ))}
       </div>
-      <FilterPopover
-        t={t}
-        active={filtersActive}
-        statusChips={statusChips}
-        scopeFilter={scopeFilter}
-        originFilter={originFilter}
-        statusFilter={statusFilter}
-        onScopeFilter={setScopeFilter}
-        onOriginFilter={setOriginFilter}
-        onStatusFilter={setStatusFilter}
-      />
+      {filterButton}
     </div>
   );
 
@@ -578,7 +579,7 @@ export function CustomView({
       <>
         {listResult.completeness === 'configured' && listResult.items.length > 0 && (
           <div className="custom-notice info" role="status">
-            <span className="n-ico"><Icon d={I.info} size={15} /></span>
+            <span className="n-ico"><Info aria-hidden /></span>
             <span className="grow">{t('custom.notice.configured')}</span>
           </div>
         )}
@@ -598,7 +599,7 @@ export function CustomView({
         <>
           {renderNotices(result)}
           <EmptyState
-            icon={I.box}
+            icon={Package}
             title={t('custom.empty.none.title').replace('{kind}', t(`custom.kind.${tab}`))}
             desc={t('custom.empty.none.desc')
               .replace('{kind}', t(`custom.kind.${tab}`))
@@ -612,7 +613,7 @@ export function CustomView({
         <>
           {renderNotices(result)}
           <EmptyState
-            icon={I.search}
+            icon={Search}
             title={t('custom.empty.noMatch').replace('{query}', search.trim())}
             desc={null}
           />
@@ -630,12 +631,19 @@ export function CustomView({
   function renderRow(listResult: CustomizationListResult, item: CustomizationItem, ordinal: string | null) {
     const status = rowStatus(listResult, item);
     const warnings = (item.warnings ?? []).map(w => `${w.code}: ${w.message}`).join('\n');
+    // Second line: the description, else where the item comes from (unless
+    // the provider could not say).
+    const knownOrigin = item.origin.kind !== 'unknown' || !!item.origin.path || !!item.origin.label;
+    const sub = item.kind === 'rule'
+      ? `${t(ruleScopeLabelKey(item))}${item.description ? ` · ${item.description}` : ''}`
+      : (item.description || (knownOrigin ? originLabel(item) : ''));
     return (
       <div
         key={item.id}
         className={`management-row ${selectedId === item.id ? 'sel' : ''}`}
         role="button"
         tabIndex={0}
+        title={item.kind === 'rule' || !knownOrigin ? undefined : originLabel(item)}
         data-testid={`custom-row-${item.id}`}
         aria-current={selectedId === item.id ? 'true' : undefined}
         onClick={() => setSelectedId(item.id)}
@@ -647,20 +655,13 @@ export function CustomView({
         }}
       >
         <div className="management-row-copy">
-          {ordinal !== null && <span className="custom-ord">{ordinal}</span>}
-          <strong>{item.name}</strong>
-          <span title={item.description ?? ''}>
-            {item.kind === 'rule'
-              ? `${t(ruleScopeLabelKey(item))}${item.description ? ` · ${item.description}` : ''}`
-              : (item.description ?? '')}
-          </span>
+          <strong>
+            {ordinal !== null && <span className="custom-ord">{ordinal}</span>}
+            {item.name}
+          </strong>
+          {sub && <span title={item.description ?? undefined}>{sub}</span>}
         </div>
         <div className="management-row-actions">
-          {item.kind !== 'rule' && (
-            <span className="custom-orig ellip" title={`${item.origin.kind} · ${originLabel(item)}`}>
-              {originLabel(item)}
-            </span>
-          )}
           <span className={`st ${status.tone}`} title={warnings || undefined}>
             <span className="st-dot" />
             {status.label}
@@ -681,7 +682,7 @@ export function CustomView({
               <strong>{t('custom.group.workspace').replace('{name}', scopeWorkspace.name)}</strong>
               <span>{workspaceItems.length}</span>
             </div>
-            <div className="management-list custom-inv custom-1line">
+            <div className="management-list custom-inv">
               {workspaceItems.map(item => renderRow(listResult, item, null))}
             </div>
           </div>
@@ -692,7 +693,7 @@ export function CustomView({
               <strong>{t('custom.group.global')}</strong>
               <span>{globalItems.length}</span>
             </div>
-            <div className="management-list custom-inv custom-1line">
+            <div className="management-list custom-inv">
               {globalItems.map(item => renderRow(listResult, item, null))}
             </div>
           </div>
@@ -724,7 +725,7 @@ export function CustomView({
               <strong>{t('custom.group.chain')}</strong>
               <span>{chain.length}</span>
             </div>
-            <div className="management-list custom-inv custom-1line">
+            <div className="management-list custom-inv">
               {chain.map(item => renderRow(listResult, item, `#${chainSorted.indexOf(item) + 1}`))}
             </div>
           </div>
@@ -735,7 +736,7 @@ export function CustomView({
               <strong>{t('custom.group.otherRules')}</strong>
               <span>{other.length}</span>
             </div>
-            <div className="management-list custom-inv custom-1line">
+            <div className="management-list custom-inv">
               {other.map(item => renderRow(listResult, item, '–'))}
             </div>
           </div>
@@ -749,7 +750,7 @@ export function CustomView({
     if (kindResult.status === 'provider_unsupported') {
       return (
         <EmptyState
-          icon={I.zap}
+          icon={Zap}
           title={t('custom.empty.unsupported.title')
             .replace('{agent}', agent?.name ?? '')
             .replace('{kind}', t(`custom.kind.${tab}`))}
@@ -760,7 +761,7 @@ export function CustomView({
     if (kindResult.status === 'proxy_unsupported') {
       return (
         <EmptyState
-          icon={I.download}
+          icon={Download}
           title={t('custom.empty.proxyUpgrade.title')}
           desc={firstDiagnostic?.message ?? t('custom.empty.unsupported.desc')}
           action={(
@@ -773,12 +774,12 @@ export function CustomView({
     }
     return (
       <EmptyState
-        icon={I.alert}
+        icon={TriangleAlert}
         title={t('custom.empty.unavailable.title')}
         desc={firstDiagnostic?.message ?? t('custom.empty.unavailable.desc')}
         action={(
           <button type="button" className="btn sm secondary" onClick={refresh}>
-            <Icon d={I.refresh} size={12} />
+            <RefreshCw size={ICON_SIZE_SMALL} aria-hidden />
             {t('common.retry')}
           </button>
         )}
@@ -790,18 +791,18 @@ export function CustomView({
     <>
       {agentsError && (
         <div className="custom-notice warn" role="alert">
-          <span className="n-ico"><Icon d={I.alert} size={15} /></span>
+          <span className="n-ico"><TriangleAlert aria-hidden /></span>
           <span className="grow">{agentsError}</span>
         </div>
       )}
       {agent && !agent.ready && (
         <>
           <div className="custom-notice warn" role="status">
-            <span className="n-ico"><Icon d={I.alert} size={15} /></span>
+            <span className="n-ico"><TriangleAlert aria-hidden /></span>
             <span className="grow">{t('custom.notice.agentNotReady').replace('{name}', agent.name)}</span>
           </div>
           <EmptyState
-            icon={I.bot}
+            icon={Bot}
             title={t('custom.empty.notReady.title')}
             desc={t('custom.empty.notReady.desc').replace('{name}', agent.name)}
             action={(
@@ -814,12 +815,12 @@ export function CustomView({
       )}
       {agent?.ready && pageError && (
         <EmptyState
-          icon={I.alert}
+          icon={TriangleAlert}
           title={t('custom.empty.unavailable.title')}
           desc={pageError}
           action={(
             <button type="button" className="btn sm secondary" onClick={refresh}>
-              <Icon d={I.refresh} size={12} />
+              <RefreshCw size={ICON_SIZE_SMALL} aria-hidden />
               {t('common.retry')}
             </button>
           )}
@@ -827,10 +828,10 @@ export function CustomView({
       )}
       {agent?.ready && refreshError && inventory && (
         <div className="custom-notice warn" role="alert" data-testid="custom-refresh-failed">
-          <span className="n-ico"><Icon d={I.alert} size={15} /></span>
+          <span className="n-ico"><TriangleAlert aria-hidden /></span>
           <span className="grow">{t('custom.notice.refreshFailed')}</span>
           <button type="button" className="btn ghost sm" onClick={refresh}>
-            <Icon d={I.refresh} size={12} />
+            <RefreshCw size={ICON_SIZE_SMALL} aria-hidden />
             {t('common.retry')}
           </button>
         </div>
@@ -840,87 +841,92 @@ export function CustomView({
     </>
   );
 
-  const mainColumn = (
-    <main className={`main custom-main${swapDetail ? ' custom-hidden' : ''}`}>
+  const listPanel = (
+    <div className="custom-list-panel" data-testid="custom-view">
       {head}
-      <div className="custom-page-body">
-        <div className="settings-search">
-          <Icon d={I.search} size={14} />
-          <input
-            value={search}
-            placeholder={t('custom.search.placeholder')}
-            aria-label={t('custom.search.placeholder')}
-            onChange={event => setSearch(event.target.value)}
-          />
-        </div>
-        {selectors}
-        {agent?.ready && tabs}
-        {listBody}
-      </div>
-    </main>
-  );
-
-  const detailColumn = detailOpen && (
-    <CustomDetail
-      t={t}
-      swap={swapDetail}
-      width={!swapDetail && p2Width.customized ? p2Width.width : undefined}
-      item={selectedItem}
-      status={selectedItem && result ? rowStatus(result, selectedItem) : null}
-      detail={detail}
-      loading={detailLoading}
-      error={detailError}
-      observedRelTime={detail ? relTime(detail.observedAt) : null}
-      chainPosition={
-        selectedItem?.kind === 'rule' && result?.status === 'ok' && isChainRule(selectedItem)
-          ? effectiveChain(result).findIndex(item => item.id === selectedItem.id) + 1
-          : null
-      }
-      onClose={closeDetail}
-      onRetry={() => setDetailNonce(n => n + 1)}
-    />
-  );
-
-  return (
-    <div className="custom-view" data-testid="custom-view">
-      {agents !== null && agents.length === 0 && !agentsError ? (
-        <main className="main custom-main">
-          {head}
-          <div className="custom-page-body">
-            <EmptyState
-              icon={I.bot}
-              title={t('custom.empty.noAgents.title')}
-              desc={t('custom.empty.noAgents.desc')}
-              action={(
-                <button type="button" className="btn sm primary" onClick={onOpenAgents}>
-                  {t('custom.empty.noAgents.cta')}
-                </button>
-              )}
-            />
-          </div>
-        </main>
-      ) : (
-        <div
-          ref={contentRef}
-          className={`custom-content${detailOpen && !swapDetail ? ' detail-side' : ''}`}
+      {overview && (
+        <button
+          type="button"
+          className={`rail-item custom-overview-row${detailOpen ? '' : ' active'}`}
+          data-testid="custom-overview-row"
+          aria-current={detailOpen ? undefined : 'true'}
+          onClick={closeDetail}
         >
-          {/* Swap: the detail replaces the content column (design 09B) but the
-              list stays mounted (hidden) so search text, filters, and scroll
-              position survive the round trip. */}
-          {swapDetail && detailColumn}
-          {mainColumn}
-          {!swapDetail && detailColumn && (
-            <Splitter
-              seam="main-panel2"
-              className="p2-splitter"
-              onMouseDown={p2Width.onMouseDown}
-              ariaLabel={t('common.resize.panel')}
-            />
-          )}
-          {!swapDetail && detailColumn}
-        </div>
+          <span className="ri-body"><span className="ri-title">{overview.label}</span></span>
+        </button>
+      )}
+      {listHeading && <div className="custom-list-heading">{listHeading}</div>}
+      {agents !== null && agents.length === 0 && !agentsError ? null : (
+        <>
+          <div className="custom-list-controls">
+            {selectors}
+            <div className="custom-search-row">
+              <div className="settings-search">
+                <Search aria-hidden />
+                <input
+                  value={search}
+                  placeholder={t('custom.search.placeholder')}
+                  aria-label={t('custom.search.placeholder')}
+                  onChange={event => setSearch(event.target.value)}
+                />
+              </div>
+              {agent?.ready && kinds.length <= 1 && filterButton}
+            </div>
+            {agent?.ready && tabs}
+          </div>
+          <div className="section-list-scroll custom-list-scroll">{listBody}</div>
+        </>
       )}
     </div>
+  );
+
+  const noAgents = agents !== null && agents.length === 0 && !agentsError;
+  let panel2: ReactNode;
+  if (detailOpen) {
+    panel2 = (
+      <CustomDetail
+        t={t}
+        item={selectedItem}
+        status={selectedItem && result ? rowStatus(result, selectedItem) : null}
+        detail={detail}
+        loading={detailLoading}
+        error={detailError}
+        observedRelTime={detail ? relTime(detail.observedAt) : null}
+        chainPosition={
+          selectedItem?.kind === 'rule' && result?.status === 'ok' && isChainRule(selectedItem)
+            ? effectiveChain(result).findIndex(item => item.id === selectedItem.id) + 1
+            : null
+        }
+        onClose={closeDetail}
+        onRetry={() => setDetailNonce(n => n + 1)}
+      />
+    );
+  } else if (noAgents) {
+    panel2 = (
+      <EmptyState
+        icon={Bot}
+        title={t('custom.empty.noAgents.title')}
+        desc={t('custom.empty.noAgents.desc')}
+        action={(
+          <button type="button" className="btn sm primary" onClick={onOpenAgents}>
+            {t('custom.empty.noAgents.cta')}
+          </button>
+        )}
+      />
+    );
+  } else if (overview) {
+    panel2 = <div className="custom-overview">{overview.content}</div>;
+  } else {
+    panel2 = <div className="section-empty"><p>{t('custom.pickOne')}</p></div>;
+  }
+
+  return (
+    <SectionPage railLayout={rail} list={listPanel} listLabel={title ?? t('custom.title')} className="custom-view">
+      <main className={`main custom-detail-main${detailOpen ? '' : ' is-empty'}`}
+            data-testid={detailOpen ? 'custom-detail-panel' : 'custom-detail-empty'}>
+        {panel2}
+      </main>
+    </SectionPage>
   );
 }
 
@@ -966,7 +972,7 @@ function CustomSelect({
         onClick={() => setOpen(o => !o)}
       >
         {buttonContent}
-        <span className="custom-caret"><Icon d={I.caretDown} size={12} /></span>
+        <span className="custom-caret"><ChevronDown size={ICON_SIZE_SMALL} aria-hidden /></span>
       </button>
       {open && (
         <div className="mode-pop" role="menu" aria-label={label} onClick={() => setOpen(false)}>
@@ -1043,7 +1049,7 @@ function FilterPopover({
         aria-expanded={open}
         onClick={() => setOpen(o => !o)}
       >
-        <Icon d={I.filter} size={14} />
+        <Filter aria-hidden />
       </button>
       {open && (
         <div className="mode-pop custom-filter-pop" role="menu" aria-label={t('custom.filter.title')}>
@@ -1119,7 +1125,7 @@ function PartialNotice({
   const [expanded, setExpanded] = useState(false);
   return (
     <div className="custom-notice warn" role="status" data-testid="custom-partial-notice">
-      <span className="n-ico"><Icon d={I.alert} size={15} /></span>
+      <span className="n-ico"><TriangleAlert aria-hidden /></span>
       <span className="grow">
         {t('custom.notice.partial')}
         {expanded && result.diagnostics.length > 0 && (
@@ -1140,19 +1146,19 @@ function PartialNotice({
 }
 
 function EmptyState({
-  icon,
+  icon: EmptyIcon,
   title,
   desc,
   action,
 }: {
-  icon: readonly string[];
+  icon: LucideIcon;
   title: string;
   desc: string | null;
   action?: React.ReactNode;
 }) {
   return (
     <div className="empty custom-empty">
-      <span className="e-ico"><Icon d={icon} size={26} /></span>
+      <span className="e-ico"><EmptyIcon size={24} aria-hidden /></span>
       <div className="e-t">{title}</div>
       {desc && <div className="e-d">{desc}</div>}
       {action}
@@ -1178,8 +1184,6 @@ function LoadingSkeleton() {
 
 function CustomDetail({
   t,
-  swap,
-  width,
   item,
   status,
   detail,
@@ -1191,9 +1195,6 @@ function CustomDetail({
   onRetry,
 }: {
   t: ReturnType<typeof useT>;
-  swap: boolean;
-  /** User-dragged panel-2 width; undefined keeps the CSS clamp baseline. */
-  width?: number;
   item: CustomizationItem | null;
   status: RowStatus | null;
   detail: CustomizationDetailResult | null;
@@ -1237,29 +1238,14 @@ function CustomDetail({
   const metaLine = item ? detailMetaLine(item, chainPosition) : null;
 
   return (
-    <aside
-      className={`p2 custom-detail${swap ? ' replacing' : ''}`}
-      style={width !== undefined
-        // The inline geometry must win over the `.p2` 50/50 flex + min-width
-        // clamp or dragging the seam does nothing.
-        ? { width, minWidth: 340, flex: '0 0 auto' }
-        : undefined}
-      data-testid="custom-detail"
-    >
+    <section className="p2 custom-detail" data-testid="custom-detail">
       <div className="p2-head custom-detail-head">
-        {swap && (
-          <button type="button" className="btn icon ghost" title={t('custom.detail.back')} aria-label={t('custom.detail.back')} onClick={onClose}>
-            <Icon d={I.back} size={15} />
-          </button>
-        )}
         <h2>{item?.name ?? '…'}</h2>
         {status && <span className={`st ${status.tone}`}><span className="st-dot" />{status.label}</span>}
         <span className="custom-spacer" />
-        {!swap && (
-          <button type="button" className="btn icon ghost" title={t('custom.detail.close')} aria-label={t('custom.detail.close')} onClick={onClose}>
-            <Icon d={I.close} size={13} />
-          </button>
-        )}
+        <button type="button" className="btn icon ghost" title={t('custom.detail.close')} aria-label={t('custom.detail.close')} onClick={onClose}>
+          <X aria-hidden />
+        </button>
       </div>
       <div className="p2-body custom-detail-body">
         {item && (
@@ -1298,18 +1284,18 @@ function CustomDetail({
       </div>
       <div className="p2-foot custom-detail-foot">
         <button type="button" className="btn xs ghost" disabled={!detail?.text} onClick={copyText}>
-          <Icon d={copied ? I.check : I.copy} size={12} />
+          {copied ? <Check size={ICON_SIZE_SMALL} aria-hidden /> : <Copy size={ICON_SIZE_SMALL} aria-hidden />}
           {copied ? t('common.copied') : t('common.copy')}
         </button>
         {vscodePath && (
           <button type="button" className="btn xs ghost" onClick={openInVsCode}>
-            <Icon d={I.ext} size={12} />
+            <ExternalLink size={ICON_SIZE_SMALL} aria-hidden />
             {t('custom.detail.openVSCode')}
           </button>
         )}
         {sanitized && <span className="custom-note">{t('custom.detail.note.sanitized')}</span>}
       </div>
-    </aside>
+    </section>
   );
 }
 
@@ -1318,33 +1304,34 @@ function detailMetaLine(item: CustomizationItem, chainPosition: number | null): 
   const path = item.kind === 'skill'
     ? (item.skill.entryPath ?? item.origin.path)
     : item.origin.path;
-  const monoPath = path ? <span className="mono">{path}</span> : null;
-  switch (item.kind) {
-    case 'skill':
-      return <><strong>{item.name}</strong>{` · ${item.origin.kind} · `}{monoPath}</>;
-    case 'mcp':
-      return (
-        <>
-          <strong>{item.name}</strong>{` · ${item.origin.kind} · `}{monoPath}
-          {` · Transport ${item.mcp.transport}`}
-          {item.mcp.toolCount !== undefined ? ` · Tools ${item.mcp.toolCount}` : ''}
-        </>
-      );
-    case 'hook':
-      return (
-        <>
-          <strong>{item.name}</strong>{` · ${item.hook.nativeEvent}`}
-          {item.hook.matcher ? <> · matcher <span className="mono">{item.hook.matcher}</span></> : null}
-          {item.hook.timeoutMs ? ` · ${item.hook.timeoutMs} ms` : ''}
-        </>
-      );
-    case 'rule':
-      return (
-        <>
-          <strong>{item.name}</strong>{` · ${item.origin.kind} · `}{monoPath}
-          {item.rule.lineCount !== undefined ? ` · ${item.rule.lineCount} lines` : ''}
-          {chainPosition !== null ? ` · chain position #${chainPosition}` : ''}
-        </>
-      );
+  // Facts the provider could not supply are left out, never shown as
+  // "unknown" or an empty slot between separators.
+  const parts: React.ReactNode[] = [];
+  if (item.kind !== 'hook') {
+    if (item.origin.kind !== 'unknown') parts.push(item.origin.kind);
+    if (path) parts.push(<span className="mono">{path}</span>);
   }
+  switch (item.kind) {
+    case 'mcp':
+      parts.push(`Transport ${item.mcp.transport}`);
+      if (item.mcp.toolCount !== undefined) parts.push(`Tools ${item.mcp.toolCount}`);
+      break;
+    case 'hook':
+      parts.push(item.hook.nativeEvent);
+      if (item.hook.matcher) parts.push(<>matcher <span className="mono">{item.hook.matcher}</span></>);
+      if (item.hook.timeoutMs) parts.push(`${item.hook.timeoutMs} ms`);
+      break;
+    case 'rule':
+      if (item.rule.lineCount !== undefined) parts.push(`${item.rule.lineCount} lines`);
+      if (chainPosition !== null) parts.push(`chain position #${chainPosition}`);
+      break;
+    default:
+      break;
+  }
+  return (
+    <>
+      <strong>{item.name}</strong>
+      {parts.map((part, index) => <span key={index}>{' · '}{part}</span>)}
+    </>
+  );
 }

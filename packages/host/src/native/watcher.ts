@@ -5,6 +5,7 @@ import type { Db } from '../storage/db.js';
 import type { WsBroadcaster } from '../web/ws-broadcast.js';
 import { EventStore } from '../session/event-store.js';
 import { AttentionDispatcher } from '../session/attention.js';
+import { withLaterCleared } from '../session/later.js';
 import type { ChatEvent } from '@gian/shared';
 import { parseCcLine, parseCodexLine, type ParsedLine } from './replay.js';
 
@@ -567,7 +568,7 @@ export class NativeJsonlWatcher {
     if (result.changes <= 0) return;
     this.broadcaster.broadcast({
       type: 'session:updated',
-      session: { id: sessionId, status, ...(unread === undefined ? {} : { unread }), updated_at: now },
+      session: withLaterCleared({ id: sessionId, status, ...(unread === undefined ? {} : { unread }), updated_at: now }),
     });
   }
 }

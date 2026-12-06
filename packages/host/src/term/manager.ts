@@ -31,6 +31,20 @@ async function loadNodePty(): Promise<typeof import('node-pty')> {
 export const DEFAULT_RING_BUFFER_BYTES = 1024 * 1024;
 /** Bound each WS frame so one noisy PTY cannot create multi-megabyte messages. */
 export const MAX_TERMINAL_OUTPUT_CHUNK_BYTES = 64 * 1024;
+/** How long closing every terminal waits for shells to hang up before it
+ *  force-kills the ones still running. */
+export const TERMINAL_CLOSE_GRACE_MS = 1_500;
+
+/**
+ * Close a terminal the way closing a terminal window does: SIGHUP. An
+ * interactive login shell ignores SIGTERM, so the old SIGTERM left `zsh -l`
+ * (and its jobs) running after the Host shut down. On SIGHUP the shell exits
+ * and hangs up its own jobs.
+ */
+function hangUp(rec: WorkbenchTerminalRec): void {
+  if (rec.exited) return;
+  try { rec.pty.kill('SIGHUP'); } catch { /* already dying */ }
+}
 
 interface WorkbenchTerminalRec {
   termId: string;
@@ -300,15 +314,39 @@ export class WorkbenchTerminalManager extends EventEmitter<WorkbenchTerminalEven
   async kill(termId: string): Promise<void> {
     const rec = this.terms.get(termId);
     if (!rec) return;
-    if (!rec.exited) {
-      try { rec.pty.kill('SIGTERM'); } catch { /* already dying */ }
-    }
+    hangUp(rec);
     this.terms.delete(termId);
   }
 
-  async closeAll(): Promise<void> {
-    const ids = Array.from(this.terms.keys());
-    for (const id of ids) await this.kill(id);
+  /**
+   * Shutdown: hang up every shell, wait a bounded moment for them to exit,
+   * then SIGKILL any that are still running (a shell that traps SIGHUP, or
+   * one stuck in a foreground job) so no terminal outlives the Host.
+   */
+  async closeAll(graceMs = TERMINAL_CLOSE_GRACE_MS): Promise<void> {
+    const records = Array.from(this.terms.values());
+    this.terms.clear();
+    for (const rec of records) hangUp(rec);
+    const running = records.filter(rec => !rec.exited);
+    if (running.length === 0) return;
+    await new Promise<void>(resolve => {
+      const pending = new Set(running.map(rec => rec.termId));
+      const onExited = (termId: string) => {
+        pending.delete(termId);
+        if (pending.size === 0) finish();
+      };
+      const finish = () => {
+        clearTimeout(timer);
+        this.off('exited', onExited);
+        resolve();
+      };
+      const timer = setTimeout(finish, Math.max(0, graceMs));
+      this.on('exited', onExited);
+    });
+    for (const rec of running) {
+      if (rec.exited) continue;
+      try { rec.pty.kill('SIGKILL'); } catch { /* already gone */ }
+    }
   }
 
   size(): number {

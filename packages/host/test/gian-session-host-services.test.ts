@@ -6,6 +6,47 @@ import { test } from 'node:test';
 import { openDatabase } from '../src/storage/db.js';
 import { GianToolCredentialManager } from '../src/tool/credentials.js';
 import { GianSessionHostServiceIssuer } from '../src/tool/session-host-services.js';
+import { paSessionToolScope } from '../src/pa/session-tools.js';
+import { PaStore } from '../src/pa/store.js';
+
+test('bot conversation and Worker use narrowly scoped internal grants before native creation and after reattach', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'gian-pa-lease-'));
+  const db = openDatabase(dir);
+  try {
+    const credentials = new GianToolCredentialManager(db);
+    const issuer = new GianSessionHostServiceIssuer(credentials, 'http://127.0.0.1:8991/internal/mcp');
+    const store = new PaStore(db);
+    const bot = store.createBot({name:'Assistant',agentId:'agy'});
+    assert.equal(paSessionToolScope(db,'ordinary'), null);
+    db.prepare('INSERT INTO pa_create_requests VALUES(?,?,?,?)').run('bot:'+bot.id,'request','primary',1);
+    // Bots are on by default; turned off, no session gets assistant tools.
+    db.prepare("INSERT OR REPLACE INTO config (key, value) VALUES ('assistants_enabled', 'false')").run();
+    assert.equal(paSessionToolScope(db,'primary'), null);
+    db.prepare("DELETE FROM config WHERE key='assistants_enabled'").run();
+    const reserved = paSessionToolScope(db,'primary')!;
+    assert.equal(reserved.role,'standard');
+    assert.ok(reserved.grants?.includes('pa.delegate'));
+    assert.ok(!reserved.grants?.includes('task.create'));
+    const identity = {sessionId:'primary',agentId:null,workspaceId:null,taskId:null,...reserved};
+    const provisional = issuer.issue(identity, {provisional:true});
+    const auth = provisional.descriptor.transport.headers!.Authorization;
+    assert.deepEqual(credentials.authenticate(auth!)?.grants?.toSorted(), reserved.grants!.toSorted());
+    db.prepare(`INSERT INTO sessions(id,name,type,executor,approval_mode,status,archived,unread,native_session_id,created_at,updated_at)
+      VALUES('primary','Main','coding','io.gian.antigravity','ask','new',0,0,'native-primary',datetime('now'),datetime('now'))`).run();
+    provisional.activate();
+    assert.deepEqual(credentials.authenticate(auth!)?.grants?.toSorted(), reserved.grants!.toSorted());
+    store.setBotConversation(bot.id,'primary');
+    assert.deepEqual(paSessionToolScope(db,'child','primary'),{role:'standard',grants:['pa.progress']});
+    // A reservation that is not a bot conversation (a pre-0.7 job chat key)
+    // grants nothing.
+    db.prepare('INSERT INTO pa_create_requests VALUES(?,?,?,?)').run('old-job-key','request','old-chat',1);
+    assert.equal(paSessionToolScope(db,'old-chat'), null);
+    assert.equal(paSessionToolScope(db,'child','ordinary'),null);
+    const replacement = issuer.issue(identity,{provisional:false});
+    assert.equal(credentials.authenticate(auth!),null);
+    assert.deepEqual(credentials.authenticate(replacement.descriptor.transport.headers!.Authorization!)?.grants?.toSorted(), reserved.grants!.toSorted());
+  } finally { db.close(); rmSync(dir,{recursive:true,force:true}); }
+});
 
 test('Gian Session Host Service uses a provisional token, activates it, and revokes on detach', () => {
   const dir = mkdtempSync(join(tmpdir(), 'gian-session-host-service-'));

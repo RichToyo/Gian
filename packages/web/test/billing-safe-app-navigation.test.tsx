@@ -54,6 +54,8 @@ describe('BILLING-001: read-only App navigation', () => {
     localStorage.clear();
     // Navigation coverage, not the main-page guide (getting-started.test.tsx).
     localStorage.setItem('gian.gettingStarted.hidden', '1');
+    // Messages folds a repo's chats under its row; this test clicks one.
+    localStorage.setItem('gian.messages.open', JSON.stringify(['repo:workspace-billing']));
   });
 
   it('opens Settings and a Claude Composer without dispatching a paid turn', async () => {
@@ -119,8 +121,6 @@ describe('BILLING-001: read-only App navigation', () => {
     act(() => socket.fakeMessage({ type: 'auth_ok', user: 'fixture-user' }));
     act(() => socket.fakeMessage(sync));
 
-    await user.click(await screen.findByTestId('sb-list-switch'));
-    await user.click(await screen.findByTestId('sb-mode-project'));
     await user.click(await screen.findByTestId('session-row-claude-billing'));
     expect(await screen.findByRole('textbox', { name: 'Message…' })).toBeInTheDocument();
 
@@ -129,12 +129,15 @@ describe('BILLING-001: read-only App navigation', () => {
       expect(requests.map(request => request.url)).toContain('/api/proxy/claude/capabilities');
     });
 
-    await user.click(screen.getByTestId('dock-settings'));
+    // Settings opens as a tab from the activity bar (0.7.0 IDE shell).
+    await user.click(screen.getByTestId('activity-settings'));
     expect(await screen.findByTestId('settings-body')).toBeInTheDocument();
-    // Settings links out to the top-level Agents page from its side list
+    // Agents leads Settings (0.7.0) and opens as a Settings page
     // (read-only GET loads: agents + proxy catalog).
     await user.click(screen.getAllByTestId('settings-open-agents-page')[0]!);
-    expect(await screen.findByText(/My Agents · 1/)).toBeInTheDocument();
+    const mine = await screen.findByTestId('agents-group-mine');
+    expect(mine).toHaveTextContent('My Agents');
+    expect(mine).toHaveTextContent('1');
     // The saved Agent card renders its name and its bound Proxy's name.
     expect((await screen.findAllByText('Claude Code')).length).toBeGreaterThan(0);
 

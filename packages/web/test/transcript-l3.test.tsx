@@ -151,7 +151,7 @@ describe('P3 level-3 routing', () => {
     expect(container.querySelector('.trow')).toHaveClass('expandable');
   });
 
-  it('routes a stale-running long tool after its enclosing turn is terminal', async () => {
+  it('keeps a stale-running long tool of a finished turn in the chat, without a live timer', async () => {
     const user = userEvent.setup();
     const output = Array.from({ length: 12 }, (_, index) => `line ${index + 1}`).join('\n');
     const tool: ToolItem = {
@@ -166,20 +166,16 @@ describe('P3 level-3 routing', () => {
       <Transcript items={items} pending={false} onApprove={() => {}} />,
     );
 
-    // 2026-08-27: the expanded terminal block is the single-line scroll
-    // area. The stale-running row shows NO live timer and jumps to the
-    // anchored panel-2 event feed (whose rows expand the full output in
-    // place) instead of the old transcript-detail routing.
-    await user.click(container.querySelector('.turnsum') as HTMLElement);
-    const row = container.querySelector('.turnsum-body.turn-work-scroll .trow') as HTMLElement;
+    // The finished turn's only stretch opens straight to its rows. The
+    // stale-running row shows NO live timer, and its full output opens under
+    // the row, inside the chat.
+    await user.click(container.querySelector('.turn-work-head') as HTMLElement);
+    const row = container.querySelector('[data-testid="activity-rows"] .trow') as HTMLElement;
     expect(row).not.toBeNull();
     expect(row.querySelector('.trow-run')).toBeNull();
     await user.click(row);
-    expect(openDetail).toHaveBeenCalledWith({
-      kind: 'event-feed',
-      turn: 5,
-      anchorId: '5:tool:stale-running',
-    });
+    expect(openDetail).not.toHaveBeenCalled();
+    expect(container.querySelector('[data-testid="activity-rows"] .trow-detail')).toHaveTextContent('line 12');
   });
 
   it('routes long tool input to panel 2 even when the tool has no output', async () => {
@@ -314,7 +310,7 @@ describe('diff-event Sheet text tabs', () => {
       <Sheet tabs={[changesTab, t]} activeByGroup={{ diffs: 'txt-1' }} activeGroup="diffs"
              actions={actions} renderTab={() => null} />,
     );
-    const tabEl = container.querySelector('.sheet-tab.preview');
+    const tabEl = container.querySelector('.tab.preview');
     expect(tabEl).not.toBeNull();
     expect(tabEl!).toHaveTextContent('Run: pnpm test');
     const body = container.querySelector('.sheet-text');
@@ -329,7 +325,7 @@ describe('diff-event Sheet text tabs', () => {
       <Sheet tabs={[changesTab, t]} activeByGroup={{ diffs: 'txt-2' }} activeGroup="diffs"
              actions={actions} renderTab={() => null} />,
     );
-    await user.dblClick(container.querySelector('.sheet-tab.preview') as HTMLElement);
+    await user.dblClick(container.querySelector('.tab.preview') as HTMLElement);
     expect(actions.pinTab).toHaveBeenCalledWith('txt-2');
   });
 });

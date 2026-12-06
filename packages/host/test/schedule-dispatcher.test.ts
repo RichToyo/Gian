@@ -766,3 +766,78 @@ test('reconcile reattaches a detached target session so a running Run cannot sta
     await teardown(fx);
   }
 });
+
+test('a bot conversation never forks: its Automation waits while the bot is busy, then runs there', async () => {
+  const fx = await setup();
+  try {
+    const now = () => ({ ms: fx.clockMs, iso: new Date(fx.clockMs).toISOString() });
+    const bots = new ScheduleRunDispatcher(fx.service, fx.sessions, fx.db, {
+      now,
+      waitWhileBusy: sessionId => sessionId === fx.controlSessionId,
+    });
+    const first = await fx.sessions.sendMessage(fx.controlSessionId, 'first');
+    completeTurn(fx, first!.turnId);
+    const running = await fx.sessions.sendMessage(fx.controlSessionId, 'the bot is answering');
+
+    const scheduleId = createScheduleRow(fx);
+    const runId = insertRun(fx, scheduleId);
+    await bots.dispatchReadyRuns();
+    await bots.dispatchRun(fx.service.repository.runRow(runId)!);
+    let run = fx.service.repository.runRow(runId)!;
+    assert.equal(run.status, 'scheduled', 'waits in the bot queue');
+    assert.equal(run.execution_mode, null);
+    assert.equal(fx.stub.forkCalls, 0, 'no hidden fork splits the bot state');
+
+    // Another Automation on an ordinary conversation is not held up.
+    const ordinary = await fx.sessions.createSession({ workspace_id: fx.db.prepare('SELECT workspace_id FROM sessions WHERE id=?').pluck().get(fx.controlSessionId) as string, executor: 'claude' });
+    const other = fx.service.createSchedule({ name: 'Other', prompt: 'Other check', trigger: { kind: 'cron', expression: '30 9 * * *' },
+      timezone: 'UTC', controlSessionId: ordinary.id, creatorActorId: 'internal-session:actor' });
+    const otherRun = insertRun(fx, other.id);
+    await bots.dispatchReadyRuns();
+    assert.equal(fx.service.repository.runRow(otherRun)!.status, 'running');
+    assert.equal(fx.service.repository.runRow(runId)!.status, 'scheduled');
+    completeTurn(fx, fx.service.repository.runRow(otherRun)!.turn_id!);
+
+    // The bot turned idle, but a real Turn wins the race at send time: the
+    // Run goes back to waiting instead of escalating to a fork.
+    completeTurn(fx, running!.turnId);
+    fx.stub.failNextStartTurn = new Error('claude-cli failed: [SESSION_BUSY] prior turn still alive');
+    await bots.dispatchRun(fx.service.repository.runRow(runId)!);
+    run = fx.service.repository.runRow(runId)!;
+    assert.equal(run.status, 'scheduled');
+    assert.equal(run.dispatch_phase, 'none');
+    assert.equal(run.target_session_id, null);
+    assert.equal(fx.stub.forkCalls, 0);
+
+    await bots.dispatchRun(fx.service.repository.runRow(runId)!);
+    run = fx.service.repository.runRow(runId)!;
+    assert.equal(run.status, 'running');
+    assert.equal(run.execution_mode, 'bound_session');
+    assert.equal(run.target_session_id, fx.controlSessionId, 'the prompt lands in the bot conversation');
+  } finally {
+    await teardown(fx);
+  }
+});
+
+test("a paused bot's Automation waits even while its conversation is idle", async () => {
+  const fx = await setup();
+  try {
+    let paused = true;
+    const bots = new ScheduleRunDispatcher(fx.service, fx.sessions, fx.db, {
+      now: () => ({ ms: fx.clockMs, iso: new Date(fx.clockMs).toISOString() }),
+      waitWhileBusy: sessionId => sessionId === fx.controlSessionId,
+      holdRuns: () => paused,
+    });
+    const scheduleId = createScheduleRow(fx);
+    const runId = insertRun(fx, scheduleId);
+    await bots.dispatchReadyRuns();
+    await bots.dispatchRun(fx.service.repository.runRow(runId)!);
+    assert.equal(fx.service.repository.runRow(runId)!.status, 'scheduled');
+    assert.equal(fx.stub.startTurnCalls.length, 0);
+    paused = false;
+    await bots.dispatchReadyRuns();
+    assert.equal(fx.service.repository.runRow(runId)!.status, 'running');
+  } finally {
+    await teardown(fx);
+  }
+});

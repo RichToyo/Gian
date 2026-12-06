@@ -34,7 +34,9 @@ import { createGitRepo } from './fixtures/git-repo.js';
 import { installEventStorageV3 } from '../src/storage/event-storage-v3-schema.js';
 import { GianToolCredentialManager } from '../src/tool/credentials.js';
 import { GianSessionHostServiceIssuer } from '../src/tool/session-host-services.js';
+import { PaStore } from '../src/pa/store.js';
 import {
+  ProxyProtocolError,
   canonicalFingerprint,
   proxyNotificationSchema,
   replayEventSchemaUnion,
@@ -132,12 +134,17 @@ class StubProxyClient implements ProxyClient {
   createSessionGate: Promise<void> | null = null;
   onCreateSessionStarted: (() => void) | null = null;
   capabilities: Record<string, number> = {};
+  /** false simulates a client whose session stream was detached. */
+  attached = true;
+  createCalls = 0;
+  replaySession?: () => Promise<ProxyReplayResult>;
 
   constructor(executor: Executor = 'claude') {
     this.executor = executor;
   }
 
   isExited() { return false; }
+  hasAttachedSession() { return this.attached; }
   async initialize() {
     return { ...stubInitialize(this.executor), capabilities: this.capabilities };
   }
@@ -178,6 +185,7 @@ class StubProxyClient implements ProxyClient {
   }> = [];
 
   async createSession(params: import('../src/proxy/types.js').CreateSessionParams) {
+    this.createCalls += 1;
     this.onCreateSessionStarted?.();
     if (this.createSessionGate) await this.createSessionGate;
     this.handlerCountsAtCreate.push({
@@ -190,6 +198,7 @@ class StubProxyClient implements ProxyClient {
       this.failNextCreate = null;
       throw err;
     }
+    this.attached = true;
     // Mirror cc-proxy: re-use the supplied claudeSessionId on adoption,
     // otherwise mint a fresh native id. The proxy's own `id` mirrors the
     // native id so a single value flows through both sides.
@@ -523,14 +532,14 @@ function setup(
   return { dir, db, wsId, proxyMgr, broadcaster, approvals, sessions };
 }
 
-function setupCodexHostServices(advertiseHostServices = true) {
+function setupCodexHostServices(advertiseHostServices = true, executor: Executor = 'codex') {
   const dir = mkdtempSync(join(tmpdir(), 'gian-sm-codex-host-service-'));
   const db = openDatabase(dir);
   const wsId = randomUUID();
   db.prepare(
     'INSERT INTO workspaces (id, name, path) VALUES (?, ?, ?)',
   ).run(wsId, 'test', '/tmp/test-ws');
-  const proxyMgr = new FakeProxyManager('codex');
+  const proxyMgr = new FakeProxyManager(executor);
   proxyMgr.client.capabilities = advertiseHostServices
     ? { 'integration.mcp.streamableHttp': 1 }
     : {};
@@ -709,6 +718,65 @@ test('Codex Session stays usable when Host Service capability or issuer is unava
     withoutIssuer.db.close();
     rmSync(withoutIssuer.dir, { recursive: true, force: true });
   }
+});
+
+test('a bot conversation without MCP support is refused before native creation; ordinary unsupported Agent remains usable', async () => {
+  const h = setupCodexHostServices(false, 'claude');
+  try {
+    h.db.prepare("INSERT OR REPLACE INTO config (key, value) VALUES ('assistants_enabled', 'true')").run();
+    const id = randomUUID();
+    const bot = new PaStore(h.db).createBot({ name: 'Bot', agentId: 'fixture' });
+    h.db.prepare('INSERT INTO pa_create_requests(request_key,request_hash,session_id,created_at) VALUES(?,?,?,?)')
+      .run('bot:'+bot.id,'request',id,1);
+    await assert.rejects(h.sessions.createSession({id,workspace_id:h.wsId,executor:'claude'}), /MCP tools required/);
+    assert.equal(h.proxyMgr.client.handlerCountsAtCreate.length, 0);
+    assert.equal(h.proxyMgr.client.lastCreateParams, null);
+    assert.equal(h.db.prepare('SELECT COUNT(*) AS n FROM sessions WHERE id=?').pluck().get(id), 0);
+    const ordinary = await h.sessions.createSession({workspace_id:h.wsId,executor:'claude'});
+    assert.ok(ordinary.id);
+    assert.equal(h.proxyMgr.client.handlerCountsAtCreate.length, 1);
+    assert.equal(h.proxyMgr.client.lastCreateParams?.hostServices,undefined);
+  } finally {
+    h.db.close(); rmSync(h.dir,{recursive:true,force:true});
+  }
+});
+
+test('non-Codex bot conversation and Worker keep least-privilege identities through actual create and rehydrate', async () => {
+  const h = setupCodexHostServices(true,'claude');
+  try {
+    h.db.prepare("INSERT OR REPLACE INTO config (key, value) VALUES ('assistants_enabled', 'true')").run();
+    const main = randomUUID(), store = new PaStore(h.db);
+    const bot = store.createBot({name:'PA',agentId:'fixture'});
+    h.db.prepare('INSERT INTO pa_create_requests(request_key,request_hash,session_id,created_at) VALUES(?,?,?,?)')
+      .run('bot:'+bot.id,'request',main,1);
+    await h.sessions.createSession({id:main,workspace_id:h.wsId,executor:'claude'});
+    store.setBotConversation(bot.id, main);
+    const header = () => h.proxyMgr.client.lastCreateParams?.hostServices?.[0]?.transport.headers?.Authorization ?? null;
+    const assertLease = (auth: string | null,id:string,grants:string[]) => {
+      const actor=h.credentials.authenticate(auth);
+      assert.equal(actor?.kind,'internal_session'); assert.equal(actor?.role,'standard');
+      assert.equal(actor?.sessionId,id); assert.deepEqual(actor?.grants.toSorted(),grants.toSorted());
+    };
+    const grants=['pa.routes','pa.delegate','pa.status','pa.deadline','pa.finish','pa.work','pa.ask','pa.search','session.create','session.send','session.stop','interaction.list','interaction.respond',
+      'schedule.preview','schedule.create','schedule.list','schedule.get','schedule.update','schedule.pause','schedule.resume','schedule.run_now','schedule.archive'];
+    const first=header();
+    assertLease(first,main,grants);
+    await h.sessions.archiveSession(main,true);
+    assert.equal(h.credentials.authenticate(first),null);
+    await h.sessions.archiveSession(main,false);
+    await h.sessions.getNativeConfig(main);
+    assert.notEqual(header(),first); assertLease(header(),main,grants);
+    const worker=await h.sessions.createSession({workspace_id:h.wsId,executor:'claude',
+      created_by_actor_kind:'internal_session',created_by_actor_id:main,created_by_session_id:main});
+    const childHeader=header(); assertLease(childHeader,worker.id,['pa.progress']);
+    await h.sessions.archiveSession(worker.id,true);
+    assert.equal(h.credentials.authenticate(childHeader),null);
+    await h.sessions.archiveSession(worker.id,false);
+    await h.sessions.getNativeConfig(worker.id);
+    assert.notEqual(header(),childHeader); assertLease(header(),worker.id,['pa.progress']);
+    await h.sessions.createSession({workspace_id:h.wsId,executor:'claude'});
+    assert.equal(header(),null,'MCP-capable ordinary non-Codex Sessions are not silently promoted');
+  } finally { h.db.close();rmSync(h.dir,{recursive:true,force:true}); }
 });
 
 test('new Codex sessions persist Fast before their first turn starts', async () => {
@@ -2270,15 +2338,20 @@ test('protocol v1 native-history refresh persists new replay eventIds exactly on
     });
     replay = [...replayTurn('external-3', 1), conflicting];
     historyChanged();
-    await waitFor(() => proxyMgr.client.forceKillCalls === 1);
-    assert.equal((
+    await waitFor(() => (
       db.prepare('SELECT COUNT(*) AS count FROM proxy_replay_events')
         .get() as { count: number }
-    ).count, 4, 'a conflicting replay rolls back earlier events in the same refresh');
+    ).count === 8);
     assert.equal((
       db.prepare('SELECT COUNT(*) AS count FROM proxy_replay_turns')
         .get() as { count: number }
-    ).count, 1, 'a conflicting replay also rolls back its newly allocated turn');
+    ).count, 2, 'a drifted event does not roll back the rest of the refresh');
+    assert.equal(proxyMgr.client.forceKillCalls, 0, 'payload drift never tears the Proxy down');
+    assert.equal(proxyMgr.disposeCalls.length, 0, 'payload drift never disposes the session');
+    const persistedAnswers = db.prepare(
+      `SELECT COUNT(*) AS count FROM events WHERE session_id = ? AND data LIKE '%"changed"%'`,
+    ).get(session.id) as { count: number };
+    assert.equal(persistedAnswers.count, 0, 'the drifted payload is not applied');
   } finally {
     db.close();
     rmSync(dir, { recursive: true, force: true });
@@ -3755,6 +3828,37 @@ test('setPinned toggles pinned_at, broadcasts, and does NOT bump updated_at', as
   }
 });
 
+test('setLater: a new turn takes a Later conversation out of Later and the running broadcast says so', async () => {
+  const { dir, db, wsId, sessions, broadcaster } = setup();
+  try {
+    const session = await sessions.createSession({ workspace_id: wsId, executor: 'claude' });
+    // Only a Done conversation can go in Later.
+    assert.throws(() => sessions.setLater(session.id, { later: true }), /finished conversation/);
+    db.prepare("UPDATE sessions SET status = 'done', unread = 1 WHERE id = ?").run(session.id);
+    sessions.setLater(session.id, { later: true, remindAt: '2999-01-01T09:00:00.000Z' });
+    const marked = db.prepare('SELECT later_at, unread FROM sessions WHERE id = ?').get(session.id) as { later_at: string | null; unread: number };
+    assert.ok(marked.later_at);
+    assert.equal(marked.unread, 0);
+    assert.equal(sessions.getSession(session.id).later_remind_at, '2999-01-01T09:00:00.000Z');
+    broadcaster.messages.length = 0;
+
+    await sessions.sendMessage(session.id, 'again');
+    const row = db.prepare('SELECT status, later_at, later_remind_at FROM sessions WHERE id = ?').get(session.id) as { status: string; later_at: string | null; later_remind_at: string | null };
+    assert.equal(row.status, 'running');
+    assert.equal(row.later_at, null);
+    assert.equal(row.later_remind_at, null);
+    const running = broadcaster.messages.find(
+      (m): m is { type: 'session:updated'; session: { status?: string; later_at?: string | null } } =>
+        m.type === 'session:updated' && (m.session as { status?: string }).status === 'running',
+    );
+    assert.ok(running, 'broadcasts the running status');
+    assert.equal(running.session.later_at, null, 'and that it left Later');
+  } finally {
+    db.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('listEvents returns persisted events ordered chronologically with turn numbers', async () => {
   const { dir, db, wsId, sessions, proxyMgr } = setup();
   try {
@@ -4462,3 +4566,264 @@ for await (const line of createInterface({ input: process.stdin, crlfDelay: Infi
     }
   });
 }
+
+// ---------------------------------------------------------------------------
+// Conversation continuity: nothing may permanently block continuing a
+// conversation (payload drift, detached Proxy clients, orphaned Turns, a
+// native session the Agent can no longer resume).
+// ---------------------------------------------------------------------------
+
+test('a live event whose stored payload differs keeps the record and still settles the turn', async () => {
+  const { dir, db, wsId, proxyMgr, sessions } = setup();
+  try {
+    const session = await sessions.createSession({ workspace_id: wsId, executor: 'claude' });
+    await sessions.sendMessage(session.id, 'hello');
+    const turnId = proxyMgr.client.startTurnCalls[0]?.turnId;
+    assert.ok(turnId);
+    const eventId = 'drifted-terminal-event';
+    db.prepare(
+      `INSERT INTO proxy_replay_events
+        (session_id, event_id, turn_id, payload_sha256)
+       VALUES (?, ?, ?, ?)`,
+    ).run(session.id, eventId, turnId, 'f'.repeat(64));
+
+    proxyMgr.client.fire(liveNotification({
+      method: 'turn.completed',
+      params: {
+        eventId,
+        streamId: 'stream-1',
+        sequence: 1,
+        sessionId: session.id,
+        turnId: 'proxy_turn',
+        emittedAt: '2026-08-10T03:00:00.000Z',
+        data: { stopReason: 'completed' },
+      },
+    }));
+
+    assert.deepEqual(db.prepare('SELECT status FROM turns WHERE id = ?').get(turnId), { status: 'completed' });
+    assert.equal(sessions.getSession(session.id).status, 'done');
+    assert.equal(proxyMgr.disposeCalls.length, 0, 'drift never tears the session down');
+    assert.equal(proxyMgr.client.forceKillCalls, 0);
+  } finally {
+    db.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('a connection fault tears the session down, settles the turn, and the next send attaches again', async () => {
+  const { dir, db, wsId, proxyMgr, sessions } = setup();
+  try {
+    const session = await sessions.createSession({ workspace_id: wsId, executor: 'claude' });
+    await sessions.sendMessage(session.id, 'first');
+    const firstTurn = proxyMgr.client.startTurnCalls[0]!.turnId;
+    proxyMgr.client.replaySession = async () => ({
+      replayStreamId: 'replay-1',
+      events: [{ not: 'a replay event' }] as unknown as ReplayEvent[],
+    });
+    proxyMgr.client.fire({
+      method: 'history.changed',
+      params: {
+        eventId: randomUUID(),
+        streamId: 'stream-1',
+        sequence: 2,
+        sessionId: session.id,
+        emittedAt: new Date().toISOString(),
+        data: { reason: 'native-history-changed' },
+      },
+    } as unknown as ProxyNotification);
+    await waitFor(() => proxyMgr.disposeCalls.includes(session.id));
+
+    assert.deepEqual(db.prepare('SELECT status FROM turns WHERE id = ?').get(firstTurn), { status: 'error' });
+    assert.equal(sessions.getSession(session.id).status, 'error');
+    assert.equal(proxyMgr.client.notificationHandlers.length, 0, 'the faulted attachment is unbound');
+
+    const createsBefore = proxyMgr.client.createCalls;
+    await sessions.sendMessage(session.id, 'second');
+    assert.equal(proxyMgr.client.createCalls, createsBefore + 1, 'the next send attaches a fresh session');
+    assert.equal(proxyMgr.client.startTurnCalls.length, 2);
+  } finally {
+    db.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('ensure treats a cached client that lost its attachment as a miss', async () => {
+  const { dir, db, wsId, proxyMgr, sessions } = setup();
+  try {
+    const session = await sessions.createSession({ workspace_id: wsId, executor: 'claude' });
+    await sessions.sendMessage(session.id, 'first');
+    proxyMgr.client.fire({
+      method: 'turn.completed',
+      params: { sessionId: 'proxy_x', data: { status: 'completed' } },
+    });
+    const createsBefore = proxyMgr.client.createCalls;
+    proxyMgr.client.attached = false;
+
+    await sessions.sendMessage(session.id, 'second');
+
+    assert.ok(proxyMgr.disposeCalls.includes(session.id), 'the detached client is disposed');
+    assert.equal(proxyMgr.client.createCalls, createsBefore + 1);
+    assert.equal(proxyMgr.client.startTurnCalls.length, 2);
+  } finally {
+    db.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('a send settles an orphaned Gian-started running turn and proceeds', async () => {
+  const { dir, db, wsId, proxyMgr, sessions } = setup();
+  try {
+    const session = await sessions.createSession({ workspace_id: wsId, executor: 'claude' });
+    db.prepare(
+      `INSERT INTO turns(id, session_id, turn_number, status, created_at)
+       VALUES('orphan-turn', ?, 1, 'running', '2026-08-09T06:00:00.000Z')`,
+    ).run(session.id);
+    db.prepare(
+      `INSERT INTO proxy_replay_turns(session_id, provider_turn_id, turn_id, replay_owned)
+       VALUES(?, 'orphan-turn', 'orphan-turn', 0)`,
+    ).run(session.id);
+    db.prepare(`UPDATE sessions SET status = 'running' WHERE id = ?`).run(session.id);
+
+    await sessions.sendMessage(session.id, 'continue please');
+
+    assert.deepEqual(db.prepare('SELECT status FROM turns WHERE id = ?').get('orphan-turn'), { status: 'stopped' });
+    assert.equal(proxyMgr.client.startTurnCalls.length, 1);
+    assert.equal(
+      sessions.listEvents(session.id).filter(event => (
+        event.display?.type === 'state.turn-completed'
+        && (event.display.data as { turnId?: string }).turnId === 'orphan-turn'
+      )).length,
+      1,
+      'the settled turn gets its terminal boundary',
+    );
+  } finally {
+    db.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('settleOrphanedTurns leaves external Live Sync turns and live Schedule Run turns alone', async () => {
+  const { dir, db, wsId, sessions } = setup();
+  try {
+    const orphan = await sessions.createSession({ workspace_id: wsId, executor: 'claude' });
+    const external = await sessions.createSession({ workspace_id: wsId, executor: 'claude' });
+    const scheduled = await sessions.createSession({ workspace_id: wsId, executor: 'claude' });
+    const insertTurn = db.prepare(
+      `INSERT INTO turns(id, session_id, turn_number, status, created_at)
+       VALUES(?, ?, 1, 'running', '2026-08-09T06:00:00.000Z')`,
+    );
+    const mapTurn = db.prepare(
+      `INSERT INTO proxy_replay_turns(session_id, provider_turn_id, turn_id, replay_owned)
+       VALUES(?, ?, ?, 0)`,
+    );
+    insertTurn.run('orphan-turn', orphan.id);
+    mapTurn.run(orphan.id, 'orphan-turn', 'orphan-turn');
+    insertTurn.run('external-turn', external.id);
+    insertTurn.run('scheduled-turn', scheduled.id);
+    mapTurn.run(scheduled.id, 'scheduled-turn', 'scheduled-turn');
+    db.prepare(`UPDATE sessions SET status = 'running'`).run();
+    const now = '2026-08-09T06:00:00.000Z';
+    db.prepare(
+      `INSERT INTO schedules
+        (id, name, prompt, trigger_kind, trigger_json, timezone, control_session_id,
+         creator_kind, creator_actor_id, created_at, updated_at)
+       VALUES ('schedule-1', 'Nightly', 'run', 'once', '{}', 'UTC', ?, 'internal_session', ?, ?, ?)`,
+    ).run(scheduled.id, scheduled.id, now, now);
+    db.prepare(
+      `INSERT INTO schedule_runs
+        (id, schedule_id, trigger_kind, scheduled_for, status, execution_mode,
+         target_session_id, turn_id, created_at, updated_at)
+       VALUES ('run-1', 'schedule-1', 'manual', ?, 'running', 'bound_session', ?, 'scheduled-turn', ?, ?)`,
+    ).run(now, scheduled.id, now, now);
+
+    assert.equal(sessions.settleOrphanedTurns(), 1);
+
+    const status = (id: string) => (db.prepare('SELECT status FROM turns WHERE id = ?').get(id) as { status: string }).status;
+    assert.equal(status('orphan-turn'), 'stopped');
+    assert.equal(sessions.getSession(orphan.id).status, 'done');
+    assert.equal(status('external-turn'), 'running', 'a Live Sync turn is not Gian-started');
+    assert.equal(status('scheduled-turn'), 'running', 'Schedule reconciliation owns a live Run turn');
+  } finally {
+    db.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('stopTurnOrRecover settles a running turn no runtime owns and keeps errors for unknown sessions', async () => {
+  const { dir, db, wsId, sessions } = setup();
+  try {
+    const session = await sessions.createSession({ workspace_id: wsId, executor: 'claude' });
+    db.prepare(
+      `INSERT INTO turns(id, session_id, turn_number, status, created_at)
+       VALUES('stuck-turn', ?, 1, 'running', '2026-08-09T06:00:00.000Z')`,
+    ).run(session.id);
+    db.prepare(`UPDATE sessions SET status = 'running' WHERE id = ?`).run(session.id);
+
+    await sessions.stopTurnOrRecover(session.id);
+
+    assert.deepEqual(db.prepare('SELECT status FROM turns WHERE id = ?').get('stuck-turn'), { status: 'stopped' });
+    assert.equal(sessions.getSession(session.id).status, 'done');
+    await assert.rejects(sessions.stopTurnOrRecover('missing-session'));
+  } finally {
+    db.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('a native session the Agent cannot resume continues in a new one seeded with Gian\'s transcript', async () => {
+  const { dir, db, wsId, proxyMgr, sessions } = setup();
+  try {
+    const session = await sessions.createSession({ workspace_id: wsId, executor: 'claude' });
+    const previousNative = sessions.getSession(session.id).native_session_id;
+    assert.ok(previousNative);
+    await sessions.sendMessage(session.id, 'first question');
+    proxyMgr.client.fire({
+      method: 'turn.completed',
+      params: { sessionId: 'proxy_x', data: { status: 'completed' } },
+    });
+    // The Proxy goes away; the restarted one no longer has the native session.
+    for (const handler of [...proxyMgr.client.exitHandlers]) handler(0);
+    proxyMgr.client.failNextCreate = new ProxyProtocolError(
+      'NATIVE_SESSION_NOT_FOUND',
+      '[NATIVE_SESSION_NOT_FOUND] The native session no longer exists.',
+      false,
+    );
+
+    await sessions.sendMessage(session.id, 'second question');
+
+    const continued = sessions.getSession(session.id);
+    assert.ok(continued.native_session_id);
+    assert.notEqual(continued.native_session_id, previousNative);
+    const marker = sessions.listEvents(session.id).find(event => (
+      event.call_id === `gian:native-continued:${continued.native_session_id}`
+    ));
+    assert.ok(marker, 'a visible transcript marker records the continuation');
+    assert.equal(marker.display?.type, 'activity.notice');
+    assert.equal((marker.display?.data as { code?: string }).code, 'NATIVE_SESSION_CONTINUED');
+    assert.equal((marker.data as { previousNativeSessionId?: string }).previousNativeSessionId, previousNative);
+
+    const seeded = proxyMgr.client.startTurnCalls[1]!.input
+      .filter((item): item is { type: 'text'; text: string } => item.type === 'text')
+      .map(item => item.text)
+      .join('\n');
+    assert.match(seeded, /^Gian continues this conversation in a new Agent session/);
+    assert.ok(seeded.includes('first question'), 'the earlier conversation is carried over');
+    assert.ok(seeded.endsWith('second question'), 'the new message follows the carried conversation');
+    assert.equal(seeded.split('second question').length, 2, 'the new message is not part of the carried transcript');
+    const stored = sessions.listEvents(session.id)
+      .filter(event => event.event === 'user_message')
+      .map(event => (event.data as { text?: string }).text);
+    assert.deepEqual(stored, ['first question', 'second question'], 'the stored record keeps the original text');
+
+    proxyMgr.client.fire({
+      method: 'turn.completed',
+      params: { sessionId: 'proxy_x', data: { status: 'completed' } },
+    });
+    await sessions.sendMessage(session.id, 'third question');
+    const third = proxyMgr.client.startTurnCalls[2]!.input;
+    assert.deepEqual(third, [{ type: 'text', text: 'third question' }], 'only the first turn is seeded');
+  } finally {
+    db.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

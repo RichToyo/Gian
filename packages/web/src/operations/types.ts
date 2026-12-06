@@ -39,6 +39,7 @@ export type OperationName =
   | 'session.archive'
   | 'session.pin'
   | 'session.setUnread'
+  | 'session.setLater'
   | 'session.setMode'
   | 'session.setModel'
   | 'session.setEffort'
@@ -69,6 +70,21 @@ export type OperationName =
   | 'inbox.markRead'
   | 'inbox.markUnread'
   | 'inbox.skipVersion'
+  // Bots (0.7): REST writes under /api/pa (operations/bots.ts)
+  | 'bot.create'
+  | 'bot.ensureConversation'
+  | 'bot.sendMessage'
+  | 'bot.answerAsk'
+  | 'bot.updateInstructions'
+  | 'bot.updateLook'
+  | 'bot.pause'
+  | 'bot.delete'
+  | 'bot.openWork'
+  | 'bot.createConnector'
+  | 'bot.revokeConnector'
+  | 'bot.saveMemoryFile'
+  | 'bot.saveSettings'
+  | 'bot.cancelJob'
   // Task
   | 'task.create'
   | 'task.rename'
@@ -95,6 +111,7 @@ export type OperationName =
   | 'git.stage'
   | 'git.unstage'
   | 'files.openExternal'
+  | 'files.write'
   | 'browser.openExternal'
   | 'browser.clearData'
   // Settings / Agents / Auth
@@ -163,6 +180,7 @@ export const OPERATION_POLICIES = {
   'session.archive': 'optimistic',
   'session.pin': 'optimistic',
   'session.setUnread': 'optimistic',
+  'session.setLater': 'optimistic',
   'session.setMode': 'optimistic',
   'session.setModel': 'optimistic',
   'session.setEffort': 'optimistic',
@@ -194,6 +212,22 @@ export const OPERATION_POLICIES = {
   'inbox.markRead': 'pending',
   'inbox.markUnread': 'pending',
   'inbox.skipVersion': 'pending',
+  // Bot writes: the button or form waits for the Host; a double submit of
+  // the same write joins the run in flight.
+  'bot.create': 'pending',
+  'bot.ensureConversation': 'pending',
+  'bot.sendMessage': 'pending',
+  'bot.answerAsk': 'pending',
+  'bot.updateInstructions': 'pending',
+  'bot.updateLook': 'pending',
+  'bot.pause': 'pending',
+  'bot.delete': 'pending',
+  'bot.openWork': 'pending',
+  'bot.createConnector': 'pending',
+  'bot.revokeConnector': 'pending',
+  'bot.saveMemoryFile': 'pending',
+  'bot.saveSettings': 'pending',
+  'bot.cancelJob': 'pending',
   'task.create': 'pending',
   'task.rename': 'optimistic',
   'task.toggleDone': 'optimistic',
@@ -217,6 +251,7 @@ export const OPERATION_POLICIES = {
   'git.stage': 'pending',
   'git.unstage': 'pending',
   'files.openExternal': 'pending',
+  'files.write': 'pending',
   'browser.openExternal': 'pending',
   'browser.clearData': 'pending',
   'settings.save': 'optimistic',
@@ -266,14 +301,14 @@ export const OPERATION_POLICIES = {
  */
 export type MutatingWsType = Exclude<
   ClientToServerMessage['type'],
-  'auth' | 'events:subscribe' | 'term:input' | 'term:resize' | 'term:replay-request' | 'attention:lookup'
+  'auth' | 'events:subscribe' | 'events:subscribe_set' | 'term:input' | 'term:resize' | 'term:replay-request' | 'attention:lookup'
 >;
 
 /** The mutating members of `ClientToServerMessage` — every one carries the
  *  optional `request_id` correlation field (proposal §4.4). */
 export type MutatingClientMessage = Exclude<
   ClientToServerMessage,
-  { type: 'auth' | 'events:subscribe' | 'term:input' | 'term:resize' | 'term:replay-request' | 'attention:lookup' }
+  { type: 'auth' | 'events:subscribe' | 'events:subscribe_set' | 'term:input' | 'term:resize' | 'term:replay-request' | 'attention:lookup' }
 >;
 
 /**
@@ -299,6 +334,7 @@ export const WS_TYPE_POLICIES = {
   'session:pin': 'optimistic',
   'session:delete': 'pending',
   'session:set_unread': 'optimistic',
+  'session:set_later': 'optimistic',
   'session:set_mode': 'optimistic',
   'session:set_model': 'optimistic',
   'session:set_effort': 'optimistic',

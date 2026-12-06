@@ -13,6 +13,7 @@
  * their availability predicates.
  */
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { Search } from 'lucide-react';
 import type {
   KeymapCommand,
   SearchBusinessKind,
@@ -348,10 +349,7 @@ export function CommandPalette({
     <div className="pal-overlay" onPointerDown={event => { if (event.target === event.currentTarget) onClose(); }}>
       <div className="pal-modal" role="dialog" aria-modal="true" aria-label={t('palette.dialog')}>
         <div className="pal-search-row">
-          <svg className="pal-search-ico" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-            <circle cx="6.5" cy="6.5" r="4" stroke="currentColor" strokeWidth="1.5" />
-            <path d="M10 10l3 3" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
-          </svg>
+          <Search className="pal-search-ico" aria-hidden />
           <input
             ref={inputRef}
             className="pal-input"

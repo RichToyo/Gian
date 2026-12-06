@@ -113,6 +113,15 @@ const triggerParam: Record<string, unknown> = {
   description: 'Trigger definition: once {at} | cron {expression} | interval {every_ms, anchor_at}. Minimum pace is 5 minutes.',
 };
 
+const paRoute = {
+  difficulty: enumValue(['simple','standard','complex'], 'Required level for this subtask.'),
+  agent_id: id('Exact configured Agent ID to lock.'),
+  model: id('Exact advertised model to lock.'), effort: id('Exact advertised reasoning effort to lock.'),
+  required_capabilities: { type:'array', items:{type:'string'}, description:'Required runtime capabilities.' },
+  deadline_at: id('Optional ISO deadline with timezone.'),
+  estimated_minutes: {type:'integer', minimum:1, description:'Estimated worker duration in minutes.'},
+};
+
 function input(
   properties: Record<string, Record<string, unknown>>,
   required: string[] = [],
@@ -405,6 +414,15 @@ export const GIAN_MCP_TOOL_DEFINITIONS: GianMcpToolDefinition[] = [
     { required: ['answers'] },
     { required: ['native_option_id'] },
   ])),
+  read('pa.routes', 'Bot conversation only: rank ready Worker Agent/model/effort combinations using capabilities, quota and deadline.', input(paRoute, ['difficulty'])),
+  read('pa.status', 'Read this bot: its work items, exact Worker Sessions with their last time-stamped progress, open questions to the owner, follow-ups and recent connector facts. No Worker wake or Provider call.', input({})),
+  write('pa.delegate', 'Bot conversation only: create a supervised real Worker Session in this workspace, send the spec and return immediately. Its result arrives in this conversation; do not wait or poll.', input({...paRoute, title:id('Worker title'),spec:id('Deliverable, constraints, allowed edits and acceptance evidence'),reason:id('Why this route fits the work'),job_id:id('Optional work item of this bot the Worker belongs to'),step:{anyOf:[{type:'integer',minimum:0},{type:'string'}],description:'Optional plan step the Worker works on: its 0-based index or its title'}},['difficulty','title','spec','reason'])),
+  write('pa.progress', 'Active PA Worker only: report concrete interim evidence to the owning bot without starting a new bot turn.', input({note:id('Brief timestamped progress; distinguish verified facts from plans')},['note'])),
+  write('pa.deadline', 'Bot conversation only: register a durable one-time follow-up. It becomes a one-time Automation in this conversation; tie it to an assignment so the Worker result cancels it.', input({due_at:id('ISO instant with timezone'),note:id('What to check when due'),assignment_id:id('Optional active assignment of this bot'),job_id:id('Optional work item of this bot')},['due_at','note'])),
+  write('pa.finish', 'Bot conversation only: close a work item only when its acceptance conditions are met, citing evidence. Worker completion alone does not close it.', input({summary:id('Outcome and acceptance evidence'),job_id:id('Work item to close; optional when exactly one is open'),outcome:{type:'string',enum:['succeeded','failed'],description:'Whether the goal was met (default succeeded)'}},['summary'])),
+  write('pa.work', 'Bot conversation only: open a work item (title and goal) to group Workers and follow-ups. It is a record in this conversation, not a new chat.', input({title:id('Short title'),goal:id('Goal and acceptance conditions')},['title'])),
+  write('pa.ask', 'Bot conversation only: ask the owner with a Needs-you card. The answer arrives in this conversation as an owner message. For a Worker request you want the owner to decide, pass its session_id and interaction_id, then resolve it with interaction.respond.', input({question:id('The question, with what you need decided'),options:{type:'array',items:{type:'string'},description:'Optional suggested answers'},job_id:id('Optional work item'),session_id:id('Optional Worker Session the question is about'),interaction_id:id('Optional pending Worker interaction the question is about')},['question'])),
+  read('pa.search', 'Bot conversation only: search your own history, your conversation, your Workers\' transcripts and your earlier job chats, for a word or phrase. Returns dated excerpts.', input({query:id('Word or phrase (2-200 characters)'),limit:{type:'integer',minimum:1,maximum:50,description:'Results (default 10).'}},['query'])),
   read('schedule.preview', 'Preview future occurrences of a schedule trigger. Read-only.',
     input({
       trigger: triggerParam,

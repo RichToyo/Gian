@@ -31,3 +31,24 @@ describe('composer popover frames (coding.css)', () => {
     expect(body).toMatch(/z-index:\s*100/);
   });
 });
+
+// Composer controls (model, effort, approval) use the UI font like the
+// mockup — monospace is for code only (owner 2026-12-03). They sit apart by
+// spacing only; the "|" separators are gone (owner 2026-12-05).
+describe('composer control font (coding.css)', () => {
+  const css = readFileSync('src/styles/coding.css', 'utf8');
+  const rule = (selector: string) =>
+    css.match(new RegExp(`(?:^|\\n)${selector}\\s*\\{([^}]*)\\}`))?.[1] ?? '';
+
+  it('has no separator rule left', () => {
+    expect(css).not.toContain('.cmp-control-sep');
+  });
+
+  for (const selector of ['\\.composer-opt', '\\.cmp-model']) {
+    it(`${selector.replace(/\\/g, '')} uses the sans UI font`, () => {
+      const body = rule(selector);
+      expect(body).toMatch(/var\(--font-sans\)/);
+      expect(body).not.toContain('var(--font-mono)');
+    });
+  }
+});

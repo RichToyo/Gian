@@ -5,6 +5,20 @@ import {
   useState,
 } from 'react';
 import { createPortal } from 'react-dom';
+import {
+  Bold,
+  Braces,
+  Code,
+  Italic,
+  Link,
+  List,
+  ListOrdered,
+  RemoveFormatting,
+  Strikethrough,
+  TextQuote,
+  type LucideIcon,
+} from 'lucide-react';
+import { ICON_SIZE_SMALL } from '@gian/chat-ui';
 import { useLexicalComposerContext } from '@lexical/react/LexicalComposerContext';
 import { $setBlocksType } from '@lexical/selection';
 import { $createCodeNode, $isCodeNode } from '@lexical/code-core';
@@ -36,17 +50,17 @@ import { useT } from '../../i18n/index.js';
 
 // Inline lucide 24-grid paths, matching the repo's ICON map idiom.
 const ICONS = {
-  bold: 'M6 4h8a4 4 0 0 1 4 4 4 4 0 0 1-4 4H6z M6 12h9a4 4 0 0 1 4 4 4 4 0 0 1-4 4H6z',
-  italic: 'M19 4h-9 M14 20H5 M15 4 9 20',
-  strikethrough: 'M16 4H9a3 3 0 0 0-2.83 4 M14 12a4 4 0 0 1 0 8H6 M4 12h16',
-  code: 'm16 18 6-6-6-6 M8 6l-6 6 6 6',
-  link: 'M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71 M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71',
-  bulletList: 'M8 6h13 M8 12h13 M8 18h13 M3 6h.01 M3 12h.01 M3 18h.01',
-  orderedList: 'M10 6h11 M10 12h11 M10 18h11 M4 6h1v4 M4 10h2 M6 18H4c0-1 2-2 2-3s-1-1.5-2-1',
-  quote: 'M17 6H3 M21 12H8 M21 18H8 M3 12v6',
-  codeBlock: 'M8 3H7a2 2 0 0 0-2 2v5a2 2 0 0 1-2 2 2 2 0 0 1 2 2v5c0 1.1.9 2 2 2h1 M16 21h1a2 2 0 0 0 2-2v-5c0-1.1.9-2 2-2a2 2 0 0 1-2-2V5a2 2 0 0 0-2-2h-1',
-  clear: 'M4 7V4h16v3 M5 20h14 M12 4 8 20',
-} as const;
+  bold: Bold,
+  italic: Italic,
+  strikethrough: Strikethrough,
+  code: Code,
+  link: Link,
+  bulletList: List,
+  orderedList: ListOrdered,
+  quote: TextQuote,
+  codeBlock: Braces,
+  clear: RemoveFormatting,
+};
 
 const VIEWPORT_EDGE = 12;
 const TOOLBAR_CLEARANCE = 8;
@@ -83,15 +97,6 @@ function $selectionBlockKind(selection: RangeSelection): BlockKind {
 
 function $selectionHasLink(selection: RangeSelection): boolean {
   return selection.getNodes().some(node => $isLinkNode(node) || $isLinkNode(node.getParent()));
-}
-
-function FormatIcon({ path }: { path: string }) {
-  return (
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"
-      strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      <path d={path} />
-    </svg>
-  );
 }
 
 type FormatState = Omit<ToolbarState, 'left' | 'top' | 'below'>;
@@ -320,7 +325,7 @@ export function FormatToolbarPlugin() {
   const button = (
     testId: string,
     title: string,
-    path: string,
+    Icon: LucideIcon,
     pressed: boolean | undefined,
     onClick: () => void,
   ) => (
@@ -334,7 +339,7 @@ export function FormatToolbarPlugin() {
       aria-label={title}
       onClick={onClick}
     >
-      <FormatIcon path={path} />
+      <Icon size={ICON_SIZE_SMALL} aria-hidden />
     </button>
   );
 

@@ -7,6 +7,7 @@
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import '@gian/chat-ui/styles.css';
+import { GianIconProvider } from '@gian/chat-ui';
 import './styles/tokens.css';
 import './styles/remote-web.css';
 import { App } from './app.js';
@@ -81,7 +82,9 @@ createRoot(document.getElementById('root')!).render(
     {/* 'en' covers the controller-less boot/pairing surfaces; App re-binds
         the provider to the Host snapshot locale once a controller mounts. */}
     <LocaleProvider locale="en">
-      <ViewportProvider>{content}</ViewportProvider>
+      <GianIconProvider>
+        <ViewportProvider>{content}</ViewportProvider>
+      </GianIconProvider>
     </LocaleProvider>
   </StrictMode>,
 );

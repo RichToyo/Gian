@@ -61,6 +61,11 @@ export interface SessionBindingPlannerOptions {
    *  resume — they never adopt the active managed generation. `undefined`
    *  means the owning Agent was deleted; preserve its stored path. */
   agentHasCustomRuntime?: (agentId: string) => boolean | undefined;
+  /** The Runtime path a new session of this managed Agent would use (the
+   *  Host-provisioned CLI in source-first GianDev), or null when the Proxy
+   *  must discover it. Used when a resumed session's saved Runtime is gone
+   *  or no longer supported. */
+  currentRuntimePath?: (agentId: string) => string | null;
 }
 
 function pinnedProtocol(launch: TrustedLaunch): string {
@@ -183,6 +188,10 @@ function assertLaunchableProfile(profile: OpenRuntimeProfile): void {
   }
 }
 
+function isIncompatibleRuntimeError(error: unknown): boolean {
+  return error instanceof SessionBindingError && error.code === 'BINDING_RUNTIME_INCOMPATIBLE';
+}
+
 /** True when the persisted Runtime content root no longer exists on disk
  *  (as opposed to having drifted while still present). */
 function isMissingRuntimeRootError(error: unknown): boolean {
@@ -280,12 +289,21 @@ export class SessionBindingPlanner {
         launch, agentId, selectedPath, profile, undefined, configHome, false, ownerIsCustom === true,
       );
     } catch (error) {
-      if (!customRuntime && !active && selectedPath !== null && launch.schemaVersion >= 4
-        && launch.runtime.kind === 'external' && this.options.runtimeResolver
-        && isMissingRuntimeRootError(error)) {
-        prepared = await this.prepareFromLaunch(
-          launch, agentId, null, profile, undefined, configHome, true,
-        );
+      // A managed Agent's saved Runtime that vanished, or that the current
+      // Proxy no longer supports (source-first GianDev has no active
+      // generation, so an older provisioned CLI can still be on disk), moves
+      // to the current Runtime. A custom Runtime still fails loudly, and an
+      // incompatible one keeps that error when no current Runtime is found.
+      const fallback = !customRuntime && !active && selectedPath !== null && launch.schemaVersion >= 4
+        && launch.runtime.kind === 'external' && this.options.runtimeResolver;
+      const current = fallback ? this.currentRuntimePath(agentId, selectedPath) : null;
+      const moveToCurrent = () => this.prepareFromLaunch(
+        launch, agentId, current, profile, undefined, configHome, current === null,
+      );
+      if (fallback && isMissingRuntimeRootError(error)) {
+        prepared = await moveToCurrent();
+      } else if (fallback && isIncompatibleRuntimeError(error)) {
+        prepared = await moveToCurrent().catch(() => { throw error; });
       } else {
         throw error;
       }
@@ -294,6 +312,11 @@ export class SessionBindingPlanner {
       return { ...prepared, sessionBinding: binding };
     }
     return { ...prepared, remintedBinding: prepared.sessionBinding };
+  }
+
+  private currentRuntimePath(agentId: string, stale: string): string | null {
+    const path = this.options.currentRuntimePath?.(agentId) ?? null;
+    return path && path !== stale ? path : null;
   }
 
   async prepareCurrent(input: {

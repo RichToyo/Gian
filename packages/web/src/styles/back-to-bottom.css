@@ -1,0 +1,50 @@
+/* Back to the latest message: a zero-height anchor right above the composer
+   keeps the layout empty there; the button floats over the conversation's
+   bottom edge and fades/slides in only while the reader is scrolled up. */
+.back-to-bottom-anchor {
+  position: relative;
+  flex: none;
+  height: 0;
+  z-index: 5;
+}
+.back-to-bottom {
+  position: absolute;
+  left: 50%;
+  bottom: 12px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 32px;
+  min-width: 32px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--surface);
+  box-shadow: var(--shadow-2), 0 0 0 1px var(--hairline);
+  color: var(--text-2);
+  font: 500 var(--fz-12)/1 var(--font-sans);
+  cursor: pointer;
+  opacity: 0;
+  pointer-events: none;
+  transform: translate(-50%, 8px) scale(.96);
+  transition: opacity 160ms var(--ease-soft, ease), transform 160ms var(--ease-soft, ease),
+    background 120ms ease, color 120ms ease;
+}
+.back-to-bottom.shown {
+  opacity: 1;
+  pointer-events: auto;
+  transform: translate(-50%, 0) scale(1);
+}
+.back-to-bottom:hover { background: var(--surface-2); color: var(--text); }
+.back-to-bottom:focus-visible { outline: 2px solid var(--accent-ring); outline-offset: 2px; }
+.back-to-bottom.fresh {
+  padding: 0 10px 0 12px;
+  background: var(--accent);
+  color: #fff;
+  box-shadow: var(--shadow-2);
+}
+.back-to-bottom.fresh:hover { background: var(--accent); filter: brightness(1.05); color: #fff; }
+.back-to-bottom-label { white-space: nowrap; }
+@media (prefers-reduced-motion: reduce) {
+  .back-to-bottom { transition: opacity 120ms linear; transform: translate(-50%, 0); }
+}

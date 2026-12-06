@@ -15,8 +15,13 @@
  * mounted beside it, narrow windows swap the list for the panel with a Back
  * affordance).
  */
-import { useEffect, useState } from 'react';
-import type { Session } from '@gian/shared';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { AlarmClock, Archive, CalendarClock, CirclePlay, Pause, Play, Plus } from 'lucide-react';
+import { ICON_SIZE_SMALL } from '@gian/chat-ui';
+import type { ProductExecutor, Session } from '@gian/shared';
+import { useBots } from '../bots/bots-store.js';
+import { BotAvatar } from '../components/AssistantAvatar.js';
+import { AgentLogo } from '../components/AgentLogo.js';
 import type { Schedule, ScheduleStatus } from '@gian/shared';
 import { useT } from '../i18n/index.js';
 import { confirm } from '../feedback.js';
@@ -30,51 +35,28 @@ import {
 import {
   formatNextRun,
   frequencySummary,
+  nextRunWords,
   scheduleStatusLabelKey,
   scheduleStatusReasonLabelKey,
 } from '../presentation/schedule.js';
 import { ScheduleDetail } from '../views/ScheduleDetail.js';
-import { Splitter } from '../components/Splitter.js';
-import { usePanel2Width } from '../components/RailLayout.js';
+import { useResizableWidth, type RailLayoutController } from '../components/RailLayout.js';
+import { SectionListHead, SectionPage } from './SectionPage.js';
+import { SideHead } from '../components/shell/SideHead.js';
+import { useContextMenu } from '../components/ContextMenu.js';
 
 /** Media-query hook (same contract as AgentsView): narrow windows (< ~1100px)
  *  swap the list for panel 2. jsdom may lack matchMedia — treat its absence
  *  as "wide". */
-function useMediaQuery(queryText: string): boolean {
-  const [matches, setMatches] = useState(() => (
-    typeof window.matchMedia === 'function'
-      && window.matchMedia(queryText).matches
-  ));
-  useEffect(() => {
-    if (typeof window.matchMedia !== 'function') return;
-    const query = window.matchMedia(queryText);
-    const onChange = (event: MediaQueryListEvent) => setMatches(event.matches);
-    setMatches(query.matches);
-    query.addEventListener('change', onChange);
-    return () => query.removeEventListener('change', onChange);
-  }, [queryText]);
-  return matches;
+/** The list shows what can still run: active and paused automations. A
+ *  one-off that already ran (a bot's follow-up) or an archived one is not
+ *  listed; its runs stay in its conversation. */
+const LISTED_STATUSES: ScheduleStatus[] = ['active', 'paused'];
+
+function stillListed(schedule: Schedule): boolean {
+  if (!LISTED_STATUSES.includes(schedule.status)) return false;
+  return !(schedule.trigger.kind === 'once' && schedule.last_run_at && !schedule.next_run_at);
 }
-
-const I = {
-  pause: 'M9 5v14 M15 5v14',
-  play: 'M8 5.5v13l11-6.5z',
-  archive: 'M4 7h16 M6 7V5a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v2 M6 7l1 13h10l1-13 M10 11v5 M14 11v5',
-  refresh: 'M20 12a8 8 0 1 1-2.34-5.66 M20 4v4h-4',
-  plus: 'M12 5v14 M5 12h14',
-  alarm: 'M12 21a8 8 0 1 0 0-16 8 8 0 0 0 0 16z M12 9v4l2 2 M5 3 2 6 M22 6l-3-3',
-};
-
-function Icon({ d, size = 15 }: { d: string; size?: number }) {
-  return (
-    <svg viewBox="0 0 24 24" width={size} height={size} fill="none" stroke="currentColor" strokeWidth={1.7} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      <path d={d} />
-    </svg>
-  );
-}
-
-const ALL_STATUSES: readonly ScheduleStatus[] = ['active', 'paused', 'completed', 'archived'];
-const DEFAULT_STATUSES: readonly ScheduleStatus[] = ['active', 'paused', 'completed'];
 
 export function TimerView({
   sessions,
@@ -84,7 +66,16 @@ export function TimerView({
   onOpenConversation,
   onCreateSchedule,
   offline = false,
+  railLayout,
+  layout = 'section',
+  onSchedules,
 }: {
+  /** Reports the listed automations (their names title the tabs). */
+  onSchedules?: (schedules: readonly Schedule[]) => void;
+  /** 'section': the list beside the selected automation (one page).
+   *  0.7.0 IDE shell: 'list' is the Automations sidebar view, 'detail' an
+   *  automation's tab. */
+  layout?: 'section' | 'list' | 'detail';
   /** Canonical session list — the detail uses it to resolve the control
    *  conversation (executor for the hidden Fork transcript projection).
    *  Hidden Fork Sessions are never in this list and are never added. */
@@ -100,80 +91,49 @@ export function TimerView({
   onCreateSchedule: (prompt: string) => void;
   /** WS disconnected — the list shows its last data behind an offline note. */
   offline?: boolean;
+  /** App-owned Panel 1 geometry (shared with Chats). */
+  railLayout?: RailLayoutController;
 }) {
   const t = useT();
-  const [statuses, setStatuses] = useState<readonly ScheduleStatus[]>(DEFAULT_STATUSES);
-  const list = useScheduleList([...statuses]);
-  const narrow = useMediaQuery('(max-width: 1100px)');
-  const p2Width = usePanel2Width();
+  const fallbackRail = useResizableWidth('rail.w', 272, 200, 480, 'left');
+  const rail = railLayout ?? fallbackRail;
+  const list = useScheduleList(LISTED_STATUSES);
+  const schedules = useMemo(() => list.schedules.filter(stillListed), [list.schedules]);
+  const onSchedulesRef = useRef(onSchedules);
+  onSchedulesRef.current = onSchedules;
+  useEffect(() => { onSchedulesRef.current?.(schedules); }, [schedules]);
 
   const detail = selectedScheduleId !== null;
 
-  return (
-    <div className="timer-view" data-testid="timer-view">
-      {(!narrow || !detail) && (
-        <main className="main timer-main">
-          <div className="main-head timer-head">
-            <span className="timer-title">{t('timer.title')}</span>
-            <span className="timer-head-spacer" />
-            <button
-              type="button"
-              className="btn sm ghost timer-refresh"
-              data-testid="timer-refresh"
-              aria-label={t('timer.refresh')}
-              title={t('timer.refresh')}
-              disabled={list.loading}
-              onClick={() => void list.refresh()}
-            >
-              <Icon d={I.refresh} />
-            </button>
-            <button
-              type="button"
-              className="btn sm primary timer-create"
-              data-testid="timer-create"
-              onClick={() => onCreateSchedule(t('timer.create.prefill'))}
-            >
-              <Icon d={I.plus} size={14} />
-              {t('timer.create')}
-            </button>
-          </div>
-          <div className="timer-filters" role="group" aria-label={t('timer.filter.label')}>
-            {ALL_STATUSES.map(status => {
-              const on = statuses.includes(status);
-              return (
+  const headActions = (
+              <>
                 <button
-                  key={status}
                   type="button"
-                  className={`timer-filter${on ? ' on' : ''}`}
-                  data-testid={`timer-filter-${status}`}
-                  aria-pressed={on}
-                  onClick={() => {
-                    setStatuses(previous => {
-                      const next = on
-                        ? previous.filter(entry => entry !== status)
-                        : [...previous, status];
-                      return next.length === 0 ? [...DEFAULT_STATUSES] : next;
-                    });
-                  }}
+                  className="btn icon ghost timer-create"
+                  data-testid="timer-create"
+                  aria-label={t('timer.create')}
+                  title={t('timer.create')}
+                  onClick={() => onCreateSchedule(t('timer.create.prefill'))}
                 >
-                  {t(scheduleStatusLabelKey(status))}
+                  <Plus aria-hidden />
                 </button>
-              );
-            })}
-          </div>
+              </>
+  );
+  const listBody = (
+    <>
           {offline && (
             <div className="timer-offline" role="status" data-testid="timer-offline">
               {t('timer.offline')}
             </div>
           )}
-          <div className="main-scroll timer-scroll">
-            {list.loading && list.schedules.length === 0 && (
+          <div className="section-list-scroll timer-scroll">
+            {list.loading && schedules.length === 0 && (
               <div className="timer-state" data-testid="timer-loading">
                 <span className="spinner" />
                 <span>{t('timer.loading')}</span>
               </div>
             )}
-            {!list.loading && list.error && list.schedules.length === 0 && (
+            {!list.loading && list.error && schedules.length === 0 && (
               <div className="spaces-error" role="alert" data-testid="timer-error">
                 <span>{list.error}</span>
                 <button type="button" className="btn xs" onClick={() => void list.refresh()}>
@@ -181,9 +141,9 @@ export function TimerView({
                 </button>
               </div>
             )}
-            {!list.loading && !list.error && list.schedules.length === 0 && (
+            {!list.loading && !list.error && schedules.length === 0 && (
               <div className="empty timer-empty" data-testid="timer-empty">
-                <span className="e-ico"><Icon d={I.alarm} size={26} /></span>
+                <span className="e-ico"><AlarmClock size={24} aria-hidden /></span>
                 <span className="e-t">{t('timer.empty.title')}</span>
                 <span className="e-d">{t('timer.empty.desc')}</span>
                 <button
@@ -192,18 +152,34 @@ export function TimerView({
                   data-testid="timer-create-empty"
                   onClick={() => onCreateSchedule(t('timer.create.prefill'))}
                 >
-                  <Icon d={I.plus} size={14} />
+                  <Plus size={ICON_SIZE_SMALL} aria-hidden />
                   {t('timer.create')}
                 </button>
               </div>
             )}
-            {list.schedules.length > 0 && (
-              <ScheduleTable
-                schedules={list.schedules}
-                onOpen={onSelectSchedule}
-                onChanged={() => { void list.refresh(); }}
-              />
-            )}
+            {schedules.length > 0 && (layout === 'list'
+              ? (
+                <OwnerGroups
+                  schedules={schedules}
+                  sessions={sessions}
+                  render={group => (
+                    <AutomationRows
+                      schedules={group}
+                      selectedId={selectedScheduleId}
+                      onOpen={onSelectSchedule}
+                      onChanged={() => { void list.refresh(); }}
+                    />
+                  )}
+                />
+              )
+              : (
+                <ScheduleList
+                  schedules={schedules}
+                  selectedId={selectedScheduleId}
+                  onOpen={onSelectSchedule}
+                  onChanged={() => { void list.refresh(); }}
+                />
+              ))}
             {list.nextCursor && (
               <div className="timer-more">
                 <button
@@ -218,102 +194,153 @@ export function TimerView({
               </div>
             )}
           </div>
-        </main>
-      )}
-      {detail && !narrow && (
-        <Splitter
-          seam="main-panel2"
-          className="p2-splitter"
-          onMouseDown={p2Width.onMouseDown}
-          ariaLabel={t('common.resize.panel')}
-        />
-      )}
-      {detail && (
-        <aside
-          className={`p2 schedule-detail-panel${narrow ? ' replacing' : ''}`}
-          style={!narrow && p2Width.customized
-            // Once the user drags the seam, the inline geometry must win over
-            // the `.p2` 50/50 flex + min-width clamp or the drag does nothing.
-            ? { width: p2Width.width, minWidth: 340, flex: '0 0 auto' }
-            : undefined}
-          data-testid="schedule-detail-panel"
-        >
+    </>
+  );
+  const detailPanel = (
+      <main className={`main schedule-detail-main${detail ? '' : ' is-empty'}`}
+            data-testid={detail ? 'schedule-detail-panel' : 'schedule-detail-empty'}>
+        {detail ? (
           <ScheduleDetail
             scheduleId={selectedScheduleId}
             sessions={sessions}
-            showBack={narrow}
+            showBack={false}
             onBack={() => onSelectSchedule(null)}
             onOpenScheduledTurn={onOpenScheduledTurn}
             onOpenConversation={onOpenConversation}
           />
-        </aside>
+        ) : (
+          <div className="section-empty"><p>{t('timer.pickOne')}</p></div>
+        )}
+      </main>
+  );
+
+  if (layout === 'list') {
+    return (
+      <section className="sv timer-view timer-list-panel" data-testid="timer-view">
+        <SideHead title={t('timer.title')}>{headActions}</SideHead>
+        {listBody}
+      </section>
+    );
+  }
+  if (layout === 'detail') return detailPanel;
+
+  return (
+    <SectionPage
+      railLayout={rail}
+      listLabel={t('timer.title')}
+      className="timer-section"
+      list={(
+        <div className="timer-view timer-list-panel" data-testid="timer-view">
+          <SectionListHead title={t('timer.title')} actions={headActions} />
+          {listBody}
+        </div>
       )}
+    >
+      {detailPanel}
+    </SectionPage>
+  );
+}
+
+/** The Automations sidebar (mockup): each bot's automations under the bot,
+ *  then the conversations' under each conversation. */
+function OwnerGroups({ schedules, sessions, render }: {
+  schedules: Schedule[];
+  sessions: Session[];
+  render: (group: Schedule[]) => React.ReactNode;
+}) {
+  const t = useT();
+  const bots = useBots() ?? [];
+  const byBot = bots
+    .map(bot => ({ bot, items: schedules.filter(schedule => !!bot.sessionId && schedule.control_session_id === bot.sessionId) }))
+    .filter(group => group.items.length > 0);
+  const botSessions = new Set(byBot.map(group => group.bot.sessionId));
+  const conversations = new Map<string, Schedule[]>();
+  for (const schedule of schedules) {
+    if (botSessions.has(schedule.control_session_id)) continue;
+    conversations.set(schedule.control_session_id, [...(conversations.get(schedule.control_session_id) ?? []), schedule]);
+  }
+  return (
+    <div className="timer-groups" data-testid="timer-groups">
+      {byBot.map(({ bot, items }) => (
+        <div key={bot.id} className="timer-group" data-testid={`timer-group-bot-${bot.id}`}>
+          <div className="grp owner">
+            <BotAvatar bot={bot} size={16} />
+            <span className="grp-name">{bot.name}</span>
+            <span className="n">{items.length}</span>
+          </div>
+          {render(items)}
+        </div>
+      ))}
+      {conversations.size > 0 && byBot.length > 0 && (
+        <div className="grp" data-testid="timer-group-conversations">{t('automation.group.conversations')}</div>
+      )}
+      {[...conversations.entries()].map(([sessionId, items]) => {
+        const session = sessions.find(candidate => candidate.id === sessionId);
+        const first = items[0]!;
+        return (
+          <div key={sessionId} className="timer-group" data-testid={`timer-group-chat-${sessionId}`}>
+            <div className="grp owner">
+              <AgentLogo proxy={(session?.proxy_plugin_id ?? session?.executor ?? null) as ProductExecutor | null}
+                         fallback={first.agent_name ?? session?.agent_name ?? ''} size={16} />
+              <span className="grp-name">{first.control_session_title ?? session?.name ?? t('timer.conversation.unknown')}</span>
+              {first.workspace_name && <span className="n">{first.workspace_name}</span>}
+            </div>
+            {render(items)}
+          </div>
+        );
+      })}
     </div>
   );
 }
 
-/** Four quiet columns (2026-09-15 owner): name + a humanized frequency line,
- *  status, next run, actions. The raw cron expression and the owning
- *  conversation live in the detail, not the list. Stable widths; narrow
- *  windows scroll horizontally instead of overlapping text. */
-function ScheduleTable({
+/** The sidebar's rows (mockup): the name with a quiet status dot, then the
+ *  schedule in words and the next run ("Weekdays 09:00 · next Mon 09:00",
+ *  "Sundays 20:00 · Paused"). Run now, Pause / Resume and Archive are in
+ *  the row's right-click menu and the automation's tab. */
+function AutomationRows({
   schedules,
+  selectedId,
   onOpen,
   onChanged,
 }: {
   schedules: Schedule[];
+  selectedId: string | null;
   onOpen: (scheduleId: string) => void;
   onChanged: () => void;
 }) {
-  const t = useT();
   return (
-    <div className="timer-table-wrap" data-testid="timer-list">
-      <table className="timer-table">
-        <colgroup>
-          <col className="timer-col-name" />
-          <col className="timer-col-status" />
-          <col className="timer-col-next" />
-          <col className="timer-col-actions" />
-        </colgroup>
-        <thead>
-          <tr>
-            <th scope="col">{t('timer.col.name')}</th>
-            <th scope="col">{t('timer.col.status')}</th>
-            <th scope="col">{t('timer.col.nextRun')}</th>
-            <th scope="col" aria-label={t('timer.col.actions')} />
-          </tr>
-        </thead>
-        <tbody>
-          {schedules.map(schedule => (
-            <ScheduleRow
-              key={schedule.id}
-              schedule={schedule}
-              onOpen={onOpen}
-              onChanged={onChanged}
-            />
-          ))}
-        </tbody>
-      </table>
+    <div className="timer-list" data-testid="timer-list">
+      {schedules.map(schedule => (
+        <AutomationRow key={schedule.id} schedule={schedule} selected={selectedId === schedule.id}
+                       onOpen={onOpen} onChanged={onChanged} />
+      ))}
     </div>
   );
 }
 
-function ScheduleRow({
-  schedule,
-  onOpen,
-  onChanged,
-}: {
+function AutomationRow({ schedule, selected, onOpen, onChanged }: {
   schedule: Schedule;
-  onOpen: (id: string) => void;
+  selected: boolean;
+  onOpen: (scheduleId: string) => void;
   onChanged: () => void;
 }) {
   const t = useT();
+  const openMenu = useContextMenu();
+  const actions = useScheduleRowActions(schedule, onChanged);
+  const live = schedule.status === 'active';
   const reasonKey = scheduleStatusReasonLabelKey(schedule.status_reason);
+  const statusLabel = t(scheduleStatusLabelKey(schedule.status));
+  const when = frequencySummary(schedule.trigger, t, { compact: true });
+  const next = live
+    ? t('schedule.words.next').replace('{time}', nextRunWords(schedule.next_run_at, t))
+    : statusLabel;
   return (
-    <tr
-      className="timer-row"
+    <div
+      className={`arow timer-row${live ? '' : ' paused'}${selected ? ' on' : ''}`}
       data-testid={`timer-row-${schedule.id}`}
+      role="button"
       tabIndex={0}
+      aria-current={selected ? 'true' : undefined}
       onClick={() => onOpen(schedule.id)}
       onKeyDown={event => {
         if (event.target !== event.currentTarget) return;
@@ -322,26 +349,113 @@ function ScheduleRow({
           onOpen(schedule.id);
         }
       }}
+      onContextMenu={event => openMenu(event, () => [
+        { id: 'open', label: t('timer.action.open'), icon: CalendarClock, onSelect: () => onOpen(schedule.id) },
+        { kind: 'separator', id: 'sep-1' },
+        { id: 'run', label: t('timer.action.runNow'), icon: Play, disabled: actions.busy, onSelect: actions.runNow },
+        live
+          ? { id: 'pause', label: t('timer.action.pause'), icon: Pause, disabled: actions.busy, onSelect: actions.pause }
+          : { id: 'resume', label: t('timer.action.resume'), icon: Play, disabled: actions.busy, onSelect: actions.resume },
+        { kind: 'separator', id: 'sep-2' },
+        { id: 'archive', label: t('timer.action.archive'), icon: Archive, danger: true, disabled: actions.busy, onSelect: actions.archive },
+      ])}
     >
-      <td className="timer-cell-name">
-        <span className="timer-name">{schedule.name}</span>
-        <span className="timer-trigger">{frequencySummary(schedule.trigger, t)}</span>
-      </td>
-      <td className="timer-cell-status">
-        <span className={`timer-status is-${schedule.status}`}>
-          {t(scheduleStatusLabelKey(schedule.status))}
-        </span>
-        {reasonKey && (
-          <span className="timer-status-reason" title={t(reasonKey)}>{t(reasonKey)}</span>
-        )}
-      </td>
-      <td className="timer-cell-next" title={schedule.next_run_at ?? undefined}>
-        {formatNextRun(schedule.next_run_at, t)}
-      </td>
-      <td className="timer-cell-actions">
-        <ScheduleRowActions schedule={schedule} onChanged={onChanged} />
-      </td>
-    </tr>
+      <div className="arow-main">
+        <div className="l1">
+          <b className="timer-name">{schedule.name}</b>
+          <span className={`st nolabel ${live ? 'done' : 'paused'}`} data-testid={`timer-status-${schedule.id}`}
+                role="img" aria-label={statusLabel} title={reasonKey ? t(reasonKey) : statusLabel} />
+        </div>
+        <div className="l2" title={schedule.next_run_at ?? undefined}>{when} · {next}</div>
+      </div>
+    </div>
+  );
+}
+
+/** Run now / pause / resume / archive (archive after a confirmation), each
+ *  a pending schedule.* operation deduped on the entity key. */
+function useScheduleRowActions(schedule: Schedule, onChanged: () => void) {
+  const t = useT();
+  const dispatch = useOperationDispatch();
+  const busy = usePendingOperations(scheduleEntityKey(schedule.id)).length > 0;
+  const [runId, setRunId] = useState<string | undefined>();
+  const run = useOperationRun(runId);
+  useEffect(() => {
+    if (run?.phase !== 'confirmed' && run?.phase !== 'failed' && run?.phase !== 'timed-out') return;
+    setRunId(undefined);
+    onChanged();
+  }, [onChanged, run?.phase]);
+  return {
+    busy,
+    runNow: () => setRunId(dispatch('schedule.runNow', { scheduleId: schedule.id }).id),
+    pause: () => setRunId(dispatch('schedule.pause', { scheduleId: schedule.id, expectedRevision: schedule.revision }).id),
+    resume: () => setRunId(dispatch('schedule.resume', { scheduleId: schedule.id, expectedRevision: schedule.revision }).id),
+    archive: () => {
+      void confirm({
+        title: t('timer.archive.title'),
+        message: t('timer.archive.message').replace('{name}', schedule.name),
+        confirmLabel: t('timer.archive.confirm'),
+        danger: true,
+      }).then(accepted => {
+        if (!accepted) return;
+        setRunId(dispatch('schedule.archive', { scheduleId: schedule.id, expectedRevision: schedule.revision }).id);
+      });
+    },
+  };
+}
+
+/** Panel 1 rows: the schedule's name, how often it runs and when next, its
+ *  status, and pause/run/archive on hover (like conversation rows). */
+function ScheduleList({
+  schedules,
+  selectedId,
+  onOpen,
+  onChanged,
+}: {
+  schedules: Schedule[];
+  selectedId: string | null;
+  onOpen: (scheduleId: string) => void;
+  onChanged: () => void;
+}) {
+  const t = useT();
+  return (
+    <div className="timer-list" data-testid="timer-list">
+      {schedules.map(schedule => {
+        const reasonKey = scheduleStatusReasonLabelKey(schedule.status_reason);
+        return (
+          <div
+            key={schedule.id}
+            className={`rail-item timer-row${selectedId === schedule.id ? ' active' : ''}`}
+            data-testid={`timer-row-${schedule.id}`}
+            role="button"
+            tabIndex={0}
+            aria-current={selectedId === schedule.id ? 'true' : undefined}
+            onClick={() => onOpen(schedule.id)}
+            onKeyDown={event => {
+              if (event.target !== event.currentTarget) return;
+              if (event.key === 'Enter' || event.key === ' ') {
+                event.preventDefault();
+                onOpen(schedule.id);
+              }
+            }}
+          >
+            <div className="ri-body">
+              <div className="ri-row1"><span className="ri-title timer-name">{schedule.name}</span></div>
+              <div className="timer-row-sub">
+                <span className="timer-trigger">{frequencySummary(schedule.trigger, t)}</span>
+                <span className="timer-next" title={schedule.next_run_at ?? undefined}>
+                  {formatNextRun(schedule.next_run_at, t)}
+                </span>
+              </div>
+            </div>
+            <span className={`timer-status is-${schedule.status}`} title={reasonKey ? t(reasonKey) : undefined}>
+              {t(scheduleStatusLabelKey(schedule.status))}
+            </span>
+            <ScheduleRowActions schedule={schedule} onChanged={onChanged} />
+          </div>
+        );
+      })}
+    </div>
   );
 }
 
@@ -356,19 +470,9 @@ function ScheduleRowActions({
   onChanged: () => void;
 }) {
   const t = useT();
-  const dispatch = useOperationDispatch();
-  const pending = usePendingOperations(scheduleEntityKey(schedule.id));
-  const busy = pending.length > 0;
+  const { busy, runNow, pause, resume, archive } = useScheduleRowActions(schedule, onChanged);
   const archived = schedule.status === 'archived';
   const completed = schedule.status === 'completed';
-  const [runId, setRunId] = useState<string | undefined>();
-  const run = useOperationRun(runId);
-
-  useEffect(() => {
-    if (run?.phase !== 'confirmed' && run?.phase !== 'failed' && run?.phase !== 'timed-out') return;
-    setRunId(undefined);
-    onChanged();
-  }, [onChanged, run?.phase]);
 
   return (
     <span className="ri-acts timer-actions" onClick={event => event.stopPropagation()}>
@@ -381,12 +485,9 @@ function ScheduleRowActions({
             aria-label={t('timer.action.resume')}
             title={t('timer.action.resume')}
             disabled={busy}
-            onClick={() => setRunId(dispatch('schedule.resume', {
-              scheduleId: schedule.id,
-              expectedRevision: schedule.revision,
-            }).id)}
+            onClick={resume}
           >
-            <Icon d={I.play} />
+            <Play size={ICON_SIZE_SMALL} aria-hidden />
           </button>
         ) : (
           <button
@@ -396,12 +497,9 @@ function ScheduleRowActions({
             aria-label={t('timer.action.pause')}
             title={t('timer.action.pause')}
             disabled={busy}
-            onClick={() => setRunId(dispatch('schedule.pause', {
-              scheduleId: schedule.id,
-              expectedRevision: schedule.revision,
-            }).id)}
+            onClick={pause}
           >
-            <Icon d={I.pause} />
+            <Pause size={ICON_SIZE_SMALL} aria-hidden />
           </button>
         )
       )}
@@ -413,9 +511,9 @@ function ScheduleRowActions({
           aria-label={t('timer.action.runNow')}
           title={t('timer.action.runNow')}
           disabled={busy}
-          onClick={() => setRunId(dispatch('schedule.runNow', { scheduleId: schedule.id }).id)}
+          onClick={runNow}
         >
-          <Icon d={I.play} size={14} />
+          <CirclePlay size={ICON_SIZE_SMALL} aria-hidden />
         </button>
       )}
       {!archived && (
@@ -426,22 +524,9 @@ function ScheduleRowActions({
           aria-label={t('timer.action.archive')}
           title={t('timer.action.archive')}
           disabled={busy}
-          onClick={() => {
-            void confirm({
-              title: t('timer.archive.title'),
-              message: t('timer.archive.message').replace('{name}', schedule.name),
-              confirmLabel: t('timer.archive.confirm'),
-              danger: true,
-            }).then(accepted => {
-              if (!accepted) return;
-              setRunId(dispatch('schedule.archive', {
-                scheduleId: schedule.id,
-                expectedRevision: schedule.revision,
-              }).id);
-            });
-          }}
+          onClick={archive}
         >
-          <Icon d={I.archive} />
+          <Archive size={ICON_SIZE_SMALL} aria-hidden />
         </button>
       )}
     </span>

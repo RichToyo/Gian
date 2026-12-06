@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
-import { CopyButton } from '@gian/chat-ui';
+import { ArrowUpRight, ChevronLeft, Info, RefreshCw, X } from 'lucide-react';
+import { CopyButton, ICON_SIZE_SMALL } from '@gian/chat-ui';
 import type {
   AgentProxyDefaults,
   ConfigOption,
@@ -56,30 +57,13 @@ function capabilityNoticeFromError(error: unknown): CapabilityNotice {
   return { kind: 'generic' };
 }
 
-/** Lucide refresh-cw. The loading state reuses the shared spinner keyframes. */
-function RetryIcon({ spinning }: { spinning: boolean }) {
-  return (
-    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor"
-         strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"
-         style={spinning ? { animation: 'spinner-rot 0.8s linear infinite' } : undefined}>
-      <path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8" />
-      <path d="M21 3v5h-5" />
-      <path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16" />
-      <path d="M8 16H3v5" />
-    </svg>
-  );
-}
-
 /** Section-heading ⓘ with a CSS hover/focus tooltip (the shared .help-hint
  *  pattern from gian-v2.css — no positioning JS). */
 function HelpHint({ text }: { text: string }) {
   return (
     <span className="help-hint" tabIndex={0}>
       <span className="help-hint-trigger" aria-label={text}>
-        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor"
-             strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-          <circle cx="12" cy="12" r="9" /><path d="M12 11v5" /><path d="M12 8h.01" />
-        </svg>
+        <Info size={ICON_SIZE_SMALL} aria-hidden />
       </span>
       <span className="help-hint-pop" role="tooltip">{text}</span>
     </span>
@@ -304,10 +288,7 @@ export function AgentDetailPanel({
         {showBack && (
           <button type="button" className="btn icon ghost" aria-label={t('agents.detail.back')}
                   onClick={onClose}>
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor"
-                 strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-              <path d="m15 18-6-6 6-6" />
-            </svg>
+            <ChevronLeft aria-hidden />
           </button>
         )}
         <AgentLogo proxy={pluginId} logo={display.logo ?? undefined} fallback={display.name} size={28} />
@@ -331,18 +312,12 @@ export function AgentDetailPanel({
                   title={t('agents.detail.viewInCatalog')}
                   aria-label={t('agents.detail.viewInCatalog')}
                   onClick={onOpenProxy}>
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor"
-                 strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-              <path d="M7 17 17 7" /><path d="M9 7h8v8" />
-            </svg>
+            <ArrowUpRight aria-hidden />
           </button>
         )}
         <button type="button" className="btn icon ghost" aria-label={t('agents.detail.close')}
                 onClick={onClose}>
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor"
-               strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-            <path d="M18 6 6 18" /><path d="m6 6 12 12" />
-          </svg>
+          <X aria-hidden />
         </button>
       </div>
       <div className="p2-body">
@@ -435,7 +410,8 @@ export function AgentDetailPanel({
                       aria-busy={capabilitiesLoading}
                       disabled={busy || capabilitiesLoading}
                       onClick={retryDefaults}>
-                <RetryIcon spinning={capabilitiesLoading} />
+                <RefreshCw aria-hidden
+                           style={capabilitiesLoading ? { animation: 'spinner-rot 0.8s linear infinite' } : undefined} />
               </button>
             )}
           </span>

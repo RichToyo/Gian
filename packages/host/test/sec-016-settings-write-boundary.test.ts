@@ -86,7 +86,7 @@ test('SEC-016 · malformed, non-object, wrong-type, and out-of-range bodies retu
       { font_scale_chat: 'xxl' },
       { chat_font_size: 11 },
       { chat_font_size: 21 },
-      { chat_font_size: 13.5 },
+      { chat_font_size: 13.25 },
       { chat_font_family: 'papyrus' },
       { shortcuts: [] },
       { shortcuts: { bogusAction: 'mod+k' } },

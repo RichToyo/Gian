@@ -54,7 +54,21 @@ function trimMessage(error: unknown): string {
 export interface DispatcherOptions {
   now?: () => { ms: number; iso: string };
   maxConcurrentRuns?: number;
+  /** Control conversations that must never split into a hidden Fork: a
+   *  bot's one conversation (docs/bots-design.md). While such a
+   *  conversation is busy its Runs stay `scheduled` and start as a new Turn
+   *  of the conversation once it is idle. */
+  waitWhileBusy?: (controlSessionId: string) => boolean;
+  /** Among those, conversations whose Runs wait even while idle (a paused
+   *  bot). */
+  holdRuns?: (controlSessionId: string) => boolean;
+  /** A Run started a Turn in its control conversation (not a Fork). */
+  onBoundRunStarted?: (controlSessionId: string, schedule: { id: string; name: string }, runId: string) => void;
 }
+
+/** Extra queued Runs looked at per pass, so Runs waiting for a busy bot do
+ *  not take the slots of Runs that can start now. */
+const WAITING_LOOKAHEAD = 50;
 
 export class ScheduleRunDispatcher {
   constructor(
@@ -75,18 +89,35 @@ export class ScheduleRunDispatcher {
 
   /** FIFO across Schedules, bounded by the global capacity. */
   async dispatchReadyRuns(): Promise<void> {
-    const capacity = (this.options.maxConcurrentRuns ?? MAX_CONCURRENT_SCHEDULE_RUNS)
+    let capacity = (this.options.maxConcurrentRuns ?? MAX_CONCURRENT_SCHEDULE_RUNS)
       - this.service.countRunsByStatuses(['starting', 'running', 'waiting_interaction']);
     if (capacity <= 0) return;
-    const ready = this.service.oldestScheduledRuns(capacity);
+    const ready = this.service.oldestScheduledRuns(
+      this.options.waitWhileBusy ? capacity + WAITING_LOOKAHEAD : capacity,
+    );
     for (const run of ready) {
+      if (capacity <= 0) break;
+      if (this.waitsForBusyControl(run)) continue;
       await this.dispatchRun(run);
+      capacity -= 1;
     }
+  }
+
+  /** True while the Run's control conversation is a busy bot conversation:
+   *  the Run waits in that conversation's queue instead of forking. */
+  private waitsForBusyControl(run: ScheduleRunRow): boolean {
+    if (!this.options.waitWhileBusy) return false;
+    const schedule = this.service.repository.scheduleRow(run.schedule_id);
+    if (!schedule || schedule.status === 'archived') return false;
+    return this.options.waitWhileBusy(schedule.control_session_id)
+      && (this.options.holdRuns?.(schedule.control_session_id) === true
+        || this.sessions.isBusyForScheduledTurn(schedule.control_session_id));
   }
 
   async dispatchRun(run: ScheduleRunRow): Promise<void> {
     const now = this.now();
     const repo = this.service.repository;
+    if (this.waitsForBusyControl(run)) return;
     const schedule = repo.scheduleRow(run.schedule_id);
     if (!schedule) {
       repo.settleRun(run.id, 'failed', { errorCode: 'SCHEDULE_NOT_FOUND', errorMessage: 'schedule disappeared' }, now.iso);
@@ -144,11 +175,30 @@ export class ScheduleRunDispatcher {
       return;
     }
 
+    if (this.options.waitWhileBusy?.(current.control_session_id)
+      && this.options.holdRuns?.(current.control_session_id)) {
+      this.waitForIdleControl(run.id, current.id);
+      return;
+    }
     if (this.sessions.isBusyForScheduledTurn(current.control_session_id)) {
+      if (this.options.waitWhileBusy?.(current.control_session_id)) {
+        this.waitForIdleControl(run.id, current.id);
+        return;
+      }
       await this.dispatchAsFork(run, current);
       return;
     }
     await this.dispatchAsBoundSession(run, current);
+  }
+
+  /** Back to `scheduled`: nothing crossed the Provider boundary, and the
+   *  next pulse after the conversation turns idle starts the Run there. */
+  private waitForIdleControl(runId: string, scheduleId: string): void {
+    const now = this.now();
+    if (this.service.repository.releaseRunClaim(runId, now.iso)) {
+      markScheduleLog(`run ${runId} waits for its busy bot conversation`);
+      this.service.broadcastRunUpdated(scheduleId, runId);
+    }
   }
 
   private lifecycleErrorCode(error: unknown): string {
@@ -280,6 +330,13 @@ export class ScheduleRunDispatcher {
       }
       repo.markRunDispatched(run.id, receipt.turnId, receipt.configSnapshot, now.iso);
       this.service.broadcastRunUpdated(schedule.id, run.id);
+      if (targetSessionId === schedule.control_session_id) {
+        try {
+          this.options.onBoundRunStarted?.(schedule.control_session_id, { id: schedule.id, name: schedule.name }, run.id);
+        } catch (error) {
+          markScheduleWarn(`run ${run.id} start hook failed`, error);
+        }
+      }
       markScheduleLog(`run ${run.id} accepted turn ${receipt.turnId} in ${targetSessionId}`);
     } catch (error) {
       markScheduleWarn(`run ${run.id} prompt send failed`, error);
@@ -305,6 +362,10 @@ export class ScheduleRunDispatcher {
     if (!current || current.status !== 'starting') return; // already settled
 
     if (isBusySendFailure(error) && current.execution_mode === 'bound_session') {
+      if (this.options.waitWhileBusy?.(schedule.control_session_id)) {
+        this.waitForIdleControl(run.id, schedule.id);
+        return;
+      }
       await this.dispatchAsFork(run, schedule, true);
       return;
     }

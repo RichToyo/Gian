@@ -1,4 +1,19 @@
 import { Fragment, useEffect, useRef, useState } from 'react';
+import {
+  Check,
+  ChevronDown,
+  ChevronRight,
+  Copy,
+  FolderInput,
+  GitBranch,
+  GitFork,
+  Globe,
+  Mail,
+  Pencil,
+  RefreshCw,
+  type LucideIcon,
+} from 'lucide-react';
+import { ICON_SIZE_SMALL } from '@gian/chat-ui';
 import type { Executor } from '@gian/shared';
 import { useT } from '../i18n/index.js';
 
@@ -65,77 +80,9 @@ interface Props {
   branchMenu?: BranchMenuActions | null;
 }
 
-function CaretDown({ size = 11 }: { size?: number }) {
-  return (
-    <svg viewBox="0 0 24 24" width={size} height={size} fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round">
-      <path d="M6 9l6 6 6-6" />
-    </svg>
-  );
-}
-
-/** `branch` is the historical model name for the selected worktree. */
-function WorktreeIcon({ size = 14 }: { size?: number }) {
-  return (
-    <svg data-icon="git-branch" viewBox="0 0 24 24" width={size} height={size} fill="none" stroke="currentColor" strokeWidth={1.8} strokeLinecap="round" strokeLinejoin="round" aria-hidden>
-      <line x1="6" x2="6" y1="3" y2="15" />
-      <circle cx="18" cy="6" r="3" />
-      <circle cx="6" cy="18" r="3" />
-      <path d="M18 9a9 9 0 0 1-9 9" />
-    </svg>
-  );
-}
-
-function ChevronRight({ size = 12 }: { size?: number }) {
-  return (
-    <svg data-icon="chevron-right" viewBox="0 0 24 24" width={size} height={size} fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" aria-hidden>
-      <path d="m9 18 6-6-6-6" />
-    </svg>
-  );
-}
-
-/** lucide "globe" — the environment segment of a Remote Control session. */
-function GlobeIcon({ size = 13 }: { size?: number }) {
-  return (
-    <svg data-icon="globe" viewBox="0 0 24 24" width={size} height={size} fill="none" stroke="currentColor" strokeWidth={1.8} strokeLinecap="round" strokeLinejoin="round" aria-hidden>
-      <circle cx="12" cy="12" r="10" />
-      <path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20" />
-      <path d="M2 12h20" />
-    </svg>
-  );
-}
-
-function CheckIcon({ size = 10 }: { size?: number }) {  return (
-    <svg viewBox="0 0 24 24" width={size} height={size} fill="none" stroke="currentColor" strokeWidth={2.4} strokeLinecap="round" strokeLinejoin="round">
-      <path d="M5 12l5 5L20 7" />
-    </svg>
-  );
-}
-
-function MenuIcon({ d, size = 13 }: { d: string; size?: number }) {
-  return (
-    <svg viewBox="0 0 24 24" width={size} height={size} fill="none" stroke="currentColor" strokeWidth={1.6} strokeLinecap="round" strokeLinejoin="round">
-      <path d={d} />
-    </svg>
-  );
-}
-
-const ICON = {
-  edit: 'M4 20h4l10-10-4-4L4 16z M14 6l4 4',
-  copy: 'M9 9h10v10H9z M5 15V5h10',
-  refresh: 'M3 12a9 9 0 0 1 15.5-6.3L21 8 M21 3v5h-5 M21 12a9 9 0 0 1-15.5 6.3L3 16 M3 21v-5h5',
-  folder: 'M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z',
-  task: 'M4 6h6l2 2h8v10H4z M8 12h8 M8 15h5',
-  trash: 'M4 7h16 M9 7V4h6v3 M6 7l1 13h10l1-13',
-  // branch — protocol Fork (lucide git-fork; visually distinct from the
-  // breadcrumb's git-branch WorktreeIcon)
-  branch: 'M15 18a3 3 0 1 1-6 0 3 3 0 0 1 6 0z M9 6a3 3 0 1 1-6 0 3 3 0 0 1 6 0z M21 6a3 3 0 1 1-6 0 3 3 0 0 1 6 0z M18 9v2c0 .6-.4 1-1 1H7c-.6 0-1-.4-1-1V9 M12 12v3',
-  // envelope — "mark as unread", same idiom as an unread email
-  mail: 'M3 5h18v14H3z M3 7l9 6 9-6',
-};
-
 interface MenuItemDesc {
   key: string;
-  icon: string;
+  icon: LucideIcon;
   label: string;
   onClick: () => void;
   /** Render a divider above this item (group separator). */
@@ -171,17 +118,18 @@ interface MenuItemDesc {
  */
 function buildMenuItems(m: SessionMenuActions, t: (k: string) => string): MenuItemDesc[] {
   const items: MenuItemDesc[] = [
-    { key: 'rename', icon: ICON.edit, label: t('path.menu.rename'), onClick: m.onRename, hint: 'F2' },
+    { key: 'rename', icon: Pencil, label: t('path.menu.rename'), onClick: m.onRename, hint: 'F2' },
   ];
   const copy = () => {
-    if (m.onCopyName) items.push({ key: 'copy', icon: ICON.copy, label: t('path.menu.copyName'), onClick: m.onCopyName });
+    if (m.onCopyName) items.push({ key: 'copy', icon: Copy, label: t('path.menu.copyName'), onClick: m.onCopyName });
   };
   // Protocol head Fork (§10.6/§15): always on the menu, greyed with the
   // gating reason in the tooltip when either layer disallows it.
   const fork = () => {
     if (m.forkHead) items.push({
       key: 'fork',
-      icon: ICON.branch,
+      // Protocol Fork: git-fork, distinct from the breadcrumb's git-branch.
+      icon: GitFork,
       label: t('fork.title'),
       onClick: m.forkHead.onFork,
       disabled: m.forkHead.disabled,
@@ -192,8 +140,8 @@ function buildMenuItems(m: SessionMenuActions, t: (k: string) => string): MenuIt
   if (m.kind === 'subtask') {
     copy();
     fork();
-    if (m.onMarkUnread) items.push({ key: 'unread', icon: ICON.mail, label: t('path.menu.markUnread'), onClick: m.onMarkUnread, ruleBefore: true });
-    if (m.onForceRecover) items.push({ key: 'recover', icon: ICON.refresh, label: t(m.recovering ? 'path.menu.recovering' : 'path.menu.forceRecover'), onClick: m.onForceRecover, danger: true, disabled: m.recovering, ruleBefore: true });
+    if (m.onMarkUnread) items.push({ key: 'unread', icon: Mail, label: t('path.menu.markUnread'), onClick: m.onMarkUnread, ruleBefore: true });
+    if (m.onForceRecover) items.push({ key: 'recover', icon: RefreshCw, label: t(m.recovering ? 'path.menu.recovering' : 'path.menu.forceRecover'), onClick: m.onForceRecover, danger: true, disabled: m.recovering, ruleBefore: true });
     return items;
   }
 
@@ -201,13 +149,13 @@ function buildMenuItems(m: SessionMenuActions, t: (k: string) => string): MenuIt
   copy();
   if (m.onAssignTask) items.push({
     key: 'assign-task',
-    icon: ICON.task,
+    icon: FolderInput,
     label: t('path.menu.assignTask'),
     onClick: m.onAssignTask,
   });
   fork();
-  if (m.onMarkUnread) items.push({ key: 'unread', icon: ICON.mail, label: t('path.menu.markUnread'), onClick: m.onMarkUnread });
-  if (m.onForceRecover) items.push({ key: 'recover', icon: ICON.refresh, label: t(m.recovering ? 'path.menu.recovering' : 'path.menu.forceRecover'), onClick: m.onForceRecover, danger: true, disabled: m.recovering, ruleBefore: true });
+  if (m.onMarkUnread) items.push({ key: 'unread', icon: Mail, label: t('path.menu.markUnread'), onClick: m.onMarkUnread });
+  if (m.onForceRecover) items.push({ key: 'recover', icon: RefreshCw, label: t(m.recovering ? 'path.menu.recovering' : 'path.menu.forceRecover'), onClick: m.onForceRecover, danger: true, disabled: m.recovering, ruleBefore: true });
   return items;
 }
 
@@ -286,7 +234,7 @@ export function PathBreadcrumb({ segments, onRenameSubmit, onRenameCancel, sessi
             {seg.editing ? (
               <span className="path-editing">
                 {seg.kind === 'branch' && (
-                  <span className="path-seg-icon"><WorktreeIcon /></span>
+                  <span className="path-seg-icon"><GitBranch data-icon="git-branch" size={ICON_SIZE_SMALL} aria-hidden /></span>
                 )}
                 <input
                   className="path-rename-input"
@@ -314,21 +262,21 @@ export function PathBreadcrumb({ segments, onRenameSubmit, onRenameCancel, sessi
                   onClick={e => { e.stopPropagation(); handleSegClick(i, seg); }}
                 >
                   {seg.kind === 'branch' && (
-                    <span className="path-seg-icon"><WorktreeIcon /></span>
+                    <span className="path-seg-icon"><GitBranch data-icon="git-branch" size={ICON_SIZE_SMALL} aria-hidden /></span>
                   )}
                   {seg.kind === 'environment' && seg.remote && (
-                    <span className="path-seg-icon" data-testid="path-seg-remote"><GlobeIcon /></span>
+                    <span className="path-seg-icon" data-testid="path-seg-remote"><Globe data-icon="globe" size={ICON_SIZE_SMALL} aria-hidden /></span>
                   )}
                   <span className="path-seg-label">{seg.label}</span>
                   {(seg.menuAnchor || (seg.kind === 'branch' && branchMenu)) && (
                     <span className="path-seg-affordance caret" aria-hidden>
-                      <CaretDown size={11} />
+                      <ChevronDown size={ICON_SIZE_SMALL} />
                     </span>
                   )}
                 </button>
                 {isCopied && (
                   <span className="path-copied" role="status">
-                    <CheckIcon size={10} />
+                    <Check size={ICON_SIZE_SMALL} aria-hidden />
                     {t('common.copied')}
                   </span>
                 )}
@@ -344,7 +292,7 @@ export function PathBreadcrumb({ segments, onRenameSubmit, onRenameCancel, sessi
                           data-testid={`menu-${it.key}`}
                           onClick={() => { setMenuOpen(false); it.onClick(); }}
                         >
-                          <MenuIcon d={it.icon} /> {it.label}
+                          <it.icon size={ICON_SIZE_SMALL} aria-hidden /> {it.label}
                           {it.hint && <span className="sub">{it.hint}</span>}
                         </button>
                       </Fragment>
@@ -363,7 +311,7 @@ export function PathBreadcrumb({ segments, onRenameSubmit, onRenameCancel, sessi
                         {/* The check slot is always rendered so every label
                             starts at the same x, active row or not. Same
                             footprint as the session menu's leading icon. */}
-                        <span className="item-check">{it.active && <CheckIcon size={13} />}</span>
+                        <span className="item-check">{it.active && <Check size={ICON_SIZE_SMALL} aria-hidden />}</span>
                         <span className="item-label">{it.label}</span>
                         {/* Right-side detail uses the same `.sub` style as the
                             session menu's hint so both dropdowns read alike. */}
@@ -394,7 +342,7 @@ function SegmentFragment({
   if (!showSep) return <>{children}</>;
   return (
     <>
-      <span className="path-sep"><ChevronRight /></span>
+      <span className="path-sep"><ChevronRight data-icon="chevron-right" size={ICON_SIZE_SMALL} aria-hidden /></span>
       {children}
     </>
   );

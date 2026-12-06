@@ -55,6 +55,7 @@ import {
 } from './projections.js';
 import { createAndBindWorktree } from './worktree.js';
 import type { BrowserToolClient } from './browser-broker.js';
+import type { PaEngine } from '../pa/engine.js';
 
 interface TurnRow {
   id: string;
@@ -80,6 +81,23 @@ interface ServiceDependencies {
 }
 
 type AnyData = GianToolMethodData[GianToolMethod];
+interface CallContext {
+  actor?: GianToolActor;
+  paUserMessage?: boolean;
+  paEvent?: boolean;
+  paEventId?: string;
+  /** Every bot event one delivery carries (a batch); bound to the delivery
+   *  in the same transaction that creates it. */
+  paEventIds?: readonly string[];
+  /** Only the PA engine sets this after selecting an exact model-scoped
+   * catalog. Not part of the wire input, never provided by MCP callers. */
+  paRouteValidated?: boolean;
+  paAssignment?: { title: string; reason: string; modelId: string | null; effort: string | null; jobId?: string | null;
+    stepIndex?: number | null };
+  /** Set by the access controller when a bot answers its own Worker's
+   *  request: the answer is recorded in the bot's conversation. */
+  paBotResponse?: boolean;
+}
 
 const TERMINAL_STATES = new Set(['completed', 'error', 'stopped']);
 
@@ -171,6 +189,8 @@ function validateInteractionAnswers(
 }
 
 export class GianToolService {
+  private pa?: PaEngine;
+  setPaEngine(engine: PaEngine): void { this.pa = engine; }
   private ledger: GianToolLedger;
   private inFlight = new Map<string, {
     method: GianToolMethod;
@@ -192,7 +212,7 @@ export class GianToolService {
     return this.ledger.requestByIdempotency(callerId, idempotencyKey);
   }
 
-  async call(raw: unknown, context?: { actor: GianToolActor }): Promise<GianToolResult<AnyData>> {
+  async call(raw: unknown, context?: CallContext): Promise<GianToolResult<AnyData>> {
     let call: GianToolCall;
     try {
       call = validateGianToolCall(raw);
@@ -256,7 +276,7 @@ export class GianToolService {
 
   private async executeRead(
     call: GianToolCall,
-    context?: { actor: GianToolActor },
+    context?: CallContext,
   ): Promise<GianToolResult<AnyData>> {
     try {
       return { ok: true, request_id: call.request_id, data: await this.dispatch(call, undefined, context) };
@@ -267,7 +287,7 @@ export class GianToolService {
 
   private async executeMutation(
     call: GianToolCall,
-    context?: { actor: GianToolActor },
+    context?: CallContext,
   ): Promise<GianToolResult<AnyData>> {
     let request: ToolRequestRow;
     try {
@@ -295,7 +315,7 @@ export class GianToolService {
   private async dispatch(
     call: GianToolCall,
     request?: ToolRequestRow,
-    context?: { actor: GianToolActor },
+    context?: CallContext,
   ): Promise<AnyData> {
     const params = call.params as never;
     switch (call.method) {
@@ -307,12 +327,25 @@ export class GianToolService {
       case 'session.list': return this.sessionList(params);
       case 'session.get': return this.sessionGet(params);
       case 'session.read': return this.sessionRead(params);
-      case 'session.create': return this.sessionCreate(params, request!, context?.actor);
+      case 'session.create': return this.sessionCreate(params, request!, context?.actor, context?.paRouteValidated);
       case 'session.update': return this.sessionUpdate(params);
       case 'session.assign_task': return this.sessionAssignTask(params);
       case 'session.set_subtask_state': return this.sessionSetSubtaskState(params);
       case 'session.archive': return this.sessionArchive(params);
-      case 'session.send': return this.sessionSend(params, request!);
+      case 'session.send': return this.sessionSend(params, request!, context);
+      case 'pa.routes':
+      case 'pa.status':
+      case 'pa.progress':
+      case 'pa.delegate':
+      case 'pa.deadline':
+      case 'pa.finish':
+      case 'pa.work':
+      case 'pa.ask':
+      case 'pa.search': {
+        const actor = context?.actor;
+        if (!this.pa || !actor || actor.kind !== 'internal_session') fail('PERMISSION_DENIED', "PA tools require a bot's conversation");
+        return this.pa.tool(call.method, actor, params, request?.id);
+      }
       case 'session.cancel_delivery': return this.cancelDelivery(
         params,
         call.caller_id,
@@ -339,7 +372,7 @@ export class GianToolService {
       case 'browser.reload':
       case 'browser.close': return this.browserCall(call.method, params, context?.actor);
       case 'interaction.list': return this.interactionList(params);
-      case 'interaction.respond': return this.interactionRespond(params, request!);
+      case 'interaction.respond': return this.interactionRespond(params, request!, context);
       case 'schedule.preview': return this.schedulePreview(params);
       case 'schedule.create': return this.scheduleCreate(params, request!, context?.actor);
       case 'schedule.list': return this.scheduleList(params);
@@ -571,6 +604,7 @@ export class GianToolService {
     params: GianToolMethodParams['session.create'],
     request: ToolRequestRow,
     actor?: GianToolActor,
+    paRouteValidated = false,
   ): Promise<GianToolMethodData['session.create']> {
     const recovered = request.domainId ? this.findSession(request.domainId) : null;
     if (recovered) {
@@ -584,7 +618,7 @@ export class GianToolService {
     }
     const agent = await this.readyAgent(params.agent_id);
     const config = params.config;
-    if (config) this.validateToolConfig(agent.pluginId, config, await this.agentOptions(agent));
+    if (config && !paRouteValidated) this.validateToolConfig(agent.pluginId, config, await this.agentOptions(agent));
     const defaults = agent.defaults;
     const approvalMode = config?.approval_mode === null
       ? isApprovalMode(defaults.mode) ? defaults.mode : undefined
@@ -722,9 +756,41 @@ export class GianToolService {
   private async sessionSend(
     params: GianToolMethodParams['session.send'],
     request: ToolRequestRow,
+    context?: CallContext,
   ): Promise<GianToolMethodData['session.send']> {
-    this.deps.sessions.getSession(params.session_id);
-    let delivery = this.ledger.createDelivery(request, params.session_id);
+    const target = this.deps.sessions.getSession(params.session_id);
+    const actor = context?.actor;
+    // A bot's conversation takes the owner's messages through its queue (IM
+    // delivery); only the bot engine itself sends turns into it.
+    if (!context?.paEvent && this.pa?.isMain(params.session_id)) {
+      if (actor?.kind === 'internal_session') {
+        fail('PERMISSION_DENIED', "A bot's conversation takes messages from its owner only");
+      }
+      const event = this.pa.routeOwnerSend(params.session_id, {
+        text: params.text,
+        ...(params.items ? { items: params.items } : {}),
+        ...(params.context_items ? { contextItems: params.context_items } : {}),
+      });
+      if (event) return { delivery_id: event.id, state: 'queued', session_id: params.session_id };
+    }
+    // A bot sending its Worker work: note the Worker's checkout first, so
+    // Gian can tell what the delivery changed.
+    const paBaseline = this.pa && actor?.kind === 'internal_session' && this.pa.isMain(actor.sessionId)
+      && !this.ledger.deliveryByRequest(request.id)
+      ? await this.pa.workerBaseline(params.session_id) : null;
+    // Create the ownership edge before any Provider call, not after the first
+    // reply. A Host crash in the middle must leave a recoverable attempt.
+    let delivery = this.deps.db.transaction(() => {
+      const row = this.ledger.createDelivery(request, params.session_id);
+      const paEvents = [...(context?.paEventId ? [context.paEventId] : []), ...(context?.paEventIds ?? [])];
+      if (paEvents.length && !this.pa?.bindMainDelivery(paEvents,params.session_id,row.id)) {
+        fail('CONFLICT','PA event no longer eligible for dispatch');
+      }
+      if (this.pa && actor?.kind === 'internal_session' && this.pa.isMain(actor.sessionId)) {
+        this.pa.track(actor.sessionId, target, row.id, context?.paAssignment, paBaseline);
+      }
+      return row;
+    })();
     const reconciled = this.reconcileDelivery(delivery);
     if (reconciled.state !== 'pending') return this.deliveryProjection(reconciled)!;
     try {
@@ -735,10 +801,14 @@ export class GianToolService {
         delivery = this.ledger.updateDelivery(delivery.id, { state, turnId: receipt.turnId ?? null, queueEntryId: receipt.queueId ?? null });
         return { ...this.deliveryProjection(delivery)!, ...(receipt.turnNumber ? { turn_number: receipt.turnNumber } : {}) };
       }
+      const paCanSteer = context?.paUserMessage && this.deps.sessions.getActiveTurn(params.session_id)
+        && await this.deps.sessions.turnSteerAdvertised(params.session_id) === true;
+      // The prior turn may have ended while resolving its capabilities.
+      // Re-read now so we never enqueue behind a turn that already drained.
       const active = this.deps.sessions.getActiveTurn(params.session_id);
       if (active) {
         if ((params.busy ?? 'queue') === 'fail') fail('SESSION_BUSY', 'Session already has an active Turn');
-        if (params.busy === 'steer') {
+        if (params.busy === 'steer' || paCanSteer) {
           // A prepared translation receipt binds one exact dispatch; steering
           // has no receipt validation, so it is refused rather than silently
           // dropped or double-translated.
@@ -785,9 +855,29 @@ export class GianToolService {
       delivery = this.ledger.updateDelivery(delivery.id, { state: 'started', turnId: receipt.turnId, queueEntryId: null });
       return { ...this.deliveryProjection(delivery)!, turn_number: receipt.turnNumber, config_snapshot: receipt.configSnapshot as never };
     } catch (error) {
-      this.ledger.removeDelivery(delivery.id);
+      if (this.pa?.hasAssignment(delivery.id) || context?.paEvent) {
+        // We may already have crossed the process boundary. Never blindly
+        // replay a PA turn when its Provider acknowledgement is missing.
+        this.ledger.updateDelivery(delivery.id, {state:'unknown'});
+      } else this.ledger.removeDelivery(delivery.id);
       throw error;
     }
+  }
+
+  observePaDelivery(id: string) {
+    const row = this.ledger.delivery(id);
+    if (!row) return null;
+    const delivery = this.reconcileDelivery(row);
+    const turn = delivery.turnId ? this.turnById(delivery.turnId) : null;
+    const said = turn && TERMINAL_STATES.has(turn.status)
+      ? (projectMessages(this.deps.sessions.listEventPage(delivery.sessionId,turn.turn_number + 1,1).events)
+        .get(turn.turn_number) ?? []).filter(m => m.role === 'assistant').map(m => m.text)
+      : [];
+    const final = said.join('\n').slice(-12000);
+    /** The last assistant message of the turn: the Worker's own report. */
+    const last = said.filter(text => text.trim()).at(-1)?.slice(-12000) ?? '';
+    return {delivery, turn, final, last, interactions:turn?.status === 'running'
+      ? this.pendingInteractions(delivery.sessionId).filter(i => i.turn_id === turn.id) : []};
   }
 
   private async worktreeCreateAndBind(
@@ -989,7 +1079,10 @@ export class GianToolService {
   private async interactionRespond(
     params: GianToolMethodParams['interaction.respond'],
     request: ToolRequestRow,
+    context?: CallContext,
   ): Promise<GianToolMethodData['interaction.respond']> {
+    const botSessionId = context?.paBotResponse && context.actor?.kind === 'internal_session'
+      ? context.actor.sessionId : null;
     const remote = this.deps.sessions.remoteSnapshot(params.session_id);
     if (remote) {
       const interaction = remote.interactions.find(item => localInteractionId(params.session_id, item.id) === params.interaction_id);
@@ -1003,6 +1096,17 @@ export class GianToolService {
       await this.deps.sessions.remoteCommand(params.session_id, 'interaction.respond', { interaction_id: interaction.id,
         interaction_revision: interaction.revision, action_id: params.native_option_id,
         ...(params.answers ? { values: params.answers } : {}) });
+      if (botSessionId) {
+        const action = interaction.presentation.actions.find(item => item.id === params.native_option_id);
+        this.pa?.recordResponse(botSessionId, {
+          id: params.interaction_id, sessionId: params.session_id,
+          turnId: localRemoteTurnId(params.session_id, remote.session.active_turn?.turn_number ?? 0),
+          category: interaction.kind === 'question' ? 'question' : 'command',
+          description: interaction.presentation.description,
+          ...(interaction.presentation.subject ? { subject: interaction.presentation.subject } : {}),
+          nativeOptions: action ? [{ optionId: action.id, label: action.label, kind: action.intent ?? (action.tone === 'danger' ? 'reject' : 'remote_action') }] : [],
+        }, params);
+      }
       return { interaction_id: params.interaction_id, resolved: true };
     }
     this.assertInteractionRevision(params.session_id, params.interaction_id, params.expected_interaction_revision);
@@ -1064,6 +1168,8 @@ export class GianToolService {
       'tool',
     );
     this.bumpInteractionRevision(params.session_id, params.interaction_id);
+    // A bot answered its own Worker: the answer is shown in its conversation.
+    if (botSessionId) this.pa?.recordResponse(botSessionId, record, { ...params, decision });
     return { interaction_id: params.interaction_id, resolved: true };
   }
 

@@ -22,7 +22,6 @@
 //     states with their CTAs (Open Agents / Retry).
 
 import { render, screen, waitFor, within } from '@testing-library/react';
-import { readFileSync } from 'node:fs';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { UserAgentStatus, Workspace } from '@gian/shared';
@@ -183,14 +182,13 @@ function detailText(kind: CustomizationItem['kind'], id: string, text: string) {
   return { kind, id, status: 'ok' as const, observedAt: new Date().toISOString(), text, truncated: false };
 }
 
-function renderView(onOpenAgents = vi.fn()) {
+function renderView(onOpenAgents = vi.fn(), props: Partial<Parameters<typeof CustomView>[0]> = {}) {
   const utils = render(
     <LocaleProvider locale="en">
       <CustomView
-        mode="custom"
-        onSetMode={() => {}}
         workspaces={[WS]}
         onOpenAgents={onOpenAgents}
+        {...props}
       />
     </LocaleProvider>,
   );
@@ -447,26 +445,19 @@ describe('CustomView', () => {
     expect(screen.queryByTestId('custom-detail')).not.toBeInTheDocument();
   });
 
-  it('keeps the chain ordinal out of the flex stretch (rule names stay left-aligned)', () => {
-    // Regression (2026-09-06): `.custom-ord` is a direct-child span too, so
-    // the blanket `> span { flex: 1 }` stretched the ordinal and shoved the
-    // rule name to the middle of the row.
-    const css = readFileSync('src/styles/custom.css', 'utf8');
-    expect(css).toContain('.custom-1line .management-row-copy > span:not(.custom-ord)');
+  it('keeps the chain ordinal in front of the rule name', async () => {
+    const rule = ruleItem('effective', 'AGENTS.md', 'user');
+    mockLoadAgents.mockResolvedValue([makeAgent()]);
+    mockInventory.mockResolvedValue(inventory({ rule: kindResult('rule', [rule]) }));
+
+    renderView();
+    await userEvent.click(await screen.findByTestId('custom-tab-rule'));
+    const name = (await screen.findByTestId(`custom-row-${rule.id}`)).querySelector('strong')!;
+    expect(name.querySelector('.custom-ord')).toHaveTextContent('#1');
+    expect(name).toHaveTextContent('#1AGENTS.md');
   });
 
-  it('constrains panel 1 to the centered 820px content column', () => {
-    // Owner request (2026-09-15): Custom panel 1 shares the chat panel-1
-    // fixed-width column with the Agents and Timer pages.
-    const css = readFileSync('src/styles/custom.css', 'utf8');
-    const column = css.match(/\.custom-page-body > \*\s*\{([^}]*)\}/)?.[1] ?? '';
-    expect(column).toMatch(/max-width:\s*820px/);
-    expect(column).toMatch(/margin-inline:\s*auto/);
-    const head = css.match(/\.custom-page-head\s*\{([^}]*)\}/)?.[1] ?? '';
-    expect(head).toMatch(/height:\s*var\(--mgmt-header-h\)/);
-  });
-
-  it('renders the detail on the shared .p2 shell with a draggable seam', async () => {
+  it('lists in Panel 1 and shows the selected item in Panel 2', async () => {
     const item = skillItem();
     mockLoadAgents.mockResolvedValue([makeAgent()]);
     mockInventory.mockResolvedValue(inventory({
@@ -476,14 +467,47 @@ describe('CustomView', () => {
     mockDetail.mockResolvedValue(detailText('skill', item.id, 'body'));
 
     renderView();
-    await userEvent.click(await screen.findByTestId(`custom-row-${item.id}`));
+    const row = await screen.findByTestId(`custom-row-${item.id}`);
+    expect(screen.getByTestId('section-list')).toContainElement(row);
+    expect(screen.getByTestId('custom-detail-empty')).toHaveTextContent('Pick an item on the left');
+
+    await userEvent.click(row);
     const detail = await screen.findByTestId('custom-detail');
     expect(detail.className).toContain('p2');
-    // jsdom reports no measurable width, so the layout stays on the wide
-    // side-by-side track and the seam is present.
-    expect(document.querySelector('[data-panel-seam="main-panel2"]')).not.toBeNull();
-    // The CSS clamp remains the baseline until the user drags.
-    expect((detail as HTMLElement).style.width).toBe('');
+    expect(screen.getByTestId('custom-detail-panel')).toContainElement(detail);
+    expect(screen.getByTestId('section-list')).not.toContainElement(detail);
+
+    await userEvent.click(screen.getByRole('button', { name: 'Close detail' }));
+    expect(screen.queryByTestId('custom-detail')).not.toBeInTheDocument();
+  });
+
+  it('shows the overview in Panel 2 until an item is selected, and again from its row', async () => {
+    const server = mcpItem();
+    mockLoadAgents.mockResolvedValue([makeAgent()]);
+    mockInventory.mockResolvedValue(inventory({ mcp: kindResult('mcp', [server]) }));
+    mockDetail.mockResolvedValue(detailText('mcp', server.id, '{}'));
+
+    renderView(vi.fn(), {
+      kinds: ['mcp'],
+      title: 'Connectors',
+      listHeading: 'MCP servers',
+      overview: { label: 'Assistant connectors', content: <p>assistant connector overview</p> },
+    });
+    expect(await screen.findByText('assistant connector overview')).toBeInTheDocument();
+    const overviewRow = screen.getByTestId('custom-overview-row');
+    expect(overviewRow).toHaveAttribute('aria-current', 'true');
+    expect(screen.getByText('MCP servers')).toBeInTheDocument();
+    // A single kind needs no tab strip.
+    expect(screen.queryByRole('tablist')).not.toBeInTheDocument();
+
+    await userEvent.click(await screen.findByTestId(`custom-row-${server.id}`));
+    expect(await screen.findByTestId('custom-detail')).toBeInTheDocument();
+    expect(screen.queryByText('assistant connector overview')).not.toBeInTheDocument();
+    expect(overviewRow).not.toHaveAttribute('aria-current');
+
+    await userEvent.click(overviewRow);
+    expect(screen.queryByTestId('custom-detail')).not.toBeInTheDocument();
+    expect(screen.getByText('assistant connector overview')).toBeInTheDocument();
   });
 
   it('closes the detail at the event boundary when switching Agents', async () => {

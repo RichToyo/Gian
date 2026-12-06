@@ -14,6 +14,11 @@ import {
   formatScheduleDateTime,
   frequencySummary,
   instantToLocalInput,
+  nextRunLong,
+  nextRunWords,
+  runErrorWords,
+  runTimeWords,
+  dayMonthWords,
   intervalPartsToMs,
   intervalToParts,
   localInputToInstant,
@@ -26,9 +31,17 @@ import type { ScheduleRun } from '@gian/shared';
 const t = (key: string) => EN[key] ?? key;
 
 describe('frequencySummary', () => {
-  it('renders once with an absolute timestamp', () => {
-    const summary = frequencySummary({ kind: 'once', at: '2026-09-05T01:00:00.000Z' }, t);
-    expect(summary).toMatch(/^Once · \d{4}-\d{2}-\d{2} \d{2}:\d{2}$/);
+  // Local wall-clock instants (the words are in the viewer's time zone).
+  const NOW = new Date(2026, 11, 4, 14, 14).getTime(); // Fri 4 Dec 14:14
+  const local = (month: number, day: number, hour: number, minute = 0) =>
+    new Date(2026, month - 1, day, hour, minute).toISOString();
+
+  it('renders once in words, full and compact', () => {
+    const at = local(12, 4, 14, 30);
+    expect(frequencySummary({ kind: 'once', at }, t, { now: NOW })).toBe('Once, today at 14:30');
+    expect(frequencySummary({ kind: 'once', at }, t, { now: NOW, compact: true })).toBe('Once · today 14:30');
+    expect(frequencySummary({ kind: 'once', at: local(12, 5, 7, 30) }, t, { now: NOW, compact: true })).toBe('Once · tomorrow 07:30');
+    expect(frequencySummary({ kind: 'once', at: local(12, 20, 9) }, t, { now: NOW })).toBe('Once, Sun 20 Dec at 09:00');
   });
 
   it('renders intervals humanized per unit', () => {
@@ -45,8 +58,14 @@ describe('frequencySummary', () => {
     expect(frequencySummary({ kind: 'cron', expression: '30 23 * * *' }, t)).toBe('Daily at 23:30');
     expect(frequencySummary({ kind: 'cron', expression: '5 */2 * * *' }, t)).toBe('Every 2 hours at :05');
     expect(frequencySummary({ kind: 'cron', expression: '15 * * * *' }, t)).toBe('Hourly at :15');
-    expect(frequencySummary({ kind: 'cron', expression: '0 10 * * 1' }, t)).toBe('Weekly Mo at 10:00');
-    expect(frequencySummary({ kind: 'cron', expression: '0 10 * * 1,3' }, t)).toBe('Weekly Mo, We at 10:00');
+    expect(frequencySummary({ kind: 'cron', expression: '0 10 * * 1' }, t)).toBe('Mondays at 10:00');
+    expect(frequencySummary({ kind: 'cron', expression: '0 20 * * 0' }, t)).toBe('Sundays at 20:00');
+    expect(frequencySummary({ kind: 'cron', expression: '0 10 * * 1,3' }, t)).toBe('Mon, Wed at 10:00');
+    expect(frequencySummary({ kind: 'cron', expression: '0 10 * * 0,3' }, t)).toBe('Wed, Sun at 10:00');
+    expect(frequencySummary({ kind: 'cron', expression: '0 9 * * 1,2,3,4,5' }, t)).toBe('Weekdays at 09:00');
+    expect(frequencySummary({ kind: 'cron', expression: '0 9 * * 1-5' }, t)).toBe('Weekdays at 09:00');
+    expect(frequencySummary({ kind: 'cron', expression: '0 10 * * 0,6' }, t)).toBe('Weekends at 10:00');
+    expect(frequencySummary({ kind: 'cron', expression: '0 10 * * 0-6' }, t)).toBe('Daily at 10:00');
     expect(frequencySummary({ kind: 'cron', expression: '0 9 1 * *' }, t)).toBe('Monthly on day 1 at 09:00');
     expect(frequencySummary({ kind: 'cron', expression: '0 9 1 */3 *' }, t))
       .toBe('Every 3 months on day 1 at 09:00');
@@ -54,9 +73,53 @@ describe('frequencySummary', () => {
     expect(frequencySummary({ kind: 'cron', expression: '0 9 */2 * *' }, t)).toBe('Every 2 days at 09:00');
   });
 
+  it('drops "at" in the compact form (list rows)', () => {
+    expect(frequencySummary({ kind: 'cron', expression: '0 9 * * 1-5' }, t, { compact: true })).toBe('Weekdays 09:00');
+    expect(frequencySummary({ kind: 'cron', expression: '0 23 * * *' }, t, { compact: true })).toBe('Daily 23:00');
+    expect(frequencySummary({ kind: 'cron', expression: '15 * * * *' }, t, { compact: true })).toBe('Hourly at :15');
+  });
+
   it('falls back to the verbatim expression for unparseable cron', () => {
-    expect(frequencySummary({ kind: 'cron', expression: '0 9 * * 1-5' }, t)).toBe('0 9 * * 1-5');
+    expect(frequencySummary({ kind: 'cron', expression: '0 9 1-7 * 1' }, t)).toBe('0 9 1-7 * 1');
+    expect(frequencySummary({ kind: 'cron', expression: '0 9 * * 5-1' }, t)).toBe('0 9 * * 5-1');
     expect(frequencySummary({ kind: 'cron', expression: '@daily' }, t)).toBe('@daily');
+  });
+});
+
+describe('time in words', () => {
+  const NOW = new Date(2026, 11, 4, 14, 14).getTime(); // Fri 4 Dec 14:14
+  const local = (month: number, day: number, hour: number, minute = 0, year = 2026) =>
+    new Date(year, month - 1, day, hour, minute).toISOString();
+
+  it('says when a list row runs next', () => {
+    expect(nextRunWords(local(12, 4, 14, 30), t, NOW)).toBe('in 16m');
+    expect(nextRunWords(local(12, 4, 23), t, NOW)).toBe('today 23:00');
+    expect(nextRunWords(local(12, 5, 7, 30), t, NOW)).toBe('tomorrow 07:30');
+    expect(nextRunWords(local(12, 7, 9), t, NOW)).toBe('Mon 09:00');
+    expect(nextRunWords(local(12, 14, 9), t, NOW)).toBe('Mon 14 Dec 09:00');
+    expect(nextRunWords(null, t, NOW)).toBe('—');
+  });
+
+  it('says when the detail runs next, with minutes when close', () => {
+    expect(nextRunLong(local(12, 7, 9), t, NOW)).toBe('Mon 7 Dec at 09:00');
+    expect(nextRunLong(local(12, 4, 14, 30), t, NOW)).toBe('Today at 14:30 (in 16 min)');
+    expect(nextRunLong(local(12, 5, 7, 30), t, NOW)).toBe('Tomorrow at 07:30');
+    expect(nextRunLong(local(12, 5, 7, 30), t, NOW, { inSentence: true })).toBe('tomorrow at 07:30');
+    expect(nextRunLong(local(12, 7, 9), t, NOW, { inSentence: true })).toBe('Mon 7 Dec at 09:00');
+    expect(nextRunLong(local(1, 4, 9, 0, 2027), t, NOW)).toBe('Mon 4 Jan 2027 at 09:00');
+  });
+
+  it('says when a run happened and the day something was made', () => {
+    expect(runTimeWords(local(12, 4, 9), t, NOW)).toBe('Today 09:00');
+    expect(runTimeWords(local(12, 3, 23), t, NOW)).toBe('Yesterday 23:00');
+    expect(runTimeWords(local(12, 1, 9), t, NOW)).toBe('Tue 1 Dec 09:00');
+    expect(dayMonthWords(local(11, 28, 9), t, NOW)).toBe('28 Nov');
+  });
+
+  it('never shows an unknown run error code as a key', () => {
+    expect(runErrorWords('SCHEDULE_SEND_FAILED', 'no answer', t)).toBe('Send failed: no answer');
+    expect(runErrorWords('SEND_FAILED', 'The Agent did not answer', t)).toBe('The Agent did not answer');
+    expect(runErrorWords('SEND_FAILED', null, t)).toBe('SEND_FAILED');
   });
 });
 

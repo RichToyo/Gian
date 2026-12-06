@@ -6,7 +6,6 @@ import type { EventEnvelope, Session } from '@gian/shared';
 import type { ApprovalItem } from '../src/types.js';
 import { applyEnvelope } from '../src/transcript/apply.js';
 import {
-  buildRailSections,
   applySessionUpdate,
   isTurnRunning,
   orderByIds,
@@ -430,110 +429,6 @@ describe('sortWorkspacesForRail: pinned groups first, stable otherwise', () => {
     const c = { id: 'c', pinned: 0 as const };
     const d = { id: 'd', pinned: 1 as const };
     expect(sortWorkspacesForRail([a, b, c, d]).map(w => w.id)).toEqual(['b', 'd', 'a', 'c']);
-  });
-});
-
-describe('buildRailSections: Pinned section above Projects (2026-08-03)', () => {
-  function session(id: string, workspace_id: string, pinned_at: string | null = null, updated_at = '2026-08-01T00:00:00Z') {
-    return { id, workspace_id, pinned_at, updated_at };
-  }
-  const workspaces = [
-    { id: 'ws-a', pinned: 0 as const },
-    { id: 'ws-b', pinned: 1 as const },
-    { id: 'ws-c', pinned: 0 as const },
-  ];
-
-  it('pinned sessions become standalone rows and leave their workspace group', () => {
-    const sections = buildRailSections([
-      session('s1', 'ws-a'),
-      session('s2', 'ws-a', '2026-08-01T10:00:00Z'),
-      session('s3', 'ws-c'),
-    ], workspaces);
-    expect(sections.pinnedSessions.map(s => s.id)).toEqual(['s2']);
-    expect(sections.byWs.get('ws-a')!.map(s => s.id)).toEqual(['s1']);
-    expect(sections.projectWsIds).toEqual(['ws-a', 'ws-c']);
-    expect(sections.pinnedWsIds).toEqual(['ws-b']);
-    expect(sections.hasPinned).toBe(true);
-  });
-
-  it('a pinned workspace moves its whole group into Pinned, in host order', () => {
-    const sections = buildRailSections([
-      session('s1', 'ws-b'),
-      session('s2', 'ws-a'),
-      session('s3', 'ws-c'),
-    ], workspaces);
-    expect(sections.pinnedWsIds).toEqual(['ws-b']);
-    expect(sections.projectWsIds).toEqual(['ws-a', 'ws-c']);
-    expect(sections.pinnedSessions).toEqual([]);
-    expect(sections.hasPinned).toBe(true);
-  });
-
-  it('nothing pinned → no sections (labels stay hidden)', () => {
-    const unpinned = [
-      { id: 'ws-a', pinned: 0 as const },
-      { id: 'ws-c', pinned: 0 as const },
-    ];
-    const sections = buildRailSections([session('s1', 'ws-a')], unpinned);
-    expect(sections.hasPinned).toBe(false);
-    expect(sections.pinnedWsIds).toEqual([]);
-    expect(sections.pinnedSessions).toEqual([]);
-  });
-
-  it('every workspace gets a group, even with zero sessions (Repos rail lists every repo)', () => {
-    const sections = buildRailSections([session('s1', 'ws-a')], workspaces);
-    // ws-c has no sessions: it still lists under Projects, with no byWs entry
-    // (the sidebar renders the group header with `?? []`).
-    expect(sections.projectWsIds).toEqual(['ws-a', 'ws-c']);
-    expect(sections.byWs.has('ws-c')).toBe(false);
-  });
-
-  it('an empty pinned workspace appears in Pinned and flips hasPinned', () => {
-    const unpinned = [
-      { id: 'ws-a', pinned: 0 as const },
-      { id: 'ws-c', pinned: 0 as const },
-    ];
-    const sections = buildRailSections([session('s1', 'ws-a')], [
-      ...unpinned,
-      { id: 'ws-empty-pinned', pinned: 1 as const },
-    ]);
-    expect(sections.pinnedWsIds).toEqual(['ws-empty-pinned']);
-    expect(sections.byWs.has('ws-empty-pinned')).toBe(false);
-    expect(sections.hasPinned).toBe(true);
-  });
-
-  it('a pinned workspace with all sessions pinned still lists as an empty group', () => {
-    const sections = buildRailSections([
-      session('s1', 'ws-b', '2026-08-01T10:00:00Z'),
-      session('s2', 'ws-a'),
-    ], workspaces);
-    expect(sections.pinnedWsIds).toEqual(['ws-b']);
-    expect(sections.byWs.has('ws-b')).toBe(false);
-    expect(sections.pinnedSessions.map(s => s.id)).toEqual(['s1']);
-    expect(sections.projectWsIds).toEqual(['ws-a', 'ws-c']);
-  });
-
-  it('orphan workspace ids append to Projects so their sessions stay visible', () => {
-    const sections = buildRailSections([session('s1', 'ws-zzz')], workspaces);
-    expect(sections.projectWsIds).toEqual(['ws-a', 'ws-c', 'ws-zzz']);
-  });
-
-  it('the internal __gian_root__ workspace never gets a group', () => {
-    const withRoot = [...workspaces, { id: 'ws-root', name: '__gian_root__', pinned: 0 as const }];
-    const sections = buildRailSections([
-      session('s1', 'ws-a'),
-      session('s2', 'ws-root'),
-    ], withRoot);
-    expect(sections.projectWsIds).toEqual(['ws-a', 'ws-c']);
-    expect(sections.pinnedWsIds).toEqual(['ws-b']);
-    expect(sections.unfiled).toEqual([]);
-  });
-
-  it('sessions without a workspace (deleted → NULL workspace_id) collect in unfiled', () => {
-    const orphan = { id: 's1', workspace_id: null, pinned_at: null, updated_at: '2026-08-01T00:00:00Z' };
-    const sections = buildRailSections([orphan, session('s2', 'ws-a')], workspaces);
-    expect(sections.unfiled.map(s => s.id)).toEqual(['s1']);
-    expect(sections.byWs.has(null as unknown as string)).toBe(false);
-    expect(sections.projectWsIds).toEqual(['ws-a', 'ws-c']);
   });
 });
 

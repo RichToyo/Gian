@@ -6,6 +6,7 @@ import {
   ManagedHostDrainCoordinator,
   ManagedHostQuitGate,
   ManagedHostReplacementGate,
+  readDrainedMarker,
   stopManagedHostGracefully,
   type ManagedHostShutdownScheduler,
 } from '../src/managed-host-shutdown.js';
@@ -210,4 +211,86 @@ test('drain coordinator reuses one signal request after timeout', async () => {
   child.exitCode = 0;
   child.emit('exit', 0, null);
   assert.equal(await second, 'exited');
+});
+
+// 0.6.18 (owner 2026-12-03): a Host that finished its shutdown but hangs in
+// Node's own exit — or never finishes — is stopped instead of blocking quit.
+function hookedCoordinator(child: FakeChild, options: {
+  drainedAfterPolls?: number | null;
+  exitOnForce?: boolean;
+  timeoutMs?: number;
+}) {
+  let polls = 0;
+  const calls = { forced: 0, stopRequested: 0, afterExit: [] as Array<{ forced: boolean; drained: string | null }> };
+  const coordinator = new ManagedHostDrainCoordinator({
+    timeoutMs: options.timeoutMs ?? 200,
+    pollMs: 5,
+    drainedGraceMs: 10,
+    forceExitWaitMs: 100,
+    hooks: {
+      onStopRequested: () => { calls.stopRequested += 1; },
+      drainedStatus: () => {
+        polls += 1;
+        return options.drainedAfterPolls != null && polls >= options.drainedAfterPolls ? 'clean' : null;
+      },
+      forceStop: () => {
+        calls.forced += 1;
+        if (options.exitOnForce !== false) setImmediate(() => child.emit('exit', null, 'SIGKILL'));
+      },
+      afterExit: (_child, outcome) => { calls.afterExit.push(outcome); },
+    },
+  });
+  return { coordinator, calls };
+}
+
+test('a Host that drained but cannot exit is stopped and the quit proceeds', async () => {
+  const child = new FakeChild();
+  const { coordinator, calls } = hookedCoordinator(child, { drainedAfterPolls: 2, timeoutMs: 5_000 });
+  const started = Date.now();
+  assert.equal(await coordinator.stop(child as unknown as ChildProcess), 'exited');
+  assert.ok(Date.now() - started < 2_000, 'it must not wait out the full shutdown timeout');
+  assert.deepEqual(child.signals, ['SIGTERM']);
+  assert.equal(calls.stopRequested, 1);
+  assert.equal(calls.forced, 1);
+  assert.deepEqual(calls.afterExit, [{ forced: true, drained: 'clean' }]);
+});
+
+test('a Host that never finishes shutting down is stopped at the timeout', async () => {
+  const child = new FakeChild();
+  const { coordinator, calls } = hookedCoordinator(child, { drainedAfterPolls: null, timeoutMs: 40 });
+  assert.equal(await coordinator.stop(child as unknown as ChildProcess), 'exited');
+  assert.equal(calls.forced, 1);
+  assert.deepEqual(calls.afterExit, [{ forced: true, drained: null }]);
+});
+
+test('a Host that exits on its own is never force-stopped', async () => {
+  const child = new FakeChild();
+  const { coordinator, calls } = hookedCoordinator(child, { drainedAfterPolls: null, timeoutMs: 5_000 });
+  const stopping = coordinator.stop(child as unknown as ChildProcess);
+  setTimeout(() => child.emit('exit', 0, null), 15);
+  assert.equal(await stopping, 'exited');
+  assert.equal(calls.forced, 0);
+  assert.deepEqual(calls.afterExit, [{ forced: false, drained: null }]);
+  // A later quit attempt reports the same exit without a second cleanup.
+  child.exitCode = 0;
+  assert.equal(await coordinator.stop(child as unknown as ChildProcess), 'exited');
+  assert.equal(calls.afterExit.length, 1);
+});
+
+test('quit stays blocked only when even the force-stop leaves the Host running', async () => {
+  const child = new FakeChild();
+  const { coordinator, calls } = hookedCoordinator(child, { drainedAfterPolls: null, timeoutMs: 20, exitOnForce: false });
+  assert.equal(await coordinator.stop(child as unknown as ChildProcess), 'timed-out');
+  assert.equal(calls.forced, 1);
+  assert.deepEqual(calls.afterExit, []);
+});
+
+test('only a drained marker written by this Host process counts', () => {
+  const read = (text: string) => () => text;
+  assert.equal(readDrainedMarker('/m', 42, read('42 clean\n')), 'clean');
+  assert.equal(readDrainedMarker('/m', 42, read('42 partial\n')), 'partial');
+  assert.equal(readDrainedMarker('/m', 42, read('41 clean\n')), null);
+  assert.equal(readDrainedMarker('/m', 42, read('garbage')), null);
+  assert.equal(readDrainedMarker(null, 42, read('42 clean\n')), null);
+  assert.equal(readDrainedMarker('/m', 42, () => { throw new Error('ENOENT'); }), null);
 });

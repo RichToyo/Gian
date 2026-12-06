@@ -555,6 +555,9 @@ export class ProtocolV2SessionClient implements ProxyClient {
     } catch (error) {
       if (!this.host.isExited()) throw error;
     }
+    // The session may have re-attached to a new stream while the close was in
+    // flight; that attachment is not the one this call closed.
+    if (this.stream !== streamId) return;
     this.stream = null;
     this.invalidateSessionCatalog();
     this.activeTurnId = null;

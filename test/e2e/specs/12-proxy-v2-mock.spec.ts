@@ -105,7 +105,7 @@ async function openSession(page: Page, name = title): Promise<void> {
 
 function sessionComposer(page: Page) {
   return page.getByRole('textbox', {
-    name: /Input message|message will be queued/,
+    name: /^(Message…|Turn running — message will be queued…)$/,
   });
 }
 

@@ -112,8 +112,6 @@
 }
 
 .browser-menu-item > svg {
-  width: 14px;
-  height: 14px;
   flex: none;
   color: var(--text-3);
 }

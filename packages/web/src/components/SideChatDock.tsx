@@ -1,14 +1,12 @@
 /**
  * Side Chat surface (gian.proxy/2.0 proposal §10.5,
- * `docs/proposals/gian-proxy-v2-ui-bridge.md`) — panel-2 content mounted by
- * `ChatContextPanel` for the `sidechat` chat-panel kind. The entry point is
- * the session-scoped button on the right Dock rail; this component is the
- * surface itself:
+ * `docs/proposals/gian-proxy-v2-ui-bridge.md`). Each Side Chat is an
+ * ordinary tab (0.7.0): "Open side chat" in the conversation menu starts one
+ * and opens it in the pane opposite its conversation; more side chats are
+ * more tabs, and the parent's menu lists them to reopen. A tab shows:
  *
- * - a chip strip switching between the ACTIVE parent session's open Side
- *   Chats (multiple are allowed, each with an independent transcript and
- *   pending state), plus the gated "new Side Chat" affordance;
- * - the selected Side Chat's transcript (shared `Transcript` pipeline — a
+ * - where it came from ("Side chat · from <parent>", the parent clickable);
+ * - the Side Chat's transcript (shared `Transcript` pipeline — a
  *   Side Chat renders whatever the runtime produces, never a fake
  *   tool-less/read-only mode) and the standard fixed-config composer;
  * - the §10.5.3 recovery flow (resume once per page lifetime, stable
@@ -31,6 +29,7 @@
  * (Turn-configurable restricted composer; see `sideChatComposerSession`).
  */
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { MessagesSquare, Trash2 } from 'lucide-react';
 import type { ApprovalDecision, ConfigValue, Session, SideChatInfo } from '@gian/shared';
 
 import { useT } from '../i18n/index.js';
@@ -43,34 +42,17 @@ import {
   useOperationPending,
   useOperationRun,
   useOverlayField,
-  usePendingOperations,
 } from '../operations/use-operations.js';
 import type { ApprovalActionContext, TranscriptItem } from '../types.js';
+import type { OperationDispatcher } from '../operations/dispatcher.js';
+import type { OperationRun } from '../operations/types.js';
 import { Transcript } from '../transcript/Transcript.js';
 import { Composer } from './Composer.js';
 import {
   sideChatCloseConfirmMessage,
   sideChatComposerSession,
-  sideChatLabel,
 } from '../presentation/sidechat.js';
-import type { ActionControlState } from './action-gating.js';
-
-// ─── Inline icons (same 24-grid / 1.5px stroke idiom as CodingView) ───────
-function SvgIcon({ d, size = 16, stroke = 1.5 }: { d: string; size?: number; stroke?: number }) {
-  return (
-    <svg viewBox="0 0 24 24" width={size} height={size} fill="none" stroke="currentColor"
-         strokeWidth={stroke} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      {d.split(' M').map((seg, i) => (
-        <path key={i} d={i === 0 ? seg : `M${seg}`} />
-      ))}
-    </svg>
-  );
-}
-
-const ICON = {
-  close: 'M6 6l12 12 M18 6L6 18',
-  plus: 'M12 5v14 M5 12h14',
-};
+import { mintSelectionSideChatId } from '../transcript/selection-context.js';
 
 /**
  * Side Chat ids whose route was ALREADY re-attached (or whose resume was
@@ -84,42 +66,14 @@ const resumeMarks = new Map<string, string>();
 /** Test hook — page-lifetime marks must not leak between test cases. */
 export function __resetSideChatResumeMarksForTests(): void {
   resumeMarks.clear();
+  createRuns.clear();
+  signaledCreates.clear();
 }
 
-/**
- * Duplicate-creation guard + failure surfacing for `sidechat.create` (§15).
- * Create mints a fresh entity key per run (the Side Chat does not exist
- * yet), so the dispatcher's duplicate guard does not apply — the local
- * in-flight check is the double-submit protection. A confirmed create
- * arrives via `sidechat:created`; a failed/timed-out run is the ONLY signal
- * that nothing may appear, so it toasts.
- */
-function useSideChatCreateRun() {
-  const t = useT();
-  const dispatch = useOperationDispatch();
-  const inFlight = usePendingOperations();
-  const [runId, setRunId] = useState<string>();
-  const run = useOperationRun(runId);
-  const signaledRunRef = useRef<string | null>(null);
-
-  const creating = inFlight.some(entry => entry.name === 'sidechat.create')
-    || run?.phase === 'pending';
-
-  useEffect(() => {
-    if (!run || signaledRunRef.current === run.id) return;
-    if (run.phase === 'failed') {
-      signaledRunRef.current = run.id;
-      toast({ kind: 'error', message: run.error ?? t('sidechat.createFailed') });
-    } else if (run.phase === 'timed-out') {
-      signaledRunRef.current = run.id;
-      // Unknown outcome (§4.3) — never a silent success, never an error
-      // either: the record still appears if the Host confirms it.
-      toast({ kind: 'warning', message: t('sidechat.createUnknown') });
-    }
-  }, [run, t]);
-
-  return { dispatch, creating, setRunId };
-}
+/** The create run of each Side Chat started here (its tab shows a failure). */
+const createRuns = new Map<string, string>();
+/** Create runs whose failure or unknown outcome was already toasted. */
+const signaledCreates = new Set<string>();
 
 /**
  * Close flow (§10.5.4) for the SELECTED record: 4-clause confirm → pending
@@ -130,7 +84,7 @@ function useSideChatCreateRun() {
  * banner share one flow. A retry continues the SAME confirmed close (the
  * user is not re-asked; Host-side idempotency per §10.5.4).
  */
-function useSideChatClose(
+export function useSideChatClose(
   sideChat: SideChatInfo | null,
   onClosed: (sidechatId: string) => void,
 ) {
@@ -177,150 +131,96 @@ function useSideChatClose(
   return { closing, closePending, closeFailed, requestClose, retryClose };
 }
 
-// ─── Dock (panel-2 content) ────────────────────────────────────────────────
+// ─── A Side Chat as a tab ──────────────────────────────────────────────────
 
-export interface SideChatDockProps {
-  /** Parent Session the dock's Side Chats are bound to. */
-  parent: Session;
-  /** Read-model records bound to `parent` (any status — open, closing,
-   *  unavailable). Unsorted; the dock orders by created_at. */
-  sideChats: SideChatInfo[];
-  /** Per-Side-Chat transcript items (snapshot projection + live echoes,
-   *  produced by use-app-socket). */
-  items: Record<string, TranscriptItem[]>;
-  /** Gating state of the standard create control (`sidechat.create`,
-   *  §9.4/§10.3) — the "+" chip and the empty-state CTA read it. Null when
-   *  gating is unavailable (treated as disabled). */
-  control: ActionControlState | null;
-  /** Authoritative local removal after a confirmed close (the Host also
-   *  broadcasts `sidechat:closed`; this converges the UI immediately). */
+/** Starts a Side Chat of `parentSessionId` with a client-minted id, so its
+ *  tab can open right away (the record arrives with `sidechat:created`). */
+export function startSideChat(
+  dispatch: OperationDispatcher['dispatch'],
+  parentSessionId: string,
+  sidechatId: string = mintSelectionSideChatId(),
+): { sidechatId: string; run: OperationRun } {
+  const run = dispatch('sidechat.create', { parentSessionId, sidechatId });
+  createRuns.set(sidechatId, run.id);
+  return { sidechatId, run };
+}
+
+export interface SideChatTabProps {
+  parent: Session | null;
+  /** The read-model record; null while it is being created (or once gone). */
+  sideChat: SideChatInfo | null;
+  sideChatId: string;
+  items: TranscriptItem[];
+  /** Focuses the parent conversation (the title's "from …" link). */
+  onOpenParent: () => void;
+  /** After a confirmed delete: the record is gone, the tab closes. */
   onClosed: (sidechatId: string) => void;
 }
 
-export function SideChatDock({
-  parent,
-  sideChats,
-  items,
-  control,
-  onClosed,
-}: SideChatDockProps) {
+/**
+ * One Side Chat as a tab: a title bar saying where it came from, the
+ * transcript and the composer. Closing the tab keeps the Side Chat (the
+ * parent's menu reopens it); "Delete side chat" ends it for good (§10.5.4).
+ */
+export function SideChatTab({ parent, sideChat, sideChatId, items, onOpenParent, onClosed }: SideChatTabProps) {
   const t = useT();
-  const [selectedId, setSelectedId] = useState<string | null>(null);
-  const { dispatch, creating, setRunId } = useSideChatCreateRun();
-
-  const records = useMemo(
-    () => sideChats.slice().sort((a, b) => a.created_at.localeCompare(b.created_at)),
-    [sideChats],
-  );
-
-  // Local "which one is viewed" selection. Default/fallback: the newest
-  // record; a record that newly appears (the just-created one) takes focus.
-  const knownIdsRef = useRef<Set<string>>(new Set());
+  const closeView = useSideChatClose(sideChat, onClosed);
+  // Create mints a fresh entity key per run (the Side Chat does not exist
+  // yet), so the tab follows its own run: a confirmed create arrives via
+  // `sidechat:created`; a failed or timed-out run is the ONLY signal that
+  // nothing may appear, so it shows here and toasts once.
+  const createRun = useOperationRun(createRuns.get(sideChatId));
+  const creating = createRun?.phase === 'optimistic' || createRun?.phase === 'pending'
+    || (createRun?.phase === 'confirmed' && !sideChat);
+  const createFailed = createRun?.phase === 'failed';
+  const createUnknown = createRun?.phase === 'timed-out';
   useEffect(() => {
-    const known = knownIdsRef.current;
-    const added = records.filter(record => !known.has(record.id));
-    knownIdsRef.current = new Set(records.map(record => record.id));
-    if (added.length > 0 && known.size > 0) {
-      setSelectedId(added[added.length - 1]!.id);
+    if (!createRun || signaledCreates.has(createRun.id)) return;
+    if (createRun.phase === 'failed') {
+      signaledCreates.add(createRun.id);
+      toast({ kind: 'error', message: createRun.error ?? t('sidechat.createFailed') });
+    } else if (createRun.phase === 'timed-out') {
+      signaledCreates.add(createRun.id);
+      // Unknown outcome (§4.3): the record still appears if the Host confirms it.
+      toast({ kind: 'warning', message: t('sidechat.createUnknown') });
     }
-  }, [records]);
-  const effectiveSelectedId = records.some(record => record.id === selectedId)
-    ? selectedId
-    : (records[records.length - 1]?.id ?? null);
-  const selected = records.find(record => record.id === effectiveSelectedId) ?? null;
-
-  const createEnabled = control?.enabled === true && !creating;
-  const createTitle = control?.enabled
-    ? (creating ? t('sidechat.creating') : t('sidechat.createTitle'))
-    : (control?.reason ?? t('sidechat.unavailable'));
-  const requestCreate = () => {
-    if (!createEnabled) return;
-    const run = dispatch('sidechat.create', { parentSessionId: parent.id });
-    setRunId(run.id);
-  };
-
-  const closeView = useSideChatClose(selected, onClosed);
-
+  }, [createRun, t]);
+  const parentTitle = parent?.name || t('coding.session.untitled');
   return (
-    <div className="sidechat-root" data-testid="sidechat-dock">
-      {/* Single terminal-style tab strip (same `.sheet-tabs` language as the
-          workbench terminal): one tab per open Side Chat, the active tab
-          carries its close ✕ (permanent delete, §10.5.4), "+" is the gated
-          standard create control (§15: always visible, greyed with the
-          Proxy/session reason when either gating layer disallows it). */}
-      <div className="sheet-tabs sidechat-tabs" role="tablist" aria-label={t('sidechat.title')}>
-        {records.map((record, index) => {
-          const active = record.id === effectiveSelectedId;
-          return (
-            <button
-              key={record.id}
-              type="button"
-              role="tab"
-              aria-selected={active}
-              data-testid={`sidechat-chip-${record.id}`}
-              className={`sheet-tab${active ? ' active' : ''}${record.status !== 'open' ? ` is-${record.status}` : ''}`}
-              title={record.status === 'open' ? undefined : t(`sidechat.state.${record.status}`)}
-              onClick={() => setSelectedId(record.id)}
-            >
-              <span className="name">{sideChatLabel(t, record, index)}</span>
-              {record.status !== 'open' && (
-                <span className={`sidechat-state is-${record.status}`}>
-                  {t(`sidechat.state.${record.status}`)}
-                </span>
-              )}
-              {active && !closeView.closing && (
-                <span
-                  role="button"
-                  className="tab-x"
-                  data-testid={`sidechat-close-${record.id}`}
-                  aria-label={t('sidechat.close')}
-                  title={t('sidechat.close')}
-                  onClick={event => {
-                    event.stopPropagation();
-                    void closeView.requestClose();
-                  }}
-                >
-                  <SvgIcon d={ICON.close} size={10} />
-                </span>
-              )}
-            </button>
-          );
-        })}
-        <button
-          type="button"
-          className="sheet-tab sidechat-new"
-          data-testid="sidechat-create"
-          disabled={!createEnabled}
-          title={createTitle}
-          aria-label={t('sidechat.new')}
-          onClick={requestCreate}
-        >
-          <SvgIcon d={ICON.plus} size={12} />
+    <div className="sidechat-root sidechat-tab" data-testid={`sidechat-tab-${sideChatId}`}>
+      <div className="sidechat-from" data-testid="sidechat-from">
+        <MessagesSquare size={14} aria-hidden />
+        <span>{t('sidechat.tab.title')}</span>
+        <span className="sidechat-from-sep">·</span>
+        <span>{t('sidechat.tab.from')}</span>
+        <button type="button" className="sidechat-from-parent" data-testid="sidechat-open-parent" onClick={onOpenParent}>
+          {parentTitle}
         </button>
-      </div>
-      {selected ? (
-        <SideChatPanel
-          key={selected.id}
-          parent={parent}
-          sideChat={selected}
-          items={items[selected.id] ?? []}
-          closeView={closeView}
-        />
-      ) : (
-        <div className="sidechat-empty">
-          <p>{t('sidechat.empty')}</p>
+        <span className="sp" />
+        {sideChat && !closeView.closing && (
           <button
             type="button"
-            className="btn sm primary sidechat-create-cta"
-            data-testid="sidechat-create-empty"
-            disabled={!createEnabled}
-            title={createTitle}
-            aria-label={t('sidechat.new')}
-            onClick={requestCreate}
+            className="btn xs danger-ghost"
+            data-testid={`sidechat-close-${sideChat.id}`}
+            title={t('sidechat.delete')}
+            onClick={() => { void closeView.requestClose(); }}
           >
-            <SvgIcon d={ICON.plus} size={14} />
-            <span>{t('sidechat.new')}</span>
+            <Trash2 size={13} aria-hidden />
+            {t('sidechat.delete')}
           </button>
+        )}
+      </div>
+      {sideChat && parent ? (
+        <SideChatPanel parent={parent} sideChat={sideChat} items={items} closeView={closeView} />
+      ) : (
+        <div className="sidechat-empty" data-testid="sidechat-waiting">
+          {creating
+            ? <p><span className="spinner" aria-hidden="true" /> {t('sidechat.creating')}</p>
+            : createFailed
+              ? <p role="alert">{createRun?.error ?? t('sidechat.createFailed')}</p>
+              : createUnknown
+                ? <p>{t('sidechat.createUnknown')}</p>
+                : <p>{t('sidechat.gone')}</p>}
         </div>
       )}
     </div>
@@ -329,7 +229,7 @@ export function SideChatDock({
 
 // ─── One Side Chat's panel ─────────────────────────────────────────────────
 
-function SideChatPanel({
+export function SideChatPanel({
   parent,
   sideChat,
   items,

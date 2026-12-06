@@ -34,8 +34,9 @@
 
 .conv-find-count {
   flex-shrink: 0;
-  font-family: var(--font-mono);
-  font-size: 0.625rem;
+  font-family: var(--font-sans);
+  font-size: 0.6875rem;
+  font-variant-numeric: tabular-nums;
   color: var(--text-3);
   min-width: 2.5rem;
   text-align: center;
@@ -43,10 +44,9 @@
 
 .conv-find-partial {
   flex-shrink: 0;
-  font-family: var(--font-mono);
-  font-size: 0.5625rem;
-  font-weight: 700;
-  letter-spacing: 0.04em;
+  font-family: var(--font-sans);
+  font-size: 0.625rem;
+  font-weight: 600;
   padding: 1px 0.3125rem;
   border-radius: var(--r-1);
   background: oklch(from var(--warn, #f0a500) l c h / 0.12);

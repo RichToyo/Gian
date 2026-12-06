@@ -1,3 +1,4 @@
+import { canQuickLook, prefersQuickLook } from '../presentation/quick-look.js';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Dispatch, SetStateAction } from 'react';
 import { DEFAULT_TERMINAL_PREFERENCES } from '@gian/shared';
@@ -153,6 +154,9 @@ interface UseWorkbenchInput {
   /** User-facing rail, panel, or sheet visibility command. Settings deep-link
    *  scrolls subscribe so a newer surface command can retire them immediately. */
   onSurfaceCommand?: () => void;
+  /** A tab was revealed (opened or brought forward) in its group. The IDE
+   *  shell shows document groups as main-area tabs and follows this. */
+  onRevealTab?: (group: SheetGroup, id: string) => void;
 }
 
 export function useWorkbench({
@@ -170,9 +174,12 @@ export function useWorkbench({
   activeSubtaskId,
   t: appT,
   onSurfaceCommand,
+  onRevealTab,
 }: UseWorkbenchInput) {
   const onSurfaceCommandRef = useRef(onSurfaceCommand);
   onSurfaceCommandRef.current = onSurfaceCommand;
+  const onRevealTabRef = useRef(onRevealTab);
+  onRevealTabRef.current = onRevealTab;
   const noteSurfaceCommand = () => { onSurfaceCommandRef.current?.(); };
   const [wtView, setWtViewState] = useState<{ sessionId: string; wtId: string } | null>(null);
   /** Sets the view-level working-tree override AND persists it per session —
@@ -294,25 +301,12 @@ export function useWorkbench({
   const fileRevealSeqRef = useRef(0);
   const workspaceFocusNonceRef = useRef(0);
   const [chatPanel, setChatPanelState] = useState<ChatPanelTarget | null>(null);
-  // Only Side Chat is a durable, Session-owned panel intent. Plan/tool/trace
-  // details remain ephemeral and are never restored after navigation.
-  const sideChatOpenSessionsRef = useRef(new Set<string>());
-  const restoreChatPanelForSession = useCallback((sessionId: string | null) => {
-    setChatPanelState(sessionId && sideChatOpenSessionsRef.current.has(sessionId)
-      ? { kind: 'sidechat', sessionId }
-      : null);
+  // Panel details are ephemeral and never restored after navigation (side
+  // chats are tabs of their own since 0.7.0).
+  const restoreChatPanelForSession = useCallback((_sessionId: string | null) => {
+    setChatPanelState(null);
   }, []);
-  const setChatPanel: Dispatch<SetStateAction<ChatPanelTarget | null>> = useCallback((action) => {
-    setChatPanelState(previous => {
-      const next = typeof action === 'function' ? action(previous) : action;
-      if (previous?.kind === 'sidechat'
-        && (next?.kind !== 'sidechat' || next.sessionId !== previous.sessionId)) {
-        sideChatOpenSessionsRef.current.delete(previous.sessionId);
-      }
-      if (next?.kind === 'sidechat') sideChatOpenSessionsRef.current.add(next.sessionId);
-      return next;
-    });
-  }, []);
+  const setChatPanel: Dispatch<SetStateAction<ChatPanelTarget | null>> = setChatPanelState;
 
   useEffect(() => {
     const sessionSurfaceActive = mode === 'sessions'
@@ -467,6 +461,10 @@ export function useWorkbench({
   // Last URL the native Browser reported per tab id ('' = blank). Feeds the
   // blank-tab reuse in openBrowserPreview without async getState round-trips.
   const browserTabUrlsRef = useRef(new Map<string, string>());
+  // Tab actions (memoised above the functions they call) reach these through
+  // refs refreshed on every render.
+  const addTerminalTabRef = useRef<() => void>(() => undefined);
+  const createAndRevealBrowserTabRef = useRef<(onCreated?: (browser: GianBrowserApi, tabId: string) => void) => void>(() => undefined);
   const browserTabsRevisionRef = useRef(-1);
   useEffect(() => {
     const browser = desktopBridge()?.browser;
@@ -694,6 +692,37 @@ export function useWorkbench({
         setWbTabs(prev => prev.map(t => t.id === id ? { ...t, viewMode } : t)),
       setTabName: (id: string, name: string) =>
         setWbTabs(prev => prev.map(t => (t.id === id && t.name !== name) ? { ...t, name } : t)),
+      reorderTab: (id: string, index: number) =>
+        setWbTabs(prev => {
+          const moving = prev.find(t => t.id === id);
+          if (!moving) return prev;
+          const group = prev.filter(t => t.group === moving.group && t.id !== id);
+          const at = Math.max(0, Math.min(index, group.length));
+          const ordered = [...group.slice(0, at), moving, ...group.slice(at)];
+          let next = 0;
+          // The other groups keep their places; this group's slots take the
+          // new order.
+          const result = prev.map(t => (t.group === moving.group ? ordered[next++]! : t));
+          return result.every((t, i) => t === prev[i]) ? prev : result;
+        }),
+      reloadTab: (id: string) => {
+        void desktopBridge()?.browser?.reload(id);
+      },
+      duplicateTab: (id: string) => {
+        const tab = wbTabs.find(t => t.id === id);
+        if (tab?.kind === 'term') {
+          addTerminalTabRef.current();
+          return;
+        }
+        if (tab?.kind !== 'browser') return;
+        const url = browserTabUrlsRef.current.get(id);
+        setActiveRail('browser');
+        createAndRevealBrowserTabRef.current(url ? (browser, newId) => { void browser.navigate(newId, url); } : undefined);
+      },
+      killTab: (id: string) => {
+        const tab = wbTabs.find(t => t.id === id);
+        if (tab?.kind === 'term') dispatch('term.close', { termId: id });
+      },
     };
   }, [
     activeSession,
@@ -721,6 +750,7 @@ export function useWorkbench({
   function revealSheetTab(group: SheetGroup, id: string): void {
     setActiveTabByGroup(a => ({ ...a, [group]: id }));
     setViewState(v => v === 'main' ? 'both' : v);
+    onRevealTabRef.current?.(group, id);
   }
 
   /** Open a rail (no-op if already active). Lazily seeds the singleton
@@ -947,6 +977,13 @@ export function useWorkbench({
     setChatPanelState(null);
     const ownerSessionId = activeSessionId;
     if (!ownerSessionId) return;
+    // Spreadsheets, documents, slides and media open in Quick Look on the
+    // Mac; a source tab could only show their bytes.
+    const ownerRemote = sessions.find(s => s.id === ownerSessionId)?.remote_execution;
+    if (!ownerRemote && prefersQuickLook(absPath) && canQuickLook(absPath)) {
+      const shown = await window.gianDesktop!.quickLook!(absPath).catch(() => 'denied' as const);
+      if (shown === 'shown') return;
+    }
     // Surface Files at click time, before any index request. A late index
     // response must never replace a Terminal/Browser the user opened while
     // this request was in flight.
@@ -1297,10 +1334,12 @@ export function useWorkbench({
     request: ChatPanelRequest,
   ): void {
     noteSurfaceCommand();
-    if (request.kind === 'sidechat') sideChatOpenSessionsRef.current.add(sessionId);
     setChatPanelState({ ...request, sessionId });
     setViewState(v => v === 'workbench' ? 'both' : v);
   }
+
+  addTerminalTabRef.current = () => addTerminalTab();
+  createAndRevealBrowserTabRef.current = (onCreated) => createAndRevealBrowserTab(onCreated);
 
   /** Add a new terminal tab to the terminal group. Called by the `+` button
    *  at the right end of the terminal tabs strip. Always additive, and
@@ -1443,6 +1482,7 @@ export function useWorkbench({
     setWtView,
     apps,
     wbTabs,
+    allWbTabs,
     setWbTabs,
     activeTabByGroup,
     setActiveTabByGroup,

@@ -173,7 +173,7 @@ describe('SettingsBody Chat section', () => {
     const select = screen.getByRole('combobox', { name: 'Font size' }) as HTMLSelectElement;
     expect(select.value).toBe('14');
     expect(Array.from(select.options).map(option => option.textContent))
-      .toEqual(['12px', '13px', '14px', '15px', '16px', '17px', '18px', '19px', '20px']);
+      .toEqual(['12px', '13px', '14px', '15px', '16px', '17px', '17.5px', '18px', '19px', '20px']);
     fireEvent.change(select, { target: { value: '16' } });
     await waitFor(() => {
       expect(api.saveSettings).toHaveBeenCalledWith({ chat_font_size: 16 });

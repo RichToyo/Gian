@@ -1,0 +1,241 @@
+/* Sections that share the Chats layout (0.7.0): the list in Panel 1, the
+   selected item in Panel 2. Panel 1 reuses the conversation list's .sidebar
+   frame; these rules only add its title row and scroll area. */
+.section-list {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+.section-list-head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 34px;
+  padding: 4px 8px 6px 14px;
+}
+.section-list-title {
+  margin: 0;
+  font: 600 var(--fz-13)/1.2 var(--font-sans);
+  color: var(--text);
+}
+.section-list-actions { display: inline-flex; align-items: center; gap: 4px; }
+.section-list-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: 0 6px 12px;
+}
+
+/* Settings: Panel 1 lists the pages, Panel 2 shows the selected one. */
+.section-list .settings-nav-body {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  padding-top: 4px;
+}
+.section-list .s2-navitem { width: 100%; }
+.settings-page { min-width: 0; }
+.settings2.in-section .settings2-frame {
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-areas: "main";
+}
+.settings2.in-section .settings2-main {
+  max-width: 820px;
+  margin: 0 auto;
+  padding: 22px 28px 40px;
+}
+/* Panel 1 rows look and select like conversation rows. */
+.section-list .s2-navitem:hover { background: var(--row-hover); color: var(--text); }
+.section-list .s2-navitem.active,
+.section-list .s2-navitem.active:hover {
+  background: var(--row-active);
+  color: var(--text);
+  box-shadow: inset 3px 0 0 0 var(--accent);
+}
+
+/* Panel 2 when nothing in the list is selected yet. */
+.section-empty {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 32px;
+  color: var(--text-3);
+  font-size: var(--fz-12);
+  text-align: center;
+}
+
+/* Agents: compact rows in Panel 1, the detail fills Panel 2. */
+.agents-list { display: flex; flex-direction: column; min-height: 0; height: 100%; }
+.agents-list .page-body > * { max-width: none; margin-inline: 0; }
+.agents-list .s2-subhead { padding: 12px 8px 4px; font-size: var(--fz-11); }
+.agents-list .catalog { display: flex; flex-direction: column; gap: 1px; }
+.agents-list .catalog-item { padding: 6px 8px; border-radius: var(--r-2); }
+.agents-list .catalog-item .catalog-sub { font-size: var(--fz-10); }
+.agents-list .catalog-card .catalog-item-open { padding: 0; }
+.agents-list .agents-assistants-head { display: flex; align-items: center; justify-content: space-between; }
+.agents-list .s2-help { padding: 0 8px; font-size: var(--fz-11); }
+.agents-detail-main { min-width: 0; overflow: hidden; display: flex; flex-direction: column; }
+.agents-detail-body { flex: 1; min-height: 0; overflow-y: auto; }
+.agents-detail-body > .p2,
+.agents-detail-body > * { max-width: 820px; margin: 0 auto; width: 100%; }
+.assistants-turn-off {
+  margin: 2px 8px 0;
+  padding: 2px 0;
+  border: 0;
+  background: transparent;
+  color: var(--text-3);
+  font: 500 var(--fz-10)/1.4 var(--font-sans);
+  text-align: left;
+  cursor: pointer;
+}
+.assistants-turn-off:hover { color: var(--text-2); text-decoration: underline; }
+
+/* Timer: schedule rows in Panel 1. */
+.timer-list-panel { display: flex; flex-direction: column; min-height: 0; height: 100%; }
+.timer-list { display: flex; flex-direction: column; gap: 1px; }
+.timer-row { position: relative; display: flex; align-items: center; gap: 8px; cursor: pointer; }
+.timer-row .ri-body { flex: 1; min-width: 0; }
+.timer-row-sub {
+  display: flex;
+  gap: 6px;
+  min-width: 0;
+  font-size: var(--fz-10);
+  color: var(--text-3);
+}
+.timer-row-sub > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.timer-row-sub .timer-next::before { content: "· "; }
+.timer-row .timer-status { flex: none; font-size: var(--fz-10); }
+.timer-row .timer-actions { position: absolute; right: 6px; top: 50%; transform: translateY(-50%); }
+.schedule-detail-main { min-width: 0; overflow: hidden; display: flex; flex-direction: column; }
+.schedule-detail-main > :not(.section-empty) { flex: 1; min-height: 0; overflow-y: auto; }
+
+/* Agents → an assistant in Panel 2. */
+.assistant-detail-text { box-sizing: border-box; width: 100%; }
+.assistant-detail-actions { display: flex; align-items: center; justify-content: flex-end; gap: 8px; margin-top: 8px; }
+.assistant-detail-actions .assistant-form-note { margin-right: auto; }
+.assistant-work-list { display: flex; flex-direction: column; gap: 1px; }
+.assistant-work-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 7px 8px;
+  border: 0;
+  border-radius: var(--r-2);
+  background: transparent;
+  color: var(--text);
+  font: 500 var(--fz-12)/1.3 var(--font-sans);
+  text-align: left;
+}
+button.assistant-work-row { cursor: pointer; }
+button.assistant-work-row:hover { background: var(--row-hover); }
+.assistant-work-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* Panel 1's title is a section switcher (0.7.0): Chats / Timer / Settings. */
+.section-switcher { position: relative; min-width: 0; }
+.section-switcher-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+  margin-left: -6px;
+  padding: 3px 6px;
+  border: 0;
+  border-radius: var(--r-2);
+  background: transparent;
+  color: var(--text);
+  cursor: pointer;
+}
+.section-switcher-btn:hover,
+.section-switcher-btn[aria-expanded="true"] { background: var(--row-hover); }
+.section-switcher-btn svg { flex: none; color: var(--text-3); }
+.section-switcher-title,
+.section-switcher-title.static {
+  min-width: 0;
+  margin: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font: 650 15px/1.2 var(--font-sans);
+  letter-spacing: -0.01em;
+  color: var(--text);
+}
+.section-switcher-dot {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--warn, oklch(0.72 0.16 70));
+}
+.section-switcher-menu {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: -6px;
+  z-index: 40;
+  min-width: 180px;
+  padding: 4px;
+  border-radius: var(--r-3);
+  background: var(--surface);
+  box-shadow: var(--shadow-2), 0 0 0 1px var(--hairline);
+  animation: gian-pop-in var(--dur-fast) var(--ease-soft);
+}
+.section-switcher-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: var(--r-2);
+  background: transparent;
+  color: var(--text);
+  font: 500 var(--fz-13)/1.2 var(--font-sans);
+  text-align: left;
+  cursor: pointer;
+}
+.section-switcher-item:hover { background: var(--row-hover); }
+.section-switcher-item.active { font-weight: 600; }
+.section-switcher-check { width: 14px; display: inline-flex; color: var(--accent-text); }
+.section-switcher-label { flex: 1; }
+.section-switcher-badge {
+  min-width: 18px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--warn, oklch(0.72 0.16 70));
+  color: #fff;
+  font: 600 10.5px/1.4 var(--font-sans);
+  text-align: center;
+}
+.section-list-head .section-switcher { flex: 1; }
+.section-list-back {
+  flex: none;
+  width: 24px;
+  height: 24px;
+  margin-left: -8px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  border-radius: var(--r-2);
+  background: transparent;
+  color: var(--text-3);
+  cursor: pointer;
+}
+.section-list-back:hover { background: var(--row-hover); color: var(--text); }
+
+/* The section switcher in the top bar (owner 2026-12-03): first in the
+   bar, beside the macOS traffic lights; it only switches views. */
+.tb-section { flex: none; min-width: 0; display: flex; align-items: center; margin-right: 4px; }
+.tb-section .section-switcher-btn { margin-left: -2px; padding: 2px 6px; }
+.tb-section .section-switcher-title { font: 650 var(--fz-13)/1.2 var(--font-sans); }
+.tb-section .section-switcher,
+.tb-section .section-switcher-btn { flex: none; max-width: none; }
+.tb-section .section-switcher-title { overflow: visible; }
+
+/* With Panel 1 folded away and no left rail (0.7.0), keep the main card
+   off the window edge, matching the gap on its other sides. */
+.body > .view.rail-collapsed { padding-left: 6px; }

@@ -362,7 +362,7 @@ describe('AgentsView (My Agents + Agent Integrations)', () => {
     expect(screen.queryByRole('searchbox')).toBeNull();
     fireEvent.click(screen.getByTestId('agents-add'));
     const dialog = await screen.findByRole('dialog', { name: 'New Agent' });
-    expect(screen.getByRole('heading', { level: 1, name: 'Agents' })).toBeTruthy();
+    expect(screen.getByRole('heading', { name: 'Agents' })).toBeTruthy();
     expect(screen.getByTestId('agent-integrations-list')).toBeTruthy();
     expect(screen.queryByTestId('proxy-catalog-list')).toBeNull();
     expect(screen.queryByTestId('agent-draft-panel')).toBeNull();
@@ -392,7 +392,7 @@ describe('AgentsView (My Agents + Agent Integrations)', () => {
     expect(await screen.findByTestId('proxy-detail-panel')).toBeTruthy();
     expect(screen.getByTestId('agent-integrations-list')).toBeTruthy();
     expect(screen.queryByTestId('proxy-catalog-list')).toBeNull();
-    expect(screen.getByRole('heading', { level: 1, name: 'Agents' })).toBeTruthy();
+    expect(screen.getByRole('heading', { name: 'Agents' })).toBeTruthy();
   });
 
   it('gates install by Host availableActions and shows the incompatibility reason', async () => {
@@ -1561,21 +1561,17 @@ describe('AgentsView (My Agents + Agent Integrations)', () => {
     expect(container.querySelector('main.main')).not.toBeNull();
   });
 
-  it('shows a draggable main | panel-2 seam while the detail is open', async () => {
+  it('lists Agents in Panel 1 and opens the selected one in Panel 2', async () => {
     mockApi([]);
     renderAgents();
-    const card = await screen.findByTestId('catalog-item-io.acme.ready');
+    const list = await screen.findByTestId('section-list');
+    expect(within(list).getByRole('heading', { name: 'Agents' })).toBeInTheDocument();
+    expect(screen.getByTestId('agents-detail-empty')).toBeInTheDocument();
+    const card = await within(list).findByTestId('catalog-item-io.acme.ready');
     fireEvent.click(within(card).getByTestId(/^catalog-open-/));
     const panel = await screen.findByTestId('proxy-detail-panel');
-    const seam = document.querySelector('[data-panel-seam="main-panel2"]') as HTMLElement;
-    expect(seam).toBeTruthy();
-    // The CSS clamp stays the baseline until the user drags; the first drag
-    // pins an explicit width (440 default, right-side panel: left = wider).
-    expect(panel.style.width).toBe('');
-    fireEvent.mouseDown(seam, { button: 0, clientX: 900 });
-    fireEvent.mouseMove(window, { clientX: 820 });
-    fireEvent.mouseUp(window, { clientX: 820 });
-    expect((await screen.findByTestId('proxy-detail-panel')).style.width).toBe('520px');
+    expect(panel.tagName).toBe('MAIN');
+    expect(list.contains(panel)).toBe(false);
   });
 
   it('autogenerates a unique Agent name instead of exposing a name field', async () => {
@@ -1593,20 +1589,6 @@ describe('AgentsView (My Agents + Agent Integrations)', () => {
       pluginId: 'io.acme.ready',
       home: { kind: 'managed' },
     }));
-  });
-
-  it('narrow windows (900px) replace the list with the detail and Back returns', async () => {
-    mockViewport({ narrow: true, phone: false });
-    mockApi([agent({ name: 'Writer' })]);
-    const { container } = renderAgents();
-    await screen.findByText(/My Agents · 1/);
-    fireEvent.click(screen.getByTestId('agent-row-agent-1'));
-    const panel = await screen.findByTestId('agents-detail-panel');
-    // The list column is replaced, not squeezed.
-    expect(container.querySelector('main.main')).toBeNull();
-    fireEvent.click(within(panel).getByLabelText('Back'));
-    await waitFor(() => expect(screen.queryByTestId('agents-detail-panel')).toBeNull());
-    expect(container.querySelector('main.main')).not.toBeNull();
   });
 
   it('renders legacy open-pluginId Agents (proxy null) without crashing', async () => {

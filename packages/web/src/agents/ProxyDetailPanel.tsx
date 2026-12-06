@@ -1,4 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
+import { ChevronLeft, Copy, RefreshCw, X } from 'lucide-react';
+import { ICON_SIZE_SMALL } from '@gian/chat-ui';
 import type { ManagedRuntimeStatus, ProxyCatalogItem, UserAgentStatus } from '@gian/shared';
 import { loadCatalogDocument } from '../api.js';
 import { useT } from '../i18n/index.js';
@@ -59,28 +61,6 @@ function DocBody({ url, generation }: { url: string; generation: number | null }
   if (doc.state === 'missing') return <p className="s2-help">{t('agents.proxy.doc.missing')}</p>;
   if (doc.state === 'error') return <p className="s2-help">{t('agents.proxy.doc.error')}</p>;
   return <CatalogMarkdown source={doc.text} />;
-}
-
-function CopyIcon() {
-  return (
-    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor"
-         strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      <rect x="9" y="9" width="11" height="11" rx="2" />
-      <path d="M15 9V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2h3" />
-    </svg>
-  );
-}
-
-function RefreshIcon() {
-  return (
-    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor"
-         strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      <path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8" />
-      <path d="M21 3v5h-5" />
-      <path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16" />
-      <path d="M3 21v-5h5" />
-    </svg>
-  );
 }
 
 /** One continuous product document. The top controls are scroll anchors, not tabs. */
@@ -191,10 +171,7 @@ export function ProxyDetailPanel({
         {showBack && (
           <button type="button" className="btn icon ghost" aria-label={t('agents.detail.back')}
                   onClick={onClose}>
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor"
-                 strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-              <path d="m15 18-6-6 6-6" />
-            </svg>
+            <ChevronLeft aria-hidden />
           </button>
         )}
         <AgentLogo proxy={null} logo={item.logo} fallback={item.displayName} size={28} />
@@ -205,14 +182,11 @@ export function ProxyDetailPanel({
                 aria-label={t('agents.catalog.refresh')}
                 title={t('agents.catalog.refresh')}
                 onClick={onRefresh}>
-          {busy ? <span className="spinner" aria-hidden="true" /> : <RefreshIcon />}
+          {busy ? <span className="spinner" aria-hidden="true" /> : <RefreshCw aria-hidden />}
         </button>
         <button type="button" className="btn icon ghost" aria-label={t('agents.detail.close')}
                 onClick={onClose}>
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor"
-               strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-            <path d="M18 6 6 18" /><path d="m6 6 12 12" />
-          </svg>
+          <X aria-hidden />
         </button>
       </div>
 
@@ -256,7 +230,7 @@ export function ProxyDetailPanel({
                 <button type="button" className="btn icon ghost compact"
                         title={t('common.copy')} aria-label={t('common.copy')}
                         onClick={() => { void navigator.clipboard?.writeText(cliPath); }}>
-                  <CopyIcon />
+                  <Copy size={ICON_SIZE_SMALL} aria-hidden />
                 </button>
               )}
             </div>

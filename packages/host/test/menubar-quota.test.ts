@@ -442,6 +442,18 @@ describe('menubar official quota orchestration (synthetic, no Provider)', () => 
     now = 10_000;
     assert.equal((await service.snapshot()).accounts[0]?.freshness, 'stale');
   });
+  it('a never-used window reported with an epoch reset does not make a fresh read stale', async () => {
+    const now = 1_000_000;
+    const reading = { windows: [
+      { id: 'used', label: 'Weekly', usedRatio: 0.3, resetAt: now + 3_600_000, windowDurationMinutes: 10_080 },
+      { id: 'untouched', label: 'Other weekly', usedRatio: 0, resetAt: 0, windowDurationMinutes: 10_080 },
+    ], balances: [] };
+    const service = new OfficialQuotaService(async () => [binding(async () => reading)], () => now);
+    await service.refresh('a1');
+    const snapshot = await service.snapshot();
+    assert.equal(snapshot.accounts[0]?.status, 'ready');
+    assert.equal(snapshot.accounts[0]?.freshness, 'fresh');
+  });
   it('preserves stale success, respects rate limits, and permits manual recovery after sign-in', async () => {
     let now = 100;
     let calls = 0;

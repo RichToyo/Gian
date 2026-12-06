@@ -1,4 +1,5 @@
 import type { HostServiceDescriptor } from '@gian/proxy-protocol';
+import type { GianToolMethod } from '@gian/shared';
 import type { GianToolCredentialManager, GianToolRole } from './credentials.js';
 
 const INTERNAL_CREDENTIAL_TTL_MS = 30 * 24 * 60 * 60 * 1_000;
@@ -9,6 +10,7 @@ export interface GianSessionHostServiceIdentity {
   workspaceId: string | null;
   taskId: string | null;
   role: GianToolRole;
+  grants?: readonly GianToolMethod[];
 }
 
 export interface GianSessionHostServiceLease {
@@ -43,6 +45,7 @@ export class GianSessionHostServiceIssuer {
       : this.credentials.issueInternalSession({
           sessionId: identity.sessionId,
           role: identity.role,
+          ...(identity.grants ? {grants:identity.grants} : {}),
           ttlMs: INTERNAL_CREDENTIAL_TTL_MS,
           renewable: true,
         });

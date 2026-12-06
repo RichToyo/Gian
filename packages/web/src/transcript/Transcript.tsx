@@ -102,7 +102,11 @@ export function Transcript({
   returnToLatestGeneration = 0,
   approvalsLockedReason = null,
   translation,
+  userMessageStatus = null,
 }: {
+  /** A quiet line under one user message (a bot's chat: "Seen 14:02",
+   *  "Working on it…"). */
+  userMessageStatus?: { id: string; node: ReactNode } | null;
   items: TranscriptItem[];
   pending: boolean;
   onApprove: (
@@ -274,11 +278,15 @@ export function Transcript({
   // carry controller send state (error/retry affordances); flows without it
   // (the new-session first message) still get the bare Translating row.
   const renderWithTranslation = useCallback((item: TranscriptItem, ctx: RenderItemContext): ReactNode => {
-    if (item.kind !== 'user' || !translation || !item.sendTranslation) return renderItem(item, ctx);
+    const statusRow = item.kind === 'user' && userMessageStatus
+      && transcriptItemIdentity(item) === userMessageStatus.id ? userMessageStatus.node : null;
+    if (item.kind !== 'user' || ((!translation || !item.sendTranslation) && !statusRow)) return renderItem(item, ctx);
     const identity = transcriptItemIdentity(item);
-    const row = translation.sending
-      ? <TranslationSendRow controller={translation} />
-      : <TranslationEchoPendingRow />;
+    const row = translation && item.sendTranslation
+      ? (translation.sending
+        ? <TranslationSendRow controller={translation} />
+        : <TranslationEchoPendingRow />)
+      : statusRow;
     const message = <UserMessage item={item} sendStatus={row} />;
     if (ctx.isCurrentUser && ctx.currentUserRef) {
       return (
@@ -288,7 +296,7 @@ export function Transcript({
       );
     }
     return <UserMessage key={identity} item={item} sendStatus={row} />;
-  }, [translation]);
+  }, [translation, userMessageStatus]);
   // Read-only transcripts (archived): approval/question cards render their
   // state but cannot submit — the lock replaces the live onApprove path.
   const renderWithLock = useCallback((item: TranscriptItem, ctx: RenderItemContext): ReactNode => {

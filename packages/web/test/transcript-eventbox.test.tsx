@@ -94,48 +94,96 @@ function workOf(container: HTMLElement): HTMLElement {
 // In-flight folding — in-flight turns collect process rows into ONE box
 // ---------------------------------------------------------------------------
 
-describe('turn work boundary: live grouping and terminal handoff', () => {
-  it('keeps the auto-expanded live preview under the restyled Working header', () => {
+describe('turn work boundary: live steps and terminal handoff', () => {
+  it('shows a live turn as one line per stretch of work and of thinking', () => {
     const view = renderTranscript([
       userMsg(), assistantMsg(), tool({ name: 'Bash' }), command(), fileRead(), diff(), reasoning(),
     ]);
     const work = workOf(view.container);
     expect(work).toHaveAttribute('data-state', 'working');
-    expect(work).toHaveTextContent('Working');
-    expect(work).not.toHaveTextContent('actions');
+    // Nothing of the turn's work sits loose in the transcript.
     expect(view.container.querySelectorAll('.transcript > .trow')).toHaveLength(0);
     expect(screen.getByText('working on it')).toBeInTheDocument();
 
-    const body = within(work).getByTestId('turn-work-preview');
-    expect(body.querySelectorAll('.trow')).toHaveLength(5);
-    expect(within(body).getByText('Bash')).toBeInTheDocument();
-    expect(within(body).getByText('pnpm test')).toBeInTheDocument();
-    expect(within(body).getByText('/w/a.ts')).toBeInTheDocument();
-    expect(within(body).getByText('a.ts')).toBeInTheDocument();
-    expect(within(body).getByText('checking the reducer')).toBeInTheDocument();
+    // Four tool steps fold into ONE summary line, in the order they happened.
+    const folds = within(work).getAllByTestId('activity-fold');
+    expect(folds).toHaveLength(1);
+    expect(folds[0]).toHaveTextContent('Called a tool, ran a command, read a file and edited a file');
+    // Rows stay folded until asked for.
+    expect(work.querySelectorAll('.trow')).toHaveLength(0);
+
+    // The stretch still running is the thinking line: it shimmers and shows
+    // the newest line of the trace.
+    const thinking = within(work).getByTestId('thinking-line');
+    expect(thinking).toHaveTextContent('Thinking');
+    expect(thinking.querySelector('.think-label')).toHaveClass('shimmer');
+    expect(thinking.querySelector('.think-preview')).toHaveTextContent('checking the reducer');
+    expect(folds[0]!.querySelector('.activity-label')).not.toHaveClass('shimmer');
+    expect(folds[0]!.compareDocumentPosition(thinking) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
-  it('aligns preview rows with the Working label without a nested guide-rail indent', () => {
+  it('names what is happening now on the stretch still running', () => {
+    const view = renderTranscript([
+      userMsg(), reasoning({ ts: 1_000 }), command({ status: 'running', stdout: '', ts: 2_000 }),
+    ]);
+    const work = workOf(view.container);
+    // The earlier thinking is finished: it reports how long it took.
+    expect(within(work).getByTestId('thinking-line')).toHaveTextContent('Thought for 1s');
+    expect(within(work).getByTestId('thinking-line').querySelector('.think-label')).not.toHaveClass('shimmer');
+    const fold = within(work).getByTestId('activity-fold');
+    expect(fold).toHaveTextContent('Running pnpm test');
+    expect(fold.querySelector('.activity-label')).toHaveClass('shimmer');
+  });
+
+  it('a thinking line expands in place to a short scrollable trace and folds again', async () => {
+    const user = userEvent.setup();
+    const open = vi.fn();
+    render(
+      <ChatPanelOpenContext.Provider value={open}>
+        <Transcript
+          items={[userMsg(), reasoning({ text: '**Plan**\n\nread the reducer first' }), tool({ ts: 6_000 })]}
+          pending
+          onApprove={vi.fn()}
+        />
+      </ChatPanelOpenContext.Provider>,
+    );
+    const line = screen.getByTestId('thinking-line');
+    expect(screen.queryByTestId('thinking-body')).toBeNull();
+    await user.click(within(line).getByRole('button'));
+    const body = screen.getByTestId('thinking-body');
+    expect(body).toHaveTextContent('read the reducer first');
+    expect(body.querySelector('strong')).toHaveTextContent('Plan');
+    // It opened inside the chat — never in a side panel.
+    expect(open).not.toHaveBeenCalled();
+    await user.click(within(line).getByRole('button'));
+    expect(screen.queryByTestId('thinking-body')).toBeNull();
+  });
+
+  it('caps an open trace at about seven lines with fading edges', () => {
     const css = readFileSync('../chat-ui/styles/chat-ui.css', 'utf8');
-    const rule = css.match(/\.turn-work-preview\s*\{([^}]*)\}/);
+    const rule = css.match(/\.think-scroll\s*\{([^}]*)\}/);
     expect(rule).not.toBeNull();
-    expect(rule![1]).toContain('margin-left: 0');
-    expect(rule![1]).toContain('padding-left: 0');
-    expect(rule![1]).toContain('border-left: 0');
+    expect(rule![1]).toContain('max-height: 8.75rem');
+    expect(rule![1]).toContain('overflow-y: auto');
+    expect(rule![1]).toMatch(/mask-image:\s*linear-gradient/);
   });
 
-  it('keeps a pending approval inline after Working', () => {
+  it('keeps a pending approval inline after the steps', () => {
     const view = renderTranscript([userMsg(), tool(), approval({ status: 'pending' })]);
     const work = workOf(view.container);
     const card = screen.getByText('pnpm dev:web');
     expect(work.compareDocumentPosition(card) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
-  it('keeps resolved approvals inside the live preview', () => {
+  it('keeps resolved approvals among the rows of their stretch', async () => {
+    const user = userEvent.setup();
     const view = renderTranscript([userMsg(), tool(), approval({ status: 'approved-once' })]);
-    const body = within(workOf(view.container)).getByTestId('turn-work-preview');
-    expect(body.querySelectorAll('.approval-line')).toHaveLength(1);
-    expect(within(body).getByText(/pnpm dev:web/)).toBeInTheDocument();
+    const fold = within(workOf(view.container)).getByTestId('activity-fold');
+    expect(fold).toHaveTextContent('Called a tool and asked you once');
+    await user.click(within(fold).getByRole('button'));
+    const rows = within(fold).getByTestId('activity-rows');
+    expect(rows.querySelectorAll('.approval-line')).toHaveLength(1);
+    expect(within(rows).getByText(/pnpm dev:web/)).toBeInTheDocument();
   });
 
   it('keeps errors and error-level notices inline', () => {
@@ -152,7 +200,7 @@ describe('turn work boundary: live grouping and terminal handoff', () => {
     )).toBe(true);
   });
 
-  it('puts every live process message above Working', () => {
+  it('puts every live process message above the steps', () => {
     const view = renderTranscript([
       userMsg(), tool({ ts: 1_000 }), assistantMsg({ id: 'a-mid', text: 'mid-turn note', ts: 2_000 }),
     ]);
@@ -161,17 +209,22 @@ describe('turn work boundary: live grouping and terminal handoff', () => {
     expect(note.compareDocumentPosition(work) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
-  it('updates the same Working node as new events arrive', () => {
+  it('updates the same node as new events arrive, and an open stretch gains the new row', async () => {
+    const user = userEvent.setup();
     const items = [userMsg(), tool({ id: 'tool-1', name: 'Read', ts: 1_000 })];
     const view = renderTranscript(items);
     const before = workOf(view.container);
+    await user.click(within(before).getByTestId('activity-fold').querySelector('button')!);
+    expect(within(before).getByTestId('activity-rows').querySelectorAll('.trow')).toHaveLength(1);
     view.rerender(<Transcript items={[...items, command({ ts: 2_000 })]} pending onApprove={vi.fn()} />);
     const after = workOf(view.container);
     expect(after).toBe(before);
-    expect(within(after).getByTestId('turn-work-preview').querySelectorAll('.trow')).toHaveLength(2);
+    // Still open (the user's choice), now with both rows.
+    expect(within(after).getByTestId('activity-rows').querySelectorAll('.trow')).toHaveLength(2);
   });
 
-  it('lists EVERY folded row in the scrollable live preview (no five-row cap)', () => {
+  it('lists EVERY row of a stretch once it is opened (no cap)', async () => {
+    const user = userEvent.setup();
     const view = renderTranscript([
       userMsg(),
       ...Array.from({ length: 7 }, (_, index) => tool({
@@ -180,28 +233,27 @@ describe('turn work boundary: live grouping and terminal handoff', () => {
         ts: index + 1_000,
       })),
     ]);
-    const preview = within(workOf(view.container)).getByTestId('turn-work-preview');
-    expect(preview).toHaveClass('turn-work-scroll');
-    expect(preview.querySelectorAll('.trow')).toHaveLength(7);
-    expect(within(preview).getByText('Tool 1')).toBeInTheDocument();
-    expect(within(preview).getByText('Tool 7')).toBeInTheDocument();
+    const fold = within(workOf(view.container)).getByTestId('activity-fold');
+    await user.click(within(fold).getByRole('button'));
+    const rows = within(fold).getByTestId('activity-rows');
+    expect(rows.querySelectorAll('.trow')).toHaveLength(7);
+    expect(within(rows).getByText('Tool 1')).toBeInTheDocument();
+    expect(within(rows).getByText('Tool 7')).toBeInTheDocument();
   });
 
-  it('ticks Working elapsed time and freezes it at terminal', () => {
+  it('reads "Worked for…" once the turn ends, with the time frozen', () => {
     vi.useFakeTimers();
     try {
       vi.setSystemTime(6_000);
       const items = [userMsg(), tool({ ts: 1_000 })];
       const view = renderTranscript(items);
-      expect(workOf(view.container)).toHaveTextContent('Working');
-      expect(workOf(view.container).querySelector('.turn-work-duration')).toHaveTextContent('5s');
+      expect(workOf(view.container)).toHaveAttribute('aria-label', expect.stringContaining('Working 5s'));
       act(() => vi.advanceTimersByTime(2_000));
-      expect(workOf(view.container).querySelector('.turn-work-duration')).toHaveTextContent('7s');
+      expect(workOf(view.container)).toHaveAttribute('aria-label', expect.stringContaining('Working 7s'));
       view.rerender(<Transcript items={[...items, turnEnd({ ts: 9_000 })]} pending={false} onApprove={vi.fn()} />);
-      expect(workOf(view.container)).toHaveTextContent('Worked');
-      expect(workOf(view.container).querySelector('.turn-work-duration')).toHaveTextContent('8s');
+      expect(workOf(view.container).querySelector('.turn-work-label')).toHaveTextContent('Worked for 8s');
       act(() => vi.advanceTimersByTime(5_000));
-      expect(workOf(view.container).querySelector('.turn-work-duration')).toHaveTextContent('8s');
+      expect(workOf(view.container).querySelector('.turn-work-label')).toHaveTextContent('Worked for 8s');
     } finally {
       vi.useRealTimers();
     }
@@ -227,64 +279,43 @@ describe('turn work boundary: live grouping and terminal handoff', () => {
 
   it('shows Failed and Stopped terminal variants', () => {
     const failed = renderTranscript([userMsg(), tool(), errorItem(), turnEnd({ outcome: 'failed' })], false);
-    expect(workOf(failed.container)).toHaveTextContent('Failed');
+    expect(workOf(failed.container)).toHaveTextContent('Failed after');
     failed.unmount();
     const stopped = renderTranscript([userMsg(), tool(), turnEnd({ outcome: 'stopped' })], false);
-    expect(workOf(stopped.container)).toHaveTextContent('Stopped');
+    expect(workOf(stopped.container)).toHaveTextContent('Stopped after');
   });
 
-  it('remembers a manual collapse across new events and auto-collapses at turn-end', async () => {
+  it('folds the steps away at turn-end; the "Worked for…" line brings them back', async () => {
     const user = userEvent.setup();
-    const items = [userMsg(), tool({ ts: 1_000 })];
+    const items = [userMsg(), reasoning({ ts: 900 }), tool({ ts: 1_000 })];
     const view = renderTranscript(items);
-    // Working: auto-expanded by default.
-    expect(within(workOf(view.container)).getByTestId('turn-work-preview')).toBeInTheDocument();
+    // Live: the steps are on screen.
+    expect(within(workOf(view.container)).getByTestId('thinking-line')).toBeInTheDocument();
+    expect(within(workOf(view.container)).getByTestId('activity-fold')).toBeInTheDocument();
 
-    // Manual collapse is remembered — new events must not re-expand.
-    await user.click(workOf(view.container));
-    expect(workOf(view.container).querySelector('[data-testid="turn-work-preview"]')).toBeNull();
-    view.rerender(<Transcript items={[...items, command({ ts: 2_000 })]} pending onApprove={vi.fn()} />);
-    expect(workOf(view.container).querySelector('[data-testid="turn-work-preview"]')).toBeNull();
-
-    // Turn completes → the block stays collapsed as Worked.
-    view.rerender(<Transcript
-      items={[...items, command({ ts: 2_000 }), turnEnd({ ts: 3_000 })]}
-      pending={false}
-      onApprove={vi.fn()}
-    />);
-    const done = workOf(view.container);
-    expect(done).toHaveAttribute('data-state', 'worked');
-    expect(done.querySelector('.turnsum-body')).toBeNull();
-  });
-
-  it('auto-collapses at turn-end unless the user manually expanded during the turn', async () => {
-    const user = userEvent.setup();
-    const items = [userMsg(), tool({ ts: 1_000 })];
-
-    // Untouched Working block: completion collapses it.
-    const untouched = renderTranscript(items);
-    expect(within(workOf(untouched.container)).getByTestId('turn-work-preview')).toBeInTheDocument();
-    untouched.rerender(<Transcript items={[...items, turnEnd({ ts: 3_000 })]} pending={false} onApprove={vi.fn()} />);
-    expect(workOf(untouched.container).querySelector('.turnsum-body')).toBeNull();
-    untouched.unmount();
-
-    // Collapse-then-re-expand counts as a manual expand: completion keeps it open.
-    const view = renderTranscript(items);
-    await user.click(workOf(view.container));
-    await user.click(workOf(view.container));
-    expect(within(workOf(view.container)).getByTestId('turn-work-preview')).toBeInTheDocument();
     view.rerender(<Transcript items={[...items, turnEnd({ ts: 3_000 })]} pending={false} onApprove={vi.fn()} />);
     const done = workOf(view.container);
     expect(done).toHaveAttribute('data-state', 'worked');
-    // The no-panel fallback body is a SIBLING of the .turnsum element.
-    expect(view.container.querySelector('.turnsum-body')).not.toBeNull();
+    expect(done.querySelector('[data-testid="turn-work-preview"]')).toBeNull();
+    const head = within(done).getByRole('button', { name: /Worked for/ });
+    expect(head).toHaveAttribute('aria-expanded', 'false');
+
+    await user.click(head);
+    expect(head).toHaveAttribute('aria-expanded', 'true');
+    const steps = within(done).getByTestId('turn-work-preview');
+    expect(within(steps).getByTestId('thinking-line')).toHaveTextContent('Thought for');
+    expect(within(steps).getByTestId('activity-fold')).toHaveTextContent('Called a tool');
+    await user.click(head);
+    expect(done.querySelector('[data-testid="turn-work-preview"]')).toBeNull();
   });
 
-  it('keeps the streaming output under the running Bash row; it returns to a single line when the command ends', () => {
+  it('keeps the streaming output under the running command row; it returns to a single line when the command ends', async () => {
+    const user = userEvent.setup();
     const items = [userMsg(), command({ status: 'running', stdout: 'chunk 1\n', ts: 1_500 })];
     const view = renderTranscript(items);
-    const preview = within(workOf(view.container)).getByTestId('turn-work-preview');
-    const stream = preview.querySelector('.turn-work-live-stream .cmd-stream');
+    const fold = within(workOf(view.container)).getByTestId('activity-fold');
+    await user.click(within(fold).getByRole('button'));
+    const stream = fold.querySelector('.turn-work-live-stream .cmd-stream');
     expect(stream).not.toBeNull();
     expect(stream!.textContent).toContain('chunk 1');
     expect(stream!.querySelector('.cmd-cursor')).not.toBeNull();
@@ -294,32 +325,12 @@ describe('turn work boundary: live grouping and terminal handoff', () => {
       pending
       onApprove={vi.fn()}
     />);
-    const after = within(workOf(view.container)).getByTestId('turn-work-preview');
+    const after = within(workOf(view.container)).getByTestId('activity-fold');
     expect(after.querySelector('.turn-work-live-stream')).toBeNull();
     expect(within(after).getByText('pnpm test')).toBeInTheDocument();
   });
 
-  it('head click toggles; the head carries no panel hint (rows open the feed)', async () => {
-    const user = userEvent.setup();
-    const open = vi.fn();
-    const { container } = render(
-      <ChatPanelOpenContext.Provider value={open}>
-        <Transcript
-          items={[userMsg(), tool()]}
-          pending
-          onApprove={vi.fn()}
-        />
-      </ChatPanelOpenContext.Provider>,
-    );
-    // Head click toggles the block instead of routing to the panel.
-    await user.click(screen.getByTestId('turn-work'));
-    expect(open).not.toHaveBeenCalled();
-    expect(screen.queryByTestId('turn-work-preview')).toBeNull();
-    // No ⇥ panel hint on the head — preview rows open the anchored feed.
-    expect(container.querySelector('.turnsum .trow-ext')).toBeNull();
-  });
-
-  it('clicking a preview row opens the panel-2 feed anchored at that row without toggling the block', async () => {
+  it('a row expands to its detail in place and never opens a side panel', async () => {
     const user = userEvent.setup();
     const open = vi.fn();
     render(
@@ -331,9 +342,13 @@ describe('turn work boundary: live grouping and terminal handoff', () => {
         />
       </ChatPanelOpenContext.Provider>,
     );
+    const fold = screen.getByTestId('activity-fold');
+    await user.click(within(fold).getByRole('button'));
     await user.click(screen.getByText('pnpm test'));
-    expect(open).toHaveBeenCalledWith({ kind: 'event-feed', turn: 1, anchorId: '1:command:cmd-1' });
-    expect(screen.getByTestId('turn-work-preview')).toBeInTheDocument();
+    expect(open).not.toHaveBeenCalled();
+    // The command's output opened under its row; the stretch stays open.
+    expect(fold.querySelector('.trow-detail')).toHaveTextContent('ok');
+    expect(within(fold).getByTestId('activity-rows')).toBeInTheDocument();
   });
 
   it('renders no boundary without process events and leaves idle dangling rows flat', () => {

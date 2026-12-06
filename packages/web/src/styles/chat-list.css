@@ -1,0 +1,334 @@
+/* The Messages list (0.7.0, owner 2026-12-03; IM inbox 2026-12-05): the
+   All · Unread · Later · Needs you filters over two-line rows (All in
+   Pinned / Bots / Repos / Tasks sections):
+   a 20px Agent logo or badge, the title over "Agent · repo · branch", and
+   the status word over the age. The selected row is a raised card. These
+   rules win over the older rail styles (gian-v2.css / components.css /
+   tasks-v3.css). */
+
+/* Panel 1 head: "Chats" and the new-chat "+". */
+.sb-pin.chats-head .section-switcher { flex: 1; }
+.sb-pin.chats-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: var(--panel-header-h);
+  padding: 0 8px 0 14px;
+}
+.chats-head-title {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  font: 650 15px/1.2 var(--font-sans);
+  letter-spacing: -0.01em;
+  color: var(--text);
+}
+.chats-head-new {
+  flex: none;
+  width: 28px;
+  height: 28px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  border-radius: var(--r-2);
+  background: transparent;
+  color: var(--text-2);
+  cursor: pointer;
+}
+.chats-head-new:hover { background: var(--row-hover); color: var(--text); }
+
+/* Group labels: small caps, Needs you in the warning tone with its count. */
+.sidebar .sb-section {
+  margin: 10px 2px 2px;
+  padding: 3px 8px;
+  font: 600 11px/1.3 var(--font-sans);
+  letter-spacing: .04em;
+  text-transform: uppercase;
+  color: var(--text-3);
+}
+.sidebar .sb-section.need { color: var(--warn-text, oklch(0.5 0.14 60)); }
+.sb-section-count { margin-left: 4px; font-weight: 500; letter-spacing: 0; }
+/* A repo inside Repos: its name, quieter than the group labels. */
+.sidebar .sb-group {
+  margin: 6px 2px 1px;
+  padding: 4px 8px;
+  font: 600 var(--fz-12)/1.3 var(--font-sans);
+  color: var(--text-2);
+}
+.sidebar .sb-group:hover { background: var(--row-hover); }
+.sidebar .sb-group .count { font: 500 11px/1 var(--font-sans); font-variant-numeric: tabular-nums; }
+.sidebar .sb-group .sb-group-ico { width: 14px; }
+
+/* Rows. */
+.sidebar .rail-item.session-row {
+  display: grid;
+  grid-template-columns: 20px minmax(0, 1fr) auto;
+  column-gap: 8px;
+  align-items: center;
+  padding: 6px 8px;
+  margin-bottom: 1px;
+  border-radius: var(--r-2);
+}
+.sidebar .rail-item.session-row:hover { background: var(--row-hover); }
+.sidebar .rail-item.session-row.active,
+.sidebar .rail-item.session-row.active:hover {
+  background: var(--surface);
+  box-shadow: var(--shadow-1);
+}
+.sidebar .rail-item.session-row.child { margin-left: 18px; width: calc(100% - 18px); }
+.sidebar .session-row .ri-agent {
+  width: 20px;
+  height: 20px;
+  min-width: 20px;
+}
+.sidebar .session-row .ri-agent img,
+.sidebar .session-row .ri-agent svg,
+.sidebar .session-row .ri-agent .agent-logo { width: 20px; height: 20px; border-radius: 5px; }
+.sidebar .session-row .ri-body { min-width: 0; gap: 1px; }
+.sidebar .session-row .ri-row1 { padding-right: 0; gap: 4px; }
+.sidebar .session-row .ri-title {
+  flex: 0 1 auto;
+  font: 550 var(--fz-13)/1.3 var(--font-sans);
+  color: var(--text);
+}
+/* Remote / delegation / timer markers sit right after the title, never in
+   the avatar column (owner 2026-12-03: they smudged the avatar and shifted
+   the title). */
+.sidebar .session-row :is(.ri-remote-badge, .ri-delegate-badge, .ri-schedule-badge, .ri-pin-badge) {
+  width: auto;
+  margin: 0;
+  opacity: 1;
+  color: var(--text-3);
+}
+.sidebar .session-row .ri-remote-badge.disconnected { color: var(--danger); }
+.sidebar .rail-item.session-row.active .ri-title { font-weight: 600; }
+.sidebar .session-row.unread .ri-title { font-weight: 700; }
+.sidebar .session-row.unread .ri-title::after {
+  content: "";
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  margin-left: 6px;
+  border-radius: 50%;
+  background: var(--accent);
+  vertical-align: middle;
+}
+.sidebar .session-row .ri-sub {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font: 11.5px/1.3 var(--font-sans);
+  color: var(--text-3);
+}
+.sidebar .session-row .ri-sub code { font: 11px/1 var(--font-mono); }
+/* Row end: the status word on the title's line, the age on the subtitle's
+   line — each line box matches its neighbour so both pairs align. */
+.sidebar .session-row .ri-meta {
+  align-self: stretch;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  justify-content: flex-start;
+  gap: 1px;
+  font-size: 11px;
+  color: var(--text-3);
+  transition: opacity 100ms var(--ease);
+}
+.sidebar .session-row.deciding .ri-meta,
+.sidebar .session-row.deleting .ri-meta { justify-content: center; }
+.sidebar .session-row .ri-meta .ri-state { line-height: calc(var(--fz-13) * 1.3); }
+.sidebar .session-row .ri-age {
+  position: static;
+  font: 11px var(--font-sans);
+  line-height: calc(11.5px * 1.3);
+  font-variant-numeric: tabular-nums;
+  color: var(--text-3);
+}
+.sidebar .session-row:hover .ri-meta { opacity: 0; }
+
+/* Status word with its dot. */
+.ri-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
+  font: 500 11px/1.3 var(--font-sans);
+  color: var(--text-3);
+}
+.ri-state::before {
+  content: "";
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--text-3);
+}
+.ri-state.work { color: var(--accent-text); }
+.ri-state.work::before { background: var(--accent); animation: chats-pulse 1.4s ease-in-out infinite; }
+.ri-state.need { color: var(--warn-text, oklch(0.5 0.14 60)); font-weight: 600; }
+.ri-state.need::before { background: var(--warn, oklch(0.72 0.16 70)); }
+.ri-state.done { color: var(--ok); }
+.ri-state.done::before { background: var(--ok); }
+.ri-state.fail { color: var(--danger); }
+.ri-state.fail::before { background: var(--danger); }
+.ri-state.idle::before { background: transparent; box-shadow: inset 0 0 0 1px var(--text-3); }
+@keyframes chats-pulse { 0%, 100% { opacity: 1; } 50% { opacity: .35; } }
+@media (prefers-reduced-motion: reduce) { .ri-state.work::before { animation: none; } }
+
+/* Needs you: Allow / Deny right on the row; they stay while hovered. */
+.ri-mini { display: inline-flex; gap: 6px; }
+.ri-mini button {
+  padding: 1px 8px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--surface);
+  box-shadow: var(--shadow-1);
+  color: var(--text);
+  font: 500 11px/1.6 var(--font-sans);
+  cursor: pointer;
+}
+.ri-mini button.go { background: var(--warn, oklch(0.72 0.16 70)); color: #fff; box-shadow: none; }
+.sidebar .session-row.deciding:hover .ri-meta { opacity: 1; }
+.sidebar .session-row.deciding .ri-acts { display: none; }
+
+/* A task: a "T" badge like the mockup, its actions on hover. */
+.sidebar .session-row .task-badge {
+  border-radius: 6px;
+  background: var(--text-3);
+  color: #fff;
+  font: 700 10px/20px var(--font-sans);
+  text-align: center;
+}
+.sidebar .session-row.task-group .sb-act { opacity: 0; pointer-events: none; }
+.sidebar .session-row.task-group:hover .sb-act,
+.sidebar .session-row.task-group .sb-act.on { opacity: 1; pointer-events: auto; }
+
+/* A bot's "N Workers" in its subtitle opens and closes its Workers. */
+.sidebar .session-row .ri-wtog {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  margin-left: -3px;
+  padding: 0 2px 0 3px;
+  border-radius: 4px;
+  cursor: pointer;
+}
+.sidebar .session-row .ri-wtog:hover { color: var(--text); background: oklch(0.30 0.04 55 / .06); }
+.sidebar .session-row .ri-wtog svg { transition: transform .15s; transform: rotate(-90deg); }
+.sidebar .session-row .ri-wtog.open svg { transform: none; }
+.sidebar .bot-row-pending .ri-sub { color: var(--text-3); }
+.sidebar .sb-showmore.child { padding-left: 36px; }
+
+/* A bot's pre-0.7 job chats: read-only history under its Workers. */
+.sidebar .bot-history-h {
+  margin: 6px 0 2px 36px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: .04em;
+  text-transform: uppercase;
+  color: var(--text-3);
+}
+
+/* Filters under the header: quiet text tabs, a count only above 0 (Needs
+   you's in the warning tone). */
+.msg-filters {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 0 10px 6px 12px;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.msg-filters::-webkit-scrollbar { display: none; }
+.msg-filter {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 22px;
+  padding: 0 7px;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: var(--text-3);
+  font: 500 12px/1 var(--font-sans);
+  white-space: nowrap;
+  cursor: pointer;
+}
+.msg-filter:hover { color: var(--text); background: var(--row-hover); }
+.msg-filter.on { color: var(--text); background: oklch(from var(--text) l c h / 0.07); font-weight: 600; }
+.msg-filter:focus-visible { outline: 1.5px solid var(--accent); outline-offset: -1px; }
+.msg-filter-n {
+  font: 500 11px/1 var(--font-sans);
+  font-variant-numeric: tabular-nums;
+  color: var(--text-3);
+}
+.msg-filter.on .msg-filter-n { color: var(--text-2); }
+.msg-filter-n.need { color: var(--warn-text, oklch(0.5 0.14 60)); font-weight: 650; }
+
+.msg-empty {
+  margin: 28px 16px;
+  font-size: var(--fz-12);
+  line-height: 1.5;
+  color: var(--text-3);
+  text-align: center;
+}
+
+/* Later: the reminder leads the second line; the age and a ✓ that takes
+   it out of Later sit at the row end and stay while hovered. */
+.sidebar .session-row .ri-meta.ri-later {
+  flex-direction: row;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}
+.sidebar .session-row.later-row:hover .ri-meta { opacity: 1; }
+.sidebar .session-row .ri-sub .ri-remind {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  vertical-align: bottom;
+  font-weight: 550;
+  font-variant-numeric: tabular-nums;
+  color: var(--accent-text);
+}
+.ri-later-done {
+  flex: none;
+  width: 22px;
+  height: 22px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: 1px solid var(--hairline);
+  border-radius: 50%;
+  background: var(--surface);
+  color: var(--text-3);
+  cursor: pointer;
+}
+.ri-later-done:hover,
+.ri-later-done:focus-visible { border-color: var(--ok); background: var(--ok); color: #fff; outline: none; }
+
+/* A repo in All's Repos: a folder badge beside the task's "T", its chats'
+   most pressing state and its latest activity on the right. It has no hover
+   actions, so the state stays while hovered. */
+.sidebar .session-row .ri-agent.repo-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 6px;
+  background: var(--text-3);
+  color: #fff;
+}
+.sidebar .session-row .ri-agent.repo-badge svg { width: 13px; height: 13px; border-radius: 0; }
+.sidebar .session-row.repo-row:hover :is(.ri-meta, .ri-age) { opacity: 1; }
+.sidebar .session-row.repo-row.dnd-assign-target {
+  box-shadow: inset 0 0 0 1px var(--hairline);
+  background: var(--surface);
+}
+
+/* A finished Task in All: quieter badge and title. */
+.sidebar .session-row.task-closed .task-badge { opacity: .5; }
+.sidebar .session-row.task-closed .ri-title { color: var(--text-2); }

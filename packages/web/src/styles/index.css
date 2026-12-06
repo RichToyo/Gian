@@ -12,6 +12,7 @@
 @import url('./shell-v2.css');
 /* Persistent primary navigation from the approved 2026-08-31 sidebar. */
 @import url('./sidebar-navigation.css');
+@import url('./section-page.css');
 /* Settings v3 — left-nav scrollspy + stacked cards; loaded after V2 +
    legacy session.css so it overrides the ee- / open-cat- rules there. */
 @import url('./settings-v3.css');
@@ -27,7 +28,6 @@
 @import url('./chat-context-panel.css');
 /* Trace view (timeline + turn-grouped event list) — same token set as the
    transcript rows in @gian/chat-ui. */
-@import url('./trace.css');
 /* Agents page (WP4): My Agents + Proxy Catalog master/detail. */
 @import url('./agents-page.css');
 @import url('./browser.css');
@@ -37,12 +37,14 @@
 /* Custom — read-only Customization Inventory page (Issue #50). */
 @import url('./custom.css');
 /* Inbox panel + topbar badge (Issue #53, 0.6.7). */
-@import url('./inbox.css');
 /* Conversation find bar + highlights (Issue #168, 0.6.7). */
 @import url('./conversation-find.css');
 /* Drag-reorder indicators (sidebar lists + settings rows); loaded last — the
    rules carry no layout properties, only the insertion-line shadow. */
 @import url('./dnd.css');
+/* The 0.7.0 IDE shell (top bar, activity bar, panes and tabs) — last, so
+   it owns the window layout over the older panel styles. */
+@import url('./ide-shell.css');
 
 * {
   box-sizing: border-box;

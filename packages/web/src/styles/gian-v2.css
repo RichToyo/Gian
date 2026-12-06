@@ -78,13 +78,6 @@
 
 /* Hairline between the window-chrome button cluster and the path breadcrumb —
    restored per Owner call (2026-08-21), reverting the 2363ae8 blanking. */
-.tb-divider {
-  width: 1px;
-  height: 16px;
-  flex: none;
-  background: var(--hairline);
-  margin: 0 4px;
-}
 .tb-toggle {
   width: 26px; height: 26px;
   display: inline-flex; align-items: center; justify-content: center;
@@ -96,20 +89,7 @@
 .tb-toggle:hover:not(:disabled) { background: var(--surface); color: var(--text); }
 .tb-toggle:disabled { opacity: 0.35; cursor: not-allowed; }
 .tb-toggle.active { color: var(--accent-text); }
-.tb-toggle svg { width: 16px; height: 16px; }
 
-.brand {
-  display: inline-flex; align-items: center; gap: 6px;
-  color: var(--text);
-  text-decoration: none;
-  padding: 3px 8px 3px 6px;
-  margin: 0 2px;
-  border-radius: var(--r-2);
-  cursor: pointer;
-  background: transparent;
-  border: 0;
-}
-.brand:hover { background: var(--surface-3); }
 
 /* mode dropdown — switches Sessions / Spaces / Bots */
 .mode-anchor { position: relative; }
@@ -459,7 +439,6 @@
   opacity: 0.8;
   pointer-events: none;
 }
-.ri-schedule-badge svg { width: 1em; height: 1em; }
 /* Row-start remote glyph: the session executes on a paired Remote Control
    environment — globe-code while connected, globe-x once the Host reports
    the disconnect. Same gutter geometry as .ri-schedule-badge; when both
@@ -476,7 +455,6 @@
   opacity: 0.8;
   pointer-events: none;
 }
-.ri-remote-badge svg { width: 1em; height: 1em; }
 .ri-remote-badge.disconnected { color: var(--danger); opacity: 1; }
 /* Row-start delegation glyph (2026-10-08 owner): the session was created by
    another Gian session via the Gian MCP child-delegation tool
@@ -495,7 +473,6 @@
   opacity: 0.8;
   pointer-events: none;
 }
-.ri-delegate-badge svg { width: 1em; height: 1em; }
 .ri-remote-badge + .ri-delegate-badge,
 .ri-delegate-badge + .ri-schedule-badge,
 .ri-remote-badge + .ri-schedule-badge { margin-left: 0; }
@@ -557,7 +534,9 @@
 @keyframes breath { 0%,100% { opacity: 0.55; transform: scale(0.85); } 50% { opacity: 1; transform: scale(1.1); } }
 
 /* ---------- Main (transcript / CLI) — the one floating island ---------- */
-.main {
+/* :where(:not(.monaco-editor *)) keeps this card style off Monaco's own
+   .main/.input elements without changing the selector's specificity. */
+.main:where(:not(.monaco-editor *)) {
   flex: 1; min-width: 0; min-height: 0;
   display: flex; flex-direction: column;
   background: var(--surface);
@@ -708,7 +687,7 @@
 
 /* Underbar row above the composer: Plan/Agent context chips on the left,
    the prev/next message nav flush right — same row at any width. Mirrors
-   the composer's geometry (820px content + 16px gutters, centered) so the
+   the composer's geometry (chat column + 16px gutters, centered) so the
    row never extends past the input box's edges. position:relative makes the
    row (not the shell) the anchor for pop-up panels, so they span the FULL
    composer width, past the nav buttons. */
@@ -718,24 +697,9 @@
   align-items: center;
   gap: 8px;
   width: 100%;
-  max-width: 852px;
+  max-width: calc(var(--chat-col) + 32px);
   margin: 0 auto;
   padding: 0 16px;
-}
-
-/* Existing message navigation remains separate from the optional minimap.
-   It appears only when messages are outside the viewport or the transcript is
-   unpinned, and stays flush right in the composer underbar. */
-.transcript-navbtns {
-  display: flex;
-  align-items: center;
-  gap: 2px;
-  margin-left: auto;
-  height: 28px;
-  padding: 0 2px;
-  border-radius: var(--r-2);
-  border: 1px solid var(--hairline);
-  background: var(--surface);
 }
 
 /* The strip shell is built to stand alone (own width math + auto margins);
@@ -752,29 +716,6 @@
   position: static; /* let pop-up panels anchor to the underbar row instead */
 }
 
-.tn-btn {
-  width: 24px;
-  height: 24px;
-  display: grid;
-  place-items: center;
-  padding: 0;
-  border-radius: 50%;
-  border: 0;
-  background: none;
-  color: var(--text-2, var(--text));
-  cursor: pointer;
-  transition: background 120ms var(--ease), color 120ms var(--ease), opacity 120ms var(--ease);
-}
-.tn-btn:hover:not(:disabled) {
-  color: var(--accent);
-  background: oklch(from var(--accent) l c h / 0.12);
-}
-.tn-btn:disabled { opacity: 0.3; cursor: default; }
-.tn-btn:focus-visible {
-  outline: 2px solid var(--accent-ring, var(--accent));
-  outline-offset: 1px;
-}
-
 /* Workbench xterm needs a sized parent or it collapses to zero. */
 .gian-terminal {
   width: 100%;
@@ -787,7 +728,7 @@
   height: 100% !important;
 }
 .transcript {
-  max-width: 820px;
+  max-width: var(--chat-col);
   margin: 0 auto;
   display: flex; flex-direction: column; gap: 18px;
 }
@@ -819,13 +760,6 @@
 }
 .msg-body { flex: 1; min-width: 0; }
 .msg.user .msg-body { display: flex; flex-direction: column; align-items: flex-end; }
-.msg-time {
-  font: var(--fz-12) / 1 var(--font-mono);
-  font-size: 10.5px;
-  color: var(--text-2);
-  margin-top: 5px;
-  letter-spacing: 0.02em;
-}
 .msg.user .msg-time { text-align: right; padding-right: 4px; }
 .msg-text {
   font: var(--fz-13)/1.6 var(--font-sans);
@@ -896,14 +830,6 @@
   user-select: text;
 }
 .evt-head:hover { background: var(--surface-3); }
-.evt-caret {
-  position: absolute; left: 12px; top: 50%;
-  width: 9px; height: 9px;
-  color: var(--text-3);
-  transform: translateY(-50%);
-  transition: transform 120ms var(--ease);
-}
-.evt.open > .evt-head > .evt-caret { transform: translateY(-50%) rotate(90deg); }
 .evt-verb {
   font: 700 10px/1 var(--font-mono);
   letter-spacing: 0.04em;
@@ -1018,7 +944,7 @@
   position: relative;
 }
 .composer {
-  max-width: 820px; margin: 0 auto;
+  max-width: var(--chat-col); margin: 0 auto;
   background: var(--surface-2);
   border-radius: var(--r-3);
   overflow: hidden;
@@ -1134,7 +1060,6 @@
   outline: 2px solid var(--accent);
   outline-offset: -2px;
 }
-.composer-format-btn svg { width: 14px; height: 14px; }
 .composer-format-divider {
   align-self: stretch;
   width: 1px;
@@ -1218,7 +1143,6 @@
 .composer-inline-reference[data-reference-kind="session"]::before {
   content: none;
 }
-.cir-glyph svg { width: 11px; height: 11px; }
 .cir-label {
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1272,7 +1196,6 @@
   cursor: pointer;
 }
 .composer-act:hover:not(:disabled) { background: var(--surface-3); color: var(--text); }
-.composer-act svg { width: 14px; height: 14px; }
 .composer-act.slash-box .glyph {
   display: inline-flex; align-items: center; justify-content: center;
   width: 18px; height: 18px;
@@ -1319,18 +1242,6 @@
   padding: 4px 8px 12px;
 }
 
-/* Sheet tab strip — Codex-style compact tabs: the app's standard small-
-   control radius (not full pills), tight icon+name rows, no visible divider
-   under the strip. */
-.sheet-tabs {
-  flex: none;
-  display: flex; align-items: center;
-  height: var(--panel-header-h);
-  padding: 0 6px;
-  gap: 2px;
-  overflow-x: auto;
-  background: var(--surface);
-}
 .sheet-content, .sheet-term, .sheet-empty { background: var(--surface); }
 /* Keep-alive slot for host-rendered tab bodies (term/workspaces/settings):
    every tab stays mounted and inactive slots hide with display:none. */
@@ -1354,103 +1265,22 @@
   width: 100%;
   min-height: 100%;
 }
-.sheet-tabs::-webkit-scrollbar { display: none; }
-.sheet-tab {
-  display: inline-flex; align-items: center; gap: 5px;
-  padding: 0 8px;
-  height: 26px;
-  border-radius: var(--r-2);
-  font: var(--fz-12)/1 var(--font-mono);
-  color: var(--text-3);
-  background: transparent;
-  border: 0;
-  cursor: pointer;
-  position: relative;
-  flex: none;
-  transition: background var(--dur-fast) var(--ease-soft), color var(--dur-fast) var(--ease-soft);
-}
-.sheet-tab:hover { color: var(--text-2); background: var(--surface-2); }
-.sheet-tab.active {
-  background: var(--surface-3);
-  color: var(--text);
-  box-shadow: inset 0 0 0 1px var(--hairline);
-}
-/* Tab-leading type mark — minimal SVG inheriting the per-kind color below. */
-.sheet-tab .ext-ico {
+/* A tab's type mark (file kind colours), inside the folder tabs' icon slot. */
+.ext-ico {
   width: 14px; height: 14px;
   display: inline-flex; align-items: center; justify-content: center;
   flex: none;
   color: var(--text-3);
 }
-.sheet-tab .ext-ico.md { color: oklch(0.60 0.08 250); }
-.sheet-tab .ext-ico.ts,
-.sheet-tab .ext-ico.tsx { color: oklch(0.62 0.13 260); }
-.sheet-tab .ext-ico.json { color: oklch(0.62 0.11 85); }
-.sheet-tab .ext-ico.css { color: oklch(0.60 0.12 300); }
-.sheet-tab .ext-ico.img { color: oklch(0.62 0.12 160); }
-.sheet-tab .ext-ico.diff { color: var(--accent-text); }
-.sheet-tab .ext-ico svg { display: block; }
-.sheet-tab.preview .name { font-style: italic; }
-.sheet-tab .tab-x {
-  width: 14px; height: 14px;
-  display: inline-flex; align-items: center; justify-content: center;
-  border-radius: var(--r-1);
-  color: var(--text-3);
-  background: transparent; border: 0;
-  cursor: pointer;
-  margin-left: 1px;
-}
-.sheet-tab:hover .tab-x { color: var(--text-2); }
-.sheet-tab .tab-x:hover { background: var(--surface-3); color: var(--text); }
+.ext-ico.md { color: oklch(0.60 0.08 250); }
+.ext-ico.ts,
+.ext-ico.tsx { color: oklch(0.62 0.13 260); }
+.ext-ico.json { color: oklch(0.62 0.11 85); }
+.ext-ico.css { color: oklch(0.60 0.12 300); }
+.ext-ico.img { color: oklch(0.62 0.12 160); }
+.ext-ico.diff { color: var(--accent-text); }
+.ext-ico svg { display: block; }
 
-/* Lead slot: file icon by default, overlaid by a close × that reveals on hover
-   and stays on the active tab. Saves the separate × column that widened tabs. */
-.sheet-tab .tab-lead {
-  position: relative;
-  width: 13px; height: 13px;
-  flex: none;
-  display: inline-flex; align-items: center; justify-content: center;
-}
-.sheet-tab .tab-lead .ext-ico { transition: opacity 0.08s ease; }
-.sheet-tab .tab-lead .tab-close {
-  position: absolute; inset: -1px;
-  display: inline-flex; align-items: center; justify-content: center;
-  border-radius: var(--r-1);
-  color: var(--text-2);
-  background: transparent;
-  opacity: 0; pointer-events: none;
-  cursor: pointer;
-}
-.sheet-tab:hover .tab-lead .ext-ico { opacity: 0; }
-.sheet-tab:hover .tab-lead .tab-close { opacity: 1; pointer-events: auto; }
-.sheet-tab .tab-lead .tab-close:hover { background: var(--surface-3); color: var(--text); }
-
-/* Tab label: MIDDLE truncation — head ellipsizes, fixed tail (ext) stays.
-   `padding-right` leaves room for the italic overshoot on preview tabs so the
-   last glyph isn't clipped by `overflow: hidden`. */
-.sheet-tab .name {
-  display: inline-flex; align-items: baseline;
-  max-width: 170px; min-width: 0; overflow: hidden;
-  padding-right: 3px;
-}
-.sheet-tab .name-head {
-  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-  min-width: 0; flex: 0 1 auto;
-}
-.sheet-tab .name-tail { flex: none; white-space: nowrap; }
-.sheet-tabs .tab-add {
-  width: 22px; height: 22px;
-  display: inline-flex; align-items: center; justify-content: center;
-  border-radius: var(--r-1);
-  color: var(--text-3);
-  background: transparent; border: 0;
-  cursor: pointer;
-  margin-left: 2px;
-  flex: none;
-}
-.sheet-tabs .tab-add:hover { background: var(--surface-2); color: var(--text); }
-
-.sheet-tabs-spacer { flex: 1; }
 .sheet-tabs-act {
   width: 22px; height: 22px;
   display: inline-flex; align-items: center; justify-content: center;
@@ -1466,7 +1296,6 @@
   cursor: default;
 }
 .sheet-tabs-act:disabled:hover { background: transparent; color: var(--text-3); }
-.sheet-tabs-act svg { width: 12px; height: 12px; }
 
 /* "Open with…" / "more" dropdowns, anchored under their trigger button. */
 .sheet-act-wrap { position: relative; display: inline-flex; }
@@ -1726,7 +1555,6 @@
   cursor: pointer;
 }
 .insp-head .iconbtn:hover { background: var(--surface-2); color: var(--text); }
-.insp-head .iconbtn svg { width: 13px; height: 13px; }
 .insp-scroll {
   flex: 1; min-height: 0;
   overflow-y: auto;
@@ -1744,7 +1572,7 @@
   box-shadow: inset 0 0 0 1px var(--hairline);
 }
 .insp-search:focus-within { background: var(--surface); box-shadow: inset 0 0 0 1px var(--accent); }
-.insp-search svg { width: 12px; height: 12px; flex: none; color: var(--text-3); }
+.insp-search svg { flex: none; color: var(--text-3); }
 .insp-search input {
   flex: 1; min-width: 0;
   border: 0; background: transparent; outline: none;
@@ -1752,8 +1580,9 @@
 }
 .insp-search input::placeholder { color: var(--text-3); }
 .insp-search-x {
+  display: inline-flex; align-items: center;
   border: 0; background: transparent; cursor: pointer;
-  color: var(--text-3); font-size: 11px; line-height: 1; padding: 0 2px;
+  color: var(--text-3); padding: 0 2px;
 }
 .insp-search-x:hover { color: var(--text); }
 .insp-note { padding: 10px 12px; color: var(--text-3); font-size: 12px; font-style: italic; }
@@ -1770,7 +1599,7 @@
 .inspector .tree { min-width: 0; }
 .tree-item {
   display: grid;
-  grid-template-columns: 12px 14px 1fr auto;
+  grid-template-columns: 14px 14px 1fr auto;
   gap: 6px;
   align-items: center;
   padding: 4px 6px;
@@ -1782,15 +1611,14 @@
 .tree-item:hover { background: var(--surface-2); }
 /* Folder rows have no icon column (chevron + name only) — without this the
    name would land in the 14px icon track and ellipsize to nothing. */
-.tree-item.folder { grid-template-columns: 12px 1fr; }
+.tree-item.folder { grid-template-columns: 14px 1fr; }
 .tree-item.active { background: var(--surface-2); color: var(--text); }
 .tree-item.folder .tree-name { color: var(--text); font-weight: 500; }
 .tree-item .tree-caret {
+  width: 14px;
   color: var(--text-3);
-  font-size: 9px;
   transition: transform 120ms var(--ease);
-  display: inline-block;
-  text-align: center;
+  display: inline-flex; align-items: center; justify-content: center;
 }
 .tree-item.open .tree-caret { transform: rotate(90deg); }
 .tree-item .tree-ico {
@@ -2111,73 +1939,10 @@
 .changes-menu-backdrop { position: fixed; inset: 0; z-index: 20; }
 
 /* ---------- Dock (right icon strip) — frame surface ---------- */
-.dock {
-  width: var(--dock-w, 38px);
-  flex: none;
-  display: flex; flex-direction: column;
-  align-items: center;
-  padding: 6px 2px;
-  gap: 2px;
-  background: transparent;
-  /* Slim seam to the neighbouring panel — tighter than the 4px splitter gap,
-     since the dock's transparent strip already adds ~3px of optical space
-     before the first icon. */
-  margin-left: var(--sp-1);
-}
-.dock-btn {
-  position: relative;
-  width: 32px; height: 32px;
-  display: inline-flex; align-items: center; justify-content: center;
-  border-radius: var(--r-2);
-  color: var(--text-3);
-  background: transparent; border: 0;
-  cursor: pointer;
-}
-.dock-btn:hover { background: var(--surface); color: var(--text); }
-.dock-btn.active {
-  background: var(--accent-soft);
-  color: var(--accent-text);
-}
-.dock-btn svg { width: 17px; height: 17px; }
 /* hover label — floats to the LEFT of the dock so it doesn't get clipped */
-.dock-btn .lbl {
-  position: absolute;
-  right: calc(100% + 6px);
-  top: 50%;
-  transform: translateY(-50%);
-  padding: 4px 8px;
-  border-radius: var(--r-2);
-  background: var(--text);
-  color: var(--text-inv);
-  font: 500 11px/1 var(--font-sans);
-  white-space: nowrap;
-  opacity: 0;
-  pointer-events: none;
-  transition: opacity 80ms ease;
-  z-index: 60;
-  box-shadow: var(--shadow-2);
-}
-.dock-btn:hover .lbl { opacity: 1; transition-delay: 200ms; }
 
 /* Count badge (e.g. the Side Chat button's open-side-chat count). */
-.dock-btn .dock-badge {
-  position: absolute;
-  top: 1px;
-  right: 1px;
-  min-width: 14px;
-  height: 14px;
-  padding: 0 3px;
-  border-radius: 999px;
-  background: var(--accent, var(--text-2));
-  color: var(--accent-text, var(--text-inv));
-  font: 600 9px/14px var(--font-sans);
-  text-align: center;
-  pointer-events: none;
-}
-.dock-btn:disabled .dock-badge { opacity: 0.6; }
 
-.dock-btn:hover .lbl { opacity: 1; transition-delay: 200ms; }
-.dock-spacer { flex: 1; }
 
 /* ---------- Buttons ---------- */
 .btn {
@@ -2193,7 +1958,7 @@
   cursor: pointer;
   transition: background 100ms var(--ease), color 100ms var(--ease);
 }
-.btn svg { width: 13px; height: 13px; }
+.btn svg { flex: none; }
 .btn.primary {
   background: var(--accent);
   color: var(--text-inv);
@@ -2225,7 +1990,7 @@
 .chip.discord { background: var(--discord-soft); color: var(--discord); }
 .chip.slack { background: var(--slack-soft); color: var(--slack); }
 
-.input {
+.input:where(:not(.monaco-editor *)) {
   background: var(--surface-2);
   color: var(--text);
   padding: 6px 10px;
@@ -2234,8 +1999,8 @@
   outline: 0;
   font: var(--fz-12)/1.4 var(--font-sans);
 }
-.input:focus { background: var(--surface); box-shadow: 0 0 0 2px var(--accent-ring); }
-.input::placeholder { color: var(--text-3); }
+.input:where(:not(.monaco-editor *)):focus { background: var(--surface); box-shadow: 0 0 0 2px var(--accent-ring); }
+.input:where(:not(.monaco-editor *))::placeholder { color: var(--text-3); }
 .select {
   appearance: none;
   background: var(--surface-2);
@@ -2613,7 +2378,7 @@
 .session-menu .item:hover { background: var(--surface-2); }
 .session-menu .item.danger { color: var(--danger); }
 .session-menu .item.danger:hover { background: var(--danger-soft); }
-.session-menu .item svg { width: 13px; height: 13px; color: var(--text-3); }
+.session-menu .item svg { flex: none; color: var(--text-3); }
 .session-menu .item.danger svg { color: var(--danger); }
 .session-menu .item .sub {
   margin-left: auto;
@@ -2655,27 +2420,7 @@
 }
 
 /* ---------- Dock groups ---------- */
-.dock {
-  padding: 6px 3px;
-  gap: 2px;
-}
-.dock-group {
-  display: flex; flex-direction: column;
-  align-items: center;
-  gap: 2px;
-  width: 100%;
-}
-.dock-divider {
-  width: 18px;
-  height: 1px;
-  margin: 4px auto;
-  flex: none;
-}
 /* per-group hover affordance to reinforce visual difference */
-.dock-btn.panel:hover    { background: oklch(from var(--text) l c h / 0.06); }
-.dock-btn.wb:hover       { background: oklch(from var(--accent) l c h / 0.10); }
-.dock-btn.panel.active   { background: oklch(from var(--text) l c h / 0.10); color: var(--text); }
-.dock-btn.wb.active      { background: var(--accent-soft); color: var(--accent-text); }
 /* ---------- Composer — bypass warning state ---------- */
 .composer-wrap.is-bypass .composer {
   box-shadow:
@@ -2686,7 +2431,7 @@
 .composer-bypass-banner {
   display: flex; align-items: center; gap: 6px;
   padding: 6px 12px;
-  font: 600 11px/1.3 var(--font-mono);
+  font: 600 11px/1.3 var(--font-sans);
   color: var(--danger);
   background: oklch(from var(--danger) l c h / 0.10);
   border-bottom: 1px solid oklch(from var(--danger) l c h / 0.18);
@@ -2782,23 +2527,6 @@
   opacity: 1;
   transform: translateX(-50%) translateY(0);
 }
-
-/* ---------- Sheet tab inline pin (for preview tabs) ---------- */
-.sheet-tab .tab-pin-inline {
-  display: inline-flex; align-items: center; justify-content: center;
-  width: 16px; height: 16px;
-  margin: 0 -2px 0 2px;
-  border-radius: var(--r-1);
-  color: var(--text-3);
-  cursor: pointer;
-  transition: color 120ms var(--ease), background 120ms var(--ease);
-}
-.sheet-tab .tab-pin-inline:hover {
-  color: var(--accent-text);
-  background: var(--accent-soft);
-}
-.sheet-tab.preview .name { font-style: italic; }
-.sheet-tab.preview { background: oklch(from var(--text) l c h / 0.02); }
 
 /* ---------- Gian mascot ---------- */
 .gian-mascot {
@@ -2949,8 +2677,6 @@
   border-radius: var(--r-2);
 }
 .assign-session-task-icon {
-  width: 14px;
-  height: 14px;
   flex: none;
   color: var(--text-3);
 }
@@ -2986,13 +2712,8 @@
    overflow collapses to a dashed edge on the last lane).
    ============================================================ */
 
-/* commit tab leading icon + ORPHANED flag */
-.sheet-tab .ext-ico.commit { color: var(--accent-text); }
-.sheet-tab .tab-flag {
-  flex: none; padding: 1px 5px; border-radius: var(--r-1);
-  background: var(--warn-soft); color: var(--warn);
-  font: 600 8.5px/1.4 var(--font-mono); letter-spacing: 0.04em;
-}
+/* commit tab leading icon */
+.ext-ico.commit { color: var(--accent-text); }
 
 /* ---------- panel 3: fetch bar / filters / timeline ---------- */
 .h-fetchbar {
@@ -3002,8 +2723,7 @@
   font: var(--fz-11)/1.4 var(--font-sans);
   animation: gian-pop-in var(--dur-fast) var(--ease-soft);
 }
-.h-fetchbar .ic { width: 13px; height: 13px; flex: none; margin-top: 1px; display: inline-flex; }
-.h-fetchbar .ic svg { width: 13px; height: 13px; }
+.h-fetchbar .ic { width: 14px; height: 14px; flex: none; margin-top: 1px; display: inline-flex; }
 .h-fetchbar .txt { flex: 1; min-width: 0; }
 .h-fetchbar .txt .sub { display: block; font: 10px/1.35 var(--font-mono); color: var(--text-3); margin-top: 1px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .h-fetchbar .act { flex: none; align-self: center; }
@@ -3016,7 +2736,7 @@
 .h-fetchbar.err .ic { color: var(--danger); }
 .h-fetchbar.warn { background: var(--warn-soft); color: var(--text); }
 .h-fetchbar.warn .ic { color: var(--warn); }
-.h-fetchbar .x { flex: none; color: var(--text-3); font-size: 11px; padding: 0 2px; align-self: center; background: transparent; border: 0; cursor: pointer; }
+.h-fetchbar .x { flex: none; display: inline-flex; align-items: center; color: var(--text-3); padding: 0 2px; align-self: center; background: transparent; border: 0; cursor: pointer; }
 .h-fetchbar .x:hover { color: var(--text); }
 
 /* fetch nudge dot on the head's fetch button after refs moved */
@@ -3031,7 +2751,7 @@
   background: var(--warn-soft); color: var(--text);
   font: var(--fz-11)/1.35 var(--font-sans);
 }
-.h-detached svg { width: 12px; height: 12px; flex: none; color: var(--warn); }
+.h-detached svg { flex: none; color: var(--warn); }
 .h-detached code { font: 600 10.5px/1 var(--font-mono); color: var(--text); }
 
 .h-filters { flex: none; display: flex; align-items: center; justify-content: flex-start; gap: 10px; padding: 0 10px 8px; }
@@ -3138,12 +2858,12 @@
   padding: 7px 9px; border-radius: var(--r-2);
   background: var(--danger-soft); color: var(--text); font: var(--fz-11)/1.4 var(--font-sans);
 }
-.h-foot-err svg { width: 12px; height: 12px; flex: none; color: var(--danger); }
+.h-foot-err svg { flex: none; color: var(--danger); }
 .h-foot-err .btn { margin-left: auto; flex: none; }
 .h-refresh-err { margin: 0 4px 6px; }
 
 .h-empty { display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 34px 18px; text-align: center; }
-.h-empty svg { width: 26px; height: 26px; color: var(--text-3); opacity: 0.7; }
+.h-empty svg { color: var(--text-3); opacity: 0.7; }
 .h-empty .t { font-size: var(--fz-12); color: var(--text-2); font-weight: 500; }
 .h-empty .s { font-size: var(--fz-11); color: var(--text-3); line-height: 1.5; }
 .h-empty .btn { margin-top: 4px; }
@@ -3153,7 +2873,7 @@
   margin: 0 4px 6px; padding: 7px 9px; border-radius: var(--r-2);
   background: var(--warn-soft); color: var(--text); font: var(--fz-11)/1.45 var(--font-sans);
 }
-.h-moved svg { width: 12px; height: 12px; flex: none; margin-top: 1px; color: var(--warn); }
+.h-moved svg { flex: none; margin-top: 1px; color: var(--warn); }
 .h-moved .lnk { color: var(--accent-text); font-weight: 500; text-decoration: underline; text-underline-offset: 2px; white-space: nowrap; cursor: pointer; margin-left: 4px; }
 
 /* ---------- panel 2: commit change-set review ---------- */
@@ -3165,7 +2885,7 @@
   background: var(--warn-soft); color: var(--text);
   font: var(--fz-11)/1.45 var(--font-sans);
 }
-.cs-banner svg { width: 13px; height: 13px; flex: none; margin-top: 1px; color: var(--warn); }
+.cs-banner svg { flex: none; margin-top: 1px; color: var(--warn); }
 .cs-banner b { font-weight: 600; }
 
 .cs-pinned-head {
@@ -3189,7 +2909,6 @@
   border: 0; cursor: pointer;
 }
 .cs-sha-btn:hover { filter: brightness(0.97); }
-.cs-sha-btn svg { width: 11px; height: 11px; }
 /* Toolbar under the header: file stats left, view actions right
  * (collapse-all / stacked⇄side-by-side / word-wrap / ⋯). */
 .cs-toolbar {
@@ -3203,10 +2922,6 @@
 .cs-toolbar .cs-stats { flex: 1 1 auto; min-width: 0; margin-top: 0; }
 .cs-actions { flex: none; margin-left: auto; display: inline-flex; align-items: center; gap: 2px; }
 .diff-file-navigation { display: inline-flex; align-items: center; gap: 2px; }
-.sheet-tabs-act .diff-layout-icon { width: 14px; height: 14px; }
-.diff-layout-icon .frame { fill: var(--surface); stroke: currentColor; stroke-width: 1.15; opacity: 0.65; }
-.diff-layout-icon .old { fill: var(--danger); opacity: 0.78; }
-.diff-layout-icon .next { fill: var(--ok); opacity: 0.78; }
 .cs-actions .diff-wrap-toggle.active {
   color: var(--text);
   background: var(--surface-3);
@@ -3222,7 +2937,7 @@
   padding: 4px 8px; border-radius: var(--r-2);
   background: var(--surface-2); font: 500 var(--fz-11)/1.3 var(--font-sans); color: var(--text-2);
 }
-.cs-base svg { width: 11px; height: 11px; color: var(--text-3); flex: none; }
+.cs-base svg { color: var(--text-3); flex: none; }
 
 .cs-files { flex: none; padding: 8px 0 18px; }
 .cs-file { scroll-margin-top: calc(var(--panel-header-h) * 2 + 12px); }
@@ -3235,7 +2950,7 @@
 }
 .cs-file-head:hover { background: var(--surface-2); }
 .cs-file-head:focus-visible { outline: 2px solid var(--accent-ring); outline-offset: -2px; }
-.cs-file-head .caret { width: 12px; height: 12px; flex: none; display: inline-flex; align-items: center; justify-content: center; color: var(--text-3); transition: transform 120ms var(--ease); }
+.cs-file-head .caret { width: 14px; height: 14px; flex: none; display: inline-flex; align-items: center; justify-content: center; color: var(--text-3); transition: transform 120ms var(--ease); }
 .cs-file.collapsed .cs-file-head .caret { transform: rotate(-90deg); }
 .cs-badge { width: 16px; height: 16px; flex: none; display: inline-flex; align-items: center; justify-content: center; font: 600 10.5px/1 var(--font-mono); }
 .cs-badge.add { color: var(--ok); } .cs-badge.mod { color: var(--warn); } .cs-badge.del { color: var(--danger); }
@@ -3253,7 +2968,7 @@
   background: var(--surface-2); color: var(--text-2);
   font: var(--fz-11)/1.45 var(--font-sans);
 }
-.cs-file-note svg { width: 12px; height: 12px; flex: none; color: var(--text-3); }
+.cs-file-note svg { flex: none; color: var(--text-3); }
 .cs-file-note.warn { background: var(--warn-soft); }
 .cs-file-note.warn svg { color: var(--warn); }
 .cs-file-note.err { background: var(--danger-soft); }

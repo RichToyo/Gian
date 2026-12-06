@@ -1,11 +1,4 @@
-/* Persistent primary sidebar navigation (2026-08-31 r8 design). */
-
-.sb-nav {
-  flex: none;
-  display: flex;
-  flex-direction: column;
-  padding: 4px 0 0;
-}
+/* Panel 1 (the list) and the left rail. */
 
 .sb-navrow {
   width: calc(100% - 4px);
@@ -87,7 +80,8 @@
 .session-hover-card .shc-time {
   flex: none;
   margin-left: auto;
-  font: 10.5px/1 var(--font-mono);
+  font: 11px/1 var(--font-sans);
+  font-variant-numeric: tabular-nums;
   color: var(--text-3);
 }
 .session-hover-card .shc-rename {
@@ -120,58 +114,13 @@
   .session-hover-card { animation: none; }
 }
 
-/* 2026-10-08: the list-switch row is no longer sticky inside `.sb-scroll` —
-   it lives in the pinned `.sb-pin` chrome above the scroll area (see
-   gian-v2.css), so no background/backdrop rules are needed here at all; the
-   scroll container's own top edge hard-clips whatever scrolls past. The old
-   sticky + transparent arrangement let scrolled rows bleed through the row. */
 
-/* List-switch nav row (2026-09-08 owner call): a plain `.sb-navrow` under
-   Timer showing the current list (Tasks/Repos); the caret hugs the label in
-   the quiet text color (2026-09-09 — it used to be pushed to the row end). */
-.sb-listswitch .sb-row-caret {
-  display: inline-flex;
-  color: var(--text-3);
-}
+/* Pages without a list fill the area beside the left rail. */
+.view.page-view { gap: 0; }
 
-/* The list-switch dropdown reuses the shared ws-kebab popover (portaled to
-   <body> — the rail clips absolute overflow); items flex so the `.ck` check
-   column on the active list aligns. */
-.sb-listswitch-pop .ws-kebab-item { display: flex; align-items: center; gap: 6px; }
-.sb-listswitch-pop .ws-kebab-item.active { font-weight: 600; }
-.sb-listswitch-pop .ws-kebab-item .ck {
-  width: 12px; flex: none;
-  color: var(--accent, var(--text));
-  font-size: 11px; text-align: center;
-}
+/* Global search in the top bar, right-aligned: a quiet field that opens the
+   search palette. */
 
-.left-rail {
-  margin-left: 0;
-  padding: 6px 3px;
-}
-
-.left-rail .dock-btn .lbl {
-  right: auto;
-  left: calc(100% + 6px);
-}
-
-.primary-page-surface {
-  flex: 1;
-  min-width: 0;
-  min-height: 0;
-  display: flex;
-}
-
-.primary-page-surface > .agents-view,
-.primary-page-surface > .timer-view,
-.primary-page-surface > .custom-view {
-  flex: 1;
-  min-width: 0;
-  min-height: 0;
-  display: flex;
-  gap: var(--gutter);
-  position: relative;
-}
 
 @media (max-width: 760px) {
   .sb-navrow { min-height: 32px; }

@@ -2,6 +2,7 @@ import type { DisplayEvent, FileChangeSummary } from '@gian/shared';
 import { INTERACTION_KINDS, PRESENTATION_TONES, type ProxyNotification } from '@gian/proxy-protocol';
 import { ccApprovalSubject, parseCcApprovalInput } from './normalize-cc.js';
 import { parseUnifiedDiffSummary } from './unified-diff.js';
+import { redactSensitiveText } from '../logging/redact.js';
 
 /** ACP PermissionOption.kind closed set carried by the proxy inside
  *  `interaction.requested.context.permissionOptionKinds`. */
@@ -216,11 +217,58 @@ function projectActivity(
   }];
 }
 
+function antigravityPermissionTarget(rawCall: unknown): {toolName?: string; subject: string} | undefined {
+  const call = asRecord(rawCall);
+  if (typeof call.toolCallId !== 'string' || !call.toolCallId.trim()) return undefined;
+  const input = asRecord(call.rawInput);
+  function scalar(keys: readonly string[]): string | undefined {
+    const supplied = keys.filter(key => input[key] !== undefined).map(key => input[key]);
+    if (!supplied.length || new Set(supplied).size !== 1) return undefined;
+    const value = supplied[0];
+    if (typeof value !== 'string' || !value.trim() || value.length > 4096 || /[\x00\x1b\u202a-\u202e\u2066-\u2069]/u.test(value)) {
+      return undefined;
+    }
+    return redactSensitiveText(value);
+  }
+  if (call.kind === 'execute') {
+    const command = scalar(['CommandLine', 'command_line', 'command', 'cmd']);
+    if (!command) return undefined;
+    const cwd = scalar(['Cwd', 'cwd', 'WorkingDirectory']);
+    const toolName = call.title === 'run_command' ? 'run_command' : undefined;
+    return { ...(toolName ? { toolName } : {}), subject: (toolName ?? 'ACP execute') + '\n' + JSON.stringify({ command, ...(cwd ? { cwd } : {}) }) };
+  }
+  if (call.kind === 'read') {
+    const path = scalar(['AbsolutePath','absolute_path','TargetFile','target_file','FilePath','file_path','path']);
+    if (!path) return undefined;
+    const toolName = call.title === 'view_file' ? 'view_file' : undefined;
+    return { ...(toolName ? { toolName } : {}), subject: (toolName ?? 'ACP read') + '\n' + JSON.stringify({ path }) };
+  }
+  return undefined;
+}
+
+/** ACP Proxies such as Kimi's carry the tool's display input beside the
+ *  one-line action text, which the Agent shortens ("npm …"). A command the
+ *  owner is asked to allow must be shown in full: project the same bounded,
+ *  redacted `{command, cwd}` target as the AGY fallback. */
+function displayInputTarget(context: Record<string, unknown>): {toolName?: string; subject: string} | undefined {
+  const input = asRecord(context.input);
+  if (input.kind !== 'command') return undefined;
+  const text = (value: unknown) => typeof value === 'string' && value.trim() && value.length <= 4096
+    && !/[\x00\x1b\u202a-\u202e\u2066-\u2069]/u.test(value) ? redactSensitiveText(value) : undefined;
+  const command = text(input.command);
+  if (!command) return undefined;
+  const cwd = text(input.cwd);
+  const toolName = typeof context.toolName === 'string' && /^[\w.:-]{1,64}$/.test(context.toolName)
+    ? context.toolName : undefined;
+  return { ...(toolName ? { toolName } : {}), subject: (toolName ?? 'Command') + '\n' + JSON.stringify({ command, ...(cwd ? { cwd } : {}) }) };
+}
+
 function projectInteractionRequested(
   data: Record<string, unknown>,
   sessionId: string,
   turn: number,
   ts: number,
+  provider?: string,
 ): DisplayEvent[] {
   const presentation = asRecord(data.presentation);
   const kind = typeof presentation.kind === 'string' ? presentation.kind : 'question';
@@ -292,6 +340,14 @@ function projectInteractionRequested(
   // to "toolName\ninputPreview" so the web's cmd fallback (data.subject)
   // picks it up. A plain-string subject passes through as-is.
   const rawSubject = asRecord(data.context).subject;
+  // The installed AGY ACP Proxy sends the permission target under toolCall
+  // rather than subject. Project only typed, bounded owner-facing facts.
+  // This fallback cannot introduce a decision, change risk, or grant access.
+  const agyTarget = rawSubject === undefined && kind === 'permission' && provider === 'io.gian.antigravity'
+    ? antigravityPermissionTarget(asRecord(data.context).toolCall)
+    : rawSubject === undefined && kind === 'permission'
+      ? displayInputTarget(asRecord(data.context))
+      : undefined;
   let subject: string | undefined;
   let externalUrl: string | undefined;
   // cc-proxy rides the tool identity as subject.toolName (inputPreview holds
@@ -385,6 +441,7 @@ function projectInteractionRequested(
       ...(interactionKind ? { interactionKind } : {}),
       ...(tone ? { tone } : {}),
       ...(subject ? { subject } : {}),
+      ...(agyTarget ?? {}),
       ...(externalUrl ? { externalUrl } : {}),
       ...(protocolActions.length > 0 ? { actions: protocolActions } : {}),
       ...(protocolInputs.length > 0 ? { inputs: protocolInputs } : {}),
@@ -402,6 +459,7 @@ export function projectProtocolV2Notification(
   turn: number,
   interactionKinds?: InteractionKindLookup,
   cwd?: string,
+  provider?: string,
 ): DisplayEvent[] {
   if (!('sessionId' in notification.params) && notification.method !== 'catalog.changed') {
     return [];
@@ -453,7 +511,7 @@ export function projectProtocolV2Notification(
     case 'activity.updated':
       return projectActivity(data, sessionId, turn, ts, cwd);
     case 'interaction.requested':
-      return projectInteractionRequested(data, sessionId, turn, ts);
+      return projectInteractionRequested(data, sessionId, turn, ts, provider);
     case 'interaction.resolved': {
       // The strict resolved schema carries only the opaque actionId, so the
       // Gian decision is derived from the requested event's option-kind map

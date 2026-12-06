@@ -7,7 +7,9 @@
  */
 
 import { TRANSLATION_LANGUAGES } from '@gian/shared';
+import { Globe, Languages } from 'lucide-react';
 import { useChatUiT } from './i18n.js';
+import { ICON_SIZE_SMALL } from './icons.js';
 import { MarkdownText } from './markdown.js';
 
 export function languageName(code: string): string {
@@ -59,11 +61,7 @@ export function TranslationToggleButton({ expanded, ready, title, onClick }: {
   return <button type="button" className={`translation-action${expanded ? ' on' : ''}`} title={title} aria-label={title}
     aria-expanded={expanded} aria-pressed={expanded}
     disabled={!ready} onClick={onClick}>
-    <svg data-icon="globe" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      <circle cx="12" cy="12" r="10" />
-      <path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20" />
-      <path d="M2 12h20" />
-    </svg>
+    <Globe size={ICON_SIZE_SMALL} data-icon="globe" aria-hidden />
   </button>;
 }
 
@@ -164,18 +162,17 @@ export function TranslationEchoPendingRow() {
   return <div className="translation-send-row" role="status"><TranslatingIndicator /></div>;
 }
 
-/** lucide.dev `book-type` (24-grid, project 1.5px stroke) — the Auto
- * translate chip is icon-only; the label stays on title/aria. */
-const BOOK_TYPE_PATHS = ['M10 13h4', 'M12 6v7', 'M16 8V6H8v2',
-  'M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H19a1 1 0 0 1 1 1v18a1 1 0 0 1-1 1H6.5a1 1 0 0 1 0-5H20'];
-
-/** Pure presentational auto-translate chip, shared by the session underbar,
- *  the new-session form, and Remote Web. */
-export function AutoTranslationChip({ on, disabled, onClick, title, testId }: {
+/** Pure presentational auto-translate toggle, shared by the composer, the
+ *  new-session form, and Remote Web. A quiet Lucide `languages` icon with no
+ *  border; when on it gets the accent wash and, if given, its `label`
+ *  ("Translate"). The full name stays on title/aria (0.7.0 mockup). */
+export function AutoTranslationChip({ on, disabled, onClick, title, label, testId }: {
   on: boolean;
   disabled?: boolean;
   onClick: () => void;
   title: string;
+  /** Short text shown only while on. */
+  label?: string;
   testId?: string;
 }) {
   return <button type="button"
@@ -186,9 +183,7 @@ export function AutoTranslationChip({ on, disabled, onClick, title, testId }: {
     disabled={disabled}
     onClick={onClick}
     {...(testId ? { 'data-testid': testId } : {})}>
-    <svg viewBox="0 0 24 24" width={14} height={14} fill="none" stroke="currentColor"
-      strokeWidth={1.5} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      {BOOK_TYPE_PATHS.map(d => <path key={d} d={d} />)}
-    </svg>
+    <Languages aria-hidden />
+    {on && label ? <span className="translation-auto-label">{label}</span> : null}
   </button>;
 }

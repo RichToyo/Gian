@@ -82,7 +82,7 @@ export function projectNotification(
   }
 
   const projected: DisplayEvent[] = standard.success
-    ? projectProtocolV2Notification(standard.data, sessionId, turn, interactionKinds, cwd)
+    ? projectProtocolV2Notification(standard.data, sessionId, turn, interactionKinds, cwd, provider)
     : (() => {
       const historical = isHistoricalProtocolV1(notification)
         ? (() => {

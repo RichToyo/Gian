@@ -57,6 +57,12 @@ export interface ScheduleOrchestratorOptions {
 }
 
 export class ScheduleOrchestrator {
+  private readonly pulseListeners = new Set<() => void>();
+  /** Share the Host wake clock without changing Schedule dispatch semantics. */
+  onPulse(listener: () => void): () => void {
+    this.pulseListeners.add(listener);
+    return () => { this.pulseListeners.delete(listener); };
+  }
   private timerHandle: unknown = null;
   private wakeHandle: unknown = null;
   private pulseRunning = false;
@@ -158,6 +164,9 @@ export class ScheduleOrchestrator {
   }
 
   private async executePulse(): Promise<void> {
+    for (const listener of this.pulseListeners) {
+      try { listener(); } catch (error) { markScheduleWarn('pulse listener failed', error); }
+    }
     const { service, dispatcher } = this.deps;
     const { ms, iso } = this.options.now
       ? this.options.now()

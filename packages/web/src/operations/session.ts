@@ -115,6 +115,38 @@ const sessionSetUnread: OperationDefinition<SessionIdInput & { unread: boolean }
   timeoutMs: WS_TIMEOUT_MS,
 };
 
+/** Later (Messages): put a Done conversation in Later (marking it read),
+ *  with an optional reminder, or take it out. `since` is its current
+ *  `later_at`, kept so changing a reminder never moves the row. The Host
+ *  refuses anything but Done (SESSION_NOT_DONE); the overlay rolls back. */
+export interface SessionSetLaterInput extends SessionIdInput {
+  later: boolean;
+  remindAt?: string | null;
+  since?: string | null;
+}
+
+const sessionSetLater: OperationDefinition<SessionSetLaterInput> = {
+  policy: 'optimistic',
+  entityKey: input => sessionEntityKey(input.sessionId),
+  optimisticWrites: input => (input.later
+    ? [
+        { field: 'later_at', value: input.since ?? new Date().toISOString() },
+        { field: 'later_remind_at', value: input.remindAt ?? null },
+        { field: 'unread', value: 0 },
+      ]
+    : [
+        { field: 'later_at', value: null },
+        { field: 'later_remind_at', value: null },
+      ]),
+  buildMessage: input => ({
+    type: 'session:set_later',
+    session_id: input.sessionId,
+    later: input.later,
+    ...(input.later ? { remind_at: input.remindAt ?? null } : {}),
+  }),
+  timeoutMs: WS_TIMEOUT_MS,
+};
+
 const sessionSetMode: OperationDefinition<SessionIdInput & { approvalMode: ApprovalMode }> = {
   policy: 'optimistic',
   entityKey: input => sessionEntityKey(input.sessionId),
@@ -370,6 +402,7 @@ registry.register('session.rename', sessionRename);
 registry.register('session.archive', sessionArchive);
 registry.register('session.pin', sessionPin);
 registry.register('session.setUnread', sessionSetUnread);
+registry.register('session.setLater', sessionSetLater);
 registry.register('session.setMode', sessionSetMode);
 registry.register('session.setModel', sessionSetModel);
 registry.register('session.setEffort', sessionSetEffort);
@@ -393,6 +426,8 @@ const SESSION_OVERLAY_FIELDS = new Set([
   'pinned_at',
   'archived',
   'unread',
+  'later_at',
+  'later_remind_at',
   'approval_mode',
   'model',
   'thinking_effort',

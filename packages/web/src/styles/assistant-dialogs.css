@@ -1,0 +1,27 @@
+.assistant-form {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  box-sizing: border-box;
+  width: 100%;
+  padding: 8px 0 4px;
+}
+.assistant-form .input,
+.assistant-form .select { box-sizing: border-box; width: 100%; }
+.assistant-form .select { width: 100%; }
+.assistant-form-text {
+  min-height: 112px;
+  resize: vertical;
+  font-family: var(--font-sans);
+  line-height: 1.5;
+}
+.assistant-form-note {
+  margin: 0;
+  font-size: var(--fz-11);
+  color: var(--text-3);
+}
+.assistant-form-error {
+  margin: 0;
+  font-size: var(--fz-11);
+  color: var(--danger, #d33);
+}

@@ -19,6 +19,7 @@ import type {
   FileSearchItem,
   MsgItem,
   ReasoningItem,
+  StatusItem,
   ToolItem,
   TranscriptItem,
   WebSearchItem,
@@ -550,6 +551,18 @@ export function applyEnvelope(
       trigger: data.trigger === 'total' ? 'total' : 'consecutive',
       consecutive: Number(data.consecutive ?? 0),
       total: Number(data.total ?? 0),
+      ts: env.ts, turn: env.turn,
+    };
+    return [...items, item];
+  }
+
+  if (ev === 'activity.notice' && data.code === 'NATIVE_SESSION_CONTINUED') {
+    // Conversation boundary, not Turn work: an inline status line that stays
+    // visible instead of folding into the Turn's work details.
+    if (items.some(item => item.id === env.call_id)) return items;
+    const item: StatusItem = {
+      kind: 'status', id: env.call_id,
+      text: String(data.title || 'Continued in a new Agent session'),
       ts: env.ts, turn: env.turn,
     };
     return [...items, item];

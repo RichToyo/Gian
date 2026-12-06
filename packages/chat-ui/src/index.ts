@@ -18,6 +18,7 @@ export * from './i18n.js';
 export * from './contexts.js';
 export * from './utils.js';
 export * from './identity.js';
+export * from './icons.js';
 export * from './event-feed.js';
 export { normalizeGfmTables } from './markdown-tables.js';
 export { MarkdownText, FileLink } from './markdown.js';
@@ -56,6 +57,7 @@ export * from './translation.js';
 export * from './send-timeout.js';
 export { ApprovalLine } from './approval-cards.js';
 export * from './event-lines.js';
+export * from './turn-activity.js';
 export { ContextCards } from './context-cards.js';
 export {
   ReferencePopover,
@@ -72,3 +74,4 @@ export {
   type InlineReferenceAttachment,
 } from './inline-reference-document.js';
 export * from './transcript.js';
+export * from './tool-names.js';

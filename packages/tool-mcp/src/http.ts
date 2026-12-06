@@ -12,6 +12,7 @@ export async function handleGianToolMcpHttpRequest(options: {
   callerId: string;
   allowedMethods: readonly GianToolMethod[];
   call: GianMcpRpcCall;
+  onListTools?: (summary: { count: number; pa: boolean }) => void;
 }): Promise<Response> {
   let parsedBody: unknown;
   if (options.request.method === 'POST' && options.request.body) {
@@ -33,6 +34,7 @@ export async function handleGianToolMcpHttpRequest(options: {
     callerId: options.callerId,
     allowedMethods: options.allowedMethods,
     call: options.call,
+    ...(options.onListTools ? { onListTools: options.onListTools } : {}),
   });
   await server.connect(transport);
   return transport.handleRequest(options.request, { parsedBody });

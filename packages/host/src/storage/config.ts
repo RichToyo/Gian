@@ -24,8 +24,8 @@ import {
   FRAME_OPACITY_MAX,
   FRAME_OPACITY_MIN,
   KEYMAP_COMMANDS,
-  MAX_CHAT_FONT_SIZE,
-  MIN_CHAT_FONT_SIZE,
+  isChatFontSize,
+  LEGACY_DEFAULT_CHAT_FONT_SIZE,
   SHORTCUT_ACTIONS,
   SYSTEM_LIGHT_THEMES,
   isValidKeymapBinding,
@@ -80,9 +80,7 @@ const VALID_TERMINAL_START_DIRECTORIES = new Set<TerminalPreferences['start_dire
 
 function sanitizeChatFontSize(raw: string | undefined): number {
   const value = raw === undefined ? Number.NaN : Number(raw);
-  return Number.isInteger(value) && value >= MIN_CHAT_FONT_SIZE && value <= MAX_CHAT_FONT_SIZE
-    ? value
-    : DEFAULT_CHAT_FONT_SIZE;
+  return isChatFontSize(value) ? value : DEFAULT_CHAT_FONT_SIZE;
 }
 
 function sanitizeChatFontFamily(raw: string | undefined): SystemConfig['chat_font_family'] {
@@ -252,6 +250,7 @@ function parseUserSettingsFile(): Partial<SystemConfig> {
       && VALID_SYSTEM_LIGHT_THEMES.has(raw.system_light_theme)) {
       parsed.system_light_theme = raw.system_light_theme as SystemConfig['system_light_theme'];
     }
+    if (typeof raw.assistants_enabled === 'boolean') parsed.assistants_enabled = raw.assistants_enabled;
     if (raw.frame_opacity !== undefined) {
       parsed.frame_opacity = sanitizeFrameOpacity(String(raw.frame_opacity));
     }
@@ -291,6 +290,7 @@ function userSettingsDocument(config: SystemConfig): Record<string, unknown> {
     accent: config.accent,
     system_light_theme: config.system_light_theme ?? 'warm',
     frame_opacity: config.frame_opacity ?? FRAME_OPACITY_DEFAULT,
+    assistants_enabled: config.assistants_enabled !== false,
     locale: config.locale,
     translation: config.translation ?? { ...DEFAULT_TRANSLATION_PREFERENCES },
     chat_font_size: config.chat_font_size,
@@ -325,6 +325,22 @@ function writeUserSettingsFile(config: SystemConfig): void {
 
 export function ensureUserSettingsFile(config: SystemConfig): void {
   if (userSettingsPath && !existsSync(userSettingsPath)) writeUserSettingsFile(config);
+}
+
+const CHAT_FONT_DEFAULT_ADOPTED_KEY = 'chat_font_default_adopted';
+
+/** 0.7.0 raised the default chat text size. Older installs carry the old
+ *  default written out in settings.json, so it cannot be told apart from a
+ *  deliberate choice; move it to the new default once. A size the user
+ *  picks afterwards is never touched again. */
+export function adoptChatFontDefault(db: Db): void {
+  const adopted = db.prepare('SELECT 1 FROM config WHERE key = ?').get(CHAT_FONT_DEFAULT_ADOPTED_KEY);
+  if (adopted) return;
+  if (loadConfig(db).chat_font_size === LEGACY_DEFAULT_CHAT_FONT_SIZE) {
+    saveConfig(db, { chat_font_size: DEFAULT_CHAT_FONT_SIZE });
+  }
+  db.prepare('INSERT OR REPLACE INTO config (key, value) VALUES (?, ?)')
+    .run(CHAT_FONT_DEFAULT_ADOPTED_KEY, '1');
 }
 
 export function loadPasswordHash(db: Db): string {
@@ -603,6 +619,8 @@ export function loadConfig(db: Db): SystemConfig {
     accent,
     system_light_theme: systemLightTheme,
     frame_opacity: frameOpacity,
+    // Bots are on unless turned off on this Mac.
+    assistants_enabled: map.get('assistants_enabled') !== 'false',
     density: 'cozy',
     font_scale_chrome: 'md',
     font_scale_chat: 'md',

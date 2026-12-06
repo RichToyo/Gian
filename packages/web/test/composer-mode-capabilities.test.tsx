@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { render, screen, waitFor } from '@testing-library/react';
+import { act, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import type { Executor, ProxyModeCapabilities, Session } from '@gian/shared';
 
@@ -84,6 +84,7 @@ function makeSession(executor: Executor, overrides: Partial<Session> = {}): Sess
 function renderComposer(
   session: Session,
   locale: 'en' | 'zh-CN' = 'en',
+  extra: { contextPercent?: boolean; trailing?: React.ReactNode } = {},
 ) {
   const callbacks = {
     onSend: vi.fn(),
@@ -105,6 +106,7 @@ function renderComposer(
         workspaceId={session.workspace_id}
         disabled={false}
         running={false}
+        {...extra}
         {...callbacks}
       />
     </LocaleProvider>,
@@ -424,12 +426,11 @@ describe('Composer mode dropdown from proxy capabilities', () => {
       if (element.classList.contains('spacer')) return 'spacer';
       return element.getAttribute('data-testid') ?? element.getAttribute('aria-label');
     });
+    // Spacing only, no "|" separators (owner 2026-12-05).
     expect(order).toEqual([
       'composer-agent-icon',
       'composer-model-chip',
-      'separator',
       'composer-thinking-chip',
-      'separator',
       'composer-fast-chip',
       'context',
       'spacer',
@@ -437,9 +438,9 @@ describe('Composer mode dropdown from proxy capabilities', () => {
       'Add context',
       'Send',
     ]);
-    // 2026-09-15 owner call: the Agent icon leads the bar; the context-usage
-    // ring trails the last left-cluster control (after fast, or after
-    // thinking when no fast chip is shown) with no separator.
+    // The Agent icon leads the bar; the context-usage ring trails the last
+    // left-cluster control (after fast, or after thinking when no fast chip
+    // is shown).
     expect(index('[data-testid="composer-agent-icon"]')).toBe(0);
     expect(index('[data-testid="composer-model-chip"]')).toBeLessThan(index('[data-testid="composer-thinking-chip"]'));
     expect(index('[data-testid="composer-thinking-chip"]')).toBeLessThan(index('[data-testid="composer-fast-chip"]'));
@@ -454,6 +455,68 @@ describe('Composer mode dropdown from proxy capabilities', () => {
     expect(bar.querySelector('[data-testid="composer-model-chip"] .cmp-executor-mark')).toBeNull();
     expect(bar.querySelector('.cmp-bulb')).toBeNull();
     expect(bar.querySelector('.cmp-caret')).toBeNull();
+  });
+
+  // The conversation's control row (owner 2026-12-05): LEFT Agent · effort ·
+  // fast (only when the Agent offers it) · context ring + %; RIGHT
+  // Translate, mode, +, Send.
+  const rowCatalog = (withFast: boolean) => ({
+    catalogRevision: withFast ? 'rev-row-fast' : 'rev-row-plain',
+    input: [{ type: 'text' }, { type: 'localFile' }],
+    slashCommands: [],
+    specialCatalogs: {
+      model: 'model',
+      thinking: 'thinking',
+      ...(withFast ? { fast: 'fast' } : {}),
+      approvalMode: 'approval',
+    },
+    configOptions: [
+      { id: 'model', displayName: 'Model', binding: 'turn', control: 'select', required: false, defaultValue: 'gpt', choices: [{ value: 'gpt', displayName: 'GPT-6.2-Sol' }] },
+      { id: 'thinking', displayName: 'Thinking', binding: 'turn', control: 'select', required: false, defaultValue: 'light', choices: [{ value: 'light', displayName: 'Light' }] },
+      ...(withFast ? [{ id: 'fast', displayName: 'fast', binding: 'turn', control: 'boolean', required: false, defaultValue: false }] : []),
+      { id: 'approval', displayName: 'Approval', binding: 'turn', control: 'select', required: false, defaultValue: 'ask', choices: [{ value: 'ask', displayName: 'Ask' }] },
+    ],
+  });
+  const rowOrder = (bar: Element) => Array.from(bar.children).map(element => {
+    if (element.classList.contains('context-usage-anchor')) return 'context';
+    if (element.classList.contains('spacer')) return 'spacer';
+    if (element.classList.contains('cmp-approval-btn')) return 'mode';
+    return element.getAttribute('data-testid') ?? element.getAttribute('aria-label');
+  });
+
+  it('lays out the row for an Agent with a speed option: Agent · effort · fast · ring + % | Translate · mode · + · Send', async () => {
+    loadProxyCapabilitiesMock.mockResolvedValue(rowCatalog(true));
+    renderComposer(
+      makeSession('codex', { context_tokens_used: 152_000, context_window_tokens: 400_000 }),
+      'en',
+      { contextPercent: true, trailing: <button type="button" data-testid="composer-translate">Translate</button> },
+    );
+    await screen.findByTestId('composer-fast-chip');
+    const bar = document.querySelector('.composer-bar')!;
+    expect(rowOrder(bar)).toEqual([
+      'composer-agent-icon', 'composer-model-chip', 'composer-thinking-chip', 'composer-fast-chip', 'context',
+      'spacer', 'composer-translate', 'mode', 'Add context', 'Send',
+    ]);
+    expect(bar.querySelector('.context-usage-anchor')).toHaveTextContent('38%');
+    expect(bar.querySelector('.cmp-control-sep')).toBeNull();
+  });
+
+  it('lays out the row for an Agent without a speed option: the ring follows effort', async () => {
+    loadProxyCapabilitiesMock.mockResolvedValue(rowCatalog(false));
+    renderComposer(
+      makeSession('codex', { context_tokens_used: 152_000, context_window_tokens: 400_000 }),
+      'en',
+      { contextPercent: true, trailing: <button type="button" data-testid="composer-translate">Translate</button> },
+    );
+    await waitFor(() => expect(loadProxyCapabilitiesMock).toHaveBeenCalled());
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
+    await screen.findByTestId('composer-thinking-chip');
+    const bar = document.querySelector('.composer-bar')!;
+    expect(screen.queryByTestId('composer-fast-chip')).toBeNull();
+    expect(rowOrder(bar)).toEqual([
+      'composer-agent-icon', 'composer-model-chip', 'composer-thinking-chip', 'context',
+      'spacer', 'composer-translate', 'mode', 'Add context', 'Send',
+    ]);
   });
 
   it('keeps every approval mode on the normal text treatment', async () => {

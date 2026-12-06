@@ -64,6 +64,7 @@
     {
       "id": "host-unit",
       "patterns": [
+        "packages/host/test/ws-event-subscription-set.test.ts",
         "packages/host/test/advertised-turn-value.test.ts",
         "packages/host/test/agent-instruction-targets.test.ts",
         "packages/host/test/agent-managed-block.test.ts",
@@ -147,6 +148,9 @@
     {
       "id": "host-integration",
       "patterns": [
+        "packages/host/test/file-012-write-route.test.ts",
+        "packages/host/test/host-shutdown-steps.test.ts",
+        "packages/host/test/session-continuity.test.ts",
         "packages/host/test/translation.test.ts",
         "packages/host/test/remote-translation.test.ts",
         "packages/host/test/remote-translation-sync.test.ts",
@@ -191,6 +195,7 @@
         "packages/host/test/gian-tool-browser.test.ts",
         "packages/host/test/gian-tool-schedule.test.ts",
         "packages/host/test/gian-tool-service.test.ts",
+        "packages/host/test/pa-*.test.ts",
         "packages/host/test/gian-tool-worktree.test.ts",
         "packages/host/test/github-release-fetch.test.ts",
         "packages/host/test/history-store.test.ts",
@@ -239,6 +244,7 @@
         "packages/host/test/session-proxy-identity-migration.test.ts",
         "packages/host/test/settings-file.test.ts",
         "packages/host/test/sidebar-reorder.test.ts",
+        "packages/host/test/session-later.test.ts",
         "packages/host/test/sidechat-fork-integration.test.ts",
         "packages/host/test/storage.test.ts",
         "packages/host/test/subtask-lifecycle.test.ts",
@@ -411,6 +417,7 @@
     {
       "id": "desktop-unit",
       "patterns": [
+        "packages/desktop/test/process-tree.test.ts",
         "packages/desktop/test/app-updater.test.ts",
         "packages/desktop/test/attention-client.test.ts",
         "packages/desktop/test/browser-domain.test.ts",
@@ -943,6 +950,8 @@
         "scripts/process-resource-monitor.test.mjs",
         "scripts/prepare-catalog-coordinate.test.mjs",
         "scripts/public-english.test.mjs",
+        "scripts/pa-github-connector.test.mjs",
+        "scripts/pa-connector-effect.test.mjs",
         "scripts/capture-proxy-release-evidence.test.mjs",
         "scripts/package-gian-tool-skill.test.mjs",
         "scripts/proxy-release-metadata.test.mjs",
@@ -981,6 +990,9 @@
         "scripts/dev.test.mjs",
         "scripts/delivery-policy.test.mjs",
         "scripts/fixture-atomic-json.test.mjs",
+        "scripts/pa-effect-eval.test.mjs",
+        "scripts/run-pa-real-eval.test.mjs",
+        "scripts/pa-agy-guard.test.mjs",
         "scripts/node-entitlements.test.mjs",
         "scripts/quality-lock.test.mjs",
         "scripts/build-zcode-runtime.test.mjs"

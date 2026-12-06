@@ -8,23 +8,20 @@ import {
   type ToastKind,
   type ToastRecord,
 } from '../feedback.js';
+import { ICON_SIZE_SMALL } from '@gian/chat-ui';
+import { CircleCheck, CircleX, Info, TriangleAlert, X, type LucideIcon } from 'lucide-react';
 import { useT } from '../i18n/index.js';
 
-// Inline glyphs per kind — kept local so the component has no icon-lib dep.
-const KIND_ICON: Record<ToastKind, string> = {
-  info: 'M12 8.5v.01 M11 12h1v4h1',
-  success: 'M5 12l4 4 10-10',
-  warning: 'M12 4l9 16H3z M12 10v4 M12 17v.01',
-  error: 'M6 6l12 12 M18 6L6 18',
+const KIND_ICON: Record<ToastKind, LucideIcon> = {
+  info: Info,
+  success: CircleCheck,
+  warning: TriangleAlert,
+  error: CircleX,
 };
 
 function ToastIcon({ kind }: { kind: ToastKind }) {
-  return (
-    <svg viewBox="0 0 24 24" width={16} height={16} fill="none" stroke="currentColor"
-         strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      {KIND_ICON[kind].split(' M').map((seg, i) => <path key={i} d={i === 0 ? seg : `M${seg}`} />)}
-    </svg>
-  );
+  const Glyph = KIND_ICON[kind];
+  return <Glyph aria-hidden />;
 }
 
 function ToastCard({ toast }: { toast: ToastRecord }) {
@@ -42,8 +39,7 @@ function ToastCard({ toast }: { toast: ToastRecord }) {
         <div className="toast-msg">{toast.message}</div>
       </div>
       <button type="button" className="toast-x" aria-label="Dismiss" onClick={() => dismissToast(toast.id)}>
-        <svg viewBox="0 0 24 24" width={13} height={13} fill="none" stroke="currentColor"
-             strokeWidth={2.2} strokeLinecap="round"><path d="M6 6l12 12 M18 6L6 18" /></svg>
+        <X size={ICON_SIZE_SMALL} aria-hidden />
       </button>
     </div>
   );

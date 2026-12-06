@@ -1,4 +1,5 @@
 import { useCallback, useSyncExternalStore } from 'react';
+import { ArrowDown, ArrowUp, Columns2, Rows2, WrapText } from 'lucide-react';
 import { useT } from '../i18n/index.js';
 
 const WRAP_KEY = 'gian.sheet.wordwrap';
@@ -53,46 +54,6 @@ export function useDiffViewPreferences() {
   return { wrap, split, toggleWrap, toggleSplit };
 }
 
-function DiffLayoutIcon({ split }: { split: boolean }) {
-  return (
-    <svg className="diff-layout-icon" data-icon={split ? 'side-by-side' : 'stacked'}
-         viewBox="0 0 16 16" width="14" height="14" fill="none" aria-hidden="true">
-      <rect className="frame" x="0.75" y="0.75" width="14.5" height="14.5" rx="3" />
-      {split ? (
-        <>
-          <rect className="old" x="3" y="3" width="4.25" height="10" rx="1" />
-          <rect className="next" x="8.75" y="3" width="4.25" height="10" rx="1" />
-        </>
-      ) : (
-        <>
-          <rect className="old" x="3" y="3" width="10" height="4.25" rx="1" />
-          <rect className="next" x="3" y="8.75" width="10" height="4.25" rx="1" />
-        </>
-      )}
-    </svg>
-  );
-}
-
-function WordWrapIcon() {
-  return (
-    <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor"
-         strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      <path d="M3.5 6h17 M3.5 10h17 M3.5 14h10a3 3 0 1 1 0 6H11 M13.5 17.5L11 20l2.5 2.5 M3.5 18h4" />
-    </svg>
-  );
-}
-
-function FileArrowIcon({ direction }: { direction: 'previous' | 'next' }) {
-  // lucide move-up / move-down
-  const d = direction === 'previous' ? 'M8 6L12 2L16 6 M12 2V22' : 'M8 18l4 4 4-4 M12 2v20';
-  return (
-    <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor"
-         strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      <path d={d} />
-    </svg>
-  );
-}
-
 export function FileNavigationControls({
   canPrevious,
   canNext,
@@ -110,12 +71,12 @@ export function FileNavigationControls({
       <button className="sheet-tabs-act" type="button" disabled={!canPrevious}
               aria-label={t('sheet.diff.previousFile')} title={t('sheet.diff.previousFile')}
               onClick={onPrevious}>
-        <FileArrowIcon direction="previous" />
+        <ArrowUp aria-hidden />
       </button>
       <button className="sheet-tabs-act" type="button" disabled={!canNext}
               aria-label={t('sheet.diff.nextFile')} title={t('sheet.diff.nextFile')}
               onClick={onNext}>
-        <FileArrowIcon direction="next" />
+        <ArrowDown aria-hidden />
       </button>
     </span>
   );
@@ -141,11 +102,13 @@ export function DiffViewControls({
       <button className="sheet-tabs-act diff-layout-toggle" type="button"
               aria-label={layoutLabel} title={layoutLabel} aria-pressed={split}
               data-layout={split ? 'side-by-side' : 'stacked'} onClick={onToggleSplit}>
-        <DiffLayoutIcon split={split} />
+        {split
+          ? <Columns2 data-icon="side-by-side" aria-hidden />
+          : <Rows2 data-icon="stacked" aria-hidden />}
       </button>
       <button className={`sheet-tabs-act diff-wrap-toggle${wrap ? ' active' : ''}`} type="button"
               aria-label={wrapLabel} title={wrapLabel} aria-pressed={wrap} onClick={onToggleWrap}>
-        <WordWrapIcon />
+        <WrapText aria-hidden />
       </button>
     </>
   );

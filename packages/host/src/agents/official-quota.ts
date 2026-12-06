@@ -232,7 +232,9 @@ export class OfficialQuotaService {
   }
 
   private expired(value: OfficialQuotaAccount, now: number): boolean {
+    // A reset at the Unix epoch is a Proxy's "never used" placeholder (agy
+    // sends it for untouched buckets), not a reset that has already passed.
     return value.fetchedAt === null || now - value.fetchedAt >= OFFICIAL_QUOTA_INTERVAL_MS
-      || value.windows.some(window => window.resetAt !== null && window.resetAt <= now);
+      || value.windows.some(window => window.resetAt !== null && window.resetAt > 0 && window.resetAt <= now);
   }
 }

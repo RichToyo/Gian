@@ -18,29 +18,13 @@
 }
 
 /* Runner */
-.runner-chip {
-  display: inline-flex; align-items: center; gap: 6px;
-  padding: 4px 8px 4px 8px;
-  border-radius: var(--r-pill);
-  background: var(--surface-2);
-  font-family: var(--font-mono);
-  font-size: var(--fz-11);
-  color: var(--text-2);
-  transition: background 120ms var(--ease);
-}
-.runner-chip:hover { background: var(--surface-3); }
 /* — ported from design/shell.css — runner chip focus ring */
-.runner-chip:focus-visible {
-  outline: 2px solid var(--accent-ring);
-  outline-offset: 2px;
-}
 .runner-dot {
   width: 7px; height: 7px; border-radius: 50%;
   background: var(--ok);
   box-shadow: 0 0 0 3px var(--ok-soft);
 }
 
-.topbar-spacer { flex: 1; }
 
 /* ---------- Body ---------- */
 .body {
@@ -73,7 +57,9 @@
 }
 
 /* Main island */
-.main {
+/* :where(:not(.monaco-editor *)) keeps this card style off Monaco's own
+   .main/.input elements without changing the selector's specificity. */
+.main:where(:not(.monaco-editor *)) {
   flex: 1; min-width: 420px;
   display: flex; flex-direction: column;
   background: var(--surface);

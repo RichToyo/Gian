@@ -29,7 +29,8 @@ import type { ProxyClient, ProxyReplayResult } from '../proxy/types.js';
 import { ensureSessionAttachmentDir } from '../storage/attachments.js';
 import type { Db } from '../storage/db.js';
 import type { SessionHistoryStore } from './history-store.js';
-import { requestViolation, validateBindingConfig } from '@gian/proxy-protocol';
+import { ProxyProtocolError, requestViolation, validateBindingConfig } from '@gian/proxy-protocol';
+import { paSessionToolScope } from '../pa/session-tools.js';
 import { executorConfigFromOptions, type SessionRepository } from './repository.js';
 import { persistedForkBoundaries, type PersistedForkBoundary } from './fork.js';
 import type {
@@ -89,6 +90,33 @@ interface ProxySessionCallbacks {
   onSessionFault(sessionId: string, error: Error): void;
   onSessionUpdated(sessionId: string, partial: Partial<Session>): void;
   onAttached?(sessionId: string): void;
+  /** A conversation with history moved to a fresh native session because
+   *  its previous native session could not be resumed. */
+  onNativeSessionContinued?(
+    sessionId: string,
+    previousNativeSessionId: string,
+    nativeSessionId: string,
+    reason?: FreshNativeReason,
+  ): void;
+}
+
+/** Why a conversation moves to a fresh native session on purpose (a bot's
+ *  workspace changed, its context grew large, or a new day began). */
+export type FreshNativeReason = 'workspace' | 'context' | 'daily' | 'requested';
+
+/** The Proxy could not find (or would not resume) the requested native
+ *  session. Domain codes first; message text for Proxies that only report it
+ *  in prose. */
+export function isNativeSessionMissing(error: unknown): boolean {
+  if (error instanceof ProxyProtocolError
+    && (error.code === 'NATIVE_SESSION_NOT_FOUND' || error.code === 'SESSION_NOT_FOUND')) {
+    return true;
+  }
+  const message = error instanceof Error ? error.message : String(error);
+  return message.includes('NATIVE_SESSION_NOT_FOUND')
+    || message.includes('THREAD_NOT_FOUND')
+    || message.includes('SESSION_NOT_FOUND')
+    || message.includes('Could not resume');
 }
 
 interface ProxySessionBindings {
@@ -185,6 +213,11 @@ export function catalogChoiceDowngradeWarning(
 export class ProxySessionCoordinator {
   private sessionIds = new Map<string, string>();
   private bringUps = new Map<string, Promise<string>>();
+  /** Sessions whose next attach starts a fresh native session instead of
+   *  resuming the stored one. */
+  private freshNative = new Map<string, FreshNativeReason>();
+  /** Extra directories an Agent may use (a bot's memory directory). */
+  extraWorkspaceRoots?: (sessionId: string) => string[];
   private bindings = new Map<string, ProxySessionBindings>();
   private catalogByExecutor = new Map<string, ProxyCatalog>();
   private protocolCapabilitiesByExecutor = new Map<string, Record<string, unknown>>();
@@ -220,16 +253,38 @@ export class ProxySessionCoordinator {
     return Array.isArray(result) ? { events: result } : result;
   }
 
-  abort(sessionId: string): void {
-    this.proxy.get(sessionId)?.forceKill();
+  /**
+   * Connection-fatal fault: tear the session's Proxy client down for real.
+   * The session settles exactly like an unexpected Proxy exit (pending
+   * approvals cleared, an active Turn completed as error) and the next send
+   * attaches a fresh client. The conversation itself is never closed.
+   */
+  abort(sessionId: string, reason?: Error): void {
+    console.error(
+      `[proxy] tearing down session ${sessionId} after a connection fault`
+      + (reason ? `: ${reason.message}` : ''),
+    );
+    this.forget(sessionId);
+    this.callbacks.onExit(sessionId, null);
+    this.disposeForgotten(sessionId);
   }
 
   quarantine(sessionId: string, error: Error): void {
     console.error(`[proxy] quarantined session ${sessionId}: ${error.message}`);
-    const client = this.proxy.get(sessionId);
     this.revokeHostServices(sessionId);
     this.callbacks.onSessionFault(sessionId, error);
-    void client?.closeSession?.().catch(() => undefined);
+    // Dispose rather than fire-and-forget a close: a late close could land
+    // after the next send re-attached and detach that new attachment.
+    this.forget(sessionId);
+    this.disposeForgotten(sessionId);
+  }
+
+  /** Dispose a client this coordinator already forgot. ProxyManager hides a
+   *  disposing client and makes the next acquire wait for the disposal. */
+  private disposeForgotten(sessionId: string): void {
+    void this.proxy.dispose(sessionId).catch((error: unknown) => {
+      console.error(`[proxy] failed to dispose session ${sessionId}:`, error);
+    });
   }
 
   async refreshCatalog(sessionId: string): Promise<void> {
@@ -262,14 +317,33 @@ export class ProxySessionCoordinator {
     await this.proxy.dispose(sessionId).catch(() => undefined);
   }
 
+  /** The next attach of this (idle) session starts a fresh native session
+   *  in its current working directory; the transcript records the switch.
+   *  The current client is released now so no send reaches the old one. */
+  requestFreshNative(sessionId: string, reason: FreshNativeReason): void {
+    this.freshNative.set(sessionId, reason);
+    this.forget(sessionId);
+    this.disposeForgotten(sessionId);
+  }
+
+  freshNativePending(sessionId: string): boolean {
+    return this.freshNative.has(sessionId);
+  }
+
   async ensure(session: Session): Promise<string> {
     const cached = this.sessionIds.get(session.id);
-    if (cached && this.proxy.get(session.id)) return cached;
+    const client = this.proxy.get(session.id);
+    if (cached && client && client.hasAttachedSession?.() !== false) return cached;
+    // A cached client that lost its session attachment can never serve this
+    // session again: treat it as a miss, dispose it and attach a fresh one.
+    const detached = cached !== undefined && client !== undefined;
     if (cached) this.forget(session.id);
     const existing = this.bringUps.get(session.id);
     if (existing) return existing;
 
-    const pending = this.rehydrate(session);
+    const pending = detached
+      ? this.proxy.dispose(session.id).catch(() => undefined).then(() => this.rehydrate(session))
+      : this.rehydrate(session);
     this.bringUps.set(session.id, pending);
     try {
       return await pending;
@@ -324,6 +398,9 @@ export class ProxySessionCoordinator {
         // whichever provider default happens to resolve today.
       }
     }
+    const paScope = paSessionToolScope(this.db, session.id,
+      session.created_by_actor_kind === 'internal_session' ? session.created_by_actor_id : null);
+    const fresh = this.freshNative.get(session.id);
     const result = await this.bringUp({
       sessionId: session.id,
       executor: session.executor,
@@ -337,24 +414,45 @@ export class ProxySessionCoordinator {
           : null),
       proxyVersion: preparedLaunch?.sessionBinding.pluginVersion ?? null,
       configHome: session.runtime_profile?.configHome ?? null,
-      nativeSessionId: session.native_session_id,
-      forkBoundaries: persistedForkBoundaries(this.db, session.id),
+      nativeSessionId: fresh ? null : session.native_session_id,
+      forkBoundaries: fresh ? [] : persistedForkBoundaries(this.db, session.id),
       executorConfig: session.executor_config,
       displayName: session.name,
       ...(preparedLaunch ? { preparedLaunch } : {}),
-      ...(session.executor === 'codex'
+      ...(paScope || session.executor === 'codex'
         ? {
             hostServiceIdentity: {
               agentId: session.agent_id ?? null,
               workspaceId: session.workspace_id,
               taskId: session.task_id ?? null,
-              role: 'admin',
+              ...(paScope ?? {role:'admin' as const}),
             },
           }
         : {}),
     });
     const remapped = executorConfigFromOptions(result.configOptions);
     const now = new Date().toISOString();
+    if (fresh) {
+      this.freshNative.delete(session.id);
+      const previous = session.native_session_id;
+      if (result.nativeSessionId && result.nativeSessionId !== previous) {
+        // A fresh native session starts with a fresh context.
+        this.db.prepare(
+          `UPDATE sessions SET native_session_id = ?, context_tokens_used = NULL, context_window_tokens = NULL,
+             context_usage_updated_at = NULL, updated_at = ? WHERE id = ?`,
+        ).run(result.nativeSessionId, now, session.id);
+        this.callbacks.onSessionUpdated(session.id, {
+          native_session_id: result.nativeSessionId,
+          context_tokens_used: null,
+          context_window_tokens: null,
+          context_usage_updated_at: null,
+          updated_at: now,
+        });
+        if (previous && this.history.countTurns(session.id) > 0) {
+          this.callbacks.onNativeSessionContinued?.(session.id, previous, result.nativeSessionId, fresh);
+        }
+      }
+    }
     this.sessionStore.setNativeOptions(session.id, result.configOptions);
     this.db.prepare(
       result.availableActions
@@ -580,7 +678,7 @@ export class ProxySessionCoordinator {
       if (value !== undefined && value !== '') sessionConfig[option.id] = value;
     }
     const attachmentDir = await ensureSessionAttachmentDir(args.sessionId, this.dataDir);
-    const workspaceRoots = [args.cwd, attachmentDir];
+    const workspaceRoots = [args.cwd, attachmentDir, ...(this.extraWorkspaceRoots?.(args.sessionId) ?? [])];
     const hostServices = initialized.capabilities['integration.mcp.streamableHttp'] !== undefined
       && args.hostServiceIdentity
       && this.hostServices
@@ -589,6 +687,9 @@ export class ProxySessionCoordinator {
           this.sessionStore.find(args.sessionId) === null,
         ).descriptor]
       : undefined;
+    if (args.hostServiceIdentity?.grants?.includes('pa.delegate') && !hostServices) {
+      throw new Error('This Agent does not provide Gian MCP tools required for a PA coordinator.');
+    }
     let created;
     let newUsageSource = !args.nativeSessionId && !args.forkBoundaries?.length;
     try {
@@ -600,14 +701,14 @@ export class ProxySessionCoordinator {
         ...adoptParams,
       });
     } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      const isMissing = args.nativeSessionId && (
-        message.includes('THREAD_NOT_FOUND')
-        || message.includes('SESSION_NOT_FOUND')
-        || message.includes('Could not resume')
-      );
-      const turnCount = isMissing ? this.history.countTurns(args.sessionId) : -1;
-      if (!isMissing || turnCount > 0) throw error;
+      const previousNativeSessionId = args.nativeSessionId;
+      if (!previousNativeSessionId || !isNativeSessionMissing(error)) throw error;
+      // The Agent's own record of this conversation is gone (deleted, moved,
+      // or not accepted by this Proxy). Gian's record is the conversation:
+      // continue on a fresh native session instead of refusing every send.
+      // When the conversation already has history, the next send carries
+      // Gian's transcript into the new native session.
+      const hasHistory = this.history.countTurns(args.sessionId) > 0;
       newUsageSource = true;
 
       created = await client.createSession({
@@ -623,6 +724,17 @@ export class ProxySessionCoordinator {
         native_session_id: created.nativeSessionId,
         updated_at: now,
       });
+      if (hasHistory && created.nativeSessionId) {
+        console.warn(
+          `[session] ${args.sessionId} native session ${previousNativeSessionId} could not be resumed; `
+          + `continuing in new native session ${created.nativeSessionId}`,
+        );
+        this.callbacks.onNativeSessionContinued?.(
+          args.sessionId,
+          previousNativeSessionId,
+          created.nativeSessionId,
+        );
+      }
     }
 
     if (created.nativeSessionId) {

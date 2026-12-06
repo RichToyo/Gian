@@ -1,5 +1,7 @@
 import { useState } from 'react';
+import { ChevronRight, FileIcon, FileText, Folder, MessageSquare, SquareMousePointer, X } from 'lucide-react';
 import type { MessageContextItem } from '@gian/shared';
+import { ICON_SIZE_SMALL } from './icons.js';
 import { formatBytes } from './utils.js';
 import { useChatUiT } from './i18n.js';
 
@@ -47,29 +49,11 @@ export function ContextCards({
         const cardBody = (
           <>
             <span className="context-card-icon" aria-hidden="true">
-              {item.type === 'folder' ? (
-                <svg viewBox="0 0 16 16" fill="none">
-                  <path d="M1.75 4.25h4l1.2 1.5h7.3v7.5H1.75z" stroke="currentColor" strokeWidth="1.2" strokeLinejoin="round" />
-                  <path d="M1.75 5.75v-3h4l1.2 1.5h3" stroke="currentColor" strokeWidth="1.2" strokeLinejoin="round" />
-                </svg>
-              ) : item.type === 'file' ? (
-                <svg viewBox="0 0 16 16" fill="none">
-                  <path d="M4 1.75h5l3 3V14.25H4z" stroke="currentColor" strokeWidth="1.2" />
-                  <path d="M9 1.75v3h3" stroke="currentColor" strokeWidth="1.2" />
-                </svg>
-              ) : item.type === 'session' ? (
-                <svg viewBox="0 0 16 16" fill="none">
-                  <path d="M2.25 3.25h11.5v8H8.75l-3.5 3v-3h-3z" stroke="currentColor" strokeWidth="1.2" strokeLinejoin="round" />
-                </svg>
-              ) : item.type === 'browserElement' ? (
-                <svg viewBox="0 0 16 16" fill="none">
-                  <path d="M2.25 6V2.25H6M10 2.25h3.75V6M13.75 10v3.75H10M6 13.75H2.25V10M5.25 5.25h5.5v5.5h-5.5z" stroke="currentColor" strokeWidth="1.15" strokeLinecap="round" strokeLinejoin="round" />
-                </svg>
-              ) : (
-                <svg viewBox="0 0 16 16" fill="none">
-                  <path d="M3 1.75h10v12.5H3zM5.25 5h5.5M5.25 7.75h5.5M5.25 10.5h3.5" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" />
-                </svg>
-              )}
+              {item.type === 'folder' ? <Folder />
+                : item.type === 'file' ? <FileIcon />
+                : item.type === 'session' ? <MessageSquare />
+                : item.type === 'browserElement' ? <SquareMousePointer />
+                : <FileText />}
             </span>
             <span className="context-card-copy">
               <span className="context-card-label">{label}</span>
@@ -77,9 +61,7 @@ export function ContextCards({
             </span>
             {expandable && (
               <span className={`context-card-caret${open ? ' is-open' : ''}`} aria-hidden="true">
-                <svg viewBox="0 0 16 16" fill="none">
-                  <path d="m6 3.5 4.5 4.5L6 12.5" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" />
-                </svg>
+                <ChevronRight size={ICON_SIZE_SMALL} />
               </span>
             )}
           </>
@@ -111,9 +93,7 @@ export function ContextCards({
                 onClick={() => onRemove(item.id)}
                 aria-label={t('composer.context.remove')}
               >
-                <svg viewBox="0 0 16 16" fill="none" aria-hidden="true">
-                  <path d="m4.5 4.5 7 7m0-7-7 7" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" />
-                </svg>
+                <X size={ICON_SIZE_SMALL} aria-hidden />
               </button>
             )}
             {expandable && open && (

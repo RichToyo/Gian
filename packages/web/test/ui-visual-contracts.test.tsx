@@ -1,87 +1,56 @@
 import { render, screen } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import { describe, expect, it, vi } from 'vitest';
-import { Dock } from '../src/components/Dock.js';
+import { GianIconProvider, ICON_SIZE, ICON_STROKE } from '@gian/chat-ui';
 import { GianMascot } from '../src/components/GianMascot.js';
+import { ActivityBar } from '../src/components/shell/ActivityBar.js';
+import { RightBar } from '../src/components/shell/RightBar.js';
 import { Topbar } from '../src/components/Topbar.js';
 import { LocaleProvider } from '../src/i18n/index.js';
 
 function inEnglish(node: ReactNode) {
-  return <LocaleProvider locale="en">{node}</LocaleProvider>;
+  return <LocaleProvider locale="en"><GianIconProvider>{node}</GianIconProvider></LocaleProvider>;
+}
+
+/** The icon rule (owner 2026-12-03): Lucide outline icons, 16px, with the
+ *  same 1.5px line at any size (absolute stroke on the 24-grid). */
+function expectRuleIcons(icons: NodeListOf<SVGSVGElement>, count: number) {
+  expect(icons).toHaveLength(count);
+  for (const icon of Array.from(icons)) {
+    expect(icon).toHaveAttribute('width', String(ICON_SIZE));
+    expect(icon).toHaveAttribute('stroke-width', String((ICON_STROKE * 24) / ICON_SIZE));
+  }
 }
 
 describe('stable core UI visual contracts', () => {
-  it('keeps the five supported Dock rails, their groups, and disabled states explicit', () => {
-    const onToggleRail = vi.fn();
+  it('keeps the activity bar and the right icon bar on the Lucide icon rule', () => {
     const { container } = render(inEnglish(
-      <Dock
-        activeRail="settings"
-        onToggleRail={onToggleRail}
-        sessionRailsDisabled
-        workbenchDisabled={false}
-        wsState="open"
-        wsAttempt={0}
-        authed
-        runner={null}
-      />,
+      <>
+        <ActivityBar view="messages" collapsed={false} settingsOpen={false} onSelect={vi.fn()} onOpenSettings={vi.fn()} />
+        <RightBar view="terminal" browserAvailable onToggle={vi.fn()} />
+      </>,
     ));
-
-    const buttons = Array.from(container.querySelectorAll<HTMLButtonElement>('.dock-btn'));
-    expect(buttons.map(button => button.dataset.testid)).toEqual([
-      'dock-files',
-      'dock-diffs',
-      'dock-history',
-      'dock-terminal',
-      'dock-settings',
-    ]);
-    expect(buttons.map(button => button.dataset.dockGroup)).toEqual([
-      'panel', 'panel', 'panel', 'wb', 'wb',
-    ]);
-    expect(screen.getByTestId('dock-files')).toBeDisabled();
-    expect(screen.getByTestId('dock-diffs')).toBeDisabled();
-    expect(screen.getByTestId('dock-history')).toBeDisabled();
-    expect(screen.getByTestId('dock-terminal')).toBeEnabled();
-    expect(screen.getByTestId('dock-settings')).toHaveClass('active');
-    expect(container.querySelectorAll('.dock-btn svg[stroke-width="1.5"]')).toHaveLength(5);
+    // Messages, Automations, Connectors, Files, Changes, History, Settings;
+    // Browser, Terminal.
+    expectRuleIcons(container.querySelectorAll<SVGSVGElement>('.ab svg.lucide'), 9);
+    expect(screen.getByTestId('rightbar-terminal')).toHaveClass('on');
+    expect(screen.getByTestId('activity-messages')).toHaveClass('on');
   });
 
-  it('renders navigation and panel controls with independent availability and visible state', () => {
-    const props = {
-      pathSegments: [],
-      sidebarCollapsed: false,
-      onToggleSidebar: vi.fn(),
-      p3Available: false,
-      p3Visible: false,
-      onToggleP3: vi.fn(),
-      canGoBack: false,
-      canGoForward: false,
-      onGoBack: vi.fn(),
-      onGoForward: vi.fn(),
-    };
-    const { container, rerender } = render(inEnglish(<Topbar {...props} />));
-
-    expect(screen.getByTestId('topbar-back')).toBeDisabled();
-    expect(screen.getByTestId('topbar-forward')).toBeDisabled();
-    expect(screen.getByTestId('topbar-toggle-p3')).toBeDisabled();
-
-    rerender(inEnglish(
+  it('renders the top bar with the path, the search, then the right-panel toggle in the corner', () => {
+    render(inEnglish(
       <Topbar
-        {...props}
-        canGoBack
-        canGoForward
-        p3Available
-        p3Visible
+        where={[{ id: 'machine', label: 'This Mac' }, { id: 'repo', label: 'gian-app' }]}
+        onOpenSearch={vi.fn()}
+        rightOpen={false}
+        onToggleRight={vi.fn()}
       />,
     ));
-    expect(screen.getByTestId('topbar-back')).toBeEnabled();
-    expect(screen.getByTestId('topbar-forward')).toBeEnabled();
-    expect(screen.getByTestId('topbar-toggle-p3')).toBeEnabled();
-    // lucide panel-right-close glyph while p3 is open (left-pointing arrow);
-    // panel-right-open (right-pointing) when collapsed.
-    expect(screen.getByTestId('topbar-toggle-p3').querySelector('path[d*="M8 9l3 3-3 3"]')).not.toBeNull();
-    rerender(inEnglish(<Topbar {...props} canGoBack canGoForward p3Available p3Visible={false} />));
-    expect(screen.getByTestId('topbar-toggle-p3').querySelector('path[d*="M10 15l-3-3 3-3"]')).not.toBeNull();
-    expect(container.querySelectorAll('.tb-toggle svg[stroke-width="1.5"]')).toHaveLength(4);
+    const bar = screen.getByTestId('topbar');
+    expect(bar.firstElementChild).toBe(screen.getByTestId('topbar-where'));
+    expect(bar.lastElementChild).toHaveClass('tb-corner');
+    expect(bar.lastElementChild?.previousElementSibling).toBe(screen.getByTestId('topbar-search'));
+    expect(screen.getByTestId('topbar-search').querySelector('kbd')).toHaveTextContent('⌘K');
   });
 
   it('keeps the eye-free Dragon-G geometry stable between idle and working states', () => {

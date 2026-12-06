@@ -52,6 +52,10 @@ export function registerGianToolMcpRoute(app: Hono, options: {
   const maxWaits = options.limits?.waits ?? MAX_CONCURRENT_WAITS;
   let active = 0;
   let activeWaits = 0;
+  // Development evaluation only: log fixed method identifiers, never user
+  // text, result bodies, session IDs, transport headers or credentials.
+  const metrics = process.env.GIAN_PA_EVAL_METRICS === '1'
+    && /^pa-real-eval-[a-zA-Z0-9-]{16,64}$/.test(process.env.GIAN_DEV_RUNTIME_ID ?? '');
 
   app.use(GIAN_TOOL_MCP_PATH, bodyLimit({
     maxSize: MAX_REQUEST_BYTES,
@@ -90,6 +94,8 @@ export function registerGianToolMcpRoute(app: Hono, options: {
         dataDir: options.dataDir,
         callerId: actor.callerId,
         allowedMethods: actor.grants,
+        ...(metrics ? { onListTools: (s: { count: number; pa: boolean }) =>
+          console.info('[pa-eval-mcp]', JSON.stringify({event:'tools.list', ...s})) } : {}),
         call: async call => {
           const wait = call.method === 'session.wait';
           if (wait && activeWaits >= maxWaits) {
@@ -98,12 +104,16 @@ export function registerGianToolMcpRoute(app: Hono, options: {
           if (wait) activeWaits += 1;
           try {
             await options.beforeCall?.(call.method);
-            return await options.access.call(actor, {
+            const result = await options.access.call(actor, {
               request_id: call.requestId,
               method: call.method,
               params: call.params,
               ...(call.idempotencyKey ? { idempotency_key: call.idempotencyKey } : {}),
             });
+            if (metrics) console.info('[pa-eval-mcp]', JSON.stringify({
+              event: 'tools.call', method: call.method, ok: result.ok, code: result.error?.code ?? null,
+            }));
+            return result;
           } finally {
             if (wait) activeWaits -= 1;
           }

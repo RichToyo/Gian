@@ -107,6 +107,7 @@ export class TaskManager {
   updateTask(id: string, input: UpdateTaskInput): Task {
     const existing = this.getTask(id);
     if (!existing) throw new Error(`task not found: ${id}`);
+    if (input.status === 'done' || input.status === 'archived') this.assertNotBotTask(id);
 
     // Host-enforced done guard (spec 2026-06-28 §G / Codex R2 #4): refuse to
     // mark a Task done while any of its subtasks has a turn running/pending —
@@ -188,6 +189,7 @@ export class TaskManager {
    * them, which we don't want to happen implicitly through this path).
    */
   deleteTask(id: string): void {
+    this.assertNotBotTask(id);
     const ref = this.db
       .prepare('SELECT COUNT(*) AS n FROM sessions WHERE task_id = ?')
       .get(id) as { n: number };
@@ -195,6 +197,22 @@ export class TaskManager {
       throw new Error(`task has associated sessions: ${id}`);
     }
     this.db.prepare('DELETE FROM tasks WHERE id = ?').run(id);
+  }
+
+  /**
+   * A bot's own Task holds its one conversation and its Workers; it stays
+   * open while the bot exists. Pausing or deleting the bot is how to stop it.
+   */
+  assertNotBotTask(id: string): void {
+    const bot = this.db
+      .prepare('SELECT name FROM pa_bots WHERE task_id = ? AND deleted_at IS NULL LIMIT 1')
+      .get(id) as { name: string } | undefined;
+    if (bot) {
+      throw new Error(
+        `TASK_OWNED_BY_BOT: this Task belongs to the bot "${bot.name}" and stays open while the bot exists. `
+        + 'Pause or delete the bot instead.',
+      );
+    }
   }
 
   private getTaskOrThrow(id: string): Task {

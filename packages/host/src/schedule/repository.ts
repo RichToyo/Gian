@@ -560,6 +560,21 @@ export class ScheduleRepository {
     return result.changes === 1 ? this.runRow(runId) : null;
   }
 
+  /** CAS `starting -> scheduled` before any Turn exists: used when a bot's
+   *  conversation turned out busy, so the Run waits instead of forking. */
+  releaseRunClaim(runId: string, now: string): boolean {
+    return this.db.prepare(
+      `UPDATE schedule_runs
+          SET status = 'scheduled', dispatch_phase = 'none', execution_mode = NULL,
+              target_session_id = NULL, fork_anchor_json = NULL, lease_token = NULL,
+              lease_expires_at = NULL, started_at = NULL,
+              updated_at = ?, revision = revision + 1
+        WHERE id = ? AND status = 'starting' AND turn_id IS NULL
+          AND dispatch_phase IN ('claimed', 'resolved')
+          AND (execution_mode IS NULL OR execution_mode = 'bound_session')`,
+    ).run(now, runId).changes === 1;
+  }
+
   /** CAS: persist the dispatch decision (contract H). `targetSessionId` is the
    *  Fork Session id for `fork` mode or the control Session id for
    *  `bound_session`. */

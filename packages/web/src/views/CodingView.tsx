@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
+import { MessageSquareText } from 'lucide-react';
 import type { ApprovalDecision, ApprovalMode, ComposerDocument, ConfigValue, Executor, MessageContextItem, NativeConfigValue, Session, Workspace } from '@gian/shared';
 import { useT } from '../i18n/index.js';
 import type { Mode } from '../components/Topbar.js';
-import { LeftRail } from '../components/SidebarChrome.js';
 import { SessionsSidebar } from '../components/SessionsSidebar.js';
 import { useResizableWidth, RailSplitter } from '../components/RailLayout.js';
 import type { RailLayoutController } from '../components/RailLayout.js';
@@ -22,6 +22,9 @@ export interface CodingViewProps {
   /** Top-level app mode — the persistent sidebar navigation reads/drives this. */
   mode: Mode;
   onSetAppMode: (mode: Mode) => void;
+  /** The shared Chats list (App-owned: repos, bots and tasks in one list);
+   *  omitted, the view shows its own repo list. */
+  sidebar?: React.ReactNode;
   workspaces: Workspace[];
   sessions: Session[];
   activeSession: Session | null;
@@ -37,10 +40,8 @@ export interface CodingViewProps {
   onRetryHistory: (sessionId: string, executor: Executor) => void;
   onSelectSession: (id: string) => void;
   /** Open the New Repo dialog (new-session page's workspace drop "+ New Repo"
-   *  row, Repos section "+"). */
+   *  row, the Messages header menu). */
   onNewWorkspace: () => void;
-  /** Open the Edit Repo dialog (Repos rail group ⋯ menu, name-only). */
-  onEditWorkspace: (workspace: Workspace) => void;
   /** App-driven request to open the new-session page with this workspace
    *  preselected (auto-return after creating one from the New Repo dialog).
    *  Consumed once via onConsumeOpenNewForWorkspace. */
@@ -157,6 +158,11 @@ export interface CodingViewProps {
   onReturnToLatest?: (sessionId: string) => void;
   /** App-owned four-panel layout. Optional for isolated component renders. */
   railLayout?: RailLayoutController;
+  /** 'new-chat-tab': only the new-chat page, as a workbench tab (0.7.0 IDE
+   *  shell: the list lives in the sidebar, chats in their own tabs). */
+  layout?: 'rail' | 'new-chat-tab';
+  /** The new-chat tab's Cancel. */
+  onCloseNewChat?: () => void;
 }
 
 export function CodingView(p: CodingViewProps) {
@@ -182,9 +188,16 @@ export function CodingView(p: CodingViewProps) {
       : null;
   /** Workspace preselected in NewSessionView when opened via a workspace
    *  row's "+" action. Undefined when opened from the header "+" button. */
-  const [newForWs, setNewForWs] = useState<string | undefined>(undefined);
+  // The new-chat tab mounts with its request already pending: the page's
+  // first render must carry it (the page reads its initial draft once).
+  const [newForWs, setNewForWs] = useState<string | undefined>(
+    () => (p.layout === 'new-chat-tab' ? p.openNewForWorkspace || undefined : undefined));
   /** One-shot composer prefill handed to the next NewSessionView mount. */
-  const [newPrefill, setNewPrefill] = useState<string | undefined>(undefined);
+  const [newPrefill, setNewPrefill] = useState<string | undefined>(
+    () => (p.layout === 'new-chat-tab' ? p.openNewWithMessage ?? undefined : undefined));
+  /** Remounts the new-chat page for each prefill request (the page reads its
+   *  initial message once). */
+  const [prefillRequest, setPrefillRequest] = useState(0);
   const fallbackRail = useResizableWidth('rail.w', 272, 200, 480, 'left');
   const rail = p.railLayout ?? fallbackRail;
 
@@ -221,6 +234,7 @@ export function CodingView(p: CodingViewProps) {
     if (p.openNewWithMessage == null) return;
     setNewForWs(undefined);
     setNewPrefill(p.openNewWithMessage);
+    setPrefillRequest(value => value + 1);
     if (!preserveCreateRun) p.onClearSessionCreateRun();
     setShowNew(true);
     p.onConsumeOpenNewWithMessage?.();
@@ -271,34 +285,63 @@ export function CodingView(p: CodingViewProps) {
     return () => window.removeEventListener('gian:new-session', open);
   }, [p.onClearSessionCreateRun, preserveCreateRun]);
 
+  // The shared list selects through App: picking another chat closes the
+  // new-chat form, as the view's own list does.
+  const shownSessionRef = useRef(p.activeSessionId);
+  useEffect(() => {
+    if (shownSessionRef.current === p.activeSessionId) return;
+    shownSessionRef.current = p.activeSessionId;
+    if (p.sidebar && p.activeSessionId) resetNewSession();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [p.activeSessionId]);
+
+  const newSessionView = (
+    <NewSessionView
+      key={`workspace:${newForWs ?? 'active'}:${prefillRequest}`}
+      workspaces={p.workspaces}
+      initialWorkspaceId={newForWs}
+      initialMessage={newPrefill}
+      onCancel={() => {
+        resetNewSession();
+        p.onCloseNewChat?.();
+      }}
+      onNewWorkspace={p.onNewWorkspace}
+      creating={creatingSession}
+      createError={verifyCreateError ?? createError}
+      createUnknown={createUnknown}
+      verifyingCreate={verifyingCreate}
+      onVerifyCreate={() => void verifyUnknownCreate()}
+      onCreate={input => {
+        setVerifyCreateError(null);
+        submittedDraftScopeRef.current = {
+          scope: { kind: 'workspace', id: input.workspaceId },
+          preserveDraftUntilUpload: (input.firstAttachments?.length ?? 0) > 0,
+        };
+        p.onCreateSession(input);
+      }}
+    />
+  );
+
+  if (p.layout === 'new-chat-tab') {
+    return <div className="view view-tab" data-testid="new-chat-tab">{newSessionView}</div>;
+  }
+
   return (
     <div
       className={`view${rail.collapsed ? ' rail-collapsed' : ''}`}
       style={{ '--rail-w': `${rail.width}px` } as React.CSSProperties}
     >
-      {/* Collapsed (2026-08-31 redesign): the full sidebar swaps for the 38px
-          icon rail (Agents / Timer / Custom / Messages). Group-collapse state is
-          persisted in localStorage, so unmounting the rail loses nothing. */}
-      {rail.collapsed ? (
-        <LeftRail
-          mode={p.mode}
-          listMode="sessions"
-          onSetMode={p.onSetAppMode}
-          onExpand={() => rail.setCollapsed(false)}
-        />
-      ) : (
+      {/* Panel 1. Collapsed, it unmounts; group-collapse state is persisted in
+          localStorage, so nothing is lost. */}
+      {!rail.collapsed && (p.sidebar ?? (
         <SessionsSidebar
           mode={p.mode}
-          onSetMode={p.onSetAppMode}
-          listMode="sessions"
-          onSetListMode={p.onSetAppMode}
           workspaces={p.workspaces}
           sessions={p.sessions}
           activeSessionId={p.activeSessionId}
           onNewWorkspace={p.onNewWorkspace}
-          onEditWorkspace={p.onEditWorkspace}
-          onNewForWorkspace={id => {
-            setNewForWs(id);
+          onNewChat={() => {
+            setNewForWs(undefined);
             setNewPrefill(undefined);
             if (!preserveCreateRun) p.onClearSessionCreateRun();
             setShowNew(true);
@@ -307,31 +350,9 @@ export function CodingView(p: CodingViewProps) {
           onArchiveSession={p.onArchiveSession}
           onSelect={id => { resetNewSession(); p.onSelectSession(id); }}
         />
-      )}
+      ))}
       <RailSplitter onMouseDown={rail.onMouseDown} ariaLabel="Resize sidebar" />
-      {showNew ? (
-        <NewSessionView
-          key={`workspace:${newForWs ?? 'active'}`}
-          workspaces={p.workspaces}
-          initialWorkspaceId={newForWs}
-          initialMessage={newPrefill}
-          onCancel={resetNewSession}
-          onNewWorkspace={p.onNewWorkspace}
-          creating={creatingSession}
-          createError={verifyCreateError ?? createError}
-          createUnknown={createUnknown}
-          verifyingCreate={verifyingCreate}
-          onVerifyCreate={() => void verifyUnknownCreate()}
-          onCreate={input => {
-            setVerifyCreateError(null);
-            submittedDraftScopeRef.current = {
-              scope: { kind: 'workspace', id: input.workspaceId },
-              preserveDraftUntilUpload: (input.firstAttachments?.length ?? 0) > 0,
-            };
-            p.onCreateSession(input);
-          }}
-        />
-      ) : p.activeSession ? (
+      {showNew ? newSessionView : p.activeSession ? (
         <SessionMain
           key={p.activeSession.id}
           session={p.activeSession}
@@ -416,10 +437,7 @@ function CodingViewEmpty() {
   return (
     <main className="main">
       <div className="files-preview-empty">
-        <svg className="fpe-icon" viewBox="0 0 64 64" fill="none" aria-hidden="true">
-          <path d="M10 14a4 4 0 014-4h28a4 4 0 014 4v22a4 4 0 01-4 4H22l-12 10V14z" stroke="currentColor" strokeWidth="2" strokeLinejoin="round" />
-          <path d="M20 22h16M20 28h12" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" opacity="0.6" />
-        </svg>
+        <MessageSquareText className="fpe-icon" size={32} aria-hidden />
         <p className="fpe-title">{t('coding.session.empty')}</p>
         <p className="fpe-hint">
           <kbd>⌘K</kbd> {t('coding.empty.hint')}

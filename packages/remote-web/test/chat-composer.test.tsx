@@ -7,10 +7,10 @@ import { sampleCapabilities, sampleSessions, sampleTasks, sampleTranscript } fro
 import { sampleInteraction } from '../src/scenarios.js';
 
 describe('chat + composer (B5)', () => {
-  it('renders the transcript through @gian/chat-ui (msg/trow classes)', () => {
+  it('renders the transcript through @gian/chat-ui (messages and the folded turn work)', () => {
     renderApp({ scenario: {}, viewport: 'wide' });
     expect(document.querySelector('.transcript .msg.user')).not.toBeNull();
-    expect(document.querySelector('.transcript .trow')).not.toBeNull();
+    expect(document.querySelector('.transcript [data-testid="turn-work"]')).not.toBeNull();
   });
 
   it('opens a historical attachment with its opaque file handle', async () => {

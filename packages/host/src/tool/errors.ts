@@ -104,6 +104,8 @@ export function toolError(error: unknown): GianToolError {
           ? 'INVALID_INTERACTION_RESPONSE'
           : /TASK_HAS_ACTIVE_SUBTASKS/.test(message)
             ? 'TASK_HAS_ACTIVE_SUBTASKS'
+            : /TASK_OWNED_BY_BOT/.test(message)
+            ? 'CONFLICT'
             : /task is not open/i.test(message)
               ? 'TASK_NOT_OPEN'
               : code === 'PRECONDITION_FAILED' || /revision mismatch/i.test(message)

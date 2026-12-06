@@ -7,7 +7,7 @@
 import { test } from 'node:test';
 import { strict as assert } from 'node:assert';
 import { makeTestApp } from './fixtures/test-app.js';
-import { loadConfig, saveConfig } from '../src/storage/config.js';
+import { adoptChatFontDefault, loadConfig, saveConfig } from '../src/storage/config.js';
 import { DEFAULT_NOTIFICATION_PREFERENCES, DEFAULT_TERMINAL_PREFERENCES } from '@gian/shared';
 
 test('UI-ACCENT-001 · invalid accent falls back to plum regardless of theme', async () => {
@@ -32,7 +32,7 @@ test('chat font · invalid px / family fall back to the defaults', async () => {
   ctx.db.prepare(`INSERT OR REPLACE INTO config (key, value) VALUES ('chat_font_size', 'huge')`).run();
   ctx.db.prepare(`INSERT OR REPLACE INTO config (key, value) VALUES ('chat_font_family', 'papyrus')`).run();
   const cfg = loadConfig(ctx.db);
-  assert.equal(cfg.chat_font_size, 14);
+  assert.equal(cfg.chat_font_size, 17.5);
   assert.equal(cfg.chat_font_family, 'system');
   await ctx.cleanup?.();
 });
@@ -43,6 +43,35 @@ test('chat font · valid px / family round-trip', async () => {
   const cfg = loadConfig(ctx.db);
   assert.equal(cfg.chat_font_size, 17);
   assert.equal(cfg.chat_font_family, 'serif');
+  await ctx.cleanup?.();
+});
+
+test('chat font · half-pixel sizes are accepted, finer ones are not', async () => {
+  const ctx = await makeTestApp();
+  saveConfig(ctx.db, { chat_font_size: 17.5 });
+  assert.equal(loadConfig(ctx.db).chat_font_size, 17.5);
+  ctx.db.prepare(`INSERT OR REPLACE INTO config (key, value) VALUES ('chat_font_size', '13.25')`).run();
+  assert.equal(loadConfig(ctx.db).chat_font_size, 17.5);
+  await ctx.cleanup?.();
+});
+
+test('chat font · the pre-0.7.0 default moves to the new default exactly once', async () => {
+  const ctx = await makeTestApp();
+  saveConfig(ctx.db, { chat_font_size: 14 });
+  adoptChatFontDefault(ctx.db);
+  assert.equal(loadConfig(ctx.db).chat_font_size, 17.5);
+  // A size chosen after the move is the user's own and stays.
+  saveConfig(ctx.db, { chat_font_size: 14 });
+  adoptChatFontDefault(ctx.db);
+  assert.equal(loadConfig(ctx.db).chat_font_size, 14);
+  await ctx.cleanup?.();
+});
+
+test('chat font · a size the user picked is kept when the default changes', async () => {
+  const ctx = await makeTestApp();
+  saveConfig(ctx.db, { chat_font_size: 16 });
+  adoptChatFontDefault(ctx.db);
+  assert.equal(loadConfig(ctx.db).chat_font_size, 16);
   await ctx.cleanup?.();
 });
 

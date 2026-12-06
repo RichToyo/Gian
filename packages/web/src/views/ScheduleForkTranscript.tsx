@@ -10,6 +10,7 @@
  * App's sessions state.
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { ChevronLeft } from 'lucide-react';
 import type { Executor } from '@gian/shared';
 import { useT } from '../i18n/index.js';
 import { loadEvents } from '../api.js';
@@ -123,10 +124,7 @@ export function ScheduleForkTranscript({
           aria-label={t('timer.runs.backToRuns')}
           onClick={onBack}
         >
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor"
-               strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-            <path d="m15 18-6-6 6-6" />
-          </svg>
+          <ChevronLeft aria-hidden />
         </button>
         <span className="p2-title schedule-detail-name">
           {t('timer.runs.forkTitle').replace('{name}', scheduleName)}

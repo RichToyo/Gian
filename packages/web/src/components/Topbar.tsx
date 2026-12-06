@@ -1,145 +1,107 @@
+import { Fragment, type ReactNode } from 'react';
+import { ChevronRight, PanelRightClose, PanelRightOpen, Search } from 'lucide-react';
 import { useT } from '../i18n/index.js';
-import { PathBreadcrumb } from './PathBreadcrumb.js';
-import type { BranchMenuActions, PathSegment, SessionMenuActions } from './PathBreadcrumb.js';
+import { Copy } from 'lucide-react';
+import { useContextMenu } from './ContextMenu.js';
 
-export type Mode = 'sessions' | 'tasks' | 'spaces' | 'agents' | 'timer' | 'custom';
+export type Mode = 'sessions' | 'tasks' | 'spaces' | 'agents' | 'timer' | 'custom' | 'settings';
 export type ViewState = 'main' | 'both' | 'workbench';
 
-const I = {
-  back: 'M15 18l-6-6 6-6',
-  forward: 'M9 18l6-6-6-6',
-};
-
-function Icon({ d, size = 16 }: { d: string; size?: number }) {
-  return (
-    <svg viewBox="0 0 24 24" width={size} height={size} fill="none" stroke="currentColor" strokeWidth={1.5} strokeLinecap="round" strokeLinejoin="round">
-      <path d={d} />
-    </svg>
-  );
-}
-
-/** Panel toggle glyph — lucide.dev `panel-left-close/open` and
- *  `panel-right-close/open` (24-grid, project 1.5px stroke). The icon mirrors
- *  the current state: panel OPEN → the `-close` glyph, panel COLLAPSED →
- *  the `-open` glyph (same rule for the left sidebar and panel-3). */
-const PANEL_ICON_PATHS = {
-  'left-close': 'M9 3v18 M16 15l-3-3 3-3',
-  'left-open': 'M9 3v18 M14 9l3 3-3 3',
-  'right-close': 'M15 3v18 M8 9l3 3-3 3',
-  'right-open': 'M15 3v18 M10 15l-3-3 3-3',
-} as const;
-
-function PanelIcon({ side, active }: { side: 'left' | 'right'; active: boolean }) {
-  const d = PANEL_ICON_PATHS[`${side}-${active ? 'close' : 'open'}`];
-  return (
-    <svg viewBox="0 0 24 24" width={16} height={16} fill="none" stroke="currentColor" strokeWidth={1.5} strokeLinecap="round" strokeLinejoin="round">
-      <rect width="18" height="18" x="3" y="3" rx="2" />
-      <path d={d} />
-    </svg>
-  );
+/** One step of the top bar's path: This Mac › repo › branch › conversation,
+ *  or a file's folders. The path only says where you are: nothing in it
+ *  switches the host, workspace or branch. */
+export interface WhereSegment {
+  id: string;
+  label: string;
+  icon?: ReactNode;
+  /** Quiet text after the label ("· Codex"). */
+  detail?: string;
+  title?: string;
+  /** The segment's place on disk: right-click offers "Copy path". */
+  path?: string;
 }
 
 interface Props {
-  pathSegments: PathSegment[];
-  sessionMenu?: SessionMenuActions | null;
-  branchMenu?: BranchMenuActions | null;
-  onRenameSubmit?: (value: string) => void;
-  onRenameCancel?: () => void;
-
-  /** Left sidebar collapse toggle — icon mirrors the current state. */
-  sidebarCollapsed: boolean;
-  onToggleSidebar: () => void;
-
-  /** Panel-3 (inspector) toggle. `p3Available` gates the button for rails
-   *  that have no panel 3; `p3Visible` drives the icon state. */
-  p3Available: boolean;
-  p3Visible: boolean;
-  onToggleP3: () => void;
-
-  // View navigation history (sidebar mode + conversation selection), driven
-  // by App's useViewNav stack.
-  canGoBack: boolean;
-  canGoForward: boolean;
-  onGoBack: () => void;
-  onGoForward: () => void;
+  /** Where the focused pane is. */
+  where: WhereSegment[];
+  /** Status chips, only when something is wrong or new. */
+  chips?: ReactNode;
+  onOpenSearch: () => void;
+  /** Whether the right panel (Browser / Terminal) is open. */
+  rightOpen: boolean;
+  /** Show or hide the right panel. */
+  onToggleRight: () => void;
 }
 
-export function Topbar({
-  pathSegments,
-  sessionMenu,
-  branchMenu,
-  onRenameSubmit,
-  onRenameCancel,
-  sidebarCollapsed,
-  onToggleSidebar,
-  p3Available,
-  p3Visible,
-  onToggleP3,
-  canGoBack,
-  canGoForward,
-  onGoBack,
-  onGoForward,
-}: Props) {
+/**
+ * The window's top bar (0.7.0 IDE shell): a full-width 38px row above
+ * everything and the window's drag area. Left: the focused pane's path,
+ * right after the traffic lights. Right: status chips when needed, the
+ * search box (⌘K), and in the corner above the right icon bar the toggle
+ * that shows or hides the right panel.
+ */
+export function Topbar({ where, chips, onOpenSearch, rightOpen, onToggleRight }: Props) {
   const t = useT();
-
+  const openMenu = useContextMenu();
   return (
-    <header className="topbar">
+    <header className="topbar ide-topbar" data-testid="topbar">
+      <nav className="where" aria-label={t('ide.where')} data-testid="topbar-where">
+        {where.map((segment, index) => {
+          const last = index === where.length - 1;
+          const body = (
+            <>
+              {segment.icon}
+              <span className="sl">{segment.label}</span>
+              {segment.detail && <span className="dim">{segment.detail}</span>}
+            </>
+          );
+          return (
+            <Fragment key={segment.id}>
+              {index > 0 && <ChevronRight className="where-sep" aria-hidden />}
+              <span
+                className={`wseg${last ? ' w-last' : ''}`}
+                data-testid={`where-${segment.id}`}
+                title={segment.title ?? segment.path ?? segment.label}
+                onContextMenu={segment.path ? event => openMenu(event, [{
+                  id: 'copy-path',
+                  label: t('sheet.copyPath'),
+                  icon: Copy,
+                  onSelect: () => { try { void navigator.clipboard?.writeText(segment.path!); } catch { /* clipboard blocked */ } },
+                }]) : undefined}
+              >
+                {body}
+              </span>
+            </Fragment>
+          );
+        })}
+      </nav>
+      {chips && <div className="tb-status">{chips}</div>}
       <button
         type="button"
-        className="tb-toggle"
-        data-testid="topbar-toggle-sidebar"
-        title={t('topbar.toggleSidebar')}
-        aria-label={t('topbar.toggleSidebar')}
-        onClick={onToggleSidebar}
+        className="cmdc"
+        data-testid="topbar-search"
+        aria-label={t('topbar.search')}
+        title={`${t('ide.searchPlaceholder')}  ⌘K`}
+        onClick={onOpenSearch}
       >
-        <PanelIcon side="left" active={!sidebarCollapsed} />
+        <Search size={14} aria-hidden />
+        <span className="long">{t('ide.searchPlaceholder')}</span>
+        <span className="short">{t('topbar.search')}</span>
+        <kbd>⌘K</kbd>
       </button>
-      <button
-        type="button"
-        className="tb-toggle"
-        data-testid="topbar-back"
-        title={t('topbar.back')}
-        aria-label={t('topbar.back')}
-        disabled={!canGoBack}
-        onClick={onGoBack}
-      >
-        <Icon d={I.back} />
-      </button>
-      <button
-        type="button"
-        className="tb-toggle"
-        data-testid="topbar-forward"
-        title={t('topbar.forward')}
-        aria-label={t('topbar.forward')}
-        disabled={!canGoForward}
-        onClick={onGoForward}
-      >
-        <Icon d={I.forward} />
-      </button>
-
-      <span className="tb-divider" aria-hidden="true" />
-
-      <PathBreadcrumb
-        segments={pathSegments}
-        onRenameSubmit={onRenameSubmit}
-        onRenameCancel={onRenameCancel}
-        sessionMenu={sessionMenu ?? null}
-        branchMenu={branchMenu ?? null}
-      />
-
-      <span className="topbar-spacer" />
-
-      <button
-        type="button"
-        className="tb-toggle"
-        data-testid="topbar-toggle-p3"
-        title={t('topbar.toggleInspector')}
-        aria-label={t('topbar.toggleInspector')}
-        disabled={!p3Available}
-        onClick={onToggleP3}
-      >
-        <PanelIcon side="right" active={p3Visible} />
-      </button>
+      <div className="tb-corner">
+        <button
+          type="button"
+          className="tb-icon"
+          data-testid="topbar-toggle-right"
+          aria-label={t(rightOpen ? 'topbar.hideRight' : 'topbar.showRight')}
+          aria-pressed={rightOpen}
+          title={t(rightOpen ? 'topbar.hideRight' : 'topbar.showRight')}
+          onClick={onToggleRight}
+        >
+          {rightOpen ? <PanelRightClose aria-hidden /> : <PanelRightOpen aria-hidden />}
+        </button>
+      </div>
     </header>
   );
 }

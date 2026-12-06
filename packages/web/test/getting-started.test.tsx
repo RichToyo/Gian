@@ -307,4 +307,13 @@ describe('agentChoices', () => {
     expect(choices.map(choice => choice.pluginId)).toEqual([...PLUGINS.map(([id]) => id), 'com.example.custom']);
     expect(choices.find(choice => choice.pluginId === 'kimi')!.agent?.id).toBe('agent-kimi');
   });
+
+  it('speaks for an Integration with an enabled, ready Agent over a disabled pre-created one', () => {
+    const disabled = { ...agent('claude', 'Claude Code', true), id: 'claude-default', enabled: false };
+    const mine = { ...agent('claude', 'Claude Code (my login)', true), id: 'claude-mine' };
+    const notReady = { ...agent('codex', 'Codex', false), id: 'codex-new' };
+    const choices = agentChoices(CATALOG, [disabled, notReady, mine]);
+    expect(choices.find(choice => choice.pluginId === 'claude')!.agent?.id).toBe('claude-mine');
+    expect(choices.find(choice => choice.pluginId === 'codex')!.agent?.id).toBe('codex-new');
+  });
 });

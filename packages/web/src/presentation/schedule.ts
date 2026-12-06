@@ -55,13 +55,25 @@ export function formatInterval(everyMs: number): string {
   return `${Math.round(everyMs / 60_000)}m`;
 }
 
-/** Humanized trigger label for the list row and the confirmation card
- *  (2026-09-15 owner: raw cron expressions never reach the UI — a cron the
- *  structured editor cannot parse falls back to the verbatim expression). */
-export function frequencySummary(trigger: ScheduleTrigger, t: Translate): string {
+/** Humanized trigger label (2026-09-15 owner: raw cron expressions never
+ *  reach the UI — a cron no wording covers falls back to the verbatim
+ *  expression). Full: "Weekdays at 09:00", "Once, today at 14:30"; compact
+ *  (list rows): "Weekdays 09:00", "Once · today 14:30". */
+export function frequencySummary(
+  trigger: ScheduleTrigger,
+  t: Translate,
+  options: { compact?: boolean; now?: number } = {},
+): string {
+  const at = (when: string, time: string) => t(options.compact ? 'schedule.words.atCompact' : 'schedule.words.at')
+    .replace('{when}', when)
+    .replace('{time}', time);
   switch (trigger.kind) {
-    case 'once':
-      return `${t('schedule.trigger.once')} · ${formatScheduleDateTime(trigger.at)}`;
+    case 'once': {
+      const date = new Date(trigger.at);
+      if (Number.isNaN(date.getTime())) return `${t('schedule.trigger.once')} · ${trigger.at}`;
+      return t(options.compact ? 'schedule.words.onceCompact' : 'schedule.words.once')
+        .replace('{when}', at(dayWords(date, t, options.now ?? Date.now()), clock(date)));
+    }
     case 'interval': {
       const parts = intervalToParts(trigger.every_ms);
       const key = parts.unit === 'minutes' ? 'schedule.frequency.everyMinutes'
@@ -71,7 +83,10 @@ export function frequencySummary(trigger: ScheduleTrigger, t: Translate): string
     }
     case 'cron': {
       const spec = parseCronToSpec(trigger.expression);
-      if (!spec) return trigger.expression;
+      if (!spec) {
+        const days = cronWeekdays(trigger.expression);
+        return days ? at(weekdaysWords(days.weekdays, t), days.time) : trigger.expression;
+      }
       const mm = pad2(spec.minute);
       switch (spec.repeats) {
         case 'hourly':
@@ -79,33 +94,138 @@ export function frequencySummary(trigger: ScheduleTrigger, t: Translate): string
             ? t('schedule.frequency.hourlyEvery').replace('{n}', String(spec.every)).replace('{mm}', mm)
             : t('schedule.frequency.hourly').replace('{mm}', mm);
         case 'daily':
-          return spec.every > 1
-            ? t('schedule.frequency.dailyEvery').replace('{n}', String(spec.every)).replace('{time}', spec.time)
-            : t('schedule.frequency.daily').replace('{time}', spec.time);
-        case 'weekly': {
-          const dows = [...spec.weekdays]
-            .sort((a, b) => a - b)
-            .map(day => t(`schedule.weekday.short.${day}`))
-            .join(t('schedule.frequency.join'));
-          return t('schedule.frequency.weekly').replace('{dows}', dows).replace('{time}', spec.time);
-        }
+          return at(spec.every > 1
+            ? t('schedule.words.everyDays').replace('{n}', String(spec.every))
+            : t('schedule.words.daily'), spec.time);
+        case 'weekly':
+          return at(weekdaysWords(spec.weekdays, t), spec.time);
         case 'monthly':
-          return spec.every > 1
-            ? t('schedule.frequency.monthlyEvery')
-              .replace('{n}', String(spec.every))
-              .replace('{d}', String(spec.monthDay))
-              .replace('{time}', spec.time)
-            : t('schedule.frequency.monthly')
-              .replace('{d}', String(spec.monthDay))
-              .replace('{time}', spec.time);
+          return at(spec.every > 1
+            ? t('schedule.words.monthlyEvery').replace('{n}', String(spec.every)).replace('{d}', String(spec.monthDay))
+            : t('schedule.words.monthly').replace('{d}', String(spec.monthDay)), spec.time);
         case 'yearly':
-          return t('schedule.frequency.yearly')
+          return at(t('schedule.words.yearly')
             .replace('{month}', String(spec.month))
-            .replace('{d}', String(spec.monthDay))
-            .replace('{time}', spec.time);
+            .replace('{d}', String(spec.monthDay)), spec.time);
       }
     }
   }
+}
+
+/** "Weekdays", "Weekends", "Daily", "Mondays", or "Mon, Wed" (Monday first). */
+function weekdaysWords(weekdays: readonly number[], t: Translate): string {
+  const days = [...new Set(weekdays.map(day => day % 7))].sort((a, b) => ((a + 6) % 7) - ((b + 6) % 7));
+  const key = days.join(',');
+  if (days.length === 7) return t('schedule.words.daily');
+  if (key === '1,2,3,4,5') return t('schedule.words.weekdays');
+  if (key === '6,0') return t('schedule.words.weekends');
+  if (days.length === 1) return t(`schedule.weekday.plural.${days[0]}`);
+  return days.map(day => t(`schedule.weekday.abbr.${day}`)).join(', ');
+}
+
+/** A "m h * * <days>" cron whose day field has ranges ("1-5") — the words
+ *  only; the editor keeps its exact shapes (parseCronToSpec). */
+function cronWeekdays(expression: string): { time: string; weekdays: number[] } | null {
+  const fields = expression.trim().split(/\s+/);
+  if (fields.length !== 5) return null;
+  const [minute, hour, dom, month, dow] = fields as [string, string, string, string, string];
+  if (!/^\d+$/.test(minute) || !/^\d+$/.test(hour) || dom !== '*' || month !== '*') return null;
+  if (Number(minute) > 59 || Number(hour) > 23) return null;
+  if (!/^\d+(-\d+)?(,\d+(-\d+)?)*$/.test(dow)) return null;
+  const weekdays: number[] = [];
+  for (const part of dow.split(',')) {
+    const [from, to = from] = part.split('-').map(Number) as [number, number?];
+    if (from > 7 || to > 7 || to < from) return null;
+    for (let day = from; day <= to; day += 1) weekdays.push(day % 7);
+  }
+  return { time: `${pad2(Number(hour))}:${pad2(Number(minute))}`, weekdays };
+}
+
+function clock(date: Date): string {
+  return `${pad2(date.getHours())}:${pad2(date.getMinutes())}`;
+}
+
+function startOfDay(at: number): number {
+  const date = new Date(at);
+  date.setHours(0, 0, 0, 0);
+  return date.getTime();
+}
+
+/** "today" / "tomorrow" / "yesterday", a weekday within the coming week
+ *  ("Mon"), else a date ("Mon 7 Dec", with the year when it differs). */
+function dayWords(date: Date, t: Translate, now: number): string {
+  const days = Math.round((startOfDay(date.getTime()) - startOfDay(now)) / 86_400_000);
+  if (days === 0) return t('schedule.day.today');
+  if (days === 1) return t('schedule.day.tomorrow');
+  if (days === -1) return t('schedule.day.yesterday');
+  if (days > 1 && days < 7) return t(`schedule.weekday.abbr.${date.getDay()}`);
+  return dateWords(date, t, now);
+}
+
+function dateWords(date: Date, t: Translate, now: number): string {
+  const text = `${t(`schedule.weekday.abbr.${date.getDay()}`)} ${date.getDate()} ${t(`schedule.monthAbbr.${date.getMonth() + 1}`)}`;
+  return date.getFullYear() === new Date(now).getFullYear() ? text : `${text} ${date.getFullYear()}`;
+}
+
+function capitalized(text: string): string {
+  return text.charAt(0).toUpperCase() + text.slice(1);
+}
+
+/** A list row's next run: "in 16m", "today 15:00", "tomorrow 07:30",
+ *  "Mon 09:00", "Mon 7 Dec 09:00". */
+export function nextRunWords(iso: string | null, t: Translate, now: number = Date.now()): string {
+  if (!iso) return '—';
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return iso;
+  if (date.getTime() - now < 3_600_000) return formatNextRun(iso, t, now);
+  return `${dayWords(date, t, now)} ${clock(date)}`;
+}
+
+/** The detail's next run: "Mon 7 Dec at 09:00", "Today at 14:30 (in 16 min)"
+ *  ("today …" inside a sentence). */
+export function nextRunLong(
+  iso: string | null,
+  t: Translate,
+  now: number = Date.now(),
+  options: { inSentence?: boolean } = {},
+): string {
+  if (!iso) return '—';
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return iso;
+  const days = Math.round((startOfDay(date.getTime()) - startOfDay(now)) / 86_400_000);
+  const relative = dayWords(date, t, now);
+  const day = days === 0 || days === 1
+    ? (options.inSentence ? relative : capitalized(relative))
+    : dateWords(date, t, now);
+  const text = t('schedule.words.at').replace('{when}', day).replace('{time}', clock(date));
+  const minutes = Math.round((date.getTime() - now) / 60_000);
+  return minutes > 0 && minutes < 60 ? `${text} (${t('schedule.words.inMinutes').replace('{n}', String(minutes))})` : text;
+}
+
+/** When a run happened: "Today 09:00", "Yesterday 23:00", "Thu 3 Dec 09:00". */
+export function runTimeWords(iso: string, t: Translate, now: number = Date.now()): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return iso;
+  const days = Math.round((startOfDay(date.getTime()) - startOfDay(now)) / 86_400_000);
+  const day = days === 0 || days === -1 ? capitalized(dayWords(date, t, now)) : dateWords(date, t, now);
+  return `${day} ${clock(date)}`;
+}
+
+/** The day a thing was made: "28 Nov" (with the year when it differs). */
+export function dayMonthWords(iso: string, t: Translate, now: number = Date.now()): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return iso;
+  const text = `${date.getDate()} ${t(`schedule.monthAbbr.${date.getMonth() + 1}`)}`;
+  return date.getFullYear() === new Date(now).getFullYear() ? text : `${text} ${date.getFullYear()}`;
+}
+
+/** A run's error in words: the known code's label, then the Host's message;
+ *  an unknown code never shows as a key. */
+export function runErrorWords(code: string, message: string | null, t: Translate): string {
+  const key = runErrorLabelKey(code);
+  const label = t(key);
+  if (label === key) return message ?? code;
+  return message ? `${label}: ${message}` : label;
 }
 
 export function scheduleStatusLabelKey(status: ScheduleStatus): string {

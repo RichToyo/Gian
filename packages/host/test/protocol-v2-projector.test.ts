@@ -447,6 +447,50 @@ const antigravityPermissionRequest = v2Notification('interaction.requested', {
   },
 });
 
+test('AGY ACP permission target is explicit, bounded and display-only', () => {
+  const call = {toolCallId:'native-tool',kind:'execute',title:'Run command',
+    rawInput:{CommandLine:'node --test',Cwd:'/fixture',Env:{TOKEN:'UNRELATED_SECRET'}}};
+  function display(toolCall: unknown, provider='io.gian.antigravity', context: Record<string,unknown> = {}, kind='permission') {
+    return projectNotification(provider,v2Notification('interaction.requested',{
+      interactionId:'ix', title:'Owner decision', presentation:{kind,tone:'warning'}, inputs:[],
+      actions:[{id:'opaque-a',label:'Allow once',style:'primary'}],
+      context:{toolCall,permissionOptionKinds:{'opaque-a':'allow_once'},...context},
+    }), 'session-1', 1)[0]!.display!;
+  }
+  const result = display(call);
+  const data = result.data as Record<string,unknown>;
+  assert.equal(result.type,'interaction.approval');
+  assert.equal(data.subject,'ACP execute\n{"command":"node --test","cwd":"/fixture"}');
+  assert.equal(data.toolName,undefined,'ACP kind alone does not identify a specific tool');
+  assert.equal(data.category,'other');
+  assert.equal(data.risk,'medium');
+  assert.deepEqual(data.nativeOptions,[{optionId:'opaque-a',label:'Allow once',kind:'allow_once'}]);
+  assert.doesNotMatch(JSON.stringify(data),/UNRELATED_SECRET/);
+  const read = display({...call,kind:'read',title:'view_file',rawInput:{AbsolutePath:'/fixture/src/a.js',Contents:'UNRELATED_SECRET'}});
+  assert.equal((read.data as Record<string,unknown>).subject,'view_file\n{"path":"/fixture/src/a.js"}');
+  assert.equal((read.data as Record<string,unknown>).toolName,'view_file');
+  assert.equal((display(call,'io.gian.antigravity',{subject:'Existing subject'}).data as Record<string,unknown>).subject,'Existing subject');
+  for (const x of [display(call,'codex'), display({...call,kind:'edit'}),display({...call,toolCallId:null}),
+    display({...call,rawInput:{command:'safe',CommandLine:'different'}}),display(call,'io.gian.antigravity',{},'question')]) {
+    assert.equal((x.data as Record<string,unknown>).subject,undefined);
+  }
+});
+
+test('an ACP command permission shows the full command the Agent shortened', () => {
+  const display = (context: Record<string, unknown>, kind = 'permission') => projectNotification('kimi', v2Notification('interaction.requested', {
+    interactionId: 'apr:x', title: 'Bash', description: "Kimi requests: Running: wc -l a.js && npm …",
+    presentation: { kind, tone: 'warning' }, inputs: [],
+    actions: [{ id: 'approved', label: 'Allow', style: 'primary' }, { id: 'rejected', label: 'Deny', style: 'danger' }],
+    context: { approvalId: 'x', toolName: 'Bash', ...context },
+  }), 'session-1', 1)[0]!.display!.data as Record<string, unknown>;
+  const input = { kind: 'command', command: 'wc -l a.js && npm test --silent', cwd: '/fixture', language: 'bash' };
+  assert.equal(display({ input }).subject, 'Bash\n{"command":"wc -l a.js && npm test --silent","cwd":"/fixture"}');
+  assert.equal(display({ input, subject: 'Existing subject' }).subject, 'Existing subject');
+  assert.equal(display({ input: { kind: 'file', path: '/fixture/a.js' } }).subject, undefined);
+  assert.equal(display({ input: { kind: 'command', command: 'echo \u001b[2J' } }).subject, undefined);
+  assert.equal(display({ input }, 'question').subject, undefined);
+});
+
 test('antigravity opaque reject ids decline on live and replay', () => {
   const requestedKinds = [
     ['agy-opt-allow-17', 'allow_once'],

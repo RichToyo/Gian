@@ -309,7 +309,7 @@ describe('selected-text context metadata', () => {
       parentSessionId: 'session-parent',
       sidechatId: 'sc_selected_context',
     });
-    expect(openChatPanel).toHaveBeenCalledWith({ kind: 'sidechat' });
+    expect(openChatPanel).toHaveBeenCalledWith({ kind: 'sidechat', id: 'sc_selected_context' });
     const draft = JSON.parse(
       localStorage.getItem('gian.composer.draft.v4.sc_selected_context') ?? 'null',
     );

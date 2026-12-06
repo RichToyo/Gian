@@ -27,6 +27,12 @@ interface WsCloseEvent {
 }
 
 export interface WsHandlerDeps {
+  /** Routes an owner message for a bot's conversation into the bot's queue
+   *  (IM delivery); false when the session is not a bot conversation. */
+  routeOwnerSend?: (
+    sessionId: string,
+    input: { text: string; items?: readonly unknown[]; contextItems?: readonly unknown[] },
+  ) => boolean;
   remoteController?: RemoteControllerHub;
   sessions: SessionManager;
   tasks?: TaskManager;
@@ -52,7 +58,13 @@ interface ClientState {
   mode: 'full' | 'attention';
 }
 
-export function makeWsHandlers({ sessions, tasks, broadcaster, approvals, term, db, remoteController, inbox }: WsHandlerDeps) {
+export function makeWsHandlers({ sessions, tasks, broadcaster, approvals, term, db, remoteController, inbox, routeOwnerSend }: WsHandlerDeps) {
+  const toBot = (msg: { session_id: string; text: string; items?: readonly unknown[]; context_items?: readonly unknown[] }) =>
+    routeOwnerSend?.(msg.session_id, {
+      text: msg.text,
+      ...(msg.items ? { items: msg.items } : {}),
+      ...(msg.context_items ? { contextItems: msg.context_items } : {}),
+    }) === true;
   const states = new WeakMap<WSContext, ClientState>();
 
   async function sendStateSync(ws: WSContext): Promise<void> {
@@ -180,7 +192,7 @@ export function makeWsHandlers({ sessions, tasks, broadcaster, approvals, term, 
         ? rawRequestId
         : null;
       try {
-        const dispatched = await dispatch(parsed, sessions, tasks, broadcaster, ws, term, remoteController);
+        const dispatched = await dispatch(parsed, sessions, tasks, broadcaster, ws, term, remoteController, toBot);
         // §4.4 success result. ORDERING CONTRACT: the result must never
         // arrive before the canonical broadcast caused by the command.
         // `dispatch` is awaited, and the domain managers broadcast
@@ -254,6 +266,7 @@ export function makeWsHandlers({ sessions, tasks, broadcaster, approvals, term, 
 const NON_MUTATING_TYPES: ReadonlySet<ClientToServerMessage['type']> = new Set([
   'auth',
   'events:subscribe',
+  'events:subscribe_set',
   'term:input',
   'term:resize',
   'term:replay-request',
@@ -294,6 +307,7 @@ async function dispatch(
   ws: WSContext,
   term?: WorkbenchTerminalManager,
   remoteController?: RemoteControllerHub,
+  toBot: (msg: { session_id: string; text: string; items?: readonly unknown[]; context_items?: readonly unknown[] }) => boolean = () => false,
 ): Promise<{ result?: import('@gian/shared').OperationResultMessage['result'] } | void> {
   if (msg.type === 'events:subscribe') broadcaster.subscribeToEvents(ws, msg.session_id);
   // A seen Inbox occurrence is rejected before a remote-owned session can
@@ -307,6 +321,16 @@ async function dispatch(
     case 'events:subscribe': {
       broadcaster.subscribeToEvents(ws, msg.session_id);
       if (msg.session_id) await sessions.activateSession(msg.session_id);
+      return;
+    }
+    case 'events:subscribe_set': {
+      // Further conversations followed live (a second pane). Following does
+      // not attach their Agents; sending to one does.
+      if (!['replace', 'add', 'remove'].includes(msg.op) || !Array.isArray(msg.session_ids)
+        || msg.session_ids.some(id => typeof id !== 'string' || id.length === 0 || id.length > 200)) {
+        throw new Error('events:subscribe_set expects op replace|add|remove and session_ids');
+      }
+      broadcaster.send(ws, { type: 'events:subscribed', ...broadcaster.subscribeToEventSet(ws, msg.op, msg.session_ids) });
       return;
     }
     case 'session:create': {
@@ -396,6 +420,15 @@ async function dispatch(
       sessions.setUnread(msg.session_id, msg.unread);
       return;
     }
+    case 'session:set_later': {
+      // SessionLaterError carries its code (SESSION_NOT_DONE …) into the
+      // error envelope and the operation result.
+      sessions.setLater(msg.session_id, {
+        later: msg.later === true,
+        ...(msg.remind_at !== undefined ? { remindAt: msg.remind_at } : {}),
+      });
+      return;
+    }
     case 'task:create': {
       if (!tasks) return;
       const task = tasks.createTask({
@@ -427,6 +460,8 @@ async function dispatch(
       return;
     }
     case 'message:send': {
+      // A bot's conversation: Gian delivers the message (IM).
+      if (toBot(msg)) return;
       await sessions.sendMessage(
         msg.session_id,
         msg.text,
@@ -442,6 +477,7 @@ async function dispatch(
       return;
     }
     case 'message:steer': {
+      if (toBot(msg)) return;
       await sessions.steerMessage(
         msg.session_id,
         msg.text,
@@ -464,7 +500,9 @@ async function dispatch(
       return;
     }
     case 'session:stop': {
-      await sessions.stopTurn(msg.session_id);
+      // A Turn the Agent can no longer be reached for is recovered rather
+      // than left running with a Stop that always fails.
+      await sessions.stopTurnOrRecover(msg.session_id);
       return;
     }
     case 'session:recover': {
@@ -496,6 +534,7 @@ async function dispatch(
       return;
     }
     case 'queue:add': {
+      if (toBot(msg)) return;
       sessions.enqueueMessage(
         msg.session_id,
         msg.text,

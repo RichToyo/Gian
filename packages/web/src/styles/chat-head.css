@@ -1,0 +1,135 @@
+/* A conversation's title bar (0.7.0 IDE shell): the title with its caret,
+   which opens the conversation menu, and the status pill on the right. */
+.chat-head {
+  flex: none;
+  position: relative;
+  z-index: 6;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: var(--panel-header-h);
+  padding: 0 8px 0 10px;
+  box-shadow: 0 1px 0 transparent;
+  transition: box-shadow 160ms var(--ease-soft, ease);
+}
+/* Scrolled transcript (owner 2026-12-03): a hairline plus a short fade so
+   text never runs flush under the header. */
+.chat-head::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 100%;
+  height: 10px;
+  background: linear-gradient(var(--surface), transparent);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 160ms var(--ease-soft, ease);
+}
+.chat-head.scrolled { box-shadow: 0 1px 0 var(--hairline); }
+.chat-head.scrolled::after { opacity: 1; }
+.chat-head-title {
+  min-width: 0;
+  margin: 0 0 0 4px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font: 600 var(--fz-13)/1.2 var(--font-sans);
+  color: var(--text);
+}
+.chat-head-spacer { flex: 1 1 0; min-width: 8px; }
+
+/* Under the composer: host and branch on the left, context use on the
+   right; quiet and aligned to the composer's column. */
+
+/* The auto-translation toggle beside the title. */
+/* The branch picker opens upward: the row sits at the window's bottom. */
+
+/* Above an assistant's composer: a Worker waiting on the owner. */
+.needs-you-card {
+  flex: none;
+  width: calc(100% - 32px);
+  max-width: var(--chat-col);
+  margin: 0 auto 8px;
+  padding: 9px 12px 10px;
+  border-left: 3px solid var(--warn, oklch(0.72 0.16 70));
+  border-radius: var(--r-3);
+  background: var(--surface);
+  box-shadow: var(--shadow-1), 0 0 0 1px var(--hairline);
+}
+.needs-you-top { display: flex; align-items: baseline; gap: 8px; }
+.needs-you-head {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font: 600 10.5px/1.4 var(--font-sans);
+  letter-spacing: .06em;
+  text-transform: uppercase;
+  color: var(--warn-text, oklch(0.5 0.14 60));
+}
+.needs-you-more { flex: none; font-size: var(--fz-11); color: var(--text-3); }
+.needs-you-detail {
+  margin: 6px 0 8px;
+  padding: 6px 9px;
+  max-height: 120px;
+  overflow: auto;
+  border-radius: var(--r-2);
+  background: var(--surface-2);
+  font: 12px/1.5 var(--font-mono);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.needs-you-note { margin: 6px 0 8px; font-size: var(--fz-12); color: var(--text-2); }
+.needs-you-actions { display: flex; justify-content: flex-end; gap: 8px; }
+
+/* "Translate" switch right after the title (owner 2026-12-03). */
+.chat-head .chat-head-translate {
+  flex: none;
+  gap: 6px;
+  margin-left: 4px;
+  padding: 2px 4px;
+  border-radius: var(--r-2);
+  font: 500 var(--fz-12)/1 var(--font-sans);
+  color: var(--text-3);
+}
+.chat-head .chat-head-translate:hover { color: var(--text-2); }
+.chat-head .chat-head-translate input:checked + span { color: var(--text-2); }
+.chat-head .chat-head-translate input:disabled,
+.chat-head .chat-head-translate input:disabled + span { opacity: .55; cursor: default; }
+
+/* The title opens the conversation menu (0.7.0 IDE shell). */
+.ctitle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  flex: 0 1 auto;
+  padding: 3px 4px 3px 6px;
+  border: 0;
+  border-radius: var(--r-2);
+  background: none;
+  color: var(--text);
+  cursor: pointer;
+}
+.ctitle b {
+  font: 600 var(--fz-13)/1.2 var(--font-sans);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ctitle svg { flex: none; color: var(--text-3); }
+.ctitle:hover, .ctitle[aria-expanded="true"], .ctitle.ctx-on { background: var(--surface-2); }
+.ctitle.ctx-on { box-shadow: none !important; }
+.ctitle-input {
+  min-width: 0;
+  width: min(420px, 60%);
+  padding: 3px 6px;
+  border: 1px solid var(--accent);
+  border-radius: var(--r-2);
+  background: var(--surface);
+  color: var(--text);
+  font: 600 var(--fz-13)/1.2 var(--font-sans);
+  outline: none;
+}

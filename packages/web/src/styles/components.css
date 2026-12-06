@@ -30,6 +30,9 @@
 
 .ri-body { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
 .ri-row1 { display: flex; align-items: center; gap: 6px; min-width: 0; }
+/* The chat's Agent, a small logo ahead of the title. */
+.ri-agent { flex: none; display: inline-flex; align-items: center; justify-content: center; min-width: 14px; height: 16px; }
+.ri-agent img, .ri-agent svg { width: 14px; height: 14px; }
 .ri-row1 > .ri-title { min-width: 0; flex: 1 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ri-title {
   font-size: var(--fz-13); font-weight: 600;
@@ -162,7 +165,7 @@
   transition: background 100ms var(--ease), color 100ms var(--ease), box-shadow 100ms var(--ease);
   color: var(--text);
 }
-.btn svg { width: 13px; height: 13px; }
+.btn svg { flex: none; }
 .btn:disabled { opacity: 0.5; cursor: not-allowed; }
 
 .btn.primary {
@@ -196,7 +199,6 @@
   border-color: var(--danger);
 }
 .btn.danger-ghost svg {
-  width: 13px; height: 13px;
   margin-right: 4px;
   vertical-align: -2px;
 }
@@ -239,7 +241,7 @@
 .select:focus { box-shadow: 0 0 0 2px var(--accent-ring); }
 
 /* Input */
-.input {
+.input:where(:not(.monaco-editor *)) {
   background: var(--surface-2);
   color: var(--text);
   padding: 6px 10px;
@@ -249,11 +251,11 @@
   font-size: var(--fz-12);
   transition: box-shadow 100ms var(--ease), background 100ms var(--ease);
 }
-.input:focus {
+.input:where(:not(.monaco-editor *)):focus {
   background: var(--surface);
   box-shadow: 0 0 0 2px var(--accent-ring);
 }
-.input::placeholder { color: var(--text-3); }
+.input:where(:not(.monaco-editor *))::placeholder { color: var(--text-3); }
 
 /* Field */
 .field { display: flex; flex-direction: column; gap: 4px; }
@@ -367,7 +369,7 @@
   animation: toast-in 200ms var(--ease);
 }
 @keyframes toast-in { from { opacity: 0; transform: translateY(-6px); } to { opacity: 1; transform: none; } }
-.toast-ico { width: 14px; height: 14px; flex-shrink: 0; color: var(--ok); }
+.toast-ico { display: inline-flex; flex-shrink: 0; color: var(--ok); }
 .toast-title { font-weight: 600; }
 
 /* Empty state */

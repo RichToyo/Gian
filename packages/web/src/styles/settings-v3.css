@@ -211,6 +211,8 @@
 }
 .keycap-combo { display: inline-flex; gap: 3px; }
 .shortcut-reset {
+  display: inline-flex;
+  align-items: center;
   margin-left: 6px;
   padding: 2px 4px;
   border-radius: var(--r-1);
@@ -426,7 +428,6 @@
 .settings-switch span { color: var(--text-2); }
 .settings-toggle-spacer { display: none; }
 .kv-grid dd.settings-toggle-row { grid-column: 1 / -1; }
-.settings-reset-layout { margin-top: 14px; }
 .s2-subsection-block { margin-top: 20px; }
 .s2-subsection-block h4 { margin: 0 0 10px; font: 600 var(--fz-12)/1.2 var(--font-sans); color: var(--text-2); }
 .tool-settings-grid .input,
@@ -547,12 +548,12 @@
 .settings2 .ee-remove {
   width: auto;
   height: auto;
+  display: inline-flex;
+  align-items: center;
   border: 0;
   background: transparent;
   cursor: pointer;
   color: var(--text-3);
-  font-size: 12px;
-  line-height: 1;
   padding: 3px 5px;
   border-radius: var(--r-1);
 }

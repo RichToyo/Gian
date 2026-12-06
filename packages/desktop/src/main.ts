@@ -34,10 +34,10 @@ import {
 import electronUpdater from 'electron-updater';
 import type { ChildProcess } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { homedir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { basename, dirname, isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   desktopRequestBoundaryUrls,
@@ -83,7 +83,9 @@ import {
   ManagedHostDrainCoordinator,
   ManagedHostQuitGate,
   ManagedHostReplacementGate,
+  readDrainedMarker,
 } from './managed-host-shutdown.js';
+import { ManagedHostProcessTree } from './process-tree.js';
 import { retireLegacyHostLaunchAgent } from './legacy-host-retirement.js';
 import { BrowserController, registerBrowserScheme } from './browser-controller.js';
 import { BrowserAutomationService } from './browser-automation.js';
@@ -223,7 +225,34 @@ let appUpdateController: AppUpdateController | null = null;
 let updateReadyNotification: Notification | null = null;
 let notifiedUpdateVersion: string | null = null;
 let creatingMainWindow: Promise<BrowserWindow> | null = null;
-const managedHostDrainCoordinator = new ManagedHostDrainCoordinator();
+/** Where the running Host reports that it finished shutting down. */
+let managedHostDrainedMarker: string | null = null;
+const managedHostTree = new ManagedHostProcessTree();
+const managedHostDrainCoordinator = new ManagedHostDrainCoordinator({
+  hooks: {
+    onStopRequested: child => { managedHostTree.snapshot(child.pid); },
+    drainedStatus: child => readDrainedMarker(managedHostDrainedMarker, child.pid),
+    forceStop: child => {
+      // The Host finished (or gave up on) its shutdown but its process is
+      // still here — e.g. Node's exit stuck joining a worker thread. Stop it
+      // rather than leave Gian unable to quit; SQLite (WAL) is crash-safe.
+      managedHostTree.snapshot(child.pid);
+      console.error('[desktop] managed Host did not exit after shutting down; stopping it');
+      try { child.kill('SIGKILL'); } catch {}
+    },
+    afterExit: (_child, { forced, drained }) => {
+      // A Host that reported a clean shutdown closed its own children;
+      // otherwise stop the Proxies, Agent CLIs and shells it left running.
+      if (forced || drained !== 'clean') {
+        const reaped = managedHostTree.reap();
+        if (reaped.length > 0) {
+          console.error(`[desktop] stopped ${reaped.length} process(es) the Host left running`);
+        }
+      }
+      if (managedHostDrainedMarker) rmSync(managedHostDrainedMarker, { force: true });
+    },
+  },
+});
 const managedHostQuitGate = new ManagedHostQuitGate(managedHostDrainCoordinator.stop);
 const managedHostReplacementGate = new ManagedHostReplacementGate(
   managedHostDrainCoordinator.stop,
@@ -477,8 +506,17 @@ function startProductionHost(): void {
   );
   hostStartupProgress.start();
   managedHostExit = null;
+  const hostRuntime = join(process.resourcesPath, 'runtime', 'node');
+  const orphanedHosts = new ManagedHostProcessTree().reapOrphanedHosts(`${hostRuntime} ${paths.hostEntry}`);
+  if (orphanedHosts.length > 0) {
+    console.error(`[desktop] stopped ${orphanedHosts.length} Host(s) left running by an earlier Gian`);
+  }
+  const runDir = join(paths.dataDir, 'run');
+  mkdirSync(runDir, { recursive: true, mode: 0o700 });
+  managedHostDrainedMarker = join(runDir, `host-${process.pid}.drained`);
+  rmSync(managedHostDrainedMarker, { force: true });
   const child = startManagedHost({
-    electronExecutable: join(process.resourcesPath, 'runtime', 'node'),
+    electronExecutable: hostRuntime,
     paths,
     host: new URL(targets.hostUrl).hostname,
     port: Number(new URL(targets.hostUrl).port),
@@ -492,6 +530,7 @@ function startProductionHost(): void {
       ...process.env,
       GIAN_RELEASE_VERSION: app.getVersion(),
       GIAN_RELEASE_REPOSITORY: releaseRepository(),
+      GIAN_HOST_DRAINED_MARKER: managedHostDrainedMarker,
       ...(provisionDevRuntimes ? { GIAN_PROVISION_DEV_RUNTIMES: '1' } : {}),
       ...(devArtifact && process.env['GIAN_DESKTOP_SMOKE_MANAGE_HOST'] === '1'
         ? { GIAN_DEV_RUNTIME_PROVISION_MODE: 'isolated' } : {}),
@@ -1477,6 +1516,22 @@ ipcMain.handle('desktop:retry-connection', async event => {
 ipcMain.handle('desktop:open-logs', async event => {
   if (!mainWindow || event.sender !== mainWindow.webContents) return 'denied';
   return shell.openPath(logDirectory());
+});
+
+// Quick Look (0.7.0): the macOS previewer shows documents the app cannot
+// render itself (spreadsheets, slides, PDFs, media). Only an existing local
+// regular file is ever handed over; nothing else is opened or executed.
+ipcMain.handle('desktop:quick-look', (event, path: unknown) => {
+  if (!mainWindow || !isMainWindowSender(event.sender)) return 'denied';
+  if (process.platform !== 'darwin') return 'unsupported';
+  if (typeof path !== 'string' || !isAbsolute(path) || path.includes('\0')) return 'invalid';
+  try {
+    if (!statSync(path).isFile()) return 'invalid';
+  } catch {
+    return 'missing';
+  }
+  mainWindow.previewFile(path, basename(path));
+  return 'shown';
 });
 
 ipcMain.handle('desktop:restart-app', async event => {

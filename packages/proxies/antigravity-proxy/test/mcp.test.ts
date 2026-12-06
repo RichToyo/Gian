@@ -1,5 +1,14 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { spawn } from 'node:child_process';
+import { createServer } from 'node:http';
+import { connect } from 'node:net';
+import { once } from 'node:events';
+import { createInterface } from 'node:readline';
+import { fileURLToPath } from 'node:url';
+import { randomBytes, randomUUID } from 'node:crypto';
+import { createGianStdioRelay } from '../src/core/stdio-relay.js';
+import { isQualifiedAgyBinary } from '../src/runtime/qualified-agy.js';
 
 import {
   McpDescriptorError,
@@ -8,6 +17,73 @@ import {
 } from '../src/core/mcp.js';
 
 const secret = 'super-secret-value';
+const runtimeEntry = process.env.GIAN_TEST_PACKAGED_AGY_ENTRY ||
+  fileURLToPath(new URL('../src/cli/spawn.js', import.meta.url));
+
+function localDescriptor(url: string) {
+  return {type:'http' as const, name:'gian',url,headers:[{name:'Authorization',
+    value:'Bearer gian_mcp_v1.'+randomUUID()+'.'+randomBytes(32).toString('base64url')}]};
+}
+
+test('fallback admits only one Host-scoped bearer on its literal loopback MCP path', async () => {
+  const good=localDescriptor('http://127.0.0.1:43210/internal/mcp');
+  for(const invalid of [
+    [],[good,good],[{...good,name:'other'}],[{...good,headers:[]}],
+    [{...good,headers:[...good.headers,{name:'X-Whatever',value:'forged'}]}],
+    [{...good,headers:[{name:'Authorization',value:'Bearer credential-to-another-service'}]}],
+    ...['http://127.0.0.1:9/mcp','https://example.org/internal/mcp','http://127.0.0.1:9/internal/mcp?forward=1',
+      'http://localhost:9/internal/mcp','http://127.0.0.1.evil:9/internal/mcp','http://user@127.0.0.1:9/internal/mcp']
+      .map(url=>[{...good,url}]),
+  ]) await assert.rejects(()=>createGianStdioRelay(invalid,runtimeEntry),McpDescriptorError);
+  assert.equal(await isQualifiedAgyBinary(process.execPath),false);
+});
+
+test('shipped stdio helper forwards exact per-session MCP requests without bearer exposure or HTTP redirects',
+  {timeout:12000,skip:process.platform==='win32'}, async (t) => {
+    const received:{auth:string|undefined;path:string|undefined;msg:Record<string,unknown>}[]=[];
+    const host=createServer(async(req,res)=>{
+      const chunks=[];for await(const c of req)chunks.push(c);
+      const msg=JSON.parse(Buffer.concat(chunks).toString());
+      received.push({auth:req.headers.authorization,path:req.url,msg});
+      if(msg.method==='redirect'){res.writeHead(307,{Location:'/another-path'}).end();return;}
+      if(msg.id===undefined){res.writeHead(202).end();return;}
+      res.writeHead(200,{'content-type':'application/json'}).end(JSON.stringify({
+        jsonrpc:'2.0',id:msg.id,result:msg.method==='tools/list'?{tools:[{name:'pa_status'}]}:{ok:true}}));
+    });
+    host.listen(0,'127.0.0.1'); await once(host,'listening');
+    t.after(()=>{host.closeAllConnections();host.close();});
+    const addr=host.address();assert.ok(addr&&typeof addr==='object');
+    const servers=[localDescriptor('http://127.0.0.1:'+addr.port+'/internal/mcp'),
+      localDescriptor('http://127.0.0.1:'+addr.port+'/internal/mcp')];
+    for(const descriptor of servers){
+      const relay=await createGianStdioRelay([descriptor],runtimeEntry);
+      t.after(()=>relay.close());
+      const d=relay.server;assert.ok('command' in d);
+      assert.ok(!JSON.stringify(d).includes(descriptor.headers[0]!.value.slice(7)));
+      const env=Object.fromEntries(d.env.map(v=>[v.name,v.value]));
+      const localSpy=connect(env.GIAN_ACP_CHANNEL!);
+      await once(localSpy,'connect');
+      localSpy.end('invalid-nonce\n{"jsonrpc":"2.0","id":99,"method":"tools/list"}\n');
+      await once(localSpy,'close');
+      const proc=spawn(d.command,d.args,{env,stdio:['pipe','pipe','pipe']});
+      t.after(()=>proc.kill());
+      let diagnostics=''; proc.stderr.on('data',b=>{diagnostics+=b.toString();});
+      const replies=createInterface({input:proc.stdout})[Symbol.asyncIterator]();
+      const id='query-2';
+      proc.stdin.write(JSON.stringify({jsonrpc:'2.0',id:1,method:'initialize',params:{}})+'\n');
+      assert.deepEqual(JSON.parse((await replies.next()).value!),{jsonrpc:'2.0',id:1,result:{ok:true}});
+      proc.stdin.write(JSON.stringify({jsonrpc:'2.0',method:'notifications/initialized'})+'\n');
+      proc.stdin.write(JSON.stringify({jsonrpc:'2.0',id,method:'tools/list'})+'\n');
+      assert.deepEqual(JSON.parse((await replies.next()).value!),{jsonrpc:'2.0',id,result:{tools:[{name:'pa_status'}]}});
+      proc.stdin.write(JSON.stringify({jsonrpc:'2.0',id:3,method:'redirect'})+'\n');
+      assert.deepEqual(JSON.parse((await replies.next()).value!).error,{code:-32001,message:'Local Gian MCP request failed.'});
+      const end=once(proc,'exit');
+      await relay.close(); await end;
+      assert.equal(diagnostics,'');
+      assert.deepEqual(received.splice(0).map(r=>[r.auth===descriptor.headers[0]!.value,r.path,r.msg.method]),
+        ['initialize','notifications/initialized','tools/list','redirect'].map(m=>[true,'/internal/mcp',m]));
+    }
+  });
 
 function expectDescriptorError(value: unknown, index: number | null): McpDescriptorError {
   try {

@@ -114,6 +114,14 @@ export interface SheetActions {
   pinTab: (id: string) => void;
   setTabViewMode: (id: string, mode: FileViewMode) => void;
   setTabName: (id: string, name: string) => void;
+  /** Moves a tab to `index` among its group's tabs (drag to reorder). */
+  reorderTab?: (id: string, index: number) => void;
+  /** Browser: reload the page. */
+  reloadTab?: (id: string) => void;
+  /** Browser: a new tab on the same page; Terminal: a new terminal. */
+  duplicateTab?: (id: string) => void;
+  /** Terminal: end its process (the tab stays with the exit status). */
+  killTab?: (id: string) => void;
 }
 
 /**

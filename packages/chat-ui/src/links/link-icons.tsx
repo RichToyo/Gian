@@ -5,19 +5,25 @@
  * already fetched one (favicon-store — rendering never fetches), a hand-rolled
  * brand glyph for known developer sites (WEB_BRAND_ICONS below), or the
  * generic globe. Brand colors must read on BOTH light and dark themes: marks
- * that are black/white by brand (GitHub, X, MDN, localhost) use
- * `currentColor` and follow the theme; fixed hues are mid-tone enough to
- * survive both backgrounds.
+ * that are black/white by brand (GitHub, X, MDN) use `currentColor` and
+ * follow the theme; fixed hues are mid-tone enough to survive both
+ * backgrounds.
  *
- * File links get a colored extension square (FILE_EXTENSION_ICONS) readable
- * at 12px; unknown extensions keep the plain document glyph. Fragment links
- * carry no icon: they are in-page jumps and an extra glyph would only add
- * noise to heading prose.
+ * Every non-brand glyph is a 14px Lucide icon (0.7.0 icon rule, owner
+ * 2026-12-03). File links get a muted Lucide file icon by extension
+ * (FILE_EXTENSION_ICONS) — the old colored letter squares were unreadable
+ * at inline size. Fragment links carry no icon: they are in-page jumps and an
+ * extra glyph would only add noise to heading prose.
  */
 
 import { useMemo } from 'react';
+import {
+  Code, FileBraces, FileCode, FileCog, FileIcon, FileText, Globe, Mail, Monitor,
+  type LucideIcon,
+} from 'lucide-react';
 import type { LinkKind } from './classify.js';
 import { useLinkFavicon } from './favicon-store.js';
+import { ICON_SIZE_SMALL } from '../icons.js';
 
 export function LinkKindIcon({
   kind,
@@ -38,21 +44,10 @@ export function LinkKindIcon({
     case 'relative':
       return <FileLinkIcon path={fileAbs ?? href ?? ''} />;
     case 'editor':
-      // Code brackets.
-      return (
-        <IconSvg kind={kind}>
-          <path d="M6 4.5 2.5 8 6 11.5" />
-          <path d="M10 4.5 13.5 8 10 11.5" />
-        </IconSvg>
-      );
+      return <LinkGlyph icon={Code} id={kind} />;
     case 'external-scheme':
-      // Envelope (mailto: et al).
-      return (
-        <IconSvg kind={kind}>
-          <rect x="1.75" y="3.75" width="12.5" height="8.5" rx="1" />
-          <path d="m2.5 4.75 5.5 4 5.5-4" />
-        </IconSvg>
-      );
+      // mailto: et al.
+      return <LinkGlyph icon={Mail} id={kind} />;
     default:
       return null;
   }
@@ -69,9 +64,15 @@ function WebLinkIcon({ href }: { href: string }) {
         className="link-kind-icon link-favicon-icon"
         data-link-icon="web-favicon"
         src={favicon}
+        width={ICON_SIZE_SMALL}
+        height={ICON_SIZE_SMALL}
         alt=""
       />
     );
+  }
+  if (host && isLocalHost(host)) {
+    // The link points at a server on this machine.
+    return <LinkGlyph icon={Monitor} id="web-local" />;
   }
   const brand = host ? webBrandFor(host) : null;
   if (brand) {
@@ -80,20 +81,15 @@ function WebLinkIcon({ href }: { href: string }) {
         className="link-kind-icon"
         data-link-icon={`web-${brand.id}`}
         viewBox="0 0 16 16"
+        width={ICON_SIZE_SMALL}
+        height={ICON_SIZE_SMALL}
         aria-hidden="true"
       >
         {brand.glyph}
       </svg>
     );
   }
-  // Globe fallback: circle + meridian ellipse + equator.
-  return (
-    <IconSvg kind="web">
-      <circle cx="8" cy="8" r="6.25" />
-      <ellipse cx="8" cy="8" rx="2.75" ry="6.25" />
-      <path d="M1.75 8h12.5" />
-    </IconSvg>
-  );
+  return <LinkGlyph icon={Globe} id="web" />;
 }
 
 function hostnameOf(href: string): string | null {
@@ -112,25 +108,16 @@ interface WebBrand {
 
 const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
 
+function isLocalHost(host: string): boolean {
+  return LOCAL_HOSTS.has(host) || host.endsWith('.localhost');
+}
+
 function webBrandFor(host: string): WebBrand | null {
-  if (LOCAL_HOSTS.has(host) || host.endsWith('.localhost')) return LOCAL_BRAND;
   for (const brand of WEB_BRAND_ICONS) {
     if (brand.hosts.some(domain => host === domain || host.endsWith(`.${domain}`))) return brand;
   }
   return null;
 }
-
-const LOCAL_BRAND: WebBrand = {
-  id: 'local',
-  hosts: [...LOCAL_HOSTS],
-  // Monitor + stand: the link points at a server on this machine.
-  glyph: (
-    <g fill="none" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round">
-      <rect x="2" y="3" width="12" height="8" rx="1.2" />
-      <path d="M6 13.5h4M8 11v2.5" />
-    </g>
-  ),
-};
 
 /** Domain → brand glyph. Matching also covers subdomains (`a.github.com`). */
 const WEB_BRAND_ICONS: WebBrand[] = [
@@ -246,70 +233,32 @@ const WEB_BRAND_ICONS: WebBrand[] = [
 
 // ── File links ──────────────────────────────────────────────────────────────
 
-interface FileExtensionIcon {
-  id: string;
-  /** 1-2 letter label drawn on the square. */
-  label: string;
-  bg: string;
-  fg: string;
-}
-
-/** Extension → colored letter square (Codex/IDE style). Colors are mid-tone
- *  brand hues with white (or, for JS yellow, near-black) lettering so the
- *  square reads on both light and dark themes. */
-const FILE_EXTENSION_ICONS: Record<string, FileExtensionIcon> = {
-  ts: { id: 'ts', label: 'TS', bg: '#3178c6', fg: '#ffffff' },
-  tsx: { id: 'ts', label: 'TS', bg: '#3178c6', fg: '#ffffff' },
-  js: { id: 'js', label: 'JS', bg: '#f0db4f', fg: '#323330' },
-  jsx: { id: 'js', label: 'JS', bg: '#f0db4f', fg: '#323330' },
-  mjs: { id: 'js', label: 'JS', bg: '#f0db4f', fg: '#323330' },
-  cjs: { id: 'js', label: 'JS', bg: '#f0db4f', fg: '#323330' },
-  json: { id: 'json', label: '{}', bg: '#64748b', fg: '#ffffff' },
-  md: { id: 'md', label: 'MD', bg: '#519aba', fg: '#ffffff' },
-  css: { id: 'css', label: '#', bg: '#a074c4', fg: '#ffffff' },
-  py: { id: 'py', label: 'Py', bg: '#3776ab', fg: '#ffffff' },
-  rs: { id: 'rs', label: 'Rs', bg: '#b45309', fg: '#ffffff' },
-  go: { id: 'go', label: 'Go', bg: '#00add8', fg: '#ffffff' },
-  html: { id: 'html', label: '<>', bg: '#e34c26', fg: '#ffffff' },
-  htm: { id: 'html', label: '<>', bg: '#e34c26', fg: '#ffffff' },
-  vue: { id: 'vue', label: 'V', bg: '#41b883', fg: '#ffffff' },
-  yaml: { id: 'yaml', label: 'Y', bg: '#cb171e', fg: '#ffffff' },
-  yml: { id: 'yaml', label: 'Y', bg: '#cb171e', fg: '#ffffff' },
-  toml: { id: 'toml', label: 'T', bg: '#9c4221', fg: '#ffffff' },
+/** Extension → muted Lucide file icon; `id` feeds `data-link-icon="file-<id>"`. */
+const FILE_EXTENSION_ICONS: Record<string, { id: string; icon: LucideIcon }> = {
+  ts: { id: 'ts', icon: FileCode },
+  tsx: { id: 'ts', icon: FileCode },
+  js: { id: 'js', icon: FileCode },
+  jsx: { id: 'js', icon: FileCode },
+  mjs: { id: 'js', icon: FileCode },
+  cjs: { id: 'js', icon: FileCode },
+  json: { id: 'json', icon: FileBraces },
+  md: { id: 'md', icon: FileText },
+  css: { id: 'css', icon: FileCode },
+  py: { id: 'py', icon: FileCode },
+  rs: { id: 'rs', icon: FileCode },
+  go: { id: 'go', icon: FileCode },
+  html: { id: 'html', icon: FileCode },
+  htm: { id: 'html', icon: FileCode },
+  vue: { id: 'vue', icon: FileCode },
+  yaml: { id: 'yaml', icon: FileCog },
+  yml: { id: 'yaml', icon: FileCog },
+  toml: { id: 'toml', icon: FileCog },
 };
 
 function FileLinkIcon({ path }: { path: string }) {
-  const icon = FILE_EXTENSION_ICONS[extensionOf(path) ?? ''];
-  if (!icon) {
-    // Document with a folded corner.
-    return (
-      <IconSvg kind="file">
-        <path d="M4 1.75h5l3 3v9.5H4z" />
-        <path d="M9 1.75v3h3" />
-      </IconSvg>
-    );
-  }
-  return (
-    <svg
-      className="link-kind-icon"
-      data-link-icon={`file-${icon.id}`}
-      viewBox="0 0 16 16"
-      aria-hidden="true"
-    >
-      <rect x="0.75" y="0.75" width="14.5" height="14.5" rx="3" fill={icon.bg} />
-      <text
-        x="8"
-        y="11.4"
-        textAnchor="middle"
-        fontFamily="var(--font-mono, monospace)"
-        fontSize={icon.label.length > 1 ? 7 : 9}
-        fontWeight={700}
-        fill={icon.fg}
-      >
-        {icon.label}
-      </text>
-    </svg>
-  );
+  const match = FILE_EXTENSION_ICONS[extensionOf(path) ?? ''];
+  if (!match) return <LinkGlyph icon={FileIcon} id="file" />;
+  return <LinkGlyph icon={match.icon} id={`file-${match.id}`} />;
 }
 
 /** Lowercased extension of the last path segment; null for dotfiles and
@@ -323,20 +272,6 @@ function extensionOf(path: string): string | null {
 
 // ── Shared ──────────────────────────────────────────────────────────────────
 
-function IconSvg({ kind, children }: { kind: LinkKind; children: React.ReactNode }) {
-  return (
-    <svg
-      className="link-kind-icon"
-      data-link-icon={kind}
-      viewBox="0 0 16 16"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="1.2"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      aria-hidden="true"
-    >
-      {children}
-    </svg>
-  );
+function LinkGlyph({ icon: Icon, id }: { icon: LucideIcon; id: string }) {
+  return <Icon className="link-kind-icon" data-link-icon={id} size={ICON_SIZE_SMALL} aria-hidden />;
 }

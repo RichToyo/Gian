@@ -47,7 +47,7 @@ async function closeServer(server) {
   });
 }
 
-async function reserveE2ePorts() {
+export async function reserveE2ePorts() {
   const reservations = await Promise.all([listenOnOpenPort(), listenOnOpenPort()]);
   const ports = reservations.map(reservation => reservation.port);
   await Promise.all(reservations.map(reservation => closeServer(reservation.server)));
@@ -177,7 +177,7 @@ async function waitForProcessGroup(child, timeoutMs) {
   return !processGroupAlive(child);
 }
 
-async function stopProcess(child) {
+export async function stopProcess(child) {
   if (!processGroupAlive(child)) return;
   signalProcessGroup(child, 'SIGTERM');
   if (await waitForProcessGroup(child, 15_000)) return;
@@ -185,7 +185,7 @@ async function stopProcess(child) {
   await waitForProcessGroup(child, 5_000);
 }
 
-async function waitForService(label, url, child, timeoutMs = 60_000) {
+export async function waitForService(label, url, child, timeoutMs = 60_000) {
   const deadline = Date.now() + timeoutMs;
   let lastError;
   while (Date.now() < deadline) {
@@ -293,7 +293,12 @@ export async function main(args = process.argv.slice(2)) {
 
   console.log(`[e2e] isolated host=:${hostPort} web=:${webPort} data=${dataDir}`);
   try {
-    host = startProcess(['dist/index.js'], { cwd: hostDir, env });
+    // An isolated mock runtime has its own HOME and config roots. Never ask
+    // the developer's real profile to authorize a fixture Agent's HOME.
+    const hostEnv = proxyMock
+      ? { ...env, HOME: dataDir, XDG_CONFIG_HOME: join(dataDir, 'homes') }
+      : env;
+    host = startProcess(['dist/index.js'], { cwd: hostDir, env: hostEnv });
     web = startProcess(['node_modules/vite/bin/vite.js', 'preview'], { cwd: webDir, env });
     await Promise.all([
       waitForService('Host', `http://127.0.0.1:${hostPort}/health`, host),

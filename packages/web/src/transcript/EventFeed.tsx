@@ -1,8 +1,6 @@
-import { Fragment, useLayoutEffect, useRef } from 'react';
-import type { DiffItem, TranscriptItem } from '../types.js';
-import { useStableExpand } from './items.js';
-import { ApprovalLine } from './approval-cards.js';
-import { eventDetailText, EventLine } from './event-lines.js';
+import { useLayoutEffect, useRef } from 'react';
+import { EventRow } from '@gian/chat-ui';
+import type { TranscriptItem } from '../types.js';
 import { transcriptItemIdentity } from './identity.js';
 
 /**
@@ -63,77 +61,7 @@ export function EventFeed({
   );
 }
 
-/** Long details keep the transcript's capped, scrolling detail form. */
-const FEED_DETAIL_SCROLL_LINES = 16;
-
-export function EventFeedRow({
-  item,
-  autoOpen = false,
-  autoOpenRequest,
-  rowRef,
-}: {
-  item: TranscriptItem;
-  autoOpen?: boolean;
-  autoOpenRequest?: object | string;
-  rowRef?: (el: HTMLElement | null) => void;
-}) {
-  const { open, setOpen, toggle } = useStableExpand(autoOpen);
-  const wasAutoOpenRef = useRef(autoOpen);
-  useLayoutEffect(() => {
-    if (autoOpen) setOpen(true);
-    else if (wasAutoOpenRef.current) setOpen(false);
-    wasAutoOpenRef.current = autoOpen;
-  }, [autoOpen, autoOpenRequest, setOpen]);
-  if (item.kind === 'approval') return <ApprovalLine item={item} />;
-  const text = eventDetailText(item);
-  if (!text) return <EventLine item={item} rowRef={rowRef} />;
-  const scroll = text.split('\n').length > FEED_DETAIL_SCROLL_LINES;
-  // Colored hunks only when hunks actually exist; a hunk-less diff (stats
-  // only) falls back to the text form so the expansion is never empty.
-  const hasHunks = item.kind === 'diff' && item.files.some(f => f.hunks.length > 0);
-  return (
-    <>
-      <EventLine item={item} expand={{ open, toggle }} rowRef={rowRef} />
-      {open && (
-        hasHunks && item.kind === 'diff'
-          ? <DiffDetail item={item} />
-          : (
-            <div className={`trow-detail${scroll ? ' scroll' : ''}`}>
-              <pre className="tool-output">{text}</pre>
-            </div>
-          )
-      )}
-    </>
-  );
-}
-
-/** Same colored hunk rendering as the transcript's inline mini-diff, per
- *  file, so a feed diff row expands to exactly what the transcript would
- *  have shown. */
-function DiffDetail({ item }: { item: DiffItem }) {
-  return (
-    <div className="trow-detail diff">
-      {item.files.map((file, fi) => (
-        <Fragment key={fi}>
-          {item.files.length > 1 && (
-            <div className="dline ctx">
-              <span className="dsign"> </span>
-              <span className="dtext">{file.path}  +{file.add} −{file.del}</span>
-            </div>
-          )}
-          {file.hunks.map((h, hi) => (
-            <Fragment key={hi}>
-              <div className="dline hunk">{h.header}</div>
-              {h.lines.map((l, li) => (
-                <div key={li} className={`dline ${l.kind}`}>
-                  <span className="dsign">{l.kind === 'add' ? '+' : l.kind === 'del' ? '−' : ' '}</span>
-                  <span className="dtext">{l.text}</span>
-                </div>
-              ))}
-            </Fragment>
-          ))}
-        </Fragment>
-      ))}
-    </div>
-  );
+/** The feed's row is the shared in-place row from `@gian/chat-ui`. */
+export function EventFeedRow(props: Parameters<typeof EventRow>[0]) {
+  return <EventRow {...props} />;
 }

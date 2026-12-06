@@ -302,8 +302,8 @@ test('TERM-001: spawn() with same termId kills the previous PTY (idempotent)', a
   const first = handleFor(ctx, 0);
 
   await ctx.mgr.spawn({ termId: 't1', cwd: '/tmp', cols: 100, rows: 30 });
-  assert.equal(first.killed, 'SIGTERM',
-    'a second spawn for the same termId must SIGTERM the existing PTY');
+  assert.equal(first.killed, 'SIGHUP',
+    'a second spawn for the same termId must hang up the existing PTY');
   assert.equal(ctx.mgr.size(), 1,
     'idempotent spawn must leave exactly one record for the termId');
 });
@@ -493,14 +493,15 @@ test('TERM-001: multiple termIds run independently (output routed to the right t
   assert.equal(byTerm.get('b'), 'from-b');
 });
 
-test('TERM-001: kill() removes the record and SIGTERMs the underlying PTY', async () => {
+test('TERM-001: kill() removes the record and hangs up the underlying PTY', async () => {
   const ctx = setup();
   await ctx.mgr.spawn({ termId: 't1', cwd: '/tmp', cols: 80, rows: 24 });
   const pty = handleFor(ctx, 0);
   assert.equal(ctx.mgr.size(), 1);
 
   await ctx.mgr.kill('t1');
-  assert.equal(pty.killed, 'SIGTERM');
+  // Interactive login shells ignore SIGTERM; SIGHUP is what closes them.
+  assert.equal(pty.killed, 'SIGHUP');
   assert.equal(ctx.mgr.size(), 0);
 });
 
@@ -513,7 +514,7 @@ test('TERM-001: kill() of an already-exited PTY only drops the record (does not 
 
   await ctx.mgr.kill('t1');
   // The PTY object's `killed` field stays null because the record was
-  // already exited — manager skips the SIGTERM call.
+  // already exited — manager skips the hangup.
   assert.equal(pty.killed, null,
     'kill() on an exited record must skip the kill() syscall — only the record is dropped');
   assert.equal(ctx.mgr.size(), 0);
@@ -526,6 +527,36 @@ test('TERM-001: closeAll() drains every tab', async () => {
   await ctx.mgr.spawn({ termId: 'c', cwd: '/tmp', cols: 80, rows: 24 });
   assert.equal(ctx.mgr.size(), 3);
 
-  await ctx.mgr.closeAll();
+  await ctx.mgr.closeAll(0);
   assert.equal(ctx.mgr.size(), 0);
+});
+
+test('TERM-001: closeAll() hangs up every shell and force-kills only the ones still running', async () => {
+  const ctx = setup();
+  await ctx.mgr.spawn({ termId: 'obeys', cwd: '/tmp', cols: 80, rows: 24 });
+  await ctx.mgr.spawn({ termId: 'stuck', cwd: '/tmp', cols: 80, rows: 24 });
+  const obeys = handleFor(ctx, 0);
+  const stuck = handleFor(ctx, 1);
+
+  const closing = ctx.mgr.closeAll(50);
+  assert.equal(obeys.killed, 'SIGHUP');
+  assert.equal(stuck.killed, 'SIGHUP');
+  obeys.fireExit(0, 1);
+  await closing;
+
+  assert.equal(obeys.killed, 'SIGHUP', 'a shell that exited on SIGHUP is not killed again');
+  assert.equal(stuck.killed, 'SIGKILL', 'a shell still running after the grace period is force-killed');
+  assert.equal(ctx.mgr.size(), 0);
+});
+
+test('TERM-001: closeAll() returns as soon as every shell has hung up', async () => {
+  const ctx = setup();
+  await ctx.mgr.spawn({ termId: 'a', cwd: '/tmp', cols: 80, rows: 24 });
+  const a = handleFor(ctx, 0);
+  const started = Date.now();
+  const closing = ctx.mgr.closeAll(10_000);
+  a.fireExit(0, 1);
+  await closing;
+  assert.ok(Date.now() - started < 1_000, 'closeAll must not wait out the grace period');
+  assert.equal(a.killed, 'SIGHUP');
 });

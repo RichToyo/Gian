@@ -16,7 +16,14 @@ function formatTokenCount(value: number): string {
   return String(value);
 }
 
-export function ContextUsageIndicator({ session }: { session: Session }) {
+export function ContextUsageIndicator({ session, withLabel = false, withPercent = false }: {
+  session: Session;
+  /** The ring followed by "Context window 38% · used / capacity · left". */
+  withLabel?: boolean;
+  /** In the composer's control row (0.7.0 IDE shell): the ring and "38%";
+   *  the tooltip carries the rest. */
+  withPercent?: boolean;
+}) {
   const t = useT();
   const anchorRef = useRef<HTMLSpanElement>(null);
   const [tooltipPosition, setTooltipPosition] = useState<{ left: number; top: number } | null>(null);
@@ -41,7 +48,9 @@ export function ContextUsageIndicator({ session }: { session: Session }) {
     // Left-align the tooltip's left edge with the ring (width 244 + 8px
     // gutter clamp); centering used to push it past the composer's left edge.
     setTooltipPosition({
-      left: Math.min(Math.max(rect.left, 8), window.innerWidth - 244 - 8),
+      left: withLabel || withPercent
+        ? Math.min(Math.max(rect.right - 244, 8), window.innerWidth - 244 - 8)
+        : Math.min(Math.max(rect.left, 8), window.innerWidth - 244 - 8),
       top: rect.top - 8,
     });
   };
@@ -69,6 +78,26 @@ export function ContextUsageIndicator({ session }: { session: Session }) {
         onBlur={() => setTooltipPosition(null)}
       >
         <span className="context-usage-ring" style={ringStyle} aria-hidden="true" />
+        {withPercent && percent !== null && (
+          <span className="context-usage-percent" aria-hidden="true" data-testid="context-usage-percent">{percent}%</span>
+        )}
+        {withLabel && (
+          // Under the composer (owner 2026-12-03): the share, the tokens and
+          // what is left, all within the composer's column.
+          <span className="context-usage-label" aria-hidden="true" data-testid="context-usage-label">
+            {hasRatio && percent !== null ? (
+              <>
+                {t('composer.context.title')} <b>{percent}%</b>
+                {' · '}{formatTokenCount(used)} / {formatTokenCount(capacity)}
+                {' · '}{t('composer.context.leftShort').replace('{n}', formatTokenCount(Math.max(0, capacity - used)))}
+              </>
+            ) : used !== null ? (
+              <>{t('composer.context.title')} · {formatTokenCount(used)} {t('composer.context.tokensUsed')}</>
+            ) : (
+              <>{t('composer.context.title')} · {t(recalculating ? 'composer.context.recalculating' : 'composer.context.afterResponse')}</>
+            )}
+          </span>
+        )}
       </span>
       {tooltipPosition && createPortal(
         <div

@@ -9,16 +9,52 @@
  * upserted by `approval:created`, removed when `approval:updated` leaves
  * pending.
  */
-import type { Approval, NativeApprovalOption } from '@gian/shared';
+import { useSyncExternalStore } from 'react';
+import type { Approval, ApprovalCategory, NativeApprovalOption } from '@gian/shared';
 
 export interface PendingApprovalRecord {
   sessionId: string;
   status: string;
   turn_number?: number;
   native_options?: NativeApprovalOption[];
+  /** For the chat list's Needs-you row (0.7.0): which request and what. */
+  id?: string;
+  category?: ApprovalCategory;
+  title?: string;
+  command?: string;
 }
 
 let records = new Map<string, PendingApprovalRecord>();
+const listeners = new Set<() => void>();
+let version = 0;
+function changed(): void {
+  version += 1;
+  for (const listener of listeners) listener();
+}
+
+type ApprovalFrame = {
+  id: string;
+  session_id?: string;
+  status: string;
+  native_options?: NativeApprovalOption[];
+  turn_number?: number;
+  category?: ApprovalCategory;
+  title?: string;
+  command?: string;
+};
+
+function recordOf(approval: ApprovalFrame & { session_id: string }): PendingApprovalRecord {
+  return {
+    sessionId: approval.session_id,
+    status: approval.status,
+    id: approval.id,
+    ...(approval.turn_number !== undefined ? { turn_number: approval.turn_number } : {}),
+    ...(approval.native_options !== undefined ? { native_options: approval.native_options } : {}),
+    ...(approval.category !== undefined ? { category: approval.category } : {}),
+    ...(approval.title !== undefined ? { title: approval.title } : {}),
+    ...(approval.command !== undefined ? { command: approval.command } : {}),
+  };
+}
 
 function keyOf(sessionId: string, approvalId: string): string {
   // Interaction ids are only unique within their session, and plain
@@ -31,39 +67,35 @@ export function syncPendingApprovals(approvals: Approval[]): void {
   records = new Map(
     approvals
       .filter(approval => approval.status === 'pending')
-      .map(approval => [
-        keyOf(approval.session_id, approval.id),
-        {
-          sessionId: approval.session_id,
-          status: approval.status,
-          ...(approval.turn_number !== undefined ? { turn_number: approval.turn_number } : {}),
-          ...(approval.native_options !== undefined ? { native_options: approval.native_options } : {}),
-        },
-      ]),
+      .map(approval => [keyOf(approval.session_id, approval.id), recordOf(approval)]),
   );
+  changed();
 }
 
 /** One approval frame: pending upserts, anything else drops the record. */
-export function upsertPendingApproval(approval: {
-  id: string;
-  session_id?: string;
-  status: string;
-  native_options?: NativeApprovalOption[];
-  turn_number?: number;
-}): void {
+export function upsertPendingApproval(approval: ApprovalFrame): void {
   const sessionId = approval.session_id;
   if (!sessionId) return;
   const key = keyOf(sessionId, approval.id);
   if (approval.status === 'pending') {
-    records.set(key, {
-      sessionId,
-      status: approval.status,
-      ...(approval.turn_number !== undefined ? { turn_number: approval.turn_number } : {}),
-      ...(approval.native_options !== undefined ? { native_options: approval.native_options } : {}),
-    });
+    records.set(key, recordOf({ ...approval, session_id: sessionId }));
+    changed();
     return;
   }
-  records.delete(key);
+  if (records.delete(key)) changed();
+}
+
+/** The first request a chat is waiting on, re-read as requests come and go;
+ *  undefined while none is known. */
+export function usePendingApprovalFor(sessionId: string): PendingApprovalRecord | undefined {
+  useSyncExternalStore(
+    listener => { listeners.add(listener); return () => { listeners.delete(listener); }; },
+    () => version,
+  );
+  for (const record of records.values()) {
+    if (record.sessionId === sessionId && record.status === 'pending') return record;
+  }
+  return undefined;
 }
 
 /** The record for one pending approval — undefined means NOT SYNCED (never
@@ -78,4 +110,5 @@ export function peekPendingApproval(
 /** Test helper. */
 export function __resetPendingApprovals(): void {
   records = new Map();
+  changed();
 }

@@ -1,4 +1,5 @@
 import type { MouseEvent, Ref } from 'react';
+import { displayToolName } from './tool-names.js';
 import { useChatUiT } from './i18n.js';
 import type { AgentSpawnItem, TranscriptItem } from './types.js';
 import { measureToolDetail, RunningMeta, TRow } from './items.js';
@@ -117,7 +118,7 @@ export function EventLine({
       return (
         <TRow
           verb={t('transcript.tool')}
-          subject={item.name}
+          subject={displayToolName(item.name)}
           subjectTitle={item.name}
           meta={
             running ? <RunningMeta since={item.ts} />

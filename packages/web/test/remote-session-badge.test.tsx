@@ -12,7 +12,7 @@ import { useState } from 'react';
 import type { ServerToClientMessage, Session } from '@gian/shared';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { LocaleProvider } from '../src/i18n/index.js';
-import { SessionHoverCard, SessionRow } from '../src/components/SessionsSidebar.js';
+import { SessionRow } from '../src/components/SessionsSidebar.js';
 import { PathBreadcrumb } from '../src/components/PathBreadcrumb.js';
 import { useAppSocket } from '../src/controllers/use-app-socket.js';
 import { __resetScheduleBadgeForTest } from '../src/controllers/use-schedules.js';
@@ -105,10 +105,12 @@ describe('SessionRow remote badge', () => {
     expect(badge).toHaveClass('ri-remote-badge');
     await waitFor(() => expect(badge).toHaveAttribute('title', 'Runs on a remote environment'));
     expect(badge).not.toHaveClass('disconnected');
-    // Placement: inside .ri-row1, immediately before the title (gutter glyph).
+    // Placement: inside .ri-row1, right after the title (owner 2026-12-03).
     expect(badge.parentElement?.classList.contains('ri-row1')).toBe(true);
-    expect(badge.nextElementSibling?.classList.contains('ri-title')).toBe(true);
-    // A local session reserves no gutter slot.
+    expect(badge.parentElement?.firstElementChild).toHaveClass('ri-title');
+    // The Agent logo leads the row (0.7.0); the avatar column stays clean.
+    expect(badge.closest('.session-row')?.querySelector(':scope > .ri-agent')).not.toBeNull();
+    // A local session reserves no slot.
     expect(screen.queryByTestId(`session-remote-${localSession.id}`)).toBeNull();
   });
 
@@ -133,37 +135,6 @@ describe('SessionRow remote badge', () => {
     const badge = await screen.findByTestId(`session-remote-${remoteSession.id}`);
     await waitFor(() => expect(badge).toHaveAttribute('title', 'Runs on a remote environment'));
     expect(badge).not.toHaveClass('disconnected');
-  });
-});
-
-describe('SessionHoverCard remote repo row', () => {
-  beforeEach(() => {
-    __resetRemoteEnvironmentsForTest();
-  });
-
-  const rect = { right: 120, top: 40 } as DOMRect;
-  const cardProps = { rect, keepOpen: () => {}, scheduleClose: () => {}, close: () => {} };
-
-  it('prepends a globe to the repo row for remote sessions only', () => {
-    mockRemoteEnvironments([]);
-    render(
-      <LocaleProvider locale="en">
-        <SessionHoverCard session={remoteSession} {...cardProps} />
-        <SessionHoverCard session={localSession} workspaceName="Gian-Dev" {...cardProps} />
-      </LocaleProvider>,
-    );
-    const remoteCard = screen.getByTestId(`session-hover-card-${remoteSession.id}`);
-    const remoteIcons = remoteCard.querySelectorAll('.shc-repo svg');
-    expect(remoteIcons).toHaveLength(2);
-    // Remote sessions have workspace_id = NULL by design — the repo row falls
-    // back to remote_execution.repository_name instead of '—'.
-    const remoteRepo = remoteCard.querySelector('.shc-repo')!;
-    expect(remoteRepo).toHaveTextContent('api');
-    expect(remoteRepo).not.toHaveTextContent('—');
-    const localCard = screen.getByTestId(`session-hover-card-${localSession.id}`);
-    expect(localCard.querySelectorAll('.shc-repo svg')).toHaveLength(1);
-    // Local sessions keep showing the passed workspaceName.
-    expect(localCard.querySelector('.shc-repo')).toHaveTextContent('Gian-Dev');
   });
 });
 

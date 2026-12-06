@@ -14,6 +14,7 @@ import {
   FRAME_OPACITY_MAX,
   FRAME_OPACITY_MIN,
   KEYMAP_COMMANDS,
+  isChatFontSize,
   MAX_CHAT_FONT_SIZE,
   MIN_CHAT_FONT_SIZE,
   SHORTCUT_ACTIONS,
@@ -33,6 +34,7 @@ type EditableSettingsKey =
   | 'accent'
   | 'system_light_theme'
   | 'frame_opacity'
+  | 'assistants_enabled'
   | 'density'
   | 'font_scale_chrome'
   | 'font_scale_chat'
@@ -385,6 +387,10 @@ const SETTINGS_PATCH_SCHEMA = {
     field,
     SYSTEM_LIGHT_THEMES,
   ),
+  assistants_enabled(value: unknown) {
+    if (typeof value !== 'boolean') throw new Error('assistants_enabled must be a boolean');
+    return value;
+  },
   frame_opacity(value: unknown) {
     if (typeof value !== 'number' || !Number.isInteger(value)
       || value < FRAME_OPACITY_MIN || value > FRAME_OPACITY_MAX) {
@@ -410,10 +416,9 @@ const SETTINGS_PATCH_SCHEMA = {
     ['sm', 'md', 'lg', 'xl'],
   ),
   chat_font_size(value: unknown) {
-    if (typeof value !== 'number' || !Number.isInteger(value)
-      || value < MIN_CHAT_FONT_SIZE || value > MAX_CHAT_FONT_SIZE) {
+    if (!isChatFontSize(value)) {
       throw new Error(
-        `chat_font_size must be an integer between ${MIN_CHAT_FONT_SIZE} and ${MAX_CHAT_FONT_SIZE}`,
+        `chat_font_size must be a whole or half pixel size between ${MIN_CHAT_FONT_SIZE} and ${MAX_CHAT_FONT_SIZE}`,
       );
     }
     return value;

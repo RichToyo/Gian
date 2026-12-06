@@ -12,7 +12,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { sessionActionControlState } from '../src/components/action-gating.js';
 import type { CatalogActionDescriptor } from '../src/components/composer/capabilities.js';
-import { Dock } from '../src/components/Dock.js';
+import { RightBar } from '../src/components/shell/RightBar.js';
 import { PathBreadcrumb } from '../src/components/PathBreadcrumb.js';
 import { Sheet, type SheetTab } from '../src/components/Sheet.js';
 import { useTopbarModel } from '../src/controllers/use-topbar-model.js';
@@ -107,18 +107,15 @@ describe('mirrored sessions', () => {
     expect(screen.getByTestId('menu-recover')).toBeEnabled();
   });
 
-  it('grey the Dock terminal with the reason, but an open terminal can still be collapsed', () => {
-    const base: Parameters<typeof Dock>[0] = {
-      activeRail: null, onToggleRail: vi.fn(), wsState: 'open', wsAttempt: 0, authed: true, runner: null,
-    };
-    const view = render(<Dock {...base} terminalUnavailableReason={REASON} />);
-    expect(screen.getByTestId('dock-terminal')).toBeDisabled();
-    expect(screen.getByTestId('dock-terminal')).toHaveAttribute('title', REASON);
-    view.rerender(<Dock {...base} activeRail="terminal" terminalUnavailableReason={REASON} />);
-    expect(screen.getByTestId('dock-terminal')).toBeEnabled();
-    view.rerender(<Dock {...base} />);
-    expect(screen.getByTestId('dock-terminal')).toBeEnabled();
-    expect(screen.getByTestId('dock-terminal')).toHaveAttribute('title', EN['dock.terminal']);
+  it('grey the right bar terminal with the reason, but an open terminal can still be closed', () => {
+    const view = render(<RightBar view={null} browserAvailable onToggle={vi.fn()} terminalUnavailableReason={REASON} />);
+    expect(screen.getByTestId('rightbar-terminal')).toBeDisabled();
+    expect(screen.getByTestId('rightbar-terminal')).toHaveAttribute('title', REASON);
+    view.rerender(<RightBar view="terminal" browserAvailable onToggle={vi.fn()} terminalUnavailableReason={REASON} />);
+    expect(screen.getByTestId('rightbar-terminal')).toBeEnabled();
+    view.rerender(<RightBar view={null} browserAvailable onToggle={vi.fn()} />);
+    expect(screen.getByTestId('rightbar-terminal')).toBeEnabled();
+    expect(screen.getByTestId('rightbar-terminal')).toHaveAttribute('title', EN['dock.terminal']);
   });
 
   it('grey the terminal strip\'s "+" with the reason', () => {

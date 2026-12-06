@@ -72,6 +72,10 @@ export function providerRuntimeEnvironment(
   home: string,
 ): Readonly<Record<string, string>> {
   const base = providerHomeEnvironment(pluginId, home);
+  // agy otherwise replaces its own binary in place, which breaks a managed
+  // Runtime's verified content (readiness, inspection and quota then fail)
+  // and moves it past the verified version. It honours exactly "true".
+  if (pluginId === 'io.gian.antigravity') return { ...base, AGY_CLI_DISABLE_AUTO_UPDATE: 'true' };
   switch (executorIdForPluginId(pluginId)) {
     case 'claude': return { ...base, DISABLE_AUTOUPDATER: '1', DISABLE_UPDATES: '1' };
     case 'kimi': return { ...base, KIMI_CODE_NO_AUTO_UPDATE: '1' };

@@ -53,6 +53,10 @@ Beta intentionally does not include an autonomous Task Manager or Discord/Slack 
 
 ## A closer look
 
+On the 0.7.0 development branch, [Personal assistants](docs/personal-assistants.md)
+delegate to ordinary Gian Sessions and return Worker reports and timed
+follow-ups to the original conversation.
+
 ### Tasks keep related sessions together
 
 <img src=".github/assets/readme/gian-tasks.webp" alt="Gian Tasks view with sessions grouped by release, quality, UI, and documentation work" width="100%">

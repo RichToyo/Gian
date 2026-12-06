@@ -9,6 +9,7 @@ import type {
 } from '../components/PathBreadcrumb.js';
 import type { Mode } from '../components/Topbar.js';
 import { confirm as confirmDialog } from '../feedback.js';
+import { canMarkUnread } from '../workbench/tab-status.js';
 import type { OperationDispatcher } from '../operations/dispatcher.js';
 import { sideChatParentCascadeSuffix } from '../presentation/sidechat.js';
 import { worktreeDisplayName } from '../presentation/wt-view.js';
@@ -141,7 +142,11 @@ export function useTopbarModel(input: TopbarModelInput): TopbarModel {
 
   const sessionMenu = useMemo<SessionMenuActions | null>(() => {
     const isSubtask = mode === 'tasks' && !!activeSubtaskId;
-    if ((mode !== 'sessions' && !isSubtask) || !activeSession) return null;
+    // A standalone chat opened while Tasks is the current list is the same
+    // conversation as in Repos (0.7.0: one Messages list) and gets its menu.
+    const standaloneInTasks = mode === 'tasks' && !activeSubtaskId && !activeTaskId
+      && activeSession != null && (activeSession.task_id ?? null) == null;
+    if ((mode !== 'sessions' && !isSubtask && !standaloneInTasks) || !activeSession) return null;
     // Completed conversation: no session dropdown (2026-08-05).
     if (activeSession.completed_at != null) return null;
     // Fork needs a workspace — an Unfiled (workspace-deleted) session cannot
@@ -156,7 +161,7 @@ export function useTopbarModel(input: TopbarModelInput): TopbarModel {
       onCopyName: () => {
         try { void navigator.clipboard?.writeText(activeSession.name || ''); } catch { /* ignore */ }
       },
-      ...(mode === 'sessions'
+      ...(!isSubtask
         && activeSession.type === 'coding'
         && activeSession.task_id === null
         ? { onAssignTask: () => onAssignSessionTask(activeSession) }
@@ -167,7 +172,10 @@ export function useTopbarModel(input: TopbarModelInput): TopbarModel {
         onForceRecover: () => ops.dispatch('session.recover', { sessionId: activeSession.id }),
         recovering: activeSessionRecovering,
       }),
-      onMarkUnread: () => ops.dispatch('session.setUnread', { sessionId: activeSession.id, unread: true }),
+      // Only a Done conversation can be put back to unread (owner 2026-12-05).
+      ...(canMarkUnread(activeSession) ? {
+        onMarkUnread: () => ops.dispatch('session.setUnread', { sessionId: activeSession.id, unread: true }),
+      } : {}),
       // Protocol head Fork (§10.6/§15): always on the menu, greyed with the
       // gating reason when either layer disallows it or a fork is in flight.
       // Dispatch/run tracking lives in the App root (store-explicit hooks).
@@ -216,10 +224,12 @@ export function useTopbarModel(input: TopbarModelInput): TopbarModel {
         },
       }),
     };
-  }, [activeSession, activeSessionRecovering, activeSessionSideChats, activeSubtaskId, forkHead, mode, onAssignSessionTask, ops, t]);
+  }, [activeSession, activeSessionRecovering, activeSessionSideChats, activeSubtaskId, activeTaskId, forkHead, mode, onAssignSessionTask, ops, t]);
 
   const branchMenu = useMemo<BranchMenuActions | null>(() => {
-    const visible = (mode === 'sessions' || (mode === 'tasks' && activeSubtaskId))
+    const standaloneInTasks = mode === 'tasks' && !activeSubtaskId && !activeTaskId
+      && activeSession != null && (activeSession.task_id ?? null) == null;
+    const visible = (mode === 'sessions' || (mode === 'tasks' && activeSubtaskId) || standaloneInTasks)
       && !!activeWorktreeName;
     if (!visible || !activeSession) return null;
     // Completed conversation: no worktree dropdown either (2026-08-05).
@@ -250,7 +260,7 @@ export function useTopbarModel(input: TopbarModelInput): TopbarModel {
         setWtView({ sessionId: activeSession.id, wtId: id });
       },
     };
-  }, [activeSession, activeSubtaskId, activeWorktreeName, mode, refreshWorkingTrees, setWtView, t, viewedWorkingTreeId, workingTrees, wtView]);
+  }, [activeSession, activeSubtaskId, activeTaskId, activeWorktreeName, mode, refreshWorkingTrees, setWtView, t, viewedWorkingTreeId, workingTrees, wtView]);
 
   const onRenameSubmit = useCallback((value: string) => {
     setRenaming(false);

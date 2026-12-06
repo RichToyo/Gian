@@ -1,19 +1,18 @@
 /**
  * Side Chat surface (gian.proxy/2.0 proposal §10.5) — component-level
- * contract over the REAL operation dispatcher + store, for the panel-2
- * surface (Dock rail entry → ChatContextPanel → SideChatDock):
+ * contract over the REAL operation dispatcher + store. Since 0.7.0 each Side
+ * Chat is an ordinary tab:
  *
- * - Dock rail button: gating states (catalog missing / unsupported /
- *   dynamic-disabled / enabled), active state, open-count badge, toggle;
- * - the panel-2 mount: ChatContextPanel renders the dock for the sidechat
- *   chat-panel kind;
- * - the create affordance inside the dock (gated "+" chip + empty-state
- *   CTA): pending blocks duplicates, failure surfaces;
- * - the dock: multiple open Side Chats with isolated transcripts, reload
- *   recovery (resume dispatched once, recovering blocks sends, failure keeps
- *   content + offers close), shared Transcript/Composer pipeline, snapshot
- *   `state`-driven turn running;
- * - the close flow (§10.5.4): 4-clause confirm, cancel keeps everything,
+ * - the conversation menu: "Open side chat" (gated, with its reason) and
+ *   "Side chats (N) ›" listing the existing ones to reopen;
+ * - starting one: a client-minted id dispatched with `sidechat:create`, so
+ *   the tab opens right away (creating → the record → the conversation);
+ *   a failed create shows in the tab and as a toast;
+ * - the tab: "Side chat · from <parent>" with the parent clickable, the
+ *   isolated transcript, reload recovery (resume dispatched once, recovering
+ *   blocks sends, failure keeps content + offers close), the shared
+ *   Transcript/Composer pipeline, snapshot `state`-driven turn running;
+ * - the delete flow (§10.5.4): 4-clause confirm, cancel keeps everything,
  *   confirm → pending/closing (never flips back), success removes, failure
  *   keeps + retry;
  * - the parent-session delete cascade (use-topbar-model): the confirm lists
@@ -21,7 +20,7 @@
  *   `confirmed_sidechat_ids` (Host requirement);
  * - no `resumeRef` ever reaches rendered output or an outgoing WS message.
  */
-import { act, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, renderHook, screen, within } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import type {
   ClientToServerMessage,
@@ -35,12 +34,13 @@ import { typeInlineComposer } from './inline-composer-test-utils.js';
 
 import {
   __resetSideChatResumeMarksForTests,
-  SideChatDock,
+  SideChatTab,
+  startSideChat,
 } from '../src/components/SideChatDock.js';
 import { injectComposerContextItems } from '../src/components/Composer.js';
-import { ChatContextPanel } from '../src/components/ChatContextPanel.js';
-import { Dock } from '../src/components/Dock.js';
-import { actionControlState } from '../src/components/action-gating.js';
+import { conversationMenuEntries } from '../src/workbench/conversation-menu.js';
+import { ContextMenuProvider, useAnchoredMenu } from '../src/components/ContextMenu.js';
+import { useOperationDispatch } from '../src/operations/use-operations.js';
 import { useTopbarModel } from '../src/controllers/use-topbar-model.js';
 import { EN } from '../src/i18n/en.js';
 import { LocaleProvider } from '../src/i18n/index.js';
@@ -198,12 +198,6 @@ function sideChatEventItems(sidechatId: string): TranscriptItem[] {
   return items;
 }
 
-const ENABLED_CONTROL = actionControlState(
-  [{ id: 'sidechat.create', supported: true }],
-  { 'sidechat.create': { enabled: true } },
-  'sidechat.create',
-);
-
 interface Harness {
   store: OperationStore;
   transport: FakeTransport;
@@ -232,26 +226,35 @@ function Providers({ harness, children }: { harness: Harness; children: ReactNod
   );
 }
 
-function renderDock(
-  harness: Harness,
-  props: {
-    sideChats: SideChatInfo[];
-    items?: Record<string, TranscriptItem[]>;
-    control?: Parameters<typeof SideChatDock>[0]['control'];
-    onClosed?: (sidechatId: string) => void;
-  },
-) {
-  return render(
-    <Providers harness={harness}>
-      <SideChatDock
-        parent={PARENT}
-        sideChats={props.sideChats}
-        items={props.items ?? {}}
-        control={props.control === undefined ? ENABLED_CONTROL : props.control}
-        onClosed={props.onClosed ?? (() => {})}
-      />
-    </Providers>,
+/** One Side Chat tab (the record keyed by its id; `items` per id). */
+function TabUnderTest(props: {
+  sideChats: SideChatInfo[];
+  items?: Record<string, TranscriptItem[]>;
+  sideChatId?: string;
+  onClosed?: (sidechatId: string) => void;
+  onOpenParent?: () => void;
+}) {
+  const id = props.sideChatId ?? props.sideChats.at(-1)?.id ?? 'sc-none';
+  return (
+    <SideChatTab
+      parent={PARENT}
+      sideChat={props.sideChats.find(entry => entry.id === id) ?? null}
+      sideChatId={id}
+      items={props.items?.[id] ?? []}
+      onOpenParent={props.onOpenParent ?? (() => {})}
+      onClosed={props.onClosed ?? (() => {})}
+    />
   );
+}
+
+function renderDock(harness: Harness, props: Parameters<typeof TabUnderTest>[0]) {
+  const view = render(<Providers harness={harness}><TabUnderTest {...props} /></Providers>);
+  return {
+    ...view,
+    rerenderTab: (next: Parameters<typeof TabUnderTest>[0]) => view.rerender(
+      <Providers harness={harness}><TabUnderTest {...next} /></Providers>,
+    ),
+  };
 }
 
 beforeEach(() => {
@@ -266,231 +269,180 @@ afterEach(() => {
   while (liveDispatchers.length > 0) liveDispatchers.pop()!.dispose();
 });
 
-// ─── Dock rail button (the entry point) ─────────────────────────────────────
+// ─── Conversation menu (the entry point) ────────────────────────────────────
 
-describe('Dock rail Side Chat button', () => {
-  function renderButton(sideChat: Parameters<typeof Dock>[0]['sideChat']) {
-    return render(
-      <LocaleProvider locale="en">
-        <Dock
-          activeRail={null}
-          onToggleRail={() => {}}
-          sideChat={sideChat}
-          wsState="open"
-          wsAttempt={0}
-          authed
-          runner={null}
-        />
-      </LocaleProvider>,
-    );
+describe('conversation menu Side Chat entries', () => {
+  const t = (key: string) => EN[key] ?? key;
+  function menu(extras: Parameters<typeof conversationMenuEntries>[1]) {
+    return conversationMenuEntries(null, { otherSide: 'right', ...extras }, t);
+  }
+  function item(entries: ReturnType<typeof menu>, id: string) {
+    const entry = entries.find(candidate => candidate.id === id);
+    if (!entry || entry.kind === 'separator' || entry.kind === 'header') throw new Error(`no ${id} entry`);
+    return entry;
   }
 
-  it('is always rendered with a tooltip, greyed when gating disallows it', () => {
-    const { unmount } = renderButton({
-      active: false, disabled: true, title: EN['sidechat.unavailable']!, count: 0, onToggle: () => {},
-    });
-    const button = screen.getByTestId('dock-sidechat');
-    expect(button).toBeDisabled();
-    expect(button).toHaveAttribute('title', EN['sidechat.unavailable']);
-    unmount();
-
-    renderButton({
-      active: false, disabled: true, title: 'Runtime has no side-context primitive.', count: 0, onToggle: () => {},
-    });
-    expect(screen.getByTestId('dock-sidechat')).toHaveAttribute(
-      'title', 'Runtime has no side-context primitive.',
-    );
+  it('"Open side chat" is always listed with its reason, greyed when gating disallows it', () => {
+    const entry = item(menu({ sideChat: { disabled: true, title: 'Runtime has no side-context primitive.', onOpen: () => {} } }), 'side-chat');
+    expect(entry.label).toBe(EN['convMenu.openSideChat']);
+    expect(entry.disabled).toBe(true);
+    expect(entry.title).toBe('Runtime has no side-context primitive.');
   });
 
-  it('enabled → click toggles; active state and the open-count badge render', () => {
-    const onToggle = vi.fn();
-    renderButton({ active: true, disabled: false, title: EN['sidechat.createTitle']!, count: 2, onToggle });
-    const button = screen.getByTestId('dock-sidechat');
-    expect(button).toBeEnabled();
-    expect(button.className).toContain('active');
-    expect(button.querySelector('.dock-badge')?.textContent).toBe('2');
+  it('"Open side chat" starts a new one every time (no open/close toggle)', () => {
+    const onOpen = vi.fn();
+    const entry = item(menu({ sideChat: { disabled: false, onOpen } }), 'side-chat');
+    expect(entry.disabled).toBe(false);
+    entry.onSelect();
+    entry.onSelect();
+    expect(onOpen).toHaveBeenCalledTimes(2);
+    expect(entry.label).toBe(EN['convMenu.openSideChat']);
+  });
 
-    fireEvent.click(button);
-    expect(onToggle).toHaveBeenCalledTimes(1);
+  it('lists existing side chats as "Side chats (N) ›" with a submenu that reopens each', () => {
+    expect(menu({ sideChats: [] }).some(entry => entry.id === 'side-chats')).toBe(false);
+    const reopen = vi.fn();
+    const entries = menu({
+      sideChat: { onOpen: () => {} },
+      sideChats: [
+        { id: 'sc-1', label: 'Chat1', onOpen: () => reopen('sc-1') },
+        { id: 'sc-2', label: 'Chat2', onOpen: () => reopen('sc-2') },
+      ],
+    });
+    const list = item(entries, 'side-chats');
+    expect(list.label).toBe('Side chats (2)');
+    expect(list.submenu?.map(entry => entry.kind === undefined || entry.kind === 'item' ? entry.label : null)).toEqual(['Chat1', 'Chat2']);
+
+    // Through the real menu: hovering opens the submenu; picking reopens.
+    function Opener() {
+      const open = useAnchoredMenu();
+      return <button type="button" onClick={event => open(event.currentTarget, entries)}>menu</button>;
+    }
+    render(<LocaleProvider locale="en"><ContextMenuProvider><Opener /></ContextMenuProvider></LocaleProvider>);
+    fireEvent.click(screen.getByText('menu'));
+    expect(screen.queryByTestId('context-submenu')).toBeNull();
+    fireEvent.mouseEnter(screen.getByTestId('ctx-side-chats'));
+    const submenu = screen.getByTestId('context-submenu');
+    expect(screen.getByTestId('ctx-side-chats')).toHaveAttribute('aria-expanded', 'true');
+    fireEvent.click(within(submenu).getByText('Chat2'));
+    expect(reopen).toHaveBeenCalledWith('sc-2');
+    expect(screen.queryByTestId('context-submenu')).toBeNull();
   });
 });
 
-// ─── Panel-2 mount (ChatContextPanel sidechat kind) ─────────────────────────
+// ─── Starting one ───────────────────────────────────────────────────────────
 
-describe('ChatContextPanel sidechat kind (panel 2)', () => {
-  it('renders the Side Chat dock as panel-2 content for the sidechat target', () => {
+describe('startSideChat', () => {
+  function Starter({ onStarted }: { onStarted: (id: string) => void }) {
+    const dispatch = useOperationDispatch();
+    return <button type="button" onClick={() => onStarted(startSideChat(dispatch, 's-parent').sidechatId)}>start</button>;
+  }
+
+  it('dispatches sidechat:create with a client-minted id, so the tab opens at once and fills when the record arrives', () => {
     const harness = makeHarness();
-    render(
+    let started = '';
+    const view = render(
       <Providers harness={harness}>
-        <ChatContextPanel
-          target={{ kind: 'sidechat', sessionId: 's-parent' }}
-          items={[]}
-          sideChat={{
-            parent: PARENT,
-            sideChats: [sideChat('sc-1')],
-            items: {},
-            control: ENABLED_CONTROL,
-            onClosed: () => {},
-          }}
-          onClose={() => {}}
-        />
+        <Starter onStarted={id => { started = id; }} />
       </Providers>,
     );
-    expect(screen.getByTestId('sidechat-dock')).toBeInTheDocument();
-    expect(screen.getByTestId('sidechat-panel-sc-1')).toBeInTheDocument();
-    // Terminal-style single header: NO generic chat-context header above the
-    // dock, no per-panel title row — just the one tab strip.
-    expect(document.querySelector('.chat-context-panel.sidechat .chat-context-head')).toBeNull();
-    expect(document.querySelector('.sidechat-panel-head')).toBeNull();
-    expect(document.querySelectorAll('.sidechat-root > .sheet-tabs')).toHaveLength(1);
-    expect(harness.transport.sentOfType('sidechat:create')).toHaveLength(0);
-  });
-
-  it('keeps the empty panel idle until the prominent New button is clicked', async () => {
-    const harness = makeHarness();
-    render(
-      <Providers harness={harness}>
-        <ChatContextPanel
-          target={{ kind: 'sidechat', sessionId: 's-parent', createIfEmpty: true } as never}
-          items={[]}
-          sideChat={{
-            parent: PARENT,
-            sideChats: [],
-            items: {},
-            control: ENABLED_CONTROL,
-            onClosed: () => {},
-          }}
-          onClose={() => {}}
-        />
-      </Providers>,
-    );
-
-    await act(async () => {});
-    expect(harness.transport.sentOfType('sidechat:create')).toHaveLength(0);
-    const create = screen.getByTestId('sidechat-create-empty');
-    expect(create).toHaveAccessibleName('New Side Chat');
-    expect(create).toHaveClass('primary');
-    expect(create).toHaveClass('sidechat-create-cta');
-    expect(create.querySelector('svg')).not.toBeNull();
-    fireEvent.click(create);
-    expect(harness.transport.sentOfType('sidechat:create')).toHaveLength(1);
-    expect(harness.transport.sentOfType('sidechat:create')[0]).toMatchObject({
-      parent_session_id: 's-parent',
-    });
-  });
-});
-
-// ─── Create affordance inside the dock ──────────────────────────────────────
-
-describe('SideChatDock create affordance', () => {
-  it('empty state renders with a gated CTA; control null/disabled greys with the fallback or PROXY reason', () => {
-    const harness = makeHarness();
-    const view = renderDock(harness, { sideChats: [], control: null });
-    const cta = screen.getByTestId('sidechat-create-empty');
-    expect(cta).toBeDisabled();
-    expect(cta).toHaveAttribute('title', EN['sidechat.unavailable']);
-    // The strip "+" is equally gated — and styled like the Browser/Terminal
-    // tab-strip "+", without the prominent accent fill.
-    expect(screen.getByTestId('sidechat-create')).toBeDisabled();
-    expect(screen.getByTestId('sidechat-create')).not.toHaveClass('prominent');
-
-    view.rerender(
-      <Providers harness={harness}>
-        <SideChatDock
-          parent={PARENT}
-          sideChats={[]}
-          items={{}}
-          control={actionControlState(
-            [{ id: 'sidechat.create', supported: false, reason: 'Runtime has no side-context primitive.' }],
-            { 'sidechat.create': { enabled: true } },
-            'sidechat.create',
-          )}
-          onClosed={() => {}}
-        />
-      </Providers>,
-    );
-    expect(screen.getByTestId('sidechat-create-empty')).toHaveAttribute(
-      'title', 'Runtime has no side-context primitive.',
-    );
-  });
-
-  it('enabled → click dispatches sidechat:create for the parent; pending blocks duplicates', () => {
-    const harness = makeHarness();
-    renderDock(harness, { sideChats: [] });
-
-    fireEvent.click(screen.getByTestId('sidechat-create-empty'));
+    fireEvent.click(screen.getByText('start'));
     const creates = harness.transport.sentOfType('sidechat:create');
     expect(creates).toHaveLength(1);
-    expect(creates[0]).toMatchObject({ parent_session_id: 's-parent' });
-    // The web never mints or carries resumeRef/streamId/sidechatId.
+    expect(started).toMatch(/^sc_/);
+    expect(creates[0]).toMatchObject({ parent_session_id: 's-parent', sidechat_id: started });
+    // The web never carries resumeRef/streamId.
     expect(JSON.stringify(harness.transport.sent)).not.toContain('resumeRef');
 
-    // While the create run is in flight the affordance is inert.
-    expect(screen.getByTestId('sidechat-create-empty')).toBeDisabled();
-    fireEvent.click(screen.getByTestId('sidechat-create-empty'));
-    expect(harness.transport.sentOfType('sidechat:create')).toHaveLength(1);
+    // The tab, before the record exists: "creating".
+    view.rerender(
+      <Providers harness={harness}>
+        <TabUnderTest sideChats={[]} sideChatId={started} />
+      </Providers>,
+    );
+    expect(screen.getByTestId('sidechat-waiting')).toHaveTextContent(EN['sidechat.creating']!);
+    // The record arrives (sidechat:created → read model): the conversation.
+    view.rerender(
+      <Providers harness={harness}>
+        <TabUnderTest sideChats={[{ ...sideChat(started) }]} sideChatId={started} />
+      </Providers>,
+    );
+    expect(screen.getByTestId(`sidechat-panel-${started}`)).toBeInTheDocument();
   });
 
-  it('create failure surfaces an error toast (the record would arrive via sidechat:created — nothing appears silently)', () => {
+  it('a failed create shows in the tab and as an error toast (nothing appears silently)', () => {
     const harness = makeHarness();
-    renderDock(harness, { sideChats: [] });
-    fireEvent.click(screen.getByTestId('sidechat-create-empty'));
+    let started = '';
+    const view = render(
+      <Providers harness={harness}>
+        <Starter onStarted={id => { started = id; }} />
+      </Providers>,
+    );
+    fireEvent.click(screen.getByText('start'));
+    view.rerender(
+      <Providers harness={harness}>
+        <TabUnderTest sideChats={[]} sideChatId={started} />
+      </Providers>,
+    );
     act(() => harness.transport.settle(false, { code: 'SIDECHAT_UNSUPPORTED', message: 'nope' }));
+    expect(screen.getByTestId('sidechat-waiting')).toHaveTextContent('nope');
     const errorToasts = getSnapshot().toasts.filter(toast => toast.kind === 'error');
-    expect(errorToasts).toHaveLength(1);
     expect(errorToasts.map(toast => toast.message)).toContain('nope');
   });
 });
 
-// ─── Dock ───────────────────────────────────────────────────────────────────
+// ─── The tab ────────────────────────────────────────────────────────────────
 
-describe('SideChatDock', () => {
+describe('SideChatTab', () => {
+  it('says where it came from; the parent title focuses the parent', () => {
+    const harness = makeHarness();
+    const onOpenParent = vi.fn();
+    renderDock(harness, { sideChats: [sideChat('sc-1')], onOpenParent });
+    const from = screen.getByTestId('sidechat-from');
+    expect(from).toHaveTextContent('Side chat·fromParent session');
+    fireEvent.click(within(from).getByTestId('sidechat-open-parent'));
+    expect(onOpenParent).toHaveBeenCalledTimes(1);
+    // No sub-tab row of its own: the workbench tab is the only strip.
+    expect(document.querySelector('.sidechat-tabs')).toBeNull();
+    expect(document.querySelector('[data-testid^="sidechat-chip-"]')).toBeNull();
+  });
+
   it('success adds the surface: a record appearing in the read model renders the panel (reload path)', () => {
     const harness = makeHarness();
     const record = sideChat('sc-1');
-    const view = renderDock(harness, { sideChats: [] });
+    const view = renderDock(harness, { sideChats: [], sideChatId: 'sc-1' });
     expect(screen.queryByTestId('sidechat-panel-sc-1')).toBeNull();
+    expect(screen.getByTestId('sidechat-waiting')).toHaveTextContent(EN['sidechat.gone']!);
 
-    view.rerender(
-      <Providers harness={harness}>
-        <SideChatDock
-          parent={PARENT}
-          sideChats={[record]}
-          items={{}}
-          control={ENABLED_CONTROL}
-          onClosed={() => {}}
-        />
-      </Providers>,
-    );
+    view.rerenderTab({ sideChats: [record] });
     expect(screen.getByTestId('sidechat-panel-sc-1')).toBeInTheDocument();
   });
 
-  it('two open Side Chats under one parent keep isolated transcripts (chip switch)', () => {    const harness = makeHarness();
+  it('two Side Chats under one parent are two tabs with isolated transcripts', () => {
+    const harness = makeHarness();
     const older = sideChat('sc-a');
     const newer = sideChat('sc-b');
-    renderDock(harness, {
-      sideChats: [older, newer],
-      items: {
-        'sc-a': sideChatEventItems('sc-a'),
-        'sc-b': [{
-          kind: 'assistant', id: 'm-b', text: 'answer from B', exec: 'codex',
-          ts: 1_700_000_000_001, turn: 1,
-        }],
-      },
-    });
-
-    // Newest record is selected by default: B's content, not A's.
-    expect(screen.getByText('answer from B')).toBeInTheDocument();
-    expect(screen.queryByText('side answer')).toBeNull();
-    // The close ✕ lives inside the ACTIVE tab only (terminal-style strip).
-    expect(screen.queryByTestId('sidechat-close-sc-b')).not.toBeNull();
-    expect(screen.queryByTestId('sidechat-close-sc-a')).toBeNull();
-
-    fireEvent.click(screen.getByTestId('sidechat-chip-sc-a'));
-    expect(screen.getByText('side answer')).toBeInTheDocument();
-    expect(screen.queryByText('answer from B')).toBeNull();
-    expect(screen.queryByTestId('sidechat-close-sc-a')).not.toBeNull();
-    expect(screen.queryByTestId('sidechat-close-sc-b')).toBeNull();
+    const items = {
+      'sc-a': sideChatEventItems('sc-a'),
+      'sc-b': [{
+        kind: 'assistant' as const, id: 'm-b', text: 'answer from B', exec: 'codex' as const,
+        ts: 1_700_000_000_001, turn: 1,
+      }],
+    };
+    render(
+      <Providers harness={harness}>
+        <TabUnderTest sideChats={[older, newer]} items={items} sideChatId="sc-a" />
+        <TabUnderTest sideChats={[older, newer]} items={items} sideChatId="sc-b" />
+      </Providers>,
+    );
+    const tabA = screen.getByTestId('sidechat-tab-sc-a');
+    const tabB = screen.getByTestId('sidechat-tab-sc-b');
+    expect(within(tabA).getByText('side answer')).toBeInTheDocument();
+    expect(within(tabA).queryByText('answer from B')).toBeNull();
+    expect(within(tabB).getByText('answer from B')).toBeInTheDocument();
+    expect(within(tabB).queryByText('side answer')).toBeNull();
+    expect(within(tabA).getByTestId('sidechat-close-sc-a')).toBeInTheDocument();
+    expect(within(tabB).getByTestId('sidechat-close-sc-b')).toBeInTheDocument();
   });
 
   it('renders tool / interaction / command / reasoning items through the shared pipeline', () => {
@@ -531,22 +483,15 @@ describe('SideChatDock', () => {
       // A new item re-pins while at the bottom (jsdom fires no scroll event
       // for programmatic scrollTop, so the pin stays engaged).
       scroller.scrollTop = 0;
-      view.rerender(
-        <Providers harness={harness}>
-          <SideChatDock
-            parent={PARENT}
-            sideChats={[record]}
-            items={{
-              'sc-1': [first, {
-                kind: 'assistant', id: 'm-2', text: 'second', exec: 'codex',
-                ts: 1_700_000_000_001, turn: 1,
-              }],
-            }}
-            control={ENABLED_CONTROL}
-            onClosed={() => {}}
-          />
-        </Providers>,
-      );
+      view.rerenderTab({
+        sideChats: [record],
+        items: {
+          'sc-1': [first, {
+            kind: 'assistant', id: 'm-2', text: 'second', exec: 'codex',
+            ts: 1_700_000_000_001, turn: 1,
+          }],
+        },
+      });
       expect(scroller.scrollTop).toBe(1000);
     } finally {
       delete (HTMLElement.prototype as Partial<HTMLElement>).scrollHeight;
@@ -582,18 +527,14 @@ describe('SideChatDock', () => {
     render(
       <Providers harness={harness}>
         <ChatPanelOpenContext.Provider value={openParentPanel}>
-          <SideChatDock
-            parent={PARENT}
-            sideChats={[record]}
-            items={{ [record.id]: [command, tool] }}
-            control={ENABLED_CONTROL}
-            onClosed={() => {}}
-          />
+          <TabUnderTest sideChats={[record]} items={{ [record.id]: [command, tool] }} />
         </ChatPanelOpenContext.Provider>
       </Providers>,
     );
 
     const panel = screen.getByTestId(`sidechat-panel-${record.id}`);
+    // The turn's work is one folded line; open it, then each row in place.
+    fireEvent.click(within(within(panel).getByTestId('activity-fold')).getAllByRole('button')[0]!);
     fireEvent.click(within(panel).getByText(command.command));
     fireEvent.click(within(panel).getByText(tool.name));
 
@@ -629,11 +570,7 @@ describe('SideChatDock', () => {
     expect(screen.queryByRole('textbox')).toBeNull();
 
     // Re-renders never re-dispatch (page-lifetime mark).
-    view.rerender(
-      <Providers harness={harness}>
-        <SideChatDock parent={PARENT} sideChats={[record]} items={{}} control={ENABLED_CONTROL} onClosed={() => {}} />
-      </Providers>,
-    );
+    view.rerenderTab({ sideChats: [record] });
     expect(harness.transport.sentOfType('sidechat:resume')).toHaveLength(1);
 
     // Resume success → the composer appears and accepts input.
@@ -655,7 +592,6 @@ describe('SideChatDock', () => {
     ));
     expect(order).toEqual([
       'fixed-composer-model-chip',
-      'separator',
       'fixed-composer-thinking-chip',
       'spacer',
       'fixed-composer-approval-chip',
@@ -945,29 +881,5 @@ describe('parent session delete confirm cascade', () => {
     expect(confirm.message).toContain(EN['coding.session.deleteConfirmSuffix']!);
     await act(async () => resolveConfirm(confirm.id, true));
     expect(ops.dispatch).toHaveBeenCalledWith('session.delete', { sessionId: 's-parent' });
-  });
-});
-
-// ─── Dock Settings button (2026-09-06 owner report) ─────────────────────────
-
-describe('Dock Settings button', () => {
-  it('stays enabled when the workbench is inactive (primary pages)', () => {
-    render(
-      <LocaleProvider locale="en">
-        <Dock
-          activeRail={null}
-          onToggleRail={() => {}}
-          sessionRailsDisabled
-          workbenchDisabled
-          wsState="open"
-          wsAttempt={0}
-          authed
-          runner={null}
-        />
-      </LocaleProvider>,
-    );
-    // Settings is mode-independent; the session/workbench rails stay gated.
-    expect(screen.getByTestId('dock-settings')).toBeEnabled();
-    expect(screen.getByTestId('dock-terminal')).toBeDisabled();
   });
 });

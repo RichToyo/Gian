@@ -47,6 +47,8 @@ contextBridge.exposeInMainWorld(
       },
     }),
     openLogs: () => ipcRenderer.invoke('desktop:open-logs'),
+    /** macOS Quick Look for a local file the app cannot show itself. */
+    quickLook: (path: string) => ipcRenderer.invoke('desktop:quick-look', path),
     restartApp: () => ipcRenderer.invoke('desktop:restart-app'),
     setDockIcon: (dataUrl: string) => ipcRenderer.invoke('desktop:set-dock-icon', dataUrl),
     setFrameVibrancy: (theme: string, system: boolean) => ipcRenderer.invoke('desktop:set-frame-vibrancy', theme, system),

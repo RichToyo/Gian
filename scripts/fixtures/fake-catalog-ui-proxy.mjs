@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { randomUUID } from 'node:crypto';
+import { runPaFixture } from './pa-e2e-scenarios.mjs';
 
 const pluginId = process.env.GIAN_PLUGIN_ID ?? 'grok';
 const certificationProvider = process.env.GIAN_E2E_PROXY_PROVIDER ?? pluginId;
@@ -659,12 +660,11 @@ function replayEvents(sessionId, replayStreamId) {
   ];
 }
 
-function scenarioName(request) {
-  const text = (request.params?.input ?? [])
+function requestText(request) {
+  return (request.params?.input ?? [])
     .filter((item) => item?.type === 'text')
     .map((item) => item.text)
     .join('\n');
-  return /\/mock(?:\s+|:)([a-z-]+)/i.exec(text)?.[1]?.toLowerCase() ?? 'echo';
 }
 
 function runScenario(session, name) {
@@ -759,6 +759,12 @@ function handleControl(command) {
     ? sessions.get(command.sessionId)
     : [...sessions.values()][0];
   switch (command.action) {
+    case 'pa-worker-report':
+      if (!session?.paAwaitingRelease || !session.activeTurn) throw new Error('PA Worker is not awaiting release');
+      session.paAwaitingRelease = false;
+      emitText(session, 'pa-worker-evidence', 'PA_EVIDENCE_X31: check failed; no code was changed.');
+      finishTurn(session);
+      return;
     case 'catalog.changed':
       catalogRevision += 1;
       emitProcess('catalog.changed', {
@@ -848,7 +854,8 @@ for await (const line of input) {
   } catch {
     continue;
   }
-  appendFileSync(requestLog, `${JSON.stringify(request)}\n`);
+  // The isolated fixture traces API calls for assertions, not credentials.
+  appendFileSync(requestLog, `${JSON.stringify(request, (key, value) => key === 'headers' ? undefined : value)}\n`);
 
   if ([
     'catalog.resolve',
@@ -894,7 +901,9 @@ for await (const line of input) {
         displayName: process.env.GIAN_E2E_RUNTIME_NAME ?? 'Fixture Runtime',
         path: request.params.path,
         version: process.env.GIAN_E2E_RUNTIME_VERSION ?? '1.0.0',
-        configHome: null,
+        configHome: process.env.GIAN_E2E_ISOLATED === '1' && process.env.GIAN_E2E_PROXY_PROVIDER === 'codex'
+          && process.env.GIAN_E2E_DATA_DIR && process.env.GIAN_E2E_PROXY_AGENT_ID
+          ? join(process.env.GIAN_E2E_DATA_DIR,'homes','codex',process.env.GIAN_E2E_PROXY_AGENT_ID) : null,
         contentRoots: [{ path: request.params.path, mode: 'file' }],
       });
       break;
@@ -924,6 +933,7 @@ for await (const line of input) {
       const now = timestamp(0);
       const session = {
         id: request.params.sessionId,
+        gianService: request.params.hostServices?.find(service => service.id === 'gian')?.transport,
         nativeSessionId: request.params.nativeSession?.id ?? `native-${pluginId}-${request.params.sessionId}`,
         streamId: `stream-${pluginId}-${processInstanceId}-${++streamSequence}`,
         state: 'idle',
@@ -965,7 +975,9 @@ for await (const line of input) {
       session.state = 'running';
       result(request.id, { accepted: true, turnId: request.params.turnId });
       emitTurn(session, 'turn.started', {});
-      runScenario(session, scenarioName(request));
+      const text = requestText(request);
+      const scenario = /\/mock(?:\s+|:)([a-z-]+)/i.exec(text)?.[1]?.toLowerCase() ?? 'echo';
+      if (!runPaFixture(session, scenario, text, { emitText, finishTurn, failTurn })) runScenario(session, scenario);
       break;
     }
     case 'turn.steer': {

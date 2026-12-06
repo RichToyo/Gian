@@ -82,7 +82,7 @@ test('credential roles have closed default Tool catalogs', () => {
   assert.equal(standard.includes('browser.snapshot'), true);
   assert.equal(standard.includes('task.create'), false);
   assert.equal(standard.includes('task.update'), false);
-  assert.equal(defaultGianToolGrants('admin').length, 45);
+  assert.equal(defaultGianToolGrants('admin').length, 54);
 });
 
 test('provisional internal identity permits discovery but denies calls until atomic activation', async () => {

@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { EllipsisVertical, GitBranch } from 'lucide-react';
 import type { Workspace } from '@gian/shared';
+import { ICON_SIZE_SMALL } from '@gian/chat-ui';
 import {
   loadBranches,
   loadRepoInfo,
@@ -23,6 +25,7 @@ import {
 } from '../operations/use-operations.js';
 import type { OperationName } from '../operations/types.js';
 import { elementIsLayoutHidden } from '../components/sheet-model.js';
+import { GitHubMark } from '../components/GitHubConnect.js';
 import { useT } from '../i18n/index.js';
 import type { GianWs } from '../ws.js';
 
@@ -46,49 +49,6 @@ export function inventoryTreeId(
   if (tree?.session?.id) return `wt:${tree.session.id}`;
   const path = tree?.kind === 'worktree' ? tree.path : branchWorktreePath;
   return path ? `ext:${workspaceId}:${base64UrlPath(path)}` : null;
-}
-
-const I = {
-  kebabV: 'M12 5.01v-.02 M12 12.01v-.02 M12 19.01v-.02',
-  github: 'M9 19c-4.5 1.5-4.5-2.5-6-3 m12 5v-3.5c0-1 .1-1.4-.5-2 2.8-.3 5.5-1.4 5.5-6a4.6 4.6 0 0 0-1.3-3.2 4.3 4.3 0 0 0-.1-3.2s-1.1-.3-3.5 1.3a12 12 0 0 0-6 0C6.7 2.8 5.6 3.1 5.6 3.1a4.3 4.3 0 0 0-.1 3.2A4.6 4.6 0 0 0 4 9.5c0 4.6 2.7 5.7 5.5 6-.6.6-.6 1.2-.5 2V21',
-};
-
-function Icon({ d, size = 16, stroke = 1.6 }: { d: string; size?: number; stroke?: number }) {
-  return (
-    <svg
-      viewBox="0 0 24 24"
-      width={size}
-      height={size}
-      fill="none"
-      stroke="currentColor"
-      strokeWidth={stroke}
-      strokeLinecap="round"
-      strokeLinejoin="round"
-    >
-      <path d={d} />
-    </svg>
-  );
-}
-
-function BranchIcon({ size = 11 }: { size?: number }) {
-  return (
-    <svg
-      className="branch-ico"
-      viewBox="0 0 16 16"
-      width={size}
-      height={size}
-      fill="none"
-      stroke="currentColor"
-      strokeWidth={1.4}
-      strokeLinecap="round"
-      strokeLinejoin="round"
-    >
-      <circle cx="4" cy="3.5" r="1.6" />
-      <circle cx="4" cy="12.5" r="1.6" />
-      <circle cx="12" cy="6" r="1.6" />
-      <path d="M4 5v6 M4 11c0-3 8-2 8-4.5" />
-    </svg>
-  );
 }
 
 function relTime(iso: string): string {
@@ -247,7 +207,7 @@ export function GitPane({
             )}
             {remoteHref && (
               <a className="btn ghost sm" href={remoteHref} target="_blank" rel="noreferrer">
-                <Icon d={I.github} size={13} />{t('spaces.git.viewGitHub')}
+                <GitHubMark />{t('spaces.git.viewGitHub')}
               </a>
             )}
             <button
@@ -413,7 +373,7 @@ function BranchRow({
   return (
     <div className="wt-row" data-wt-id={inventoryId ?? undefined}>
       <span className="wt-ico">
-        <BranchIcon size={14} />
+        <GitBranch className="branch-ico" size={ICON_SIZE_SMALL} aria-hidden />
       </span>
       <span
         style={{ font: 'var(--fz-12)/1.3 var(--font-sans)', color: 'var(--text-2)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
@@ -560,7 +520,7 @@ function BranchRowKebab({
         title={t('spaces.git.more')}
         aria-label={t('spaces.git.moreActions')}
       >
-        <Icon d={I.kebabV} size={14} />
+        <EllipsisVertical size={ICON_SIZE_SMALL} aria-hidden />
       </button>
       {open && (
         <div className="ws-kebab-pop">

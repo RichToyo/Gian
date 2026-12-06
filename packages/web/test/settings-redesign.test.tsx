@@ -51,12 +51,14 @@ describe('Panel-2 Settings redesign', () => {
     expect(onSectionChange).toHaveBeenCalledWith('chat');
   });
 
-  it('shows one page at a time: General holds Appearance and Layout only', () => {
-    renderWithOperations(<SettingsBody config={config()} activeSection="layout" />);
+  it('shows one page at a time: General holds Appearance only (sizes come from dragging)', () => {
+    renderWithOperations(<SettingsBody config={config()} activeSection="appearance" />);
     const visible = [...document.querySelectorAll<HTMLElement>('[data-settings-section]')]
       .filter(section => !section.hidden)
       .map(section => section.dataset.settingsSection);
-    expect(visible).toEqual(['appearance', 'layout']);
+    expect(visible).toEqual(['appearance']);
+    expect(document.getElementById('settings-section-layout')).toBeNull();
+    expect(screen.queryByText('Sidebar width')).toBeNull();
     expect(screen.getByRole('button', { name: 'General' })).toHaveAttribute('aria-current', 'page');
   });
 
@@ -96,11 +98,11 @@ describe('Panel-2 Settings redesign', () => {
   });
 
   it('replaces every Settings slider with a minus/value/plus stepper', async () => {
-    renderWithOperations(<SettingsBody config={config()} activeSection="layout" />);
+    renderWithOperations(<SettingsBody config={config()} activeSection="terminal" />);
     expect(screen.queryAllByRole('slider')).toHaveLength(0);
-    fireEvent.click(screen.getByRole('button', { name: 'Increase Sidebar width' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Increase Line height' }));
     await waitFor(() => expect(api.saveSettings).toHaveBeenCalledWith({
-      layout: { ...DEFAULT_LAYOUT_PREFERENCES, sidebar_width: 280 },
+      terminal: expect.objectContaining({ line_height: DEFAULT_TERMINAL_PREFERENCES.line_height + 0.05 }),
     }));
   });
 

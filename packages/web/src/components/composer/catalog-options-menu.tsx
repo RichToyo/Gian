@@ -1,4 +1,6 @@
 import { Fragment, useState } from 'react';
+import { ChevronUp } from 'lucide-react';
+import { ICON_SIZE_SMALL } from '@gian/chat-ui';
 import { createPortal } from 'react-dom';
 import type { ConfigOption, ConfigValue } from '@gian/shared';
 import { useT } from '../../i18n/index.js';
@@ -92,7 +94,7 @@ export function CatalogOptionsMenu({
         )) : (
           <span className="name">{t('composer.options.section')}</span>
         )}
-        <span className="caret cmp-caret" aria-hidden="true">▴</span>
+        <ChevronUp className="caret cmp-caret" size={ICON_SIZE_SMALL} aria-hidden />
       </button>
 
       {drop.open && drop.pos && createPortal(

@@ -6,38 +6,6 @@
 
 /* ── List filters ───────────────────────────────────────────────────────── */
 
-/* Chips align with the centered 820px content column while the hairline band
-   itself stays full-width: (100% - 820px)/2 matches the scroll area's
-   centered children exactly, with the 16px gutter as the narrow floor. */
-.timer-filters {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px;
-  padding: 6px max(16px, calc((100% - 820px) / 2));
-  border-bottom: 1px solid var(--hairline-2);
-}
-
-.timer-filter {
-  border: 1px solid var(--hairline);
-  background: transparent;
-  color: var(--text-2);
-  border-radius: 999px;
-  padding: 2px 9px;
-  font-size: var(--fz-11);
-  cursor: pointer;
-}
-
-.timer-filter.on {
-  border-color: var(--accent-ring);
-  background: var(--accent-soft);
-  color: var(--accent-text);
-}
-
-.timer-filter:focus-visible {
-  outline: 2px solid var(--accent-ring);
-  outline-offset: 1px;
-}
-
 /* ── Main: head + states + the five-column table ────────────────────────── */
 
 /* Head row shares the management-page header height with Agents and Custom

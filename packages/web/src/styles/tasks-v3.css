@@ -164,3 +164,11 @@
 @media (prefers-reduced-motion: reduce) {
   .task-attn-dot { animation: none; }
 }
+
+/* Assistants in the Tasks view: the assistant's chat, then the Workers it
+   started, nested on a guide rail. */
+.assistant-task-workers {
+  margin-left: 22px;
+  padding-left: 6px;
+  border-left: 1px solid var(--hairline);
+}

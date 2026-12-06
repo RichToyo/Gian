@@ -22,6 +22,7 @@
  * A context load's failure refresh belongs to the locate intent that started it.
  */
 import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from 'react';
+import { ChevronDown, ChevronUp, X } from 'lucide-react';
 import type { FindMatch } from '@gian/shared';
 import { normalizeSearchText, projectComposerSearchText, projectSearchText } from '@gian/shared';
 import { useT } from '../i18n/index.js';
@@ -931,9 +932,7 @@ export function ConversationFind({
         disabled={!canStep}
         onClick={() => move(-1)}
       >
-        <svg viewBox="0 0 24 24" width={14} height={14} fill="none" stroke="currentColor" strokeWidth={1.5} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-          <path d="m6 14 6-6 6 6" />
-        </svg>
+        <ChevronUp aria-hidden />
       </button>
       <button
         type="button"
@@ -944,9 +943,7 @@ export function ConversationFind({
         disabled={!canStep}
         onClick={() => move(1)}
       >
-        <svg viewBox="0 0 24 24" width={14} height={14} fill="none" stroke="currentColor" strokeWidth={1.5} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-          <path d="m6 10 6 6 6-6" />
-        </svg>
+        <ChevronDown aria-hidden />
       </button>
       <button
         type="button"
@@ -956,9 +953,7 @@ export function ConversationFind({
         aria-label={t('find.close')}
         onClick={close}
       >
-        <svg viewBox="0 0 24 24" width={14} height={14} fill="none" stroke="currentColor" strokeWidth={1.5} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-          <path d="M18 6 6 18M6 6l12 12" />
-        </svg>
+        <X aria-hidden />
       </button>
     </div>
   );

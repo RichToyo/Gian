@@ -390,6 +390,52 @@ describe('session operations (proposal §8, product definitions)', () => {
     expect(store.getRun(stop.id)?.phase).toBe('timed-out');
   });
 
+  it('session.setLater puts a Done chat in Later at once, read, with its reminder, over the wire', () => {
+    const { store, transport, dispatcher } = setup({ s1: fixture({ unread: 1 }) });
+    const { result } = renderHook(() => useSessionsWithOverlays([fixture({ unread: 1 })]), {
+      wrapper: ({ children }: { children: ReactNode }) => (
+        <OperationStoreProvider store={store}>
+          <OperationDispatcherProvider dispatcher={dispatcher}>{children}</OperationDispatcherProvider>
+        </OperationStoreProvider>
+      ),
+    });
+    act(() => {
+      dispatcher.dispatch('session.setLater', { sessionId: 's1', later: true, remindAt: '2026-12-06T09:00:00.000Z' });
+    });
+    expect(result.current[0]?.later_at).toEqual(expect.any(String));
+    expect(result.current[0]?.later_remind_at).toBe('2026-12-06T09:00:00.000Z');
+    expect(result.current[0]?.unread).toBe(0);
+    expect(transport.sent.at(-1)).toMatchObject({
+      type: 'session:set_later', session_id: 's1', later: true, remind_at: '2026-12-06T09:00:00.000Z',
+    });
+
+    // Taking it out sends no reminder and clears both fields.
+    act(() => {
+      dispatcher.dispatch('session.setLater', { sessionId: 's1', later: false });
+    });
+    expect(transport.sent.at(-1)).toEqual(expect.objectContaining({ type: 'session:set_later', later: false }));
+    expect(transport.sent.at(-1)).not.toHaveProperty('remind_at');
+    expect(result.current[0]?.later_at).toBeNull();
+  });
+
+  it('session.setLater keeps the time it went in when only the reminder changes', () => {
+    const { store, dispatcher } = setup({ s1: fixture({ later_at: '2026-12-01T08:00:00.000Z' }) });
+    dispatcher.dispatch('session.setLater', { sessionId: 's1', later: true, remindAt: null, since: '2026-12-01T08:00:00.000Z' });
+    expect(store.getOverlay(entityFieldKey('session:s1', 'later_at'))?.value).toBe('2026-12-01T08:00:00.000Z');
+  });
+
+  it('session.setLater rolls back when the Host refuses a chat that is not Done', () => {
+    const { store, transport, dispatcher } = setup({ s1: fixture({ status: 'running' }) });
+    const run = dispatcher.dispatch('session.setLater', { sessionId: 's1', later: true });
+    expect(store.getOverlay(entityFieldKey('session:s1', 'later_at'))?.value).toEqual(expect.any(String));
+    transport.emitResult(requestIdOf(transport.sent[0]), false, {
+      code: 'SESSION_NOT_DONE', message: 'Only a finished conversation can be put in Later.',
+    });
+    expect(store.getRun(run.id)?.phase).toBe('failed');
+    expect(store.getRun(run.id)?.error).toBe('Only a finished conversation can be put in Later.');
+    expect(store.getEntityOverlays('session:s1')).toHaveLength(0);
+  });
+
   it('session.setTurnConfig writes an optimistic turn_config overlay', () => {
     const { store, transport, dispatcher } = setup();
     dispatcher.dispatch('session.setTurnConfig', {

@@ -1,5 +1,7 @@
 import { Fragment, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from 'react';
+import { FileIcon, Timer } from 'lucide-react';
 import { useChatUiT } from './i18n.js';
+import { ICON_SIZE_SMALL } from './icons.js';
 import {
   ChatPanelOpenContext,
   DiffOpenContext,
@@ -481,10 +483,7 @@ export function UserMessage({
                   title={a.name}
                   onClick={() => openAttachment(a)}
                 >
-                  <svg viewBox="0 0 16 16" fill="none" aria-hidden="true">
-                    <path d="M4 1.75h5l3 3V14.25H4z" stroke="currentColor" strokeWidth="1.2" />
-                    <path d="M9 1.75v3h3" stroke="currentColor" strokeWidth="1.2" />
-                  </svg>
+                  <FileIcon aria-hidden />
                   <span className="msg-file-meta">
                     <span className="msg-file-name">{a.name}</span>
                     {a.size !== undefined && <span className="msg-file-size">{formatBytes(a.size)}</span>}
@@ -505,10 +504,7 @@ export function UserMessage({
                   download={a.name}
                   title={a.name}
                 >
-                  <svg viewBox="0 0 16 16" fill="none" aria-hidden="true">
-                    <path d="M4 1.75h5l3 3V14.25H4z" stroke="currentColor" strokeWidth="1.2" />
-                    <path d="M9 1.75v3h3" stroke="currentColor" strokeWidth="1.2" />
-                  </svg>
+                  <FileIcon aria-hidden />
                   <span className="msg-file-meta">
                     <span className="msg-file-name">{a.name}</span>
                     {a.size !== undefined && (
@@ -575,11 +571,7 @@ export function UserMessage({
                   openSchedule(item.scheduledTask!.schedule_id);
                 }}
               >
-                <svg viewBox="0 0 24 24" width="11" height="11" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                  <circle cx="12" cy="13" r="7" />
-                  <path d="M12 9.5v3.5l2.5 2.5" />
-                  <path d="M9 3.5h6" />
-                </svg>
+                <Timer size={ICON_SIZE_SMALL} aria-hidden />
                 <span className="msg-schedule-tag-name">{item.scheduledTask.schedule_name}</span>
               </button>
             ) : (

@@ -11,6 +11,8 @@ import {
   type MutableRefObject,
 } from 'react';
 import { createPortal } from 'react-dom';
+import { File as FileIcon } from 'lucide-react';
+import { ICON_SIZE_SMALL, ICON_STROKE } from '@gian/chat-ui';
 import { LexicalComposer } from '@lexical/react/LexicalComposer';
 import { ContentEditable } from '@lexical/react/LexicalContentEditable';
 import { HistoryPlugin } from '@lexical/react/LexicalHistoryPlugin';
@@ -139,8 +141,19 @@ type SerializedReferenceNode = Spread<{
   kind?: 'file' | 'session';
 }, SerializedLexicalNode>;
 
-const REFERENCE_FILE_GLYPH_SVG = '<svg viewBox="0 0 16 16" fill="none"><path d="M4 1.75h5l3 3V14.25H4z" stroke="currentColor" stroke-width="1.2"/><path d="M9 1.75v3h3" stroke="currentColor" stroke-width="1.2"/></svg>';
-const REFERENCE_SESSION_GLYPH_SVG = '<svg viewBox="0 0 16 16" fill="none"><path d="M2.25 3.25h11.5v8H8.75l-3.5 3v-3h-3z" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round"/></svg>';
+/** Lucide `file` / `message-square` as markup: the chips are built by a
+ *  Lexical node outside React. Same size and absolute line as the icon rule. */
+function chipGlyphSvg(paths: readonly string[]): string {
+  const stroke = (ICON_STROKE * 24) / ICON_SIZE_SMALL;
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="${ICON_SIZE_SMALL}" height="${ICON_SIZE_SMALL}" fill="none" stroke="currentColor" stroke-width="${stroke}" stroke-linecap="round" stroke-linejoin="round">${paths.map(d => `<path d="${d}"/>`).join('')}</svg>`;
+}
+const REFERENCE_FILE_GLYPH_SVG = chipGlyphSvg([
+  'M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2z',
+  'M14 2v5a1 1 0 0 0 1 1h5',
+]);
+const REFERENCE_SESSION_GLYPH_SVG = chipGlyphSvg([
+  'M22 17a2 2 0 0 1-2 2H6.828a2 2 0 0 0-1.414.586l-2.202 2.202A.71.71 0 0 1 2 21.286V5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2z',
+]);
 
 class ReferenceNode extends DecoratorNode<null> {
   __referenceId: string;
@@ -963,12 +976,7 @@ function ellipsizeMiddle(text: string, max: number): string {
   return `${text.slice(0, head)}…${text.slice(text.length - tail)}`;
 }
 
-const FILE_ROW_ICON = (
-  <svg viewBox="0 0 16 16" fill="none" aria-hidden="true">
-    <path d="M4 1.75h5l3 3V14.25H4z" stroke="currentColor" strokeWidth="1.2" />
-    <path d="M9 1.75v3h3" stroke="currentColor" strokeWidth="1.2" />
-  </svg>
-);
+const FILE_ROW_ICON = <FileIcon size={ICON_SIZE_SMALL} aria-hidden />;
 
 interface FileMenuItemProps {
   selectedIndex: number | null;

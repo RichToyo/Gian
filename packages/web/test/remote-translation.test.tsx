@@ -15,7 +15,7 @@ import type { OperationDispatcher } from '../src/operations/dispatcher.js';
 import type { TranscriptItem } from '../src/types.js';
 import { sessionContractFixture } from './fixtures/ws-contract.js';
 
-vi.mock('../src/api.js', () => ({ loadAgents: vi.fn(async () => []), loadSessionTrace: vi.fn() }));
+vi.mock('../src/api.js', () => ({ loadAgents: vi.fn(async () => []) }));
 vi.mock('../src/remote-environments.js', () => ({ remoteRequest: vi.fn(async () => ({ status: 'ready' })) }));
 vi.mock('../src/operations/translation.js', () => ({
   loadTranslationState: vi.fn(async () => ({ enabled: true, results: [], automatic: {},
@@ -25,12 +25,13 @@ vi.mock('../src/operations/translation.js', () => ({
 }));
 vi.mock('../src/components/Composer.js', () => ({
   discardComposerDraft: vi.fn(),
-  Composer: ({ onSend }: { onSend: (text: string) => void }) => <button onClick={() => onSend('source-question')}>Submit fixture</button>,
+  Composer: ({ onSend, trailing }: { onSend: (text: string) => void; trailing?: React.ReactNode }) => (
+    <div data-testid="composer-fixture">{trailing}<button onClick={() => onSend('source-question')}>Submit fixture</button></div>
+  ),
 }));
 vi.mock('../src/components/PlanChip.js', () => ({ PlanChip: () => null }));
 vi.mock('../src/components/TurnDiffChip.js', () => ({ TurnDiffChip: () => null }));
-vi.mock('../src/transcript/TranscriptMinimap.js', () => ({ TranscriptMinimap: () => null,
-  TranscriptNavigation: () => <button>Navigation fixture</button> }));
+vi.mock('../src/transcript/TranscriptMinimap.js', () => ({ TranscriptMinimap: () => null }));
 
 afterEach(() => { cleanup(); vi.clearAllMocks(); wireMessageEchoSink(null); });
 
@@ -94,14 +95,14 @@ function EchoHarness({ onSend }: { onSend: (text: string, options?: SendOptions)
 it('enables the remote-session toggle and prepares translated sends through the local translation API', async () => {
   const onSend = vi.fn();
   renderMain(onSend);
-  // The auto-translate toggle is a chip button (aria-pressed), not a switch.
+  // The auto-translate toggle sits in the composer's control row, before
+  // Send (0.7.0 IDE shell).
   const chip = await screen.findByRole('button', { name: 'Auto translate' });
   await waitFor(() => expect(chip).not.toBeDisabled());
   expect(chip).toHaveAttribute('aria-pressed', 'true');
-  const underbar = chip.closest('.main-underbar')!;
-  expect(underbar).not.toBeNull();
-  const nav = screen.getByRole('button', { name: 'Navigation fixture' });
-  expect(chip.compareDocumentPosition(nav) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(chip.closest('[data-testid="composer-fixture"]')).not.toBeNull();
+  expect(chip.closest('[data-testid="chat-head"]')).toBeNull();
+  expect(document.querySelector('.main-underbar')).toBeNull();
   fireEvent.click(screen.getByRole('button', { name: 'Submit fixture' }));
   await waitFor(() => expect(onSend).toHaveBeenCalledWith('source-question',
     expect.objectContaining({ translationId: 'local-translation-receipt' })));

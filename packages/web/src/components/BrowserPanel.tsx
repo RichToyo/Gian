@@ -22,6 +22,30 @@ import {
   type GianBrowserPermissionsSnapshot,
   type GianBrowserState,
 } from '@gian/shared';
+import {
+  ArrowLeft,
+  ArrowRight,
+  Camera,
+  ChevronDown,
+  ChevronUp,
+  CodeXml,
+  Download,
+  EllipsisVertical,
+  ExternalLink,
+  FolderOpen,
+  Link,
+  Minus,
+  Plus,
+  Puzzle,
+  RotateCw,
+  Search,
+  Square,
+  SquareMousePointer,
+  TextAlignStart,
+  Trash2,
+  X,
+} from 'lucide-react';
+import { ICON_SIZE_SMALL } from '@gian/chat-ui';
 import { desktopBridge } from '../desktop-bridge.js';
 import { toast } from '../feedback.js';
 import { useT } from '../i18n/index.js';
@@ -48,39 +72,6 @@ const EMPTY_STATE: GianBrowserState = {
   canOpenExternal: false,
   inspecting: false,
   zoomFactor: DEFAULT_BROWSER_ZOOM_FACTOR,
-};
-
-function Icon({ d }: { d: string }) {
-  return (
-    <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor"
-         strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
-      <path d={d} />
-    </svg>
-  );
-}
-
-const ICONS = {
-  back: 'M15 5l-7 7 7 7',
-  forward: 'M9 5l7 7-7 7',
-  reload: 'M19 8a7 7 0 1 0 1 6 M19 4v4h-4',
-  stop: 'M7 7h10v10H7z',
-  external: 'M14 4h6v6 M20 4l-9 9 M19 13v7H4V5h7',
-  inspect: 'M3.5 8V3.5H8 M16 3.5h4.5V8 M20.5 16v4.5H16 M8 20.5H3.5V16 M8 8h8v8H8z',
-  zoomIn: 'M12 5v14 M5 12h14',
-  zoomOut: 'M5 12h14',
-  find: 'M10.5 4a6.5 6.5 0 1 0 0 13 6.5 6.5 0 0 0 0-13 M15.5 15.5L21 21',
-  previous: 'M6 15l6-6 6 6',
-  next: 'M6 9l6 6 6-6',
-  close: 'M6 6l12 12 M18 6L6 18',
-  devTools: 'M8 8l-4 4 4 4 M16 8l4 4-4 4 M14 5l-4 14',
-  download: 'M12 3v12 M7 10l5 5 5-5 M5 21h14',
-  folder: 'M3 6.5h7l2 2h9v10H3z',
-  extension: 'M9 3h6v5h5v6h-5v7H9v-7H4V8h5z',
-  trash: 'M4 7h16 M9 7V4h6v3 M7 7l1 14h8l1-14',
-  more: 'M12 5h.01 M12 12h.01 M12 19h.01',
-  camera: 'M4 7h3l2-2.5h6L17 7h3v12H4z M12 16a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7z',
-  snapshot: 'M4 6h16 M4 12h10 M4 18h14',
-  link: 'M10 14a4.5 4.5 0 0 0 6.5.5l3-3a4.5 4.5 0 0 0-6.5-6.5l-1.5 1.5 M14 10a4.5 4.5 0 0 0-6.5-.5l-3 3a4.5 4.5 0 0 0 6.5 6.5l1.5-1.5',
 };
 
 const EMPTY_FIND_RESULT: GianBrowserFindResult = {
@@ -594,17 +585,17 @@ export function BrowserPanel({
       <div className="browser-toolbar">
         <button type="button" className="browser-tool" disabled={!state.canGoBack}
                 aria-label={t('browser.back')} onClick={() => void browser.goBack(tabId).then(applyState)}>
-          <Icon d={ICONS.back} />
+          <ArrowLeft aria-hidden />
         </button>
         <button type="button" className="browser-tool" disabled={!state.canGoForward}
                 aria-label={t('browser.forward')} onClick={() => void browser.goForward(tabId).then(applyState)}>
-          <Icon d={ICONS.forward} />
+          <ArrowRight aria-hidden />
         </button>
         <button type="button" className="browser-tool"
                 aria-label={state.loading ? t('browser.stop') : t('browser.reload')}
                 disabled={!state.url}
                 onClick={() => void (state.loading ? browser.stop(tabId) : browser.reload(tabId)).then(applyState)}>
-          <Icon d={state.loading ? ICONS.stop : ICONS.reload} />
+          {state.loading ? <Square aria-hidden /> : <RotateCw aria-hidden />}
         </button>
         <form className={`browser-address${inputError ? ' invalid' : ''}`} onSubmit={submitAddress}>
           {state.loading && <span className="browser-loading" aria-hidden />}
@@ -632,13 +623,13 @@ export function BrowserPanel({
           aria-pressed={state.inspecting}
           onClick={toggleInspect}
         >
-          <Icon d={ICONS.inspect} />
+          <SquareMousePointer aria-hidden />
         </button>
         <button type="button" className="browser-tool" disabled={!state.canOpenExternal || openingExternal}
                 aria-label={t('browser.openExternal')}
                 title={t('browser.openExternal')}
                 onClick={() => dispatch('browser.openExternal', { tabId })}>
-          <Icon d={ICONS.external} />
+          <ExternalLink aria-hidden />
         </button>
         <button ref={menuButtonRef} type="button"
                 className={`browser-tool${menuOpen ? ' is-active' : ''}`}
@@ -647,12 +638,12 @@ export function BrowserPanel({
                 aria-haspopup="menu"
                 aria-expanded={menuOpen}
                 onClick={toggleMenu}>
-          <Icon d={ICONS.more} />
+          <EllipsisVertical aria-hidden />
         </button>
       </div>
       {findOpen && (
         <form className="browser-find" aria-label={t('browser.find')} onSubmit={submitFind}>
-          <Icon d={ICONS.find} />
+          <Search aria-hidden />
           <input
             ref={findInputRef}
             aria-label={t('browser.find.input')}
@@ -669,16 +660,16 @@ export function BrowserPanel({
           <button type="button" className="browser-tool" disabled={!findText.trim()}
                   aria-label={t('browser.find.previous')}
                   onClick={() => searchPage(findText, false, true)}>
-            <Icon d={ICONS.previous} />
+            <ChevronUp aria-hidden />
           </button>
           <button type="button" className="browser-tool" disabled={!findText.trim()}
                   aria-label={t('browser.find.next')}
                   onClick={() => searchPage(findText, true, true)}>
-            <Icon d={ICONS.next} />
+            <ChevronDown aria-hidden />
           </button>
           <button type="button" className="browser-tool" aria-label={t('browser.find.close')}
                   onClick={closeFind}>
-            <Icon d={ICONS.close} />
+            <X aria-hidden />
           </button>
         </form>
       )}
@@ -701,14 +692,14 @@ export function BrowserPanel({
                 <button type="button" className="browser-tool"
                         aria-label={t('browser.download.reveal')}
                         onClick={() => void browser.revealDownload(download.id)}>
-                  <Icon d={ICONS.folder} />
+                  <FolderOpen aria-hidden />
                 </button>
               )}
               {download.canCancel && (
                 <button type="button" className="browser-tool"
                         aria-label={t('browser.download.cancel')}
                         onClick={() => void browser.cancelDownload(download.id)}>
-                  <Icon d={ICONS.close} />
+                  <X aria-hidden />
                 </button>
               )}
             </div>
@@ -751,7 +742,7 @@ export function BrowserPanel({
               <button type="button" className="browser-tool"
                       aria-label={t('browser.extension.remove')}
                       onClick={() => void browser.removeExtension(extension.key)}>
-                <Icon d={ICONS.trash} />
+                <Trash2 aria-hidden />
               </button>
             </div>
           ))}
@@ -804,7 +795,7 @@ export function BrowserPanel({
                       ? t('browser.attachScreenshot')
                       : t('browser.attachUnavailable')}
                     onClick={attachScreenshot}>
-              <Icon d={ICONS.camera} />
+              <Camera size={ICON_SIZE_SMALL} aria-hidden />
               <span>{t('browser.attachScreenshot')}</span>
             </button>
             <button type="button" className="browser-menu-item" role="menuitem"
@@ -813,7 +804,7 @@ export function BrowserPanel({
                       ? t('browser.attachSnapshot')
                       : t('browser.attachUnavailable')}
                     onClick={attachSnapshot}>
-              <Icon d={ICONS.snapshot} />
+              <TextAlignStart size={ICON_SIZE_SMALL} aria-hidden />
               <span>{t('browser.attachSnapshot')}</span>
             </button>
             <button type="button" className="browser-menu-item" role="menuitem"
@@ -822,13 +813,13 @@ export function BrowserPanel({
                       ? t('browser.attachTab')
                       : t('browser.attachUnavailable')}
                     onClick={attachTabReference}>
-              <Icon d={ICONS.link} />
+              <Link size={ICON_SIZE_SMALL} aria-hidden />
               <span>{t('browser.attachTab')}</span>
             </button>
             <div className="browser-menu-separator" />
             <button type="button" className="browser-menu-item" role="menuitem"
                     disabled={!state.url} onClick={openFind}>
-              <Icon d={ICONS.find} />
+              <Search size={ICON_SIZE_SMALL} aria-hidden />
               <span>{t('browser.find')}</span>
             </button>
             <div className="browser-menu-separator" />
@@ -839,7 +830,7 @@ export function BrowserPanel({
                         aria-label={t('browser.zoomOut')}
                         disabled={state.zoomFactor <= MIN_BROWSER_ZOOM_FACTOR}
                         onClick={() => applyZoom(stepBrowserZoomFactor(zoomFactorRef.current, -1))}>
-                  <Icon d={ICONS.zoomOut} />
+                  <Minus size={ICON_SIZE_SMALL} aria-hidden />
                 </button>
                 <button type="button" className="browser-tool browser-zoom-level"
                         aria-label={t('browser.zoomReset')}
@@ -852,27 +843,27 @@ export function BrowserPanel({
                         aria-label={t('browser.zoomIn')}
                         disabled={state.zoomFactor >= MAX_BROWSER_ZOOM_FACTOR}
                         onClick={() => applyZoom(stepBrowserZoomFactor(zoomFactorRef.current, 1))}>
-                  <Icon d={ICONS.zoomIn} />
+                  <Plus size={ICON_SIZE_SMALL} aria-hidden />
                 </button>
               </div>
             </div>
             <div className="browser-menu-separator" />
             <button type="button" className="browser-menu-item" role="menuitem"
                     onClick={toggleDownloads}>
-              <Icon d={ICONS.download} />
+              <Download size={ICON_SIZE_SMALL} aria-hidden />
               <span>{t('browser.downloads')}</span>
               {activeDownloadCount > 0 && <span className="browser-menu-badge">{activeDownloadCount}</span>}
             </button>
             <button type="button" className="browser-menu-item" role="menuitem"
                     onClick={toggleExtensions}>
-              <Icon d={ICONS.extension} />
+              <Puzzle size={ICON_SIZE_SMALL} aria-hidden />
               <span>{t('browser.extensions')}</span>
             </button>
             <div className="browser-menu-separator" />
             <button type="button" className="browser-menu-item" role="menuitem"
                     disabled={!state.url}
                     onClick={() => { setMenuOpen(false); void browser.openDevTools(tabId); }}>
-              <Icon d={ICONS.devTools} />
+              <CodeXml size={ICON_SIZE_SMALL} aria-hidden />
               <span>{t('browser.devTools')}</span>
             </button>
           </div>

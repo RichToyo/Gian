@@ -33,11 +33,13 @@ import { loadConfig } from '../storage/config.js';
 
 import type { WsBroadcaster } from '../web/ws-broadcast.js';
 import type { GianSessionHostServiceIdentity } from '../tool/session-host-services.js';
+import { paSessionToolScope } from '../pa/session-tools.js';
 import { mergeBranchAsync } from '../workspace/git.js';
 import {
   executorConfigFromOptions,
   type SessionRepository,
 } from './repository.js';
+import { setSessionLater, withLaterCleared, type LaterPatch, type SetLaterInput } from './later.js';
 
 export interface CreateSessionInput {
   /** Stable Host id used by idempotent non-UI callers. */
@@ -208,6 +210,8 @@ export class SessionLifecycleService {
     }
 
     const id = input.id ?? randomUUID();
+    const paScope = paSessionToolScope(this.db, id,
+      input.created_by_actor_kind === 'internal_session' ? input.created_by_actor_id : null);
     const now = new Date().toISOString();
     // Treat a blank title exactly like an omitted title at the Host boundary.
     // The Web client already omits blank values, but protocol/API callers can
@@ -351,13 +355,13 @@ export class SessionLifecycleService {
           ...(explicitEffort ? ['effort' as const] : []),
           ...(input.approval_mode !== undefined ? ['approval_mode' as const, 'execution_mode' as const] : []),
         ],
-        ...(officialKind === 'codex'
+        ...(paScope || officialKind === 'codex'
           ? {
               hostServiceIdentity: {
                 agentId: resolvedAgent?.agent.id ?? null,
                 workspaceId: input.workspace_id,
                 taskId: input.task_id ?? null,
-                role: 'admin',
+                ...(paScope ?? {role:'admin' as const}),
               },
             }
           : {}),
@@ -611,6 +615,12 @@ export class SessionLifecycleService {
     this.broadcastSessionUpdated(sessionId, { unread: unread ? 1 : 0 });
   }
 
+  /** Put a Done conversation in Later (marking it read) or take it out;
+   *  see session/later.ts. Like unread, never touches `updated_at`. */
+  setLater(sessionId: string, input: SetLaterInput): LaterPatch {
+    return setSessionLater(this.db, this.broadcaster, sessionId, input);
+  }
+
   /** Toggle the pinned marker. Like unread, deliberately does NOT touch
    *  `updated_at` — the sidebar orders pinned sessions by `pinned_at`. */
   setPinned(sessionId: string, pinned: boolean): void {
@@ -703,7 +713,7 @@ export class SessionLifecycleService {
   private broadcastSessionUpdated(id: string, partial: Partial<Session>): void {
     this.broadcaster.broadcast({
       type: 'session:updated',
-      session: { id, ...partial },
+      session: { id, ...withLaterCleared(partial) },
     });
   }
 

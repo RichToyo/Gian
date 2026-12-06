@@ -16,7 +16,7 @@
 /* ── from coding.css: transcript root + message bubbles ─────────────────── */
 
 .transcript {
-  max-width: 820px;
+  max-width: var(--chat-col, 760px);
   margin: 0 auto;
   display: flex; flex-direction: column; gap: 18px;
 }
@@ -32,7 +32,11 @@
 
 .msg-body { flex: 1; min-width: 0; }
 .msg.user .msg-body { display: flex; flex-direction: column; align-items: flex-end; }
-.msg-time { font-family: var(--font-mono); font-size: 10.5px; }
+.msg-time {
+  font-family: var(--font-sans);
+  font-size: calc(11px * var(--zone-scale, 1));
+  font-variant-numeric: tabular-nums;
+}
 
 .msg-text {
   font-size: var(--fz-13);
@@ -56,14 +60,14 @@
   border: 1px solid color-mix(in oklab, var(--danger, #d33) 70%, transparent);
 }
 .msg-state-failed {
-  font-family: var(--font-mono);
+  font-family: var(--font-sans);
   font-size: var(--fz-11);
   color: var(--danger, #d33);
 }
 .msg-text code,
 .translation-bubble code {
   font-family: var(--font-mono);
-  font-size: 11.5px;
+  font-size: calc(11.5px * var(--zone-scale, 1));
   padding: 1px 5px;
   border-radius: var(--r-1);
   background: var(--surface-2);
@@ -101,13 +105,13 @@
   letter-spacing: normal;
 }
 .msg-text.md h1,
-.translation-bubble.md h1 { font-size: 17px; margin-top: 12px; }
+.translation-bubble.md h1 { font-size: calc(17px * var(--zone-scale, 1)); margin-top: 12px; }
 .msg-text.md h2,
-.translation-bubble.md h2 { font-size: 15px; margin-top: 12px; }
+.translation-bubble.md h2 { font-size: calc(15px * var(--zone-scale, 1)); margin-top: 12px; }
 .msg-text.md h3,
-.translation-bubble.md h3 { font-size: 13.5px; margin-top: 10px; }
+.translation-bubble.md h3 { font-size: calc(14px * var(--zone-scale, 1)); margin-top: 10px; }
 .msg-text.md h4,
-.translation-bubble.md h4 { font-size: 12.5px; color: var(--text-2); }
+.translation-bubble.md h4 { font-size: calc(13px * var(--zone-scale, 1)); color: var(--text-2); }
 .msg-text.md ul,
 .msg-text.md ol,
 .translation-bubble.md ul,
@@ -121,7 +125,7 @@
 .msg-text.md pre,
 .translation-bubble.md pre {
   font-family: var(--font-mono);
-  font-size: 11.5px;
+  font-size: calc(11.5px * var(--zone-scale, 1));
   line-height: 1.55;
   padding: 9px 12px;
   border-radius: var(--r-2);
@@ -300,12 +304,12 @@ body[data-theme="dark"] .code-block .hljs-meta { color: oklch(0.78 0.13 65); }
   letter-spacing: -0.01em;
   color: inherit;
 }
-.msg-text.md.user-md h1 { font-size: 16px; }
-.msg-text.md.user-md h2 { font-size: 15px; }
-.msg-text.md.user-md h3 { font-size: 14px; }
+.msg-text.md.user-md h1 { font-size: calc(16px * var(--zone-scale, 1)); }
+.msg-text.md.user-md h2 { font-size: calc(15px * var(--zone-scale, 1)); }
+.msg-text.md.user-md h3 { font-size: calc(14px * var(--zone-scale, 1)); }
 .msg-text.md.user-md h4,
 .msg-text.md.user-md h5,
-.msg-text.md.user-md h6 { font-size: 13px; }
+.msg-text.md.user-md h6 { font-size: calc(13px * var(--zone-scale, 1)); }
 
 /* ── from coding.css: approval / interaction cards (.ap2 shell) ─────────── */
 
@@ -338,8 +342,7 @@ body[data-theme="dark"] .code-block .hljs-meta { color: oklch(0.78 0.13 65); }
 .ap2.tone-warning::before { background: var(--warn); }
 .ap2.tone-danger::before { background: var(--danger); }
 .ap2-head { display: flex; align-items: center; gap: 7px; }
-.ap2-icon { display: inline-flex; width: 15px; height: 15px; color: var(--text-3); }
-.ap2-icon svg { width: 14px; height: 14px; }
+.ap2-icon { display: inline-flex; color: var(--text-3); }
 .ap2-kind {
   font: 600 10px/1 var(--font-mono);
   letter-spacing: .09em;
@@ -349,7 +352,8 @@ body[data-theme="dark"] .code-block .hljs-meta { color: oklch(0.78 0.13 65); }
 .ap2-head-meta {
   margin-left: auto;
   display: inline-flex; align-items: center; gap: 5px;
-  font: 10px/1 var(--font-mono);
+  font: 10.5px/1 var(--font-sans);
+  font-variant-numeric: tabular-nums;
   color: var(--text-3);
 }
 .ap2-head-meta .is-medium { color: var(--warn); }
@@ -392,7 +396,7 @@ body[data-theme="dark"] .code-block .hljs-meta { color: oklch(0.78 0.13 65); }
 .ap2-actions .spacer { flex: 1; }
 /* Resolving indicator — pinned to the far LEFT of the right-aligned row. */
 .ap2-resolving {
-  font: 10.5px/1 var(--font-mono);
+  font: 11px/1 var(--font-sans);
   color: var(--text-3);
   margin-right: auto;
 }
@@ -542,7 +546,7 @@ textarea.approval-text-field { min-height: 48px; resize: vertical; }
 }
 .approval-line .al-note {
   margin-left: auto; flex-shrink: 0;
-  font-family: var(--font-mono); font-size: 10.5px;
+  font-family: var(--font-sans); font-size: 11px;
 }
 .approval-line .prompt { color: var(--text-3); user-select: none; }
 
@@ -591,7 +595,6 @@ textarea.approval-text-field { min-height: 48px; resize: vertical; }
   flex: none;
   color: var(--text-2);
 }
-.context-card-icon svg { width: 15px; height: 15px; }
 .context-card-copy {
   display: flex;
   flex-direction: column;
@@ -616,7 +619,6 @@ textarea.approval-text-field { min-height: 48px; resize: vertical; }
   transform: rotate(0deg);
   transition: transform 120ms var(--ease);
 }
-.context-card-caret svg { width: 14px; height: 14px; }
 .context-card-caret.is-open { transform: rotate(90deg); }
 .context-card-remove {
   display: inline-flex;
@@ -630,7 +632,6 @@ textarea.approval-text-field { min-height: 48px; resize: vertical; }
   cursor: pointer;
 }
 .context-card-remove:hover { color: var(--text); background: var(--surface-3); }
-.context-card-remove svg { width: 13px; height: 13px; }
 .context-card-preview {
   flex: 1 0 100%;
   width: 100%;
@@ -677,26 +678,14 @@ textarea.approval-text-field { min-height: 48px; resize: vertical; }
 }
 .file-link-auto:hover { text-decoration-style: solid; }
 
-/* Inline link-type icons (links/link-icons.tsx): a small glyph before the
-   link text signaling the link kind (web/file/editor/external). Fixed 12px
-   box with a slight negative vertical-align so it sits on the text baseline
-   without adding line height in dense prose. currentColor + reduced opacity
-   keeps it muted in both light and dark themes (no per-theme override
-   needed — the glyph inherits the link's own color). */
+/* Inline link-type icons (links/link-icons.tsx): a 14px glyph before the
+   link text signaling the link kind (web/file/editor/external), sized by the
+   component (0.7.0 icon rule). Muted text color in every theme; brand marks
+   and favicons keep their own hues. */
 .link-kind-icon {
-  width: 12px;
-  height: 12px;
   vertical-align: -2px;
   margin-right: 3px;
-  opacity: 0.55;
-}
-/* Brand/extension glyphs carry their own hues (favicon images included) —
-   mute them less than the generic currentColor glyphs so the color still
-   reads. Monochrome marks (GitHub/X/MDN/localhost) stay currentColor and
-   follow the theme instead. */
-.link-kind-icon[data-link-icon^="web-"],
-.link-kind-icon[data-link-icon^="file-"] {
-  opacity: 0.85;
+  color: var(--text-3);
 }
 .link-favicon-icon {
   border-radius: 2.5px;
@@ -708,7 +697,7 @@ textarea.approval-text-field { min-height: 48px; resize: vertical; }
   cursor: default;
 }
 .link-inert .link-kind-icon {
-  opacity: 0.4;
+  opacity: 0.7;
 }
 
 /* Tool args — key/value rows (parsed from JSON when possible), shown inside
@@ -818,8 +807,7 @@ textarea.approval-text-field { min-height: 48px; resize: vertical; }
 .trow.clickable { cursor: pointer; }
 .trow.clickable:hover { background: var(--surface-2); }
 .trow-caret {
-  position: absolute; left: 11px; top: 50%;
-  width: 9px; height: 9px;
+  position: absolute; left: 8px; top: 50%;
   color: var(--text-3);
   transform: translateY(-50%);
   transition: transform 120ms var(--ease);
@@ -845,8 +833,9 @@ textarea.approval-text-field { min-height: 48px; resize: vertical; }
 .trow-meta {
   margin-left: auto;
   display: flex; align-items: center; gap: 8px;
-  font-family: var(--font-mono);
-  font-size: 10.5px;
+  font-family: var(--font-sans);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
   color: var(--text-3);
   flex-shrink: 0;
 }
@@ -899,84 +888,169 @@ textarea.approval-text-field { min-height: 48px; resize: vertical; }
 .trow-subject .search-pattern::after { content: "/"; }
 
 /* ============================================================
-   P2 Turn work boundary: .turnsum stays in place from Working through
-   its terminal state; clicking restores the process list on a guide rail.
+   Turn work, Codex style: one muted line per stretch of thinking
+   ("Thinking" / "Thought for 8s") and per stretch of tool work
+   ("Read files and ran a command"); after the turn, one "Worked for 2m"
+   line. Every line expands in place.
    ============================================================ */
-.turnsum {
-  margin: 4px 0;
-  border-radius: var(--r-2);
-}
-.turnsum-head {
-  position: relative;
-  display: flex; align-items: center; gap: 8px;
-  padding: 6px 10px 6px 28px;
-  border-radius: var(--r-2);
-  background: var(--surface-2);
-  font-size: var(--fz-11);
-  color: var(--text-2);
-  cursor: pointer;
-  transition: background 80ms;
-  user-select: text;
-}
-.turnsum:hover > .turnsum-head { background: var(--surface-3); }
 .turn-work-block {
+  margin: 2px 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.turn-work-steps {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+/* A finished turn's steps hang under its "Worked for…" line on a guide rail. */
+.turn-work-block:not(.is-working) > .turn-work-steps {
+  margin: 2px 0 4px 5px;
+  padding-left: 12px;
+  border-left: 1px solid var(--hairline);
+}
+.turn-work-head,
+.think-head,
+.activity-head {
+  appearance: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  min-width: 0;
+  margin: 0;
+  padding: 3px 0;
+  border: 0;
+  background: transparent;
+  color: var(--text-3);
+  font: inherit;
+  font-size: var(--fz-12);
+  line-height: 1.5;
+  text-align: left;
   cursor: pointer;
 }
-.turnsum-caret {
-  position: absolute; left: 11px; top: 50%;
-  width: 9px; height: 9px; color: var(--text-3);
-  transform: translateY(-50%);
-  transition: transform 120ms var(--ease);
+.think-head:disabled { cursor: default; }
+.turn-work-head:hover,
+.think-head:not(:disabled):hover,
+.activity-head:hover,
+.turn-work-block.open > .turn-work-head,
+.think.open > .think-head,
+.activity.open > .activity-head { color: var(--text-2); }
+.turn-work-head:focus-visible,
+.think-head:focus-visible,
+.activity-head:focus-visible {
+  outline: 2px solid var(--accent-ring);
+  outline-offset: 2px;
+  border-radius: var(--r-1);
 }
-.turnsum.open > .turnsum-head > .turnsum-caret { transform: translateY(-50%) rotate(90deg); }
-.turnsum-lead {
-  display: inline-flex;
-  align-items: baseline;
-  gap: 8px;
-  font-weight: 600;
-  color: var(--text);
-  font-size: var(--fz-12);
+.turn-work-label,
+.think-label,
+.activity-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
-.turn-work-duration {
-  display: inline-block;
-  min-width: 7ch;
-  font-family: var(--font-mono);
-  font-variant-numeric: tabular-nums;
+.think-label { flex: none; }
+/* The newest line of a trace still being written, beside "Thinking". */
+.think-preview {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  opacity: 0.75;
 }
-.turnsum-time {
-  margin-left: auto;
-  font-family: var(--font-mono); font-size: 10.5px; color: var(--text-3);
-  flex-shrink: 0;
+.turn-work-caret,
+.think-caret,
+.activity-caret {
+  flex: none;
+  opacity: 0;
+  transition: transform 120ms var(--ease), opacity 120ms var(--ease);
 }
-/* The generic no-panel fallback restores process rows on a left guide rail.
- * The ordinary Working / detail-surface preview overrides that inset below. */
-.turnsum-body {
-  margin: 2px 0 6px 17px;
-  padding-left: 11px;
+.turn-work-head:hover > .turn-work-caret,
+.think-head:hover > .think-caret,
+.activity-head:hover > .activity-caret,
+.turn-work-head:focus-visible > .turn-work-caret,
+.think-head:focus-visible > .think-caret,
+.activity-head:focus-visible > .activity-caret,
+.turn-work-block.open > .turn-work-head > .turn-work-caret,
+.think.open > .think-head > .think-caret,
+.activity.open > .activity-head > .activity-caret { opacity: 1; }
+.turn-work-block.open > .turn-work-head > .turn-work-caret,
+.think.open > .think-head > .think-caret,
+.activity.open > .activity-head > .activity-caret { transform: rotate(90deg); }
+/* Touch screens have no hover: keep the affordance visible. */
+@media (hover: none) {
+  .turn-work-caret, .think-caret, .activity-caret { opacity: 0.7; }
+}
+
+/* The step still running: a band of light travels across its label. */
+.think-label.shimmer,
+.activity-label.shimmer {
+  color: transparent;
+  background-image: linear-gradient(
+    90deg,
+    var(--text-3) 0%, var(--text-3) 35%,
+    var(--text) 50%,
+    var(--text-3) 65%, var(--text-3) 100%
+  );
+  background-size: 250% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  animation: step-shimmer 2.2s linear infinite;
+}
+@keyframes step-shimmer {
+  from { background-position: 100% 0; }
+  to { background-position: -150% 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .think-label.shimmer,
+  .activity-label.shimmer {
+    animation: none;
+    color: var(--text-2);
+    background-image: none;
+  }
+}
+
+/* A trace opens in place as a short body: about seven lines, its top and
+   bottom edges fading out, scrollable. */
+.think-body {
+  margin: 0 0 4px;
+  padding-left: 12px;
   border-left: 1px solid var(--hairline);
-  display: flex; flex-direction: column; gap: 1px;
 }
-.turn-work-preview {
-  margin-bottom: 4px;
-  margin-left: 0;
-  padding-left: 0;
-  border-left: 0;
-}
-.turn-work-preview .trow {
-  user-select: none;
-}
-/* 2026-08-27 proposal: the expanded body lists the turn's FULL tool rows in
- * a capped scroll area (~5 rows); new rows stick to the bottom until the
- * user scrolls up. `.turnsum-body` is a flex column, so children must not
- * shrink — otherwise the cap would squash rows instead of scrolling. */
-.turn-work-scroll {
-  max-height: 160px;
+.think-scroll {
+  max-height: 8.75rem;
   overflow-y: auto;
+  padding: 6px 0;
+  color: var(--text-2);
+  font-size: var(--fz-12);
+  line-height: 1.55;
+  overflow-wrap: break-word;
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 14px, #000 calc(100% - 14px), transparent 100%);
+  mask-image: linear-gradient(to bottom, transparent 0, #000 14px, #000 calc(100% - 14px), transparent 100%);
 }
-.turn-work-scroll > * { flex-shrink: 0; }
-/* Live exception: the running Bash row keeps its streaming output block.
- * Flush with the tool rows — the base .trow-detail 28px left margin would
- * leave an empty band beside the guide rail. */
+.think-scroll > * { margin: 0; }
+.think-scroll > * + * { margin-top: 6px; }
+.think-scroll strong { font-weight: 600; color: var(--text); }
+.think-scroll code { font-family: var(--font-mono); font-size: 0.9em; }
+
+/* A stretch of work opens in place to its rows. */
+.activity-rows {
+  margin: 0 0 4px;
+  padding-left: 12px;
+  border-left: 1px solid var(--hairline);
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+/* A running command keeps its streaming output under its row. Flush with
+ * the rows — the base .trow-detail 28px left margin would leave an empty
+ * band beside the guide rail. */
 .turn-work-live-stream { cursor: default; margin: -4px 0 4px; }
 
 /* Detail-surface anchor flash: a row clicked in the turn work block is
@@ -996,9 +1070,37 @@ textarea.approval-text-field { min-height: 48px; resize: vertical; }
 .status-line {
   align-self: center;
   margin: 10px auto;
-  font-family: var(--font-mono); font-size: 10.5px;
-  color: var(--text-3); letter-spacing: 0.08em;
+  font-family: var(--font-sans); font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-3);
 }
+
+/* An outside event in an assistant's chat (0.7.0 mockup): a small tag,
+   the Agent's logo, and one line of what happened. */
+.event-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 2px 0 10px;
+  min-width: 0;
+  font-size: calc(12.5px * var(--zone-scale, 1));
+  color: var(--text-2);
+}
+.event-tag {
+  flex: none;
+  padding: 0 7px;
+  border-radius: 999px;
+  background: var(--surface-2);
+  font-size: calc(11px * var(--zone-scale, 1));
+  line-height: 1.7;
+  color: var(--text-3);
+}
+.event-icon { flex: none; display: inline-flex; width: 16px; height: 16px; }
+.event-icon img { width: 16px; height: 16px; }
+.event-icon-dark { display: none; }
+[data-theme="dark"] .event-icon-light { display: none; }
+[data-theme="dark"] .event-icon-dark { display: inline; }
+.event-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 /* Minimal error card content (shell is the neutral .approval): a small
  * danger label + the error text, no icon/title/pill/timestamp. */
@@ -1028,7 +1130,7 @@ textarea.approval-text-field { min-height: 48px; resize: vertical; }
   gap: var(--sp-8);
   justify-content: center;
   margin: 0 auto var(--sp-8);
-  max-width: 820px;
+  max-width: var(--chat-col, 760px);
   color: var(--danger);
   font-size: var(--fz-12);
 }
@@ -1036,10 +1138,9 @@ textarea.approval-text-field { min-height: 48px; resize: vertical; }
 .transcript-empty {
   align-self: center;
   margin: var(--sp-8) auto;
-  font-family: var(--font-mono);
-  font-size: 10.5px;
+  font-family: var(--font-sans);
+  font-size: 11px;
   color: var(--text-3);
-  letter-spacing: 0.08em;
   text-transform: none;
   padding: 6px 14px;
   border-radius: var(--r-pill);
@@ -1134,8 +1235,6 @@ textarea.approval-text-field { min-height: 48px; resize: vertical; }
   border-color: var(--hairline);
 }
 .msg-file-att > svg {
-  width: 18px;
-  height: 18px;
   color: var(--text-2);
   flex-shrink: 0;
 }
@@ -1210,7 +1309,6 @@ textarea.approval-text-field { min-height: 48px; resize: vertical; }
 .message-inline-reference[data-reference-kind="session"]::before {
   content: none;
 }
-.mir-glyph svg { width: 11px; height: 11px; }
 .mir-label {
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1262,7 +1360,6 @@ textarea.approval-text-field { min-height: 48px; resize: vertical; }
   flex: none;
   color: var(--text-3);
 }
-.ref-pop-icon svg { width: 14px; height: 14px; }
 .ref-pop-title {
   flex: 1;
   min-width: 0;
@@ -1292,7 +1389,6 @@ textarea.approval-text-field { min-height: 48px; resize: vertical; }
   color: var(--text-3);
 }
 .ref-pop-close:hover { color: var(--text); background: var(--surface-2); }
-.ref-pop-close svg { width: 12px; height: 12px; }
 .ref-pop-body {
   display: flex;
   flex-direction: column;
@@ -1446,63 +1542,83 @@ textarea.approval-text-field { min-height: 48px; resize: vertical; }
 .msg.user { position: relative !important; top: auto !important; }
 .msg.user::before { display: none !important; }
 
-/* `.msg-foot` is a flex row holding `.msg-time` plus a small `.msg-copy`
-   button. For user msgs the parent `.msg-body` is `flex-direction: column;
-   align-items: flex-end`, so the foot sits flush-right under the bubble. */
+/* `.msg-foot` is a flex row holding `.msg-time` plus small icon buttons
+   (Copy, Fork, translate). For user msgs the parent `.msg-body` is
+   `flex-direction: column; align-items: flex-end`, so the foot sits
+   flush-right under the bubble. */
 .msg-foot {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 4px;
   margin-top: 5px;
 }
-.msg-foot .msg-time { margin-top: 0; }
+/* Two classes so the app-level `.msg-time` rules loaded after this sheet
+   cannot pull the time back to monospace: meta text is UI sans with tabular
+   figures (0.7.0, owner 2026-12-03). */
+.msg-foot .msg-time {
+  margin-top: 0;
+  margin-right: 2px;
+  font-family: var(--font-sans);
+  font-size: calc(11px * var(--zone-scale, 1));
+  font-variant-numeric: tabular-nums;
+  letter-spacing: normal;
+}
 .msg.user .msg-foot { flex-direction: row-reverse; padding-right: 4px; }
+/* An assistant reply's action row (time + Copy / Fork / translate) shows only
+   while the pointer is over the message or focus is inside it. Opacity, not
+   display, so the row keeps its space and content never jumps; touch screens
+   have no hover, so it stays visible there (0.7.0, owner 2026-12-03). */
+.msg:not(.user) > .msg-body > .msg-foot {
+  opacity: 0;
+  transition: opacity 120ms var(--ease);
+}
+.msg:not(.user):hover > .msg-body > .msg-foot,
+.msg:not(.user):focus-within > .msg-body > .msg-foot { opacity: 1; }
+@media (hover: none) {
+  .msg:not(.user) > .msg-body > .msg-foot { opacity: 1; }
+}
 .msg-copy {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 18px;
-  height: 18px;
+  width: 24px;
+  height: 24px;
   padding: 0;
   border: none;
   background: transparent;
   color: var(--text-2);
   border-radius: var(--r-1);
   cursor: pointer;
-  /* Always visible at full strength — no hover reveal or hover darkening. */
-  opacity: 1;
   transition: background 120ms var(--ease);
 }
-.msg-copy:hover { background: var(--surface-2); }
+.msg-copy:hover { background: var(--surface-2); color: var(--text); }
 .msg-copy.copied { color: var(--ok); }
 
 /* ── Conversation translation (shared by Gian Web and Remote Web) ─────── */
 
-/* Auto-translate is a Fast-style icon chip (lucide `book-type`): accent wash
-   + ring when on, quiet icon when off (Owner 2026-09-24 — no switch chrome
-   here; icon-only since 2026-09-29, label lives on title/aria). The session
-   underbar, the new-session form, and Remote Web share the same
+/* Auto-translate (0.7.0 mockup): a quiet borderless toggle with the Lucide
+   `languages` icon; when on, the accent wash and its short label. The
+   composer, the new-session form, and Remote Web share the same
    presentational chip (AutoTranslationChip). */
 .translation-auto {
   margin-left: auto; flex: 0 0 auto;
-  display: inline-flex; align-items: center;
+  display: inline-flex; align-items: center; gap: 5px;
   height: 28px;
-  padding: 3px 8px;
-  border: 1px solid var(--hairline); border-radius: var(--r-2);
+  padding: 0 7px;
+  border: 0; border-radius: var(--r-2);
   background: transparent;
-  font: 500 var(--fz-11)/1.2 var(--font-mono);
-  color: var(--text-2);
+  font: 400 12px/1 var(--font-sans);
+  color: var(--text-3);
   white-space: nowrap;
   cursor: pointer;
 }
-.translation-auto svg { display: block; }
-.translation-auto:hover { background: var(--row-hover, var(--surface-2)); color: var(--text); }
+.translation-auto svg { display: block; flex: none; }
+.translation-auto:hover { background: var(--surface-3, var(--row-hover, var(--surface-2))); color: var(--text-2); }
 .translation-auto:disabled { opacity: 0.45; cursor: default; }
 .translation-auto.on,
 .translation-auto.on:hover {
   background: var(--accent-soft);
-  color: var(--text);
-  border-color: var(--accent-ring);
+  color: var(--accent-text, var(--text));
 }
 /* A zero-width portal span can sit between the chip and the nav buttons,
    so this must be a general-sibling override, not adjacent (+). */
@@ -1522,7 +1638,7 @@ textarea.approval-text-field { min-height: 48px; resize: vertical; }
    matches the bubble's width cap (`.msg.user .msg-text`). */
 .translation-sent { max-width: 88%; }
 .translation-sent .translation-bubble { background: var(--surface); border: 1px solid var(--hairline); border-radius: 6px; }
-.translation-action { width: 28px; height: 28px; padding: 0; flex: 0 0 28px; border: 0; background: transparent; color: var(--muted, var(--text-2)); cursor: pointer; display: inline-flex; align-items: center; justify-content: center; }
+.translation-action { width: 24px; height: 24px; padding: 0; flex: 0 0 24px; border: 0; border-radius: var(--r-1); background: transparent; color: var(--muted, var(--text-2)); cursor: pointer; display: inline-flex; align-items: center; justify-content: center; }
 .translation-action svg { display: block; }
 .translation-action:hover { color: var(--text); background: var(--surface); }
 .translation-action:disabled { opacity: .5; cursor: default; }

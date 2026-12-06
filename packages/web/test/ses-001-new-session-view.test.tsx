@@ -561,11 +561,10 @@ describe('NewSessionView', () => {
           : element.classList.contains('cmp-control-sep') ? 'separator'
             : element.getAttribute('data-testid')
       ));
+      // Spacing only between the controls, no "|" separators.
       expect(order).toEqual([
         'ns-model-chip',
-        'separator',
         'ns-thinking-chip',
-        'separator',
         'ns-fast-chip',
         'spacer',
         'ns-mode-chip',

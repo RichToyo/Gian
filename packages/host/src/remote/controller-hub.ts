@@ -90,7 +90,7 @@ export class RemoteFeatureUnavailableError extends RemoteProtocolError {
 
 /** Session messages the local session manager handles for a remote session. */
 const LOCAL_SESSION_MESSAGES = new Set(['session:rename', 'session:archive', 'session:pin', 'session:set_unread',
-  'session:assign_task', 'session:delete']);
+  'session:set_later', 'session:assign_task', 'session:delete']);
 
 type EnvironmentRow = RemoteControllerEnvironment & { removed_at: number | null; last_seen_at: number | null };
 /** A failed sync or connection attempt, as a session banner or Settings shows it. */

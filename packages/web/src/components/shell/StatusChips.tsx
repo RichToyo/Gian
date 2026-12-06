@@ -1,0 +1,136 @@
+import { useEffect, useRef, useState } from 'react';
+import { CircleArrowUp, LoaderCircle } from 'lucide-react';
+import type { RunnerInfo } from '@gian/shared';
+import { useT } from '../../i18n/index.js';
+import { confirm, toast } from '../../feedback.js';
+import { desktopBridge, type GianDesktopUpdateState } from '../../desktop-bridge.js';
+import type { WsState } from '../../ws.js';
+
+/**
+ * "Reconnecting to Host…" (top bar, left of the search). Informational:
+ * nothing is blocked while it shows; messages go out once the Host is back.
+ * Clicking it shows the Host's details.
+ */
+export function HostStatusChip({
+  wsState,
+  wsAttempt,
+  authed,
+  runner,
+  onRetry,
+}: {
+  wsState: WsState;
+  wsAttempt: number;
+  authed: boolean;
+  runner: RunnerInfo | null;
+  onRetry?: () => void;
+}) {
+  const t = useT();
+  const [open, setOpen] = useState(false);
+  const anchorRef = useRef<HTMLSpanElement>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const onDown = (event: PointerEvent) => {
+      if (anchorRef.current?.contains(event.target as Node)) return;
+      setOpen(false);
+    };
+    const onKey = (event: KeyboardEvent) => { if (event.key === 'Escape') setOpen(false); };
+    document.addEventListener('pointerdown', onDown);
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('pointerdown', onDown);
+      document.removeEventListener('keydown', onKey);
+    };
+  }, [open]);
+
+  const state: 'ok' | 'reconnecting' | 'offline' =
+    wsState === 'open' && authed ? 'ok'
+    : wsState === 'connecting' ? 'reconnecting'
+    : 'offline';
+  if (state === 'ok') return null;
+
+  return (
+    <span ref={anchorRef} className="chip-anchor">
+      <button
+        type="button"
+        className="tb-chip warn"
+        data-testid="runner-chip"
+        data-state={state}
+        aria-expanded={open}
+        title={t('ide.reconnecting.tip')}
+        onClick={() => setOpen(value => !value)}
+      >
+        <LoaderCircle aria-hidden />
+        <span>{t('ide.reconnecting')}</span>
+      </button>
+      {open && (
+        <div className="runner-pop chip-pop" role="dialog" aria-label={t('ide.reconnecting')}>
+          <div className="runner-pop-head">
+            <span className="runner-dot" data-state={state} />
+            <div className="runner-pop-host">
+              <div className="runner-pop-name">{runner?.host ?? 'host'}</div>
+              <div className="runner-pop-meta">
+                {state === 'reconnecting'
+                  ? `${t('dock.runner.reconnecting')} (${wsAttempt})…`
+                  : t('dock.runner.disconnected')}
+              </div>
+            </div>
+          </div>
+          <p className="chip-pop-note">{t('ide.reconnecting.tip')}</p>
+          {runner && (
+            <dl className="runner-pop-list">
+              <dt>{t('dock.runner.agents')}</dt><dd>{runner.agents} {t('dock.runner.running')}</dd>
+              <dt>{t('dock.runner.disk')}</dt><dd>{runner.disk}</dd>
+              <dt>Codex CLI</dt><dd>{runner.codex_version}</dd>
+              <dt>Claude Code</dt><dd>{runner.cc_version}</dd>
+              <dt>{t('dock.runner.workspaceRoot')}</dt><dd>{runner.ws_root}</dd>
+            </dl>
+          )}
+          {onRetry && (
+            <button type="button" className="btn sm secondary" onClick={() => { setOpen(false); onRetry(); }}>
+              {t('ide.reconnecting.retry')}
+            </button>
+          )}
+        </div>
+      )}
+    </span>
+  );
+}
+
+/** "Update ready · Restart" once the desktop app has downloaded an update. */
+export function UpdateReadyChip() {
+  const t = useT();
+  const updater = desktopBridge()?.updater;
+  const [state, setState] = useState<GianDesktopUpdateState | null>(null);
+  useEffect(() => {
+    if (!updater) return;
+    const unsubscribe = updater.onStateChanged(setState);
+    void updater.getState().then(setState).catch(() => undefined);
+    return unsubscribe;
+  }, [updater]);
+  if (!updater || state?.status !== 'downloaded') return null;
+  const restart = async () => {
+    const accepted = await confirm({
+      title: t('settings.updates.installTitle'),
+      message: t('settings.updates.installMessage'),
+      confirmLabel: t('settings.updates.installConfirm'),
+      cancelLabel: t('common.cancel'),
+    });
+    if (!accepted) return;
+    if (!(await updater.install())) toast({ kind: 'error', message: t('settings.updates.installFailed') });
+  };
+  return (
+    <button
+      type="button"
+      className="tb-chip new"
+      data-testid="update-chip"
+      title={state.update?.version ? `Gian ${state.update.version}` : undefined}
+      onClick={() => void restart()}
+    >
+      <CircleArrowUp aria-hidden />
+      <span>{t('ide.updateReady')}</span>
+      <span className="chip-dot" aria-hidden>·</span>
+      <b>{t('ide.updateRestart')}</b>
+    </button>
+  );
+}

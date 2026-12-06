@@ -55,6 +55,7 @@ const DEFAULT_ROOT = join(scriptDir, '..');
 const WS_TYPE_EXEMPTIONS = new Set([
   'auth',
   'events:subscribe',
+  'events:subscribe_set',
   'term:input',
   'term:resize',
   'term:replay-request',
@@ -96,6 +97,7 @@ export const REST_MUTATION_TO_OPERATION = {
   openFileBuiltin: ['files.openExternal'],
   openAbsoluteFile: ['files.openExternal'],
   revealWorkingTree: ['files.openExternal'],
+  writeWorkingTreeFile: ['files.write'],
   saveSettings: ['settings.save'],
   installAgentCli: ['agent.installCli'],
   installAgentProxy: ['agent.installProxy'],
@@ -125,6 +127,20 @@ export const REST_MUTATION_TO_OPERATION = {
   updateSchedule: ['schedule.update'],
   scheduleAction: ['schedule.pause', 'schedule.resume', 'schedule.runNow', 'schedule.archive'],
   resolveScheduleConfirmation: ['schedule.resolveConfirmation'],
+  // Bots (0.7): every write under /api/pa (operations/bots.ts).
+  createPaBot: ['bot.create'],
+  ensurePaBotConversation: ['bot.ensureConversation'],
+  sendPaBotMessage: ['bot.sendMessage'],
+  answerPaBotAsk: ['bot.answerAsk'],
+  updatePaBot: ['bot.updateInstructions', 'bot.updateLook'],
+  pausePaBot: ['bot.pause'],
+  deletePaBot: ['bot.delete'],
+  openPaBotWork: ['bot.openWork'],
+  createPaBotConnector: ['bot.createConnector'],
+  revokePaBotConnector: ['bot.revokeConnector'],
+  savePaBotMemoryFile: ['bot.saveMemoryFile'],
+  savePaSettings: ['bot.saveSettings'],
+  cancelPaJobRequest: ['bot.cancelJob'],
 };
 
 /** Files whose `ws.send`/`fetch` use is transport-private by design (§4.1). */
@@ -138,8 +154,9 @@ const TRANSPORT_PRIVATE_DIRS = ['src/operations/'];
  * protocol/design exceptions remain, each with its reason (proposal §6;
  * wildcard directory exemptions are not acceptable):
  *
- * - WS `events:subscribe` (use-app-socket.ts, App.tsx) — event subscription,
- *   no Host side effect, carries no request_id (proposal §4.4).
+ * - WS `events:subscribe` / `events:subscribe_set` (use-app-socket.ts,
+ *   App.tsx) — event subscriptions, no Host side effect, carry no
+ *   request_id (proposal §4.4).
  * - WS `auth` (ws.ts) — authentication bootstrap; transport-private file.
  * - WS `term:input` / `term:resize` / `term:replay-request`
  *   (components/terminal-wire.ts) — raw terminal byte streaming; per-
@@ -166,8 +183,8 @@ const TRANSPORT_PRIVATE_DIRS = ['src/operations/'];
  */
 const ALLOWLIST = [
   // --- ws.send protocol exceptions (proposal §4.4): not mutations. ---
-  { rule: 'ws-send', file: 'src/controllers/use-app-socket.ts', reason: 'protocol exception (§4.4): events:subscribe after auth_ok is not a mutation and carries no request_id' },
-  { rule: 'ws-send', file: 'src/App.tsx', reason: 'protocol exception (§4.4): events:subscribe is not a mutation and carries no request_id' },
+  { rule: 'ws-send', file: 'src/controllers/use-app-socket.ts', reason: 'protocol exception (§4.4): events:subscribe / events:subscribe_set after auth_ok are not mutations and carry no request_id' },
+  { rule: 'ws-send', file: 'src/App.tsx', reason: 'protocol exception (§4.4): events:subscribe / events:subscribe_set are not mutations and carry no request_id' },
   // --- bridge-call permanent exceptions (see the doc block above). ---
   { rule: 'bridge-call', file: 'src/brand-icon.ts', reason: 'cosmetic exception (inventory §3): setDockIcon is an effect-driven mirror of theme settings; no user action awaits a result' },
   { rule: 'bridge-call', file: 'src/components/GitHubConnect.tsx', reason: 'githubAuth.cancel aborts the in-flight auth.githubLogin device flow; the operation wraps start+settle and cancellation settles the run failed (operations/auth.ts)' },

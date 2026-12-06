@@ -3,7 +3,7 @@
 
 import { test } from 'node:test';
 import { strict as assert } from 'node:assert';
-import { proxyChildEnvironment } from '../src/proxy/protocol-v2-client.js';
+import { proxyChildEnvironment, withLoopbackNoProxy } from '../src/proxy/protocol-v2-client.js';
 
 test('GIAN-TOOL-001: Proxy child environment strips all GIAN_TOOL_* values', () => {
   const env = proxyChildEnvironment({
@@ -17,6 +17,8 @@ test('GIAN-TOOL-001: Proxy child environment strips all GIAN_TOOL_* values', () 
   assert.deepEqual(env, {
     PATH: '/usr/bin',
     CLAUDE_BIN: '/test/claude',
+    NO_PROXY: '127.0.0.1,localhost,::1',
+    no_proxy: '127.0.0.1,localhost,::1',
   });
 });
 
@@ -35,4 +37,16 @@ test('Proxy child environment drops inherited Claude discovery variables', () =>
   assert.equal(env.ANTHROPIC_AUTH_TOKEN, 'agent-token');
   assert.equal(env.ANTHROPIC_API_KEY, undefined);
   assert.equal(env.ANTHROPIC_BASE_URL, undefined);
+});
+
+test('Proxy child environment never proxies loopback, keeping existing NO_PROXY entries', () => {
+  // A system or environment proxy that also answers for 127.0.0.1 cut Codex
+  // off from the Host's Gian tool endpoint (HTTP 403 from the proxy).
+  const env = proxyChildEnvironment({ PATH: '/usr/bin', HTTPS_PROXY: 'http://127.0.0.1:6152', no_proxy: 'corp.example' }, undefined);
+  assert.equal(env.NO_PROXY, 'corp.example,127.0.0.1,localhost,::1');
+  assert.equal(env.no_proxy, env.NO_PROXY);
+  assert.equal(env.HTTPS_PROXY, 'http://127.0.0.1:6152');
+  assert.equal(withLoopbackNoProxy('localhost, 10.0.0.1'), 'localhost,10.0.0.1,127.0.0.1,::1');
+  assert.equal(withLoopbackNoProxy('*'), '*');
+  assert.equal(withLoopbackNoProxy(undefined), '127.0.0.1,localhost,::1');
 });

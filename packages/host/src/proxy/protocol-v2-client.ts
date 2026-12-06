@@ -51,6 +51,20 @@ export function isProxyRequestTimeout(error: unknown): boolean {
     && (error as { requestTimeout?: boolean }).requestTimeout === true;
 }
 
+/** Loopback hosts never go through a proxy. The Host's own services live
+ *  there (the Gian tool MCP endpoint every Agent connects to), and a system
+ *  or environment proxy that also answers for 127.0.0.1 cuts Agents off from
+ *  them: Codex's MCP client follows the macOS system proxy, which refused
+ *  the loopback connection with 403, so Codex started without Gian's tools. */
+const LOOPBACK_NO_PROXY = ['127.0.0.1', 'localhost', '::1'] as const;
+
+export function withLoopbackNoProxy(value: string | undefined): string {
+  const entries = (value ?? '').split(',').map(entry => entry.trim()).filter(Boolean);
+  if (entries.includes('*')) return entries.join(',');
+  for (const host of LOOPBACK_NO_PROXY) if (!entries.includes(host)) entries.push(host);
+  return entries.join(',');
+}
+
 export function proxyChildEnvironment(
   inherited: NodeJS.ProcessEnv,
   override: Readonly<Record<string, string>> | undefined,
@@ -67,6 +81,9 @@ export function proxyChildEnvironment(
       result[key] = value;
     }
   }
+  const noProxy = withLoopbackNoProxy([result.NO_PROXY, result.no_proxy].filter(Boolean).join(','));
+  result.NO_PROXY = noProxy;
+  result.no_proxy = noProxy;
   return result;
 }
 

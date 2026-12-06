@@ -21,7 +21,7 @@ export const DEFAULT_DEVICE_NOTIFICATION_PREFS: DeviceNotificationPrefs = {
 export type BrowserNotificationPermission = NotificationPermission | 'unsupported';
 
 export function visibleSessionForNativeNotification(input: {
-  mode: 'sessions' | 'tasks' | 'spaces' | 'agents' | 'timer' | 'custom';
+  mode: import('./components/Topbar.js').Mode;
   viewState: 'main' | 'both' | 'workbench';
   activeSessionId: string | null;
   activeSubtaskId: string | null;

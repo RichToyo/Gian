@@ -10,6 +10,8 @@
  * everything else on this surface is read-only (Issue #3).
  */
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { Check, HistoryIcon, Lock, RefreshCw, Search, TriangleAlert, X } from 'lucide-react';
+import { ICON_SIZE_SMALL } from '@gian/chat-ui';
 import type { GitHistoryCommit, GitHistoryRef } from '../api.js';
 import { useT } from '../i18n/index.js';
 import {
@@ -40,28 +42,6 @@ import {
   useOperationRun,
   usePendingOperations,
 } from '../operations/use-operations.js';
-
-function Icon({ d, size = 13, stroke = 1.5 }: { d: string; size?: number; stroke?: number }) {
-  return (
-    <svg viewBox="0 0 24 24" width={size} height={size} fill="none" stroke="currentColor"
-         strokeWidth={stroke} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      <path d={d} />
-    </svg>
-  );
-}
-
-const I = {
-  refresh: 'M20 12a8 8 0 1 1-2.34-5.66 M20 4v4h-4',
-  search: 'M10.5 4.5a6 6 0 1 0 0 12 6 6 0 0 0 0-12z M19.5 19.5l-4.6-4.6',
-  branch: 'M6 3v12 M6 15a3 3 0 1 0 0 6 3 3 0 0 0 0-6z M18 9a3 3 0 1 0 0-6 3 3 0 0 0 0 6z M18 9a9 9 0 0 1-9 9',
-  tag: 'M3.5 3.5h7L20 13l-7 7L3.5 10.5z M8 8h.01',
-  author: 'M12 11a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7z M5 20a7 7 0 0 1 14 0',
-  globe: 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18z M3 12h18 M12 3c2.6 2.5 4 5.6 4 9s-1.4 6.5-4 9c-2.6-2.5-4-5.6-4-9s1.4-6.5 4-9z',
-  lock: 'M6 11V7a6 6 0 1 1 12 0v4 M5 11h14v9.5H5z',
-  warnTri: 'M12 4l9.5 16.5h-19z M12 10v4.5 M12 17.8h.01',
-  check: 'M5 12l5 5L20 7',
-  history: 'M3 3v5h5 M3.05 13A9 9 0 1 0 6 5.3L3 8 M12 7v5l4 2',
-};
 
 /* ---- graph geometry (node center y=14; lane x / widths live in
  *  history-graph.ts so the lane model and its geometry stay together) ---- */
@@ -340,7 +320,7 @@ export function HistoryInspector({
                 aria-label={t('history.sync.title')}
                 data-testid="history-sync"
                 onClick={runSync} disabled={!workingTreeId || fetchPending || workingTreeId.startsWith('remote:')}>
-          <Icon d={I.refresh} />
+          <RefreshCw aria-hidden />
           {state.moved && <span className="nudge" />}
         </button>
       </div>
@@ -353,14 +333,14 @@ export function HistoryInspector({
       )}
       {!fetchPending && fetchNote?.kind === 'ok' && (
         <div className="h-fetchbar ok" role="status">
-          <span className="ic"><Icon d={I.check} stroke={1.8} /></span>
+          <span className="ic"><Check size={ICON_SIZE_SMALL} aria-hidden /></span>
           <span className="txt">{fetchNote.message}</span>
-          <button className="x" aria-label={t('common.dismiss')} onClick={() => setFetchNote(null)}>✕</button>
+          <button className="x" aria-label={t('common.dismiss')} onClick={() => setFetchNote(null)}><X size={ICON_SIZE_SMALL} aria-hidden /></button>
         </div>
       )}
       {!fetchPending && fetchNote?.kind === 'auth' && (
         <div className="h-fetchbar err" role="alert">
-          <span className="ic"><Icon d={I.lock} stroke={1.6} /></span>
+          <span className="ic"><Lock size={ICON_SIZE_SMALL} aria-hidden /></span>
           <span className="txt">
             <b>{t('history.fetch.authFailed')}</b>
             {fetchNote.message && <span className="sub" title={fetchNote.message}>{fetchNote.message}</span>}
@@ -370,7 +350,7 @@ export function HistoryInspector({
       )}
       {!fetchPending && fetchNote?.kind === 'err' && (
         <div className="h-fetchbar err" role="alert">
-          <span className="ic"><Icon d={I.warnTri} stroke={1.7} /></span>
+          <span className="ic"><TriangleAlert size={ICON_SIZE_SMALL} aria-hidden /></span>
           <span className="txt">
             {t('history.fetch.failed')}
             {fetchNote.message && <span className="sub" title={fetchNote.message}>{fetchNote.message}</span>}
@@ -380,7 +360,7 @@ export function HistoryInspector({
       )}
       {!fetchPending && fetchNote?.kind === 'unknown' && (
         <div className="h-fetchbar warn" role="alert">
-          <span className="ic"><Icon d={I.warnTri} stroke={1.7} /></span>
+          <span className="ic"><TriangleAlert size={ICON_SIZE_SMALL} aria-hidden /></span>
           <span className="txt">
             {t('history.fetch.unknown')}
             <span className="sub">{t('history.fetch.unknownSub')}</span>
@@ -391,13 +371,13 @@ export function HistoryInspector({
 
       {workingTreeId && state.currentRef === null && state.headSha !== null && (
         <div className="h-detached" role="status">
-          <Icon d={I.warnTri} size={12} stroke={1.7} />
+          <TriangleAlert size={ICON_SIZE_SMALL} aria-hidden />
           <span>{t('history.detached')} <code>{state.headSha.slice(0, 7)}</code></span>
         </div>
       )}
 
       <div className="insp-search">
-        <Icon d={I.search} size={12} stroke={1.7} />
+        <Search size={ICON_SIZE_SMALL} aria-hidden />
         <input
           value={query}
           onChange={e => workingTreeId && setSearchDraftState({ ownerKey, value: e.target.value })}
@@ -413,7 +393,7 @@ export function HistoryInspector({
                     setSearchDraftState({ ownerKey, value: '' });
                     setHistoryQuery(workingTreeId, '', ownerSessionId);
                   }}>
-            ✕
+            <X size={ICON_SIZE_SMALL} aria-hidden />
           </button>
         )}
       </div>
@@ -506,7 +486,7 @@ export function HistoryInspector({
           <div className="insp-note">{t('history.noTree')}</div>
         ) : state.moved && (
           <div className="h-moved" role="status">
-            <Icon d={I.warnTri} size={12} stroke={1.7} />
+            <TriangleAlert size={ICON_SIZE_SMALL} aria-hidden />
             <span>
               {t('history.moved')}
               <span className="lnk" role="button" tabIndex={0}
@@ -530,21 +510,21 @@ export function HistoryInspector({
         )}
         {workingTreeId && state.status === 'error' && state.items.length > 0 && (
           <div className="h-foot-err h-refresh-err" role="alert">
-            <Icon d={I.warnTri} size={12} stroke={1.7} />
+            <TriangleAlert size={ICON_SIZE_SMALL} aria-hidden />
             <span title={state.error ?? undefined}>{t('history.loadFailed')}</span>
             <button className="btn secondary sm" onClick={runRefresh}>{t('common.retry')}</button>
           </div>
         )}
         {workingTreeId && state.status === 'ready' && state.snapshot === null && (
           <div className="h-empty">
-            <Icon d={I.history} size={26} stroke={1.4} />
+            <HistoryIcon size={24} aria-hidden />
             <span className="t">{t('history.empty.title')}</span>
             <span className="s">{t('history.empty.sub')}</span>
           </div>
         )}
         {workingTreeId && state.status !== 'idle' && state.snapshot !== null && state.items.length === 0 && state.status === 'ready' && (
           <div className="h-empty">
-            <Icon d={I.search} size={26} stroke={1.4} />
+            <Search size={24} aria-hidden />
             <span className="t">{t('history.noMatch')}{state.query ? ` “${state.query}”` : ''}</span>
             <span className="s">{t('history.noMatchSub')}</span>
             {filtersActive && (
@@ -595,7 +575,7 @@ export function HistoryInspector({
           <div className="h-foot">
             {state.loadMoreError ? (
               <div className="h-foot-err" role="alert">
-                <Icon d={I.warnTri} size={12} stroke={1.7} />
+                <TriangleAlert size={ICON_SIZE_SMALL} aria-hidden />
                 <span>{t('history.loadMoreFailed')}</span>
                 <button className="btn secondary sm" onClick={() => loadMoreHistory(workingTreeId, ownerSessionId)}>{t('common.retry')}</button>
               </div>

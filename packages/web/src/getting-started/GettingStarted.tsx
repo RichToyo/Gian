@@ -77,6 +77,17 @@ const AGENT_VENDORS: Readonly<Record<string, string>> = {
   'com.zhipu.zcode': 'Z.ai',
 };
 
+/** The saved Agent that speaks for an Integration: an enabled, ready one
+ *  first ("Claude Code (my login)" over a disabled pre-created "Claude
+ *  Code"), then any enabled one, then whichever exists. */
+function representativeAgent(agents: UserAgentStatus[], pluginId: string): UserAgentStatus | null {
+  const own = agents.filter(agent => agent.pluginId === pluginId);
+  return own.find(agent => agent.enabled !== false && agent.ready)
+    ?? own.find(agent => agent.enabled !== false)
+    ?? own[0]
+    ?? null;
+}
+
 /** Every official Integration once, in Catalog order, then saved Agents of
  *  other kinds. A new profile's pre-created Agents get no special place. */
 export function agentChoices(items: ProxyCatalogItem[], agents: UserAgentStatus[]): AgentChoice[] {
@@ -87,7 +98,7 @@ export function agentChoices(items: ProxyCatalogItem[], agents: UserAgentStatus[
     name: item.displayName,
     tagline: item.tagline,
     logo: item.logo,
-    agent: agents.find(agent => agent.pluginId === item.pluginId) ?? null,
+    agent: representativeAgent(agents, item.pluginId),
   }));
   for (const agent of agents) {
     if (choices.some(choice => choice.agent?.id === agent.id)) continue;
@@ -241,7 +252,7 @@ export function GettingStarted({
           return;
         }
         const next = await refreshAgents(true);
-        agent = next?.find(item => item.pluginId === choice.pluginId) ?? null;
+        agent = next ? representativeAgent(next, choice.pluginId) : null;
       }
       if (agent && !agent.ready) {
         await installRuntime(agent, key);

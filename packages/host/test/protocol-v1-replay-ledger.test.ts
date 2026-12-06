@@ -114,14 +114,19 @@ test('protocol v2 replay ledger is idempotent across refreshes and Host restart'
     const content = changed[2]!;
     if (content.method !== 'content.completed') assert.fail('expected content event');
     content.data.content = 'Changed answer';
-    assert.throws(
-      () => makeCoordinator().persistKimiReplay(
+    // Drift is not a protocol fault: Gian keeps its persisted record.
+    assert.deepEqual(
+      makeCoordinator().persistKimiReplay(
         'session-1',
         changed,
         '2026-08-10T01:00:00.000Z',
         'replay-native-1',
       ),
-      /changed after persistence/,
+      { turns: 0, events: 0 },
+    );
+    assert.equal(
+      (db.prepare('SELECT COUNT(*) AS count FROM events').get() as { count: number }).count,
+      8,
     );
 
     const rewritten = replayTurn(

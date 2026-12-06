@@ -1,5 +1,13 @@
 # Contributing to Gian
 
+## Repository language
+
+Keep GianDev-authored source, comments, UI labels, embedded Agent instructions,
+fixtures, documentation and file names in English. Run
+`pnpm check:public-english` on the final commit, including new files. This
+checks literal and encoded Han characters and reviewed asset digests. This
+rule does not restrict the language of user conversations or external data.
+
 ## Development workflow
 
 1. Discuss requirements and acceptance criteria, then prepare the technical plan.

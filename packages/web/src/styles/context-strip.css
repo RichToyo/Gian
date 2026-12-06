@@ -8,7 +8,7 @@
 .context-strip-shell {
   position: relative;
   width: calc(100% - 32px);
-  max-width: 820px;
+  max-width: var(--chat-col);
   align-self: center;
   min-width: 0;
   margin: 4px auto 6px;

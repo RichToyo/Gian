@@ -1,6 +1,7 @@
 import type { OperationDispatcher } from '../operations/dispatcher.js';
 import type { OperationRun } from '../operations/types.js';
 import type { ChatPanelRequest } from '../presentation/chat-panel.js';
+import { startSideChat } from '../components/SideChatDock.js';
 import {
   discardComposerDraft,
   injectComposerContextItems,
@@ -31,11 +32,8 @@ export function startTranscriptSelectionSideChat(input: {
   const sidechatId = input.sidechatId ?? mintSelectionSideChatId();
   if (!injectComposerContextItems(sidechatId, [item])) return null;
   try {
-    const run = input.dispatch('sidechat.create', {
-      parentSessionId: input.parentSessionId,
-      sidechatId,
-    });
-    input.openChatPanel({ kind: 'sidechat' });
+    const { run } = startSideChat(input.dispatch, input.parentSessionId, sidechatId);
+    input.openChatPanel({ kind: 'sidechat', id: sidechatId });
     return { run, sidechatId };
   } catch (error) {
     discardComposerDraft(sidechatId);

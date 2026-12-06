@@ -1,4 +1,9 @@
 import { useMemo, useState } from 'react';
+import {
+  ChevronRight, CircleQuestionMark, Clock, FileIcon, ListChecks, SquareTerminal, TriangleAlert,
+  type LucideIcon,
+} from 'lucide-react';
+import { displayToolText } from './tool-names.js';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import type { ApprovalDecision } from '@gian/shared';
@@ -6,20 +11,15 @@ import { useChatUiT } from './i18n.js';
 import { normalizeGfmTables } from './markdown-tables.js';
 import { LinkAnchor } from './links/LinkAnchor.js';
 import type { ApprovalItem, OnApprove } from './types.js';
+import { ICON_SIZE_SMALL } from './icons.js';
 
 /**
- * Caret used in expand toggles. SVG chevron (right-pointing) so the 90deg
- * rotation animation reads as a clean geometric flip rather than a font
- * glyph spinning in place. The class selects the positioning context:
+ * Caret used in expand toggles: a right-pointing chevron the parent's `.open`
+ * class rotates 90deg. The class selects the positioning context:
  * `.evt-caret` for legacy `.evt` heads, `.trow-caret` for P1 `.trow` rows.
- * The parent's `.open` class drives the rotation.
  */
 export function Caret({ className = 'evt-caret' }: { className?: string }) {
-  return (
-    <svg className={className} viewBox="0 0 10 10" aria-hidden="true">
-      <path d="M3.5 2l3 3-3 3" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
-    </svg>
-  );
+  return <ChevronRight className={className} size={ICON_SIZE_SMALL} aria-hidden />;
 }
 
 /* ────────────────────────────────────────────────────────────────────────────
@@ -32,52 +32,19 @@ export function Caret({ className = 'evt-caret' }: { className?: string }) {
 
 type CardIconKind = 'command' | 'file' | 'plan' | 'question' | 'choice' | 'confirmation';
 
-/** Type icons copied verbatim from the 2026-08-26 mockup (.ap2-icon svgs). */
+/** Head type icons (Lucide, 0.7.0 icon rule). */
+const CARD_ICONS: Record<CardIconKind, LucideIcon> = {
+  command: SquareTerminal,
+  file: FileIcon,
+  plan: ListChecks,
+  question: CircleQuestionMark,
+  choice: Clock,
+  confirmation: TriangleAlert,
+};
+
 function CardIcon({ kind }: { kind: CardIconKind }) {
-  switch (kind) {
-    case 'command':
-      return (
-        <svg viewBox="0 0 16 16" fill="none" aria-hidden="true">
-          <path d="M2 4.5 6 8l-4 3.5M8 12h6" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
-        </svg>
-      );
-    case 'plan':
-      return (
-        <svg viewBox="0 0 16 16" fill="none" aria-hidden="true">
-          <path d="M3 2.5h10M3 8h10M3 13.5h6" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" />
-        </svg>
-      );
-    case 'question':
-      return (
-        <svg viewBox="0 0 16 16" fill="none" aria-hidden="true">
-          <circle cx="8" cy="8" r="5.75" stroke="currentColor" strokeWidth="1.3" />
-          <path d="M6.2 6.3c.2-1 1-1.6 1.9-1.6 1 0 1.8.7 1.8 1.6 0 1.2-1.2 1.5-1.8 2.1-.2.2-.3.5-.3.9" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" />
-          <circle cx="8" cy="11.4" r=".8" fill="currentColor" />
-        </svg>
-      );
-    case 'choice':
-      return (
-        <svg viewBox="0 0 16 16" fill="none" aria-hidden="true">
-          <circle cx="8" cy="8" r="5.5" stroke="currentColor" strokeWidth="1.3" />
-          <path d="M8 5v3l2 1.5" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" />
-        </svg>
-      );
-    case 'confirmation':
-      return (
-        <svg viewBox="0 0 16 16" fill="none" aria-hidden="true">
-          <path d="M8 2 1.8 13h12.4z" stroke="currentColor" strokeWidth="1.3" strokeLinejoin="round" />
-          <path d="M8 6.5v3M8 11.5v.2" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" />
-        </svg>
-      );
-    case 'file':
-    default:
-      return (
-        <svg viewBox="0 0 16 16" fill="none" aria-hidden="true">
-          <path d="M4 1.75h5l3 3V14.25H4z" stroke="currentColor" strokeWidth="1.2" />
-          <path d="M9 1.75v3h3" stroke="currentColor" strokeWidth="1.2" />
-        </svg>
-      );
-  }
+  const Icon = CARD_ICONS[kind];
+  return <Icon size={ICON_SIZE_SMALL} aria-hidden />;
 }
 
 /** Icon for a generic permission subject: commands get the terminal glyph,
@@ -233,8 +200,8 @@ export function ApprovalCard({
         <CardHead kind={headKind} icon={headIcon} meta={<RiskMeta risk={item.risk} />} />
         {item.cmd && (
           item.hasSubject
-            ? <div className="ap2-cmd">{item.cmd}</div>
-            : <div className="ap2-prose">{item.cmd}</div>
+            ? <div className="ap2-cmd">{displayToolText(item.cmd)}</div>
+            : <div className="ap2-prose">{displayToolText(item.cmd)}</div>
         )}
         {item.reason && <div className="ap2-desc">{item.reason}</div>}
         {item.inputs && item.inputs.length > 0 && (
@@ -331,7 +298,7 @@ export function ApprovalCard({
           : (
             <div className="ap2-cmd">
               {cmdPrefix && <span className="prompt">{cmdPrefix}</span>}
-              {item.cmd}
+              {displayToolText(item.cmd)}
             </div>
           )
       )}
@@ -625,7 +592,7 @@ export function ApprovalLine({ item }: { item: ApprovalItem }) {
       subject = (
         <>
           {item.category === 'command' && <span className="prompt">$ </span>}
-          {item.cmd}
+          {displayToolText(item.cmd)}
         </>
       );
     }

@@ -17,6 +17,8 @@
  *   nearest that header while the body scrolls.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { ChevronDown, ChevronsDownUp, ChevronsUpDown, FileIcon, GitCompare, TriangleAlert } from 'lucide-react';
+import { ICON_SIZE_SMALL } from '@gian/chat-ui';
 import type { ChangedEntry } from '../api.js';
 import { useT } from '../i18n/index.js';
 import {
@@ -40,24 +42,6 @@ import {
 } from './DiffViewControls.js';
 import { DiffBody } from './Sheet.js';
 import { matchChangedFilePath } from '../presentation/turn-diff.js';
-
-function Icon({ d, size = 13, stroke = 1.5 }: { d: string; size?: number; stroke?: number }) {
-  return (
-    <svg viewBox="0 0 24 24" width={size} height={size} fill="none" stroke="currentColor"
-         strokeWidth={stroke} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      <path d={d} />
-    </svg>
-  );
-}
-
-const I = {
-  fold: 'M8.5 3.5L12 7l3.5-3.5 M8.5 20.5L12 17l3.5 3.5',
-  unfold: 'M8.5 7L12 3.5 15.5 7 M8.5 17l3.5 3.5 3.5-3.5',
-  warnTri: 'M12 4l9.5 16.5h-19z M12 10v4.5 M12 17.8h.01',
-  file: 'M6.5 3.5h6L17 8v12.5h-10.5z M12.5 3.5V8H17',
-  caret: 'M7 10l5 5 5-5',
-  diff: 'M8.5 4v13 M8.5 4l-3 3 M8.5 4l3 3 M15.5 20V7 M15.5 20l3-3 M15.5 20l-3-3',
-};
 
 /** Status badge for one changed file — letter + color double-code the kind
  *  (never color alone). ChangedEntry kinds map onto the history badge set. */
@@ -135,7 +119,7 @@ function ChangesFileDiffBlock({
   ) : state.status === 'error' ? (
     <div className="cs-file-body">
       <div className="cs-file-note err" role="alert">
-        <Icon d={I.warnTri} size={12} stroke={1.7} />
+        <TriangleAlert size={ICON_SIZE_SMALL} aria-hidden />
         <span style={{ flex: 1, minWidth: 0 }}>{t('history.file.failed')}</span>
         <button className="btn secondary sm"
                 onClick={e => { e.stopPropagation(); retryChangesDiffPatch(workingTreeId, file.path, ownerSessionId); }}>
@@ -146,7 +130,7 @@ function ChangesFileDiffBlock({
   ) : binary ? (
     <div className="cs-file-body">
       <div className="cs-file-note">
-        <Icon d={I.file} size={12} stroke={1.6} />
+        <FileIcon size={ICON_SIZE_SMALL} aria-hidden />
         <span>{t('history.file.binary')}</span>
       </div>
     </div>
@@ -154,7 +138,7 @@ function ChangesFileDiffBlock({
     <div className="cs-file-body">
       {state.truncated && (
         <div className="cs-file-note warn" role="status">
-          <Icon d={I.warnTri} size={12} stroke={1.7} />
+          <TriangleAlert size={ICON_SIZE_SMALL} aria-hidden />
           <span>{t('history.file.truncated')}</span>
         </div>
       )}
@@ -168,7 +152,7 @@ function ChangesFileDiffBlock({
            title={file.path}
            onClick={onToggle}
            onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onToggle(); } }}>
-        <span className="caret"><Icon d={I.caret} size={11} stroke={2.2} /></span>
+        <span className="caret"><ChevronDown size={ICON_SIZE_SMALL} aria-hidden /></span>
         <span className={`cs-badge ${badge.cls}`}>{badge.txt}</span>
         <span className="cs-file-path">{file.path}</span>
         <span className="stat">
@@ -263,10 +247,7 @@ export function ChangesDiffBody({
     return (
       <div className="cs-root">
         <div className="sheet-empty history-empty" data-testid="changes-diff-empty">
-          <svg className="fpe-icon" viewBox="0 0 24 24" width="34" height="34" fill="none"
-               stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round">
-            <path d={I.diff} />
-          </svg>
+          <GitCompare className="fpe-icon" size={32} aria-hidden />
           <span className="fpe-title">{t('changes.diff.noTree')}</span>
         </div>
       </div>
@@ -314,7 +295,7 @@ export function ChangesDiffBody({
                         title={allCollapsed ? t('history.expandAll') : t('history.collapseAll')}
                         aria-label={allCollapsed ? t('history.expandAll') : t('history.collapseAll')}
                         onClick={() => setAllChangesDiffCollapsed(workingTreeId, !allCollapsed, ownerSessionId)}>
-                  <Icon d={allCollapsed ? I.unfold : I.fold} size={12} stroke={1.6} />
+                  {allCollapsed ? <ChevronsUpDown aria-hidden /> : <ChevronsDownUp aria-hidden />}
                 </button>
                 <DiffViewControls split={split} wrap={wrap}
                                   onToggleSplit={toggleSplit} onToggleWrap={toggleWrap} />

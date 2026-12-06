@@ -1,4 +1,6 @@
 import type { SlashCommand, SlashCommandSource } from '@gian/shared';
+import { Slash } from 'lucide-react';
+import { ICON_SIZE_SMALL } from '@gian/chat-ui';
 import { useT } from '../../i18n/index.js';
 import { highlightMatch } from './highlight-match.js';
 
@@ -7,11 +9,7 @@ export interface SlashCommandGroup {
   items: SlashCommand[];
 }
 
-const SLASH_ROW_ICON = (
-  <svg viewBox="0 0 16 16" fill="none" aria-hidden="true">
-    <path d="M10.75 2.5 5.25 13.5" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" />
-  </svg>
-);
+const SLASH_ROW_ICON = <Slash size={ICON_SIZE_SMALL} aria-hidden />;
 
 /**
  * `/` slash-command menu content. Shares the `@` file popover's row anatomy

@@ -3,7 +3,7 @@ import type {
   GianDesktopNavigationApi,
   GianDesktopNavigationTarget,
 } from '../src/desktop-bridge.js';
-import { resolveSessionNavigation, subscribeDesktopNavigation, workbenchListMode } from '../src/desktop-navigation.js';
+import { resolveSessionNavigation, subscribeDesktopNavigation } from '../src/desktop-navigation.js';
 
 const targetA: GianDesktopNavigationTarget = {
   type: 'session',
@@ -270,21 +270,3 @@ describe('resolveSessionNavigation (in-place jump)', () => {
   });
 });
 
-describe('workbenchListMode', () => {
-  it('uses Repos from Timer, Agents, and Custom when no list was chosen', () => {
-    for (const mode of ['timer', 'agents', 'custom'] as const) {
-      expect(workbenchListMode({ mode, explicitListMode: null })).toBe('sessions');
-    }
-  });
-
-  it('keeps an explicit Tasks or Repos choice from a non-conversation page', () => {
-    expect(workbenchListMode({ mode: 'timer', explicitListMode: 'tasks' })).toBe('tasks');
-    expect(workbenchListMode({ mode: 'timer', explicitListMode: 'sessions' })).toBe('sessions');
-    expect(workbenchListMode({ mode: 'agents', explicitListMode: 'tasks' })).toBe('tasks');
-  });
-
-  it('keeps the current Tasks or Repos page ahead of an older explicit choice', () => {
-    expect(workbenchListMode({ mode: 'tasks', explicitListMode: 'sessions' })).toBe('tasks');
-    expect(workbenchListMode({ mode: 'sessions', explicitListMode: 'tasks' })).toBe('sessions');
-  });
-});

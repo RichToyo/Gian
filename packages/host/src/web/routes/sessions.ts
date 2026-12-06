@@ -13,6 +13,7 @@ import {
 } from '../../storage/attachments.js';
 import type { Db } from '../../storage/db.js';
 import { RemoteFeatureUnavailableError } from '../../remote/controller-hub.js';
+import { SessionLaterError } from '../../session/later.js';
 import { ensureEventPageRebuilt } from '../../events/lazy-rebuild.js';
 import { markAccessed } from '../../events/lifecycle.js';
 import {
@@ -130,6 +131,30 @@ export function registerSessionRoutes(app: Hono, db: Db, sessions: SessionManage
       return c.json({ ok: true });
     } catch (error) {
       return c.json({ error: errorMessage(error) }, 400);
+    }
+  });
+
+  // Later (0.7 Messages): put a Done conversation in Later, optionally with
+  // a reminder, or take it out. 409 SESSION_NOT_DONE for any other state.
+  app.post('/api/sessions/:id/later', async c => {
+    const body: { later?: unknown; remind_at?: unknown } = await c.req
+      .json<{ later?: unknown; remind_at?: unknown }>()
+      .catch(() => ({}));
+    if (typeof body.later !== 'boolean') return c.json({ error: 'later must be true or false' }, 400);
+    if (body.remind_at !== undefined && body.remind_at !== null && typeof body.remind_at !== 'string') {
+      return c.json({ error: 'remind_at must be an ISO-8601 time or null', code: 'LATER_REMIND_INVALID' }, 400);
+    }
+    try {
+      const patch = sessions.setLater(c.req.param('id'), {
+        later: body.later,
+        ...(body.remind_at !== undefined ? { remindAt: body.remind_at as string | null } : {}),
+      });
+      return c.json({ ok: true, session: patch });
+    } catch (error) {
+      if (error instanceof SessionLaterError) {
+        return c.json({ error: error.message, code: error.code }, error.status);
+      }
+      return c.json({ error: errorMessage(error) }, 500);
     }
   });
 

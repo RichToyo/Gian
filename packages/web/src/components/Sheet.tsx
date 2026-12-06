@@ -1,9 +1,34 @@
+import { canQuickLook } from '../presentation/quick-look.js';
 import { useEffect, useRef, useState } from 'react';
 import type { OpenAppPrefs } from '@gian/shared';
-import { MarkdownText } from '@gian/chat-ui';
+import {
+  CopyPlus,
+  EllipsisVertical,
+  ExternalLink,
+  Eye,
+  FileIcon,
+  GitCommitHorizontal,
+  GitCompare,
+  Globe,
+  ImageIcon,
+  LayoutGrid,
+  ListChecks,
+  OctagonX,
+  Pencil,
+  Plus,
+  RotateCw,
+  Settings,
+  SquareTerminal,
+} from 'lucide-react';
+import { ICON_SIZE_SMALL, MarkdownText } from '@gian/chat-ui';
 import { useT } from '../i18n/index.js';
 import { parseUnifiedDiff } from '../transcript/apply.js';
 import { AppIcon } from './AppIcon.js';
+import type { ContextMenuEntry } from './ContextMenu.js';
+import { languageForFile } from './file-language.js';
+
+export { languageForFile };
+import { TabStrip, closeMenuEntries } from './shell/TabStrip.js';
 import {
   SHEET_GROUP_ORDER,
   openCategoryFor,
@@ -89,77 +114,20 @@ interface Props {
   onConfigureEditors?: () => void;
 }
 
-function Icon({ d, size = 16, stroke = 1.6 }: { d: string; size?: number; stroke?: number }) {
-  return (
-    <svg viewBox="0 0 24 24" width={size} height={size} fill="none" stroke="currentColor"
-         strokeWidth={stroke} strokeLinecap="round" strokeLinejoin="round">
-      <path d={d} />
-    </svg>
-  );
-}
-
-const I = {
-  pin: 'M12 3l5 5-2 2-3 6-3-3-5 5 5-5-3-3 6-3 2-2z',
-  x: 'M5 5l14 14 M5 19L19 5',
-  eye: 'M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z M12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6z',
-  code: 'M8 17l-5-5 5-5 M16 7l5 5-5 5 M14 4l-4 16',
-  openNew: 'M14 4h6v6 M20 4l-9 9 M19 13v7H4V5h7',
-  kebab: 'M12 5.01v-.02 M12 12.01v-.02 M12 19.01v-.02',
-  gear: 'M12 8.5a3.5 3.5 0 1 0 0 7 3.5 3.5 0 0 0 0-7z M18.7 12a6 6 0 0 0-.1-1.2l1.8-1.4-1.8-3.1-2.1.8a6.2 6.2 0 0 0-2.1-1.2L14 3.5h-4l-.4 2.4a6.2 6.2 0 0 0-2.1 1.2l-2.1-.8-1.8 3.1 1.8 1.4a6 6 0 0 0 0 2.4l-1.8 1.4 1.8 3.1 2.1-.8a6.2 6.2 0 0 0 2.1 1.2l.4 2.4h4l.4-2.4a6.2 6.2 0 0 0 2.1-1.2l2.1.8 1.8-3.1-1.8-1.4c.07-.4.1-.8.1-1.2z',
-  check: 'M5 12l5 5L20 7',
-  plus: 'M12 5v14 M5 12h14',
-  diff: 'M8.5 4v13 M8.5 4l-3 3 M8.5 4l3 3 M15.5 20V7 M15.5 20l3-3 M15.5 20l-3-3',
-  commit: 'M12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6z M3 12h6 M15 12h6',
-  image: 'M4 5.5A1.5 1.5 0 0 1 5.5 4h13A1.5 1.5 0 0 1 20 5.5v13a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 4 18.5z M8.5 10.5a1.5 1.5 0 1 0 0-3 1.5 1.5 0 0 0 0 3z M20 15.5l-4.5-4.5L5 20',
-  terminal: 'M5.5 7.5l4.5 4.5-4.5 4.5 M12.5 18.5h6',
-  browser: 'M12 3.5a8.5 8.5 0 1 0 0 17 8.5 8.5 0 0 0 0-17z M3.5 12h17 M12 3.5c2.2 2.3 3.3 5.1 3.3 8.5S14.2 18.2 12 20.5 M12 3.5C9.8 5.8 8.7 8.6 8.7 12s1.1 6.2 3.3 8.5',
-  grid: 'M4 5.5A1.5 1.5 0 0 1 5.5 4h4A1.5 1.5 0 0 1 11 5.5v4A1.5 1.5 0 0 1 9.5 11h-4A1.5 1.5 0 0 1 4 9.5z M13 5.5A1.5 1.5 0 0 1 14.5 4h4A1.5 1.5 0 0 1 20 5.5v4a1.5 1.5 0 0 1-1.5 1.5h-4A1.5 1.5 0 0 1 13 9.5z M4 14.5A1.5 1.5 0 0 1 5.5 13h4a1.5 1.5 0 0 1 1.5 1.5v4a1.5 1.5 0 0 1-1.5 1.5h-4A1.5 1.5 0 0 1 4 18.5z M13 14.5a1.5 1.5 0 0 1 1.5-1.5h4a1.5 1.5 0 0 1 1.5 1.5v4a1.5 1.5 0 0 1-1.5 1.5h-4a1.5 1.5 0 0 1-1.5-1.5z',
-  // Generic document (file tabs) — color comes from the per-ext CSS class.
-  file: 'M6.5 3.5h6L17 8v12.5h-10.5z M12.5 3.5V8H17',
-};
-
-/** Tab-leading icon: a minimal SVG mark per tab/file type (phase 6 — the old
- *  colored chips with text glyphs "M"/"TS"/"{}"/"±" are gone). Colors come
- *  from the `.ext-ico.<kind>` CSS classes; the glyph itself inherits
- *  currentColor. */
-function ExtIco({ kind }: { kind: SheetTab['icoKind'] }) {
-  const d =
-    kind === 'gear' ? I.gear
-    : kind === 'plan' ? I.check
-    : kind === 'img' ? I.image
-    : kind === 'diff' ? I.diff
-    : kind === 'commit' ? I.commit
-    : kind === 'term' ? I.terminal
-    : kind === 'browser' ? I.browser
-    : kind === 'grid' ? I.grid
-    : I.file;
-  return <span className={`ext-ico ${kind}`}><Icon d={d} size={11} stroke={1.6} /></span>;
-}
-
-/** Tab label with MIDDLE truncation: the head shrinks with an ellipsis while a
- *  fixed tail (the file extension) stays visible — so a long
- *  `apr-001-approval-card.test.tsx` reads as `apr-001-app…test.tsx` instead of
- *  pushing the tab wide. CSS (`.sheet-tab .name`) caps the width.
- *  Free-form labels (browser page titles, terminal sessions) are NOT file
- *  names: pinning their last 8 chars chopped them mid-word
- *  ("Invocation · Service Design" is not split into a fake extension tail, 2026-09-15 owner
- *  report), so they get a plain end-ellipsis instead. */
-function TabName({ name }: { name: string }) {
-  const extension = /\.[A-Za-z0-9]{1,8}$/.exec(name)?.[0] ?? null;
-  if (!extension || name.length <= extension.length) {
-    return (
-      <span className="name">
-        <span className="name-head">{name}</span>
-      </span>
-    );
-  }
-  const head = name.slice(0, name.length - extension.length);
-  return (
-    <span className="name">
-      <span className="name-head">{head}</span>
-      <span className="name-tail">{extension}</span>
-    </span>
-  );
+/** Tab-leading icon: one Lucide mark per tab/file type. Colors come from the
+ *  `.ext-ico.<kind>` CSS classes; the glyph inherits currentColor. */
+export function ExtIco({ kind }: { kind: SheetTab['icoKind'] }) {
+  const Glyph =
+    kind === 'gear' ? Settings
+    : kind === 'plan' ? ListChecks
+    : kind === 'img' ? ImageIcon
+    : kind === 'diff' ? GitCompare
+    : kind === 'commit' ? GitCommitHorizontal
+    : kind === 'term' ? SquareTerminal
+    : kind === 'browser' ? Globe
+    : kind === 'grid' ? LayoutGrid
+    : FileIcon;
+  return <span className={`ext-ico ${kind}`}><Glyph size={ICON_SIZE_SMALL} aria-hidden /></span>;
 }
 
 /** Image tab body — renders the file directly from the host `/raw` endpoint
@@ -432,8 +400,21 @@ function FileActions({
     onOpenWith(tab, openTarget);
   }
 
+  const quickLookPath = canQuickLook(tab.fullPath) ? tab.fullPath : null;
+
   return (
     <span className="sheet-content-actions" ref={ref}>
+      {quickLookPath && (
+        <button
+          className="sheet-tabs-act sheet-quick-look"
+          data-testid="sheet-quick-look"
+          title={tr('sheet.quickLook')}
+          aria-label={tr('sheet.quickLook')}
+          onClick={() => { void window.gianDesktop?.quickLook?.(quickLookPath); }}
+        >
+          <Eye aria-hidden />
+        </button>
+      )}
       {/* Open split — to the LEFT of the ⋮ menu. */}
       {onOpenWith && (
         <span className="sheet-act-wrap sheet-open-split">
@@ -452,7 +433,7 @@ function FileActions({
               ? <AppIcon name={openTarget.app} size={14} />
               : openTarget.kind === 'system' && openTarget.name === 'finder'
                 ? <AppIcon name="Finder" size={14} />
-                : <Icon d={I.openNew} size={12} stroke={1.8} />}
+                : <ExternalLink size={ICON_SIZE_SMALL} aria-hidden />}
             <span className="sheet-open-label">{tr('sheet.open')}</span>
           </button>
           <button
@@ -505,7 +486,7 @@ function FileActions({
           aria-expanded={menu === 'more'}
           onClick={() => setMenu(m => (m === 'more' ? null : 'more'))}
         >
-          <Icon d={I.kebab} size={14} stroke={2.4} />
+          <EllipsisVertical aria-hidden />
         </button>
         {menu === 'more' && (
           <div className="sheet-act-menu" role="menu">
@@ -544,11 +525,10 @@ function FileActions({
   );
 }
 
-export function Sheet({ tabs, activeByGroup, activeGroup, actions, renderTab, onAddTab, terminalUnavailableReason, hidden, externalEditors, openApps, onOpenWith, onConfigureEditors }: Props) {
-  const tr = useT();
-  // Word-wrap preference for file bodies. Wrap is the historical default
-  // (`.txt { white-space: pre-wrap }`); toggling off switches to `pre` +
-  // horizontal scroll. Persisted so it sticks across tabs and reloads.
+/** Word-wrap preference for file bodies. Wrap is the historical default
+ *  (`.txt { white-space: pre-wrap }`); toggling off switches to `pre` +
+ *  horizontal scroll. Persisted so it sticks across tabs and reloads. */
+function useWordWrap(): [boolean, () => void] {
   const [wrap, setWrap] = useState<boolean>(() => {
     try { return localStorage.getItem('gian.sheet.wordwrap') !== 'off'; } catch { return true; }
   });
@@ -557,6 +537,194 @@ export function Sheet({ tabs, activeByGroup, activeGroup, actions, renderTab, on
     try { localStorage.setItem('gian.sheet.wordwrap', next ? 'on' : 'off'); } catch { /* storage disabled */ }
     return next;
   });
+  return [wrap, toggleWrap];
+}
+
+/**
+ * One document shown as a main-area tab (0.7.0 IDE shell): a file, a plan,
+ * a diff snapshot, or — through `renderTab` — a commit, the Changes view or
+ * a worktree. Files get a slim header (language · lines, Source | Preview
+ * for Markdown, the open/copy actions); the top bar shows the path.
+ */
+export function SheetDocument({
+  tab,
+  actions,
+  renderTab,
+  externalEditors,
+  openApps,
+  onOpenWith,
+  onConfigureEditors,
+}: {
+  tab: SheetTab;
+  actions: SheetActions;
+  renderTab?: (tab: SheetTab) => React.ReactNode | null;
+  externalEditors?: Array<{ id: string; name: string }>;
+  openApps?: OpenAppPrefs;
+  onOpenWith?: (tab: SheetTab, target: SheetOpenWith) => void;
+  onConfigureEditors?: () => void;
+}) {
+  const tr = useT();
+  const [wrap, toggleWrap] = useWordWrap();
+  const caps = fileCapabilities(tab);
+  if (tab.loading) {
+    return <div className="sheet-empty"><span className="spinner" aria-hidden="true" /> {tr('sheet.loading')}</div>;
+  }
+  if ((tab.kind === 'file' || tab.kind === 'text') && tab.loadError) {
+    return (
+      <div className="sheet-empty">
+        {tab.loadError}
+        {tab.retryLoad && (
+          <button className="btn sm secondary" type="button" onClick={tab.retryLoad}>
+            {tr('sheet.retry')}
+          </button>
+        )}
+      </div>
+    );
+  }
+  if (tab.kind === 'file') {
+    const preview = caps.canPreviewInApp && tab.viewMode === 'preview';
+    return (
+      <div className={`doc-view${wrap ? '' : ' nowrap'}`} data-testid="doc-file">
+        <div className="fhead">
+          <span>{languageForFile(tab.fullPath ?? tab.name)}</span>
+          {tab.lines && <span>{tr('ide.file.lines').replace('{n}', String(tab.lines.length))}</span>}
+          <span className="sp" />
+          {caps.canPreviewInApp && (
+            <span className="seg-sm" role="group" aria-label={tr('ide.file.view')}>
+              <button type="button" className={!preview ? 'on' : ''} aria-pressed={!preview}
+                      onClick={() => actions.setTabViewMode(tab.id, 'source')}>{tr('ide.file.source')}</button>
+              <button type="button" className={preview ? 'on' : ''} aria-pressed={preview}
+                      onClick={() => actions.setTabViewMode(tab.id, 'preview')}>{tr('ide.file.preview')}</button>
+            </span>
+          )}
+          <FileActions
+            tab={tab}
+            caps={caps}
+            actions={actions}
+            tr={tr}
+            wrap={wrap}
+            onToggleWrap={toggleWrap}
+            externalEditors={externalEditors}
+            openApps={openApps}
+            onOpenWith={onOpenWith}
+            onConfigureEditors={onConfigureEditors}
+          />
+        </div>
+        <div className="doc-body sheet-content">
+          {tab.rawSrc
+            ? <ImageBody src={tab.rawSrc} name={tab.name} />
+            : preview && tab.lines
+              ? <MarkdownPreview source={tab.lines.map(r => r[1]).join('\n')} />
+              : tab.lines
+                ? <FileBody lines={tab.lines} scrollLine={tab.scrollLine} />
+                : null}
+        </div>
+      </div>
+    );
+  }
+  if (tab.kind === 'plan' && tab.planBody) {
+    return <div className="doc-view"><div className="doc-body sheet-content"><PlanBody source={tab.planBody} /></div></div>;
+  }
+  if (tab.kind === 'text' && tab.text !== undefined) {
+    return (
+      <div className={`doc-view${wrap ? '' : ' nowrap'}`}>
+        <div className="doc-body sheet-content">
+          {tab.textDiff
+            ? <DiffBody diffText={tab.text} path={tab.fullPath ?? tab.name} wrap={wrap} />
+            : <TextBody text={tab.text} />}
+        </div>
+      </div>
+    );
+  }
+  return <div className="doc-view doc-slot sheet-review-slot">{renderTab?.(tab) ?? null}</div>;
+}
+
+/** A group's tabs (the right panel's Browser and Terminal): the main panes'
+ *  folder tabs, with Close / Close others / Close all and the group's own
+ *  items on right-click, drag to reorder, and "+" as a quiet icon at the
+ *  strip's right end. */
+function SheetStrip({ group, tabs, activeId, actions, onAddTab, terminalUnavailableReason }: {
+  group: SheetGroup;
+  tabs: SheetTab[];
+  activeId: string | null;
+  actions: SheetActions;
+  onAddTab?: (group: SheetGroup) => void;
+  terminalUnavailableReason?: string;
+}) {
+  const tr = useT();
+  const [renamingId, setRenamingId] = useState<string | null>(null);
+  const ids = tabs.map(tab => tab.id);
+  const menu = (id: string): ContextMenuEntry[] => {
+    const tab = tabs.find(candidate => candidate.id === id);
+    const own: ContextMenuEntry[] = [];
+    if (tab?.kind === 'browser') {
+      if (actions.reloadTab) own.push({ id: 'reload', label: tr('tabs.reload'), icon: RotateCw, onSelect: () => actions.reloadTab?.(id) });
+      if (actions.duplicateTab) own.push({ id: 'duplicate', label: tr('tabs.duplicate'), icon: CopyPlus, onSelect: () => actions.duplicateTab?.(id) });
+    }
+    if (tab?.kind === 'term') {
+      own.push({ id: 'rename', label: tr('tabs.rename'), icon: Pencil, onSelect: () => setRenamingId(id) });
+      if (actions.killTab) own.push({ id: 'kill', label: tr('tabs.killTerminal'), icon: OctagonX, onSelect: () => actions.killTab?.(id) });
+    }
+    return [
+      ...own,
+      ...(own.length > 0 ? [{ kind: 'separator' as const, id: 'sep-own' }] : []),
+      ...closeMenuEntries({ id, ids, close: actions.closeTab, t: tr }),
+    ];
+  };
+  const canAdd = !!onAddTab && (group === 'term' || group === 'browser');
+  const addTitle = group === 'term' ? terminalUnavailableReason ?? tr('sheet.newTerminal') : tr('browser.newTab');
+  return (
+    <TabStrip
+      label={tr(group === 'term' ? 'dock.terminal' : group === 'browser' ? 'dock.browser' : 'tabs.strip')}
+      testId={`sheet-strip-${group}`}
+      tabs={tabs.map(tab => ({
+        id: tab.id,
+        face: {
+          title: tab.kind === 'commit' && tab.orphaned ? `${tab.name} · ${tr('history.orphaned.tag')}` : tab.name,
+          icon: <ExtIco kind={tab.icoKind} />,
+          tooltip: tab.fullPath || (tab.preview ? `${tab.name} · ${tr('sheet.preview.singleClick')}` : tab.name),
+        },
+        preview: tab.preview,
+        testId: `sheet-tab-${tab.kind}`,
+      }))}
+      activeId={activeId}
+      onActivate={actions.activateTab}
+      onClose={actions.closeTab}
+      onPin={actions.pinTab}
+      {...(actions.reorderTab ? { onReorder: actions.reorderTab } : {})}
+      tabMenu={menu}
+      {...(canAdd ? {
+        stripMenu: () => [{
+          id: 'new',
+          label: addTitle,
+          icon: Plus,
+          disabled: group === 'term' && terminalUnavailableReason !== undefined,
+          onSelect: () => onAddTab!(group),
+        }],
+      } : {})}
+      renamingId={renamingId}
+      onRename={(id, name) => { actions.setTabName(id, name); setRenamingId(null); }}
+      onRenameCancel={() => setRenamingId(null)}
+      actions={canAdd ? (
+        <button
+          className="ib strip-act tab-add"
+          type="button"
+          data-testid={`sheet-add-${group}`}
+          disabled={group === 'term' && terminalUnavailableReason !== undefined}
+          title={addTitle}
+          aria-label={addTitle}
+          onClick={() => onAddTab!(group)}
+        >
+          <Plus aria-hidden />
+        </button>
+      ) : undefined}
+    />
+  );
+}
+
+export function Sheet({ tabs, activeByGroup, activeGroup, actions, renderTab, onAddTab, terminalUnavailableReason, hidden, externalEditors, openApps, onOpenWith, onConfigureEditors }: Props) {
+  const tr = useT();
+  const [wrap, toggleWrap] = useWordWrap();
   const byGroup = new Map<SheetGroup, SheetTab[]>();
   tabs.forEach(t => {
     const list = byGroup.get(t.group) ?? [];
@@ -613,57 +781,14 @@ export function Sheet({ tabs, activeByGroup, activeGroup, actions, renderTab, on
             style={g === activeGroup ? undefined : { display: 'none' }}
           >
             {!hideTabStrip && (
-            <div className="sheet-tabs">
-              {gTabs.map(t => (
-                <button
-                  key={t.id}
-                  className={`sheet-tab ${t.id === activeId ? 'active' : ''} ${t.preview ? 'preview' : ''}`}
-                  data-testid={`sheet-tab-${t.kind}`}
-                  title={t.fullPath || (t.preview ? `${t.name} · ${tr('sheet.preview.singleClick')}` : t.name)}
-                  onClick={() => actions.activateTab(t.id)}
-                  onDoubleClick={() => actions.pinTab(t.id)}
-                >
-                  {/* Lead slot: file icon by default; becomes a close × on
-                      hover only — no separate × column widens every tab. */}
-                  <span className="tab-lead">
-                    <ExtIco kind={t.icoKind} />
-                    <span
-                      className="tab-close"
-                      role="button"
-                      aria-label={tr('common.close')}
-                      title={tr('common.close')}
-                      onClick={e => { e.stopPropagation(); actions.closeTab(t.id); }}
-                    >
-                      <Icon d={I.x} size={10} stroke={2.2} />
-                    </span>
-                  </span>
-                  {/* Commit tabs read sha-first and END-truncate (there is no
-                      extension tail worth pinning); file tabs keep the middle
-                      truncation. ORPHANED marks a commit a fetch made
-                      unreachable (its body keeps the snapshot + banner). */}
-                  {t.kind === 'commit' ? (
-                    <>
-                      <span className="name"><span className="name-head">{t.name}</span></span>
-                      {t.orphaned && <span className="tab-flag" title={tr('history.orphaned.tab')}>{tr('history.orphaned.tag')}</span>}
-                    </>
-                  ) : (
-                    <TabName name={t.name} />
-                  )}
-                </button>
-              ))}
-              {onAddTab && (g === 'term' || g === 'browser') && (
-                <button
-                  className="tab-add"
-                  type="button"
-                  disabled={g === 'term' && terminalUnavailableReason !== undefined}
-                  title={g === 'term' ? terminalUnavailableReason ?? tr('sheet.newTerminal') : tr('browser.newTab')}
-                  onClick={() => onAddTab(g)}
-                >
-                  <Icon d={I.plus} size={12} stroke={1.8} />
-                </button>
-              )}
-              <span className="sheet-tabs-spacer" />
-            </div>
+              <SheetStrip
+                group={g}
+                tabs={gTabs}
+                activeId={activeId}
+                actions={actions}
+                onAddTab={onAddTab}
+                terminalUnavailableReason={terminalUnavailableReason}
+              />
             )}
             <div className={`sheet-content${wrap ? '' : ' nowrap'}`}>
               {slotGroup

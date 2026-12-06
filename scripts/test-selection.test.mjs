@@ -123,11 +123,10 @@ test('shared contract changes expand to dependent modules and defer System in qu
   assert.equal(plan.deferredTests.every(entry => entry.scope === 'system'), true);
 });
 
-test('step/request protocol changes select Trace Host/Web evidence and defer System in quick', () => {
+test('step/request protocol changes select Trace Host evidence and defer System in quick', () => {
   const plan = buildAffectedPlan(['packages/proxy-protocol/src/schemas.ts'], 'quick', inputs);
   const paths = new Set(plan.runnableTests.map(entry => entry.path));
   assert.equal(paths.has('packages/host/test/trace-step-request.test.ts'), true);
-  assert.equal(paths.has('packages/web/test/trace-step-request.test.tsx'), true);
   assert.equal(plan.deferredTests.some(entry => entry.scope === 'system'), true);
   assert.equal(plan.checks.some(check => check.id === 'quality:operations:strict'), true);
 });

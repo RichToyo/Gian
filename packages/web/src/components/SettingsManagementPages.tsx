@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
+import { Search, Trash2 } from 'lucide-react';
 import type { Session, Workspace } from '@gian/shared';
 import { loadArchivedSessions } from '../api.js';
 import { confirm, toast } from '../feedback.js';
@@ -8,21 +9,6 @@ import {
   waitForRunSettle,
 } from '../operations/use-operations.js';
 import { useT } from '../i18n/index.js';
-
-const ICONS = {
-  archive: 'M21 8v13H3V8 M1 3h22v5H1z M10 12h4',
-  search: 'M21 21l-4.3-4.3 M19 11a8 8 0 1 1-16 0 8 8 0 0 1 16 0z',
-  trash: 'M4 7h16 M9 7V4h6v3 M6 7l1 13h10l1-13',
-} as const;
-
-function Icon({ path, size = 16 }: { path: string; size?: number }) {
-  return (
-    <svg viewBox="0 0 24 24" width={size} height={size} fill="none" stroke="currentColor"
-         strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
-      <path d={path} />
-    </svg>
-  );
-}
 
 function PageHeading({ title, action }: { title: string; action?: React.ReactNode }) {
   return (
@@ -40,7 +26,7 @@ function SearchField({ value, onChange, placeholder }: {
 }) {
   return (
     <label className="settings-search">
-      <Icon path={ICONS.search} size={17} />
+      <Search aria-hidden />
       <input value={value} onChange={event => onChange(event.target.value)} placeholder={placeholder} />
     </label>
   );
@@ -156,7 +142,7 @@ export function SettingsArchivePage({ workspaces, active = true }: { workspaces:
                   <div className="management-row-actions">
                     <button className="iconbtn management-trash" title={t('common.delete')} aria-label={t('common.delete')}
                             disabled={busyIds.has(session.id)} onClick={() => void run(session, 'delete')}>
-                      <Icon path={ICONS.trash} />
+                      <Trash2 aria-hidden />
                     </button>
                     <button className="btn sm secondary management-primary-action" disabled={busyIds.has(session.id)}
                             onClick={() => void run(session, 'restore')}>

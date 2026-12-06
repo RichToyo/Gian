@@ -68,42 +68,37 @@ describe('Sheet file actions', () => {
     expect(container.querySelector('.sheet-path-file')?.textContent).toBe('foo.ts');
   });
 
-  it('the file icon slot doubles as the close button (no separate × column)', () => {
+  it('uses the main panes\' folder tab: icon, title, and a × that closes it', () => {
     const { container } = renderSheet();
-    const close = container.querySelector('.sheet-tab .tab-lead .tab-close');
-    expect(close).toBeTruthy();
-    expect(container.querySelector('.sheet-tab .tab-x')).toBeNull();
-    fireEvent.click(close!);
+    const tab = container.querySelector('.strip .tab.on')!;
+    expect(tab.querySelector('.tl .ext-ico')).toBeTruthy();
+    expect(tab.querySelector('.tt')?.textContent).toBe('foo.ts');
+    fireEvent.click(tab.querySelector('.tab-x')!);
     expect(actions.closeTab).toHaveBeenCalledWith('t1');
+    expect(container.querySelector('.sheet-tab, .sheet-tabs, .tab-lead')).toBeNull();
   });
 
-  it('middle-truncates a long tab name (extension kept, head ellipsizes)', () => {
+  it('keeps a long title whole (it fades when cut instead of being middle-truncated)', () => {
     const longTab: SheetTab = { ...fileTab, id: 't2', name: 'apr-001-approval-card.test.tsx' };
     const { container } = render(
       <Sheet tabs={[longTab]} activeByGroup={{ files: 't2' }} activeGroup="files" actions={actions} />,
     );
-    const head = container.querySelector('.sheet-tab .name-head')?.textContent ?? '';
-    const tail = container.querySelector('.sheet-tab .name-tail')?.textContent ?? '';
-    expect(head + tail).toBe('apr-001-approval-card.test.tsx');
-    expect(tail).toBe('.tsx');
+    expect(container.querySelector('.tab .tt')?.textContent).toBe('apr-001-approval-card.test.tsx');
   });
 
-  it('does not split a browser page title into head + fake extension tail', () => {
-    // 2026-09-15 owner report: free-form titles were middle-chopped
-    // ("Invocation · Service Design" must not grow a fake extension tail) because the
-    // last 8 chars were always pinned as an "extension".
+  it('shows a browser page title as is', () => {
     const browserTab: SheetTab = {
       ...fileTab,
       id: 't3',
+      group: 'browser',
       kind: 'browser',
+      icoKind: 'browser',
       name: 'Invocation · Service Design',
     };
     const { container } = render(
       <Sheet tabs={[browserTab]} activeByGroup={{ browser: 't3' }} activeGroup="browser" actions={actions} />,
     );
-    expect(container.querySelector('.sheet-tab .name-tail')).toBeNull();
-    expect(container.querySelector('.sheet-tab .name-head')?.textContent)
-      .toBe('Invocation · Service Design');
+    expect(container.querySelector('.tab .tt')?.textContent).toBe('Invocation · Service Design');
   });
 
   it('preview tab has no pin element — italic name is the only indicator', () => {
@@ -112,7 +107,7 @@ describe('Sheet file actions', () => {
       <Sheet tabs={[previewTab]} activeByGroup={{ files: 't3' }} activeGroup="files" actions={actions} />,
     );
     expect(container.querySelector('.tab-pin-inline')).toBeNull();
-    expect(container.querySelector('.sheet-tab.preview')).toBeTruthy();
+    expect(container.querySelector('.tab.preview')).toBeTruthy();
   });
 
   it('"Open with…" menu lists Finder/Terminal + configured apps (no default/browser); routes correctly', () => {

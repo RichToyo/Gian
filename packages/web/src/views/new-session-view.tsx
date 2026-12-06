@@ -1,5 +1,7 @@
 import { useCallback, useContext, useEffect, useRef, useState } from 'react';
 import type { ComponentProps, ReactNode } from 'react';
+import { ArrowUp, Crop, Folder, MessageSquare, Paperclip, Plus, Search } from 'lucide-react';
+import { ICON_SIZE_SMALL } from '@gian/chat-ui';
 import { RemoteEnvironmentControl } from '../components/RemoteEnvironmentControl.js';
 import { remoteRequest, remotePickerAgents, remotePickerWorkspaces, type RemoteEnvironmentCatalog } from '../remote-environments.js';
 import { createPortal } from 'react-dom';
@@ -406,19 +408,6 @@ function takeLegacyNewSessionDraft(): NewSessionDraft | null {
     try { localStorage.removeItem(LEGACY_DRAFT_KEY); } catch { /* best-effort */ }
   }
   return draft;
-}
-
-function FolderIcon() {
-  return (
-    <svg viewBox="0 0 24 24" width={13} height={13} fill="none" stroke="currentColor"
-         strokeWidth={1.6} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
-    </svg>
-  );
-}
-
-function ControlSeparator() {
-  return <span className="cmp-control-sep" aria-hidden="true">|</span>;
 }
 
 function NewSessionHeader({ onCancel, creating }: { onCancel(): void; creating: boolean }) {
@@ -1057,8 +1046,6 @@ function SessionCreateForm({
   const showEffortChip = Boolean(cliExecutor || (catalogReady && turnEffort));
   const showApprovalChip = Boolean(cliExecutor || (catalogReady && catalogApproval));
   const showNativeStatic = Boolean(executor && usesNativeExecutorConfig(executor) && !catalogReady);
-  const modelControlVisible = showModelChip || showNativeStatic;
-  const effortControlVisible = showEffortChip || showNativeStatic;
   const catalogViewValues: Record<string, ConfigValue> = { ...catalogValues };
   if (catalogModel && displayModel && catalogViewValues[catalogModel.id] === undefined) {
     catalogViewValues[catalogModel.id] = displayModel;
@@ -1652,7 +1639,7 @@ function SessionCreateForm({
             title={t('coding.new.workspace.title')}
             onClick={() => wsDrop.setOpen(open => !open)}
             >
-              <FolderIcon />
+              <Folder size={ICON_SIZE_SMALL} aria-hidden />
               <span className="name">
                 {selectedWorkspace ? selectedWorkspace.name : t('coding.new.workspace.choose')}
               </span>
@@ -1679,6 +1666,7 @@ function SessionCreateForm({
           <AutoTranslationChip
             on={autoTranslate}
             title={t('translation.auto')}
+            label={t('translation.autoShort')}
             testId="ns-auto-translation"
             disabled={creating || createUnknown || checkingTranslation}
             onClick={() => { void toggleAutoTranslate(); }}
@@ -1727,11 +1715,7 @@ function SessionCreateForm({
             style={{ left: wsDrop.pos.left, bottom: wsDrop.pos.bottom }}
           >
             <div className="ns-ws-search">
-              <svg viewBox="0 0 24 24" width={12} height={12} fill="none" stroke="currentColor"
-                   strokeWidth={1.8} strokeLinecap="round" aria-hidden="true">
-                <circle cx="11" cy="11" r="7" />
-                <path d="M21 21l-4.3-4.3" />
-              </svg>
+              <Search size={ICON_SIZE_SMALL} aria-hidden />
               <input
                 className="ns-ws-search-input"
                 data-testid="ns-workspace-search"
@@ -1906,7 +1890,6 @@ function SessionCreateForm({
                 testId="ns-catalog-options"
               />
             )}
-            {turnExtras.length > 0 && modelControlVisible && <ControlSeparator />}
             {showModelChip && executor && (
               <>
                 <button
@@ -1970,8 +1953,6 @@ function SessionCreateForm({
               </span>
             )}
 
-            {modelControlVisible && effortControlVisible && <ControlSeparator />}
-
             {showEffortChip && executor && (
               <>
                 <button
@@ -2027,8 +2008,6 @@ function SessionCreateForm({
                 </span>
               </span>
             )}
-
-            {showFastChip && (modelControlVisible || effortControlVisible) && <ControlSeparator />}
 
             {showFastChip && (
               <button
@@ -2131,9 +2110,7 @@ function SessionCreateForm({
                 aria-label={t('composer.context.add')}
               >
                 {resourcePicking ? <span className="spinner" aria-hidden="true" /> : (
-                  <svg viewBox="0 0 16 16" fill="none" aria-hidden="true">
-                    <path d="M8 3v10M3 8h10" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
-                  </svg>
+                  <Plus aria-hidden />
                 )}
               </button>
               {addDrop.open && addDrop.pos && createPortal(
@@ -2155,9 +2132,7 @@ function SessionCreateForm({
                       }}
                     >
                       <span className="composer-add-icon" aria-hidden="true">
-                        <svg viewBox="0 0 16 16" fill="none">
-                          <path d="M5.25 8.75 9.8 4.2a2 2 0 0 1 2.8 2.8l-5.35 5.35a3 3 0 0 1-4.25-4.25l5-5" stroke="currentColor" strokeWidth="1.25" strokeLinecap="round" strokeLinejoin="round" />
-                        </svg>
+                        <Paperclip size={ICON_SIZE_SMALL} />
                       </span>
                       <span className="mp-row-body">
                         <span className="mp-row-title">
@@ -2177,9 +2152,7 @@ function SessionCreateForm({
                       onClick={openSessionReferencePicker}
                     >
                       <span className="composer-add-icon" aria-hidden="true">
-                        <svg viewBox="0 0 16 16" fill="none">
-                          <path d="M2.25 3.25h11.5v8H8.75l-3.5 3v-3h-3z" stroke="currentColor" strokeWidth="1.25" strokeLinejoin="round" />
-                        </svg>
+                        <MessageSquare size={ICON_SIZE_SMALL} />
                       </span>
                       <span className="mp-row-body">
                         <span className="mp-row-title">{t('composer.context.referenceSession')}</span>
@@ -2192,9 +2165,7 @@ function SessionCreateForm({
                         onClick={() => { void startNewSessionScreenshot(); }}
                       >
                         <span className="composer-add-icon" aria-hidden="true">
-                          <svg viewBox="0 0 16 16" fill="none">
-                            <path d="M5 1.75v8.75a1.5 1.5 0 0 0 1.5 1.5h8.75M1.75 5h8.75a1.5 1.5 0 0 1 1.5 1.5v8.75" stroke="currentColor" strokeWidth="1.25" strokeLinecap="round" />
-                          </svg>
+                          <Crop size={ICON_SIZE_SMALL} />
                         </span>
                         <span className="mp-row-body">
                           <span className="mp-row-title">{t('screenshot.capture')}</span>
@@ -2226,9 +2197,7 @@ function SessionCreateForm({
               {creating || preparingAttachments ? (
                 <span className="spinner" aria-hidden="true" />
               ) : (
-                <svg viewBox="0 0 14 14" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                  <path d="M2.5 7l9-4.5-3 9-2-3.5-4-1.5z" fill="currentColor" stroke="currentColor" />
-                </svg>
+                <ArrowUp aria-hidden />
               )}
             </button>
           </div>

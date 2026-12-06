@@ -7,6 +7,45 @@ not listed.
 Releases through 0.5.5 were unsigned macOS Apple Silicon beta builds. Version
 0.6.0 establishes the Developer ID signed and Apple-notarized stable channel.
 
+## [0.7.0] - 2026-12-06
+
+### Added
+
+- Bots (preview; turn them off in Settings › Agents under Assistants): a personal assistant with one ongoing conversation that you message like a chat app. A bot decides which Agent should do the work, starts Worker conversations for it, answers its Workers' approvals itself, follows up later with its own Automations and wakes on connector events such as GitHub CI. Worker conversations stay open to you.
+- A bot's Activity, organised by task: the status pill in a bot's title bar shows what is working, what needs you and what it is watching; open it for each task's plan, the Workers on each step, what came back (files changed, test and build checks, pull request links) and the outcome. Pin it beside the conversation as a tab.
+- Bot memory: each bot keeps its own memory files and a daily journal, reviews them every night and can search its own history. Open them from the bot's Memory tab.
+- Choose an icon and a colour for each bot.
+- An IDE-style workbench: an activity bar (Messages, Automations, Connectors, Files, Changes, History; Settings at the bottom), two side-by-side panes with tabs (drag to reorder, Open in split, ⌘\), a right panel with Browser and Terminal, and a top bar with the focused tab's path and search (⌘K).
+- Files and an editor: open a project's files in a tab and edit them with a full code editor (Monaco); Markdown, HTML and SVG open as a preview with a Source switch; ⌘S saves, and closing an unsaved file asks first.
+- Side chats open as ordinary tabs in the other pane, titled "Side chat · from <conversation>".
+- Pin a chat's Summary beside the chat, and open documents Gian cannot show with Quick Look.
+- Automations and Connectors pages; MCP servers move to a Settings page.
+- Later: set a finished conversation aside like in Slack and clear it with ✓ when you are done with it, optionally with a reminder (in 1 hour, this evening, tomorrow or a time you pick) that brings it back as unread with a notification.
+
+### Changed
+
+- Conversations read like Remote Web: larger text in a narrower column, thinking as one quiet line ("Thought for 12s") and tool work folded into one line per turn. The Trace timeline and the Chat/Trace switch are gone.
+- Messages works like a chat app: All, Unread, Later and Needs you. All keeps Pinned, Bots, Repos and Tasks sections, each ordered by latest activity, with each bot, repo and Task as one row and its conversations folded under it; Unread, Later and Needs you are single lists. Allow/Deny sit right on a row that needs you, the Messages icon counts what needs you and what is unread, and the Inbox panel is gone.
+- A conversation shows only Running, Needs you, Failed or Done (Done until you read it); there is no Idle. Only a finished conversation can be marked unread or set aside for Later.
+- The status pill and Summary sit at the top right of every chat.
+- The composer row shows the Agent, effort, speed and a context-use ring on the left and Translate, mode, attachments and Send on the right.
+- Changes and History have their own activity-bar icons next to Files (⌘1, ⌘2, ⌘3) instead of a switch inside Files, and the repo picked in one of them is shown in all three.
+- Repo actions (new, edit, reveal in Finder, remove) are in the Files view's ⋯ menu.
+- One icon set throughout, and message actions (copy, fork, translate) in the right-click menu instead of on hover.
+- A conversation's Automations wait for the current turn instead of starting a copy of the conversation.
+
+### Fixed
+
+- Gian always quits: closing it no longer hangs on the Host or leaves terminals and Agent processes running, and Hosts left running by an earlier version are cleaned up at the next launch.
+- A conversation can always be continued after an Agent Integration update or an Agent error, instead of failing with "session is not attached" or staying stuck in running. Archived conversations offer Continue conversation.
+- Agents' connections to Gian on this Mac never go through a system proxy, so Gian's tools work for Codex behind a proxy.
+- Kimi approval cards show the whole command.
+- A completed or archived conversation's message box no longer says a turn is running.
+
+### Known Limitations
+
+- Bots are a preview. Antigravity Workers do not get Gian's tools yet. Plans in a bot's Activity appear only when the bot's Agent keeps a plan.
+
 ## [0.6.18] - 2026-12-04
 
 ### Fixed

@@ -21,6 +21,8 @@ export interface SearchPaletteContext {
   browserAvailable: boolean;
   /** The active session runs on another Gian: no Side Chat or terminal. */
   activeSessionMirrored?: boolean;
+  /** The active session is Done, so "Later" can add it or take it out. */
+  activeSessionCanToggleLater?: boolean;
 }
 
 export interface SettingSearchEntry {
@@ -39,7 +41,6 @@ export interface SettingSearchEntry {
 
 const SECTION_ENTRIES: readonly SettingSearchEntry[] = [
   { id: 'appearance', navKey: 'appearance', titleKey: 'settings.section.appearance', aliases: [] },
-  { id: 'layout', navKey: 'layout', titleKey: 'settings.section.layout', aliases: [] },
   { id: 'keymap', navKey: 'keymap', titleKey: 'settings.section.keymap', aliases: ['shortcuts', 'hotkey'] },
   { id: 'chat', navKey: 'chat', titleKey: 'settings.section.chat', aliases: [] },
   { id: 'translation', navKey: 'translation', titleKey: 'translation.title', aliases: ['translate'] },
@@ -110,7 +111,7 @@ const COMMAND_AVAILABILITY: Partial<Record<KeymapCommand, (context: SearchPalett
   'session.previous': needsSession,
   'session.next': needsSession,
   'session.rename': needsSession,
-  'session.later': needsSession,
+  'session.later': context => context.hasActiveSession && context.activeSessionCanToggleLater === true,
   'session.archive': needsSession,
 };
 
@@ -122,7 +123,7 @@ const COMMAND_ALIASES: Partial<Record<KeymapCommand, string[]>> = {
   'layout.togglePanel2': ['panel', 'workbench'],
   'layout.togglePanel3': ['inspector'],
   'tool.files': ['files'],
-  'tool.diffs': ['changes', 'diff'],
+  'tool.diffs': ['diffs', 'diff', 'source control'],
   'tool.history': ['git history', 'commits'],
   'tool.sideChat': ['side chat'],
   'tool.browser': ['web'],
@@ -133,7 +134,7 @@ const COMMAND_ALIASES: Partial<Record<KeymapCommand, string[]>> = {
   'navigation.back': ['back'],
   'navigation.forward': ['forward'],
   'session.rename': ['rename'],
-  'session.later': ['later', 'unread'],
+  'session.later': ['later', 'remind', 'set aside'],
   'session.archive': ['archive'],
 };
 

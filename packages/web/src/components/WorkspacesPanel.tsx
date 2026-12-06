@@ -1,27 +1,12 @@
 import { useEffect, useState } from 'react';
+import { ArrowDown, ArrowUp, Plus } from 'lucide-react';
+import { ICON_SIZE_SMALL } from '@gian/chat-ui';
 import type { Session, SystemConfig, Workspace } from '@gian/shared';
 import { loadSessions } from '../api.js';
 import { useT } from '../i18n/index.js';
 import { useOperationDispatch } from '../operations/use-operations.js';
 import type { GianWs } from '../ws.js';
 import { SpaceDetail, ClaudeMdInspector } from '../views/SpacesView.js';
-
-// Icon paths copied verbatim from design/gian-design-v2/js/data.jsx (`I`), so
-// the Inspector list matches the prototype's WorkspacesInspector exactly.
-const I = {
-  plus: 'M12 5v14 M5 12h14',
-  arrowUp: 'M12 19V5 M5 12l7-7 7 7',
-  arrowDown: 'M12 5v14 M19 12l-7 7-7-7',
-};
-
-function Icon({ d, size = 14, stroke = 1.6 }: { d: string; size?: number; stroke?: number }) {
-  return (
-    <svg viewBox="0 0 24 24" width={size} height={size} fill="none" stroke="currentColor"
-         strokeWidth={stroke} strokeLinecap="round" strokeLinejoin="round">
-      <path d={d} />
-    </svg>
-  );
-}
 
 // ─── Workspaces Inspector (right rail, zone 4) ───────────────────────────────
 // Mirrors design/gian-design-v2/js/views.jsx → WorkspacesInspector: a flat list
@@ -82,7 +67,7 @@ export function WorkspacesInspector({
           aria-label={t('spaces.new')}
           onClick={onNewWorkspace}
         >
-          <Icon d={I.plus} />
+          <Plus aria-hidden />
         </button>
       </div>
       <div className="insp-scroll">
@@ -110,7 +95,7 @@ export function WorkspacesInspector({
                     disabled={idx === 0}
                     onClick={() => void move(idx, -1)}
                   >
-                    <Icon d={I.arrowUp} size={14} />
+                    <ArrowUp size={ICON_SIZE_SMALL} aria-hidden />
                   </button>
                   <button
                     className="ws-act"
@@ -119,7 +104,7 @@ export function WorkspacesInspector({
                     disabled={idx === rows.length - 1}
                     onClick={() => void move(idx, 1)}
                   >
-                    <Icon d={I.arrowDown} size={14} />
+                    <ArrowDown size={ICON_SIZE_SMALL} aria-hidden />
                   </button>
                 </span>
               </div>

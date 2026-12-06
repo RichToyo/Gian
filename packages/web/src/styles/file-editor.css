@@ -1,0 +1,22 @@
+/* A working-tree file as a tab: the slim header, then Monaco or the
+   Preview filling the rest. */
+.file-editor { display: flex; flex-direction: column; min-height: 0; height: 100%; }
+.file-editor .file-body { flex: 1; min-height: 0; display: flex; flex-direction: column; padding: 0; overflow: hidden; }
+.file-editor .file-source { flex: 1; min-height: 0; display: flex; }
+.file-editor .file-source[hidden] { display: none; }
+.file-editor .code-editor { flex: 1; min-height: 0; width: 100%; }
+.file-editor .code-editor-failed { padding: 16px; color: var(--danger); font-size: 12px; }
+.file-editor .file-preview { flex: 1; min-height: 0; overflow: auto; }
+.file-editor .md-preview.file-preview { padding: 18px 24px 32px; }
+.file-editor .file-html { border: 0; width: 100%; background: #fff; }
+.file-editor .file-svg, .file-editor .file-image { display: flex; align-items: center; justify-content: center; padding: 24px; overflow: auto; }
+.file-editor .file-svg img, .file-editor .file-image img { max-width: 100%; max-height: 100%; }
+.file-editor .file-state { color: var(--text-3); font-size: 11.5px; }
+.file-editor .file-banner {
+  display: flex; align-items: center; gap: 8px;
+  margin: 6px 12px 0; padding: 6px 10px; border-radius: 7px;
+  font-size: 12px;
+}
+.file-editor .file-banner > span { flex: 1; }
+.file-editor .file-banner.warn { background: var(--warn-soft); color: var(--warn-text, var(--warn)); }
+.file-editor .file-banner.danger { background: var(--danger-soft); color: var(--danger); }

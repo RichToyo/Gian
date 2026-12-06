@@ -1,0 +1,59 @@
+.pac {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-bottom: 18px;
+  padding-bottom: 14px;
+  border-bottom: 1px solid var(--hairline);
+}
+.pac-head h2 {
+  margin: 0;
+  font: 600 var(--fz-13)/1.3 var(--font-sans);
+  color: var(--text);
+}
+.pac-head p {
+  margin: 2px 0 0;
+  font-size: var(--fz-11);
+  color: var(--text-3);
+}
+.pac-job {
+  padding: 10px 12px;
+  border-radius: var(--r-2);
+  background: var(--surface-2);
+}
+.pac-job-title {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 0 0 6px;
+  font: 600 var(--fz-12)/1.3 var(--font-sans);
+  color: var(--text);
+}
+.pac-closed { font-weight: 500; color: var(--text-3); font-size: var(--fz-10); }
+.pac-binding {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 28px;
+  font-size: var(--fz-12);
+}
+.pac-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); }
+.pac-mode { font-size: var(--fz-10); color: var(--text-3); }
+.pac-empty { margin: 0; font-size: var(--fz-11); color: var(--text-3); }
+.pac-form { display: flex; align-items: center; gap: 8px; margin-top: 8px; }
+.pac-form .input { flex: 1; min-width: 0; }
+.pac-wake { display: inline-flex; align-items: center; gap: 4px; font-size: var(--fz-11); color: var(--text-2); white-space: nowrap; }
+.pac-issued {
+  margin-top: 8px;
+  padding: 8px 10px;
+  border-radius: var(--r-2);
+  background: var(--accent-soft);
+  font-size: var(--fz-11);
+  color: var(--text);
+}
+.pac-issued p { margin: 0 0 4px; }
+.pac-endpoint { display: block; font-family: var(--font-mono); font-size: var(--fz-10); color: var(--text-2); }
+.pac-issued-actions { display: flex; gap: 6px; margin-top: 6px; }
+.pac-error { margin: 4px 0 0; font-size: var(--fz-11); color: var(--danger, #d33); }
+.pac-mcp-head { margin-bottom: 10px; }

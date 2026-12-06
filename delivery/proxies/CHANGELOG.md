@@ -1,5 +1,18 @@
 # Gian Proxies Changelog
 
+## Antigravity Proxy 0.1.4 candidate - 2026-12-05
+
+Checked against real agy 1.5.24 with a signed-in account, driven over gian.proxy/2.3 like the Host (30 checks: attachments, approval and diff, steering, fork, Side Chat including resume after a restart, close and reopen with history, quota).
+
+- Attachments: local files go to agy as ACP `resource_link` blocks, and local images inline when agy advertises image prompts (agy 1.5.24 does), up to 20 MB each; steering takes the same input. Skills and other items are refused, never dropped.
+- `event.diff`: an edit agy completes is reported as `diff.updated`; proposed, denied or failed edits are not.
+- History: a native agy conversation opened with history is loaded and served as `session.replay` pages (newest whole turns that fit), kept apart from the bounded live update buffer that made loading fail before.
+- Fork and Side Chat with agy's ACP `session/fork` (agy 1.5.23+): a fork copies the whole conversation from its latest finished turn, with its history; fork at an earlier turn is refused because ACP forks have no turn boundary. Side Chats are agy forks whose native id is sealed in the opaque resumeRef, so they resume after a Proxy restart.
+- Closing a session sends agy's `session/close` (bounded, best effort), so agy stops that session's subagents and background work.
+- Quota: labels read "Gemini Models · Weekly Limit" (no doubled "remaining", Gemini and Claude/GPT limits apart), and the Unix-epoch reset agy reports for unused limits is "no reset" instead of a past reset that marked the account stale.
+- Upgrade the managed Runtime from agy 1.5.22 to the official Antigravity CLI 1.5.24, the current version in Google's release manifest (archive SHA-512 `5cb17fd5…`, 88075822 bytes), repacked byte-for-byte as `agy` (asset `e93b2434…`, 88038849 bytes; two builds identical).
+- Exact-artifact hosted qualification and publication remain required.
+
 ## Runtime CLI refresh batch - 2026-12-02
 
 - **Claude Proxy 0.4.4 candidate**: Upgrade managed Claude Code Runtime from `2.1.330` to `2.1.334` (`99400f51…`, 401383040 bytes).
@@ -7,7 +20,7 @@
 - **Grok Proxy 0.4.1 candidate**: Upgrade managed Grok Runtime from `1.0.92` to `1.0.98` (`24f2280a…`, 192034928 bytes).
 - **Kimi Proxy 0.5.3 candidate**: Upgrade managed Kimi Code Runtime from `2.7.2` to `2.8.1` (`39582deb…`, 61367668 bytes) and allow `2.8.1` in `SUPPORTED_KIMI_VERSIONS`.
 - **Antigravity Proxy 0.1.3 candidate**: Upgrade managed `agy` Runtime from `1.5.20` to `1.5.22` (source `41c133a8…`, 87102702 bytes; deterministic repacked asset `f7975f29…`, 87058065 bytes).
-- **ZCode Proxy 0.5.1 candidate**: Advance pinned ZCode Git source from `v3.18.2` (`cliVersion` `0.17.1`) to `v4.0.0` (commit `a4b44451…`, `cliVersion` `0.18.0`, `protocolEntrypointSha256` `5211c04d…`).
+- **ZCode Proxy 0.5.1 candidate (deferred)**: Advancing the pinned ZCode Git source from `v3.18.2` (`cliVersion` `0.17.1`) to `v4.0.0` (commit `a4b44451…`, `cliVersion` `0.18.0`) was left out of Catalog 78 and is reverted in the source tree: ZCode Proxy stays 0.5.0 on ZCode 0.17.1, the version GianDev packages pin.
 - DeepSeek Harness Proxy unchanged: `@deepseek-ai/dsh` `0.2.2-rc.5` remains the latest `latest`/`next` release.
 - Exact-artifact hosted qualification and publication remain required.
 

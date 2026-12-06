@@ -15,6 +15,8 @@ export async function deleteTaskCascade(
   sessions: SessionManager,
   taskId: string,
 ): Promise<void> {
+  // Refuse before any session is deleted.
+  tasks.assertNotBotTask(taskId);
   for (const id of sessions.listSessionIdsForTask(taskId)) {
     try {
       await sessions.deleteSession(id);

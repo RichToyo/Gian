@@ -1,3 +1,5 @@
+import { invalidateAllBots, invalidateBot } from '../bots/bots-store.js';
+import { applyEventsSubscribed, resubscribeFollowedSessions } from './event-subscriptions.js';
 import { useEffect, useRef, type Dispatch, type MutableRefObject, type SetStateAction } from 'react';
 import type {
   AttentionMessage,
@@ -461,11 +463,15 @@ export function useAppSocket(input: UseAppSocketInput): void {
             type: 'events:subscribe',
             session_id: current.activeSessionIdRef.current,
           });
+          // The other pane's conversations: the set is per connection.
+          resubscribeFollowedSessions(frame => input.ws.send(frame));
           // App start AND every reconnect: re-pull pending schedule create
           // confirmations so the cards survive any socket drop (contract L).
           void hydrateScheduleConfirmations();
           return;
         case 'state_sync':
+          // A (re)connect: bot hints sent while away were missed.
+          invalidateAllBots();
           current.setWorkspaces(message.workspaces);
           // Message handling can continue in the same task before React runs
           // an effect. Keep lifecycle guards on the authoritative sync state,
@@ -882,6 +888,14 @@ export function useAppSocket(input: UseAppSocketInput): void {
           // Full connectivity snapshot (dedup'd Host-side) — the remote
           // session badges flip globe-code ↔ globe-x from it.
           applyRemoteEnvironmentsSnapshot(message.environments);
+          return;
+        case 'events:subscribed':
+          applyEventsSubscribed(message);
+          return;
+        case 'pa:changed':
+          // A bot's conversation state, events, Workers, work items,
+          // questions or follow-ups changed: its views re-read it.
+          invalidateBot(message.bot_id);
           return;
         case 'translation:updated':
           // Host-canonical translation change (switch, automatic progress,

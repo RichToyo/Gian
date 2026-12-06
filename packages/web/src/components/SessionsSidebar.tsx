@@ -1,29 +1,52 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { createPortal } from 'react-dom';
-import type { ProductExecutor, Session, Workspace } from '@gian/shared';
+import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { ICON_SIZE_SMALL } from '@gian/chat-ui';
+import {
+  AlarmClock,
+  Bot as BotIcon,
+  Check,
+  ChevronDown,
+  Compass,
+  Ellipsis,
+  Folder,
+  FolderOpen,
+  FolderPlus,
+  GlobeCode,
+  GlobeX,
+  ListPlus,
+  Pin,
+  SquarePen,
+  Timer,
+} from 'lucide-react';
+import type { ProductExecutor, Session, Task, Workspace } from '@gian/shared';
 import { useT } from '../i18n/index.js';
-import { confirm } from '../feedback.js';
 import { AgentLogo } from './AgentLogo.js';
 import type { Mode } from './Topbar.js';
-import {
-  GROUP_INITIAL_SHOWN,
-  GROUP_SHOW_MORE_STEP,
-  SidebarListSwitch,
-  SidebarNavRows,
-  SidebarSection,
-  type SidebarListMode,
-} from './SidebarChrome.js';
+import { GROUP_INITIAL_SHOWN, GROUP_SHOW_MORE_STEP, SidebarSection } from './SidebarChrome.js';
 import {
   useOperationDispatchOptional,
   useSessionOperationPending,
-  useSessionOrderOverlay,
 } from '../operations/use-operations.js';
-import { sessionNeedsAttention, buildRailSections, orderByIds, delegatedCallerIds } from '../session-routing.js';
-import { moveById, useDragReorder } from '../dnd-reorder.js';
-import type { DropPlace, RowDragProps } from '../dnd-reorder.js';
-import { relTime, statusGlyphShown, StatusIcon } from '../views/session-list-status.js';
+import { delegatedCallerIds } from '../session-routing.js';
+import { setAssignDrag, useAssignDrag } from '../presentation/assign-drag.js';
+import type { RowDragProps } from '../dnd-reorder.js';
+import { relTime } from '../views/session-list-status.js';
+import { usePendingApprovalFor, type PendingApprovalRecord } from '../controllers/pending-approvals.js';
+import type { ApprovalDecision } from '@gian/shared';
 import { useScheduledSessionIds } from '../controllers/use-schedules.js';
+import { NewAssistantDialog } from '../assistants/AssistantDialogs.js';
+import { BotAvatar } from './AssistantAvatar.js';
+import { ensureBotConversation, type BotView } from '../bots/bots-client.js';
+import { putBot, refreshBots, useBotAgentName, useBotDetail, useBotHistory, useBots, useBotsAvailable } from '../bots/bots-store.js';
+import { awaitingReplyIds, botAsJob } from './ChatStatus.js';
 import { useRemoteEnvironmentConnected } from '../controllers/use-remote-environments.js';
+import '../styles/chat-list.css';
+import { SideHead } from './shell/SideHead.js';
+import { useChatRowMenu } from './chat-row-menu.js';
+import { useAnchoredMenu } from './ContextMenu.js';
+// Registers approval.resolve for the Needs-you row's Allow / Deny.
+import '../operations/approval.js';
+// Registers session.setLater for the Later row's "Done with it".
+import '../operations/session.js';
 import {
   consumeSessionReveal,
   notifyRevealRowReady,
@@ -32,270 +55,419 @@ import {
   subscribeRevealRowReady,
   subscribeSessionReveal,
 } from '../presentation/session-reveal.js';
+import {
+  ALL_SECTIONS,
+  MESSAGES_FILTERS,
+  buildInbox,
+  filterRows,
+  formatRemindAt,
+  groupTone,
+  groupUnread,
+  isListed,
+  loadMessagesFilter,
+  locateInAll,
+  messagesCounts,
+  saveMessagesFilter,
+  sessionPlace,
+  type AllEntry,
+  type AllSectionId,
+  type GroupTone,
+  type MessagesFilter,
+} from '../presentation/messages-inbox.js';
+import { MessagesTaskGroup, NewTaskForm } from '../views/TasksView.js';
 
-// ─── V2 inline icons (24-grid, 1.5px stroke, round caps — phase 6 grid) ────
-function SvgIcon({ d, size = 16, stroke = 1.5, filled = false }: { d: string; size?: number; stroke?: number; filled?: boolean }) {
-  return (
-    <svg viewBox="0 0 24 24" width={size} height={size} fill={filled ? 'currentColor' : 'none'} stroke="currentColor"
-         strokeWidth={stroke} strokeLinecap="round" strokeLinejoin="round">
-      {d.split(' M').map((seg, i) => (
-        <path key={i} d={i === 0 ? seg : `M${seg}`} />
-      ))}
-    </svg>
-  );
+/** Which bots, repos and Tasks are unfolded in All (`bot:<id>` /
+ *  `repo:<id>` / `task:<id>`). Folded by default: each is one row until
+ *  opened. */
+const MESSAGES_OPEN_KEY = 'gian.messages.open';
+/** Which of All's sections are collapsed (Pinned / Bots / Repos / Tasks).
+ *  Open by default. */
+const MESSAGES_SECTIONS_KEY = 'gian.messages.sections.collapsed';
+/** Each section of All shows 50 rows, then Show more adds 50. */
+const SECTION_INITIAL_SHOWN = 50;
+const SECTION_SHOW_MORE_STEP = 50;
+const BOT_WORKERS_SHOWN = 5;
+
+/** A bot's status word in the list: paused, needs you, running, else its
+ *  conversation's own state (Failed, or Done until read); never "Idle". */
+function botRowState(bot: BotView, chat: Session | undefined, active: boolean, t: (key: string) => string): RowState | null {
+  if (bot.pausedAt || bot.activity === 'paused') return { label: t('bot.state.paused'), tone: 'idle' };
+  if (bot.activity === 'needs_you' || chat?.status === 'pending') return { label: t('chats.state.needsYou'), tone: 'need' };
+  if (bot.activity === 'working' || chat?.status === 'running') return { label: t('chats.state.running'), tone: 'work' };
+  return chat ? sessionRowState(chat, active, t) : null;
 }
 
-const ICON = {
-  plus:   'M12 5v14 M5 12h14',
-  // lucide "timer" — session owns at least one live Schedule (row-end badge)
-  timer:  'M10 2h4 M12 14l3-3 M20 14a8 8 0 1 1-16 0 8 8 0 0 1 16 0',
-  // lucide "globe-code" — session runs on a connected remote environment
-  globeCode: 'M15.5 10 13 7.5 15.5 5 M15.861 14A14.5 14.5 0 0 1 12 22a14.48 14.48 0 0 1 0-20 10 10 0 1 0 9.888 11.5 M19.5 5 22 7.5 19.5 10 M2 12h8.5',
-  // lucide "globe-x" — the session's remote environment is disconnected
-  globeX: 'm16 3 5 5 M2 12h20A10 10 0 1 1 12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 4-10 m21 3-5 5',
-  // lucide "globe" — neutral remote marker (hover-card repo row, breadcrumb)
-  globe: 'M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0 M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20 M2 12h20',
-  // lucide "compass" — session created a child via the Gian MCP
-  // session.create delegation tool (circle converted to path arcs)
-  compass: 'M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0z M16.24 7.76l-1.804 5.411a2 2 0 0 1-1.265 1.265L7.76 16.24l1.804-5.411a2 2 0 0 1 1.265-1.265z',
-  folder: 'M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z',
-  folderOpen: 'M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v2.5 M3 7v10a2 2 0 0 0 2 2h12.5a2 2 0 0 0 1.9-1.4L21.8 11H7.5a2 2 0 0 0-1.9 1.4L4 17.5',
-  // pushpin — pin / unpin rows (same glyph as the task pin in PathBreadcrumb)
-  pin: 'M12 17v5 M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z',
-  archive: 'M3 4h18v4H3z M5 8v11a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V8 M10 12h4',
-  // kebab (horizontal ⋯) — the project group's more-actions menu trigger
-  // (same glyph as the task row's TaskMenu).
-  kebab: 'M5 12.01v-.02 M12 12.01v-.02 M19 12.01v-.02',
+function loadKeys(key: string): Set<string> {
+  try {
+    const raw = localStorage.getItem(key);
+    return new Set<string>(raw ? JSON.parse(raw) : []);
+  } catch { return new Set(); }
+}
+
+function saveKeys(key: string, keys: Set<string>): void {
+  try { localStorage.setItem(key, JSON.stringify([...keys])); } catch { /* not essential */ }
+}
+
+const SECTION_LABEL: Record<AllSectionId, string> = {
+  pinned: 'messages.section.pinned',
+  bots: 'messages.section.bots',
+  repos: 'messages.section.repos',
+  tasks: 'messages.section.tasks',
 };
 
-/** localStorage key for the Repos rail's collapsed SECTIONS (pinned /
- *  projects / unfiled). Distinct from `gian.sidebar.collapsed.workspace`
- *  (workspace groups). Value: string[] of collapsed keys; default []. */
-const SIDEBAR_SECTIONS_KEY = 'gian.sidebar.sections.collapsed';
+const TONE_LABEL: Record<GroupTone, string> = {
+  need: 'chats.state.needsYou',
+  work: 'chats.state.running',
+  fail: 'chats.state.failed',
+  done: 'chats.state.done',
+};
 
-/** The Project (formerly Sessions) rail: workspace-grouped session list.
- *  Shared by CodingView and the top-level pages (Agents / Timer / Custom),
- *  whose main pane swaps while the rail stays (2026-08-31 sidebar redesign).
- *  Scroll-area order: Agents/Custom/Timer nav rows → the Tasks/Repos
- *  list-switch dropdown row (2026-09-08, replaces the sticky segmented
- *  switch) → the list; a long list scrolls the nav rows away while the
- *  list-switch row sticks. The
- *  top-row New button is gone (2026-09-07): the Repos section header's hover
- *  "+" opens the New Repo dialog (a modal since 2026-09-09, previously a
- *  Workbench sheet tab), new sessions start from a workspace group's
- *  "+" or ⌘N. Search lives on ⌘K / the Command Palette (the rail's search
- *  button was removed 2026-09-06). */
+const ALL_SHOWN: Record<AllSectionId, number> = {
+  pinned: SECTION_INITIAL_SHOWN,
+  bots: SECTION_INITIAL_SHOWN,
+  repos: SECTION_INITIAL_SHOWN,
+  tasks: SECTION_INITIAL_SHOWN,
+};
+
+const FILTER_LABEL: Record<MessagesFilter, string> = {
+  all: 'messages.filter.all',
+  unread: 'messages.filter.unread',
+  later: 'messages.filter.later',
+  needs: 'messages.filter.needs',
+};
+
+const EMPTY_LABEL: Record<MessagesFilter, string> = {
+  all: 'messages.empty.all',
+  unread: 'messages.empty.unread',
+  later: 'messages.empty.later',
+  needs: 'messages.empty.needs',
+};
+
+/**
+ * Messages (owner 2026-12-05): an IM inbox. A filter row under the header
+ * (All · Unread · Later · Needs you) picks what the list shows; the choice
+ * is kept on this device. All lists every conversation in sections —
+ * Pinned (only when something is pinned), Bots, Repos, Tasks — each by
+ * latest activity: a bot is one row with its Workers and earlier chats
+ * folded under it, a repo one row with its plain chats folded under it, a
+ * plain Task one row with its chats folded under it. The other filters are
+ * flat lists of conversations; each row says where it lives (Agent · repo
+ * or task · branch).
+ */
 export function SessionsSidebar({
   mode,
-  onSetMode,
-  listMode,
-  onSetListMode,
   workspaces,
   sessions,
+  tasks = [],
   activeSessionId,
-  onNewWorkspace,
-  onEditWorkspace,
-  onNewForWorkspace,
   onPinSession,
   onArchiveSession,
   onSelect,
+  onSelectSubtask,
+  onNewChat,
+  onNewChatInTask,
+  onNewWorkspace,
 }: {
   mode: Mode;
-  onSetMode: (mode: Mode) => void;
-  listMode: SidebarListMode;
-  onSetListMode: (mode: SidebarListMode) => void;
   workspaces: Workspace[];
   sessions: Session[];
+  /** Tasks: a plain Task is one row with its chats under it. */
+  tasks?: Task[];
   activeSessionId: string | null;
-  /** Repos section "+": open the New Repo dialog. */
-  onNewWorkspace: () => void;
-  /** Workspace group ⋯ menu Edit: open the Edit Repo dialog (name-only). */
-  onEditWorkspace: (workspace: Workspace) => void;
-  onNewForWorkspace: (workspaceId: string) => void;
   onPinSession: (sessionId: string, pinned: boolean) => void;
   onArchiveSession: (sessionId: string) => void;
   onSelect: (id: string) => void;
+  /** A Task's chat opens as the task's conversation. */
+  onSelectSubtask?: (taskId: string, sessionId: string) => void;
+  /** The header's new-chat button. */
+  onNewChat?: () => void;
+  /** A Task row's "+": a new chat in that task. */
+  onNewChatInTask?: (taskId: string) => void;
+  /** The header menu's "New repo…". */
+  onNewWorkspace?: () => void;
 }) {
   const t = useT();
+  const dispatch = useOperationDispatchOptional();
+  const assignDrag = useAssignDrag();
+  const openMenu = useAnchoredMenu();
+  const bots = useBots() ?? [];
+  const botsAvailable = useBotsAvailable();
+  const botHistory = useBotHistory();
+  const [newBot, setNewBot] = useState(false);
+  const [creatingTask, setCreatingTask] = useState(false);
 
-  const collapsedKey = 'gian.sidebar.collapsed.workspace';
-  const [collapsed, setCollapsed] = useState<Set<string>>(() => {
-    try {
-      const raw = localStorage.getItem(collapsedKey);
-      return new Set<string>(raw ? JSON.parse(raw) : []);
-    } catch { return new Set(); }
-  });
+  // ── Filter ───────────────────────────────────────────────────────────
+  const [filter, setFilter] = useState<MessagesFilter>(loadMessagesFilter);
+  // Unread keeps a row it showed after the row was read (opening it marks
+  // it read), until the owner picks another filter or leaves Messages.
+  const keptUnread = useRef<Set<string>>(new Set());
+  const [shown, setShown] = useState<Record<AllSectionId, number>>(ALL_SHOWN);
+  const showAtLeast = (section: AllSectionId, count: number) => {
+    setShown(prev => (prev[section] >= count ? prev : { ...prev, [section]: count }));
+  };
+  const chooseFilter = (next: MessagesFilter) => {
+    keptUnread.current = new Set();
+    setFilter(next);
+    saveMessagesFilter(next);
+  };
 
-  useEffect(() => {
-    try { localStorage.setItem(collapsedKey, JSON.stringify(Array.from(collapsed))); }
-    catch { /* localStorage full / disabled — non-essential */ }
-  }, [collapsed, collapsedKey]);
-
-  function toggleGroup(key: string) {
-    setCollapsed(prev => {
+  // ── Folds and sections (kept on this device) ─────────────────────────
+  const [openKeys, setOpenKeys] = useState<Set<string>>(() => loadKeys(MESSAGES_OPEN_KEY));
+  const setOpen = (key: string, open: boolean) => {
+    setOpenKeys(prev => {
+      if (prev.has(key) === open) return prev;
       const next = new Set(prev);
-      if (next.has(key)) next.delete(key); else next.add(key);
+      if (open) next.add(key); else next.delete(key);
+      saveKeys(MESSAGES_OPEN_KEY, next);
       return next;
     });
-  }
-
-  // Section collapse (2026-09-07 Codex-style refactor): Pinned / Repos / Unfiled
-  // labels all toggle their section, persisted so switching to the Tasks tab
-  // and back (which unmounts this rail) keeps the state. Default: all
-  // expanded. Distinct from the workspace-GROUP collapse set above.
-  const [collapsedSections, setCollapsedSections] = useState<Set<string>>(() => {
-    try {
-      const raw = localStorage.getItem(SIDEBAR_SECTIONS_KEY);
-      return new Set<string>(raw ? JSON.parse(raw) : []);
-    } catch { return new Set(); }
-  });
-  const toggleSection = (key: string) => {
+  };
+  const [collapsedSections, setCollapsedSections] = useState<Set<string>>(() => loadKeys(MESSAGES_SECTIONS_KEY));
+  const setSectionCollapsed = (section: AllSectionId, collapsed: boolean) => {
     setCollapsedSections(prev => {
+      if (prev.has(section) === collapsed) return prev;
       const next = new Set(prev);
-      if (next.has(key)) next.delete(key); else next.add(key);
-      try { localStorage.setItem(SIDEBAR_SECTIONS_KEY, JSON.stringify([...next])); } catch { /* ignore */ }
+      if (collapsed) next.add(section); else next.delete(section);
+      saveKeys(MESSAGES_SECTIONS_KEY, next);
       return next;
     });
   };
 
-  // Delegation callers (2026-10-12): the compass badge marks the session that
-  // CREATED a child via the Gian MCP session.create tool — the caller set is
-  // derived from the children's created_by_session_id FKs.
-  const delegatedCallers = useMemo(() => delegatedCallerIds(sessions), [sessions]);
+  // A new Task shows in All's Tasks, so starting one goes there.
+  const startTask = () => {
+    chooseFilter('all');
+    setSectionCollapsed('tasks', false);
+    setCreatingTask(true);
+  };
+  const startTaskRef = useRef(startTask);
+  startTaskRef.current = startTask;
+  useEffect(() => {
+    const open = () => startTaskRef.current();
+    window.addEventListener('gian:new-task', open);
+    return () => window.removeEventListener('gian:new-task', open);
+  }, []);
 
-  function makeRowHandlers(s: Session) {
+  const wsById = useMemo(() => new Map(workspaces.map(w => [w.id, w])), [workspaces]);
+  const listed = useMemo(() => sessions.filter(isListed), [sessions]);
+  const inbox = useMemo(
+    () => buildInbox({ sessions: listed, bots, botHistory, tasks, workspaces }),
+    [listed, bots, botHistory, tasks, workspaces],
+  );
+  const counts = useMemo(() => messagesCounts(listed, bots), [listed, bots]);
+  // Delegation callers (2026-10-12): the compass badge marks the session that
+  // CREATED a child via the Gian MCP session.create tool.
+  const delegatedCallers = useMemo(() => delegatedCallerIds(sessions), [sessions]);
+  const rows = filter === 'all' ? [] : filterRows(filter, listed, bots, keptUnread.current);
+  useEffect(() => {
+    if (filter !== 'unread') return;
+    for (const row of rows) keptUnread.current.add(row.id);
+  });
+
+  // A bot's own status moves with its conversation: re-read the list when
+  // one starts or ends a turn.
+  const byId = useMemo(() => new Map(listed.map(session => [session.id, session])), [listed]);
+  const botChatStatus = bots.map(bot => `${bot.id}:${bot.sessionId ? byId.get(bot.sessionId)?.status ?? '' : ''}`).join(',');
+  const lastBotChatStatus = useRef(botChatStatus);
+  useEffect(() => {
+    if (lastBotChatStatus.current === botChatStatus) return;
+    lastBotChatStatus.current = botChatStatus;
+    void refreshBots();
+  }, [botChatStatus]);
+
+  const workspaceName = (id: string) => wsById.get(id)?.name;
+  const placeOf = (session: Session) => sessionPlace(session, { botOf: inbox.botOf, taskOf: inbox.taskOf, workspaceName });
+  const listActiveId = mode === 'tasks' || mode === 'sessions' ? activeSessionId : null;
+
+  function rowHandlers(s: Session) {
     return {
-      active: (mode === 'tasks' || mode === 'sessions') && s.id === activeSessionId,
+      active: s.id === listActiveId,
       workspaceName: s.workspace_id != null ? wsById.get(s.workspace_id)?.name : undefined,
       delegatedCaller: delegatedCallers.has(s.id),
-      onSelect: () => onSelect(s.id),
+      onSelect: () => {
+        const task = inbox.taskOf.get(s.id);
+        if (task && onSelectSubtask) onSelectSubtask(task.id, s.id);
+        else onSelect(s.id);
+      },
       onPin: (pinned: boolean) => onPinSession(s.id, pinned),
       onArchive: () => onArchiveSession(s.id),
     };
   }
 
-  const wsById = new Map(workspaces.map(w => [w.id, w]));
+  /** A plain chat in All drags onto a Task row to join it (T2). */
+  function assignDragFor(s: Session): { props: RowDragProps; className: string } {
+    return {
+      className: assignDrag?.id === s.id ? ' dnd-dragging' : '',
+      props: {
+        draggable: true,
+        onDragStart: event => {
+          if ((event.target as HTMLElement).closest('button, input, textarea, a, [contenteditable]')) {
+            event.preventDefault();
+            return;
+          }
+          event.dataTransfer.effectAllowed = 'move';
+          event.dataTransfer.setData('text/plain', s.id);
+          setAssignDrag({ id: s.id, taskId: null });
+        },
+        onDragOver: () => undefined,
+        onDrop: () => undefined,
+        onDragEnd: () => setAssignDrag(null),
+      },
+    };
+  }
 
-  const active = sessions.filter(s => s.archived === 0);
+  // A task's chat dragged out of its task: the Repos header, and its own
+  // repo's row, take it out (it then lists under its repo again).
+  const draggingTaskChat = assignDrag?.taskId != null ? assignDrag : null;
+  const draggedRepo = draggingTaskChat ? byId.get(draggingTaskChat.id)?.workspace_id ?? null : null;
+  const dropOutOfTask = {
+    onDragOver: (event: React.DragEvent<HTMLElement>) => {
+      event.preventDefault();
+      event.dataTransfer.dropEffect = 'move';
+    },
+    onDrop: (event: React.DragEvent<HTMLElement>) => {
+      event.preventDefault();
+      if (draggingTaskChat) dispatch?.('session.assignTask', { sessionId: draggingTaskChat.id, taskId: null });
+      setAssignDrag(null);
+    },
+  };
 
-  const filtered = active.filter(s => {
-    // The per-Task Manager (type='manager') lives in Tasks mode only — it is
-    // never a row in the Sessions list. Subtasks (type='subtask') DO appear
-    // here: a subtask is a 1:1 session.
-    return s.type !== 'manager';
-  });
-
-  // Every session groups by workspace — no "needs you" section pinned to the
-  // top (it overrode workspace grouping). Attention is conveyed per-row via the
-  // StatusIcon (pending/error/unread), not by reordering. Pinned sessions and
-  // pinned workspaces split off into a Codex-style "Pinned" section
-  // (2026-08-03); the rest render under "Projects".
-  const sections = buildRailSections(filtered, workspaces);
-
-  function renderRow(s: Session, drag?: { props: RowDragProps; className: string }) {
+  /** One conversation as a flat row (Unread, Later, Needs you), a plain
+   *  or pinned chat in All, or a chat folded under its repo. */
+  function renderChatRow(s: Session, options: { drag?: boolean; inRepo?: boolean } = {}) {
+    const bot = inbox.botOf.get(s.id);
+    const ownChat = bot?.sessionId === s.id ? bot : undefined;
+    const handlers = rowHandlers(s);
     return (
       <SessionRow
         key={s.id}
         session={s}
-        drag={drag}
-        {...makeRowHandlers(s)}
+        // Under its repo the row needs no repo name.
+        place={options.inRepo ? null : placeOf(s)}
+        child={options.inRepo === true}
+        needsYou={filter === 'needs'}
+        later={filter === 'later'}
+        {...(options.drag && s.type === 'coding' ? { drag: assignDragFor(s) } : {})}
+        {...handlers}
+        {...(ownChat ? {
+          avatar: <BotAvatar bot={ownChat} size={20} />,
+          state: botRowState(ownChat, s, handlers.active, t),
+          // A bot starts its Workers; that is no delegation to point out.
+          delegatedCaller: false,
+          ...(filter === 'needs' && s.status !== 'pending' && ownChat.openAsks > 0
+            ? { subtitle: `${s.agent_name || s.executor} · ${t(ownChat.openAsks === 1 ? 'bot.asks.one' : 'bot.asks.many').replace('{n}', String(ownChat.openAsks))}` }
+            : {}),
+        } : {})}
       />
     );
   }
 
-  // Drag reorder (2026-08-29): workspace GROUP headers drag within their own
-  // section (pinned groups among pinned, project groups among projects — the
-  // two controllers never cross), and session rows drag within their
-  // workspace group (SidebarGroup owns that controller). Both dispatch
-  // whole-list reorder operations (operations/workspace.ts · session.ts).
-  const dispatch = useOperationDispatchOptional();
-  const reorderWorkspacesByDrag = (dragId: string, targetId: string, place: DropPlace) => {
-    if (!dispatch) return;
-    const current = workspaces.map(w => w.id);
-    const next = moveById(current, dragId, targetId, place);
-    if (next !== current) dispatch('workspace.reorder', { ids: next });
-  };
-  const pinnedWsDnd = useDragReorder(reorderWorkspacesByDrag);
-  const projectWsDnd = useDragReorder(reorderWorkspacesByDrag);
-
-  // The unfiled (Unfiled) rows drag among themselves — scope 'workspace' with
-  // a NULL parent (see POST /api/sessions/reorder).
-  const unfiledOrder = useSessionOrderOverlay('workspace', null);
-  const unfiledRows = useMemo(
-    () => (unfiledOrder ? orderByIds(sections.unfiled, unfiledOrder) : sections.unfiled),
-    [sections, unfiledOrder],
-  );
-  const [unfiledShown, setUnfiledShown] = useState(GROUP_INITIAL_SHOWN);
-  const unfiledDnd = useDragReorder((dragId, targetId, place) => {
-    if (!dispatch) return;
-    const current = unfiledRows.map(s => s.id);
-    const next = moveById(current, dragId, targetId, place);
-    if (next !== current) {
-      dispatch('session.reorder', { scope: 'workspace', parentId: null, ids: next });
+  function renderEntry(entry: AllEntry) {
+    if (entry.kind === 'chat') return renderChatRow(entry.session, { drag: true });
+    if (entry.kind === 'bot') {
+      return (
+        <BotRow
+          key={entry.key}
+          bot={entry.bot}
+          chat={entry.chat}
+          workers={entry.workers}
+          history={entry.history}
+          open={openKeys.has(entry.key)}
+          onToggle={() => setOpen(entry.key, !openKeys.has(entry.key))}
+          rowHandlers={rowHandlers}
+          workspaceName={workspaceName}
+          revealSessionId={revealSessionId}
+        />
+      );
     }
-  });
+    if (entry.kind === 'repo') {
+      return (
+        <RepoRow
+          key={entry.key}
+          repo={entry.workspace}
+          chats={entry.chats}
+          activity={entry.activity}
+          activeId={listActiveId}
+          open={openKeys.has(entry.key)}
+          onToggle={() => setOpen(entry.key, !openKeys.has(entry.key))}
+          revealSessionId={revealSessionId}
+          renderChat={chat => renderChatRow(chat, { drag: true, inRepo: true })}
+          {...(draggedRepo === entry.workspace.id ? { drop: dropOutOfTask } : {})}
+        />
+      );
+    }
+    return (
+      <MessagesTaskGroup
+        key={entry.key}
+        task={entry.task}
+        sessions={listed}
+        mode={mode}
+        activeSessionId={activeSessionId}
+        open={openKeys.has(entry.key)}
+        onToggle={() => setOpen(entry.key, !openKeys.has(entry.key))}
+        revealSessionId={revealSessionId}
+        wsById={wsById}
+        delegatedCallers={delegatedCallers}
+        onSelectSubtask={(taskId, sessionId) => (onSelectSubtask ? onSelectSubtask(taskId, sessionId) : onSelect(sessionId))}
+        onNewSession={taskId => onNewChatInTask?.(taskId)}
+      />
+    );
+  }
 
   // ── Explicit-navigation reveal (Issue #53/#168) ─────────────────────────
-  // A search/Inbox/notification selection opens the conversation in the main
-  // pane; this rail must also show the row. Only a pending bus intent runs
-  // this pass — background WS refreshes never post one, so the user's own
-  // scroll position is never stolen.
+  // A search/notification/row selection opens the conversation in the main
+  // pane; the list also shows its row: open its section, unfold its bot,
+  // repo or Task, raise the caps, scroll it into view. Only a pending bus
+  // intent, or the open chat changing (below), runs this — a WS refresh
+  // never steals the owner's scroll or reopens a fold. A row the current
+  // filter does not list is left alone: the filter is the owner's choice.
   const scrollRef = useRef<HTMLDivElement | null>(null);
-  // The pending scroll carries the intent nonce: a newer navigation that
-  // arrives before the row renders invalidates it, and the stale pass clears
-  // itself instead of scrolling back to the old target.
   const pendingRevealScrollRef = useRef<{ sessionId: string; nonce: number } | null>(null);
   const [revealTick, setRevealTick] = useState(0);
   const [revealRowReadyTick, setRevealRowReadyTick] = useState(0);
   const [revealSessionId, setRevealSessionId] = useState<string | null>(null);
   useEffect(() => subscribeSessionReveal(() => setRevealTick(tick => tick + 1)), []);
-  // A group child's show-more cap raises in the CHILD's own effect pass; its
-  // re-render alone never re-runs this rail's layout effect, so the child
-  // signals readiness explicitly and the scroll pass re-runs on the tick.
   useEffect(() => subscribeRevealRowReady(() => setRevealRowReadyTick(tick => tick + 1)), []);
 
-  // Phase 1: make the target row renderable — expand its section and
-  // workspace group, and raise the Untasked show-more cap when the row is
-  // beyond it. A session missing from the read model keeps the intent
-  // pending until data arrives; an archived read-only target has no rail
-  // row, so the intent is consumed and dropped.
+  /** Lets a conversation's row render: in All, open its section, unfold its
+   *  bot, repo or Task and raise the section cap (a fold's own cap rises
+   *  from `revealSessionId`). Only that row's section and fold change.
+   *  'wait' while its Task is still loading; 'absent' when the list (or
+   *  the current filter) has no row for it. */
+  function showRow(target: Session): 'shown' | 'wait' | 'absent' {
+    if (!isListed(target)) return 'absent';
+    if (filter !== 'all') return rows.some(row => row.id === target.id) ? 'shown' : 'absent';
+    const bot = inbox.botOf.get(target.id);
+    const task = inbox.taskOf.get(target.id);
+    if (task === undefined && bot === undefined && target.task_id && tasks.length === 0) return 'wait'; // tasks still loading
+    const place = locateInAll(inbox, target.id);
+    if (!place) return 'absent';
+    setSectionCollapsed(place.section, false);
+    showAtLeast(place.section, place.index + 1);
+    if (place.unfold) setOpen(place.unfold, true);
+    return 'shown';
+  }
+
   useEffect(() => {
     const request = peekSessionReveal();
-    if (!request || request.surface !== 'sessions') return;
+    if (!request) return;
     const target = sessions.find(s => s.id === request.sessionId);
     if (!target) return;
-    if (target.archived === 1) {
+    const result = showRow(target);
+    if (result === 'wait') return;
+    if (result === 'absent') {
       consumeSessionReveal(request.nonce);
       return;
-    }
-    const pinnedSession = target.pinned_at != null;
-    const workspace = target.workspace_id != null ? wsById.get(target.workspace_id) : undefined;
-    const sectionKey = pinnedSession || workspace?.pinned === 1
-      ? 'pinned'
-      : target.workspace_id == null ? 'unfiled' : 'projects';
-    if (collapsedSections.has(sectionKey)) toggleSection(sectionKey);
-    if (!pinnedSession && target.workspace_id != null && collapsed.has(target.workspace_id)) {
-      toggleGroup(target.workspace_id);
-    }
-    if (sectionKey === 'unfiled') {
-      const index = unfiledRows.findIndex(s => s.id === target.id);
-      if (index >= 0 && index >= unfiledShown) setUnfiledShown(index + 1);
     }
     pendingRevealScrollRef.current = { sessionId: target.id, nonce: request.nonce };
     setRevealSessionId(target.id);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [revealTick, sessions, workspaces, collapsedSections, collapsed, unfiledRows, unfiledShown]);
+  }, [revealTick, sessions, tasks, bots, workspaces, filter, shown, collapsedSections]);
 
-  // Phase 2: once the row is in the DOM (after every expansion render),
-  // scroll it into the rail's own scroll container and consume the intent.
-  // The pass re-runs on parent renders AND on the row-ready tick a capped
-  // group raises after its cap effect grows.
   useLayoutEffect(() => {
     const pending = pendingRevealScrollRef.current;
     if (!pending) return;
     const request = peekSessionReveal();
-    if (!request || request.nonce !== pending.nonce
-        || request.surface !== 'sessions' || request.sessionId !== pending.sessionId) {
+    if (!request || request.nonce !== pending.nonce || request.sessionId !== pending.sessionId) {
       // Superseded or retired before the row rendered — never scroll back.
       pendingRevealScrollRef.current = null;
       setRevealSessionId(null);
@@ -309,337 +481,457 @@ export function SessionsSidebar({
     pendingRevealScrollRef.current = null;
     setRevealSessionId(null);
     consumeSessionReveal(request.nonce);
-    // revealTick + revealRowReadyTick re-arm the pass; the rest re-render.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [revealTick, revealRowReadyTick, sessions, collapsedSections, collapsed, unfiledShown, revealSessionId]);
+  }, [revealTick, revealRowReadyTick, sessions, openKeys, shown, collapsedSections, filter, revealSessionId]);
+
+  // ── The open chat is never hidden (owner 2026-12-05) ────────────────────
+  // However a conversation becomes the open one — a new chat, ⌘K, a
+  // notification, a Worker link, a tab — its row shows: its section opens,
+  // its bot, repo or Task unfolds, and the list scrolls to it. This runs
+  // when the open chat or the filter changes (or the list mounts), never on
+  // a refresh, and touches no other fold, so a fold the owner closes again
+  // stays closed.
+  const lastActiveRef = useRef<string | null>(null);
+  const activeRevealRef = useRef<{ sessionId: string; scroll: boolean } | null>(null);
+  useEffect(() => {
+    const key = listActiveId ? `${filter}|${listActiveId}` : null;
+    if (key !== lastActiveRef.current) {
+      lastActiveRef.current = key;
+      activeRevealRef.current = listActiveId ? { sessionId: listActiveId, scroll: false } : null;
+    }
+    const pending = activeRevealRef.current;
+    if (!pending || pending.scroll) return;
+    const target = sessions.find(s => s.id === pending.sessionId);
+    if (!target) return; // not loaded yet
+    const result = showRow(target);
+    if (result === 'wait') return;
+    if (result === 'absent') {
+      activeRevealRef.current = null;
+      return;
+    }
+    pending.scroll = true;
+    setRevealSessionId(target.id);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [listActiveId, sessions, tasks, bots, workspaces, filter, shown, collapsedSections]);
+
+  useLayoutEffect(() => {
+    const pending = activeRevealRef.current;
+    if (!pending?.scroll) return;
+    const container = scrollRef.current;
+    if (!container) return;
+    const row = container.querySelector(`[data-testid="session-row-${pending.sessionId}"]`);
+    if (!(row instanceof HTMLElement)) return;
+    scrollRowIntoContainerView(container, row);
+    activeRevealRef.current = null;
+    if (!pendingRevealScrollRef.current) setRevealSessionId(null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [revealRowReadyTick, sessions, openKeys, shown, collapsedSections, filter, revealSessionId, listActiveId]);
+
+  const moreMenu = (anchor: Element) => openMenu(anchor, [
+    { id: 'new-task', label: t('messages.newTask'), icon: ListPlus, onSelect: startTask },
+    ...(botsAvailable ? [{ id: 'new-bot', label: t('messages.newBot'), icon: BotIcon, onSelect: () => setNewBot(true) }] : []),
+    ...(onNewWorkspace ? [{ id: 'new-repo', label: t('messages.newRepo'), icon: FolderPlus, onSelect: onNewWorkspace }] : []),
+  ]);
+
+  const countFor: Record<MessagesFilter, number> = {
+    all: 0,
+    unread: counts.unread,
+    later: counts.later,
+    needs: counts.needsYou,
+  };
+  // All's sections: the ones with rows, plus Tasks while a new task is being
+  // named and Repos while a task's chat is dragged (its drop target).
+  const entriesBySection = new Map(inbox.sections.map(section => [section.id, section.entries]));
+  const sectionIds = filter === 'all'
+    ? ALL_SECTIONS.filter(id => entriesBySection.has(id)
+      || (id === 'tasks' && creatingTask)
+      || (id === 'repos' && draggingTaskChat !== null))
+    : [];
+  const empty = filter === 'all' ? sectionIds.length === 0 : rows.length === 0;
+
+  function renderSection(id: AllSectionId) {
+    const entries = entriesBySection.get(id) ?? [];
+    const collapsed = collapsedSections.has(id);
+    const cap = shown[id];
+    const dropTarget = id === 'repos' && draggingTaskChat !== null;
+    return (
+      <Fragment key={id}>
+        <SidebarSection
+          label={t(SECTION_LABEL[id])}
+          collapsed={collapsed}
+          onToggle={() => setSectionCollapsed(id, !collapsed)}
+          testid={`messages-section-${id}`}
+          className={dropTarget ? ' dnd-assign-target' : ''}
+          {...(dropTarget ? { dropProps: dropOutOfTask } : {})}
+        />
+        {!collapsed && id === 'tasks' && creatingTask && (
+          <NewTaskForm
+            onSubmit={input => { dispatch?.('task.create', { name: input.name }); setCreatingTask(false); }}
+            onCancel={() => setCreatingTask(false)}
+          />
+        )}
+        {!collapsed && entries.slice(0, cap).map(renderEntry)}
+        {!collapsed && entries.length > cap && (
+          <button
+            type="button"
+            className="sb-showmore"
+            data-testid={`messages-show-more-${id}`}
+            onClick={() => showAtLeast(id, cap + SECTION_SHOW_MORE_STEP)}
+          >
+            {t('coding.sidebar.showMore').replace('{n}', String(entries.length - cap))}
+          </button>
+        )}
+      </Fragment>
+    );
+  }
 
   return (
-    <aside className="sidebar">
-      {/* Pinned chrome above the scroll area — see TasksView for why the nav
-          rows + list switch live outside `.sb-scroll` (2026-10-08). */}
-      <div className="sb-pin">
-        <SidebarNavRows mode={mode} onSetMode={onSetMode} />
-        <SidebarListSwitch listMode={listMode} onSetListMode={onSetListMode} />
-      </div>
-      <div className="sb-scroll" ref={scrollRef}>
-        {/* Section labels only appear once something is pinned — with no
-            pinned content the rail looks exactly like before. */}
-        {sections.hasPinned && (
-          <>
-            <SidebarSection
-              label={t('coding.sidebar.section.pinned')}
-              collapsed={collapsedSections.has('pinned')}
-              onToggle={() => toggleSection('pinned')}
-              testid="sb-section-pinned"
-            />
-            {!collapsedSections.has('pinned') && (
-              <>
-                {sections.pinnedSessions.map(s => renderRow(s))}
-                {sections.pinnedWsIds.map(wsId => (
-                  <SidebarGroup
-                    key={wsId}
-                    wsId={wsId}
-                    list={sections.byWs.get(wsId) ?? []}
-                    workspace={wsById.get(wsId)}
-                    isCollapsed={collapsed.has(wsId)}
-                    onToggle={() => toggleGroup(wsId)}
-                    onEditWorkspace={onEditWorkspace}
-                    onNewForWorkspace={onNewForWorkspace}
-                    renderRow={renderRow}
-                    revealSessionId={revealSessionId}
-                    groupDrag={{ props: pinnedWsDnd.rowProps(wsId), className: pinnedWsDnd.rowClass(wsId) }}
-                  />
-                ))}
-              </>
-            )}
-          </>
+    <aside className="sidebar messages-list">
+      <SideHead title={t('chats.title')} testId="messages-head">
+        {onNewChat && (
+          <button type="button" className="ib" data-testid="chats-new"
+                  title={`${t('chats.new')}  ⌘N`} aria-label={t('chats.new')} onClick={onNewChat}>
+            <SquarePen aria-hidden />
+          </button>
         )}
-        {/* The Repos header always renders — even with zero workspace groups —
-            so its hover "+" (New Repo) stays reachable. */}
-        <SidebarSection
-          label={t('coding.sidebar.section.projects')}
-          collapsed={collapsedSections.has('projects')}
-          onToggle={() => toggleSection('projects')}
-          onAdd={onNewWorkspace}
-          addTitle={t('coding.new.workspace.new')}
-          testid="sb-section-projects"
+        <button type="button" className="ib" data-testid="messages-more"
+                title={t('messages.more')} aria-label={t('messages.more')} aria-haspopup="menu"
+                onClick={event => moreMenu(event.currentTarget)}>
+          <Ellipsis aria-hidden />
+        </button>
+      </SideHead>
+      <div className="msg-filters" role="tablist" aria-label={t('messages.filter.label')} data-testid="messages-filters">
+        {MESSAGES_FILTERS.map(id => {
+          const count = countFor[id];
+          return (
+            <button
+              key={id}
+              type="button"
+              role="tab"
+              aria-selected={filter === id}
+              className={`msg-filter${filter === id ? ' on' : ''}`}
+              data-testid={`messages-filter-${id}`}
+              onClick={() => chooseFilter(id)}
+            >
+              {t(FILTER_LABEL[id])}
+              {count > 0 && (
+                <span className={`msg-filter-n${id === 'needs' ? ' need' : ''}`} data-testid={`messages-filter-count-${id}`}>
+                  {count}
+                </span>
+              )}
+            </button>
+          );
+        })}
+      </div>
+      <div className="sb-scroll" ref={scrollRef} data-testid="messages-list" data-filter={filter}>
+        {filter === 'all'
+          ? sectionIds.map(renderSection)
+          : rows.map(row => renderChatRow(row))}
+        {empty && !creatingTask && (
+          <p className="msg-empty" data-testid="messages-empty">{t(EMPTY_LABEL[filter])}</p>
+        )}
+      </div>
+      {newBot && (
+        <NewAssistantDialog
+          onClose={() => setNewBot(false)}
+          onCreated={bot => {
+            putBot(bot);
+            void refreshBots();
+            if (bot.sessionId) onSelect(bot.sessionId);
+          }}
         />
-        {!collapsedSections.has('projects') && sections.projectWsIds.map(wsId => (
-          <SidebarGroup
-            key={wsId}
-            wsId={wsId}
-            list={sections.byWs.get(wsId) ?? []}
-            workspace={wsById.get(wsId)}
-            isCollapsed={collapsed.has(wsId)}
-            onToggle={() => toggleGroup(wsId)}
-            onEditWorkspace={onEditWorkspace}
-            onNewForWorkspace={onNewForWorkspace}
-            renderRow={renderRow}
-            revealSessionId={revealSessionId}
-            groupDrag={{ props: projectWsDnd.rowProps(wsId), className: projectWsDnd.rowClass(wsId) }}
-          />
-        ))}
-        {/* Unfiled: sessions whose workspace is gone (NULL workspace_id after
-            workspace delete) stay reachable here. */}
-        {sections.unfiled.length > 0 && (
-          <>
-            <SidebarSection
-              label={t('coding.sidebar.section.unfiled')}
-              collapsed={collapsedSections.has('unfiled')}
-              onToggle={() => toggleSection('unfiled')}
-              testid="sb-section-unfiled"
-            />
-            {!collapsedSections.has('unfiled') && unfiledRows.slice(0, unfiledShown).map(s => renderRow(s, {
-              props: unfiledDnd.rowProps(s.id),
-              className: unfiledDnd.rowClass(s.id),
-            }))}
-            {!collapsedSections.has('unfiled') && unfiledRows.length > unfiledShown && (
-              <button
-                type="button"
-                className="sb-showmore"
-                data-testid="sb-showmore-unfiled"
-                onClick={() => setUnfiledShown(n => n + GROUP_SHOW_MORE_STEP)}
-              >
-                {t('coding.sidebar.showMore').replace('{n}', String(unfiledRows.length - unfiledShown))}
-              </button>
-            )}
-          </>
-        )}
-      </div>
+      )}
     </aside>
   );
 }
 
-/** One workspace group in the Sessions rail (2026-08-29: extracted from the
- *  Sidebar's renderGroup so the session list can own hooks): the `.sb-group`
- *  header toggles collapse on click and drags for WORKSPACE reorder via the
- *  Sidebar's section controller; its session rows drag WITHIN the group via
- *  this component's own controller (`session.reorder`, scope 'workspace'). */
-function SidebarGroup({
-  wsId,
-  list,
-  workspace,
-  isCollapsed,
-  onToggle,
-  onEditWorkspace,
-  onNewForWorkspace,
-  renderRow,
-  revealSessionId,
-  groupDrag,
-}: {
-  wsId: string;
-  /** The group's rail-sorted sessions (all unpinned — pinned rows live in the
-   *  Pinned section, see buildRailSections). */
-  list: Session[];
-  workspace: Workspace | undefined;
-  isCollapsed: boolean;
+/** One repo in All's Repos: a folder badge, the repo's name over "Repo ·
+ *  N chats ⌄", and on the right the most pressing state of its chats (the
+ *  chats' own words only, never "Idle") over its latest activity. The row
+ *  folds and unfolds its plain chats, newest first. */
+function RepoRow({ repo, chats, activity, activeId, open, onToggle, revealSessionId, renderChat, drop }: {
+  repo: { id: string; name: string };
+  chats: Session[];
+  activity: string;
+  activeId: string | null;
+  open: boolean;
   onToggle: () => void;
-  onEditWorkspace: (workspace: Workspace) => void;
-  onNewForWorkspace: (workspaceId: string) => void;
-  renderRow: (s: Session, drag?: { props: RowDragProps; className: string }) => React.ReactNode;
-  /** Explicit-navigation reveal target: when the row sits beyond the
-   *  show-more cap, raise the cap so the row renders. */
-  revealSessionId?: string | null;
-  /** Workspace-level drag (owned by the Sidebar's pinned/projects controller). */
-  groupDrag: { props: RowDragProps; className: string };
+  revealSessionId: string | null;
+  renderChat: (chat: Session) => React.ReactNode;
+  /** While one of its chats is dragged out of a Task, the row takes it. */
+  drop?: {
+    onDragOver: (event: React.DragEvent<HTMLElement>) => void;
+    onDrop: (event: React.DragEvent<HTMLElement>) => void;
+  };
 }) {
   const t = useT();
-  const dispatch = useOperationDispatchOptional();
-  // Session drag reorder within the group: while the run is in flight its
-  // whole-group overlay (the dragged id order) wins over the canonical sort;
-  // on confirm the Host's workspace_order column reproduces it.
-  const orderOverlay = useSessionOrderOverlay('workspace', wsId);
-  const rows = useMemo(
-    () => (orderOverlay ? orderByIds(list, orderOverlay) : list),
-    [list, orderOverlay],
-  );
-  const sessionDnd = useDragReorder((dragId, targetId, place) => {
-    if (!dispatch) return;
-    const current = rows.map(s => s.id);
-    const next = moveById(current, dragId, targetId, place);
-    if (next !== current) {
-      dispatch('session.reorder', { scope: 'workspace', parentId: wsId, ids: next });
-    }
-  });
-  const name = workspace?.name ?? wsId;
-  // Group count = sessions that NEED the user (needs attention), not the raw total —
-  // the total says nothing actionable (2026-07-31). Hidden when zero.
-  const attn = list.filter(sessionNeedsAttention).length;
-  // Display cap: 5 rows up front, Show more reveals 10 more per click
-  // (2026-09-06 owner call). View-only; the drag order is unaffected.
   const [shown, setShown] = useState(GROUP_INITIAL_SHOWN);
-  // An explicit-navigation reveal targeting a row beyond the cap raises the
-  // cap so the row actually renders before it is scrolled into view. The
-  // parent's scroll pass re-runs on the row-ready signal — this component's
-  // re-render alone never re-fires the parent's effects.
+  // A reveal of a chat beyond the cap raises it; the list's scroll pass
+  // re-runs on the row-ready signal.
   useEffect(() => {
     if (!revealSessionId) return;
-    const index = rows.findIndex(s => s.id === revealSessionId);
+    const index = chats.findIndex(chat => chat.id === revealSessionId);
     if (index >= 0 && index >= shown) {
       setShown(index + 1);
       notifyRevealRowReady();
     }
-  }, [revealSessionId, rows, shown]);
-  const visibleRows = rows.slice(0, shown);
+  }, [revealSessionId, chats, shown]);
+  const tone = groupTone(chats, activeId);
+  const unread = groupUnread(chats, activeId);
+  const FolderIcon = open ? FolderOpen : Folder;
   return (
-    <div>
-      <div className={`sb-group${groupDrag.className}`} onClick={onToggle} {...groupDrag.props}>
-        <span className="sb-group-ico"><SvgIcon d={isCollapsed ? ICON.folder : ICON.folderOpen} size={17} /></span>
-        <span className="sb-group-name">{name}</span>
-        {attn > 0 && <span className="count">{attn}</span>}
-        <span className="sb-group-acts">
-          <WorkspaceMenu wsId={wsId} name={name} workspace={workspace} onEdit={onEditWorkspace} />
-          <button
-            type="button"
-            className="sb-act"
-            data-testid={`sb-new-session-${wsId}`}
-            aria-label={t('coding.sidebar.ws.new')}
-            title={t('coding.sidebar.ws.new')}
-            onClick={e => { e.stopPropagation(); onNewForWorkspace(wsId); }}
-          >
-            <SvgIcon d={ICON.plus} size={14} />
-          </button>
-        </span>
+    <div className={`repo-group${open ? ' open' : ''}`}>
+      <div
+        className={`rail-item session-row repo-row${open ? ' open' : ''}${unread ? ' unread' : ''}${drop ? ' dnd-assign-target' : ''}`}
+        data-testid={`repo-row-${repo.id}`}
+        role="button"
+        tabIndex={0}
+        aria-expanded={open}
+        title={repo.name}
+        onClick={onToggle}
+        onKeyDown={event => {
+          if (event.target !== event.currentTarget) return;
+          if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); onToggle(); }
+        }}
+        {...(drop ?? {})}
+      >
+        <span className="ri-agent repo-badge" aria-hidden="true"><FolderIcon size={13} /></span>
+        <div className="ri-body">
+          <div className="ri-row1"><span className="ri-title">{repo.name}</span></div>
+          <div className="ri-sub" data-testid={`repo-sub-${repo.id}`}>
+            {t('chats.repo')} · <span className={`ri-wtog${open ? ' open' : ''}`}>
+              {t(chats.length === 1 ? 'chats.task.chats.one' : 'chats.task.chats.many').replace('{n}', String(chats.length))}
+              <ChevronDown size={12} aria-hidden />
+            </span>
+          </div>
+        </div>
+        <div className="ri-meta">
+          {tone && <span className={`ri-state ${tone}`} data-testid={`repo-state-${repo.id}`}>{t(TONE_LABEL[tone])}</span>}
+          <span className="ri-age" title={t('coding.session.lastActivity')}>{relTime(activity)}</span>
+        </div>
       </div>
-      {!isCollapsed && visibleRows.map(s => renderRow(s, {
-        props: sessionDnd.rowProps(s.id),
-        className: sessionDnd.rowClass(s.id),
-      }))}
-      {!isCollapsed && rows.length > shown && (
+      {open && chats.slice(0, shown).map(renderChat)}
+      {open && chats.length > shown && (
         <button
           type="button"
-          className="sb-showmore"
-          data-testid={`sb-showmore-${wsId}`}
-          onClick={event => {
-            event.stopPropagation();
-            setShown(n => n + GROUP_SHOW_MORE_STEP);
-          }}
+          className="sb-showmore child"
+          data-testid={`repo-more-${repo.id}`}
+          onClick={() => setShown(n => n + GROUP_SHOW_MORE_STEP)}
         >
-          {t('coding.sidebar.showMore').replace('{n}', String(rows.length - shown))}
+          {t('coding.sidebar.showMore').replace('{n}', String(chats.length - shown))}
         </button>
       )}
     </div>
   );
 }
 
-// ─── Session hover detail card (T3 → redesigned 2026-09-06, owner mockup) ──
-// A delayed hover card floating right of the rail row: agent logo + full
-// name (click to rename inline) + relative time on row one, the owning Repo
-// on row two. Interactive: the card survives row→card pointer travel and
-// stays up while the rename input is open. Shared by Project rows
-// (SessionRow) and Tasks subtask rows.
-const HOVER_CARD_OPEN_MS = 450;
-const HOVER_CARD_CLOSE_MS = 120;
-
-export function useSessionHoverCard() {
-  const [rect, setRect] = useState<DOMRect | null>(null);
-  const openTimer = useRef<number | undefined>(undefined);
-  const closeTimer = useRef<number | undefined>(undefined);
-  const close = () => {
-    window.clearTimeout(openTimer.current);
-    window.clearTimeout(closeTimer.current);
-    setRect(null);
+/** One bot in All (mockup): avatar, name, "Agent · N Workers ⌄" (the count
+ *  folds and unfolds its Workers and earlier chats), its status word; the
+ *  row opens the bot's one conversation. */
+function BotRow({ bot, chat, workers, history = [], open, onToggle, rowHandlers, workspaceName, revealSessionId = null }: {
+  bot: BotView;
+  chat: Session | undefined;
+  workers: Session[];
+  /** Its pre-0.7 job chats, read-only history under the Workers. */
+  history?: Session[];
+  open: boolean;
+  onToggle: () => void;
+  rowHandlers: (session: Session) => {
+    active: boolean;
+    workspaceName: string | undefined;
+    delegatedCaller: boolean;
+    onSelect: () => void;
+    onPin: (pinned: boolean) => void;
+    onArchive: () => void;
   };
-  const onMouseEnter = (event: React.MouseEvent<HTMLElement>) => {
-    const next = event.currentTarget.getBoundingClientRect();
-    window.clearTimeout(closeTimer.current);
-    if (rect) return;
-    window.clearTimeout(openTimer.current);
-    openTimer.current = window.setTimeout(() => setRect(next), HOVER_CARD_OPEN_MS);
-  };
-  // Grace period so the pointer can travel from the row onto the card.
-  const onMouseLeave = () => {
-    window.clearTimeout(openTimer.current);
-    window.clearTimeout(closeTimer.current);
-    closeTimer.current = window.setTimeout(() => setRect(null), HOVER_CARD_CLOSE_MS);
-  };
-  const keepOpen = () => {
-    window.clearTimeout(closeTimer.current);
-  };
-  return { rect, onMouseEnter, onMouseLeave, keepOpen, close };
-}
-
-export function SessionHoverCard({
-  session,
-  rect,
-  workspaceName,
-  keepOpen,
-  scheduleClose,
-  close,
-}: {
-  session: Session;
-  rect: DOMRect;
-  workspaceName?: string;
-  /** Pointer entered the card — cancel the pending close. */
-  keepOpen: () => void;
-  /** Pointer left the card — close after the grace period (unless editing). */
-  scheduleClose: () => void;
-  close: () => void;
+  workspaceName: (id: string) => string | undefined;
+  /** A Worker being revealed beyond the cap raises it. */
+  revealSessionId?: string | null;
 }) {
   const t = useT();
-  const dispatch = useOperationDispatchOptional();
-  const [editing, setEditing] = useState(false);
-  const name = session.name || `session ${session.id.slice(0, 6)}`;
-  const commit = (value: string) => {
-    setEditing(false);
-    const trimmed = value.trim();
-    if (dispatch && trimmed && trimmed !== name) {
-      dispatch('session.rename', { sessionId: session.id, name: trimmed });
+  const agentName = useBotAgentName(bot.agentId) ?? chat?.agent_name ?? chat?.executor ?? '';
+  const [shown, setShown] = useState(BOT_WORKERS_SHOWN);
+  useEffect(() => {
+    if (!revealSessionId) return;
+    const index = workers.findIndex(worker => worker.id === revealSessionId);
+    if (index >= 0 && index >= shown) {
+      setShown(index + 1);
+      notifyRevealRowReady();
     }
-    close();
-  };
-  return createPortal(
-    <div
-      className="session-hover-card"
-      data-testid={`session-hover-card-${session.id}`}
-      style={{
-        left: Math.min(rect.right + 8, window.innerWidth - 264),
-        top: Math.max(8, Math.min(rect.top, window.innerHeight - 120)),
+  }, [revealSessionId, workers, shown]);
+  // A Worker that finished by asking something waits for a reply: its row
+  // says so (read from the bot's detail only while there is one).
+  const detail = useBotDetail((bot.workersAwaitingReply ?? 0) > 0 ? bot.id : null);
+  const awaiting = useMemo(() => {
+    if (!detail) return new Set<string>();
+    const ids = awaitingReplyIds(botAsJob(detail));
+    return new Set(detail.workers.filter(worker => ids.has(worker.id)).map(worker => worker.sessionId));
+  }, [detail]);
+  const [creating, setCreating] = useState(false);
+  const avatar = <BotAvatar bot={bot} size={20} />;
+  const repo = (session: Session) => (session.workspace_id != null ? workspaceName(session.workspace_id) ?? null : null);
+  const toggle = workers.length > 0 || history.length > 0 ? (
+    <span
+      className={`ri-wtog${open ? ' open' : ''}`}
+      role="button"
+      tabIndex={0}
+      aria-expanded={open}
+      data-testid={`bot-workers-toggle-${bot.id}`}
+      onClick={event => { event.stopPropagation(); onToggle(); }}
+      onKeyDown={event => {
+        if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); event.stopPropagation(); onToggle(); }
       }}
-      onMouseEnter={keepOpen}
-      onMouseLeave={() => { if (!editing) scheduleClose(); }}
     >
-      <div className="shc-head">
-        <AgentLogo proxy={session.executor as ProductExecutor | null} fallback={session.agent_name || session.executor} size={16} />
-        {editing ? (
-          <input
-            className="shc-rename"
-            data-testid={`session-rename-${session.id}`}
-            defaultValue={session.name ?? ''}
-            autoFocus
-            onFocus={event => event.currentTarget.select()}
-            onKeyDown={event => {
-              if (event.key === 'Enter') commit(event.currentTarget.value);
-              if (event.key === 'Escape') { setEditing(false); close(); }
-            }}
-            onBlur={event => commit(event.currentTarget.value)}
-          />
-        ) : (
-          <button
-            type="button"
-            className="shc-name"
-            title={t('path.menu.rename')}
-            onClick={() => { setEditing(true); keepOpen(); }}
-          >
-            {name}
-          </button>
-        )}
-        <span className="shc-time">{relTime(session.updated_at)}</span>
+      {workers.length > 0
+        ? t(workers.length === 1 ? 'bot.worker' : 'bot.workers').replace('{n}', String(workers.length))
+        : t('bot.history.toggle')}
+      <ChevronDown size={12} aria-hidden />
+    </span>
+  ) : null;
+  if (!chat) {
+    // No conversation yet (its Agent was not ready, or no workspace): the
+    // row says why and a click asks the Host to try again.
+    const retry = async () => {
+      if (creating) return;
+      setCreating(true);
+      try { putBot(await ensureBotConversation(bot.id)); } catch { /* the row keeps the reason */ }
+      finally { setCreating(false); void refreshBots(); }
+    };
+    return (
+      <div
+        className="rail-item session-row bot-row-pending"
+        data-testid={`bot-row-${bot.id}`}
+        role="button"
+        tabIndex={0}
+        title={bot.conversationError ?? t('bot.noConversation')}
+        onClick={() => { void retry(); }}
+        onKeyDown={event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); void retry(); } }}
+      >
+        <span className="ri-agent">{avatar}</span>
+        <div className="ri-body">
+          <div className="ri-row1"><span className="ri-title">{bot.name}</span></div>
+          <div className="ri-sub">{[agentName, bot.conversationError ?? t('bot.noConversation')].filter(Boolean).join(' · ')}</div>
+        </div>
+        <div className="ri-meta">
+          {creating
+            ? <span className="spinner" role="status" aria-label={t('bot.creatingConversation')} />
+            : <span className="ri-state idle">{t('bot.state.noConversation')}</span>}
+        </div>
       </div>
-      <div className="shc-repo">
-        {session.remote_execution && <SvgIcon d={ICON.globe} size={12} />}
-        <SvgIcon d={ICON.folder} size={12} />
-        <span>{workspaceName ?? session.remote_execution?.repository_name ?? '—'}</span>
-      </div>
-    </div>,
-    document.body,
+    );
+  }
+  const handlers = rowHandlers(chat);
+  return (
+    <div className={`bot-group${open ? ' open' : ''}`} data-testid={`bot-row-${bot.id}`}>
+      <SessionRow
+        session={chat}
+        avatar={avatar}
+        subtitle={<>{agentName}{toggle && <> · {toggle}</>}</>}
+        state={botRowState(bot, chat, handlers.active, t)}
+        {...handlers}
+        delegatedCaller={false}
+      />
+      {open && workers.slice(0, shown).map(worker => (
+        <SessionRow
+          key={worker.id}
+          session={worker}
+          child
+          hideAge
+          subtitle={`${t('chats.worker')} · ${sessionRowSubtitle(worker, repo(worker))}`}
+          {...(awaiting.has(worker.id) && worker.status !== 'running' && worker.status !== 'pending'
+            ? { state: { label: t('chatStatus.worker.awaiting-reply'), tone: 'need' as const } }
+            : {})}
+          {...rowHandlers(worker)}
+        />
+      ))}
+      {open && workers.length > shown && (
+        <button
+          type="button"
+          className="sb-showmore child"
+          data-testid={`bot-workers-more-${bot.id}`}
+          onClick={() => setShown(n => n + GROUP_SHOW_MORE_STEP)}
+        >
+          {t('coding.sidebar.showMore').replace('{n}', String(workers.length - shown))}
+        </button>
+      )}
+      {open && history.length > 0 && (
+        <div className="bot-history" data-testid={`bot-history-${bot.id}`}>
+          <div className="bot-history-h">{t('bot.summary.history')}</div>
+          {history.map(entry => (
+            <SessionRow
+              key={entry.id}
+              session={entry}
+              child
+              hideAge
+              subtitle={`${t('bot.history.row')} · ${sessionRowSubtitle(entry, repo(entry))}`}
+              {...rowHandlers(entry)}
+            />
+          ))}
+        </div>
+      )}
+    </div>
   );
 }
 
+export interface RowState { label: string; tone: 'work' | 'need' | 'done' | 'fail' | 'idle' }
+
+/** The chat's own state, the same four as its tab's dot (owner 2026-12-05):
+ *  Running, Needs you (pending), Failed, and Done while unread. Nothing
+ *  else, never "Idle". Reading changes only Done; see `canMarkUnread`. */
+export function sessionRowState(session: Session, active: boolean, t: (key: string) => string): RowState | null {
+  if (session.status === 'running') return { label: t('chats.state.running'), tone: 'work' };
+  if (session.status === 'pending') return { label: t('chats.state.needsYou'), tone: 'need' };
+  if (session.status === 'error') return { label: t('chats.state.failed'), tone: 'fail' };
+  if (session.status === 'done' && session.unread === 1 && !active) return { label: t('chats.state.done'), tone: 'done' };
+  return null;
+}
+
+/** "Codex · gian-web · fix/login" (owner 2026-12-05): the Agent, where the
+ *  chat lives (its repo, Task or bot), and the branch. */
+export function sessionRowSubtitle(session: Session, place?: string | null): string {
+  return [
+    session.agent_name || session.executor,
+    place,
+    session.branch,
+  ].filter(Boolean).join(' · ');
+}
+
+/** The Agent's own option for allowing once / denying a pending request,
+ *  never widened to "always"; null when it has options but none fits. */
+function nativeChoice(record: PendingApprovalRecord, decision: 'allow' | 'deny'): string | null | undefined {
+  const options = record.native_options ?? [];
+  if (options.length === 0) return undefined;
+  const found = decision === 'allow'
+    ? options.find(option => option.kind === 'allow_once')
+      ?? options.find(option => option.kind === 'approved' || option.optionId === 'approved')
+    : options.find(option => option.kind === 'reject_once')
+      ?? options.find(option => option.kind === 'rejected' || option.optionId === 'rejected');
+  return found ? found.optionId : null;
+}
+
 export function SessionRow({
-  session, active, hideAge = false, hidePin = false, workspaceName, delegatedCaller, onSelect, onPin, onArchive, drag,
+  session, active, hideAge = false, hidePin = false, delegatedCaller, onSelect, onPin, onArchive, drag,
+  testIdSuffix = '', avatar, subtitle, place, state, child = false, needsYou = false, later = false,
 }: {
+  /** Replaces the Agent logo (an assistant's chat shows the assistant). */
+  avatar?: React.ReactNode;
+  /** Second line; defaults to "Agent · place · branch". */
+  subtitle?: React.ReactNode;
+  /** Where the chat lives (repo, Task or bot) for the default subtitle. */
+  place?: string | null;
+  /** Status word; defaults to the chat's own state. */
+  state?: RowState | null;
+  /** Indented under its task or assistant. */
+  child?: boolean;
+  /** The Needs-you copy: the request's command in the subtitle, and
+   *  Allow / Deny right on the row when the request can be decided here. */
+  needsYou?: boolean;
+  /** The Later copy: its reminder time and a ✓ "Done with it" that takes
+   *  it out of Later. */
+  later?: boolean;
   session: Session;
+  /** Distinguishes a second row for the same chat (the Needs you copy). */
+  testIdSuffix?: string;
   active: boolean;
   /** Tasks rail (T4, 2026-09-06): no relative-time stamp at the row end. */
   hideAge?: boolean;
@@ -659,7 +951,10 @@ export function SessionRow({
 }) {
   const t = useT();
   const pinned = session.pinned_at != null;
-  const hover = useSessionHoverCard();
+  const menu = useChatRowMenu(session, {
+    ...(hidePin ? {} : { pinned, onPin }),
+    onArchive,
+  });
   // Row-end timer glyph (2026-09-15 owner): the session owns at least one
   // live (active/paused) Schedule.
   const hasSchedule = useScheduledSessionIds().has(session.id);
@@ -672,24 +967,87 @@ export function SessionRow({
   // Destructive-delete rule (proposal §5): the row stays visible with a
   // pending affordance until the canonical session:deleted removes it.
   const deleting = useSessionOperationPending(session.id, 'session.delete');
+  const request = usePendingApprovalFor(needsYou ? session.id : '');
+  const dispatch = useOperationDispatchOptional();
+  const unread = session.unread === 1 && !active;
+  const shownState = state === undefined ? sessionRowState(session, active, t) : state;
+  const agentName = session.agent_name || session.executor;
+  const asking = needsYou && request
+    ? request.category === 'question'
+      ? t('chats.needsYou.asks')
+      : (request.command || request.title || '').split('\n')[0]!.trim()
+    : '';
+  const allowOption = request ? nativeChoice(request, 'allow') : undefined;
+  const denyOption = request ? nativeChoice(request, 'deny') : undefined;
+  const decidable = needsYou && !!request?.id && dispatch !== null
+    && request.category !== 'question' && request.category !== 'exit_plan_mode'
+    && allowOption !== null && denyOption !== null;
+  const decide = (decision: ApprovalDecision, optionId: string | null | undefined) => {
+    if (!request?.id) return;
+    dispatch?.('approval.resolve', {
+      sessionId: session.id,
+      approvalId: request.id,
+      decision,
+      ...(optionId ? { nativeOptionId: optionId } : {}),
+    });
+  };
+  const laterRow = later && !!session.later_at;
+  const remindAt = laterRow && session.later_remind_at ? session.later_remind_at : null;
+  const remindLabel = remindAt ? formatRemindAt(remindAt, new Date(), t) : '';
+  const baseSub = subtitle ?? (asking
+    ? <>{agentName} · {request?.category === 'question' ? asking : <code>{asking}</code>}</>
+    : sessionRowSubtitle(session, place));
+  // A Later row leads its second line with the reminder, so the title keeps
+  // the row's width.
+  const sub = remindAt ? (
+    <>
+      <span
+        className="ri-remind"
+        title={t('messages.later.reminder').replace('{time}', remindLabel)}
+        data-testid={`session-remind-${session.id}`}
+      >
+        <AlarmClock size={11} aria-hidden />
+        {remindLabel}
+      </span>
+      {baseSub ? <> · {baseSub}</> : null}
+    </>
+  ) : baseSub;
   return (
     <div
-      className={`rail-item session-row${active ? ' active' : ''}${deleting ? ' deleting' : ''}${drag?.className ?? ''}`}
-      data-testid={`session-row-${session.id}`}
+      className={`rail-item session-row${active ? ' active' : ''}${unread ? ' unread' : ''}${child ? ' child' : ''}${decidable ? ' deciding' : ''}${laterRow ? ' later-row' : ''}${deleting ? ' deleting' : ''}${drag?.className ?? ''}`}
+      data-testid={`session-row-${session.id}${testIdSuffix}`}
       role="button"
       tabIndex={0}
+      title={session.name || undefined}
       onClick={onSelect}
-      onMouseEnter={hover.onMouseEnter}
-      onMouseLeave={hover.onMouseLeave}
+      onDoubleClick={menu.onDoubleClick}
+      onContextMenu={menu.onContextMenu}
       onKeyDown={e => {
         if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onSelect(); }
       }}
       {...(drag?.props ?? {})}
     >
+      {/* The Agent the chat runs on (or the assistant), 20px like the mockup. */}
+      <span
+        className="ri-agent"
+        title={session.agent_name || session.executor}
+        aria-label={session.agent_name || session.executor}
+        data-testid={`session-agent-${session.id}${testIdSuffix}`}
+      >
+        {avatar ?? (
+          <AgentLogo
+            proxy={(session.proxy_plugin_id ?? session.executor) as ProductExecutor | null}
+            fallback={session.agent_name || session.executor}
+            size={20}
+          />
+        )}
+      </span>
       <div className="ri-body">
         <div className="ri-row1">
-          {/* Remote glyph hangs in the row's icon gutter, ahead of the timer
-              glyph: globe-code while its environment is connected, globe-x
+          <span className="ri-title">{session.name || `session ${session.id.slice(0, 6)}`}</span>
+          {/* Row markers follow the title (owner 2026-12-03): the avatar
+              column stays clean and every title starts on the same x.
+              Remote: globe-code while its environment is connected, globe-x
               once the Host reports the disconnect. */}
           {session.remote_execution && (
             <span
@@ -698,14 +1056,15 @@ export function SessionRow({
               aria-label={t(remoteDisconnected ? 'coding.session.remoteDisconnected' : 'coding.session.remoteSession')}
               data-testid={`session-remote-${session.id}`}
             >
-              <SvgIcon d={remoteDisconnected ? ICON.globeX : ICON.globeCode} size={13} />
+              {remoteDisconnected
+                ? <GlobeX size={ICON_SIZE_SMALL} aria-hidden />
+                : <GlobeCode size={ICON_SIZE_SMALL} aria-hidden />}
             </span>
           )}
           {/* Delegation glyph: this session CREATED a child conversation via
               the Gian MCP session.create tool. The badge marks the caller —
               created_by_session_id sits on the child, so SessionsSidebar
-              derives the caller set and passes it down as a per-row flag.
-              Same icon gutter as the remote/schedule badges. */}
+              derives the caller set and passes it down as a per-row flag. */}
           {delegatedCaller && (
             <span
               className="ri-delegate-badge"
@@ -713,12 +1072,21 @@ export function SessionRow({
               aria-label={t('coding.session.delegatedCaller')}
               data-testid={`session-delegated-${session.id}`}
             >
-              <SvgIcon d={ICON.compass} size={13} />
+              <Compass size={ICON_SIZE_SMALL} aria-hidden />
             </span>
           )}
-          {/* Timer glyph hangs in the row's icon gutter (2026-09-15 owner):
-              the empty column left of the shared 43px title column, aligned
-              with the group-header icons — the title never moves. */}
+          {/* Pinned (IM inbox): no Pinned section any more, so the row says it. */}
+          {pinned && !hidePin && (
+            <span
+              className="ri-pin-badge"
+              title={t('coding.sidebar.section.pinned')}
+              aria-label={t('coding.sidebar.section.pinned')}
+              data-testid={`session-pinned-${session.id}`}
+            >
+              <Pin size={ICON_SIZE_SMALL} aria-hidden />
+            </span>
+          )}
+          {/* Timer glyph (2026-09-15 owner): the chat owns a live Schedule. */}
           {hasSchedule && (
             <span
               className="ri-schedule-badge"
@@ -726,203 +1094,63 @@ export function SessionRow({
               aria-label={t('coding.session.scheduledTasks')}
               data-testid={`session-schedule-${session.id}`}
             >
-              <SvgIcon d={ICON.timer} size={13} />
+              <Timer size={ICON_SIZE_SMALL} aria-hidden />
             </span>
           )}
-          {/* Single-line (Codex-style) row: title only; executor/branch dropped. */}
-          <span className="ri-title">{session.name || `session ${session.id.slice(0, 6)}`}</span>
         </div>
+        {sub && <div className="ri-sub" data-testid={`session-sub-${session.id}${testIdSuffix}`}>{sub}</div>}
       </div>
-      {/* Row-end = status glyph when there is one (running/pending/error/unread),
-          else the relative time. Mutually exclusive so the row stays compact. */}
-      {deleting
-        ? <span className="spinner" role="status" aria-label={t('coding.session.deleting')} />
-        : statusGlyphShown(session.status, session.unread === 1 && !active)
-          ? <StatusIcon status={session.status} unread={session.unread === 1 && !active} />
-          : !hideAge && <span className={`ri-age ${session.executor}`} title={t('coding.session.lastActivity')}>{relTime(session.updated_at)}</span>}
-      {hover.rect && !deleting && (
-        <SessionHoverCard
-          session={session}
-          rect={hover.rect}
-          workspaceName={workspaceName}
-          keepOpen={hover.keepOpen}
-          scheduleClose={hover.onMouseLeave}
-          close={hover.close}
-        />
-      )}
-      {/* Hover actions: pin / archive. They cover the row-end glyph on hover
-          (CSS). Pinned rows show no always-on pin glyph — membership in the
-          "Pinned" section already says it (2026-08-03). */}
-      <span className="ri-acts">
-        {!hidePin && (
-        <button
-          type="button"
-          className="ri-act"
-          data-testid={`session-pin-${session.id}`}
-          aria-label={t(pinned ? 'coding.session.unpin' : 'coding.session.pin')}
-          title={t(pinned ? 'coding.session.unpin' : 'coding.session.pin')}
-          onClick={e => { e.stopPropagation(); onPin(!pinned); }}
-        >
-          <SvgIcon d={ICON.pin} size={14} filled={pinned} />
-        </button>
-        )}
-        <button
-          type="button"
-          className="ri-act"
-          data-testid={`session-archive-${session.id}`}
-          aria-label={t('coding.session.archive')}
-          title={t('coding.session.archive')}
-          onClick={e => { e.stopPropagation(); onArchive(); }}
-        >
-          <SvgIcon d={ICON.archive} size={14} />
-        </button>
-      </span>
-    </div>
-  );
-}
-
-/** Project group ⋯ menu (2026-09-06, owner call): Edit (opens the Edit Repo
- *  dialog — name-only rename since 2026-09-09, previously inline) /
- *  Reveal in Finder / Remove (danger + confirm). The portaled fixed popover
- *  and its `ws-kebab-*` classes mirror the task row's TaskMenu — the rail
- *  clips absolute overflow, so the menu renders into <body>. */
-function WorkspaceMenu({
-  wsId,
-  name,
-  workspace,
-  onEdit,
-}: {
-  wsId: string;
-  name: string;
-  /** Full workspace for the Edit Repo dialog; the Edit item hides without it. */
-  workspace: Workspace | undefined;
-  onEdit: (workspace: Workspace) => void;
-}) {
-  const t = useT();
-  const dispatch = useOperationDispatchOptional();
-  const [open, setOpen] = useState(false);
-  const [pos, setPos] = useState<{ left: number; top: number } | null>(null);
-  const anchorRef = useRef<HTMLSpanElement>(null);
-  const btnRef = useRef<HTMLButtonElement>(null);
-  const popRef = useRef<HTMLSpanElement>(null);
-
-  // Right-align to the trigger and clamp into the viewport; measure on the
-  // first hidden pass so no misplaced frame is ever painted.
-  useLayoutEffect(() => {
-    if (!open) {
-      setPos(null);
-      return;
-    }
-    const btn = btnRef.current;
-    const pop = popRef.current;
-    if (!btn || !pop) return;
-    const rect = btn.getBoundingClientRect();
-    const width = pop.offsetWidth;
-    const left = Math.max(8, Math.min(rect.right - width, window.innerWidth - width - 8));
-    setPos({ left, top: rect.bottom + 4 });
-  }, [open]);
-
-  useEffect(() => {
-    if (!open) return;
-    const onPointerDown = (event: PointerEvent) => {
-      const target = event.target as Node;
-      if (anchorRef.current?.contains(target)) return;
-      if (popRef.current?.contains(target)) return;
-      setOpen(false);
-    };
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') setOpen(false);
-    };
-    // position: fixed cannot track the anchor — close on scroll/resize.
-    const onScrollOrResize = () => setOpen(false);
-    document.addEventListener('pointerdown', onPointerDown);
-    document.addEventListener('keydown', onKey);
-    window.addEventListener('scroll', onScrollOrResize, true);
-    window.addEventListener('resize', onScrollOrResize);
-    return () => {
-      document.removeEventListener('pointerdown', onPointerDown);
-      document.removeEventListener('keydown', onKey);
-      window.removeEventListener('scroll', onScrollOrResize, true);
-      window.removeEventListener('resize', onScrollOrResize);
-    };
-  }, [open]);
-
-  function remove() {
-    void confirm({
-      title: t('coding.sidebar.ws.remove.title'),
-      message: t('coding.sidebar.ws.remove.message').replace('{name}', name),
-      confirmLabel: t('coding.sidebar.ws.remove.confirm'),
-      danger: true,
-    }).then(accepted => {
-      if (accepted) dispatch?.('workspace.delete', { workspaceId: wsId });
-    });
-  }
-
-  return (
-    <span className="ws-kebab-anchor" ref={anchorRef}>
-      <button
-        ref={btnRef}
-        type="button"
-        className="sb-act"
-        data-testid={`ws-menu-${wsId}`}
-        aria-label={t('coding.sidebar.ws.menu')}
-        title={t('coding.sidebar.ws.menu')}
-        aria-haspopup="menu"
-        aria-expanded={open}
-        onClick={event => { event.stopPropagation(); setOpen(o => !o); }}
-      >
-        <SvgIcon d={ICON.kebab} size={14} stroke={2.6} />
-      </button>
-      {open && createPortal(
-        <span
-          ref={popRef}
-          className="ws-kebab-pop ws-kebab-pop--fixed"
-          role="menu"
-          onClick={event => event.stopPropagation()}
-          style={pos
-            ? { left: pos.left, top: pos.top }
-            : { visibility: 'hidden', left: 0, top: 0 }}
-        >
-          {workspace && (
+      {/* Row end (mockup): the status word over the age, or Allow / Deny
+          when a Needs-you request can be decided right here. */}
+      {laterRow && !deleting ? (
+        <div className="ri-meta ri-later">
+          {!hideAge && (
+            <span className={`ri-age ${session.executor}`} title={t('coding.session.lastActivity')}>{relTime(session.updated_at)}</span>
+          )}
+          {dispatch && (
             <button
-              className="ws-kebab-item"
-              role="menuitem"
-              data-testid={`ws-edit-${wsId}`}
-              onClick={() => { setOpen(false); onEdit(workspace); }}
+              type="button"
+              className="ri-later-done"
+              data-testid={`session-later-done-${session.id}`}
+              title={t('messages.later.done')}
+              aria-label={t('messages.later.done')}
+              onClick={event => {
+                event.stopPropagation();
+                dispatch('session.setLater', { sessionId: session.id, later: false });
+              }}
+              onKeyDown={event => event.stopPropagation()}
             >
-              {t('coding.sidebar.ws.edit')}
+              <Check size={12} aria-hidden />
             </button>
           )}
-          <button
-            className="ws-kebab-item"
-            role="menuitem"
-            data-testid={`ws-reveal-${wsId}`}
-            onClick={() => {
-              setOpen(false);
-              // Whole-tree reveal rides the shared external-open operation
-              // (files.openExternal, `reveal` target) — views never call the
-              // mutation REST surface directly.
-              dispatch?.('files.openExternal', {
-                workingTreeId: `ws:${wsId}`,
-                path: '',
-                target: { kind: 'reveal' },
-              });
-            }}
-          >
-            {t('coding.sidebar.ws.reveal')}
-          </button>
-          <span className="ws-kebab-divider" />
-          <button
-            className="ws-kebab-item danger"
-            role="menuitem"
-            data-testid={`ws-remove-${wsId}`}
-            onClick={() => { setOpen(false); remove(); }}
-          >
-            {t('coding.sidebar.ws.remove')}
-          </button>
-        </span>,
-        document.body,
+        </div>
+      ) : (
+      <div className="ri-meta">
+        {deleting
+          ? <span className="spinner" role="status" aria-label={t('coding.session.deleting')} />
+          : decidable
+            ? (
+              <span className="ri-mini" onClick={event => event.stopPropagation()}>
+                <button type="button" className="go" data-testid={`session-allow-${session.id}`}
+                        onClick={() => decide('allow_once', allowOption)}>
+                  {t('chats.needsYou.allow')}
+                </button>
+                <button type="button" data-testid={`session-deny-${session.id}`}
+                        onClick={() => decide('decline', denyOption)}>
+                  {t('chats.needsYou.deny')}
+                </button>
+              </span>
+            )
+            : shownState && (
+              <span className={`ri-state ${shownState.tone}`} data-testid={`session-state-${session.id}${testIdSuffix}`}>
+                {shownState.label}
+              </span>
+            )}
+        {!deleting && !decidable && !hideAge && (
+          <span className={`ri-age ${session.executor}`} title={t('coding.session.lastActivity')}>{relTime(session.updated_at)}</span>
+        )}
+      </div>
       )}
-    </span>
+    </div>
   );
 }

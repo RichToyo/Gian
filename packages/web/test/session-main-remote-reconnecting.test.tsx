@@ -19,7 +19,6 @@ vi.mock('../src/api.js', () => {
     loadSessionSlashCommands: never,
     loadNativeConfig: never,
     loadAgents: async () => [],
-    loadSessionTrace: never,
   };
 });
 

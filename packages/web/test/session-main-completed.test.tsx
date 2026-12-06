@@ -136,6 +136,9 @@ describe('SES-COMPLETE-001: completed Session composer', () => {
     expect(screen.getByText('This session is completed. Reopen it to send more messages.'))
       .toBeVisible();
     expect(screen.getByRole('textbox')).toHaveAttribute('contenteditable', 'false');
+    // Not "Turn running — message will be queued…": nothing is running.
+    expect(screen.getByRole('textbox'))
+      .toHaveAttribute('aria-placeholder', 'Reopen this conversation to send a message');
     expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled();
     expect(screen.getByRole('button', { name: 'Add context' })).toBeDisabled();
     expectReadOnlyQueue();

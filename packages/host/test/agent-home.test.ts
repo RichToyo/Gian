@@ -138,6 +138,9 @@ test('an Agent CLI terminal gets each CLI its own native home variable', () => {
   assert.equal(agentTerminalEnvironment('ai.deepseek.harness', '/tmp/e').DSH_HOME, '/tmp/e');
   assert.equal(agentTerminalEnvironment('com.zhipu.zcode', '/tmp/z/.zcode').HOME, '/tmp/z');
   assert.equal(agentTerminalEnvironment('claude', '/tmp/a').CLAUDE_CONFIG_DIR, '/tmp/a');
+  // agy would replace the managed Runtime binary in place without this.
+  assert.equal(agentTerminalEnvironment('io.gian.antigravity', '/tmp/g').AGY_CLI_DISABLE_AUTO_UPDATE, 'true');
+  assert.equal(providerRuntimeEnvironment('io.gian.antigravity', '/tmp/g').AGY_CLI_DISABLE_AUTO_UPDATE, 'true');
   // Proxy spawns are unchanged: the Grok Proxy still maps GIAN_AGENT_HOME itself.
   assert.equal(Object.hasOwn(providerRuntimeEnvironment('grok', '/tmp/d'), 'GROK_HOME'), false);
 });

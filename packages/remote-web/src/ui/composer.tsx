@@ -12,7 +12,8 @@ import { useRef, useState } from 'react';
 import type { DragEvent } from 'react';
 import type { RemoteSession } from '@gian/remote-protocol';
 import type { EffectiveCapabilities } from '@gian/remote-protocol';
-import { AutoTranslationChip, isNativeImageMime } from '@gian/chat-ui';
+import { ChevronDown, ShieldPlus } from 'lucide-react';
+import { AutoTranslationChip, ICON_SIZE_SMALL, isNativeImageMime } from '@gian/chat-ui';
 import { draftIsEmpty, emptyDraft, mutationsEnabled } from '../controller/types.js';
 import type { DraftState, DraftUpload, RemoteUiActions } from '../controller/types.js';
 import { translationUiFor } from '../controller/translation.js';
@@ -481,17 +482,6 @@ function modeLabelKey(proxy: string, value: string): string {
   return APPROVAL_MODES[proxy]?.find(mode => mode.id === value)?.labelKey ?? 'chat.mode.ask';
 }
 
-function ShieldIcon() {
-  return (
-    <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor"
-         strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      <path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z" />
-      <path d="M9 12h6" />
-      <path d="M12 9v6" />
-    </svg>
-  );
-}
-
 export function Composer({ session }: { session: RemoteSession }) {
   const t = useT();
   const state = useRemoteState();
@@ -612,7 +602,7 @@ export function Composer({ session }: { session: RemoteSession }) {
             onClick={() => toggleSheet(mode === 'narrow' ? 'root' : 'model')}
           >
             <ProxyLogo proxy={session.agent.proxy} name={session.agent.name} size={14} />
-            {mode !== 'narrow' && <><span className="name">{model}</span><span className="caret">▾</span></>}
+            {mode !== 'narrow' && <><span className="name">{model}</span><ChevronDown className="caret" size={ICON_SIZE_SMALL} aria-hidden /></>}
           </button>
           <span className="rw-context-usage" tabIndex={0} role="img" aria-label={contextLabel} title={contextLabel}
             style={{ background: `conic-gradient(var(--accent) ${(contextPercent ?? 0) * 3.6}deg, var(--accent-soft) 0)` }} />
@@ -628,7 +618,7 @@ export function Composer({ session }: { session: RemoteSession }) {
                 onClick={() => toggleSheet('thinking')}
               >
                 <span className="name">{effort}</span>
-                <span className="caret">▾</span>
+                <ChevronDown className="caret" size={ICON_SIZE_SMALL} aria-hidden />
               </button>
               {session.agent.proxy === 'codex' && (
                 <>
@@ -672,7 +662,7 @@ export function Composer({ session }: { session: RemoteSession }) {
               disabled={!online}
               onClick={() => setApprovalOpen(v => !v)}
             >
-              <ShieldIcon />
+              <ShieldPlus aria-hidden />
               {mode !== 'narrow' && <span className="name">{t(modeLabelKey(session.agent.proxy, approvalValue))}</span>}
             </button>
           )}
@@ -688,7 +678,7 @@ export function Composer({ session }: { session: RemoteSession }) {
               else actions.sendDraft(session.id);
             }}
           >
-            <Icon name={isStop ? 'stop' : 'send'} size={13} />
+            <Icon name={isStop ? 'stop' : 'send'} />
           </button>
         </div>
         {translation.supported && translation.error && (
