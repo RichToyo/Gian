@@ -3,7 +3,7 @@
   "product": "Gian",
   "repository": "RichToyo/Gian",
   "sourceRepository": "RichToyo/Gian-Dev",
-  "sourceCommit": "02dfc2a47a66c421a7b6e5848738af4ed169cf4e",
+  "sourceCommit": "2de48d0304aae5fd58ba6d85f3ffec2b36cabd83",
   "workingTree": false,
   "files": [
     {
@@ -9099,7 +9099,7 @@
     {
       "path": "packages/web/package.json",
       "mode": 420,
-      "sha256": "992bd98e47c7ea3268ff5a63086fb990ab50722d7433d1a8e7d0061440ed2a44"
+      "sha256": "cc59cead3b65a436e41aedea27ef9f84e5c1eec554feee8c9e708eef2dffa6f3"
     },
     {
       "path": "packages/web/public/gian-icon.svg",
@@ -11074,7 +11074,7 @@
     {
       "path": "packages/web/test/conversation-find.test.tsx",
       "mode": 420,
-      "sha256": "28014b7bebf08705a188557a55430feccb0cf84fa3a813118161b2a43bca595e"
+      "sha256": "4e2143398aac804d05b9dbee1d5b4eabc235f489e727a239146174369766a81e"
     },
     {
       "path": "packages/web/test/custom-view.test.tsx",

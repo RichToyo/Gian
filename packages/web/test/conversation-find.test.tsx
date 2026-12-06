@@ -1161,9 +1161,11 @@ describe('ConversationFind', () => {
     await waitFor(() => {
       expect(findCursors(calls)).toEqual(['page-2', 'cont']);
       expect(screen.getByTestId('conversation-find-count').textContent).toBe('0 / 2+');
+      // The active highlight clears in an effect after the count renders; a
+      // slow runner can see the count first.
+      expect(activeFindMessageId()).toBeNull();
     });
     expect(screen.getByText('Partial')).toBeTruthy();
-    expect(activeFindMessageId()).toBeNull();
     expect(scroll).not.toHaveBeenCalled();
     expect(scroller.scrollTop).toBe(scrollTop);
     expect(countFindCalls(calls, false)).toBe(2);
