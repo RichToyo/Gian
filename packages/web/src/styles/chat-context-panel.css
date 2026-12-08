@@ -154,7 +154,7 @@
 
 .chat-agent-state--running { color: var(--accent-text); }
 .chat-agent-state--error { color: var(--danger); }
-.chat-agent-state--interrupted { color: var(--warn); }
+.chat-agent-state--interrupted { color: var(--warn-text); }
 .chat-agent-state--done { color: var(--ok); }
 
 .chat-agent-summary h3 {

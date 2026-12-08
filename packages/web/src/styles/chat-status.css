@@ -1,14 +1,15 @@
-/* Chat status, right of Panel 2's header (0.7.0 mockup): one pill of
-   segments that opens the Summary below it. */
+/* Chat status, right of Panel 2's header (0.7.0 mockup; always shown since
+   0.7.2): one pill of segments that toggles the status panel
+   (status-panel.css). At rest with nothing to say it is only the panel
+   icon. */
+/* The status keeps its natural width (capped below) and the title
+   ellipsizes first: a long bot name used to squeeze "Watching 1" down to a
+   bare "…" (UI-08, 2026-12-07). */
 .chat-status {
-  /* The Summary anchors to the chat header (mockup: right under it, 8px
-     from the card's right edge), not to the pill. */
-  position: static;
-  flex: 0 1 auto;
+  flex: 0 0 auto;
   min-width: 0;
   display: flex;
-  flex-direction: column;
-  align-items: flex-end;
+  align-items: center;
   max-width: min(460px, 60%);
 }
 .chat-status-pill {
@@ -27,18 +28,17 @@
   cursor: pointer;
   transition: background 120ms var(--ease), color 120ms var(--ease);
 }
-.chat-status-pill:hover,
+.chat-status-pill:hover { color: var(--text); }
 .chat-status-pill[aria-expanded="true"] {
-  background: var(--surface-2);
+  background: var(--accent-soft);
+  box-shadow: 0 0 0 1px color-mix(in oklch, var(--accent) 35%, transparent);
   color: var(--text);
 }
+.chat-status-pill[data-empty] { padding: 0 6px; }
+.chat-status-icon { flex: none; color: var(--text-3); }
+.chat-status-pill:hover .chat-status-icon,
+.chat-status-pill[aria-expanded="true"] .chat-status-icon { color: var(--accent-text); }
 .chat-status-pill:focus-visible { outline: 2px solid var(--accent-ring); outline-offset: 2px; }
-.chat-status-text {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
 .chat-status-dot {
   flex: none;
   width: 7px;
@@ -51,6 +51,12 @@
   animation: chat-status-pulse 1.6s ease-in-out infinite;
 }
 .chat-status-pill[data-tone="attention"] .chat-status-dot { background: var(--warn, oklch(0.72 0.16 70)); }
+.chat-status-pill[data-tone="failed"] .chat-status-dot { background: var(--danger, #d33); }
+/* Nothing running or asked (a bot watching, a plan at rest): a ring. */
+.chat-status-pill[data-tone="idle"] .chat-status-dot {
+  background: transparent;
+  box-shadow: inset 0 0 0 1.2px var(--text-3);
+}
 @keyframes chat-status-pulse {
   0%, 100% { opacity: 1; }
   50% { opacity: 0.35; }
@@ -59,33 +65,27 @@
   .chat-status-pill[data-tone="busy"] .chat-status-dot { animation: none; }
 }
 
-/* Pill segments, split by hairlines; working and needs-you are tinted. */
-.chat-status-text { display: inline-flex; align-items: center; gap: 9px; }
-.cs-sep { flex: none; width: 1px; height: 12px; background: var(--hairline); }
-.cs-part { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
+/* Keep segments on one inline line. Its first box always paints, so give
+   it an empty first box when only the ellipsis fits before the panel icon. */
+.chat-status-text::before { content: ""; display: inline-block; }
+.cs-sep {
+  display: inline-block;
+  vertical-align: middle;
+  width: 1px;
+  height: 12px;
+  margin-inline: 9px;
+  background: var(--hairline);
+}
+.cs-part :is(.add, .del) { margin-inline-start: 5px; }
 .cs-part[data-tone="busy"] { color: var(--accent-text); }
 .cs-part[data-tone="attention"] { color: var(--warn-text, oklch(0.5 0.14 60)); font-weight: 600; }
+.cs-part[data-tone="failed"] { color: var(--danger, #d33); font-weight: 600; }
 .cs-part .add { color: var(--ok); }
 .cs-part .del { color: var(--danger); }
 
-/* The Summary (0.7.0 mockup): a 332px card under the pill. The first line
-   says who works here and how it is going; small-caps headers split
-   Workers, Follow-ups, Connectors, Plan, Sub-agents, Changes and Usage. */
-.chat-status-summary {
-  position: absolute;
-  top: calc(100% + 4px);
-  right: 8px;
-  width: min(332px, calc(100vw - 48px));
-  max-height: min(72vh, 620px);
-  overflow-y: auto;
-  padding: 4px 0 8px;
-  border-radius: var(--r-3);
-  background: var(--surface);
-  box-shadow: var(--shadow-2);
-  animation: gian-pop-in var(--dur-fast) var(--ease-soft);
-  text-align: left;
-}
-.cs-top-row { display: flex; align-items: center; padding-right: 8px; }
+/* The Summary (0.7.0 mockup): the first line says who works here and how it
+   is going; small-caps headers split Workers, Follow-ups, Connectors, Plan,
+   Sub-agents, Changes and Usage. In the status panel and the pinned tab. */
 .cs-top {
   flex: 1;
   min-width: 0;
@@ -104,20 +104,6 @@
 }
 .cs-top-text b { font-weight: 600; }
 .cs-top-text span { font-size: var(--fz-12); color: var(--text-3); }
-.cs-pin {
-  flex: none;
-  width: 26px;
-  height: 26px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  border: 0;
-  border-radius: var(--r-2);
-  background: transparent;
-  color: var(--text-3);
-  cursor: pointer;
-}
-.cs-pin:hover { background: var(--surface-2); color: var(--text); }
 .cs-section { padding: 0; }
 .cs-h {
   display: flex;
@@ -233,10 +219,10 @@ button.cs-wk:disabled { cursor: default; }
 .cs-usage-label { flex: none; }
 .cs-meter { flex: 1; height: 4px; border-radius: 2px; background: var(--surface-3); overflow: hidden; }
 .cs-meter i { display: block; height: 100%; background: var(--accent); }
-.chat-status-summary .add,
-.chat-status-panel .add { color: var(--ok); }
-.chat-status-summary .del,
-.chat-status-panel .del { color: var(--danger); }
+.chat-status-panel .add,
+.status-panel .add { color: var(--ok); }
+.chat-status-panel .del,
+.status-panel .del { color: var(--danger); }
 
 /* The plan as a checklist; struck when done. */
 .cs-plan-list { padding: 2px 12px; font-size: 12.5px; color: var(--text-2); }

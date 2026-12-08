@@ -327,6 +327,7 @@
         "event.request",
         "interaction"
       ],
+      "conditionalCapabilities": ["integration.mcp.streamableHttp"],
       "implementedNotifications": [
         "turn.started",
         "input.recorded",

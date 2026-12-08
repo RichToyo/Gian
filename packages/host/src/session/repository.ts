@@ -5,6 +5,7 @@ import type {
   Session,
 } from '@gian/shared';
 import { isSessionRuntimeProfile, parseSessionProxyBinding, pluginIdForExecutorId } from '@gian/shared';
+import { isQuietConversation, quietConversationIds } from './conversation-roles.js';
 import type { Db } from '../storage/db.js';
 
 const EMPTY_EXECUTOR_CONFIG: ExecutorConfigState = {
@@ -194,7 +195,7 @@ export class SessionRepository {
     const row = this.db
       .prepare('SELECT * FROM sessions WHERE id = ?')
       .get(id) as SessionRow | undefined;
-    return row ? this.hydrate(row) : null;
+    return row ? this.hydrate(row, isQuietConversation(this.db, id)) : null;
   }
 
   list(opts: { includeArchived?: boolean; archivedOnly?: boolean; includeHidden?: boolean } = {}): Session[] {
@@ -208,7 +209,8 @@ export class SessionRepository {
     const rows = this.db
       .prepare(`SELECT * FROM sessions WHERE ${where} ORDER BY updated_at DESC`)
       .all() as SessionRow[];
-    return rows.map(row => this.hydrate(row));
+    const quiet = quietConversationIds(this.db);
+    return rows.map(row => this.hydrate(row, quiet.has(row.id)));
   }
 
   setNativeOptions(sessionId: string, options: NativeConfigOption[]): void {
@@ -219,7 +221,7 @@ export class SessionRepository {
     this.nativeOptions.delete(sessionId);
   }
 
-  private hydrate(row: SessionRow): Session {
+  private hydrate(row: SessionRow, quiet: boolean): Session {
     const {
       executor_config_json: executorConfigJson,
       turn_config_json: turnConfigJson,
@@ -256,6 +258,7 @@ export class SessionRepository {
       { name: string; host_id: string; remote_session_id: string } | undefined : undefined;
     return {
       ...stored,
+      quiet_for_owner: quiet,
       ...(remote && remoteEnvironmentId ? { remote_execution: {
         environment_id: remoteEnvironmentId, environment_name: remote.name, host_id: remote.host_id,
         remote_session_id: remote.remote_session_id, repository_id: remoteRepositoryId ?? '',

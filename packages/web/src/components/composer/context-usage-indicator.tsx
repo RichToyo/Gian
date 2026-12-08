@@ -4,7 +4,7 @@ import { createPortal } from 'react-dom';
 import type { Session } from '@gian/shared';
 import { useT } from '../../i18n/index.js';
 
-function formatTokenCount(value: number): string {
+export function formatTokenCount(value: number): string {
   if (value >= 1_000_000) {
     const scaled = value / 1_000_000;
     return `${scaled >= 10 ? scaled.toFixed(0) : scaled.toFixed(1).replace(/\.0$/, '')}m`;

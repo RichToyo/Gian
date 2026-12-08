@@ -27,7 +27,6 @@ vi.mock('../src/api.js', async importOriginal => ({
   ...(await importOriginal<typeof import('../src/api.js')>()),
   loadEvents: vi.fn(),
   loadSessions: vi.fn(async () => []),
-  loadTasks: vi.fn(async () => []),
   loadWorkspaces: vi.fn(async () => []),
 }));
 
@@ -61,8 +60,8 @@ function socket() {
     pendingFirstMessageRef: { current: null },
     setWsState: vi.fn(), setWsAttempt: vi.fn(), setAuthed: vi.fn(), setWorkspaces: vi.fn(), setSessions: vi.fn(),
     setSideChats: vi.fn(), sideChatsRef: { current: [] }, setItemsBySidechat: vi.fn(), setPendingBySidechat: vi.fn(),
-    setTasks: vi.fn(), setSystemConfig: vi.fn(), setRunner: vi.fn(), setActiveSessionId: vi.fn(),
-    setActiveTaskId: vi.fn(), setActiveSubtaskId: vi.fn(), setItemsBySession: vi.fn(), setPendingBySession: vi.fn(),
+    setSystemConfig: vi.fn(), setRunner: vi.fn(), setActiveSessionId: vi.fn(),
+    setItemsBySession: vi.fn(), setPendingBySession: vi.fn(),
     setQueueBySession: vi.fn(), setPlanStateBySession: vi.fn(), markSessionHistoryLive: vi.fn(),
     rebuildSessionHistory: vi.fn(), operationStore: createOperationStore(),
     ops: { dispatch: vi.fn() } as unknown as OperationDispatcher,

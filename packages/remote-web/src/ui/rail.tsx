@@ -1,13 +1,12 @@
 /**
  * Conversation rail. The computer switcher sits on top, then New chat,
- * search and two views over the Host's conversation directory:
+ * search, the bots and the Host's conversation directory: conversations with
+ * activity in the last 7 days (or still running / waiting), grouped by
+ * repository. The Tasks view is gone (owner 2026-12-07): a Task's chats are
+ * under their repositories.
  *
- * - Tasks: every conversation of each open Task, finished ones included.
- * - Recent: conversations with activity in the last 7 days (or still
- *   running / waiting), grouped by repository.
- *
- * Hosts that predate the directory (wire.session_directory_v1) keep the old
- * behaviour: only the Doing snapshot's open Tasks, no Recent, no search.
+ * Hosts that predate the directory (wire.session_directory_v1) list the
+ * conversations of their snapshot by repository, without search.
  * Narrow layouts show the same body as a full page, not a drawer.
  */
 
@@ -36,8 +35,6 @@ interface RowModel {
   proxy: string;
   agentName: string;
   activity: number | null;
-  taskId: string | null;
-  taskName: string | null;
   workspaceId: string;
   workspaceName: string;
 }
@@ -66,15 +63,12 @@ function rowFromEntry(state: RemoteUiState, entry: RemoteDirectoryEntry): RowMod
     proxy: entry.agent.proxy,
     agentName: entry.agent.name,
     activity: entry.last_activity_at,
-    taskId: entry.task?.id ?? null,
-    taskName: entry.task?.name ?? null,
     workspaceId: entry.workspace.id,
     workspaceName: entry.workspace.name,
   };
 }
 
 function rowFromSession(state: RemoteUiState, session: RemoteSession): RowModel {
-  const task = session.task_id ? state.tasks.find(item => item.id === session.task_id) : undefined;
   const workspace = state.workspaces.find(item => item.id === session.workspace_id);
   return {
     id: session.id,
@@ -85,8 +79,6 @@ function rowFromSession(state: RemoteUiState, session: RemoteSession): RowModel 
     proxy: session.agent.proxy,
     agentName: session.agent.name,
     activity: parseTime(session.updated_at),
-    taskId: session.task_id,
-    taskName: task?.name ?? null,
     workspaceId: session.workspace_id,
     workspaceName: workspace?.name ?? '',
   };
@@ -145,7 +137,6 @@ function SessionRow({ row, stale, subtitle }: { row: RowModel; stale: boolean; s
   );
 }
 
-const TASKS_COLLAPSED_KEY = 'gian.remote.rail.tasks.collapsed';
 const REPOS_COLLAPSED_KEY = 'gian.remote.rail.repos.collapsed';
 
 function storedSet(key: string): Set<string> {
@@ -177,20 +168,14 @@ function Group({
   rows,
   collapsed,
   onToggle,
-  onAdd,
-  addTitle,
   stale,
-  emptyLabel,
 }: {
   label: string;
   title?: string;
   rows: RowModel[];
   collapsed: boolean;
   onToggle: () => void;
-  onAdd?: () => void;
-  addTitle?: string;
   stale: boolean;
-  emptyLabel?: string;
 }) {
   return (
     <div className="rw-group">
@@ -213,23 +198,8 @@ function Group({
         </span>
         <span className="rw-group-name">{label}</span>
         {collapsed && rows.length > 0 && <span className="rw-group-count">{rows.length}</span>}
-        {onAdd && (
-          <button
-            type="button"
-            className="rw-group-add"
-            title={addTitle}
-            aria-label={addTitle}
-            onClick={(event) => {
-              event.stopPropagation();
-              onAdd();
-            }}
-          >
-            <Icon name="plus" size={12} />
-          </button>
-        )}
       </div>
       {!collapsed && rows.map(row => <SessionRow key={row.id} row={row} stale={stale} />)}
-      {!collapsed && rows.length === 0 && emptyLabel && <div className="rw-group-empty">{emptyLabel}</div>}
     </div>
   );
 }
@@ -262,100 +232,25 @@ function ListStatus({ list, onRetry, onMore }: { list: DirectoryListState; onRet
   return null;
 }
 
-function TasksView({ stale }: { stale: boolean }) {
-  const t = useT();
-  const state = useRemoteState();
-  const actions = useRemoteActions();
-  const mode = useViewportMode();
-  const [collapsed, toggle] = useStoredSet(TASKS_COLLAPSED_KEY);
-  const directory = state.directory;
-  const supported = directory?.supported === true;
-  const list = supported ? directory!.lists.tasks : undefined;
-
-  const groups = useMemo(() => {
-    const byTask = new Map<string, { id: string; name: string; rows: RowModel[]; updated: number }>();
-    const ensure = (id: string, name: string, updated = 0) => {
-      const existing = byTask.get(id);
-      if (existing) return existing;
-      const created = { id, name, rows: [] as RowModel[], updated };
-      byTask.set(id, created);
-      return created;
-    };
-    // Open Tasks from the snapshot, even before (or without) conversations.
-    for (const task of state.tasks) ensure(task.id, task.name, parseTime(task.updated_at) ?? 0);
-    // A bot's conversation is listed in Bots above; its Workers stay here.
-    const bots = botSessionIds(state);
-    const seen = new Set<string>(bots);
-    for (const entry of list?.entries ?? []) {
-      if (!entry.task || entry.task.status !== 'open' || bots.has(entry.id)) continue;
-      ensure(entry.task.id, entry.task.name).rows.push(rowFromEntry(state, entry));
-      seen.add(entry.id);
-    }
-    // Live sessions the last directory read has not caught up with yet.
-    for (const session of state.sessions) {
-      if (seen.has(session.id) || !session.task_id) continue;
-      const task = state.tasks.find(item => item.id === session.task_id);
-      if (!task) continue;
-      ensure(task.id, task.name).rows.push(rowFromSession(state, session));
-    }
-    const result = [...byTask.values()];
-    if (!supported) return result;
-    for (const group of result) {
-      group.rows.sort(byActivity);
-      group.updated = Math.max(group.updated, ...group.rows.map(row => row.activity ?? 0));
-    }
-    return result.sort((left, right) => right.updated - left.updated);
-  }, [state, supported, list?.entries]);
-
-  const status = list && list.status !== 'complete' && list.status !== 'idle'
-    ? <ListStatus list={list} onRetry={() => actions.refreshDirectory()} onMore={() => actions.loadMoreDirectory('tasks')} />
-    : null;
-  if (groups.length === 0) {
-    return status ?? <div className="rw-rail-empty">{t('rail.tasks.empty')}</div>;
+/** Repository groups, the most recently active first. */
+function byRepository(rows: RowModel[]): Array<{ id: string; name: string; rows: RowModel[] }> {
+  const byWorkspace = new Map<string, { id: string; name: string; rows: RowModel[] }>();
+  for (const row of rows) {
+    const group = byWorkspace.get(row.workspaceId)
+      ?? { id: row.workspaceId, name: row.workspaceName, rows: [] };
+    group.rows.push(row);
+    byWorkspace.set(row.workspaceId, group);
   }
-  return (
-    <>
-      {groups.map(group => (
-        <Group
-          key={group.id}
-          label={group.name}
-          rows={group.rows}
-          collapsed={collapsed.has(group.id)}
-          onToggle={() => toggle(group.id)}
-          onAdd={state.capabilities['session.create']?.state === 'supported' ? () => {
-            actions.openNewChat(group.id);
-            if (mode === 'narrow') actions.openMobilePage('new-chat');
-          } : undefined}
-          addTitle={t('rail.newChatForTask')}
-          stale={stale}
-          emptyLabel={t('rail.task.empty')}
-        />
-      ))}
-      {status}
-    </>
-  );
+  const result = [...byWorkspace.values()];
+  for (const group of result) group.rows.sort(byActivity);
+  return result.sort((left, right) => (right.rows[0]?.activity ?? 0) - (left.rows[0]?.activity ?? 0));
 }
 
-function RecentView({ stale }: { stale: boolean }) {
-  const t = useT();
-  const state = useRemoteState();
-  const actions = useRemoteActions();
+function RepositoryGroups({ groups, stale }: {
+  groups: Array<{ id: string; name: string; rows: RowModel[] }>;
+  stale: boolean;
+}) {
   const [collapsed, toggle] = useStoredSet(REPOS_COLLAPSED_KEY);
-  const list = state.directory?.lists.repos;
-  const groups = useMemo(() => {
-    const byWorkspace = new Map<string, { id: string; name: string; rows: RowModel[] }>();
-    const bots = botSessionIds(state);
-    for (const entry of list?.entries ?? []) {
-      if (bots.has(entry.id)) continue;
-      const group = byWorkspace.get(entry.workspace.id)
-        ?? { id: entry.workspace.id, name: entry.workspace.name, rows: [] };
-      group.rows.push(rowFromEntry(state, entry));
-      byWorkspace.set(entry.workspace.id, group);
-    }
-    const result = [...byWorkspace.values()];
-    for (const group of result) group.rows.sort(byActivity);
-    return result.sort((left, right) => (right.rows[0]?.activity ?? 0) - (left.rows[0]?.activity ?? 0));
-  }, [state, list?.entries]);
   return (
     <>
       {groups.map(group => (
@@ -369,6 +264,40 @@ function RecentView({ stale }: { stale: boolean }) {
           stale={stale}
         />
       ))}
+    </>
+  );
+}
+
+/** A Host without the directory: the conversations its snapshot carries. */
+function SnapshotView({ stale }: { stale: boolean }) {
+  const t = useT();
+  const state = useRemoteState();
+  const groups = useMemo(() => {
+    // A bot's conversation is listed in Bots above.
+    const bots = botSessionIds(state);
+    return byRepository(state.sessions
+      .filter(session => !bots.has(session.id))
+      .map(session => rowFromSession(state, session)));
+  }, [state]);
+  if (groups.length === 0) return <div className="rw-rail-empty">{t('rail.snapshot.empty')}</div>;
+  return <RepositoryGroups groups={groups} stale={stale} />;
+}
+
+function RecentView({ stale }: { stale: boolean }) {
+  const t = useT();
+  const state = useRemoteState();
+  const actions = useRemoteActions();
+  const list = state.directory?.lists.repos;
+  const groups = useMemo(() => {
+    // A bot's conversation is listed in Bots above; its Workers stay here.
+    const bots = botSessionIds(state);
+    return byRepository((list?.entries ?? [])
+      .filter(entry => !bots.has(entry.id))
+      .map(entry => rowFromEntry(state, entry)));
+  }, [state, list?.entries]);
+  return (
+    <>
+      <RepositoryGroups groups={groups} stale={stale} />
       {groups.length === 0 && list?.status === 'complete' && <div className="rw-rail-empty">{t('rail.recent.empty')}</div>}
       {list && <ListStatus list={list} onRetry={() => actions.refreshDirectory()} onMore={() => actions.loadMoreDirectory('repos')} />}
     </>
@@ -387,8 +316,7 @@ function SearchView({ stale }: { stale: boolean }) {
   return (
     <div className="rw-search-results" aria-live="polite">
       {rows.map(row => {
-        const subtitle = [row.taskName, workspaceLabel(row.workspaceName)].filter(Boolean).join(' · ');
-        return <SessionRow key={row.id} row={row} stale={stale} subtitle={subtitle} />;
+        return <SessionRow key={row.id} row={row} stale={stale} subtitle={workspaceLabel(row.workspaceName)} />;
       })}
       {rows.length === 0 && list.status === 'complete' && current && (
         <div className="rw-rail-empty">{t('rail.search.empty', { query: directory.query.trim() })}</div>
@@ -439,7 +367,6 @@ export function RailBody() {
   const directory = state.directory;
   const supported = directory?.supported === true;
   const searching = supported && Boolean(directory?.query.trim());
-  const view = supported ? directory!.view : 'tasks';
   const canCreate = state.capabilities['session.create']?.state === 'supported';
 
   return (
@@ -460,28 +387,12 @@ export function RailBody() {
           </button>
         )}
         {supported && <SearchField />}
-        {supported && !searching && (
-          <div className="rw-tabs" role="tablist" aria-label={t('rail.views')}>
-            {(['tasks', 'repos'] as const).map(name => (
-              <button
-                key={name}
-                type="button"
-                role="tab"
-                aria-selected={view === name}
-                className={`rw-tab${view === name ? ' on' : ''}`}
-                onClick={() => actions.setDirectoryView(name)}
-              >
-                {t(name === 'tasks' ? 'rail.tasks' : 'rail.recent')}
-              </button>
-            ))}
-          </div>
-        )}
       </div>
       <div className="rw-rail-scroll">
         {!searching && <BotsSection />}
         {searching ? <SearchView stale={stale} />
-          : view === 'repos' ? <RecentView stale={stale} />
-            : <TasksView stale={stale} />}
+          : supported ? <RecentView stale={stale} />
+            : <SnapshotView stale={stale} />}
       </div>
       <div className="rw-rail-foot">
         <button

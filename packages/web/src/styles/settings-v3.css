@@ -502,14 +502,17 @@
 
 /* Defaults row: model / effort|thinking / mode pickers side by side, each
    with a small caption (2026-08-04 — they used to be one row per picker). */
-.exec-defaults { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+/* Columns are at least 160px and wrap in narrow panels, so a model or mode
+   name reads instead of collapsing to "Mock …" in three cramped columns
+   (UI-13, 2026-12-07). */
+.exec-defaults { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 160px), 1fr)); gap: 8px; }
 .exec-default { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
 .exec-default:only-child { grid-column: 1 / -1; }
 .exec-default .lbl {
   font: 500 10.5px/1.2 var(--font-sans);
   color: var(--text-3);
 }
-.exec-default .select { width: 100%; }
+.exec-default .select { width: 100%; text-overflow: ellipsis; }
 
 /* Executor caption — "applies to claude -p only". */
 .exec-note {
@@ -648,7 +651,7 @@
 .exec-name-input:hover { background: var(--surface-2); }
 .exec-name-input:focus { background: var(--surface-2); box-shadow: 0 0 0 2px var(--accent-ring); }
 .exec-name-input.bad { box-shadow: 0 0 0 2px oklch(from var(--danger) l c h / 0.45); }
-.exec-status.warn { background: oklch(from var(--warn) l c h / 0.16); color: var(--warn); }
+.exec-status.warn { background: oklch(from var(--warn) l c h / 0.16); color: var(--warn-text); }
 .exec-status.draft { background: var(--accent-soft); color: var(--accent-text); }
 .delete-slot { margin-left: 6px; }
 .proxy-line { color: var(--text-2); font: 500 12px/1.4 var(--font-sans); }

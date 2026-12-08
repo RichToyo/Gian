@@ -478,6 +478,11 @@ export class InboxService {
     return this.toPublic(result.row);
   }
 
+  refreshVisibility(): void {
+    const inbox_revision = this.repo.bumpRevision();
+    this.broadcast?.({ type: 'inbox:invalidated', inbox_revision });
+  }
+
   syncSnapshot(): InboxSyncSnapshot {
     const items = this.repo.listPending(this.syncLimit).map(row => this.toPublic(row));
     const pending_count = this.repo.pendingCount();

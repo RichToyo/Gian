@@ -51,6 +51,14 @@ export const WIRE_FEATURES = [
    *  transcript items. Effective only together with
    *  wire.session_directory_v1; older peers parse every frame closed. */
   'wire.bots_v1',
+  /** Explicitly opted-in turn activity in execution.sync, so a mirrored turn
+   *  shows the lines the executing Host shows: the Agent's reasoning beside
+   *  the history (`reasoning`, placed after a history sequence and taking
+   *  none of its own) and a sub-agent's task and result as detail beside its
+   *  item. Advertised only by desktop controllers, never by the
+   *  legacy/default client hello helpers Remote Web uses; older peers parse
+   *  every frame closed. */
+  'wire.execution_activity_v1',
 ] as const;
 
 export const REMOTE_METHODS = [
@@ -209,6 +217,8 @@ export const EXECUTION_DETAIL_MAX_FILES = 64;
 export const EXECUTION_DETAIL_REFERENCE_BYTES = 1024;
 /** Serialized detail of one history entry, so one item never fills a page. */
 export const EXECUTION_DETAIL_MAX_BYTES = 64 * 1024;
+/** wire.execution_activity_v1: one stretch of reasoning keeps its tail. */
+export const EXECUTION_REASONING_TEXT_BYTES = 8 * 1024;
 export const MAX_CIPHERTEXT_BYTES_PER_SECOND = 16 * 1024 * 1024;
 /** Sender budget. Strictly below the Server cap so sliding-window skew cannot trip RATE_LIMITED. */
 export const CIPHERTEXT_PACE_BYTES_PER_SECOND = 13 * 1024 * 1024;

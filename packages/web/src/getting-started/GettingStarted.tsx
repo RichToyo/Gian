@@ -420,7 +420,7 @@ export function GettingStarted({
       <section className="gs-tips" aria-labelledby="getting-started-tips">
         <h2 id="getting-started-tips">{t('gettingStarted.tips.title')}</h2>
         <div className="gs-tip-grid">
-          {(['tasks', 'approvals', 'workbench'] as const).map(tip => (
+          {(['approvals', 'workbench'] as const).map(tip => (
             <article key={tip} className="gs-tip">
               <strong>{t(`gettingStarted.tips.${tip}.title`)}</strong>
               <p>{t(`gettingStarted.tips.${tip}.body`)}</p>

@@ -47,6 +47,9 @@ test('Gian Tool credentials persist only a hash and survive Host manager restart
     assert.equal(JSON.stringify(stored).includes(issued.token), false);
     assert.deepEqual(JSON.parse(stored.grants_json), ['interaction.list', 'session.get']);
 
+    // Simulate a credential persisted by a Host that still offered worktree creation.
+    db.prepare('UPDATE tool_credentials SET grants_json = ? WHERE id = ?')
+      .run(JSON.stringify([...JSON.parse(stored.grants_json), 'worktree.create_and_bind']), issued.credentialId);
     const restarted = new GianToolCredentialManager(db, () => new Date(now));
     const actor = restarted.authenticate(`Bearer ${issued.token}`);
     assert.deepEqual(actor, {
@@ -78,11 +81,10 @@ test('credential roles have closed default Tool catalogs', () => {
   assert.equal(standard.includes('session.create'), true);
   assert.equal(standard.includes('interaction.list'), true);
   assert.equal(standard.includes('interaction.respond'), true);
-  assert.equal(standard.includes('worktree.create_and_bind'), true);
   assert.equal(standard.includes('browser.snapshot'), true);
   assert.equal(standard.includes('task.create'), false);
   assert.equal(standard.includes('task.update'), false);
-  assert.equal(defaultGianToolGrants('admin').length, 54);
+  assert.equal(defaultGianToolGrants('admin').length, 53);
 });
 
 test('provisional internal identity permits discovery but denies calls until atomic activation', async () => {
@@ -222,14 +224,7 @@ test('Gian Tool credentials distinguish external callers and revoke without expo
       role: 'admin',
       ttlMs: 60_000,
     });
-    assert.equal(externalDefaults.actor.grants.includes('worktree.create_and_bind'), false);
     assert.equal(externalDefaults.actor.grants.includes('browser.snapshot'), false);
-    assert.throws(() => manager.issueExternalController({
-      clientId: 'external-self-context',
-      role: 'admin',
-      grants: ['worktree.create_and_bind'],
-      ttlMs: 60_000,
-    }), /requires an internal Session credential/);
     assert.throws(() => manager.issueExternalController({
       clientId: 'external-browser',
       role: 'admin',

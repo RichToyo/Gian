@@ -1,6 +1,6 @@
 /**
- * Chat header: the conversation's name, where it lives (Task · repository ·
- * Agent) and its state in words. Narrow layouts add the list button and the
+ * Chat header: the conversation's name, where it lives (repository · Agent)
+ * and its state in words. Narrow layouts add the list button and the
  * computer's connection dot, which opens the list where the switcher lives.
  */
 
@@ -13,17 +13,15 @@ import { BotAvatar, BotPill } from './bots.js';
 import { botForSession, botPillParts } from '../controller/bots.js';
 import { useViewportMode } from './viewport.js';
 
-function useSessionPlace(session: RemoteSession): { task: string | null; workspace: string | null } {
+function useSessionPlace(session: RemoteSession): { workspace: string | null } {
   const state = useRemoteState();
   const entry = state.directory
     ? Object.values(state.directory.lists).flatMap(list => list.entries).find(item => item.id === session.id)
     : undefined;
-  const task = (session.task_id ? state.tasks.find(item => item.id === session.task_id)?.name : undefined)
-    ?? entry?.task?.name ?? null;
   const workspace = state.workspaces.find(item => item.id === session.workspace_id)?.name
     ?? state.catalog?.workspaces.find(item => item.id === session.workspace_id)?.name
     ?? entry?.workspace.name ?? null;
-  return { task, workspace };
+  return { workspace };
 }
 
 function StatusPill({ session }: { session: RemoteSession }) {
@@ -50,7 +48,6 @@ export function ChatHeader({ session }: { session: RemoteSession }) {
   const bot = botForSession(state, session.id);
   const model = session.model || session.agent.name;
   const subtitle = [
-    place.task,
     place.workspace ? workspaceLabel(place.workspace) : null,
     model,
   ].filter(Boolean).join(' · ');

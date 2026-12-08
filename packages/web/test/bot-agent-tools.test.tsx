@@ -1,0 +1,162 @@
+// Bots need the Gian tools, which an Agent has only when its Proxy provides
+// them. The New bot flow keeps such Agents in the list, disabled with the
+// reason; an existing bot on one says so plainly.
+import { describe, expect, it, vi } from 'vitest';
+import { render, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import type { Session, Workspace } from '@gian/shared';
+import { LocaleProvider } from '../src/i18n/index.js';
+import { NewAssistantDialog } from '../src/assistants/AssistantDialogs.js';
+import { SessionsSidebar } from '../src/components/SessionsSidebar.js';
+import { ContextMenuProvider } from '../src/components/ContextMenu.js';
+import { BotAgentNotice } from '../src/bots/BotConversation.js';
+import { mockFetch } from './setup.js';
+import { renderWithOperations } from './operation-test-utils.js';
+
+const CANT = "Can't run bots: this Agent doesn't provide Gian tools.";
+const workspace = { id: 'ws-1', name: 'Gian-Dev', hidden: 0, pinned_at: null, sort_order: null } as Workspace;
+
+type Agent = { id: string; name: string; canRunBots?: 'yes' | 'no' | 'unknown' };
+
+/** A bot from before, on an Agent that can't run bots: it has no conversation. */
+const EXISTING = {
+  id: 'bot-1', name: 'Release bot', instructions: '', agentId: 'zcode', modelId: null, effort: null, createdAt: 1,
+  sessionId: null, workspaceId: null, taskId: null, homeWorkspaceId: null, pausedAt: null, deletedAt: null,
+  conversationError: 'Some earlier failure', agentCanRunBots: 'no' as const, activity: 'idle' as const, unseenMessages: 0,
+  activeWorkers: 0, openAsks: 0, openWorkItems: 0,
+};
+
+function installPa(agents: Agent[], bots: Array<Record<string, unknown>> = []) {
+  const posts: Array<Record<string, unknown>> = [];
+  mockFetch(async (input, init) => {
+    const url = String(input);
+    const method = init?.method ?? 'GET';
+    if (url === '/api/pa/bots' && method === 'GET') return new Response(JSON.stringify({ bots, agents }));
+    if (url === '/api/pa/bots' && method === 'POST') {
+      const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+      posts.push(body);
+      return new Response(JSON.stringify({ bot: { id: 'bot-new', name: body.name, agentId: body.agentId, sessionId: null } }), { status: 201 });
+    }
+    if (url === '/api/pa/jobs') return new Response(JSON.stringify({ jobs: [] }));
+    if (url.startsWith('/api/schedules')) return new Response(JSON.stringify({ schedules: [] }));
+    return new Response('{}', { status: 404 });
+  });
+  return posts;
+}
+
+function renderDialog() {
+  return renderWithOperations(
+    <LocaleProvider locale="en">
+      <NewAssistantDialog onClose={vi.fn()} onCreated={vi.fn()} />
+    </LocaleProvider>,
+  );
+}
+
+describe('New bot: Agents that can\'t run bots', () => {
+  it('shows them disabled with the reason and creates the bot on an Agent that can', async () => {
+    const posts = installPa([
+      { id: 'zcode', name: 'ZCode', canRunBots: 'no' },
+      { id: 'codex', name: 'Codex', canRunBots: 'yes' },
+      { id: 'kimi', name: 'Kimi Code', canRunBots: 'unknown' },
+    ]);
+    const user = userEvent.setup();
+    renderDialog();
+    const form = await screen.findByTestId('new-assistant-form');
+    const select = within(form).getByRole('combobox', { name: 'Runs on' });
+    await waitFor(() => expect(select).toBeEnabled());
+    const option = (name: string) => within(select).getByRole('option', { name }) as HTMLOptionElement;
+    expect(option("ZCode (can't run bots)")).toBeDisabled();
+    expect(option('Codex')).toBeEnabled();
+    expect(option('Kimi Code')).toBeEnabled();
+    expect(screen.getByTestId('new-assistant-agent-note'))
+      .toHaveTextContent("Some Agents can't run bots: they don't provide Gian tools.");
+    // The first Agent that can run bots is chosen, never the disabled one.
+    expect(select).toHaveValue('codex');
+
+    await user.type(within(form).getByRole('textbox', { name: 'Name' }), 'Docs bot');
+    await user.click(within(form).getByRole('button', { name: 'Create assistant' }));
+    await waitFor(() => expect(posts).toHaveLength(1));
+    expect(posts[0]).toMatchObject({ name: 'Docs bot', agentId: 'codex' });
+  });
+
+  it('cannot create a bot when no Agent can run bots, and says why', async () => {
+    installPa([
+      { id: 'zcode', name: 'ZCode', canRunBots: 'no' },
+      { id: 'grok', name: 'Grok', canRunBots: 'no' },
+    ]);
+    renderDialog();
+    const note = await screen.findByTestId('new-assistant-agent-note');
+    expect(note).toHaveTextContent("None of your Agents can run bots: they don't provide Gian tools.");
+    const form = screen.getByTestId('new-assistant-form');
+    expect(within(form).getByRole('combobox', { name: 'Runs on' })).toBeDisabled();
+    expect(within(form).getByRole('button', { name: 'Create assistant' })).toBeDisabled();
+  });
+
+  it('offers every Agent from a Host that does not say (no note, nothing disabled)', async () => {
+    installPa([{ id: 'claude', name: 'Claude Code' }]);
+    renderDialog();
+    const form = await screen.findByTestId('new-assistant-form');
+    await waitFor(() => expect(within(form).getByRole('combobox', { name: 'Runs on' })).toBeEnabled());
+    expect(within(form).getByRole('option', { name: 'Claude Code' })).toBeEnabled();
+    expect(screen.queryByTestId('new-assistant-agent-note')).toBeNull();
+  });
+
+  it('Messages: New bot is disabled with the reason when no Agent can run bots', async () => {
+    installPa([{ id: 'zcode', name: 'ZCode', canRunBots: 'no' }], [{ ...EXISTING }]);
+    const user = userEvent.setup();
+    renderWithOperations(
+      <LocaleProvider locale="en">
+        <ContextMenuProvider>
+          <SessionsSidebar mode="sessions" workspaces={[workspace]} sessions={[]} activeSessionId={null}
+                           onNewWorkspace={vi.fn()} onPinSession={vi.fn()} onArchiveSession={vi.fn()} onSelect={vi.fn()} />
+        </ContextMenuProvider>
+      </LocaleProvider>,
+    );
+    // The bots list (and its Agents) has been read.
+    await screen.findByTestId('bot-row-bot-1');
+    await user.click(screen.getByTestId('messages-more'));
+    const item = await screen.findByTestId('ctx-new-bot');
+    expect(item).toBeDisabled();
+    expect(item).toHaveAttribute('title', "None of your Agents can run bots: they don't provide Gian tools.");
+  });
+});
+
+describe('An existing bot on an Agent that can\'t run bots', () => {
+  const bot = EXISTING;
+
+  it('its Messages row gives the reason instead of the last error', async () => {
+    installPa([{ id: 'zcode', name: 'ZCode', canRunBots: 'no' }], [bot]);
+    renderWithOperations(
+      <LocaleProvider locale="en">
+        <ContextMenuProvider>
+          <SessionsSidebar mode="sessions" workspaces={[workspace]} sessions={[] as Session[]} activeSessionId={null}
+                           onNewWorkspace={vi.fn()} onPinSession={vi.fn()} onArchiveSession={vi.fn()} onSelect={vi.fn()} />
+        </ContextMenuProvider>
+      </LocaleProvider>,
+    );
+    const row = await screen.findByTestId('bot-row-bot-1');
+    expect(row).toHaveTextContent(CANT);
+    expect(row).not.toHaveTextContent('Some earlier failure');
+    expect(row).toHaveAttribute('title', CANT);
+  });
+
+  it('its conversation shows a short notice', () => {
+    render(
+      <LocaleProvider locale="en">
+        <BotAgentNotice bot={{ agentCanRunBots: 'no' }} />
+      </LocaleProvider>,
+    );
+    expect(screen.getByTestId('bot-agent-no-tools')).toHaveTextContent(CANT);
+  });
+
+  it('a bot whose Agent can, or is not known yet, shows no notice', () => {
+    render(
+      <LocaleProvider locale="en">
+        <BotAgentNotice bot={{ agentCanRunBots: 'yes' }} />
+        <BotAgentNotice bot={{ agentCanRunBots: 'unknown' }} />
+        <BotAgentNotice bot={{}} />
+      </LocaleProvider>,
+    );
+    expect(screen.queryByTestId('bot-agent-no-tools')).toBeNull();
+  });
+});

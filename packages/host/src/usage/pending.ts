@@ -1,6 +1,7 @@
 import { attentionSessionName, sessionNeedsAttention, type MenubarPending, type MenubarTodo, type Session } from '@gian/shared';
 import type { ApprovalRecord } from '../approval/manager.js';
 import type { Db } from '../storage/db.js';
+import { quietConversationIds } from '../session/conversation-roles.js';
 import { usageKey } from './recorder.js';
 
 export function pendingConversations(db: Db, sessions: Session[], approvals: ApprovalRecord[], limit?: number): MenubarPending {
@@ -9,7 +10,11 @@ export function pendingConversations(db: Db, sessions: Session[], approvals: App
     AND status = 'pending' AND tombstone = 0`).all() as Array<{
       id: string; generation: number; revision: number; source_kind: string; target_json: string; updated_at: string;
     }>;
+  // Conversations the owner didn't start are the bot's or the parent's to
+  // handle: never a menubar Todo.
+  const quiet = quietConversationIds(db);
   const rows = sessions.flatMap(session => {
+    if (quiet.has(session.id)) return [];
     if (session.archived || (session as Session & { hidden?: number }).hidden) return [];
     const stored = items.filter(item => {
       try {

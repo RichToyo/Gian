@@ -621,7 +621,7 @@
 .rail-item.active .ri-status { opacity: 1; }
 /* Hover shows the row actions in the same slot, so the status glyph must
    yield even on the active row — beats `.rail-item.active` above on
-   specificity. Running rows keep their spinner (tasks-v3.css). */
+   specificity. */
 .rail-item.session-row:not(.is-running):hover .ri-status { opacity: 0; }
 
 /* Status icon — gradient disc + knockout glyph (spec 2026-06-28 §H).

@@ -6,21 +6,15 @@ import { useViewNav } from '../src/controllers/use-view-nav.js';
 
 /** Wire the controlled App-level state the hook expects, exactly as App does. */
 function useHarness() {
-  const [mode, setMode] = useState<Mode>('tasks');
+  const [mode, setMode] = useState<Mode>('agents');
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
-  const [activeTaskId, setActiveTaskId] = useState<string | null>(null);
-  const [activeSubtaskId, setActiveSubtaskId] = useState<string | null>(null);
   const nav = useViewNav({
     mode,
     activeSessionId,
-    activeTaskId,
-    activeSubtaskId,
     setMode,
     setActiveSessionId,
-    setActiveTaskId,
-    setActiveSubtaskId,
   });
-  return { mode, activeSessionId, activeTaskId, activeSubtaskId, setMode, setActiveSessionId, setActiveTaskId, setActiveSubtaskId, nav };
+  return { mode, activeSessionId, setMode, setActiveSessionId, nav };
 }
 
 describe('useViewNav', () => {
@@ -46,16 +40,16 @@ describe('useViewNav', () => {
     expect(result.current.nav.canGoForward).toBe(true);
 
     act(() => result.current.nav.navigate(-1));
-    expect(result.current.mode).toBe('tasks');
+    expect(result.current.mode).toBe('agents');
     expect(result.current.activeSessionId).toBe('s1');
 
     act(() => result.current.nav.navigate(-1));
-    expect(result.current.mode).toBe('tasks');
+    expect(result.current.mode).toBe('agents');
     expect(result.current.activeSessionId).toBe(null);
     expect(result.current.nav.canGoBack).toBe(false);
 
     act(() => result.current.nav.navigate(1));
-    expect(result.current.mode).toBe('tasks');
+    expect(result.current.mode).toBe('agents');
     expect(result.current.activeSessionId).toBe('s1');
   });
 
@@ -93,6 +87,6 @@ describe('useViewNav', () => {
     expect(result.current.activeSessionId).toBe(null);
 
     act(() => result.current.nav.navigate(-1));
-    expect(result.current.mode).toBe('tasks');
+    expect(result.current.mode).toBe('agents');
   });
 });

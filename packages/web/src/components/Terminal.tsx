@@ -122,17 +122,25 @@ export function Terminal({ wire, instanceKey, preferences }: TerminalProps) {
     const scheduleRefit = (ms: number) => {
       lateFitTimers.push(window.setTimeout(() => pushResize(), ms));
     };
-    requestAnimationFrame(() => requestAnimationFrame(() => pushResize()));
+    let refitFrame = requestAnimationFrame(() => {
+      refitFrame = requestAnimationFrame(pushResize);
+    });
     scheduleRefit(100);
     scheduleRefit(500);
 
     return () => {
+      cancelAnimationFrame(refitFrame);
       for (const id of lateFitTimers) clearTimeout(id);
       dataDisp.dispose();
       resizeObserver.disconnect();
       window.removeEventListener('resize', pushResize);
       themeObserver.disconnect();
       off();
+      // In xterm 5.5.0, open() queues a timer and reset() queues a frame.
+      // Both look up viewport.syncScrollArea when they run, after dispose()
+      // may have destroyed its renderer. Neither exposes a cancellation handle.
+      const { viewport } = (term as Xterm & { _core: { viewport: { syncScrollArea(): void } } })._core;
+      viewport.syncScrollArea = () => {};
       term.dispose();
       terminalRef.current = null;
       refitRef.current = null;

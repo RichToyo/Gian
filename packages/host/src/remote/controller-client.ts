@@ -609,10 +609,11 @@ export class RemoteControllerClient {
       wsUrl: environment.server_origin.replace(/^https:/, 'wss:') + '/ws', ticket,
       hostId: environment.host_id, deviceId: access.deviceId, cryptoConnectionId: access.cryptoConnectionId,
       hostPublicKey: access.hostPublicKey, application: 'gian-native', requireNegotiated: true, requireExecution: true,
-      // Only this controller asks for change hints and item detail; Hosts
-      // that predate them answer without the features, keep being polled and
-      // send bare history items.
-      hello: { executionHintsV1: true, executionDetailV1: true, interactionDetailV1: true },
+      // Only this controller asks for change hints, item detail and turn
+      // activity (reasoning, sub-agent detail); Hosts that predate them
+      // answer without the features, keep being polled and send bare
+      // history items.
+      hello: { executionHintsV1: true, executionDetailV1: true, interactionDetailV1: true, executionActivityV1: true },
       identity: { hostId: environment.host_id, publicJwk: publicKey, sign: bytes => this.sign(bytes) },
       handlers: {
         onNotice: notice => {

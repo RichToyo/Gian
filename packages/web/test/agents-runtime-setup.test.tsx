@@ -46,6 +46,7 @@ vi.mock('../src/api.js', async () => {
     rollbackCatalogProxy: vi.fn(),
     discoverProxyRuntime: vi.fn(),
     probeProxyRuntime: vi.fn(),
+    loadOfficialQuota: vi.fn(async () => ({ asOf: 0, accounts: [] })),
   };
 });
 
@@ -469,6 +470,7 @@ describe('Proxy Runtime setup (WP6 discover/probe on the WP4 page)', () => {
     fireEvent.click(within(card).getByTestId(/^catalog-open-/));
     const detail = await screen.findByTestId('proxy-detail-panel');
     expect(within(detail).queryByTestId('runtime-path-input')).toBeNull();
+    fireEvent.click(within(detail).getByTestId('integration-guide-toggle'));
     await waitFor(() => expect(api.loadCatalogDocument)
       .toHaveBeenCalledWith('/api/proxies/io.acme.needs-app/docs/setup'));
   });
@@ -559,7 +561,7 @@ describe('Proxy Runtime setup (WP6 discover/probe on the WP4 page)', () => {
     expect(runtimeSelected).not.toHaveBeenCalled();
   });
 
-  it('keeps a Proxy update in the document action row without exposing path selection', async () => {
+  it('keeps a Proxy update as the main action without exposing path selection', async () => {
     const updatable = catalogItem({
       pluginId: PLUGIN_ID,
       installation: { installedVersion: '1.0.0', latestVersion: '1.1.0', updateAvailable: true },

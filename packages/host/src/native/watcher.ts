@@ -5,6 +5,7 @@ import type { Db } from '../storage/db.js';
 import type { WsBroadcaster } from '../web/ws-broadcast.js';
 import { EventStore } from '../session/event-store.js';
 import { AttentionDispatcher } from '../session/attention.js';
+import { turnReachesOwner } from '../session/conversation-roles.js';
 import { withLaterCleared } from '../session/later.js';
 import type { ChatEvent } from '@gian/shared';
 import { parseCcLine, parseCodexLine, type ParsedLine } from './replay.js';
@@ -404,13 +405,14 @@ export class NativeJsonlWatcher {
     if (!turnId) return;
     const row = this.db
       .prepare(
-        `SELECT status, completed_at
+        `SELECT status, completed_at, turn_number
          FROM turns
          WHERE id = ? AND session_id = ?`,
       )
       .get(turnId, state.sessionId) as {
         status: string;
         completed_at: string | null;
+        turn_number: number;
       } | undefined;
     if (!row) {
       state.currentTurnId = null;
@@ -444,10 +446,12 @@ export class NativeJsonlWatcher {
         .run(effectiveCompletedAt, turnId, state.sessionId);
     }
     this.persistLifecycle(state, 'completed', effectiveCompletedAt, attentionEligible);
+    // Conversation roles: a quiet conversation, or a bot turn that only
+    // processed background events, gets nothing new to read.
     this.persistSessionStatus(
       state.sessionId,
       row.status === 'error' ? 'error' : 'done',
-      row.status === 'stopped' ? 0 : 1,
+      row.status === 'stopped' ? 0 : turnReachesOwner(this.db, state.sessionId, row.turn_number) ? 1 : undefined,
     );
     state.currentTurnId = null;
   }

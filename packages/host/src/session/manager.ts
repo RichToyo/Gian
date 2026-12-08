@@ -1968,6 +1968,28 @@ export class SessionManager {
     await this.proxySessions.ensure(this.getSession(sessionId));
   }
 
+  /** The config options this session's Agent catalog (when cached) and its
+   *  own turn options declare. Never starts a Proxy: a catalog that is not
+   *  cached yet adds nothing. */
+  knownConfigOptions(session: Session): ConfigOption[] {
+    return [
+      ...(this.proxySessions.getCapabilities(session.executor, this.agentResolver?.cliPathForSession(session),
+        session.runtime_profile?.configHome)?.configOptions ?? []),
+      ...(session.turn_config_options ?? []),
+    ];
+  }
+
+  /** The options setTurnConfigValue routes this session's values by: its own
+   *  turn options, else its Agent's catalog, read from the Proxy when it is
+   *  not cached yet. */
+  async configOptions(session: Session): Promise<ConfigOption[]> {
+    if (session.turn_config_options) return session.turn_config_options;
+    const cliPath = this.agentResolver?.cliPathForSession(session) ?? null;
+    const configHome = session.runtime_profile?.configHome;
+    return (this.proxySessions.getCapabilities(session.executor, cliPath, configHome)
+      ?? await this.proxySessions.warmCapabilities(session.executor, cliPath, configHome)).configOptions;
+  }
+
   /** Returns cached capabilities or null if no session has booted that
    *  executor yet (in which case the caller should warm by spawning). */
   getCapabilities(
@@ -2051,6 +2073,17 @@ export class SessionManager {
     try {
       const initialized = await borrowed.host.initialize();
       return { catalog: await borrowed.host.catalog(), capabilities: initialized.capabilities };
+    } finally {
+      await borrowed.release();
+    }
+  }
+
+  /** The Agent's Proxy capabilities from its initialize answer alone, read
+   * the same way as agentCapabilities but without its catalog. */
+  async agentProtocolCapabilities(pluginId: string, agentId: string): Promise<Record<string, unknown>> {
+    const borrowed = await this.proxy.acquireInspectionHost(resolvePluginIdInput(pluginId) ?? pluginId, { agentId });
+    try {
+      return (await borrowed.host.initialize()).capabilities;
     } finally {
       await borrowed.release();
     }
@@ -2780,33 +2813,6 @@ export class SessionManager {
       return;
     }
     await this.lifecycle.archive(sessionId, archived);
-  }
-
-  requestWorktreeView(
-    sessionId: string,
-    path: string,
-    source: 'agent' | 'gian_tool',
-  ): Session {
-    const session = this.sessions.get(sessionId);
-    if (!session.workspace_id) throw new Error(`session has no workspace: ${sessionId}`);
-    this.db.prepare(
-      `UPDATE sessions
-       SET detected_worktree_path = ?, detected_worktree_source = ?,
-           detected_worktree_revision = detected_worktree_revision + 1
-       WHERE id = ?`,
-    ).run(path, source, sessionId);
-    const updated = this.sessions.get(sessionId);
-    this.broadcastSessionUpdated(sessionId, {
-      detected_worktree_path: path,
-      detected_worktree_source: source,
-      detected_worktree_revision: updated.detected_worktree_revision ?? 0,
-    });
-    this.broadcaster.broadcast({
-      type: 'workspace:git-updated',
-      workspace_id: session.workspace_id,
-      reason: source === 'gian_tool' ? 'worktree-created' : 'worktree-detected',
-    });
-    return updated;
   }
 
   assignTask(sessionId: string, taskId: string | null): void {

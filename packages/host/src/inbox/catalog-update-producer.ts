@@ -1,3 +1,5 @@
+import { releaseDayLabel } from '@gian/shared';
+
 import type { Db } from '../storage/db.js';
 
 /** Catalog projects only `entry.stable`. That is the Integration channel. */
@@ -10,6 +12,26 @@ export interface CatalogUpdateCandidate {
   channel: typeof INTEGRATION_UPDATE_CHANNEL;
   phase: 'available' | 'failed';
   catalogSequence: number;
+  /** The update's CLI version and publication day: what people read about
+   *  it. `version` (the Proxy's) stays the identity and is never shown. */
+  runtimeVersion?: string | null;
+  releasedAt?: string | null;
+}
+
+/** "Update available: Kimi Code 2.8.1 · updated Dec 7." */
+export function integrationUpdateSummary(
+  candidate: Pick<CatalogUpdateCandidate, 'pluginId' | 'displayName' | 'phase' | 'runtimeVersion' | 'releasedAt'>,
+  now: Date = new Date(),
+): string {
+  const name = candidate.displayName.trim() || candidate.pluginId;
+  const day = releaseDayLabel(candidate.releasedAt ?? null, now);
+  const what = [
+    candidate.runtimeVersion ? `${name} ${candidate.runtimeVersion}` : name,
+    day ? `updated ${day}` : null,
+  ].filter(Boolean).join(' · ');
+  return candidate.phase === 'failed'
+    ? `Update failed validation: ${what}.`
+    : `Update available: ${what}.`;
 }
 
 /**
@@ -149,9 +171,7 @@ function planCandidates(db: Db, candidates: readonly CatalogUpdateCandidate[]): 
         epoch,
         phase: candidate.phase,
         title: candidate.displayName.trim() || candidate.pluginId,
-        summary: candidate.phase === 'failed'
-          ? `${candidate.version} failed validation on the stable channel.`
-          : `${candidate.version} is available on the stable channel.`,
+        summary: integrationUpdateSummary(candidate),
       },
     });
   }

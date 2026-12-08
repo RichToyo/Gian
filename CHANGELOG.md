@@ -7,6 +7,23 @@ not listed.
 Releases through 0.5.5 were unsigned macOS Apple Silicon beta builds. Version
 0.6.0 establishes the Developer ID signed and Apple-notarized stable channel.
 
+## [0.7.2] - 2026-12-08
+
+### Changed
+
+- With Antigravity Proxy 0.1.7, you can choose the terminal sandbox, when tools ask permission, and whether tools can access files outside the project. Leave an option at “Use my agy settings” to keep your preference. New chats pick up changes. Bots and their Workers run without approval prompts.
+- Open the status indicator in a Chat or Bot to see its status panel beside the conversation. The indicator stays visible even when the title is long.
+- Settings › Agents has a simpler Integrations view that shows the installed CLI version and its update date. Manage bots from Messages.
+- Expand a bot in Messages to see its Workers. Workers stay quiet while the bot handles their requests. If you pause or delete the bot, outstanding approvals and questions appear in your Inbox, count toward Needs you, and notify you. Resuming the bot gives it responsibility for those requests again.
+- Messages groups chats by repository. The Tasks view and New Task command have been removed, along with Task tools in ordinary Agent chats.
+- The Gian tool server no longer offers the MCP method `worktree.create_and_bind` for creating and attaching a Git worktree.
+
+### Fixed
+
+- Long names and settings show an ellipsis when clipped. Timestamps line up in Messages, and letters such as “g” and “y” display fully. Status text, warnings and menu selections are easier to read across themes.
+- Closing a Terminal tab no longer causes a viewport error during resize.
+- With Antigravity Proxy 0.1.7, Gian can reopen an Antigravity conversation after closing its previous session without reporting a session conflict.
+
 ## [0.7.1] - 2026-12-06
 
 ### Added

@@ -12,7 +12,7 @@ import {
 } from '../presentation/assistant-transcript.js';
 import { UserMessage } from '../transcript/items.js';
 import type { MsgItem, StatusItem } from '../types.js';
-import { answerBotAsk, type BotAsk, type BotDetail, type BotEvent } from './bots-client.js';
+import { answerBotAsk, type BotAsk, type BotDetail, type BotEvent, type BotView } from './bots-client.js';
 import { refreshBot } from './bots-store.js';
 import { BotAvatar } from '../components/AssistantAvatar.js';
 
@@ -264,6 +264,19 @@ function AskCard({ botId, bot, ask, workerName, onOpenWorker }: {
           {t('bot.ask.answer')}
         </button>
       </form>
+    </div>
+  );
+}
+
+/** Above a bot's composer when its Agent can't run bots: its Proxy doesn't
+ *  give it the Gian tools, so the bot can't start or follow Workers. */
+export function BotAgentNotice({ bot }: { bot: Pick<BotView, 'agentCanRunBots'> }) {
+  const t = useT();
+  if (bot.agentCanRunBots !== 'no') return null;
+  return (
+    <div className="bot-agent-notice" role="status" data-testid="bot-agent-no-tools">
+      <CircleAlert size={14} aria-hidden />
+      <span>{t('bot.agentNoTools')}</span>
     </div>
   );
 }

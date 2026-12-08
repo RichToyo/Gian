@@ -17,9 +17,9 @@
  * the optional-dispatch variant for components that also render standalone
  * in tests. The `useStore*` variants take the store explicitly for
  * components mounted ABOVE the provider (the App root itself). Phase 3a adds
- * the Task and Workspace render merges (`useStoreTasksWithOverlays`,
- * `useStoreWorkspacesWithOverlays` — the workspace merge also applies the
- * whole-list order overlay, see operations/workspace.ts). Phase 3b adds the
+ * the Workspace render merge (`useStoreWorkspacesWithOverlays` — it also
+ * applies the whole-list order overlay, see operations/workspace.ts; the
+ * Task merge went with the Tasks view, 2026-12-07). Phase 3b adds the
  * SystemConfig render merge (`useStoreSettingsWithOverlays`) and
  * `waitForRunSettle` for views that sequence operations promise-style
  * (Settings agent flows, the getting-started guide's add-then-install chain).
@@ -32,7 +32,7 @@ import {
   useSyncExternalStore,
   type ReactNode,
 } from 'react';
-import type { Session, SystemConfig, Task, Workspace } from '@gian/shared';
+import type { Session, SystemConfig, Workspace } from '@gian/shared';
 
 import type { OperationDispatcher } from './dispatcher.js';
 import './remote-environments.js';
@@ -45,12 +45,6 @@ import {
   sessionEntityKey,
   sessionOrderEntityKey,
 } from './session.js';
-import {
-  applyTaskOverlays,
-  TASK_LIST_ENTITY_KEY,
-  TASK_ORDER_FIELD,
-  taskEntityKey,
-} from './task.js';
 import {
   applyWorkspaceOrderOverlay,
   applyWorkspaceOverlays,
@@ -238,58 +232,12 @@ export function useSessionsWithOverlays(sessions: readonly Session[]): Session[]
   return useStoreSessionsWithOverlays(useOperationStore(), sessions);
 }
 
-// ─── Task rendering merge (canonical + overlays, Phase 3a) ─────────────────
-
-/** Explicit-store merge of a canonical task list with its overlays (rename,
- *  done/undone, pin). Same snapshot-stability contract as
- *  `useStoreSessionsWithOverlays`. */
-export function useStoreTasksWithOverlays(
-  store: OperationStore,
-  tasks: readonly Task[],
-): Task[] {
-  const getSnapshot = useCallback(() => {
-    const overlayRefs = tasks.map(task => store.getEntityOverlays(taskEntityKey(task.id)));
-    const cached = taskSnapshotCache;
-    const clean = cached
-      && cached.tasks === tasks
-      && cached.overlayRefs.length === overlayRefs.length
-      && overlayRefs.every((ref, index) => ref === cached.overlayRefs[index]);
-    if (clean) return cached.result;
-    const result = tasks.map((task, index) => applyTaskOverlays(task, overlayRefs[index]!));
-    taskSnapshotCache = { tasks, overlayRefs, result };
-    return result;
-  }, [store, tasks]);
-  return useSyncExternalStore(store.subscribe, getSnapshot);
-}
-
-let taskSnapshotCache: {
-  tasks: readonly Task[];
-  overlayRefs: readonly (readonly OptimisticOverlay[])[];
-  result: Task[];
-} | null = null;
-
-/** Context-based variant for components under the provider. */
-export function useTasksWithOverlays(tasks: readonly Task[]): Task[] {
-  return useStoreTasksWithOverlays(useOperationStore(), tasks);
-}
-
 // ─── Drag-reorder order overlays (2026-08-29, migration 067) ───────────────
 // The reorder operations carry whole-list id arrays on virtual entities
-// (`task:list`, `session-order:<scope>:<parentId>`) instead of per-entity
+// (`session-order:<scope>:<parentId>`) instead of per-entity
 // writes. Views read the in-flight order here and apply it over the sorted
 // canonical list; on confirm the reconcile patches the canonical order
 // columns so the overlay absorbs seamlessly.
-
-/** The in-flight open-task order overlay (`task.reorder`), if any. */
-export function useTaskOrderOverlay(): string[] | undefined {
-  const store = useOperationStoreOptional();
-  const getSnapshot = useCallback(
-    () => store?.getOverlay(entityFieldKey(TASK_LIST_ENTITY_KEY, TASK_ORDER_FIELD)),
-    [store],
-  );
-  const overlay = useSyncExternalStore(store?.subscribe ?? NOOP_SUBSCRIBE, getSnapshot);
-  return overlay?.value as string[] | undefined;
-}
 
 /** The in-flight session order overlay (`session.reorder`) for one scope —
  *  a workspace group (parentId null = unfiled) or a task's subtask list. */

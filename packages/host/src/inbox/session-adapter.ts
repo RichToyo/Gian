@@ -8,6 +8,7 @@ import {
   type SessionInboxPersistedResolution,
 } from '../approval/manager.js';
 import type { Db } from '../storage/db.js';
+import { isQuietConversation } from '../session/conversation-roles.js';
 import {
   inboxOccurrenceKey,
   listPreexistingOccurrenceKeys,
@@ -139,6 +140,8 @@ type SessionKind =
  * recoverable native occurrences or another live process's local pendings.
  */
 export class SessionInboxAdapter implements SessionInboxMirror {
+  private readonly botsToRecover = new Set<string | null>();
+  private readonly liveHandoffs = new Set<string>();
   private readonly notices = new Map<string, SessionInboxNotice>();
   private readonly preexistingOccurrences = new Set<string>();
   private identityLoaded = false;
@@ -167,9 +170,49 @@ export class SessionInboxAdapter implements SessionInboxMirror {
     private readonly store: SessionInboxStore,
     generation?: string,
     private readonly onFreshAttention?: (notice: FreshSessionAttention) => void,
+    recoverWorkersAtStartup = false,
   ) {
     this.generation = generation ?? HOST_PROCESS_GENERATION;
+    if (recoverWorkersAtStartup) this.botsToRecover.add(null);
     this.retryQuiet();
+  }
+
+  /** A pause or deletion transfers outstanding requests to the owner. Startup
+   *  repairs suppressed requests, notifying for paused bots. The normal projection drain owns writes and retries. */
+  restoreWorkerRequests(botId: string | null): void {
+    this.botsToRecover.add(botId);
+    this.retryQuiet();
+  }
+
+  private requeueWorkerRequests(botId: string | null): void {
+    const opens = this.db.prepare(`
+      SELECT f.session_id AS sessionId, f.interaction_id AS interactionId, f.generation,
+             EXISTS (SELECT 1 FROM pa_assignments a JOIN pa_bots b ON b.id = a.bot_id
+               WHERE a.session_id = f.session_id AND b.paused_at IS NOT NULL AND b.deleted_at IS NULL) AS paused,
+             f.source, f.writer, f.occurrence_event_id AS occurrence
+      FROM inbox_projection_facts f
+      WHERE f.session_id IN (
+        SELECT a.session_id FROM pa_assignments a JOIN pa_bots b ON b.id = a.bot_id
+        WHERE (b.deleted_at IS NOT NULL OR b.paused_at IS NOT NULL) AND (@botId IS NULL OR b.id = @botId)
+      ) AND f.direction = 'open' AND f.user_pending = 1 AND f.bound = 1
+        AND f.provider_event_id = f.occurrence_event_id
+        AND (f.source != 'local' OR f.owner_generation = @generation)
+        AND NOT EXISTS (SELECT 1 FROM inbox_projection_facts c WHERE c.session_id = f.session_id
+          AND c.source = f.source AND c.occurrence_event_id = f.occurrence_event_id
+          AND c.bound = 1 AND c.direction = 'close')
+        AND NOT EXISTS (SELECT 1 FROM turns t WHERE t.id = f.turn_id
+          AND t.session_id = f.session_id AND t.status != 'running')
+    `).all({ botId, generation: this.generation }) as Array<{
+      sessionId: string; interactionId: string; generation: number; source: string; writer: string; occurrence: string; paused: number;
+    }>;
+    const requeue = this.db.prepare(`UPDATE inbox_projection_facts SET applied = 0
+      WHERE session_id = ? AND source = ? AND writer = ? AND provider_event_id = ?`);
+    for (const open of opens) {
+      const stored = this.store.storedSessionItem(open.sessionId, open.interactionId);
+      if (stored && stored.generation >= open.generation) continue;
+      requeue.run(open.sessionId, open.source, open.writer, open.occurrence);
+      if (botId !== null || open.paused) this.liveHandoffs.add(inboxOccurrenceKey(open.sessionId, open.source, open.occurrence));
+    }
   }
 
   notice(sessionId: string, interactionId: string): SessionInboxNotice | undefined {
@@ -501,6 +544,10 @@ export class SessionInboxAdapter implements SessionInboxMirror {
       this.flushExpires();
       this.flushLocalIntents();
       this.flushMirrors();
+      for (const botId of this.botsToRecover) {
+        this.requeueWorkerRequests(botId);
+        this.botsToRecover.delete(botId);
+      }
       if (this.drainFacts()) retry = true;
     } catch (error) {
       console.error('[inbox] session projection pass failed', error);
@@ -778,6 +825,14 @@ export class SessionInboxAdapter implements SessionInboxMirror {
     if (occurrenceHasBoundClose(this.db, fact.sessionId, fact.occurrenceEventId, fact.source)) {
       return this.settleFencedOpen(fact);
     }
+    // A conversation the owner didn't start (a bot's Worker, one created by
+    // another conversation) gets no Inbox item and so no notification: the
+    // bot or the parent decides. The request stays pending and answerable in
+    // that conversation's own card.
+    if (isQuietConversation(this.db, fact.sessionId)) {
+      markInboxProjectionApplied(this.db, fact.sessionId, fact.providerEventId, fact.source, fact.writer);
+      return false;
+    }
     const record = recordFromFact(fact);
     const classified = classify(record);
     if (!classified) {
@@ -796,14 +851,15 @@ export class SessionInboxAdapter implements SessionInboxMirror {
     markInboxProjectionApplied(this.db, fact.sessionId, fact.providerEventId, fact.source, fact.writer);
     const key = mirrorKey(fact.sessionId, fact.interactionId);
     const notice = this.notices.get(key);
-    if (notice?.occurrenceEventId === fact.occurrenceEventId) return false;
+    const handoff = this.liveHandoffs.delete(inboxOccurrenceKey(fact.sessionId, fact.source, fact.occurrenceEventId));
+    if (!handoff && notice?.occurrenceEventId === fact.occurrenceEventId) return false;
     this.notices.set(key, {
       sessionId: fact.sessionId,
       interactionId: fact.interactionId,
       turnId: fact.turnId,
       occurrenceEventId: fact.occurrenceEventId,
       generation: fact.generation,
-      delivery: this.deliveryFor(fact, sameRow),
+      delivery: handoff && !sameRow ? 'fresh' : this.deliveryFor(fact, sameRow),
       joinCount: notice?.joinCount ?? 0,
     });
     this.noteFreshOpen(key, written, open);
@@ -811,6 +867,7 @@ export class SessionInboxAdapter implements SessionInboxMirror {
   }
 
   private applyClose(fact: InboxProjectionFact): void {
+    this.liveHandoffs.delete(inboxOccurrenceKey(fact.sessionId, fact.source, fact.occurrenceEventId));
     const stored = this.store.storedSessionItem(fact.sessionId, fact.interactionId);
     if (!stored || stored.status !== 'pending' || stored.generation !== fact.generation) {
       markInboxProjectionApplied(this.db, fact.sessionId, fact.providerEventId, fact.source, fact.writer);
@@ -964,9 +1021,13 @@ export class SessionInboxAdapter implements SessionInboxMirror {
     if (!desired) return;
     if (desired.open) {
       const open = desired.open;
-      const written = this.store.upsert(open);
+      // Quiet conversations get no Inbox item (see applyOpen).
+      const mirrorSession = sessionIdFromMirrorKey(key);
+      if (!mirrorSession || !isQuietConversation(this.db, mirrorSession)) {
+        const written = this.store.upsert(open);
+        this.noteFreshOpen(key, written, open);
+      }
       desired.open = undefined;
-      this.noteFreshOpen(key, written, open);
     }
     if (desired.close) {
       this.store.closeExisting(desired.close);

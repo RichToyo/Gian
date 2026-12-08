@@ -8,7 +8,9 @@ describe('app shell', () => {
     renderApp({ scenario: {}, viewport: 'wide' });
     const header = document.querySelector('.main .rw-head') as HTMLElement;
     expect(within(header).getByRole('heading', { level: 1 })).toHaveTextContent('Wire verify:quick into the pre-push hook');
-    expect(header).toHaveTextContent('Gian 0.5.4 release · Gian-Dev · gpt-5.3-codex');
+    expect(header).toHaveTextContent('Gian-Dev · gpt-5.3-codex');
+    // No Task in the place (owner 2026-12-07: no Tasks view).
+    expect(header).not.toHaveTextContent('Gian 0.5.4 release');
     expect(header).toHaveTextContent('Running');
     // The computer appears in the switcher only, never in the header.
     expect(header).not.toHaveTextContent('MacBook Pro');

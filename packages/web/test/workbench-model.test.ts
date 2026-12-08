@@ -83,7 +83,6 @@ describe('workbench model: open, preview, pin', () => {
     expect(tabKey({ kind: 'panel', sessionId: 's', panel: { kind: 'summary' } })).toBe('panel:s:summary');
     expect(tabKey({ kind: 'panel', sessionId: 's', panel: { kind: 'plan', id: 'p1' } })).toBe('panel:s:plan:p1');
     expect(tabKey({ kind: 'new-chat' })).toBe('new-chat:');
-    expect(tabKey({ kind: 'new-chat', taskId: 't' })).toBe('new-chat:t');
     expect(tabKey({ kind: 'automations', scheduleId: 'x' })).toBe('automation:x');
     expect(tabKey({ kind: 'doc', docId: 'd1', path: '/a' })).toBe('doc:d1');
   });
@@ -290,6 +289,68 @@ describe('workbench model: persistence', () => {
     expect(restored.focusedPaneId).toBe('pane-1');
     expect(restored.split).toBe(0.5);
     expect(findTab(restored, 'chat:a')?.tab.preview).toBe(true);
+  });
+
+  it("drops a stored Task page and nothing else (owner 2026-12-07: no Tasks view)", () => {
+    const restored = deserializeWorkbench({
+      v: 1,
+      panes: [
+        {
+          id: 'pane-1',
+          tabs: [{ ref: { kind: 'chat', sessionId: 'a' } }, { ref: { kind: 'task', taskId: 't1' } }, { ref: { kind: 'settings' } }],
+          active: 'task:t1',
+        },
+        { id: 'pane-2', tabs: [{ ref: { kind: 'chat', sessionId: 'b' } }], active: 'chat:b' },
+      ],
+      focused: 'pane-2',
+      split: 0.4,
+    });
+    // The rest of the layout comes back as it was; the pane whose Task page
+    // was active shows its first tab.
+    expect(restored.panes.map(pane => pane.tabs.map(tab => tab.id))).toEqual([['chat:a', 'settings'], ['chat:b']]);
+    expect(restored.panes[0]!.activeTabId).toBe('chat:a');
+    expect(restored.panes[1]!.activeTabId).toBe('chat:b');
+    expect(restored.focusedPaneId).toBe('pane-2');
+    expect(restored.split).toBe(0.4);
+  });
+
+  it("closes a pane that held only a Task page", () => {
+    const restored = deserializeWorkbench({
+      v: 1,
+      panes: [
+        { id: 'pane-1', tabs: [{ ref: { kind: 'chat', sessionId: 'a' } }], active: 'chat:a' },
+        { id: 'pane-2', tabs: [{ ref: { kind: 'task', taskId: 't1' } }], active: 'task:t1' },
+      ],
+      focused: 'pane-2',
+      split: 0.5,
+    });
+    expect(restored.panes.map(pane => pane.tabs.map(tab => tab.id))).toEqual([['chat:a']]);
+    expect(restored.focusedPaneId).toBe('pane-1');
+  });
+
+  it("brings a Task's new-chat page back as a plain new chat, keeping it active", () => {
+    const restored = deserializeWorkbench({
+      v: 1,
+      panes: [{
+        id: 'pane-1',
+        tabs: [{ ref: { kind: 'chat', sessionId: 'a' } }, { ref: { kind: 'new-chat', taskId: 't1' }, preview: false }],
+        active: 'new-chat:t1',
+      }],
+      focused: 'pane-1',
+      split: 0.5,
+    });
+    expect(restored.panes[0]!.tabs.map(tab => tab.ref)).toEqual([{ kind: 'chat', sessionId: 'a' }, { kind: 'new-chat' }]);
+    expect(restored.panes[0]!.activeTabId).toBe('new-chat:');
+    // Two of them (a Task's and a plain one) come back as one.
+    const twice = deserializeWorkbench({
+      v: 1,
+      panes: [{ id: 'pane-1', tabs: [{ ref: { kind: 'new-chat' } }, { ref: { kind: 'new-chat', taskId: 't1' } }], active: 'new-chat:' }],
+      focused: 'pane-1',
+      split: 0.5,
+    });
+    expect(twice.panes[0]!.tabs.map(tab => tab.id)).toEqual(['new-chat:']);
+    // Saved again, it carries no Task.
+    expect(JSON.stringify(serializeWorkbench(restored))).not.toContain('taskId');
   });
 });
 

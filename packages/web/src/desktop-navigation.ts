@@ -86,19 +86,14 @@ export function subscribeDesktopNavigation(
   };
 }
 
-/** Repos (`sessions`) or Tasks. Startup default Tasks is not one of these. */
-export type ConversationListMode = Extract<Mode, 'sessions' | 'tasks'>;
+/** The conversation list (Messages, mode `sessions`). The Tasks list is
+ *  gone (owner 2026-12-07), so this is the only one. */
+export type ConversationListMode = Extract<Mode, 'sessions'>;
 
 export type SessionNavigationAction =
-  /** Repos (sessions) view: select the session in place. */
+  /** Messages: select the session in place. */
   | { kind: 'select-in-sessions'; sessionId: string }
-  /** Tasks view, session belongs to a Task: open it as the active Subtask
-   *  without leaving the view. */
-  | { kind: 'select-subtask-in-tasks'; taskId: string; sessionId: string }
-  /** Tasks view, standalone session: select it in the Untasked group without
-   *  leaving the view. */
-  | { kind: 'select-standalone-in-tasks'; sessionId: string }
-  /** A non-conversation page with no explicit Repos/Tasks choice: Repos. */
+  /** A non-conversation page with no explicit list choice: Messages. */
   | { kind: 'fallback-sessions'; sessionId: string }
   /** Missing or archived. Callers must keep the current selection. */
   | { kind: 'unavailable'; sessionId: string; reason: 'missing' | 'archived' };
@@ -106,9 +101,8 @@ export type SessionNavigationAction =
 export interface SessionNavigationContext {
   mode: Mode;
   /**
-   * Last Repos/Tasks list the user explicitly chose.
-   * Null (or omitted) means there is no record. Do not pass the startup
-   * Tasks default — that is not a user choice.
+   * Whether the user explicitly chose the conversation list before.
+   * Null (or omitted) means there is no record.
    */
   explicitListMode?: ConversationListMode | null;
   /**
@@ -117,7 +111,7 @@ export interface SessionNavigationContext {
    */
   requestedListMode?: ConversationListMode | null;
   /** Null when the id is not in the active read model. */
-  session: { task_id: string | null; archived?: 0 | 1 } | null;
+  session: { archived?: 0 | 1 } | null;
   /** Search/Inbox/notification deep links may open an archived session
    *  read-only (Issue #168): the session renders with send/approval
    *  disabled; canonical archive state is never changed by opening it. */
@@ -127,20 +121,17 @@ export interface SessionNavigationContext {
 function conversationSurface(
   context: SessionNavigationContext,
 ): ConversationListMode | 'fallback' {
-  const requested = context.requestedListMode;
-  if (requested === 'sessions' || requested === 'tasks') return requested;
-  if (context.mode === 'sessions' || context.mode === 'tasks') return context.mode;
-  const explicit = context.explicitListMode;
-  if (explicit === 'sessions' || explicit === 'tasks') return explicit;
+  if (context.requestedListMode === 'sessions') return 'sessions';
+  if (context.mode === 'sessions') return 'sessions';
+  if (context.explicitListMode === 'sessions') return 'sessions';
   return 'fallback';
 }
 
 /**
- * Decide which conversation surface opens an existing session.
+ * Decide how an existing session opens.
  *
- * Repos and Tasks each keep their own surface. Any other page uses the last
- * explicit Repos/Tasks choice, or Repos when that choice was never recorded.
- * A missing target is unavailable in every surface. An archived target is
+ * Messages selects it in place; any other page falls back to Messages. A
+ * missing target is unavailable everywhere. An archived target is
  * unavailable unless the caller opted into read-only opening (search/Inbox/
  * notification deep links) — it then selects like an active session and the
  * transcript renders read-only.
@@ -155,14 +146,7 @@ export function resolveSessionNavigation(
   if (context.session.archived === 1 && !context.allowArchivedReadOnly) {
     return { kind: 'unavailable', sessionId: target.sessionId, reason: 'archived' };
   }
-  const taskId = context.session.task_id || null;
   const surface = conversationSurface(context);
-  if (surface === 'tasks') {
-    if (taskId) {
-      return { kind: 'select-subtask-in-tasks', taskId, sessionId: target.sessionId };
-    }
-    return { kind: 'select-standalone-in-tasks', sessionId: target.sessionId };
-  }
   if (surface === 'fallback') {
     return { kind: 'fallback-sessions', sessionId: target.sessionId };
   }

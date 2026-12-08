@@ -38,7 +38,6 @@ vi.mock('../src/api.js', async () => {
     ...actual,
     loadWorkspaces: vi.fn(async () => []),
     loadSessions: vi.fn(async () => []),
-    loadTasks: vi.fn(async () => []),
     loadWorkingTrees: vi.fn(async () => []),
     uploadAttachment: vi.fn(),
   };
@@ -74,8 +73,6 @@ function ClientReducerHarness({
     Record<string, PlanLifecycleState>
   >(initialPlanStateBySession);
   const [activeSessionId, setActiveSessionId] = useState<string | null>(initialActiveSessionId);
-  const [activeTaskId, setActiveTaskId] = useState<string | null>(null);
-  const [activeSubtaskId, setActiveSubtaskId] = useState<string | null>(null);
   const sessionsRef = useRef<Session[]>(initialSessions);
   const itemsBySessionRef = useRef<Record<string, TranscriptItem[]>>(initialItemsBySession);
   itemsBySessionRef.current = itemsBySession;
@@ -107,12 +104,9 @@ function ClientReducerHarness({
     sideChatsRef: { current: [] },
     setItemsBySidechat: ignoreState,
     setPendingBySidechat: ignoreState,
-    setTasks: ignoreState,
     setSystemConfig: ignoreState,
     setRunner: ignoreState,
     setActiveSessionId,
-    setActiveTaskId,
-    setActiveSubtaskId,
     setItemsBySession,
     setPendingBySession,
     setQueueBySession: ignoreState,
@@ -136,8 +130,6 @@ function ClientReducerHarness({
             {JSON.stringify({
               authed,
               activeSessionId,
-              activeTaskId,
-              activeSubtaskId,
               pendingFirstMessage: pendingFirstMessageRef.current,
               itemsBySession,
               pendingBySession,
@@ -173,7 +165,7 @@ function snapshot(): Snapshot {
 }
 
 describe('WS-003: Host dispatch failure through the real Web client chain', () => {
-  it('selects a created subtask and its Task together with the composer Session', async () => {
+  it('selects a created subtask as an ordinary conversation (no Task selection any more)', async () => {
     const ws = new GianWs('ws://test.invalid/ws', () => 'token');
     const store = createOperationStore();
     const ops = createOperationDispatcher({ store, transport: ws });
@@ -183,7 +175,7 @@ describe('WS-003: Host dispatch failure through the real Web client chain', () =
       await act(async () => { socket.fakeOpen(); await Promise.resolve(); await Promise.resolve(); });
       const session = sessionContractFixture({ id: 'subtask-b', type: 'subtask', task_id: 'task-b' });
       act(() => socket.fakeMessage({ type: 'session:created', origin: 'task-create', session }));
-      expect(snapshot()).toMatchObject({ activeSessionId: 'subtask-b', activeTaskId: 'task-b', activeSubtaskId: 'subtask-b' });
+      expect(snapshot()).toMatchObject({ activeSessionId: 'subtask-b' });
     } finally { view.unmount(); ops.dispose(); ws.disconnect(); }
   });
 

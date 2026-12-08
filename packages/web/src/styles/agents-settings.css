@@ -102,22 +102,3 @@
 .as-detail .p2-head { display: none; }
 .as-detail .p2-body { padding: 14px 16px 18px; overflow: visible; }
 .as-detail .p2-foot { border-top: 1px solid var(--hairline); }
-.as-detail-card {
-  margin-top: 10px;
-  border: 1px solid var(--hairline);
-  border-radius: var(--r-3);
-  overflow: hidden;
-}
-.as-detail-card .p2-head { display: flex; }
-
-/* Assistants keep their section head; rows look like the rest. */
-.as-assistants .s2-subhead { padding: 0 2px 8px; font: 600 var(--fz-13)/1.3 var(--font-sans); color: var(--text); text-transform: none; letter-spacing: 0; }
-.as-assistants .catalog {
-  border: 1px solid var(--hairline);
-  border-radius: var(--r-3);
-  background: var(--surface);
-  overflow: hidden;
-}
-.as-assistants .catalog-item { width: 100%; padding: 10px 12px; border-radius: 0; }
-.as-assistants .catalog-item + .catalog-item { border-top: 1px solid var(--hairline); }
-.as-assistants .s2-help { margin: 6px 2px 0; font-size: var(--fz-12); color: var(--text-3); }

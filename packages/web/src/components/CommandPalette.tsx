@@ -37,13 +37,15 @@ import {
 
 type KindFilter = 'all' | SearchBusinessKind | 'setting' | 'command';
 
+/** Task hits are not shown (owner 2026-12-07: the Tasks view is gone; a
+ *  Task's chats are found as chats). */
 const KIND_ORDER: readonly SearchBusinessKind[] = [
-  'session', 'message', 'workspace', 'worktree', 'task', 'agent', 'schedule', 'inbox',
+  'session', 'message', 'workspace', 'worktree', 'agent', 'schedule', 'inbox',
 ];
 
 /** Common commands offered on the empty query, first available first. */
 const EMPTY_QUERY_COMMANDS: readonly KeymapCommand[] = [
-  'session.new', 'task.new', 'app.settings', 'tool.files', 'tool.terminal',
+  'session.new', 'app.settings', 'tool.files', 'tool.terminal',
 ];
 
 const RECENT_LIMIT = 8;
@@ -333,7 +335,6 @@ export function CommandPalette({
     { key: 'all', label: t('palette.filter.all') },
     { key: 'session', label: t('palette.group.session') },
     { key: 'message', label: t('palette.group.message') },
-    { key: 'task', label: t('palette.group.task') },
     { key: 'agent', label: t('palette.group.agent') },
     { key: 'schedule', label: t('palette.group.schedule') },
     { key: 'inbox', label: t('palette.group.inbox') },

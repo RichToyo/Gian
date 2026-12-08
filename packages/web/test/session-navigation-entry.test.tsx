@@ -284,18 +284,6 @@ function sessionListGets(): number {
   return requests.filter(item => item.method === 'GET' && item.url === '/api/sessions').length;
 }
 
-function taskGroup(name: string): HTMLElement {
-  const group = screen.getByText(name).closest('.tasks-list-task');
-  if (!group) throw new Error(`missing task group ${name}`);
-  return group as HTMLElement;
-}
-
-function sessionRowInTask(taskName: string, sessionName: string): HTMLElement | null {
-  const title = [...taskGroup(taskName).querySelectorAll('.ri-title')]
-    .find(node => node.textContent === sessionName);
-  return title?.closest('.session-row') as HTMLElement | null ?? null;
-}
-
 function emitSync(): void {
   const socket = getMockWebSockets()[0]!;
   const sync = stateSyncFixture();
@@ -314,23 +302,6 @@ function plantStoredFork(sessionId: string, sequence: number | null): void {
   if (sequence != null) body.sequence = sequence;
   sessionStorage.setItem(FORK_NAVIGATION_STORAGE_KEY, JSON.stringify(body));
   reloadNavigationIntentClock();
-}
-
-function rejectLastAssign(): void {
-  const socket = getMockWebSockets()[0]!;
-  const assign = socket.parsedSent<{ type: string; request_id?: string }>()
-    .filter(frame => frame.type === 'session:assign_task')
-    .at(-1);
-  expect(assign?.request_id).toBeTruthy();
-  act(() => {
-    socket.fakeMessage({
-      type: 'operation:result',
-      request_id: assign!.request_id,
-      request_type: 'session:assign_task',
-      ok: false,
-      error: { code: 'SESSION_ASSIGN_TASK_FAILED', message: 'task is no longer open' },
-    });
-  });
 }
 
 async function expectOpenSession(sessionId: string, name: string): Promise<void> {
@@ -571,10 +542,8 @@ describe('P1a session navigation entries', () => {
     localStorage.clear();
     // Navigation coverage, not the main-page guide (getting-started.test.tsx).
     localStorage.setItem('gian.gettingStarted.hidden', '1');
-    // Messages folds a repo's or a Task's chats under its row; these tests
-    // click them, by Task (chats in no Task are under No task).
-    localStorage.setItem('gian.messages.open', JSON.stringify(['repo:workspace-nav', 'task:task-1', 'task:task-2', 'task:task-old', 'task:task-new']));
-    localStorage.setItem('gian.messages.view', 'tasks');
+    // Messages folds a repo's chats under its row; these tests click them.
+    localStorage.setItem('gian.messages.open', JSON.stringify(['repo:workspace-nav']));
     requests.length = 0;
     inboxRows.clear();
     world.sessions = [];
@@ -619,16 +588,13 @@ describe('P1a session navigation entries', () => {
     await boot(navigation);
 
     expect(navigation.acks).toHaveLength(0);
-    expect(attr('data-mode')).toBe('tasks');
+    expect(attr('data-mode')).toBe('sessions');
     expect(attr('data-session-id')).toBe('');
-    expect(attr('data-subtask-id')).toBe('');
 
     await deliverSync();
 
     await waitFor(() => expect(attr('data-session-id')).toBe('bound'));
-    expect(attr('data-mode')).toBe('tasks');
-    expect(attr('data-task-id')).toBe('task-1');
-    expect(attr('data-subtask-id')).toBe('bound');
+    expect(attr('data-mode')).toBe('sessions');
     expect(navigation.acks).toHaveLength(1);
     expect(navigation.acks[0]).toMatchObject({ type: 'session', sessionId: 'bound', turn: 4 });
   });
@@ -647,12 +613,11 @@ describe('P1a session navigation entries', () => {
     await deliverSync();
 
     await waitFor(() => expect(attr('data-session-id')).toBe('bound'));
-    expect(attr('data-mode')).toBe('tasks');
-    expect(attr('data-task-id')).toBe('task-1');
+    expect(attr('data-mode')).toBe('sessions');
     expect(navigation.acks.map(item => item.type === 'session' ? item.sessionId : item.type)).toEqual(['bound']);
   });
 
-  it('keeps the current Tasks page ahead of an older explicit Repos choice', async () => {
+  it('opens a notification in Messages after history steps back from Agents and Settings', async () => {
     const user = userEvent.setup();
     world.sessions = [
       session({ id: 'bound', name: 'Bound', type: 'subtask', task_id: 'task-1' }),
@@ -675,18 +640,16 @@ describe('P1a session navigation entries', () => {
     await goBack(user);
     await waitFor(() => expect(attr('data-mode')).toBe('settings'));
     await goBack(user);
-    await waitFor(() => expect(attr('data-mode')).toBe('tasks'));
+    await waitFor(() => expect(attr('data-mode')).toBe('sessions'));
     expect(attr('data-explicit-list')).toBe('sessions');
 
     navigation.push(target('bound'));
     await waitFor(() => expect(attr('data-session-id')).toBe('bound'));
-    expect(attr('data-mode')).toBe('tasks');
-    expect(attr('data-task-id')).toBe('task-1');
-    expect(attr('data-subtask-id')).toBe('bound');
+    expect(attr('data-mode')).toBe('sessions');
     expect(attr('data-explicit-list')).toBe('sessions');
   });
 
-  it('opens from Agents into Repos when no Repos or Tasks choice was recorded', async () => {
+  it('opens from Agents into Messages when no list choice was recorded', async () => {
     const user = userEvent.setup();
     world.sessions = [session({ id: 'bound', name: 'Bound', type: 'subtask', task_id: 'task-1' })];
     const navigation = installNavigation(null);
@@ -699,8 +662,6 @@ describe('P1a session navigation entries', () => {
     navigation.push(target('bound'));
     await waitFor(() => expect(attr('data-session-id')).toBe('bound'));
     expect(attr('data-mode')).toBe('sessions');
-    expect(attr('data-task-id')).toBe('');
-    expect(attr('data-subtask-id')).toBe('');
   });
 
   it('keeps selection for a missing session and opens an archived notification read-only', async () => {
@@ -718,18 +679,14 @@ describe('P1a session navigation entries', () => {
     await waitFor(() => expect(navigation.acks).toHaveLength(1));
     expect(await screen.findByText('That session is no longer available.')).toBeInTheDocument();
     expect(attr('data-session-id')).toBe('keep');
-    expect(attr('data-mode')).toBe('tasks');
-    expect(attr('data-task-id')).toBe('');
-    expect(attr('data-subtask-id')).toBe('');
+    expect(attr('data-mode')).toBe('sessions');
     expect(screen.queryByTestId('session-row-gone')).not.toBeInTheDocument();
 
     navigation.push(target('old'));
     await waitFor(() => expect(navigation.acks).toHaveLength(2));
     expect(await screen.findByTestId('archived-readonly-banner')).toBeInTheDocument();
     expect(attr('data-session-id')).toBe('old');
-    expect(attr('data-mode')).toBe('tasks');
-    expect(attr('data-task-id')).toBe('');
-    expect(attr('data-subtask-id')).toBe('');
+    expect(attr('data-mode')).toBe('sessions');
     expect(screen.queryByTestId('session-row-old')).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled();
     expect(requests.some(item => item.method !== 'GET' && item.url.startsWith('/api/sessions/old'))).toBe(false);
@@ -759,18 +716,14 @@ describe('P1a session navigation entries', () => {
     expect(screen.queryByText('That session is no longer available.')).not.toBeInTheDocument();
     expect(screen.queryByText('That session is archived.')).not.toBeInTheDocument();
     expect(attr('data-session-id')).toBe('keep');
-    expect(attr('data-mode')).toBe('tasks');
-    expect(attr('data-task-id')).toBe('');
-    expect(attr('data-subtask-id')).toBe('');
+    expect(attr('data-mode')).toBe('sessions');
 
     world.failArchived = false;
     await deliverSync();
     await waitFor(() => expect(navigation.acks).toHaveLength(1));
     expect(await screen.findByText('That session is no longer available.')).toBeInTheDocument();
     expect(attr('data-session-id')).toBe('keep');
-    expect(attr('data-mode')).toBe('tasks');
-    expect(attr('data-task-id')).toBe('');
-    expect(attr('data-subtask-id')).toBe('');
+    expect(attr('data-mode')).toBe('sessions');
   });
 
   it('does not acknowledge a session lookup that failed to load', async () => {
@@ -796,7 +749,7 @@ describe('P1a session navigation entries', () => {
     await deliverSync();
     await waitFor(() => expect(navigation.acks).toHaveLength(1));
     expect(attr('data-session-id')).toBe('keep');
-    expect(attr('data-mode')).toBe('tasks');
+    expect(attr('data-mode')).toBe('sessions');
   });
 
   it('keeps the command palette and the next-session shortcut on the current page', async () => {
@@ -816,9 +769,7 @@ describe('P1a session navigation entries', () => {
     });
     await user.click(await screen.findByRole('button', { name: /Beta/ }));
     await waitFor(() => expect(attr('data-session-id')).toBe('beta'));
-    expect(attr('data-mode')).toBe('tasks');
-    expect(attr('data-task-id')).toBe('');
-    expect(attr('data-subtask-id')).toBe('');
+    expect(attr('data-mode')).toBe('sessions');
 
     act(() => {
       document.dispatchEvent(new KeyboardEvent('keydown', {
@@ -826,7 +777,7 @@ describe('P1a session navigation entries', () => {
       }));
     });
     await waitFor(() => expect(attr('data-session-id')).toBe('alpha'));
-    expect(attr('data-mode')).toBe('tasks');
+    expect(attr('data-mode')).toBe('sessions');
   });
 
   it('returns a screenshot to the session on the current page', async () => {
@@ -843,8 +794,7 @@ describe('P1a session navigation entries', () => {
 
     act(() => { emitScreenshot('beta', 'Beta'); });
     await waitFor(() => expect(attr('data-session-id')).toBe('beta'));
-    expect(attr('data-mode')).toBe('tasks');
-    expect(attr('data-task-id')).toBe('');
+    expect(attr('data-mode')).toBe('sessions');
   });
 
   it('opens a Timer conversation and a scheduled run without dropping the run focus', async () => {
@@ -858,24 +808,19 @@ describe('P1a session navigation entries', () => {
     const navigation = installNavigation(null);
     await boot(navigation);
     await deliverSync();
-    // One Chats list (0.7.0): choosing Tasks is now starting a new task.
-    await user.keyboard('{Meta>}{Shift>}n{/Shift}{/Meta}');
-    await waitFor(() => expect(attr('data-explicit-list')).toBe('tasks'));
     await openSection(user, 'timer');
     await user.click(await screen.findByTestId('timer-row-sch-1'));
     await user.click(await screen.findByTestId('schedule-open-chat'));
     await waitFor(() => expect(attr('data-session-id')).toBe('session-1'));
-    expect(attr('data-mode')).toBe('tasks');
+    expect(attr('data-mode')).toBe('sessions');
     expect(attr('data-schedule-focus')).toBe('');
 
     await openSection(user, 'timer');
     await user.click(await screen.findByTestId('timer-row-sch-1'));
     await user.click(await screen.findByTestId('schedule-run-open-run-1'));
     await waitFor(() => expect(attr('data-schedule-focus')).toBe('session-1:run-1'));
-    expect(attr('data-mode')).toBe('tasks');
+    expect(attr('data-mode')).toBe('sessions');
     expect(attr('data-session-id')).toBe('session-1');
-    expect(attr('data-task-id')).toBe('');
-    expect(attr('data-subtask-id')).toBe('');
   });
 
   it('opens an automation from the Automations list as a tab titled by its name', async () => {
@@ -969,9 +914,7 @@ describe('P1a session navigation entries', () => {
     await waitFor(() => expect(activeListResponses).toBeGreaterThan(seen));
     await act(async () => { await Promise.resolve(); await Promise.resolve(); });
     expect(attr('data-session-id')).toBe('beta');
-    expect(attr('data-mode')).toBe('tasks');
-    expect(attr('data-task-id')).toBe('');
-    expect(attr('data-subtask-id')).toBe('');
+    expect(attr('data-mode')).toBe('sessions');
   });
 
   it('lets a desktop click replace an in-app session lookup that is still waiting', async () => {
@@ -988,8 +931,6 @@ describe('P1a session navigation entries', () => {
     const navigation = installNavigation(null);
     await boot(navigation);
     await deliverSync();
-    // One Chats list (0.7.0): choosing Tasks is now starting a new task.
-    await user.keyboard('{Meta>}{Shift>}n{/Shift}{/Meta}');
     await openSection(user, 'timer');
     await user.click(await screen.findByTestId('timer-row-sch-1'));
     holdActiveLoads();
@@ -1008,9 +949,7 @@ describe('P1a session navigation entries', () => {
     await waitFor(() => expect(activeListResponses).toBeGreaterThan(seen));
     await act(async () => { await Promise.resolve(); await Promise.resolve(); });
     expect(attr('data-session-id')).toBe('beta');
-    expect(attr('data-mode')).toBe('tasks');
-    expect(attr('data-task-id')).toBe('');
-    expect(attr('data-subtask-id')).toBe('');
+    expect(attr('data-mode')).toBe('sessions');
     expect(attr('data-schedule-focus')).toBe('');
   });
 
@@ -1040,8 +979,6 @@ describe('P1a session navigation entries', () => {
     await act(async () => { await Promise.resolve(); await Promise.resolve(); });
     expect(attr('data-mode')).toBe('agents');
     expect(attr('data-session-id')).toBe('alpha');
-    expect(attr('data-task-id')).toBe('');
-    expect(attr('data-subtask-id')).toBe('');
 
     holdActiveLoads();
     const seenAgain = activeListResponses;
@@ -1050,7 +987,7 @@ describe('P1a session navigation entries', () => {
     await goBack(user);
     await waitFor(() => expect(attr('data-mode')).toBe('settings'));
     await goBack(user);
-    await waitFor(() => expect(attr('data-mode')).toBe('tasks'));
+    await waitFor(() => expect(attr('data-mode')).toBe('sessions'));
     expect(attr('data-session-id')).toBe('alpha');
     await goForward(user);
     await waitFor(() => expect(attr('data-mode')).toBe('settings'));
@@ -1061,8 +998,6 @@ describe('P1a session navigation entries', () => {
     await act(async () => { await Promise.resolve(); await Promise.resolve(); });
     expect(attr('data-mode')).toBe('agents');
     expect(attr('data-session-id')).toBe('alpha');
-    expect(attr('data-task-id')).toBe('');
-    expect(attr('data-subtask-id')).toBe('');
   });
 
   it('keeps a scheduled run id when the first session load fails and a later snapshot retries', async () => {
@@ -1076,9 +1011,6 @@ describe('P1a session navigation entries', () => {
     const navigation = installNavigation(null);
     await boot(navigation);
     await deliverSync();
-    // One Chats list (0.7.0): choosing Tasks is now starting a new task.
-    await user.keyboard('{Meta>}{Shift>}n{/Shift}{/Meta}');
-    await waitFor(() => expect(attr('data-explicit-list')).toBe('tasks'));
     await openSection(user, 'timer');
     await user.click(await screen.findByTestId('timer-row-sch-1'));
 
@@ -1099,9 +1031,7 @@ describe('P1a session navigation entries', () => {
     await deliverSync();
     await waitFor(() => expect(attr('data-schedule-focus')).toBe('late:run-1'));
     expect(attr('data-session-id')).toBe('late');
-    expect(attr('data-mode')).toBe('tasks');
-    expect(attr('data-task-id')).toBe('');
-    expect(attr('data-subtask-id')).toBe('');
+    expect(attr('data-mode')).toBe('sessions');
     expect(navigation.acks).toHaveLength(0);
   });
 
@@ -1118,21 +1048,17 @@ describe('P1a session navigation entries', () => {
 
     await deliverSync();
     await waitFor(() => expect(attr('data-session-id')).toBe('bound'));
-    expect(attr('data-mode')).toBe('tasks');
-    expect(attr('data-task-id')).toBe('task-1');
-    expect(attr('data-subtask-id')).toBe('bound');
+    expect(attr('data-mode')).toBe('sessions');
     expect(navigation.acks).toHaveLength(1);
     expect(navigation.acks[0]).toMatchObject({ type: 'session', sessionId: 'bound', turn: 4 });
 
     await deliverSync();
     await act(async () => { await Promise.resolve(); });
     expect(attr('data-session-id')).toBe('bound');
-    expect(attr('data-mode')).toBe('tasks');
-    expect(attr('data-task-id')).toBe('task-1');
-    expect(attr('data-subtask-id')).toBe('bound');
+    expect(attr('data-mode')).toBe('sessions');
   });
 
-  it('opens a recovered fork on its task surface when no explicit navigation is waiting', async () => {
+  it('opens a recovered fork in Messages when no explicit navigation is waiting', async () => {
     const forked = session({ id: 'forked', name: 'Forked', type: 'subtask', task_id: 'task-1' });
     world.sessions = [forked];
     world.tasks = [task];
@@ -1141,9 +1067,7 @@ describe('P1a session navigation entries', () => {
     await boot(navigation);
     await deliverSync();
     await waitFor(() => expect(attr('data-session-id')).toBe('forked'));
-    expect(attr('data-mode')).toBe('tasks');
-    expect(attr('data-task-id')).toBe('task-1');
-    expect(attr('data-subtask-id')).toBe('forked');
+    expect(attr('data-mode')).toBe('sessions');
     await expectOpenSession('forked', 'Forked');
     expect(navigation.acks).toHaveLength(0);
   });
@@ -1160,16 +1084,12 @@ describe('P1a session navigation entries', () => {
     await deliverSync();
     await user.click(await screen.findByText('Bound'));
     await expectOpenSession('bound', 'Bound');
-    expect(attr('data-task-id')).toBe('task-1');
-    expect(attr('data-subtask-id')).toBe('bound');
 
     world.sessions = [bound, fork];
     await deliverSync();
     await act(async () => { await Promise.resolve(); await Promise.resolve(); });
     expect(attr('data-session-id')).toBe('bound');
-    expect(attr('data-mode')).toBe('tasks');
-    expect(attr('data-task-id')).toBe('task-1');
-    expect(attr('data-subtask-id')).toBe('bound');
+    expect(attr('data-mode')).toBe('sessions');
     await expectOpenSession('bound', 'Bound');
     expect(requests.some(item => item.url.startsWith('/api/sessions/fork-a/events'))).toBe(false);
   });
@@ -1196,8 +1116,6 @@ describe('P1a session navigation entries', () => {
     expect(requests.some(item => item.url.startsWith('/api/sessions/fork-a/events'))).toBe(false);
     expect(attr('data-mode')).toBe('agents');
     expect(attr('data-session-id')).toBe('');
-    expect(attr('data-task-id')).toBe('');
-    expect(attr('data-subtask-id')).toBe('');
   });
 
   it('does not let a later session:created fork reclaim a session the user already opened', async () => {
@@ -1219,13 +1137,11 @@ describe('P1a session navigation entries', () => {
     });
     await act(async () => { await Promise.resolve(); await Promise.resolve(); });
     expect(attr('data-session-id')).toBe('bound');
-    expect(attr('data-task-id')).toBe('task-1');
-    expect(attr('data-subtask-id')).toBe('bound');
     await expectOpenSession('bound', 'Bound');
     expect(requests.some(item => item.url.startsWith('/api/sessions/fork-a/events'))).toBe(false);
   });
 
-  it('opens a session:created fork on its task when no newer user intent exists', async () => {
+  it('opens a session:created fork in Messages when no newer user intent exists', async () => {
     const parent = session({ id: 'parent', name: 'Parent' });
     const fork = session({ id: 'fork-a', name: 'Fork A', type: 'subtask', task_id: 'task-1' });
     world.sessions = [parent];
@@ -1241,10 +1157,8 @@ describe('P1a session navigation entries', () => {
       socket.fakeMessage({ type: 'session:created', origin: 'session-fork', session: fork });
     });
     await expectOpenSession('fork-a', 'Fork A');
-    expect(attr('data-mode')).toBe('tasks');
+    expect(attr('data-mode')).toBe('sessions');
     expect(attr('data-session-id')).toBe('fork-a');
-    expect(attr('data-task-id')).toBe('task-1');
-    expect(attr('data-subtask-id')).toBe('fork-a');
     expect(navigation.acks).toHaveLength(0);
   });
 
@@ -1274,9 +1188,7 @@ describe('P1a session navigation entries', () => {
     expect(await screen.findByTestId('archived-readonly-banner')).toBeInTheDocument();
     expect(screen.queryByTestId('session-row-stale')).not.toBeInTheDocument();
     expect(attr('data-session-id')).toBe('stale');
-    expect(attr('data-mode')).toBe('tasks');
-    expect(attr('data-task-id')).toBe('task-1');
-    expect(attr('data-subtask-id')).toBe('stale');
+    expect(attr('data-mode')).toBe('sessions');
     expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled();
     expect(requests.some(item => item.method !== 'GET' && item.url.startsWith('/api/sessions/stale'))).toBe(false);
     expect(navigation.acks).toHaveLength(1);
@@ -1307,13 +1219,11 @@ describe('P1a session navigation entries', () => {
     await waitFor(() => expect(screen.getByText('That session is no longer available.')).toBeInTheDocument());
     expect(screen.queryByText('Stale')).not.toBeInTheDocument();
     expect(attr('data-session-id')).toBe('keep');
-    expect(attr('data-task-id')).toBe('task-1');
-    expect(attr('data-subtask-id')).toBe('keep');
     await expectOpenSession('keep', 'Keep');
     expect(requests.some(item => item.url.startsWith('/api/sessions/stale/events'))).toBe(false);
   });
 
-  it('navigates with the newer task when a snapshot updates ownership before the list body', async () => {
+  it('navigates with the newer ownership when a snapshot updates it before the list body', async () => {
     const user = userEvent.setup();
     const oldTask = { ...task, id: 'task-old', name: 'Old task' };
     const newTask = { ...task, id: 'task-new', name: 'New task' };
@@ -1337,69 +1247,9 @@ describe('P1a session navigation entries', () => {
     world.activeOverride = [keep, staleOld];
     releaseActiveLoads();
     await expectOpenSession('stale', 'Stale');
-    expect(attr('data-mode')).toBe('tasks');
+    expect(attr('data-mode')).toBe('sessions');
     expect(attr('data-session-id')).toBe('stale');
-    expect(attr('data-task-id')).toBe('task-new');
-    expect(attr('data-subtask-id')).toBe('stale');
-    expect(sessionRowInTask('New task', 'Stale')).not.toBeNull();
-    expect(sessionRowInTask('Old task', 'Stale')).toBeNull();
-  });
-
-  it('opens the task shown on the row during assign overlay and returns with the row when assign fails', async () => {
-    const user = userEvent.setup();
-    const alpha = session({ id: 'alpha', name: 'Alpha', type: 'subtask', task_id: 'task-1' });
-    const other = { ...task, id: 'task-2', name: 'Other' };
-    world.sessions = [alpha];
-    world.tasks = [task, other];
-    const navigation = installNavigation(null);
-    await boot(navigation);
-    await deliverSync();
-    const source = await waitFor(() => {
-      const row = sessionRowInTask('Ship', 'Alpha');
-      expect(row).not.toBeNull();
-      return row!;
-    });
-    const dataTransfer = { effectAllowed: '', dropEffect: '', setData: () => {} };
-    fireEvent.dragStart(source, { dataTransfer });
-    const header = taskGroup('Other').querySelector('.task-group');
-    if (!header) throw new Error('missing other task header');
-    fireEvent.dragOver(header, { dataTransfer, clientY: 0 });
-    fireEvent.drop(header, { dataTransfer });
-    const moved = await waitFor(() => {
-      expect(sessionRowInTask('Ship', 'Alpha')).toBeNull();
-      const row = sessionRowInTask('Other', 'Alpha');
-      expect(row).not.toBeNull();
-      return row!;
-    });
-    await user.click(moved);
-    await expectOpenSession('alpha', 'Alpha');
-    expect(attr('data-mode')).toBe('tasks');
-    expect(attr('data-task-id')).toBe('task-2');
-    expect(attr('data-subtask-id')).toBe('alpha');
-    expect(sessionRowInTask('Other', 'Alpha')).not.toBeNull();
-
-    const socket = getMockWebSockets()[0]!;
-    const assign = socket.parsedSent<{ type: string; request_id?: string }>()
-      .filter(frame => frame.type === 'session:assign_task')
-      .at(-1);
-    expect(assign?.request_id).toBeTruthy();
-    act(() => {
-      socket.fakeMessage({
-        type: 'operation:result',
-        request_id: assign!.request_id,
-        request_type: 'session:assign_task',
-        ok: false,
-        error: { code: 'SESSION_ASSIGN_TASK_FAILED', message: 'task is no longer open' },
-      });
-    });
-    await waitFor(() => {
-      expect(sessionRowInTask('Ship', 'Alpha')).not.toBeNull();
-      expect(sessionRowInTask('Other', 'Alpha')).toBeNull();
-      expect(attr('data-task-id')).toBe('task-1');
-    });
-    expect(attr('data-subtask-id')).toBe('alpha');
-    expect(attr('data-session-id')).toBe('alpha');
-    await expectOpenSession('alpha', 'Alpha');
+    expect(screen.getAllByTestId('session-row-stale')).toHaveLength(1);
   });
 
   it('does not let a stored high-sequence fork reclaim a choice made after reload', async () => {
@@ -1419,8 +1269,6 @@ describe('P1a session navigation entries', () => {
     act(() => { emitSync(); });
     await act(async () => { await Promise.resolve(); });
     expect(attr('data-session-id')).toBe('bound');
-    expect(attr('data-task-id')).toBe('task-1');
-    expect(attr('data-subtask-id')).toBe('bound');
     await expectOpenSession('bound', 'Bound');
     expect(requests.some(item => item.url.startsWith('/api/sessions/fork-a/events'))).toBe(false);
   });
@@ -1447,8 +1295,6 @@ describe('P1a session navigation entries', () => {
     expect(requests.some(item => item.url.startsWith('/api/sessions/fork-a/events'))).toBe(false);
     expect(attr('data-mode')).toBe('agents');
     expect(attr('data-session-id')).toBe('');
-    expect(attr('data-task-id')).toBe('');
-    expect(attr('data-subtask-id')).toBe('');
   });
 
   it('still opens a stored fork after reload when the user has not chosen again', async () => {
@@ -1460,10 +1306,8 @@ describe('P1a session navigation entries', () => {
     await boot(navigation);
     await deliverSync();
     await expectOpenSession('forked', 'Forked');
-    expect(attr('data-mode')).toBe('tasks');
+    expect(attr('data-mode')).toBe('sessions');
     expect(attr('data-session-id')).toBe('forked');
-    expect(attr('data-task-id')).toBe('task-1');
-    expect(attr('data-subtask-id')).toBe('forked');
     expect(navigation.acks).toHaveLength(0);
   });
 
@@ -1476,8 +1320,6 @@ describe('P1a session navigation entries', () => {
     await boot(navigation);
     await deliverSync();
     await expectOpenSession('forked', 'Forked');
-    expect(attr('data-task-id')).toBe('task-1');
-    expect(attr('data-subtask-id')).toBe('forked');
   });
 
   it('does not let a legacy fork reclaim a choice made after reload', async () => {
@@ -1497,8 +1339,6 @@ describe('P1a session navigation entries', () => {
     act(() => { emitSync(); });
     await act(async () => { await Promise.resolve(); });
     await expectOpenSession('bound', 'Bound');
-    expect(attr('data-task-id')).toBe('task-1');
-    expect(attr('data-subtask-id')).toBe('bound');
     expect(requests.some(item => item.url.startsWith('/api/sessions/fork-a/events'))).toBe(false);
   });
 
@@ -1522,95 +1362,14 @@ describe('P1a session navigation entries', () => {
     const navigation = installNavigation(null);
     await boot(navigation);
     await deliverSync();
-    await waitFor(() => expect(sessionRowInTask('Ship', 'Fork A')).not.toBeNull());
-    expect(sessionRowInTask('Ship', 'Bound')).not.toBeNull();
+    await waitFor(() => expect(screen.queryByTestId('session-row-fork-a')).not.toBeNull());
+    expect(screen.getByTestId('session-row-bound')).toBeInTheDocument();
     expect(sessionStorage.getItem(FORK_NAVIGATION_STORAGE_KEY)).toBeNull();
     expect(document.querySelector('.pane.focused [data-testid="chat-head-title"] b')).toBeNull();
     expect(document.querySelector('.composer-bar')).toBeNull();
     expect(requests.some(item => item.url.startsWith('/api/sessions/fork-a/events'))).toBe(false);
     expect(attr('data-session-id')).toBe('');
-    expect(attr('data-task-id')).toBe('');
-    expect(attr('data-subtask-id')).toBe('');
     expect(navigation.acks).toHaveLength(0);
-  });
-
-  it('keeps a standalone session open when assigning it to a task fails', async () => {
-    const user = userEvent.setup();
-    const alpha = session({ id: 'alpha', name: 'Alpha', type: 'coding', task_id: null });
-    world.sessions = [alpha];
-    world.tasks = [task];
-    const navigation = installNavigation(null);
-    await boot(navigation);
-    await deliverSync();
-    const source = await screen.findByTestId('session-row-alpha');
-    const header = taskGroup('Ship').querySelector('.task-group');
-    if (!header) throw new Error('missing ship task header');
-    const dataTransfer = { effectAllowed: '', dropEffect: '', setData: () => {} };
-    fireEvent.dragStart(source, { dataTransfer });
-    fireEvent.dragOver(header, { dataTransfer, clientY: 0 });
-    fireEvent.drop(header, { dataTransfer });
-    const moved = await waitFor(() => {
-      const row = sessionRowInTask('Ship', 'Alpha');
-      expect(row).not.toBeNull();
-      expect(screen.getByTestId('session-row-alpha')).toBe(row);
-      return row!;
-    });
-    await user.click(moved);
-    await expectOpenSession('alpha', 'Alpha');
-    expect(attr('data-mode')).toBe('tasks');
-    expect(attr('data-task-id')).toBe('task-1');
-    expect(attr('data-subtask-id')).toBe('alpha');
-    expect(attr('data-session-id')).toBe('alpha');
-
-    rejectLastAssign();
-    await waitFor(() => {
-      expect(screen.getByTestId('session-row-alpha')).toBeInTheDocument();
-      expect(sessionRowInTask('Ship', 'Alpha')).toBeNull();
-      expect(attr('data-task-id')).toBe('');
-      expect(attr('data-subtask-id')).toBe('');
-      expect(attr('data-session-id')).toBe('alpha');
-    });
-    await expectOpenSession('alpha', 'Alpha');
-  });
-
-  it('keeps a session open while releasing it from a task and restores the task when release fails', async () => {
-    const user = userEvent.setup();
-    const alpha = session({ id: 'alpha', name: 'Alpha', type: 'subtask', task_id: 'task-1' });
-    const loose = session({ id: 'loose', name: 'Loose', type: 'coding', task_id: null });
-    world.sessions = [alpha, loose];
-    world.tasks = [task];
-    const navigation = installNavigation(null);
-    await boot(navigation);
-    await deliverSync();
-    const source = await waitFor(() => {
-      const row = sessionRowInTask('Ship', 'Alpha');
-      expect(row).not.toBeNull();
-      return row!;
-    });
-    // Dropped on Messages' No task header, the chat leaves its task.
-    const dataTransfer = { effectAllowed: '', dropEffect: '', setData: () => {} };
-    fireEvent.dragStart(source, { dataTransfer });
-    const section = await screen.findByTestId('messages-section-notask');
-    fireEvent.dragOver(section, { dataTransfer, clientY: 0 });
-    fireEvent.drop(section, { dataTransfer });
-    const moved = await screen.findByTestId('session-row-alpha');
-    expect(sessionRowInTask('Ship', 'Alpha')).toBeNull();
-    await user.click(moved);
-    await expectOpenSession('alpha', 'Alpha');
-    expect(attr('data-mode')).toBe('tasks');
-    expect(attr('data-task-id')).toBe('');
-    expect(attr('data-subtask-id')).toBe('');
-    expect(attr('data-session-id')).toBe('alpha');
-
-    rejectLastAssign();
-    await waitFor(() => {
-      expect(sessionRowInTask('Ship', 'Alpha')).not.toBeNull();
-      expect(screen.getByTestId('session-row-alpha').closest('.tasks-list-task')).toBe(taskGroup('Ship'));
-      expect(attr('data-task-id')).toBe('task-1');
-      expect(attr('data-subtask-id')).toBe('alpha');
-      expect(attr('data-session-id')).toBe('alpha');
-    });
-    await expectOpenSession('alpha', 'Alpha');
   });
 
   it('does not open a session deleted in the same turn as the notification', async () => {
@@ -1633,8 +1392,6 @@ describe('P1a session navigation entries', () => {
     await waitFor(() => expect(screen.getByText('That session is no longer available.')).toBeInTheDocument());
     expect(screen.queryByText('Stale')).not.toBeInTheDocument();
     expect(attr('data-session-id')).toBe('keep');
-    expect(attr('data-task-id')).toBe('task-1');
-    expect(attr('data-subtask-id')).toBe('keep');
     await expectOpenSession('keep', 'Keep');
     expect(requests.some(item => item.url.startsWith('/api/sessions/stale/events'))).toBe(false);
     expect(navigation.acks).toHaveLength(1);
@@ -1661,8 +1418,6 @@ describe('P1a session navigation entries', () => {
     expect(await screen.findByTestId('archived-readonly-banner')).toBeInTheDocument();
     expect(screen.queryByTestId('session-row-stale')).not.toBeInTheDocument();
     expect(attr('data-session-id')).toBe('stale');
-    expect(attr('data-task-id')).toBe('task-1');
-    expect(attr('data-subtask-id')).toBe('stale');
     expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled();
     expect(requests.some(item => item.method !== 'GET' && item.url.startsWith('/api/sessions/stale'))).toBe(false);
     expect(navigation.acks).toHaveLength(1);
@@ -1688,13 +1443,11 @@ describe('P1a session navigation entries', () => {
     await waitFor(() => expect(screen.getByText('That session is no longer available.')).toBeInTheDocument());
     expect(screen.queryByText('Stale')).not.toBeInTheDocument();
     await expectOpenSession('keep', 'Keep');
-    expect(attr('data-task-id')).toBe('task-1');
-    expect(attr('data-subtask-id')).toBe('keep');
     expect(requests.some(item => item.url.startsWith('/api/sessions/stale/events'))).toBe(false);
     expect(navigation.acks).toHaveLength(1);
   });
 
-  it('uses the snapshot task when a notification is resumed inside that snapshot', async () => {
+  it('uses the snapshot row when a notification is resumed inside that snapshot', async () => {
     const oldTask = { ...task, id: 'task-old', name: 'Old task' };
     const newTask = { ...task, id: 'task-new', name: 'New task' };
     const staleOld = session({ id: 'stale', name: 'Stale', type: 'subtask', task_id: 'task-old' });
@@ -1706,21 +1459,18 @@ describe('P1a session navigation entries', () => {
     await boot(navigation);
     expect(navigation.acks).toHaveLength(0);
     releaseActiveLoads();
-    await waitFor(() => expect(sessionRowInTask('Old task', 'Stale')).not.toBeNull());
+    await waitFor(() => expect(screen.queryByTestId('session-row-stale')).not.toBeNull());
 
     world.sessions = [staleNew];
     await deliverSync();
     await expectOpenSession('stale', 'Stale');
-    expect(attr('data-mode')).toBe('tasks');
+    expect(attr('data-mode')).toBe('sessions');
     expect(attr('data-session-id')).toBe('stale');
-    expect(attr('data-task-id')).toBe('task-new');
-    expect(attr('data-subtask-id')).toBe('stale');
-    expect(sessionRowInTask('New task', 'Stale')).not.toBeNull();
-    expect(sessionRowInTask('Old task', 'Stale')).toBeNull();
+    expect(screen.getAllByTestId('session-row-stale')).toHaveLength(1);
     expect(navigation.acks).toHaveLength(1);
   });
 
-  it('opens the task from a same-turn snapshot instead of the previous render', async () => {
+  it('opens from a same-turn snapshot instead of the previous render', async () => {
     const user = userEvent.setup();
     const oldTask = { ...task, id: 'task-old', name: 'Old task' };
     const newTask = { ...task, id: 'task-new', name: 'New task' };
@@ -1734,7 +1484,7 @@ describe('P1a session navigation entries', () => {
     await deliverSync();
     await user.click(await screen.findByText('Keep'));
     await expectOpenSession('keep', 'Keep');
-    expect(sessionRowInTask('Old task', 'Stale')).not.toBeNull();
+    expect(screen.getByTestId('session-row-stale')).toBeInTheDocument();
 
     world.sessions = [keep, staleNew];
     act(() => {
@@ -1742,12 +1492,9 @@ describe('P1a session navigation entries', () => {
       navigation.push(target('stale'));
     });
     await expectOpenSession('stale', 'Stale');
-    expect(attr('data-mode')).toBe('tasks');
+    expect(attr('data-mode')).toBe('sessions');
     expect(attr('data-session-id')).toBe('stale');
-    expect(attr('data-task-id')).toBe('task-new');
-    expect(attr('data-subtask-id')).toBe('stale');
-    expect(sessionRowInTask('New task', 'Stale')).not.toBeNull();
-    expect(sessionRowInTask('Old task', 'Stale')).toBeNull();
+    expect(screen.getAllByTestId('session-row-stale')).toHaveLength(1);
     expect(navigation.acks).toHaveLength(1);
   });
 
@@ -1770,7 +1517,7 @@ describe('P1a session navigation entries', () => {
     const navigation = installNavigation(null);
     await boot(navigation);
     await deliverSync();
-    expect(attr('data-mode')).toBe('tasks');
+    expect(attr('data-mode')).toBe('sessions');
     expect(attr('data-explicit-list')).toBe('');
     await openAutomation(user);
     await waitFor(() => expect(attr('data-mode')).toBe('timer'));
@@ -1790,35 +1537,6 @@ describe('P1a session navigation entries', () => {
       expect(scrolledWhileHidden.every(concealed => concealed === false)).toBe(true);
     } finally {
       // Unsubscribe mounted components before restoring browser-API mocks.
-      cleanup();
-      vi.restoreAllMocks();
-    }
-  });
-
-  it('keeps an explicit Tasks choice when Font size is opened from Timer', async () => {
-    const user = userEvent.setup();
-    const navigation = installNavigation(null);
-    await boot(navigation);
-    await deliverSync();
-    // One Chats list (0.7.0): choosing Tasks is now starting a new task.
-    await user.keyboard('{Meta>}{Shift>}n{/Shift}{/Meta}');
-    await waitFor(() => expect(attr('data-explicit-list')).toBe('tasks'));
-    await openAutomation(user);
-    await waitFor(() => expect(attr('data-mode')).toBe('timer'));
-
-    try {
-      const scrolledWhileHidden = await openFontSizeFromSearch(user);
-      await waitFor(() => expect(attr('data-mode')).toBe('settings'));
-      expect(attr('data-explicit-list')).toBe('tasks');
-      const control = await waitFor(() => {
-        const anchor = document.getElementById('settings-control-chat.fontSize');
-        expect(anchor).not.toBeNull();
-        return anchor!;
-      });
-      expect(control!.closest('[data-testid="settings-page"]')).not.toBeNull();
-      await waitFor(() => expect(scrolledWhileHidden.length).toBeGreaterThan(0), { timeout: 3000 });
-      expect(scrolledWhileHidden.every(concealed => concealed === false)).toBe(true);
-    } finally {
       cleanup();
       vi.restoreAllMocks();
     }
@@ -1980,7 +1698,7 @@ describe('P1a session navigation entries', () => {
         expect(scrolled.length).toBeGreaterThan(before);
       });
       expect(navigationWorktreeRow().textContent).toContain('gian-dev-release-0-6-7');
-      expect(attr('data-mode') === 'tasks' || attr('data-mode') === 'sessions').toBe(true);
+      expect(attr('data-mode')).toBe('sessions');
     } finally {
       cleanup();
       vi.restoreAllMocks();
@@ -2219,9 +1937,6 @@ describe('P1a session navigation entries', () => {
           createTab: async () => null,
         } as NonNullable<NonNullable<Window['gianDesktop']>['browser']>,
       };
-      // One Chats list (0.7.0): choosing Tasks is now starting a new task.
-      await user.keyboard('{Meta>}{Shift>}n{/Shift}{/Meta}');
-      await waitFor(() => expect(attr('data-explicit-list')).toBe('tasks'));
 
       await user.click(screen.getByTestId('topbar-search'));
       const palette = await screen.findByPlaceholderText('Search sessions, messages, settings, commands…');
@@ -2289,9 +2004,6 @@ describe('P1a session navigation entries', () => {
       const navigation = installNavigation(null);
       await boot(navigation);
       await deliverSync();
-      // One Chats list (0.7.0): choosing Tasks is now starting a new task.
-      await user.keyboard('{Meta>}{Shift>}n{/Shift}{/Meta}');
-      await waitFor(() => expect(attr('data-explicit-list')).toBe('tasks'));
 
       await user.click(screen.getByTestId('topbar-search'));
       const palette = await screen.findByPlaceholderText('Search sessions, messages, settings, commands…');

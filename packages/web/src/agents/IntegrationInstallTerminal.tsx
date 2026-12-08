@@ -50,34 +50,12 @@ function fill(template: string, values: Record<string, string>): string {
   );
 }
 
-export function IntegrationInstallTerminal({
-  terminal,
-  onHide,
-  onShow,
-}: {
-  terminal: IntegrationInstallTerminalState;
-  onHide: () => void;
-  onShow: () => void;
-}) {
-  const t = useT();
-  const outputRef = useRef<HTMLPreElement>(null);
-
-  useEffect(() => {
-    const output = outputRef.current;
-    if (output) output.scrollTop = output.scrollHeight;
-  }, [terminal.events, terminal.status, terminal.error]);
-
-  if (!terminal.visible) {
-    return (
-      <div className="act-row integration-terminal-reopen">
-        <button type="button" className="btn xs secondary"
-                data-testid="proxy-install-terminal-show" onClick={onShow}>
-          {t('agents.installTerminal.show')}
-        </button>
-      </div>
-    );
-  }
-
+/** The installation log as plain lines (newest last). The Integration's
+ *  summary shows the last one; Details shows them all. */
+export function installTerminalLines(
+  terminal: IntegrationInstallTerminalState,
+  t: (key: string) => string,
+): string[] {
   const lines = terminal.events.map(progress => {
     const component = progress.componentId ?? 'Runtime';
     const version = progress.version ?? '';
@@ -134,7 +112,38 @@ export function IntegrationInstallTerminal({
   if (terminal.status === 'completed') lines.push(`✓ ${t('agents.installTerminal.success')}`);
   if (terminal.status === 'failed') lines.push(`✕ ${terminal.error || t('agents.installTerminal.failed')}`);
   if (terminal.status === 'unknown') lines.push(`? ${terminal.error || t('agents.installTerminal.unknownHelp')}`);
+  return lines;
+}
 
+export function IntegrationInstallTerminal({
+  terminal,
+  onHide,
+  onShow,
+}: {
+  terminal: IntegrationInstallTerminalState;
+  onHide: () => void;
+  onShow: () => void;
+}) {
+  const t = useT();
+  const outputRef = useRef<HTMLPreElement>(null);
+
+  useEffect(() => {
+    const output = outputRef.current;
+    if (output) output.scrollTop = output.scrollHeight;
+  }, [terminal.events, terminal.status, terminal.error]);
+
+  if (!terminal.visible) {
+    return (
+      <div className="act-row integration-terminal-reopen">
+        <button type="button" className="btn xs secondary"
+                data-testid="proxy-install-terminal-show" onClick={onShow}>
+          {t('agents.installTerminal.show')}
+        </button>
+      </div>
+    );
+  }
+
+  const lines = installTerminalLines(terminal, t);
   return (
     <div className="tty integration-install-terminal" data-testid="proxy-install-terminal"
          data-status={terminal.status}>

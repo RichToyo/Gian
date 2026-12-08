@@ -9,6 +9,7 @@ import type { WsBroadcaster } from '../ws-broadcast.js';
 import { PaMemoryError, type PaMemory } from '../../pa/memory.js';
 import type { PaActivity } from '../../pa/activity.js';
 import { isBotColor, isBotIcon, type BotColor, type BotIcon } from '@gian/shared';
+import { BOT_AGENT_REFUSED, botAgentOption, type BotAgentTools } from '../../pa/bot-agents.js';
 
 /** A bot's icon and colour from a request body: only the shared sets. */
 function appearance(body: Record<string, unknown>): { icon?: BotIcon; color?: BotColor } | { error: string } {
@@ -32,6 +33,11 @@ function field(body: Record<string, unknown>, key: string, limit: number, option
   return value.trim();
 }
 const errorText = (e: unknown) => (e instanceof Error ? e.message : String(e));
+/** The bot list waits this long for Agents never checked before. A later
+ *  answer reaches the bots on that Agent as `pa:changed`. */
+const AGENT_CHECK_WAIT_MS = 2_500;
+/** A new bot waits this long for its Agent's answer. */
+const AGENT_CREATE_WAIT_MS = 15_000;
 
 /**
  * Bots (docs/bots-design.md). The owner talks to a bot in its one
@@ -59,6 +65,11 @@ export function registerPaRoutes(
     memory?: PaMemory | null;
     /** A bot's Activity, by task. */
     activity?: PaActivity | null;
+    /** Whether each Agent can run bots (its Proxy gives it the Gian tools).
+     *  Without it every Agent reads `unknown`. */
+    agentTools?: Pick<BotAgentTools, 'support' | 'check'> | null;
+    /** How long the bot list waits for Agents never checked before (ms). */
+    agentCheckWaitMs?: number;
   },
 ): void {
   const { store, engine } = deps;
@@ -109,13 +120,17 @@ export function registerPaRoutes(
 
   // ── bots ──────────────────────────────────────────────────────────────────
 
-  app.get('/api/pa/bots', (c) =>
-    c.json({
+  app.get('/api/pa/bots', async (c) => {
+    const agents = deps.listAgents();
+    const support = deps.agentTools
+      ? await deps.agentTools.support(agents.map((a) => a.id), deps.agentCheckWaitMs ?? AGENT_CHECK_WAIT_MS)
+      : null;
+    return c.json({
       bots: store.listBots().map((b) => engine.view(b)),
-      agents: deps.listAgents(),
+      agents: agents.map((a) => botAgentOption(a, support?.get(a.id) ?? 'unknown')),
       settings: { workerStallMinutes: engine.workerStallMinutes() },
-    }),
-  );
+    });
+  });
   /** Assistant settings: minutes without Worker output before its bot is told. */
   app.get('/api/pa/settings', (c) => c.json({ workerStallMinutes: engine.workerStallMinutes() }));
   app.put('/api/pa/settings', async (c) => {
@@ -134,6 +149,9 @@ export function registerPaRoutes(
         return c.json({ error: 'Unknown or disabled Agent' }, 400);
       const look = appearance(body);
       if ('error' in look) return c.json({ error: look.error }, 400);
+      // Refused only on evidence: an Agent not checked yet may still be used.
+      if ((await deps.agentTools?.check(agentId, AGENT_CREATE_WAIT_MS)) === 'no')
+        return c.json({ error: BOT_AGENT_REFUSED }, 400);
       const created = store.createBot({
         agentId,
         name: field(body, 'name', 120),

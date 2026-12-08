@@ -9,66 +9,54 @@ function sidebar(): HTMLElement {
 }
 
 describe('conversation rail', () => {
-  it('starts with the computer switcher, New chat, search and the Tasks / Recent views', () => {
+  it('starts with the computer switcher, New chat and search, and no Tasks view to switch to', () => {
     renderApp({ scenario: {}, viewport: 'wide' });
     const rail = within(sidebar());
     expect(rail.getByRole('button', { name: 'Switch computer' })).toBeInTheDocument();
     expect(rail.getByRole('button', { name: 'New chat' })).toBeInTheDocument();
     expect(rail.getByRole('searchbox', { name: 'Search conversations' })).toBeInTheDocument();
-    expect(rail.getByRole('tab', { name: 'Tasks' })).toHaveAttribute('aria-selected', 'true');
-    expect(rail.getByRole('tab', { name: 'Recent' })).toHaveAttribute('aria-selected', 'false');
+    expect(rail.queryByRole('tab')).toBeNull();
     expect(rail.queryByText('Unassigned')).toBeNull();
   });
 
-  it('Tasks lists every conversation of each open Task, finished ones too', () => {
+  it('lists the last 7 days by repository, a Task\'s chats under their repository', () => {
     renderApp({ scenario: {}, viewport: 'wide' });
-    const rail = within(sidebar());
-    expect(rail.getByText('Gian 0.5.4 release')).toBeInTheDocument();
-    // Finished: never in the Doing snapshot, listed by the directory.
-    expect(rail.getByText('Changelog draft for 0.5.4')).toBeInTheDocument();
-    // A chat outside any Task and a closed Task's chat stay out of Tasks.
-    expect(rail.queryByText('Why does the cache miss on cold start?')).toBeNull();
-    expect(rail.queryByText('Notarization fix')).toBeNull();
-  });
-
-  it('Recent groups the last 7 days by repository', async () => {
-    const user = userEvent.setup();
-    renderApp({ scenario: {}, viewport: 'wide' });
-    await user.click(screen.getByRole('tab', { name: 'Recent' }));
     const rail = within(sidebar());
     expect(rail.getByText('Gian-Dev')).toHaveAttribute('class', 'rw-group-name');
     expect(rail.getByText('notes')).toBeInTheDocument();
     expect(rail.getByText('Why does the cache miss on cold start?')).toBeInTheDocument();
+    // A finished chat of an open Task is an ordinary row; no Task heads a group.
+    expect(rail.getByText('Changelog draft for 0.5.4')).toBeInTheDocument();
+    expect(rail.queryByText('Gian 0.5.4 release')).toBeNull();
     expect(rail.queryByText('Notarization fix')).toBeNull();
   });
 
-  it('search lists matches across Tasks and repositories, and Escape clears it', async () => {
+  it('search lists matches by repository, and Escape clears it', async () => {
     const user = userEvent.setup();
     const { controller } = renderApp({ scenario: {}, viewport: 'wide' });
     const search = screen.getByRole('searchbox', { name: 'Search conversations' });
     await user.type(search, 'notar');
     const rail = within(sidebar());
-    expect(rail.queryByRole('tab', { name: 'Tasks' })).toBeNull();
     const hit = rail.getByRole('button', { name: /Notarization fix/ });
-    expect(hit).toHaveTextContent('Gian 0.5.3 release · Gian-Dev');
+    expect(hit).toHaveTextContent('Gian-Dev');
+    expect(hit).not.toHaveTextContent('Gian 0.5.3 release');
     await user.type(search, 'zzz');
     expect(rail.getByText('No conversations match “notarzzz”.')).toBeInTheDocument();
     await user.keyboard('{Escape}');
     expect(controller.state.directory?.query).toBe('');
-    expect(rail.getByRole('tab', { name: 'Tasks' })).toBeInTheDocument();
+    expect(rail.getByText('Why does the cache miss on cold start?')).toBeInTheDocument();
   });
 
   it('opens a conversation the snapshot does not carry', async () => {
     const user = userEvent.setup();
     const { controller } = renderApp({ scenario: {}, viewport: 'wide' });
-    await user.click(screen.getByRole('tab', { name: 'Recent' }));
     await user.click(screen.getByRole('button', { name: /Why does the cache miss on cold start\?/ }));
     expect(controller.state.view).toEqual({ kind: 'chat', sessionId: 's-5' });
     expect(controller.state.directory?.pinned).toContain('s-5');
     expect(screen.getByRole('heading', { level: 1, name: 'Why does the cache miss on cold start?' })).toBeInTheDocument();
   });
 
-  it('a Host without the directory keeps the Doing Tasks only, without search or Recent', () => {
+  it('a Host without the directory lists its snapshot by repository, without search', () => {
     const catalog = sampleCatalog();
     renderApp({
       scenario: { hostData: { 'host-home': { catalog, workspaces: catalog.workspaces, tasks: sampleTasks(),
@@ -78,8 +66,9 @@ describe('conversation rail', () => {
     const rail = within(sidebar());
     expect(rail.queryByRole('searchbox')).toBeNull();
     expect(rail.queryByRole('tab')).toBeNull();
-    expect(rail.getByText('Gian 0.5.4 release')).toBeInTheDocument();
+    expect(rail.getByText('Gian-Dev')).toHaveAttribute('class', 'rw-group-name');
     expect(rail.getByText('Wire verify:quick into the pre-push hook')).toBeInTheDocument();
+    expect(rail.queryByText('Gian 0.5.4 release')).toBeNull();
     expect(rail.queryByText('Changelog draft for 0.5.4')).toBeNull();
   });
 
@@ -89,11 +78,10 @@ describe('conversation rail', () => {
     expect(document.querySelector('.task-menu, .sb-menu, .sb-group-menu')).toBeNull();
   });
 
-  it('task header + opens New chat with the task preselected', async () => {
-    const user = userEvent.setup();
-    const { controller } = renderApp({ scenario: {}, viewport: 'wide' });
-    await user.click(screen.getAllByTitle('New chat in this Task')[0]!);
-    expect(controller.state.view).toEqual({ kind: 'new-chat', presetTaskId: 'task-1' });
+  it('a group offers no New chat in a Task', () => {
+    renderApp({ scenario: {}, viewport: 'wide' });
+    expect(screen.queryAllByTitle('New chat in this Task')).toHaveLength(0);
+    expect(document.querySelector('.rw-group-add')).toBeNull();
   });
 
   it('the New chat button opens the form without a Task', async () => {
@@ -107,12 +95,14 @@ describe('conversation rail', () => {
     const user = userEvent.setup();
     renderApp({ scenario: {}, viewport: 'wide' });
     const rail = within(sidebar());
-    const task = rail.getByText('Gian 0.5.4 release').closest('.rw-group-head')!;
-    expect(task).toHaveAttribute('aria-expanded', 'true');
-    await user.click(task);
-    expect(task).toHaveAttribute('aria-expanded', 'false');
+    const repo = rail.getByText('Gian-Dev').closest('.rw-group-head')!;
+    const rows = repo.closest('.rw-group')!.querySelectorAll('.rw-row').length;
+    expect(rows).toBeGreaterThan(1);
+    expect(repo).toHaveAttribute('aria-expanded', 'true');
+    await user.click(repo);
+    expect(repo).toHaveAttribute('aria-expanded', 'false');
     expect(rail.queryByText('Wire verify:quick into the pre-push hook')).toBeNull();
-    expect(task).toHaveTextContent('3');
+    expect(repo).toHaveTextContent(String(rows));
   });
 
   it('session rows carry an accessible status label', () => {

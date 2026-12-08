@@ -43,14 +43,13 @@ describe('new chat (B4)', () => {
     expect(screen.getByRole('button', { name: 'Start chat' })).toBeEnabled();
   });
 
-  it('a Host with the conversation directory can start a chat outside any Task', async () => {
+  it('a Host with the conversation directory starts a chat in no Task, with no Task to pick', async () => {
     const user = userEvent.setup();
     const { controller } = renderApp({
-      scenario: { view: { kind: 'new-chat', presetTaskId: '' } },
+      scenario: { view: { kind: 'new-chat', presetTaskId: 'task-1' } },
       viewport: 'wide',
     });
-    expect(screen.getByLabelText('Task')).toHaveValue('');
-    expect(screen.getByRole('option', { name: 'No Task' })).toBeInTheDocument();
+    expect(screen.queryByLabelText('Task')).toBeNull();
     await user.click(screen.getByRole('button', { name: 'Start chat' }));
     controller.test.resolveAll();
     expect(controller.state.view.kind).toBe('chat');
@@ -73,8 +72,6 @@ describe('new chat (B4)', () => {
   it('defaults come from the agent catalog (no guessed previous config)', async () => {
     const user = userEvent.setup();
     renderApp({ scenario: { view: { kind: 'new-chat', presetTaskId: 'task-1' } }, viewport: 'wide' });
-    const taskSelect = screen.getByLabelText('Task');
-    expect((taskSelect as HTMLSelectElement).value).toBe('task-1');
     await user.click(screen.getByRole('radio', { name: 'Claude' }));
     expect(screen.getByText(/claude-sonnet-4.6/)).toBeInTheDocument();
   });

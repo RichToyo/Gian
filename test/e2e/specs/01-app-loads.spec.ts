@@ -6,6 +6,20 @@ test.describe('01 · App shell', () => {
     await waitForAppReady(page);
   });
 
+  test('opening and closing the terminal leaves no viewport callbacks throwing', async ({ page }) => {
+    const errors: Error[] = [];
+    page.on('pageerror', error => errors.push(error));
+    const terminal = page.getByTestId('rightbar-terminal');
+    await terminal.click();
+    await expect(page.locator('.gian-terminal .xterm-screen').first()).toBeVisible();
+    await terminal.click();
+    await expect(terminal).toHaveAttribute('aria-pressed', 'false');
+    await page.evaluate(() => new Promise<void>(resolve => {
+      requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+    }));
+    expect(errors.map(error => error.message)).toEqual([]);
+  });
+
   test('topbar and dock render after state sync', async ({ page }) => {
     await expect(page.getByTestId('sb-list-switch')).toContainText(/Tasks/);
     await expect(page.getByTestId('sb-nav-agents')).toBeVisible();

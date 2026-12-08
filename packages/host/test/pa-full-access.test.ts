@@ -30,6 +30,15 @@ test('assistants pick each Agent family\'s own full-access choice', () => {
     fullAccessConfig([mode('approval_mode', [['manual', 'Manual'], ['yolo', 'YOLO'], ['auto', 'Auto']], 'session')]),
     { session: { approval_mode: 'yolo' } },
   );
+  // Grok Build: its mode choices carry no description (real 0.4.1 catalog).
+  assert.deepEqual(
+    fullAccessConfig([mode('permission_mode', [['default', 'Default'], ['auto', 'Auto'], ['always_approve', 'Always approve']])]),
+    { turn: { permission_mode: 'always_approve' } },
+  );
+  assert.deepEqual(
+    fullAccessConfig([mode('mode', [['ask', 'Ask'], ['all', 'Always approve']])]),
+    { turn: { mode: 'all' } },
+  );
   // An unknown id is recognised by its advertised label.
   assert.deepEqual(
     fullAccessConfig([mode('exec', [['ask', 'Ask'], ['open', 'Unrestricted', 'Skip all permission prompts']], 'turn', 'execution_mode')]),

@@ -1,4 +1,5 @@
 import { spawn, type ChildProcess } from 'node:child_process';
+import { homedir } from 'node:os';
 import { Readable, Writable, Transform } from 'node:stream';
 
 import {
@@ -7,6 +8,8 @@ import {
   type Client,
 } from '@agentclientprotocol/sdk';
 
+import type { AgyLaunchProfile } from '../core/agy-options.js';
+import { prepareAgyLaunch, type PreparedAgyLaunch } from './agy-launch.js';
 import {
   AcpFrameLimitError,
   AntigravityCleanupError,
@@ -17,10 +20,11 @@ import {
   ACP_MAX_FRAME_BYTES,
   assertOutboundFrame,
   consumeFrameBytes,
+  keepAgyToolName,
   type FrameCursor,
 } from './frames.js';
 import { antigravityChildEnv, antigravityCliChildEnv } from './home.js';
-import { AGY_SUBSCRIPTION_ONLY_ARGS, isQualifiedAgyBinary } from './qualified-agy.js';
+import { AGY_SUBSCRIPTION_ONLY_ARGS, isSubscriptionOnlyAgyBinary } from './qualified-agy.js';
 import {
   ANTIGRAVITY_CLI_ACP_ARGS,
   assertServerExecutable,
@@ -55,6 +59,9 @@ export interface AntigravityProcessTransport {
   connection: ClientSideConnection;
   exit: Promise<AntigravityProcessExit>;
   stop(options?: { force?: boolean }): Promise<void>;
+  /** Checks, once ACP `initialize` has answered, that agy took the launch
+   *  profile's settings. Rejects when it did not. */
+  confirmLaunch?(): Promise<void>;
 }
 
 /**
@@ -78,6 +85,10 @@ export async function spawnAntigravityProcess(
     env: NodeJS.ProcessEnv | undefined;
     gracefulStopMs: number;
     onCleanupDiagnostic?: CleanupDiagnosticSink;
+    /** How this `agy acp` process is started (permission options). */
+    launch?: AgyLaunchProfile;
+    /** Where the Proxy keeps the settings files of launch profiles. */
+    laneRoot?: string;
   },
 ): Promise<AntigravityProcessTransport> {
   await assertServerExecutable(options.binaryPath);
@@ -93,11 +104,22 @@ export async function spawnAntigravityProcess(
 
   let args: string[] = cli ? [...ANTIGRAVITY_CLI_ACP_ARGS] : [];
   if (childEnv.GIAN_AGY_SUBSCRIPTION_ONLY === '1') {
-    if (!(await isQualifiedAgyBinary(options.binaryPath))) throw new AntigravityRuntimeError('Unqualified subscription-only runtime.');
+    if (!(await isSubscriptionOnlyAgyBinary(options.binaryPath))) throw new AntigravityRuntimeError('Unqualified subscription-only runtime.');
     for (const key of ['GEMINI_API_KEY','GOOGLE_API_KEY','GOOGLE_APPLICATION_CREDENTIALS','GOOGLE_CLOUD_PROJECT','GOOGLE_GENAI_USE_VERTEXAI']) {
       if (childEnv[key]) throw new AntigravityRuntimeError('Alternate billing credentials are not supported in subscription-only mode.');
     }
     args = [...AGY_SUBSCRIPTION_ONLY_ARGS];
+  }
+  let prepared: PreparedAgyLaunch | null = null;
+  const launching = options.launch !== undefined
+    && (options.launch.neverAsk === true || Object.keys(options.launch.settings ?? {}).length > 0);
+  if (launching) {
+    // Only a plain `agy acp` takes the permission options.
+    if (!cli || childEnv.GIAN_AGY_SUBSCRIPTION_ONLY === '1') {
+      throw new AntigravityRuntimeError('This Antigravity runtime does not take permission options.');
+    }
+    prepared = await prepareAgyLaunch(options.launch, { home: childEnv.HOME || homedir(), laneRoot: options.laneRoot });
+    args = [...args, ...prepared.args];
   }
   const child = spawn(options.binaryPath, args, {
     cwd: options.cwd,
@@ -145,6 +167,7 @@ export async function spawnAntigravityProcess(
     const pid = child.pid;
     if (pid !== undefined && pid > 0) await reapOwnedGroup(pid, options.gracefulStopMs, options.onCleanupDiagnostic);
     releaseOwnership();
+    await prepared?.cleanup().catch(() => undefined);
     if (frameError && !event.error) return { ...event, error: frameError };
     return event;
   });
@@ -168,12 +191,28 @@ export async function spawnAntigravityProcess(
     boundWritable(Writable.toWeb(stdin) as WritableStream<Uint8Array>, ACP_MAX_FRAME_BYTES, failFrame),
     Readable.toWeb(limitedStdout) as ReadableStream<Uint8Array>,
   );
-  const connection = new ClientSideConnection(() => client, stream);
+  const connection = new ClientSideConnection(() => client, {
+    writable: stream.writable,
+    readable: stream.readable.pipeThrough(new TransformStream({
+      transform(message, controller) {
+        keepAgyToolName(message);
+        controller.enqueue(message);
+      },
+    })),
+  });
   let stopping: Promise<void> | null = null;
 
+  const launched = prepared;
   return {
     connection,
     exit,
+    ...(launched?.laneDir ? {
+      confirmLaunch: async () => {
+        const pid = child.pid;
+        if (pid === undefined || pid <= 0) throw new AntigravityRuntimeError('Antigravity ACP process has no pid.');
+        await launched.verify(pid);
+      },
+    } : {}),
     stop(stopOptions) {
       const force = stopOptions?.force === true;
       if (force) {

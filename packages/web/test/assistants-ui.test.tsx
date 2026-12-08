@@ -8,11 +8,9 @@ import { LocaleProvider } from '../src/i18n/index.js';
 import { AssistantAvatar } from '../src/components/AssistantAvatar.js';
 import { BotLookDialog, NewAssistantDialog } from '../src/assistants/AssistantDialogs.js';
 import { BOT_COLORS, BOT_ICONS, defaultBotColor } from '@gian/shared';
-import { AssistantsSection } from '../src/assistants/AssistantsSection.js';
-import { AssistantDetailPanel } from '../src/assistants/AssistantDetailPanel.js';
 import { SessionsSidebar } from '../src/components/SessionsSidebar.js';
 import { ContextMenuProvider } from '../src/components/ContextMenu.js';
-import { ChatStatus } from '../src/components/ChatStatus.js';
+import { StatusHarness } from './status-harness.js';
 import { __resetScheduleBadgeForTest } from '../src/controllers/use-schedules.js';
 import { __resetFeedback, getSnapshot, resolveConfirm } from '../src/feedback.js';
 import { mockFetch } from './setup.js';
@@ -109,95 +107,6 @@ describe('Bot icon and colour', () => {
   });
 });
 
-describe('Agents page: Assistants section', () => {
-  beforeEach(() => __resetFeedback());
-
-  it('lists assistants with the Agent they run on and creates a new one', async () => {
-    const calls: Call[] = [];
-    installPa(calls);
-    const user = userEvent.setup();
-    const onSelect = vi.fn();
-    renderWithOperations(
-      <LocaleProvider locale="en">
-        <AssistantsSection agentById={id => (id === 'agent-claude' ? { name: 'Claude Code', proxy: 'claude' } : undefined)}
-                           onSelect={onSelect} />
-      </LocaleProvider>,
-    );
-    const row = await screen.findByTestId('assistant-row-bot-1');
-    expect(row).toHaveTextContent('Release bot');
-    expect(row).toHaveTextContent('Runs on Claude Code');
-    // A row selects the assistant (its page opens in Panel 2), no dialog.
-    await user.click(row);
-    expect(onSelect).toHaveBeenCalledWith(expect.objectContaining({ id: 'bot-1' }));
-    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
-
-    await user.click(screen.getByTestId('assistant-add'));
-    const form = await screen.findByTestId('new-assistant-form');
-    await user.type(within(form).getByRole('textbox', { name: 'Name' }), 'Docs bot');
-    await waitFor(() => expect(within(form).getByRole('combobox', { name: 'Runs on' })).toBeEnabled());
-    await user.click(within(form).getByRole('button', { name: 'Create assistant' }));
-    await waitFor(() => expect(calls.some(call => call.url === '/api/pa/bots' && call.method === 'POST')).toBe(true));
-    expect(calls.find(call => call.url === '/api/pa/bots')!.body)
-      .toMatchObject({ name: 'Docs bot', agentId: 'agent-claude' });
-  });
-});
-
-describe('Agents page: an assistant in Panel 2', () => {
-  beforeEach(() => __resetFeedback());
-
-  it('edits the standing instructions in place and lists its work', async () => {
-    const calls: Call[] = [];
-    installPa(calls);
-    const user = userEvent.setup();
-    const onSaved = vi.fn();
-    const onOpenConversation = vi.fn();
-    render(
-      <LocaleProvider locale="en">
-        <AssistantDetailPanel bot={BOT} agent={{ name: 'Claude Code', proxy: 'claude' }}
-                              onSaved={onSaved} onOpenConversation={onOpenConversation} onClose={vi.fn()} />
-      </LocaleProvider>,
-    );
-    const detail = screen.getByTestId('assistant-detail');
-    expect(detail).toHaveTextContent('Runs on Claude Code');
-    const save = within(detail).getByRole('button', { name: 'Save' });
-    expect(save).toBeDisabled();
-
-    const text = within(detail).getByRole('textbox', { name: 'Standing instructions' });
-    await user.clear(text);
-    await user.type(text, 'Prefer Kimi.');
-    await user.click(save);
-    await waitFor(() => expect(onSaved).toHaveBeenCalledWith(expect.objectContaining({ instructions: 'Prefer Kimi.' })));
-    expect(calls).toContainEqual({ url: '/api/pa/bots/bot-1', method: 'PATCH', body: { instructions: 'Prefer Kimi.' } });
-
-    // Its work, with status; a row opens the work's chat.
-    const work = await screen.findByTestId('assistant-work-job-1');
-    expect(work).toHaveTextContent('Ship 0.7');
-    expect(work).toHaveTextContent('Working');
-    await user.click(work);
-    expect(onOpenConversation).toHaveBeenCalledWith('bot-chat');
-  });
-});
-
-describe('Agents page: the Assistants preview switch', () => {
-  beforeEach(() => __resetFeedback());
-
-  it('offers Turn on while Assistants are off and saves the setting', async () => {
-    const calls: Call[] = [];
-    installPa(calls, { off: true });
-    const user = userEvent.setup();
-    renderWithOperations(
-      <LocaleProvider locale="en">
-        <AssistantsSection agentById={() => undefined} onSelect={() => {}} />
-      </LocaleProvider>,
-    );
-    expect(await screen.findByTestId('assistants-off')).toHaveTextContent('turned off');
-    expect(screen.queryByTestId('assistant-add')).toBeNull();
-    await user.click(screen.getByTestId('assistants-turn-on'));
-    await waitFor(() => expect(calls.some(call => call.url.startsWith('/api/settings')
-      && JSON.stringify(call.body).includes('"assistants_enabled":true'))).toBe(true));
-  });
-});
-
 describe('Messages: a new bot from the header menu', () => {
   beforeEach(() => __resetScheduleBadgeForTest());
 
@@ -248,7 +157,7 @@ describe('Summary: stop an assistant\'s work', () => {
     const user = userEvent.setup();
     render(
       <LocaleProvider locale="en">
-        <ChatStatus session={{ id: 'bot-chat' } as Session} items={[]} onShowLastTurn={vi.fn()} />
+        <StatusHarness session={{ id: 'bot-chat' } as Session} items={[]} onShowLastTurn={vi.fn()} />
       </LocaleProvider>,
     );
     await user.click(await screen.findByTestId('chat-status'));

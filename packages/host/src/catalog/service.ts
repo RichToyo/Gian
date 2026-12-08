@@ -24,6 +24,7 @@ import type { CatalogSourceClient } from './source-client.js';
 import type { CatalogStore } from './store.js';
 import type { CatalogSnapshot } from './types.js';
 import { classifyCatalogCompatibility, hostProtocolVersions } from './compatibility.js';
+import { catalogHistoryDocument, parseProxyReleaseDays } from './release-history.js';
 import type { PluginInstallReceipt } from '../plugin-store/receipt.js';
 import { compareSemver } from '../plugin-store/semver.js';
 import type { PluginStore } from '../plugin-store/store.js';
@@ -46,6 +47,8 @@ export type LocalProxyInstallation = Pick<ProxyCatalogItem, 'pluginId' | 'instal
 export class CatalogService {
   private localizedFiles: Map<string, Buffer> | null = null;
   private localizedContent: CatalogLocalizations | null = null;
+  private releaseDayFiles: Map<string, Buffer> | null = null;
+  private releaseDayCache = new Map<string, Map<string, string>>();
   private inboxObserver: CatalogInboxObserver | null = null;
   private inboxObservationClosed = false;
   private inboxObservationGeneration = 0;
@@ -117,6 +120,23 @@ export class CatalogService {
       this.localizedFiles = snapshot.files;
     }
     return this.localizedContent?.plugins.find(plugin => plugin.pluginId === pluginId)?.locales;
+  }
+
+  /** Publication days of a Proxy's versions, from the signed history in
+   *  this Catalog generation (parsed once per generation). */
+  private releaseDays(entry: CompiledCatalogEntryV1, snapshot: CatalogSnapshot): Map<string, string> {
+    const files = snapshot.files ?? null;
+    if (this.releaseDayFiles !== files) {
+      this.releaseDayFiles = files;
+      this.releaseDayCache = new Map();
+    }
+    let days = this.releaseDayCache.get(entry.pluginId);
+    if (!days) {
+      const history = catalogHistoryDocument(entry, files);
+      days = history === null ? new Map() : parseProxyReleaseDays(history);
+      this.releaseDayCache.set(entry.pluginId, days);
+    }
+    return days;
   }
 
   private projectedLocalizations(pluginId: string, snapshot: CatalogSnapshot): ProxyCatalogItem['localizations'] {
@@ -529,6 +549,8 @@ export class CatalogService {
       channel: INTEGRATION_UPDATE_CHANNEL,
       phase: failed ? 'failed' : 'available',
       catalogSequence: sequence,
+      runtimeVersion: item.installation.latestRuntimeVersion ?? null,
+      releasedAt: item.installation.latestReleasedAt ?? null,
     };
   }
 
@@ -731,6 +753,7 @@ export class CatalogService {
       effectiveInstallation,
     );
     const localizations = this.projectedLocalizations(entry.pluginId, snapshot);
+    const releaseDays = this.releaseDays(entry, snapshot);
     return {
       ...(localizations ? { localizations } : {}),
       pluginId: entry.pluginId,
@@ -759,6 +782,10 @@ export class CatalogService {
         updateAvailable: bundled ? false : updateAvailable,
         source: installed?.versions.find((item) => item.receipt)?.receipt?.sourceId
           ?? (bundled ? 'gian-official' : null),
+        installedReleasedAt: effectiveInstalledVersion
+          ? releaseDays.get(effectiveInstalledVersion) ?? null : null,
+        latestReleasedAt: releaseDays.get(latestVersion) ?? null,
+        latestRuntimeVersion: entry.stable.combination?.runtime?.version ?? null,
       },
       runtime,
       availableActions: catalogProxyActions({

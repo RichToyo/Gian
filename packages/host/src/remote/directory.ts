@@ -13,6 +13,7 @@ import { foldTurnMessages, foldedSearchText } from '../search/fold.js';
 import type { RemoteDeviceRecord, RemoteDeviceStore } from './device-store.js';
 import type { RemoteExecutionJournal } from './execution-journal.js';
 import { remoteStableUuid, UNFILED_WORKSPACE_ID } from './projection.js';
+import { quietConversationIds } from '../session/conversation-roles.js';
 
 const CURSOR_TTL_MS = 5 * 60 * 1000;
 const CANDIDATE_BUDGET = 100;
@@ -138,7 +139,11 @@ export class RemoteDirectory {
     }
     const cursor: Cursor = decoded ?? { version: 1, scope, request, revision: this.revision,
       asOf: now, expires: now + CURSOR_TTL_MS, after: '', scanning: null, before: null };
-    const waiting = new Set(this.deps.sessions.listPendingApprovals().map(record => record.sessionId));
+    // A quiet conversation's requests are its bot's or parent's to answer
+    // (conversation roles): it does not wait for the owner here.
+    const quiet = quietConversationIds(this.deps.db);
+    const waiting = new Set(this.deps.sessions.listPendingApprovals().map(record => record.sessionId)
+      .filter(id => !quiet.has(id)));
     const entries: RemoteDirectoryEntry[] = [];
     const needle = params.query ? normalizeSearchText(params.query) : '';
     let examined = 0;

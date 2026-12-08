@@ -102,11 +102,27 @@ async function post(t: ReturnType<typeof target>, msg: Buffer, id: RpcId | undef
   });
 }
 
+/** The name the relay registers with agy, which names each MCP tool
+ *  `mcp_<server>_<tool>`. A session attached again in the same agy gets a
+ *  numbered name (`gian_2`): agy keeps the earlier helper's entry. */
+const SERVER = /^gian(?:_[1-9][0-9]{0,5})?$/;
+
 export interface GianStdioRelay {
   server: McpServer;
+  /** Whether `agyName` is exactly how agy names a tool this channel listed
+   *  from the Host (`mcp_<server>_<tool>`). Branches are not included. */
+  listsTool(agyName: string): boolean;
+  /** A new private channel to the same admitted destination, for a Side
+   *  Chat of the session. Closing this relay closes its branches too. */
+  branch(): Promise<GianStdioRelay>;
   close(): Promise<void>;
 }
-export async function createGianStdioRelay(servers: HttpMcp[], proxyEntry: string): Promise<GianStdioRelay> {
+export async function createGianStdioRelay(
+  servers: HttpMcp[],
+  proxyEntry: string,
+  serverName = 'gian',
+): Promise<GianStdioRelay> {
+  if (!SERVER.test(serverName)) throw new Error('Invalid local Gian MCP server name.');
   const destination = target(servers);
   const directory = await mkdtemp(
     join(process.platform === 'darwin' ? '/private/tmp' : tmpdir(), 'gian-acp-'),
@@ -114,6 +130,22 @@ export async function createGianStdioRelay(servers: HttpMcp[], proxyEntry: strin
   const path = join(directory, 'channel'),
     proof = randomBytes(32).toString('base64url');
   const sockets = new Set<Socket>();
+  const branches = new Set<GianStdioRelay>();
+  /** The Host's tools as agy names them (`mcp_<server>_<tool>`), from the
+   *  Host's own replies on this channel. */
+  const listed = new Set<string>();
+  const remember = (reply: string, fresh: boolean): void => {
+    try {
+      const tools: unknown = JSON.parse(reply)?.result?.tools;
+      if (!Array.isArray(tools)) return;
+      if (fresh) listed.clear();
+      for (const tool of tools) {
+        if (typeof tool?.name === 'string' && tool.name.length <= 128) listed.add(`mcp_${serverName}_${tool.name}`);
+      }
+    } catch {
+      // Not a tool list: nothing to remember.
+    }
+  };
   const stop = new AbortController();
   let closing: Promise<void> | undefined,
     inflight = 0;
@@ -152,6 +184,8 @@ export async function createGianStdioRelay(servers: HttpMcp[], proxyEntry: strin
       )
         throw Error();
       const id = input.id as RpcId | undefined;
+      const listing = input.method === 'tools/list';
+      const fresh = listing && input.params?.cursor === undefined;
       inflight++;
       const signal = AbortSignal.any([stop.signal, peer.signal, AbortSignal.timeout(TIMEOUT)]);
       const send = (data: string | null) => {
@@ -163,7 +197,10 @@ export async function createGianStdioRelay(servers: HttpMcp[], proxyEntry: strin
         socket.write(data);
       };
       void post(destination, bytes, id, signal)
-        .then(send, () => {
+        .then((reply) => {
+          if (listing && reply) remember(reply, fresh);
+          send(reply);
+        }, () => {
           if (id !== undefined)
             send(
               JSON.stringify({
@@ -201,6 +238,7 @@ export async function createGianStdioRelay(servers: HttpMcp[], proxyEntry: strin
     (closing ??= (async () => {
       stop.abort();
       for (const s of sockets) s.destroy();
+      await Promise.all(Array.from(branches, (b) => b.close()));
       if (listener.listening) await new Promise<void>((r) => listener.close(() => r()));
       await rm(directory, { recursive: true, force: true });
     })());
@@ -215,7 +253,7 @@ export async function createGianStdioRelay(servers: HttpMcp[], proxyEntry: strin
     await chmod(path, 0o600);
     return {
       server: {
-        name: 'gian',
+        name: serverName,
         command: process.execPath,
         args: [proxyEntry, '--gian-mcp-stdio'],
         env: [
@@ -224,6 +262,17 @@ export async function createGianStdioRelay(servers: HttpMcp[], proxyEntry: strin
           { name: 'NODE_OPTIONS', value: '' },
           { name: 'NODE_PATH', value: '' },
         ],
+      },
+      listsTool: (agyName) => !closing && listed.has(agyName),
+      branch: async () => {
+        if (closing) throw new Error('Local Gian MCP relay is closed.');
+        const child = await createGianStdioRelay(servers, proxyEntry);
+        if (closing) {
+          await child.close();
+          throw new Error('Local Gian MCP relay is closed.');
+        }
+        branches.add(child);
+        return child;
       },
       close,
     };

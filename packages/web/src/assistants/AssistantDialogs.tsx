@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useId, useState, type FormEvent } from 'react';
 import { createPortal } from 'react-dom';
 import { useT } from '../i18n/index.js';
 import { DialogShell } from '../views/workspace-dialog.js';
@@ -35,6 +35,8 @@ export function NewAssistantDialog({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [name, setName] = useState('');
+  const [chosenAgent, setChosenAgent] = useState('');
+  const agentField = useId();
   const [look, setLook] = useState<{ icon: BotIcon; color: BotColor }>(() => ({ icon: DEFAULT_BOT_ICON, color: 'plum' }));
   const submit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -58,6 +60,16 @@ export function NewAssistantDialog({
     }
   };
   const agents = directory?.agents ?? [];
+  // An Agent that can't run bots (its Proxy doesn't give it the Gian tools)
+  // stays in the list, disabled, so the owner sees why. One not checked yet
+  // is still offered: the Host refuses only on evidence.
+  const usable = agents.filter(agent => agent.canRunBots !== 'no');
+  const agentId = usable.some(agent => agent.id === chosenAgent) ? chosenAgent : usable[0]?.id ?? '';
+  const agentNote = agents.length === 0
+    ? (directory ? t('assistants.noAgents') : '')
+    : usable.length === 0
+      ? t('assistants.agent.noneCanRunBots')
+      : usable.length < agents.length ? t('assistants.agent.someCantRunBots') : '';
   // Rendered into the document body: Panel 1 is its own stacking context,
   // and a dialog inside it would dim only part of the window.
   return createPortal(
@@ -72,13 +84,23 @@ export function NewAssistantDialog({
           <span className="field-lbl">{t('bot.look.title')}</span>
           <BotLookPicker name={name} icon={look.icon} color={look.color} onChange={setLook} />
         </div>
-        <label className="field">
-          <span className="field-lbl">{t('assistants.field.agent')}</span>
-          <select className="select" name="agentId" required disabled={agents.length === 0}>
-            {agents.map(agent => <option key={agent.id} value={agent.id}>{agent.name}</option>)}
+        <div className="field">
+          <label className="field-lbl" htmlFor={agentField}>{t('assistants.field.agent')}</label>
+          <select className="select" id={agentField} name="agentId" required disabled={usable.length === 0}
+                  value={agentId} onChange={event => setChosenAgent(event.target.value)}
+                  aria-describedby={agentNote ? `${agentField}-note` : undefined}>
+            {agents.map(agent => agent.canRunBots === 'no' ? (
+              <option key={agent.id} value={agent.id} disabled>
+                {t('assistants.agent.cantRunBots').replace('{agent}', agent.name)}
+              </option>
+            ) : <option key={agent.id} value={agent.id}>{agent.name}</option>)}
           </select>
-          {directory && agents.length === 0 && <span className="assistant-form-note">{t('assistants.noAgents')}</span>}
-        </label>
+          {agentNote && (
+            <span className="assistant-form-note" id={`${agentField}-note`} data-testid="new-assistant-agent-note">
+              {agentNote}
+            </span>
+          )}
+        </div>
         <label className="field">
           <span className="field-lbl">{t('assistants.field.instructions')}</span>
           <textarea className="input assistant-form-text" name="instructions" maxLength={8000}
@@ -87,7 +109,7 @@ export function NewAssistantDialog({
         {(error || loadError) && <p className="assistant-form-error" role="alert">{error || loadError}</p>}
         <div className="wsn-actions">
           <button type="button" className="btn sm ghost" onClick={onClose} disabled={busy}>{t('common.cancel')}</button>
-          <button type="submit" className="btn sm primary" disabled={busy || agents.length === 0}>
+          <button type="submit" className="btn sm primary" disabled={busy || usable.length === 0}>
             {t('assistants.new.create')}
           </button>
         </div>

@@ -1,17 +1,17 @@
 import { createHash } from 'node:crypto';
 import {
-  RemoteProtocolError, canonicalJson, executionSessionSchema, executionSyncResultSchema,
-  generateCanonicalId, parseClosed,
-  redactRemoteConversationText,
-  type ExecutionSession, type ExecutionSyncResult,
+  MAX_ARRAY_ITEMS, MAX_NAME_CHARS, RemoteProtocolError, canonicalJson, executionReasoningSchema, executionSessionSchema,
+  executionSyncResultSchema, generateCanonicalId, parseClosed,
+  redactRemoteConversationText, remoteConfigValueSchema,
+  type ExecutionReasoning, type ExecutionSession, type ExecutionSyncResult,
   executionHistoryEntrySchema,
   type RemoteTranscriptItem,
 } from '@gian/remote-protocol';
-import type { EventEnvelope } from '@gian/shared';
+import type { ConfigOption, ConfigValue, EventEnvelope } from '@gian/shared';
 import type { Db } from '../storage/db.js';
 import type { SessionManager } from '../session/manager.js';
-import { RemoteProjector, projectRemoteInteraction, remoteInteractionResourceId, remoteStableUuid } from './projection.js';
-import { projectExecutionDetail } from './execution-detail.js';
+import { RemoteProjector, projectRemoteInteraction, remoteInteractionResourceId, remoteReasoningFragment, remoteStableUuid } from './projection.js';
+import { projectExecutionDetail, reasoningText } from './execution-detail.js';
 import type { RemoteDeviceRecord } from './device-store.js';
 import { RemoteExecutionBindings, type RemoteExecutionBinding } from './execution-bindings.js';
 
@@ -163,12 +163,15 @@ export class RemoteExecutionJournal {
   session(sessionId: string, device: RemoteDeviceRecord): ExecutionSession {
     this.authorize(sessionId, device);
     const session = this.sessions.getSession(sessionId);
+    const sensitive = new Set(this.sessions.knownConfigOptions(session)
+      .filter(option => option.presentation?.sensitive).map(option => option.id));
     return parseClosed(executionSessionSchema, {
       ...this.projector.projectSession(session, device.id),
       worktree_root: this.worktreeRoot(sessionId),
-      session_config: {},
-      turn_config: {},
-      ...(session.turn_config_options ? { turn_config_options: session.turn_config_options.filter(option => !option.presentation?.sensitive) } : {}),
+      session_config: exportedConfig(session.executor_config?.values, sensitive),
+      turn_config: exportedConfig(session.turn_config, sensitive),
+      ...(session.turn_config_options ? { turn_config_options: session.turn_config_options
+        .filter(option => !option.presentation?.sensitive).map(remoteConfigOption) } : {}),
       context_tokens_used: session.context_tokens_used ?? null,
       context_window_tokens: session.context_window_tokens ?? null,
       context_usage_updated_at: session.context_usage_updated_at ?? null,
@@ -194,6 +197,10 @@ export class RemoteExecutionJournal {
 
   append(event: EventEnvelope): void {
     if (!this.contains(event.session_id)) return;
+    if (event.display?.type === 'activity.reasoning') {
+      this.appendReasoning(event);
+      return;
+    }
     const resolution = event.display?.type === 'interaction.resolved';
     const request = event.display?.type === 'interaction.approval' || event.display?.type === 'interaction.question';
     const item = resolution || request ? null : this.projector.projectTranscriptEvent(event);
@@ -223,6 +230,23 @@ export class RemoteExecutionJournal {
       return;
     }
     this.insert(event, itemKey);
+  }
+
+  /** Reasoning (wire.execution_activity_v1) is journaled beside the history:
+   *  each fragment is placed after the entry journaled last and takes no
+   *  sequence of its own, so what other controllers sync stays the same. A
+   *  whole text re-broadcast unchanged is not journaled again. */
+  private appendReasoning(event: EventEnvelope): void {
+    const fragment = remoteReasoningFragment(event);
+    if (!fragment) return;
+    const itemKey = fragment.delta ? null
+      : `${fragment.id}:${createHash('sha256').update(fragment.text).digest('hex').slice(0, 32)}`;
+    if (itemKey && this.db.prepare('SELECT 1 FROM remote_execution_reasoning WHERE session_id = ? AND item_key = ? LIMIT 1')
+      .get(event.session_id, itemKey)) return;
+    this.db.prepare(`INSERT INTO remote_execution_reasoning (session_id, after_sequence, item_id, item_key, event_json)
+      SELECT session_id, sequence, ?, ?, ? FROM remote_execution_exports WHERE session_id = ?`)
+      .run(fragment.id, itemKey, JSON.stringify(event), event.session_id);
+    this.onAppended?.(event.session_id);
   }
 
   private insert(event: EventEnvelope, itemKey: string | null): void {
@@ -299,9 +323,11 @@ export class RemoteExecutionJournal {
    *  adds bounded, redacted detail beside command, file-change, tool and
    *  error items; without it every entry is exactly what older controllers
    *  parse closed. `interactionDetail` (wire.interaction_detail_v1) adds
-   *  input/action hints to cards and keeps boolean answers as booleans. */
+   *  input/action hints to cards and keeps boolean answers as booleans.
+   *  `activity` (wire.execution_activity_v1) adds the reasoning placed
+   *  within the page and a sub-agent's detail. */
   sync(device: RemoteDeviceRecord, input: { session_id: string; after: number; stream_id?: string },
-    options: { detail?: boolean; interactionDetail?: boolean } = {}): ExecutionSyncResult {
+    options: { detail?: boolean; interactionDetail?: boolean; activity?: boolean } = {}): ExecutionSyncResult {
     this.authorize(input.session_id, device);
     const stream = this.db.prepare('SELECT stream_id, sequence FROM remote_execution_exports WHERE session_id = ?')
       .get(input.session_id) as { stream_id: string; sequence: number };
@@ -313,7 +339,13 @@ export class RemoteExecutionJournal {
       .all(input.session_id, input.after) as Array<{ sequence: number; event_json: string }>;
     const events: ExecutionSyncResult['events'] = [];
     const root = options.detail ? this.worktreeRoot(input.session_id) : '';
-    let size = 0;
+    // Reasoning travels with the entry it follows; the stretch before this
+    // page's first entry (or still being written at its end) always goes.
+    const reasoning = options.activity
+      ? this.reasoningWithin(input.session_id, input.after, rows.at(-1)?.sequence ?? input.after) : null;
+    const placed: ExecutionReasoning[] = (reasoning?.get(input.after) ?? []).slice(0, MAX_ARRAY_ITEMS);
+    const bytesOf = (list: readonly ExecutionReasoning[]) => list.reduce((sum, entry) => sum + Buffer.byteLength(JSON.stringify(entry)), 0);
+    let size = bytesOf(placed);
     let cursor = input.after;
     for (const row of rows) {
       const event = JSON.parse(row.event_json) as EventEnvelope;
@@ -333,7 +365,8 @@ export class RemoteExecutionJournal {
         payload: { ...requested },
       }, '0', { detail: options.interactionDetail === true }) : null;
       if (!item && !resolution && !interaction) throw new RemoteProtocolError('INVALID_FRAME', 'execution event cannot be projected');
-      const detail = options.detail && item && !interaction && !resolution ? projectExecutionDetail(event, item, [root]) : null;
+      const detail = options.detail && item && !interaction && !resolution
+        ? projectExecutionDetail(event, item, [root], { agent: options.activity === true }) : null;
       // Detail never costs a controller its history: one that fails the
       // closed contract is left off and the item goes alone.
       const detailed = detail ? executionHistoryEntrySchema.safeParse({ sequence: row.sequence, item, detail }) : null;
@@ -346,10 +379,12 @@ export class RemoteExecutionJournal {
             ? { answers: options.interactionDetail ? resolution.answers : stringAnswers(resolution.answers) }
             : {}) } }
         : { sequence: row.sequence, item });
-      const bytes = Buffer.byteLength(JSON.stringify(entry));
-      if (events.length && size + bytes > EXECUTION_SYNC_PAGE_BYTES) break;
+      const following = reasoning?.get(row.sequence) ?? [];
+      const bytes = Buffer.byteLength(JSON.stringify(entry)) + bytesOf(following);
+      if (events.length && (size + bytes > EXECUTION_SYNC_PAGE_BYTES || placed.length + following.length > MAX_ARRAY_ITEMS)) break;
       size += bytes;
       events.push(entry);
+      placed.push(...following.slice(0, MAX_ARRAY_ITEMS - placed.length));
       cursor = row.sequence;
     }
     // A local-only approval (Browser capture) can only be answered in this
@@ -365,7 +400,41 @@ export class RemoteExecutionJournal {
     return parseClosed(executionSyncResultSchema, {
       stream_id: stream.stream_id, cursor, has_more: cursor < stream.sequence,
       session: this.session(input.session_id, device), events, interactions,
+      ...(placed.length ? { reasoning: placed } : {}),
     });
+  }
+
+  /** Each stretch of reasoning with a fragment placed after an entry in
+   *  `from`..`to`, whole and keyed by where it is placed: after the entry its
+   *  first fragment followed, or at `from` when that is earlier (a stretch
+   *  that grew across a page boundary is sent again, whole). */
+  private reasoningWithin(sessionId: string, from: number, to: number): Map<number, ExecutionReasoning[]> {
+    const ids = this.db.prepare(`SELECT item_id FROM remote_execution_reasoning
+      WHERE session_id = ? AND after_sequence BETWEEN ? AND ? GROUP BY item_id ORDER BY MIN(id)`)
+      .all(sessionId, from, to) as Array<{ item_id: string }>;
+    const fragments = this.db.prepare(`SELECT after_sequence, event_json FROM remote_execution_reasoning
+      WHERE session_id = ? AND item_id = ? ORDER BY id`);
+    const placed = new Map<number, ExecutionReasoning[]>();
+    for (const { item_id: id } of ids) {
+      const rows = fragments.all(sessionId, id) as Array<{ after_sequence: number; event_json: string }>;
+      let first: NonNullable<ReturnType<typeof remoteReasoningFragment>> | null = null;
+      let text = '';
+      for (const row of rows) {
+        const fragment = remoteReasoningFragment(JSON.parse(row.event_json) as EventEnvelope);
+        if (!fragment) continue;
+        first ??= fragment;
+        text = fragment.delta ? text + fragment.text : fragment.text;
+      }
+      const shown = first ? reasoningText(text) : null;
+      if (!first || !shown) continue;
+      const after = rows[0]!.after_sequence;
+      const entry = executionReasoningSchema.safeParse({ after, id, turn_id: first.turn_id, turn: first.turn, ts: first.ts,
+        variant: first.variant, ...shown });
+      if (!entry.success) continue;
+      const position = Math.max(after, from);
+      placed.set(position, [...(placed.get(position) ?? []), entry.data]);
+    }
+    return placed;
   }
 
   /** The directory the session runs in, as execution.sync reports it. */
@@ -400,7 +469,9 @@ export class RemoteExecutionReplicas {
     return row ? parseClosed(executionSyncResultSchema, JSON.parse(row.snapshot_json)) : null;
   }
 
-  apply(binding: RemoteExecutionBinding, value: unknown): ExecutionSyncResult {
+  /** Store one sync page. `changedReasoning` lists the reasoning stretches
+   *  this page added or grew (wire.execution_activity_v1), in page order. */
+  apply(binding: RemoteExecutionBinding, value: unknown): ExecutionSyncResult & { changedReasoning: ExecutionReasoning[] } {
     const incoming = parseClosed(executionSyncResultSchema, value);
     return this.db.transaction(() => {
       this.bindings.assertCurrent(binding);
@@ -415,8 +486,9 @@ export class RemoteExecutionReplicas {
         cursor = event.sequence;
       }
       if (cursor !== incoming.cursor) throw new RemoteProtocolError('INVALID_FRAME', 'invalid history cursor');
-      // The saved checkpoint excludes event bodies; the append-only rows own history.
-      const snapshot = { ...incoming, events: [] };
+      // The saved checkpoint excludes event bodies and reasoning; their rows own history.
+      const { reasoning: _reasoning, ...checkpoint } = incoming;
+      const snapshot = { ...checkpoint, events: [] };
       this.db.prepare(`INSERT INTO remote_execution_replicas (local_session_id, stream_id, cursor, snapshot_json, updated_at)
         VALUES (?, ?, ?, ?, ?) ON CONFLICT(local_session_id) DO UPDATE SET
         cursor = excluded.cursor, snapshot_json = excluded.snapshot_json, updated_at = excluded.updated_at`)
@@ -448,7 +520,19 @@ export class RemoteExecutionReplicas {
         this.db.prepare(`UPDATE session_translation_preferences SET remote_after_sequence = ?
           WHERE session_id = ? AND remote_after_sequence > ?`).run(cursor, binding.local_session_id, cursor);
       }
-      return incoming;
+      const changedReasoning: ExecutionReasoning[] = [];
+      for (const entry of incoming.reasoning ?? []) {
+        const json = JSON.stringify(entry);
+        const stored = this.db.prepare('SELECT entry_json FROM remote_execution_replica_reasoning WHERE local_session_id = ? AND id = ?')
+          .get(binding.local_session_id, entry.id) as { entry_json: string } | undefined;
+        if (stored?.entry_json === json) continue;
+        this.db.prepare(`INSERT INTO remote_execution_replica_reasoning (local_session_id, id, after_sequence, entry_json)
+          VALUES (?, ?, ?, ?) ON CONFLICT(local_session_id, id) DO UPDATE SET
+          after_sequence = excluded.after_sequence, entry_json = excluded.entry_json`)
+          .run(binding.local_session_id, entry.id, entry.after, json);
+        changedReasoning.push(entry);
+      }
+      return { ...incoming, changedReasoning };
     })();
   }
 
@@ -460,6 +544,7 @@ export class RemoteExecutionReplicas {
   reset(localSessionId: string): void {
     const unsettled = "session_id = ? AND state IN ('started', 'steered', 'unknown')";
     this.db.transaction(() => {
+      this.db.prepare('DELETE FROM remote_execution_replica_reasoning WHERE local_session_id = ?').run(localSessionId);
       this.db.prepare('DELETE FROM remote_execution_replica_events WHERE local_session_id = ?').run(localSessionId);
       this.db.prepare('DELETE FROM remote_execution_replicas WHERE local_session_id = ?').run(localSessionId);
       this.db.prepare(`UPDATE turns SET tool_request_id = NULL WHERE session_id = ?
@@ -469,6 +554,13 @@ export class RemoteExecutionReplicas {
       this.db.prepare('UPDATE session_translation_preferences SET remote_after_sequence = ? WHERE session_id = ?')
         .run(Number.MAX_SAFE_INTEGER, localSessionId);
     })();
+  }
+
+  /** The mirrored reasoning, in the order it is placed in the history. */
+  reasoning(localSessionId: string): ExecutionReasoning[] {
+    return (this.db.prepare(`SELECT entry_json FROM remote_execution_replica_reasoning WHERE local_session_id = ?
+      ORDER BY after_sequence, rowid`).all(localSessionId) as Array<{ entry_json: string }>)
+      .map(row => parseClosed(executionReasoningSchema, JSON.parse(row.entry_json)));
   }
 
   items(localSessionId: string): ExecutionSyncResult['events'] {
@@ -510,4 +602,27 @@ function journalItemKey(item: RemoteTranscriptItem, event: EventEnvelope): strin
     : event.display ?? null;
   const content = canonicalJson(JSON.parse(JSON.stringify({ event: event.event, data: event.data ?? null, display })));
   return `${item.id}:${createHash('sha256').update(content).digest('hex').slice(0, 32)}`;
+}
+
+/** A config option in the closed remote shape. The Proxy's mode kind stays on
+ *  this Host: a controller sends a mode choice back as it is, and this Host
+ *  routes it by its own catalog. */
+export function remoteConfigOption(option: ConfigOption): Omit<ConfigOption, 'modeKind'> {
+  const { modeKind: _modeKind, ...remote } = option;
+  return remote;
+}
+
+/** The session's chosen config values, so a controller shows what this Host
+ *  runs with. A value of an option marked sensitive is never exported, and
+ *  only values the closed remote shape carries are. */
+function exportedConfig(values: Record<string, unknown> | undefined, sensitive: Set<string>): Record<string, ConfigValue> {
+  const exported: Record<string, ConfigValue> = {};
+  let count = 0;
+  for (const [id, value] of Object.entries(values ?? {})) {
+    if (count >= 128) break;
+    if (!id || id.length > MAX_NAME_CHARS || sensitive.has(id) || !remoteConfigValueSchema.safeParse(value).success) continue;
+    exported[id] = value as ConfigValue;
+    count += 1;
+  }
+  return exported;
 }

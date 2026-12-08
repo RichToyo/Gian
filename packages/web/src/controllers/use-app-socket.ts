@@ -10,11 +10,10 @@ import type {
   Session,
   SideChatInfo,
   SystemConfig,
-  Task,
   TranslationRecord,
   Workspace,
 } from '@gian/shared';
-import { loadSessions, loadTasks, loadWorkspaces } from '../api.js';
+import { loadSessions, loadWorkspaces } from '../api.js';
 import { hydrateScheduleConfirmations, upsertScheduleConfirmation } from './schedule-confirmations.js';
 import { applyInboxItemChanged, applyInboxSyncSnapshot, invalidateInbox } from './inbox.js';
 import { syncPendingApprovals, upsertPendingApproval } from './pending-approvals.js';
@@ -36,7 +35,6 @@ import { cancelTranslation, setAutoTranslation, translateText } from '../operati
 import { withSendTimeout } from '../translation/send-timeout.js';
 import { sessionEntityKey } from '../operations/session.js';
 import { sidechatEntityKey } from '../operations/sidechat.js';
-import { taskEntityKey } from '../operations/task.js';
 import { workspaceEntityKey } from '../operations/workspace.js';
 import { entityFieldKey, type OperationStore } from '../operations/store.js';
 import {
@@ -115,12 +113,9 @@ interface UseAppSocketInput {
    *  itemsBySession / pendingBySession, keyed by sidechat id). */
   setItemsBySidechat: Setter<Record<string, TranscriptItem[]>>;
   setPendingBySidechat: Setter<Record<string, boolean>>;
-  setTasks: Setter<Task[]>;
   setSystemConfig: Setter<SystemConfig | null>;
   setRunner: Setter<RunnerInfo | null>;
   setActiveSessionId: Setter<string | null>;
-  setActiveTaskId: Setter<string | null>;
-  setActiveSubtaskId: Setter<string | null>;
   setItemsBySession: Setter<Record<string, TranscriptItem[]>>;
   setPendingBySession: Setter<Record<string, boolean>>;
   setQueueBySession: Setter<Record<string, QueueEntry[]>>;
@@ -514,7 +509,6 @@ export function useAppSocket(input: UseAppSocketInput): void {
             }
             return next;
           });
-          current.setTasks(message.tasks);
           for (const approval of message.approvals) projectLocalBrowserApproval(approval);
           // Canonical native-option store for Inbox decisions (issue #1).
           syncPendingApprovals(message.approvals);
@@ -563,12 +557,6 @@ export function useAppSocket(input: UseAppSocketInput): void {
             current.operationStore.absorbMatchingOverlays(
               sessionEntityKey(session.id),
               field => session[field as keyof Session],
-            );
-          }
-          for (const task of message.tasks) {
-            current.operationStore.absorbMatchingOverlays(
-              taskEntityKey(task.id),
-              field => task[field as keyof Task],
             );
           }
           for (const workspace of message.workspaces) {
@@ -623,10 +611,6 @@ export function useAppSocket(input: UseAppSocketInput): void {
           ]);
           const selectCreatedSession = () => {
             current.setActiveSessionId(message.session.id);
-            if (message.session.type === 'subtask' && message.session.task_id) {
-              current.setActiveTaskId(message.session.task_id);
-              current.setActiveSubtaskId(message.session.id);
-            }
           };
           if (sessionFork) {
             // Fork broadcasts are global, but selection is window-local. Only
@@ -835,27 +819,10 @@ export function useAppSocket(input: UseAppSocketInput): void {
           });
           return;
         case 'task:created':
-          current.setTasks(previous => [
-            message.task,
-            ...previous.filter(task => task.id !== message.task.id),
-          ]);
-          current.setActiveTaskId(message.task.id);
-          current.setActiveSubtaskId(null);
-          return;
         case 'task:updated':
-          current.setTasks(previous => previous.map(task =>
-            task.id === message.task.id ? { ...task, ...message.task } : task));
-          // Defensive absorption for task overlays (rename/done/pin), same
-          // contract as session:updated above.
-          current.operationStore.absorbMatchingOverlays(
-            taskEntityKey(message.task.id),
-            field => (message.task as Record<string, unknown>)[field],
-          );
-          return;
         case 'task:deleted':
-          current.setTasks(previous => previous.filter(task => task.id !== message.task_id));
-          current.setActiveTaskId(previous => previous === message.task_id ? null : previous);
-          current.setActiveSubtaskId(null);
+          // The Tasks view is gone (owner 2026-12-07): the web keeps no Task
+          // list. Bots read their Task through /api/pa.
           return;
         case 'queue:updated':
           current.setQueueBySession(previous => ({
@@ -970,11 +937,10 @@ export function useAppSocket(input: UseAppSocketInput): void {
       }
     });
 
-    void Promise.all([loadWorkspaces(), loadSessions(), loadTasks()]).then(([workspaces, sessions, tasks]) => {
+    void Promise.all([loadWorkspaces(), loadSessions()]).then(([workspaces, sessions]) => {
       const current = latest.current;
       current.setWorkspaces(previous => previous.length > 0 ? previous : workspaces);
       current.setSessions(previous => previous.length > 0 ? previous : sessions);
-      current.setTasks(previous => previous.length > 0 ? previous : tasks);
     });
     return () => {
       offMessage();

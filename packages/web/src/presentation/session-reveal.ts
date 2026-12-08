@@ -6,7 +6,7 @@
  * lists the session must also reveal the row: expand its section/group,
  * raise the show-more cap, and scroll the row into the rail's own scroll
  * container. The two sides are decoupled (App commits the navigation; the
- * Repos/Tasks rail mounts afterwards, possibly with the read model still
+ * Messages list mounts afterwards, possibly with the read model still
  * loading), so the intent lives in this module-level slot until the owning
  * rail consumes it.
  *
@@ -16,17 +16,13 @@
  * - Latest request wins: a quick A→B navigation supersedes A even when the
  *   rail has not consumed A yet.
  * - A rail consumes only once the row is actually rendered and scrolled. A
- *   row that can never render (archived read-only target, done-task subtask)
+ *   row that can never render (archived read-only target)
  *   is consumed-and-dropped so the intent does not replay forever; an
  *   absent read model keeps the intent pending until data arrives.
  */
 
 export interface SessionRevealRequest {
   readonly sessionId: string;
-  /** Which conversation list surfaces the row. */
-  readonly surface: 'sessions' | 'tasks';
-  /** Owning task id when the surface is Tasks and the session is task-bound. */
-  readonly taskId: string | null;
   readonly nonce: number;
 }
 
@@ -36,8 +32,6 @@ const listeners = new Set<() => void>();
 
 export function requestSessionReveal(input: {
   sessionId: string;
-  surface: 'sessions' | 'tasks';
-  taskId: string | null;
 }): SessionRevealRequest {
   counter += 1;
   latest = { ...input, nonce: counter };

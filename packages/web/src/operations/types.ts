@@ -44,7 +44,6 @@ export type OperationName =
   | 'session.setModel'
   | 'session.setEffort'
   | 'session.setServiceTier'
-  | 'session.assignTask'
   | 'session.rebindAgent'
   | 'session.reorder'
   | 'session.setNativeConfig'
@@ -85,16 +84,8 @@ export type OperationName =
   | 'bot.saveMemoryFile'
   | 'bot.saveSettings'
   | 'bot.cancelJob'
-  // Task
-  | 'task.create'
-  | 'task.rename'
-  | 'task.toggleDone'
-  | 'task.pin'
-  | 'task.delete'
-  | 'task.createSubtask'
-  | 'task.completeSubtask'
+  // Task (the Tasks view is gone; see operations/task.ts)
   | 'task.reopenSubtask'
-  | 'task.reorder'
   // Workspace
   | 'workspace.create'
   | 'workspace.rename'
@@ -185,7 +176,6 @@ export const OPERATION_POLICIES = {
   'session.setModel': 'optimistic',
   'session.setEffort': 'optimistic',
   'session.setServiceTier': 'optimistic',
-  'session.assignTask': 'optimistic',
   'session.rebindAgent': 'pending',
   'session.reorder': 'optimistic',
   // Pending, not optimistic (Phase 2a decision, inventory §4 note 6): the
@@ -228,15 +218,7 @@ export const OPERATION_POLICIES = {
   'bot.saveMemoryFile': 'pending',
   'bot.saveSettings': 'pending',
   'bot.cancelJob': 'pending',
-  'task.create': 'pending',
-  'task.rename': 'optimistic',
-  'task.toggleDone': 'optimistic',
-  'task.pin': 'optimistic',
-  'task.delete': 'pending',
-  'task.createSubtask': 'pending',
-  'task.completeSubtask': 'pending',
   'task.reopenSubtask': 'pending',
-  'task.reorder': 'optimistic',
   'workspace.create': 'pending',
   'workspace.rename': 'optimistic',
   'workspace.pin': 'optimistic',

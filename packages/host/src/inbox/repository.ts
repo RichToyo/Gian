@@ -1,4 +1,5 @@
 import type { InboxSourceKind, InboxStatus } from '@gian/shared';
+import { botsOn } from '../session/conversation-roles.js';
 import type { Db } from '../storage/db.js';
 
 export interface InboxRow {
@@ -80,16 +81,25 @@ export class InboxRepository {
     return this.one('SELECT ' + COLUMNS + ' FROM inbox_items WHERE source_key = ?', sourceKey);
   }
 
+  // Keep the durable row and notification claim when a bot takes its Worker back.
+  private visible(): string {
+    if (!botsOn(this.db)) return '1';
+    return `(status != 'pending' OR source_kind NOT IN ('session.approval', 'session.question')
+      OR NOT EXISTS (SELECT 1 FROM pa_assignments a JOIN pa_bots b ON b.id = a.bot_id
+        WHERE a.session_id = json_extract(inbox_items.target_json, '$.session_id')
+          AND b.deleted_at IS NULL AND b.paused_at IS NULL))`;
+  }
+
   pendingCount(): number {
     const row = this.db.prepare(
-      `SELECT COUNT(*) AS n FROM inbox_items WHERE status = 'pending'`,
+      `SELECT COUNT(*) AS n FROM inbox_items WHERE status = 'pending' AND ${this.visible()}`,
     ).get() as { n: number };
     return row.n;
   }
 
   listPending(limit: number): InboxRow[] {
     return this.db.prepare(
-      `SELECT ${COLUMNS} FROM inbox_items WHERE status = 'pending'
+      `SELECT ${COLUMNS} FROM inbox_items WHERE status = 'pending' AND ${this.visible()}
        ORDER BY updated_at DESC, id DESC LIMIT ?`,
     ).all(limit) as InboxRow[];
   }
@@ -109,7 +119,7 @@ export class InboxRepository {
         : '1 = 1';
     return this.db.prepare(
       `SELECT ${COLUMNS} FROM inbox_items
-       WHERE ${statusClause}
+       WHERE ${statusClause} AND ${this.visible()}
          AND (? IS NULL OR updated_at < ? OR (updated_at = ? AND id < ?))
        ORDER BY updated_at DESC, id DESC
        LIMIT ?`,

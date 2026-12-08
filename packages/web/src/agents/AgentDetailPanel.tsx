@@ -477,24 +477,31 @@ export function AgentDetailPanel({
             {extraOptions.map(option => {
               if (!optionVisible(option, conditionValues)) return null;
               const current = defaults.options?.[option.id];
+              // When the Proxy's default is one of the choices (Antigravity's
+              // "Use my agy settings"), that choice stands for "nothing
+              // stored" instead of a separate "(proxy default)" entry.
+              const defaultChoice = option.defaultValue !== null && option.defaultValue !== undefined
+                && (option.choices ?? []).some(choice => Object.is(choice.value, option.defaultValue));
+              const unset = defaultChoice ? String(option.defaultValue) : '';
               return (
                 <label className="exec-default" key={option.id}>
                   <span className="lbl">{option.displayName}</span>
                   <select
                     className="select mono"
                     data-testid={`agent-default-option-${option.id}`}
-                    value={current === undefined || current === null ? '' : String(current)}
+                    title={option.description}
+                    value={current === undefined || current === null ? unset : String(current)}
                     disabled={busy
                       || !optionEnabled(option, conditionValues)}
                     onChange={event => {
                       const value = event.target.value;
-                      // Empty means the Proxy default: delete the stored key.
+                      // The Proxy default deletes the stored key.
                       void onSetDefaults({
-                        options: { [option.id]: value === '' ? null : value },
+                        options: { [option.id]: value === '' || value === unset ? null : value },
                       });
                     }}
                   >
-                    <option value="">{t('settings.executors.proxyDefault')}</option>
+                    {!defaultChoice && <option value="">{t('settings.executors.proxyDefault')}</option>}
                     {current !== undefined && current !== null
                       && !option.choices?.some(choice => Object.is(choice.value, current))
                       && <option value={String(current)}>{String(current)}</option>}

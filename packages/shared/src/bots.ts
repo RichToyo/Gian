@@ -252,3 +252,18 @@ export interface PaBotActivityView {
   /** Context of the bot's current native session, as the Agent reports it. */
   context: { used: number; window: number | null; updatedAt: number | null } | null;
 }
+
+/** Whether an Agent can run bots. A bot's conversation needs the Gian tools
+ *  (pa.routes, pa.delegate and the others), and the Host gives them only to
+ *  an Agent whose Proxy says it can reach them. `unknown`: Gian could not
+ *  check yet (for example the Agent is not ready); it never means `no`. */
+export type BotAgentSupport = 'yes' | 'no' | 'unknown';
+
+/** An Agent a bot can be created on (`GET /api/pa/bots`, `agents`). */
+export interface BotAgentOption {
+  id: string;
+  name: string;
+  canRunBots: BotAgentSupport;
+  /** Why the Agent can't run bots, in plain words. Only with `no`. */
+  reason?: string;
+}

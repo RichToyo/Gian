@@ -1,10 +1,10 @@
 import type { ConfigOption, ConfigValue } from '@gian/shared';
 
 /** Native ids of the "no approval prompts" mode, per Agent family: Codex,
- *  Claude Code, and the ACP Agents (Kimi, ZCode, Grok…). */
-const KNOWN_FULL_ACCESS = ['full-access', 'bypassPermissions', 'yolo'] as const;
+ *  Claude Code, the ACP Agents (Kimi, ZCode…) and Grok (`always_approve`). */
+const KNOWN_FULL_ACCESS = ['full-access', 'bypassPermissions', 'yolo', 'always_approve'] as const;
 /** Fallback for Agents whose id is unknown: the advertised label or hint. */
-const FULL_ACCESS_HINT = /\bfull access\b|\bbypass\b|\byolo\b|skip (all )?(permission|approval)/i;
+const FULL_ACCESS_HINT = /\bfull access\b|\bbypass\b|\byolo\b|\balways approve\b|skip (all )?(permission|approval)/i;
 
 export interface FullAccessConfig {
   session?: Record<string, ConfigValue>;

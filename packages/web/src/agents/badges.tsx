@@ -5,6 +5,7 @@ import type { CatalogBadge } from './catalog-model.js';
 
 const BADGE_CLASS: Record<CatalogBadge, string> = {
   'update-required': 'st run',
+  'update-available': 'st run',
   'installed': 'st ok',
   'not-installed': 'st muted',
   'runtime-setup': 'st muted',
@@ -13,6 +14,7 @@ const BADGE_CLASS: Record<CatalogBadge, string> = {
 
 const BADGE_KEY: Record<CatalogBadge, string> = {
   'update-required': 'agents.catalog.badge.update',
+  'update-available': 'agents.catalog.badge.updateAvailable',
   'installed': 'agents.catalog.badge.installed',
   'not-installed': 'agents.catalog.badge.notInstalled',
   'runtime-setup': 'agents.catalog.badge.runtimeSetup',

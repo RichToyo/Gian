@@ -38,7 +38,6 @@ export const GIAN_TOOL_METHODS = [
   'queue.remove',
   'queue.clear',
   'queue.send_now',
-  'worktree.create_and_bind',
   'browser.tabs',
   'browser.open',
   'browser.snapshot',
@@ -90,7 +89,6 @@ export const GIAN_TOOL_MUTATION_METHODS = [
   'queue.remove',
   'queue.clear',
   'queue.send_now',
-  'worktree.create_and_bind',
   'browser.open',
   'browser.click',
   'browser.fill',
@@ -407,7 +405,6 @@ export interface GianToolMethodParams {
   'queue.remove': { session_id: string; queue_id: string; expected_queue_revision?: string };
   'queue.clear': { session_id: string; expected_queue_revision?: string };
   'queue.send_now': { session_id: string; expected_queue_revision?: string };
-  'worktree.create_and_bind': { branch: string; base_ref?: string };
   'browser.tabs': Record<string, never>;
   'browser.open': { url: string; tab_id?: string; activate?: boolean };
   'browser.snapshot': { tab_id: string; max_nodes?: number };
@@ -505,15 +502,6 @@ export interface GianToolMethodData {
   'queue.remove': { removed: GianToolQueueEntry } & GianToolQueueReplacement;
   'queue.clear': { removed: GianToolQueueEntry[] } & GianToolQueueReplacement;
   'queue.send_now': GianToolSendQueuedNowReceipt;
-  'worktree.create_and_bind': {
-    session_id: string;
-    workspace_id: string;
-    working_tree_id: string;
-    path: string;
-    branch: string;
-    base_ref: string;
-    created: boolean;
-  };
   'browser.tabs': { revision: number; tabs: GianBrowserTabSnapshot[] };
   'browser.open': { tab: GianBrowserTabSnapshot };
   'browser.snapshot': {
@@ -748,6 +736,9 @@ function composerDocument(value: unknown, label: string): void {
   if (!Array.isArray(entry['segments'])) invalid(`${label}.segments must be an array`);
 }
 
+const TRIGGER_INVALID = 'params.trigger is invalid: use exactly {kind:"once", at} or {kind:"cron", expression} '
+  + 'or {kind:"interval", every_ms (300000 to 31536000000), anchor_at}, with RFC 3339 instants and no other fields';
+
 export function isGianToolMutation(method: GianToolMethod): method is GianToolMutationMethod {
   return MUTATIONS.has(method);
 }
@@ -781,7 +772,7 @@ export function validateGianToolParams<M extends GianToolMethod>(
       optionalString(input['description'], 'params.description', true);
       if (input['status'] !== undefined) enumValue(input['status'], TASK_STATUSES, 'params.status');
       optionalBoolean(input['pinned'], 'params.pinned');
-      if (Object.keys(input).length === 1) invalid('task.update requires a field to update');
+      if (Object.keys(input).length === 1) invalid('task.update requires at least one of name, description, status or pinned besides task_id');
       break;
     case 'session.list':
       exact(input, ['task_id', 'workspace_id', 'agent_id', 'proxy', 'status', 'archived', 'limit'], 'params');
@@ -817,7 +808,7 @@ export function validateGianToolParams<M extends GianToolMethod>(
       sessionConfig(input['config'], 'params.config');
       optionalString(input['expected_session_revision'], 'params.expected_session_revision');
       if (Object.keys(input).filter(key => key !== 'expected_session_revision').length === 1) {
-        invalid('session.update requires a field to update');
+        invalid('session.update requires name, config or both besides session_id');
       }
       break;
     case 'session.assign_task':
@@ -871,16 +862,6 @@ export function validateGianToolParams<M extends GianToolMethod>(
       exact(input, ['session_id', 'expected_queue_revision'], 'params'); requireId(input, 'session_id');
       optionalString(input['expected_queue_revision'], 'params.expected_queue_revision');
       break;
-    case 'worktree.create_and_bind': {
-      exact(input, ['branch', 'base_ref'], 'params');
-      const branch = string(input['branch'], 'params.branch');
-      if (branch.length > 200) invalid('params.branch must be at most 200 characters');
-      optionalString(input['base_ref'], 'params.base_ref');
-      if (typeof input['base_ref'] === 'string' && input['base_ref'].length > 200) {
-        invalid('params.base_ref must be at most 200 characters');
-      }
-      break;
-    }
     case 'pa.status':
     case 'browser.tabs':
       exact(input, [], 'params');
@@ -969,7 +950,7 @@ export function validateGianToolParams<M extends GianToolMethod>(
         }
       }
       if (input['decision'] === undefined && input['answers'] === undefined && input['native_option_id'] === undefined) {
-        invalid('interaction.respond requires a decision, answers, or native_option_id');
+        invalid('interaction.respond requires decision, answers or native_option_id, using the choices interaction.list advertises');
       }
       break;
     }
@@ -1033,7 +1014,7 @@ export function validateGianToolParams<M extends GianToolMethod>(
       break;
     case 'schedule.preview': {
       exact(input, ['trigger', 'timezone', 'after', 'limit'], 'params');
-      isScheduleTrigger(input['trigger']) || invalid('params.trigger is invalid');
+      isScheduleTrigger(input['trigger']) || invalid(TRIGGER_INVALID);
       string(input['timezone'], 'params.timezone');
       optionalString(input['after'], 'params.after');
       if (input['limit'] !== undefined) finiteInteger(input['limit'], 'params.limit', 3, 10);
@@ -1043,7 +1024,7 @@ export function validateGianToolParams<M extends GianToolMethod>(
       exact(input, ['name', 'prompt', 'trigger', 'timezone', 'misfire_policy', 'confirmation_timeout_ms'], 'params');
       string(input['name'], 'params.name');
       string(input['prompt'], 'params.prompt');
-      isScheduleTrigger(input['trigger']) || invalid('params.trigger is invalid');
+      isScheduleTrigger(input['trigger']) || invalid(TRIGGER_INVALID);
       string(input['timezone'], 'params.timezone');
       if (input['misfire_policy'] !== undefined) {
         enumValue(input['misfire_policy'], new Set(['skip', 'run_once']), 'params.misfire_policy');
@@ -1073,12 +1054,12 @@ export function validateGianToolParams<M extends GianToolMethod>(
       finiteInteger(input['expected_revision'], 'params.expected_revision', 1, Number.MAX_SAFE_INTEGER);
       if (input['name'] !== undefined) string(input['name'], 'params.name');
       if (input['prompt'] !== undefined) string(input['prompt'], 'params.prompt');
-      if (input['trigger'] !== undefined) isScheduleTrigger(input['trigger']) || invalid('params.trigger is invalid');
+      if (input['trigger'] !== undefined) isScheduleTrigger(input['trigger']) || invalid(TRIGGER_INVALID);
       optionalString(input['timezone'], 'params.timezone');
       if (input['misfire_policy'] !== undefined) {
         enumValue(input['misfire_policy'], new Set(['skip', 'run_once']), 'params.misfire_policy');
       }
-      if (Object.keys(input).length === 2) invalid('schedule.update requires a field to update');
+      if (Object.keys(input).length === 2) invalid('schedule.update requires at least one of name, prompt, trigger, timezone or misfire_policy besides schedule_id and expected_revision');
       break;
     }
     case 'schedule.pause':

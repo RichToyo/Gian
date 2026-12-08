@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
   EXECUTION_DETAIL_INPUT_BYTES, EXECUTION_DETAIL_MAX_BYTES, EXECUTION_DETAIL_OUTPUT_BYTES, EXECUTION_DETAIL_TEXT_BYTES,
+  EXECUTION_REASONING_TEXT_BYTES,
   EXECUTION_HINT_COALESCE_MS, EXECUTION_HINT_HISTORY_COALESCE_MS, MAX_RELAY_FRAME_BYTES, acceptRemoteHello, canonicalJson, createRemoteHello,
   generateCanonicalId, executionSyncResultSchema, identityFingerprint, type ExecutionSession, type ExecutionSyncResult,
 } from '@gian/remote-protocol';
@@ -637,7 +638,12 @@ test('execution detail reaches only controllers that negotiated it, redacted, re
 
     assert.equal(tool?.output?.text, '{\n  "deployed": true\n}');
     assert.ok(Buffer.byteLength(tool!.input!) <= EXECUTION_DETAIL_INPUT_BYTES);
-    assert.match(tool!.input!, /^\{"target":"prod","api_key":"\[REDACTED\]","content":"y+…$/);
+    // Shortened, the input is still JSON the controller lays out key by key.
+    const input = JSON.parse(tool!.input!) as Record<string, string>;
+    assert.deepEqual(Object.keys(input), ['target', 'api_key', 'content']);
+    assert.equal(input.target, 'prod');
+    assert.equal(input.api_key, '[REDACTED]');
+    assert.match(input.content!, /^y+…$/);
 
     assert.equal(failure?.message, 'Request failed: token=[REDACTED]', 'no stack frames or Host paths');
 
@@ -646,6 +652,73 @@ test('execution detail reaches only controllers that negotiated it, redacted, re
     assert.equal(wire.includes('hunter2') || wire.includes('sk-live-123') || wire.includes('abc123'), false);
     assert.equal(wire.includes(`${root}/src`) || wire.includes('node_modules') || wire.includes('packages/host'), false,
       'file references and messages carry no Host worktree paths or cwd');
+  } finally { teardownRemoteHarness(f); }
+});
+
+test('turn activity reaches only controllers that negotiated it: reasoning takes no history sequence and a sub-agent brings its task and result', async () => {
+  const f = setupRemoteHarness();
+  try {
+    const { device, remote, append, sync } = await detailFixture(f);
+    const secret = 'ghp_' + 'b'.repeat(36);
+    const thinking = (id: string, text: string, delta = true) => append(id, { type: 'activity.reasoning',
+      data: { itemId: id, text, delta, kind: 'full' } });
+    thinking('first', 'Status first, ');
+    thinking('first', 'then the log.');
+    append('tool', { type: 'activity.tool', data: { itemId: 'tool', title: 'Bash', status: 'success',
+      input: { command: 'git status' }, output: 'clean' } });
+    thinking('long', 'x'.repeat(EXECUTION_REASONING_TEXT_BYTES) + `\nUse token=${secret} with care.`);
+    append('task', { type: 'agent', data: { description: 'Review the change', status: 'running', agentType: 'general-purpose' } });
+    append('task', { type: 'agent', data: { description: 'Review the change', status: 'done', agentType: 'general-purpose',
+      output: 'Looks good.\nOne nit.' } });
+
+    // Without the feature nothing changes: no reasoning, no sequence taken by
+    // it, and no sub-agent detail an older controller would refuse.
+    const plain = f.runtime.executions.sync(device, { session_id: remote.id, after: 0 });
+    assert.deepEqual(plain.events.map(entry => 'item' in entry ? entry.item.kind : null), ['tool', 'agent', 'agent']);
+    for (const features of [[], DETAIL]) {
+      const synced = await sync(features);
+      assert.equal('reasoning' in synced, false);
+      assert.deepEqual(synced.events.map(entry => entry.sequence), plain.events.map(entry => entry.sequence));
+      assert.ok(synced.events.every(entry => !('item' in entry) || entry.item.kind !== 'agent' || !('detail' in entry)));
+    }
+
+    const ACTIVITY = [...DETAIL, 'wire.execution_activity_v1'];
+    const full = await sync(ACTIVITY);
+    assert.equal(executionSyncResultSchema.safeParse(full).success, true);
+    const toolSequence = full.events[0]!.sequence;
+    const [first, long] = full.reasoning!;
+    assert.deepEqual([first!.after, first!.text, first!.truncated, first!.variant], [0, 'Status first, then the log.', false, 'full'],
+      'fragments arrive as one stretch, before the first entry');
+    assert.equal(long!.after, toolSequence, 'a stretch is placed after the entry it followed');
+    assert.equal(long!.truncated, true);
+    assert.ok(Buffer.byteLength(long!.text) <= EXECUTION_REASONING_TEXT_BYTES);
+    assert.ok(long!.text.endsWith('Use token=[REDACTED] with care.'), 'redacted, and the tail is kept');
+    assert.equal(JSON.stringify(full).includes(secret), false);
+    assert.deepEqual(full.events.flatMap(entry => 'item' in entry && entry.item.kind === 'agent' ? [entry.detail] : []), [
+      { description: 'Review the change' },
+      { description: 'Review the change', output: { text: 'Looks good.\nOne nit.', delta: false, truncated: false } },
+    ]);
+    // Reasoning does not need item detail; a sub-agent's detail does.
+    const activityOnly = await sync(['wire.execution_v1', 'wire.execution_activity_v1']);
+    assert.equal(activityOnly.reasoning?.length, 2);
+    assert.ok(activityOnly.events.every(entry => !('detail' in entry)));
+
+    // A stretch still being written at the end goes again, whole, as it grows.
+    thinking('waiting', 'Waiting for ');
+    const idle = await sync(ACTIVITY, full.cursor);
+    assert.deepEqual([idle.events, idle.reasoning!.map(entry => entry.text)], [[], ['Waiting for ']]);
+    thinking('waiting', 'the review.');
+    assert.deepEqual((await sync(ACTIVITY, full.cursor)).reasoning!.map(entry => [entry.after, entry.text]),
+      [[full.cursor, 'Waiting for the review.']]);
+    // A page that starts after an entry brings the stretch placed there.
+    assert.deepEqual((await sync(ACTIVITY, toolSequence)).reasoning!.map(entry => entry.after), [toolSequence, full.cursor]);
+    // A whole text re-broadcast unchanged is journaled once.
+    const rows = () => (f.db.prepare('SELECT COUNT(*) AS count FROM remote_execution_reasoning').get() as { count: number }).count;
+    const count = rows();
+    thinking('waiting', 'Waiting for the review.', false);
+    thinking('waiting', 'Waiting for the review.', false);
+    assert.equal(rows(), count + 1);
+    assert.deepEqual((await sync(ACTIVITY, full.cursor)).reasoning!.map(entry => entry.text), ['Waiting for the review.']);
   } finally { teardownRemoteHarness(f); }
 });
 

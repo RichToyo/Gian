@@ -20,14 +20,14 @@ test('the real standalone verifier imports without Host and retains the package-
   assert.ok(existsSync(new URL('./build-antigravity-runtime.mjs', builderUrl)));
 });
 
-test('the Antigravity 0.1.4 batch selects only Antigravity on signed RichToyo Catalog 79', () => {
+test('the Antigravity 0.1.7 batch selects only Antigravity on signed RichToyo Catalog 81', () => {
   const selection = JSON.parse(readFileSync(new URL('../release-selection.json', import.meta.url), 'utf8'));
   const providers = ['antigravity'];
-  assert.deepEqual(selection, { schema: 1, providers, baseCatalogRepository: 'RichToyo/Gian-Proxies', baseCatalogTag: 'catalog-v1.79.0' });
+  assert.deepEqual(selection, { schema: 1, providers, baseCatalogRepository: 'RichToyo/Gian-Proxies', baseCatalogTag: 'catalog-v1.81.0' });
   const selected = selectReleaseDefinitions(proxyDefinitions, selection);
   assert.deepEqual(selected.map(item => item.id), providers);
   assert.deepEqual(selectRuntimeProviders(providers), providers);
-  assert.deepEqual(selected.map(item => item.pluginVersion), ['0.1.4']);
+  assert.deepEqual(selected.map(item => item.pluginVersion), ['0.1.7']);
   assert.deepEqual(selected.map(item => item.runtime.verifiedCliVersions), [['1.5.24']]);
   for (const id of ['claude', 'codex', 'kimi', 'grok', 'dsh', 'zcode', 'antigravity']) assert.ok(proxyDefinitions.some(item => item.id === id));
 });
@@ -49,7 +49,7 @@ test('Runtime publication derives its URL and preserves actual candidate digest/
   } };
   const result = withPublishedRuntimeAsset(candidate);
   const repository = standalone ? 'RichToyo/Gian-Proxies' : 'RichToyo/Gian';
-  assert.equal(result.asset.url, `https://github.com/${repository}/releases/download/proxy-antigravity-v0.1.4/runtime-fixture.tar.gz`);
+  assert.equal(result.asset.url, `https://github.com/${repository}/releases/download/proxy-antigravity-v0.1.7/runtime-fixture.tar.gz`);
   assert.equal(result.asset.publish, true);
   assert.equal(result.asset.sha256, candidate.asset.sha256);
   assert.equal(result.asset.size, candidate.asset.size);
@@ -70,4 +70,7 @@ test('hosted qualification and Catalog workflows execute the new regression surf
   assert.ok(product.includes('assertQualifiedRuntime(record, definition, certificate)'));
   assert.ok(product.includes('if (proof) assertSelectedCatalogPlan(previous, sequence, proof)'));
   assert.ok(product.includes('selectedCatalogRecords(inherited.previous, certificate.proxies)'));
+  // Full release lists outgrew the gh output buffer; read only the fields the sequence check uses.
+  assert.ok(!product.includes("'--slurp'"));
+  assert.ok(product.includes("'--jq', '.[] | {tag_name, draft, prerelease}'"));
 });

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { writeFileSync } from 'node:fs';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 
@@ -52,6 +52,19 @@ test('static HTML injects only public origin and build id and ships CSP', async 
   assert.match(script, new RegExp(publicOrigin));
   assert.match(script, /build-csp/);
   assert.match(String(runtime.headers.get('Content-Type')), /javascript/);
+  handle.shutdown();
+});
+
+test('static fonts are served same-origin with a font content type', async () => {
+  const staticDir = writeStaticArtifact('build-font');
+  mkdirSync(join(staticDir, 'assets'), { recursive: true });
+  writeFileSync(join(staticDir, 'assets', 'KaTeX_Size3-Regular.woff2'), 'wOF2');
+  writeStaticManifest(staticDir, 'build-font');
+  const { fetch, handle } = await makeRemoteTestApp({ staticDir });
+  const response = await fetch('/assets/KaTeX_Size3-Regular.woff2');
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get('Content-Type'), 'font/woff2');
+  assert.match(String(response.headers.get('Content-Security-Policy')), /font-src 'self'(;|$)/);
   handle.shutdown();
 });
 

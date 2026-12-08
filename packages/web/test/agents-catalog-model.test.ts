@@ -7,12 +7,17 @@ import type {
 } from '@gian/shared';
 import {
   agentProxyDisplay,
+  agentSignInState,
   canCreateAgent,
   catalogBadges,
   compatibilityMessage,
   draftNameError,
+  integrationFacts,
+  integrationMainAction,
+  integrationVersionText,
   isCatalogItemDisabled,
 } from '../src/agents/catalog-model.js';
+import { EN } from '../src/i18n/en.js';
 
 let seq = 0;
 
@@ -98,11 +103,11 @@ describe('catalogBadges', () => {
     expect(catalogBadges(item())).toEqual(['not-installed']);
   });
 
-  it('puts update-available first for an installed item with an update', () => {
+  it('calls an installed item with a newer release "update available", not "required"', () => {
     expect(catalogBadges(item({
       installation: { state: 'installed', installedVersion: '1.0.0', latestVersion: '1.1.0', updateAvailable: true },
       availableActions: ['update_proxy'],
-    }))).toEqual(['update-required']);
+    }))).toEqual(['update-available']);
   });
 
   it('treats an installed Proxy without its Runtime as not installed', () => {
@@ -218,5 +223,113 @@ describe('draftNameError', () => {
     expect(draftNameError('   ', agents)).toBe('empty');
     expect(draftNameError('writer', agents)).toBe('taken');
     expect(draftNameError('Writer 2', agents)).toBeNull();
+  });
+});
+
+const t = (key: string) => EN[key] ?? key;
+
+describe('integrationVersionText', () => {
+  const now = new Date('2026-12-08T12:00:00Z');
+  it('reads as the CLI version and the day its Proxy was published', () => {
+    expect(integrationVersionText(t, 'Kimi Code', '2.8.1', '2026-12-07T12:00:00Z', now))
+      .toBe('Kimi Code 2.8.1 · updated Dec 7');
+    expect(integrationVersionText(t, 'Kimi Code', '2.8.1', '2025-12-07T12:00:00Z', now))
+      .toBe('Kimi Code 2.8.1 · updated Dec 7, 2025');
+  });
+
+  it('shows what it knows and nothing when it knows nothing', () => {
+    expect(integrationVersionText(t, 'Grok', '1.0.46', null, now)).toBe('Grok 1.0.46');
+    expect(integrationVersionText(t, 'Grok', null, '2026-12-07T12:00:00Z', now)).toBe('Updated Dec 7');
+    expect(integrationVersionText(t, 'Grok', null, 'not a date', now)).toBeNull();
+    expect(integrationVersionText(t, 'Grok', undefined, undefined, now)).toBeNull();
+  });
+});
+
+describe('integrationFacts', () => {
+  const installed = item({
+    pluginId: 'kimi',
+    installation: { state: 'installed', installedVersion: '0.5.3', latestVersion: '0.5.4', source: 'gian-official' },
+    runtime: { state: 'ready', displayName: 'Kimi CLI', version: '9.9.9', path: '/catalog/kimi' },
+  });
+
+  it('reads the active managed generation for an official install', () => {
+    const runtime = { pluginId: 'kimi', staged: [], active: {
+      proxy: { pluginVersion: '0.5.3' }, runtime: { entryPath: '/rt/kimi', version: '2.8.1' },
+    } } as never;
+    expect(integrationFacts(installed, runtime, undefined, 'gian-official')).toEqual({
+      cliPath: '/rt/kimi', cliVersion: '2.8.1', proxyVersion: '0.5.3', developmentSource: false,
+    });
+    // Without an active generation the CLI is unknown, the Proxy version is the install.
+    expect(integrationFacts(installed, null, undefined, 'gian-official')).toEqual({
+      cliPath: null, cliVersion: null, proxyVersion: '0.5.3', developmentSource: false,
+    });
+  });
+
+  it('reads a source-first development install from the projection', () => {
+    const dev = { ...installed, installation: { ...installed.installation, source: 'giandev', installedVersion: '0.5.4-Dev' } };
+    expect(integrationFacts(dev, null, undefined, 'giandev')).toEqual({
+      cliPath: '/catalog/kimi', cliVersion: '9.9.9', proxyVersion: '0.5.4-Dev', developmentSource: true,
+    });
+  });
+});
+
+describe('agentSignInState', () => {
+  const kimi = agent({ id: 'a-1', pluginId: 'kimi' });
+  const account = (status: string, eligibility = 'eligible') => ({ asOf: 0, accounts: [{
+    accountKey: 'k', agentIds: ['a-1'], pluginId: 'kimi', label: 'Kimi', status, eligibility,
+    fetchedAt: null, freshness: 'none', error: null, windows: [], balances: [],
+  }] }) as never;
+
+  it('maps the Host account snapshot onto a sign-in state', () => {
+    expect(agentSignInState(kimi, account('auth_required', 'auth_required'))).toBe('needs-sign-in');
+    expect(agentSignInState(kimi, account('ready'))).toBe('signed-in');
+    expect(agentSignInState(kimi, account('stale'))).toBe('signed-in');
+    expect(agentSignInState(kimi, account('loading'))).toBe('checking');
+    expect(agentSignInState(kimi, account('unverified', 'unverified'))).toBe('checking');
+    expect(agentSignInState(kimi, account('unverified', 'unsupported'))).toBe('unknown');
+    expect(agentSignInState(kimi, account('error'))).toBe('unknown');
+  });
+
+  it('claims nothing for an Agent the snapshot does not cover', () => {
+    expect(agentSignInState(kimi, null)).toBe('unknown');
+    expect(agentSignInState(agent({ id: 'a-2', pluginId: 'kimi' }), account('ready'))).toBe('unknown');
+  });
+});
+
+describe('integrationMainAction', () => {
+  const ready = { state: 'ready' as const, displayName: 'CLI' };
+
+  it('installs what is missing, repairs what is untrusted', () => {
+    expect(integrationMainAction(item({ availableActions: ['install_proxy'] })))
+      .toEqual({ kind: 'install', action: 'install_proxy' });
+    expect(integrationMainAction(item({ runtime: { state: 'setup_required', displayName: 'CLI' }, availableActions: ['install_runtime'] })))
+      .toEqual({ kind: 'install', action: 'install_runtime' });
+    expect(integrationMainAction(item({ availableActions: [] }))).toBeNull();
+    expect(integrationMainAction(item({
+      installation: { state: 'invalid', installedVersion: '1.0.0' }, runtime: ready, availableActions: ['install_proxy'],
+    }))).toEqual({ kind: 'repair', action: 'install_proxy' });
+  });
+
+  it('updates through the certified combination or the Proxy, whichever the Host offers', () => {
+    const installed = { state: 'installed' as const, installedVersion: '1.0.0', latestVersion: '1.1.0', updateAvailable: true };
+    expect(integrationMainAction(item({ installation: installed, runtime: ready, availableActions: ['install_runtime', 'create_agent'] })))
+      .toEqual({ kind: 'update', action: 'install_runtime' });
+    expect(integrationMainAction(item({ installation: installed, runtime: ready, availableActions: ['update_proxy', 'rollback_proxy'] })))
+      .toEqual({ kind: 'update', action: 'update_proxy' });
+    // A Proxy update the Host offers stays reachable while the CLI is missing.
+    expect(integrationMainAction(item({
+      installation: installed, runtime: { state: 'setup_required', displayName: 'CLI' }, availableActions: ['update_proxy'],
+    }))).toEqual({ kind: 'update', action: 'update_proxy' });
+  });
+
+  it('offers sign-in only when nothing needs installing or updating', () => {
+    const current = item({
+      installation: { state: 'installed', installedVersion: '1.0.0', latestVersion: '1.0.0' },
+      runtime: ready, availableActions: ['create_agent', 'rollback_proxy'],
+    });
+    expect(integrationMainAction(current)).toBeNull();
+    expect(integrationMainAction(current, 'a-1')).toEqual({ kind: 'sign-in', agentId: 'a-1' });
+    expect(integrationMainAction(item({ availableActions: ['install_proxy'] }), 'a-1'))
+      .toEqual({ kind: 'install', action: 'install_proxy' });
   });
 });

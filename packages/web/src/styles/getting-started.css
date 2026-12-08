@@ -1,5 +1,16 @@
 /* Getting-started guide on the main page (replaces the first-run wizard). */
-.main.tasks-detail-empty.has-guide {
+/* The empty main page that holds it (moved from the retired tasks-v3.css,
+   2026-12-07). */
+.main.guide-main {
+  align-items: center;
+  justify-content: center;
+}
+.main.guide-main p {
+  margin: 0;
+  font: var(--fz-13)/1.5 var(--font-sans);
+  color: var(--text-3);
+}
+.main.guide-main.has-guide {
   align-items: stretch;
   justify-content: flex-start;
   overflow-y: auto;
@@ -205,7 +216,7 @@
 .github-mark { width: 14px; height: 14px; }
 .github-connect-error { margin: 0; color: var(--danger); }
 
-.tasks-detail-empty .gs-show {
+.guide-main .gs-show {
   margin-top: 8px;
 }
 

@@ -1,5 +1,61 @@
 # Gian Proxies Changelog
 
+## Antigravity Proxy 0.1.7 - 2026-12-08
+
+- Antigravity can reopen a conversation after Gian closes its previous session. Starting the next session no longer reports a conflict.
+
+- Three Agent options for agy's own permissions, shown with the Agent's options and when a chat starts: Terminal sandbox (On, Off; `enableTerminalSandbox`), Tool permission (Ask, Run sandboxed without asking, Never ask; `toolPermission` `request-review`, `proceed-in-sandbox`, `always-proceed`) and Files outside the project (Ask, Allow; `allowNonWorkspaceAccess`). Each defaults to "Use my agy settings", which passes nothing. agy's `strict` is not offered: it mostly adds cards for reads in the project, and it can still be set in agy.
+- `agy acp` 1.5.24 reads these once per process and ignores `--settings`. A chat with explicit values runs in its own `agy acp --cli_dir_name <dir>`, whose directory in the Proxy's data folder holds the user's settings with those keys replaced; agy keeps conversations in `~/.gemini/antigravity-cli` whatever that flag says, so history, resume and forks work across processes. The user's agy settings file is only read. The Proxy fails the chat when agy did not take that directory, instead of running it on other settings.
+- Bots and their Workers (sessions with `hostServices`) run in an agy started with `--dangerously-skip-permissions`, so they never raise approval cards, whatever the three options say.
+- One agy process per launch profile: the user's own settings, bots, and each combination of explicit values. A chat keeps its process; changing options affects new chats only and restarts nothing. Forks and Side Chats run in their parent's process. A process stops when its last chat closes, and when one exits only its chats get an error.
+- agy counts its working directory as part of the workspace, and the Host starts the Proxy in `/`, so agy never asked before reading files outside a chat's folder. agy now runs in an empty folder in the Proxy's data folder. Behavior change: with agy's default settings, reading outside the chat's folder now asks.
+- Checked against real agy 1.5.24 in a throwaway HOME with a scripted model gateway, driven like the Host and checked by the Host's protocol validator (40 checks): Never ask runs a command outside the sandbox with no approval request, Ask raises one, Files outside the project Allow reads with no request where the default asks, and a bot's chat and Side Chat raise none while the user's chats use the user's settings.
+- Runtime unchanged: agy 1.5.24.
+
+Exact-artifact hosted qualification and publication remain required.
+
+## Gian tools batch - 2026-12-06
+
+Bots and their Workers need the Gian tools, which the Host attaches to a conversation as its own Streamable HTTP MCP server (`hostServices`) only when the Proxy declares `integration.mcp.streamableHttp`. Until now bots worked only on Claude and Codex. This batch gives them the Gian tools on Kimi, DeepSeek Harness, Grok, ZCode and Antigravity. No managed Runtime changes.
+
+### Kimi Proxy 0.5.4 candidate
+
+- Conversations with Gian tools run on a per-session `kimi acp` lane: only Kimi's ACP server takes per-session MCP servers (`session/new`, `session/load`, `session/resume`). Each native session is opened with only its own descriptor; the credential stays in memory.
+- The conversation is handed to the Host only after Kimi reports every Gian tool server connected with tools; otherwise the native session is closed (and deleted when new) and `session.create` fails. The descriptor is passed again on re-attach, Proxy restart and ACP child crash.
+- That lane has no rename, fork, Side Chat, history replay or skill input; a steered message is sent as the next prompt of the same turn when Kimi's current reply ends.
+- Conversations without Gian tools stay on `kimi web`, unchanged. A Kimi build whose ACP server lacks HTTP MCP or resumable sessions fails closed with `CAPABILITY_NOT_SUPPORTED`.
+- Runtime unchanged: Kimi Code 2.8.1.
+
+### DeepSeek Harness Proxy 0.4.2 candidate (Bridge 0.1.13)
+
+- The Bridge loads `@deepseek-ai/dsh-mcp-client` from the running DSH install (exact version, qualified DSH releases only) and mounts one client per descriptor on that session's own DSH Agent, the way DSH's own ACP bridge does. New, resumed and forked sessions get only their own descriptor; other sessions in the shared DSH Host never see its tools or headers.
+- A server that cannot connect or list tools within 15 seconds fails the request with `RUNTIME_UNAVAILABLE` and the Agent is rolled back. Without the client, descriptors are refused with `CAPABILITY_NOT_SUPPORTED`, never dropped.
+- A conversation the Host closed (unload, recovery, a new host-service lease) and attaches again in the same Proxy now starts a fresh attachment; before, the closed one answered the new create with a stale snapshot or `CONFLICT`.
+- Runtime unchanged: DeepSeek Harness 0.2.2-rc.5. The hosted DSH smoke now compares against the published 0.2.2-rc.5 combination (DSH 0.4.1).
+
+### Grok Proxy 0.4.2 candidate
+
+- Grok 1.0.98 lists a client HTTP server as `stdio` with an empty command, and lists configured or imported MCP servers as executable, so every bot session was refused. Before each session the Proxy now reads `x.ai/mcp/list` and sends every name the Host did not admit as a same-name client server that can never connect, which replaces that server for the session. The session check accepts the admitted names as Grok lists them and waits up to about 12 seconds for the list.
+- Behavior change: this applies to plain sessions too (`grok agent stdio` ignores the top-level `--deny` and `--disallowed-tools` flags), so Gian sessions no longer reach MCP servers from the user's Grok config.
+- Runtime unchanged: Grok CLI 1.0.98.
+
+### ZCode Proxy 0.5.1 candidate
+
+- Declare `integration.mcp.streamableHttp`. Host services become session-scoped HTTP `mcpServers` with their headers on `session/create` and `session/resume`.
+- A re-attach with a new credential stops an idle loaded runtime and resumes it so the new headers apply; a busy one is refused. A restored session resumes with the new host services, and forks take their own.
+- Fork and create command ids are unique, so a second fork at the same point, or a retried create, is not answered with the first one's session. A missing native session reports `NATIVE_SESSION_NOT_FOUND`, so the Host starts a fresh one.
+- Behavior change: a session with Gian tools does not load ZCode config-file MCP servers (plugin and built-in servers stay).
+- Runtime unchanged: ZCode CLI 0.17.1 (App-source v3.18.2). The deferred v4.0.0 upgrade is not part of 0.5.1.
+
+### Antigravity Proxy 0.1.5 candidate
+
+- agy has no native HTTP MCP, so the Proxy reaches it through its session-scoped ACP stdio relay, on qualified builds only. The qualification is now a list of exact builds (`src/runtime/qualified-agy.json`) and includes agy 1.5.24, checked with real sessions (`real-smoke.mjs gianTools`). The Runtime recipe test fails while the pinned agy is missing from the list.
+- agy asks before every MCP tool call in every mode. The Proxy answers allow once itself only for a bot's or Worker's own Gian tool call in the session the Host admitted the tools to; Side Chats, forks and every other request still ask.
+- A session with Gian tools cannot be forked, because agy shares its live MCP connections with forks; Side Chats keep the parent's tools.
+- Runtime unchanged: agy 1.5.24.
+
+Exact-artifact hosted qualification and publication remain required.
+
 ## Antigravity Proxy 0.1.4 candidate - 2026-12-05
 
 Checked against real agy 1.5.24 with a signed-in account, driven over gian.proxy/2.3 like the Host (30 checks: attachments, approval and diff, steering, fork, Side Chat including resume after a restart, close and reopen with history, quota).

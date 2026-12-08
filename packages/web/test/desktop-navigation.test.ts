@@ -145,44 +145,22 @@ describe('desktop navigation handshake', () => {
 });
 
 describe('resolveSessionNavigation (in-place jump)', () => {
-  it('selects in place inside the Repos (sessions) view', () => {
+  it('selects in place inside Messages (sessions), a Task-bound chat too', () => {
     expect(resolveSessionNavigation(
       { sessionId: 's1' },
-      { mode: 'sessions', session: { task_id: 'task-9' } },
+      { mode: 'sessions', session: {} },
     )).toEqual({ kind: 'select-in-sessions', sessionId: 's1' });
   });
 
-  it('opens a task-bound session as the active Subtask inside the Tasks view', () => {
-    expect(resolveSessionNavigation(
-      { sessionId: 's1' },
-      { mode: 'tasks', session: { task_id: 'task-9' } },
-    )).toEqual({ kind: 'select-subtask-in-tasks', taskId: 'task-9', sessionId: 's1' });
-  });
-
-  it('opens a standalone session in the Tasks view without clearing the view', () => {
-    expect(resolveSessionNavigation(
-      { sessionId: 's1' },
-      { mode: 'tasks', session: { task_id: null } },
-    )).toEqual({ kind: 'select-standalone-in-tasks', sessionId: 's1' });
-    expect(resolveSessionNavigation(
-      { sessionId: 's1' },
-      { mode: 'tasks', session: { task_id: '' } },
-    )).toEqual({ kind: 'select-standalone-in-tasks', sessionId: 's1' });
-  });
-
   it('reports a missing or archived session as unavailable in every surface', () => {
-    for (const mode of ['sessions', 'tasks', 'agents', 'timer', 'custom', 'spaces'] as const) {
+    for (const mode of ['sessions', 'agents', 'timer', 'custom', 'spaces'] as const) {
       expect(resolveSessionNavigation(
         { sessionId: 's1' },
-        { mode, explicitListMode: 'tasks', session: null },
+        { mode, explicitListMode: 'sessions', session: null },
       )).toEqual({ kind: 'unavailable', sessionId: 's1', reason: 'missing' });
       expect(resolveSessionNavigation(
         { sessionId: 's1' },
-        { mode, session: { task_id: null, archived: 1 } },
-      )).toEqual({ kind: 'unavailable', sessionId: 's1', reason: 'archived' });
-      expect(resolveSessionNavigation(
-        { sessionId: 's1' },
-        { mode, session: { task_id: 'task-9', archived: 1 } },
+        { mode, session: { archived: 1 } },
       )).toEqual({ kind: 'unavailable', sessionId: 's1', reason: 'archived' });
     }
   });
@@ -192,81 +170,36 @@ describe('resolveSessionNavigation (in-place jump)', () => {
     // select like active sessions; the transcript renders read-only.
     expect(resolveSessionNavigation(
       { sessionId: 's1' },
-      { mode: 'sessions', session: { task_id: null, archived: 1 }, allowArchivedReadOnly: true },
+      { mode: 'sessions', session: { archived: 1 }, allowArchivedReadOnly: true },
     )).toEqual({ kind: 'select-in-sessions', sessionId: 's1' });
-    expect(resolveSessionNavigation(
-      { sessionId: 's1' },
-      { mode: 'tasks', session: { task_id: 'task-9', archived: 1 }, allowArchivedReadOnly: true },
-    )).toEqual({ kind: 'select-subtask-in-tasks', taskId: 'task-9', sessionId: 's1' });
     // Without the opt-in, archived stays unavailable (existing behavior).
     expect(resolveSessionNavigation(
       { sessionId: 's1' },
-      { mode: 'sessions', session: { task_id: null, archived: 1 }, allowArchivedReadOnly: false },
+      { mode: 'sessions', session: { archived: 1 }, allowArchivedReadOnly: false },
     )).toEqual({ kind: 'unavailable', sessionId: 's1', reason: 'archived' });
   });
 
-  it('falls back to Repos from non-conversation pages only when no list was chosen', () => {
+  it('falls back to Messages from non-conversation pages only when the list was never chosen', () => {
     for (const mode of ['spaces', 'agents', 'timer', 'custom'] as const) {
       expect(resolveSessionNavigation(
         { sessionId: 's1' },
-        { mode, session: { task_id: 'task-9' } },
+        { mode, session: {} },
       )).toEqual({ kind: 'fallback-sessions', sessionId: 's1' });
       expect(resolveSessionNavigation(
         { sessionId: 's1' },
-        { mode, explicitListMode: null, session: { task_id: null } },
+        { mode, explicitListMode: null, session: { archived: 0 } },
       )).toEqual({ kind: 'fallback-sessions', sessionId: 's1' });
     }
   });
 
-  it('uses the explicit Repos or Tasks choice from non-conversation pages', () => {
+  it('uses the explicit list choice, or a clicked list, from non-conversation pages', () => {
     expect(resolveSessionNavigation(
       { sessionId: 's1' },
-      { mode: 'agents', explicitListMode: 'tasks', session: { task_id: 'task-9' } },
-    )).toEqual({ kind: 'select-subtask-in-tasks', taskId: 'task-9', sessionId: 's1' });
-    expect(resolveSessionNavigation(
-      { sessionId: 's1' },
-      { mode: 'timer', explicitListMode: 'tasks', session: { task_id: null, archived: 0 } },
-    )).toEqual({ kind: 'select-standalone-in-tasks', sessionId: 's1' });
-    expect(resolveSessionNavigation(
-      { sessionId: 's1' },
-      { mode: 'custom', explicitListMode: 'sessions', session: { task_id: 'task-9' } },
+      { mode: 'custom', explicitListMode: 'sessions', session: {} },
     )).toEqual({ kind: 'select-in-sessions', sessionId: 's1' });
-  });
-
-  it('keeps the current Tasks or Repos view ahead of an older explicit choice', () => {
     expect(resolveSessionNavigation(
       { sessionId: 's1' },
-      { mode: 'tasks', explicitListMode: 'sessions', session: { task_id: 'task-9' } },
-    )).toEqual({ kind: 'select-subtask-in-tasks', taskId: 'task-9', sessionId: 's1' });
-    expect(resolveSessionNavigation(
-      { sessionId: 's1' },
-      { mode: 'tasks', explicitListMode: 'sessions', session: { task_id: null } },
-    )).toEqual({ kind: 'select-standalone-in-tasks', sessionId: 's1' });
-    expect(resolveSessionNavigation(
-      { sessionId: 's1' },
-      { mode: 'sessions', explicitListMode: 'tasks', session: { task_id: 'task-9' } },
-    )).toEqual({ kind: 'select-in-sessions', sessionId: 's1' });
-  });
-
-  it('lets a clicked list choose the surface from a non-conversation page', () => {
-    expect(resolveSessionNavigation(
-      { sessionId: 's1' },
-      {
-        mode: 'agents',
-        explicitListMode: null,
-        requestedListMode: 'tasks',
-        session: { task_id: 'task-9' },
-      },
-    )).toEqual({ kind: 'select-subtask-in-tasks', taskId: 'task-9', sessionId: 's1' });
-    expect(resolveSessionNavigation(
-      { sessionId: 's1' },
-      {
-        mode: 'timer',
-        explicitListMode: 'tasks',
-        requestedListMode: 'sessions',
-        session: { task_id: 'task-9' },
-      },
+      { mode: 'agents', explicitListMode: null, requestedListMode: 'sessions', session: {} },
     )).toEqual({ kind: 'select-in-sessions', sessionId: 's1' });
   });
 });
-

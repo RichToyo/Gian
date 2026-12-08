@@ -291,40 +291,29 @@ describe('native notification visibility context', () => {
       mode: 'sessions',
       viewState: 'main',
       activeSessionId: 'sess-1',
-      activeSubtaskId: null,
     })).toBe('sess-1');
     expect(visibleSessionForNativeNotification({
       mode: 'sessions',
       viewState: 'both',
       activeSessionId: 'sess-1',
-      activeSubtaskId: null,
     })).toBe('sess-1');
     expect(visibleSessionForNativeNotification({
       mode: 'sessions',
       viewState: 'workbench',
       activeSessionId: 'sess-1',
-      activeSubtaskId: null,
     })).toBeNull();
   });
 
-  it('reports only the active Tasks subtask, never Spaces', () => {
-    expect(visibleSessionForNativeNotification({
-      mode: 'tasks',
-      viewState: 'main',
-      activeSessionId: 'sub-1',
-      activeSubtaskId: 'sub-1',
-    })).toBe('sub-1');
-    expect(visibleSessionForNativeNotification({
-      mode: 'tasks',
-      viewState: 'main',
-      activeSessionId: 'sub-1',
-      activeSubtaskId: 'sub-2',
-    })).toBeNull();
+  it('reports the open chat in Messages only, never Spaces', () => {
     expect(visibleSessionForNativeNotification({
       mode: 'spaces',
       viewState: 'main',
       activeSessionId: 'sess-1',
-      activeSubtaskId: null,
+    })).toBeNull();
+    expect(visibleSessionForNativeNotification({
+      mode: 'timer',
+      viewState: 'main',
+      activeSessionId: 'sess-1',
     })).toBeNull();
   });
 });

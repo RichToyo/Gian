@@ -125,7 +125,6 @@
 .ellip { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .catalog-item .grow { flex: 1; min-width: 0; }
 .agents-view .page-body .s2-subhead { padding: 10px 4px 4px; }
-.agents-view .page-body .agents-assistants-head,
 .agents-view .page-body .agents-integrations-head {
   display: flex;
   align-items: center;
@@ -227,26 +226,6 @@ button.catalog-item .grow { flex: 1; min-width: 0; display: flex; flex-direction
 .act-row .delta { min-width: 0; color: var(--text-2); font-size: var(--fz-12); }
 .act-row .delta.muted { color: var(--text-3); }
 
-.proxy-basic {
-  margin-top: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  min-width: 0;
-}
-.proxy-basic-summary {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-  color: var(--text-2);
-  font-size: var(--fz-12);
-}
-.proxy-basic-summary > .mono { color: var(--text); }
-.proxy-basic-sep { color: var(--text-3); }
-.proxy-basic-path { display: flex; align-items: center; gap: 6px; min-width: 0; }
-.proxy-basic-path .cli-path-val { flex: 1; color: var(--text-3); }
 .p2-body .notice { margin-bottom: 10px; }
 .p2-foot { gap: 10px; }
 .p2-foot .delta { min-width: 0; color: var(--text-2); font-size: var(--fz-12); }
@@ -292,42 +271,76 @@ button.catalog-item .grow { flex: 1; min-width: 0; display: flex; flex-direction
 }
 .integration-terminal-reopen { padding-top: 12px; }
 
-.proxy-document { scroll-behavior: smooth; }
-.ag-anchors {
-  /* Column-flex child of the scrollable .p2-body: without flex:none the bar
-   * absorbs all negative free space (its overflow-x makes min-height auto = 0)
-   * and collapses to its padding. */
-  flex: none;
-  position: sticky;
-  top: -12px;
-  z-index: 2;
-  margin: -12px 0 0;
-  padding: 8px 0 0;
+/* An Integration (owner 2026-12-06): status, version, sign-in and the one
+   main action up front; What's new, Guide and Details collapsed below. */
+.integration-summary {
   display: flex;
-  gap: 2px;
-  overflow-x: auto;
-  border-bottom: 1px solid var(--hairline-2);
-  background: var(--surface);
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 10px 16px;
+  padding-bottom: 12px;
 }
-.ag-tab {
-  flex: none;
-  padding: 7px 10px 9px;
-  margin-bottom: -1px;
-  border: 0;
-  border-bottom: 2px solid transparent;
-  background: transparent;
+.integration-facts {
+  flex: 1;
+  min-width: 260px;
+  margin: 0;
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 7px 16px;
+  font-size: var(--fz-12);
+  line-height: 1.5;
+}
+.integration-facts dt { color: var(--text-3); }
+.integration-facts dd { margin: 0; min-width: 0; color: var(--text); }
+.integration-status { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.integration-muted { color: var(--text-3); }
+.integration-sign-ins { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 4px; }
+.integration-sign-ins li { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; }
+.integration-agent-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.integration-main-action { flex: none; display: flex; align-items: center; }
+.integration-progress {
+  flex-basis: 100%;
+  margin: 0;
   color: var(--text-2);
-  font: 500 var(--fz-12)/1.2 var(--font-sans);
-  white-space: nowrap;
+  font: 500 var(--fz-11)/1.5 var(--font-mono);
+  overflow-wrap: anywhere;
+}
+.integration-progress[data-status="failed"],
+.integration-progress[data-status="unknown"] { color: var(--danger, var(--text)); }
+.integration-section { border-top: 1px solid var(--hairline-2); }
+.integration-section.nested { margin-top: 12px; border-top: 0; }
+.integration-section-toggle {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 9px 0;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  font: 600 var(--fz-12)/1.3 var(--font-sans);
+  text-align: left;
   cursor: pointer;
 }
-.ag-tab:hover,
-.ag-tab.active { color: var(--text); }
-.ag-tab.active { border-bottom-color: var(--accent); }
-.proxy-doc-section { scroll-margin-top: 48px; }
-.proxy-doc-section + .proxy-doc-section {
-  padding-top: 16px;
-  border-top: 1px solid var(--hairline-2);
+.integration-section.nested > .integration-section-toggle { padding: 4px 0; font-weight: 500; color: var(--text-2); }
+.integration-section-chevron { flex: none; color: var(--text-3); transition: transform 120ms ease; }
+.integration-section.open > .integration-section-toggle .integration-section-chevron { transform: rotate(90deg); }
+.integration-section-toggle:hover .integration-section-chevron { color: var(--text); }
+.integration-section-hint { color: var(--text-3); font-weight: 400; }
+.integration-section-body { padding: 0 0 14px 20px; }
+.integration-section.nested > .integration-section-body { padding-left: 20px; }
+.integration-detail-grid { margin: 0; }
+.integration-path { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.integration-path .cli-path-val { flex: 1; color: var(--text-2); }
+.integration-secondary-actions { margin-top: 12px; display: flex; flex-wrap: wrap; gap: 8px; }
+.whats-new { display: flex; flex-direction: column; gap: 14px; }
+.whats-new-cli { margin: 0 0 6px; font: 600 var(--fz-12)/1.3 var(--font-sans); color: var(--text); }
+.whats-new-note + .whats-new-note { margin-top: 10px; }
+.whats-new-day { color: var(--text-3); font-size: var(--fz-11); margin-bottom: 2px; }
+.whats-new .catalog-doc h3 {
+  margin: 4px 0 2px;
+  font: 600 var(--fz-11)/1.3 var(--font-sans);
+  color: var(--text-2);
 }
 .proxy-doc-part + .proxy-doc-part { margin-top: 14px; }
 .catalog-doc { font-size: var(--fz-12); }
@@ -381,5 +394,3 @@ button.catalog-item .grow { flex: 1; min-width: 0; display: flex; flex-direction
 }
 .agent-login-tty .gian-terminal { width: 100%; height: 100%; }
 
-.agents-view .page-body .agents-assistants-head { justify-content: space-between; }
-.agents-view .page-body .agents-assistants-actions { display: inline-flex; gap: 6px; }

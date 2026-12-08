@@ -12,7 +12,6 @@ vi.mock('../src/api.js', async importOriginal => {
   return {
     ...actual,
     loadSessions: vi.fn(async () => []),
-    loadTasks: vi.fn(async () => []),
     loadWorkspaces: vi.fn(async () => []),
   };
 });
@@ -76,12 +75,9 @@ function setup(onAttention?: (message: AttentionMessage) => void) {
       sideChatsRef: { current: [] },
       setItemsBySidechat: vi.fn(),
       setPendingBySidechat: vi.fn(),
-      setTasks: vi.fn(),
       setSystemConfig: vi.fn(),
       setRunner: vi.fn(),
       setActiveSessionId: vi.fn(),
-      setActiveTaskId: vi.fn(),
-      setActiveSubtaskId: vi.fn(),
       setItemsBySession: vi.fn(),
       setPendingBySession,
       setQueueBySession: vi.fn(),

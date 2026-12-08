@@ -3,7 +3,6 @@ import {
   Brain,
   Copy,
   Download,
-  FolderInput,
   GitFork,
   Link,
   Mail,
@@ -35,7 +34,7 @@ export interface ConversationMenuExtras {
   /** "Left" or "right": names the pane things open in. */
   otherSide: 'left' | 'right';
   /** A bot's conversation: Edit instructions, Open memory, Pause bot
-   *  instead of Fork, Move to task and Export. */
+   *  instead of Fork and Export. */
   bot?: {
     paused: boolean;
     onEditInstructions: () => void;
@@ -49,7 +48,7 @@ export interface ConversationMenuExtras {
 /**
  * The conversation menu (0.7.0 mockup): the title's caret in the title bar
  * and the last segment of the top bar's path open the same list — Rename,
- * Fork, side chat, Pin Summary beside, Move to task, Export as Markdown,
+ * Fork, side chat, Pin Summary beside, Export as Markdown,
  * Copy link, Archive (plus Mark as unread and Force recover, kept from the
  * session menu). A bot's: Rename, Edit instructions, Open memory, side
  * chat, Pin Activity beside, Copy link, Pause bot, Archive.
@@ -108,9 +107,6 @@ export function conversationMenuEntries(
       icon: Pin,
       onSelect: extras.onPinSummary,
     });
-  }
-  if (menu?.onAssignTask && !bot) {
-    entries.push({ id: 'move-to-task', label: t('path.menu.assignTask'), icon: FolderInput, onSelect: menu.onAssignTask });
   }
   entries.push({ kind: 'separator', id: 'sep-share' });
   if (extras.onExport && !bot) entries.push({ id: 'export', label: t('convMenu.export'), icon: Download, onSelect: extras.onExport });

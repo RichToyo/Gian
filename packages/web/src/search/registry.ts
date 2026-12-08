@@ -69,6 +69,7 @@ const CONTROL_ENTRIES: readonly SettingSearchEntry[] = [
   { id: 'chat.fontSize', navKey: 'chat', control: 'chat.fontSize', titleKey: 'settings.chat.fontSize', aliases: ['font size'] },
   { id: 'chat.fontFamily', navKey: 'chat', control: 'chat.fontFamily', titleKey: 'settings.chat.fontFamily', aliases: ['font family'] },
   { id: 'chat.minimap', navKey: 'chat', control: 'chat.minimap', titleKey: 'settings.display.minimap.hint', aliases: ['minimap'] },
+  { id: 'chat.bots', navKey: 'chat', control: 'chat.bots', titleKey: 'settings.chat.bots', aliases: ['bots', 'assistants'] },
   { id: 'files.openOn', navKey: 'files', control: 'files.openOn', titleKey: 'settings.tool.files.openOn', aliases: ['open files in'] },
   { id: 'diffs.layout', navKey: 'diffs', control: 'diffs.layout', titleKey: 'settings.tool.diffs.layout', aliases: ['diff layout', 'split diff'] },
 ];
@@ -118,7 +119,6 @@ const COMMAND_AVAILABILITY: Partial<Record<KeymapCommand, (context: SearchPalett
 const COMMAND_ALIASES: Partial<Record<KeymapCommand, string[]>> = {
   'app.settings': ['preferences', 'config'],
   'session.new': ['new conversation'],
-  'task.new': ['new task'],
   'layout.toggleSidebar': ['sidebar'],
   'layout.togglePanel2': ['panel', 'workbench'],
   'layout.togglePanel3': ['inspector'],

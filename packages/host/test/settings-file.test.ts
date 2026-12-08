@@ -14,6 +14,9 @@ import {
   saveConfig,
   savePasswordHash,
 } from '../src/storage/config.js';
+import { makeTestApp } from './fixtures/test-app.js';
+import { PaStore } from '../src/pa/store.js';
+import { isQuietConversation } from '../src/session/conversation-roles.js';
 import { openDatabase } from '../src/storage/db.js';
 
 async function fixture() {
@@ -66,6 +69,24 @@ test('settings.json · external edits override legacy DB values on the next load
     assert.equal(config.layout?.sidebar_width, 336);
     assert.equal(config.keymap?.bindings['tool.terminal'], 'mod+alt+6');
     assert.equal(config.keymap?.bindings['session.archive'], null);
+  } finally {
+    await ctx.cleanup();
+  }
+});
+
+test('legacy keymaps from the DB and settings.json drop task.new and preserve other bindings', async () => {
+  const ctx = await fixture();
+  try {
+    const keymap = {
+      preset: 'default',
+      bindings: { 'task.new': 'mod+shift+n', 'tool.terminal': 'mod+alt+6', 'session.archive': null },
+    };
+    const expected = { 'tool.terminal': 'mod+alt+6', 'session.archive': null };
+    ctx.db.prepare('INSERT OR REPLACE INTO config (key, value) VALUES (?, ?)').run('keymap', JSON.stringify(keymap));
+    assert.deepEqual(loadConfig(ctx.db).keymap?.bindings, expected);
+    await writeFile(ctx.path, JSON.stringify({ schemaVersion: 1, keymap }));
+    ctx.db.prepare("DELETE FROM config WHERE key = 'keymap'").run();
+    assert.deepEqual(loadConfig(ctx.db).keymap?.bindings, expected);
   } finally {
     await ctx.cleanup();
   }
@@ -162,6 +183,26 @@ test('settings.json · invalid external edits retain the last valid configuratio
     assert.equal(loadConfig(ctx.db).theme, 'dark');
     await writeFile(ctx.path, '{ invalid');
     assert.equal(loadConfig(ctx.db).theme, 'dark');
+  } finally {
+    await ctx.cleanup();
+  }
+});
+
+test('settings.json-only edits change Worker attention and bot availability together', async () => {
+  const ctx = await makeTestApp();
+  try {
+    configureUserSettingsFile(ctx.dataDir);
+    const store = new PaStore(ctx.db);
+    const bot = store.createBot({ name: 'Test bot', agentId: 'agent-1' });
+    ctx.db.prepare(`INSERT INTO sessions (id, name, executor, agent_id, native_session_id)
+      VALUES ('worker', 'Worker', 'codex', 'agent-1', 'native-worker')`).run();
+    store.addAssignment({ botId: bot.id, sessionId: 'worker', deliveryId: 'delivery' });
+    for (const enabled of [false, true]) {
+      await writeFile(join(ctx.dataDir, 'settings.json'), JSON.stringify({ assistants_enabled: enabled }));
+      assert.equal(isQuietConversation(ctx.db, 'worker'), enabled);
+      const list = await (await ctx.fetch('/api/pa/bots')).json() as { bots: Array<{ id: string }> };
+      assert.deepEqual(list.bots.map(entry => entry.id), enabled ? [bot.id] : []);
+    }
   } finally {
     await ctx.cleanup();
   }

@@ -40,10 +40,10 @@
 .back-to-bottom.fresh {
   padding: 0 10px 0 12px;
   background: var(--accent);
-  color: #fff;
+  color: var(--on-accent);
   box-shadow: var(--shadow-2);
 }
-.back-to-bottom.fresh:hover { background: var(--accent); filter: brightness(1.05); color: #fff; }
+.back-to-bottom.fresh:hover { background: var(--accent); filter: brightness(1.05); color: var(--on-accent); }
 .back-to-bottom-label { white-space: nowrap; }
 @media (prefers-reduced-motion: reduce) {
   .back-to-bottom { transition: opacity 120ms linear; transform: translate(-50%, 0); }

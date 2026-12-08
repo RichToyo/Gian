@@ -1,6 +1,6 @@
 /**
  * App shell. Wide and mid layouts: the conversation rail (computer switcher,
- * New chat, search, Tasks / Recent) beside one main card whose header names
+ * New chat, search, bots, conversations by repository) beside one main card whose header names
  * what is open. Narrow layouts show one full-screen page at a time: the chat
  * with a list button, or the list, New chat, Settings or a file.
  */

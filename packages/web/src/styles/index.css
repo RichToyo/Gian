@@ -18,8 +18,6 @@
 @import url('./settings-v3.css');
 /* Settings › Remote — enrollment / pairing / devices / audit. */
 @import url('./settings-remote.css');
-/* Tasks mode visuals (PRD-v3) — loaded after V2 so Tasks-specific rules win. */
-@import url('./tasks-v3.css');
 @import url('./getting-started.css');
 /* Workspaces v3 — Inspector list + Workbench detail tab; loaded after V2 so
    the .ws-* list + .ws-detail-tab overrides win. */
@@ -31,7 +29,7 @@
 /* Agents page (WP4): My Agents + Proxy Catalog master/detail. */
 @import url('./agents-page.css');
 @import url('./browser.css');
-/* Timer / Schedules (Issue #51) — after tasks-v3 so timer rules win on the
+/* Timer / Schedules (Issue #51) — after V2 so timer rules win on the
    shared .view/.sidebar/.main-head shells. */
 @import url('./timer.css');
 /* Custom — read-only Customization Inventory page (Issue #50). */

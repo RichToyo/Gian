@@ -5,14 +5,12 @@ import {
   Archive,
   Bookmark,
   BookmarkX,
-  CircleCheck,
   Columns2,
   ExternalLink,
   MailOpen,
   Pencil,
   Pin,
   PinOff,
-  RotateCcw,
 } from 'lucide-react';
 import type { Session } from '@gian/shared';
 import { useT } from '../i18n/index.js';
@@ -91,11 +89,9 @@ export interface ChatRowMenuBase {
   pinned?: boolean;
   onPin?: (pinned: boolean) => void;
   onArchive?: () => void;
-  /** Subtasks: mark done / reopen. */
-  complete?: { done: boolean; disabled?: boolean; onToggle: () => void };
 }
 
-/** The right-click menu of a conversation row (Messages, Tasks). */
+/** The right-click menu of a conversation row (Messages). */
 export function chatRowMenuEntries(
   session: Session,
   base: ChatRowMenuBase,
@@ -121,11 +117,6 @@ export function chatRowMenuEntries(
     entries.push(base.pinned
       ? { id: 'unpin', label: t('coding.session.unpin'), icon: PinOff, onSelect: () => base.onPin!(false) }
       : { id: 'pin', label: t('coding.session.pin'), icon: Pin, onSelect: () => base.onPin!(true) });
-  }
-  if (base.complete) {
-    entries.push(base.complete.done
-      ? { id: 'reopen', label: t('tasks.subtask.reopen'), icon: RotateCcw, disabled: base.complete.disabled, onSelect: base.complete.onToggle }
-      : { id: 'complete', label: t('tasks.subtask.complete'), icon: CircleCheck, disabled: base.complete.disabled, onSelect: base.complete.onToggle });
   }
   if (actions) {
     if (canMarkUnread(session)) {

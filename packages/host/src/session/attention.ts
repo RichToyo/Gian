@@ -195,6 +195,9 @@ export class AttentionDispatcher {
     private broadcaster: WsBroadcaster,
     private gate?: AttentionGate,
     private readSessionName?: (sessionId: string) => unknown,
+    /** Whether a finished or failed turn reaches the owner (conversation
+     *  roles: quiet conversations and a bot's background turns don't). */
+    private reachesOwner?: (event: ChatEvent) => boolean,
   ) {}
 
   claim(event: ChatEvent): AttentionMessage | null {
@@ -205,6 +208,8 @@ export class AttentionDispatcher {
       const oldest = this.recentIds.values().next().value as string | undefined;
       if (oldest !== undefined) this.recentIds.delete(oldest);
     }
+    if ((message.kind === 'turn-completed' || message.kind === 'error')
+      && this.reachesOwner && !this.reachesOwner(event)) return null;
     // Gated-off kinds are still claimed (one persisted event → one claim) so
     // re-enabling a preference never replays a suppressed signal.
     if (this.gate && !this.gate(message.kind)) return null;

@@ -1,13 +1,39 @@
 import { createHash } from 'node:crypto';
 import { createReadStream } from 'node:fs';
+import qualified from './qualified-agy.json' with { type: 'json' };
 import { isAntigravityCliBinary } from './layout.js';
 
-// Qualified macOS arm64 CLI artifact. Neither a similarly named custom
-// launcher nor a self-reported ACP version suffices for these integrations.
-export const QUALIFIED_AGY_SHA256 = 'fcfb9a1f8858539d5614be91dd7466becaeeb7df48ef046c6bfa13594478c905';
-// The 1.5.20 distribution reports 1.5.21 in its ACP handshake. Match the
-// actual peer, not the archive/generation name.
-export const QUALIFIED_AGY_VERSION = '1.5.21';
+/**
+ * An exact `agy` build: the version its archive is published as, the version
+ * its ACP handshake reports (the 1.5.20 archive reports 1.5.21), and the
+ * SHA-256 of the executable. Neither a similarly named custom launcher nor a
+ * self-reported ACP version qualifies a build; the bytes do.
+ */
+export interface QualifiedAgyBuild {
+  archiveVersion: string;
+  acpVersion: string;
+  platform: 'darwin-arm64';
+  sha256: string;
+}
+
+/**
+ * Builds whose handling of the per-session stdio Gian tool relay was proven
+ * with a real handshake (`scripts/real-smoke.mjs <spawn.js> <agy> gianTools`):
+ * agy starts the relay for the session that names it and only that session,
+ * calls reach the admitted Host endpoint with its bearer, and resume, load,
+ * fork and Side Chat neither lose admitted tools nor inherit unadmitted ones.
+ * A new pinned agy is added here only after that run passes; the
+ * Runtime recipe's test fails while the pinned build is missing.
+ */
+export const RELAY_QUALIFIED_AGY_BUILDS: readonly QualifiedAgyBuild[] = Object.freeze(
+  qualified.relay.map((build) => Object.freeze({ ...build, platform: 'darwin-arm64' as const })),
+);
+
+/** The build audited for the transient no-overage launch below. */
+export const SUBSCRIPTION_ONLY_AGY_BUILD: QualifiedAgyBuild = Object.freeze({
+  ...qualified.subscriptionOnly, platform: 'darwin-arm64' as const,
+});
+
 export const AGY_SUBSCRIPTION_ONLY_ARGS = Object.freeze([
   '--settings',
   '{"useG1Credits":false,"allowNonWorkspaceAccess":false}',
@@ -16,14 +42,30 @@ export const AGY_SUBSCRIPTION_ONLY_ARGS = Object.freeze([
   '--include-default-customizations=false',
 ]);
 
-export async function isQualifiedAgyBinary(path: string | undefined): Promise<boolean> {
-  if (process.platform !== 'darwin' || process.arch !== 'arm64' || !path || !isAntigravityCliBinary(path))
-    return false;
+/** SHA-256 of an `agy` executable on macOS arm64, or null when it is not one. */
+export async function agyBinaryDigest(path: string | undefined): Promise<string | null> {
+  if (process.platform !== 'darwin' || process.arch !== 'arm64' || !path || !isAntigravityCliBinary(path)) return null;
   try {
     const hash = createHash('sha256');
     for await (const bytes of createReadStream(path)) hash.update(bytes);
-    return hash.digest('hex') === QUALIFIED_AGY_SHA256;
+    return hash.digest('hex');
   } catch {
-    return false;
+    return null;
   }
+}
+
+/** The qualified build that `path` is and whose ACP version the running server reported, if any. */
+export async function qualifiedAgyBuild(
+  path: string | undefined,
+  acpVersion: string | undefined,
+  builds: readonly QualifiedAgyBuild[] = RELAY_QUALIFIED_AGY_BUILDS,
+): Promise<QualifiedAgyBuild | null> {
+  const candidates = builds.filter((build) => build.acpVersion === acpVersion);
+  if (!candidates.length) return null;
+  const digest = await agyBinaryDigest(path);
+  return candidates.find((build) => build.sha256 === digest) ?? null;
+}
+
+export async function isSubscriptionOnlyAgyBinary(path: string | undefined): Promise<boolean> {
+  return (await agyBinaryDigest(path)) === SUBSCRIPTION_ONLY_AGY_BUILD.sha256;
 }

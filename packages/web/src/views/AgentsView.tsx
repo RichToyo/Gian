@@ -3,6 +3,7 @@ import { Plus, RefreshCw } from 'lucide-react';
 import type {
   ManagedRuntimeInstallProgress,
   ManagedRuntimeStatus,
+  OfficialQuotaSnapshot,
   ProxyCatalogEntry,
   ProxyCatalogItem,
   ProxyCatalogList,
@@ -14,6 +15,7 @@ import {
   INTEGRATION_UNINSTALL_BLOCKED_PREFIX,
   loadAgents,
   loadManagedRuntimeStatus,
+  loadOfficialQuota,
   loadProxyCatalog,
 } from '../api.js';
 import { confirm } from '../feedback.js';
@@ -31,7 +33,7 @@ import { localizeCatalogItem } from '../agents/catalog-model.js';
 import { AgentLogo } from '../components/AgentLogo.js';
 import { useResizableWidth, type RailLayoutController } from '../components/RailLayout.js';
 import { SectionListHead, SectionPage } from './SectionPage.js';
-import { agentProxyDisplay, catalogInstallationStatus } from '../agents/catalog-model.js';
+import { agentProxyDisplay, agentSignInState, catalogInstallationStatus } from '../agents/catalog-model.js';
 import { CatalogBadgeList } from '../agents/badges.js';
 import { AgentDetailPanel } from '../agents/AgentDetailPanel.js';
 import { AgentLoginTerminal } from '../agents/AgentLoginTerminal.js';
@@ -42,11 +44,8 @@ import {
   appendIntegrationInstallProgress,
   type IntegrationInstallTerminalState,
 } from '../agents/IntegrationInstallTerminal.js';
-import { ProxyDetailPanel } from '../agents/ProxyDetailPanel.js';
+import { ProxyDetailPanel, type IntegrationAgentSignIn } from '../agents/ProxyDetailPanel.js';
 import { AgentDialog, type AgentDialogFieldErrors, type CreateAgentDialogInput } from './agent-dialog.js';
-import { AssistantsSection } from '../assistants/AssistantsSection.js';
-import { AssistantDetailPanel } from '../assistants/AssistantDetailPanel.js';
-import type { PaBotDetail } from '../assistants/pa-client.js';
 import { AgentsSettingsPage, sameSelection, type AgentsSelection } from './AgentsSettingsPage.js';
 
 type Selection = AgentsSelection;
@@ -59,15 +58,13 @@ export function __resetIntegrationInstallTerminals(): void {
   liveIntegrationTerminals.clear();
 }
 
-export function AgentsView({ ws, terminalPreferences, focusAgent, railLayout, onOpenConversation, onBack, layout = 'section' }: {
+export function AgentsView({ ws, terminalPreferences, focusAgent, railLayout, onBack, layout = 'section' }: {
   ws?: GianWs;
   /** 'settings' (0.7.0): one column inside Settings' Panel 2, rows opening
    *  in place; 'section': the list in Panel 1 and the detail in Panel 2. */
   layout?: 'section' | 'settings';
   /** Agents is a page under Settings (0.7.0): back to the Settings list. */
   onBack?: () => void;
-  /** Opens a chat (an assistant's work). */
-  onOpenConversation?: (sessionId: string) => void;
   terminalPreferences?: TerminalPreferences;
   /** App-owned Panel 1 geometry (shared with Chats); standalone renders keep their own. */
   railLayout?: RailLayoutController;
@@ -87,7 +84,8 @@ export function AgentsView({ ws, terminalPreferences, focusAgent, railLayout, on
   const [catalogLoadError, setCatalogLoadError] = useState('');
   const [error, setError] = useState('');
   const [selection, setSelection] = useState<Selection>(null);
-  const [assistantsReload, setAssistantsReload] = useState(0);
+  /** Each Agent's sign-in as the Host last saw it (a passive snapshot). */
+  const [quota, setQuota] = useState<OfficialQuotaSnapshot | null>(null);
   // Search deep link: select the exact Agent once the list has loaded.
   useEffect(() => {
     if (!focusAgent) return;
@@ -133,7 +131,13 @@ export function AgentsView({ ws, terminalPreferences, focusAgent, railLayout, on
     }
   }
 
+  async function refreshQuota() {
+    const next = await Promise.resolve().then(() => loadOfficialQuota()).catch(() => null);
+    setQuota(next ?? null);
+  }
+
   async function refresh() {
+    void refreshQuota();
     try {
       await Promise.all([refreshAgents(), refreshCatalog()]);
       setError('');
@@ -449,12 +453,22 @@ export function AgentsView({ ws, terminalPreferences, focusAgent, railLayout, on
   const selectedProxy = selection?.kind === 'proxy'
     ? integrationItems.find(item => item.pluginId === selection.pluginId) ?? null
     : null;
-  const selectedAssistant = selection?.kind === 'assistant' ? selection.bot : null;
-  const panelOpen = !!selectedAgent || !!selectedProxy || !!selectedAssistant;
-  const agentById = (agentId: string) => {
-    const agent = agents.find(candidate => candidate.id === agentId);
-    return agent ? { name: agent.name, proxy: agent.proxy ?? null } : undefined;
-  };
+  const panelOpen = !!selectedAgent || !!selectedProxy;
+  const canLogIn = (agent: UserAgentStatus) => Boolean(ws && agent.home?.path
+    && CLI_LOGIN_PLUGIN_IDS.includes(agent.proxy ?? ''));
+  const openLogin = (agent: UserAgentStatus) => setLoginTerminal({
+    agentId: agent.id,
+    termId: `agent-login-${Date.now()}-${Math.random().toString(36).slice(2)}`,
+  });
+  /** The Agents running on one Integration, each with its sign-in. */
+  const integrationSignIns = (item: ProxyCatalogItem): IntegrationAgentSignIn[] => agents
+    .filter(agent => agent.pluginId === item.pluginId)
+    .map(agent => ({
+      agentId: agent.id,
+      name: agent.name,
+      state: agentSignInState(agent, quota),
+      ...(canLogIn(agent) ? { onSignIn: () => openLogin(agent) } : {}),
+    }));
   const source = catalog?.source ?? null;
   const errorNotice = error ? <div className="notice danger" role="alert">{error}</div> : null;
   const catalogNotice = (
@@ -485,6 +499,8 @@ export function AgentsView({ ws, terminalPreferences, focusAgent, railLayout, on
         docGeneration={catalog?.source.sequence ?? null}
         docSourceId={catalog?.source.id ?? null}
         showBack={showBack}
+        inRow={layout === 'settings'}
+        signIns={integrationSignIns(item)}
         installTerminal={integrationTerminals[item.pluginId]}
         onInstallTerminalHide={() => setIntegrationTerminalVisibility(item.pluginId, false)}
         onInstallTerminalShow={() => setIntegrationTerminalVisibility(item.pluginId, true)}
@@ -524,29 +540,11 @@ export function AgentsView({ ws, terminalPreferences, focusAgent, railLayout, on
           ? () => run('agent.recheckRuntime', { agentId: agent.id })
           : undefined}
         onCustomRuntimeFailed={() => { void refreshAgents().catch(() => undefined); }}
-        onLogin={ws && agent.home?.path
-          && CLI_LOGIN_PLUGIN_IDS.includes(agent.proxy ?? '')
-          ? () => setLoginTerminal({
-            agentId: agent.id,
-            termId: `agent-login-${Date.now()}-${Math.random().toString(36).slice(2)}`,
-          })
-          : undefined}
+        onLogin={canLogIn(agent) ? () => openLogin(agent) : undefined}
         onDelete={() => { void removeAgent(agent); }}
         onOpenProxy={integrationItems.some(item => item.pluginId === agent.pluginId)
           ? () => { setSelection({ kind: 'proxy', pluginId: agent.pluginId }); }
           : undefined}
-        onClose={() => setSelection(null)}
-      />
-  );
-  const renderAssistantDetail = (bot: PaBotDetail) => (
-      <AssistantDetailPanel
-        bot={bot}
-        agent={agentById(bot.agentId)}
-        onSaved={bot => {
-          setSelection({ kind: 'assistant', bot });
-          setAssistantsReload(n => n + 1);
-        }}
-        onOpenConversation={onOpenConversation}
         onClose={() => setSelection(null)}
       />
   );
@@ -577,7 +575,11 @@ export function AgentsView({ ws, terminalPreferences, focusAgent, railLayout, on
             homePath={agent.home.path}
             termId={loginTerminal.termId}
             preferences={terminalPreferences}
-            onClose={() => setLoginTerminal(null)}
+            onClose={() => {
+              setLoginTerminal(null);
+              // A finished login shows up in the account snapshot.
+              void refreshQuota();
+            }}
           />
         ) : null;
       })()}
@@ -604,8 +606,8 @@ export function AgentsView({ ws, terminalPreferences, focusAgent, railLayout, on
         integrationItems={integrationItems}
         selection={selection}
         onSelect={next => setSelection(current => sameSelection(current, next) ? null : next)}
-        agentById={agentById}
-        assistantsReload={assistantsReload}
+        runtimeByPlugin={runtimeByPlugin}
+        catalogSourceId={catalog?.source.id ?? null}
         errorNotice={errorNotice}
         catalogNotice={catalogNotice}
         refreshButton={refreshButton}
@@ -613,7 +615,6 @@ export function AgentsView({ ws, terminalPreferences, focusAgent, railLayout, on
         onSetAgentEnabled={(agent, enabled) => { void setAgentEnabled(agent, enabled); }}
         renderAgentDetail={renderAgentDetail}
         renderProxyDetail={item => renderProxyDetail(item)}
-        renderAssistantDetail={renderAssistantDetail}
         dialogs={dialogs}
       />
     );
@@ -653,12 +654,6 @@ export function AgentsView({ ws, terminalPreferences, focusAgent, railLayout, on
               ) : (
                 <>
                   {!panelOpen && errorNotice}
-                  <AssistantsSection
-                    agentById={agentById}
-                    selectedId={selectedAssistant?.id ?? null}
-                    onSelect={bot => { setSelection({ kind: 'assistant', bot }); }}
-                    reloadKey={assistantsReload}
-                  />
                   <div className="s2-subhead">
                     {t('agents.myAgents').replace('{count}', String(agents.length))}
                   </div>
@@ -710,14 +705,11 @@ export function AgentsView({ ws, terminalPreferences, focusAgent, railLayout, on
     >
       <main className={`main agents-detail-main${panelOpen ? '' : ' is-empty'}`}
             data-testid={panelOpen
-              ? (selection?.kind === 'proxy' ? 'proxy-detail-panel'
-                : selection?.kind === 'assistant' ? 'assistant-detail-panel' : 'agents-detail-panel')
+              ? (selection?.kind === 'proxy' ? 'proxy-detail-panel' : 'agents-detail-panel')
               : 'agents-detail-empty'}>
         {panelOpen ? (
           <div className="agents-detail-body">
-          {selectedAssistant ? (
-            renderAssistantDetail(selectedAssistant)
-          ) : selectedProxy ? (
+          {selectedProxy ? (
             renderProxyDetail(selectedProxy)
           ) : selectedAgent ? (
             renderAgentDetail(selectedAgent)
@@ -766,7 +758,9 @@ function ProxyDetailWithBusy({
   docGeneration,
   docSourceId,
   showBack,
+  inRow,
   errorNotice,
+  signIns,
   onAction,
   onRefresh,
   onUninstall,
@@ -781,7 +775,9 @@ function ProxyDetailWithBusy({
   docGeneration: number | null;
   docSourceId: string | null;
   showBack: boolean;
+  inRow: boolean;
   errorNotice?: React.ReactNode;
+  signIns: IntegrationAgentSignIn[];
   onAction: (action: 'install_runtime' | 'install_proxy' | 'update_proxy' | 'rollback_proxy') => void;
   onRefresh: () => void;
   onUninstall: () => void;
@@ -801,8 +797,10 @@ function ProxyDetailWithBusy({
       docGeneration={docGeneration}
       docSourceId={docSourceId}
       showBack={showBack}
+      inRow={inRow}
       busy={runs.length > 0 || runtimeRuns.length > 0 || syncRuns.length > 0}
       errorNotice={errorNotice}
+      signIns={signIns}
       onAction={onAction}
       onRefresh={onRefresh}
       onUninstall={onUninstall}

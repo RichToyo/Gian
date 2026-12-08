@@ -8,6 +8,7 @@ import type { SystemConfig } from '@gian/shared';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SettingsBody } from '../src/components/SettingsBody.js';
 import * as api from '../src/api.js';
+import * as bots from '../src/bots/bots-store.js';
 import { renderWithOperations } from './operation-test-utils.js';
 
 vi.mock('../src/api.js', async () => {
@@ -18,6 +19,11 @@ vi.mock('../src/api.js', async () => {
     loadAgents: vi.fn().mockResolvedValue([]),
     loadProxies: vi.fn().mockResolvedValue([]),
   };
+});
+
+vi.mock('../src/bots/bots-store.js', async () => {
+  const actual = await vi.importActual<typeof import('../src/bots/bots-store.js')>('../src/bots/bots-store.js');
+  return { ...actual, refreshBots: vi.fn(async () => undefined) };
 });
 
 function config(overrides: Partial<SystemConfig> = {}): SystemConfig {
@@ -149,6 +155,21 @@ describe('Settings account without GitHub (GianDev)', () => {
     expect(within(account).queryByText('dev')).toBeNull();
     expect(within(account).getByRole('button', { name: 'Show getting started guide' })).toBeTruthy();
     expect(within(account).queryByRole('button', { name: /GitHub|Sign out/ })).toBeNull();
+  });
+
+  it('turns Bots on and off from Chat, then reads the bot list again', async () => {
+    const view = renderWithOperations(<SettingsBody config={config({ assistants_enabled: false })} activeSection="chat" />);
+    const chat = document.getElementById('settings-section-chat')!;
+    const toggle = within(chat).getByTestId('settings-bots-enabled') as HTMLInputElement;
+    expect(within(chat).getByText('Bots')).toBeTruthy();
+    expect(toggle.checked).toBe(false);
+    fireEvent.click(toggle);
+    await waitFor(() => expect(api.saveSettings).toHaveBeenCalledWith({ assistants_enabled: true }));
+    await waitFor(() => expect(bots.refreshBots).toHaveBeenCalled());
+
+    // Bots are on unless turned off.
+    view.rerender(<SettingsBody config={config()} activeSection="chat" />);
+    expect((within(chat).getByTestId('settings-bots-enabled') as HTMLInputElement).checked).toBe(true);
   });
 
   it('offers GitHub as an optional connection on production Gian', async () => {

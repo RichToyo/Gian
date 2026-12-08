@@ -278,7 +278,7 @@ export function createProductionController(options: ProductionControllerOptions)
   }>();
   /** Directory load generation per list; a newer load or a Host switch
    *  makes an older one's pages land nowhere. */
-  const directoryGenerations: Record<DirectoryList, number> = { tasks: 0, repos: 0, search: 0 };
+  const directoryGenerations: Record<DirectoryList, number> = { repos: 0, search: 0 };
   let directoryRefreshTimer: ReturnType<typeof setTimeout> | null = null;
   let botsRefreshTimer: ReturnType<typeof setTimeout> | null = null;
   let botsGeneration = 0;
@@ -418,7 +418,7 @@ export function createProductionController(options: ProductionControllerOptions)
     cancelBotsTimer();
     botsGeneration += 1;
     botDetailGenerations.clear();
-    for (const list of ['tasks', 'repos', 'search'] as const) directoryGenerations[list] += 1;
+    for (const list of ['repos', 'search'] as const) directoryGenerations[list] += 1;
     if (state.currentHostId && state.currentHostId !== hostId) hostDrafts.set(state.currentHostId, state.drafts);
     const drafts = state.currentHostId === hostId ? state.drafts : hostDrafts.get(hostId) ?? {};
     adoptableEchoes.clear();
@@ -437,7 +437,7 @@ export function createProductionController(options: ProductionControllerOptions)
       tasks: [], sessions: [], workspaces: [], interactions: [], capabilities: {},
       catalog: null, catalogInvalidated: true, transcripts: {}, drafts,
       translations: {},
-      directory: { ...emptyDirectoryState(hostId), view: state.directory?.view ?? 'tasks' },
+      directory: emptyDirectoryState(hostId),
       bots: emptyBotsState(hostId),
       thumbnails: {}, uploads: {},
       logos: {},
@@ -1136,7 +1136,7 @@ export function createProductionController(options: ProductionControllerOptions)
   function loadVisibleDirectory(fresh = true): void {
     if (!directoryUsable()) return;
     const directory = directoryState();
-    const list: DirectoryList = directory.query.trim() ? 'search' : directory.view;
+    const list: DirectoryList = directory.query.trim() ? 'search' : 'repos';
     void loadDirectoryList(list, fresh);
   }
 
@@ -2786,8 +2786,8 @@ export function createProductionController(options: ProductionControllerOptions)
       if (directoryState().hostId !== hostId) {
         // A Host reached without prepareHostView (a just-paired one): start
         // from an empty directory so nothing of the previous Host remains.
-        for (const list of ['tasks', 'repos', 'search'] as const) directoryGenerations[list] += 1;
-        update({ directory: { ...emptyDirectoryState(hostId), supported: directorySupported, view: directoryState().view } });
+        for (const list of ['repos', 'search'] as const) directoryGenerations[list] += 1;
+        update({ directory: { ...emptyDirectoryState(hostId), supported: directorySupported } });
       } else if (directoryState().supported !== directorySupported) {
         patchDirectory({ supported: directorySupported });
       }
@@ -3165,13 +3165,6 @@ export function createProductionController(options: ProductionControllerOptions)
     },
     refreshCatalog() {
       requestCatalog();
-    },
-    setDirectoryView(view) {
-      if (directoryState().view === view && !directoryState().query) return;
-      patchDirectory({ view, query: '' });
-      if (directoryState().lists[view].status === 'idle' || directoryState().lists[view].status === 'error') {
-        void loadDirectoryList(view, true);
-      }
     },
     setDirectoryQuery(query) {
       patchDirectory({ query });

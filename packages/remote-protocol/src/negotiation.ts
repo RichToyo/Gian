@@ -12,6 +12,9 @@ export interface RemoteHelloOptions {
   pushV1?: boolean;
   /** wire.bots_v1; offer it together with sessionDirectoryV1. */
   botsV1?: boolean;
+  /** wire.execution_activity_v1; desktop controllers offer it together with
+   *  executionDetailV1. */
+  executionActivityV1?: boolean;
 }
 
 export function createRemoteHello(deviceId: string, clientVersion: string, options?: RemoteHelloOptions): Hello {
@@ -20,7 +23,8 @@ export function createRemoteHello(deviceId: string, clientVersion: string, optio
     && (feature !== 'wire.execution_detail_v1' || options?.executionDetailV1 === true)
     && (feature !== 'wire.interaction_detail_v1' || options?.interactionDetailV1 === true)
     && (feature !== 'wire.push_v1' || options?.pushV1 === true)
-    && (feature !== 'wire.bots_v1' || options?.botsV1 === true));
+    && (feature !== 'wire.bots_v1' || options?.botsV1 === true)
+    && (feature !== 'wire.execution_activity_v1' || options?.executionActivityV1 === true));
   return helloSchema.parse({ type: 'hello', protocol: REMOTE_PROTOCOL, client_version: clientVersion, major_version: REMOTE_MAJOR_VERSION, min_minor_version: REMOTE_MIN_MINOR_VERSION, max_minor_version: REMOTE_MAX_MINOR_VERSION, capabilities, device_id: deviceId });
 }
 export function acceptRemoteHello(raw: unknown, identity: { deviceId: string; connectionId: string; hostGeneration: string; hostVersion: string }, now = Date.now()): HelloOk {

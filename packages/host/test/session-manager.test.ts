@@ -728,7 +728,7 @@ test('a bot conversation without MCP support is refused before native creation; 
     const bot = new PaStore(h.db).createBot({ name: 'Bot', agentId: 'fixture' });
     h.db.prepare('INSERT INTO pa_create_requests(request_key,request_hash,session_id,created_at) VALUES(?,?,?,?)')
       .run('bot:'+bot.id,'request',id,1);
-    await assert.rejects(h.sessions.createSession({id,workspace_id:h.wsId,executor:'claude'}), /MCP tools required/);
+    await assert.rejects(h.sessions.createSession({id,workspace_id:h.wsId,executor:'claude'}), /This Agent can't run bots: its Proxy doesn't give it the Gian tools\./);
     assert.equal(h.proxyMgr.client.handlerCountsAtCreate.length, 0);
     assert.equal(h.proxyMgr.client.lastCreateParams, null);
     assert.equal(h.db.prepare('SELECT COUNT(*) AS n FROM sessions WHERE id=?').pluck().get(id), 0);
@@ -4181,33 +4181,6 @@ test('shell-wrapped command_execution with `git worktree add` records detected_w
     db.close();
     rmSync(dir, { recursive: true, force: true });
     repo.cleanup();
-  }
-});
-
-test('trusted Worktree Tool view requests increment revisions and refresh discovery', async () => {
-  const { dir, db, wsId, sessions, broadcaster } = setup();
-  try {
-    const session = await sessions.createSession({ workspace_id: wsId, executor: 'claude' });
-    broadcaster.messages.length = 0;
-    const path = '/tmp/managed-worktrees/project-feat-view';
-    const first = sessions.requestWorktreeView(session.id, path, 'gian_tool');
-    assert.equal(first.detected_worktree_path, path);
-    assert.equal(first.detected_worktree_source, 'gian_tool');
-    assert.equal(first.detected_worktree_revision, 1);
-    const second = sessions.requestWorktreeView(session.id, path, 'gian_tool');
-    assert.equal(second.detected_worktree_revision, 2, 'explicit repeat can reopen the same view');
-    const updates = broadcaster.messages.filter(message => message.type === 'session:updated');
-    assert.equal(updates.length, 2);
-    assert.deepEqual(
-      broadcaster.messages.filter(message => message.type === 'workspace:git-updated'),
-      [
-        { type: 'workspace:git-updated', workspace_id: wsId, reason: 'worktree-created' },
-        { type: 'workspace:git-updated', workspace_id: wsId, reason: 'worktree-created' },
-      ],
-    );
-  } finally {
-    db.close();
-    rmSync(dir, { recursive: true, force: true });
   }
 });
 

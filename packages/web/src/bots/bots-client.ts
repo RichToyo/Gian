@@ -5,7 +5,7 @@
  * answered here; `GET /api/pa/bots/:id` is everything the conversation and
  * its Summary show.
  */
-import type { PaBotActivityView, PaTaskDetail, Schedule } from '@gian/shared';
+import type { BotAgentSupport, PaBotActivityView, PaTaskDetail, Schedule } from '@gian/shared';
 import type { PaAssignment, PaInteraction, PaJobStatus, PaTimer } from '../assistants/pa-client.js';
 import { loadPaResource } from '../api.js';
 import {
@@ -31,6 +31,9 @@ export interface BotView {
   taskId: string | null;
   /** Why the conversation could not be created yet. */
   conversationError: string | null;
+  /** Whether the bot's Agent can run bots: `no` when its Proxy doesn't give
+   *  it the Gian tools. Older Hosts omit it. */
+  agentCanRunBots?: BotAgentSupport;
   homeWorkspaceId: string | null;
   pausedAt: number | null;
   deletedAt: number | null;
@@ -131,6 +134,8 @@ const list = <T>(value: unknown): T[] => (Array.isArray(value) ? value as T[] : 
 export interface BotAgent {
   id: string;
   name: string;
+  /** Whether a bot can run on it (older Hosts omit it: not known). */
+  canRunBots?: BotAgentSupport;
 }
 
 export async function loadBots(signal?: AbortSignal): Promise<{ bots: BotView[]; agents: BotAgent[]; enabled: boolean }> {

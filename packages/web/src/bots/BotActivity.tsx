@@ -1,4 +1,4 @@
-import { Fragment, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import type {
   PaBotActivityView,
   PaNeedsYouItem,
@@ -37,7 +37,6 @@ import {
 } from 'lucide-react';
 import { useT } from '../i18n/index.js';
 import { toast } from '../feedback.js';
-import { ChatPanelOpenContext } from '../presentation/chat-panel.js';
 import { useSessionDirectory } from '../presentation/session-directory.js';
 import { useContextMenu } from '../components/ContextMenu.js';
 import { AgentLogo } from '../components/AgentLogo.js';
@@ -55,12 +54,10 @@ import {
   useBotTask,
 } from './bots-store.js';
 import {
-  activityPill,
   artifactChips,
   dueWhen,
   elapsed,
   factChips,
-  pillTone,
   startedLine,
   stepBar,
   stepTime,
@@ -100,120 +97,52 @@ function useNow(active: boolean, every = 30_000): number {
 
 const capital = (value: string | null | undefined) => (value ? value.charAt(0).toUpperCase() + value.slice(1) : '');
 
-// ─── The pill ───────────────────────────────────────────────────────────────
+// ─── Task focus ─────────────────────────────────────────────────────────────
 
 /**
- * A bot's status pill (top right of its conversation): task states only
- * ("● 2 working · 1 needs you · watching 4"). Clicking it opens the Activity
- * under it, or shows the pinned Activity tab. Until the Activity is read (or
- * on a Host without it) the bot's previous status (`fallback`) stands in.
+ * A task card asked to show a task (`showTask`): the pinned Activity tab
+ * shows it when there is one, else the status panel opens at it
+ * (`onShow`). Requests made before the caller mounted are old.
  */
-export function BotActivityStatus({ bot, fallback }: { bot: Bot; fallback: ReactNode }) {
-  const t = useT();
-  const view = useBotActivity(bot.id);
+export function useActivityFocus(botId: string | null, onShow: () => void): void {
   const ui = useActivityUi();
   const actions = useActivityActions();
-  const openChatPanel = useContext(ChatPanelOpenContext);
-  const [open, setOpen] = useState(false);
-  const rootRef = useRef<HTMLDivElement>(null);
-  const pinned = actions?.pinned ?? false;
-  const pin = actions?.pin ?? (openChatPanel ? () => openChatPanel({ kind: 'activity' }) : undefined);
-
-  // A task card asked to show a task: the pinned tab shows it; else the
-  // popover opens at it. Requests made before this pill mounted are old.
   const seen = useRef(ui.focus?.nonce ?? 0);
+  const show = useRef(onShow);
+  show.current = onShow;
+  const pinned = actions?.pinned ?? false;
+  const pin = actions?.pin;
   useEffect(() => {
     const focus = ui.focus;
     if (!focus || focus.nonce === seen.current) return;
     seen.current = focus.nonce;
-    if (focus.botId !== bot.id) return;
+    if (!botId || focus.botId !== botId) return;
     if (pinned && pin) pin();
-    else setOpen(true);
-  }, [ui.focus, bot.id, pinned, pin]);
-
-  useEffect(() => {
-    if (!open) return;
-    const onPointerDown = (event: PointerEvent) => {
-      const target = event.target as Element | null;
-      if (rootRef.current?.contains(target)) return;
-      // The context menu of a row floats outside the popover.
-      if (target?.closest?.('[role="menu"]')) return;
-      setOpen(false);
-    };
-    const onKey = (event: KeyboardEvent) => { if (event.key === 'Escape') setOpen(false); };
-    document.addEventListener('pointerdown', onPointerDown);
-    document.addEventListener('keydown', onKey);
-    return () => {
-      document.removeEventListener('pointerdown', onPointerDown);
-      document.removeEventListener('keydown', onKey);
-    };
-  }, [open]);
-
-  if (!view) return <>{fallback}</>;
-  const parts = activityPill(view, t);
-  return (
-    <div className="chat-status bot-activity-status" ref={rootRef}>
-      <button
-        type="button"
-        className="chat-status-pill bot-activity-pill"
-        data-testid="bot-activity-pill"
-        data-tone={pillTone(view)}
-        data-pinned={pinned || undefined}
-        aria-expanded={open}
-        aria-haspopup="dialog"
-        aria-label={parts.length === 0 ? t('activity.open') : undefined}
-        title={parts.length === 0 ? t('activity.open') : `${parts.map(part => part.text).join(' · ')} — ${t('activity.open')}`}
-        onClick={() => {
-          if (pinned && pin) { setOpen(false); pin(); return; }
-          setOpen(value => !value);
-        }}
-      >
-        {/* Nothing running, asked or watched: no word (never "Idle"), only
-            the way into the Activity. */}
-        {parts.length === 0 && <Activity size={ICON_SIZE_SMALL} aria-hidden />}
-        {parts.length > 0 && <span className="chat-status-dot" aria-hidden />}
-        {parts.length > 0 && <span className="chat-status-text">
-          {parts.map((part, index) => (
-            <Fragment key={part.key}>
-              {index > 0 && <span className="cs-sep" aria-hidden />}
-              <span className="cs-part" data-part={part.key} data-tone={part.tone}>{part.text}</span>
-            </Fragment>
-          ))}
-        </span>}
-      </button>
-      {open && (
-        <div className="bot-activity-pop" role="dialog" aria-label={t('activity.title')} data-testid="bot-activity-popover">
-          <BotActivityView
-            bot={bot}
-            view={view}
-            variant="popover"
-            onPin={pin ? () => { setOpen(false); pin(); } : undefined}
-            onLeave={() => setOpen(false)}
-          />
-        </div>
-      )}
-    </div>
-  );
+    else show.current();
+  }, [ui.focus, botId, pinned, pin]);
 }
 
 // ─── The Activity ───────────────────────────────────────────────────────────
 
 /**
  * The bot's Activity, by task: Needs you, Working on (each task opens to its
- * timeline), Watching, Done, and its memory and context. In the popover under
- * the pill, or pinned as a tab beside the conversation (two columns when
- * wide).
+ * timeline), Watching, Done, and its memory and context. In the status panel
+ * beside the conversation, or pinned as a tab (two columns when wide).
  */
-export function BotActivityView({ bot, view, variant, onPin, onUnpin, onLeave, onShowConversation }: {
+export function BotActivityView({ bot, view, variant, onUnpin, onLeave, onShowConversation, workers }: {
   bot: Bot;
   view: PaBotActivityView;
-  variant: 'popover' | 'pinned';
-  onPin?: () => void;
+  /** pinned: a tab of its own; panel: inside the status panel, which has
+   *  its own header and shows the context itself (one column, no empty
+   *  sections). */
+  variant: 'pinned' | 'panel';
   onUnpin?: () => void;
-  /** Something opened elsewhere (a Worker, a page): the popover closes. */
+  /** Something opened elsewhere (a Worker, a page): a floating panel goes. */
   onLeave?: () => void;
   /** An approval of the bot's own Agent is answered in its conversation. */
   onShowConversation?: () => void;
+  /** The bot's Workers and what each is doing, after Needs you (panel). */
+  workers?: ReactNode;
 }) {
   const t = useT();
   const ui = useActivityUi();
@@ -225,13 +154,14 @@ export function BotActivityView({ bot, view, variant, onPin, onUnpin, onLeave, o
   const answered = Object.entries(ui.answered)
     .filter(([id, entry]) => entry.botId === bot.id && !view.needsYou.some(item => item.id === id));
   const leave = () => onLeave?.();
+  const panel = variant === 'panel';
   const context = view.context;
   const contextShare = context && context.window ? Math.min(1, context.used / context.window) : null;
   const tokens = (value: number) => (value >= 1000 ? `${Math.round(value / 1000)}k` : String(value));
 
   return (
-    <div className={`bot-activity ${variant === 'pinned' ? 'pinned' : 'floating'}`} data-testid={variant === 'pinned' ? 'bot-activity-pinned' : undefined}>
-      <div className="av-top">
+    <div className={`bot-activity ${variant}`} data-testid={`bot-activity-${variant}`}>
+      {!panel && <div className="av-top">
         <span className="av-ic" aria-hidden><Activity /></span>
         <div className="av-who">
           <b>{t('activity.title')}</b>
@@ -240,19 +170,13 @@ export function BotActivityView({ bot, view, variant, onPin, onUnpin, onLeave, o
             {bot.name}{agentName ? ` · ${agentName}` : ''}
           </span>
         </div>
-        {variant === 'popover' && onPin && (
-          <button type="button" className="av-pin" data-testid="bot-activity-pin"
-                  title={t('activity.pinHint')} aria-label={t('activity.pin')} onClick={onPin}>
-            <Pin aria-hidden />
-          </button>
-        )}
-        {variant === 'pinned' && onUnpin && (
+        {onUnpin && (
           <button type="button" className="av-pin on" data-testid="bot-activity-unpin"
                   title={t('activity.unpin')} aria-label={t('activity.unpin')} onClick={onUnpin}>
             <Pin aria-hidden />
           </button>
         )}
-      </div>
+      </div>}
       <div className="av-cols">
         <div className="av-c1">
           {view.needsYou.length > 0 && (
@@ -270,17 +194,20 @@ export function BotActivityView({ bot, view, variant, onPin, onUnpin, onLeave, o
               <span>{entry.title}: {entry.answer}</span>
             </div>
           ))}
-          <section data-testid="activity-working">
-            <h3 className="av-h">
-              {t('activity.section.working')}
-              <span className="n">· {view.working.length > 0 ? view.working.length : t('activity.working.none')}</span>
-            </h3>
-            {view.working.map(task => (
-              <TaskRow key={task.id} bot={bot} task={task} open={isTaskOpen(ui, bot.id, task.id, firstOpen)} firstOpen={firstOpen}
-                       focusNonce={ui.focus && ui.focus.botId === bot.id && ui.focus.taskId === task.id ? ui.focus.nonce : 0}
-                       now={now} onLeave={leave} />
-            ))}
-          </section>
+          {workers}
+          {(!panel || view.working.length > 0) && (
+            <section data-testid="activity-working">
+              <h3 className="av-h">
+                {t('activity.section.working')}
+                <span className="n">· {view.working.length > 0 ? view.working.length : t('activity.working.none')}</span>
+              </h3>
+              {view.working.map(task => (
+                <TaskRow key={task.id} bot={bot} task={task} open={isTaskOpen(ui, bot.id, task.id, firstOpen)} firstOpen={firstOpen}
+                         focusNonce={ui.focus && ui.focus.botId === bot.id && ui.focus.taskId === task.id ? ui.focus.nonce : 0}
+                         now={now} onLeave={leave} />
+              ))}
+            </section>
+          )}
         </div>
         <div className="av-c2">
           {view.watching.length > 0 && (
@@ -303,7 +230,7 @@ export function BotActivityView({ bot, view, variant, onPin, onUnpin, onLeave, o
           )}
         </div>
       </div>
-      <div className="av-foot">
+      {(!panel || actions?.openMemory || view.memoryUpdatedAt !== null) && <div className="av-foot">
         {actions?.openMemory ? (
           <button type="button" className="av-mem" data-testid="activity-memory"
                   onClick={() => { leave(); actions.openMemory!(bot.id); }}>
@@ -319,7 +246,7 @@ export function BotActivityView({ bot, view, variant, onPin, onUnpin, onLeave, o
             <span>{t('activity.memory.updated').replace('{time}', when(view.memoryUpdatedAt, now, t))}</span>
           </span>
         ) : null}
-        {context && (
+        {context && !panel && (
           <span
             className="av-ctx"
             data-testid="activity-context"
@@ -333,7 +260,7 @@ export function BotActivityView({ bot, view, variant, onPin, onUnpin, onLeave, o
               : t('activity.context.tokens').replace('{used}', tokens(context.used))}</span>
           </span>
         )}
-      </div>
+      </div>}
     </div>
   );
 }

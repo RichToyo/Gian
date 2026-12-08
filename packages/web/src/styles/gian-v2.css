@@ -478,8 +478,6 @@
 .ri-remote-badge + .ri-schedule-badge { margin-left: 0; }
 .ri-dot-sep { color: var(--text-3); opacity: 0.5; }
 .ri-age {
-  position: absolute;
-  right: 10px; bottom: 8px;
   font: var(--fz-10)/1 var(--font-mono);
   color: var(--text-3);
   pointer-events: none;
@@ -527,7 +525,7 @@
 }
 .pill.run   { color: var(--accent-text); background: var(--accent-soft); }
 .pill.done  { color: var(--ok); background: var(--ok-soft); }
-.pill.wait  { color: var(--warn); background: var(--warn-soft); }
+.pill.wait  { color: var(--warn-text); background: var(--warn-soft); }
 .pill.err   { color: var(--danger); background: var(--danger-soft); }
 .pill.idle  { color: var(--text-3); background: var(--surface-2); }
 .pill.run::before { animation: breath 1.8s ease-in-out infinite; }
@@ -912,7 +910,7 @@
   padding: 2px 6px;
   border-radius: var(--r-1);
   background: var(--warn-soft);
-  color: var(--warn);
+  color: var(--warn-text);
   flex: none;
 }
 .approval.high .approval-risk { background: var(--danger-soft); color: var(--danger); }
@@ -1182,7 +1180,7 @@
 .cmode-item.active[data-mode="auto"] { color: var(--accent-text); }
 .cmode-item.active[data-mode="bypass"] {
   background: var(--warn-soft);
-  color: var(--warn);
+  color: var(--warn-text);
   box-shadow: 0 0 0 1px var(--warn);
 }
 .composer-bar .spacer { flex: 1; }
@@ -1493,7 +1491,7 @@
 }
 .sheet-term .prompt { color: var(--accent-text); }
 .sheet-term .ok { color: var(--ok); }
-.sheet-term .warn { color: var(--warn); }
+.sheet-term .warn { color: var(--warn-text); }
 .sheet-term .dim { color: var(--text-3); }
 .sheet-term .cursor {
   display: inline-block;
@@ -1867,7 +1865,7 @@
   text-transform: none;
 }
 .tree-item.changes-leaf .files-badge.add { color: var(--ok); }
-.tree-item.changes-leaf .files-badge.mod { color: var(--warn); }
+.tree-item.changes-leaf .files-badge.mod { color: var(--warn-text); }
 .tree-item.changes-leaf .files-badge.del { color: var(--danger); }
 .tree-item.changes-leaf .stat {
   display: inline-flex; gap: 6px; font: 10.5px/1 var(--font-mono);
@@ -2220,7 +2218,7 @@
 .wt-state .dot { width: 6px; height: 6px; border-radius: 50%; }
 .wt-state.clean { color: var(--text-3); }
 .wt-state.clean .dot { background: var(--text-3); }
-.wt-state.dirty { color: var(--warn); }
+.wt-state.dirty { color: var(--warn-text); }
 .wt-state.dirty .dot { background: var(--warn); }
 .wt-session {
   font: var(--fz-12)/1.3 var(--font-sans);
@@ -2953,7 +2951,7 @@
 .cs-file-head .caret { width: 14px; height: 14px; flex: none; display: inline-flex; align-items: center; justify-content: center; color: var(--text-3); transition: transform 120ms var(--ease); }
 .cs-file.collapsed .cs-file-head .caret { transform: rotate(-90deg); }
 .cs-badge { width: 16px; height: 16px; flex: none; display: inline-flex; align-items: center; justify-content: center; font: 600 10.5px/1 var(--font-mono); }
-.cs-badge.add { color: var(--ok); } .cs-badge.mod { color: var(--warn); } .cs-badge.del { color: var(--danger); }
+.cs-badge.add { color: var(--ok); } .cs-badge.mod { color: var(--warn-text); } .cs-badge.del { color: var(--danger); }
 .cs-badge.ren { color: var(--accent-text); } .cs-badge.bin, .cs-badge.sub { color: var(--text-3); }
 .cs-file-path { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 500 11px/1.4 var(--font-mono); color: var(--text-2); }
 .cs-file-path .old { color: var(--text-3); }

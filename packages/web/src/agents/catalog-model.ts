@@ -7,10 +7,13 @@
  * for display, they never invent actions.
  */
 import type {
+  ManagedRuntimeStatus,
+  OfficialQuotaSnapshot,
   ProxyCatalogEntry,
   ProxyCatalogItem,
   UserAgentStatus,
 } from '@gian/shared';
+import { releaseDayLabel } from '@gian/shared';
 
 /** Catalog document keys served by `GET /api/proxies/:pluginId/docs/:doc`. */
 export const CATALOG_DOC_KEYS = ['overview', 'setup', 'usage', 'troubleshooting'] as const;
@@ -25,6 +28,7 @@ export function localizeCatalogItem(item: ProxyCatalogItem, locale: 'en' | 'zh-C
  * fail-closed detail and Web collapses it into one actionable product state. */
 export type CatalogBadge =
   | 'update-required'
+  | 'update-available'
   | 'installed'
   | 'runtime-setup'
   | 'runtime-invalid'
@@ -43,10 +47,8 @@ export function catalogBadges(item: ProxyCatalogItem): CatalogBadge[] {
   if (item.runtime.state !== 'ready' && item.runtime.state !== 'not_required') {
     return ['not-installed'];
   }
-  if (
-    item.installation.state !== 'installed'
-    || item.installation.updateAvailable
-  ) return ['update-required'];
+  if (item.installation.state !== 'installed') return ['update-required'];
+  if (item.installation.updateAvailable) return ['update-available'];
   return ['installed'];
 }
 
@@ -135,4 +137,110 @@ export function draftNameError(
   return agents.some(agent => agent.name.trim().toLowerCase() === trimmed.toLowerCase())
     ? 'taken'
     : null;
+}
+
+/** What this Mac actually runs for one Integration: the active certified
+ *  generation, or the labelled source-development Proxy and its CLI. The
+ *  Catalog's latest version never stands in for the installed one. */
+export interface IntegrationFacts {
+  cliPath: string | null;
+  cliVersion: string | null;
+  /** Internal: shown only under Details, for bug reports. */
+  proxyVersion: string | null;
+  developmentSource: boolean;
+}
+
+export function integrationFacts(
+  item: ProxyCatalogItem,
+  runtime: ManagedRuntimeStatus | null,
+  developmentFallback: UserAgentStatus | undefined,
+  sourceId: string | null,
+): IntegrationFacts {
+  const generation = runtime?.active ?? null;
+  const sourceDevelopment = sourceId === 'giandev' && item.installation.source === 'giandev';
+  const development = !generation && developmentFallback?.plugin.source === 'development'
+    ? developmentFallback : undefined;
+  return {
+    cliPath: sourceDevelopment ? item.runtime.path ?? null
+      : generation ? generation.runtime?.entryPath ?? null : development?.cli.path ?? null,
+    cliVersion: sourceDevelopment ? item.runtime.version ?? null
+      : generation ? generation.runtime?.version ?? null : development?.cli.version ?? null,
+    proxyVersion: (sourceDevelopment ? item.installation.installedVersion : null)
+      ?? generation?.proxy.pluginVersion
+      ?? development?.plugin.version
+      ?? (item.installation.state === 'installed' ? item.installation.installedVersion : null),
+    developmentSource: sourceDevelopment || Boolean(development),
+  };
+}
+
+type Translate = (key: string) => string;
+
+/** The version people see: the CLI version and the day its Proxy was
+ *  published, e.g. "Kimi Code 2.8.1 · updated Dec 7". A Proxy update often
+ *  keeps the CLI, so the day is what shows it. Null when neither is known. */
+export function integrationVersionText(
+  t: Translate,
+  name: string,
+  cliVersion: string | null | undefined,
+  releasedAt: string | null | undefined,
+  now: Date = new Date(),
+): string | null {
+  const day = releaseDayLabel(releasedAt ?? null, now);
+  const key = cliVersion && day ? 'agents.version.cliAndDay'
+    : cliVersion ? 'agents.version.cli'
+      : day ? 'agents.version.day' : null;
+  if (!key) return null;
+  return t(key)
+    .replace('{name}', name)
+    .replace('{version}', cliVersion ?? '')
+    .replace('{day}', day ?? '');
+}
+
+/** One Agent's sign-in, as far as Gian knows it (the Host's official account
+ *  snapshot). `unknown` makes no claim either way. */
+export type AgentSignInState = 'signed-in' | 'needs-sign-in' | 'checking' | 'unknown';
+
+export function agentSignInState(agent: UserAgentStatus, quota: OfficialQuotaSnapshot | null): AgentSignInState {
+  const account = quota?.accounts.find(candidate => candidate.agentIds.includes(agent.id));
+  switch (account?.status) {
+    case 'auth_required': return 'needs-sign-in';
+    case 'ready':
+    case 'stale': return 'signed-in';
+    case 'loading':
+    case 'unverified': return account.eligibility === 'eligible' || account.eligibility === 'unverified'
+      ? 'checking' : 'unknown';
+    default: return 'unknown';
+  }
+}
+
+export type IntegrationMainAction =
+  | { kind: 'install'; action: 'install_runtime' | 'install_proxy' }
+  | { kind: 'repair'; action: 'install_runtime' | 'install_proxy' }
+  | { kind: 'update'; action: 'install_runtime' | 'update_proxy' }
+  | { kind: 'sign-in'; agentId: string };
+
+/** The one main action an Integration offers right now, from the Host's
+ *  projected actions only: install it, repair an untrusted install, update
+ *  it, or sign an Agent in. Roll back and Uninstall stay under Details. */
+export function integrationMainAction(
+  item: ProxyCatalogItem,
+  needsSignIn: string | null = null,
+): IntegrationMainAction | null {
+  const actions = item.availableActions;
+  const install = actions.includes('install_runtime') ? 'install_runtime' as const
+    : actions.includes('install_proxy') ? 'install_proxy' as const : null;
+  const status = catalogInstallationStatus(item);
+  if (status === 'not-installed' && install) return { kind: 'install', action: install };
+  if (item.installation.state === 'quarantined' || item.installation.state === 'invalid') {
+    return install ? { kind: 'repair', action: install } : null;
+  }
+  if (item.installation.state === 'installed' && item.installation.updateAvailable
+    && actions.includes('install_runtime')) {
+    return { kind: 'update', action: 'install_runtime' };
+  }
+  if (actions.includes('update_proxy')) return { kind: 'update', action: 'update_proxy' };
+  // The Host offers an install only when something is missing.
+  if (install) return { kind: 'install', action: install };
+  if (status === 'not-installed') return null;
+  return needsSignIn ? { kind: 'sign-in', agentId: needsSignIn } : null;
 }

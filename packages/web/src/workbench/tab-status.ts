@@ -1,3 +1,4 @@
+import { isQuietSession } from '../presentation/messages-inbox.js';
 import type { SessionStatus } from '@gian/shared';
 
 /** The dot at the right end of a conversation tab (0.7.0 mockup): only when
@@ -7,6 +8,9 @@ export type TabDot = 'done' | 'running' | 'pending' | 'failed';
 export interface TabDotSource {
   status: SessionStatus;
   unread: 0 | 1;
+  /** 'internal_session': a conversation the owner didn't start (quiet). */
+  quiet_for_owner?: boolean;
+  created_by_actor_kind?: string | null;
 }
 
 /**
@@ -16,11 +20,14 @@ export interface TabDotSource {
  */
 export function sessionTabDot(session: TabDotSource | null | undefined, viewing: boolean): TabDot | null {
   if (!session) return null;
+  // A conversation the owner didn't start never asks for attention: waiting
+  // on its bot or parent reads as running, and it is never unread.
+  const quiet = isQuietSession(session);
   switch (session.status) {
     case 'running': return 'running';
-    case 'pending': return 'pending';
+    case 'pending': return quiet ? 'running' : 'pending';
     case 'error': return 'failed';
-    case 'done': return session.unread === 1 && !viewing ? 'done' : null;
+    case 'done': return session.unread === 1 && !viewing && !quiet ? 'done' : null;
     default: return null;
   }
 }

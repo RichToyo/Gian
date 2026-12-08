@@ -19,11 +19,14 @@ import { loadAgents } from '../api.js';
 import { remoteRequest } from '../remote-environments.js';
 import { DeletedAgentDialog } from '../components/DeletedAgentDialog.js';
 import { ChatStatus } from '../components/ChatStatus.js';
-import { BotActivityStatus, TaskCard } from '../bots/BotActivity.js';
+import { StatusPanel } from '../components/StatusPanel.js';
+import { TaskCard, useActivityFocus } from '../bots/BotActivity.js';
 import { useAssistantJob } from '../controllers/use-assistant-job.js';
-import { useBotDetail, useBots, refreshBot } from '../bots/bots-store.js';
+import { useBotActivity, useBotDetail, useBots, refreshBot } from '../bots/bots-store.js';
+import { useStatusPanel } from '../presentation/status-panel.js';
 import { sendBotMessage } from '../bots/bots-client.js';
 import {
+  BotAgentNotice,
   BotMessageStatus,
   BotNeedsYou,
   botTranscriptExtras,
@@ -254,6 +257,17 @@ export function SessionMain({
   // input — the composer blocks and a banner explains how to reopen. The host
   // enforces the same rule in `sendMessage` and the queue drain.
   const sessionCompleted = session.completed_at != null;
+  const [remoteStatus, setRemoteStatus] = useState('connecting');
+  const [remoteReason, setRemoteReason] = useState<string | undefined>();
+  // Counts the times this mirrored session's Host link became ready. A read
+  // of its Agent's capabilities that failed while the Host was unreachable
+  // (a chat restored before the link was up, a Host asleep or restarting)
+  // is read again then; a successful read stays cached.
+  const [remoteReadyEpoch, setRemoteReadyEpoch] = useState(0);
+  const mirrored = !!session.remote_execution;
+  useEffect(() => {
+    if (mirrored && remoteStatus === 'ready') setRemoteReadyEpoch(epoch => epoch + 1);
+  }, [mirrored, remoteStatus]);
   const [advertisedSteer, setAdvertisedSteer] = useState<boolean | undefined>(() => (
     peekSteerCached(session.executor, session.agent_id)
   ));
@@ -264,9 +278,7 @@ export function SessionMain({
       .then(advertised => { if (alive) setAdvertisedSteer(advertised); })
       .catch(() => { if (alive) setAdvertisedSteer(undefined); });
     return () => { alive = false; };
-  }, [session.executor, session.agent_id]);
-  const [remoteStatus, setRemoteStatus] = useState('connecting');
-  const [remoteReason, setRemoteReason] = useState<string | undefined>();
+  }, [session.executor, session.agent_id, remoteReadyEpoch]);
   useEffect(() => {
     if (!session.remote_execution) return;
     let alive = true;
@@ -396,6 +408,13 @@ export function SessionMain({
   // A chat of work started before 0.7 keeps its job Summary (read-only).
   const assistantJob = useAssistantJob(isBot || bots === null ? null : session.id);
   const directory = useSessionDirectory();
+  // The status panel (0.7.2): the pill toggles it; beside the conversation
+  // when the chat column fits at its max width next to it, else floating.
+  const botActivity = useBotActivity(bot?.id ?? null);
+  const conversationAreaRef = useRef<HTMLDivElement>(null);
+  const statusPanel = useStatusPanel(conversationAreaRef, session.id);
+  // A task card's "Timeline ›" opens the panel at that task.
+  useActivityFocus(bot?.id ?? null, statusPanel.show);
   // The "[From …]" of a Worker a bot started (the Worker's parent is the
   // bot's conversation).
   const parentSessionId = isBot ? null : session.created_by_session_id ?? null;
@@ -554,272 +573,296 @@ export function SessionMain({
 
   return (
     <main className="main">
-      {/* Panel 2 header (0.7.0 mockup): title, repo or assistant chip, and
-          the status pill (Codex's thread summary: plan, sub-agents, the last
-          turn's files and, for an assistant, its Workers). */}
+      {/* Panel 2 header (0.7.0 mockup): title, and the status pill (Codex's
+          thread summary), always there in a Chat or a Bot; it toggles the
+          status panel below. A bot's pill reads its Activity (by task);
+          until that is read, or on a Host without it, its Workers do. */}
       <ChatHead
         session={session}
         scrollRef={mainScrollRef}
-        status={(() => {
-          const status = (
-            <ChatStatus
-              session={session}
-              items={items}
-              planText={planText}
-              planCompleted={codexPlanCompleted}
-              planStatus={codexPlanStatus}
-              planTurn={codexPlanTurn}
-              onShowLastTurn={onShowLastTurnChanges}
-              job={assistantJob}
-              bot={botDetail}
-            />
-          );
-          // A bot's pill reads its Activity (by task); until that is read,
-          // or on a Host without it, the bot's previous status stands in.
-          return bot ? <BotActivityStatus bot={bot} fallback={status} /> : status;
-        })()}
+        status={(
+          <ChatStatus
+            session={session}
+            items={items}
+            planText={planText}
+            planCompleted={codexPlanCompleted}
+            planStatus={codexPlanStatus}
+            planTurn={codexPlanTurn}
+            onShowLastTurn={onShowLastTurnChanges}
+            job={isBot ? null : assistantJob}
+            bot={botDetail}
+            activity={botActivity}
+            open={statusPanel.shown}
+            onToggle={statusPanel.toggle}
+          />
+        )}
       />
       {/* The top-right +N/-N Git badge was removed (2026-09-09 owner call);
           changes open from the Diffs rail or the transcript's change chips. */}
-      {sessionCompleted && (
-        <div className="session-banner">
-          <span>{t('coding.banner.completed')}</span>
-          <span className="session-banner-spacer" />
-          {onReopen && (
-            <button className="btn xs secondary" onClick={onReopen}>
-              {t('tasks.subtask.reopen')}
-            </button>
+      <div className="main-row" ref={conversationAreaRef}
+           data-status-panel={statusPanel.shown && statusPanel.mode ? statusPanel.mode : undefined}>
+        <div className="main-body">
+          {sessionCompleted && (
+            <div className="session-banner">
+              <span>{t('coding.banner.completed')}</span>
+              <span className="session-banner-spacer" />
+              {onReopen && (
+                <button className="btn xs secondary" onClick={onReopen}>
+                  {t('tasks.subtask.reopen')}
+                </button>
+              )}
+            </div>
           )}
-        </div>
-      )}
-      {archivedReadOnly && (
-        <div className="session-banner" role="status" data-testid="archived-readonly-banner">
-          <span>{t('coding.banner.archivedReadOnly')}</span>
-          <span className="session-banner-spacer" />
-          {/* A conversation is only a record: archiving never ends it
-              (owner 2026-12-04). Continuing restores it in place. */}
-          {dispatch && (
+          {archivedReadOnly && (
+            <div className="session-banner" role="status" data-testid="archived-readonly-banner">
+              <span>{t('coding.banner.archivedReadOnly')}</span>
+              <span className="session-banner-spacer" />
+              {/* A conversation is only a record: archiving never ends it
+                  (owner 2026-12-04). Continuing restores it in place. */}
+              {dispatch && (
+                <button
+                  type="button"
+                  className="btn xs secondary"
+                  data-testid="archived-continue"
+                  onClick={() => { dispatch('session.archive', { sessionId: session.id, archived: false }); }}
+                >
+                  {t('coding.banner.archivedContinue')}
+                </button>
+              )}
+            </div>
+          )}
+          {(remoteUnavailable || remoteReconnecting) && <div className="session-banner" role="status" data-testid="remote-execution-banner">
+            <span>{t(remoteExecutionNoticeKey(remoteStatus, remoteReason))
+              .replace(/\{name\}/g, session.remote_execution?.environment_name ?? '')}</span>
+          </div>}
+          {agentDisabled && !agentDeleted && (
+            <div className="session-banner agent-disabled-banner" role="status"
+                 data-testid="agent-disabled-banner">
+              <span>{t('agents.disabled.banner')}</span>
+              <span className="session-banner-spacer" />
+            </div>
+          )}
+          <div
+            className="main-scroll"
+            ref={mainScrollRef}
+            onContextMenu={onTranscriptContextMenu}
+            onClick={onTranscriptClick}
+            onKeyDown={onTranscriptClick}
+          >
+            <Transcript
+              key={session.id}
+              items={shownItems}
+              hydrated={hydrated}
+              hasOlder={history?.hasMore ?? false}
+              loadingOlder={history?.loadingOlder ?? false}
+              onLoadOlder={onLoadOlder}
+              historyError={history?.error}
+              onRetryHistory={onRetryHistory}
+              pending={running}
+              onApprove={onApprove}
+              translation={translation}
+              findActive={findActive}
+              messageFocus={messageFocus}
+              onConsumeMessageFocus={onConsumeMessageFocus}
+              onLoadMessageContext={onLoadMessageContext}
+              returnToLatestGeneration={history?.returnToLatestGeneration ?? 0}
+              userMessageStatus={userMessageStatus}
+              {...(botExtras ?? workerExtras ? { extras: botExtras ?? workerExtras } : {})}
+              approvalsLockedReason={transcriptReadOnly
+                ? (archivedReadOnly ? t('coding.banner.archivedReadOnly') : t('transcript.selection.readOnly'))
+                : null}
+              selectionActions={{
+                translate: {
+                  label: t('translation.to').replace('{language}', languageName(translation.state.preferences.reading_language)),
+                  enabled: translation.ready,
+                  run: selection => translation.select(selection.text),
+                },
+                addToChat: {
+                  enabled: !transcriptReadOnly,
+                  ...(!transcriptReadOnly ? {} : { reason: t('transcript.selection.readOnly') }),
+                  run: addSelectionToChat,
+                },
+                askInSideChat: {
+                  enabled: askSelectionEnabled,
+                  ...(askSelectionReason ? { reason: askSelectionReason } : {}),
+                  run: askSelectionInSideChat,
+                },
+              }}
+              forkAtTurn={forkAtTurnControl
+                ? { sourceSessionId: session.id, state: forkAtTurnControl }
+                : null}
+              scheduleFocus={scheduleFocus}
+              onConsumeScheduleFocus={onConsumeScheduleFocus}
+            />
+          </div>
+          <ConversationFind
+            sessionId={session.id}
+            scopeRef={mainScrollRef}
+            items={shownItems}
+            history={history}
+            contentSignal={contentSignal}
+            onLoadMessageContext={onLoadMessageContext}
+            onActiveChange={setFindActive}
+          />
+          {history?.detachedFromLatest && onReturnToLatest && (
             <button
               type="button"
-              className="btn xs secondary"
-              data-testid="archived-continue"
-              onClick={() => { dispatch('session.archive', { sessionId: session.id, archived: false }); }}
+              className="conv-return-latest"
+              data-testid="return-to-latest"
+              onClick={onReturnToLatest}
             >
-              {t('coding.banner.archivedContinue')}
+              {t('find.returnToLatest')}
             </button>
           )}
+          <TranscriptMinimap items={shownItems} />
+          <QueueList
+            sessionId={session.id}
+            queue={queue}
+            onRemove={sessionCompleted || remoteUnavailable || archivedReadOnly ? undefined : onQueueRemove}
+            onUpdate={sessionCompleted || remoteUnavailable || archivedReadOnly ? undefined : onQueueUpdate}
+            onClear={sessionCompleted || remoteUnavailable || archivedReadOnly ? undefined : onQueueClear}
+            onSendNow={queueSendNowEnabled({
+              executor: session.executor,
+              steerAdvertised: advertisedSteer,
+              completed: sessionCompleted || archivedReadOnly,
+              remoteUnavailable,
+            }) ? onQueueSendNow : undefined}
+            readOnly={sessionCompleted || remoteUnavailable || archivedReadOnly}
+          />
+          {/* Nothing sits above the composer (owner 2026-12-03); scrolled up, a
+              button floats back down. */}
+          <BackToBottom
+            scrollRef={mainScrollRef}
+            contentKey={`${shownItems.length}:${shownItems.at(-1)?.id ?? ''}`}
+          />
+          {translation.error && <div className="translation-error" role="alert">{translation.error}</div>}
+          {bot && <BotAgentNotice bot={bot} />}
+          {bot && botDetail && (
+            <BotNeedsYou
+              botId={bot.id}
+              bot={bot}
+              asks={botDetail.asks}
+              workerName={sessionId => directory?.find(sessionId)?.name ?? undefined}
+              onOpenWorker={directory ? sessionId => directory.open(sessionId) : undefined}
+            />
+          )}
+          <Composer
+            session={session}
+            remoteReadyEpoch={remoteReadyEpoch}
+            // The control row (owner 2026-12-05): Agent · effort · fast · context
+            // ring (no percentage, owner 2026-12-05) on the left; Translate, mode,
+            // + and Send on the right; nothing under the composer.
+            trailing={(
+              <AutoTranslationChip
+                on={translation.state.enabled}
+                title={t('translation.auto')}
+                label={t('translation.autoShort')}
+                testId="composer-translate"
+                disabled={!translation.ready || translation.saving || !!translation.sending}
+                onClick={() => void translation.toggle(!translation.state.enabled)}
+              />
+            )}
+            onSend={(text, options) => {
+              if (isBot) {
+                if ((options?.attachments?.length ?? 0) > 0 || (options?.contextItems?.length ?? 0) > 0) {
+                  toast({ kind: 'warning', message: t('assistant.textOnly') });
+                  return Promise.reject(new Error(t('assistant.textOnly')));
+                }
+                void sendToBot(text);
+                return;
+              }
+              if (!translation.state.enabled || !text.trim()) {
+                onSend(text, options);
+                return;
+              }
+              const prepared = translation.prepareSend(text, options?.composerDocument);
+              if (!prepared) {
+                // Settings still loading / unconfigured / another translated
+                // send in flight: keep the composer's blocking contract so it
+                // retains the draft instead of showing a half-sent bubble.
+                return Promise.reject(new Error('Translation is not ready.'));
+              }
+              // Optimistic up-screen: the bubble renders now with an inline
+              // Translating row and the composer clears immediately (the
+              // handler returns undefined); the wire dispatch still waits for
+              // the translation (the Host validates translationId against the
+              // original text). 'original' = the user skipped translation.
+              const echo = beginTranslationEcho({
+                sessionId: session.id,
+                text,
+                exec: session.executor,
+                ...(options?.attachments ? { attachments: options.attachments } : {}),
+                ...(options?.contextItems ? { contextItems: options.contextItems } : {}),
+                ...(options?.composerDocument ? { composerDocument: options.composerDocument } : {}),
+              });
+              void prepared.then(outcome => {
+                onSend(text, {
+                  ...options,
+                  translationId: outcome === 'original' ? 'original' : outcome.id,
+                  ...(echo ? { echoId: echo.id } : {}),
+                  ...(outcome !== 'original' ? { translation: outcome } : {}),
+                });
+              }).catch(() => {
+                // Abandoned before dispatch (unmount / session switch): the
+                // never-sent bubble must not linger.
+                if (echo) removeTranslationEcho(session.id, echo.id);
+              });
+              return;
+            }}
+            onSendSkill={onSendSkill}
+            onStop={onStop}
+            onQueueAdd={isBot ? text => { void sendToBot(text); } : onQueueAdd}
+            onSteer={isBot ? text => { void sendToBot(text); } : onSteer}
+            onSetMode={onSetMode}
+            onSetModel={onSetModel}
+            onSetEffort={onSetEffort}
+            onSetServiceTier={onSetServiceTier}
+            onSetNativeConfig={onSetNativeConfig}
+            onSetTurnConfig={onSetTurnConfig}
+            // A bot's chat feels like IM: it never locks while the bot works.
+            disabled={(pending && !isBot) || sessionCompleted || agentDeleted || agentDisabled || remoteUnavailable || archivedReadOnly}
+            // Blocked for a reason other than a running turn: never say "queued".
+            {...(archivedReadOnly
+              ? { busyPlaceholder: t('composer.placeholder.archived') }
+              : sessionCompleted
+              ? { busyPlaceholder: t('composer.placeholder.completed') }
+              : agentDeleted || agentDisabled || remoteUnavailable
+                ? { busyPlaceholder: t('composer.placeholder.unavailable') }
+                : {})}
+            running={isTurnRunning(session.status, pending)}
+            disabledSubmitBehavior={sessionCompleted || remoteUnavailable || archivedReadOnly ? 'block' : 'queue'}
+            executor={session.executor}
+            agentId={session.agent_id ?? null}
+            workspaceId={workspace?.id}
+            workingTree={session.remote_execution ? {
+              id: `remote:${session.id}`, path: session.remote_execution.worktree_root ?? '',
+            } : workspace
+              ? {
+                  id: session.worktree_path ? `wt:${session.id}` : `ws:${session.workspace_id}`,
+                  path: session.worktree_path ?? workspace.path,
+                }
+              : null}
+          />
         </div>
-      )}
-      {(remoteUnavailable || remoteReconnecting) && <div className="session-banner" role="status" data-testid="remote-execution-banner">
-        <span>{t(remoteExecutionNoticeKey(remoteStatus, remoteReason))
-          .replace(/\{name\}/g, session.remote_execution?.environment_name ?? '')}</span>
-      </div>}
-      {agentDisabled && !agentDeleted && (
-        <div className="session-banner agent-disabled-banner" role="status"
-             data-testid="agent-disabled-banner">
-          <span>{t('agents.disabled.banner')}</span>
-          <span className="session-banner-spacer" />
-        </div>
-      )}
-      <div
-        className="main-scroll"
-        ref={mainScrollRef}
-        onContextMenu={onTranscriptContextMenu}
-        onClick={onTranscriptClick}
-        onKeyDown={onTranscriptClick}
-      >
-        <Transcript
-          key={session.id}
-          items={shownItems}
-          hydrated={hydrated}
-          hasOlder={history?.hasMore ?? false}
-          loadingOlder={history?.loadingOlder ?? false}
-          onLoadOlder={onLoadOlder}
-          historyError={history?.error}
-          onRetryHistory={onRetryHistory}
-          pending={running}
-          onApprove={onApprove}
-          translation={translation}
-          findActive={findActive}
-          messageFocus={messageFocus}
-          onConsumeMessageFocus={onConsumeMessageFocus}
-          onLoadMessageContext={onLoadMessageContext}
-          returnToLatestGeneration={history?.returnToLatestGeneration ?? 0}
-          userMessageStatus={userMessageStatus}
-          {...(botExtras ?? workerExtras ? { extras: botExtras ?? workerExtras } : {})}
-          approvalsLockedReason={transcriptReadOnly
-            ? (archivedReadOnly ? t('coding.banner.archivedReadOnly') : t('transcript.selection.readOnly'))
-            : null}
-          selectionActions={{
-            translate: {
-              label: t('translation.to').replace('{language}', languageName(translation.state.preferences.reading_language)),
-              enabled: translation.ready,
-              run: selection => translation.select(selection.text),
-            },
-            addToChat: {
-              enabled: !transcriptReadOnly,
-              ...(!transcriptReadOnly ? {} : { reason: t('transcript.selection.readOnly') }),
-              run: addSelectionToChat,
-            },
-            askInSideChat: {
-              enabled: askSelectionEnabled,
-              ...(askSelectionReason ? { reason: askSelectionReason } : {}),
-              run: askSelectionInSideChat,
-            },
-          }}
-          forkAtTurn={forkAtTurnControl
-            ? { sourceSessionId: session.id, state: forkAtTurnControl }
-            : null}
-          scheduleFocus={scheduleFocus}
-          onConsumeScheduleFocus={onConsumeScheduleFocus}
-        />
-      </div>
-      <ConversationFind
-        sessionId={session.id}
-        scopeRef={mainScrollRef}
-        items={shownItems}
-        history={history}
-        contentSignal={contentSignal}
-        onLoadMessageContext={onLoadMessageContext}
-        onActiveChange={setFindActive}
-      />
-      {history?.detachedFromLatest && onReturnToLatest && (
-        <button
-          type="button"
-          className="conv-return-latest"
-          data-testid="return-to-latest"
-          onClick={onReturnToLatest}
-        >
-          {t('find.returnToLatest')}
-        </button>
-      )}
-      <TranscriptMinimap items={shownItems} />
-      <QueueList
-        sessionId={session.id}
-        queue={queue}
-        onRemove={sessionCompleted || remoteUnavailable || archivedReadOnly ? undefined : onQueueRemove}
-        onUpdate={sessionCompleted || remoteUnavailable || archivedReadOnly ? undefined : onQueueUpdate}
-        onClear={sessionCompleted || remoteUnavailable || archivedReadOnly ? undefined : onQueueClear}
-        onSendNow={queueSendNowEnabled({
-          executor: session.executor,
-          steerAdvertised: advertisedSteer,
-          completed: sessionCompleted || archivedReadOnly,
-          remoteUnavailable,
-        }) ? onQueueSendNow : undefined}
-        readOnly={sessionCompleted || remoteUnavailable || archivedReadOnly}
-      />
-      {/* Nothing sits above the composer (owner 2026-12-03); scrolled up, a
-          button floats back down. */}
-      <BackToBottom
-        scrollRef={mainScrollRef}
-        contentKey={`${shownItems.length}:${shownItems.at(-1)?.id ?? ''}`}
-      />
-      {translation.error && <div className="translation-error" role="alert">{translation.error}</div>}
-      {bot && botDetail && (
-        <BotNeedsYou
-          botId={bot.id}
-          bot={bot}
-          asks={botDetail.asks}
-          workerName={sessionId => directory?.find(sessionId)?.name ?? undefined}
-          onOpenWorker={directory ? sessionId => directory.open(sessionId) : undefined}
-        />
-      )}
-      <Composer
-        session={session}
-        // The control row (owner 2026-12-05): Agent · effort · fast · context
-        // ring (no percentage, owner 2026-12-05) on the left; Translate, mode,
-        // + and Send on the right; nothing under the composer.
-        trailing={(
-          <AutoTranslationChip
-            on={translation.state.enabled}
-            title={t('translation.auto')}
-            label={t('translation.autoShort')}
-            testId="composer-translate"
-            disabled={!translation.ready || translation.saving || !!translation.sending}
-            onClick={() => void translation.toggle(!translation.state.enabled)}
+        {statusPanel.shown && statusPanel.mode && (
+          <StatusPanel
+            session={session}
+            items={items}
+            planText={planText}
+            planCompleted={codexPlanCompleted}
+            planStatus={codexPlanStatus}
+            planTurn={codexPlanTurn}
+            job={isBot ? null : assistantJob}
+            bot={bot}
+            botDetail={botDetail}
+            activity={botActivity}
+            mode={statusPanel.mode}
+            onClose={statusPanel.toggle}
+            onDismiss={statusPanel.dismiss}
+            onShowLastTurn={onShowLastTurnChanges}
           />
         )}
-        onSend={(text, options) => {
-          if (isBot) {
-            if ((options?.attachments?.length ?? 0) > 0 || (options?.contextItems?.length ?? 0) > 0) {
-              toast({ kind: 'warning', message: t('assistant.textOnly') });
-              return Promise.reject(new Error(t('assistant.textOnly')));
-            }
-            void sendToBot(text);
-            return;
-          }
-          if (!translation.state.enabled || !text.trim()) {
-            onSend(text, options);
-            return;
-          }
-          const prepared = translation.prepareSend(text, options?.composerDocument);
-          if (!prepared) {
-            // Settings still loading / unconfigured / another translated
-            // send in flight: keep the composer's blocking contract so it
-            // retains the draft instead of showing a half-sent bubble.
-            return Promise.reject(new Error('Translation is not ready.'));
-          }
-          // Optimistic up-screen: the bubble renders now with an inline
-          // Translating row and the composer clears immediately (the
-          // handler returns undefined); the wire dispatch still waits for
-          // the translation (the Host validates translationId against the
-          // original text). 'original' = the user skipped translation.
-          const echo = beginTranslationEcho({
-            sessionId: session.id,
-            text,
-            exec: session.executor,
-            ...(options?.attachments ? { attachments: options.attachments } : {}),
-            ...(options?.contextItems ? { contextItems: options.contextItems } : {}),
-            ...(options?.composerDocument ? { composerDocument: options.composerDocument } : {}),
-          });
-          void prepared.then(outcome => {
-            onSend(text, {
-              ...options,
-              translationId: outcome === 'original' ? 'original' : outcome.id,
-              ...(echo ? { echoId: echo.id } : {}),
-              ...(outcome !== 'original' ? { translation: outcome } : {}),
-            });
-          }).catch(() => {
-            // Abandoned before dispatch (unmount / session switch): the
-            // never-sent bubble must not linger.
-            if (echo) removeTranslationEcho(session.id, echo.id);
-          });
-          return;
-        }}
-        onSendSkill={onSendSkill}
-        onStop={onStop}
-        onQueueAdd={isBot ? text => { void sendToBot(text); } : onQueueAdd}
-        onSteer={isBot ? text => { void sendToBot(text); } : onSteer}
-        onSetMode={onSetMode}
-        onSetModel={onSetModel}
-        onSetEffort={onSetEffort}
-        onSetServiceTier={onSetServiceTier}
-        onSetNativeConfig={onSetNativeConfig}
-        onSetTurnConfig={onSetTurnConfig}
-        // A bot's chat feels like IM: it never locks while the bot works.
-        disabled={(pending && !isBot) || sessionCompleted || agentDeleted || agentDisabled || remoteUnavailable || archivedReadOnly}
-        // Blocked for a reason other than a running turn: never say "queued".
-        {...(archivedReadOnly
-          ? { busyPlaceholder: t('composer.placeholder.archived') }
-          : sessionCompleted
-          ? { busyPlaceholder: t('composer.placeholder.completed') }
-          : agentDeleted || agentDisabled || remoteUnavailable
-            ? { busyPlaceholder: t('composer.placeholder.unavailable') }
-            : {})}
-        running={isTurnRunning(session.status, pending)}
-        disabledSubmitBehavior={sessionCompleted || remoteUnavailable || archivedReadOnly ? 'block' : 'queue'}
-        executor={session.executor}
-        agentId={session.agent_id ?? null}
-        workspaceId={workspace?.id}
-        workingTree={session.remote_execution ? {
-          id: `remote:${session.id}`, path: session.remote_execution.worktree_root ?? '',
-        } : workspace
-          ? {
-              id: session.worktree_path ? `wt:${session.id}` : `ws:${session.workspace_id}`,
-              path: session.worktree_path ?? workspace.path,
-            }
-          : null}
-      />
+      </div>
       {agentDeleted && knownAgents !== null && !agentRepairDismissed && (
         <DeletedAgentDialog
           session={session}

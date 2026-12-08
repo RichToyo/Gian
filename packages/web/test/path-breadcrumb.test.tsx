@@ -56,16 +56,13 @@ describe('PathBreadcrumb dropdowns', () => {
     expect(openMenus()).toBe(1);
   });
 
-  it('runs the move-to-task action and closes the session menu', async () => {
+  it('offers no Move to task', async () => {
     const user = userEvent.setup();
-    const onAssignTask = vi.fn();
-    renderBreadcrumb(undefined, { onRename: () => {}, onAssignTask });
+    renderBreadcrumb(undefined, { onRename: () => {}, onCopyName: () => {} });
 
     await user.click(screen.getByRole('button', { name: /bug fix/ }));
-    await user.click(screen.getByRole('button', { name: /Move to task/ }));
-
-    expect(onAssignTask).toHaveBeenCalledOnce();
-    expect(openMenus()).toBe(0);
+    expect(screen.getByText('Rename')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /Move to task/ })).toBeNull();
   });
 
   it('opening the branch dropdown closes the session menu', async () => {

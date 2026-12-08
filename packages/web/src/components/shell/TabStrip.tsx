@@ -34,7 +34,7 @@ const DOT_CLASS: Record<string, string> = {
  * One folder tab (style B), the same everywhere a strip of tabs appears:
  * the main panes, the right panel (Browser, Terminal) and the side chats.
  * A status dot takes its own small space; the × replaces it on hover and
- * takes no width otherwise; a cut title fades.
+ * takes no width otherwise.
  */
 export function TabItem({
   id,
@@ -111,7 +111,7 @@ export function TabItem({
       {renaming ? (
         <RenameInput initial={face.title} onDone={name => onRename?.(name)} onCancel={() => onRenameCancel?.()} />
       ) : (
-        <span className="tt">{face.title}</span>
+        <span className="tt" title={face.tooltip ?? face.title}>{face.title}</span>
       )}
       {children}
       {face.dot && <span className="visually-hidden">{t(`tabs.dot.${face.dot}`)}</span>}
@@ -161,8 +161,7 @@ function RenameInput({ initial, onDone, onCancel }: { initial: string; onDone: (
   );
 }
 
-/** Fades for cut titles, and the flush right end when the tabs fill the
- *  strip; both depend on measured widths. */
+/** Keep the right end flush when the tabs fill the strip. */
 export function useStripMeasure(
   stripRef: RefObject<HTMLElement | null>,
   tabsRef: RefObject<HTMLElement | null>,
@@ -174,9 +173,6 @@ export function useStripMeasure(
     if (!strip || !tabs) return;
     const measure = () => {
       strip.classList.toggle('full', tabs.scrollWidth >= strip.clientWidth - 2 && tabs.children.length > 0);
-      for (const title of Array.from(tabs.querySelectorAll<HTMLElement>('.tt'))) {
-        title.parentElement?.classList.toggle('cut', title.scrollWidth > title.clientWidth + 1);
-      }
     };
     measure();
     if (typeof ResizeObserver === 'undefined') return;

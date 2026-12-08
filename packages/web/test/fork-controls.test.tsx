@@ -206,8 +206,6 @@ describe('head fork (session dropdown menu)', () => {
     function TopbarMenu() {
       const model = useTopbarModel({
         mode: 'sessions',
-        activeTaskId: null,
-        activeSubtaskId: null,
         activeSession: PARENT_SESSION,
         activeWorkspace: null,
         activeWorktreeName: null,
@@ -222,7 +220,6 @@ describe('head fork (session dropdown menu)', () => {
           forking,
           onFork: () => { dispatchHeadFork(harness.dispatcher.dispatch, 's-parent'); },
         },
-        onAssignSessionTask: () => {},
         ops: harness.dispatcher,
         t,
       });
@@ -276,53 +273,6 @@ describe('head fork (session dropdown menu)', () => {
     expect(forks[0]).toMatchObject({
       source_session_id: 's-parent',
       session_id: expect.any(String),
-      anchor: { type: 'head' },
-    });
-  });
-
-  it('tasks-mode subtask menu ALSO shows the Fork entry (§15: standard control in both layouts)', () => {
-    const harness = makeHarness();
-    function TopbarMenu() {
-      const model = useTopbarModel({
-        mode: 'tasks',
-        activeTaskId: 'task-1',
-        activeSubtaskId: 's-parent',
-        activeSession: PARENT_SESSION,
-        activeWorkspace: null,
-        activeWorktreeName: null,
-        workingTrees: [],
-        refreshWorkingTrees: () => {},
-        wtView: null,
-        setWtView: () => {},
-        viewedWorkingTreeId: () => null,
-        activeSessionRecovering: false,
-        forkHead: {
-          control: headState(
-            [{ id: 'session.fork', supported: true }],
-            { 'session.fork': { enabled: true } },
-          ),
-          forking: false,
-          onFork: () => { dispatchHeadFork(harness.dispatcher.dispatch, 's-parent'); },
-        },
-        onAssignSessionTask: () => {},
-        ops: harness.dispatcher,
-        t,
-      });
-      return <PathBreadcrumb segments={model.pathSegments} sessionMenu={model.sessionMenu} />;
-    }
-    render(
-      <LocaleProvider locale="en">
-        <TopbarMenu />
-      </LocaleProvider>,
-    );
-    fireEvent.click(screen.getByText('Parent session'));
-    const item = screen.getByTestId('menu-fork');
-    expect(item).toBeEnabled();
-
-    fireEvent.click(item);
-    expect(harness.transport.sentOfType('session:fork')).toHaveLength(1);
-    expect(harness.transport.sentOfType('session:fork')[0]).toMatchObject({
-      source_session_id: 's-parent',
       anchor: { type: 'head' },
     });
   });

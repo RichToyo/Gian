@@ -64,11 +64,10 @@ function labels(entries: ReturnType<typeof conversationMenuEntries>): string[] {
 }
 
 describe('conversation menu', () => {
-  it('lists Rename, Fork, side chat, Pin Summary beside, Move to task, Export, Copy name, Mark as unread and Archive', () => {
+  it('lists Rename, Fork, side chat, Pin Summary beside, Export, Copy name, Mark as unread and Archive — no Move to task', () => {
     const entries = conversationMenuEntries({
       onRename: vi.fn(),
       onCopyName: vi.fn(),
-      onAssignTask: vi.fn(),
       onMarkUnread: vi.fn(),
       forkHead: { disabled: false, onFork: vi.fn() },
     }, {
@@ -79,16 +78,15 @@ describe('conversation menu', () => {
       onArchive: vi.fn(),
     }, t);
     expect(labels(entries)).toEqual([
-      'Rename', EN['fork.title'], 'Open side chat', 'Pin Summary in left pane', EN['path.menu.assignTask'],
+      'Rename', EN['fork.title'], 'Open side chat', 'Pin Summary in left pane',
       '—', 'Export as Markdown', EN['path.menu.copyName'], EN['path.menu.markUnread'], '—', EN['coding.session.archive'],
     ]);
   });
 
-  it("gives a bot's conversation the bot's menu: instructions, memory, pause and delete instead of fork, move and export", () => {
+  it("gives a bot's conversation the bot's menu: instructions, memory, pause and delete instead of fork and export", () => {
     const bot = { paused: false, onEditInstructions: vi.fn(), onEditLook: vi.fn(), onOpenMemory: vi.fn(), onTogglePause: vi.fn(), onDelete: vi.fn() };
     const entries = conversationMenuEntries({
       onRename: vi.fn(),
-      onAssignTask: vi.fn(),
       forkHead: { disabled: false, onFork: vi.fn() },
     }, {
       otherSide: 'right',

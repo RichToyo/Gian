@@ -21,7 +21,6 @@ export const FORBIDDEN_REMOTE_DEVICE_GRANTS = [
   'session.assign_task',
   'session.set_subtask_state',
   'session.archive',
-  'worktree.create_and_bind',
 ] as const satisfies readonly GianToolMethod[];
 
 export function defaultRemoteDeviceGrants(): GianToolMethod[] {

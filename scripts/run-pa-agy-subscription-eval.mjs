@@ -154,7 +154,7 @@ try {
     const vendorGuard = await import(
       '../packages/proxies/antigravity-proxy/dist/src/runtime/qualified-agy.js'
     );
-    assert.equal(vendorGuard.QUALIFIED_AGY_SHA256, digest);
+    assert.equal(vendorGuard.SUBSCRIPTION_ONLY_AGY_BUILD.sha256, digest);
     assert.deepEqual(vendorGuard.AGY_SUBSCRIPTION_ONLY_ARGS, auditedArgs);
     assert.equal(await hash(binary), digest);
     // Refuse alternate provider accounts (Gemini API, GCP). The CLI only

@@ -16,9 +16,9 @@ import type {
 import {
   DEFAULT_NOTIFICATION_PREFERENCES,
   DEFAULT_TERMINAL_PREFERENCES,
+  KEYMAP_COMMANDS,
   FRAME_OPACITY_DEFAULT,
   FRAME_OPACITY_MIN,
-  KEYMAP_COMMANDS,
   DEFAULT_CHAT_FONT_SIZE,
   MAX_CHAT_FONT_SIZE,
   MIN_CHAT_FONT_SIZE,
@@ -58,7 +58,10 @@ import { BROWSER_PROFILE_ENTITY_KEY } from '../operations/browser.js';
 import {
   useOperationDispatch,
   useOperationPending,
+  useOperationStoreOptional,
+  waitForRunSettle,
 } from '../operations/use-operations.js';
+import { refreshBots } from '../bots/bots-store.js';
 import { AppIcon } from './AppIcon.js';
 import { DEFAULT_OPEN_TARGET } from './sheet-model.js';
 import { useT } from '../i18n/index.js';
@@ -281,6 +284,7 @@ function SettingsBodyInner({
 }) {
   const t = useT();
   const dispatch = useOperationDispatch();
+  const operations = useOperationStoreOptional();
   const browserAvailable = !!desktopBridge()?.browser;
   const screenshotAvailable = !!desktopBridge()?.screenshot;
   // Liquid-glass frame transparency is a macOS Desktop capability; the
@@ -356,6 +360,15 @@ function SettingsBodyInner({
 
   function patch(partial: Partial<SystemConfig>) {
     dispatch('settings.save', { patch: partial });
+  }
+
+  // Bots on/off (they used to be switched on the Agents page). Once the Host
+  // saved it, the Messages list reads bots again; a failed save reads back
+  // the unchanged state.
+  function setBotsEnabled(next: boolean) {
+    const run = dispatch('settings.save', { patch: { assistants_enabled: next } });
+    const settled = operations ? waitForRunSettle(operations, run.id) : Promise.resolve();
+    void settled.then(() => refreshBots());
   }
 
   function patchEditors(next: ExternalEditor[]) {
@@ -537,6 +550,18 @@ function SettingsBodyInner({
                     onChange={e => setMinimapEnabled(e.target.checked)}
                   />
                   <span>{t('settings.display.minimap.hint')}</span>
+                </label>
+              </dd>
+              <dt>{t('settings.chat.bots')}</dt>
+              <dd className="settings-toggle-row" id="settings-control-chat.bots">
+                <label className="switch">
+                  <input
+                    type="checkbox"
+                    data-testid="settings-bots-enabled"
+                    checked={config.assistants_enabled !== false}
+                    onChange={e => setBotsEnabled(e.target.checked)}
+                  />
+                  <span>{t('settings.chat.bots.hint')}</span>
                 </label>
               </dd>
             </dl>

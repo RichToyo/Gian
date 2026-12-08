@@ -498,7 +498,7 @@ function persistableDraftAttachments(files: PendingFile[]): DraftAttachment[] {
 export function Composer({
   session,
   onSend, onSendSkill, onStop, onQueueAdd, onSteer, onSetMode, onSetModel, onSetEffort,
-  onSetNativeConfig, onSetTurnConfig, onSetServiceTier, canSteer,
+  onSetNativeConfig, onSetTurnConfig, onSetServiceTier, canSteer, remoteReadyEpoch,
   disabled, running, executor, agentId = null,
   workspaceId,
   workingTree = null,
@@ -564,6 +564,10 @@ export function Composer({
    *  Composer reads initialize capabilities from the executor catalog
    *  endpoint and falls back to the historical Codex-only behavior. */
   canSteer?: boolean;
+  /** Changes each time a mirrored session's Host link becomes ready. The
+   *  Agent's catalog, models, modes and steer support, when a read failed
+   *  while the Host was unreachable, are read again then. */
+  remoteReadyEpoch?: number;
   disabled: boolean;
   /** A turn is actually in flight — drives the Send→Stop toggle. Distinct
    *  from `disabled`, which also covers lock-out / pending-question. */
@@ -773,11 +777,12 @@ export function Composer({
       .then(list => { if (alive) setModels(list); })
       .catch(() => {
         // Keep rendering the session with its persisted model/effort. The
-        // capability menu can retry the next time this executor is mounted.
+        // capability menu can retry the next time this executor is mounted,
+        // or its Host link becomes ready.
         if (alive) setModels([]);
       });
     return () => { alive = false; };
-  }, [cliExecutor, agentId]);
+  }, [cliExecutor, agentId, remoteReadyEpoch]);
 
   // Fetch the session-mode vocabulary lazily per executor; cached. Until it
   // resolves (or if it fails) the mode dropdown uses the built-in lists.
@@ -796,11 +801,12 @@ export function Composer({
       .then(list => { if (alive) setProxyModes(list); })
       .catch(() => {
         // Keep rendering the built-in mode lists; the fetch retries the next
-        // time this executor's composer is mounted.
+        // time this executor's composer is mounted, or its Host link becomes
+        // ready.
         if (alive) setProxyModes([]);
       });
     return () => { alive = false; };
-  }, [cliExecutor, agentId]);
+  }, [cliExecutor, agentId, remoteReadyEpoch]);
 
   useEffect(() => {
     const cached = getCatalogCached(executor, agentId);
@@ -819,7 +825,7 @@ export function Composer({
         setCatalog({ configOptions: [], input: [], slashCommands: [] });
       });
     return () => { alive = false; };
-  }, [executor, agentId]);
+  }, [executor, agentId, remoteReadyEpoch]);
 
   useEffect(() => {
     if (canSteer !== undefined) {
@@ -831,7 +837,7 @@ export function Composer({
       .then(advertised => { if (alive) setFetchedSteer(advertised); })
       .catch(() => { if (alive) setFetchedSteer(undefined); });
     return () => { alive = false; };
-  }, [executor, agentId, canSteer]);
+  }, [executor, agentId, canSteer, remoteReadyEpoch]);
 
   useEffect(() => {
     setResolvedOverlay(null);

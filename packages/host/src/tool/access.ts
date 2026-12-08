@@ -150,10 +150,6 @@ export class GianToolAccessController {
           }
         }
       }
-    } else if (call.method === 'worktree.create_and_bind') {
-      if (actor.kind !== 'internal_session') {
-        return denied(call.request_id, 'Worktree self-context requires an internal Gian Session');
-      }
     } else if (call.method === 'session.create') {
       const scoped = this.scopeCreate(actor, params, call.request_id);
       if (!scoped.ok) return scoped.result;

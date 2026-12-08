@@ -181,8 +181,10 @@ test('provisional Session credential supports MCP discovery and activates on the
     await client.connect(mcpTransport(ctx, issued.token));
     try {
       const listed = await client.listTools();
-      assert.equal(listed.tools.some(tool => tool.name === 'task.create'), true);
-      const denied = await client.callTool({ name: 'task.list', arguments: {} });
+      assert.equal(listed.tools.some(tool => tool.name === 'session.list'), true);
+      // Gian conversations are no longer offered the user-facing Task tools.
+      assert.equal(listed.tools.some(tool => tool.name === 'task.create'), false);
+      const denied = await client.callTool({ name: 'session.list', arguments: {} });
       assert.equal(denied.isError, true);
       assert.equal(
         (denied.structuredContent as { error: { code: string } }).error.code,
@@ -199,7 +201,7 @@ test('provisional Session credential supports MCP discovery and activates on the
            datetime('now'), datetime('now'))`,
       ).run();
       ctx.app.toolCredentials.activateProvisionalInternalSession(issued.credentialId);
-      const active = await client.callTool({ name: 'task.list', arguments: {} });
+      const active = await client.callTool({ name: 'session.list', arguments: {} });
       assert.equal(active.isError, undefined);
     } finally {
       await client.close();

@@ -4,7 +4,6 @@ import {
   ChevronDown,
   ChevronRight,
   Copy,
-  FolderInput,
   GitBranch,
   GitFork,
   Globe,
@@ -33,17 +32,11 @@ export interface PathSegment {
 }
 
 export interface SessionMenuActions {
-  /** Which context this menu is for — drives the item set, order, grouping and
-   *  danger styling (see buildMenuItems). Defaults to 'session'. */
-  kind?: 'session' | 'subtask';
   onRename: () => void;
-  // All others are optional — the menu adapts to the context (full session /
-  // subtask). When a callback is absent, its item is hidden.
-  // Subtask drops the legacy fork-as-executor and delete; the protocol head
-  // Fork (forkHead) shows in BOTH layouts (§15: standard control, greyed).
+  // All others are optional — when a callback is absent, its item is hidden.
+  // The protocol head Fork (forkHead) is a standard control (§15: greyed
+  // with its reason when unavailable).
   onCopyName?: () => void;
-  /** Move a standalone Session into one of the user's active Tasks. */
-  onAssignTask?: () => void;
   onForceRecover?: () => void;
   /** True while a session.recover run is in flight — the Force-recover item
    *  renders disabled with a "recovering" label (Phase 2a pending policy). */
@@ -99,22 +92,15 @@ interface MenuItemDesc {
 }
 
 /**
- * Build the ordered menu item list for the active context. Two distinct
- * layouts (decided 2026-06-29) — they differ in order, grouping and which
- * actions are destructive, so a single fixed template can't express them:
+ * Build the ordered menu item list:
  *
- *  session : Rename · Copy · AssignTask? · Fork ┊ Unread ┊ Recover(red)
- *  subtask : Rename · Copy · Fork ┊ Unread ┊ Recover(red)
+ *  Rename · Copy · Fork ┊ Unread ┊ Recover(red)
  *
  * 2026-08-03: the session menu's Fork×3 and Delete items were removed (fork
- * plumbing in use-topbar-model stays, unused by the menu); the subtask
- * menu's Delete item went with them. The task menu was dropped entirely when
- * the Tasks-view breadcrumb lost the task segment — task rename/done/delete
- * live on the sidebar rail row's ⋯ menu. 2026-08-05: the subtask menu's
- * Complete/Reopen item was removed too — completion is toggled from the
- * subtask row's hover check in the Tasks rail. 2026-08-21: the protocol head
- * Fork (§10.6) joined BOTH layouts — it is a standard control that stays
- * visible (greyed with its reason) everywhere (§15).
+ * plumbing in use-topbar-model stays, unused by the menu). 2026-08-21: the
+ * protocol head Fork (§10.6) joined the menu — it is a standard control that
+ * stays visible (greyed with its reason) everywhere (§15). 2026-12-07: the
+ * Tasks view is gone, and with it the subtask layout and "Move to task…".
  */
 function buildMenuItems(m: SessionMenuActions, t: (k: string) => string): MenuItemDesc[] {
   const items: MenuItemDesc[] = [
@@ -137,22 +123,7 @@ function buildMenuItems(m: SessionMenuActions, t: (k: string) => string): MenuIt
     });
   };
 
-  if (m.kind === 'subtask') {
-    copy();
-    fork();
-    if (m.onMarkUnread) items.push({ key: 'unread', icon: Mail, label: t('path.menu.markUnread'), onClick: m.onMarkUnread, ruleBefore: true });
-    if (m.onForceRecover) items.push({ key: 'recover', icon: RefreshCw, label: t(m.recovering ? 'path.menu.recovering' : 'path.menu.forceRecover'), onClick: m.onForceRecover, danger: true, disabled: m.recovering, ruleBefore: true });
-    return items;
-  }
-
-  // session (default)
   copy();
-  if (m.onAssignTask) items.push({
-    key: 'assign-task',
-    icon: FolderInput,
-    label: t('path.menu.assignTask'),
-    onClick: m.onAssignTask,
-  });
   fork();
   if (m.onMarkUnread) items.push({ key: 'unread', icon: Mail, label: t('path.menu.markUnread'), onClick: m.onMarkUnread });
   if (m.onForceRecover) items.push({ key: 'recover', icon: RefreshCw, label: t(m.recovering ? 'path.menu.recovering' : 'path.menu.forceRecover'), onClick: m.onForceRecover, danger: true, disabled: m.recovering, ruleBefore: true });

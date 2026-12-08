@@ -149,7 +149,6 @@ interface UseWorkbenchInput {
   terminalPreferences?: Readonly<TerminalPreferences>;
   terminalSystemShell?: string;
   mode: string;
-  activeSubtaskId: string | null;
   t(key: string): string;
   /** User-facing rail, panel, or sheet visibility command. Settings deep-link
    *  scrolls subscribe so a newer surface command can retire them immediately. */
@@ -171,7 +170,6 @@ export function useWorkbench({
   terminalPreferences = DEFAULT_TERMINAL_PREFERENCES,
   terminalSystemShell = '',
   mode,
-  activeSubtaskId,
   t: appT,
   onSurfaceCommand,
   onRevealTab,
@@ -309,15 +307,13 @@ export function useWorkbench({
   const setChatPanel: Dispatch<SetStateAction<ChatPanelTarget | null>> = setChatPanelState;
 
   useEffect(() => {
-    const sessionSurfaceActive = mode === 'sessions'
-      || (mode === 'tasks' && activeSubtaskId !== null);
-    restoreChatPanelForSession(sessionSurfaceActive ? activeSessionId : null);
-  }, [mode, activeSessionId, activeSubtaskId, restoreChatPanelForSession]);
+    restoreChatPanelForSession(mode === 'sessions' ? activeSessionId : null);
+  }, [mode, activeSessionId, restoreChatPanelForSession]);
 
   // A terminal is a shell on this Mac, and a mirrored session's worktree
   // lives on another Gian: no new terminal opens while one is shown.
   const terminalUnavailable = isMirroredSession(activeSession)
-    && (mode === 'sessions' || (mode === 'tasks' && activeSubtaskId !== null));
+    && mode === 'sessions';
 
   function defaultWorkingTreeIdFor(sess: Session | null): string | null {
     if (sess) {

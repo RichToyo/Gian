@@ -2741,7 +2741,7 @@ describe('Remote Web directory and attachments', () => {
     return request;
   }
 
-  it('opts into the directory in hello and loads the Tasks view after the snapshot, page by page', async () => {
+  it('opts into the directory in hello and loads the conversations by repository after the snapshot, page by page', async () => {
     let helloOptions: unknown;
     const { relays, createRelay } = directoryRelays();
     const { controller } = await pairedController({ createRelay: input => { helloOptions = (input as { hello?: unknown }).hello; return createRelay(input); } });
@@ -2753,12 +2753,12 @@ describe('Remote Web directory and attachments', () => {
       await answer(relays[0]!, 'state.refresh', sampleSnapshot(hostId, 'Office'));
       const first = entry(generateCanonicalId());
       const second = entry(generateCanonicalId());
-      const request = await answer(relays[0]!, 'directory.list', page('tasks', [first], 'cursor-2'));
-      expect(request.params).toMatchObject({ view: 'tasks', limit: 64 });
-      const next = await answer(relays[0]!, 'directory.list', page('tasks', [second], null), 1);
-      expect(next.params).toMatchObject({ view: 'tasks', cursor: 'cursor-2' });
-      await viWait(async () => controller.state.directory?.lists.tasks.status === 'complete');
-      expect(controller.state.directory?.lists.tasks.entries.map(item => item.id)).toEqual([first.id, second.id]);
+      const request = await answer(relays[0]!, 'directory.list', page('repos', [first], 'cursor-2'));
+      expect(request.params).toMatchObject({ view: 'repos', limit: 64 });
+      const next = await answer(relays[0]!, 'directory.list', page('repos', [second], null), 1);
+      expect(next.params).toMatchObject({ view: 'repos', cursor: 'cursor-2' });
+      await viWait(async () => controller.state.directory?.lists.repos.status === 'complete');
+      expect(controller.state.directory?.lists.repos.entries.map(item => item.id)).toEqual([first.id, second.id]);
     } finally { controller.close(); }
   });
 
@@ -2766,13 +2766,13 @@ describe('Remote Web directory and attachments', () => {
     const { controller, relays } = await connected();
     try {
       await answer(relays[0]!, 'state.refresh', sampleSnapshot(hostId, 'Office'));
-      await answer(relays[0]!, 'directory.list', page('tasks', [], 'stale'), 0);
-      await answer(relays[0]!, 'directory.list', page('tasks', [], null, 'cursor_invalid'), 1);
+      await answer(relays[0]!, 'directory.list', page('repos', [], 'stale'), 0);
+      await answer(relays[0]!, 'directory.list', page('repos', [], null, 'cursor_invalid'), 1);
       const fresh = entry(generateCanonicalId());
-      const restart = await answer(relays[0]!, 'directory.list', page('tasks', [fresh], null), 2);
+      const restart = await answer(relays[0]!, 'directory.list', page('repos', [fresh], null), 2);
       expect((restart.params as { cursor?: string }).cursor).toBeUndefined();
-      await viWait(async () => controller.state.directory?.lists.tasks.status === 'complete');
-      expect(controller.state.directory?.lists.tasks.entries.map(item => item.id)).toEqual([fresh.id]);
+      await viWait(async () => controller.state.directory?.lists.repos.status === 'complete');
+      expect(controller.state.directory?.lists.repos.entries.map(item => item.id)).toEqual([fresh.id]);
     } finally { controller.close(); }
   });
 
@@ -2781,7 +2781,7 @@ describe('Remote Web directory and attachments', () => {
     const { controller, relays } = await connected();
     try {
       await answer(relays[0]!, 'state.refresh', sampleSnapshot(hostId, 'Office'));
-      await answer(relays[0]!, 'directory.list', page('tasks', [], null));
+      await answer(relays[0]!, 'directory.list', page('repos', [], null));
       for (let index = 0; index < 20; index += 1) {
         await relays[0]!.emit({ type: 'directory.changed', version: 1, host_generation: generateCanonicalId(), revision: `r${index}` });
       }
@@ -2795,8 +2795,8 @@ describe('Remote Web directory and attachments', () => {
     try {
       await answer(relays[0]!, 'state.refresh', sampleSnapshot(hostId, 'Office'));
       const outside = entry(generateCanonicalId(), { name: 'Outside any Task' });
-      await answer(relays[0]!, 'directory.list', page('tasks', [outside], null));
-      await viWait(async () => controller.state.directory?.lists.tasks.status === 'complete');
+      await answer(relays[0]!, 'directory.list', page('repos', [outside], null));
+      await viWait(async () => controller.state.directory?.lists.repos.status === 'complete');
       controller.actions.selectSession(outside.id);
       expect(controller.state.view).toEqual({ kind: 'chat', sessionId: outside.id });
       expect(controller.state.directory?.opening).toBe(outside.id);
@@ -2845,15 +2845,15 @@ describe('Remote Web directory and attachments', () => {
     try {
       await answer(relays[0]!, 'state.refresh', sampleSnapshot(hostId, 'Office'));
       const gone = entry(generateCanonicalId());
-      await answer(relays[0]!, 'directory.list', page('tasks', [gone], null));
-      await viWait(async () => controller.state.directory?.lists.tasks.status === 'complete');
+      await answer(relays[0]!, 'directory.list', page('repos', [gone], null));
+      await viWait(async () => controller.state.directory?.lists.repos.status === 'complete');
       controller.actions.selectSession(gone.id);
       await viWait(async () => relays[0]!.sent.some(message => message.method === 'session.subscribe'));
       const request = relays[0]!.sent.find(message => message.method === 'session.subscribe')!;
       await relays[0]!.emit({ type: 'command.result', command_id: String(request.command_id), ok: false,
         error: { code: 'REMOTE_CAPABILITY_DENIED', message: 'conversation is not available to this device' } });
       await viWait(async () => controller.state.view.kind === 'empty');
-      expect(controller.state.directory?.lists.tasks.entries).toEqual([]);
+      expect(controller.state.directory?.lists.repos.entries).toEqual([]);
     } finally { controller.close(); }
   });
 
@@ -2879,8 +2879,8 @@ describe('Remote Web directory and attachments', () => {
       await answer(relays[0]!, 'state.refresh', sampleSnapshot(hostId, 'Office'));
       const first = entry(generateCanonicalId());
       const second = entry(generateCanonicalId());
-      await answer(relays[0]!, 'directory.list', page('tasks', [first, second], null));
-      await viWait(async () => controller.state.directory?.lists.tasks.status === 'complete');
+      await answer(relays[0]!, 'directory.list', page('repos', [first, second], null));
+      await viWait(async () => controller.state.directory?.lists.repos.status === 'complete');
       controller.actions.selectSession(first.id);
       controller.actions.selectSession(second.id);
       const subscribes = () => relays[0]!.sent.filter(message => message.method === 'session.subscribe');

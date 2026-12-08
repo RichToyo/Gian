@@ -45,7 +45,8 @@ rule does not restrict the language of user conversations or external data.
   remain isolated from it. Production `~/.gian` stays forbidden to all source
   previews. Only one Host may own shared GianDev data at a time. Data/profile
   selection is separate from ports and from permission to run or restart App
-  previews; see [startup](docs/giandev-startup.md) and ADR-0090.
+  previews. The private Gian-Dev repository documents startup in
+  `docs/giandev-startup.md` and ADR-0090.
 - Only pushes to `release/X.Y.Z` automatically run development CI (three numeric
   components, no `v` prefix). Main, task branches and PRs do not trigger it.
   Successful release-branch CI triggers a GianDev test package from the same SHA;
@@ -67,23 +68,22 @@ rule does not restrict the language of user conversations or external data.
   published `RichLogic` coordinates. Do not retarget a pinned asset at a
   repository that does not contain that file.
 
-See [ADR-0088](docs/adr/0088-version-branch-development-and-ci.md),
-[App Delivery](docs/operations/app-delivery.md), and
-[Public release authentication](docs/operations/public-release-auth.md)
-for delivery, rollout, and RichToyo credentials.
+The private Gian-Dev repository documents version branch CI in ADR-0088,
+delivery and rollout in `docs/operations/app-delivery.md`, and RichToyo
+authentication in `docs/operations/public-release-auth.md`.
 
 ## GianDev Proxy constraints
 
-[ADR-0094](docs/adr/0094-source-first-giandev-proxies.md) is authoritative for
+In the private Gian-Dev repository, ADR-0094 is authoritative for
 source-first Proxy selection in source previews and GianDev test artifacts,
 including Catalog independence and accurate development-version display.
 Version numbers for modified Dev Proxies follow
-[ADR-0095](docs/adr/0095-development-proxy-versions.md).
+ADR-0095.
 GianDev packaging also provisions those Proxies' declared Runtime CLIs into
 `~/.gian-dev/runtimes`, following
-[ADR-0096](docs/adr/0096-provision-giandev-runtime-clis.md).
+ADR-0096.
 Complete packaged inputs, offline Runtime installation and plugin-level
-readiness follow [ADR-0098](docs/adr/0098-complete-source-first-giandev-packages.md),
+readiness follow ADR-0098,
 which supersedes the partial-success rules in ADR-0096.
 
 ## Verification and acceptance
@@ -94,6 +94,17 @@ CI or a dedicated test machine. Local common runners require
 consent or persist it; raw commands must not bypass scope/resource restrictions.
 Desktop/E2E and real Provider/quota runs need their separate selected scope.
 Reviews and delegated implementation inherit these limits.
+
+For an approved package-suite run in a clean worktree, install and build at
+the repository root before invoking individual package tests or typechecks.
+Several packages import workspace dependencies through their compiled `dist`
+exports. For example, to run the Host suite locally:
+
+```sh
+pnpm install --frozen-lockfile &&
+  GIAN_ALLOW_LOCAL_VERIFICATION=1 pnpm build &&
+  pnpm --filter @gian/host test
+```
 
 GianDev acceptance validates a fixed revision's changed functionality and
 directly affected regressions. Check requirements against actual code/tests for

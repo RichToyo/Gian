@@ -1,5 +1,7 @@
 /**
  * Phase 3a Task/Workspace-domain operations on the real product definitions
+ * (the Task WS operations went with the Tasks view, owner 2026-12-07; the
+ * subtask REST ones stay)
  * (`src/operations/task.ts`, `src/operations/workspace.ts`), proving the
  * proposal §8 contract per migrated operation class: synchronous feedback
  * before the transport settles, the duplicate pending destructive guard,
@@ -14,8 +16,6 @@ import { useState, type ReactNode } from 'react';
 import type { ClientToServerMessage, ServerToClientMessage, Session, Task, Workspace } from '@gian/shared';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
-  completeSubtask,
-  createSubtask,
   createWorkspace,
   deleteWorkspace,
   pickWorkspaceFolder,
@@ -27,7 +27,7 @@ import {
 import { __resetFeedback, getSnapshot } from '../src/feedback.js';
 import { createOperationDispatcher, type OperationTransport } from '../src/operations/dispatcher.js';
 // Side effects: register the product Task/Workspace definitions used below.
-import { taskEntityKey, wireSubtaskCanonicalSink } from '../src/operations/task.js';
+import { wireSubtaskCanonicalSink } from '../src/operations/task.js';
 import {
   applyWorkspaceOrderOverlay,
   wireWorkspaceCanonicalSink,
@@ -37,12 +37,10 @@ import {
   type WorkspaceCanonicalSink,
 } from '../src/operations/workspace.js';
 import '../src/operations/session.js';
-import { buildSessionCreatePayload } from '../src/views/new-session-view.js';
 import { createOperationStore, entityFieldKey } from '../src/operations/store.js';
 import {
   OperationDispatcherProvider,
   OperationStoreProvider,
-  useStoreTasksWithOverlays,
   useStoreWorkspacesWithOverlays,
 } from '../src/operations/use-operations.js';
 
@@ -50,9 +48,7 @@ vi.mock('../src/api.js', async importOriginal => {
   const actual = await importOriginal<typeof import('../src/api.js')>();
   return {
     ...actual,
-    completeSubtask: vi.fn(),
     reopenSubtask: vi.fn(),
-    createSubtask: vi.fn(),
     createWorkspace: vi.fn(),
     updateWorkspace: vi.fn(),
     reorderWorkspaces: vi.fn(),
@@ -175,150 +171,6 @@ function workspaceSink(): WorkspaceCanonicalSink & { calls: string[] } {
   };
 }
 
-describe('task WS operations (proposal §8, product definitions)', () => {
-  beforeEach(() => {
-    vi.useFakeTimers();
-    __resetFeedback();
-  });
-  afterEach(() => {
-    vi.useRealTimers();
-  });
-
-  it('commits optimistic rename/done feedback before the result arrives', () => {
-    const { store, transport, dispatcher } = setup();
-
-    const rename = dispatcher.dispatch('task.rename', { taskId: 't1', name: 'After' });
-    expect(rename.phase).toBe('optimistic');
-    expect(store.getOverlay(entityFieldKey('task:t1', 'name'))?.value).toBe('After');
-    expect(store.getOverlay(entityFieldKey('task:t1', 'name'))?.previous).toBe('Before');
-
-    dispatcher.dispatch('task.toggleDone', { taskId: 't1', status: 'done' });
-    expect(store.getOverlay(entityFieldKey('task:t1', 'status'))?.value).toBe('done');
-
-    expect(transport.sent[0]).toMatchObject({ type: 'task:update', task_id: 't1', name: 'After' });
-    expect(transport.sent[1]).toMatchObject({ type: 'task:update', task_id: 't1', status: 'done' });
-  });
-
-  it('task.pin mirrors the pinned_at stamp semantics (ISO / null)', () => {
-    const { store, transport, dispatcher } = setup();
-    dispatcher.dispatch('task.pin', { taskId: 't1', pinned: true });
-    expect(store.getOverlay(entityFieldKey('task:t1', 'pinned_at'))?.value).not.toBeNull();
-    expect(transport.sent[0]).toMatchObject({ type: 'task:update', task_id: 't1', pinned: true });
-  });
-
-  it('task.create runs pending on a fresh pending key; task.delete blocks duplicates', () => {
-    const { store, transport, dispatcher } = setup();
-
-    const create = dispatcher.dispatch('task.create', { name: 'New' });
-    expect(create.phase).toBe('pending');
-    expect(create.entityKey.startsWith('pending:task.create:')).toBe(true);
-    expect(transport.sent[0]).toMatchObject({ type: 'task:create', name: 'New' });
-
-    const del = dispatcher.dispatch('task.delete', { taskId: 't1' });
-    expect(dispatcher.dispatch('task.delete', { taskId: 't1' }).id).toBe(del.id);
-    expect(transport.sent.filter(m => m.type === 'task:delete')).toHaveLength(1);
-    expect(store.getPendingRuns('task:t1').map(r => r.name)).toEqual(['task.delete']);
-
-    // After the result lands, the guard releases and a retry sends again.
-    transport.emitResult(requestIdOf(transport.sent[1]), true);
-    dispatcher.dispatch('task.delete', { taskId: 't1' });
-    expect(transport.sent.filter(m => m.type === 'task:delete')).toHaveLength(2);
-  });
-
-  it('success absorbs the overlay and leaves canonical state to the broadcast', () => {
-    const { store, transport, dispatcher, canonical } = setup();
-    dispatcher.dispatch('task.rename', { taskId: 't1', name: 'After' });
-
-    // Host ordering contract: task:updated broadcast first, then the result.
-    canonical.tasks.t1 = { ...canonical.tasks.t1!, name: 'After' };
-    store.absorbMatchingOverlays('task:t1', canonical.tasks.t1); // defensive path
-    transport.emitResult(requestIdOf(transport.sent[0]), true);
-
-    expect(store.getEntityOverlays('task:t1')).toHaveLength(0);
-    expect(canonical.tasks.t1.name).toBe('After');
-  });
-
-  it('a result settles only overlays/run state — never writes canonical state (§4.4 ordering)', () => {
-    const { store, transport, dispatcher, canonical } = setup();
-    const run = dispatcher.dispatch('task.toggleDone', { taskId: 't1', status: 'done' });
-
-    // Simulate the result arriving BEFORE its canonical broadcast (a host
-    // contract violation): the run confirms and the overlay is absorbed, but
-    // the canonical fixture is untouched.
-    transport.emitResult(requestIdOf(transport.sent[0]), true);
-    expect(store.getRun(run.id)?.phase).toBe('confirmed');
-    expect(store.getEntityOverlays('task:t1')).toHaveLength(0);
-    expect(canonical.tasks.t1?.status).toBe('open');
-  });
-
-  it('failure rolls back only owned overlays and surfaces the error', () => {
-    const { store, transport, dispatcher } = setup();
-    const run = dispatcher.dispatch('task.rename', { taskId: 't1', name: 'After' });
-
-    transport.emitResult(requestIdOf(transport.sent[0]), false, { code: 'TASK_UPDATE_FAILED', message: 'rename rejected' });
-
-    expect(store.getRun(run.id)).toMatchObject({ phase: 'failed', error: 'rename rejected' });
-    expect(store.getEntityOverlays('task:t1')).toHaveLength(0);
-  });
-
-  it('two rapid writes are not reverted by an older result', () => {
-    const { store, transport, dispatcher } = setup();
-    dispatcher.dispatch('task.rename', { taskId: 't1', name: 'One' });
-    dispatcher.dispatch('task.rename', { taskId: 't1', name: 'Two' });
-
-    transport.emitResult(requestIdOf(transport.sent[0]), true);
-    expect(store.getOverlay(entityFieldKey('task:t1', 'name'))?.value).toBe('Two');
-
-    transport.emitResult(requestIdOf(transport.sent[1]), true);
-    expect(store.getEntityOverlays('task:t1')).toHaveLength(0);
-  });
-
-  it('timeout marks the outcome unknown, fires onUnresolved, and reconcile absorbs a match', () => {
-    const { store, transport, dispatcher, unresolved } = setup();
-    const run = dispatcher.dispatch('task.rename', { taskId: 't1', name: 'After' });
-    const requestId = requestIdOf(transport.sent[0]);
-
-    vi.advanceTimersByTime(10_001);
-
-    expect(store.getRun(run.id)?.phase).toBe('timed-out');
-    expect(store.getOverlay(entityFieldKey('task:t1', 'name'))?.unresolved).toBe(true);
-    // The unresolved-reload hook fired for the affected entity (Phase 3a).
-    expect(unresolved).toEqual(['task:t1']);
-
-    // A late result never confirms an unknown outcome.
-    transport.emitResult(requestId, true);
-    expect(store.getRun(run.id)?.phase).toBe('timed-out');
-
-    // Reload says the change WAS applied → absorb silently.
-    const applied = store.reconcileUnresolved('task:t1', { name: 'After' });
-    expect(applied.absorbed).toHaveLength(1);
-    expect(store.getEntityOverlays('task:t1')).toHaveLength(0);
-  });
-
-  it('timeout reconcile drops a mismatching overlay and reports it', () => {
-    const { store, dispatcher } = setup();
-    dispatcher.dispatch('task.toggleDone', { taskId: 't1', status: 'done' });
-    vi.advanceTimersByTime(10_001);
-
-    const report = store.reconcileUnresolved('task:t1', { status: 'open' });
-    expect(report.absorbed).toHaveLength(0);
-    expect(report.dropped).toHaveLength(1); // "change may not have been applied"
-    expect(store.getEntityOverlays('task:t1')).toHaveLength(0);
-  });
-
-  it('socket close marks in-flight runs timed-out and fires onUnresolved per entity', () => {
-    const { store, transport, dispatcher, unresolved } = setup();
-    dispatcher.dispatch('task.rename', { taskId: 't1', name: 'After' });
-    dispatcher.dispatch('task.delete', { taskId: 't1' });
-
-    transport.disconnect();
-
-    expect(store.getPendingRuns('task:t1')).toHaveLength(0);
-    expect(store.getOverlay(entityFieldKey('task:t1', 'name'))?.unresolved).toBe(true);
-    expect(unresolved).toEqual(['task:t1', 'task:t1']);
-  });
-});
-
 describe('subtask REST operations (proposal §8, product definitions)', () => {
   beforeEach(() => {
     vi.useFakeTimers();
@@ -329,116 +181,26 @@ describe('subtask REST operations (proposal §8, product definitions)', () => {
     vi.useRealTimers();
   });
 
-  it('task.createSubtask runs pending on a fresh key and carries the created session as its result', async () => {
-    const { store, dispatcher } = setup();
-    const session = { id: 'sub-new', task_id: 't1' } as Session;
-    vi.mocked(createSubtask).mockResolvedValue(session);
-
-    const run = dispatcher.dispatch('task.createSubtask', {
-      taskId: 't1', workspaceId: 'w1', agentId: 'agent-codex', executor: 'codex', name: 'Sub', serviceTier: 'fast',
-    });
-    expect(run.phase).toBe('pending');
-    expect(run.entityKey.startsWith('pending:task.createSubtask:')).toBe(true);
-    expect(createSubtask).toHaveBeenCalledWith('t1', {
-      workspace_id: 'w1', agent_id: 'agent-codex', name: 'Sub', service_tier: 'fast',
-    });
-
-    await vi.waitFor(() => expect(store.getRun(run.id)?.phase).toBe('confirmed'));
-    expect(store.getRun(run.id)?.result).toBe(session);
-  });
-
-  it('task.createSubtask omits Gian approval_mode for native executors including dsh', async () => {
-    const { dispatcher } = setup();
-    vi.mocked(createSubtask).mockResolvedValue({ id: 'sub-dsh', task_id: 't1' } as Session);
-
-    dispatcher.dispatch('task.createSubtask', {
-      taskId: 't1',
-      workspaceId: 'w1',
-      agentId: 'agent-dsh',
-      executor: 'dsh',
-      approvalMode: 'ask',
-    });
-
-    expect(createSubtask).toHaveBeenCalledWith('t1', {
-      workspace_id: 'w1',
-      agent_id: 'agent-dsh',
-    });
-  });
-
-  it('task.createSubtask carries native Claude turn_config without legacy approval_mode', () => {
-    const { dispatcher } = setup();
-    const payload = buildSessionCreatePayload({
-      workspaceId: 'w1',
-      sessionName: 'Native MC',
-      agentId: 'agent-mc',
-      executor: 'claude',
-      approvalMode: 'ask',
-      catalogOptions: [{
-        id: 'permission_mode', displayName: 'Mode', binding: 'turn', role: 'approval_mode',
-        control: 'select', required: false, defaultValue: 'default',
-        choices: ['default', 'acceptEdits', 'bypassPermissions', 'auto', 'dontAsk'].map(value => ({
-          value,
-          displayName: value,
-        })),
-      }],
-      catalogValues: { permission_mode: 'dontAsk' },
-    });
-    dispatcher.dispatch('task.createSubtask', { ...payload, taskId: 't1', agentId: 'agent-mc' });
-    expect(createSubtask).toHaveBeenCalledWith('t1', {
-      workspace_id: 'w1',
-      agent_id: 'agent-mc',
-      name: 'Native MC',
-      turn_config: { permission_mode: 'dontAsk' },
-    });
-  });
-
-  it('task.createSubtask failure settles the run as failed (view toasts)', async () => {
-    const { store, dispatcher } = setup();
-    vi.mocked(createSubtask).mockResolvedValue(null);
-
-    const run = dispatcher.dispatch('task.createSubtask', {
-      taskId: 't1',
-      workspaceId: 'w1',
-      agentId: 'agent-codex',
-      executor: 'codex',
-    });
-    await vi.waitFor(() => expect(store.getRun(run.id)?.phase).toBe('failed'));
-    expect(store.getRun(run.id)?.error).toBe('create subtask failed');
-  });
-
-  it('complete/reopen are pending per session, block duplicates, and patch canonical state on success', async () => {
+  it('reopen blocks duplicates and patches canonical state on success', async () => {
     const { store, dispatcher } = setup();
     const patched: Array<[string, Partial<Session>]> = [];
     wireSubtaskCanonicalSink((sessionId, partial) => patched.push([sessionId, partial]));
-    vi.mocked(completeSubtask).mockResolvedValue(true);
     vi.mocked(reopenSubtask).mockResolvedValue(true);
 
-    const complete = dispatcher.dispatch('task.completeSubtask', { sessionId: 'sub-1' });
-    expect(complete.phase).toBe('pending');
-    expect(complete.entityKey).toBe('session:sub-1');
-    // Duplicate submission of the same command is blocked while in flight.
-    expect(dispatcher.dispatch('task.completeSubtask', { sessionId: 'sub-1' }).id).toBe(complete.id);
-    expect(completeSubtask).toHaveBeenCalledTimes(1);
-
-    // REST no-broadcast-channel convergence (inventory §4 note 7): the
-    // reconcile patches canonical session state directly — idempotent with
-    // the host's session:updated broadcast.
-    await vi.waitFor(() => expect(store.getRun(complete.id)?.phase).toBe('confirmed'));
-    expect(patched[0]?.[0]).toBe('sub-1');
-    expect(patched[0]?.[1].completed_at).not.toBeNull();
-
     const reopen = dispatcher.dispatch('task.reopenSubtask', { sessionId: 'sub-1' });
+    expect(reopen.entityKey).toBe('session:sub-1');
+    expect(dispatcher.dispatch('task.reopenSubtask', { sessionId: 'sub-1' }).id).toBe(reopen.id);
     await vi.waitFor(() => expect(store.getRun(reopen.id)?.phase).toBe('confirmed'));
-    expect(patched[1]?.[1].completed_at).toBeNull();
+    expect(patched).toEqual([['sub-1', { completed_at: null }]]);
   });
 
-  it('complete failure rolls back nothing (pending) and toasts the error', async () => {
+  it('reopen failure rolls back nothing (pending) and toasts the error', async () => {
     const { store, dispatcher } = setup();
-    vi.mocked(completeSubtask).mockResolvedValue(false);
+    vi.mocked(reopenSubtask).mockResolvedValue(false);
 
-    const run = dispatcher.dispatch('task.completeSubtask', { sessionId: 'sub-1' });
+    const run = dispatcher.dispatch('task.reopenSubtask', { sessionId: 'sub-1' });
     await vi.waitFor(() => expect(store.getRun(run.id)?.phase).toBe('failed'));
-    expect(getSnapshot().toasts.some(t => t.kind === 'error' && t.message === 'complete subtask failed')).toBe(true);
+    expect(getSnapshot().toasts.some(t => t.kind === 'error' && t.message === 'reopen subtask failed')).toBe(true);
   });
 });
 
@@ -642,46 +404,13 @@ describe('workspace REST operations (proposal §8, product definitions)', () => 
   });
 });
 
-describe('task/workspace overlay rendering (canonical + overlays)', () => {
+describe('workspace overlay rendering (canonical + overlays)', () => {
   beforeEach(() => {
     vi.useFakeTimers();
   });
   afterEach(() => {
     wireWorkspaceCanonicalSink(null);
     vi.useRealTimers();
-  });
-
-  it('renders task overlays above canonical, then the confirmed canonical value', () => {
-    const canonical: CanonicalState = { tasks: { t1: task() }, workspaces: {}, order: [] };
-    const { store, transport, dispatcher } = setup(canonical);
-    const wrapper = ({ children }: { children: ReactNode }) => (
-      <OperationStoreProvider store={store}>
-        <OperationDispatcherProvider dispatcher={dispatcher}>
-          {children}
-        </OperationDispatcherProvider>
-      </OperationStoreProvider>
-    );
-    const { result } = renderHook(() => {
-      const [tasks, setTasks] = useState<Task[]>([canonical.tasks.t1!]);
-      return { merged: useStoreTasksWithOverlays(store, tasks), setTasks };
-    }, { wrapper });
-
-    expect(result.current.merged[0]?.name).toBe('Before');
-
-    act(() => {
-      dispatcher.dispatch('task.rename', { taskId: 't1', name: 'After' });
-    });
-    expect(result.current.merged[0]?.name).toBe('After');
-
-    act(() => {
-      // Canonical broadcast first (host ordering contract), then the result.
-      canonical.tasks.t1 = { ...canonical.tasks.t1!, name: 'After' };
-      result.current.setTasks([canonical.tasks.t1]);
-      store.absorbMatchingOverlays('task:t1', canonical.tasks.t1);
-      transport.emitResult(requestIdOf(transport.sent[0]), true);
-    });
-    expect(result.current.merged[0]?.name).toBe('After');
-    expect(store.getEntityOverlays('task:t1')).toHaveLength(0);
   });
 
   it('renders workspace field overlays and the whole-list order overlay above canonical', () => {

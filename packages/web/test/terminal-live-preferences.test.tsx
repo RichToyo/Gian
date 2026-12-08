@@ -15,6 +15,7 @@ const xtermState = vi.hoisted(() => ({
 vi.mock('@xterm/xterm', () => ({
   Terminal: class MockTerminal {
     options: Record<string, unknown>;
+    _core = { viewport: { syncScrollArea() {} } };
     cols = 80;
     rows = 24;
     disposed = false;

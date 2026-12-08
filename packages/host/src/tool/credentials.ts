@@ -18,7 +18,6 @@ const ADMIN_ONLY_METHODS = new Set<GianToolMethod>(['task.create', 'task.update'
 // grants; external controllers manage Schedules via the Desktop REST API.
 const INTERNAL_ONLY_METHODS = new Set<GianToolMethod>([
   'pa.routes', 'pa.status', 'pa.delegate', 'pa.progress', 'pa.deadline', 'pa.finish', 'pa.work', 'pa.ask', 'pa.search',
-  'worktree.create_and_bind',
   'browser.tabs',
   'browser.open',
   'browser.snapshot',
@@ -46,6 +45,19 @@ export type GianToolRole = 'standard' | 'admin';
 
 export function defaultGianToolGrants(role: GianToolRole): GianToolMethod[] {
   return GIAN_TOOL_METHODS.filter(method => role === 'admin' || !ADMIN_ONLY_METHODS.has(method));
+}
+
+/** The user-facing Task tools. Gian no longer shows Tasks (owner
+ *  2026-12-07), so Agents in Gian conversations are not offered them; bots
+ *  keep their Host Task internally without any of these. The Host methods
+ *  stay for external controllers and older clients. */
+export const USER_TASK_METHODS: ReadonlySet<GianToolMethod> = new Set<GianToolMethod>([
+  'task.list', 'task.get', 'task.create', 'task.update', 'session.assign_task', 'session.set_subtask_state',
+]);
+
+/** What an Agent in a Gian conversation is offered by default. */
+export function defaultInternalSessionGrants(role: GianToolRole): GianToolMethod[] {
+  return defaultGianToolGrants(role).filter(method => !USER_TASK_METHODS.has(method));
 }
 
 export type GianToolActor = GianToolInternalSessionActor | GianToolExternalControllerActor;
@@ -136,9 +148,12 @@ function grants(value: readonly GianToolMethod[], role: GianToolRole): GianToolM
 function storedGrants(json: string): GianToolMethod[] | null {
   try {
     const value = JSON.parse(json) as unknown;
-    if (!Array.isArray(value) || value.length === 0) return null;
-    if (!value.every(method => typeof method === 'string' && KNOWN_METHODS.has(method))) return null;
-    return [...new Set(value as GianToolMethod[])];
+    if (!Array.isArray(value)) return null;
+    // Credentials issued before the worktree tool was retired can still grant other methods.
+    const grants = value.filter(method => method !== 'worktree.create_and_bind');
+    if (grants.length === 0) return null;
+    if (!grants.every(method => typeof method === 'string' && KNOWN_METHODS.has(method))) return null;
+    return [...new Set(grants as GianToolMethod[])];
   } catch {
     return null;
   }
@@ -176,7 +191,7 @@ export class GianToolCredentialManager {
     } | undefined;
     if (!session) throw new Error(`session not found: ${input.sessionId}`);
     const role = input.role ?? 'standard';
-    const allowed = grants(input.grants ?? defaultGianToolGrants(role), role);
+    const allowed = grants(input.grants ?? defaultInternalSessionGrants(role), role);
     return this.issue({
       kind: 'internal_session',
       sessionId: session.id,
@@ -203,7 +218,7 @@ export class GianToolCredentialManager {
     // is kept only in this Host process.
     expiresAt(this.now(), input.ttlMs);
     const role = input.role ?? 'standard';
-    const allowed = grants(input.grants ?? defaultGianToolGrants(role), role);
+    const allowed = grants(input.grants ?? defaultInternalSessionGrants(role), role);
     const credentialId = randomUUID();
     const token = `${TOKEN_PREFIX}.${credentialId}.${randomBytes(TOKEN_SECRET_BYTES).toString('base64url')}`;
     const issuedAt = this.now();

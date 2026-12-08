@@ -1,5 +1,5 @@
 import { lazy, startTransition, Suspense, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import type { AttentionMessage, InboxItemPublic, ProductExecutor, RunnerInfo, SearchResult, Session, SideChatInfo, Task, TerminalOptions, Workspace } from '@gian/shared';
+import type { AttentionMessage, InboxItemPublic, ProductExecutor, RunnerInfo, SearchResult, Session, SideChatInfo, TerminalOptions, Workspace } from '@gian/shared';
 import {
   Activity as ActivityIcon,
   Brain,
@@ -8,7 +8,6 @@ import {
   Folder,
   GitBranch,
   Laptop,
-  ListTodo,
   MessagesSquare,
   PanelRight,
   Plug,
@@ -27,7 +26,6 @@ import {
   loadAgents,
   loadSessions,
   loadArchivedSessions,
-  loadTasks,
   loadWorkspaces,
   loadInboxItem,
   makeWsUrl,
@@ -55,7 +53,6 @@ import {
 } from './controllers/schedule-confirmations.js';
 import { resolveScheduleConfirmationNavigation } from './controllers/schedule-confirmation-navigation.js';
 import { ImageLightbox, type ZoomImage } from './components/ImageLightbox.js';
-import { AssignSessionTaskDialog } from './components/AssignSessionTaskDialog.js';
 import { Topbar, type WhereSegment } from './components/Topbar.js';
 import type { Mode } from './components/Topbar.js';
 import { Toaster } from './components/Toaster.js';
@@ -75,7 +72,6 @@ import { messagesBadge, messagesCounts } from './presentation/messages-inbox.js'
 import { GettingStarted } from './getting-started/GettingStarted.js';
 import { SHOW_GETTING_STARTED_EVENT, useGettingStartedHidden } from './getting-started/state.js';
 import type { WorkspaceDialogState } from './views/workspace-dialog.js';
-import { TasksView, reorderableSubtasks } from './views/TasksView.js';
 import { SessionsSidebar } from './components/SessionsSidebar.js';
 import { AssistantConnectors } from './assistants/AssistantConnectors.js';
 import { SessionDirectoryContext, type SessionDirectory } from './presentation/session-directory.js';
@@ -211,12 +207,7 @@ import {
   wireMessageEchoSink,
 } from './operations/message.js';
 import { QUEUE_OVERLAY_FIELD, wireCanonicalQueueReader } from './operations/queue.js';
-import {
-  TASK_LIST_ENTITY_KEY,
-  TASK_ORDER_FIELD,
-  wireSubtaskCanonicalSink,
-  wireTaskCanonicalSink,
-} from './operations/task.js';
+import { wireSubtaskCanonicalSink } from './operations/task.js';
 import { SETTINGS_ENTITY_KEY, wireSettingsSink } from './operations/settings.js';
 import {
   applyWorkspaceOrderOverlay,
@@ -232,7 +223,6 @@ import {
   useStorePendingOperations,
   useStoreSessionsWithOverlays,
   useStoreSettingsWithOverlays,
-  useStoreTasksWithOverlays,
   useStoreWorkspacesWithOverlays,
 } from './operations/use-operations.js';
 import type { PendingFirstMessageValue } from './pending-first-message.js';
@@ -395,12 +385,6 @@ export function App() {
   // forgotten by closing the form or switching away from Sessions mode.
   const [sessionCreateRunId, setSessionCreateRunId] = useState<string | undefined>();
   const [selectedSessionId, setActiveSessionId] = useState<string | null>(null);
-  // ─── Tasks (PRD-v3) ───────────────────────────────────────────────────────
-  // Tasks group Subtasks (sessions with type==='subtask' + a matching task_id).
-  // Seeded from state_sync, kept fresh via the WS task:* handlers below.
-  const [tasks, setTasks] = useState<Task[]>([]);
-  const [activeTaskId, setActiveTaskId] = useState<string | null>(null);
-  const [activeSubtaskId, setActiveSubtaskId] = useState<string | null>(null);
   const [itemsBySession, setItemsBySession] = useState<Record<string, TranscriptItem[]>>({});
   const itemsBySessionRef = useRef<Record<string, TranscriptItem[]>>({});
   itemsBySessionRef.current = itemsBySession;
@@ -415,7 +399,7 @@ export function App() {
   const [pendingBySidechat, setPendingBySidechat] = useState<Record<string, boolean>>({});
   void pendingBySidechat;
   const [queueBySession, setQueueBySession] = useState<Record<string, QueueEntry[]>>({});
-  const [mode, setMode] = useState<Mode>('tasks');
+  const [mode, setMode] = useState<Mode>('sessions');
   const modeRef = useRef(mode);
   modeRef.current = mode;
   // The IDE workbench (0.7.0 Track A): panes, tabs, sidebar and right panel,
@@ -424,11 +408,9 @@ export function App() {
   const ide = useIdeLayout();
   const [navSeq, setNavSeq] = useState(0);
   const bumpNavSeq = useCallback(() => setNavSeq(value => value + 1), []);
-  // A selected Task row owns every Session surface and operation immediately,
-  // including the render before the stored selection is synchronized.
-  const activeSessionId = mode === 'tasks' && activeSubtaskId ? activeSubtaskId : selectedSessionId;
-  // Last Repos/Tasks list the user actually chose. Null until that happens;
-  // the Tasks value above is only the startup display default.
+  const activeSessionId = selectedSessionId;
+  // Whether the user actually chose the conversation list. Null until that
+  // happens; the startup mode above is only the display default.
   const [explicitListMode, setExplicitListMode] = useState<ConversationListMode | null>(null);
   const explicitListModeRef = useRef<ConversationListMode | null>(null);
   // Assigned once the navigation generation refs exist. Page changes before
@@ -462,7 +444,7 @@ export function App() {
   }, []);
   const chooseMode = useCallback((next: Mode) => {
     cancelNavigationIntentRef.current();
-    if (next === 'tasks' || next === 'sessions') rememberExplicitListMode(next);
+    if (next === 'sessions') rememberExplicitListMode(next);
     startTransition(() => {
       setMode(next);
       bumpNavSeq();
@@ -475,9 +457,6 @@ export function App() {
   useEffect(() => { systemConfigRef.current = systemConfig; }, [systemConfig]);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [paletteInitialQuery, setPaletteInitialQuery] = useState<string | undefined>(undefined);
-  const [assignTaskSessionId, setAssignTaskSessionId] = useState<string | null>(null);
-  const [assignTaskTargetId, setAssignTaskTargetId] = useState<string | null>(null);
-  const [assignTaskRunId, setAssignTaskRunId] = useState<string | undefined>();
   // Image tapped in a transcript bubble → shown in the in-app lightbox
   // (ImageZoomContext below), instead of opening a new browser tab.
   const [zoomImage, setZoomImage] = useState<ZoomImage | null>(null);
@@ -563,8 +542,6 @@ export function App() {
   useEffect(() => { sessionsRef.current = sessions; }, [sessions]);
   const workspacesRef = useRef<Workspace[]>([]);
   useEffect(() => { workspacesRef.current = workspaces; }, [workspaces]);
-  const tasksRef = useRef<Task[]>([]);
-  useEffect(() => { tasksRef.current = tasks; }, [tasks]);
   // Canonical queues by session — read by the operation layer for queue
   // overlay `previous` values and expected-array computation.
   const queueBySessionRef = useRef<Record<string, QueueEntry[]>>({});
@@ -579,7 +556,7 @@ export function App() {
   };
 
   // Operation dispatcher bound to the real socket. readCanonicalField reads
-  // the CANONICAL sessions/queues/tasks/workspaces (via the refs, never the
+  // the CANONICAL sessions/queues/workspaces (via the refs, never the
   // overlaid render values) so overlay `previous` values roll back to Host
   // truth. onUnresolved is the Phase 3a unresolved-reload hook: a timed-out
   // run triggers a targeted canonical reload + reconcile (wired below).
@@ -598,18 +575,6 @@ export function App() {
           if (field === QUEUE_OVERLAY_FIELD) return queueBySessionRef.current[sessionId] ?? [];
           const session = sessionsRef.current.find(s => s.id === sessionId);
           return session?.[field as keyof Session];
-        }
-        if (entityKey === TASK_LIST_ENTITY_KEY) {
-          // The reorder overlay is the open group's ordered id array
-          // (`task:list:order`, see operations/task.ts).
-          if (field === TASK_ORDER_FIELD) {
-            return tasksRef.current.filter(task => task.status === 'open').map(task => task.id);
-          }
-          return undefined;
-        }
-        if (entityKey.startsWith('task:')) {
-          const task = tasksRef.current.find(t => t.id === entityKey.slice('task:'.length));
-          return task?.[field as keyof Task];
         }
         if (entityKey === WORKSPACE_LIST_ENTITY_KEY) {
           // The reorder overlay is the full ordered id array
@@ -681,7 +646,7 @@ export function App() {
   // REST canonical convergence sinks (Phase 3a, inventory §4 note 7): the
   // host does NOT broadcast workspace PATCH/reorder/claude_md PUT, and the
   // subtask complete/reopen REST handlers broadcast over a different channel
-  // than the HTTP response — so the workspace/task operation definitions
+  // than the HTTP response — so the workspace/subtask operation definitions
   // patch canonical client state directly on success through these sinks
   // (and refetch, preserving the pre-migration onChange() semantics).
   useEffect(() => {
@@ -698,19 +663,10 @@ export function App() {
     wireSubtaskCanonicalSink((sessionId, partial) => {
       setSessions(previous => previous.map(s => (s.id === sessionId ? { ...s, ...partial } : s)));
     });
-    // Drag reorder (2026-08-29, migration 067): the tasks/sessions reorder
-    // REST endpoints do NOT broadcast either — stamp the confirmed order
-    // values onto the canonical lists so the absorbed whole-list overlays
-    // leave Host truth behind (task.ts/session.ts reconcile).
-    wireTaskCanonicalSink({
-      applyOrder: ids => setTasks(previous => previous.map(task => {
-        const index = ids.indexOf(task.id);
-        return index >= 0 && task.sort_order !== index + 1
-          ? { ...task, sort_order: index + 1 }
-          : task;
-      })),
-      refetch: () => { void loadTasks().then(setTasks); },
-    });
+    // Drag reorder (2026-08-29, migration 067): the sessions reorder REST
+    // endpoint does NOT broadcast either — stamp the confirmed order values
+    // onto the canonical list so the absorbed whole-list overlay leaves Host
+    // truth behind (session.ts reconcile).
     wireSessionCanonicalPatch((sessionId, partial) => {
       setSessions(previous => previous.map(s => (s.id === sessionId ? { ...s, ...partial } : s)));
     });
@@ -721,7 +677,6 @@ export function App() {
     return () => {
       wireWorkspaceCanonicalSink(null);
       wireSubtaskCanonicalSink(null);
-      wireTaskCanonicalSink(null);
       wireSessionCanonicalPatch(null);
       wireSettingsSink(null);
     };
@@ -732,7 +687,6 @@ export function App() {
   // populates canonical state and arrives first, host-side).
   const pendingRuns = useStorePendingOperations(operationStore);
   const sessionCreateRun = useStoreOperationRun(operationStore, sessionCreateRunId);
-  const assignTaskRun = useStoreOperationRun(operationStore, assignTaskRunId);
   const creatingSession = pendingRuns.some(run => run.name === 'session.create');
   const forkingSession = pendingRuns.some(run => run.name === 'session.fork');
   // A failed / unknown-outcome create must not leave a stale first message in
@@ -748,39 +702,8 @@ export function App() {
   const displaySessions = useStoreSessionsWithOverlays(operationStore, sessions);
   const displaySessionsRef = useRef(displaySessions);
   displaySessionsRef.current = displaySessions;
-  // Last effective task seen for the surface session. A change here is an
-  // overlay or rollback, so task and subtask selection follow both directions.
-  const surfaceMembershipRef = useRef(new Map<string, string | null>());
-  useEffect(() => {
-    if (mode !== 'tasks') return;
-    const surfaceId = activeSubtaskId ?? selectedSessionId;
-    if (!surfaceId) return;
-    const effective = displaySessions.find(session => session.id === surfaceId);
-    if (!effective) return;
-    const taskId = effective.type === 'subtask' ? (effective.task_id ?? null) : null;
-    const previous = surfaceMembershipRef.current.get(surfaceId);
-    surfaceMembershipRef.current.set(surfaceId, taskId);
-    if (previous === undefined) {
-      if (activeSubtaskId === surfaceId && taskId === null) {
-        setActiveSubtaskId(null);
-        setActiveTaskId(null);
-      } else if (activeSubtaskId === surfaceId && taskId && activeTaskId !== taskId) {
-        setActiveTaskId(taskId);
-      }
-      return;
-    }
-    if (previous === taskId) return;
-    if (taskId) {
-      if (activeSubtaskId !== surfaceId) setActiveSubtaskId(surfaceId);
-      if (activeTaskId !== taskId) setActiveTaskId(taskId);
-      return;
-    }
-    if (activeSubtaskId !== null) setActiveSubtaskId(null);
-    if (activeTaskId !== null) setActiveTaskId(null);
-  }, [activeSubtaskId, activeTaskId, displaySessions, mode, selectedSessionId]);
-  // Same merge for tasks (rename/done/pin overlays) and workspaces
-  // (rename/pin overlays + the whole-list reorder overlay).
-  const displayTasks = useStoreTasksWithOverlays(operationStore, tasks);
+  // Workspaces render with their rename/pin overlays and the whole-list
+  // reorder overlay.
   const storeWorkspaces = useStoreWorkspacesWithOverlays(operationStore, workspaces);
   // Bots (0.7): each bot's home folder is a workspace of its own that no
   // workspace list shows.
@@ -795,35 +718,6 @@ export function App() {
   // task they dispatch.
   const displayConfig = useStoreSettingsWithOverlays(operationStore, systemConfig);
   const systemDark = useSystemDark();
-  const assignTaskSession = assignTaskSessionId
-    ? displaySessions.find(session => session.id === assignTaskSessionId) ?? null
-    : null;
-  const canonicalAssignTaskSession = assignTaskSessionId
-    ? sessions.find(session => session.id === assignTaskSessionId) ?? null
-    : null;
-  useEffect(() => {
-    if (assignTaskSessionId === null) return;
-    // Host broadcasts canonical state before operation:result. Close on that
-    // durable state as well as on confirmation so a dropped result cannot
-    // leave a successfully-filed Session in a misleading retry dialog.
-    const reachedSelectedTask = assignTaskTargetId !== null
-      && canonicalAssignTaskSession?.type === 'subtask'
-      && canonicalAssignTaskSession.task_id === assignTaskTargetId;
-    const noLongerAssignable = canonicalAssignTaskSession === null
-      || canonicalAssignTaskSession.archived !== 0
-      || canonicalAssignTaskSession.type !== 'coding'
-      || canonicalAssignTaskSession.task_id !== null;
-    if (assignTaskRun?.phase !== 'confirmed' && !reachedSelectedTask && !noLongerAssignable) return;
-    setAssignTaskSessionId(null);
-    setAssignTaskTargetId(null);
-    setAssignTaskRunId(undefined);
-  }, [
-    assignTaskRun?.phase,
-    assignTaskSessionId,
-    assignTaskTargetId,
-    canonicalAssignTaskSession,
-  ]);
-
   // Appearance side-effect reads the RENDERED config (canonical +
   // settings.save overlays) so an optimistic theme switch applies in the
   // same task it dispatches, and a rollback visibly reverts it. The 'system'
@@ -1066,30 +960,24 @@ export function App() {
   // after the command, then reconciles the run's unresolved overlays against
   // the fresh values: matches absorb silently, mismatches drop with a
   // "change may not have been applied" warning. Covers the session (incl.
-  // queue), task, and workspace entity prefixes plus the drag-reorder
-  // whole-list keys (`task:list`, `session-order:*`); `pending:` create keys
+  // queue) and workspace entity prefixes plus the drag-reorder whole-list
+  // keys (`session-order:*`); `pending:` create keys
   // and `approval:` runs have no overlays to reconcile.
   const reloadUnresolvedEntity = useCallback(async (entityKey: string) => {
     // Drag-reorder overlays (2026-08-29): the overlay value is the scope's
     // ordered id array; the fresh canonical order columns reproduce it when
     // the command landed (the deep-compare in reconcileUnresolvedEntity
     // absorbs a matching array silently).
-    if (entityKey === TASK_LIST_ENTITY_KEY) {
-      const fresh = await loadTasks();
-      reconcileUnresolvedEntity(operationStore, entityKey,
-        () => fresh.filter(task => task.status === 'open').map(task => task.id), appT);
-      setTasks(fresh);
-      return;
-    }
     if (entityKey.startsWith('session-order:')) {
       const [, scope, rawParent] = entityKey.split(':');
       const parentId = !rawParent || rawParent === '$' ? null : rawParent;
       const fresh = await loadSessions();
-      const ids = scope === 'task'
-        ? reorderableSubtasks(fresh, parentId ?? '').map(s => s.id)
-        : sortSessionsForRail(fresh.filter(s => s.pinned_at == null
+      // The Tasks rail (the `task` scope) is gone: only repo order remains.
+      const ids = scope === 'workspace'
+        ? sortSessionsForRail(fresh.filter(s => s.pinned_at == null
             && (parentId === null ? s.workspace_id == null : s.workspace_id === parentId)))
-          .map(s => s.id);
+          .map(s => s.id)
+        : [];
       reconcileUnresolvedEntity(operationStore, entityKey, () => ids, appT);
       setSessions(fresh);
       return;
@@ -1105,15 +993,6 @@ export function App() {
           ? queueBySessionRef.current[sessionId] ?? []
           : session?.[field as keyof Session], appT);
       setSessions(fresh);
-      return;
-    }
-    if (entityKey.startsWith('task:')) {
-      const taskId = entityKey.slice('task:'.length);
-      const fresh = await loadTasks();
-      const task = fresh.find(t => t.id === taskId);
-      reconcileUnresolvedEntity(operationStore, entityKey,
-        field => task?.[field as keyof Task], appT);
-      setTasks(fresh);
       return;
     }
     if (entityKey === WORKSPACE_LIST_ENTITY_KEY || entityKey.startsWith('workspace:')) {
@@ -1173,7 +1052,6 @@ export function App() {
     terminalPreferences: displayConfig?.terminal ?? DEFAULT_TERMINAL_PREFERENCES,
     terminalSystemShell: terminalOptions?.system_shell ?? '',
     mode,
-    activeSubtaskId,
     t: appT,
     onSurfaceCommand: () => { retireSettingsScrollRef.current(); },
     onRevealTab: (group, id) => { revealDocRef.current(group, id); },
@@ -1221,8 +1099,8 @@ export function App() {
       resumeNavigationRef.current(still);
     }
   }, []);
-  const notificationContextRef = useRef({ mode, viewState, activeSessionId, activeSubtaskId });
-  notificationContextRef.current = { mode, viewState, activeSessionId, activeSubtaskId };
+  const notificationContextRef = useRef({ mode, viewState, activeSessionId });
+  notificationContextRef.current = { mode, viewState, activeSessionId };
   const handleAttentionMessage = useCallback((message: AttentionMessage) => {
     const context = notificationContextRef.current;
     maybeNotifyForAttention(message, {
@@ -1230,7 +1108,6 @@ export function App() {
         mode: context.mode,
         viewState: context.viewState,
         activeSessionId: context.activeSessionId,
-        activeSubtaskId: context.activeSubtaskId,
       }),
       // Renderer fallback localizes the semantic event in the UI language;
       // legacy title/body messages pass through untouched.
@@ -1349,12 +1226,9 @@ export function App() {
     sideChatsRef,
     setItemsBySidechat,
     setPendingBySidechat,
-    setTasks,
     setSystemConfig,
     setRunner,
     setActiveSessionId,
-    setActiveTaskId,
-    setActiveSubtaskId,
     setItemsBySession,
     setPendingBySession,
     setQueueBySession,
@@ -1371,12 +1245,7 @@ export function App() {
   });
 
   const selectSession = useSessionSelection({
-    mode,
-    activeSubtaskId,
-    activeSessionId: selectedSessionId,
     sessionsRef,
-    effectiveSessionsRef: displaySessionsRef,
-    activeSessionIdRef,
     setActiveSessionId,
     restoreChatPanelForSession,
     ops,
@@ -1464,29 +1333,9 @@ export function App() {
     // notification) also reveals the row in the owning rail. The request is
     // consumed by the mounted rail once the row renders; a newer navigation
     // supersedes an unconsumed one.
-    requestSessionReveal({
-      sessionId: action.sessionId,
-      surface: action.kind === 'select-subtask-in-tasks' || action.kind === 'select-standalone-in-tasks'
-        ? 'tasks'
-        : 'sessions',
-      taskId: action.kind === 'select-subtask-in-tasks' ? action.taskId : null,
-    });
+    requestSessionReveal({ sessionId: action.sessionId });
     startTransition(() => {
-      if (action.kind === 'select-subtask-in-tasks') {
-        setMode('tasks');
-        setActiveTaskId(action.taskId);
-        setActiveSubtaskId(action.sessionId);
-      } else if (action.kind === 'select-standalone-in-tasks') {
-        setMode('tasks');
-        setActiveTaskId(null);
-        setActiveSubtaskId(null);
-      } else {
-        setMode('sessions');
-        setActiveTaskId(null);
-        setActiveSubtaskId(null);
-      }
-      // Same transition as the task row. A separate update is snapped back
-      // to the previous subtask while mode is still Tasks.
+      setMode('sessions');
       selectSession(action.sessionId);
       setViewState('main');
       if (focusRunId) setFocusScheduleRun({ sessionId: action.sessionId, runId: focusRunId });
@@ -1496,7 +1345,7 @@ export function App() {
 
   const applySessionTarget = useCallback((
     sessionId: string,
-    session: Pick<Session, 'task_id' | 'archived'> | null,
+    session: Pick<Session, 'archived'> | null,
     requestedListMode: ConversationListMode | null,
     focusRunId?: string,
     allowArchivedReadOnly?: boolean,
@@ -1507,7 +1356,7 @@ export function App() {
         mode: modeRef.current,
         explicitListMode: explicitListModeRef.current,
         requestedListMode,
-        session: session ? { task_id: session.task_id, archived: session.archived } : null,
+        session: session ? { archived: session.archived } : null,
         allowArchivedReadOnly,
       },
     );
@@ -1559,7 +1408,7 @@ export function App() {
         } else {
           applySessionTarget(
             request.sessionId,
-            { task_id: fact.task_id, archived: 1 },
+            { archived: 1 },
             request.requestedListMode,
             request.focusRunId,
           );
@@ -1694,7 +1543,7 @@ export function App() {
       applySessionTarget(
         request.sessionId,
         fact.disposition === 'archived'
-          ? { task_id: fact.task_id, archived: 1 }
+          ? { archived: 1 as const }
           : null,
         request.requestedListMode,
         request.focusRunId,
@@ -1729,9 +1578,7 @@ export function App() {
     allowArchivedReadOnly?: boolean;
   }) => {
     const requestedListMode = request.requestedListMode ?? null;
-    if (requestedListMode === 'sessions' || requestedListMode === 'tasks') {
-      rememberExplicitListMode(requestedListMode);
-    }
+    if (requestedListMode === 'sessions') rememberExplicitListMode(requestedListMode);
     const pending = claimNavigationIntent({
       sessionId: request.sessionId,
       requestedListMode,
@@ -2005,15 +1852,22 @@ export function App() {
         }
         return;
       }
-      case 'task':
+      case 'task': {
+        // The Tasks view is gone (owner 2026-12-07); a Task hit (an older
+        // Host still indexes Tasks) opens Messages, on the Task's latest
+        // chat when it has one — its row shows under its repo.
+        const latestChat = displaySessions
+          .filter(session => session.task_id === target.task_id && session.archived === 0)
+          .sort((a, b) => b.updated_at.localeCompare(a.updated_at))[0];
+        if (latestChat) {
+          openExistingSession({ sessionId: latestChat.id, requestedListMode: 'sessions' });
+          return;
+        }
         cancelNavigationIntent();
-        startTransition(() => {
-          setMode('tasks');
-          setActiveTaskId(target.task_id);
-          setActiveSubtaskId(null);
-          bumpNavSeq();
-        });
+        ide.setSidebarView('messages');
+        chooseMode('sessions');
         return;
+      }
       case 'agent':
         cancelNavigationIntent();
         setAgentFocus({ id: target.agent_id, nonce: Date.now() });
@@ -2029,7 +1883,7 @@ export function App() {
           .catch(() => toast({ kind: 'error', message: appT('inbox.actionFailed') }));
         return;
     }
-  }, [appT, cancelNavigationIntent, openExistingSession, openSchedule, openWorkspaceInSheet, workingTrees]);
+  }, [appT, cancelNavigationIntent, chooseMode, displaySessions, ide, openExistingSession, openSchedule, openWorkspaceInSheet, workingTrees]);
 
   // Settings deep link from search: same rail activation as the desktop
   // settings target, then scroll the real anchor — a control anchor when the
@@ -2239,8 +2093,6 @@ export function App() {
     onRenameStart: handleRenameStart,
   } = useTopbarModel({
     mode,
-    activeTaskId,
-    activeSubtaskId,
     activeSession,
     activeWorkspace,
     activeWorktreeName,
@@ -2259,11 +2111,6 @@ export function App() {
       control: forkControl,
       forking: forkHeadForking,
       onFork: handleForkHead,
-    },
-    onAssignSessionTask: session => {
-      setAssignTaskRunId(undefined);
-      setAssignTaskTargetId(null);
-      setAssignTaskSessionId(session.id);
     },
     ops,
     t: appT,
@@ -2322,8 +2169,7 @@ export function App() {
     : mode === 'timer' ? (timerScheduleId
       ? { kind: 'automations', scheduleId: timerScheduleId, ...(scheduleNames[timerScheduleId] ? { name: scheduleNames[timerScheduleId] } : {}) }
       : { kind: 'automations' })
-    : mode === 'tasks' && activeTaskId && !activeSubtaskId ? { kind: 'task', taskId: activeTaskId }
-    : (mode === 'sessions' || mode === 'tasks') && activeSessionId ? { kind: 'chat', sessionId: activeSessionId }
+    : mode === 'sessions' && activeSessionId ? { kind: 'chat', sessionId: activeSessionId }
     : null;
   const navKey = navTarget ? tabKey(navTarget) : '';
   const navKeyRef = useRef(navKey);
@@ -2370,14 +2216,6 @@ export function App() {
       case 'chat':
         openExistingSession({ sessionId: ref.sessionId, allowArchivedReadOnly: true });
         return;
-      case 'task':
-        cancelNavigationIntent();
-        startTransition(() => {
-          setMode('tasks');
-          setActiveTaskId(ref.taskId);
-          setActiveSubtaskId(null);
-        });
-        return;
       case 'settings':
         if (modeRef.current !== 'settings' && modeRef.current !== 'agents' && modeRef.current !== 'custom') chooseMode('settings');
         return;
@@ -2397,8 +2235,6 @@ export function App() {
   useEffect(() => {
     if (anyTabOpen) return;
     if (selectedSessionId) setActiveSessionId(null);
-    if (activeTaskId) setActiveTaskId(null);
-    if (activeSubtaskId) setActiveSubtaskId(null);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [anyTabOpen]);
 
@@ -2424,15 +2260,30 @@ export function App() {
     .map(pane => activeTab(pane))
     .flatMap(tab => tab?.ref.kind === 'chat' ? [tab.ref.sessionId] : []);
   const visibleChatKey = visibleChatIds.join('\n');
+  // Only over a ready connection: at launch the session list arrives before
+  // the socket is ready, and a write sent then is dropped and rolled back,
+  // which ran this effect again at once — a restored tab on an unread
+  // conversation looped until React gave up. A try that did not succeed is
+  // not repeated for the same update of the conversation (until it changes
+  // or the connection comes back), so a refusal cannot loop either.
+  const markReadTries = useRef(new Map<string, { runId: string; updatedAt: string }>());
+  const markReadReady = wsState === 'open' && authed;
   useEffect(() => {
+    if (!markReadReady) {
+      markReadTries.current.clear();
+      return;
+    }
     for (const sessionId of visibleChatIds) {
       const session = sessionById.get(sessionId);
-      if (session?.unread === 1 && session.status !== 'running' && session.status !== 'pending') {
-        ops.dispatch('session.setUnread', { sessionId, unread: false });
-      }
+      if (session?.unread !== 1 || session.status === 'running' || session.status === 'pending') continue;
+      const tried = markReadTries.current.get(sessionId);
+      if (tried && tried.updatedAt === session.updated_at
+        && ops.store.getRun(tried.runId)?.phase !== 'confirmed') continue;
+      const run = ops.dispatch('session.setUnread', { sessionId, unread: false });
+      markReadTries.current.set(sessionId, { runId: run.id, updatedAt: session.updated_at });
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [visibleChatKey, sessionById, ops]);
+  }, [visibleChatKey, sessionById, ops, markReadReady]);
 
   // The other pane's conversations stream live too: the Host follows them
   // with events:subscribe_set (sent again on every reconnect). Once it
@@ -2697,13 +2548,12 @@ export function App() {
       mode,
       viewState,
       activeSessionId,
-      activeSubtaskId,
     });
     // Focus is owned by the main process (mainWindow.isFocused()); the
     // renderer reports which Session is visible and which language the UI
     // is set to (main localizes semantic attention events with it).
     void notifications.setContext({ visibleSessionId, locale });
-  }, [activeSessionId, activeSubtaskId, mode, viewState, locale]);
+  }, [activeSessionId, mode, viewState, locale]);
 
   // An explicit session navigation (search, Inbox, notification) reveals its
   // row in Messages: bring that view back if the sidebar shows another one
@@ -2722,12 +2572,8 @@ export function App() {
   const { canGoBack, canGoForward, navigate: navGo } = useViewNav({
     mode,
     activeSessionId,
-    activeTaskId,
-    activeSubtaskId,
     setMode,
     setActiveSessionId,
-    setActiveTaskId,
-    setActiveSubtaskId,
   });
   const navigateHistory = useCallback((delta: -1 | 1) => {
     cancelNavigationIntent();
@@ -2741,8 +2587,8 @@ export function App() {
     setSettingsSection(key);
   }
 
-  const openNewChatTab = useCallback((taskId?: string | null) => {
-    ide.updateWorkbench(state => openTab(state, { kind: 'new-chat', ...(taskId ? { taskId } : {}) }));
+  const openNewChatTab = useCallback(() => {
+    ide.updateWorkbench(state => openTab(state, { kind: 'new-chat' }));
   }, [ide]);
 
   const toggleRight = useCallback((view: RightPanelView) => {
@@ -2788,13 +2634,6 @@ export function App() {
     }
     if (command === 'session.new') {
       openNewChatTab();
-      return;
-    }
-    if (command === 'task.new') {
-      // Starting a task is choosing the Tasks view of the conversation list.
-      rememberExplicitListMode('tasks');
-      ide.setSidebarView('messages');
-      window.dispatchEvent(new CustomEvent('gian:new-task'));
       return;
     }
     if (command === 'layout.toggleSidebar') {
@@ -2869,7 +2708,7 @@ export function App() {
   }, [
     activeSessionId, canGoBack, canGoForward, chooseMode, closeTabWithEffects, displaySessions,
     handleRenameStart, handleToggleSideChat, ide, navigateHistory, openExistingSession, openNewChatTab,
-    ops, rememberExplicitListMode, toggleRight, toggleRightPanel,
+    ops, toggleRight, toggleRightPanel,
   ]);
 
   useAppShortcuts({
@@ -2878,7 +2717,7 @@ export function App() {
     sessionsRef,
     ops,
     paletteOpen,
-    disabled: assignTaskSessionId !== null || hasPendingScheduleConfirmation,
+    disabled: hasPendingScheduleConfirmation,
     setPaletteOpen,
     onCommand: handleKeymapCommand,
   });
@@ -2915,8 +2754,6 @@ export function App() {
   useEffect(() => {
     const show = () => {
       cancelNavigationIntent();
-      setActiveTaskId(null);
-      setActiveSubtaskId(null);
       ide.updateWorkbench(state => closeAllTabs(state, focusedPane(state).id));
     };
     window.addEventListener(SHOW_GETTING_STARTED_EVENT, show);
@@ -3004,24 +2841,18 @@ export function App() {
     }),
     pickRemindTime: sessionId => setRemindPickFor(sessionId),
   };
-  // Messages (0.7.0, IM inbox 2026-12-05): one list for chats, bots and
-  // tasks, with the All / Unread / Later / Needs you filters.
+  // Messages (0.7.0, IM inbox 2026-12-05): one list for bots and chats,
+  // with the All / Unread / Later / Needs you filters.
   const chatsList = (
     <SessionsSidebar
       mode={mode}
       workspaces={displayWorkspaces}
       sessions={displaySessions}
-      tasks={displayTasks}
       activeSessionId={activeSessionId}
       onPinSession={sessionMainHandlers.onPin}
       onArchiveSession={sessionId => sessionMainHandlers.onArchive(sessionId, true)}
-      // A chat opens in the conversation view already current.
-      onSelect={sessionId => openExistingSession({ sessionId, requestedListMode: mode === 'tasks' ? 'tasks' : 'sessions' })}
-      onSelectSubtask={(_taskId, subtaskId) => {
-        openExistingSession({ sessionId: subtaskId, requestedListMode: 'tasks' });
-      }}
+      onSelect={sessionId => openExistingSession({ sessionId, requestedListMode: 'sessions' })}
       onNewChat={() => handleKeymapCommand('session.new')}
-      onNewChatInTask={taskId => openNewChatTab(taskId)}
       onNewWorkspace={() => setWsDialog({ kind: 'create' })}
     />
   );
@@ -3237,10 +3068,6 @@ export function App() {
         ];
       case 'new-chat':
         return [{ id: 'new-chat', label: appT('ide.tab.newChat'), icon: <SquarePen size={14} aria-hidden /> }];
-      case 'task': {
-        const task = displayTasks.find(candidate => candidate.id === ref.taskId);
-        return [{ id: 'task', label: task?.name || appT('tasks.untitled'), icon: <ListTodo size={14} aria-hidden /> }];
-      }
       case 'file':
         return fileWhere(ref.workingTreeId, ref.path);
       case 'sidechat': {
@@ -3315,14 +3142,8 @@ export function App() {
           title: ref.connectorId ? (ref.name ?? appT('ide.tab.connector')) : appT('ide.view.connectors'),
           icon: <Plug size={16} aria-hidden />,
         };
-      case 'new-chat': {
-        const task = ref.taskId ? displayTasks.find(candidate => candidate.id === ref.taskId) : undefined;
-        return { title: task ? `${appT('ide.tab.newChat')} · ${task.name}` : appT('ide.tab.newChat'), icon: <SquarePen size={16} aria-hidden /> };
-      }
-      case 'task': {
-        const task = displayTasks.find(candidate => candidate.id === ref.taskId);
-        return { title: task?.name || appT('tasks.untitled'), icon: <ListTodo size={16} aria-hidden /> };
-      }
+      case 'new-chat':
+        return { title: appT('ide.tab.newChat'), icon: <SquarePen size={16} aria-hidden /> };
       case 'sidechat': {
         const parent = findSession(ref.parentSessionId);
         const records = sideChats
@@ -3545,7 +3366,6 @@ export function App() {
           ws={ws}
           terminalPreferences={displayConfig?.terminal ?? DEFAULT_TERMINAL_PREFERENCES}
           focusAgent={agentFocus}
-          onOpenConversation={openTimerConversation}
         />
       </Suspense>
     </main>
@@ -3786,32 +3606,7 @@ export function App() {
           </div>
         );
       case 'new-chat':
-        return ref.taskId ? (
-          <TasksView
-            layout="tab"
-            mode={mode}
-            onSetMode={chooseMode}
-            tasks={displayTasks}
-            sessions={displaySessions}
-            workspaces={displayWorkspaces}
-            activeTaskId={ref.taskId}
-            activeSubtaskId={null}
-            onSelectSubtask={(_taskId, subtaskId) => {
-              setOpenIntent({ preview: false, match: next => next.kind === 'chat' && next.sessionId === subtaskId });
-              pendingNewChatRef.current = { tabId: tab.id, since: 0 };
-              openExistingSession({ sessionId: subtaskId, requestedListMode: 'tasks' });
-            }}
-            activeSessionId={null}
-            onSelectSession={sessionId => openExistingSession({ sessionId })}
-            onPinSession={sessionMainHandlers.onPin}
-            onArchiveSession={sessionId => sessionMainHandlers.onArchive(sessionId, true)}
-            onNewWorkspace={() => setWsDialog({ kind: 'create' })}
-            onSetPendingFirstMessage={text => { pendingFirstMessageRef.current = text; }}
-            openNewForTaskId={ref.taskId}
-            onCancelNew={() => closeTabWithEffects(tab)}
-            subtaskMain={null}
-          />
-        ) : (
+        return (
           <CodingView
             layout="new-chat-tab"
             mode={mode}
@@ -3898,28 +3693,6 @@ export function App() {
             onCloseNewChat={() => closeTabWithEffects(tab)}
           />
         );
-      case 'task':
-        return (
-          <TasksView
-            layout="tab"
-            mode={mode}
-            onSetMode={chooseMode}
-            tasks={displayTasks}
-            sessions={displaySessions}
-            workspaces={displayWorkspaces}
-            activeTaskId={ref.taskId}
-            activeSubtaskId={null}
-            onSelectSubtask={(_taskId, subtaskId) => openExistingSession({ sessionId: subtaskId, requestedListMode: 'tasks' })}
-            activeSessionId={null}
-            onSelectSession={sessionId => openExistingSession({ sessionId })}
-            onPinSession={sessionMainHandlers.onPin}
-            onArchiveSession={sessionId => sessionMainHandlers.onArchive(sessionId, true)}
-            onNewWorkspace={() => setWsDialog({ kind: 'create' })}
-            onSetPendingFirstMessage={text => { pendingFirstMessageRef.current = text; }}
-            subtaskMain={null}
-            emptyMain={gettingStarted}
-          />
-        );
     }
   };
 
@@ -3939,7 +3712,7 @@ export function App() {
     .slice(0, 5);
   const renderEmpty = (pane: Pane) => (
     wb.panes.length === 1 && gettingStarted ? (
-      <main className="main tasks-detail-empty has-guide">{gettingStarted}</main>
+      <main className="main guide-main has-guide">{gettingStarted}</main>
     ) : (
       <div className="pane-empty" data-testid={`pane-empty-${pane.id}`}>
         <h4>{appT('ide.empty.title')}</h4>
@@ -4051,7 +3824,6 @@ export function App() {
                   && activeTabByGroup.browser === sheetTab.id
                   && !paletteOpen
                   && !zoomImage
-                  && !assignTaskSession
                   && !hasPendingScheduleConfirmation
                   && feedbackState.confirms.length === 0}
               />
@@ -4105,8 +3877,6 @@ export function App() {
       data-testid="app-shell"
       data-mode={mode}
       data-session-id={selectedSessionId ?? ''}
-      data-task-id={activeTaskId ?? ''}
-      data-subtask-id={activeSubtaskId ?? ''}
       data-explicit-list={explicitListMode ?? ''}
       data-schedule-focus={focusScheduleRun ? `${focusScheduleRun.sessionId}:${focusScheduleRun.runId}` : ''}
       data-connection={wsState === 'open' && authed ? 'ready' : wsState}
@@ -4168,30 +3938,6 @@ export function App() {
             remindAt,
             since: findSession(remindPickFor)?.later_at ?? null,
           })}
-        />
-      )}
-      {assignTaskSession && (
-        <AssignSessionTaskDialog
-          sessionName={assignTaskSession.name || appT('coding.session.untitled')}
-          // A bot's Task holds only the bot's conversation and Workers.
-          tasks={displayTasks.filter(task => !(bots ?? []).some(bot => bot.taskId === task.id))}
-          pending={assignTaskRun?.phase === 'optimistic' || assignTaskRun?.phase === 'pending'}
-          error={assignTaskRun?.phase === 'failed' || assignTaskRun?.phase === 'timed-out'
-            ? (assignTaskRun.error || appT('session.assignTask.failed'))
-            : null}
-          onSelect={taskId => {
-            setAssignTaskTargetId(taskId);
-            const run = ops.dispatch('session.assignTask', {
-              sessionId: assignTaskSession.id,
-              taskId,
-            });
-            setAssignTaskRunId(run.id);
-          }}
-          onCancel={() => {
-            setAssignTaskSessionId(null);
-            setAssignTaskTargetId(null);
-            setAssignTaskRunId(undefined);
-          }}
         />
       )}
       {paletteOpen && <Suspense fallback={null}><CommandPalette

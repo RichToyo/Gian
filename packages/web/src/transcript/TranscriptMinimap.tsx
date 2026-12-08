@@ -109,7 +109,9 @@ export function TranscriptMinimap({ items }: { items: TranscriptItem[] }) {
 
   useEffect(() => {
     if (!scrollEl) return;
-    const mainEl = scrollEl.closest('.main') as HTMLElement | null;
+    // The conversation's own frame (beside the status panel, it is narrower
+    // than the whole .main), else .main.
+    const mainEl = (scrollEl.closest('.main-body') ?? scrollEl.closest('.main')) as HTMLElement | null;
     let measureRaf = 0;
     let scrollRaf = 0;
 

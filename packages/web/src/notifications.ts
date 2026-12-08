@@ -24,7 +24,6 @@ export function visibleSessionForNativeNotification(input: {
   mode: import('./components/Topbar.js').Mode;
   viewState: 'main' | 'both' | 'workbench';
   activeSessionId: string | null;
-  activeSubtaskId: string | null;
 }): string | null {
   // `workbench` hides the Session surface entirely; Settings, Terminal,
   // Browser, and other full-sheet views must not suppress a useful alert for
@@ -33,13 +32,6 @@ export function visibleSessionForNativeNotification(input: {
   if (input.mode === 'sessions') return input.activeSessionId;
   // Timer shows no conversation surface — the schedule detail is not the
   // control Session, so a notification for it must not be suppressed.
-  if (
-    input.mode === 'tasks'
-    && input.activeSubtaskId
-    && input.activeSubtaskId === input.activeSessionId
-  ) {
-    return input.activeSessionId;
-  }
   return null;
 }
 

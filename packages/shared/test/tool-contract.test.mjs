@@ -10,8 +10,8 @@ import {
 } from '../dist/tool.js';
 
 test('Gian Tool contract exposes a closed method and error surface', () => {
-  assert.equal(new Set(GIAN_TOOL_METHODS).size, 54);
-  assert.equal(new Set(GIAN_TOOL_MUTATION_METHODS).size, 35);
+  assert.equal(new Set(GIAN_TOOL_METHODS).size, 53);
+  assert.equal(new Set(GIAN_TOOL_MUTATION_METHODS).size, 34);
   assert.ok(GIAN_TOOL_ERROR_CODES.includes('IDEMPOTENCY_CONFLICT'));
   assert.ok(GIAN_TOOL_ERROR_CODES.includes('AGENT_DELETED'));
   assert.ok(GIAN_TOOL_ERROR_CODES.includes('PERMISSION_DENIED'));
@@ -37,7 +37,6 @@ test('every mutation requires a stable idempotency key', () => {
     'queue.remove': { session_id: 'session-1', queue_id: 'queue-1' },
     'queue.clear': { session_id: 'session-1' },
     'queue.send_now': { session_id: 'session-1' },
-    'worktree.create_and_bind': { branch: 'feat/managed-view', base_ref: 'HEAD' },
     'browser.open': { url: 'https://example.com' },
     'browser.click': { tab_id: 'tab-1', snapshot_id: 'snapshot-1', ref: '@e1' },
     'browser.fill': { tab_id: 'tab-1', snapshot_id: 'snapshot-1', ref: '@e1', text: 'hello' },
@@ -147,12 +146,6 @@ test('bounded inputs and closed enums fail at the contract boundary', () => {
   }).items[0].type, 'text');
   assert.throws(() => validateGianToolParams('queue.update', {
     session_id: 'session-1', queue_id: 'queue-1', text: 'x', extra: true,
-  }), /unknown field/);
-  assert.deepEqual(validateGianToolParams('worktree.create_and_bind', {
-    branch: 'feat/managed-view', base_ref: 'origin/main',
-  }), { branch: 'feat/managed-view', base_ref: 'origin/main' });
-  assert.throws(() => validateGianToolParams('worktree.create_and_bind', {
-    session_id: 'session-1', branch: 'feat/crafted',
   }), /unknown field/);
   assert.deepEqual(validateGianToolParams('browser.press', {
     tab_id: 'tab-1', key: 'Enter', snapshot_id: 'snapshot-1', ref: '@e1',

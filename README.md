@@ -31,7 +31,7 @@
 - Run Codex, Claude Code, Kimi Code, DeepSeek Harness, and ZCode from one consistent desktop interface.
 - Keep several sessions visible and switch between them without juggling terminals.
 - Review assistant messages, plans, tool calls, commands, approvals, and errors as structured events.
-- Group related sessions into Tasks without adding an autonomous manager between you and your agents.
+- Browse chats by repository and expand a bot in Messages to see its Workers.
 - Work across repositories and isolated Git worktrees with Files, Diffs, and a workspace terminal close at hand.
 - Use each provider's official CLI, which keeps its own authentication, subscription, configuration, and billing.
 
@@ -46,20 +46,15 @@ Gian's current beta focuses on a reliable local coding loop:
 - Open project pages in the embedded Browser, branch into Side Chats, and fork
   supported Agent sessions at explicit turn boundaries.
 - Create or adopt workspaces, discover worktrees, and review changed files and diffs.
-- Create, rename, pin, complete, reopen, and delete Tasks and their grouped sessions.
 - Configure AI Agents, appearance, project roots, and desktop notifications.
 
 Beta intentionally does not include an autonomous Task Manager or Discord/Slack bots.
 
 ## A closer look
 
-On the 0.7.0 development branch, [Personal assistants](docs/personal-assistants.md)
-delegate to ordinary Gian Sessions and return Worker reports and timed
-follow-ups to the original conversation.
-
-### Tasks keep related sessions together
-
-<img src=".github/assets/readme/gian-tasks.webp" alt="Gian Tasks view with sessions grouped by release, quality, UI, and documentation work" width="100%">
+Personal assistants delegate work to Workers and bring their reports and
+follow-ups back to the original conversation. Pause a bot to receive its
+Workers’ pending approvals and questions in your Inbox.
 
 ### Changes stay beside the conversation
 

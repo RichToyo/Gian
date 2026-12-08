@@ -2,12 +2,21 @@ import { GIAN_TOOL_METHODS, type GianToolMethod } from '@gian/shared';
 
 export type GianMcpToolName = GianToolMethod | 'gian_call';
 
+/** A Tool input schema in the subset every model API used by Gian Agents
+ * accepts: OpenAI function calling (Chat Completions and Responses, and the
+ * OpenAI-compatible DeepSeek, Kimi, Grok and ZCode paths), Gemini function
+ * declarations (an OpenAPI 3 subset) and Anthropic tool use. The root is a
+ * plain object schema: no oneOf/anyOf/allOf/enum/const/not beside it, which
+ * OpenAI rejects for every function. Nested schemas use one string `type`
+ * (null is an anyOf branch), `enum` instead of `const`, `anyOf` instead of
+ * `oneOf`, and every array has `items`, which Gemini requires. Rules that
+ * span fields ("supply at least one of ...") live in the description and
+ * in the Host validator, never in the schema. portable.ts checks the rules. */
 export interface GianMcpInputSchema {
   type: 'object';
   properties: Record<string, Record<string, unknown>>;
   required?: string[];
   additionalProperties: false;
-  anyOf?: Array<{ required: string[] }>;
 }
 
 export interface GianMcpToolDefinition {
@@ -34,10 +43,14 @@ const pluginId = (description: string): Record<string, unknown> => ({
   pattern: '^(?:claude|codex|kimi|grok|[a-z0-9]+(?:[.-][a-z0-9]+)+)$',
   description,
 });
-const nullableString = (description: string): Record<string, unknown> => ({
-  type: ['string', 'null'],
+/** `schema` or JSON null. A type array (`['string', 'null']`) is not part of
+ * Gemini's schema subset; an anyOf with a null branch is accepted everywhere. */
+const orNull = (schema: Record<string, unknown>, description: string): Record<string, unknown> => ({
+  anyOf: [schema, { type: 'null' }],
   description,
 });
+const nullableString = (description: string): Record<string, unknown> =>
+  orNull({ type: 'string' }, description);
 const enumValue = (values: string[], description: string): Record<string, unknown> => ({
   type: 'string',
   enum: values,
@@ -51,7 +64,9 @@ const enumArray = (values: string[], description: string): Record<string, unknow
 });
 const scalarValues: Record<string, unknown> = {
   type: 'object',
-  additionalProperties: { type: ['string', 'number', 'boolean', 'null'] },
+  additionalProperties: {
+    anyOf: [{ type: 'string' }, { type: 'number' }, { type: 'boolean' }, { type: 'null' }],
+  },
 };
 const config: Record<string, unknown> = {
   type: 'object',
@@ -59,16 +74,14 @@ const config: Record<string, unknown> = {
   properties: {
     model: nullableString('Provider model ID; null restores the Agent default.'),
     thinking_effort: nullableString('Provider thinking/reasoning option; null restores the default.'),
-    approval_mode: {
-      anyOf: [
-        { type: 'string', enum: ['plan', 'ask', 'auto', 'custom', 'full-access'] },
-        { type: 'null' },
-      ],
-    },
-    service_tier: {
-      anyOf: [{ const: 'fast' }, { type: 'null' }],
-      description: 'Use fast or null. Legacy flex is read-only.',
-    },
+    approval_mode: orNull(
+      { type: 'string', enum: ['plan', 'ask', 'auto', 'custom', 'full-access'] },
+      'Approval mode; null restores the Agent default.',
+    ),
+    service_tier: orNull(
+      { type: 'string', enum: ['fast'] },
+      'Use fast or null. Legacy flex is read-only.',
+    ),
     session: scalarValues,
     turn: scalarValues,
   },
@@ -79,38 +92,66 @@ const idempotency: Record<string, unknown> = {
   maxLength: 256,
   description: 'Stable unique key for this intended write. Reuse it only to retry the exact same call.',
 };
+/** One object for the three trigger kinds. A oneOf of per-kind objects is
+ * outside Gemini's schema subset; the Host validator enforces the exact
+ * field set of each kind. */
 const triggerParam: Record<string, unknown> = {
-  oneOf: [
-    {
-      type: 'object',
-      additionalProperties: false,
-      required: ['kind', 'at'],
-      properties: {
-        kind: { const: 'once' },
-        at: { type: 'string', description: 'RFC 3339 instant with Z or explicit offset.' },
-      },
-    },
-    {
-      type: 'object',
-      additionalProperties: false,
-      required: ['kind', 'expression'],
-      properties: {
-        kind: { const: 'cron' },
-        expression: { type: 'string', description: 'Standard 5-field cron: minute hour day-of-month month day-of-week.' },
-      },
-    },
-    {
-      type: 'object',
-      additionalProperties: false,
-      required: ['kind', 'every_ms', 'anchor_at'],
-      properties: {
-        kind: { const: 'interval' },
-        every_ms: { type: 'integer', minimum: 300000, maximum: 31536000000, description: 'Interval in ms (>= 5 minutes).' },
-        anchor_at: { type: 'string', description: 'RFC 3339 instant anchoring the interval grid.' },
-      },
-    },
-  ],
-  description: 'Trigger definition: once {at} | cron {expression} | interval {every_ms, anchor_at}. Minimum pace is 5 minutes.',
+  type: 'object',
+  additionalProperties: false,
+  required: ['kind'],
+  properties: {
+    kind: enumValue(['once', 'cron', 'interval'], 'Trigger kind.'),
+    at: { type: 'string', description: 'kind once only: RFC 3339 instant with Z or explicit offset.' },
+    expression: { type: 'string', description: 'kind cron only: standard 5-field cron (minute hour day-of-month month day-of-week).' },
+    every_ms: { type: 'integer', minimum: 300000, maximum: 31536000000, description: 'kind interval only: interval in ms (>= 5 minutes).' },
+    anchor_at: { type: 'string', description: 'kind interval only: RFC 3339 instant anchoring the interval grid.' },
+  },
+  description: 'Trigger: {kind:"once", at} | {kind:"cron", expression} | {kind:"interval", every_ms, anchor_at}, with no other fields. Minimum pace is 5 minutes.',
+};
+
+/** session.send item shapes. Each is one object for all kinds (the Host
+ * validator enforces the exact fields of each kind). */
+const inputItem: Record<string, unknown> = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['type'],
+  properties: {
+    type: enumValue(['text', 'localImage', 'localFile', 'skill'], 'Item kind.'),
+    text: { type: 'string', description: 'type text only: the text.' },
+    path: { type: 'string', description: 'Absolute path for localImage, localFile and skill.' },
+    name: { type: 'string', description: 'Display name; required for skill.' },
+    mime: { type: 'string', description: 'MIME type for localImage and localFile.' },
+    size: { type: 'integer', minimum: 0, description: 'Size in bytes for localImage and localFile.' },
+  },
+};
+const contextItem: Record<string, unknown> = {
+  type: 'object',
+  required: ['type', 'id'],
+  properties: {
+    type: enumValue(['pastedText', 'folder', 'file', 'session', 'browserElement'], 'Context item kind.'),
+    id: { type: 'string', description: 'Context item ID.' },
+    text: { type: 'string', description: 'pastedText: the pasted text.' },
+    lineCount: { type: 'integer', minimum: 0, description: 'pastedText: line count.' },
+    byteSize: { type: 'integer', minimum: 0, description: 'pastedText: size in bytes.' },
+    origin: enumValue(['selection'], 'pastedText: optional origin.'),
+    path: { type: 'string', description: 'folder or file: absolute path.' },
+    name: { type: 'string', description: 'folder or file: display name.' },
+    sessionId: { type: 'string', description: 'session: referenced Session ID.' },
+    title: { type: 'string', description: 'session: Session title.' },
+    workspaceName: { type: 'string', description: 'session: optional Workspace name.' },
+  },
+};
+const composerSegment: Record<string, unknown> = {
+  type: 'object',
+  required: ['type'],
+  properties: {
+    type: enumValue(['text', 'reference'], 'Segment kind.'),
+    text: { type: 'string', description: 'text: the text.' },
+    id: { type: 'string', description: 'reference: ID of an item in items or context_items.' },
+    referenceType: enumValue(['attachment', 'context'], 'reference: attachment (items) or context (context_items).'),
+    label: { type: 'string', description: 'reference: chip label.' },
+    kind: enumValue(['file', 'session'], 'reference: optional chip kind.'),
+  },
 };
 
 const paRoute = {
@@ -125,14 +166,12 @@ const paRoute = {
 function input(
   properties: Record<string, Record<string, unknown>>,
   required: string[] = [],
-  anyOf?: Array<{ required: string[] }>,
 ): GianMcpInputSchema {
   return {
     type: 'object',
     properties,
     ...(required.length > 0 ? { required } : {}),
     additionalProperties: false,
-    ...(anyOf ? { anyOf } : {}),
   };
 }
 
@@ -196,7 +235,7 @@ function action(
   };
 }
 
-export const GIAN_MCP_TOOL_DEFINITIONS: GianMcpToolDefinition[] = [
+const METHOD_TOOL_DEFINITIONS: GianMcpToolDefinition[] = [
   read('catalog.get_create_options', 'List Gian Workspaces and ready Agents, models, modes, and config options.',
     input({ refresh: { type: 'boolean', description: 'Refresh Provider catalogs before returning.' } })),
   read('task.list', 'List canonical Gian Tasks.', input({
@@ -208,18 +247,13 @@ export const GIAN_MCP_TOOL_DEFINITIONS: GianMcpToolDefinition[] = [
     name: id('Task name.'),
     description: nullableString('Optional Task description.'),
   }, ['name'])),
-  write('task.update', 'Update one Gian Task. Supply at least one changed field.', input({
+  write('task.update', 'Update one Gian Task. Besides task_id, supply at least one of name, description, status or pinned.', input({
     task_id: id('Task ID.'),
     name: id('New Task name.'),
     description: nullableString('New description; null clears it.'),
     status: enumValue(['open', 'done', 'archived'], 'New Task lifecycle state.'),
     pinned: { type: 'boolean', description: 'Whether the Task is pinned.' },
-  }, ['task_id'], [
-    { required: ['name'] },
-    { required: ['description'] },
-    { required: ['status'] },
-    { required: ['pinned'] },
-  ])),
+  }, ['task_id'])),
   read('session.list', 'List canonical Gian Sessions with optional filters.', input({
     task_id: nullableString('Task ID filter; null selects unassigned Sessions.'),
     workspace_id: nullableString('Workspace ID filter.'),
@@ -233,7 +267,7 @@ export const GIAN_MCP_TOOL_DEFINITIONS: GianMcpToolDefinition[] = [
     input({ session_id: id('Session ID.') }, ['session_id'])),
   read('session.read', 'Read recent Session messages or raw projected events.', input({
     session_id: id('Session ID.'),
-    before_turn: { anyOf: [{ type: 'integer', minimum: 1 }, { type: 'null' }] },
+    before_turn: orNull({ type: 'integer', minimum: 1 }, 'Read Turns before this Turn number; null or omitted reads the latest.'),
     turns: { type: 'integer', minimum: 1, maximum: 10, description: 'Number of Turns.' },
     view: enumValue(['messages', 'events'], 'Projection to return.'),
   }, ['session_id'])),
@@ -244,12 +278,12 @@ export const GIAN_MCP_TOOL_DEFINITIONS: GianMcpToolDefinition[] = [
     name: id('Optional Session name.'),
     config,
   }, ['workspace_id', 'agent_id'])),
-  write('session.update', 'Update Session metadata or config for its next Turn.', input({
+  write('session.update', 'Update Session metadata or config for its next Turn. Besides session_id, supply name, config or both.', input({
     session_id: id('Session ID.'),
     name: id('New Session name.'),
     config,
     expected_session_revision: id('Optional Session revision for compare-and-write.'),
-  }, ['session_id'], [{ required: ['name'] }, { required: ['config'] }])),
+  }, ['session_id'])),
   write('session.assign_task', 'Assign an existing Session to an open Task.', input({
     session_id: id('Session ID.'),
     task_id: id('Task ID.'),
@@ -268,14 +302,24 @@ export const GIAN_MCP_TOOL_DEFINITIONS: GianMcpToolDefinition[] = [
     busy: enumValue(['queue', 'fail', 'steer'], 'Behavior when a Turn is active.'),
     items: {
       type: 'array',
+      maxItems: 32,
+      items: inputItem,
       description: 'Optional structured input items. Host ownership checks still apply.',
     },
     context_items: {
       type: 'array',
+      maxItems: 16,
+      items: contextItem,
       description: 'Optional message context items.',
     },
     composer_document: {
       type: 'object',
+      properties: {
+        version: { type: 'integer', minimum: 1, maximum: 1, description: 'Composer document version; always 1.' },
+        segments: { type: 'array', items: composerSegment, description: 'Text and reference segments in order.' },
+      },
+      required: ['version', 'segments'],
+      additionalProperties: false,
       description: 'Optional composer document compiled with the message text.',
     },
   }, ['session_id', 'text'])),
@@ -314,24 +358,6 @@ export const GIAN_MCP_TOOL_DEFINITIONS: GianMcpToolDefinition[] = [
       session_id: id('Session ID.'),
       expected_queue_revision: id('Optional Queue revision for compare-and-write.'),
     }, ['session_id']), true),
-  write(
-    'worktree.create_and_bind',
-    'Create a managed Git worktree for this authenticated Gian Session and open it in Gian views.',
-    input({
-      branch: {
-        type: 'string',
-        minLength: 1,
-        maxLength: 200,
-        description: 'New local branch name for the managed worktree.',
-      },
-      base_ref: {
-        type: 'string',
-        minLength: 1,
-        maxLength: 200,
-        description: 'Optional Git base revision. Defaults to HEAD in the Workspace repository.',
-      },
-    }, ['branch']),
-  ),
   read('browser.tabs', 'List the tabs in Gian Browser, including page generation, lifecycle, URL, title, and control state.', input({}), true),
   write('browser.open', 'Open a URL in Gian Browser. Omit tab_id to create a visible panel2 tab; provide tab_id to navigate an existing tab.', input({
     url: { type: 'string', minLength: 1, maxLength: 8192, description: 'HTTP(S), gian-browser, or allowed about URL.' },
@@ -385,7 +411,7 @@ export const GIAN_MCP_TOOL_DEFINITIONS: GianMcpToolDefinition[] = [
   }, ['tab_id']), true, true),
   read('interaction.list', 'List pending approvals, questions, and native choices.',
     input({ session_id: id('Optional Session ID filter.') })),
-  write('interaction.respond', 'Resolve one pending interaction using only its advertised choices.', input({
+  write('interaction.respond', 'Resolve one pending interaction using only its advertised choices. Besides session_id and interaction_id, supply decision, answers or native_option_id.', input({
     session_id: id('Session ID.'),
     interaction_id: id('Interaction ID.'),
     decision: enumValue([
@@ -409,11 +435,7 @@ export const GIAN_MCP_TOOL_DEFINITIONS: GianMcpToolDefinition[] = [
     },
     native_option_id: id('Advertised native Provider option ID.'),
     expected_interaction_revision: id('Optional Interaction revision for compare-and-write.'),
-  }, ['session_id', 'interaction_id'], [
-    { required: ['decision'] },
-    { required: ['answers'] },
-    { required: ['native_option_id'] },
-  ])),
+  }, ['session_id', 'interaction_id'])),
   read('pa.routes', 'Bot conversation only: rank ready Worker Agent/model/effort combinations using capabilities, quota and deadline.', input(paRoute, ['difficulty'])),
   read('pa.status', 'Read this bot: its work items, exact Worker Sessions with their last time-stamped progress, open questions to the owner, follow-ups and recent connector facts. No Worker wake or Provider call.', input({})),
   write('pa.delegate', 'Bot conversation only: create a supervised real Worker Session in this workspace, send the spec and return immediately. Its result arrives in this conversation; do not wait or poll.', input({...paRoute, title:id('Worker title'),spec:id('Deliverable, constraints, allowed edits and acceptance evidence'),reason:id('Why this route fits the work'),job_id:id('Optional work item of this bot the Worker belongs to'),step:{anyOf:[{type:'integer',minimum:0},{type:'string'}],description:'Optional plan step the Worker works on: its 0-based index or its title'}},['difficulty','title','spec','reason'])),
@@ -452,7 +474,7 @@ export const GIAN_MCP_TOOL_DEFINITIONS: GianMcpToolDefinition[] = [
     schedule_id: id('Schedule ID.'),
     include_runs: { type: 'boolean', description: 'Include the latest runs.' },
   }, ['schedule_id'])),
-  write('schedule.update', 'Update a schedule of this conversation. Revision CAS required.', input({
+  write('schedule.update', 'Update a schedule of this conversation. Revision CAS required. Besides schedule_id and expected_revision, supply at least one of name, prompt, trigger, timezone or misfire_policy.', input({
     schedule_id: id('Schedule ID.'),
     expected_revision: { type: 'integer', minimum: 1, description: 'Current schedule revision.' },
     name: id('New name.'),
@@ -460,13 +482,7 @@ export const GIAN_MCP_TOOL_DEFINITIONS: GianMcpToolDefinition[] = [
     trigger: triggerParam,
     timezone: id('New IANA timezone.'),
     misfire_policy: enumValue(['skip', 'run_once'], 'New misfire policy.'),
-  }, ['schedule_id', 'expected_revision'], [
-    { required: ['name'] },
-    { required: ['prompt'] },
-    { required: ['trigger'] },
-    { required: ['timezone'] },
-    { required: ['misfire_policy'] },
-  ])),
+  }, ['schedule_id', 'expected_revision'])),
   write('schedule.pause', 'Pause a schedule of this conversation.', input({
     schedule_id: id('Schedule ID.'),
     expected_revision: { type: 'integer', minimum: 1, description: 'Optional revision CAS.' },
@@ -482,23 +498,81 @@ export const GIAN_MCP_TOOL_DEFINITIONS: GianMcpToolDefinition[] = [
     schedule_id: id('Schedule ID.'),
     expected_revision: { type: 'integer', minimum: 1, description: 'Optional revision CAS.' },
   }, ['schedule_id']), true),
-  {
+];
+
+const SIGNATURE_DEPTH = 2;
+
+function signatureType(schema: Record<string, unknown>, depth: number): string {
+  if (Array.isArray(schema['anyOf'])) {
+    return (schema['anyOf'] as Array<Record<string, unknown>>)
+      .map(branch => signatureType(branch, depth)).join('|');
+  }
+  if (Array.isArray(schema['enum'])) return (schema['enum'] as unknown[]).join('|');
+  if (schema['type'] === 'array') {
+    const items = schema['items'] as Record<string, unknown> | undefined;
+    // Item objects stay `object[]`: their fields are in the method's own tool.
+    const item = items ? signatureType(items, SIGNATURE_DEPTH) : 'any';
+    return item.includes('|') ? `array of ${item}` : `${item}[]`;
+  }
+  if (schema['type'] === 'object') {
+    const properties = schema['properties'] as Record<string, Record<string, unknown>> | undefined;
+    if (!properties || Object.keys(properties).length === 0 || depth >= SIGNATURE_DEPTH) return 'object';
+    return `{${signatureFields(properties, schema['required'], depth + 1)}}`;
+  }
+  return typeof schema['type'] === 'string' ? schema['type'] : 'any';
+}
+
+function signatureFields(
+  properties: Record<string, Record<string, unknown>>,
+  required: unknown,
+  depth: number,
+): string {
+  const requiredSet = new Set(Array.isArray(required) ? required as string[] : []);
+  return Object.entries(properties)
+    .filter(([name]) => name !== 'idempotency_key')
+    .map(([name, schema]) => {
+      const type = signatureType(schema, depth);
+      const mark = requiredSet.has(name) ? '*' : '';
+      if (type === 'string') return `${name}${mark}`;
+      return `${name}${mark}${Array.isArray(schema['enum']) ? '=' : ':'}${type}`;
+    })
+    .join(', ');
+}
+
+/** Compact parameter list of one method, as the dispatcher and its errors
+ * show it: `*` marks required, fields are strings unless typed, `=` lists the
+ * allowed values. */
+export function gianMcpParamsSignature(tool: GianMcpToolDefinition): string {
+  const write = 'idempotency_key' in tool.inputSchema.properties;
+  return `${tool.name}${write ? ' (write)' : ''} {${signatureFields(tool.inputSchema.properties, tool.inputSchema.required, 1)}}`;
+}
+
+/** The compatibility dispatcher for one catalog. Some clients hide or defer
+ * the method-specific tools (agy drops every tool name with a dot), so its
+ * own schema carries each granted method's exact parameters. */
+function dispatcherDefinition(
+  methods: readonly GianToolMethod[],
+  tools: readonly GianMcpToolDefinition[],
+): GianMcpToolDefinition {
+  const signatures = tools.map(gianMcpParamsSignature).join('; ');
+  return {
     name: 'gian_call',
-    description: 'Call any canonical Gian Tool method. Use this compatibility dispatcher when a method-specific MCP tool is deferred or not visible; it adds no domain behavior.',
+    description: 'Call any canonical Gian Tool method with the same params as its method-specific tool. Use this compatibility dispatcher when a method-specific MCP tool is deferred or not visible; it adds no domain behavior. params lists each method\'s exact fields.',
     inputSchema: input({
       method: {
         type: 'string',
-        enum: [...GIAN_TOOL_METHODS],
+        enum: [...methods],
         description: 'Canonical Gian Tool method name.',
       },
       params: {
         type: 'object',
         additionalProperties: true,
-        description: 'Exact params object for the selected canonical method. For kind=native_choice, pass one advertised native_options[].optionId as native_option_id and omit decision.',
+        description: 'Exact params object of the selected method, with no other fields. For kind=native_choice, pass one advertised native_options[].optionId as native_option_id and omit decision. Fields per method (* required; strings unless typed; = lists the allowed values; (write) methods also need idempotency_key): '
+          + signatures,
       },
       idempotency_key: {
         ...idempotency,
-        description: 'Required for the write methods; omit for reads. Reuse only to retry the exact same call.',
+        description: 'Required for the (write) methods; omit for reads. Reuse only to retry the exact same call.',
       },
     }, ['method', 'params']),
     annotations: {
@@ -507,35 +581,22 @@ export const GIAN_MCP_TOOL_DEFINITIONS: GianMcpToolDefinition[] = [
       idempotentHint: true,
       openWorldHint: false,
     },
-  },
+  };
+}
+
+export const GIAN_MCP_TOOL_DEFINITIONS: GianMcpToolDefinition[] = [
+  ...METHOD_TOOL_DEFINITIONS,
+  dispatcherDefinition(GIAN_TOOL_METHODS, METHOD_TOOL_DEFINITIONS),
 ];
 
 /** Return a credential-scoped Tool catalog. The compatibility dispatcher is
- * retained for clients with delayed Tool discovery, but its method enum is
- * narrowed to the same grants instead of leaking or accepting hidden tools. */
+ * retained for clients with delayed Tool discovery, but its method enum and
+ * parameter list are narrowed to the same grants instead of leaking or
+ * accepting hidden tools. */
 export function gianMcpToolDefinitions(
   methods: readonly GianToolMethod[],
 ): GianMcpToolDefinition[] {
   const allowed = new Set(methods);
-  const canonical = GIAN_MCP_TOOL_DEFINITIONS
-    .slice(0, GIAN_TOOL_METHODS.length)
-    .filter(tool => allowed.has(tool.name as GianToolMethod));
-  const dispatcher = GIAN_MCP_TOOL_DEFINITIONS.at(-1);
-  if (!dispatcher || dispatcher.name !== 'gian_call') return canonical;
-  return [
-    ...canonical,
-    {
-      ...dispatcher,
-      inputSchema: {
-        ...dispatcher.inputSchema,
-        properties: {
-          ...dispatcher.inputSchema.properties,
-          method: {
-            ...dispatcher.inputSchema.properties.method,
-            enum: methods,
-          },
-        },
-      },
-    },
-  ];
+  const canonical = METHOD_TOOL_DEFINITIONS.filter(tool => allowed.has(tool.name as GianToolMethod));
+  return [...canonical, dispatcherDefinition(methods, canonical)];
 }

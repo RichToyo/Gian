@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
-import { test } from 'node:test';
-import { canonicalJson, generateCanonicalId, identityFingerprint, RemoteProtocolError, type DeviceRelayClientOptions,
-  type RemoteMethod } from '@gian/remote-protocol';
+import { test, type TestContext } from 'node:test';
+import { EXECUTION_DETAIL_INPUT_BYTES, canonicalJson, generateCanonicalId, identityFingerprint, RemoteProtocolError,
+  type DeviceRelayClientOptions, type RemoteMethod } from '@gian/remote-protocol';
 import type { ApprovalRequestedData, AttentionMessage, EventEnvelope, RemoteEnvironmentStatus, ServerToClientMessage } from '@gian/shared';
 import type { WsBroadcaster } from '../src/web/ws-broadcast.js';
 import { RemoteControllerClient, type RemoteConnectionHooks, type RemoteControllerEnvironment } from '../src/remote/controller-client.js';
@@ -12,7 +12,9 @@ import { remoteActionId, remoteInteractionResourceId, remoteStableUuid } from '.
 import { InboxService } from '../src/inbox/service.js';
 import { SessionInboxAdapter } from '../src/inbox/session-adapter.js';
 import { publishFreshSessionAttention } from '../src/session/attention.js';
+import { projectProtocolV2Notification } from '../src/event/project-protocol-v2.js';
 import { applyEnvelope } from '../../web/src/transcript/apply.js';
+import { isTurnWorkItem } from '../../chat-ui/src/event-feed.js';
 import type { TranscriptItem } from '../../web/src/types.js';
 import { command, seedDevice, setupRemoteHarness, teardownRemoteHarness } from './fixtures/remote-harness.js';
 
@@ -402,6 +404,112 @@ test('the Host says whether its Agent can steer, and a steer from this Mac joins
     assert.match(JSON.stringify(f.proxy.client.steerCalls.at(-1)?.input), /Also check the tests/);
     assert.equal(f.proxy.client.startTurnCalls.length, 1, 'steering never starts another turn');
     assert.equal(f.sessions.getQueue(remote.id).length, 0, 'nothing waits in the Host queue');
+  } finally { hub.close(); teardownRemoteHarness(f); }
+});
+
+/** This Mac's connection to the fixture Host, answered by the real Host adapter. */
+function hostConnection(t: TestContext, f: ReturnType<typeof setupRemoteHarness>, hub: RemoteControllerHub,
+  { environment, device }: Awaited<ReturnType<typeof deviceExecution>>) {
+  t.mock.method(hub, 'client', () => ({
+    environment, connected: true,
+    async connect() {},
+    supports(feature: string) { return feature === 'wire.device_execution_target'; },
+    async request(method: RemoteMethod, params: unknown, commandId?: string) {
+      const result = await f.runtime.commands.execute(device, command(method, params, commandId), {
+        wireFeatures: ['wire.device_execution_target'],
+      });
+      if (!result.ok) throw new RemoteProtocolError(result.error!.code as 'UNKNOWN_OUTCOME', result.error!.message);
+      return result.data;
+    },
+  }) as unknown as RemoteControllerClient);
+}
+
+const permissionOption = {
+  id: 'permission_mode', displayName: 'Permissions', binding: 'turn' as const, role: 'approval_mode',
+  control: 'select' as const, required: false, defaultValue: 'default',
+  choices: ['default', 'acceptEdits', 'plan'].map(value => ({ value, displayName: value })),
+};
+
+test('the mode and options chosen on the Host show on this Mac after a sync, and a sensitive value stays on the Host', async t => {
+  const f = setupRemoteHarness();
+  const hub = new RemoteControllerHub(f.db, { broadcast() {} } as unknown as WsBroadcaster, f.identity);
+  try {
+    const execution = await deviceExecution(f, hub);
+    const { remote, localId } = execution;
+    hostConnection(t, f, hub, execution);
+    f.sessions.persistTurnConfigOptions(remote.id, [permissionOption, {
+      id: 'api_token', displayName: 'API token', binding: 'turn', control: 'text', required: false, defaultValue: null,
+      presentation: { sensitive: true },
+    }], 'native-permissions');
+    await f.sessions.setTurnConfigValue(remote.id, 'permission_mode', 'acceptEdits');
+    await f.sessions.setTurnConfigValue(remote.id, 'api_token', 'not-for-controllers');
+    f.db.prepare('UPDATE sessions SET executor_config_json = ? WHERE id = ?')
+      .run(JSON.stringify({ schemaVersion: 1, values: { workspace_mode: 'strict' } }), remote.id);
+
+    await hub.sync(localId);
+    let local = f.sessions.getSession(localId);
+    assert.equal(local.turn_config?.['permission_mode'], 'acceptEdits', 'the Host\'s mode, not this Mac\'s default');
+    assert.equal(local.turn_config?.['api_token'], undefined, 'a sensitive value is never exported');
+    assert.deepEqual(local.executor_config.values, { workspace_mode: 'strict' });
+    assert.deepEqual(local.turn_config_options?.map(option => option.id), ['permission_mode']);
+
+    // A mode chosen on this Mac goes to the Host and comes back as the Host's.
+    await hub.handleMessage({ type: 'session:set_turn_config', session_id: localId, option_id: 'permission_mode', value: 'plan' });
+    assert.equal(f.sessions.getSession(remote.id).turn_config?.['permission_mode'], 'plan');
+    await hub.sync(localId);
+    assert.equal(f.sessions.getSession(localId).turn_config?.['permission_mode'], 'plan');
+
+    // A later change on the Host replaces it here too.
+    await f.sessions.setTurnConfigValue(remote.id, 'permission_mode', 'default');
+    await hub.sync(localId);
+    local = f.sessions.getSession(localId);
+    assert.equal(local.turn_config?.['permission_mode'], 'default');
+  } finally { hub.close(); teardownRemoteHarness(f); }
+});
+
+test('an Agent whose modes are its own stays readable here, and a mode chosen here is the Agent\'s own value', async t => {
+  const f = setupRemoteHarness();
+  const hub = new RemoteControllerHub(f.db, { broadcast() {} } as unknown as WsBroadcaster, f.identity);
+  try {
+    const execution = await deviceExecution(f, hub);
+    const { environment, remote, localId } = execution;
+    hostConnection(t, f, hub, execution);
+    // Its mode names include Gian's preset names ('auto', 'plan'), as Antigravity's do.
+    const modeOption = {
+      id: 'mode', displayName: 'Mode', binding: 'turn' as const, role: 'approval_mode', modeKind: 'provider-native' as const,
+      control: 'select' as const, required: false, defaultValue: 'default',
+      choices: ['default', 'accept-edits', 'auto', 'plan'].map(value => ({ value, displayName: value })),
+    };
+    const native = await f.proxy.client.catalog();
+    t.mock.method(f.proxy.client, 'catalog', async () => ({ ...native,
+      configOptions: [...native.configOptions.filter(option => option.role !== 'approval_mode'), modeOption] }));
+
+    const catalog = await hub.agentCatalog(environment.id, remoteStableUuid('agent', 'agent-claude-review'));
+    const { modeKind: _hostOnly, ...remoteMode } = modeOption;
+    assert.deepEqual(catalog.configOptions.find(option => option.id === 'mode'), remoteMode);
+
+    f.sessions.persistTurnConfigOptions(remote.id, [modeOption], 'native-modes');
+    await hub.sync(localId);
+    assert.deepEqual(f.sessions.getSession(localId).turn_config_options?.map(option => [option.id, option.modeKind]),
+      [['mode', undefined]]);
+
+    // This Mac cannot tell a native 'plan' from Gian's: the Host routes it
+    // by its own catalog, as its own Composer would.
+    const approvalBefore = f.sessions.getSession(remote.id).approval_mode;
+    await hub.handleMessage({ type: 'session:set_mode', session_id: localId, approval_mode: 'plan' });
+    assert.equal(f.sessions.getSession(remote.id).turn_config?.['mode'], 'plan');
+    assert.equal(f.sessions.getSession(remote.id).approval_mode, approvalBefore, 'a native mode is not a Gian preset');
+    await hub.sync(localId);
+    assert.equal(f.sessions.getSession(localId).turn_config?.['mode'], 'plan');
+
+    // A new conversation started here with that mode starts in it on the Host.
+    const remoteCatalog = await hub.catalog(environment.id);
+    const created = await hub.create({ environment_id: environment.id, workspace_id: f.workspaceId,
+      agent_id: remoteCatalog.agents.find(item => item.readiness === 'ready')!.id, name: 'Planned',
+      approval_mode: 'auto', turn_config: { mode: 'auto' } }, generateCanonicalId());
+    assert.equal(f.sessions.getSession(created.id).turn_config?.['mode'], 'auto');
+    const createdRemote = hub.bindings.get(created.id)!.target.remote_session_id;
+    assert.equal(f.sessions.getSession(createdRemote).turn_config?.['mode'], 'auto');
   } finally { hub.close(); teardownRemoteHarness(f); }
 });
 
@@ -1481,4 +1589,140 @@ test('a cut output tail says so, a streamed row keeps the earlier command line, 
   assert.deepEqual(streamed.display, { type: 'activity.command', data: { status: 'running', itemId: item.id, stdoutDelta: 'more' } });
   const search = remoteHistoryEvent(localId, { sequence: 3, item: { ...item, kind: 'file-search', search_kind: 'grep', match_count: 3 } });
   assert.deepEqual(search.display, { type: 'activity.notice', data: { severity: 'info', code: '', title: 'Searched file contents', message: '3 matches' } });
+});
+
+/** What a transcript shows for one turn of an Agent, as rows and as the
+ *  lines of its turn work: each stretch of thinking is one line and each
+ *  stretch of tool work between them another (chat-ui segmentTurnWork). */
+function agentTurnView(events: EventEnvelope[]) {
+  let items: TranscriptItem[] = [];
+  for (const event of events) items = applyEnvelope(items, event, 'claude');
+  const work = items.filter(isTurnWorkItem);
+  const lines: string[] = [];
+  for (const item of work) {
+    const step = item.kind === 'reasoning' ? 'thinking' : 'activity';
+    if (lines.at(-1)?.startsWith(step)) lines[lines.length - 1] += ` ${item.kind}`;
+    else lines.push(`${step}: ${item.kind}`);
+  }
+  const json = (text: string) => { try { return JSON.parse(text) as Record<string, unknown>; } catch { return null; } };
+  const rows = work.map(item => {
+    if (item.kind === 'reasoning') return { kind: item.kind, text: item.text };
+    if (item.kind === 'agent-spawn') {
+      return { kind: item.kind, description: item.description, status: item.status, agentType: item.agentType, output: item.output };
+    }
+    if (item.kind !== 'tool') return { kind: item.kind };
+    const input = json(item.summary);
+    return {
+      kind: item.kind, name: item.name, status: item.status, output: item.output,
+      // The input as the row lays it out: key by key, one line each.
+      fields: input ? Object.keys(input) : null,
+      detailLines: input ? JSON.stringify(input, null, 2).split('\n').length : 1,
+      commandLines: typeof input?.command === 'string' ? input.command.split('\n').length : null,
+    };
+  });
+  return { lines, rows, summaries: work.flatMap(item => item.kind === 'tool' ? [item.summary] : []) };
+}
+
+test('a mirrored Agent turn shows the same thinking and tool lines as the executing Host\'s own window', async t => {
+  const f = setupRemoteHarness();
+  const sent: ServerToClientMessage[] = [];
+  const hub = new RemoteControllerHub(f.db, { broadcast(message: ServerToClientMessage) { sent.push(message); } } as unknown as WsBroadcaster, f.identity);
+  try {
+    const { environment, device, remote, localId } = await deviceExecution(f, hub);
+    connectionToHost(f, hub, t, environment, device,
+      ['wire.execution_v1', 'wire.device_execution_target', 'wire.execution_detail_v1', 'wire.execution_activity_v1']);
+    // The executing Host's own window applies exactly what it broadcasts.
+    const own: EventEnvelope[] = [];
+    let ts = Date.now();
+    const broadcast = (event: EventEnvelope) => { own.push(event); f.broadcaster.broadcast({ type: 'event', ...event }); };
+    const agent = (method: string, data: Record<string, unknown>) => {
+      const notification = { jsonrpc: '2.0', method, params: { eventId: generateCanonicalId(), streamId: 'stream', sequence: 1,
+        sessionId: 'proxy-session', turnId: 'proxy-turn-1', emittedAt: new Date(ts += 1000).toISOString(), data } };
+      for (const display of projectProtocolV2Notification(notification as never, remote.id, 1)) {
+        broadcast({ session_id: remote.id, turn: 1, call_id: display.call_id, ts: display.ts, event: method, data: {},
+          display: { type: display.type, data: display.data } as EventEnvelope['display'] });
+      }
+    };
+    const tool = (id: string, name: string, input: Record<string, unknown>, output: string) => {
+      agent('activity.updated', { activityId: id, kind: 'tool', title: name, status: 'running',
+        presentation: { type: 'tool', data: { name, input } } });
+      agent('activity.updated', { activityId: id, kind: 'tool', title: name, status: 'succeeded',
+        presentation: { type: 'tool', data: { name, output } } });
+    };
+    broadcast({ session_id: remote.id, turn: 1, call_id: 'prompt', ts, event: 'user_message', data: { text: 'Check the repo' } });
+    agent('turn.started', {});
+    agent('content.delta', { contentId: 'reasoning:one', kind: 'reasoning', delta: '**Checking the repo**\n\n' });
+    agent('content.delta', { contentId: 'reasoning:one', kind: 'reasoning', delta: 'Status and recent commits first.' });
+    // A multi-line command whose header the Host redacts, and a multi-line result.
+    tool('toolu_bash', 'Bash', {
+      command: 'cd packages/host\ncurl -s -H "Cookie: session=abc" https://example.test/health\ngit status --short\ngit log --oneline -3',
+      description: 'Check health, status and log',
+    }, ' M src/a.ts\n?? src/b.ts\nabc1234 First\ndef5678 Second');
+    agent('content.delta', { contentId: 'reasoning:two', kind: 'reasoning', delta: 'Now read the file and write the summary.' });
+    tool('toolu_read', 'Read', { file_path: 'src/a.ts' }, '1\texport const a = 1;\n2\texport const b = 2;');
+    // An input larger than the detail cap.
+    const content = Array.from({ length: 160 }, (_, index) => `export const value${index} = ${index};`).join('\n');
+    tool('toolu_write', 'Write', { file_path: 'src/summary.ts', content }, 'File created successfully');
+    agent('activity.updated', { activityId: 'task_review', kind: 'agent', title: 'Review the change', status: 'running',
+      presentation: { type: 'agent', data: { agentId: 'task_review', state: 'running', displayName: 'general-purpose' } } });
+    agent('activity.updated', { activityId: 'task_review', kind: 'agent', title: 'Review the change', status: 'succeeded',
+      presentation: { type: 'agent', data: { agentId: 'task_review', state: 'completed', displayName: 'general-purpose',
+        output: 'Looks good.\nOne nit.' } } });
+    agent('content.delta', { contentId: 'text:answer', kind: 'text', delta: 'Done.' });
+    agent('turn.completed', { stopReason: 'completed' });
+    await hub.sync(localId);
+
+    const host = agentTurnView(own);
+    assert.deepEqual(host.lines, ['thinking: reasoning', 'activity: tool', 'thinking: reasoning', 'activity: tool tool agent-spawn'],
+      'the Host itself shows two thinking lines between its tool lines');
+    for (const [label, events] of [['live', sentEvents(sent)], ['after a reload', hub.historyPage(localId, null).events]] as const) {
+      const mirrored = agentTurnView(events);
+      assert.deepEqual(mirrored.lines, host.lines, `${label}: the same thinking and tool lines`);
+      assert.deepEqual(mirrored.rows, host.rows, `${label}: each row lays out the same lines`);
+      assert.equal(mirrored.summaries[1], host.summaries[1], `${label}: a small input is the Host's own`);
+      assert.match(mirrored.summaries[0]!, /Cookie: \[REDACTED\]\\ngit status/, `${label}: redaction stays inside its line`);
+      const written = JSON.parse(mirrored.summaries[2]!) as { file_path: string; content: string };
+      assert.ok(Buffer.byteLength(mirrored.summaries[2]!) <= EXECUTION_DETAIL_INPUT_BYTES);
+      assert.equal(written.file_path, 'src/summary.ts');
+      assert.ok(written.content.endsWith('…') && content.startsWith(written.content.slice(0, -1)),
+        `${label}: a long value is shortened, never the JSON around it`);
+    }
+  } finally { hub.close(); teardownRemoteHarness(f); }
+});
+
+test('thinking still being written shows live where the Host placed it, grows in place and survives a reload', async t => {
+  const f = setupRemoteHarness();
+  const sent: ServerToClientMessage[] = [];
+  const hub = new RemoteControllerHub(f.db, { broadcast(message: ServerToClientMessage) { sent.push(message); } } as unknown as WsBroadcaster, f.identity);
+  try {
+    const { environment, device, remote, localId } = await deviceExecution(f, hub);
+    connectionToHost(f, hub, t, environment, device,
+      ['wire.execution_v1', 'wire.device_execution_target', 'wire.execution_detail_v1', 'wire.execution_activity_v1']);
+    const own: EventEnvelope[] = [];
+    const broadcast = (callId: string, display: EventEnvelope['display']) => {
+      const event: EventEnvelope = { session_id: remote.id, turn: 1, call_id: callId, ts: Date.now(), event: 'native.event', data: {}, display };
+      own.push(event);
+      f.broadcaster.broadcast({ type: 'event', ...event });
+    };
+    const tool = (id: string) => broadcast(id, { type: 'activity.tool', data: { itemId: id, title: 'Read', status: 'success',
+      input: { file_path: `${id}.ts` }, output: 'ok' } });
+    const thinking = (text: string) => broadcast('plan', { type: 'activity.reasoning', data: { itemId: 'plan', text, delta: true, kind: 'full' } });
+    tool('first');
+    await hub.sync(localId);
+    thinking('Next I will ');
+    await hub.sync(localId);
+    assert.deepEqual(agentTurnView(sentEvents(sent)).rows.at(-1), { kind: 'reasoning', text: 'Next I will ' }, 'thinking shows while it is written');
+    thinking('read the second file.');
+    await hub.sync(localId);
+    tool('second');
+    await hub.sync(localId);
+    await hub.sync(localId);
+
+    const host = agentTurnView(own);
+    assert.deepEqual(host.lines, ['activity: tool', 'thinking: reasoning', 'activity: tool']);
+    assert.deepEqual(agentTurnView(sentEvents(sent)), host, 'live: one stretch, grown in place between the two tools');
+    assert.deepEqual(agentTurnView(hub.historyPage(localId, null).events), host, 'after a reload');
+    assert.equal(sentEvents(sent).filter(event => event.event === 'remote.reasoning').length, 2,
+      'a stretch is sent again only when it changed');
+  } finally { hub.close(); teardownRemoteHarness(f); }
 });

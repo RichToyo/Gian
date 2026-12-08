@@ -28,7 +28,6 @@ const ALL_METHODS: GianToolMethod[] = [
   'session.list', 'session.get', 'session.read', 'session.create', 'session.update',
   'session.assign_task', 'session.set_subtask_state', 'session.archive', 'session.send',
   'session.cancel_delivery', 'session.wait', 'session.stop',
-  'worktree.create_and_bind',
   'interaction.list', 'interaction.respond',
   'schedule.preview', 'schedule.create', 'schedule.list', 'schedule.get',
   'schedule.update', 'schedule.pause', 'schedule.resume', 'schedule.run_now',

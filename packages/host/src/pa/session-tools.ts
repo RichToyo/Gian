@@ -3,7 +3,7 @@ import type { Db } from '../storage/db.js';
 import type { GianSessionHostServiceIdentity } from '../tool/session-host-services.js';
 
 /** Grants of a bot's one conversation. */
-const bot: readonly GianToolMethod[] = [
+export const PA_BOT_TOOL_GRANTS: readonly GianToolMethod[] = [
   'pa.routes',
   'pa.delegate',
   'pa.status',
@@ -32,7 +32,8 @@ const bot: readonly GianToolMethod[] = [
   'schedule.run_now',
   'schedule.archive',
 ];
-const worker: readonly GianToolMethod[] = ['pa.progress'];
+/** Grants of a Worker a bot supervises. */
+export const PA_WORKER_TOOL_GRANTS: readonly GianToolMethod[] = ['pa.progress'];
 
 /** Derive access from Host-owned records, not the Agent brand or prompt.
  * A bot conversation is reserved before its first native session (and its MCP
@@ -57,7 +58,7 @@ export function paSessionToolScope(
       )
       .get(sessionId, sessionId)
   )
-    return { role: 'standard', grants: bot };
+    return { role: 'standard', grants: PA_BOT_TOOL_GRANTS };
   if (
     parentSessionId &&
     db
@@ -66,6 +67,6 @@ export function paSessionToolScope(
       )
       .get(parentSessionId, parentSessionId, sessionId)
   )
-    return { role: 'standard', grants: worker };
+    return { role: 'standard', grants: PA_WORKER_TOOL_GRANTS };
   return null;
 }

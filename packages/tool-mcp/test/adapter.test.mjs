@@ -135,7 +135,6 @@ test('MCP validates and dispatches all methods through the local RPC client', as
     'queue.remove': { session_id: 'session-1', queue_id: 'queue-1' },
     'queue.clear': { session_id: 'session-1' },
     'queue.send_now': { session_id: 'session-1' },
-    'worktree.create_and_bind': { branch: 'feat/managed-view', base_ref: 'HEAD' },
     'browser.tabs': {},
     'browser.open': { url: 'https://example.com' },
     'browser.snapshot': { tab_id: 'tab-1' },

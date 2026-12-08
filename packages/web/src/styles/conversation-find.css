@@ -50,7 +50,7 @@
   padding: 1px 0.3125rem;
   border-radius: var(--r-1);
   background: oklch(from var(--warn, #f0a500) l c h / 0.12);
-  color: var(--warn, #f0a500);
+  color: var(--warn-text, #f0a500);
 }
 
 .conv-find-btn {
@@ -104,7 +104,7 @@
 }
 ::highlight(gian-find-active) {
   background: var(--accent);
-  color: #fff;
+  color: var(--on-accent);
 }
 
 /* Atomic find hit (math / image): explicit component-owned outline overlay

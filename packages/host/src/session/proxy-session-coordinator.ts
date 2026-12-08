@@ -31,6 +31,7 @@ import type { Db } from '../storage/db.js';
 import type { SessionHistoryStore } from './history-store.js';
 import { ProxyProtocolError, requestViolation, validateBindingConfig } from '@gian/proxy-protocol';
 import { paSessionToolScope } from '../pa/session-tools.js';
+import { BOT_AGENT_WITHOUT_TOOLS, providesGianTools } from '../pa/bot-agents.js';
 import { executorConfigFromOptions, type SessionRepository } from './repository.js';
 import { persistedForkBoundaries, type PersistedForkBoundary } from './fork.js';
 import type {
@@ -679,7 +680,8 @@ export class ProxySessionCoordinator {
     }
     const attachmentDir = await ensureSessionAttachmentDir(args.sessionId, this.dataDir);
     const workspaceRoots = [args.cwd, attachmentDir, ...(this.extraWorkspaceRoots?.(args.sessionId) ?? [])];
-    const hostServices = initialized.capabilities['integration.mcp.streamableHttp'] !== undefined
+    const agentHasGianTools = providesGianTools(initialized.capabilities);
+    const hostServices = agentHasGianTools
       && args.hostServiceIdentity
       && this.hostServices
       ? [this.prepareHostServices(
@@ -687,8 +689,9 @@ export class ProxySessionCoordinator {
           this.sessionStore.find(args.sessionId) === null,
         ).descriptor]
       : undefined;
+    // A bot's conversation (it may delegate) is useless without the Gian tools.
     if (args.hostServiceIdentity?.grants?.includes('pa.delegate') && !hostServices) {
-      throw new Error('This Agent does not provide Gian MCP tools required for a PA coordinator.');
+      throw new Error(agentHasGianTools ? 'This Host has no Gian tools to give a bot.' : BOT_AGENT_WITHOUT_TOOLS);
     }
     let created;
     let newUsageSource = !args.nativeSessionId && !args.forkBoundaries?.length;

@@ -40,6 +40,7 @@ test('controller reports only capabilities negotiated by its connected relay', a
     const offer = createRemoteHello(relay.options.deviceId, relay.options.application ?? 'remote-web', relay.options.hello);
     assert.ok(offer.capabilities.includes('wire.execution_hints_v1'), 'the desktop controller asks for change hints');
     assert.ok(offer.capabilities.includes('wire.execution_detail_v1'), 'and for history item detail');
+    assert.ok(offer.capabilities.includes('wire.execution_activity_v1'), 'and for turn activity (reasoning, sub-agent detail)');
     assert.ok(!offer.capabilities.includes('wire.session_directory_v1'));
 
     relay.negotiatedCapabilities = [feature];

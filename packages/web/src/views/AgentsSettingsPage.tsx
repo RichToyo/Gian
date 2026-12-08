@@ -1,26 +1,28 @@
 import type { ReactNode } from 'react';
 import { ChevronRight, Plus } from 'lucide-react';
 import { ICON_SIZE_SMALL } from '@gian/chat-ui';
-import type { ProxyCatalogEntry, ProxyCatalogItem, UserAgentStatus } from '@gian/shared';
+import type { ManagedRuntimeStatus, ProxyCatalogEntry, ProxyCatalogItem, UserAgentStatus } from '@gian/shared';
+import { productExecutorForPluginId } from '@gian/shared';
 import type { useT } from '../i18n/index.js';
 import { AgentLogo } from '../components/AgentLogo.js';
-import { AssistantsSection } from '../assistants/AssistantsSection.js';
-import type { PaBotDetail } from '../assistants/pa-client.js';
-import { agentProxyDisplay, catalogInstallationStatus } from '../agents/catalog-model.js';
+import {
+  agentProxyDisplay,
+  catalogInstallationStatus,
+  integrationFacts,
+  integrationVersionText,
+} from '../agents/catalog-model.js';
 import { CatalogBadgeList } from '../agents/badges.js';
 import '../styles/agents-settings.css';
 
 export type AgentsSelection =
   | { kind: 'agent'; id: string }
   | { kind: 'proxy'; pluginId: string }
-  | { kind: 'assistant'; bot: PaBotDetail }
   | null;
 
 export function sameSelection(a: AgentsSelection, b: AgentsSelection): boolean {
   if (!a || !b || a.kind !== b.kind) return false;
   if (a.kind === 'agent' && b.kind === 'agent') return a.id === b.id;
   if (a.kind === 'proxy' && b.kind === 'proxy') return a.pluginId === b.pluginId;
-  if (a.kind === 'assistant' && b.kind === 'assistant') return a.bot.id === b.bot.id;
   return false;
 }
 
@@ -50,9 +52,10 @@ function agentSummary(agent: UserAgentStatus, t: ReturnType<typeof useT>): strin
 
 /**
  * Settings › Agents (owner 2026-12-03, after Orca's Agents settings): one
- * column of grouped rows — assistants, your Agents, installed and available
- * integrations. A row shows the logo, name, badges and a one-line summary;
- * clicking it opens its settings in place, under the row.
+ * column of grouped rows — your Agents, installed and available
+ * integrations. Bots are managed from Messages and their conversations, not
+ * here (owner 2026-12-06). A row shows the logo, name, badges and a one-line
+ * summary; clicking it opens its settings in place, under the row.
  */
 export function AgentsSettingsPage({
   t,
@@ -63,8 +66,8 @@ export function AgentsSettingsPage({
   integrationItems,
   selection,
   onSelect,
-  agentById,
-  assistantsReload,
+  runtimeByPlugin,
+  catalogSourceId,
   errorNotice,
   catalogNotice,
   refreshButton,
@@ -72,7 +75,6 @@ export function AgentsSettingsPage({
   onSetAgentEnabled,
   renderAgentDetail,
   renderProxyDetail,
-  renderAssistantDetail,
   dialogs,
 }: {
   t: ReturnType<typeof useT>;
@@ -83,8 +85,9 @@ export function AgentsSettingsPage({
   integrationItems: ProxyCatalogItem[];
   selection: AgentsSelection;
   onSelect: (next: AgentsSelection) => void;
-  agentById: (agentId: string) => { name: string; proxy: string | null } | undefined;
-  assistantsReload: number;
+  /** Active certified generations, for the installed CLI version. */
+  runtimeByPlugin: Record<string, ManagedRuntimeStatus | null>;
+  catalogSourceId: string | null;
   errorNotice: ReactNode;
   catalogNotice: ReactNode;
   refreshButton: ReactNode;
@@ -92,14 +95,26 @@ export function AgentsSettingsPage({
   onSetAgentEnabled: (agent: UserAgentStatus, enabled: boolean) => void;
   renderAgentDetail: (agent: UserAgentStatus) => ReactNode;
   renderProxyDetail: (item: ProxyCatalogItem) => ReactNode;
-  renderAssistantDetail: (bot: PaBotDetail) => ReactNode;
   dialogs: ReactNode;
 }) {
   const installed = integrationItems.filter(item => catalogInstallationStatus(item) !== 'not-installed');
   const available = integrationItems.filter(item => catalogInstallationStatus(item) === 'not-installed');
 
+  /** An installed Integration's second line is its version: the CLI version
+   *  and the day its Proxy was updated. Not installed, its tagline. */
+  const integrationSub = (item: ProxyCatalogItem): string | null => {
+    if (catalogInstallationStatus(item) === 'not-installed') return item.tagline || null;
+    const developmentFallback = agents.find(agent => agent.plugin.source === 'development'
+      && (agent.pluginId === item.pluginId
+        || (agent.proxy !== null && agent.proxy === productExecutorForPluginId(item.pluginId))));
+    const facts = integrationFacts(item, runtimeByPlugin[item.pluginId] ?? null, developmentFallback, catalogSourceId);
+    return integrationVersionText(t, item.displayName, facts.cliVersion, item.installation.installedReleasedAt)
+      ?? (item.tagline || null);
+  };
+
   const integrationRows = (items: ProxyCatalogItem[]) => items.map(item => {
     const open = selection?.kind === 'proxy' && selection.pluginId === item.pluginId;
+    const sub = integrationSub(item);
     return (
       <div key={item.pluginId} className={`as-row${open ? ' open' : ''}`} data-testid={`catalog-item-${item.pluginId}`}>
         <div className="as-row-main">
@@ -109,7 +124,7 @@ export function AgentsSettingsPage({
             <span className="as-tile"><AgentLogo proxy={null} logo={item.logo} fallback={item.displayName} size={20} /></span>
             <span className="as-row-text">
               <span className="as-row-title"><b>{item.displayName}</b></span>
-              {item.tagline && <span className="as-row-sub plain">{item.tagline}</span>}
+              {sub && <span className="as-row-sub plain" data-testid={`catalog-sub-${item.pluginId}`}>{sub}</span>}
             </span>
           </button>
           <CatalogBadgeList item={item} />
@@ -141,18 +156,6 @@ export function AgentsSettingsPage({
         <p className="as-empty">{t('settings.agents.loading')}</p>
       ) : (
         <>
-          <section className="as-group as-assistants" data-testid="agents-group-assistants">
-            <AssistantsSection
-              agentById={agentById}
-              selectedId={selection?.kind === 'assistant' ? selection.bot.id : null}
-              onSelect={bot => onSelect({ kind: 'assistant', bot })}
-              reloadKey={assistantsReload}
-            />
-            {selection?.kind === 'assistant' && (
-              <div className="as-detail as-detail-card">{renderAssistantDetail(selection.bot)}</div>
-            )}
-          </section>
-
           <section className="as-group" data-testid="agents-group-mine">
             <div className="as-group-head">
               <h2>{t('agents.settings.mine')}</h2>

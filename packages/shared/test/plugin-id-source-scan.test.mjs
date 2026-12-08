@@ -141,14 +141,6 @@ const BASELINE = {
       ]
     }
   },
-  "packages/web/src/operations/task.ts": {
-    "executor\\s*===\\s*['\"](?:claude|codex|kimi|grok|dsh|zcode)['\"]": {
-      "count": 1,
-      "snippets": [
-        "executor === 'codex'"
-      ]
-    }
-  },
   "packages/web/src/views/new-session-view.tsx": {
     "executor\\s*===\\s*['\"](?:claude|codex|kimi|grok|dsh|zcode)['\"]": {
       "count": 4,

@@ -9,6 +9,7 @@ import {
   type Schedule,
   type Session,
 } from '@gian/shared';
+import { isQuietConversation } from '../session/conversation-roles.js';
 import type { ApprovalRecord } from '../approval/manager.js';
 import type { Db } from '../storage/db.js';
 import type { GianToolService } from '../tool/service.js';
@@ -21,6 +22,7 @@ import type { ScheduleService } from '../schedule/service.js';
 import { TERMINAL_RUN_STATUSES } from '../schedule/types.js';
 import type { WsBroadcaster } from '../web/ws-broadcast.js';
 import type { PaBotConversations } from './bot-conversation.js';
+import { plainConversationError, type BotAgentTools } from './bot-agents.js';
 import { localDate, type PaMemory } from './memory.js';
 import { aggregateArtifacts, planFromEvents, planStepIndex, reportSummary } from './activity.js';
 import { SessionHistoryStore } from '../session/history-store.js';
@@ -38,6 +40,7 @@ interface Dependencies {
   sessions: SessionManager;
   clock?: Pick<ScheduleOrchestrator, 'onPulse'>;
   broadcaster?: WsBroadcaster;
+  onWorkerOwnershipChanged?: (botId: string) => void;
   router?: PaRouter;
   /** A bot's follow-ups (pa.deadline) are one-shot Automations on its
    *  conversation. Without it pa.deadline is unavailable. */
@@ -48,6 +51,8 @@ interface Dependencies {
   memory?: PaMemory;
   /** Timezone of the nightly memory review (default: the Host's). */
   timezone?: string;
+  /** Whether each Agent can run bots (its Proxy gives it the Gian tools). */
+  agentTools?: Pick<BotAgentTools, 'known'>;
 }
 type PaMethod =
   | 'pa.routes'
@@ -321,6 +326,10 @@ export class PaEngine {
     const events = store.pending(bot.id);
     return {
       ...bot,
+      conversationError: plainConversationError(bot.conversationError),
+      /** Whether the bot's Agent can run bots: `no` when its Proxy doesn't
+       *  give it the Gian tools. */
+      agentCanRunBots: this.deps.agentTools?.known(bot.agentId) ?? ('unknown' as const),
       activity: this.activity(bot.id),
       /** Owner messages Gian accepted that the bot has not received yet. */
       unseenMessages: events.filter((e) => e.source === 'user' && paDelivery(e) === 'sent').length,
@@ -612,6 +621,7 @@ export class PaEngine {
    *  no turn, and its Automations wait. */
   setPaused(botId: string, paused: boolean): PaBot {
     const bot = this.deps.store.setBotPaused(botId, paused);
+    this.deps.onWorkerOwnershipChanged?.(botId);
     this.wake();
     return bot;
   }
@@ -619,6 +629,7 @@ export class PaEngine {
    *  ordinary history. Its follow-up Automations are archived. */
   deleteBot(botId: string): void {
     const { followupScheduleIds } = this.deps.store.deleteBot(botId);
+    this.deps.onWorkerOwnershipChanged?.(botId);
     for (const id of followupScheduleIds) {
       try {
         this.deps.schedules?.archiveSchedule(id);
@@ -756,6 +767,12 @@ export class PaEngine {
     // Journal once the delivery is committed (this runs inside it).
     queueMicrotask(() => {
       if (!store.getAssignment(assignment.id)) return;
+      if (!previous) {
+        this.deps.broadcaster?.broadcast({
+          type: 'session:updated',
+          session: { id: target.id, quiet_for_owner: isQuietConversation(this.deps.db, target.id) },
+        });
+      }
       this.journal(
         bot.id,
         previous

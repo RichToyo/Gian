@@ -1,25 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import type { SystemConfig, Task, Workspace } from '@gian/shared';
+import type { SystemConfig, Workspace } from '@gian/shared';
 import { applySettingsOverlays } from '../src/operations/settings.js';
-import { applyTaskOverlays } from '../src/operations/task.js';
 import { applyWorkspaceOrderOverlay, applyWorkspaceOverlays } from '../src/operations/workspace.js';
 import type { OptimisticOverlay } from '../src/operations/types.js';
 
 function overlay(entityFieldKey: string, value: unknown): OptimisticOverlay {
   return { entityFieldKey, operationId: 'op-1', value, previous: null };
-}
-
-function task(overrides: Partial<Task> = {}): Task {
-  return {
-    id: 'task-1',
-    name: 'Canonical',
-    description: null,
-    status: 'open',
-    created_at: '2026-08-20T00:00:00.000Z',
-    updated_at: '2026-08-20T00:00:00.000Z',
-    pinned_at: null,
-    ...overrides,
-  };
 }
 
 function workspace(overrides: Partial<Workspace> = {}): Workspace {
@@ -35,24 +21,6 @@ function workspace(overrides: Partial<Workspace> = {}): Workspace {
     ...overrides,
   };
 }
-
-describe('applyTaskOverlays', () => {
-  it('overlays allowed fields and ignores others', () => {
-    const canonical = task();
-    const merged = applyTaskOverlays(canonical, [
-      overlay('task:task-1:name', 'Renamed'),
-      overlay('task:task-1:description', 'nope'),
-    ]);
-    expect(merged).not.toBe(canonical);
-    expect(merged.name).toBe('Renamed');
-    expect(merged.description).toBeNull();
-  });
-
-  it('returns the same reference when nothing applies', () => {
-    const canonical = task();
-    expect(applyTaskOverlays(canonical, [overlay('task:other:name', 'x')])).toBe(canonical);
-  });
-});
 
 describe('applyWorkspaceOverlays / applyWorkspaceOrderOverlay', () => {
   it('overlays workspace fields', () => {

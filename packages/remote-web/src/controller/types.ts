@@ -330,10 +330,11 @@ export type FileDownloadState =
 // Conversation directory (wire.session_directory_v1). The rail lists every
 // conversation the device may open, not only the Doing snapshot. Hosts that
 // predate the feature leave `supported` false and the rail falls back to the
-// snapshot's open Tasks.
+// snapshot's conversations. The directory's `tasks` view is no longer read
+// (owner 2026-12-07: no Tasks view); Hosts keep serving it to older clients.
 // ---------------------------------------------------------------------------
 
-export type DirectoryList = 'tasks' | 'repos' | 'search';
+export type DirectoryList = 'repos' | 'search';
 
 export interface DirectoryListState {
   entries: RemoteDirectoryEntry[];
@@ -350,8 +351,7 @@ export interface DirectoryUiState {
    *  above all) may survive into another Host's view. */
   hostId: string | null;
   supported: boolean;
-  /** Selected rail tab; search shows while `query` is not empty. */
-  view: 'tasks' | 'repos';
+  /** Search shows while `query` is not empty. */
   query: string;
   lists: Record<DirectoryList, DirectoryListState>;
   /** Sessions opened from the directory that the Doing snapshot does not
@@ -369,9 +369,8 @@ export function emptyDirectoryState(hostId: string | null = null): DirectoryUiSt
   return {
     hostId,
     supported: false,
-    view: 'tasks',
     query: '',
-    lists: { tasks: emptyDirectoryList(), repos: emptyDirectoryList(), search: emptyDirectoryList() },
+    lists: { repos: emptyDirectoryList(), search: emptyDirectoryList() },
     pinned: [],
     opening: null,
   };
@@ -557,8 +556,7 @@ export interface RemoteUiActions {
   backToChat(): void;
 
   // Conversation directory (no-ops when the Host predates it)
-  setDirectoryView(view: 'tasks' | 'repos'): void;
-  /** Debounced search; '' returns to the selected tab. */
+  /** Debounced search; '' returns to the list. */
   setDirectoryQuery(query: string): void;
   loadMoreDirectory(list: DirectoryList): void;
   refreshDirectory(): void;

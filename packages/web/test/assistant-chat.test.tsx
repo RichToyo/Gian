@@ -2,7 +2,7 @@
 // message goes to the bot's queue, never through the plain session send;
 // deliveries read as the owner's words and one-line events; its questions
 // are answered from Needs you cards.
-import { render, screen, waitFor } from '@testing-library/react';
+import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import type { Session, Workspace } from '@gian/shared';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -44,6 +44,7 @@ interface BotFixture {
   events?: unknown[];
   asks?: unknown[];
   activity?: string;
+  workers?: unknown[];
 }
 
 function event(overrides: Record<string, unknown>) {
@@ -69,7 +70,7 @@ function installBot(sent: Array<{ url: string; body: unknown }>, fixture: BotFix
     if (url === '/api/pa/bots') return new Response(JSON.stringify({ bots: [bot], agents: [] }));
     if (url === '/api/pa/bots/bot-1') {
       return new Response(JSON.stringify({
-        bot, workItems: [], workers: [], followups: [], interactions: [], automations: [], history: [],
+        bot, workItems: [], workers: fixture.workers ?? [], followups: [], interactions: [], automations: [], history: [],
         events: fixture.events ?? [], asks: fixture.asks ?? [],
       }));
     }
@@ -202,5 +203,75 @@ describe('a bot conversation', () => {
     await user.click(screen.getByRole('button', { name: 'Send' }));
     expect(onSend.mock.calls[0]?.[0]).toBe('hello');
     expect(sent).toHaveLength(0);
+  });
+});
+
+describe('the status pill and panel in a conversation', () => {
+  beforeEach(() => {
+    localStorage.clear();
+    clearComposerCapabilityCaches();
+  });
+
+  /** Panel 2's conversation area as wide as `width`. */
+  function areaWidth(width: number): () => void {
+    const original = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'clientWidth');
+    Object.defineProperty(HTMLElement.prototype, 'clientWidth', {
+      configurable: true,
+      get(this: HTMLElement) { return this.classList.contains('main-row') ? width : 0; },
+    });
+    return () => { if (original) Object.defineProperty(HTMLElement.prototype, 'clientWidth', original); };
+  }
+
+  it('a chat at rest still has the pill; wide, the panel opens beside the conversation and covers nothing', async () => {
+    installBot([]);
+    const restore = areaWidth(1400);
+    try {
+      const user = userEvent.setup();
+      renderChat(sessionContractFixture({ id: 'plain', status: 'done' }));
+      const pill = screen.getByTestId('chat-status');
+      expect(pill).toHaveAttribute('data-kind', 'chat');
+      expect(pill).toHaveAccessibleName('Show status');
+      await user.click(pill);
+      const panel = screen.getByTestId('status-panel');
+      expect(panel).toHaveAttribute('data-mode', 'side');
+      // The panel sits beside the conversation, which keeps the transcript
+      // and the composer (the chat column moves aside with them).
+      const row = panel.parentElement!;
+      expect(row).toHaveClass('main-row');
+      expect(row).toHaveAttribute('data-status-panel', 'side');
+      const body = row.querySelector(':scope > .main-body')!;
+      expect(body.querySelector('.main-scroll')).not.toBeNull();
+      expect(within(body as HTMLElement).getByRole('textbox')).toBeInTheDocument();
+      // Beside the chat, a click in the conversation leaves it open.
+      await user.click(body.querySelector('.main-scroll')!);
+      expect(screen.getByTestId('status-panel')).toBeInTheDocument();
+      await user.click(pill);
+      expect(screen.queryByTestId('status-panel')).toBeNull();
+    } finally {
+      restore();
+    }
+  });
+
+  it("narrow, a bot's panel floats over the conversation and shows its Workers", async () => {
+    installBot([], {
+      activity: 'working',
+      workers: [{ id: 'as-1', jobId: null, sessionId: 'w-1', title: 'Fix relay', agentId: 'claude', modelId: null,
+        effort: null, reason: null, status: 'active', createdAt: Date.now() - 60_000, updatedAt: Date.now() }],
+    });
+    const restore = areaWidth(900);
+    try {
+      const user = userEvent.setup();
+      renderChat(sessionContractFixture({ id: 'bot-chat', status: 'running' }));
+      await waitFor(() => expect(screen.getByTestId('chat-status')).toHaveAttribute('data-kind', 'bot'));
+      await user.click(screen.getByTestId('chat-status'));
+      const panel = screen.getByTestId('status-panel');
+      expect(panel).toHaveAttribute('data-mode', 'overlay');
+      expect(within(panel).getByTestId('status-overview')).toHaveTextContent('Lead');
+      expect(await within(panel).findByTestId('cs-workers')).toHaveTextContent('Fix relay');
+      await user.keyboard('{Escape}');
+      expect(screen.queryByTestId('status-panel')).toBeNull();
+    } finally {
+      restore();
+    }
   });
 });

@@ -6,6 +6,7 @@ import {
   EXECUTION_DETAIL_OUTPUT_BYTES,
   EXECUTION_DETAIL_REFERENCE_BYTES,
   EXECUTION_DETAIL_TEXT_BYTES,
+  EXECUTION_REASONING_TEXT_BYTES,
   redactRemoteConversationText,
   type ExecutionItemDetail,
   type RemoteTranscriptItem,
@@ -28,6 +29,8 @@ const DIFF_SOURCE_BYTES = EXECUTION_DETAIL_DIFF_BYTES * 4;
  * Commands carry no cwd or stderr, files no contents beyond a whole diff that
  * fits its cap. Kinds without detail return null; a kind with detail returns
  * an object even when empty, so the controller knows this Host sent detail.
+ * A sub-agent's task and result go only to a controller that negotiated
+ * wire.execution_activity_v1 too (`agent`); older ones parse detail closed.
  *
  * `roots` are the directories file references are made relative to: the
  * producing cwd and the session's worktree.
@@ -36,6 +39,7 @@ export function projectExecutionDetail(
   event: EventEnvelope,
   item: RemoteTranscriptItem,
   roots: ReadonlyArray<string | null | undefined>,
+  options: { agent?: boolean } = {},
 ): ExecutionItemDetail | null {
   const data = (event.display?.data ?? {}) as unknown as Record<string, unknown>;
   switch (item.kind) {
@@ -53,7 +57,7 @@ export function projectExecutionDetail(
       return { ...(files.length ? { files } : {}), ...(diff ? { diff } : {}) };
     }
     case 'tool': {
-      const input = data.input === undefined ? '' : headText(inputSummary(data.input), EXECUTION_DETAIL_INPUT_BYTES);
+      const input = data.input === undefined ? '' : inputSummary(data.input);
       const output = data.output === undefined || data.output === null ? null
         : outputTail(typeof data.output === 'string' ? data.output : JSON.stringify(data.output, null, 2) ?? '', false);
       return { ...(input ? { input } : {}), ...(output ? { output } : {}) };
@@ -62,9 +66,22 @@ export function projectExecutionDetail(
       const message = typeof data.message === 'string' ? headText(withoutStack(data.message), EXECUTION_DETAIL_TEXT_BYTES) : '';
       return message ? { message } : {};
     }
+    case 'agent': {
+      if (!options.agent) return null;
+      const description = typeof data.description === 'string' ? headText(data.description, EXECUTION_DETAIL_TEXT_BYTES) : '';
+      const output = typeof data.output === 'string' && data.output ? outputTail(data.output, false) : null;
+      return { ...(description ? { description } : {}), ...(output ? { output } : {}) };
+    }
     default:
       return null;
   }
+}
+
+/** One stretch of reasoning as wire.execution_activity_v1 sends it: redacted
+ *  like other execution text and kept to its tail. Null when nothing is left. */
+export function reasoningText(raw: string): { text: string; truncated: boolean } | null {
+  const { text, truncated } = tailText(raw, EXECUTION_REASONING_TEXT_BYTES);
+  return text.trim() ? { text, truncated } : null;
 }
 
 /** Conversation-text redaction, plus values of assignments whose name says
@@ -93,16 +110,21 @@ function headText(raw: string, maxBytes: number): string {
 }
 
 function outputTail(raw: string, delta: boolean): NonNullable<ExecutionItemDetail['output']> {
+  const { text, truncated } = tailText(raw, EXECUTION_DETAIL_OUTPUT_BYTES);
+  return { text, delta, truncated };
+}
+
+function tailText(raw: string, maxBytes: number): { text: string; truncated: boolean } {
   // Redact a window wider than the cap so a secret cut at the window's edge
   // falls outside the tail that is sent.
-  const window = utf8Tail(raw, EXECUTION_DETAIL_OUTPUT_BYTES * 2);
+  const window = utf8Tail(raw, maxBytes * 2);
   const text = redactExecutionText(plainText(window));
-  if (window === raw && Buffer.byteLength(text) <= EXECUTION_DETAIL_OUTPUT_BYTES) return { text, delta, truncated: false };
-  let tail = utf8Tail(text, EXECUTION_DETAIL_OUTPUT_BYTES);
+  if (window === raw && Buffer.byteLength(text) <= maxBytes) return { text, truncated: false };
+  let tail = utf8Tail(text, maxBytes);
   // Start on a whole line when one begins near the cut.
   const newline = tail.indexOf('\n');
   if (newline >= 0 && newline < 1024 && newline < tail.length - 1) tail = tail.slice(newline + 1);
-  return { text: tail, delta, truncated: true };
+  return { text: tail, truncated: true };
 }
 
 function changedFiles(value: unknown, bases: readonly string[]): NonNullable<ExecutionItemDetail['files']> {
@@ -144,14 +166,43 @@ function relativeTo(path: string, bases: readonly string[]): string {
   return path;
 }
 
-/** Compact JSON like the local tool row, with secret-named values replaced
- *  and long strings shortened before they are serialized. */
+/** Compact JSON like the local tool row (`JSON.stringify(input)`), and still
+ *  JSON when it has to be shortened: the controller lays a JSON input out
+ *  key by key and line by line, while a cut serialization is one unreadable
+ *  line. Each string is redacted on its own (values under secret-named keys
+ *  are replaced), so redaction never eats a quote of the serialization, and
+ *  when the whole does not fit, the longest strings are shortened (ending in
+ *  "…") until it does. Only an input whose structure alone exceeds the cap
+ *  falls back to its cut text. */
 function inputSummary(value: unknown): string {
-  if (typeof value === 'string') return value;
-  return JSON.stringify(value, (key, entry: unknown) => {
-    if (key && typeof entry === 'string' && SECRET_NAME.test(key)) return '[REDACTED]';
-    return typeof entry === 'string' && entry.length > EXECUTION_DETAIL_INPUT_BYTES ? entry.slice(0, EXECUTION_DETAIL_INPUT_BYTES) : entry;
-  }) ?? '';
+  if (typeof value === 'string') return headText(value, EXECUTION_DETAIL_INPUT_BYTES);
+  const redacted = redactInputValue(value, '');
+  const whole = JSON.stringify(redacted);
+  if (whole === undefined) return '';
+  const fits = (text: string) => Buffer.byteLength(text) <= EXECUTION_DETAIL_INPUT_BYTES;
+  if (fits(whole)) return whole;
+  const shortened = (limit: number) => JSON.stringify(redacted, (_key, entry: unknown) => (
+    typeof entry === 'string' && entry.length > limit ? `${entry.slice(0, limit).replace(/[\uD800-\uDBFF]$/, '')}…` : entry));
+  if (!fits(shortened(0))) return headText(whole, EXECUTION_DETAIL_INPUT_BYTES);
+  // The longest string length that still fits.
+  let low = 0;
+  let high = EXECUTION_DETAIL_INPUT_BYTES;
+  while (low < high) {
+    const middle = Math.ceil((low + high) / 2);
+    if (fits(shortened(middle))) low = middle;
+    else high = middle - 1;
+  }
+  return shortened(low);
+}
+
+/** Every string redacted like other execution text and every value under a
+ *  secret-named key replaced; object keys are redacted too. */
+function redactInputValue(value: unknown, key: string): unknown {
+  if (typeof value === 'string') return key && SECRET_NAME.test(key) ? '[REDACTED]' : redactExecutionText(plainText(value));
+  if (Array.isArray(value)) return value.map(entry => redactInputValue(entry, ''));
+  if (!value || typeof value !== 'object') return value;
+  return Object.fromEntries(Object.entries(value as Record<string, unknown>)
+    .map(([name, entry]) => [redactExecutionText(plainText(name)), redactInputValue(entry, name)]));
 }
 
 /** Error text without stack frames, which name Host paths and internals. */

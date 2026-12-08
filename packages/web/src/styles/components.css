@@ -2,6 +2,15 @@
    Shared components — rail-item, buttons, badges, cards
    ============================================================ */
 
+/* Leave room for descenders inside a clipped single line. */
+.single-line-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  line-height: 1.3;
+}
+
 /* ---------- Rail item ---------- */
 .rail-item {
   position: relative;
@@ -43,17 +52,12 @@
 }
 .ri-dot-sep { color: var(--text-3); opacity: 0.5; }
 .ri-age {
-  position: absolute;
-  right: 10px;
-  top: 50%;
-  transform: translateY(-50%);
   color: var(--text-3);
   font-family: var(--font-mono);
   font-size: var(--fz-10);
   pointer-events: none;
 }
 .rail-item.active .ri-age { color: var(--text-2); }
-/* Reserve room on row2 so the absolute-positioned age never overlaps text */
 /* Single-line session rows: the title is now on row1 with the age/status at the
    right, so row1 needs the same right gap (row2 is gone). */
 .session-row .ri-row1 { padding-right: 38px; }
@@ -121,7 +125,7 @@
 }
 .pill.run   { color: var(--accent-text); background: var(--accent-soft); }
 .pill.done  { color: var(--ok);          background: var(--ok-soft); }
-.pill.wait  { color: var(--warn);        background: var(--warn-soft); }
+.pill.wait  { color: var(--warn-text);        background: var(--warn-soft); }
 .pill.err   { color: var(--danger);      background: var(--danger-soft); }
 .pill.idle  { color: var(--text-3);      background: var(--surface-2); }
 

@@ -21,23 +21,23 @@ export const proxyReleaseNotes = {
   },
   dsh: {
     id: 'ai.deepseek.harness', directory: 'ai.deepseek.harness',
-    text: 'Upgrade the managed DeepSeek Harness Runtime from 0.2.2-rc.3 to 0.2.2-rc.5 with the bundled Bridge 0.1.12 and synced Agent presets. Launch DSH without telemetry or the Session-log upload, in the Agent Home. Serve sessions on per-session lanes in the Proxy and the Bridge, fence execution past a request deadline, stop the DSH process group on shutdown or crash, keep DSH\'s own failure text, count cached prompt tokens as input, report context occupancy, and announce only real catalog changes. Use Proxy Protocol SDK 1.0.5 and the shared proxy-kit wire server. Exact artifacts pass hosted qualification; real account, Provider and Desktop acceptance are not claimed.',
+    text: 'Give DeepSeek conversations, including bots and their Workers, Gian tools on DeepSeek Harness 0.2.2-rc.5: the bundled Bridge 0.1.13 mounts each conversation\'s own Gian tool server on that session\'s DSH Agent with DSH\'s own MCP client, so other sessions never see its tools or headers, and a server that cannot connect fails the request instead of being dropped. A conversation the Proxy closed earlier and that is opened again now starts fresh instead of failing with a conflict. The managed Runtime stays 0.2.2-rc.5. Use Proxy Protocol SDK 1.0.5 and the shared proxy-kit wire server. Exact artifacts pass hosted qualification; real account, Provider and Desktop acceptance are not claimed.',
   },
   kimi: {
     id: 'kimi', directory: 'kimi',
-    text: 'Upgrade the managed Kimi Code Runtime from 2.7.2 to official 2.8.1 with pinned archive bytes and admit 2.8.1 in the supported version set. Retain open-work closure before turn terminals, replaced-stream fencing, and unique event IDs. Use Proxy Protocol SDK 1.0.5 and the shared proxy-kit wire server. Exact artifacts pass hosted qualification; real account, Provider and Desktop acceptance are not claimed.',
+    text: 'Give bots and their Workers Gian tools: their conversations run on a per-session kimi acp lane that gives each conversation only its own Gian tool server, and a conversation whose tools do not connect fails to start instead of running without them. That lane has no rename, fork, Side Chat, history replay or skills, and a steered message is sent when Kimi\'s current reply ends. Conversations without Gian tools stay on kimi web, unchanged. The managed Runtime stays Kimi Code 2.8.1. Use Proxy Protocol SDK 1.0.5 and the shared proxy-kit wire server. Exact artifacts pass hosted qualification; real account, Provider and Desktop acceptance are not claimed.',
   },
   grok: {
     id: 'grok', directory: 'grok',
-    text: 'Upgrade the managed Grok CLI from 1.0.92 to 1.0.98 with independently matched official distribution bytes. Retain ACP authentication classification, per-session lanes, bounded interrupts, and idle-stop guards for background tasks. Use Proxy Protocol SDK 1.0.5 and the shared proxy-kit wire server. Exact artifacts pass hosted qualification; real account, Provider and Desktop acceptance are not claimed.',
+    text: 'Give bots and their Workers Gian tools on the real Grok CLI 1.0.98: the Proxy accepts the Gian server as Grok lists it and, for every session, turns off each MCP server Grok would load from its own config, imported configs or plugins. Plain Grok conversations no longer reach MCP servers from the user\'s Grok config either. The managed Runtime stays Grok CLI 1.0.98. Use Proxy Protocol SDK 1.0.5 and the shared proxy-kit wire server. Exact artifacts pass hosted qualification; real account, Provider and Desktop acceptance are not claimed.',
   },
   antigravity: {
     id: 'io.gian.antigravity', directory: 'io.gian.antigravity',
-    text: 'Attach files, and images when agy accepts them; report the diff of every edit agy completes; open native agy conversations with their history; fork a conversation and open Side Chats with agy\'s ACP session/fork; close agy\'s own session when Gian closes one; and show clear quota labels without a 1970 reset for unused limits. Upgrade the managed Runtime from agy 1.5.22 to the official Antigravity CLI 1.5.24, repacked byte-for-byte as agy from Google\'s pinned release archive. Use Proxy Protocol SDK 1.0.5. A real-account Proxy run against agy 1.5.24 passed 30 checks; exact artifacts pass hosted qualification; Provider and Desktop acceptance are not claimed.',
+    text: 'Add three Agent options for agy\'s own permissions: Terminal sandbox, Tool permission (Ask, Run sandboxed without asking or Never ask) and Files outside the project. Each starts at Use my agy settings, which passes nothing; an explicit choice runs the chat in an agy started with a private copy of the user\'s agy settings, and the user\'s agy settings file is never written. A chat keeps its options and no running chat restarts when they change. Bots and their Workers run in an agy that never asks for approval. agy now runs in a folder of the Proxy\'s own, so files outside the chat\'s folder follow the user\'s agy setting. Reopening a session after Gian closes it no longer reports a conflict. The managed Runtime stays agy 1.5.24. Use Proxy Protocol SDK 1.0.5. Exact artifacts pass hosted qualification; real account, Provider and Desktop acceptance are not claimed.',
   },
   zcode: {
     id: 'com.zhipu.zcode', directory: 'com.zhipu.zcode',
-    text: 'Upgrade the Gian-built ZCode Runtime from App-source 3.16.2 (CLI 0.17.0) to v3.18.2 at commit fec9759 (CLI 0.17.1), with 3.18\'s Keychain-encrypted credentials supported, without altering original upstream source or notices. End failed turns with ZCode\'s own text instead of leaving the session busy, report sign-in, API-key and Keychain failures as sign-in required, label usage per turn, bound interrupts, inherit the environment minus Gian internals, and stop an idle app-server after 10 minutes but never while a background task runs. Use Proxy Protocol SDK 1.0.5 and the shared proxy-kit wire server. Exact artifacts pass hosted qualification; real account, Provider and Desktop acceptance are not claimed.',
+    text: 'Give bots and their Workers Gian tools: the Proxy now declares Host MCP and gives each session its own Gian tool server with its own headers. A new credential on re-attach restarts an idle session runtime so it applies; restored and forked sessions get their own Gian tools; a second fork or create no longer gets the first one\'s answer; and a missing native session reports NATIVE_SESSION_NOT_FOUND so Gian starts a fresh one. A session with Gian tools does not load MCP servers from ZCode config files. The Gian-built ZCode Runtime stays App-source v3.18.2 at commit fec9759 (CLI 0.17.1), built without altering original upstream source or notices. Use Proxy Protocol SDK 1.0.5 and the shared proxy-kit wire server. Exact artifacts pass hosted qualification; real account, Provider and Desktop acceptance are not claimed.',
   },
 };
 
@@ -75,6 +75,10 @@ function capture(sequence, certificatePath, baseIndexPath, releaseDir, providers
   assert.ok(base.sequence < sequence);
   const releaseRecord = json(join(evidenceRoot, 'releases.json'));
   const manifestRecords = json(join(evidenceRoot, 'manifests.json'));
+  const bridgeRecords = json(join(evidenceRoot, 'dsh-bridge-versions.json'));
+  // The DSH archive bundles the Bridge built from this source; record its real version.
+  const bridgeVersion = json(join(root, 'packages/proxies/dsh-bridge/package.json')).version;
+  assert.match(bridgeVersion, /^\d+\.\d+\.\d+$/);
   const selected = new Map();
 
   for (const provider of providers) {
@@ -153,7 +157,7 @@ function capture(sequence, certificatePath, baseIndexPath, releaseDir, providers
           basis: 'verified-declaration',
         },
         companionDeclarations: provider === 'dsh'
-          ? [{ id: '@gian/dsh-bridge', version: '0.1.10', basis: 'bundled-package-source' }]
+          ? [{ id: '@gian/dsh-bridge', version: bridgeVersion, basis: 'bundled-package-source' }]
           : [],
         protocolRange: manifest.protocol.range,
         manifestSchema: manifest.schemaVersion,
@@ -169,6 +173,10 @@ function capture(sequence, certificatePath, baseIndexPath, releaseDir, providers
       unknowns: ownerDirect ? ['All tests, Runtime probes and archive self-tests are NOT_RUN by Owner instruction.'] : [],
     });
     write(historyPath, history);
+    if (provider === 'dsh') {
+      assert.ok(!bridgeRecords.some(item => item.tag === record.tag));
+      bridgeRecords.push({ tag: record.tag, version: bridgeVersion, evidence: 'bundled-package-source' });
+    }
     selected.set(note.id, record);
   }
 
@@ -201,6 +209,7 @@ function capture(sequence, certificatePath, baseIndexPath, releaseDir, providers
   releaseRecord.selection = 'Public stable Proxy Releases represented by the retained version histories; withdrawn or prerelease identities are excluded.';
   write(join(evidenceRoot, 'releases.json'), releaseRecord);
   write(join(evidenceRoot, 'manifests.json'), manifestRecords);
+  if (providers.includes('dsh')) write(join(evidenceRoot, 'dsh-bridge-versions.json'), bridgeRecords);
   write(join(evidenceRoot, 'current-combinations.json'), current);
   console.log(`Captured ${providers.join(', ')} for Catalog ${sequence}`);
 }

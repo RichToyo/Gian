@@ -16,6 +16,7 @@ import {
 import type { PaStore } from '../pa/store.js';
 import type { SessionManager } from '../session/manager.js';
 import type { Db } from '../storage/db.js';
+import { isQuietConversation } from '../session/conversation-roles.js';
 import type { RemoteDeviceRecord, RemoteDeviceStore } from './device-store.js';
 
 /** The events a device can ask notices for (wire.push_v1). */
@@ -211,13 +212,14 @@ export class RemotePushBotRules {
   }
 
   role(sessionId: string): RemotePushBotRole | null {
-    if (!this.live()) return null;
+    // A Worker while bots are on, or any other conversation another
+    // conversation created (conversation roles: quiet).
+    const live = this.live();
+    if (isQuietConversation(this.db, sessionId, { botsOn: () => live })) return { kind: 'worker' };
+    if (!live) return null;
     const bot = this.db.prepare('SELECT id, name FROM pa_bots WHERE session_id = ? AND deleted_at IS NULL')
       .get(sessionId) as { id: string; name: string } | undefined;
-    if (bot) return { kind: 'bot', botId: bot.id, name: bot.name };
-    const worker = this.db.prepare(`SELECT 1 FROM pa_assignments a JOIN pa_bots b ON b.id = a.bot_id
-      WHERE a.session_id = ? AND b.deleted_at IS NULL LIMIT 1`).get(sessionId);
-    return worker ? { kind: 'worker' } : null;
+    return bot ? { kind: 'bot', botId: bot.id, name: bot.name } : null;
   }
 
   /** Whether turn `turn` of a bot's conversation carried a delivery from the

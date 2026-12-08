@@ -1,8 +1,9 @@
 /**
- * New Chat page: Agent + repository, and a Task — optional on Hosts with the
- * conversation directory, which can start a chat outside any Task. Name,
- * model and effort stay optional with catalog defaults. Create waits for the
- * canonical Host session before entering the chat.
+ * New Chat page: Agent + repository. Name, model and effort stay optional
+ * with catalog defaults. Create waits for the canonical Host session before
+ * entering the chat. There is no Task to pick (owner 2026-12-07: no Tasks
+ * view) — except on a Host without the conversation directory, which can
+ * only start a chat inside one of its open Tasks.
  */
 
 import { useEffect, useMemo, useState } from 'react';
@@ -39,7 +40,9 @@ export function NewChatPage() {
     if (!workspaceId && catalog?.workspaces[0]) setWorkspaceId(catalog.workspaces[0].id);
   }, [catalog, agentId, workspaceId]);
 
-  const taskOptional = state.directory?.supported === true;
+  // Only a Host without the directory needs a Task (it cannot start a chat
+  // outside one); everywhere else a chat belongs to no Task.
+  const needsTask = state.directory?.supported !== true;
   const online = mutationsEnabled(state.connection);
   const creating = Object.values(state.mutations).some(
     (m) => m.phase === 'pending' && m.label === 'session.create',
@@ -58,7 +61,7 @@ export function NewChatPage() {
     !creating &&
     !state.catalogInvalidated &&
     workspaceId !== '' &&
-    (selectedTask !== null || (taskOptional && taskId === '')) &&
+    (!needsTask || selectedTask !== null) &&
     selectedAgent !== null &&
     selectedAgent.readiness === 'ready';
 
@@ -140,22 +143,22 @@ export function NewChatPage() {
           </select>
         </div>
 
-        <div className="rw-form-row">
-          <span className="rw-form-label">
-            {t('newchat.task')} {taskOptional && <span className="opt">{t('newchat.optional')}</span>}
-          </span>
-          <select
-            className="rw-select"
-            aria-label={t('newchat.task')}
-            value={taskId}
-            onChange={(event) => setTaskId(event.target.value)}
-          >
-            <option value="">{taskOptional ? t('newchat.noTask') : '—'}</option>
-            {(catalog?.tasks ?? []).map((task) => (
-              <option key={task.id} value={task.id}>{task.name}</option>
-            ))}
-          </select>
-        </div>
+        {needsTask && (
+          <div className="rw-form-row">
+            <span className="rw-form-label">{t('newchat.task')}</span>
+            <select
+              className="rw-select"
+              aria-label={t('newchat.task')}
+              value={taskId}
+              onChange={(event) => setTaskId(event.target.value)}
+            >
+              <option value="">—</option>
+              {(catalog?.tasks ?? []).map((task) => (
+                <option key={task.id} value={task.id}>{task.name}</option>
+              ))}
+            </select>
+          </div>
+        )}
 
         <div className="rw-form-row">
           <span className="rw-form-label">
@@ -212,7 +215,7 @@ export function NewChatPage() {
               actions.createSession({
                 workspaceId,
                 agentId,
-                taskId,
+                taskId: needsTask ? taskId : '',
                 name: name.trim() === '' ? undefined : name.trim(),
                 model: model.trim() === '' ? undefined : model.trim(),
                 thinking: thinking || undefined,

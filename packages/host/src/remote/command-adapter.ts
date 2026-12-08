@@ -27,6 +27,7 @@ import { writeFile } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 import type {
   ComposerDocument,
+  ConfigOption,
   GianToolCreateOptions,
   GianToolResult,
   InputItem,
@@ -34,7 +35,7 @@ import type {
   TranslationPreferences,
   TranslationRecord,
 } from '@gian/shared';
-import { DEFAULT_TRANSLATION_PREFERENCES } from '@gian/shared';
+import { DEFAULT_TRANSLATION_PREFERENCES, catalogModeSemantics } from '@gian/shared';
 import { ensureSessionAttachmentDir } from '../storage/attachments.js';
 import type { TranslationService } from '../translation/service.js';
 import type { GianToolAccessController } from '../tool/access.js';
@@ -47,7 +48,7 @@ import type { RemoteAuditCategory, RemoteMutationAudit } from './audit.js';
 import type { RemoteAttachmentService } from './attachment-stream.js';
 import type { RemoteDeviceRecord } from './device-store.js';
 import type { RemoteFileRefService } from './file-ref.js';
-import type { RemoteExecutionJournal } from './execution-journal.js';
+import { remoteConfigOption, type RemoteExecutionJournal } from './execution-journal.js';
 import type { RemoteDirectory } from './directory.js';
 import type { RemotePushStore } from './push.js';
 import { botsEffective, type RemoteBots } from './bots.js';
@@ -287,6 +288,7 @@ export class RemoteCommandAdapter {
           {
             detail: hooks?.wireFeatures?.includes('wire.execution_detail_v1') === true,
             interactionDetail: hooks?.wireFeatures?.includes('wire.interaction_detail_v1') === true,
+            activity: hooks?.wireFeatures?.includes('wire.execution_activity_v1') === true,
           });
       case 'catalog.read':
         return this.catalog(device, command);
@@ -412,16 +414,24 @@ export class RemoteCommandAdapter {
     if (params['catalog_revision'] !== this.deps.projector.catalogRevision()) {
       throw precondition('catalog_revision', this.deps.projector.catalogRevision());
     }
+    const agentId = this.resolveAgentId(String(params['agent_id']));
+    const agent = params['approval_mode'] ? this.deps.listAgents?.().find(item => item.id === agentId) : undefined;
+    const pluginId = agent ? agent.pluginId ?? agent.proxy : null;
+    const nativeMode = pluginId ? nativeModeOption(pluginId,
+      (await this.deps.sessions.agentCapabilities(pluginId, agentId)).catalog.configOptions, params['approval_mode']) : null;
+    const turn = nativeMode
+      ? { [nativeMode]: params['approval_mode'], ...(params['turn_config'] as Record<string, unknown> | undefined) }
+      : params['turn_config'];
     const result = await this.toolCall(device, command, 'session.create', {
-      workspace_id: params['workspace_id'], agent_id: this.resolveAgentId(String(params['agent_id'])),
+      workspace_id: params['workspace_id'], agent_id: agentId,
       ...(params['name'] ? { name: params['name'] } : {}),
       config: {
         ...(params['session_config'] ? { session: params['session_config'] } : {}),
-        ...(params['turn_config'] ? { turn: params['turn_config'] } : {}),
+        ...(turn ? { turn } : {}),
         ...(params['model'] ? { model: params['model'] } : {}),
         ...(params['thinking'] ? { thinking_effort: params['thinking'] } : {}),
         ...(params['service_tier'] ? { service_tier: hostServiceTier(params['service_tier'] as 'standard' | 'fast') } : {}),
-        ...(params['approval_mode'] ? { approval_mode: params['approval_mode'] } : {}),
+        ...(params['approval_mode'] && !nativeMode ? { approval_mode: params['approval_mode'] } : {}),
       },
     });
     const sessionId = (result.data as { session: { id: string } }).session.id;
@@ -447,7 +457,7 @@ export class RemoteCommandAdapter {
       }) : inspected.catalog;
     return {
       ...(catalog.catalogRevision ? { catalogRevision: catalog.catalogRevision } : {}),
-      configOptions: (catalog.configOptions ?? []).filter(option => !option.presentation?.sensitive),
+      configOptions: (catalog.configOptions ?? []).filter(option => !option.presentation?.sensitive).map(remoteConfigOption),
       input: catalog.input ?? [], specialCatalogs: catalog.specialCatalogs,
       actions: [
         ...(catalog.actions ?? []).filter(action => action.id !== REMOTE_STEER_ACTION).map(action => ({ ...action,
@@ -771,6 +781,9 @@ export class RemoteCommandAdapter {
   ): Promise<RemoteSession> {
     this.assertVisibleSession(String(params['session_id']), device);
     this.assertSessionRevision(String(params['session_id']), String(params['session_revision']));
+    const session = this.deps.sessions.getSession(String(params['session_id']));
+    const nativeMode = params['approval_mode'] !== undefined && !session.remote_execution
+      ? nativeModeOption(session.executor, await this.deps.sessions.configOptions(session), params['approval_mode']) : null;
     await this.toolCall(device, command, 'session.update', {
       session_id: params['session_id'],
       expected_session_revision: params['session_revision'],
@@ -781,7 +794,8 @@ export class RemoteCommandAdapter {
         ...(params['service_tier'] !== undefined ? {
           service_tier: hostServiceTier(params['service_tier'] as 'standard' | 'fast'),
         } : {}),
-        ...(params['approval_mode'] !== undefined ? { approval_mode: params['approval_mode'] } : {}),
+        ...(nativeMode ? { turn: { [nativeMode]: params['approval_mode'] } }
+          : params['approval_mode'] !== undefined ? { approval_mode: params['approval_mode'] } : {}),
       },
     });
     return this.deps.projector.projectSession(this.deps.sessions.getSession(String(params['session_id'])));
@@ -1395,6 +1409,19 @@ function stopError(error: unknown): unknown {
 
 function fail(code: string, message: string): { ok: false; error: { code: string; message: string } } {
   return { ok: false, error: { code, message } };
+}
+
+/**
+ * Proxy mode kinds stay on this Host, so a controller can send an Agent's own
+ * mode choice as approval_mode. Where this Host refuses approval_mode because
+ * the Agent's modes are Provider-native, the choice is that mode option's turn
+ * value, as this Host's Composer sends it: the option's id, or null to pass
+ * approval_mode on unchanged.
+ */
+function nativeModeOption(executor: string, options: ConfigOption[], mode: unknown): string | null {
+  if (typeof mode !== 'string' || catalogModeSemantics(executor, { configOptions: options }) !== 'provider-native') return null;
+  return options.find(option => option.role === 'approval_mode' && option.binding === 'turn'
+    && option.choices?.some(choice => choice.value === mode))?.id ?? null;
 }
 
 function precondition(field: string, current: string): RemoteProtocolError {

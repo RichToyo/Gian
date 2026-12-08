@@ -1,15 +1,16 @@
 /**
  * A bot's Activity, by task (0.7.0 M7): the pill reads task states only, the
- * popover lists Needs you / Working on / Watching / Done with each task's
- * timeline, the Activity pins as a tab, and the bot's conversation shows a
- * "Task started" card. What the Agent leaves out (a plan, a step, a summary)
- * is simply absent.
+ * status panel (0.7.2) lists Needs you / Workers / Working on / Watching /
+ * Done with each task's timeline, the Activity pins as a tab, and the bot's
+ * conversation shows a "Task started" card. What the Agent leaves out (a
+ * plan, a step, a summary) is simply absent.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type { PaBotActivityView, PaTaskDetail, PaTaskSummary, Session } from '@gian/shared';
 import { LocaleProvider } from '../src/i18n/index.js';
-import { BotActivityStatus, BotActivityTab, TaskCard } from '../src/bots/BotActivity.js';
+import { BotActivityTab, TaskCard } from '../src/bots/BotActivity.js';
+import { StatusHarness } from './status-harness.js';
 import { __resetBotsStoreForTests } from '../src/bots/bots-store.js';
 import { __resetActivityUiForTests, ActivityActionsContext, type ActivityActions } from '../src/bots/activity-ui.js';
 import { activityPill, factChips, stepTime, taskTimeline } from '../src/bots/activity-model.js';
@@ -126,7 +127,7 @@ interface HostState {
   answers: Array<{ url: string; body: unknown }>;
 }
 
-function installHost(state: HostState) {
+function installHost(state: HostState, detail: { workers?: unknown[]; events?: unknown[] } = {}) {
   mockFetch(async (input, init) => {
     const url = String(input);
     if (url === '/api/pa/bots') {
@@ -150,7 +151,7 @@ function installHost(state: HostState) {
       }
       return Response.json({ ask: { id: 'ask-1', status: 'answered' } });
     }
-    if (url === '/api/pa/bots/lead') return Response.json({ bot, events: [], asks: [] });
+    if (url === '/api/pa/bots/lead') return Response.json({ bot, events: detail.events ?? [], asks: [], workers: detail.workers ?? [] });
     return new Response('{}', { status: 404 });
   });
 }
@@ -159,14 +160,17 @@ function directory(open = vi.fn()): SessionDirectory {
   return { find: id => workerSessions[id] as Session | undefined, open, otherSide: 'left' };
 }
 
+const botSession = { id: 'lead-chat', name: 'gian-app lead', status: 'running', agent_name: 'Codex' } as Session;
+
 function renderPill(options: { actions?: ActivityActions | null; openPanel?: (request: unknown) => void; open?: ReturnType<typeof vi.fn> } = {}) {
   return render(
     <LocaleProvider locale="en">
       <SessionDirectoryContext.Provider value={directory(options.open)}>
         <ChatPanelOpenContext.Provider value={(options.openPanel ?? vi.fn()) as never}>
           <ActivityActionsContext.Provider value={options.actions ?? null}>
-            <BotActivityStatus bot={bot} fallback={<span data-testid="old-status">Working</span>} />
-            <TaskCard botId="lead" taskId="t231" title="Get #231 green before the 15:00 cut" at={ago(13)} />
+            <StatusHarness session={botSession} items={[]} onShowLastTurn={vi.fn()}>
+              <TaskCard botId="lead" taskId="t231" title="Get #231 green before the 15:00 cut" at={ago(13)} />
+            </StatusHarness>
           </ActivityActionsContext.Provider>
         </ChatPanelOpenContext.Provider>
       </SessionDirectoryContext.Provider>
@@ -174,7 +178,21 @@ function renderPill(options: { actions?: ActivityActions | null; openPanel?: (re
   );
 }
 
-const parts = () => [...screen.getByTestId('bot-activity-pill').querySelectorAll('.cs-part')].map(part => part.textContent);
+/** The pill once the bot and its Activity are read. */
+async function findPill(): Promise<HTMLElement> {
+  await waitFor(() => expect(screen.getByTestId('chat-status')).toHaveAttribute('data-kind', 'bot'));
+  await waitFor(() => expect(screen.getByTestId('chat-status').querySelector('[data-part]')
+    ?? screen.getByTestId('chat-status').getAttribute('data-empty')).toBeTruthy());
+  return screen.getByTestId('chat-status');
+}
+
+/** Opens the status panel from the pill. */
+async function openPanel(): Promise<HTMLElement> {
+  fireEvent.click(await findPill());
+  return screen.findByTestId('status-panel');
+}
+
+const parts = () => [...screen.getByTestId('chat-status').querySelectorAll('.cs-part')].map(part => part.textContent);
 
 describe('bot Activity (by task)', () => {
   let host: HostState;
@@ -191,10 +209,9 @@ describe('bot Activity (by task)', () => {
 
   it('the pill reads task states only, running and needs you (amber)', async () => {
     renderPill();
-    await waitFor(() => expect(screen.getByTestId('bot-activity-pill')).toBeTruthy());
-    expect(parts()).toEqual(['2 running', '1 needs you', 'watching 4']);
-    expect(screen.getByTestId('bot-activity-pill').querySelector('[data-part="needs"]')!.getAttribute('data-tone')).toBe('attention');
-    expect(screen.getByTestId('bot-activity-pill').textContent).not.toMatch(/Worker/);
+    await waitFor(() => expect(parts()).toEqual(['2 running', '1 needs you', 'watching 4']));
+    expect(screen.getByTestId('chat-status').querySelector('[data-part="needs"]')!.getAttribute('data-tone')).toBe('attention');
+    expect(screen.getByTestId('chat-status').textContent).not.toMatch(/Worker/);
   });
 
   it('never reads "Idle": "Watching 2" with nothing running, "Paused" for a paused bot, else no word', async () => {
@@ -202,58 +219,98 @@ describe('bot Activity (by task)', () => {
     expect(activityPill(rest, t).map(part => part.text)).toEqual(['Watching 2']);
     expect(activityPill({ ...rest, activity: 'paused' }, t).map(part => part.text)).toEqual(['Paused', 'watching 2']);
     expect(activityPill({ ...rest, counts: { working: 0, needsYou: 0, watching: 0 } }, t)).toEqual([]);
-    // With nothing to say, the pill is only the way into the Activity.
+    // With nothing to say, the pill is only the way into the status panel.
     host.view = view({ activity: 'idle', counts: { working: 0, needsYou: 0, watching: 0 }, needsYou: [], working: [], watching: [] });
     renderPill();
-    const pill = await screen.findByTestId('bot-activity-pill');
-    expect(pill.textContent).toBe('');
-    expect(pill.getAttribute('aria-label')).toBe('Show Activity');
+    await waitFor(() => expect(screen.getByTestId('chat-status')).toHaveAttribute('data-kind', 'bot'));
+    await waitFor(() => expect(screen.getByTestId('chat-status').textContent).toBe(''));
+    const pill = screen.getByTestId('chat-status');
+    expect(pill.getAttribute('aria-label')).toBe('Show status');
     fireEvent.click(pill);
-    expect(screen.getByTestId('bot-activity-popover').textContent).not.toMatch(/Idle/);
+    expect(screen.getByTestId('status-panel').textContent).not.toMatch(/Idle/);
+    // Nothing being worked on: no empty "Working on" box.
+    expect(screen.queryByTestId('activity-working')).toBeNull();
   });
 
-  it('keeps the previous bot status while the Activity loads or on a Host without it', async () => {
+  it('keeps the pill and the task card while the Activity loads or on a Host without it', async () => {
     host.view = null;
     renderPill();
-    expect(screen.getByTestId('old-status')).toBeTruthy();
     await new Promise(resolve => setTimeout(resolve, 20));
-    expect(screen.getByTestId('old-status')).toBeTruthy();
-    expect(screen.queryByTestId('bot-activity-pill')).toBeNull();
+    // The pill is there all the same (the bot's Workers, here none).
+    const pill = screen.getByTestId('chat-status');
+    expect(pill.querySelector('[data-part="needs"]')).toBeNull();
+    fireEvent.click(pill);
+    expect(screen.getByTestId('status-panel')).toBeTruthy();
+    expect(screen.queryByTestId('bot-activity-panel')).toBeNull();
     // The task card still names the task, without progress or a Timeline link.
     const card = screen.getByTestId('bot-task-card');
     expect(card.textContent).toContain('Get #231 green before the 15:00 cut');
     expect(card.textContent).not.toContain('Timeline');
   });
 
-  it('the popover lists Needs you, Working on, Watching, Done, memory and context', async () => {
+  it('the panel lists Needs you, Working on, Watching, Done, memory and context', async () => {
     renderPill();
-    fireEvent.click(await screen.findByTestId('bot-activity-pill'));
-    const popover = screen.getByTestId('bot-activity-popover');
-    const needs = within(popover).getByTestId('activity-needs-you');
+    const panel = await openPanel();
+    expect(within(panel).getByTestId('status-overview').textContent).toContain('gian-app lead');
+    expect(within(panel).getByTestId('status-overview').textContent).toContain('Codex');
+    const needs = within(panel).getByTestId('activity-needs-you');
     expect(needs.textContent).toContain('Tidy up merged branches');
     expect(within(needs).getByText('Delete 9')).toBeTruthy();
-    const working = within(popover).getByTestId('activity-working');
+    const working = within(panel).getByTestId('activity-working');
     expect(working.textContent).toContain('Working on· 2');
     expect(within(working).getByTestId('activity-task-t231').textContent).toContain('Step 3 of 4 · Fix the flaky relay test');
     expect(within(working).getByTestId('activity-task-t231').textContent).toContain('13m');
-    const watching = within(popover).getByTestId('activity-watching');
+    const watching = within(panel).getByTestId('activity-watching');
     expect(watching.textContent).toContain('Morning CI checkWeekdays at 09:00');
     expect(watching.textContent).toContain('Nightly flaky-test sweepPaused');
     expect(watching.textContent).toContain('GitHub CIWakes the bot');
-    const done = within(popover).getByTestId('activity-done');
+    const done = within(panel).getByTestId('activity-done');
     expect(done.textContent).toContain('main is green · PR #231 red on relay and lint');
     expect(done.textContent).toContain('PR #231');
     // Started by an Automation: it says so, and when it finished.
     expect(done.textContent).toContain('Automation');
     expect(done.textContent).toMatch(/(today|yesterday) \d\d:\d\d/);
-    expect(within(popover).getByTestId('activity-context').textContent).toBe('38% context');
-    expect(within(popover).getByTestId('activity-memory').textContent).toMatch(/^Memory · updated/);
-    expect(popover.textContent).not.toMatch(/undefined|null|NaN/);
+    // The context reads once, in the overview.
+    expect(within(panel).getByTestId('status-context').textContent).toBe('Context38% · 152k of 400k');
+    expect(within(panel).queryByTestId('activity-context')).toBeNull();
+    expect(within(panel).getByTestId('activity-memory').textContent).toMatch(/^Memory · updated/);
+    expect(panel.textContent).not.toMatch(/undefined|null|NaN/);
+  });
+
+  it("lists the bot's Workers and what each is doing", async () => {
+    installHost(host, {
+      workers: [
+        { id: 'as-relay', jobId: 't231', sessionId: 'w-relay', title: 'Fix flaky relay test', agentId: 'kimi', modelId: null,
+          effort: null, reason: null, status: 'active', createdAt: ago(12), updatedAt: ago(1) },
+        { id: 'as-lint', jobId: 't231', sessionId: 'w-lint', title: 'Check lint config drift', agentId: 'claude', modelId: null,
+          effort: 'medium', reason: null, status: 'completed', createdAt: ago(12), updatedAt: ago(9) },
+      ],
+      events: [{ id: 'ev-1', botId: 'lead', jobId: 't231', source: 'worker', kind: 'worker.progress', key: 'k1',
+        payload: { assignmentId: 'as-relay', note: 'Re-running the relay suite 20 times' }, wake: false, state: 'done',
+        error: null, createdAt: ago(2), seenAt: null, delivery: 'seen' }],
+    });
+    const open = vi.fn();
+    renderPill({ open });
+    const panel = await openPanel();
+    const workers = await within(panel).findByTestId('cs-workers');
+    expect(workers.textContent).toContain('1 working · 1 done');
+    const rows = workers.querySelectorAll('.cs-worker');
+    expect(rows).toHaveLength(2);
+    expect(rows[0]!.textContent).toContain('Fix flaky relay test');
+    expect(rows[0]!.textContent).toContain('Re-running the relay suite 20 times');
+    expect(rows[0]!.textContent).toContain('Working');
+    expect(rows[1]!.textContent).toContain('Done');
+    // Workers come right after Needs you.
+    const order = [...panel.querySelectorAll('[data-testid="activity-needs-you"], [data-testid="cs-workers"], [data-testid="activity-working"]')]
+      .map(node => node.getAttribute('data-testid'));
+    expect(order).toEqual(['activity-needs-you', 'cs-workers', 'activity-working']);
+    fireEvent.click(rows[0]!);
+    expect(open).toHaveBeenCalledWith('w-relay');
   });
 
   it('answers a question in place; the pill drops "needs you"', async () => {
     renderPill();
-    fireEvent.click(await screen.findByTestId('bot-activity-pill'));
+    await openPanel();
     fireEvent.click(screen.getByTestId('activity-need-option-Delete 9'));
     await waitFor(() => expect(host.answers).toEqual([{ url: '/api/pa/bots/lead/asks/ask-1/answer', body: { answer: 'Delete 9' } }]));
     await waitFor(() => expect(parts()).toEqual(['2 running', 'watching 4']));
@@ -264,7 +321,7 @@ describe('bot Activity (by task)', () => {
   it('a task opens to its timeline: steps, the Worker per step, what came back, approvals and follow-ups', async () => {
     const open = vi.fn();
     renderPill({ open });
-    fireEvent.click(await screen.findByTestId('bot-activity-pill'));
+    await openPanel();
     // The first task being worked on shows its timeline; the others are closed.
     expect(within(screen.getByTestId('activity-task-t231')).getByRole('button', { expanded: true })).toBeTruthy();
     expect(within(screen.getByTestId('activity-task-tel')).getByRole('button', { expanded: false })).toBeTruthy();
@@ -287,10 +344,10 @@ describe('bot Activity (by task)', () => {
     expect(relayStep.textContent).toMatch(/since \d\d:\d\d/);
     expect(within(screen.getByTestId('activity-step-3')).getByTestId('activity-followup').textContent)
       .toMatch(/^Scheduled: Re-check CI on PR #231 · today \d\d:\d\d$/);
-    // A Worker opens in the other pane.
+    // A Worker opens in the other pane; the floating panel makes way.
     fireEvent.click(lint);
     expect(open).toHaveBeenCalledWith('w-lint');
-    expect(screen.queryByTestId('bot-activity-popover')).toBeNull();
+    expect(screen.queryByTestId('status-panel')).toBeNull();
   });
 
   it('without a plan lists the Workers by time with no step headers, and leaves out what is missing', async () => {
@@ -302,7 +359,7 @@ describe('bot Activity (by task)', () => {
     host.tasks.t231 = plain;
     host.view = view({ working: [task({ currentStep: null })] });
     renderPill();
-    fireEvent.click(await screen.findByTestId('bot-activity-pill'));
+    await openPanel();
     const row = screen.getByTestId('activity-task-t231');
     // No step line: the row says what is going on instead.
     expect(row.textContent).toContain('1 Worker running');
@@ -321,7 +378,7 @@ describe('bot Activity (by task)', () => {
     expect(card.textContent).not.toContain('Step');
   });
 
-  it('the task card shows step progress and opens the Activity at its timeline', async () => {
+  it('the task card shows step progress and opens the status panel at its timeline', async () => {
     renderPill();
     const card = await screen.findByTestId('bot-task-card');
     await waitFor(() => expect(card.textContent).toContain('Step 3 of 4 · Fix the flaky relay test'));
@@ -329,38 +386,41 @@ describe('bot Activity (by task)', () => {
     expect(card.textContent).toContain('Working · 13m');
     expect(card.textContent).toContain('Timeline');
     expect([...card.querySelectorAll('.tk-bar i')].map(bar => bar.className)).toEqual(['done', 'done', 'current', 'todo']);
+    expect(screen.queryByTestId('status-panel')).toBeNull();
     fireEvent.click(within(card).getByRole('button'));
-    const popover = await screen.findByTestId('bot-activity-popover');
-    expect(await within(popover).findByTestId('activity-timeline-t231')).toBeTruthy();
+    const panel = await screen.findByTestId('status-panel');
+    expect(await within(panel).findByTestId('activity-timeline-t231')).toBeTruthy();
   });
 
-  it('pins: the popover pin opens the Activity tab; a pinned pill shows the tab instead', async () => {
+  it('pins: the panel pin opens the Activity tab; a pinned Activity takes the task card', async () => {
     const pin = vi.fn();
     const { unmount } = renderPill({ actions: { pinned: false, pin } });
-    fireEvent.click(await screen.findByTestId('bot-activity-pill'));
-    fireEvent.click(screen.getByTestId('bot-activity-pin'));
+    await openPanel();
+    fireEvent.click(screen.getByTestId('status-panel-pin'));
     expect(pin).toHaveBeenCalledTimes(1);
-    expect(screen.queryByTestId('bot-activity-popover')).toBeNull();
+    expect(screen.queryByTestId('status-panel')).toBeNull();
     unmount();
 
     const pinAgain = vi.fn();
     renderPill({ actions: { pinned: true, pin: pinAgain } });
-    const pill = await screen.findByTestId('bot-activity-pill');
-    expect(pill.getAttribute('data-pinned')).toBe('true');
-    fireEvent.click(pill);
-    expect(pinAgain).toHaveBeenCalledTimes(1);
-    expect(screen.queryByTestId('bot-activity-popover')).toBeNull();
-    // The task card shows the pinned tab too.
+    // The pill always toggles the status panel.
+    await openPanel();
+    expect(pinAgain).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByTestId('chat-status'));
+    expect(screen.queryByTestId('status-panel')).toBeNull();
+    // The task card shows the pinned tab.
+    await waitFor(() => expect(within(screen.getByTestId('bot-task-card')).getByRole('button')).toBeTruthy());
     fireEvent.click(within(screen.getByTestId('bot-task-card')).getByRole('button'));
-    await waitFor(() => expect(pinAgain).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(pinAgain).toHaveBeenCalledTimes(1));
+    expect(screen.queryByTestId('status-panel')).toBeNull();
   });
 
-  it('without the app actions, the popover pin asks the chat panel for the Activity', async () => {
-    const openPanel = vi.fn();
-    renderPill({ openPanel });
-    fireEvent.click(await screen.findByTestId('bot-activity-pill'));
-    fireEvent.click(screen.getByTestId('bot-activity-pin'));
-    expect(openPanel).toHaveBeenCalledWith({ kind: 'activity' });
+  it('without the app actions, the panel pin asks the chat panel for the Activity', async () => {
+    const openPanelRequest = vi.fn();
+    renderPill({ openPanel: openPanelRequest });
+    await openPanel();
+    fireEvent.click(screen.getByTestId('status-panel-pin'));
+    expect(openPanelRequest).toHaveBeenCalledWith({ kind: 'activity' });
   });
 
   it('the pinned tab shows the Activity in two columns; Unpin closes it', async () => {

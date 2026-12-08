@@ -20,7 +20,6 @@ import type { TranscriptItem } from '../src/types.js';
 
 vi.mock('../src/api.js', () => ({
   loadSessions: vi.fn(async () => []),
-  loadTasks: vi.fn(async () => []),
   loadWorkspaces: vi.fn(async () => []),
   loadInboxPage: vi.fn(async () => ({ items: [], next_cursor: null, pending_count: 0, inbox_revision: 0 })),
 }));
@@ -140,12 +139,9 @@ function setup() {
       sideChatsRef,
       setItemsBySidechat,
       setPendingBySidechat,
-      setTasks: vi.fn(),
       setSystemConfig: vi.fn(),
       setRunner: vi.fn(),
       setActiveSessionId: vi.fn(),
-      setActiveTaskId: vi.fn(),
-      setActiveSubtaskId: vi.fn(),
       setItemsBySession,
       setPendingBySession,
       setQueueBySession: vi.fn(),

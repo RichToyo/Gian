@@ -1,19 +1,27 @@
-import { useEffect, useRef, useState } from 'react';
-import { ChevronLeft, Copy, RefreshCw, X } from 'lucide-react';
+import { useEffect, useState, type ReactNode } from 'react';
+import { ChevronLeft, ChevronRight, Copy, RefreshCw, X } from 'lucide-react';
 import { ICON_SIZE_SMALL } from '@gian/chat-ui';
 import type { ManagedRuntimeStatus, ProxyCatalogItem, UserAgentStatus } from '@gian/shared';
+import { releaseDayLabel } from '@gian/shared';
 import { loadCatalogDocument } from '../api.js';
 import { useT } from '../i18n/index.js';
 import { AgentLogo } from '../components/AgentLogo.js';
 import { CatalogMarkdown } from './CatalogMarkdown.js';
 import { CatalogBadgeList } from './badges.js';
-import { catalogInstallationStatus, compatibilityMessage } from './catalog-model.js';
+import {
+  catalogInstallationStatus,
+  compatibilityMessage,
+  integrationFacts,
+  integrationMainAction,
+  integrationVersionText,
+  type AgentSignInState,
+} from './catalog-model.js';
 import {
   IntegrationInstallTerminal,
+  installTerminalLines,
   type IntegrationInstallTerminalState,
 } from './IntegrationInstallTerminal.js';
-
-export type ProxyDetailSection = 'basic' | 'tutorial' | 'versions';
+import { groupReleaseNotes, parseReleaseHistory } from './release-notes.js';
 
 const docCache = new Map<string, Promise<string | null>>();
 
@@ -54,16 +62,98 @@ function useCatalogDoc(url: string, generation: number | null): DocState {
   return doc.key === key ? doc.value : { state: 'loading' };
 }
 
-function DocBody({ url, generation }: { url: string; generation: number | null }) {
+function DocStatus({ doc }: { doc: Exclude<DocState, { state: 'ready' }> }) {
   const t = useT();
-  const doc = useCatalogDoc(url, generation);
   if (doc.state === 'loading') return <p className="s2-help">{t('agents.proxy.doc.loading')}</p>;
   if (doc.state === 'missing') return <p className="s2-help">{t('agents.proxy.doc.missing')}</p>;
-  if (doc.state === 'error') return <p className="s2-help">{t('agents.proxy.doc.error')}</p>;
+  return <p className="s2-help">{t('agents.proxy.doc.error')}</p>;
+}
+
+function DocBody({ url, generation }: { url: string; generation: number | null }) {
+  const doc = useCatalogDoc(url, generation);
+  if (doc.state !== 'ready') return <DocStatus doc={doc} />;
   return <CatalogMarkdown source={doc.text} />;
 }
 
-/** One continuous product document. The top controls are scroll anchors, not tabs. */
+/** The signed history, grouped by CLI version and day: what each update
+ *  brought, without the Proxy version or distribution coordinates. */
+function WhatsNew({ url, generation, name }: { url: string; generation: number | null; name: string }) {
+  const t = useT();
+  const doc = useCatalogDoc(url, generation);
+  if (doc.state !== 'ready') return <DocStatus doc={doc} />;
+  const groups = groupReleaseNotes(parseReleaseHistory(doc.text));
+  if (groups.length === 0) return <p className="s2-help">{t('agents.whatsNew.empty')}</p>;
+  return (
+    <div className="whats-new" data-testid="whats-new">
+      {groups.map(group => (
+        <section key={group.notes[0]!.proxyVersion} className="whats-new-group">
+          <h4 className="whats-new-cli">
+            {group.cliVersion
+              ? t('agents.version.cli').replace('{name}', name).replace('{version}', group.cliVersion)
+              : t('agents.whatsNew.cliUnknown')}
+          </h4>
+          {group.notes.map(note => {
+            const day = releaseDayLabel(note.publishedAt);
+            return (
+              <div key={note.proxyVersion} className="whats-new-note">
+                <div className="whats-new-day">
+                  {day ? t('agents.whatsNew.updated').replace('{day}', day) : t('agents.whatsNew.dayUnknown')}
+                </div>
+                {note.body
+                  ? <CatalogMarkdown source={note.body} />
+                  : <p className="s2-help">{t('agents.whatsNew.noNotes')}</p>}
+              </div>
+            );
+          })}
+        </section>
+      ))}
+    </div>
+  );
+}
+
+/** A collapsed part of the Integration: its body renders (and loads its
+ *  documents) only while open. */
+function Disclosure({ title, hint, open, onToggle, testId, children, nested = false }: {
+  title: string;
+  hint?: string | null;
+  open: boolean;
+  onToggle: () => void;
+  testId: string;
+  children: ReactNode;
+  nested?: boolean;
+}) {
+  return (
+    <section className={`integration-section${open ? ' open' : ''}${nested ? ' nested' : ''}`} data-testid={testId}>
+      <button type="button" className="integration-section-toggle" aria-expanded={open}
+              data-testid={`${testId}-toggle`} onClick={onToggle}>
+        <ChevronRight className="integration-section-chevron" size={ICON_SIZE_SMALL} aria-hidden />
+        <span className="integration-section-title">{title}</span>
+        {hint && <span className="integration-section-hint">{hint}</span>}
+      </button>
+      {open && <div className="integration-section-body">{children}</div>}
+    </section>
+  );
+}
+
+/** One Agent that runs on this Integration, with its sign-in as far as Gian
+ *  knows it. `onSignIn` is present when Gian can open its login terminal. */
+export interface IntegrationAgentSignIn {
+  agentId: string;
+  name: string;
+  state: AgentSignInState;
+  onSignIn?: () => void;
+}
+
+type SectionKey = 'news' | 'guide' | 'details' | 'history';
+const CLOSED: Record<SectionKey, boolean> = { news: false, guide: false, details: false, history: false };
+
+/**
+ * One Integration (Proxy + CLI). Up front only what a person needs: its
+ * status, the one main action, its version (CLI version and the day it was
+ * updated) and whether its Agents are signed in. What's new, the guide and
+ * the technical facts (paths, Proxy version, install log, Roll back,
+ * Uninstall) are collapsed below.
+ */
 export function ProxyDetailPanel({
   item,
   runtime,
@@ -71,8 +161,10 @@ export function ProxyDetailPanel({
   docGeneration,
   docSourceId,
   showBack,
+  inRow = false,
   busy,
   errorNotice,
+  signIns = [],
   onAction,
   onRefresh,
   onUninstall,
@@ -87,8 +179,12 @@ export function ProxyDetailPanel({
   docGeneration: number | null;
   docSourceId: string | null;
   showBack: boolean;
+  /** Shown inside its list row (Settings › Agents), which already carries
+   *  the status badge. */
+  inRow?: boolean;
   busy: boolean;
   errorNotice?: React.ReactNode;
+  signIns?: IntegrationAgentSignIn[];
   onAction: (action: 'install_runtime' | 'install_proxy' | 'update_proxy' | 'rollback_proxy') => void;
   onRefresh: () => void;
   onUninstall: () => void;
@@ -98,72 +194,50 @@ export function ProxyDetailPanel({
   onClose: () => void;
 }) {
   const t = useT();
-  const bodyRef = useRef<HTMLDivElement>(null);
-  const sectionRefs = useRef<Record<ProxyDetailSection, HTMLElement | null>>({
-    basic: null,
-    tutorial: null,
-    versions: null,
-  });
-  const [activeSection, setActiveSection] = useState<ProxyDetailSection>('basic');
+  const [open, setOpen] = useState(CLOSED);
+  useEffect(() => { setOpen(CLOSED); }, [item.pluginId]);
+  const toggle = (key: SectionKey) => setOpen(current => ({ ...current, [key]: !current[key] }));
+  // A failed or unclear installation opens Details, where its full log is.
+  const needsLog = installTerminal?.status === 'failed' || installTerminal?.status === 'unknown';
   useEffect(() => {
-    setActiveSection('basic');
-    if (typeof bodyRef.current?.scrollTo === 'function') bodyRef.current.scrollTo({ top: 0 });
-  }, [item.pluginId]);
+    if (needsLog) setOpen(current => ({ ...current, details: true }));
+  }, [needsLog]);
 
-  const generation = runtime?.active ?? null;
+  const facts = integrationFacts(item, runtime, developmentFallback, docSourceId);
   const compat = compatibilityMessage(item);
-  const actions = item.availableActions;
-  const installationStatus = catalogInstallationStatus(item);
-  // Install/Uninstall are mutually exclusive on the user-visible state:
-  // a "Not installed" Integration (fresh or untrusted leftovers) installs;
-  // usable local bytes uninstall. An incompatible-but-installed Integration
-  // can still be uninstalled.
-  const canInstall = installationStatus === 'not-installed'
-    && (actions.includes('install_runtime') || actions.includes('install_proxy'));
-  const canUpdateRuntime = installationStatus !== 'not-installed'
-    && item.installation.state === 'installed'
-    && item.installation.updateAvailable
-    && actions.includes('install_runtime');
-  const canUpdateProxy = actions.includes('update_proxy');
+  const installed = catalogInstallationStatus(item) !== 'not-installed';
+  const signInNeeded = signIns.find(entry => entry.state === 'needs-sign-in' && entry.onSignIn);
+  const main = integrationMainAction(item, signInNeeded?.agentId ?? null);
+  const name = item.displayName;
+  const currentVersion = installed
+    ? integrationVersionText(t, name, facts.cliVersion, item.installation.installedReleasedAt)
+    : null;
+  const latestVersion = integrationVersionText(
+    t, name, item.installation.latestRuntimeVersion, item.installation.latestReleasedAt,
+  );
+  const latestDay = releaseDayLabel(item.installation.latestReleasedAt);
   const sourceDevelopment = docSourceId === 'giandev' && item.installation.source === 'giandev';
-  const canUninstall = !sourceDevelopment && item.installation.state !== 'not_installed'
-    && installationStatus !== 'not-installed';
-  const hasFooterAction = canInstall
-    || canUpdateRuntime
-    || canUninstall
-    || canUpdateProxy
-    || actions.includes('rollback_proxy');
-  const development = !generation && developmentFallback?.plugin.source === 'development'
-    ? developmentFallback : undefined;
-  const developmentSource = sourceDevelopment || Boolean(development);
-  const cliPath = sourceDevelopment ? item.runtime.path ?? null
-    : generation ? generation.runtime?.entryPath ?? null : development?.cli.path ?? null;
-  const cliVersion = sourceDevelopment ? item.runtime.version ?? null
-    : generation ? generation.runtime?.version ?? null : development?.cli.version ?? null;
-  const proxyVersion = (sourceDevelopment ? item.installation.installedVersion : null)
-    ?? generation?.proxy.pluginVersion
-    ?? development?.plugin.version
-    ?? (item.installation.state === 'installed' ? item.installation.installedVersion : null);
+  const canUninstall = !sourceDevelopment && item.installation.state !== 'not_installed' && installed;
+  const canRollback = item.availableActions.includes('rollback_proxy');
   // Official Catalog 1.8 introduced history in the v1 overview slot. Older
   // cached generations still contain a product overview, not a release log.
   const hasVersionHistory = docSourceId === 'gian-official' && (docGeneration ?? 0) >= 8;
+  const progress = installTerminal ? installTerminalLines(installTerminal, t).at(-1) ?? null : null;
 
-  function go(section: ProxyDetailSection) {
-    setActiveSection(section);
-    sectionRefs.current[section]?.scrollIntoView({ block: 'start', behavior: 'smooth' });
+  function runMain(): void {
+    if (!main) return;
+    if (main.kind === 'sign-in') signIns.find(entry => entry.agentId === main.agentId)?.onSignIn?.();
+    else onAction(main.action);
   }
-
-  function trackSection() {
-    const body = bodyRef.current;
-    if (!body) return;
-    const top = body.getBoundingClientRect().top + 64;
-    let next: ProxyDetailSection = 'basic';
-    for (const section of ['basic', 'tutorial', 'versions'] as const) {
-      const node = sectionRefs.current[section];
-      if (node && node.getBoundingClientRect().top <= top) next = section;
-    }
-    setActiveSection(next);
-  }
+  const mainLabel = !main ? null
+    : main.kind === 'install' ? t('agents.catalog.action.install')
+      : main.kind === 'repair' ? t('agents.catalog.action.repair')
+        : main.kind === 'update' ? t('agents.catalog.action.update')
+          : t('agents.catalog.action.signIn');
+  const mainTestId = !main ? undefined
+    : main.kind === 'install'
+      ? (main.action === 'install_runtime' ? 'proxy-action-install-runtime' : 'proxy-action-install')
+      : `proxy-action-${main.kind}`;
 
   return (
     <>
@@ -190,63 +264,103 @@ export function ProxyDetailPanel({
         </button>
       </div>
 
-      <div className="p2-body proxy-document" ref={bodyRef} onScroll={trackSection}>
+      <div className="p2-body integration-body">
         {errorNotice}
-        <nav className="ag-tabs ag-anchors" aria-label={t('agents.proxy.sections.label')}>
-          {(['basic', 'tutorial', 'versions'] as const).map(section => (
-            <button key={section} type="button"
-                    className={`ag-tab ${activeSection === section ? 'active' : ''}`}
-                    data-testid={`proxy-anchor-${section}`}
-                    onClick={() => go(section)}>
-              {t(`agents.proxy.sections.${section}`)}
-            </button>
-          ))}
-        </nav>
-
         {compat && (
           <div className="notice warn" role="status">
             <span><b>{t(compat.key)}</b>{compat.reason ? ` · ${compat.reason}` : ''}</span>
           </div>
         )}
 
-        <section className="ag-sec proxy-doc-section" ref={node => { sectionRefs.current.basic = node; }}>
-          <span className="s2-subhead">{t('agents.proxy.sections.basic')}</span>
-
-          <div className="proxy-basic" data-testid="proxy-basic-information">
-            <div className="proxy-basic-summary">
-              <span className="mono" aria-label={t('agents.runtime.versionLabel')}
-                    title={t('agents.runtime.versionLabel')}>{cliVersion ?? t('agents.runtime.notInstalled')}</span>
-              <span className="proxy-basic-sep" aria-hidden="true">·</span>
-              <span className="mono" aria-label={t('agents.runtime.proxyVersionLabel')}
-                    title={t('agents.runtime.proxyVersionLabel')}>{proxyVersion ?? t('agents.proxy.versions.none')}</span>
-              {developmentSource && <span className="st muted">{t('agents.runtime.developmentSource')}</span>}
-              <CatalogBadgeList item={item} />
+        <div className="integration-summary" data-testid="integration-summary">
+          <dl className="integration-facts">
+            {(!inRow || facts.developmentSource) && (
+              <>
+                <dt>{t('agents.integration.status')}</dt>
+                <dd className="integration-status">
+                  {!inRow && <CatalogBadgeList item={item} />}
+                  {facts.developmentSource && <span className="st muted">{t('agents.runtime.developmentSource')}</span>}
+                </dd>
+              </>
+            )}
+            {installed ? (
+              <>
+                <dt>{t('agents.integration.version')}</dt>
+                <dd data-testid="integration-version">{currentVersion ?? '—'}</dd>
+              </>
+            ) : latestVersion && (
+              <>
+                <dt>{t('agents.integration.available')}</dt>
+                <dd data-testid="integration-version">{latestVersion}</dd>
+              </>
+            )}
+            {main?.kind === 'update' && latestVersion && (
+              <>
+                <dt>{t('agents.integration.newVersion')}</dt>
+                <dd data-testid="integration-update">{latestVersion}</dd>
+              </>
+            )}
+            {installed && (
+              <>
+                <dt>{t('agents.integration.signIn')}</dt>
+                <dd data-testid="integration-sign-in">
+                  {signIns.length === 0 ? (
+                    <span className="integration-muted">{t('agents.integration.signIn.noAgents')}</span>
+                  ) : (
+                    <ul className="integration-sign-ins">
+                      {signIns.map(entry => (
+                        <li key={entry.agentId} data-testid={`integration-sign-in-${entry.agentId}`}
+                            data-state={entry.state}>
+                          <span className="integration-agent-name">{entry.name}</span>
+                          {entry.state !== 'unknown' && (
+                            <span className={`st ${entry.state === 'signed-in' ? 'ok'
+                              : entry.state === 'needs-sign-in' ? 'run' : 'muted'}`}>
+                              <span className="st-dot" />
+                              {t(`agents.integration.signIn.${entry.state}`)}
+                            </span>
+                          )}
+                          {entry.onSignIn && (entry.state === 'needs-sign-in' || entry.state === 'unknown')
+                            && !(main?.kind === 'sign-in' && main.agentId === entry.agentId) && (
+                            <button type="button" className="btn xs ghost" disabled={busy}
+                                    data-testid={`integration-sign-in-open-${entry.agentId}`}
+                                    onClick={entry.onSignIn}>
+                              {t('agents.catalog.action.signIn')}
+                            </button>
+                          )}
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </dd>
+              </>
+            )}
+          </dl>
+          {main && (
+            <div className="integration-main-action">
+              <button type="button" className="btn sm primary" disabled={busy}
+                      data-testid={mainTestId} onClick={runMain}>
+                {mainLabel}
+              </button>
             </div>
-            <div className="proxy-basic-path">
-              <span className="cli-path-val" title={cliPath ?? ''}>
-                {cliPath ?? t('agents.runtime.notInstalled')}
-              </span>
-              {cliPath && (
-                <button type="button" className="btn icon ghost compact"
-                        title={t('common.copy')} aria-label={t('common.copy')}
-                        onClick={() => { void navigator.clipboard?.writeText(cliPath); }}>
-                  <Copy size={ICON_SIZE_SMALL} aria-hidden />
-                </button>
-              )}
-            </div>
-          </div>
-
-          {installTerminal && (
-            <IntegrationInstallTerminal
-              terminal={installTerminal}
-              onHide={() => onInstallTerminalHide?.()}
-              onShow={() => onInstallTerminalShow?.()}
-            />
           )}
-        </section>
+          {installTerminal && progress && (
+            <p className="integration-progress" data-testid="integration-progress"
+               data-status={installTerminal.status} role="status">
+              {progress}
+            </p>
+          )}
+        </div>
 
-        <section className="ag-sec proxy-doc-section" ref={node => { sectionRefs.current.tutorial = node; }}>
-          <span className="s2-subhead">{t('agents.proxy.sections.tutorial')}</span>
+        <Disclosure title={t('agents.integration.whatsNew')}
+                    hint={latestDay ? t('agents.whatsNew.updated').replace('{day}', latestDay) : null}
+                    open={open.news} onToggle={() => toggle('news')} testId="integration-whats-new">
+          {hasVersionHistory
+            ? <WhatsNew url={item.documentation.overview} generation={docGeneration} name={name} />
+            : <p className="s2-help">{t('agents.proxy.changelogPending')}</p>}
+        </Disclosure>
+
+        <Disclosure title={t('agents.integration.guide')} open={open.guide}
+                    onToggle={() => toggle('guide')} testId="integration-guide">
           <div className="proxy-doc-part">
             <DocBody url={item.documentation.setup} generation={docGeneration} />
           </div>
@@ -256,70 +370,70 @@ export function ProxyDetailPanel({
           <div className="proxy-doc-part">
             <DocBody url={item.documentation.troubleshooting} generation={docGeneration} />
           </div>
-        </section>
+        </Disclosure>
 
-        <section className="ag-sec proxy-doc-section" ref={node => { sectionRefs.current.versions = node; }}>
-          <span className="s2-subhead">{t('agents.proxy.sections.versions')}</span>
-          <dl className="kv-grid">
-            <dt>{t(developmentSource ? 'agents.runtime.developmentVersion' : 'agents.proxy.versions.installed')}</dt>
-            <dd><span className="mono">{proxyVersion ?? t('agents.proxy.versions.none')}</span></dd>
-            <dt>{t('agents.proxy.versions.latest')}</dt>
-            <dd><span className="mono">{item.installation.latestVersion ?? '—'}</span></dd>
-            <dt>{t('agents.proxy.versions.source')}</dt>
-            <dd>{developmentSource ? t('agents.runtime.developmentSource') : item.installation.source ?? '—'}</dd>
-          </dl>
-          {hasVersionHistory
-            ? <DocBody url={item.documentation.overview} generation={docGeneration} />
-            : <p className="s2-help">{t('agents.proxy.changelogPending')}</p>}
-        </section>
-      </div>
-
-      {hasFooterAction && (
-        <div className="p2-foot" data-testid="proxy-actions">
-          <span className="spacer" />
-          {(canUpdateRuntime || canUpdateProxy) && (
-            <>
-              <span className="delta mono">
-                {t('agents.runtime.proxyDelta')
-                  .replace('{current}', item.installation.installedVersion ?? '—')
-                  .replace('{latest}', item.installation.latestVersion ?? '—')}
+        <Disclosure title={t('agents.integration.details')} open={open.details}
+                    onToggle={() => toggle('details')} testId="integration-details">
+          <dl className="kv-grid integration-detail-grid">
+            <dt>{t('agents.integration.cliPath')}</dt>
+            <dd className="integration-path">
+              <span className="cli-path-val" data-testid="integration-detail-cli-path" title={facts.cliPath ?? ''}>
+                {facts.cliPath ?? t('agents.runtime.notInstalled')}
               </span>
-              <button type="button" className="btn xs primary" disabled={busy}
-                      data-testid="proxy-action-update"
-                      onClick={() => onAction(canUpdateRuntime ? 'install_runtime' : 'update_proxy')}>
-                {t('agents.catalog.action.update')}
-              </button>
-            </>
-          )}
-          {actions.includes('rollback_proxy') && (
-            <button type="button" className="btn xs ghost" disabled={busy}
-                    data-testid="proxy-action-rollback" onClick={() => onAction('rollback_proxy')}>
-              {t('agents.catalog.action.rollback')}
-            </button>
-          )}
-          {canUninstall ? (
-            <button type="button" className="btn sm danger-ghost" disabled={busy}
-                    data-testid="proxy-action-uninstall" onClick={onUninstall}>
-              {t('agents.catalog.action.uninstall')}
-            </button>
-          ) : canInstall && (
-            <>
-              {actions.includes('install_runtime') && (
-                <button type="button" className="btn sm primary" disabled={busy}
-                        data-testid="proxy-action-install-runtime" onClick={() => onAction('install_runtime')}>
-                  {t('agents.catalog.action.install')}
+              {facts.cliPath && (
+                <button type="button" className="btn icon ghost compact"
+                        title={t('common.copy')} aria-label={t('common.copy')}
+                        onClick={() => { void navigator.clipboard?.writeText(facts.cliPath!); }}>
+                  <Copy size={ICON_SIZE_SMALL} aria-hidden />
                 </button>
               )}
-              {actions.includes('install_proxy') && (
-                <button type="button" className="btn sm primary" disabled={busy}
-                        data-testid="proxy-action-install" onClick={() => onAction('install_proxy')}>
-                  {t('agents.catalog.action.install')}
+            </dd>
+            <dt>{t('agents.integration.cliVersion')}</dt>
+            <dd><span className="mono" data-testid="integration-detail-cli-version">
+              {facts.cliVersion ?? t('agents.runtime.notInstalled')}
+            </span></dd>
+            <dt>{t(facts.developmentSource ? 'agents.runtime.developmentVersion' : 'agents.integration.proxyVersion')}</dt>
+            <dd><span className="mono" data-testid="integration-detail-proxy-version">
+              {facts.proxyVersion ?? t('agents.proxy.versions.none')}
+            </span></dd>
+            <dt>{t('agents.integration.latestProxyVersion')}</dt>
+            <dd><span className="mono" data-testid="integration-detail-latest-version">
+              {item.installation.latestVersion ?? '—'}
+            </span></dd>
+            <dt>{t('agents.proxy.versions.source')}</dt>
+            <dd>{facts.developmentSource ? t('agents.runtime.developmentSource') : item.installation.source ?? '—'}</dd>
+          </dl>
+          {installTerminal && (
+            <IntegrationInstallTerminal
+              terminal={installTerminal}
+              onHide={() => onInstallTerminalHide?.()}
+              onShow={() => onInstallTerminalShow?.()}
+            />
+          )}
+          <Disclosure title={t('agents.integration.history')} open={open.history} nested
+                      onToggle={() => toggle('history')} testId="integration-history">
+            {hasVersionHistory
+              ? <DocBody url={item.documentation.overview} generation={docGeneration} />
+              : <p className="s2-help">{t('agents.proxy.changelogPending')}</p>}
+          </Disclosure>
+          {(canRollback || canUninstall) && (
+            <div className="integration-secondary-actions" data-testid="proxy-actions">
+              {canRollback && (
+                <button type="button" className="btn xs ghost" disabled={busy}
+                        data-testid="proxy-action-rollback" onClick={() => onAction('rollback_proxy')}>
+                  {t('agents.catalog.action.rollback')}
                 </button>
               )}
-            </>
+              {canUninstall && (
+                <button type="button" className="btn xs danger-ghost" disabled={busy}
+                        data-testid="proxy-action-uninstall" onClick={onUninstall}>
+                  {t('agents.catalog.action.uninstall')}
+                </button>
+              )}
+            </div>
           )}
-        </div>
-      )}
+        </Disclosure>
+      </div>
     </>
   );
 }

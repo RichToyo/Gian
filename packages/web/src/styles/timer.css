@@ -1,7 +1,7 @@
 /* Timer / conversation-bound Schedules (Issue #51 / ADR-0053) — a quiet,
    compact management surface: fixed five-column list, the detail in the
    shared panel 2 (`.p2`), and the create-confirmation card. Loaded after
-   tasks-v3 so the timer rules win on shared shells (.view / .sidebar /
+   the V2 shell so the timer rules win on shared shells (.view / .sidebar /
    .main-head). */
 
 /* ── List filters ───────────────────────────────────────────────────────── */
@@ -155,7 +155,7 @@
 }
 
 .timer-status.is-active { background: var(--ok-soft); color: var(--ok); }
-.timer-status.is-paused { background: var(--warn-soft); color: var(--warn); }
+.timer-status.is-paused { background: var(--warn-soft); color: var(--warn-text); }
 .timer-status.is-archived { color: var(--text-3); }
 
 .timer-status-reason {
@@ -176,7 +176,7 @@
 .timer-status.run-starting,
 .timer-status.run-waiting_interaction { background: var(--accent-soft); color: var(--accent-text); }
 .timer-status.run-skipped_overlap,
-.timer-status.run-missed { background: var(--warn-soft); color: var(--warn); }
+.timer-status.run-missed { background: var(--warn-soft); color: var(--warn-text); }
 
 /* Row actions: icon buttons visible on hover/focus (same affordance as the
    session rail's .ri-act). */
@@ -392,7 +392,7 @@
 }
 
 .schedule-hint {
-  color: var(--warn);
+  color: var(--warn-text);
   font-size: var(--fz-11);
 }
 

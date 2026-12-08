@@ -432,16 +432,15 @@ export function createFixtureController(scenario: FixtureScenario = {}): Fixture
   }
 
   /** The fixture answers directory reads synchronously from HostData. */
-  function directoryOf(data: HostData, hostId: string | null, previous?: DirectoryUiState): DirectoryUiState {
+  function directoryOf(data: HostData, hostId: string | null): DirectoryUiState {
     const rows = data.directory;
-    const base = { ...emptyDirectoryState(hostId), view: previous?.view ?? 'tasks' as const };
+    const base = emptyDirectoryState(hostId);
     if (!rows) return base;
     const asOf = Date.now();
     return {
       ...base,
       supported: true,
       lists: {
-        tasks: { entries: rows.filter(entry => entry.task?.status === 'open'), status: 'complete', cursor: null },
         repos: {
           entries: rows.filter(entry => entry.status === 'running' || entry.waiting_for_user
             || (entry.last_activity_at !== null && entry.last_activity_at >= asOf - DIRECTORY_RECENT_MS)),
@@ -804,7 +803,7 @@ export function createFixtureController(scenario: FixtureScenario = {}): Fixture
         transcripts: transcriptsOf(data),
         drafts: {},
         translations: translationsOf(data),
-        directory: directoryOf(data, hostId, state.directory),
+        directory: directoryOf(data, hostId),
         bots: botsOf(data, hostId),
         queueNotice: null,
         fileViewer: null,
@@ -875,10 +874,6 @@ export function createFixtureController(scenario: FixtureScenario = {}): Fixture
       update({ catalogInvalidated: false });
     },
 
-    setDirectoryView(view) {
-      if (!state.directory) return;
-      update({ directory: { ...state.directory, view, query: '' } });
-    },
     setDirectoryQuery(query) {
       if (!state.directory) return;
       const needle = query.trim().toLowerCase();

@@ -20,7 +20,6 @@ const ALL_METHODS: GianToolMethod[] = [
   'session.assign_task', 'session.set_subtask_state', 'session.archive', 'session.send',
   'session.cancel_delivery', 'session.wait', 'session.stop',
   'queue.update', 'queue.remove', 'queue.clear', 'queue.send_now',
-  'worktree.create_and_bind',
   'interaction.list', 'interaction.respond',
 ];
 
@@ -182,7 +181,7 @@ function call(
       || method === 'session.update' || method === 'session.assign_task'
       || method === 'session.set_subtask_state' || method === 'session.archive'
       || method === 'session.send' || method === 'session.cancel_delivery'
-      || method === 'session.stop' || method === 'worktree.create_and_bind'
+      || method === 'session.stop'
       || method === 'interaction.respond'
       || method === 'queue.update' || method === 'queue.remove'
       || method === 'queue.clear' || method === 'queue.send_now'
@@ -328,31 +327,6 @@ test('external standard owns direct children while external admin controls all',
     assert.equal((await call(fixture, admin, 'task.create', { name: 'Admin task' })).ok, true);
     const adminList = await call(fixture, admin, 'interaction.list', {});
     assert.equal((adminList.data as { interactions: unknown[] }).interactions.length, 6);
-  } finally {
-    teardown(fixture);
-  }
-});
-
-test('worktree self-context allows the bound internal Session but denies external actors', async () => {
-  const fixture = setup();
-  try {
-    const internal = actor({ kind: 'internal_session', sessionId: 'session-admin', role: 'admin' });
-    const accepted = await call(fixture, internal, 'worktree.create_and_bind', {
-      branch: 'feat/self-context', base_ref: 'HEAD',
-    });
-    assert.equal(accepted.ok, true);
-    assert.equal(fixture.calls.at(-1)?.actor, internal);
-    assert.deepEqual(fixture.calls.at(-1)?.call.params, {
-      branch: 'feat/self-context', base_ref: 'HEAD',
-    });
-
-    const before = fixture.calls.length;
-    const external = actor({ kind: 'external_controller', clientId: 'external-admin', role: 'admin' });
-    const denied = await call(fixture, external, 'worktree.create_and_bind', {
-      branch: 'feat/external',
-    });
-    assert.equal(denied.error?.code, 'PERMISSION_DENIED');
-    assert.equal(fixture.calls.length, before);
   } finally {
     teardown(fixture);
   }

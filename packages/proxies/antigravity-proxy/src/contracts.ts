@@ -22,6 +22,8 @@ import type {
   SessionNotification,
 } from '@agentclientprotocol/sdk';
 
+import type { AgyLaunchProfile } from './core/agy-options.js';
+
 export type ConfigValue = string | number | boolean | null;
 export type ConfigValues = Record<string, ConfigValue>;
 export type JsonRecord = Record<string, unknown>;
@@ -87,6 +89,9 @@ export interface CreateServiceSession {
   forkFromNativeSessionId?: string;
   mcpServers?: McpServer[];
   config?: ConfigValues;
+  /** The agy process this session runs in (see `core/lanes.ts`). A service
+   *  with one agy process ignores it. */
+  launch?: AgyLaunchProfile;
 }
 
 /** The conversation agy replayed while loading a native session. */
@@ -132,11 +137,23 @@ export type ServiceEvent =
     outcome: InteractionOutcome;
     optionId?: string;
   }
-  | { kind: 'runtime.stopped'; event: RuntimeStopped };
+  | {
+    kind: 'runtime.stopped';
+    event: RuntimeStopped;
+    /** The Gian sessions of the agy process that stopped, when the service
+     *  runs more than one; absent means every session. */
+    sessionIds?: string[];
+  };
+
+/** True when the Proxy itself answers a permission request with allow once
+ *  and no card is shown. `sessionId` is the Gian session id. */
+export type AutoAllowPolicy = (sessionId: string, request: RequestPermissionRequest) => boolean;
 
 export interface AntigravityService {
   setEventSink(sink: (event: ServiceEvent) => void): void;
-  initialize(): Promise<InitializeResponse>;
+  setAutoAllow?(policy: AutoAllowPolicy | null): void;
+  /** Starts the agy process for `launch` (by default the plain one). */
+  initialize(launch?: AgyLaunchProfile): Promise<InitializeResponse>;
   createSession(params: CreateServiceSession): Promise<ServiceSession>;
   getSession(sessionId: string): ServiceSession;
   startTurn(params: StartServiceTurn): Promise<{ turnId: string }>;

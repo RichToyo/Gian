@@ -3,7 +3,7 @@ import {
   executionSyncResultSchema, generateCanonicalId, generateUuidV7, parseClosed,
   type AccountLoginStarted, type ExecutionSession, type CommandStatusResult,
   type RemoteInteraction, type RemoteMethod, type RemoteTranscriptItem,
-  type ExecutionHistoryEntry, type ExecutionItemDetail, type ExecutionSyncResult,
+  type ExecutionHistoryEntry, type ExecutionItemDetail, type ExecutionReasoning, type ExecutionSyncResult,
   remoteAgentCatalogSchema,
   remoteExecutionTargetSchema,
   remoteFileRefSchema,
@@ -842,7 +842,7 @@ export class RemoteControllerHub {
     for (let page = 0; page < 16; page += 1) {
       const rebuilding = this.rebuilding.has(localId);
       const previous = this.replicas.snapshot(localId);
-      let next: ExecutionSyncResult;
+      let next: ReturnType<RemoteExecutionReplicas['apply']>;
       try {
         const data = await client.request('execution.sync', { session_id: binding.target.remote_session_id,
           after: previous?.cursor ?? 0, ...(previous ? { stream_id: previous.stream_id } : {}) });
@@ -871,10 +871,22 @@ export class RemoteControllerHub {
           remote.context_tokens_used, remote.context_window_tokens, remote.context_usage_updated_at,
           remote.conversation_input_tokens, remote.conversation_output_tokens, remote.conversation_cached_input_tokens,
           remote.conversation_total_tokens, remote.conversation_usage_complete ? 1 : 0, remote.updated_at, remote.name, localId);
+      // Reasoning goes out where it is placed, so the live transcript splits
+      // the turn's work at the same points: stretches placed at or before
+      // what this Mac already showed first, the rest after the entry each
+      // follows. A rebuilt transcript reloads once below instead.
+      const shown = previous?.cursor ?? 0;
+      const reasoning = rebuilding ? [] : next.changedReasoning;
+      for (const entry of reasoning) {
+        if (entry.after <= shown) this.broadcaster.broadcast({ type: 'event', ...remoteReasoningEvent(localId, entry) });
+      }
       for (const event of next.events) {
         // A rebuilt transcript reloads once below instead of streaming old turns.
-        if (rebuilding || event.sequence <= (previous?.cursor ?? 0)) continue;
+        if (rebuilding || event.sequence <= shown) continue;
         this.broadcaster.broadcast({ type: 'event', ...this.historyEvent(localId, event) });
+        for (const entry of reasoning) {
+          if (entry.after === event.sequence) this.broadcaster.broadcast({ type: 'event', ...remoteReasoningEvent(localId, entry) });
+        }
         if (previous && 'item' in event && event.item.kind === 'turn-end' && event.item.outcome === 'worked'
           && this.translations?.shouldReadRemoteEvent(localId, event.sequence)) {
           this.onTurnCompleted?.(localId, event.item.turn);
@@ -1324,11 +1336,20 @@ export class RemoteControllerHub {
     const entries = this.replicas.items(localId);
     const pending = new Set((this.replicas.snapshot(localId)?.interactions ?? []).map(item => item.id));
     const resolved = new Set(entries.flatMap(entry => 'resolution' in entry ? [entry.resolution.interaction_id] : []));
-    return entries.flatMap(entry => {
+    // Each stretch of reasoning sits right after the entry it follows.
+    const reasoning = this.replicas.reasoning(localId);
+    let next = 0;
+    const reasoningBefore = (sequence: number) => {
+      const events: EventEnvelope[] = [];
+      while (next < reasoning.length && reasoning[next]!.after < sequence) events.push(remoteReasoningEvent(localId, reasoning[next++]!));
+      return events;
+    };
+    return [...entries.flatMap(entry => {
+      const before = reasoningBefore(entry.sequence);
       const event = this.historyEvent(localId, entry);
-      if (!('interaction' in entry) || pending.has(entry.interaction.id) || resolved.has(entry.interaction.id)) return [event];
-      return [event, remoteInteractionClosedEvent(localId, entry.interaction, entry.turn, event.ts)];
-    });
+      if (!('interaction' in entry) || pending.has(entry.interaction.id) || resolved.has(entry.interaction.id)) return [...before, event];
+      return [...before, event, remoteInteractionClosedEvent(localId, entry.interaction, entry.turn, event.ts)];
+    }), ...reasoningBefore(Number.POSITIVE_INFINITY)];
   }
 
   async resolveFile(localId: string, reference: string) {
@@ -1693,6 +1714,15 @@ export function remoteItemEvent(localId: string, item: RemoteTranscriptItem, det
     ...(detail.diff ? { diff: detail.diff } : {}) } });
   if (item.kind === 'tool') return activity({ type: 'activity.tool', data: { itemId: item.id, title: item.name, status: item.status,
     ...(detail?.input ? { input: detail.input } : {}), ...(detail?.output ? { output: remoteOutput(detail.output) } : {}) } });
+  // One sub-agent row that each update changes in place, as on the Host.
+  // Its task and result arrive as detail (wire.execution_activity_v1); a
+  // Host without it names the row by the agent's type.
+  if (item.kind === 'agent') return activity({ type: 'agent', data: {
+    description: detail?.description ?? item.agent_type ?? 'Agent', status: item.status,
+    ...(item.agent_type ? { agentType: item.agent_type } : {}), ...(item.model ? { model: item.model } : {}),
+    ...(item.background !== undefined ? { background: item.background } : {}), startedAt: item.started_at,
+    ...(item.completed_at !== undefined ? { completedAt: item.completed_at } : {}),
+    ...(detail?.output ? { output: remoteOutput(detail.output) } : {}) } });
   if (item.kind === 'classifier-denied') return activity({ type: 'activity.classifier-denied',
     data: { action: '', reason: '', consecutive: item.consecutive, total: item.total } });
   if (item.kind === 'circuit-breaker') return activity({ type: 'activity.circuit-breaker',
@@ -1705,9 +1735,18 @@ function remoteOutput(output: NonNullable<ExecutionItemDetail['output']>): strin
   return output.truncated ? `[earlier output truncated]\n${output.text}` : output.text;
 }
 
+/** One mirrored stretch of reasoning (wire.execution_activity_v1) as the
+ *  whole-text display event a local thinking line renders from; a later,
+ *  longer copy of the same stretch replaces it. */
+export function remoteReasoningEvent(localId: string, entry: ExecutionReasoning): EventEnvelope {
+  return { session_id: localId, turn: entry.turn, call_id: entry.id, ts: entry.ts, event: 'remote.reasoning', data: {},
+    display: { type: 'activity.reasoning', data: { itemId: entry.id, kind: entry.variant, delta: false,
+      text: entry.truncated ? `[earlier reasoning truncated]\n${entry.text}` : entry.text } } };
+}
+
 /** A readable row for an item that arrived without detail. */
 function remoteActivityNotice(item: Exclude<RemoteTranscriptItem,
-  { kind: 'user' | 'assistant' | 'turn-end' | 'error' | 'tool' | 'classifier-denied' | 'circuit-breaker' }>): NoticeData {
+  { kind: 'user' | 'assistant' | 'turn-end' | 'error' | 'tool' | 'agent' | 'classifier-denied' | 'circuit-breaker' }>): NoticeData {
   const plural = (count: number, one: string, many: string) => `${count} ${count === 1 ? one : many}`;
   switch (item.kind) {
     case 'command':
@@ -1723,9 +1762,6 @@ function remoteActivityNotice(item: Exclude<RemoteTranscriptItem,
     case 'web-search':
       return { severity: 'info', code: '', title: 'Searched the web',
         message: item.result_count !== undefined ? plural(item.result_count, 'result', 'results') : '' };
-    case 'agent':
-      return { severity: item.status === 'error' ? 'warning' : 'info', code: '', title: 'Agent',
-        message: [item.agent_type, item.status === 'running' ? 'Running' : item.status === 'done' ? 'Done' : 'Failed'].filter(Boolean).join(' · ') };
     case 'notice':
       return { severity: item.severity, code: '', title: 'Notice', message: item.code };
   }

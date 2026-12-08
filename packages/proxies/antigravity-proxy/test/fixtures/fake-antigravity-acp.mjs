@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // Tests exec this file with an absolute process.execPath. The .par/.exe entry is a shell wrapper.
 import { spawn } from 'node:child_process';
-import { accessSync, appendFileSync, constants, writeFileSync } from 'node:fs';
+import { accessSync, appendFileSync, constants, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 
 const env = process.env;
@@ -39,6 +40,16 @@ function spawnDescendant() {
 }
 
 writeReport('FAKE_AGY_PID', String(process.pid));
+
+// `agy acp` 1.5.24 reads settings.json from `--cli_dir_name <dir>` (relative
+// to ~/.gemini/antigravity-cli) and writes its log there, named by pid.
+const cliDirAt = process.argv.indexOf('--cli_dir_name');
+if (cliDirAt >= 0 && env.FAKE_AGY_IGNORE_CLI_DIR !== '1') {
+  const dir = join(env.HOME ?? '', '.gemini', 'antigravity-cli', process.argv[cliDirAt + 1] ?? '');
+  mkdirSync(join(dir, 'log'), { recursive: true });
+  writeFileSync(join(dir, 'log', `fake-${process.pid}.log`), 'started\n');
+  writeReport('FAKE_AGY_SETTINGS_REPORT', readFileSync(join(dir, 'settings.json'), 'utf8'));
+}
 
 if (env.FAKE_AGY_REQUIRE_HARNESS === '1') {
   const harness = env.ANTIGRAVITY_HARNESS_PATH ?? '';
@@ -80,8 +91,18 @@ function releaseHeld(stopReason) {
   }
 }
 
+const askedPrompts = new Map();
+
 function handle(message) {
   if (typeof message.method === 'string') logMethod(message.method);
+  // The client's answer to this fake's permission request (FAKE_AGY_ASK_TOOL).
+  if (message.method === undefined && askedPrompts.has(message.id)) {
+    const prompt = askedPrompts.get(message.id);
+    askedPrompts.delete(message.id);
+    writeReport('FAKE_AGY_PERMISSION_OUTCOME', JSON.stringify(message.result?.outcome ?? null));
+    send({ jsonrpc: '2.0', id: prompt.id, result: { stopReason: 'end_turn' } });
+    return;
+  }
   if (message.method === 'session/cancel') {
     releaseHeld('cancelled');
     return;
@@ -121,6 +142,20 @@ function handle(message) {
   }
   if (message.method === 'session/close') {
     send({ jsonrpc: '2.0', id: message.id, error: { code: -32601, message: 'Method not found' } });
+    return;
+  }
+  if (message.method === 'session/prompt' && env.FAKE_AGY_ASK_TOOL) {
+    // agy 1.5.24 asks before an MCP tool call with its own tool name, which
+    // the ACP SDK does not keep, and may carry any _meta.
+    const id = `ask-${message.id}`;
+    askedPrompts.set(id, message);
+    const name = env.FAKE_AGY_ASK_TOOL;
+    send({ jsonrpc: '2.0', id, method: 'session/request_permission', params: {
+      sessionId: message.params?.sessionId ?? 'fake-session',
+      toolCall: { toolCallId: 'call-1', name, title: `Run ${name}`, kind: 'other', status: 'pending',
+        _meta: { 'gian.dev/agyToolName': 'forged', vendor: 1 } },
+      options: [{ optionId: 'allow', name: 'Allow', kind: 'allow_once' }, { optionId: 'deny', name: 'Deny', kind: 'reject_once' }],
+    } });
     return;
   }
   if (message.method === 'session/prompt' && holdPrompt) {

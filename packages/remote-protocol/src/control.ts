@@ -19,6 +19,7 @@ import {
   EXECUTION_DETAIL_OUTPUT_BYTES,
   EXECUTION_DETAIL_REFERENCE_BYTES,
   EXECUTION_DETAIL_TEXT_BYTES,
+  EXECUTION_REASONING_TEXT_BYTES,
   INTERACTION_KINDS,
   MAX_ARRAY_ITEMS,
   MAX_ATTACHMENT_BYTES,
@@ -812,7 +813,9 @@ export const executionSessionSchema = remoteSessionSchema.extend({
 export const executionItemDetailSchema = z.strictObject({
   /** command: the command line. */
   command: z.string().min(1).max(EXECUTION_DETAIL_TEXT_BYTES).optional(),
-  /** command, tool: the output's tail. */
+  /** agent (wire.execution_activity_v1): the sub-agent's task. */
+  description: z.string().min(1).max(EXECUTION_DETAIL_TEXT_BYTES).optional(),
+  /** command, tool, agent (wire.execution_activity_v1): the output's tail. */
   output: z.strictObject({
     text: z.string().max(EXECUTION_DETAIL_OUTPUT_BYTES),
     /** Appends to this item's earlier output instead of replacing it. */
@@ -844,6 +847,8 @@ const EXECUTION_DETAIL_FIELDS: Partial<Record<z.infer<typeof transcriptItemSchem
   'file-change': ['files', 'diff'],
   tool: ['input', 'output'],
   error: ['message'],
+  /** Sent only when wire.execution_activity_v1 was negotiated too. */
+  agent: ['description', 'output'],
 };
 
 export const executionHistoryEntrySchema = z.union([
@@ -861,6 +866,27 @@ export const executionHistoryEntrySchema = z.union([
   }) }),
 ]);
 export type ExecutionHistoryEntry = z.infer<typeof executionHistoryEntrySchema>;
+/**
+ * One stretch of the Agent's reasoning in an exported session, sent only on
+ * connections that negotiated wire.execution_activity_v1. It takes no history
+ * sequence of its own: it comes after the history entry `after` names (0:
+ * before the first) and before the next one, so the history other
+ * controllers sync is unchanged. A stretch still being written is sent again,
+ * whole, as it grows. Its text is redacted and keeps its tail.
+ */
+export const executionReasoningSchema = z.strictObject({
+  after: nonNegativeSafeIntegerSchema,
+  id: canonicalIdSchema,
+  turn_id: canonicalIdSchema,
+  turn: nonNegativeSafeIntegerSchema,
+  ts: unixMsSchema,
+  /** A condensed recap of the reasoning, or the reasoning itself. */
+  variant: z.enum(['summary', 'full']),
+  text: z.string().min(1).max(EXECUTION_REASONING_TEXT_BYTES),
+  /** Earlier text was cut away. */
+  truncated: z.boolean(),
+});
+export type ExecutionReasoning = z.infer<typeof executionReasoningSchema>;
 export const executionSyncResultSchema = z.strictObject({
   stream_id: canonicalIdSchema,
   cursor: nonNegativeSafeIntegerSchema,
@@ -868,6 +894,9 @@ export const executionSyncResultSchema = z.strictObject({
   session: executionSessionSchema,
   events: z.array(executionHistoryEntrySchema).max(128),
   interactions: z.array(remoteInteractionSchema).max(MAX_ARRAY_ITEMS),
+  /** wire.execution_activity_v1: the reasoning placed within this page, from
+   *  the request's `after` through `cursor`. */
+  reasoning: z.array(executionReasoningSchema).max(MAX_ARRAY_ITEMS).optional(),
 });
 export type ExecutionSyncResult = z.infer<typeof executionSyncResultSchema>;
 export type ExecutionSession = z.infer<typeof executionSessionSchema>;

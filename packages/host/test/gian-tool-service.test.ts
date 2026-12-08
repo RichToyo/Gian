@@ -118,7 +118,9 @@ class FakeProxyClient implements ProxyClient {
       slashCommands: [],
     };
   }
+  readonly creates: CreateSessionParams[] = [];
   async createSession(params: CreateSessionParams) {
+    this.creates.push(params);
     return {
       session: {
         id: `proxy-${randomUUID()}`,
@@ -1616,6 +1618,9 @@ test('Bots: choosing a project moves the idle bot conversation there in a fresh 
     engine.sendUser(bot.id, 'Look at the repo', 'm-2');
     await tick(); await tick(); await tick();
     const after = h.sessions.getSession(main).native_session_id;
+    const rotation = h.proxy.client.creates.at(-1)!;
+    assert.equal(rotation.cwd, '/tmp/project');
+    assert.equal(rotation.nativeSessionId, undefined);
     assert.notEqual(after, before, 'a fresh native session');
     assert.equal(h.proxy.client.startTurnCalls.length, 2);
     const marker = h.db.prepare("SELECT data FROM events WHERE session_id=? AND call_id=?").get(main, 'gian:native-continued:' + after) as { data: string };
@@ -1789,6 +1794,7 @@ test('Bots: a large context or a new day starts a fresh native session seeded wi
       }
       engine.sendUser(bot.id, 'Second question', 'm-2');
       await until(() => h.proxy.client.startTurnCalls.length === 2);
+      assert.equal(h.proxy.client.creates.at(-1)?.nativeSessionId, undefined, reason);
       assert.notEqual(h.sessions.getSession(main).native_session_id, before, reason);
       assert.equal(h.proxy.client.startTurnCalls.length, 2);
       const text = sentText(h);

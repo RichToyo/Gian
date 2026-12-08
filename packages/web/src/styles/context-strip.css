@@ -393,7 +393,7 @@
 
 .context-agent-status--interrupted {
   background: var(--warn-soft);
-  color: var(--warn);
+  color: var(--warn-text);
 }
 
 .context-agent-status--interrupted > span {
@@ -425,7 +425,7 @@
 }
 
 .turn-diff-chip-stat .add { color: var(--ok); }
-.turn-diff-chip-stat .del { color: var(--warn); }
+.turn-diff-chip-stat .del { color: var(--warn-text); }
 
 .turn-diff-list {
   display: flex;
@@ -479,7 +479,7 @@
 }
 
 .turn-diff-stat .add { color: var(--ok); }
-.turn-diff-stat .del { color: var(--warn); }
+.turn-diff-stat .del { color: var(--warn-text); }
 
 @media (max-width: 640px) {
   .context-strip {

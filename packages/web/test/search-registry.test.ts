@@ -13,6 +13,7 @@ import {
   settingAnchorId,
   type SearchPaletteContext,
 } from '../src/search/registry.js';
+import { getKeymap } from '../src/shortcut-prefs.js';
 
 const FULL_CONTEXT: SearchPaletteContext = {
   hasActiveSession: true,
@@ -32,6 +33,13 @@ describe('search registry', () => {
       expect(known.has(entry.command)).toBe(true);
       expect(typeof EN[entry.titleKey]).toBe('string');
     }
+  });
+
+  it('offers no New task: the Tasks view is gone (owner 2026-12-07), and its old key runs nothing', () => {
+    expect(COMMANDS_SEARCH_REGISTRY.map(entry => entry.command)).not.toContain('task.new');
+    expect(KEYMAP_COMMANDS).not.toContain('task.new');
+    expect(getKeymap()).not.toHaveProperty(['task.new']);
+    expect(getKeymap()['session.new']).toBe('mod+n');
   });
 
   it('every settings entry resolves to a real section label', () => {

@@ -90,12 +90,14 @@ import { PaConnectors } from '../pa/connectors.js';
 import { PaBotConversations } from '../pa/bot-conversation.js';
 import { PaMemory } from '../pa/memory.js';
 import { PaActivity } from '../pa/activity.js';
+import { BotAgentTools } from '../pa/bot-agents.js';
 import { registerPaIngress } from './routes/pa-ingress.js';
 import { InboxService } from '../inbox/service.js';
 import { accountRepairInboxObserver } from '../inbox/account-repair-producer.js';
 import { catalogUpdateInboxObserver } from '../inbox/catalog-update-producer.js';
 import { pairingInboxObserver } from '../inbox/pairing-producer.js';
 import { scheduleConfirmationInboxObserver } from '../inbox/schedule-confirmation-producer.js';
+import { botsOn, isQuietConversation, clearQuietUnread, turnReachesOwner } from '../session/conversation-roles.js';
 import { publishFreshScheduleConfirmationAttention } from '../schedule/confirmation-attention.js';
 import { SessionInboxAdapter } from '../inbox/session-adapter.js';
 import { registerInboxRoutes } from './routes/inbox.js';
@@ -225,7 +227,10 @@ export function createApp(ctx: AppContext): AppHandle {
       name?: unknown;
     } | undefined;
     return row?.name;
-  });
+  }, event => turnReachesOwner(ctx.db, event.session_id, event.turn));
+  // Conversations the owner didn't start never stay unread (owner
+  // 2026-12-07); clears what earlier versions left behind.
+  clearQuietUnread(ctx.db);
   const watcher = new NativeJsonlWatcher(ctx.db, broadcaster, attention);
   const toolCredentials = new GianToolCredentialManager(ctx.db);
   // No raw internal token survives the Host process. A restart invalidates
@@ -501,7 +506,10 @@ export function createApp(ctx: AppContext): AppHandle {
   // here after both objects exist.
   approvals.setRespondFn((sid, aid, dec) => sessions.respondApproval(sid, aid, dec));
   approvals.setGetModeFn(sid => sessions.getApprovalModeForActiveTurn(sid));
-  sessions.setSessionInbox(new SessionInboxAdapter(ctx.db, inbox, undefined, (fresh) => {
+  const sessionInbox = new SessionInboxAdapter(ctx.db, inbox, undefined, (fresh) => {
+    if (ctx.db.prepare('SELECT 1 FROM pa_assignments WHERE session_id = ?').get(fresh.sessionId)) {
+      sessions.setUnread(fresh.sessionId, true);
+    }
     publishFreshSessionAttention({
       db: ctx.db,
       claim: (id, generation) => inbox.claimNotification(id, generation),
@@ -509,7 +517,8 @@ export function createApp(ctx: AppContext): AppHandle {
       gate: attentionGate,
       fresh,
     });
-  }));
+  }, true);
+  sessions.setSessionInbox(sessionInbox);
 
   // Pre-warm proxy capabilities so model controls are ready before the first
   // session opens. Async, non-blocking; failures are tolerated.
@@ -519,11 +528,25 @@ export function createApp(ctx: AppContext): AppHandle {
   // The integration catalog itself never spawns at boot; unready Agents skip.
   // `GIAN_SKIP_PROXY_WARMUP=1` lets tests `createApp` an in-memory Hono
   // harness without spawning a real cc-proxy / codex-proxy child.
+  //
+  // Which Agents can run bots (their Proxy gives them the Gian tools) is
+  // learnt from the same answers, and asked of other Agents when bots are
+  // listed. A changed answer refreshes the bots on that Agent.
+  const botAgentTools = new BotAgentTools({
+    agents: ctx.agentManager ?? null,
+    capabilities: (pluginId, agentId) => sessions.agentProtocolCapabilities(pluginId, agentId),
+    onChange: agentId => {
+      for (const bot of paStore.listBots()) {
+        if (bot.agentId === agentId) broadcaster.broadcast({ type: 'pa:changed', bot_id: bot.id });
+      }
+    },
+  });
   if (process.env['GIAN_SKIP_PROXY_WARMUP'] !== '1' && ctx.agentManager) {
     const agentManager = ctx.agentManager;
     const warm = async (agentId: string, proxy: 'claude' | 'codex') => {
       try {
-        if ((await agentManager.agentStatus(agentId)).ready) await sessions.agentCapabilities(proxy, agentId);
+        const status = await agentManager.agentStatus(agentId);
+        if (status.ready) botAgentTools.learn(status, status, (await sessions.agentCapabilities(proxy, agentId)).capabilities);
       } catch (err) {
         console.warn(`[proxy] agentCapabilities(${proxy}) warmup failed:`, err instanceof Error ? err.message : err);
       }
@@ -572,7 +595,7 @@ export function createApp(ctx: AppContext): AppHandle {
     catalog: async () => (await ctx.catalogService?.listLocal())?.items ?? [],
   });
   const paStore = new PaStore(ctx.db);
-  const assistantsEnabled = () => loadConfig(ctx.db).assistants_enabled !== false;
+  const assistantsEnabled = () => botsOn(ctx.db);
   const botMemory = new PaMemory(ctx.dataDir);
   const botConversations = new PaBotConversations(ctx.db, paStore, {
     dataDir: ctx.dataDir,
@@ -589,7 +612,18 @@ export function createApp(ctx: AppContext): AppHandle {
   });
   const pa = new PaEngine({ db: ctx.db, store: paStore, tools: toolService, sessions,
     broadcaster, clock: scheduleOrchestrator, enabled: assistantsEnabled, schedules: scheduleService,
-    conversations: botConversations, memory: botMemory, ...(ctx.agentManager ? {
+    onWorkerOwnershipChanged: botId => {
+      sessionInbox.restoreWorkerRequests(botId);
+      const workers = ctx.db.prepare('SELECT DISTINCT session_id FROM pa_assignments WHERE bot_id = ?')
+        .pluck().all(botId) as string[];
+      for (const id of workers) {
+        const quiet = isQuietConversation(ctx.db, id);
+        if (quiet) sessions.setUnread(id, false);
+        broadcaster.broadcast({ type: 'session:updated', session: { id, quiet_for_owner: quiet } });
+      }
+      inbox.refreshVisibility();
+    },
+    conversations: botConversations, memory: botMemory, agentTools: botAgentTools, ...(ctx.agentManager ? {
       router: new PaRouter({ agents: ctx.agentManager, sessions, quota: officialQuota }),
     } : {}) });
   ownerSendRouting.route = (sessionId, input) => !!pa.routeOwnerSend(sessionId, input);
@@ -641,7 +675,18 @@ export function createApp(ctx: AppContext): AppHandle {
   };
   registerSettingsRoutes(app, ctx.db, {
     onTranslationPreferencesChanged,
-    onAssistantsChanged: () => remote.notifyAssistantsChanged(),
+    onAssistantsChanged: () => {
+      inbox.refreshVisibility();
+      const workers = ctx.db.prepare(`
+        SELECT DISTINCT a.session_id FROM pa_assignments a JOIN sessions s ON s.id = a.session_id
+        JOIN pa_bots b ON b.id = a.bot_id AND b.deleted_at IS NULL
+        WHERE s.archived = 0 AND s.hidden = 0
+      `).all() as Array<{ session_id: string }>;
+      for (const { session_id } of workers) {
+        broadcaster.broadcast({ type: 'session:updated', session: { id: session_id, quiet_for_owner: isQuietConversation(ctx.db, session_id) } });
+      }
+      remote.notifyAssistantsChanged();
+    },
   });
   registerTranslationRoutes(app, ctx.db, translations, ctx.translationKeys, onTranslationPreferencesChanged);
   translations.subscribe(notification => {
@@ -677,6 +722,7 @@ export function createApp(ctx: AppContext): AppHandle {
   registerPaRoutes(app, { store: paStore, engine: pa, sessions, broadcaster, connectors: paConnectors,
     conversations: botConversations, memory: botMemory, enabled: assistantsEnabled,
     activity: paActivity,
+    agentTools: botAgentTools,
     listAgents: () => (ctx.agentManager?.listAgents() ?? []).filter(a => a.enabled !== false)
       .map(({ id, name }) => ({ id, name })),
     workspaceExists: (id: string) => !!ctx.db.prepare('SELECT 1 FROM workspaces WHERE id = ?').get(id),

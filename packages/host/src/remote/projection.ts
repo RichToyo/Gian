@@ -977,6 +977,33 @@ export class RemoteProjector {
   }
 }
 
+/**
+ * One fragment or whole text of the Agent's reasoning, with the remote ids a
+ * transcript item of its turn would get (wire.execution_activity_v1). Its
+ * stretch keeps one id across fragments; `delta` appends, otherwise the text
+ * replaces the stretch, as in the local transcript. The text is raw here:
+ * the journal redacts and caps a whole stretch when it is synced.
+ */
+export function remoteReasoningFragment(event: EventEnvelope): {
+  id: string; turn_id: string; turn: number; ts: number; variant: 'summary' | 'full'; text: string; delta: boolean;
+} | null {
+  if (event.display?.type !== 'activity.reasoning') return null;
+  const data = event.display.data as unknown as Record<string, unknown>;
+  if (typeof data.text !== 'string' || data.text.length === 0) return null;
+  const turn = Number.isSafeInteger(event.turn) && event.turn >= 0 ? event.turn : 0;
+  const variant = data.kind === 'summary' ? 'summary' : 'full';
+  const logical = typeof data.itemId === 'string' && data.itemId ? data.itemId : event.call_id;
+  return {
+    id: remoteStableUuid('transcript', `${event.session_id}:${turn}:${logical}:reasoning:${variant}`),
+    turn_id: remoteStableUuid('turn', `${event.session_id}:${turn}`),
+    turn,
+    ts: Number.isSafeInteger(event.ts) && event.ts >= 0 ? event.ts : Date.now(),
+    variant,
+    text: data.text,
+    delta: data.delta !== false,
+  };
+}
+
 export function assertNoLeak(value: unknown): void {
   const serialized = JSON.stringify(value);
   for (const key of LEAK_KEYS) {

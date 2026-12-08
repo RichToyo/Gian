@@ -8,7 +8,7 @@ import {
   type GianToolResult,
 } from '@gian/shared';
 import { callGianTool, localToolCallerId } from '@gian/tool-cli';
-import { GIAN_MCP_TOOL_DEFINITIONS } from './schemas.js';
+import { GIAN_MCP_TOOL_DEFINITIONS, gianMcpParamsSignature } from './schemas.js';
 
 export { GIAN_MCP_TOOL_DEFINITIONS } from './schemas.js';
 
@@ -95,9 +95,16 @@ export async function dispatchGianMcpTool(options: {
   callerId: string;
   allowedMethods?: readonly GianToolMethod[];
   call?: GianMcpRpcCall;
+  /** Append the method's accepted params to argument errors. The dispatcher
+   * sets it: its caller may never have seen the method-specific schema. */
+  explainParams?: boolean;
 }): Promise<GianMcpCallResult> {
   const requestId = options.hostRequestId?.() ?? randomUUID();
   if (!methodAllowed(options.method, options.allowedMethods)) return permissionResult(requestId);
+  const invalid = (message: string): GianMcpCallResult => {
+    const tool = options.explainParams ? gianMcpToolDefinition(options.method) : undefined;
+    return invalidResult(requestId, tool ? `${message}. Accepted params: ${gianMcpParamsSignature(tool)}` : message);
+  };
   if (!options.args || typeof options.args !== 'object' || Array.isArray(options.args)) {
     return invalidResult(requestId, 'tool arguments must be an object');
   }
@@ -106,14 +113,14 @@ export async function dispatchGianMcpTool(options: {
   delete input['idempotency_key'];
   if (isGianToolMutation(options.method)
     && (typeof idempotencyKey !== 'string' || idempotencyKey.trim().length === 0)) {
-    return invalidResult(requestId, `${options.method} requires idempotency_key`);
+    return invalid(`${options.method} requires idempotency_key`);
   }
 
   let params: Record<string, unknown>;
   try {
     params = validateGianToolParams(options.method, input) as Record<string, unknown>;
   } catch (error) {
-    return invalidResult(requestId, error instanceof Error ? error.message : String(error));
+    return invalid(error instanceof Error ? error.message : String(error));
   }
 
   const call = options.call ?? callGianTool as GianMcpRpcCall;
@@ -143,13 +150,23 @@ export async function dispatchGianMcpCall(options: {
   }
   const input = options.args as Record<string, unknown>;
   const unknown = Object.keys(input).filter(key => !['method', 'params', 'idempotency_key'].includes(key));
-  if (unknown.length > 0) return invalidResult(requestId, `gian_call has unknown field: ${unknown[0]}`);
+  if (unknown.length > 0) {
+    return invalidResult(
+      requestId,
+      `gian_call has unknown field: ${unknown[0]}. Pass method, params (the method's own fields) and, for writes, idempotency_key`,
+    );
+  }
   if (typeof input['method'] !== 'string' || !isGianMcpTool(input['method'])) {
-    return invalidResult(requestId, 'gian_call.method is invalid');
+    const methods = options.allowedMethods ?? GIAN_TOOL_METHODS;
+    return invalidResult(requestId, `gian_call.method is invalid. Use one of: ${methods.join(', ')}`);
   }
   if (!methodAllowed(input['method'], options.allowedMethods)) return permissionResult(requestId);
   if (!input['params'] || typeof input['params'] !== 'object' || Array.isArray(input['params'])) {
-    return invalidResult(requestId, 'gian_call.params must be an object');
+    const tool = gianMcpToolDefinition(input['method']);
+    return invalidResult(
+      requestId,
+      `gian_call.params must be an object${tool ? `. Accepted params: ${gianMcpParamsSignature(tool)}` : ''}`,
+    );
   }
   return dispatchGianMcpTool({
     method: input['method'],
@@ -165,6 +182,7 @@ export async function dispatchGianMcpCall(options: {
     callerId: options.callerId,
     ...(options.allowedMethods ? { allowedMethods: options.allowedMethods } : {}),
     ...(options.call ? { call: options.call } : {}),
+    explainParams: true,
   });
 }
 

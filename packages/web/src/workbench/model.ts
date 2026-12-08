@@ -21,10 +21,9 @@ export interface PanelRequestLike {
 export type TabRef =
   /** A conversation: an agent chat, a bot's chat, a Worker or a subtask. */
   | { kind: 'chat'; sessionId: string }
-  /** The new-chat page (optionally for a Task). One per Task. */
-  | { kind: 'new-chat'; taskId?: string | null }
-  /** A Task's own page (selected without one of its chats). */
-  | { kind: 'task'; taskId: string }
+  /** The new-chat page. (Its Task form and the Task page went with the
+   *  Tasks view, owner 2026-12-07; see `restoredRef`.) */
+  | { kind: 'new-chat' }
   | { kind: 'settings' }
   /** The Automations page, or one automation (`scheduleId`, titled `name`). */
   | { kind: 'automations'; scheduleId?: string | null; name?: string }
@@ -93,8 +92,7 @@ export const MAX_SPLIT = 0.8;
 export function tabKey(ref: TabRef): string {
   switch (ref.kind) {
     case 'chat': return `chat:${ref.sessionId}`;
-    case 'new-chat': return `new-chat:${ref.taskId ?? ''}`;
-    case 'task': return `task:${ref.taskId}`;
+    case 'new-chat': return 'new-chat:';
     case 'settings': return 'settings';
     case 'automations': return ref.scheduleId ? `automation:${ref.scheduleId}` : 'automations';
     case 'connectors': return ref.connectorId ? `connector:${ref.connectorId}` : 'connectors';
@@ -514,13 +512,29 @@ export function serializeWorkbench(state: WorkbenchState): PersistedWorkbench {
   };
 }
 
+/** A stored tab as it comes back, or null to drop it. The Tasks view is
+ *  gone (owner 2026-12-07): a Task's page (`task`) is dropped, and a Task's
+ *  new-chat page (`new-chat` with a `taskId`) comes back as a plain new
+ *  chat. */
+function restoredRef(value: unknown): TabRef | null {
+  if (!value || typeof value !== 'object') return null;
+  const ref = value as Record<string, unknown>;
+  if (ref.kind === 'new-chat') return { kind: 'new-chat' };
+  return validRef(ref) ? ref : null;
+}
+
+/** The key a stored tab id had before `restoredRef` (a Task's new-chat
+ *  page was `new-chat:<taskId>`), mapped to the restored tab's key. */
+function restoredKey(id: string): string {
+  return id.startsWith('new-chat:') ? 'new-chat:' : id;
+}
+
 function validRef(value: unknown): value is TabRef {
   if (!value || typeof value !== 'object') return false;
   const ref = value as Record<string, unknown>;
   switch (ref.kind) {
     case 'chat': return typeof ref.sessionId === 'string' && ref.sessionId.length > 0;
-    case 'new-chat': return ref.taskId === undefined || ref.taskId === null || typeof ref.taskId === 'string';
-    case 'task': return typeof ref.taskId === 'string';
+    case 'new-chat': return true;
     case 'settings': return true;
     case 'automations': return ref.scheduleId === undefined || ref.scheduleId === null || typeof ref.scheduleId === 'string';
     case 'connectors': return ref.connectorId === undefined || ref.connectorId === null || typeof ref.connectorId === 'string';
@@ -553,8 +567,9 @@ export function deserializeWorkbench(raw: unknown): WorkbenchState {
     if (panes.some(pane => pane.id === entry.id)) continue;
     const tabs: Tab[] = [];
     for (const persisted of Array.isArray(entry.tabs) ? entry.tabs : []) {
-      if (!persisted || !validRef(persisted.ref)) continue;
-      const tab = makeTab(persisted.ref, persisted.preview === true);
+      const ref = persisted ? restoredRef(persisted.ref) : null;
+      if (!ref) continue;
+      const tab = makeTab(ref, persisted.preview === true);
       if (seen.has(tab.id)) continue;
       seen.add(tab.id);
       tabs.push(tab);
@@ -566,8 +581,9 @@ export function deserializeWorkbench(raw: unknown): WorkbenchState {
       if (previewSeen) tabs[i] = { ...tabs[i]!, preview: false };
       previewSeen = true;
     }
-    const active = typeof entry.active === 'string' && tabs.some(tab => tab.id === entry.active)
-      ? entry.active
+    const stored = typeof entry.active === 'string' ? restoredKey(entry.active) : null;
+    const active = stored !== null && tabs.some(tab => tab.id === stored)
+      ? stored
       : tabs[0]?.id ?? null;
     panes.push({ id: entry.id, tabs, activeTabId: active, recent: active ? [active] : [] });
   }

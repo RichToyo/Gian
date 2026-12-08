@@ -10,7 +10,6 @@ import type { TranscriptItem } from '../src/types.js';
 
 vi.mock('../src/api.js', () => ({
   loadSessions: vi.fn(async () => []),
-  loadTasks: vi.fn(async () => []),
   loadWorkspaces: vi.fn(async () => []),
   loadInboxPage: vi.fn(async () => ({ items: [], next_cursor: null, pending_count: 0, inbox_revision: 0 })),
 }));
@@ -51,8 +50,8 @@ function setup() {
       setWsState: vi.fn(), setWsAttempt: vi.fn(), setAuthed: vi.fn(),
       setWorkspaces: vi.fn(), setSessions: vi.fn(), setSideChats: vi.fn(),
       sideChatsRef: { current: [] }, setItemsBySidechat: vi.fn(), setPendingBySidechat: vi.fn(),
-      setTasks: vi.fn(), setSystemConfig: vi.fn(), setRunner: vi.fn(),
-      setActiveSessionId: vi.fn(), setActiveTaskId: vi.fn(), setActiveSubtaskId: vi.fn(),
+      setSystemConfig: vi.fn(), setRunner: vi.fn(),
+      setActiveSessionId: vi.fn(), 
       setItemsBySession: setItems, setPendingBySession: vi.fn(), setQueueBySession: vi.fn(),
       setPlanStateBySession: vi.fn(), markSessionHistoryLive: vi.fn(), rebuildSessionHistory: vi.fn(),
       operationStore: createOperationStore(),

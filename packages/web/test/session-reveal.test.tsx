@@ -8,11 +8,10 @@
  */
 import { act, fireEvent, render } from '@testing-library/react';
 import type { ReactNode } from 'react';
-import type { Session, Task, Workspace } from '@gian/shared';
+import type { Session, Workspace } from '@gian/shared';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { LocaleProvider } from '../src/i18n/index.js';
 import { SessionsSidebar } from '../src/components/SessionsSidebar.js';
-import { TasksSidebar } from '../src/views/TasksView.js';
 import {
   __resetSessionRevealForTest,
   peekSessionReveal,
@@ -34,9 +33,6 @@ const COLLAPSE_KEYS = [
   'gian.messages.sections.collapsed',
   'gian.messages.filter',
   'gian.messages.view',
-  'gian.tasks.sections.collapsed',
-  'gian.tasks.collapsed',
-  'gian.tasks.completed-hidden',
 ];
 
 function session(id: string, overrides: Partial<Session> = {}): Session {
@@ -81,20 +77,6 @@ function workspace(id: string, overrides: Partial<Workspace> = {}): Workspace {
     pinned: 0,
     created_at: '2026-08-01T00:00:00.000Z',
     updated_at: '2026-08-01T00:00:00.000Z',
-    ...overrides,
-  };
-}
-
-function task(id: string, overrides: Partial<Task> = {}): Task {
-  return {
-    id,
-    name: `Task ${id}`,
-    description: null,
-    status: 'open',
-    created_at: '2026-08-01T00:00:00.000Z',
-    updated_at: '2026-08-01T00:00:00.000Z',
-    pinned_at: null,
-    sort_order: null,
     ...overrides,
   };
 }
@@ -150,14 +132,13 @@ function Wrapper({ children }: { children: ReactNode }) {
   );
 }
 
-function messagesList(sessions: Session[], tasks: Task[] = [], workspaces: Workspace[] = [workspace('ws-1')], activeSessionId: string | null = null) {
+function messagesList(sessions: Session[], workspaces: Workspace[] = [workspace('ws-1')], activeSessionId: string | null = null) {
   return (
     <Wrapper>
       <SessionsSidebar
         mode="sessions"
         workspaces={workspaces}
         sessions={sessions}
-        tasks={tasks}
         activeSessionId={activeSessionId}
         onPinSession={() => {}}
         onArchiveSession={() => {}}
@@ -167,12 +148,12 @@ function messagesList(sessions: Session[], tasks: Task[] = [], workspaces: Works
   );
 }
 
-function renderMessages(sessions: Session[], tasks: Task[] = [], workspaces?: Workspace[]) {
-  const view = render(messagesList(sessions, tasks, workspaces));
+function renderMessages(sessions: Session[], workspaces?: Workspace[]) {
+  const view = render(messagesList(sessions, workspaces));
   return {
     ...view,
-    update: (next: Session[], nextTasks: Task[] = tasks, activeSessionId: string | null = null) =>
-      view.rerender(messagesList(next, nextTasks, workspaces, activeSessionId)),
+    update: (next: Session[], activeSessionId: string | null = null) =>
+      view.rerender(messagesList(next, workspaces, activeSessionId)),
   };
 }
 
@@ -182,27 +163,6 @@ function allRows(prefix: string, count: number, overrides: Partial<Session> = {}
     updated_at: new Date(Date.UTC(2026, 7, 4) - index * 60_000).toISOString(),
     ...overrides,
   }));
-}
-
-function renderTasksRail(sessions: Session[], tasks: Task[]) {
-  return render(
-    <Wrapper>
-      <TasksSidebar
-        mode="tasks"
-        onSetMode={() => {}}
-        tasks={tasks}
-        sessions={sessions}
-        workspaces={[]}
-        activeSubtaskId={null}
-        activeSessionId={null}
-        onSelectSubtask={() => {}}
-        onSelectSession={() => {}}
-        onPinSession={() => {}}
-        onArchiveSession={() => {}}
-        onNewSession={() => {}}
-      />
-    </Wrapper>,
-  );
 }
 
 beforeEach(() => {
@@ -228,7 +188,7 @@ afterEach(() => {
   __resetSessionRevealForTest();
 });
 
-/** The bots API with one bot, Lead, whose Task is `bot-task`. */
+/** The bots API with one bot, Lead, whose Task (its Workers') is `bot-task`. */
 function installBot() {
   mockFetch(async input => {
     const url = String(input);
@@ -247,69 +207,34 @@ function installBot() {
   });
 }
 
-function viewTab(view: 'repos' | 'tasks'): HTMLElement {
-  return document.querySelector(`[data-testid="messages-view-${view}"]`) as HTMLElement;
-}
-
 describe('Messages reveal', () => {
-  it("unfolds a folded Task in the Tasks view and reveals its chat", () => {
+  it("reveals a Task's chat under its repo", () => {
+    // A Tasks view saved before 2026-12-07 changes nothing.
     localStorage.setItem('gian.messages.view', 'tasks');
     const rows = [session('sub-1', { task_id: 'task-1' }), session('free')];
-    renderMessages(rows, [task('task-1')]);
+    renderMessages(rows);
     expect(document.querySelector('[data-testid="session-row-sub-1"]')).toBeNull();
 
     act(() => {
-      requestSessionReveal({ sessionId: 'sub-1', surface: 'tasks', taskId: 'task-1' });
-    });
-
-    expect(document.querySelector('[data-testid="session-row-sub-1"]')).not.toBeNull();
-    expect(document.querySelector('[data-testid="task-row-task-1"]')).toHaveAttribute('aria-expanded', 'true');
-    expect(peekSessionReveal()).toBeNull();
-  });
-
-  it("reveals a Task's chat under its repo in the Repos view, never switching to Tasks", () => {
-    const rows = [session('sub-1', { task_id: 'task-1' }), session('free')];
-    renderMessages(rows, [task('task-1')]);
-    expect(document.querySelector('[data-testid="session-row-sub-1"]')).toBeNull();
-
-    act(() => {
-      requestSessionReveal({ sessionId: 'sub-1', surface: 'tasks', taskId: 'task-1' });
+      requestSessionReveal({ sessionId: 'sub-1' });
     });
 
     expect(document.querySelector('[data-testid="repo-row-ws-1"]')).toHaveAttribute('aria-expanded', 'true');
     expect(document.querySelector('[data-testid="session-row-sub-1"]')).not.toBeNull();
-    expect(viewTab('repos')).toHaveAttribute('aria-selected', 'true');
+    expect(document.querySelector('[data-testid="messages-views"]')).toBeNull();
     expect(peekSessionReveal()).toBeNull();
   });
 
-  it("leaves a finished Task's chat alone in the Repos view: the view is the owner's choice", () => {
-    renderMessages([session('sub-1', { task_id: 'task-1' }), session('free')], [task('task-1', { status: 'done' })]);
+  it("reveals a finished subtask's chat under its repo too", () => {
+    renderMessages([session('sub-1', { task_id: 'task-1', completed_at: '2026-08-10T00:00:00.000Z' }), session('free')]);
 
     act(() => {
-      requestSessionReveal({ sessionId: 'sub-1', surface: 'tasks', taskId: 'task-1' });
+      requestSessionReveal({ sessionId: 'sub-1' });
     });
 
     expect(peekSessionReveal()).toBeNull();
-    expect(document.querySelector('[data-testid="session-row-sub-1"]')).toBeNull();
-    expect(viewTab('repos')).toHaveAttribute('aria-selected', 'true');
-  });
-
-  it("opens Done and the finished Task to reveal its chat in the Tasks view", () => {
-    localStorage.setItem('gian.messages.view', 'tasks');
-    localStorage.setItem('gian.messages.sections.collapsed', JSON.stringify(['notask']));
-    renderMessages([session('sub-1', { task_id: 'task-1' }), session('free')], [task('task-1', { status: 'done' })]);
-    expect(document.querySelector('[data-testid="messages-section-done"]')).toHaveAttribute('aria-expanded', 'false');
-
-    act(() => {
-      requestSessionReveal({ sessionId: 'sub-1', surface: 'tasks', taskId: 'task-1' });
-    });
-
-    expect(document.querySelector('[data-testid="messages-section-done"]')).toHaveAttribute('aria-expanded', 'true');
-    expect(document.querySelector('[data-testid="task-row-task-1"]')).toHaveAttribute('aria-expanded', 'true');
+    expect(document.querySelector('[data-testid="repo-row-ws-1"]')).toHaveAttribute('aria-expanded', 'true');
     expect(document.querySelector('[data-testid="session-row-sub-1"]')).not.toBeNull();
-    // The other folded group stays folded.
-    expect(document.querySelector('[data-testid="messages-section-notask"]')).toHaveAttribute('aria-expanded', 'false');
-    expect(peekSessionReveal()).toBeNull();
   });
 
   it("unfolds the repo of a bot's Worker and raises its cap to reveal one", async () => {
@@ -319,12 +244,12 @@ describe('Messages reveal', () => {
       task_id: 'bot-task',
       updated_at: new Date(Date.UTC(2026, 7, 4) - index * 60_000).toISOString(),
     }));
-    renderMessages([session('bot-chat', { task_id: 'bot-task' }), ...workers], [task('bot-task')]);
+    renderMessages([session('bot-chat', { task_id: 'bot-task' }), ...workers]);
     await vi.waitFor(() => expect(document.querySelector('[data-testid="bot-row-bot-1"]')).not.toBeNull());
     expect(document.querySelector('[data-testid="session-row-worker-1"]')).toBeNull();
 
     act(() => {
-      requestSessionReveal({ sessionId: 'worker-7', surface: 'sessions', taskId: null });
+      requestSessionReveal({ sessionId: 'worker-7' });
     });
 
     expect(document.querySelector('[data-testid="session-row-worker-7"]')).not.toBeNull();
@@ -332,15 +257,56 @@ describe('Messages reveal', () => {
     expect(peekSessionReveal()).toBeNull();
   });
 
+  it("reveals a Worker under its unfolded bot, raising the bot's cap, and unfolds nothing else", async () => {
+    installBot();
+    localStorage.setItem('gian.messages.open', JSON.stringify(['bot:bot-1']));
+    // Seven Workers: the oldest is beyond the five a bot shows at first.
+    const workers = Array.from({ length: 7 }, (_, index) => session(`worker-${index + 1}`, {
+      task_id: 'bot-task',
+      updated_at: new Date(Date.UTC(2026, 7, 4) - index * 60_000).toISOString(),
+    }));
+    renderMessages([session('bot-chat', { task_id: 'bot-task' }), ...workers]);
+    await vi.waitFor(() => expect(document.querySelector('[data-testid="bot-workers-toggle-bot-1"]')).not.toBeNull());
+    const bot = document.querySelector('[data-testid="bot-row-bot-1"]')!;
+    expect(bot.querySelector('[data-testid="session-row-worker-5"]')).not.toBeNull();
+    expect(bot.querySelector('[data-testid="session-row-worker-7"]')).toBeNull();
+
+    act(() => {
+      requestSessionReveal({ sessionId: 'worker-7' });
+    });
+
+    await vi.waitFor(() => expect(bot.querySelector('[data-testid="session-row-worker-7"]')).not.toBeNull());
+    expect(document.querySelector('[data-testid="repo-row-ws-1"]')).toHaveAttribute('aria-expanded', 'false');
+    expect(document.querySelectorAll('[data-testid="session-row-worker-7"]')).toHaveLength(1);
+    expect(peekSessionReveal()).toBeNull();
+  });
+
+  it("reveals a Worker under its repo while Bots is folded, even under an unfolded bot", async () => {
+    installBot();
+    localStorage.setItem('gian.messages.open', JSON.stringify(['bot:bot-1']));
+    localStorage.setItem('gian.messages.sections.collapsed', JSON.stringify(['bots']));
+    renderMessages([session('bot-chat', { task_id: 'bot-task' }), session('worker-1', { task_id: 'bot-task' })]);
+    await vi.waitFor(() => expect(document.querySelector('[data-testid="messages-section-bots"]')).not.toBeNull());
+
+    act(() => {
+      requestSessionReveal({ sessionId: 'worker-1' });
+    });
+
+    expect(document.querySelector('[data-testid="repo-row-ws-1"]')).toHaveAttribute('aria-expanded', 'true');
+    expect(document.querySelector('[data-testid="messages-section-bots"]')).toHaveAttribute('aria-expanded', 'false');
+    expect(document.querySelectorAll('[data-testid="session-row-worker-1"]')).toHaveLength(1);
+    expect(peekSessionReveal()).toBeNull();
+  });
+
   it("opens a folded Bots section to reveal a bot's own conversation", async () => {
     installBot();
     localStorage.setItem('gian.messages.sections.collapsed', JSON.stringify(['bots']));
-    renderMessages([session('bot-chat', { task_id: 'bot-task' }), session('free')], [task('bot-task')]);
+    renderMessages([session('bot-chat', { task_id: 'bot-task' }), session('free')]);
     await vi.waitFor(() => expect(document.querySelector('[data-testid="messages-section-bots"]')).not.toBeNull());
     expect(document.querySelector('[data-testid="session-row-bot-chat"]')).toBeNull();
 
     act(() => {
-      requestSessionReveal({ sessionId: 'bot-chat', surface: 'sessions', taskId: null });
+      requestSessionReveal({ sessionId: 'bot-chat' });
     });
 
     expect(document.querySelector('[data-testid="messages-section-bots"]')).toHaveAttribute('aria-expanded', 'true');
@@ -357,7 +323,7 @@ describe('Messages reveal', () => {
     const scrollTop = captureScrollTop(scrollContainer());
 
     act(() => {
-      requestSessionReveal({ sessionId: 's-55', surface: 'sessions', taskId: null });
+      requestSessionReveal({ sessionId: 's-55' });
     });
 
     expect(document.querySelector('[data-testid="session-row-s-55"]')).not.toBeNull();
@@ -367,55 +333,18 @@ describe('Messages reveal', () => {
     expect(peekSessionReveal()).toBeNull();
   });
 
-  it("raises the Repos view's cap for a chat with no repo", () => {
-    // Chats with no repo are rows of their own in the Repos view.
+  it("raises All's cap for a chat with no repo", () => {
+    // Chats with no repo are rows of their own after the repos.
     const rows = allRows('s', 55, { workspace_id: null });
     renderMessages(rows);
     expect(document.querySelector('[data-testid="session-row-s-50"]')).not.toBeNull();
     expect(document.querySelector('[data-testid="session-row-s-55"]')).toBeNull();
 
     act(() => {
-      requestSessionReveal({ sessionId: 's-55', surface: 'sessions', taskId: null });
+      requestSessionReveal({ sessionId: 's-55' });
     });
 
     expect(document.querySelector('[data-testid="session-row-s-55"]')).not.toBeNull();
-    expect(peekSessionReveal()).toBeNull();
-  });
-
-  it("opens a collapsed No task group and raises its cap", () => {
-    localStorage.setItem('gian.messages.view', 'tasks');
-    localStorage.setItem('gian.messages.sections.collapsed', JSON.stringify(['notask']));
-    const rows = allRows('s', 12);
-    renderMessages(rows);
-    expect(document.querySelector('[data-testid="session-row-s-1"]')).toBeNull();
-
-    act(() => {
-      requestSessionReveal({ sessionId: 's-12', surface: 'sessions', taskId: null });
-    });
-
-    expect(document.querySelector('[data-testid="session-row-s-12"]')).not.toBeNull();
-    expect(document.querySelector('[data-testid="messages-section-notask"]')).toHaveAttribute('aria-expanded', 'true');
-    expect(peekSessionReveal()).toBeNull();
-  });
-
-  it("raises a Task's completed cap inside its fold and scrolls", () => {
-    localStorage.setItem('gian.messages.view', 'tasks');
-    const open = [session('sub-open', { task_id: 'task-1' })];
-    const completed = Array.from({ length: 7 }, (_, index) => session(`sub-c${index + 1}`, {
-      task_id: 'task-1',
-      completed_at: '2026-08-10T00:00:00.000Z',
-      created_at: `2026-08-0${index + 1}T00:00:00.000Z`,
-    }));
-    stubGeometry({ 'session-row-sub-c7': { top: 500, bottom: 530 } });
-    renderMessages([...open, ...completed], [task('task-1')]);
-    const scrollTop = captureScrollTop(scrollContainer());
-
-    act(() => {
-      requestSessionReveal({ sessionId: 'sub-c7', surface: 'tasks', taskId: 'task-1' });
-    });
-
-    expect(document.querySelector('[data-testid="session-row-sub-c7"]')).not.toBeNull();
-    expect(scrollTop()).toBe(438);
     expect(peekSessionReveal()).toBeNull();
   });
 
@@ -426,7 +355,7 @@ describe('Messages reveal', () => {
     const scrollTop = captureScrollTop(scrollContainer());
 
     act(() => {
-      requestSessionReveal({ sessionId: 's-2', surface: 'sessions', taskId: null });
+      requestSessionReveal({ sessionId: 's-2' });
     });
 
     expect(scrollTop()).toBe(0);
@@ -434,44 +363,44 @@ describe('Messages reveal', () => {
   });
 
   it('a WS refresh never unfolds or scrolls; a fold the owner closes on the open chat stays closed', () => {
-    localStorage.setItem('gian.messages.view', 'tasks');
     const rows = [session('sub-1', { task_id: 'task-1' })];
-    const view = renderMessages(rows, [task('task-1')]);
-    view.update(rows.map(row => ({ ...row })), [task('task-1')]);
+    const view = renderMessages(rows);
+    view.update(rows.map(row => ({ ...row })));
     expect(document.querySelector('[data-testid="session-row-sub-1"]')).toBeNull();
-    // Selected, its Task unfolds; folded again by the owner, a refresh of
+    // Selected, its repo unfolds; folded again by the owner, a refresh of
     // the same selection leaves it folded.
-    view.update(rows, [task('task-1')], 'sub-1');
+    view.update(rows, 'sub-1');
     expect(document.querySelector('[data-testid="session-row-sub-1"]')).not.toBeNull();
-    fireEvent.click(document.querySelector('[data-testid="task-row-task-1"]')!);
+    fireEvent.click(document.querySelector('[data-testid="repo-row-ws-1"]')!);
     expect(document.querySelector('[data-testid="session-row-sub-1"]')).toBeNull();
-    view.update(rows.map(row => ({ ...row, updated_at: '2026-08-05T00:00:00.000Z' })), [task('task-1')], 'sub-1');
+    view.update(rows.map(row => ({ ...row, updated_at: '2026-08-05T00:00:00.000Z' })), 'sub-1');
     expect(document.querySelector('[data-testid="session-row-sub-1"]')).toBeNull();
   });
 
   it('a superseded intent never reveals the older target', () => {
     // A targets a chat not loaded yet; B lands before A's data arrives. Only
-    // B may reveal — when A's chat later appears, its Task stays folded.
-    localStorage.setItem('gian.messages.view', 'tasks');
-    const rows = [...allRows('s', 3), session('late-1', { task_id: 'task-1' })];
-    const view = renderMessages(rows.filter(row => row.id !== 'late-1'), [task('task-1')]);
+    // B may reveal — when A's chat later appears, its repo stays folded.
+    const repos = [workspace('ws-1'), workspace('ws-2')];
+    const rows = [...allRows('s', 3), session('late-1', { task_id: 'task-1', workspace_id: 'ws-2' })];
+    const view = renderMessages(rows.filter(row => row.id !== 'late-1'), repos);
     act(() => {
-      requestSessionReveal({ sessionId: 'late-1', surface: 'tasks', taskId: 'task-1' });
+      requestSessionReveal({ sessionId: 'late-1' });
     });
     act(() => {
-      requestSessionReveal({ sessionId: 's-1', surface: 'sessions', taskId: null });
+      requestSessionReveal({ sessionId: 's-1' });
     });
     expect(peekSessionReveal()).toBeNull(); // B consumed
 
-    view.update(rows, [task('task-1')], 's-1');
+    view.update(rows, 's-1');
+    expect(document.querySelector('[data-testid="repo-row-ws-2"]')).toHaveAttribute('aria-expanded', 'false');
     expect(document.querySelector('[data-testid="session-row-late-1"]')).toBeNull();
   });
 
   it('a retired intent (navigation moved on) never reveals later arrivals', () => {
     const rows = [session('sub-2', { task_id: 'task-1' })];
-    const view = renderMessages([], [task('task-1')]);
+    const view = renderMessages([]);
     act(() => {
-      requestSessionReveal({ sessionId: 'sub-2', surface: 'tasks', taskId: 'task-1' });
+      requestSessionReveal({ sessionId: 'sub-2' });
     });
     act(() => {
       retireSessionReveal();
@@ -485,7 +414,7 @@ describe('Messages reveal', () => {
     const rows = [session('arch-1', { archived: 1 })];
     renderMessages(rows);
     act(() => {
-      requestSessionReveal({ sessionId: 'arch-1', surface: 'sessions', taskId: null });
+      requestSessionReveal({ sessionId: 'arch-1' });
     });
     expect(peekSessionReveal()).toBeNull();
     expect(document.querySelector('[data-testid="session-row-arch-1"]')).toBeNull();
@@ -495,7 +424,7 @@ describe('Messages reveal', () => {
     localStorage.setItem('gian.messages.filter', 'needs');
     renderMessages([session('quiet'), session('ask', { status: 'pending' })]);
     act(() => {
-      requestSessionReveal({ sessionId: 'quiet', surface: 'sessions', taskId: null });
+      requestSessionReveal({ sessionId: 'quiet' });
     });
     expect(peekSessionReveal()).toBeNull();
     expect(document.querySelector('[data-testid="session-row-quiet"]')).toBeNull();
@@ -514,171 +443,31 @@ describe('Messages: the open chat is never hidden', () => {
       session('sub-1', { task_id: 'task-1' }),
     ];
     stubGeometry({ 'session-row-new': { top: 500, bottom: 530 } });
-    const view = render(messagesList(rows, [task('task-1')], repos));
+    const view = render(messagesList(rows, repos));
     const scrollTop = captureScrollTop(scrollContainer());
     expect(document.querySelector('[data-testid="repo-row-ws-1"]')).toHaveAttribute('aria-expanded', 'false');
 
     // A new chat is created and opened: no reveal intent, just the selection.
     const created = session('new', { type: 'coding', updated_at: '2026-08-05T00:00:00.000Z' });
-    view.rerender(messagesList([created, ...rows], [task('task-1')], repos, 'new'));
+    view.rerender(messagesList([created, ...rows], repos, 'new'));
 
     expect(document.querySelector('[data-testid="session-row-new"]')).not.toBeNull();
     expect(document.querySelector('[data-testid="repo-row-ws-1"]')).toHaveAttribute('aria-expanded', 'true');
     expect(scrollTop()).toBe(438);
-    // Nothing else moved: pa-repo stays open, the view stays Repos.
+    // Nothing else moved: the other repo stays open.
     expect(document.querySelector('[data-testid="repo-row-ws-2"]')).toHaveAttribute('aria-expanded', 'true');
-    expect(viewTab('repos')).toHaveAttribute('aria-selected', 'true');
     expect(JSON.parse(localStorage.getItem('gian.messages.open') ?? '[]').sort()).toEqual(['repo:ws-1', 'repo:ws-2']);
-  });
-
-  it("opens the chat's collapsed group when it is selected from elsewhere, leaving the others", () => {
-    localStorage.setItem('gian.messages.view', 'tasks');
-    localStorage.setItem('gian.messages.sections.collapsed', JSON.stringify(['notask']));
-    const rows = [session('free'), session('sub-1', { task_id: 'task-1' }), session('sub-2', { task_id: 'task-2' })];
-    const view = renderMessages(rows, [task('task-1', { status: 'done' }), task('task-2')]);
-    expect(document.querySelector('[data-testid="task-row-task-1"]')).toBeNull();
-
-    view.update(rows, [task('task-1', { status: 'done' }), task('task-2')], 'sub-1');
-
-    expect(document.querySelector('[data-testid="session-row-sub-1"]')).not.toBeNull();
-    expect(document.querySelector('[data-testid="messages-section-done"]')).toHaveAttribute('aria-expanded', 'true');
-    // The other folds stay as they were.
-    expect(document.querySelector('[data-testid="messages-section-notask"]')).toHaveAttribute('aria-expanded', 'false');
-    expect(document.querySelector('[data-testid="task-row-task-2"]')).toHaveAttribute('aria-expanded', 'false');
-  });
-
-  it('shows the open chat in the view the owner switches to', () => {
-    const rows = [session('free'), session('sub-1', { task_id: 'task-1' })];
-    const view = renderMessages(rows, [task('task-1')]);
-    view.update(rows, [task('task-1')], 'sub-1');
-    expect(document.querySelector('[data-testid="repo-row-ws-1"]')).toHaveAttribute('aria-expanded', 'true');
-    expect(document.querySelector('[data-testid="task-row-task-1"]')).toBeNull();
-
-    fireEvent.click(viewTab('tasks'));
-
-    expect(document.querySelector('[data-testid="task-row-task-1"]')).toHaveAttribute('aria-expanded', 'true');
-    expect(document.querySelector('[data-testid="session-row-sub-1"]')).not.toBeNull();
-  });
-
-  it('never switches the view for an open chat the view does not list', () => {
-    const rows = [session('free'), session('sub-1', { task_id: 'task-1' })];
-    const view = renderMessages(rows, [task('task-1', { status: 'done' })]);
-
-    view.update(rows, [task('task-1', { status: 'done' })], 'sub-1');
-
-    expect(viewTab('repos')).toHaveAttribute('aria-selected', 'true');
-    expect(document.querySelector('[data-testid="session-row-sub-1"]')).toBeNull();
   });
 
   it('shows the open chat when the owner comes back to All from another filter', () => {
     localStorage.setItem('gian.messages.filter', 'unread');
     const rows = [session('read'), session('fresh', { unread: 1 })];
-    const view = render(messagesList(rows, [], [workspace('ws-1')], 'fresh'));
+    const view = render(messagesList(rows, [workspace('ws-1')], 'fresh'));
     expect(document.querySelector('[data-testid="session-row-fresh"]')).not.toBeNull();
     // Read now; the owner picks All, where its repo was folded.
-    view.rerender(messagesList(rows.map(row => ({ ...row, unread: 0 as const })), [], [workspace('ws-1')], 'fresh'));
+    view.rerender(messagesList(rows.map(row => ({ ...row, unread: 0 as const })), [workspace('ws-1')], 'fresh'));
     fireEvent.click(document.querySelector('[data-testid="messages-filter-all"]')!);
     expect(document.querySelector('[data-testid="repo-row-ws-1"]')).toHaveAttribute('aria-expanded', 'true');
     expect(document.querySelector('[data-testid="session-row-fresh"]')).not.toBeNull();
-  });
-
-  it("unfolds the bot's Task for a Worker opened from a link in the Tasks view", async () => {
-    installBot();
-    localStorage.setItem('gian.messages.view', 'tasks');
-    const workers = Array.from({ length: 7 }, (_, index) => session(`worker-${index + 1}`, {
-      task_id: 'bot-task',
-      updated_at: new Date(Date.UTC(2026, 7, 4) - index * 60_000).toISOString(),
-    }));
-    const rows = [session('bot-chat', { task_id: 'bot-task' }), ...workers];
-    const view = renderMessages(rows, [task('bot-task', { name: 'Lead' })]);
-    await vi.waitFor(() => expect(document.querySelector('[data-testid="bot-row-bot-1"]')).not.toBeNull());
-    expect(document.querySelector('[data-testid="task-row-bot-task"]')).toHaveAttribute('aria-expanded', 'false');
-
-    view.update(rows, [task('bot-task', { name: 'Lead' })], 'worker-7');
-
-    await vi.waitFor(() => expect(document.querySelector('[data-testid="session-row-worker-7"]')).not.toBeNull());
-    expect(document.querySelector('[data-testid="task-row-bot-task"]')).toHaveAttribute('aria-expanded', 'true');
-  });
-});
-
-describe('Tasks rail reveal', () => {
-  it('expands the doing section and the owning task group, then reveals the subtask', () => {
-    localStorage.setItem('gian.tasks.sections.collapsed', JSON.stringify(['doing']));
-    localStorage.setItem('gian.tasks.collapsed', JSON.stringify(['task-1']));
-    const rows = [session('sub-1', { task_id: 'task-1', workspace_id: null })];
-    renderTasksRail(rows, [task('task-1')]);
-    expect(document.querySelector('[data-testid="session-row-sub-1"]')).toBeNull();
-
-    act(() => {
-      requestSessionReveal({ sessionId: 'sub-1', surface: 'tasks', taskId: 'task-1' });
-    });
-
-    expect(document.querySelector('[data-testid="session-row-sub-1"]')).not.toBeNull();
-    expect(peekSessionReveal()).toBeNull();
-  });
-
-  it('raises the completed show-more cap of an already-expanded group and scrolls', () => {
-    // Same child-effect gap as the Repos cap case, on the completed tail.
-    const open = [session('sub-open', { task_id: 'task-1', workspace_id: null })];
-    const completed = Array.from({ length: 7 }, (_, index) => session(`sub-c${index + 1}`, {
-      task_id: 'task-1',
-      workspace_id: null,
-      completed_at: '2026-08-10T00:00:00.000Z',
-      created_at: `2026-08-0${index + 1}T00:00:00.000Z`,
-    }));
-    stubGeometry({ 'session-row-sub-c7': { top: 500, bottom: 530 } });
-    renderTasksRail([...open, ...completed], [task('task-1')]);
-    expect(document.querySelector('[data-testid="session-row-sub-c7"]')).toBeNull();
-    const scrollTop = captureScrollTop(scrollContainer());
-
-    act(() => {
-      requestSessionReveal({ sessionId: 'sub-c7', surface: 'tasks', taskId: 'task-1' });
-    });
-
-    expect(document.querySelector('[data-testid="session-row-sub-c7"]')).not.toBeNull();
-    expect(scrollTop()).toBe(438);
-    expect(peekSessionReveal()).toBeNull();
-  });
-
-  it('unhides a completed target when the task hides completed sessions', () => {
-    localStorage.setItem('gian.tasks.completed-hidden', JSON.stringify(['task-1']));
-    const rows = [session('sub-done', {
-      task_id: 'task-1',
-      workspace_id: null,
-      completed_at: '2026-08-10T00:00:00.000Z',
-    })];
-    renderTasksRail(rows, [task('task-1')]);
-    expect(document.querySelector('[data-testid="session-row-sub-done"]')).toBeNull();
-
-    act(() => {
-      requestSessionReveal({ sessionId: 'sub-done', surface: 'tasks', taskId: 'task-1' });
-    });
-
-    expect(document.querySelector('[data-testid="session-row-sub-done"]')).not.toBeNull();
-    expect(peekSessionReveal()).toBeNull();
-  });
-
-  it('a standalone session expands the unassigned section', () => {
-    localStorage.setItem('gian.tasks.sections.collapsed', JSON.stringify(['unassigned']));
-    const rows = [session('free-1', { task_id: null, workspace_id: null })];
-    renderTasksRail(rows, []);
-    expect(document.querySelector('[data-testid="session-row-free-1"]')).toBeNull();
-
-    act(() => {
-      requestSessionReveal({ sessionId: 'free-1', surface: 'tasks', taskId: null });
-    });
-
-    expect(document.querySelector('[data-testid="session-row-free-1"]')).not.toBeNull();
-    expect(peekSessionReveal()).toBeNull();
-  });
-
-  it('a subtask of a done task drops the intent — done tasks render no rows', () => {
-    const rows = [session('sub-1', { task_id: 'task-1', workspace_id: null })];
-    renderTasksRail(rows, [task('task-1', { status: 'done' })]);
-    act(() => {
-      requestSessionReveal({ sessionId: 'sub-1', surface: 'tasks', taskId: 'task-1' });
-    });
-    expect(peekSessionReveal()).toBeNull();
-    expect(document.querySelector('[data-testid="session-row-sub-1"]')).toBeNull();
   });
 });

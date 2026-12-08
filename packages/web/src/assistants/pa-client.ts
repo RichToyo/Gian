@@ -1,6 +1,8 @@
 /** Read side of the Personal Assistants API (`/api/pa/*`), typed for the
  *  surfaces that show an assistant's work outside its own page. */
+import type { BotAgentSupport } from '@gian/shared';
 import { loadPaResource } from '../api.js';
+import type { BotAgent } from '../bots/bots-client.js';
 import { runCancelPaJob, runUpdateBotInstructions } from '../operations/bots.js';
 
 export type PaJobStatus = 'open' | 'working' | 'waiting' | 'needs_user' | 'done' | 'cancelled';
@@ -107,6 +109,8 @@ export interface PaBotSummary {
   id: string;
   name: string;
   agentId: string;
+  /** `no` when the bot's Agent can't run bots (older Hosts omit it). */
+  agentCanRunBots?: BotAgentSupport;
   /** The owner's pick for its tile. */
   icon?: string;
   color?: string;
@@ -116,14 +120,15 @@ export interface PaBotDetail extends PaBotSummary {
   instructions: string;
 }
 
-/** Assistants plus the Agents an assistant may run on. */
+/** Assistants plus the Agents an assistant may run on, each saying whether
+ *  it can run bots. */
 export async function loadPaDirectory(signal?: AbortSignal): Promise<{
   bots: PaBotDetail[];
-  agents: Array<{ id: string; name: string }>;
+  agents: BotAgent[];
   /** False while the Assistants preview is turned off on this Host. */
   enabled: boolean;
 }> {
-  const body = await getJson<{ bots?: PaBotDetail[]; agents?: Array<{ id: string; name: string }>; enabled?: boolean }>(
+  const body = await getJson<{ bots?: PaBotDetail[]; agents?: BotAgent[]; enabled?: boolean }>(
     '/api/pa/bots', signal);
   return {
     bots: Array.isArray(body.bots) ? body.bots : [],

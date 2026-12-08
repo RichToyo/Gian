@@ -10,7 +10,7 @@ function sidebar(): HTMLElement {
 }
 
 describe('bots (wire.bots_v1)', () => {
-  it('lists bots above the conversations; their own chats leave the Task list, their Workers stay', () => {
+  it('lists bots above the conversations; their own chats leave the list, their Workers stay', () => {
     renderApp({ scenario: FIXTURE_SCENARIOS['bots']!, viewport: 'wide' });
     const rail = within(sidebar());
     const bots = within(rail.getByTestId('rw-bots'));
@@ -25,9 +25,9 @@ describe('bots (wire.bots_v1)', () => {
     expect(release.querySelector('.rw-bot-avatar')).toHaveAttribute('data-icon', 'rocket');
     expect(within(rows[1]!).getByText('Running')).toBeInTheDocument();
     expect(within(rows[3]!).getByText('Paused')).toBeInTheDocument();
-    // The bot's Task still lists its Workers, never the bot's own chat.
-    const taskList = rail.getAllByText('Release bot').filter(node => node.closest('.rw-bots') === null);
-    expect(taskList.map(node => node.className)).toEqual(['rw-group-name']);
+    // Its Workers stay in the list under their repositories; the bot's own
+    // chat is in Bots only.
+    expect(rail.getAllByText('Release bot').filter(node => node.closest('.rw-bots') === null)).toEqual([]);
     expect(rail.getByText('Fix flaky relay test')).toBeInTheDocument();
     expect(rail.getByText('Run release checks')).toBeInTheDocument();
   });

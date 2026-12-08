@@ -6,14 +6,12 @@ import { gitAbortEntityKey, gitFetchEntityKey, gitIndexEntityKey } from '../src/
 import { gitHistoryFetchEntityKey } from '../src/operations/git-history.js';
 import { sidechatEntityKey } from '../src/operations/sidechat.js';
 import { scheduleConfirmationEntityKey, scheduleEntityKey } from '../src/operations/schedule.js';
-import { taskEntityKey } from '../src/operations/task.js';
 import { termEntityKey } from '../src/operations/terminal.js';
 import { workspaceEntityKey } from '../src/operations/workspace.js';
 
 describe('operation entity keys', () => {
   it('uses stable colon-separated prefixes', () => {
     expect(agentEntityKey('claude')).toBe('agent:claude');
-    expect(taskEntityKey('t-1')).toBe('task:t-1');
     expect(workspaceEntityKey('ws-1')).toBe('workspace:ws-1');
     expect(sidechatEntityKey('sc-1')).toBe('sidechat:sc-1');
     expect(termEntityKey('term-9')).toBe('term:term-9');

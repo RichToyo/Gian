@@ -44,6 +44,7 @@ import {
 } from './token-usage.js';
 import { kimiContentText } from './input-items.js';
 import { AttentionDispatcher } from './attention.js';
+import { turnReachesOwner } from './conversation-roles.js';
 import { withLaterCleared } from './later.js';
 import { recordLocalUsage, warnUsageFailure } from '../usage/ingestion.js';
 import { usageRecorderFor, usageSourceKey } from '../usage/recorder.js';
@@ -1806,6 +1807,13 @@ export class SessionEventCoordinator {
     const sessionStatus = terminalStatus === 'error' ? 'error' : 'done';
     if (terminalStatus === 'stopped') {
       // User-initiated interrupt: they're looking at it, so don't mark unread.
+      this.db
+        .prepare(`UPDATE sessions SET status = ?, updated_at = ? WHERE id = ?`)
+        .run(sessionStatus, now, sessionId);
+      this.broadcastSessionUpdated(sessionId, { status: sessionStatus, updated_at: now });
+    } else if (!turnReachesOwner(this.db, sessionId, active.number)) {
+      // A conversation the owner didn't start, or a bot turn that only
+      // processed background events: its state changes, nothing to read.
       this.db
         .prepare(`UPDATE sessions SET status = ?, updated_at = ? WHERE id = ?`)
         .run(sessionStatus, now, sessionId);

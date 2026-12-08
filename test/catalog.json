@@ -87,6 +87,7 @@
         "packages/host/test/gian-tool-credentials.test.ts",
         "packages/host/test/gian-tool-environment.test.ts",
         "packages/host/test/gian-tool-mcp-http.test.ts",
+        "packages/host/test/gian-tool-mcp-portable.test.ts",
         "packages/host/test/git-classify-failure.test.ts",
         "packages/host/test/health.test.ts",
         "packages/host/test/history-canonicalize.test.ts",
@@ -196,7 +197,6 @@
         "packages/host/test/gian-tool-schedule.test.ts",
         "packages/host/test/gian-tool-service.test.ts",
         "packages/host/test/pa-*.test.ts",
-        "packages/host/test/gian-tool-worktree.test.ts",
         "packages/host/test/github-release-fetch.test.ts",
         "packages/host/test/history-store.test.ts",
         "packages/host/test/menubar-usage.test.ts",
@@ -286,6 +286,7 @@
         "packages/host/test/inbox-service.test.ts",
         "packages/host/test/pairing-inbox.test.ts",
         "packages/host/test/catalog-update-inbox.test.ts",
+        "packages/host/test/catalog-release-days.test.ts",
         "packages/host/test/schedule-confirmation-inbox.test.ts",
         "packages/host/test/account-repair-inbox.test.ts",
         "packages/host/test/inbox-routes.test.ts",
@@ -296,6 +297,7 @@
         "packages/host/test/remote-interaction-scope.test.ts",
         "packages/host/test/remote-transcript-page.test.ts",
         "packages/host/test/remote-push.test.ts",
+        "packages/host/test/conversation-roles.test.ts",
         "packages/host/test/search-index.test.ts",
         "packages/host/test/search-repair.test.ts",
         "packages/host/test/search-assembly.test.ts"
@@ -825,13 +827,37 @@
       "runner": "kimi-proxy-node"
     },
     {
+      "id": "kimi-proxy-gian-tools-system",
+      "patterns": [
+        "packages/proxies/kimi-proxy/test/kimi-acp-lane.test.ts"
+      ],
+      "module": "kimi-proxy",
+      "scope": "system",
+      "purposes": [
+        "regression",
+        "contract",
+        "security"
+      ],
+      "sideEffects": [
+        "temporary-filesystem",
+        "child-process",
+        "fake-provider",
+        "loopback-port"
+      ],
+      "platforms": [
+        "any"
+      ],
+      "runner": "kimi-proxy-node"
+    },
+    {
       "id": "antigravity-proxy-unit",
       "patterns": [
         "packages/proxies/antigravity-proxy/test/official-quota.test.ts",
         "packages/proxies/antigravity-proxy/test/catalog.test.ts",
         "packages/proxies/antigravity-proxy/test/events.test.ts",
         "packages/proxies/antigravity-proxy/test/mcp.test.ts",
-        "packages/proxies/antigravity-proxy/test/input*.test.ts"
+        "packages/proxies/antigravity-proxy/test/input*.test.ts",
+        "packages/proxies/antigravity-proxy/test/agy-permissions.test.ts"
       ],
       "module": "antigravity-proxy",
       "scope": "unit",
@@ -845,7 +871,8 @@
       "patterns": [
         "packages/proxies/antigravity-proxy/test/service*.test.ts",
         "packages/proxies/antigravity-proxy/test/protocol.test.ts",
-        "packages/proxies/antigravity-proxy/test/runtime-*.test.ts"
+        "packages/proxies/antigravity-proxy/test/runtime-*.test.ts",
+        "packages/proxies/antigravity-proxy/test/agy-launch.test.ts"
       ],
       "module": "antigravity-proxy",
       "scope": "integration",
@@ -1142,7 +1169,8 @@
         "packages/proxies/dsh-proxy/test/customization.test.ts",
         "packages/proxies/dsh-proxy/test/capabilities.test.ts",
         "packages/proxies/dsh-proxy/test/sidechat.test.ts",
-        "packages/proxies/dsh-proxy/test/errors.test.ts"
+        "packages/proxies/dsh-proxy/test/errors.test.ts",
+        "packages/proxies/dsh-proxy/test/host-services.test.ts"
       ],
       "module": "dsh-proxy",
       "scope": "unit",
@@ -1193,7 +1221,8 @@
         "packages/proxies/zcode-proxy/test/runtime-discover.test.ts",
         "packages/proxies/zcode-proxy/test/transport.test.ts",
         "packages/proxies/zcode-proxy/test/validator.test.ts",
-        "packages/proxies/zcode-proxy/test/overhaul.test.ts"
+        "packages/proxies/zcode-proxy/test/overhaul.test.ts",
+        "packages/proxies/zcode-proxy/test/host-mcp.test.ts"
       ],
       "module": "zcode-proxy",
       "scope": "unit",

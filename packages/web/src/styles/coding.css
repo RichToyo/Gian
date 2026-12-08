@@ -735,7 +735,7 @@ button.proxy-pop-row:hover { background: var(--surface-2); }
 /* BYPASS — visually separated from PLAN/ASK/AUTO and always warn-tinted so
    users perceive it as a different category (skip approvals, dangerous). */
 .cmode-item.active[data-mode="bypass"] {
-  color: var(--warn);
+  color: var(--warn-text);
   background: var(--warn-soft);
   box-shadow: 0 0 0 1px var(--warn);
 }
@@ -952,7 +952,7 @@ button.proxy-pop-row:hover { background: var(--surface-2); }
 .composer .context-card { background: var(--surface-3); }
 .composer-context-error {
   padding: 4px 10px 0;
-  color: var(--warn);
+  color: var(--warn-text);
   font-size: 10px;
 }
 .composer-add-pop { width: 220px; }
@@ -978,7 +978,7 @@ button.proxy-pop-row:hover { background: var(--surface-2); }
   max-width: 240px;
 }
 .att-chip.is-uploading { opacity: 0.6; }
-.att-chip.is-error { border-color: var(--warn); color: var(--warn); }
+.att-chip.is-error { border-color: var(--warn); color: var(--warn-text); }
 .att-file-icon {
   width: 28px;
   height: 28px;
@@ -1073,7 +1073,7 @@ button.proxy-pop-row:hover { background: var(--surface-2); }
   text-transform: none;
 }
 .files-badge-add { color: var(--ok); }
-.files-badge-mod { color: var(--warn, #f0a500); }
+.files-badge-mod { color: var(--warn-text, #f0a500); }
 .files-badge-del { color: var(--danger); }
 
 /* Files preview empty state — friendlier than a single line of grey text */
@@ -1950,15 +1950,6 @@ button.proxy-pop-row:hover { background: var(--surface-2); }
   padding: 4px;
   display: flex; flex-direction: column;
 }
-/* TaskMenu portals its popover to <body> and positions it with fixed,
- *  viewport-clamped coordinates — the sidebar would clip absolute overflow
- *  (long labels used to be cut off at the panel's left edge, 2026-08-14).
- *  The `.task-group .ws-kebab-pop` descendant sizing no longer reaches a
- *  portaled popover, so the task sizing is repeated here. */
-.ws-kebab-pop--fixed {
-  position: fixed; right: auto;
-  min-width: 140px; width: max-content; max-width: calc(100vw - 16px);
-}
 .ws-kebab-item {
   text-align: left;
   padding: 7px 10px;
@@ -2022,7 +2013,7 @@ button.proxy-pop-row:hover { background: var(--surface-2); }
   font-size: var(--fz-12);
   line-height: 1.5;
 }
-.deleted-agent-busy { color: var(--warn); }
+.deleted-agent-busy { color: var(--warn-text); }
 
 @media (max-width: 700px) {
   .deleted-agent-dialog {

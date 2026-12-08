@@ -4,7 +4,7 @@ import { useT } from '../i18n/index.js';
 import { Copy } from 'lucide-react';
 import { useContextMenu } from './ContextMenu.js';
 
-export type Mode = 'sessions' | 'tasks' | 'spaces' | 'agents' | 'timer' | 'custom' | 'settings';
+export type Mode = 'sessions' | 'spaces' | 'agents' | 'timer' | 'custom' | 'settings';
 export type ViewState = 'main' | 'both' | 'workbench';
 
 /** One step of the top bar's path: This Mac › repo › branch › conversation,
@@ -51,8 +51,8 @@ export function Topbar({ where, chips, onOpenSearch, rightOpen, onToggleRight }:
           const body = (
             <>
               {segment.icon}
-              <span className="sl">{segment.label}</span>
-              {segment.detail && <span className="dim">{segment.detail}</span>}
+              <span className="sl single-line-label">{segment.label}</span>
+              {segment.detail && <span className="dim single-line-label" title={segment.detail.trim()}>{segment.detail}</span>}
             </>
           );
           return (

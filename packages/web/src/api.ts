@@ -12,7 +12,6 @@ import type {
   Session,
   SystemConfig,
   TerminalOptions,
-  Task,
   UserAgentStatus,
   Workspace,
   ProxyCapabilities,
@@ -1324,26 +1323,9 @@ export async function reorderWorkspaces(ids: string[]): Promise<void> {
   });
 }
 
-/** Sidebar drag reorder (2026-08-29): persist the Tasks rail's manual order.
- *  Returns false on failure so the operation layer can settle the run as
- *  failed (same contract as `completeSubtask`). */
-export async function reorderTasks(ids: string[]): Promise<boolean> {
-  try {
-    const res = await fetch('/api/tasks/reorder', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ ids }),
-    });
-    return res.ok;
-  } catch {
-    return false;
-  }
-}
-
 /** Sidebar drag reorder (2026-08-29): persist a session scope's manual order —
  *  `workspace` = a Sessions rail workspace group (parentId null = unfiled),
- *  `task` = a Tasks rail subtask list. Same return contract as
- *  `reorderTasks`. */
+ *  `task` = a Tasks rail subtask list. Returns false on failure. */
 export async function reorderSessions(
   scope: 'workspace' | 'task',
   parentId: string | null,
@@ -1361,74 +1343,6 @@ export async function reorderSessions(
   }
 }
 
-// ---------------------------------------------------------------------------
-// Tasks (PRD-v3) — Subtasks are just sessions filtered by task_id, so there is
-// no subtask endpoint here. Tasks are primarily seeded from `state_sync` and
-// kept fresh via the WS `task:*` messages; this REST helper mirrors the
-// workspace ones for the initial / fallback fetch. Task creation goes through
-// the WS `task:create` operation (`task.create`) — the REST `createTask`
-// helper was a dead surface and was deleted in Phase 4 of the UI Operation
-// Layer (inventory §5).
-// ---------------------------------------------------------------------------
-
-export async function loadTasks(): Promise<Task[]> {
-  try {
-    const res = await fetch('/api/tasks');
-    if (!res.ok) return [];
-    return (await res.json()) as Task[];
-  } catch {
-    return [];
-  }
-}
-
-/** PRD-v3 P3 A1 — create a Subtask (session with type='subtask' + task_id)
- *  under a Task. Returns the created session or null. The host broadcasts
- *  `session:created` so the global session list updates. */
-export async function createSubtask(
-  taskId: string,
-  input: {
-    remote_environment_id?: string;
-    remote_session_id?: string;
-    request_id?: string;
-    session_config?: Record<string, import('@gian/shared').ConfigValue>;
-    turn_config?: Record<string, import('@gian/shared').ConfigValue>;
-    workspace_id: string;
-    agent_id: string;
-    name?: string;
-    model?: string | null;
-    approval_mode?: import('@gian/shared').ApprovalMode;
-    thinking_effort?: import('@gian/shared').ThinkingEffort | null;
-    service_tier?: 'fast' | null;
-  },
-): Promise<Session | null> {
-  try {
-    const res = await fetch(`/api/tasks/${taskId}/subtasks`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(input),
-    });
-    if (!res.ok) return null;
-    return ((await res.json()) as { session: Session }).session;
-  } catch {
-    return null;
-  }
-}
-
-/** PRD-v3 P3 — mark a Subtask's session done. The host flips status to 'done'
- *  (sets `completed_at`, spec §B) and runs the summarizer, then broadcasts
- *  `session:updated` so the row reflects it. Returns false on failure so the
- *  operation layer can settle the run as failed. */
-export async function completeSubtask(sessionId: string): Promise<boolean> {
-  try {
-    const res = await fetch(`/api/sessions/${sessionId}/complete`, { method: 'POST' });
-    return res.ok;
-  } catch {
-    return false;
-  }
-}
-
-/** Reopen a completed Subtask (spec §B) — clears `completed_at`. Returns
- *  false on failure (same contract as `completeSubtask`). */
 export async function reopenSubtask(sessionId: string): Promise<boolean> {
   try {
     const res = await fetch(`/api/sessions/${sessionId}/reopen`, { method: 'POST' });

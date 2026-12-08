@@ -84,3 +84,20 @@ describe('conversation status rules', () => {
     }
   });
 });
+
+describe('a conversation the owner did not start (owner 2026-12-07)', () => {
+  const quiet = (status: SessionStatus, unread: 0 | 1): Session =>
+    ({ ...session(status, unread), created_by_actor_kind: 'internal_session' }) as Session;
+
+  it('waiting on its bot reads as running, and it is never unread, on its row and its tab', () => {
+    expect(sessionRowState(quiet('pending', 0), false, t)?.tone).toBe('work');
+    expect(sessionRowState(quiet('done', 1), false, t)).toBeNull();
+    expect(sessionRowState(quiet('error', 0), false, t)?.tone).toBe('fail');
+    const workerWithBotsOff = { ...quiet('pending', 0), quiet_for_owner: false };
+    expect(sessionRowState(workerWithBotsOff, false, t)?.tone).toBe('need');
+    expect(sessionTabDot(workerWithBotsOff, false)).toBe('pending');
+    expect(sessionTabDot(quiet('pending', 0), false)).toBe('running');
+    expect(sessionTabDot(quiet('done', 1), false)).toBeNull();
+    expect(sessionTabDot(quiet('error', 0), false)).toBe('failed');
+  });
+});

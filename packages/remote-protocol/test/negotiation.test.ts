@@ -1,8 +1,9 @@
 import { strict as assert } from 'node:assert';
 import { test } from 'node:test';
 import {
-  acceptRemoteHello, assertFrameClassMatchesInner, createRemoteHello, generateCanonicalId, parseRemoteControlMessage,
-  executionHistoryEntrySchema, remoteInteractionSchema, validateRemoteHelloReply,
+  EXECUTION_REASONING_TEXT_BYTES, acceptRemoteHello, assertFrameClassMatchesInner, createRemoteHello, generateCanonicalId,
+  parseRemoteControlMessage, executionHistoryEntrySchema, executionReasoningSchema, executionSyncResultSchema,
+  remoteInteractionSchema, validateRemoteHelloReply,
 } from '../src/index.js';
 
 test('business hello is bound to the authenticated device, connection and generation', () => {
@@ -131,4 +132,39 @@ test('interaction detail is negotiated only by controllers that opt in, and its 
   const resolution = { sequence: 1, resolution: { interaction_id: card.id, decision: 'allow_once', auto: false, turn: 1, ts: 1,
     answers: { confirmed: true, details: 'x', tags: ['a'] } } };
   assert.equal(executionHistoryEntrySchema.safeParse(resolution).success, true);
+});
+
+test('execution activity is negotiated only by controllers that opt in, and reasoning and sub-agent detail parse', () => {
+  const identity = { deviceId: generateCanonicalId(), connectionId: generateCanonicalId(), hostGeneration: generateCanonicalId(), hostVersion: 'test-host' };
+  const remoteWeb = createRemoteHello(identity.deviceId, 'remote-web');
+  assert.equal(remoteWeb.capabilities.includes('wire.execution_activity_v1'), false, 'the default hello never asks for activity');
+  assert.equal(acceptRemoteHello(remoteWeb, identity).negotiated_capabilities.includes('wire.execution_activity_v1'), false);
+  assert.equal(createRemoteHello(identity.deviceId, 'gian-native', { executionHintsV1: true, executionDetailV1: true, interactionDetailV1: true })
+    .capabilities.includes('wire.execution_activity_v1'), false, 'detail alone does not opt in to activity');
+  const controller = createRemoteHello(identity.deviceId, 'gian-native', { executionDetailV1: true, executionActivityV1: true });
+  const reply = acceptRemoteHello(controller, identity);
+  assert.ok(reply.negotiated_capabilities.includes('wire.execution_activity_v1'));
+  // A Host that predates the feature answers without it; the offer stays valid.
+  const older = { ...reply, negotiated_capabilities: reply.negotiated_capabilities.filter(feature => feature !== 'wire.execution_activity_v1') };
+  assert.deepEqual(validateRemoteHelloReply(older, controller, identity.connectionId, identity.hostGeneration), older);
+  assert.throws(() => validateRemoteHelloReply(reply, remoteWeb, identity.connectionId, identity.hostGeneration), /offered protocol/);
+
+  const base = { id: generateCanonicalId(), turn_id: generateCanonicalId(), turn: 1, ts: 1 };
+  const agent = { ...base, kind: 'agent', status: 'done', agent_type: 'general-purpose', started_at: 1 };
+  assert.equal(executionHistoryEntrySchema.safeParse({ sequence: 1, item: agent,
+    detail: { description: 'Review the change', output: { text: 'Looks good.', delta: false, truncated: false } } }).success, true);
+  assert.equal(executionHistoryEntrySchema.safeParse({ sequence: 1, item: agent, detail: { command: 'make' } }).success, false,
+    'a sub-agent carries only its own detail');
+  assert.equal(executionHistoryEntrySchema.safeParse({ sequence: 1, item: { ...base, kind: 'tool', name: 'Bash', status: 'success' },
+    detail: { description: 'Review' } }).success, false, 'a description belongs to a sub-agent only');
+
+  const reasoning = { after: 0, ...base, variant: 'full', text: 'Status first.', truncated: false };
+  assert.equal(executionReasoningSchema.safeParse(reasoning).success, true);
+  for (const bad of [{ ...reasoning, text: '' }, { ...reasoning, text: 'x'.repeat(EXECUTION_REASONING_TEXT_BYTES + 1) },
+    { ...reasoning, sequence: 1 }, { ...reasoning, after: -1 }, { ...reasoning, variant: 'raw' }]) {
+    assert.equal(executionReasoningSchema.safeParse(bad).success, false);
+  }
+  // Reasoning is optional beside a sync page: a page without it is what older controllers parse.
+  assert.equal(executionSyncResultSchema.shape.reasoning.safeParse(undefined).success, true);
+  assert.equal(executionSyncResultSchema.shape.reasoning.safeParse([reasoning]).success, true);
 });

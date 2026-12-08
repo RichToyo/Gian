@@ -17,8 +17,6 @@ import { isMirroredSession } from '../remote-environments.js';
 
 interface TopbarModelInput {
   mode: Mode;
-  activeTaskId: string | null;
-  activeSubtaskId: string | null;
   activeSession: Session | null;
   activeWorkspace: Workspace | null;
   activeWorktreeName: string | null;
@@ -43,8 +41,6 @@ interface TopbarModelInput {
     forking: boolean;
     onFork: () => void;
   };
-  /** Open the active-Task picker for a standalone Session. */
-  onAssignSessionTask: (session: Session) => void;
   ops: OperationDispatcher;
   t(key: string): string;
 }
@@ -62,8 +58,6 @@ export function useTopbarModel(input: TopbarModelInput): TopbarModel {
   const [renaming, setRenaming] = useState(false);
   const {
     mode,
-    activeTaskId,
-    activeSubtaskId,
     activeSession,
     activeWorkspace,
     activeWorktreeName,
@@ -75,26 +69,18 @@ export function useTopbarModel(input: TopbarModelInput): TopbarModel {
     activeSessionRecovering,
     activeSessionSideChats,
     forkHead,
-    onAssignSessionTask,
     ops,
     t,
   } = input;
 
   const pathSegments = useMemo<PathSegment[]>(() => {
-    const standaloneTaskSession = mode === 'tasks'
-      && activeSubtaskId == null
-      && activeTaskId == null
-      && activeSession != null
-      && (activeSession.task_id ?? null) == null;
-    if (mode === 'sessions' || (mode === 'tasks' && activeSubtaskId) || standaloneTaskSession) {
+    if (mode === 'sessions') {
       if (!activeSession) return [];
       // A completed conversation (completed_at set) is read-only in the
       // breadcrumb: no session menu anchor (no caret, click copies the name)
       // and no worktree dropdown (2026-08-05).
       const completed = activeSession.completed_at != null;
-      // Segment order (2026-08-03): project / session / worktree. The Tasks
-      // view no longer prepends the task name — the task is already the
-      // selected row in the sidebar, and its menu lives on the rail row.
+      // Segment order (2026-08-03): project / session / worktree.
       const segments: PathSegment[] = [];
       segments.push({
         kind: 'environment',
@@ -124,12 +110,6 @@ export function useTopbarModel(input: TopbarModelInput): TopbarModel {
       }
       return segments;
     }
-    if (mode === 'tasks' && activeTaskId) {
-      // Task selected without a subtask: the header shows no breadcrumb —
-      // the task name is redundant with the selected sidebar row. The task
-      // menu (rename/done/delete) stays available on the rail row's ⋯.
-      return [];
-    }
     if (mode === 'spaces' && activeWorkspace) {
       return [{
         kind: 'workspace',
@@ -138,15 +118,10 @@ export function useTopbarModel(input: TopbarModelInput): TopbarModel {
       }];
     }
     return [];
-  }, [activeSession, activeSubtaskId, activeTaskId, activeWorkspace, activeWorktreeName, mode, renaming, t]);
+  }, [activeSession, activeWorkspace, activeWorktreeName, mode, renaming, t]);
 
   const sessionMenu = useMemo<SessionMenuActions | null>(() => {
-    const isSubtask = mode === 'tasks' && !!activeSubtaskId;
-    // A standalone chat opened while Tasks is the current list is the same
-    // conversation as in Repos (0.7.0: one Messages list) and gets its menu.
-    const standaloneInTasks = mode === 'tasks' && !activeSubtaskId && !activeTaskId
-      && activeSession != null && (activeSession.task_id ?? null) == null;
-    if ((mode !== 'sessions' && !isSubtask && !standaloneInTasks) || !activeSession) return null;
+    if (mode !== 'sessions' || !activeSession) return null;
     // Completed conversation: no session dropdown (2026-08-05).
     if (activeSession.completed_at != null) return null;
     // Fork needs a workspace — an Unfiled (workspace-deleted) session cannot
@@ -156,16 +131,10 @@ export function useTopbarModel(input: TopbarModelInput): TopbarModel {
     // and mark-unread are optimistic overlays; delete/recover/fork are
     // pending runs with duplicate submission blocked by the dispatcher.
     return {
-      kind: isSubtask ? 'subtask' : 'session',
       onRename: () => setRenaming(true),
       onCopyName: () => {
         try { void navigator.clipboard?.writeText(activeSession.name || ''); } catch { /* ignore */ }
       },
-      ...(!isSubtask
-        && activeSession.type === 'coding'
-        && activeSession.task_id === null
-        ? { onAssignTask: () => onAssignSessionTask(activeSession) }
-        : {}),
       // Recovering restarts a local agent process: a session running on
       // another Gian has none here.
       ...(isMirroredSession(activeSession) ? {} : {
@@ -212,7 +181,7 @@ export function useTopbarModel(input: TopbarModelInput): TopbarModel {
           });
         }
       },
-      ...(isSubtask || forkWorkspaceId == null ? {} : {
+      ...(forkWorkspaceId == null ? {} : {
         onFork: (executor: Executor) => {
           const baseName = activeSession.name || `session ${activeSession.id.slice(0, 6)}`;
           ops.dispatch('session.fork', {
@@ -224,13 +193,10 @@ export function useTopbarModel(input: TopbarModelInput): TopbarModel {
         },
       }),
     };
-  }, [activeSession, activeSessionRecovering, activeSessionSideChats, activeSubtaskId, activeTaskId, forkHead, mode, onAssignSessionTask, ops, t]);
+  }, [activeSession, activeSessionRecovering, activeSessionSideChats, forkHead, mode, ops, t]);
 
   const branchMenu = useMemo<BranchMenuActions | null>(() => {
-    const standaloneInTasks = mode === 'tasks' && !activeSubtaskId && !activeTaskId
-      && activeSession != null && (activeSession.task_id ?? null) == null;
-    const visible = (mode === 'sessions' || (mode === 'tasks' && activeSubtaskId) || standaloneInTasks)
-      && !!activeWorktreeName;
+    const visible = mode === 'sessions' && !!activeWorktreeName;
     if (!visible || !activeSession) return null;
     // Completed conversation: no worktree dropdown either (2026-08-05).
     if (activeSession.completed_at != null) return null;
@@ -260,7 +226,7 @@ export function useTopbarModel(input: TopbarModelInput): TopbarModel {
         setWtView({ sessionId: activeSession.id, wtId: id });
       },
     };
-  }, [activeSession, activeSubtaskId, activeTaskId, activeWorktreeName, mode, refreshWorkingTrees, setWtView, t, viewedWorkingTreeId, workingTrees, wtView]);
+  }, [activeSession, activeWorktreeName, mode, refreshWorkingTrees, setWtView, t, viewedWorkingTreeId, workingTrees, wtView]);
 
   const onRenameSubmit = useCallback((value: string) => {
     setRenaming(false);

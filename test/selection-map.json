@@ -428,7 +428,6 @@
         "docs/adr/0043-authenticate-host-listened-gian-tool-mcp.md",
         "docs/adr/0044-authorize-gian-tool-by-role-and-direct-session-ownership.md",
         "docs/adr/0049-inject-session-scoped-gian-mcp.md",
-        "docs/adr/0050-create-view-only-worktrees-through-gian-tool.md",
         "packages/host/migrations/072_queue_and_resource_revisions.sql",
         "packages/host/migrations/073_remote_identity.sql",
         "packages/host/src/remote/**",
@@ -438,7 +437,6 @@
         "docs/adr/0043-authenticate-host-listened-gian-tool-mcp.md",
         "docs/adr/0044-authorize-gian-tool-by-role-and-direct-session-ownership.md",
         "docs/adr/0049-inject-session-scoped-gian-mcp.md",
-        "docs/adr/0050-create-view-only-worktrees-through-gian-tool.md",
         "docs/operations/gian-tool-v0-api-and-implementation.md"
       ],
       "modules": [

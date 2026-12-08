@@ -53,7 +53,6 @@ import {
   resolvedConfig,
   validateConfigValue,
 } from './projections.js';
-import { createAndBindWorktree } from './worktree.js';
 import type { BrowserToolClient } from './browser-broker.js';
 import type { PaEngine } from '../pa/engine.js';
 
@@ -358,7 +357,6 @@ export class GianToolService {
       case 'queue.remove': return this.queueRemove(params);
       case 'queue.clear': return this.queueClear(params);
       case 'queue.send_now': return this.queueSendNow(params);
-      case 'worktree.create_and_bind': return this.worktreeCreateAndBind(params, context?.actor);
       case 'browser.tabs':
       case 'browser.open':
       case 'browser.snapshot':
@@ -878,16 +876,6 @@ export class GianToolService {
     const last = said.filter(text => text.trim()).at(-1)?.slice(-12000) ?? '';
     return {delivery, turn, final, last, interactions:turn?.status === 'running'
       ? this.pendingInteractions(delivery.sessionId).filter(i => i.turn_id === turn.id) : []};
-  }
-
-  private async worktreeCreateAndBind(
-    params: GianToolMethodParams['worktree.create_and_bind'],
-    actor: GianToolActor | undefined,
-  ): Promise<GianToolMethodData['worktree.create_and_bind']> {
-    if (!actor || actor.kind !== 'internal_session') {
-      fail('PERMISSION_DENIED', 'worktree.create_and_bind requires an internal Gian Session');
-    }
-    return createAndBindWorktree({ db: this.deps.db, sessions: this.deps.sessions }, actor, params);
   }
 
   private async cancelDelivery(
