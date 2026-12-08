@@ -1,5 +1,10 @@
 # Remote Protocol package
 
+## [1.8.0]
+
+- Export `botChannelMethods` for paired channel and thread reads under the negotiated `wire.bot_channel_v1` capability.
+- Export `botManagementResults` and the paired bot management contracts for clients that negotiate `wire.bot_management_v1`.
+
 ## [1.7.0]
 
 - Add the opt-in negotiated `wire.push_v1` capability: `push.configure` for a
