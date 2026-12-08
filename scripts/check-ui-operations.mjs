@@ -134,10 +134,15 @@ export const REST_MUTATION_TO_OPERATION = {
   deletePaBot: ['bot.delete'],
   openPaBotWork: ['bot.openWork'],
   createPaBotConnector: ['bot.createConnector'],
+  rotatePaBotConnector: ['bot.rotateConnector'],
   revokePaBotConnector: ['bot.revokeConnector'],
   savePaBotMemoryFile: ['bot.saveMemoryFile'],
   savePaSettings: ['bot.saveSettings'],
   cancelPaJobRequest: ['bot.cancelJob'],
+  replyPaBotThread: ['bot.channel.reply'],
+  setPaBotReaction: ['bot.channel.react'],
+  markPaBotChannelRead: ['bot.channel.read'],
+  retryPaBotEntry: ['bot.channel.retry'],
 };
 
 /** Files whose `ws.send`/`fetch` use is transport-private by design (§4.1). */

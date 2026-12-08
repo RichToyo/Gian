@@ -744,6 +744,7 @@ export class RemoteRuntime {
           if (requiresAccount) await this.authorizeDeviceAccount(device);
         },
         attachments: this.attachments,
+        botChannelV1: () => this.bots.channelAvailable,
         hostVersion: this.hostVersion,
         fileRefs: this.fileRefs,
         transcriptPage: (sessionId, deviceId, options) => {

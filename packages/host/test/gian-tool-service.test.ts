@@ -5,8 +5,8 @@
 import { test } from 'node:test';
 import { strict as assert } from 'node:assert';
 import { randomUUID } from 'node:crypto';
-import { execFileSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { execFile, execFileSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type {
@@ -40,6 +40,11 @@ import { PaStore } from '../src/pa/store.js';
 import { paDelivery } from '../src/pa/engine.js';
 import { localDate, PaMemory } from '../src/pa/memory.js';
 import { PaBotConversations } from '../src/pa/bot-conversation.js';
+import { promisify } from 'node:util';
+import { ConnectorFiles } from '../src/pa/connector-files.js';
+import { createSocketIngress } from '../src/web/routes/pa-ingress.js';
+import { startGianToolRpc } from '../src/tool/rpc-server.js';
+import { PA_BOT_TOOL_GRANTS } from '../src/pa/session-tools.js';
 import { PaConnectors } from '../src/pa/connectors.js';
 import { PaActivity } from '../src/pa/activity.js';
 import { projectNotification } from '../src/event/project-notification.js';
@@ -2452,4 +2457,67 @@ test('Bots: a Codex bot’s update_plan in its turn becomes the task’s plan', 
     ]);
     assert.deepEqual(detail.task.currentStep, { index: 2, total: 3, title: 'Fix the divisor in price.js' });
   } finally { await engine.stop(); teardown(h); }
+});
+
+test('bot connector MCP scope, confidential sender, atomic rotation and owner revocation', async t => {
+  const h = setup();
+  const store = new PaStore(h.db);
+  const connectors = new PaConnectors(h.db, store, () => assert.fail('record-only connector woke the bot'), new ConnectorFiles(h.dir));
+  const engine = new PaEngine({ db:h.db, store, tools:h.tool, sessions:h.sessions, connectors:() => connectors });
+  const rpc = await startGianToolRpc({dataDir:h.dir, service:h.tool, connectorIngress:createSocketIngress(connectors)});
+  t.after(async () => { await rpc.close(); await engine.stop(); teardown(h); });
+  const session = await createToolSession(h);
+  const bot = botFor(h, store, session);
+  const otherSession = (await h.sessions.createSession({workspace_id:h.workspaceId,executor:'claude'})).id;
+  botFor(h, store, otherSession, 'Other bot');
+  const access = new GianToolAccessController(h.tool,h.db);
+  const actor = botActor(h,session,[...PA_BOT_TOOL_GRANTS]);
+  const other = botActor(h,otherSession,[...PA_BOT_TOOL_GRANTS]);
+  const logs: unknown[][] = [];
+  for (const method of ['log','warn','error','debug','info'] as const)
+    t.mock.method(console,method,(...args:unknown[]) => logs.push(args));
+  const invoke = (method:typeof actor.grants[number], params:Record<string,unknown>, who=actor, key:string=randomUUID()) =>
+    access.call(who,{method,params,request_id:randomUUID(),idempotency_key:key});
+  const create = await invoke('pa.connectors.create',{name:'Build Status',description:'CI completions'},actor,'create-build');
+  assert.equal(create.ok,true, JSON.stringify(create.error));
+  const {binding,example} = create.data as {binding:{id:string;creatorBotId:string}, example:string};
+  assert.equal(binding.creatorBotId,bot.id);
+  const dir = join(h.dir,'bots',bot.id,'connectors',binding.id);
+  const credential = () => {
+    const file = join(dir,connectors.version(binding.id)!);
+    assert.equal(statSync(file).mode & 0o777,0o600);
+    return readFileSync(file,'utf8').trim().split(' ')[2]!;
+  };
+  const old = credential();
+  const send = () => promisify(execFile)('/bin/sh',['-c',example]);
+  assert.equal(JSON.parse((await send()).stdout).duplicate,false);
+  const args = {binding_id:binding.id};
+  assert.deepEqual((await invoke('pa.connectors.list',{},other)).data,{bindings:[]});
+  assert.equal((await invoke('pa.connectors.rotate',args,other)).ok,false);
+  assert.deepEqual((await invoke('pa.connectors.revoke',args,other)).data,{revoked:false});
+  assert.equal((await invoke('pa.connectors.list',{}, {...actor,grants:['pa.progress']})).error?.code,'PERMISSION_DENIED');
+  // Stage succeeds, but SQLite refuses the switch. Both the existing sender and
+  // the credential digest must still refer to the previous committed generation.
+  h.db.exec("CREATE TRIGGER reject_rotation BEFORE UPDATE OF token_hash ON pa_connectors BEGIN SELECT RAISE(ABORT, 'test rollback'); END");
+  assert.equal((await invoke('pa.connectors.rotate',args)).ok,false);
+  h.db.exec('DROP TRIGGER reject_rotation');
+  assert.equal(credential(), old);
+  assert.equal(JSON.parse((await send()).stdout).duplicate,true);
+  const rotated = await invoke('pa.connectors.rotate',args,actor,'rotate-build');
+  assert.equal(rotated.ok,true,JSON.stringify(rotated.error));
+  const current = credential();
+  assert.notEqual(current,old);
+  assert.throws(() => connectors.receive(old,{}),/Invalid connector credential/);
+  assert.equal(JSON.parse((await send()).stdout).duplicate,true);
+  assert.deepEqual((await invoke('pa.connectors.rotate',args,actor,'rotate-build')).data,rotated.data);
+  assert.equal(current,credential());
+  const listed = await invoke('pa.connectors.list',{});
+  assert.ok(connectors.list(bot.id)[0]!.lastEventAt);
+  assert.equal(connectors.revoke(bot.id,binding.id),true);
+  assert.throws(() => connectors.receive(current,{}),/Invalid connector credential/);
+  assert.equal((await invoke('pa.connectors.create',{name:'  BUILD   STATUS  '})).ok,false);
+  const audit = h.db.prepare('SELECT operation,actor FROM pa_connector_audit ORDER BY rowid').all();
+  assert.deepEqual(audit,[{operation:'create',actor:'bot'},{operation:'rotate',actor:'bot'},{operation:'revoke',actor:'owner'}]);
+  const recorded = JSON.stringify([create,rotated,listed,audit,logs,h.db.prepare('SELECT * FROM tool_requests').all(),sentText(h)]);
+  for (const token of [old,current]) assert.ok(!recorded.includes(token), 'credential appeared in public data');
 });

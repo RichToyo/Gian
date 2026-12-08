@@ -83,7 +83,7 @@ export interface ActivityActions {
   openAutomation?: (scheduleId: string, name: string) => void;
   openConnector?: (botId: string, bindingId: string, name: string) => void;
   openMemory?: (botId: string) => void;
-  openUrl?: (url: string) => void;
+  openUrl?: (url: string, alternate?: boolean) => void;
 }
 
 export const ActivityActionsContext = createContext<ActivityActions | null>(null);

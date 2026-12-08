@@ -1,3 +1,4 @@
+import { MarkdownText } from './markdown.js';
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { useChatUiT } from './i18n.js';
 import { ScrollerSelectorContext } from './contexts.js';
@@ -276,7 +277,7 @@ export function renderChatItem(item: TranscriptItem, ctx: RenderItemContext): Re
                 <img className="event-icon-dark" src={item.icon.dark} alt="" />
               </span>
             )}
-            <span className="event-text">{item.text}</span>
+            <span className="event-text"><MarkdownText linksOnly>{item.text}</MarkdownText></span>
           </div>
         );
       }

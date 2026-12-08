@@ -10,6 +10,7 @@ import { PaBotConversations } from '../src/pa/bot-conversation.js';
 import { PaStore } from '../src/pa/store.js';
 import type { CreateSessionInput } from '../src/session/manager.js';
 import {
+  botTurnAnsweredOwner,
   clearQuietUnread,
   conversationRole,
   isQuietConversation,
@@ -208,6 +209,18 @@ function seedHistoricalWorker(db: Db) {
   return { store, bot, worker };
 }
 
+test('pausing a bot with no pending Worker request keeps turn end quiet', async () => {
+  const h = setupRemoteHarness();
+  try {
+    const { store, botId, worker } = await seedBot(h);
+    store.setBotPaused(botId, true);
+    assert.equal(turnReachesOwner(h.db, worker, 1), false);
+    assert.equal(h.sessions.listSessions().find(session => session.id === worker)?.quiet_for_owner, true);
+  } finally {
+    teardownRemoteHarness(h);
+  }
+});
+
 for (const action of ['pause', 'delete']) test(action + ' transfers pending Worker requests to the owner', async () => {
   const ctx = await makeTestApp();
   try {
@@ -312,4 +325,47 @@ for (const atStartup of [true, false]) test('paused Worker request ' + (atStartu
   } finally {
     await ctx.cleanup();
   }
+});
+
+test('channel terminal and thread deliveries stay silent in the Host dispatcher; a separate owner answer remains eligible', async t => {
+  const previous=process.env.GIAN_BOT_CHANNEL_V1;
+  process.env.GIAN_BOT_CHANNEL_V1='1';
+  t.after(()=>{if (previous===undefined) delete process.env.GIAN_BOT_CHANNEL_V1; else process.env.GIAN_BOT_CHANNEL_V1=previous;});
+  const h=setupRemoteHarness();
+  try {
+    const {botId,botSession,worker}=await seedBot(h);
+    const epoch=randomUUID();
+    h.db.prepare('INSERT INTO pa_channel_epochs(epoch,bot_id,session_id,ready) VALUES(?,?,?,1)').run(epoch,botId,botSession);
+    const store=new PaStore(h.db,Date.now,()=>true);
+    const job=store.createJob({botId,title:'Checks'}).job;
+    const attention=new AttentionDispatcher(h.broadcaster as unknown as WsBroadcaster,()=>true,()=>'Bot',
+      event=>turnReachesOwner(h.db,event.session_id,event.turn));
+    deliverTurn(h,store,botId,botSession,1,[{source:'user',kind:'message'}]);
+    const turn=h.db.prepare<[string],string>('SELECT id FROM turns WHERE session_id=? AND turn_number=1').pluck().get(botSession)!;
+    h.db.prepare('INSERT INTO pa_channel_terminal_turns(epoch,turn_id,job_id,summary) VALUES(?,?,?,?)').run(epoch,turn,job.id,'Checks passed');
+    h.db.prepare('UPDATE sessions SET unread=1 WHERE id=?').run(botSession);
+    store.setJobStatus(job.id,'done','succeeded','Checks passed');
+    assert.equal(attention.broadcast(turnEnded(botSession,1,false)),null);
+    assert.equal(botTurnAnsweredOwner(h.db,botSession,1),false,'phone push uses the same terminal exclusion');
+    assert.equal(h.db.prepare('SELECT unread FROM sessions WHERE id=?').pluck().get(botSession),1);
+    h.db.prepare(`INSERT INTO events(id,session_id,turn_id,call_id,type,data) VALUES(?,?,?,'separate','assistant_text',?)`)
+      .run(randomUUID(),botSession,turn,JSON.stringify({text:'Your independent answer',itemId:'answer',delta:false}));
+    assert.equal(botTurnAnsweredOwner(h.db,botSession,1),true,'a separate owner reply survives a simultaneous finish');
+    deliverTurn(h,store,botId,botSession,2,[{source:'user',kind:'message'}]);
+    assert.ok(attention.broadcast(turnEnded(botSession,2,false)));
+    assert.equal(attention.broadcast(turnEnded(botSession,2,false)),null);
+    deliverTurn(h,store,botId,botSession,3,[{source:'user',kind:'message'}]);
+    const root=store.channelFocus(botId,'job:'+job.id)!;
+    assert.ok(root.kind==='job');
+    h.db.prepare(`INSERT OR REPLACE INTO pa_channel_turn_routes(turn_id,epoch,scope,root_id)
+      SELECT id,?,'thread',? FROM turns WHERE session_id=? AND turn_number=3`).run(epoch,root.rootId,botSession);
+    assert.equal(attention.broadcast(turnEnded(botSession,3,true)),null);
+    assert.equal(botTurnAnsweredOwner(h.db,botSession,3),false,'thread reply cannot push as a channel answer');
+    assert.equal(attention.broadcast(turnEnded(worker,1,true)),null);
+    store.setBotPaused(botId,true);
+    assert.equal(attention.broadcast(turnEnded(worker,1,true)),null);
+    store.deleteBot(botId);
+    assert.equal(attention.broadcast(turnEnded(worker,1,true)),null,'old quiet event stays deduplicated');
+    assert.ok(attention.broadcast(turnEnded(worker,2,true)));
+  } finally {teardownRemoteHarness(h);}
 });

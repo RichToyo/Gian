@@ -32,6 +32,7 @@ type EditableSettingsKey =
   | 'port'
   | 'theme'
   | 'accent'
+  | 'conversation_link_target'
   | 'system_light_theme'
   | 'frame_opacity'
   | 'assistants_enabled'
@@ -382,6 +383,7 @@ const SETTINGS_PATCH_SCHEMA = {
     field,
     ['rose', 'ember', 'citron', 'moss', 'teal', 'azure', 'ink', 'plum'],
   ),
+  conversation_link_target: (value: unknown, field: string) => parseEnum(value, field, ['system', 'gian']),
   system_light_theme: (value: unknown, field: string) => parseEnum(
     value,
     field,
@@ -470,6 +472,7 @@ export function registerSettingsRoutes(app: Hono, db: Db, hooks?: {
   onTranslationPreferencesChanged?: () => void;
   /** Called after a settings save that touched the assistants switch. */
   onAssistantsChanged?: () => void;
+  onConversationLinkTargetChanged?: (target: NonNullable<SystemConfig['conversation_link_target']>) => void;
 }): void {
   app.get('/api/settings/terminal-options', c => c.json(terminalOptions()));
   app.get('/api/settings', c => c.json(loadConfig(db)));
@@ -487,6 +490,7 @@ export function registerSettingsRoutes(app: Hono, db: Db, hooks?: {
       return c.json({ error: error instanceof Error ? error.message : 'invalid settings patch' }, 400);
     }
     saveConfig(db, patch);
+    if (patch.conversation_link_target !== undefined) hooks?.onConversationLinkTargetChanged?.(patch.conversation_link_target);
     if (patch.translation !== undefined) hooks?.onTranslationPreferencesChanged?.();
     if (patch.assistants_enabled !== undefined) hooks?.onAssistantsChanged?.();
     return c.json(loadConfig(db));

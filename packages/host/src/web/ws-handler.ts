@@ -1,5 +1,7 @@
+import { subscribeSchema } from '@gian/shared/bot-channel';
+import type { ChannelService } from '../pa/channel-service.js';
 import { randomUUID } from 'node:crypto';
-import type { ClientToServerMessage, InboxSyncSnapshot, StateSyncMessage } from '@gian/shared';
+import type { AttentionBadgeMessage, ClientToServerMessage, InboxSyncSnapshot, StateSyncMessage } from '@gian/shared';
 import { isAttentionLookupMessage } from '@gian/shared';
 import type { WSContext, WSMessageReceive } from 'hono/ws';
 import type { SessionManager } from '../session/manager.js';
@@ -27,6 +29,9 @@ interface WsCloseEvent {
 }
 
 export interface WsHandlerDeps {
+  /** The Dock badge frame an attention client gets right after auth. */
+  badge?: () => AttentionBadgeMessage | null;
+  botChannel?: () => ChannelService;
   /** Routes an owner message for a bot's conversation into the bot's queue
    *  (IM delivery); false when the session is not a bot conversation. */
   routeOwnerSend?: (
@@ -58,13 +63,14 @@ interface ClientState {
   mode: 'full' | 'attention';
 }
 
-export function makeWsHandlers({ sessions, tasks, broadcaster, approvals, term, db, remoteController, inbox, routeOwnerSend }: WsHandlerDeps) {
+export function makeWsHandlers({ badge, sessions, tasks, broadcaster, approvals, term, db, remoteController, inbox, routeOwnerSend, botChannel }: WsHandlerDeps) {
   const toBot = (msg: { session_id: string; text: string; items?: readonly unknown[]; context_items?: readonly unknown[] }) =>
     routeOwnerSend?.(msg.session_id, {
       text: msg.text,
       ...(msg.items ? { items: msg.items } : {}),
       ...(msg.context_items ? { contextItems: msg.context_items } : {}),
     }) === true;
+  const subscriptions = new WeakMap<WSContext, () => void>();
   const states = new WeakMap<WSContext, ClientState>();
 
   async function sendStateSync(ws: WSContext): Promise<void> {
@@ -113,6 +119,7 @@ export function makeWsHandlers({ sessions, tasks, broadcaster, approvals, term, 
     },
 
     onClose(_evt: WsCloseEvent, ws: WSContext) {
+      subscriptions.get(ws)?.();
       broadcaster.remove(ws);
       states.delete(ws);
     },
@@ -162,6 +169,12 @@ export function makeWsHandlers({ sessions, tasks, broadcaster, approvals, term, 
         // Send authoritative state immediately after auth so the client can
         // skip REST fetches and re-sync after reconnect.
         if (state.mode === 'full') await sendStateSync(ws);
+        else {
+          // The Dock badge starts from the Host's count, also after a
+          // reconnect or a Host restart; later changes are broadcast.
+          const frame = badge?.();
+          if (frame) broadcaster.send(ws, frame);
+        }
         return;
       }
 
@@ -181,6 +194,17 @@ export function makeWsHandlers({ sessions, tasks, broadcaster, approvals, term, 
         }
         ws.close(4003, 'attention_read_only');
         broadcaster.remove(ws);
+        return;
+      }
+
+      if ((parsed as {type:string}).type === 'bot.channel.subscribe') {
+        subscriptions.get(ws)?.();
+        subscriptions.delete(ws);
+        const subscription = subscribeSchema.safeParse(parsed);
+        const service = botChannel?.();
+        if (service && subscription.success && service.available(subscription.data.botId)) {
+          subscriptions.set(ws,service.subscribe(subscription.data,hint => broadcaster.sendChannelHint(ws,hint)));
+        }
         return;
       }
 
@@ -417,7 +441,7 @@ async function dispatch(
       return { result: { session_id: result.sessionId, origin: result.origin } };
     }
     case 'session:set_unread': {
-      sessions.setUnread(msg.session_id, msg.unread);
+      sessions.setUnread(msg.session_id, msg.unread, true);
       return;
     }
     case 'session:set_later': {

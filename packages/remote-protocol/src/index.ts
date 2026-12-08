@@ -21,3 +21,4 @@ export * from './client/crypto-session.js';
 export * from './client/relay-client.js';
 export * from './client/attachment-upload.js';
 export * from './client/download-transfer.js';
+export * from './bot-channel.js';

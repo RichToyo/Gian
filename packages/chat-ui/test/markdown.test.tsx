@@ -61,7 +61,7 @@ describe('MarkdownText', () => {
     const link = container.querySelector('a')!;
     expect(link.getAttribute('target')).toBeNull(); // in-app routing: no _blank
     expect(fireEvent.click(link)).toBe(false);
-    expect(openWebUrl).toHaveBeenCalledWith('https://example.com');
+    expect(openWebUrl).toHaveBeenCalledWith('https://example.com', false);
   });
 
   it('opens external links in a new tab when no browser callback is mounted', () => {

@@ -37,6 +37,7 @@ interface SessionSurfaceProps {
   planTurn?: number;
   commands: SessionCommands;
   onOpenFile: (absolutePath: string, line?: number) => void;
+  onOpenWebUrl?: LinkBehavior['openWebUrl'];
   /** Click-time fallback for relative markdown links the render-time linkify
    *  pass didn't resolve (routed through LinkBehavior.openRelative). */
   onOpenRelativeFile: (href: string) => void;
@@ -69,9 +70,6 @@ interface SessionSurfaceProps {
     textRevision?: string;
   } | null;
   onConsumeMessageFocus?: () => void;
-  /** Link handling for the transcript; defaults to opening files through
-   *  `onOpenFile` and leaving web links to the browser. */
-  linkBehavior?: LinkBehavior;
   onLoadMessageContext?: (focus: {
     turnId?: string;
     turn?: number;
@@ -97,6 +95,7 @@ export function SessionSurface({
   planTurn,
   commands,
   onOpenFile,
+  onOpenWebUrl,
   onOpenRelativeFile,
   onOpenDiff,
   onOpenPlan,
@@ -114,15 +113,13 @@ export function SessionSurface({
   onConsumeMessageFocus,
   onLoadMessageContext,
   onReturnToLatest,
-  linkBehavior: linkBehaviorOverride,
 }: SessionSurfaceProps) {
-  const defaultLinkBehavior = useMemo<LinkBehavior>(() => ({
-    openWebUrl: null,
+  const linkBehavior = useMemo<LinkBehavior>(() => ({
+    openWebUrl: onOpenWebUrl ?? null,
     openFile: onOpenFile,
     fileHref: fileLinkHref,
     openRelative: onOpenRelativeFile,
-  }), [onOpenFile, onOpenRelativeFile]);
-  const linkBehavior = linkBehaviorOverride ?? defaultLinkBehavior;
+  }), [onOpenWebUrl, onOpenFile, onOpenRelativeFile]);
   const content = (
     <LinkBehaviorContext.Provider value={linkBehavior}>
       <FileRefRehypeContext.Provider value={fileRehype}>

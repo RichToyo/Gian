@@ -1,3 +1,4 @@
+import { botChannelEnabled } from './channel-config.js';
 import type { GianToolMethod } from '@gian/shared';
 import type { Db } from '../storage/db.js';
 import type { GianSessionHostServiceIdentity } from '../tool/session-host-services.js';
@@ -7,6 +8,10 @@ export const PA_BOT_TOOL_GRANTS: readonly GianToolMethod[] = [
   'pa.routes',
   'pa.delegate',
   'pa.status',
+  'pa.connectors.list',
+  'pa.connectors.create',
+  'pa.connectors.rotate',
+  'pa.connectors.revoke',
   'pa.deadline',
   'pa.finish',
   'pa.work',
@@ -58,7 +63,9 @@ export function paSessionToolScope(
       )
       .get(sessionId, sessionId)
   )
-    return { role: 'standard', grants: PA_BOT_TOOL_GRANTS };
+    return { role: 'standard', grants: botChannelEnabled() &&
+      db.prepare('SELECT 1 FROM pa_channel_epochs WHERE session_id=? AND ready=1').get(sessionId)
+      ? [...PA_BOT_TOOL_GRANTS,'pa.channel.read','pa.channel.react'] : PA_BOT_TOOL_GRANTS };
   if (
     parentSessionId &&
     db

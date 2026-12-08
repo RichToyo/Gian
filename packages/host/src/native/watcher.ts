@@ -5,7 +5,7 @@ import type { Db } from '../storage/db.js';
 import type { WsBroadcaster } from '../web/ws-broadcast.js';
 import { EventStore } from '../session/event-store.js';
 import { AttentionDispatcher } from '../session/attention.js';
-import { turnReachesOwner } from '../session/conversation-roles.js';
+import { isQuietConversation, turnReachesOwner } from '../session/conversation-roles.js';
 import { withLaterCleared } from '../session/later.js';
 import type { ChatEvent } from '@gian/shared';
 import { parseCcLine, parseCodexLine, type ParsedLine } from './replay.js';
@@ -68,7 +68,7 @@ export class NativeJsonlWatcher {
   constructor(
     private db: Db,
     private broadcaster: WsBroadcaster,
-    private attention = new AttentionDispatcher(broadcaster),
+    private attention = AttentionDispatcher.forHost(db, broadcaster),
   ) {
     this.events = new EventStore(db);
   }
@@ -572,7 +572,7 @@ export class NativeJsonlWatcher {
     if (result.changes <= 0) return;
     this.broadcaster.broadcast({
       type: 'session:updated',
-      session: withLaterCleared({ id: sessionId, status, ...(unread === undefined ? {} : { unread }), updated_at: now }),
+      session: withLaterCleared({ id: sessionId, status, quiet_for_owner: isQuietConversation(this.db, sessionId), ...(unread === undefined ? {} : { unread }), updated_at: now }),
     });
   }
 }

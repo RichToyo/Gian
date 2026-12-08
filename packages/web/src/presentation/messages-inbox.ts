@@ -12,7 +12,14 @@
  * Everything here is pure so the sidebar, the activity-bar badge and the
  * tests share one reading.
  */
-import type { Session } from '@gian/shared';
+import {
+  isInLater,
+  isListed,
+  isQuietSession,
+  isUnreadDone,
+  needsYouIds,
+  type Session,
+} from '@gian/shared';
 import type { BotView } from '../bots/bots-client.js';
 
 export type MessagesFilter = 'all' | 'unread' | 'later' | 'needs';
@@ -34,67 +41,19 @@ export function saveMessagesFilter(filter: MessagesFilter): void {
   try { globalThis.localStorage?.setItem(MESSAGES_FILTER_KEY, filter); } catch { /* not essential */ }
 }
 
-/** A conversation the list shows at all: not archived, not a Task's
- *  manager (those live in the task itself). */
-export function isListed(session: Session): boolean {
-  return session.archived === 0 && session.type !== 'manager';
-}
-
-// Older Hosts omit the attention policy and only expose creator provenance.
-export function isQuietSession(session: { quiet_for_owner?: boolean; created_by_actor_kind?: string | null }): boolean {
-  return session.quiet_for_owner ?? (session.created_by_actor_kind === 'internal_session');
-}
-
-export function isUnreadDone(session: Session): boolean {
-  return isListed(session) && !isQuietSession(session) && session.status === 'done' && session.unread === 1;
-}
-
-/** In Later: set aside by the owner. Only Done conversations can be there;
- *  the Host takes one out as soon as it leaves Done. */
-export function isInLater(session: Pick<Session, 'status' | 'later_at'> & Partial<Pick<Session, 'archived' | 'type'>>): boolean {
-  return session.status === 'done' && !!session.later_at
-    && (session.archived ?? 0) === 0 && session.type !== 'manager';
-}
-
-export function isNeedsYou(session: Session): boolean {
-  return isListed(session) && !isQuietSession(session) && session.status === 'pending';
-}
-
-/** A bot asking the owner something in its own conversation. */
-export function botAsks(bot: BotView): boolean {
-  return !bot.pausedAt && bot.activity !== 'paused' && bot.openAsks > 0;
-}
-
-export interface MessagesCounts {
-  unread: number;
-  later: number;
-  needsYou: number;
-}
-
-/** The ids the Needs you filter lists: pending conversations, then bots
- *  with an open question whose own conversation is not pending already. */
-export function needsYouIds(sessions: readonly Session[], bots: readonly BotView[]): Set<string> {
-  const ids = new Set(sessions.filter(isNeedsYou).map(session => session.id));
-  const byId = new Map(sessions.map(session => [session.id, session]));
-  for (const bot of bots) {
-    const chat = bot.sessionId ? byId.get(bot.sessionId) : undefined;
-    if (chat && isListed(chat) && botAsks(bot)) ids.add(chat.id);
-  }
-  return ids;
-}
-
-export function messagesCounts(sessions: readonly Session[], bots: readonly BotView[] = []): MessagesCounts {
-  return {
-    unread: sessions.filter(isUnreadDone).length,
-    later: sessions.filter(isInLater).length,
-    needsYou: needsYouIds(sessions, bots).size,
-  };
-}
-
-/** The Messages icon's badge: what waits on the owner plus what is unread. */
-export function messagesBadge(counts: MessagesCounts): number {
-  return counts.needsYou + counts.unread;
-}
+// One reading with the Host's Dock badge: see @gian/shared messages-badge.
+export {
+  botAsks,
+  isInLater,
+  isListed,
+  isNeedsYou,
+  isQuietSession,
+  isUnreadDone,
+  messagesBadge,
+  messagesCounts,
+  needsYouIds,
+  type MessagesCounts,
+} from '@gian/shared';
 
 /** A bot's Workers: the chats it started, in its Task or created by its
  *  conversation, newest first. */

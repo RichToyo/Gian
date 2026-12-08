@@ -35,7 +35,7 @@ describe('LinkAnchor web links', () => {
     expect(link.getAttribute('target')).toBeNull();
     expect(link.getAttribute('rel')).toContain('noopener');
     expect(fireEvent.click(link)).toBe(false);
-    expect(openWebUrl).toHaveBeenCalledWith('https://example.com');
+    expect(openWebUrl).toHaveBeenCalledWith('https://example.com', false);
   });
 
   it('shows a globe icon', () => {

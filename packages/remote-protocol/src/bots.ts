@@ -148,3 +148,54 @@ export type BotsListResult = z.infer<typeof botsListResultSchema>;
 export type BotsReadResult = z.infer<typeof botsReadResultSchema>;
 export type BotsAnswerResult = z.infer<typeof botsAnswerResultSchema>;
 export type BotsChanged = z.infer<typeof botsChangedSchema>;
+
+const botSettings = {
+  name: z.string().trim().min(1).max(120),
+  instructions: z.string().max(8000),
+  agent_id: canonicalIdSchema,
+  model_id: z.string().min(1).max(256).nullable(),
+  effort: z.string().min(1).max(128).nullable(),
+};
+const appearanceFields = { icon: nameSchema.optional(), color: nameSchema.optional() };
+const botId = { bot_id: canonicalIdSchema };
+const noteFile = z.string().min(1).max(300);
+const connector = z.strictObject({ id: canonicalIdSchema, name: nameSchema, wake: z.boolean() });
+export const botManagementParams = {
+  'bots.work': z.strictObject({ ...botId, offset: nonNegativeSafeIntegerSchema.optional(), work_id: canonicalIdSchema.optional() }),
+  'bots.settings': botsReadParamsSchema,
+  'bots.create': z.strictObject({ ...botSettings, ...appearanceFields, instructions: botSettings.instructions.optional(),
+    model_id: botSettings.model_id.optional(), effort: botSettings.effort.optional(), workspace_id: canonicalIdSchema.optional() }),
+  'bots.update': z.strictObject(botSettings).partial().extend({ ...botId, ...appearanceFields, workspace_id: canonicalIdSchema.optional(),
+    conversation: z.strictObject({ id: canonicalIdSchema, revision: boundedStringSchema }).optional(),
+  }).refine(p => Object.keys(p).some(key => key !== 'conversation' && key !== 'bot_id')),
+  'bots.pause': z.strictObject({ ...botId, paused: z.boolean() }),
+  'bots.delete': botsReadParamsSchema,
+  'bots.memory.list': z.strictObject({ ...botId, offset: nonNegativeSafeIntegerSchema.optional() }),
+  'bots.memory.read': z.strictObject({ ...botId, file: noteFile, offset: nonNegativeSafeIntegerSchema.optional() }),
+  'bots.memory.write': z.strictObject({ ...botId, file: noteFile, content: z.string().max(100000) }),
+  'bots.connectors.list': z.strictObject({ ...botId, offset: nonNegativeSafeIntegerSchema.optional() }),
+  'bots.connectors.create': z.strictObject({ ...botId, name: botSettings.name, wake: z.boolean(),
+    credential_digest: z.string().regex(/^[a-f0-9]{64}$/) }),
+  'bots.connectors.revoke': z.strictObject({ ...botId, binding_id: canonicalIdSchema }),
+};
+export type BotManagementMethod = keyof typeof botManagementParams;
+const receipt = z.strictObject(botId);
+export const botManagementResults = {
+  'bots.work': z.strictObject({ items: z.array(z.strictObject({
+    id: canonicalIdSchema, title: nameSchema, goal: z.string().max(2048),
+    status: z.enum(['open', 'working', 'waiting', 'needs_user', 'done', 'cancelled']),
+    updated_at: unixMsSchema, outcome: nameSchema.nullable(),
+    workers: z.array(canonicalIdSchema).max(BOT_WORKERS_MAX),
+  })).max(16), next_offset: nonNegativeSafeIntegerSchema.nullable() }),
+  'bots.settings': z.strictObject({ ...botSettings, icon: nameSchema, color: nameSchema, workspace_id: canonicalIdSchema.nullable() }),
+  'bots.create': receipt.extend({ conversation_ready: z.boolean() }),
+  'bots.update': receipt.extend({ conversation_ready: z.boolean() }),
+  'bots.pause': receipt,
+  'bots.delete': receipt,
+  'bots.memory.list': z.strictObject({ files: z.array(noteFile).max(64), next_offset: nonNegativeSafeIntegerSchema.nullable() }),
+  'bots.memory.read': z.strictObject({ content: z.string().max(16000), next_offset: nonNegativeSafeIntegerSchema.nullable() }),
+  'bots.memory.write': receipt,
+  'bots.connectors.list': z.strictObject({ bindings: z.array(connector).max(64), next_offset: nonNegativeSafeIntegerSchema.nullable() }),
+  'bots.connectors.create': z.strictObject({ binding_id: canonicalIdSchema }),
+  'bots.connectors.revoke': receipt,
+};

@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { renderApp } from './render-app.js';
@@ -105,7 +105,9 @@ describe('conversation rail', () => {
     expect(repo).toHaveTextContent(String(rows));
   });
 
-  it('session rows carry an accessible status label', () => {
+  it('session rows carry an accessible status label', ({ onTestFinished }) => {
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(new Date(2026, 11, 8, 12).getTime());
+    onTestFinished(() => clock.mockRestore());
     renderApp({ scenario: {}, viewport: 'wide' });
     const running = screen.getByRole('button', { name: /Wire verify:quick into the pre-push hook — Running/ });
     const pending = screen.getByRole('button', { name: /Remote Web protocol §12 review — Needs approval/ });

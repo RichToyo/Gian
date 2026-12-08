@@ -1,3 +1,7 @@
+import { botChannelEnabled } from '../pa/channel-config.js';
+import { SessionHistoryStore } from './history-store.js';
+import { foldTurnMessages } from '../search/fold.js';
+import { HOST_PROCESS_GENERATION, OPEN_WORKER_REQUEST } from '../inbox/projection-facts.js';
 import { loadConfig } from '../storage/config.js';
 import type { Db } from '../storage/db.js';
 
@@ -10,8 +14,8 @@ import type { Db } from '../storage/db.js';
  * - `quiet`: a conversation another conversation created with a Gian tool
  *   (`created_by_actor_kind = 'internal_session'`), which every bot Worker
  *   is (pa_assignments). An assigned Worker becomes ordinary if its bot
- *   is paused, deleted or bots are off. Otherwise its bot or parent handles it: it
- *   never becomes unread, raises no notification, Inbox item or menubar
+ *   is deleted, bots are off, or its paused bot has a pending Worker request.
+ *   Otherwise its bot or parent handles it. It never becomes unread, raises no notification, Inbox item or menubar
  *   Todo, and does not wait for the owner on Remote, not even for its
  *   approvals and questions. Its live status (Running, Waiting, Failed) is
  *   unchanged, and an open request still shows in it when it is opened.
@@ -40,13 +44,15 @@ export function botsOn(db: Db): boolean {
 // NULL for an unassigned conversation, 0 for a former bot's Worker, and 1
 // for a Worker with a current owner. Assignment
 // history survives deletion and takes precedence over creator provenance.
-const workerOwner = `(SELECT MAX(b.deleted_at IS NULL AND b.paused_at IS NULL)
+const workerOwner = `(SELECT MAX(b.deleted_at IS NULL AND (b.paused_at IS NULL OR NOT EXISTS (
+    SELECT 1 FROM inbox_projection_facts f WHERE f.session_id = s.id AND ${OPEN_WORKER_REQUEST}
+  )))
   FROM pa_assignments a JOIN pa_bots b ON b.id = a.bot_id WHERE a.session_id = s.id)`;
 
 export function isQuietConversation(db: Db, sessionId: string, options: ConversationRoleOptions = {}): boolean {
   try {
     const row = db.prepare(`SELECT s.created_by_actor_kind AS kind, ${workerOwner} AS owner
-      FROM sessions s WHERE s.id = ?`).get(sessionId) as { kind: string | null; owner: number | null } | undefined;
+      FROM sessions s WHERE s.id = @sessionId`).get({ sessionId, generation: HOST_PROCESS_GENERATION }) as { kind: string | null; owner: number | null } | undefined;
     if (!row) return false;
     if (row.owner === null) return row.kind === 'internal_session';
     return row.owner === 1 && liveBots(db, options);
@@ -59,8 +65,8 @@ export function isQuietConversation(db: Db, sessionId: string, options: Conversa
 export function quietConversationIds(db: Db, options: ConversationRoleOptions = {}): Set<string> {
   try {
     const rows = db.prepare(`SELECT s.id FROM sessions s
-      WHERE CASE ${workerOwner} WHEN 1 THEN ? WHEN 0 THEN 0 ELSE s.created_by_actor_kind = 'internal_session' END`)
-      .pluck().all(Number(liveBots(db, options))) as string[];
+      WHERE CASE ${workerOwner} WHEN 1 THEN @enabled WHEN 0 THEN 0 ELSE s.created_by_actor_kind = 'internal_session' END`)
+      .pluck().all({ enabled: Number(liveBots(db, options)), generation: HOST_PROCESS_GENERATION }) as string[];
     return new Set(rows);
   } catch {
     return new Set();
@@ -108,7 +114,7 @@ export function conversationRole(db: Db, sessionId: string, options: Conversatio
  *  owner: a delivery bound to that turn (started it, or steered into it)
  *  whose bot events include one the owner sent (a message, an owner-opened
  *  work item, an answer to the bot's question). */
-export function botTurnAnsweredOwner(db: Db, sessionId: string, turn: number): boolean {
+function botTurnCarriedOwnerInput(db: Db, sessionId: string, turn: number): boolean {
   try {
     return !!db.prepare(`SELECT 1 FROM pa_bots b
       JOIN turns t ON t.session_id = b.session_id AND t.turn_number = ?
@@ -156,7 +162,43 @@ export function turnReachesOwner(
   if (!role) return true;
   if (role.kind === 'quiet') return false;
   if (turn === null || turn === undefined) return false;
-  return botTurnAnsweredOwner(db, sessionId, turn) || botTurnAskedOwner(db, sessionId, turn);
+  return botTurnAttention(db,sessionId,turn,true);
+}
+
+/** The phone delivers an ask from its own canonical ask ID. Turn notices there
+ * include independent owner replies under the same policy as the Host. */
+export function botTurnAnsweredOwner(db: Db, sessionId: string, turn: number): boolean {
+  return botTurnAttention(db,sessionId,turn,false);
+}
+
+function botTurnAttention(db:Db, sessionId:string, turn:number, includeAsk:boolean) {
+  if (botChannelEnabled()) {
+    const scoped = db.prepare<[string,number],{epoch:string;id:string}>(`SELECT p.epoch,t.id
+      FROM pa_channel_epochs p JOIN pa_bots b ON b.id=p.bot_id AND b.session_id=p.session_id
+      JOIN turns t ON t.session_id=b.session_id WHERE b.session_id=? AND t.turn_number=? AND p.ready=1`).get(sessionId,turn);
+    if (scoped) {
+      const asked = includeAsk && !!db.prepare('SELECT 1 FROM pa_channel_ask_turns WHERE turn_id=? LIMIT 1').get(scoped.id);
+      if (asked) return true;
+      const bound = db.prepare<[string,string],string>('SELECT scope FROM pa_channel_turn_routes WHERE epoch=? AND turn_id=?')
+        .pluck().get(scoped.epoch,scoped.id);
+      if (bound && bound !== 'channel') return false;
+      const routes = db.prepare<[string,string],string>(`SELECT DISTINCT r.scope FROM turns t
+        JOIN tool_deliveries d ON d.session_id=t.session_id AND (d.turn_id=t.id OR d.request_id=t.tool_request_id)
+        JOIN pa_events e ON e.delivery_id=d.id JOIN pa_channel_event_routes r ON r.event_id=e.id
+        WHERE t.id=? AND r.epoch=?`).pluck().all(scoped.id,scoped.epoch);
+      if (routes.length && !routes.includes('channel')) return false;
+      const summaries = db.prepare<[string,string],string>(
+        'SELECT summary FROM pa_channel_terminal_turns WHERE epoch=? AND turn_id=?',
+      ).pluck().all(scoped.epoch,scoped.id);
+      if (summaries.length) {
+        const frozen = new Set(summaries.map(text=>text.trim()));
+        return botTurnCarriedOwnerInput(db,sessionId,turn) && foldTurnMessages(new SessionHistoryStore(db).canonicalTurnEvents(scoped.id))
+          .some(m=>m.messageKind==='assistant' && !frozen.has(m.text.trim()));
+      }
+      return botTurnCarriedOwnerInput(db,sessionId,turn);
+    }
+  }
+  return botTurnCarriedOwnerInput(db, sessionId, turn) || (includeAsk && botTurnAskedOwner(db, sessionId, turn));
 }
 
 /** SQLite `datetime('now')` text and ISO text alike, as epoch ms. */

@@ -7,6 +7,35 @@ not listed.
 Releases through 0.5.5 were unsigned macOS Apple Silicon beta builds. Version
 0.6.0 establishes the Developer ID signed and Apple-notarized stable channel.
 
+## [0.7.3] - 2026-12-08
+
+### Changed
+
+- Bot conversations open in the channel view by default. Existing conversations gain threads and job cards as the Host finishes migrating their history. Paired Remote Web can read the channel and its threads.
+
+- Bots can manage their own incoming connectors with the `pa.connectors.*` tools. Owners can revoke a bot's connector from its settings.
+- On paired Gian devices, you can manage bots. Remote Web includes screens to create a bot, change its settings, pause or resume it, review activity and workers, and manage memory and connectors.
+- The macOS Dock icon shows the Messages unread count.
+
+### Fixed
+
+- Quiet Workers no longer open an unexpected pop-up while their bot is handling the work.
+- Links in conversations and side chats follow the “Open links in” setting. Open a job from Status to go to its thread.
+- Bot channel approvals apply the decision associated with the selected Host option ID. Answering a question sends the selected option ID even when two options have the same label.
+- Thread replies accept file attachments and show their filenames. Find works in bot conversations, and you can inspect tool and reasoning history.
+- Returning to the window advances the read cursor for the visible channel or thread. Loading older messages keeps the current row in view.
+
+### Upgrading
+
+- Before upgrading, fully quit Gian and stop any separately running Host. Back up the entire Gian data directory (normally `~/.gian`, or the path configured with `GIAN_DATA_DIR`), including attachments. The Host does not create a separate pre-upgrade backup.
+- If migration is interrupted, fully quit and reopen Gian. The Host resumes from its saved progress and preserves unread conversations.
+- To use the flat view while investigating a problem, fully quit Gian and start the Host with `GIAN_BOT_CHANNEL_V1=0` in its environment. For a macOS launch from Finder or the Dock, run `launchctl setenv GIAN_BOT_CHANNEL_V1 0` in Terminal before reopening Gian. To return to the channel, quit Gian, remove the setting (`launchctl unsetenv GIAN_BOT_CHANNEL_V1` for Finder or the Dock), and reopen.
+- To restore the pre-upgrade state, stop the Host, set the current data directory aside, and restore the entire backup. The restored copy contains data up to the time of the backup.
+
+### Known issues
+
+- Restarting the Host while an active Worker is waiting for approval loses that pending approval. This also affects 0.7.2.
+
 ## [0.7.2] - 2026-12-08
 
 ### Changed

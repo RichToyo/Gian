@@ -315,14 +315,14 @@ test('a rejected catalog list does not clear a newer reload cache', async (t) =>
   const other = host.createSessionClient('other');
   const seen: string[] = [];
   owner.onNotification((notification) => seen.push(notification.method));
-  const reload = owner.reloadCatalog();
+  const rejected = assert.rejects(owner.reloadCatalog(), /Stale catalog list failed/);
   await waitFor(() => seen.includes('catalog.changed'));
   const kept = other.catalog();
   await waitFor(async () => (
     (await readTrace(trace)).filter((record) => record.method === 'catalog.list').length >= 2
   ));
   await writeFile(release, 'go');
-  await assert.rejects(reload, /Stale catalog list failed/);
+  await rejected;
   assert.equal((await kept).catalogRevision, 'kept');
   // This client was not attached during the rejection, so its read hits the
   // host cache directly. A fence that clears every failed list would issue

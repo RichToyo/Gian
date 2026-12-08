@@ -37,8 +37,32 @@ import { QueueCollapsedRow, QueueDrawer } from './queue.js';
 import { useViewportMode } from './viewport.js';
 import { BotAsks, BotAvatar, BotMessageStatus, botTranscriptExtras } from './bots.js';
 import { botByIdIn, botForSession, botsState, type BotMsgItem } from '../controller/bots.js';
+import { BotChannelChat, useChannelMode } from './bot-channel/channel-chat.js';
 
+/** A bot whose Host speaks the channel (wire.bot_channel_v1) reads as its
+ *  channel; every other conversation keeps the transcript. */
 export function ChatPage({ session }: { session: RemoteSession }) {
+  const state = useRemoteState();
+  const bot = botForSession(state, session.id);
+  const channel = useChannelMode(bot);
+  const actions = useRemoteActions();
+  const linkBehavior = useMemo(
+    () =>
+      createRemoteLinkBehavior({
+        openFile: path =>
+          actions.openFile({ id: path, sessionId: session.id, label: path.split('/').pop() ?? path }),
+      }),
+    [actions, session.id],
+  );
+
+  return (
+    <LinkBehaviorContext.Provider value={linkBehavior}>
+      {channel && bot ? <BotChannelChat session={session} bot={bot} /> : <TranscriptChat session={session} />}
+    </LinkBehaviorContext.Provider>
+  );
+}
+
+function TranscriptChat({ session }: { session: RemoteSession }) {
   const t = useT();
   const state = useRemoteState();
   const actions = useRemoteActions();
@@ -104,15 +128,6 @@ export function ChatPage({ session }: { session: RemoteSession }) {
   const previewAttachment = useCallback(
     (attachment: { url: string }) => thumbnails?.[thumbnailKey(session.id, attachment.url)]?.dataUrl ?? null,
     [thumbnails, session.id],
-  );
-
-  const linkBehavior = useMemo(
-    () =>
-      createRemoteLinkBehavior({
-        openFile: path =>
-          actions.openFile({ id: path, sessionId: session.id, label: path.split('/').pop() ?? path }),
-      }),
-    [actions, session.id],
   );
 
   // The pending original bubble carries the gate's inline status row right
@@ -181,12 +196,14 @@ export function ChatPage({ session }: { session: RemoteSession }) {
           className={`rw-chat${bot ? ' rw-bot-chat' : ''}`}
           // A Worker's line in its bot's chat opens the Worker.
           onClick={(event) => {
+            if ((event.target as Element).closest('a')) return;
             const target = (event.target as HTMLElement).closest<HTMLElement>('[data-target-session]');
             if (!target?.dataset.targetSession) return;
             actions.selectSession(target.dataset.targetSession);
           }}
           onKeyDown={(event) => {
             if (event.key !== 'Enter' && event.key !== ' ') return;
+            if ((event.target as Element).closest('a')) return;
             const target = (event.target as HTMLElement).closest<HTMLElement>('[data-target-session]');
             if (!target?.dataset.targetSession) return;
             event.preventDefault();
@@ -199,7 +216,6 @@ export function ChatPage({ session }: { session: RemoteSession }) {
               {t('chat.history.loading')}
             </div>
           )}
-          <LinkBehaviorContext.Provider value={linkBehavior}>
             <MessageAttachmentOpenContext.Provider
               value={(attachment) => actions.openFile({
                 id: attachment.url,
@@ -318,7 +334,6 @@ export function ChatPage({ session }: { session: RemoteSession }) {
               </ChatPanelOpenContext.Provider>
               </MessageAttachmentPreviewContext.Provider>
             </MessageAttachmentOpenContext.Provider>
-          </LinkBehaviorContext.Provider>
           {sessionInteractionErrors.map(([interactionId, message]) => (
             <div key={interactionId} className="session-banner rw-danger" role="alert">
               {t('interaction.respondFailed')}: {message}

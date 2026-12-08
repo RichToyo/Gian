@@ -41,6 +41,9 @@ import {
   remoteTranslationStateSchema,
   directoryListResultSchema,
   botsListResultSchema,
+  botChannelMethods,
+  botManagementResults,
+  type BotManagementMethod,
   botsReadResultSchema,
   type RemoteBot,
   type RemoteDirectoryEntry,
@@ -52,6 +55,7 @@ import {
   type RemoteTranscriptItem,
   type RemoteTranslation,
 } from '@gian/remote-protocol';
+import type { z } from 'zod';
 import { withSendTimeout, type SendTimeout, type TranscriptItem } from '@gian/chat-ui';
 import type { Executor } from '@gian/shared';
 import { createEncryptedHostCache, type EncryptedHostCache } from '../cache/encrypted-cache.js';
@@ -182,6 +186,8 @@ export interface ProductionControllerOptions {
    * same-origin Remote Web leaves this unset for storage compatibility. */
   storageScope?: string;
   wsUrl?: string;
+  /** Advertise the v1 channel reader only for an explicitly enabled deployment. */
+  botChannelV1?: boolean;
   fetchFn?: typeof fetch;
   http?: RemoteHttpClient;
   identity?: BrowserIdentityStore;
@@ -677,6 +683,8 @@ export function createProductionController(options: ProductionControllerOptions)
     options: {
       recoverOnDisconnect?: boolean;
       onCommandId?: (commandId: string) => void;
+      /** Reuse a command identity (a retry that must recover its receipt). */
+      commandId?: string;
       /** Awaited after the command identity is minted and BEFORE the frame
        *  goes on the wire — a failing hook aborts the dispatch (the gated
        *  send uses it to durably persist the dispatch identity first). */
@@ -692,7 +700,8 @@ export function createProductionController(options: ProductionControllerOptions)
       || method === 'translation.result_text'
       || method === 'translation.request_status'
       || method === 'proxy.logo' || method === 'file.preview' || method === 'file.resolve' || method === 'file.tree'
-      || method === 'directory.list' || method === 'bots.list' || method === 'bots.read';
+      || method === 'directory.list' || method === 'bots.list' || method === 'bots.read'
+      || method === 'bots.channel' || method === 'bots.thread' || BOT_MANAGEMENT_READS.has(method);
     const transport = boundRelay();
     if (!transport) {
       if (!readable) throw new RemoteProtocolError('HOST_OFFLINE', 'Host relay is not connected');
@@ -708,7 +717,7 @@ export function createProductionController(options: ProductionControllerOptions)
     if (!readable && !mutationsEnabled(state.connection)) {
       throw new RemoteProtocolError('HOST_OFFLINE', 'Host is not ready for mutations');
     }
-    const commandId = generateUuidV7();
+    const commandId = options.commandId ?? generateUuidV7();
     const attemptId = generateCanonicalId();
     const hostId = transport.hostId;
     options.onCommandId?.(commandId);
@@ -767,7 +776,7 @@ export function createProductionController(options: ProductionControllerOptions)
   async function sendReadCommand(
     method: 'catalog.read' | 'state.refresh' | 'session.subscribe' | 'session.page' | 'proxy.logo' | 'command.status'
       | 'translation.state' | 'translation.result_text' | 'translation.request_status' | 'directory.list'
-      | 'bots.list' | 'bots.read',
+      | 'bots.list' | 'bots.read' | 'bots.channel' | 'bots.thread' | BotManagementMethod,
     params: unknown,
     label: string,
     recoverOnDisconnect = true,
@@ -956,8 +965,20 @@ export function createProductionController(options: ProductionControllerOptions)
     return botsState(state).supported && Boolean(boundRelay());
   }
 
+  async function channelRead(method: 'bots.channel' | 'bots.thread', params: unknown): Promise<unknown> {
+    const active = boundRelay();
+    if (!active || !botsState(state).channel) throw new RemoteProtocolError('REMOTE_CAPABILITY_DENIED', 'Bot channel unavailable');
+    const result = await sendReadCommand(method, botChannelMethods[method].params.parse(params), method, false);
+    if (boundRelay()?.relay !== active.relay || !botsState(state).channel) throw new RemoteProtocolError('HOST_OFFLINE', 'Bot channel connection changed');
+    return result;
+  }
+
   /** The bot whose chat is on screen. */
   function openBot(): RemoteBot | null {
+    if (state.view.kind === 'bot') {
+      const botId = state.view.botId;
+      return botsState(state).bots.find(bot => bot.id === botId) ?? null;
+    }
     return state.view.kind === 'chat' ? botForSession(state, state.view.sessionId) : null;
   }
 
@@ -971,7 +992,7 @@ export function createProductionController(options: ProductionControllerOptions)
     try {
       const list = parseClosed(botsListResultSchema, await sendReadCommand('bots.list', {}, 'bots.list', false));
       if (!live()) return;
-      patchBots({ status: 'ready', enabled: list.enabled, bots: list.bots,
+      patchBots({ status: 'ready', enabled: list.enabled, bots: list.bots, revision: list.revision,
         ...(list.enabled ? {} : { details: {}, sending: {}, answering: {} }) });
       const open = openBot();
       if (open) void readBot(open.id);
@@ -2719,7 +2740,8 @@ export function createProductionController(options: ProductionControllerOptions)
       cryptoConnectionId: session.cryptoConnectionId,
       // The directory lists every conversation this device may open (not
       // only the Doing snapshot), adds search and chats outside a Task.
-      hello: { sessionDirectoryV1: true, botsV1: true },
+      hello: { sessionDirectoryV1: true, botsV1: true, botManagementV1: true,
+        ...(options.botChannelV1 === true ? { botChannelV1: true } : {}) },
       handlers: {
         onControl(message: { type?: string; [key: string]: unknown }) {
           return onControl(message, boundHostId, boundEpoch);
@@ -2777,11 +2799,16 @@ export function createProductionController(options: ProductionControllerOptions)
       const directorySupported = nextRelay.negotiatedCapabilities?.includes('wire.session_directory_v1') === true;
       // Bots ride on the directory (docs/remote-bots.md).
       const botsSupported = directorySupported && nextRelay.negotiatedCapabilities?.includes('wire.bots_v1') === true;
+      // Management and the channel ride on bots (docs/remote-bots.md,
+      // docs/im-channel-contract.md); older Hosts negotiate neither.
+      const botsManagement = botsSupported && nextRelay.negotiatedCapabilities?.includes('wire.bot_management_v1') === true;
+      const botsChannel = options.botChannelV1 === true && botsSupported && nextRelay.negotiatedCapabilities?.includes('wire.bot_channel_v1') === true;
       if (botsState(state).hostId !== hostId) {
         botsGeneration += 1;
-        update({ bots: { ...emptyBotsState(hostId), supported: botsSupported } });
-      } else if (botsState(state).supported !== botsSupported) {
-        patchBots({ supported: botsSupported });
+        update({ bots: { ...emptyBotsState(hostId), supported: botsSupported, management: botsManagement, channel: botsChannel } });
+      } else if (botsState(state).supported !== botsSupported || botsState(state).management !== botsManagement
+        || botsState(state).channel !== botsChannel) {
+        patchBots({ supported: botsSupported, management: botsManagement, channel: botsChannel });
       }
       if (directoryState().hostId !== hostId) {
         // A Host reached without prepareHostView (a just-paired one): start
@@ -3418,6 +3445,50 @@ export function createProductionController(options: ProductionControllerOptions)
             [askId]: { phase: 'failed', error: error instanceof Error ? error.message : undefined } } });
         });
     },
+    openBots() {
+      if (!botsState(state).management) return;
+      update({ view: { kind: 'bots' }, mobilePage: 'bots', fileViewer: null });
+      void loadBots();
+    },
+    openBot(botId, tab = 'activity', from) {
+      if (!botsState(state).management) return;
+      update({ view: { kind: 'bot', botId, tab, ...(from ? { from } : {}) }, mobilePage: 'bot', fileViewer: null });
+      void readBot(botId);
+      if (tab === 'settings') requestCatalog();
+    },
+    openNewBot() {
+      if (!botsState(state).management) return;
+      update({ view: { kind: 'bot-new' }, mobilePage: 'bot-new', fileViewer: null });
+      requestCatalog();
+    },
+    readBotDetail(botId) {
+      void readBot(botId);
+    },
+    async botChannel(botId, query = {}) {
+      const result = parseClosed(botChannelMethods['bots.channel'].result, await channelRead('bots.channel', { ...query, bot_id: botId }));
+      if (result.bot_id !== botId) throw new RemoteProtocolError('INVALID_FRAME', 'Unexpected bot channel');
+      return result;
+    },
+    async botThread(botId, rootId, query = {}) {
+      const result = parseClosed(botChannelMethods['bots.thread'].result, await channelRead('bots.thread', { ...query, bot_id: botId, root_id: rootId }));
+      if (result.bot_id !== botId || result.root.id !== rootId) throw new RemoteProtocolError('INVALID_FRAME', 'Unexpected bot thread');
+      return result;
+    },
+    async botCommand(method, params, options = {}) {
+      if (!botsState(state).management) {
+        throw new RemoteProtocolError('REMOTE_CAPABILITY_DENIED', 'bot management is not available on this Host');
+      }
+      const schema = botManagementResults[method] as z.ZodType;
+      const raw = BOT_MANAGEMENT_READS.has(method)
+        ? await sendReadCommand(method, params, method, false)
+        : await sendCommand(method, params, method, { ...(options.commandId ? { commandId: options.commandId } : {}) });
+      const result = parseClosed(schema, raw) as never;
+      if (!BOT_MANAGEMENT_READS.has(method)) {
+        // The list and an open bot page read again (bots.changed follows too).
+        void loadBots();
+      }
+      return result;
+    },
     retryBotSend(botId, text, key) {
       const bot = botsState(state).bots.find(item => item.id === botId);
       if (!bot?.session_id) return;
@@ -3559,6 +3630,15 @@ export function createProductionController(options: ProductionControllerOptions)
     updateSessionConfig(sessionId, config) {
       const session = state.sessions.find((item) => item.id === sessionId);
       if (!session) return;
+      const bot = botForSession(state, sessionId);
+      if (bot && boundRelay()?.relay.negotiatedCapabilities?.includes('wire.bot_management_v1')
+        && (config.model !== undefined || config.thinking !== undefined)
+        && config.service_tier === undefined && config.approval_mode === undefined) {
+        dispatchCommand('bots.update', { bot_id: bot.id, conversation: { id: sessionId, revision: session.revision },
+          ...(config.model !== undefined && { model_id: config.model }), ...(config.thinking !== undefined && { effort: config.thinking }) },
+        'session.update');
+        return;
+      }
       dispatchCommand('session.update', {
         session_id: sessionId,
         session_revision: session.revision,
@@ -3997,8 +4077,13 @@ function showsUnknownOutcome(method: RemoteMethod): boolean {
     || method === 'queue.send_now'
     || method === 'interaction.respond'
     || method === 'translation.set_auto'
-    || method === 'bots.answer';
+    || method === 'bots.update' || method === 'bots.answer';
 }
+
+/** Bot management reads (no ledger entry; safe to retry). */
+const BOT_MANAGEMENT_READS: ReadonlySet<string> = new Set<BotManagementMethod>([
+  'bots.settings', 'bots.work', 'bots.memory.list', 'bots.memory.read', 'bots.connectors.list',
+]);
 
 function connectionAfterFailure(error: unknown): RemoteUiState['connection'] {
   if (identityPinRejected(error)) return { kind: 'server_changed' };

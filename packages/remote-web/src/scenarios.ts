@@ -6,6 +6,28 @@
 
 import type { RemoteInteraction } from '@gian/remote-protocol';
 import type { FixtureScenario } from './controller/fixture.js';
+import { sampleBotManage } from './controller/fixture-bot-management.js';
+import type { HostData } from './controller/fixture.js';
+import { fixtureUuid, type FixtureChannelScene } from './controller/channel-fixture.js';
+
+/** A 0.7.3 Host that also speaks the channel (wire.bot_channel_v1): the
+ *  Release bot's conversation is the shared Release captain scene, and its
+ *  open asks are the scene's questions (answered with bots.answer). */
+export function sampleChannelBotsHostData(scene: FixtureChannelScene = 'release', now = Date.now()): HostData {
+  const data = sampleManagedBotsHostData(now);
+  const detail = data.bots!.details!['bot-release']!;
+  const ask = (id: string, question: string, options: string[]) => ({ id: fixtureUuid(id), question, options,
+    task_title: null, session_id: null, created_at: now - 60_000 });
+  return { ...data, bots: { ...data.bots!, channel: true, channelScene: scene, details: { 'bot-release': { ...detail, pending: [],
+    asks: [ask('ask-window', 'Keep the current release window?', ['Keep it', 'Move it']),
+      ask('ask-safari', 'Accept the Safari header change?', ['Accept', 'Investigate'])] } } } };
+}
+
+/** A 0.7.3 Host: bots with management (wire.bot_management_v1). */
+export function sampleManagedBotsHostData(now = Date.now()): HostData {
+  const data = sampleBotsHostData(now);
+  return { ...data, bots: { ...data.bots!, management: true, manage: sampleBotManage(now) } };
+}
 import {
   SAMPLE_BOT_SESSION,
   SAMPLE_WORKER_SESSION,
@@ -103,6 +125,61 @@ export const FIXTURE_SCENARIOS: Record<string, FixtureScenario> = {
   'bots-worker': {
     hostData: { 'host-home': sampleBotsHostData() },
     view: { kind: 'chat', sessionId: SAMPLE_WORKER_SESSION },
+  },
+
+  /** 0.7.3 Host: the bot chat with management (details button, rail actions). */
+  'bots-manage': {
+    hostData: { 'host-home': sampleManagedBotsHostData() },
+    view: { kind: 'chat', sessionId: SAMPLE_BOT_SESSION },
+  },
+  'bots-manage-rail': {
+    hostData: { 'host-home': sampleManagedBotsHostData() },
+    view: { kind: 'chat', sessionId: SAMPLE_BOT_SESSION },
+    mobilePage: 'rail',
+  },
+  'bots-list': {
+    hostData: { 'host-home': sampleManagedBotsHostData() },
+    view: { kind: 'bots' },
+    mobilePage: 'bots',
+  },
+  'bot-activity': {
+    hostData: { 'host-home': sampleManagedBotsHostData() },
+    view: { kind: 'bot', botId: 'bot-release', tab: 'activity', from: 'bots' },
+    mobilePage: 'bot',
+  },
+  'bot-settings': {
+    hostData: { 'host-home': sampleManagedBotsHostData() },
+    view: { kind: 'bot', botId: 'bot-release', tab: 'settings', from: 'bots' },
+    mobilePage: 'bot',
+  },
+  'bot-memory': {
+    hostData: { 'host-home': sampleManagedBotsHostData() },
+    view: { kind: 'bot', botId: 'bot-release', tab: 'memory', from: 'bots' },
+    mobilePage: 'bot',
+  },
+  'bot-connectors': {
+    hostData: { 'host-home': sampleManagedBotsHostData() },
+    view: { kind: 'bot', botId: 'bot-release', tab: 'connectors', from: 'bots' },
+    mobilePage: 'bot',
+  },
+  'bot-new': {
+    hostData: { 'host-home': sampleManagedBotsHostData() },
+    view: { kind: 'bot-new' },
+    mobilePage: 'bot-new',
+  },
+
+  /** 0.7.3 Host with the channel: the bot conversation as its channel. */
+  'bots-channel': {
+    hostData: { 'host-home': sampleChannelBotsHostData() },
+    view: { kind: 'chat', sessionId: SAMPLE_BOT_SESSION },
+  },
+  'bots-channel-long': {
+    hostData: { 'host-home': sampleChannelBotsHostData('long') },
+    view: { kind: 'chat', sessionId: SAMPLE_BOT_SESSION },
+  },
+  'bots-channel-empty': {
+    hostData: { 'host-home': sampleChannelBotsHostData('empty') },
+    view: { kind: 'chat', sessionId: SAMPLE_BOT_SESSION },
   },
 
   /** Idle session (no active turn), plain Send. */

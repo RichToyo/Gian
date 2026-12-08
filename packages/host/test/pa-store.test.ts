@@ -1,3 +1,8 @@
+import { ChannelReader } from '../src/pa/channel-reader.js';
+import { ChannelMigration } from '../src/pa/channel-migration.js';
+import { ChannelService,localViewer } from '../src/pa/channel-service.js';
+import { PaEngine } from '../src/pa/engine.js';
+import {channelPageSchema, threadPageSchema,replyResultSchema,changedSchema} from '@gian/shared/bot-channel';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -6,14 +11,14 @@ import { test, type TestContext } from 'node:test';
 import { PaStore } from '../src/pa/store.js';
 import { openDatabase } from '../src/storage/db.js';
 
-function fixture(t: TestContext, now = () => 500) {
+function fixture(t: TestContext, now = () => 500, channel = false) {
   const dir = mkdtempSync(join(tmpdir(), 'gian-pa-store-'));
   const db = openDatabase(dir);
   t.after(() => {
     if (db.open) db.close();
     rmSync(dir, { recursive: true, force: true });
   });
-  const store = new PaStore(db, now);
+  const store = new PaStore(db, now, () => channel);
   const bot = store.createBot({ name: 'PA', instructions: 'check evidence', agentId: 'fake' });
   const { job } = store.createJob({ botId: bot.id, title: 'Delivery' });
   const add = (deliveryId = 'v1', jobId: string | null = job.id) =>
@@ -220,4 +225,626 @@ test('reopen and reclaim preserve exactly one pending wake and a late legacy dea
   assert.equal(due.payload.firedAt, 170);
   assert.equal(store.pending().length, 2);
   assert.deepEqual(store.fireTimers(), []);
+});
+
+function channelFixture(t: TestContext) {
+  const f = fixture(t, () => 500, true);
+  f.db.prepare("INSERT INTO workspaces(id,name,path) VALUES('ws','Workspace','/tmp/ws')").run();
+  f.db.prepare("INSERT INTO sessions(id,name,workspace_id,executor,native_session_id) VALUES('conversation','test','ws','codex','native')").run();
+  f.store.setBotConversation(f.bot.id, 'conversation');
+  f.db.prepare("INSERT INTO pa_channel_epochs(epoch,bot_id,session_id,ready) VALUES('v1',?,'conversation',1)").run(f.bot.id);
+  return f;
+}
+
+test('terminal projection commits the frozen card, quiet result and linked excerpt exactly once', (t) => {
+  const { db, store, bot } = channelFixture(t);
+  const { job } = store.createJob({ botId: bot.id, title: 'Review' });
+  db.exec("CREATE TRIGGER reject_excerpt BEFORE INSERT ON pa_channel_entries WHEN NEW.kind='excerpt' BEGIN SELECT RAISE(ABORT,'interrupted'); END");
+  assert.throws(() => store.setJobStatus(job.id, 'done', 'failed', 'Report A'), /interrupted/);
+  assert.equal(store.requireJob(job.id).status, 'open');
+  db.exec('DROP TRIGGER reject_excerpt');
+  store.setJobStatus(job.id, 'done', 'failed', 'Report A');
+  store.setJobStatus(job.id, 'done', 'succeeded', 'Report B');
+  const rows = db.prepare('SELECT id,kind,attention,body,origin_id,root_id FROM pa_channel_entries ORDER BY seq')
+    .all() as { id: string; kind: string; attention: string; body: string; origin_id: string; root_id: string }[];
+  assert.deepEqual(rows.map(r => r.kind), ['job', 'result', 'excerpt']);
+  assert.equal(rows[1]!.root_id, rows[0]!.id);
+  assert.equal(rows[2]!.origin_id, rows[1]!.id);
+  for (const row of rows.slice(1)) {
+    const body = JSON.parse(row.body);
+    assert.equal(row.attention, 'none');
+    assert.equal(body.countsAsUnread, false);
+    assert.equal(body.text, 'Report A');
+    assert.equal(body.outcome, 'failed');
+  }
+  assert.equal(JSON.parse(rows[0]!.body).summary.newCount, 0);
+  assert.equal(JSON.parse(rows[0]!.body).summary.replyCount, 1);
+});
+
+test('journal routes survive retry and reopen, reject foreign roots and conflicting owner keys', (t) => {
+  const { db, store, bot, dir } = channelFixture(t);
+  const { job } = store.createJob({ botId: bot.id, title: 'Original work' });
+  const rootId = db.prepare<[],string>("SELECT id FROM pa_channel_entries WHERE kind='job'").pluck().get()!;
+  const route = { epoch: 'v1', scope: 'thread' as const, rootId };
+  store.cancelJob(job.id);
+  const input = { botId: bot.id, source: 'user' as const, kind: 'message', key: 'request', wake: true, payload: { text: 'Late question' } };
+  const event = store.enqueue({ ...input, route });
+  assert.equal(store.enqueue({ ...input, route }).id, event.id);
+  assert.throws(() => store.enqueue(input), /Conflicting/);
+  assert.throws(() => store.enqueue({ ...input, key: 'foreign', route: { ...route, rootId: 'other' } }), /invalid route root/);
+  assert.equal(store.claim(event.id), true);
+  assert.equal(store.release(event.id), true);
+  assert.equal(store.claim(event.id), true);
+  assert.equal(store.markDispatched(event.id, 'receipt'), true);
+  db.close();
+  const reopened = openDatabase(dir);
+  try {
+    const persisted = new PaStore(reopened);
+    assert.deepEqual(persisted.eventRoute(event.id), route);
+    assert.deepEqual(persisted.eventsForDelivery(bot.id,'receipt').map(e => e.id), [event.id]);
+  } finally { reopened.close(); }
+});
+
+test('channel pages and hints agree on owner roots, canonical reactions, receipt retries and mirrors', async t => {
+  const {db,store,bot} = channelFixture(t);
+  const engine = new PaEngine({db,store,sessions:{} as never,tools:{setPaEngine() {}} as never});
+  const service = new ChannelService(db,store,engine,()=>true);
+  const sent = engine.sendUser(bot.id,'Original','key');
+  const root = channelPageSchema.parse(service.page('v1',localViewer,'channel',null,{})).items[0]!;
+  const empty = threadPageSchema.parse(service.page('v1',localViewer,'thread',root.id,{}));
+  assert.equal(empty.viewerActorId,localViewer);
+  assert.equal(empty.items.length,0);
+  const reply = {text:'Thread reply',clientKey:'reply',alsoSendToChannel:true};
+  const posted = replyResultSchema.parse(service.reply(bot.id,root.id,reply));
+  assert.equal(posted.mirror?.originEntryId,posted.entry.id);
+  assert.equal(service.reply(bot.id,root.id,reply).entry.id,posted.entry.id);
+  assert.throws(()=>service.reply(bot.id,root.id,{...reply,alsoSendToChannel:false}),/Conflicting/);
+  const hints: unknown[] = [];
+  const stop = service.subscribe({type:'bot.channel.subscribe',version:1,botId:bot.id,epoch:'v1',
+    lastRevision:service.entries('v1',[]).revision},h=>hints.push(h));
+  const reaction = {emoji:'👍' as const,actorId:localViewer};
+  const added = service.reaction(bot.id,posted.mirror!.id,reaction,true);
+  assert.deepEqual(service.reaction(bot.id,posted.entry.id,reaction,true),added);
+  await Promise.resolve();
+  stop();
+  const hint = changedSchema.parse(hints.at(-1));
+  assert.deepEqual(new Set(hint.changedEntryIds),new Set([posted.entry.id,posted.mirror!.id]));
+  assert.equal(store.getEvent(sent.id)?.state,'pending');
+  const event = store.findEvent(bot.id,'user','reply')!;
+  store.markEventFailed(event.id,'Agent offline');
+  const [failed,copy] = service.entries('v1',[posted.entry.id,posted.mirror!.id]).items;
+  assert.equal(failed.receipt,'failed');
+  assert.equal(copy.revision,failed.revision);
+  const retry = service.retry(bot.id,posted.entry.id,'retry-once',failed.revision);
+  assert.equal(service.retry(bot.id,posted.entry.id,'retry-once',failed.revision).deliveryId,retry.deliveryId);
+  assert.throws(()=>service.retry(bot.id,posted.entry.id,'competing',failed.revision),/revision/);
+  assert.equal(store.eventRoute(event.id)?.rootId,root.id);
+  assert.equal(store.pending(bot.id,'undelivered').length,2);
+});
+
+test('long channel and thread history seek on the scope index, retain insertion watermarks and fence unseen rows', t => {
+  const {db,bot} = channelFixture(t);
+  const insert = db.prepare(`INSERT INTO pa_channel_entries(id,epoch,source_key,scope,root_id,kind,created_at,revision,attention,body)
+    VALUES(?,'v1',?,?,?,?,?,1,?,?)`);
+  const body = JSON.stringify({destination:{scope:'channel',botId:bot.id},attention:'channel',kind:'message',author:'bot',
+    text:'Example',attachments:[],reactions:[],receipt:null,receiptDetail:null,
+    summary:{replyCount:0,newCount:0,questionCount:0,questionEntryId:null,lastReplyAt:null,participants:[]}});
+  db.transaction(()=>{
+    for (let n=0;n<50000;n++) insert.run('m'+n,'message:'+n,'channel',null,'message',n>>1,'channel',body);
+    for (let n=0;n<10000;n++) insert.run('r'+n,'reply:'+n,'thread','m1','reply',n>>1,'thread','{}');
+  })();
+  const reader = new ChannelReader(db);
+  const newest = channelPageSchema.parse(reader.page('v1',localViewer,'channel',null,{}));
+  assert.equal(newest.items.length,50);
+  assert.equal(newest.items.at(-1)?.id,'m49999');
+  assert.equal(newest.deliveredThrough,0);
+  assert.throws(()=>reader.acknowledge('v1',localViewer,'channel',100,100),/fence/);
+  insert.run('late','late','channel',null,'message',24974,'channel',body);
+  const older = channelPageSchema.parse(reader.page('v1',localViewer,'channel',null,{cursor:newest.nextCursor!}));
+  assert.equal(older.items.at(-1)?.id,'m49949');
+  assert.equal(older.items.some(r=>r.id==='late'),false);
+  const first = channelPageSchema.parse(reader.page('v1',localViewer,'channel',null,{around:'m0',limit:3}));
+  assert.equal(first.deliveredThrough,3);
+  assert.equal(reader.acknowledge('v1',localViewer,'channel',2,3).readThrough,2);
+  assert.equal(reader.acknowledge('v1',localViewer,'channel',1,3).readThrough,2);
+  assert.throws(()=>reader.page('v1',localViewer,'thread','m1',{cursor:newest.nextCursor!}),/scope/);
+  for (const [scope,root] of [['channel',null],['thread','m1']]) {
+    const plan = db.prepare(`EXPLAIN QUERY PLAN SELECT id FROM pa_channel_entries WHERE epoch=? AND scope=? AND root_id IS ?
+      AND seq<=? AND (created_at,seq)<(?,?) ORDER BY created_at DESC,seq DESC LIMIT 50`).all('v1',scope,root,60000,2000,5000);
+    assert.match(JSON.stringify(plan),/pa_channel_window/);
+    assert.doesNotMatch(JSON.stringify(plan),/TEMP B-TREE/);
+  }
+});
+
+test('migration resumes with historical and concurrent rows and leaves unread intact', t => {
+  const {db,store,bot,dir} = channelFixture(t);
+  db.prepare("DELETE FROM pa_channel_epochs WHERE epoch='v1'").run();
+  db.prepare("UPDATE sessions SET unread=1 WHERE id='conversation'").run();
+  const send = (key:string) => store.enqueue({botId:bot.id,key,source:'user',kind:'message',wake:true,payload:{text:key}});
+  send('before');
+  const started = new ChannelMigration(db,store).step(bot.id,1);
+  assert.equal(started.ready,false);
+  send('during');
+  db.close();
+  const reopened = openDatabase(dir);
+  try {
+    const restored = new PaStore(reopened,Date.now,()=>true);
+    const migrate = new ChannelMigration(reopened,restored);
+    for (let i=0; i<20 && migrate.step(bot.id,1).pending;i++) {}
+    assert.equal(restored.readyEpoch(bot.id),started.epoch);
+    const reader = new ChannelReader(reopened);
+    const result = channelPageSchema.parse(reader.page(started.epoch,localViewer,'channel',null,{}));
+    assert.deepEqual(result.items.filter(r=>r.kind==='message').map(r=>r.text),['before','during']);
+    assert.equal(reopened.prepare("SELECT unread FROM sessions WHERE id='conversation'").pluck().get(),1);
+    migrate.step(bot.id);
+    assert.deepEqual(reader.entries(started.epoch,result.items.map(r=>r.id)).items,result.items);
+    assert.equal(restored.pending(bot.id).every(e=>e.state==='pending'),true);
+  } finally {reopened.close();}
+});
+
+test('a scoped queue sends only consecutive matching destinations and preserves event receipts', async t => {
+  const {db,store,bot} = channelFixture(t);
+  const firstJob = store.createJob({botId:bot.id,title:'First'}).job;
+  const secondJob = store.createJob({botId:bot.id,title:'Second'}).job;
+  const root = (id:string) => db.prepare<[string],string>('SELECT id FROM pa_channel_entries WHERE source_key=?').pluck().get('job:'+id)!;
+  const batches:string[][] = [];
+  const tools = {
+    setPaEngine(){},
+    observePaDelivery(){return {delivery:{sessionId:'conversation',state:'completed'},interactions:[]};},
+    async call(_:unknown,context:{paEventIds:string[]}) {
+      batches.push(context.paEventIds);
+      return {ok:true,data:{state:'queued',delivery_id:'receipt-'+batches.length}};
+    },
+  };
+  const sessions = {isBusyForScheduledTurn:()=>false,getActiveTurn:()=>null,listPendingApprovals:()=>[]};
+  const engine = new PaEngine({db,store,sessions:sessions as never,tools:tools as never});
+  const route = (id:string) => ({epoch:'v1',scope:'thread' as const,rootId:root(id)});
+  const a=engine.sendUser(bot.id,'A','a',null,{route:route(firstJob.id)});
+  const b=engine.sendUser(bot.id,'B','b',null,{route:route(firstJob.id)});
+  const c=engine.sendUser(bot.id,'C','c');
+  const d=store.enqueue({botId:bot.id,kind:'connector.tick',key:'d',source:'connector',payload:{},wake:true});
+  const e=engine.sendUser(bot.id,'E','e',null,{route:route(secondJob.id)});
+  assert.equal(store.claimBatch([a.id,c.id],'mixed'),false);
+  engine.start();
+  try {
+    for (let i=0;i<12 && batches.length<4;i++) {engine.wake(); await new Promise(resolve=>setImmediate(resolve));}
+  } finally {await engine.stop();}
+  assert.deepEqual(batches,[[a.id,b.id],[c.id],[d.id],[e.id]]);
+  assert.equal(store.getEvent(a.id)?.deliveryId,store.getEvent(b.id)?.deliveryId);
+  assert.equal(store.eventRoute(d.id)?.scope,'background');
+});
+
+test('Host channel HTTP matches the frozen empty-owner scene and supports mirrors on every root', async t => {
+  const {db,store,bot} = channelFixture(t);
+  const {Hono}=await import('hono');
+  const {registerChannelRoutes}=await import('../src/web/routes/pa-channel.js');
+  const {ChannelProjection}=await import('../src/pa/channel-projection.js');
+  const {channelScene}=await import('@gian/shared/bot-channel-fixtures');
+  const engine=new PaEngine({db,store,sessions:{} as never,tools:{setPaEngine(){}} as never});
+  let enabled=true;
+  const service=new ChannelService(db,store,engine,()=>enabled);
+  const app=new Hono();
+  registerChannelRoutes(app,service);
+  const path='/api/pa/bots/'+bot.id;
+  const expected=channelScene.items.find(e=>e.id==='empty-owner')!;
+  assert.ok(expected.kind==='message');
+  const send=engine.sendUser(bot.id,expected.text,'request');
+  store.claim(send.id);
+  store.ack(send.id);
+  const page=channelPageSchema.parse(await (await app.request(path+'/channel')).json());
+  const owner=page.items[0]!;
+  assert.deepEqual(owner,{...expected,id:owner.id,seq:owner.seq,createdAt:owner.createdAt,revision:owner.revision,destination:{scope:'channel',botId:bot.id}});
+  assert.equal(page.viewerActorId,channelScene.viewerActorId);
+  const p=new ChannelProjection(db);
+  const botRoot=db.transaction(()=>p.assistant('v1','test-bot',501,bot.id,null,'Ready?',false))();
+  const ask=store.createAsk({botId:bot.id,key:'q',question:'Go?'});
+  const job=store.createJob({botId:bot.id,title:'Inspect'});
+  const roots=[owner.id,botRoot,p.row('v1','ask:'+ask.ask.id)!.id,p.row('v1','job:'+job.job.id)!.id];
+  for (const root of roots) {
+    const url=path+'/threads/'+root+'/replies';
+    const body=JSON.stringify({clientKey:'at-'+root,text:'Reply',alsoSendToChannel:true});
+    const post=()=>app.request(url,{method:'POST',headers:{'content-type':'application/json'},body});
+    const [one,two]=await Promise.all([post(),post()]);
+    assert.equal(one.status,200);
+    const first=replyResultSchema.parse(await one.json());
+    assert.deepEqual(await two.json(),first);
+    assert.equal(first.mirror?.originRootId,root);
+    assert.equal((await app.request(path+'/threads/'+first.mirror?.id)).status,404);
+    const updated=await app.request(path+'/entries?ids='+[first.mirror!.id,'gone',first.entry.id,first.entry.id].join(','));
+    assert.deepEqual((await updated.json() as {items:{id:string}[]}).items.map(i=>i.id),[first.mirror!.id,first.entry.id]);
+  }
+  assert.equal((await app.request(path+'/channel?limit=101')).status,400);
+  enabled=false;
+  assert.equal((await app.request(path+'/channel')).status,409);
+  assert.equal((await app.request(path+'/threads/'+roots[0]+'/replies',{method:'POST',body:'{}'})).status,409);
+});
+
+test('fenced channel and thread reads preserve manual, pending-question and unrelated unread', async t => {
+  const {db,store,bot}=channelFixture(t);
+  const {ChannelProjection}=await import('../src/pa/channel-projection.js');
+  const p=new ChannelProjection(db);
+  const root=db.transaction(()=>p.assistant('v1','one',500,bot.id,null,'One',false))();
+  const asked=store.createAsk({botId:bot.id,key:'q',question:'Question?',rootId:root}).ask;
+  const later=db.transaction(()=>p.assistant('v1','two',502,bot.id,null,'Two',false))();
+  db.prepare("UPDATE sessions SET unread=1 WHERE id='conversation'").run();
+  const read=new ChannelReader(db);
+  const sessionUnread=()=>db.prepare("SELECT unread FROM sessions WHERE id='conversation'").pluck().get();
+  const first=channelPageSchema.parse(read.page('v1',localViewer,'channel',null,{around:root,limit:1}));
+  read.acknowledge('v1',localViewer,'channel',first.deliveredThrough,first.deliveredThrough);
+  assert.equal(sessionUnread(),1);
+  assert.equal(JSON.parse(p.row('v1','one')!.body).summary.newCount,1);
+  store.answerAsk(asked.id,'Yes');
+  assert.equal(JSON.parse(p.row('v1','one')!.body).summary.newCount,0);
+  assert.equal(sessionUnread(),1);
+  const second=channelPageSchema.parse(read.page('v1',localViewer,'channel',null,{around:later,limit:1}));
+  read.legacyMark('v1',true);
+  read.acknowledge('v1',localViewer,'channel',second.deliveredThrough,second.deliveredThrough);
+  assert.equal(sessionUnread(),1);
+  assert.equal(read.legacyMark('v1',false),0);
+  assert.equal(sessionUnread(),0);
+});
+
+test('recreating a bot conversation retires scope keys, fails stranded replies and excludes earlier history', t => {
+  const {db,store,bot}=channelFixture(t);
+  const old=store.createJob({botId:bot.id,title:'First lifetime'}).job;
+  const root=store.channelFocus(bot.id,'job:'+old.id)!;
+  assert.equal(root.kind,'job');
+  const input=store.enqueue({botId:bot.id,key:'draft',source:'user',kind:'message',wake:true,payload:{text:'old'},
+    route:{epoch:'v1',scope:'thread',rootId:root.rootId}});
+  store.forgetConversation(bot.id);
+  assert.equal(store.getEvent(input.id)?.state,'failed');
+  db.prepare("INSERT INTO sessions(id,name,workspace_id,executor,native_session_id) VALUES('replacement','new','ws','codex','rotated')").run();
+  store.setBotConversation(bot.id,'replacement');
+  const migration=new ChannelMigration(db,store);
+  let state=migration.step(bot.id,1);
+  while (state.pending) state=migration.step(bot.id,1);
+  assert.notEqual(state.epoch,'v1');
+  const reader=new ChannelReader(db);
+  assert.deepEqual(reader.page(state.epoch,localViewer,'channel',null,{}).items,[]);
+  assert.throws(()=>reader.page(state.epoch,localViewer,'thread',root.rootId,{}),/unavailable/);
+});
+
+test('captured provider items fold by turn identity and background-only output cannot leak to channel', async t=>{
+  const {db,store,bot}=channelFixture(t);
+  const {ChannelProjection}=await import('../src/pa/channel-projection.js');
+  const p=new ChannelProjection(db);
+  const root=db.transaction(()=>p.assistant('v1','source:root',1,bot.id,null,'Ask here',false))();
+  const makeTurn=(id:string,n:number,scope:string,rootId:string|null)=>{
+    db.prepare("INSERT INTO turns(id,session_id,turn_number,status) VALUES(?,'conversation',?,'running')").run(id,n);
+    db.prepare("INSERT INTO pa_channel_turn_routes(turn_id,epoch,scope,root_id) VALUES(?,'v1',?,?)").run(id,scope,rootId);
+  };
+  const message=(id:string,item:string,text:string)=>db.prepare(`INSERT INTO events(id,session_id,turn_id,call_id,type,data)
+    VALUES(?,'conversation',?,?,'assistant_text',?)`).run(id+':'+item+':'+text,id,item,JSON.stringify({text,itemId:item,delta:false}));
+  makeTurn('one',1,'thread',root);
+  makeTurn('two',2,'channel',null);
+  makeTurn('three',3,'background',null);
+  const connector=store.enqueue({botId:bot.id,source:'connector',kind:'connector.ci',key:'build',wake:true,payload:{name:'CI',data:{status:'green',password:'secret-field'}}});
+  db.prepare(`INSERT INTO tool_requests(id,caller_id,idempotency_key,method,input_hash,status,created_at,updated_at)
+    VALUES('req',?,'build','session.send','h','succeeded',datetime('now'),datetime('now'))`).run('pa:'+bot.id);
+  db.prepare(`INSERT INTO tool_deliveries(id,request_id,session_id,turn_id,state,created_at,updated_at)
+    VALUES('recv','req','conversation','three','started',datetime('now'),datetime('now'))`).run();
+  store.claim(connector.id);
+  store.markDispatched(connector.id,'recv');
+  message('one','shared','Old');
+  message('one','shared','Revised');
+  message('two','shared','Owner answer');
+  message('three','shared','Background report');
+  db.prepare("UPDATE turns SET status='completed' WHERE session_id='conversation'").run();
+  const migration=new ChannelMigration(db,store);
+  for (let i=0;i<20 && migration.step(bot.id,1).pending;i++) {}
+  const reader=new ChannelReader(db);
+  const channel=channelPageSchema.parse(reader.page('v1',localViewer,'channel',null,{}));
+  assert.deepEqual(channel.items.filter(e=>e.kind==='message').map(e=>e.text),['Ask here','Owner answer']);
+  const thread=threadPageSchema.parse(reader.page('v1',localViewer,'thread',root,{}));
+  assert.deepEqual(thread.items.map(e=>e.text),['Revised']);
+  const bg=reader.page('v1',localViewer,'background',null,{}).items;
+  assert.ok(bg.some(e=>reader.backgroundDetail('v1',e.id).safeDetail.includes('Background report')));
+  assert.ok(bg.every(e=>!reader.backgroundDetail('v1',e.id).safeDetail.includes('secret-field')));
+});
+
+test('full source replay rotates the public epoch and preserves scoped destinations, owner reads and mirrors', t=>{
+  const {db,bot,store}=channelFixture(t);
+  const engine=new PaEngine({db,store,sessions:{} as never,tools:{setPaEngine(){}} as never});
+  const service=new ChannelService(db,store,engine,()=>true);
+  engine.sendUser(bot.id,'One','first');
+  engine.sendUser(bot.id,'Two','second');
+  const before=channelPageSchema.parse(service.page('v1',localViewer,'channel',null,{limit:1}));
+  const root=before.items[0]!;
+  const reply=replyResultSchema.parse(service.reply(bot.id,root.id,{clientKey:'keep',text:'Keep scoped',alsoSendToChannel:true}));
+  service.reaction(bot.id,reply.entry.id,{actorId:localViewer,emoji:'👍'},true);
+  // This fixture represents a channel already past its first cutover.
+  db.prepare("UPDATE pa_channel_epochs SET imported=1 WHERE epoch='v1'").run();
+  const migration=new ChannelMigration(db,store);
+  const next=migration.rebuild(bot.id);
+  assert.notEqual(next,'v1');
+  assert.equal(service.available(bot.id),false);
+  while(migration.step(bot.id,1).pending) {}
+  assert.equal(service.epoch(bot.id),next);
+  assert.throws(()=>service.page(next,localViewer,'channel',null,{cursor:before.nextCursor!}),/expired/);
+  const repeated=service.reply(bot.id,root.id,{clientKey:'keep',text:'Keep scoped',alsoSendToChannel:true});
+  assert.equal(repeated.entry.id,reply.entry.id);
+  assert.equal(repeated.mirror.id,reply.mirror!.id);
+  assert.equal(repeated.entry.reactions[0].actorId,localViewer);
+  assert.equal(store.eventRoute(reply.deliveryId)?.rootId,root.id);
+  assert.deepEqual(db.pragma('foreign_key_check'),[]);
+});
+
+test('socket subscriptions replace the prior scope, coalesce committed writes, reset oversized deltas and stop on close', async t=>{
+  const {db,bot,store}=channelFixture(t);
+  const {WsBroadcaster}=await import('../src/web/ws-broadcast.js');
+  const {makeWsHandlers}=await import('../src/web/ws-handler.js');
+  const engine=new PaEngine({db,store,sessions:{} as never,tools:{setPaEngine(){}} as never});
+  const service=new ChannelService(db,store,engine,()=>true);
+  const broadcaster=new WsBroadcaster();
+  const handlers=makeWsHandlers({sessions:{} as never,broadcaster,botChannel:()=>service});
+  const peer=()=>{
+    const hints:ReturnType<typeof changedSchema.parse>[]=[];
+    const ws={send(raw:string){const message=JSON.parse(raw); if(message.type==='bot.channel.changed') hints.push(changedSchema.parse(message));},close(){}} as never;
+    handlers.onOpen(new Event('open'),ws);
+    const send=(data:unknown)=>handlers.onMessage({data:JSON.stringify(data)},ws);
+    return {hints,ws,send};
+  };
+  const a=peer(),b=peer();
+  for(const client of [a,b]) await client.send({type:'auth',token:'test-token'});
+  const subscribe={type:'bot.channel.subscribe',version:1,botId:bot.id,epoch:'v1',lastRevision:0};
+  await a.send(subscribe);
+  for(let i=0;i<101;i++) engine.sendUser(bot.id,'Ping','key-'+i);
+  await Promise.resolve();
+  assert.equal(b.hints.length,0);
+  assert.equal(a.hints.length,1);
+  assert.equal(a.hints[0]!.reset,true);
+  await a.send({...subscribe,botId:'missing'});
+  engine.sendUser(bot.id,'Later','later');
+  await Promise.resolve();
+  assert.equal(a.hints.length,1);
+  await b.send({...subscribe,epoch:null});
+  assert.equal(b.hints[0]?.reset,true);
+  handlers.onClose({} as never,b.ws);
+  engine.sendUser(bot.id,'Another','another');
+  await Promise.resolve();
+  assert.equal(b.hints.length,1);
+});
+
+test('the background memory run keeps its dispatched prompt and output across definition edits and replay', async t=>{
+  const {db,bot,store}=channelFixture(t);
+  db.prepare(`INSERT INTO schedules(id,name,prompt,trigger_kind,trigger_json,timezone,control_session_id,creator_kind,creator_actor_id,created_at,updated_at)
+    VALUES('nightly','Edited title','Later definition','once','{}','UTC','conversation','internal_session','conversation',datetime('now'),datetime('now'))`).run();
+  db.prepare("UPDATE pa_bots SET review_schedule_id='nightly' WHERE id=?").run(bot.id);
+  db.prepare("INSERT INTO turns(id,session_id,turn_number,status) VALUES('night-run','conversation',1,'completed')").run();
+  const insert=db.prepare("INSERT INTO events(id,session_id,turn_id,call_id,type,data) VALUES(?,'conversation','night-run',?,?,?)");
+  insert.run('prompt','prompt','user_message',JSON.stringify({text:'Keep identifiers private',scheduled_task:{run_id:'night-id',schedule_id:'nightly',schedule_name:'Nightly review'}}));
+  insert.run('answer','answer','assistant_text',JSON.stringify({text:'Review complete',itemId:'answer',delta:false}));
+  db.prepare(`INSERT INTO schedule_runs(id,schedule_id,trigger_kind,scheduled_for,status,execution_mode,target_session_id,turn_id,created_at,updated_at)
+    VALUES('night-id','nightly','scheduled',datetime('now'),'succeeded','bound_session','conversation','night-run',datetime('now'),datetime('now'))`).run();
+  const m=new ChannelMigration(db,store);
+  while(m.step(bot.id,1).pending) {}
+  const reader=new ChannelReader(db);
+  const rows=reader.page('v1',localViewer,'background',null,{}).items;
+  assert.equal(rows.length,1);
+  assert.equal(rows[0].category,'memory_prompt');
+  assert.equal(rows[0].title,'Nightly review');
+  assert.equal(reader.backgroundDetail('v1',rows[0].id).safeDetail,'Keep identifiers private\n\nReview complete');
+  assert.equal(reader.page('v1',localViewer,'channel',null,{}).items.length,0);
+  assert.equal(store.turnRoute(bot.id,'night-run')?.scope,'background');
+  assert.equal(m.step(bot.id).pending,false);
+});
+
+test('assistant history displays only existing attachments from the producing conversation', async t => {
+  const { db, store, bot, dir } = channelFixture(t);
+  const previousDir = process.env.GIAN_DATA_DIR;
+  process.env.GIAN_DATA_DIR = dir;
+  t.after(() => {
+    if (previousDir === undefined) delete process.env.GIAN_DATA_DIR;
+    else process.env.GIAN_DATA_DIR = previousDir;
+  });
+  const { writeAttachment } = await import('../src/storage/attachments.js');
+  const { basename } = await import('node:path');
+  const ref = basename(await writeAttachment('conversation', Buffer.from('notes'), 'text/plain', 'notes.txt'));
+  const image = basename(await writeAttachment('conversation', Buffer.from('image'), 'image/png'));
+  const prefix = '/api/sessions/conversation/attachments/';
+  db.prepare("INSERT INTO turns(id,session_id,turn_number,status) VALUES('parts','conversation',1,'completed')").run();
+  const insert = db.prepare(`INSERT INTO events(id,session_id,turn_id,call_id,type,data,created_at)
+    VALUES(?,'conversation','parts','item','assistant_text',?,?)`);
+  const display = (text: string) => ({ type: 'message', data: { text, itemId: 'item', delta: false } });
+  insert.run('start', JSON.stringify({
+    __gian_event: 2, display: display('draft'), raw: { attachments: [
+      { url: prefix + ref, name: 'meeting notes' },
+      { url: '/api/sessions/other/attachments/' + ref },
+      { url: prefix + '../other/' + ref },
+      { url: prefix + 'missing' },
+    ] },
+  }), '2026-01-01 00:00:00');
+  insert.run('edit', JSON.stringify({
+    __gian_event: 2, display: display('Updated ![preview](' + prefix + image + ')'), raw: {},
+  }), '2026-01-02 00:00:00');
+  const migration = new ChannelMigration(db, store);
+  while (migration.step(bot.id, 2).pending) {}
+  const page = channelPageSchema.parse(new ChannelReader(db).page('v1', localViewer, 'channel', null, {}));
+  const message = page.items.find(row => row.kind === 'message');
+  assert.ok(message?.kind === 'message');
+  assert.equal(message.createdAt, Date.UTC(2026, 0, 1));
+  assert.deepEqual(message.attachments, [
+    { ref, name: 'meeting notes', kind: 'file' }, { ref: image, name: 'preview', kind: 'image' },
+  ]);
+});
+
+test('assembled Host exposes the channel by default with owner options, focus, and session-owned reply attachments', async t => {
+  const { makeTestApp } = await import('./fixtures/test-app.js');
+  const previous = process.env.GIAN_BOT_CHANNEL_V1;
+  delete process.env.GIAN_BOT_CHANNEL_V1;
+  t.after(() => {
+    if (previous === undefined) delete process.env.GIAN_BOT_CHANNEL_V1;
+    else process.env.GIAN_BOT_CHANNEL_V1 = previous;
+  });
+  let botId = '', askId = '', jobId = '';
+  const host = await makeTestApp({ beforeCreateApp(db) {
+    const store = new PaStore(db);
+    db.prepare("INSERT INTO workspaces(id,name,path) VALUES('ws','Workspace','/private/tmp')").run();
+    db.prepare("INSERT INTO sessions(id,name,workspace_id,executor,native_session_id) VALUES('chat','Chat','ws','codex','native')").run();
+    botId = store.createBot({ name: 'Test', agentId: 'test', instructions: '' }).id;
+    store.setBotConversation(botId, 'chat');
+    jobId = store.createJob({ botId, title: 'Review' }).job.id;
+    askId = store.createAsk({ botId, jobId, key: 'choose', question: 'Choose', options: ['Same', 'Same'] }).ask.id;
+  } });
+  t.after(() => host.cleanup());
+  const base = '/api/pa/bots/' + botId;
+  const post = (path: string, data: unknown) => host.fetch(base + path, {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(data),
+  });
+  for (let i = 0; i < 150; i++) {
+    const detail = await (await host.fetch(base)).json();
+    if (detail.capabilities?.channelVersion === 1) break;
+    await new Promise(resolve => setTimeout(resolve, 20));
+  }
+  assert.equal((await (await host.fetch(base)).json()).capabilities.channelVersion, 1);
+  const activity = await (await host.fetch(base + '/activity')).json();
+  const ask = activity.needsYou.find((i: { id: string }) => i.id === askId);
+  assert.equal(ask.focus.kind, 'job_question');
+  const root = ask.focus.rootId;
+  const task = await (await host.fetch(base + '/tasks/' + jobId)).json();
+  assert.equal(task.task.focus.rootId, root);
+  const thread = threadPageSchema.parse(await (await host.fetch(base + '/threads/' + root)).json());
+  const question = thread.items.find(row => row.id === ask.focus.questionEntryId);
+  assert.ok(question?.kind === 'question');
+  assert.deepEqual(question.response, ask.response);
+  const [first, second] = ask.response.choices;
+  assert.equal(first.label, second.label);
+  assert.notEqual(first.optionId, second.optionId);
+  const answerPath = '/asks/' + askId + '/answer';
+  assert.equal((await post(answerPath, { optionId: 'another-ask/0' })).status, 409);
+  assert.equal((await post(answerPath, { optionId: first.optionId, answer: 'Same' })).status, 400);
+  const answered = await (await post(answerPath, { optionId: second.optionId })).json();
+  assert.equal(answered.event.payload.optionId, second.optionId);
+  assert.equal(answered.ask.answer, 'Same');
+  assert.equal((await post(answerPath, { optionId: second.optionId })).status, 200);
+  assert.equal((await post(answerPath, { optionId: first.optionId })).status, 409);
+  const items = [];
+  for (const [type, name, mime] of [['localImage','sample.png','image/png'], ['localFile','sample.txt','text/plain']]) {
+    const form = new FormData();
+    form.set('file', new File([name], name, { type: mime }));
+    const upload = await host.fetch('/api/sessions/chat/attachments', { method: 'POST', body: form });
+    assert.equal(upload.status, 200);
+    items.push({ type, ...await upload.json() });
+  }
+  const response = await post('/threads/' + root + '/replies', { clientKey: 'upload', text: '', items, alsoSendToChannel: true });
+  const reply = replyResultSchema.parse(await response.json());
+  assert.deepEqual(reply.entry.attachments.map(a => a.kind), ['image', 'file']);
+  assert.deepEqual(reply.mirror?.attachments, reply.entry.attachments);
+  for (const attachment of reply.entry.attachments) {
+    const served = await host.fetch('/api/sessions/chat/attachments/' + encodeURIComponent(attachment.ref));
+    assert.equal(served.status, 200);
+    assert.equal(await served.text(), attachment.name);
+  }
+});
+
+test('native and structured approval choices preserve advertised IDs through live projection and historical replay', async t => {
+  const { db, store, bot } = channelFixture(t);
+  const { approvalResponse } = await import('../src/pa/channel-question.js');
+  const choices = [
+    { optionId: 'provider.DoNotRun', label: 'Yes', kind: 'reject_once' },
+    { optionId: 'provider.Run', label: 'Yes', kind: 'allow_once' },
+  ];
+  const inputs = [{ id: 'color', type: 'single_select', required: true, label: 'Color',
+    choices: [{ value: 'r4', displayName: 'Red' }]}] as const;
+  const response = approvalResponse(choices, { inputs }, false);
+  assert.deepEqual(response.choices, [
+    { kind: 'native', optionId: 'provider.DoNotRun', label: 'Yes', decision: 'decline' },
+    { kind: 'native', optionId: 'provider.Run', label: 'Yes', decision: 'allow_once' },
+  ]);
+  assert.deepEqual(response.inputs, inputs);
+  assert.deepEqual(approvalResponse(undefined, { planActions: ['keep_planning'] }, false).choices,
+    [{ kind: 'decision', decision: 'keep_planning', label: 'Keep planning' }]);
+  const engine = new PaEngine({ db, store, tools: { setPaEngine() {} } as never, enabled: () => true, sessions: {
+    listPendingApprovals: () => [{ id: 'approval', sessionId: 'conversation', category: 'question',
+      nativeOptions: choices, payload: { inputs }, description: 'Pick' }],
+  } as never });
+  const legacyHints: string[] = [];
+  const scopedHints: unknown[] = [];
+  const service = new ChannelService(db, store, engine, () => true, id => legacyHints.push(id));
+  const unsubscribe = service.subscribe({ type: 'bot.channel.subscribe', version: 1, botId: bot.id,
+    epoch: 'v1', lastRevision: 0 }, hint => scopedHints.push(hint));
+  t.after(unsubscribe);
+  service.changed(bot.id, false);
+  service.pendingApprovals(bot.id);
+  await Promise.resolve();
+  assert.deepEqual(legacyHints, [bot.id]);
+  assert.ok(scopedHints.length > 0);
+  const read = () => channelPageSchema.parse(service.page('v1', localViewer, 'channel', null, {})).items
+    .find(row => row.kind === 'question');
+  const live = read();
+  assert.ok(live?.kind === 'question');
+  assert.deepEqual(live.response, response);
+  assert.equal(live.freeText, false);
+  db.prepare("INSERT INTO turns(id,session_id,turn_number,status) VALUES('answers','conversation',1,'completed')").run();
+  const insert = db.prepare("INSERT INTO events(id,session_id,turn_id,call_id,type,data) VALUES(?,'conversation','answers','req','native',?)");
+  insert.run('q', JSON.stringify({ __gian_event: 2, raw: {}, display: { type: 'interaction.question', data: {
+    approvalId: 'approval', title: 'Question', description: 'Pick', nativeOptions: choices, inputs } } }));
+  insert.run('a', JSON.stringify({ __gian_event: 2, raw: {}, display: { type: 'interaction.resolved', data: {
+    approvalId: 'approval', decision: 'decline', nativeOptionId: choices[0]!.optionId } } }));
+  db.prepare("UPDATE pa_channel_entries SET body=json_remove(body,'$.response') WHERE id=?").run(live.id);
+  const migration = new ChannelMigration(db, store);
+  while (migration.step(bot.id, 10).pending) {}
+  const replay = read();
+  assert.ok(replay?.kind === 'question');
+  assert.equal(replay.id, live.id);
+  assert.equal(replay.resolution, choices[0]!.optionId);
+  assert.deepEqual(replay.response, response);
+});
+
+test('channel rows link to the transcript messages they project, and Find matches locate their row', async t => {
+  const {db,store,bot}=channelFixture(t);
+  const {Hono}=await import('hono');
+  const {registerChannelRoutes}=await import('../src/web/routes/pa-channel.js');
+  const {ChannelProjection}=await import('../src/pa/channel-projection.js');
+  const engine=new PaEngine({db,store,sessions:{} as never,tools:{setPaEngine(){}} as never});
+  const service=new ChannelService(db,store,engine,()=>true);
+  const app=new Hono();
+  registerChannelRoutes(app,service);
+  const path='/api/pa/bots/'+bot.id;
+  const p=new ChannelProjection(db);
+  const root=db.transaction(()=>p.assistant('v1','source:root',1,bot.id,null,'Ask here',false))();
+  const turn=(id:string,n:number,scope:string,rootId:string|null)=>{
+    db.prepare("INSERT INTO turns(id,session_id,turn_number,status) VALUES(?,'conversation',?,'running')").run(id,n);
+    db.prepare("INSERT INTO pa_channel_turn_routes(turn_id,epoch,scope,root_id) VALUES(?,'v1',?,?)").run(id,scope,rootId);
+  };
+  const event=(id:string,turnId:string,callId:string,type:string,data:unknown)=>db.prepare(`INSERT INTO events(id,session_id,turn_id,call_id,type,data)
+    VALUES(?,'conversation',?,?,?,?)`).run(id,turnId,callId,type,JSON.stringify(data));
+  turn('in-thread',4,'thread',root);
+  turn('in-channel',5,'channel',null);
+  // The owner's message reaches the bot as the user message of turn 5.
+  const owner=engine.sendUser(bot.id,'Check Safari','owner-key');
+  store.claim(owner.id);
+  db.prepare(`INSERT INTO tool_requests(id,caller_id,idempotency_key,method,input_hash,status,created_at,updated_at)
+    VALUES('req-owner',?,'owner-key','session.send','h','succeeded',datetime('now'),datetime('now'))`).run('pa:'+bot.id);
+  db.prepare(`INSERT INTO tool_deliveries(id,request_id,session_id,turn_id,state,created_at,updated_at)
+    VALUES('owner-delivery','req-owner','conversation','in-channel','started',datetime('now'),datetime('now'))`).run();
+  store.markDispatched(owner.id,'owner-delivery');
+  event('u5','in-channel','user-call','user_message',{text:'Check Safari',tool_request_id:'req-owner'});
+  event('a5','in-channel','reply','assistant_text',{text:'Safari passed',itemId:'reply-item',delta:false});
+  event('a4','in-thread','thread','assistant_text',{text:'Thread detail',itemId:'thread-item',delta:false});
+  db.prepare("UPDATE turns SET status='completed' WHERE session_id='conversation'").run();
+  const migration=new ChannelMigration(db,store);
+  for (let i=0;i<20 && migration.step(bot.id,1).pending;i++) {}
+
+  const channel=channelPageSchema.parse(await (await app.request(path+'/channel')).json());
+  const byText=new Map(channel.items.map(e=>[('text' in e ? e.text : ''),e]));
+  assert.deepEqual((byText.get('Safari passed') as {source?:unknown}).source,
+    {turnId:'in-channel',turn:5,messageId:'5:assistant:reply-item'});
+  assert.deepEqual((byText.get('Check Safari') as {source?:unknown}).source,
+    {turnId:'in-channel',turn:5,messageId:'5:user:user-call'});
+  // A row whose transcript message is unknown carries no link.
+  assert.equal('source' in byText.get('Ask here')!,false);
+  const thread=threadPageSchema.parse(await (await app.request(path+'/threads/'+root)).json());
+  const detail=thread.items.find(e=>e.kind==='reply' && e.text==='Thread detail')!;
+  assert.deepEqual((detail as {source?:unknown}).source,{turnId:'in-thread',turn:4,messageId:'4:assistant:thread-item'});
+
+  const locate=async (turnId:string,messageId:string)=>app.request(path+'/channel/locate?'+new URLSearchParams({turnId,messageId}));
+  assert.deepEqual(await (await locate('in-channel','5:assistant:reply-item')).json(),
+    {version:1,entryId:byText.get('Safari passed')!.id,rootId:null});
+  assert.deepEqual(await (await locate('in-channel','5:user:user-call')).json(),
+    {version:1,entryId:byText.get('Check Safari')!.id,rootId:null});
+  assert.deepEqual(await (await locate('in-thread','4:assistant:thread-item')).json(),
+    {version:1,entryId:detail.id,rootId:root});
+  assert.equal((await locate('in-channel','5:assistant:missing')).status,404);
+  assert.equal((await app.request(path+'/channel/locate?turnId=in-channel')).status,400);
 });

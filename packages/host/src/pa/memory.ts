@@ -1,4 +1,4 @@
-import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, statSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, isAbsolute, join, normalize, relative, sep } from 'node:path';
 import { botMemoryDir } from './bot-files.js';
 
@@ -68,6 +68,7 @@ export class PaMemory {
   /** Creates the layout; a new MEMORY.md gets a short header. */
   ensure(botId: string, botName: string): string {
     const root = this.dir(botId);
+    for (const entry of [root, join(root, 'journal'), join(root, 'notes'), join(root, 'MEMORY.md')]) this.assertInside(botId, entry);
     mkdirSync(join(root, 'journal'), { recursive: true });
     mkdirSync(join(root, 'notes'), { recursive: true });
     const core = join(root, 'MEMORY.md');
@@ -169,6 +170,7 @@ export class PaMemory {
   read(botId: string, path: string): { path: string; content: string; modifiedAt: number } {
     const full = this.resolve(botId, path);
     const stat = statSync(full);
+    if (!stat.isFile()) throw new PaMemoryError('Invalid memory file');
     if (stat.size > PA_MEMORY_FILE_MAX_BYTES) throw new PaMemoryError('Memory file is too large to read here');
     return { path: this.clean(path), content: readFileSync(full, 'utf8'), modifiedAt: Math.round(stat.mtimeMs) };
   }
@@ -179,6 +181,8 @@ export class PaMemory {
     const full = this.resolve(botId, path, true);
     mkdirSync(dirname(full), { recursive: true });
     this.assertInside(botId, dirname(full));
+    const existing = statSync(full, { throwIfNoEntry: false });
+    if (existing && (!existing.isFile() || existing.nlink !== 1)) throw new PaMemoryError('Invalid memory file');
     writeFileSync(full, content);
     const stat = statSync(full);
     this.wrote(botId, this.clean(path));
@@ -198,17 +202,24 @@ export class PaMemory {
     if (!rel.endsWith('.md')) throw new PaMemoryError('Memory files are Markdown (.md)');
     if (rel.split(sep).length > 4) throw new PaMemoryError('Memory path is too deep');
     const full = join(this.dir(botId), rel);
-    if (existsSync(full)) this.assertInside(botId, full);
-    else if (!creating) throw new PaMemoryError('Memory file not found');
+    this.assertInside(botId, full);
+    if (!creating && !existsSync(full)) throw new PaMemoryError('Memory file not found');
     return full;
   }
 
   /** Links must not lead out of the memory directory. */
   private assertInside(botId: string, full: string): void {
-    if (!existsSync(full)) return;
-    const root = realpathSync(this.dir(botId));
-    const real = realpathSync(full);
-    if (real !== root && !real.startsWith(root + sep)) throw new PaMemoryError('Invalid memory path');
+    const root = this.dir(botId);
+    const expected = join(realpathSync(this.dataDir), relative(this.dataDir, root));
+    // Verify even the first existing ancestor of a new file. A dangling
+    // link is an existing directory entry and must fail closed.
+    let ancestor = full;
+    while (!lstatSync(ancestor, { throwIfNoEntry: false })) ancestor = dirname(ancestor);
+    let real: string;
+    try { real = realpathSync(ancestor); }
+    catch { throw new PaMemoryError('Invalid memory path'); }
+    const destination = join(real, relative(ancestor, full));
+    if (destination !== expected && !destination.startsWith(expected + sep)) throw new PaMemoryError('Invalid memory path');
   }
 }
 

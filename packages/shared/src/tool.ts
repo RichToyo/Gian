@@ -1,3 +1,4 @@
+import { reactionEmojiSchema, type ChannelReaction, type ChannelPage, type ThreadPage } from './bot-channel.js';
 import type {
   ApprovalCategory,
   ApprovalMode,
@@ -56,10 +57,16 @@ export const GIAN_TOOL_METHODS = [
   'pa.status',
   'pa.delegate',
   'pa.progress',
+  'pa.connectors.list',
+  'pa.connectors.create',
+  'pa.connectors.rotate',
+  'pa.connectors.revoke',
   'pa.deadline',
   'pa.finish',
   'pa.work',
   'pa.ask',
+  'pa.channel.read',
+  'pa.channel.react',
   'pa.search',
   'schedule.preview',
   'schedule.create',
@@ -99,10 +106,14 @@ export const GIAN_TOOL_MUTATION_METHODS = [
   'interaction.respond',
   'pa.delegate',
   'pa.progress',
+  'pa.connectors.create',
+  'pa.connectors.rotate',
+  'pa.connectors.revoke',
   'pa.deadline',
   'pa.finish',
   'pa.work',
   'pa.ask',
+  'pa.channel.react',
   'schedule.create',
   'schedule.update',
   'schedule.pause',
@@ -342,6 +353,10 @@ export interface GianToolMethodParams {
   'pa.delegate': GianPaRouteInput & { title: string; spec: string; reason: string; job_id?: string;
     /** The plan step (0-based index or its title) the Worker works on. */
     step?: number | string };
+  'pa.connectors.list': Record<string, never>;
+  'pa.connectors.create': { name: string; description?: string; wake?: boolean };
+  'pa.connectors.rotate': { binding_id: string };
+  'pa.connectors.revoke': { binding_id: string };
   'pa.deadline': { due_at: string; note: string; assignment_id?: string; job_id?: string };
   'pa.progress': { note: string };
   /** Without `job_id`, closes the bot's only open work item. */
@@ -353,6 +368,8 @@ export interface GianToolMethodParams {
   /** Searches the bot's own history: its conversation, its Workers'
    *  transcripts and its pre-0.7 job chats. */
   'pa.search': { query: string; limit?: number };
+  'pa.channel.read': { root_id?: string; cursor?: string; around?: string; limit?: number };
+  'pa.channel.react': { entry_id:string; emoji:ChannelReaction['emoji']; present:boolean };
   'session.get': { session_id: string };
   'session.read': {
     session_id: string;
@@ -476,7 +493,27 @@ export interface GianToolMethodParams {
   'schedule.archive': { schedule_id: string; expected_revision?: number };
 }
 
+export interface GianBotConnector {
+  managed: boolean;
+  send_command?: string;
+  id: string;
+  name: string;
+  description: string;
+  wake: boolean;
+  createdAt: number;
+  lastEventAt: number | null;
+  creatorBotId: string | null;
+}
+export interface GianConnectorSender {
+  binding: GianBotConnector;
+  send_command: string;
+  example: string;
+}
 export interface GianToolMethodData {
+  'pa.connectors.list': { bindings: GianBotConnector[] };
+  'pa.connectors.create': GianConnectorSender;
+  'pa.connectors.rotate': GianConnectorSender;
+  'pa.connectors.revoke': { revoked: boolean };
   'catalog.get_create_options': GianToolCreateOptions;
   'task.list': { tasks: Array<Task & { sessions?: Session[] }> };
   'task.get': { task: Task; sessions: Session[] };
@@ -538,6 +575,8 @@ export interface GianToolMethodData {
   'pa.finish': { job_id:string; status:'done' };
   'pa.work': { job_id:string; status:string };
   'pa.ask': { ask_id:string; status:string };
+  'pa.channel.read': ChannelPage | ThreadPage;
+  'pa.channel.react': {version:1;entryId:string;revision:number;reactions:ChannelReaction[]};
   'pa.search': { results: Array<{ session_id:string; scope:'bot'|'worker'|'history'; title:string; turn:number|null;
     role:string; excerpt:string; at:string }>; complete:boolean };
   /** Bot-level since 0.7: `job_id` is the only open work item, if exactly
@@ -975,6 +1014,21 @@ export function validateGianToolParams<M extends GianToolMethod>(
       if (input['deadline_at'] !== undefined) paInstant(input['deadline_at']);
       break;
     }
+    case 'pa.connectors.list':
+      exact(input, [], 'params');
+      break;
+    case 'pa.connectors.create':
+      exact(input, ['name', 'description', 'wake'], 'params');
+      if (string(input['name'], 'params.name').length > 120) invalid('Connector name exceeds 120 characters');
+      if (input['description'] !== undefined && string(input['description'], 'params.description').length > 512)
+        invalid('Connector description exceeds 512 characters');
+      optionalBoolean(input['wake'], 'params.wake');
+      break;
+    case 'pa.connectors.rotate':
+    case 'pa.connectors.revoke':
+      exact(input, ['binding_id'], 'params');
+      requireId(input, 'binding_id');
+      break;
     case 'pa.deadline':
       exact(input, ['due_at','note','assignment_id','job_id'], 'params');
       paInstant(input['due_at']);
@@ -996,6 +1050,17 @@ export function validateGianToolParams<M extends GianToolMethod>(
       exact(input, ['title', 'goal'], 'params');
       if (string(input['title'], 'params.title').length > 240) invalid('PA work title is too long');
       if (input['goal'] !== undefined && string(input['goal'], 'params.goal').length > 8000) invalid('PA work goal is too long');
+      break;
+    case 'pa.channel.read':
+      exact(input,['root_id','cursor','around','limit'],'params');
+      for (const k of ['root_id','cursor','around']) optionalString(input[k],'params.'+k);
+      if (input.cursor && input.around) invalid('Use one channel page position');
+      if (input.limit !== undefined) finiteInteger(input.limit,'params.limit',1,100);
+      break;
+    case 'pa.channel.react':
+      exact(input,['entry_id','emoji','present'],'params');
+      string(input.entry_id,'params.entry_id');
+      if (typeof input.present !== 'boolean' || !reactionEmojiSchema.safeParse(input.emoji).success) invalid('Invalid channel reaction');
       break;
     case 'pa.search':
       exact(input, ['query', 'limit'], 'params');

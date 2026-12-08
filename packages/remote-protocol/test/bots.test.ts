@@ -87,3 +87,43 @@ test('bots.changed is a live-only control hint', () => {
   assert.throws(() => parseRemoteControlMessage({ ...hint, event_sequence: 4 }));
   assert.throws(() => parseRemoteControlMessage({ ...hint, bots: [] }));
 });
+
+test('channel negotiation requires three mutual features and a ready Host', async () => {
+  const { negotiateHello, botChannelMethods } = await import('../src/index.js');
+  const identity = { deviceId: id(), connectionId: id(), hostGeneration: id(), hostVersion: 'fixture' };
+  const options = { botChannelV1: true, botsV1: true, sessionDirectoryV1: true };
+  const offer = createRemoteHello(identity.deviceId, 'web', options);
+  const flag = 'wire.bot_channel_v1';
+  assert.ok(offer.capabilities.includes(flag));
+  assert.ok(!acceptRemoteHello(offer, identity).negotiated_capabilities.includes(flag));
+  assert.ok(acceptRemoteHello(offer, { ...identity, botChannelV1: true }).negotiated_capabilities.includes(flag));
+  for (const removed of [flag, 'wire.session_directory_v1', 'wire.bots_v1']) {
+    const fewer = offer.capabilities.filter(f => f !== removed);
+    assert.ok(!negotiateHello({ peer_capabilities: fewer, local_capabilities: offer.capabilities,
+      peer_min_minor: 1, peer_max_minor: 3 }).negotiated_capabilities.includes(flag));
+  }
+  const params = { bot_id: id(), root_id: id(), limit: 50 };
+  assert.deepEqual(botChannelMethods['bots.thread'].params.parse(params), params);
+  assert.throws(() => botChannelMethods['bots.thread'].params.parse({ ...params, limit: 101 }));
+  const excerpt = { id: id(), kind: 'excerpt', outcome: 'done', seq: 4, created_at: 5,
+    text: 'Ready to ship.', counts_as_unread: false, origin: { root_id: id(), entry_id: id() } };
+  const page = { version: 1, bot_id: params.bot_id, epoch: id(), revision: 4, next_cursor: null, newer_cursor: null, items: [excerpt] };
+  assert.deepEqual(botChannelMethods['bots.channel'].result.parse(page), page);
+  assert.throws(() => botChannelMethods['bots.channel'].result.parse({ ...page, items: [{ ...excerpt, path: '/private' }] }));
+  assert.throws(() => botsReadResultSchema.parse(page));
+});
+
+test('paired management and channel delivery negotiate independently', () => {
+  const identity = { deviceId: id(), hostGeneration: id(), connectionId: id(), hostVersion: 'fixture' };
+  const options = { sessionDirectoryV1: true, botsV1: true, botManagementV1: true };
+  const both = createRemoteHello(identity.deviceId, 'desktop', { ...options, botChannelV1: true });
+  const ordinary = acceptRemoteHello(both, identity).negotiated_capabilities;
+  assert.ok(ordinary.includes('wire.bot_management_v1'));
+  assert.ok(!ordinary.includes('wire.bot_channel_v1'));
+  const ready = { ...identity, botChannelV1: true };
+  const combined = acceptRemoteHello(both, ready).negotiated_capabilities;
+  assert.ok(combined.includes('wire.bot_management_v1') && combined.includes('wire.bot_channel_v1'));
+  const channel = createRemoteHello(identity.deviceId, 'desktop', { ...options, botChannelV1: true, botManagementV1: false });
+  const separate = acceptRemoteHello(channel, ready).negotiated_capabilities;
+  assert.ok(separate.includes('wire.bot_channel_v1') && !separate.includes('wire.bot_management_v1'));
+});

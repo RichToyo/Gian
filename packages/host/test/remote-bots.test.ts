@@ -9,10 +9,20 @@ import {
   botsListResultSchema, botsReadResultSchema, generateUuidV7, transcriptItemSchema,
   type BotsListResult, type BotsReadResult, type RemoteMethod, type RemoteTranscriptItem,
 } from '@gian/remote-protocol';
+import { RemoteControllerHub } from '../src/remote/controller-hub.js';
+import type { RemoteControllerClient } from '../src/remote/controller-client.js';
+import type { WsBroadcaster } from '../src/web/ws-broadcast.js';
 import type { RemoteConnector } from '../src/remote/connector.js';
+import { ChannelService } from '../src/pa/channel-service.js';
+import { ChannelMigration } from '../src/pa/channel-migration.js';
+import { botChannelResultSchema, botThreadResultSchema, MAX_RELAY_PLAINTEXT_BYTES } from '@gian/remote-protocol';
 import { PaStore } from '../src/pa/store.js';
 import { PaEngine, paBotCaller } from '../src/pa/engine.js';
 import { PaActivity } from '../src/pa/activity.js';
+import { PaBotConversations } from '../src/pa/bot-conversation.js';
+import { PaMemory } from '../src/pa/memory.js';
+import { ConnectorFiles } from '../src/pa/connector-files.js';
+import { PaConnectors } from '../src/pa/connectors.js';
 import { botState } from '../src/remote/bots.js';
 import { remoteStableUuid } from '../src/remote/projection.js';
 import { command, HARNESS_AGENT, seedDevice, setupRemoteHarness, teardownRemoteHarness } from './fixtures/remote-harness.js';
@@ -34,19 +44,24 @@ function seedSession(h: Harness, name: string): string {
   return id;
 }
 
-function setupBots(h: Harness) {
-  const store = new PaStore(h.db);
+function setupBots(h: Harness, agents = [HARNESS_AGENT], channelOn = false) {
+  const store = new PaStore(h.db,Date.now,()=>channelOn);
   let enabled = true;
   const engine = new PaEngine({ db: h.db, store, tools: h.tool, sessions: h.sessions, enabled: () => enabled });
   const activity = new PaActivity({ db: h.db, store, engine, sessions: h.sessions });
   const conversation = seedSession(h, 'Release bot');
   const bot = store.createBot({ name: 'Release bot', agentId: HARNESS_AGENT.id, icon: 'rocket', color: 'teal' });
   store.setBotConversation(bot.id, conversation);
+  const connectors = new PaConnectors(h.db, store, () => {}, new ConnectorFiles(h.dir));
   h.runtime.attachBots({
+    channel: new ChannelService(h.db,store,engine,()=>channelOn),
     enabled: () => enabled, store, engine, activity,
+    management: { store, sessions: h.sessions, engine, listAgents: () => agents,
+      memory: new PaMemory(h.dir), connectors,
+      conversations: new PaBotConversations(h.db, store, { dataDir: h.dir, sessions: h.sessions, tasks: h.tasks }) },
     agents: () => [{ id: HARNESS_AGENT.id, name: HARNESS_AGENT.name, pluginId: HARNESS_AGENT.pluginId }],
   });
-  return { store, engine, bot, conversation, setEnabled: (value: boolean) => { enabled = value; } };
+  return { store, engine, bot, connectors, conversation, setEnabled: (value: boolean) => { enabled = value; } };
 }
 
 async function list(h: Harness, device: Device): Promise<BotsListResult> {
@@ -311,4 +326,171 @@ test('the row status word follows desktop Messages', () => {
   assert.equal(botState({ pausedAt: null }, true, 'idle', { status: 'error', unread: 0 }), 'failed');
   assert.equal(botState({ pausedAt: null }, true, 'idle', { status: 'done', unread: 1 }), 'done');
   assert.equal(botState({ pausedAt: null }, true, 'idle', idle), 'idle');
+});
+
+test('paired bot management uses default grants, creates one local conversation and scopes edits to a live bot', async () => {
+  const alternateAgent = { ...HARNESS_AGENT, id: 'second-agent', name: 'Second Agent' };
+  const h = setupRemoteHarness({ botTools: true, alternateAgent });
+  try {
+    const device = seedDevice(h);
+    const { store, connectors, setEnabled } = setupBots(h, [HARNESS_AGENT, alternateAgent]);
+    const features = [...FEATURES, 'wire.bot_management_v1'];
+    const run = (method: RemoteMethod, params: unknown, id?: string) => execute(h, device, method, params, features, id);
+    const input = { name: 'Remote owner', agent_id: remoteStableUuid('agent', HARNESS_AGENT.id), workspace_id: h.workspaceId };
+    assert.equal((await execute(h, device, 'bots.create', input)).error?.code, 'REMOTE_CAPABILITY_DENIED');
+    const id = generateUuidV7();
+    const created = await run('bots.create', input, id);
+    assert.ok(created.ok, created.error?.message);
+    assert.deepEqual(await run('bots.create', input, id), created);
+    assert.equal((await run('bots.create', { ...input, name: 'duplicate' }, id)).error?.code, 'IDEMPOTENCY_CONFLICT');
+    const { bot_id, conversation_ready } = created.data as { bot_id: string; conversation_ready: boolean };
+    assert.ok(conversation_ready);
+    const target = { bot_id };
+    const bot = store.requireBot(target.bot_id);
+    assert.ok(bot.sessionId, bot.conversationError ?? 'expected a bot conversation');
+    assert.equal(h.sessions.getSession(bot.sessionId).task_id, bot.taskId);
+    assert.ok((await run('bots.update', { ...target, name: 'Edited', instructions: 'Review releases' })).ok);
+    assert.equal(h.sessions.getSession(bot.sessionId).name, 'Edited');
+    const config = await run('bots.update', { ...target, model_id: 'sonnet', effort: 'medium' });
+    assert.ok(config.ok, config.error?.message);
+    assert.equal(h.sessions.getSession(bot.sessionId).thinking_effort, 'medium');
+    assert.deepEqual((await run('bots.settings', target)).data, { name: 'Edited', instructions: 'Review releases',
+      agent_id: input.agent_id, model_id: 'sonnet', effort: 'medium', icon: bot.icon, color: bot.color, workspace_id: h.workspaceId });
+    assert.equal((await run('bots.update', { ...target, model_id: 'unavailable' })).ok, false);
+    const job = store.createJob({ botId: bot.id, title: 'Review', goal: 'Check the release' }).job;
+    assert.equal(((await run('bots.work', target)).data as { items: { id: string }[] }).items[0]?.id, job.id);
+    assert.ok((await run('bots.pause', { ...target, paused: true })).ok);
+    assert.ok(store.requireBot(bot.id).pausedAt);
+    assert.ok((await run('bots.memory.write', { ...target, file: 'notes/sample.md', content: 'sample' })).ok);
+    assert.deepEqual((await run('bots.memory.read', { ...target, file: 'notes/sample.md' })).data, { content: 'sample', next_offset: null });
+    assert.equal((await run('bots.memory.read', { ...target, file: '../other.md' })).ok, false);
+    const managed = connectors.createManaged(bot_id, 'Release watch', 'Local poller', false, randomUUID());
+    const list = await run('bots.connectors.list', target);
+    assert.deepEqual(list.data, {bindings:[{id:managed.binding.id,name:'Release watch',wake:false}],next_offset:null});
+    assert.ok((await run('bots.connectors.revoke', { ...target, binding_id:managed.binding.id })).ok);
+    assert.throws(() => connectors.createManaged(bot_id, 'release watch', '', true, randomUUID()), /Owner revoked/);
+    const binding = await run('bots.connectors.create', { ...target, name: 'fixture', wake: false, credential_digest: '1'.repeat(64) });
+    assert.ok(binding.ok, binding.error?.message);
+    assert.equal((await run('bots.connectors.revoke', { bot_id: store.listBots()[0]!.id, ...(binding.data as object) })).error?.code, 'RESOURCE_NOT_FOUND');
+    assert.ok((await run('bots.connectors.revoke', { ...target, ...(binding.data as object) })).ok);
+    h.db.prepare('UPDATE sessions SET hidden=1 WHERE id=?').run(bot.sessionId);
+    assert.equal((await run('bots.delete', target)).error?.code, 'RESOURCE_NOT_FOUND');
+    assert.equal((await run('bots.create', input, id)).error?.code, 'RESOURCE_NOT_FOUND');
+    h.db.prepare('UPDATE sessions SET hidden=0 WHERE id=?').run(bot.sessionId);
+    setEnabled(false);
+    assert.equal((await run('bots.delete', target)).error?.code, 'REMOTE_CAPABILITY_DENIED');
+    setEnabled(true);
+    assert.deepEqual(await run('bots.create', input, id), created);
+    const changed = await run('bots.update', { ...target, agent_id: remoteStableUuid('agent', alternateAgent.id) });
+    assert.ok(changed.ok, changed.error?.message);
+    const replacement = store.requireBot(bot.id);
+    assert.notEqual(replacement.sessionId, bot.sessionId);
+    assert.equal(h.sessions.getSession(replacement.sessionId!).agent_id, alternateAgent.id);
+    assert.equal(replacement.taskId, bot.taskId);
+    assert.ok((await run('bots.delete', target)).ok);
+    assert.equal(store.getBot(bot.id), null);
+    assert.ok(h.sessions.getSession(bot.sessionId));
+  } finally { teardownRemoteHarness(h); }
+});
+
+test('paired Gian controller opens its bot and Workers and sends only to the bot conversation', async t => {
+  const h = setupRemoteHarness();
+  const hub = new RemoteControllerHub(h.db, {} as WsBroadcaster, h.identity);
+  try {
+    const { store, bot, conversation } = setupBots(h);
+    const device = seedDevice(h);
+    const environment = randomUUID();
+    const features = [...FEATURES, 'wire.bot_management_v1'];
+    t.mock.method(hub, 'client', () => ({
+      async connect() {},
+      supports: (feature: string) => features.includes(feature),
+      async request(method: RemoteMethod, params: unknown, id?: string) {
+        const r = await execute(h, device, method, params, features, id);
+        assert.ok(r.ok, r.error?.message);
+        return r.data;
+      },
+    }) as unknown as RemoteControllerClient);
+    const worker = seedSession(h, 'Worker');
+    store.addAssignment({ botId: bot.id, jobId: null, sessionId: worker, deliveryId: 'fixture-delivery', title: 'Inspect' });
+    const send = (params: object) => hub.botCommand(environment, 'session.send', params, generateUuidV7(), bot.id);
+    const read = (session_id: string) => hub.botCommand(environment, 'session.page', { session_id }, generateUuidV7(), bot.id);
+    assert.equal((await read(worker) as { session_id: string }).session_id, worker);
+    await assert.rejects(read(seedSession(h, 'Unrelated')), /unavailable/);
+    await assert.rejects(send({ session_id: worker, text: 'No' }), /unavailable/);
+    await send({ text: 'From paired Gian' });
+    assert.equal(store.events(bot.id).at(-1)?.payload.text, 'From paired Gian');
+    const sub = await hub.botCommand(environment, 'session.subscribe', {}, undefined, bot.id) as { session: { id: string; revision: string } };
+    assert.equal(sub.session.id, conversation);
+    const stopped = await hub.botCommand(environment, 'session.stop', { session_revision: sub.session.revision }, generateUuidV7(), bot.id);
+    assert.equal((stopped as { already_idle: boolean }).already_idle, true);
+  } finally { hub.close(); teardownRemoteHarness(h); }
+});
+
+test('paired channel access requires all negotiated capabilities and reads without owner fences', async () => {
+  const h = setupRemoteHarness();
+  try {
+    const device = seedDevice(h);
+    const { bot,engine,store } = setupBots(h,[HARNESS_AGENT],true);
+    new ChannelMigration(h.db,store).step(bot.id);
+    engine.sendUser(bot.id,'Check /Users/private/build and password=example','mobile-1');
+    const features = [...FEATURES,'wire.bot_channel_v1'];
+    for (const missing of ['wire.session_directory_v1','wire.bots_v1','wire.bot_channel_v1']) {
+      const denied = await execute(h,device,'bots.channel',{bot_id:bot.id},features.filter(f=>f!==missing));
+      assert.equal(denied.error?.code,'REMOTE_CAPABILITY_DENIED',missing);
+    }
+    const result = await execute(h,device,'bots.channel',{bot_id:bot.id},features);
+    assert.equal(result.ok,true,result.error?.message);
+    const page = botChannelResultSchema.parse(result.data);
+    assert.equal(page.items.length,1);
+    assert.doesNotMatch(page.items[0]!.text,/Users|example/);
+    const detail = await execute(h,device,'bots.thread',{bot_id:bot.id,root_id:page.items[0]!.id},features);
+    assert.equal(detail.ok,true,detail.error?.message);
+    assert.deepEqual(botThreadResultSchema.parse(detail.data).items,[]);
+    assert.equal(h.db.prepare('SELECT count(*) FROM pa_channel_issued').pluck().get(),0);
+    const missingRoot = await execute(h, device, 'bots.thread', { bot_id: bot.id, root_id: randomUUID() }, features);
+    assert.equal(missingRoot.error?.code, 'RESOURCE_NOT_FOUND');
+    const invalidCursor = await execute(h, device, 'bots.channel', { bot_id: bot.id, cursor: 'invalid' }, features);
+    assert.equal(invalidCursor.error?.code, 'INVALID_FRAME');
+    const longMessage = '🦊'.repeat(2047);
+    h.db.transaction(() => {
+      for (let i = 0; i < 100; i++) engine.sendUser(bot.id, longMessage, 'long-' + i);
+    })();
+    const large = await execute(h, device, 'bots.channel', { bot_id: bot.id, limit: 100 }, features);
+    const reduced = botChannelResultSchema.parse(large.data);
+    assert.ok(reduced.items.length > 0 && reduced.items.length < 100 && reduced.next_cursor);
+    assert.ok(Buffer.byteLength(JSON.stringify(reduced)) < MAX_RELAY_PLAINTEXT_BYTES - 8192);
+    const next = await execute(h, device, 'bots.channel', { bot_id: bot.id, cursor: reduced.next_cursor }, features);
+    const ids = new Set(reduced.items.map(row => row.id));
+    assert.ok(botChannelResultSchema.parse(next.data).items.every(row => !ids.has(row.id)));
+    assert.ok(botsReadResultSchema.safeParse((await execute(h,device,'bots.read',{bot_id:bot.id})).data).success);
+  } finally {teardownRemoteHarness(h);}
+});
+
+test('paired job cards omit private Worker activity from their update and thread', async () => {
+  const h = setupRemoteHarness();
+  try {
+    const { bot, store } = setupBots(h, [HARNESS_AGENT], true);
+    new ChannelMigration(h.db, store).step(bot.id);
+    const { job } = store.createJob({ botId: bot.id, title: 'Release' });
+    const worker = seedSession(h, 'Private Worker');
+    store.addAssignment({
+      botId: bot.id, jobId: job.id, sessionId: worker, deliveryId: randomUUID(), title: 'Private task',
+      agentId: HARNESS_AGENT.id, modelId: 'm', effort: 'high', reason: 'private',
+    });
+    const epoch = h.db.prepare('SELECT epoch FROM pa_channel_epochs WHERE bot_id=?').pluck().get(bot.id) as string;
+    const { ChannelProjection } = await import('../src/pa/channel-projection.js');
+    const projection = new ChannelProjection(h.db);
+    const jobEntry = projection.row(epoch, 'job:' + job.id)!;
+    h.db.transaction(() => projection.timeline(epoch, bot.id, jobEntry.id, 'test-private', Date.now() + 10,
+      worker, 'worker', 'info', 'Confidential worker update', false))();
+    const { ChannelReader } = await import('../src/pa/channel-reader.js');
+    const { threadPageSchema } = await import('@gian/shared/bot-channel');
+    const { remoteChannelPage } = await import('../src/remote/channel-page.js');
+    const local = threadPageSchema.parse(new ChannelReader(h.db).page(epoch, 'owner-local', 'thread', jobEntry.id, {}, false));
+    assert.ok(JSON.stringify(local).includes('Confidential worker update'));
+    const lookups: string[] = [];
+    const wire = remoteChannelPage(bot.id, local, id => { lookups.push(id); return false; });
+    assert.doesNotMatch(JSON.stringify(wire), /Confidential|Private Worker|Private task/);
+    assert.deepEqual(lookups, [worker]);
+  } finally { teardownRemoteHarness(h); }
 });

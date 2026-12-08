@@ -12,6 +12,8 @@ import { HeaderButton, PageHeader } from './page.js';
 import { BotAvatar, BotPill } from './bots.js';
 import { botForSession, botPillParts } from '../controller/bots.js';
 import { useViewportMode } from './viewport.js';
+import { Icon } from './icons.js';
+import { useBotManagement } from './bot-manage/common.js';
 
 function useSessionPlace(session: RemoteSession): { workspace: string | null } {
   const state = useRemoteState();
@@ -46,6 +48,7 @@ export function ChatHeader({ session }: { session: RemoteSession }) {
   const mode = useViewportMode();
   const place = useSessionPlace(session);
   const bot = botForSession(state, session.id);
+  const { management } = useBotManagement();
   const model = session.model || session.agent.name;
   const subtitle = [
     place.workspace ? workspaceLabel(place.workspace) : null,
@@ -69,6 +72,12 @@ export function ChatHeader({ session }: { session: RemoteSession }) {
       trailing={(
         <>
           {bot ? mode !== 'narrow' && <BotPill bot={bot} /> : <StatusPill session={session} />}
+          {bot && management && (
+            <button type="button" className="rw-head-btn" title={t('botm.details')} aria-label={t('botm.detailsNamed', { name: bot.name })}
+              data-testid="rw-bot-details" onClick={() => actions.openBot?.(bot.id, 'activity', 'chat')}>
+              <Icon name="settings" size={15} />
+            </button>
+          )}
           {mode === 'narrow' && (
             <button
               type="button"

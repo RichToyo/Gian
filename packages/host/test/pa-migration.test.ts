@@ -215,3 +215,51 @@ test('bots migration on a database without assistant data', (t) => {
     db.close();
   }
 });
+
+test('pre-102 bots import closed work, live journal rows and preserved unread in restartable source batches', async t => {
+  const {ChannelMigration}=await import('../src/pa/channel-migration.js');
+  const {ChannelReader}=await import('../src/pa/channel-reader.js');
+  const {channelPageSchema}=await import('@gian/shared/bot-channel');
+  const dir=mkdtempSync(join(tmpdir(),'gian-pa-channel-upgrade-'));
+  t.after(()=>rmSync(dir,{recursive:true,force:true}));
+  const before=databaseBeforeBots(dir);
+  seed(before);
+  before.close();
+  let db=openDatabase(dir);
+  try {
+    for (const botId of ['bot-a','bot-b']) {
+      const sessionId='conversation-'+botId;
+      db.prepare(`INSERT INTO sessions(id,name,workspace_id,executor,native_session_id,unread)
+        VALUES(?,?,'w-new','claude',?,1)`).run(sessionId,botId,sessionId);
+      new PaStore(db).setBotConversation(botId,sessionId);
+      let epoch='';
+      for (let batch=0;batch<80;batch++) {
+        const store=new PaStore(db,Date.now,()=>true);
+        const state=new ChannelMigration(db,store).step(botId,1);
+        epoch ||= state.epoch;
+        assert.equal(state.epoch,epoch);
+        if (!state.pending) break;
+        assert.equal(store.readyEpoch(botId),undefined);
+        db.close();
+        db=openDatabase(dir);
+      }
+      const store=new PaStore(db,Date.now,()=>true);
+      assert.equal(store.readyEpoch(botId),epoch);
+      assert.equal(new PaStore(db).readyEpoch(botId),undefined,'old Host view stays flat until enabled');
+      assert.equal(db.prepare('SELECT unread FROM sessions WHERE id=?').pluck().get(sessionId),1);
+      const page=channelPageSchema.parse(new ChannelReader(db).page(epoch,'owner-local','channel',null,{}));
+      const jobs=page.items.filter(row=>row.kind==='job');
+      assert.equal(jobs.length,botId==='bot-a'?2:1);
+      if (botId==='bot-a') assert.ok(page.items.some(e=>e.kind==='message' && e.text==='Again'));
+      else {
+        assert.equal(page.items.filter(row=>row.kind==='excerpt').length,1);
+        assert.equal(jobs[0]!.state,'done');
+        assert.equal(jobs[0]!.summary.newCount,0);
+      }
+      const original=page.items.map(e=>e.id);
+      for (let i=0;i<3;i++) new ChannelMigration(db,store).step(botId);
+      assert.deepEqual(new ChannelReader(db).page(epoch,'owner-local','channel',null,{}).items.map(e=>e.id),original);
+    }
+    assert.deepEqual(db.pragma('foreign_key_check'),[]);
+  } finally {db.close();}
+});

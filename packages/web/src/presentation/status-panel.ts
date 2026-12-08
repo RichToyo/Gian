@@ -18,6 +18,9 @@ import { useCallback, useLayoutEffect, useState, useSyncExternalStore, type RefO
 
 /** The panel's width beside the conversation (and its widest as an overlay). */
 export const STATUS_PANEL_WIDTH = 340;
+/** A channel bot's one right pane, shared by Status and its threads (0.7.3):
+ *  room for a thread's images, and nothing moves when switching. */
+export const BOT_CHANNEL_PANE_WIDTH = 380;
 /** Today's chat column (`--chat-col` in tokens.css), when it can't be read. */
 export const DEFAULT_CHAT_COLUMN = 760;
 /** The transcript scroller's side paddings together (`.main-scroll`). */
@@ -187,13 +190,14 @@ export function measureStatusPanelFit(area: HTMLElement): StatusPanelFit {
  *  panels around Panel 2 resize. Null until measured (nothing shows yet, so
  *  the column never jumps on the first paint). The floating panel's room
  *  goes straight to the area as `--sp-overlay-room` (no render per pixel). */
-export function useStatusPanelMode(areaRef: RefObject<HTMLElement | null>): StatusPanelMode | null {
+export function useStatusPanelMode(areaRef: RefObject<HTMLElement | null>, panelWidth = STATUS_PANEL_WIDTH): StatusPanelMode | null {
   const [mode, setMode] = useState<StatusPanelMode | null>(null);
   useLayoutEffect(() => {
     const area = areaRef.current;
     if (!area) return;
+    area.style.setProperty('--sp-width', `${panelWidth}px`);
     const update = () => {
-      const fit = measureStatusPanelFit(area);
+      const fit = { ...measureStatusPanelFit(area), panelWidth };
       area.style.setProperty('--sp-overlay-room', `${overlayRoom(fit)}px`);
       setMode(statusPanelMode(fit));
     };
@@ -202,7 +206,7 @@ export function useStatusPanelMode(areaRef: RefObject<HTMLElement | null>): Stat
     const observer = new ResizeObserver(update);
     observer.observe(area);
     return () => observer.disconnect();
-  }, [areaRef]);
+  }, [areaRef, panelWidth]);
   return mode;
 }
 
@@ -219,9 +223,10 @@ export interface StatusPanelControl {
 
 /** The panel of one conversation view: the remembered choice, the floating
  *  state of this view and the measured mode. */
-export function useStatusPanel(areaRef: RefObject<HTMLElement | null>, conversationId: string): StatusPanelControl {
+export function useStatusPanel(areaRef: RefObject<HTMLElement | null>, conversationId: string,
+  panelWidth = STATUS_PANEL_WIDTH): StatusPanelControl {
   const open = useSyncExternalStore(subscribe, readOpen, () => false);
-  const mode = useStatusPanelMode(areaRef);
+  const mode = useStatusPanelMode(areaRef, panelWidth);
   const [floating, setFloating] = useState(false);
   const [seen, setSeen] = useState({ mode, conversationId });
   // Derived during render (no effect, no extra paint): a panel that loses

@@ -1,3 +1,4 @@
+import { ChannelReader } from '../pa/channel-reader.js';
 import type {
   AgentProxyDefaults,
   SessionRuntimeProfile,
@@ -608,7 +609,9 @@ export class SessionLifecycleService {
     }
   }
 
-  setUnread(sessionId: string, unread: boolean): void {
+  setUnread(sessionId: string, unread: boolean, manual=false): void {
+    const epoch = manual ? ChannelReader.legacyEpoch(this.db,sessionId) : undefined;
+    if (epoch) unread=!!new ChannelReader(this.db).legacyMark(epoch,unread);
     this.db
       .prepare('UPDATE sessions SET unread = ? WHERE id = ?')
       .run(unread ? 1 : 0, sessionId);

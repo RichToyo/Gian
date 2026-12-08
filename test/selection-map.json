@@ -627,12 +627,21 @@
         "packages/host/src/web/ws-broadcast.ts",
         "packages/host/src/web/ws-handler.ts",
         "packages/host/test/inbox-service.test.ts",
-        "packages/host/test/ws-broadcast.test.ts"
+        "packages/host/test/ws-broadcast.test.ts",
+        "packages/shared/src/messages-badge.ts",
+        "packages/host/src/web/unread-badge.ts",
+        "packages/host/test/unread-badge.test.ts",
+        "packages/host/test/unread-badge-socket.test.ts",
+        "packages/desktop/src/dock-badge.ts",
+        "packages/desktop/test/dock-badge.test.ts",
+        "packages/web/src/presentation/messages-inbox.ts",
+        "packages/web/test/messages-inbox.test.ts"
       ],
       "modules": [
         "shared",
         "host",
-        "desktop"
+        "desktop",
+        "web"
       ],
       "scopes": [
         "unit",

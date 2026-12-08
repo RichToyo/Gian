@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Gian · bot channel harness</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <style>
+      /* Harness frame only: Panel 2 at the mockup's size, a stand-in for the
+         unchanged main composer. */
+      html, body, #root { height: 100%; margin: 0; }
+      body { background: var(--bg); }
+      #root { display: flex; }
+      .hx-main { flex: 1; min-width: 0; display: flex; flex-direction: column; height: 100%; background: var(--surface); }
+      .hx-tabs { flex: none; height: 36px; display: flex; align-items: flex-end; padding: 0 8px; background: var(--strip, var(--surface-2));
+        box-shadow: inset 0 -1px 0 var(--hairline-2); font-size: 13px; color: var(--text); }
+      .hx-tabs span { padding: 7px 12px; border-radius: 7px 7px 0 0; background: var(--surface); }
+      .hx-composer { flex: none; margin: 0 auto 14px; width: calc(100% - 40px); max-width: calc(var(--chat-col) - 40px);
+        background: var(--surface-2); border-radius: var(--r-3); padding: 9px 12px 7px; box-shadow: inset 0 0 0 1px var(--hairline-2); }
+      .hx-composer input { width: 100%; border: 0; outline: 0; background: none; font: 14px var(--font-sans); color: var(--text); }
+      .hx-composer-note { display: block; margin-top: 10px; font-size: 11px; color: var(--text-3); }
+    </style>
+  </head>
+  <body data-theme="warm" data-accent="plum" data-density="cozy">
+    <div id="root"></div>
+    <script type="module" src="./im-channel.tsx"></script>
+  </body>
+</html>

@@ -51,6 +51,8 @@ export const WIRE_FEATURES = [
    *  transcript items. Effective only together with
    *  wire.session_directory_v1; older peers parse every frame closed. */
   'wire.bots_v1',
+  'wire.bot_channel_v1',
+  'wire.bot_management_v1',
   /** Explicitly opted-in turn activity in execution.sync, so a mirrored turn
    *  shows the lines the executing Host shows: the Agent's reasoning beside
    *  the history (`reasoning`, placed after a history sequence and taking
@@ -97,7 +99,21 @@ export const REMOTE_METHODS = [
   'push.configure',
   'bots.list',
   'bots.read',
+  'bots.channel',
+  'bots.thread',
   'bots.answer',
+  'bots.work',
+  'bots.settings',
+  'bots.create',
+  'bots.update',
+  'bots.pause',
+  'bots.delete',
+  'bots.memory.list',
+  'bots.memory.read',
+  'bots.memory.write',
+  'bots.connectors.list',
+  'bots.connectors.create',
+  'bots.connectors.revoke',
 ] as const;
 
 /** Push notifications (wire.push_v1): the events a device can ask for. */

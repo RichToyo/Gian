@@ -1,4 +1,4 @@
-import type { Hono } from 'hono';
+import { Hono } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
 import { PaConnectorError, type PaConnectors } from '../../pa/connectors.js';
 
@@ -27,4 +27,18 @@ export function registerPaIngress(app: Hono, connector: PaConnectors) {
       throw e;
     }
   });
+}
+
+/** Private Unix socket companion for send helpers. The version selects a local
+ * credential file. The bearer still has to pass the ordinary ingress checks. */
+export function createSocketIngress(connectors: PaConnectors | null) {
+  const app = new Hono();
+  if (connectors) {
+    registerPaIngress(app, connectors);
+    app.get('/integrations/pa/versions/:id', c => {
+      const version = connectors.version(c.req.param('id'));
+      return version ? c.text(version) : c.notFound();
+    });
+  }
+  return app;
 }

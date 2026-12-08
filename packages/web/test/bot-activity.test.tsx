@@ -9,7 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type { PaBotActivityView, PaTaskDetail, PaTaskSummary, Session } from '@gian/shared';
 import { LocaleProvider } from '../src/i18n/index.js';
-import { BotActivityTab, TaskCard } from '../src/bots/BotActivity.js';
+import { BotActivityView, BotActivityTab, TaskCard } from '../src/bots/BotActivity.js';
 import { StatusHarness } from './status-harness.js';
 import { __resetBotsStoreForTests } from '../src/bots/bots-store.js';
 import { __resetActivityUiForTests, ActivityActionsContext, type ActivityActions } from '../src/bots/activity-ui.js';
@@ -205,6 +205,16 @@ describe('bot Activity (by task)', () => {
   afterEach(() => {
     __resetBotsStoreForTests();
     __resetActivityUiForTests();
+  });
+
+  it('labels the Jobs action Thread and passes its thread root', () => {
+    const focus = { kind: 'job', rootId: 'root-231', botId: 'lead' } as const;
+    const onFocus = vi.fn();
+    render(<LocaleProvider><BotActivityView bot={bot} variant="panel" channel={{ onFocus }}
+      view={view({ working: [task({ focus })] })} /></LocaleProvider>);
+    const jobs = screen.getByTestId('activity-jobs');
+    fireEvent.click(within(jobs).getByRole('button', { name: /Get #231 green.*Thread/ }));
+    expect(onFocus).toHaveBeenCalledWith(focus);
   });
 
   it('the pill reads task states only, running and needs you (amber)', async () => {

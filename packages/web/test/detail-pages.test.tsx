@@ -197,6 +197,7 @@ describe('Connector page', () => {
         const body = JSON.parse(String(init!.body)) as { name: string; wake: boolean };
         return jsonResponse({ binding: { id: 'b-2', name: body.name, wake: body.wake }, token: 'pa1_newtokenvalue000000000000000000000000000abcd' }, 201);
       }
+      if (url.endsWith('/rotate')) return jsonResponse({ binding: bindings[0], token: 'pa1_replacement' });
       if (url.endsWith('/revoke')) return jsonResponse({ revoked: true });
       return jsonResponse({}, 404);
     });
@@ -226,7 +227,7 @@ describe('Connector page', () => {
     expect(screen.getByTestId('connector-curl')).toHaveTextContent('$GIAN_CONNECTOR_TOKEN');
   });
 
-  it('rotates the token: a new connector with the same name and mode replaces this one', async () => {
+  it('rotates the token: one Host operation preserves the binding and mode', async () => {
     __resetConnectorTokensForTests();
     __resetFeedback();
     const calls: Array<{ url: string; method: string; body: unknown }> = [];
@@ -236,12 +237,11 @@ describe('Connector page', () => {
     fireEvent.click(await screen.findByTestId('connector-rotate'));
     await waitFor(() => expect(getSnapshot().confirms).toHaveLength(1));
     resolveConfirm(getSnapshot().confirms[0]!.id, true);
-    await waitFor(() => expect(onOpenConnector).toHaveBeenCalledWith('bot-1:b-2', 'GitHub CI'));
+    await waitFor(() => expect(onOpenConnector).toHaveBeenCalledWith('bot-1:b-1', 'GitHub CI'));
     expect(calls.map(call => `${call.method} ${call.url}`)).toEqual([
-      'POST /api/pa/bots/bot-1/connectors',
-      'POST /api/pa/bots/bot-1/connectors/b-1/revoke',
+      'POST /api/pa/bots/bot-1/connectors/b-1/rotate',
     ]);
-    expect(calls[0]!.body).toEqual({ name: 'GitHub CI', wake: true });
+    expect(calls[0]!.body).toEqual({ wake: true });
   });
 
   it('shows a just-issued token once, and puts it in the test command', async () => {

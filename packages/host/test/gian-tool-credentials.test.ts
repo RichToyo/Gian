@@ -84,6 +84,8 @@ test('credential roles have closed default Tool catalogs', () => {
   assert.equal(standard.includes('browser.snapshot'), true);
   assert.equal(standard.includes('task.create'), false);
   assert.equal(standard.includes('task.update'), false);
+  for (const role of ['admin', 'standard'] as const)
+    assert.equal(defaultGianToolGrants(role).some(method => method.startsWith('pa.connectors.')), false);
   assert.equal(defaultGianToolGrants('admin').length, 53);
 });
 

@@ -5,7 +5,6 @@ import { useCatalogActions } from '../controllers/use-catalog-actions.js';
 import type { SessionCommands } from '../controllers/use-session-commands.js';
 import type { TranscriptHistoryState } from '../controllers/use-transcript-hydration.js';
 import { sessionActionControlState } from '../components/action-gating.js';
-import { createWebLinkBehavior } from '../links/link-behavior.js';
 import { createLinkPreviewClient } from '../links/link-preview-client.js';
 import { MIRRORED_SESSION_UNAVAILABLE } from '../remote-environments.js';
 import { EN } from '../i18n/en.js';
@@ -41,8 +40,8 @@ export interface ConversationTabProps {
   /** Files, diffs, plans and chat panels opened from here go to the other
    *  pane; these are already bound to that rule. */
   onOpenFile: (absolutePath: string, permanent: boolean, line?: number) => void;
+  onOpenWebUrl?: ((url: string, alternate?: boolean) => void) | undefined;
   onOpenRelativeFile: (href: string) => void;
-  onOpenUrl: (url: string) => boolean;
   onOpenDiff: (item: DiffItem) => void;
   onOpenPlan: (payload: PlanOpenPayload) => void;
   onOpenChat: (request: ChatPanelRequest) => void;
@@ -79,15 +78,7 @@ export function ConversationTab(props: ConversationTabProps) {
     () => sessionActionControlState(session, catalogActions, 'session.fork.atTurn', mirroredReason),
     [catalogActions, session, mirroredReason],
   );
-  const { onOpenFile, onOpenRelativeFile, onOpenUrl } = props;
-  const linkBehavior = useMemo(
-    () => createWebLinkBehavior({
-      openFileInSheet: onOpenFile,
-      openRelativeFileHref: onOpenRelativeFile,
-      openUrlInBrowser: onOpenUrl,
-    }),
-    [onOpenFile, onOpenRelativeFile, onOpenUrl],
-  );
+  const { onOpenFile, onOpenRelativeFile } = props;
   const preview = useMemo(() => createLinkPreviewClient(), []);
   const hydrated = props.history?.phase === 'page' || props.history?.phase === 'complete';
   return (
@@ -109,6 +100,7 @@ export function ConversationTab(props: ConversationTabProps) {
           planTurn={props.plan?.turn}
           commands={props.commands}
           onOpenFile={(absolutePath, line) => onOpenFile(absolutePath, false, line)}
+          onOpenWebUrl={props.onOpenWebUrl}
           onOpenRelativeFile={onOpenRelativeFile}
           onOpenDiff={props.onOpenDiff}
           onOpenPlan={props.onOpenPlan}
@@ -125,7 +117,6 @@ export function ConversationTab(props: ConversationTabProps) {
           onConsumeMessageFocus={props.onConsumeMessageFocus}
           onLoadMessageContext={props.onLoadMessageContext}
           onReturnToLatest={props.onReturnToLatest}
-          linkBehavior={linkBehavior}
         />
       </LinkPreviewContext.Provider>
     </SessionDirectoryContext.Provider>

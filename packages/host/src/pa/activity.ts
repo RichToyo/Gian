@@ -1,3 +1,4 @@
+import { askQuestionResponse } from '@gian/shared/bot-channel';
 import type {
   EventEnvelope,
   PaArtifacts,
@@ -258,7 +259,9 @@ export class PaActivity {
     }
     const workers = store.listAssignments(job.botId, job.id);
     const accepted = store.events(job.botId, { jobId: job.id }).filter((e) => e.kind === 'job.accepted').at(-1);
+    const focus = store.channelFocus(job.botId,'job:'+job.id);
     return {
+      ...(focus?.kind==='job'?{focus}:{}),
       id: job.id,
       botId: job.botId,
       title: job.title,
@@ -342,7 +345,9 @@ export class PaActivity {
 
   private needsYou(bot: PaBot): PaNeedsYouItem[] {
     const { store, engine } = this.deps;
+    const channelReady = Boolean(store.readyEpoch(bot.id));
     const items: PaNeedsYouItem[] = store.asks(bot.id, 'open').map((ask) => ({
+      ...(channelReady ? {focus:store.channelFocus(bot.id,'ask:'+ask.id), response:askQuestionResponse(ask.id, ask.options)} : {}),
       kind: 'ask' as const,
       id: ask.id,
       title: (ask.jobId && store.getJob(ask.jobId)?.title) || 'Question',
@@ -355,11 +360,12 @@ export class PaActivity {
     }));
     for (const request of engine.interactions(bot.id).filter((i) => i.handledBy === 'owner')) {
       items.push({
+        ...(channelReady ? {focus:store.channelFocus(bot.id,'approval:'+request.sessionId+':'+request.id), response:request.response} : {}),
         kind: 'approval',
         id: request.id,
         title: request.title ?? 'Permission',
         detail: [request.description, request.subject].filter(Boolean).join('\n'),
-        options: request.nativeOptions?.map((o) => o.label) ?? [],
+        options: request.response?.choices.map(choice => choice.label) ?? request.nativeOptions?.map((o) => o.label) ?? [],
         at: Date.now(),
         taskId: store.currentJob(bot.id)?.id ?? null,
         sessionId: request.sessionId,

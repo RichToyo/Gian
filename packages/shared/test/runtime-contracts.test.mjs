@@ -395,3 +395,10 @@ test('Session accepts available_actions (§10.3) and fork origin (§10.6)', () =
   badOrigin.origin = { kind: 'fork', turn_id: 't' }; // session_id required
   assert.throws(() => parseSession(badOrigin), RuntimeContractError);
 });
+
+test('bot sessions with a persisted provider approval choice load through REST and state sync', () => {
+  const bot = { ...sessionFixture(), approval_mode: 'yolo', turn_config: { permission_mode: 'yolo' } };
+  assert.deepEqual(parseSessionList([bot]), [bot]);
+  const sync = { ...stateSyncFixture(), sessions: [bot] };
+  assert.equal(parseStateSyncMessage(sync), sync);
+});

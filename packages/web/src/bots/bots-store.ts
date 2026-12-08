@@ -1,3 +1,4 @@
+import { notifyConnectorsChanged } from './connector-tokens.js';
 import { useEffect, useSyncExternalStore } from 'react';
 import type { PaBotActivityView, PaTaskDetail } from '@gian/shared';
 import {
@@ -154,8 +155,17 @@ function refreshWatchedTasks(botId: string | null): void {
   }
 }
 
+/** Views that re-read on the same hints (the bot channel). */
+const invalidationListeners = new Set<(botId: string | null) => void>();
+export function onBotInvalidated(listener: (botId: string | null) => void): () => void {
+  invalidationListeners.add(listener);
+  return () => { invalidationListeners.delete(listener); };
+}
+
 /** The Host's `pa:changed` hint: the list and that bot's detail are stale. */
 export function invalidateBot(botId: string): void {
+  for (const listener of invalidationListeners) listener(botId);
+  notifyConnectorsChanged();
   void refreshBots();
   if (watched.has(botId)) void refreshBot(botId);
   if (watchedActivities.has(botId)) void refreshBotActivity(botId);
@@ -164,6 +174,8 @@ export function invalidateBot(botId: string): void {
 
 /** After a reconnect everything may have changed. */
 export function invalidateAllBots(): void {
+  for (const listener of invalidationListeners) listener(null);
+  notifyConnectorsChanged();
   void refreshBots();
   for (const botId of watched.keys()) void refreshBot(botId);
   for (const botId of watchedActivities.keys()) void refreshBotActivity(botId);

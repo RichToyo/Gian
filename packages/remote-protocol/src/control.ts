@@ -1,7 +1,8 @@
+import { botChannelMethods } from './bot-channel.js';
 import { z } from 'zod';
 import { directoryChangedSchema, directoryListParamsSchema, directoryListResultSchema } from './directory.js';
 import {
-  botsAnswerParamsSchema, botsAnswerResultSchema, botsChangedSchema, botsListParamsSchema,
+  botManagementParams, botManagementResults, botsAnswerParamsSchema, botsAnswerResultSchema, botsChangedSchema, botsListParamsSchema,
   botsListResultSchema, botsReadParamsSchema, botsReadResultSchema, remoteBotTranscriptSchema,
 } from './bots.js';
 import { remoteAgentCatalogSchema, remoteConfigMapSchema, remoteConfigValueSchema, remoteConfigOptionSchema } from './catalog.js';
@@ -612,6 +613,9 @@ export const REMOTE_METHOD_PARAMS = {
   'push.configure': pushConfigureParamsSchema,
   'bots.list': botsListParamsSchema,
   'bots.read': botsReadParamsSchema,
+  'bots.channel': botChannelMethods['bots.channel'].params,
+  'bots.thread': botChannelMethods['bots.thread'].params,
+  ...botManagementParams,
   'bots.answer': botsAnswerParamsSchema,
 } as const;
 
@@ -1001,6 +1005,9 @@ export const REMOTE_METHOD_RESULTS = {
   'push.configure': z.strictObject({ enabled: z.boolean() }),
   'bots.list': botsListResultSchema,
   'bots.read': botsReadResultSchema,
+  'bots.channel': botChannelMethods['bots.channel'].result,
+  'bots.thread': botChannelMethods['bots.thread'].result,
+  ...botManagementResults,
   'bots.answer': botsAnswerResultSchema,
 } as const;
 
@@ -1402,9 +1409,11 @@ export function negotiateHello(input: HelloNegotiationInput): {
   if (overlapMin > overlapMax) {
     throw new RemoteProtocolError('PROTOCOL_VERSION_UNSUPPORTED', 'minor version ranges do not overlap.');
   }
-  const localCaps = new Set(input.local_capabilities ?? WIRE_FEATURES);
+  const localCaps = new Set(input.local_capabilities ?? WIRE_FEATURES.filter(id => id !== 'wire.bot_channel_v1'));
   const negotiated = WIRE_FEATURES.filter((id) => (
     localCaps.has(id) && input.peer_capabilities.includes(id)
+    && (id !== 'wire.bot_channel_v1' || ['wire.bots_v1', 'wire.session_directory_v1']
+      .every(required => localCaps.has(required) && input.peer_capabilities.includes(required)))
   ));
   return {
     negotiated_minor_version: overlapMax,

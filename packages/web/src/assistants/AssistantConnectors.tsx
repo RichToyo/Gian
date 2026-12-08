@@ -3,18 +3,21 @@ import { useT } from '../i18n/index.js';
 import { confirm } from '../feedback.js';
 import { PA_CONNECTOR_ENDPOINT } from './pa-client.js';
 import {
+  connectorSummary,
   createBotConnector,
   loadBotConnectors,
   revokeBotConnector,
   type BotConnector,
   type BotView,
 } from '../bots/bots-client.js';
+import { useConnectorsRevision } from '../bots/connector-tokens.js';
 import { useBots, useBotsAvailable } from '../bots/bots-store.js';
 import '../styles/assistant-connectors.css';
 
 /** One bot's connectors: who may post events into its conversation. */
 export function BotConnectors({ bot }: { bot: Pick<BotView, 'id' | 'name'> }) {
   const t = useT();
+  const revision = useConnectorsRevision();
   const [state, setState] = useState<{ available: boolean; bindings: BotConnector[] } | null>(null);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
@@ -27,7 +30,7 @@ export function BotConnectors({ bot }: { bot: Pick<BotView, 'id' | 'name'> }) {
       .then(setState)
       .catch(err => { if (!controller.signal.aborted) setError(err instanceof Error ? err.message : String(err)); });
     return () => controller.abort();
-  }, [bot.id]);
+  }, [bot.id, revision]);
 
   const create = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -78,6 +81,7 @@ export function BotConnectors({ bot }: { bot: Pick<BotView, 'id' | 'name'> }) {
       {state?.bindings.map(binding => (
         <div key={binding.id} className="pac-binding" data-testid={`pa-binding-${binding.id}`}>
           <span className="pac-name">{binding.name}</span>
+          {binding.creatorBotId && <span className="pac-mode">{connectorSummary(binding, bot.name, t)}</span>}
           <span className="pac-mode">{t(binding.wake ? 'connectors.wake' : 'connectors.recordOnly')}</span>
           <button type="button" className="btn xs ghost" disabled={busy} onClick={() => { void revoke(binding); }}>
             {t('connectors.revoke')}

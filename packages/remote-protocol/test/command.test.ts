@@ -52,7 +52,21 @@ test('RemoteMethod registry is closed and exhaustive', () => {
     'push.configure',
     'bots.list',
     'bots.read',
+    'bots.channel',
+    'bots.thread',
     'bots.answer',
+    'bots.work',
+    'bots.settings',
+    'bots.create',
+    'bots.update',
+    'bots.pause',
+    'bots.delete',
+    'bots.memory.list',
+    'bots.memory.read',
+    'bots.memory.write',
+    'bots.connectors.list',
+    'bots.connectors.create',
+    'bots.connectors.revoke',
   ]);
   assert.throws(() => parseRemoteMethodParams('session.send', { session_id: generateCanonicalId() }));
   assert.doesNotThrow(() => parseRemoteMethodParams('catalog.read', {}));

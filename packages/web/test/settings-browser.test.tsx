@@ -39,6 +39,14 @@ afterEach(() => {
 });
 
 describe('Settings Browser integration', () => {
+  it.each([['system', 'Default browser'], ['gian', 'Gian Browser panel']] as const)(
+    'shows the saved conversation target %s', (target, label) => {
+      const stored = target === 'system' ? config : { ...config, conversation_link_target: target };
+      renderWithOperations(<SettingsBody activeSection="browser" config={stored} />);
+      expect(screen.getByRole('combobox', { name: 'Open links in' })).toHaveDisplayValue(label);
+    },
+  );
+
   it('shows Browser as the default HTML opener', () => {
     renderWithOperations(<SettingsBody activeSection="openwith" config={config} />);
     const webSelect = screen.getByLabelText('Web (HTML)') as HTMLSelectElement;

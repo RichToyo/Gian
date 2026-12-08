@@ -2321,8 +2321,10 @@ export function sendPaBotMessage(botId: string, text: string, key: string): Prom
   return paWrite(`${paBotPath(botId)}/messages`, 'POST', { text, key });
 }
 
-export function answerPaBotAsk(botId: string, askId: string, answer: string): Promise<{ ask: BotAsk }> {
-  return paWrite(`${paBotPath(botId)}/asks/${encodeURIComponent(askId)}/answer`, 'POST', { answer });
+export type PaBotAskAnswer = string | { optionId: string };
+
+export function answerPaBotAsk(botId: string, askId: string, answer: PaBotAskAnswer): Promise<{ ask: BotAsk }> {
+  return paWrite(`${paBotPath(botId)}/asks/${encodeURIComponent(askId)}/answer`, 'POST', typeof answer === 'string' ? { answer } : answer);
 }
 
 /** The bot's instructions, or its icon and colour. */
@@ -2342,8 +2344,31 @@ export function openPaBotWork(botId: string, input: { title: string; goal: strin
   return paWrite(`${paBotPath(botId)}/work`, 'POST', input);
 }
 
+/** Bot channel v1 writes (`@gian/shared/bot-channel`, BotChannelApiV1). The
+ *  Host decodes and authorizes each; the caller decodes the result. */
+export function replyPaBotThread(botId: string, rootId: string, body: unknown): Promise<unknown> {
+  return paWrite(`${paBotPath(botId)}/threads/${encodeURIComponent(rootId)}/replies`, 'POST', body);
+}
+
+export function setPaBotReaction(botId: string, entryId: string, emoji: string, on: boolean): Promise<unknown> {
+  return paWrite(`${paBotPath(botId)}/entries/${encodeURIComponent(entryId)}/reactions/${encodeURIComponent(emoji)}`,
+    on ? 'PUT' : 'DELETE', {});
+}
+
+export function markPaBotChannelRead(botId: string, scopeKey: string, body: unknown): Promise<unknown> {
+  return paWrite(`${paBotPath(botId)}/reads/${encodeURIComponent(scopeKey)}`, 'PUT', body);
+}
+
+export function retryPaBotEntry(botId: string, entryId: string, body: unknown): Promise<unknown> {
+  return paWrite(`${paBotPath(botId)}/entries/${encodeURIComponent(entryId)}/retry`, 'POST', body);
+}
+
 export function createPaBotConnector(botId: string, name: string, wake: boolean): Promise<{ binding: BotConnector; token: string }> {
   return paWrite(`${paBotPath(botId)}/connectors`, 'POST', { name, wake });
+}
+
+export function rotatePaBotConnector(botId: string, bindingId: string, wake: boolean): Promise<{ binding: BotConnector; token?: string }> {
+  return paWrite(`${paBotPath(botId)}/connectors/${encodeURIComponent(bindingId)}/rotate`, 'POST', { wake });
 }
 
 export function revokePaBotConnector(botId: string, bindingId: string): Promise<{ revoked?: boolean }> {

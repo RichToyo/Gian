@@ -1,3 +1,6 @@
+import { approvalResponse } from './channel-question.js';
+import { askQuestionResponse, channelPageSchema, threadPageSchema } from '@gian/shared/bot-channel';
+import type { ChannelService } from './channel-service.js';
 import { createHash, randomUUID } from 'node:crypto';
 import {
   findLiteralRanges,
@@ -27,8 +30,9 @@ import { localDate, type PaMemory } from './memory.js';
 import { aggregateArtifacts, planFromEvents, planStepIndex, reportSummary } from './activity.js';
 import { SessionHistoryStore } from '../session/history-store.js';
 import { captureBaseline, factsLine, workerFacts, type WorkerBaseline } from './worker-facts.js';
+import { PaConnectorError, type PaConnectors } from './connectors.js';
 import type { PaRouter, PaRouteRequest } from './routing.js';
-import { closedJob, type PaAssignment, type PaBot, type PaEvent, type PaJob, type PaStore } from './store.js';
+import { closedJob, type PaChannelRoute, type PaAssignment, type PaBot, type PaEvent, type PaJob, type PaStore } from './store.js';
 
 type Schedules = Pick<ScheduleService, 'createSchedule' | 'archiveSchedule' | 'scheduleRow' | 'listRuns' | 'listSchedules'>;
 interface Dependencies {
@@ -42,6 +46,7 @@ interface Dependencies {
   broadcaster?: WsBroadcaster;
   onWorkerOwnershipChanged?: (botId: string) => void;
   router?: PaRouter;
+  connectors?: () => PaConnectors | null;
   /** A bot's follow-ups (pa.deadline) are one-shot Automations on its
    *  conversation. Without it pa.deadline is unavailable. */
   schedules?: Schedules;
@@ -59,10 +64,16 @@ type PaMethod =
   | 'pa.status'
   | 'pa.delegate'
   | 'pa.progress'
+  | 'pa.connectors.list'
+  | 'pa.connectors.create'
+  | 'pa.connectors.rotate'
+  | 'pa.connectors.revoke'
   | 'pa.deadline'
   | 'pa.finish'
   | 'pa.work'
   | 'pa.ask'
+  | 'pa.channel.read'
+  | 'pa.channel.react'
   | 'pa.search';
 type PaData = GianToolMethodData[PaMethod];
 const errorText = (e: unknown) => (e instanceof Error ? e.message : String(e));
@@ -179,6 +190,8 @@ export class PaEngine {
   private conversationRetry = new Map<string, { attempts: number; next: number }>();
   private changed = new Set<string>();
   private history?: SessionHistoryStore;
+  private channel?: ChannelService;
+  attachChannel(service: ChannelService) { this.channel = service; }
   /** Bot id → when its running turn's plan was last read. */
   private livePlanAt = new Map<string, number>();
   /** Bot id → its memory files as of the last turn Gian read. */
@@ -195,7 +208,7 @@ export class PaEngine {
       if (seen && now) seen.set(path, now);
     });
     if (typeof deps.sessions.setTurnPreface === 'function') {
-      deps.sessions.setTurnPreface((sessionId, native) => this.preface(sessionId, native));
+      deps.sessions.setTurnPreface((sessionId, native, requestId) => this.preface(sessionId, native, requestId));
       deps.sessions.setExtraWorkspaceRoots((sessionId) => this.extraRoots(sessionId));
     }
   }
@@ -288,6 +301,7 @@ export class PaEngine {
     const bot = store.getBot(botId);
     if (!bot) return [];
     const workers = new Set(store.activeAssignments(botId).map((a) => a.sessionId));
+    const channelReady = Boolean(store.readyEpoch(botId));
     return sessions
       .listPendingApprovals()
       .filter((i) => i.sessionId === bot.sessionId || workers.has(i.sessionId))
@@ -305,6 +319,7 @@ export class PaEngine {
         question: projected === 'question' || category === 'question',
         ...(typeof payload?.['interactionKind'] === 'string' ? { interactionKind: payload['interactionKind'] } : {}),
         ...(nativeOptions?.length ? { nativeOptions } : {}),
+        ...(channelReady ? {response: approvalResponse(nativeOptions, payload, projected === 'question' || category === 'question')} : {}),
         handledBy: sessionId === bot.sessionId ? ('owner' as const) : ('bot' as const),
       }));
   }
@@ -387,11 +402,26 @@ export class PaEngine {
   /** Standing context sent ahead of each turn of a bot's conversation. A new
    *  or continued native session also gets the bot's memory, and a continued
    *  one the last few exchanges from Gian's record. */
-  private preface(sessionId: string, native: 'new' | 'continued' | 'current'): string | null | undefined {
+  private preface(sessionId: string, native: 'new' | 'continued' | 'current', requestId?: string | null): string | null | undefined {
     if (!this.enabledNow()) return undefined;
     const bot = this.deps.store.getBotBySession(sessionId);
     if (!bot) return undefined;
     const parts = [this.prompt(bot)];
+    if (requestId) {
+      const root = this.deps.db.prepare<[string,string],{epoch:string;rootId:string;label:string}>(`SELECT r.epoch,r.root_id rootId,
+        coalesce(json_extract(c.body,'$.title'),json_extract(c.body,'$.text')) label
+        FROM tool_deliveries d JOIN pa_events e ON e.delivery_id=d.id JOIN pa_channel_event_routes r ON r.event_id=e.id
+        JOIN pa_channel_entries c ON c.epoch=r.epoch AND c.id=r.root_id WHERE d.request_id=? AND d.session_id=? LIMIT 1`).get(requestId,sessionId);
+      if (root) {
+        const history = this.deps.db.prepare<[string,string,string],string>(`SELECT json_extract(body,'$.text') FROM pa_channel_entries
+          WHERE epoch=? AND scope='thread' AND root_id=? AND source_key NOT IN
+          (SELECT 'owner:'||e.id FROM pa_events e JOIN tool_deliveries d ON d.id=e.delivery_id WHERE d.request_id=?)
+          ORDER BY created_at DESC,seq DESC LIMIT 4`)
+          .pluck();
+        const recent = history.all(root.epoch,root.rootId,requestId);
+        parts.push('Thread context (prior messages): ' + trim(root.label,1000) + '\n' + recent.reverse().map(t=>trim(t || '',800)).join('\n'));
+      }
+    }
     if (native !== 'current' && this.deps.memory) parts.push(this.deps.memory.primer(bot.id, bot.name));
     if (native === 'continued') {
       const recent = this.deps.sessions.recentExchanges(sessionId, 6);
@@ -625,10 +655,32 @@ export class PaEngine {
     this.wake();
     return bot;
   }
+  /** An Agent's native session belongs to its original runtime. Keep that
+   * conversation as history and use the normal reservation path for its successor. */
+  changeBotAgent(botId: string, changes: Parameters<PaStore['configureBot']>[1]) {
+    const { store, db } = this.deps;
+    const bot = store.requireBot(botId);
+    if (this.advancing.has(botId)) fail('SESSION_BUSY', 'Bot is processing a delivery');
+    if (bot.sessionId) {
+      const session = this.deps.sessions.getSession(bot.sessionId);
+      if (session.status === 'pending' || this.deps.sessions.isBusyForScheduledTurn(session.id) || this.view(bot).activeWorkers)
+        fail('SESSION_BUSY', 'Wait for the conversation and Workers to finish before changing Agent');
+    }
+    const { scheduleIds } = db.transaction(() => {
+      const schedules = store.forgetConversation(botId);
+      db.prepare('DELETE FROM pa_create_requests WHERE request_key=?').run('bot:' + botId);
+      store.configureBot(botId, changes);
+      return schedules;
+    })();
+    for (const id of scheduleIds) this.deps.schedules?.archiveSchedule(id);
+    this.wake();
+  }
+
   /** The bot stops existing; its Task, conversation and Workers stay as
    *  ordinary history. Its follow-up Automations are archived. */
   deleteBot(botId: string): void {
     const { followupScheduleIds } = this.deps.store.deleteBot(botId);
+    this.deps.connectors?.()?.cleanRevokedFiles(botId);
     this.deps.onWorkerOwnershipChanged?.(botId);
     for (const id of followupScheduleIds) {
       try {
@@ -668,7 +720,7 @@ export class PaEngine {
     text: string,
     clientKey: string,
     jobId?: string | null,
-    extra: { items?: readonly unknown[]; contextItems?: readonly unknown[] } = {},
+    extra: { items?: readonly unknown[]; contextItems?: readonly unknown[]; route?: PaChannelRoute; alsoSendToChannel?: boolean } = {},
   ): PaEvent {
     const { store } = this.deps;
     const bot = store.getBot(botId);
@@ -681,6 +733,8 @@ export class PaEngine {
     const event = store.enqueue({
       botId,
       jobId: job && !closedJob(job.status) ? job.id : null,
+      route: extra.route,
+      alsoSendToChannel: extra.alsoSendToChannel,
       source: 'user',
       kind: 'message',
       key: clientKey,
@@ -713,6 +767,16 @@ export class PaEngine {
     this.wake();
     return result;
   }
+  answerAskOption(botId: string, askId: string, optionId: string) {
+    const ask = this.deps.store.getAsk(askId);
+    if (!ask || ask.botId !== botId || !this.deps.store.readyEpoch(botId)) throw new Error('Question unavailable');
+    const choice = askQuestionResponse(ask.id, ask.options).choices.find(c => c.kind === 'ask' && c.optionId === optionId);
+    if (!choice) throw new Error('Unknown option for this question');
+    const result = this.deps.store.answerAsk(askId, choice.label, optionId);
+    this.wake();
+    return result;
+  }
+
   answerAsk(botId: string, askId: string, answer: string) {
     const ask = this.deps.store.getAsk(askId);
     if (!ask || ask.botId !== botId) throw new Error('Unknown question for this bot');
@@ -988,6 +1052,37 @@ export class PaEngine {
     }
     const bot = this.activeBot(actor.sessionId);
     const invalid = (error: unknown): never => fail('INVALID_ARGUMENT', errorText(error));
+    if (method === 'pa.channel.read' || method === 'pa.channel.react') {
+      const channel = this.channel;
+      if (!channel?.available(bot.id)) fail('PERMISSION_DENIED','Channel unavailable');
+      if (method === 'pa.channel.react') {
+        const p = raw as GianToolMethodParams['pa.channel.react'];
+        return channel!.reaction(bot.id,p.entry_id,{actorId:bot.id,emoji:p.emoji},p.present);
+      }
+      const {root_id,...q} = raw as GianToolMethodParams['pa.channel.read'];
+      const result = channel!.page(channel!.epoch(bot.id),bot.id,root_id?'thread':'channel',root_id ?? null,q,false);
+      return root_id ? threadPageSchema.parse(result) : channelPageSchema.parse(result);
+    }
+    if (method.startsWith('pa.connectors.')) {
+      const connectors = this.deps.connectors?.();
+      if (!this.enabledNow() || !connectors) fail('PERMISSION_DENIED', 'Bot connectors are unavailable');
+      try {
+        switch (method) {
+          case 'pa.connectors.list': return { bindings: connectors.listForBot(bot.id) };
+          case 'pa.connectors.create': {
+            const p = raw as GianToolMethodParams['pa.connectors.create'];
+            return connectors.createManaged(bot.id, p.name, p.description ?? '', p.wake ?? false, key!);
+          }
+          case 'pa.connectors.rotate':
+            return connectors.rotate(bot.id, (raw as {binding_id: string}).binding_id, key!);
+          case 'pa.connectors.revoke':
+            return { revoked: connectors.revoke(bot.id, (raw as {binding_id: string}).binding_id, 'bot', key) };
+        }
+      } catch (e) {
+        if (e instanceof PaConnectorError) fail(e.status === 404 ? 'NOT_FOUND' : 'CONFLICT', e.message);
+        throw e;
+      }
+    }
     if (method === 'pa.search') {
       const p = raw as GianToolMethodParams['pa.search'];
       return this.search(bot, p.query, p.limit ?? 10);
@@ -1102,7 +1197,11 @@ export class PaEngine {
       const askJob = this.taskFor(bot, named ?? (workerJob ? store.requireOpenJobOrNull(bot.id, workerJob) : null));
       const { ask, created } = (() => {
         try {
+          const active = bot.sessionId && store.readyEpoch(bot.id) ? sessions.getActiveTurn(bot.sessionId) : null;
+          const route = active ? store.turnRoute(bot.id,active.id) : undefined;
           return store.createAsk({
+            rootId: route?.scope === 'thread' ? route.rootId : undefined,
+            originTurnId: active?.id,
             botId: bot.id,
             key: key!,
             question: p.question,
@@ -1233,7 +1332,11 @@ export class PaEngine {
           payload: { summary: p.summary, title: job.title, outcome: p.outcome ?? 'succeeded', artifacts },
           wake: false,
         });
-        store.setJobStatus(job.id, 'done', p.outcome ?? 'succeeded');
+        const epoch = store.readyEpoch(bot.id);
+        const turn = epoch && bot.sessionId ? sessions.getActiveTurn(bot.sessionId) : null;
+        if (epoch && turn) this.deps.db.prepare(`INSERT INTO pa_channel_terminal_turns(epoch,turn_id,job_id,summary)
+          VALUES(?,?,?,?) ON CONFLICT(epoch,job_id) DO NOTHING`).run(epoch,turn.id,job.id,p.summary);
+        store.setJobStatus(job.id, 'done', p.outcome ?? 'succeeded', p.summary);
       })();
       this.cancelFollowups(bot.id, { jobId: job.id });
       return { job_id: job.id, status: 'done' };
@@ -1883,6 +1986,10 @@ export class PaEngine {
       return;
     }
     if (sessions.isBusyForScheduledTurn(sessionId)) {
+      // A steer attaches to the already running turn. Scoped inputs wait for
+      // an independent turn, including ones accepted just before rollback.
+      const active = sessions.getActiveTurn(sessionId);
+      if (!active || store.readyEpoch(bot.id) || store.turnRoute(bot.id,active.id) || store.routesFor(waiting.map(e=>e.id)).size) return;
       const urgent = waiting.filter((e) => e.source === 'user' || URGENT_KINDS.has(e.kind));
       if (!urgent.length || !sessions.getActiveTurn(sessionId)) return;
       if ((await sessions.turnSteerAdvertised(sessionId)) !== true) return;
@@ -1896,9 +2003,14 @@ export class PaEngine {
   private batch(events: PaEvent[]): PaEvent[] {
     const chosen: PaEvent[] = [];
     let size = 0;
-    for (const e of events) {
+    const candidates = events.slice(0,PA_BATCH_MAX_EVENTS);
+    const routes = this.deps.store.routesFor(candidates.map(e=>e.id));
+    const firstRoute = routes.get(candidates[0]!.id);
+    for (const e of candidates) {
+      const route = routes.get(e.id);
+      if (route?.epoch !== firstRoute?.epoch || route?.scope !== firstRoute?.scope || route?.rootId !== firstRoute?.rootId) break;
       const cost = JSON.stringify(e.payload).length;
-      if (chosen.length && (chosen.length >= PA_BATCH_MAX_EVENTS || size + cost > PA_BATCH_MAX_CHARS)) break;
+      if (chosen.length && (size + cost > PA_BATCH_MAX_CHARS)) break;
       chosen.push(e);
       size += cost;
     }

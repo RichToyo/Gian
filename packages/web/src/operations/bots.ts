@@ -13,13 +13,19 @@
  */
 import {
   answerPaBotAsk,
+  type PaBotAskAnswer,
   cancelPaJobRequest,
   createPaBot,
   createPaBotConnector,
   deletePaBot,
   ensurePaBotConversation,
+  markPaBotChannelRead,
+  replyPaBotThread,
+  retryPaBotEntry,
+  setPaBotReaction,
   openPaBotWork,
   pausePaBot,
+  rotatePaBotConnector,
   revokePaBotConnector,
   savePaBotMemoryFile,
   savePaSettings,
@@ -120,7 +126,7 @@ export const runSendBotMessage = define(
 
 export const runAnswerBotAsk = define(
   'bot.answerAsk',
-  (input: { botId: string; askId: string; answer: string }) => `bot-ask:${input.botId}:${input.askId}`,
+  (input: { botId: string; askId: string; answer: PaBotAskAnswer }) => `bot-ask:${input.botId}:${input.askId}`,
   input => answerPaBotAsk(input.botId, input.askId, input.answer),
 );
 
@@ -154,10 +160,44 @@ export const runOpenBotWork = define(
   input => openPaBotWork(input.botId, { title: input.title, goal: input.goal, key: input.key }),
 );
 
+// Bot channel v1: thread replies, reactions (soft signals), read cursors
+// and retries of a failed owner send, each keyed by its own identity.
+export const runReplyBotThread = define(
+  'bot.channel.reply',
+  (input: { botId: string; rootId: string; body: { clientKey: string } }) => `bot-reply:${input.botId}:${input.body.clientKey}`,
+  input => replyPaBotThread(input.botId, input.rootId, input.body),
+);
+
+export const runSetBotReaction = define(
+  'bot.channel.react',
+  (input: { botId: string; entryId: string; emoji: string; on: boolean }) =>
+    `bot-reaction:${input.botId}:${input.entryId}:${input.emoji}:${input.on ? 1 : 0}`,
+  input => setPaBotReaction(input.botId, input.entryId, input.emoji, input.on),
+);
+
+export const runMarkBotChannelRead = define(
+  'bot.channel.read',
+  (input: { botId: string; scopeKey: string; body: { throughSeq: number } }) =>
+    `bot-read:${input.botId}:${input.scopeKey}:${input.body.throughSeq}`,
+  input => markPaBotChannelRead(input.botId, input.scopeKey, input.body),
+);
+
+export const runRetryBotEntry = define(
+  'bot.channel.retry',
+  (input: { botId: string; entryId: string; body: { clientKey: string } }) => `bot-retry:${input.botId}:${input.body.clientKey}`,
+  input => retryPaBotEntry(input.botId, input.entryId, input.body),
+);
+
 export const runCreateBotConnector = define(
   'bot.createConnector',
   (input: { botId: string; name: string; wake: boolean }) => `bot:${input.botId}:connector:${fingerprint(input.name)}`,
   input => createPaBotConnector(input.botId, input.name, input.wake),
+);
+
+export const runRotateBotConnector = define(
+  'bot.rotateConnector',
+  (input: { botId: string; bindingId: string; wake: boolean }) => `bot-connector:${input.botId}:${input.bindingId}:rotate:${input.wake}`,
+  input => rotatePaBotConnector(input.botId, input.bindingId, input.wake),
 );
 
 export const runRevokeBotConnector = define(

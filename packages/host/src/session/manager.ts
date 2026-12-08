@@ -1,3 +1,4 @@
+import { botChannelEnabled } from '../pa/channel-config.js';
 import { loadConfig } from '../storage/config.js';
 import { compactHistoryEnvelopes } from './history-store.js';
 import { DEFAULT_TRANSLATION_PREFERENCES } from '@gian/shared';
@@ -1499,7 +1500,7 @@ export class SessionManager {
     const continued = this.nativeContinuationPending(sessionId);
     // A preface provider (bots) supplies its own seed and standing context;
     // otherwise a continued native session gets Gian's transcript.
-    const preface = this.turnPreface?.(sessionId, continued ? 'continued' : this.hasCompletedTurn(sessionId) ? 'current' : 'new');
+    const preface = this.turnPreface?.(sessionId, continued ? 'continued' : this.hasCompletedTurn(sessionId) ? 'current' : 'new',toolRequestId);
     const continuationContext = preface !== undefined
       ? preface
       : continued
@@ -1510,6 +1511,11 @@ export class SessionManager {
     const now = new Date().toISOString();
     const turn = this.turns.start(sessionId, turnId, now, { toolRequestId });
     try {
+      if (scheduledTask && botChannelEnabled()) {
+        this.db.prepare(`INSERT INTO pa_channel_turn_routes(turn_id,epoch,scope,run_id)
+          SELECT ?,p.epoch,'background',? FROM pa_channel_epochs p JOIN pa_bots b ON b.id=p.bot_id AND b.session_id=p.session_id
+          WHERE p.session_id=? AND b.deleted_at IS NULL`).run(turnId,scheduledTask.runId,sessionId);
+      }
       this.db.prepare(
         `INSERT INTO proxy_replay_turns
           (session_id, provider_turn_id, turn_id, replay_owned)
@@ -2573,7 +2579,7 @@ export class SessionManager {
     return session;
   }
 
-  private turnPreface?: (sessionId: string, native: 'new' | 'continued' | 'current') => string | null | undefined;
+  private turnPreface?: (sessionId: string, native: 'new' | 'continued' | 'current', requestId?: string | null) => string | null | undefined;
   /**
    * Text sent ahead of each new Turn's input, never shown in the transcript.
    * `native` tells whether the native session is brand new, continued from
@@ -2581,7 +2587,7 @@ export class SessionManager {
    * (a continued session gets Gian's transcript); null sends nothing.
    */
   setTurnPreface(
-    provider: (sessionId: string, native: 'new' | 'continued' | 'current') => string | null | undefined,
+    provider: (sessionId: string, native: 'new' | 'continued' | 'current', requestId?: string | null) => string | null | undefined,
   ): void {
     this.turnPreface = provider;
   }
@@ -2827,8 +2833,8 @@ export class SessionManager {
    * Toggle the unread marker. Deliberately does NOT touch `updated_at` — read/
    * unread is a view-state change and must not reorder the sidebar. Idempotent.
    */
-  setUnread(sessionId: string, unread: boolean): void {
-    this.lifecycle.setUnread(sessionId, unread);
+  setUnread(sessionId: string, unread: boolean, manual=false): void {
+    this.lifecycle.setUnread(sessionId, unread, manual);
   }
 
   /** Put a Done conversation in Later or take it out (0.7 Messages). Throws

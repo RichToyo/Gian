@@ -20,6 +20,7 @@ import * as api from '../src/api.js';
 import type { WorkingTree } from '../src/api.js';
 import { Inspector } from '../src/components/Inspector.js';
 import type { Mode } from '../src/components/Topbar.js';
+import { useIdeLayout } from '../src/workbench/use-ide-layout.js';
 import { useWorkbench } from '../src/controllers/use-workbench.js';
 import type { DiffItem } from '../src/types.js';
 
@@ -176,6 +177,7 @@ function installBrowserRegistry(options: {
   const openProject = options.openProject ?? vi.fn().mockResolvedValue(blankBrowserState);
   const browser = {
     createTab,
+    navigate: vi.fn().mockResolvedValue(blankBrowserState),
     listTabs: vi.fn(async () => registrySnapshot()),
     openProject,
     closeTab,
@@ -999,5 +1001,37 @@ describe('Files inspector folder loader (§4.5)', () => {
     expect(await screen.findByText('Loading…')).toBeInTheDocument();
     nested.resolve([{ name: 'a.ts', type: 'file', path: 'src/a.ts' }]);
     expect(await screen.findByText('a.ts')).toBeInTheDocument();
+  });
+});
+
+describe('conversation link destination', () => {
+  it.each(['system', 'gian'] as const)('routes links with %s selected and reverses on Command-click', async target => {
+    const { browser } = installBrowserRegistry();
+    const external = vi.spyOn(window, 'open').mockReturnValue(null);
+    const url = 'https://example.test/release';
+    try {
+      const { result } = renderHook(() => {
+        const ide = useIdeLayout();
+        const workbench = useWorkbench({
+          authStatus: 'authenticated', dispatch: vi.fn(), sessions: [session], activeSession: session,
+          activeSessionId: session.id, activeWorkspace: workspace, workspaces: [workspace], workingTrees: [tree],
+          mode: 'sessions', activeSubtaskId: null, t: key => key, conversationLinkTarget: target,
+          onShowBrowserPanel: () => ide.setRightView('browser'),
+        });
+        return { ide, workbench };
+      });
+      act(() => result.current.ide.setRightView(null));
+      await act(async () => result.current.workbench.openConversationUrl(url, target === 'gian'));
+      expect(external).toHaveBeenCalledWith(url, '_blank', 'noopener,noreferrer');
+      expect(result.current.ide.layout.right.view).toBeNull();
+      expect(browser.createTab).not.toHaveBeenCalled();
+      await act(async () => result.current.workbench.openConversationUrl(url, target === 'system'));
+      expect(result.current.ide.layout.right.view).toBe('browser');
+      expect(browser.navigate).toHaveBeenCalledWith(result.current.workbench.activeTabByGroup.browser, url);
+      expect(external).toHaveBeenCalledTimes(1);
+    } finally {
+      external.mockRestore();
+      delete window.gianDesktop;
+    }
   });
 });

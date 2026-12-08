@@ -322,7 +322,7 @@ async function main(): Promise<void> {
     }
   }
 
-  const toolRpc = await startGianToolRpc({ dataDir, service: handle.toolService });
+  const toolRpc = await startGianToolRpc({ dataDir, service: handle.toolService, connectorIngress: handle.connectorIngress });
 
   const server = serve({ fetch: handle.app.fetch, hostname: config.host, port: config.port }, info => {
     console.log(`[gian] listening on http://${info.address}:${info.port}`);

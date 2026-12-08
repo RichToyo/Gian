@@ -23,7 +23,7 @@ import { EnrollmentPage } from './ui/enrollment.js';
 
 declare global {
   interface Window {
-    __GIAN_REMOTE__?: { publicOrigin: string; buildId: string };
+    __GIAN_REMOTE__?: { publicOrigin: string; buildId: string; botChannelV1?: boolean };
   }
 }
 
@@ -52,7 +52,10 @@ if (window.location.pathname === '/enrollment') {
   if (!scenario) {
     content = <BootGate reason={`Unknown fixture scenario "${boot.fixture}".`} />;
   } else {
-    const controller = createFixtureController(scenario);
+    // Screenshot evidence: `&theme=dark|light|warm` (fixtures only).
+    const theme = new URLSearchParams(window.location.search).get('theme');
+    const controller = createFixtureController(theme === 'dark' || theme === 'light' || theme === 'warm'
+      ? { ...scenario, settings: { theme, accent: scenario.settings?.accent ?? 'plum' } } : scenario);
     content = (
       <ControllerProvider controller={controller}>
         <App />
@@ -67,6 +70,8 @@ if (window.location.pathname === '/enrollment') {
   const controller = createProductionController({
     baseUrl: window.location.origin,
     publicOrigin: injected?.publicOrigin ?? window.location.origin,
+    // Offer the reader by default. The Host decides whether it is available.
+    botChannelV1: injected?.botChannelV1 !== false,
     pairingNonce: pairingLink.nonce,
     onPairingLinkDismissed: pairingLink.dismiss,
   });

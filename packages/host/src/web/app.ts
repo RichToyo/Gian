@@ -1,3 +1,6 @@
+import { botChannelEnabled } from '../pa/channel-config.js';
+import { ChannelMigration } from '../pa/channel-migration.js';
+import { ChannelService } from '../pa/channel-service.js';
 import { Hono } from 'hono';
 import { createNodeWebSocket } from '@hono/node-ws';
 import type { Db } from '../storage/db.js';
@@ -86,24 +89,26 @@ import { PaEngine } from '../pa/engine.js';
 import { PaRouter } from '../pa/routing.js';
 import { registerPaRoutes } from './routes/pa.js';
 import { fullAccessConfig } from '../pa/full-access.js';
+import { ConnectorFiles } from '../pa/connector-files.js';
 import { PaConnectors } from '../pa/connectors.js';
 import { PaBotConversations } from '../pa/bot-conversation.js';
 import { PaMemory } from '../pa/memory.js';
 import { PaActivity } from '../pa/activity.js';
 import { BotAgentTools } from '../pa/bot-agents.js';
-import { registerPaIngress } from './routes/pa-ingress.js';
+import { createSocketIngress, registerPaIngress } from './routes/pa-ingress.js';
 import { InboxService } from '../inbox/service.js';
 import { accountRepairInboxObserver } from '../inbox/account-repair-producer.js';
 import { catalogUpdateInboxObserver } from '../inbox/catalog-update-producer.js';
 import { pairingInboxObserver } from '../inbox/pairing-producer.js';
 import { scheduleConfirmationInboxObserver } from '../inbox/schedule-confirmation-producer.js';
-import { botsOn, isQuietConversation, clearQuietUnread, turnReachesOwner } from '../session/conversation-roles.js';
+import { botsOn, isQuietConversation, clearQuietUnread } from '../session/conversation-roles.js';
 import { publishFreshScheduleConfirmationAttention } from '../schedule/confirmation-attention.js';
 import { SessionInboxAdapter } from '../inbox/session-adapter.js';
 import { registerInboxRoutes } from './routes/inbox.js';
 import { createSearchModule, type SearchModule } from '../search/index.js';
 import type { BrowserToolClient } from '../tool/browser-broker.js';
 import { registerMenubarRoutes } from './routes/menubar.js';
+import { hostBadgeReader, UnreadBadge } from './unread-badge.js';
 import { createOfficialQuotaService } from '../agents/official-quota-reader.js';
 
 export interface AppContext {
@@ -144,6 +149,7 @@ export interface AppContext {
 
 export interface AppHandle {
   app: Hono;
+  connectorIngress: Hono;
   injectWebSocket: ReturnType<typeof createNodeWebSocket>['injectWebSocket'];
   shutdown: () => Promise<void>;
   startQuotaRefresh: () => void;
@@ -222,12 +228,7 @@ export function createApp(ctx: AppContext): AppHandle {
   // scheduled-run failures alike). It reads the live config so a Settings
   // change takes effect without a restart.
   const attentionGate = attentionGateForPreferences(() => loadConfig(ctx.db).notifications);
-  const attention = new AttentionDispatcher(broadcaster, attentionGate, (sessionId) => {
-    const row = ctx.db.prepare('SELECT name FROM sessions WHERE id = ?').get(sessionId) as {
-      name?: unknown;
-    } | undefined;
-    return row?.name;
-  }, event => turnReachesOwner(ctx.db, event.session_id, event.turn));
+  const attention = AttentionDispatcher.forHost(ctx.db, broadcaster, attentionGate);
   // Conversations the owner didn't start never stay unread (owner
   // 2026-12-07); clears what earlier versions left behind.
   clearQuietUnread(ctx.db);
@@ -566,7 +567,11 @@ export function createApp(ctx: AppContext): AppHandle {
     route?: (sessionId: string, input: { text: string; items?: readonly unknown[]; contextItems?: readonly unknown[] }) => boolean;
     automationRan?: (controlSessionId: string, scheduleId: string, scheduleName: string, runId: string) => void;
   } = {};
+  // The Dock badge; bound once the bot store exists (below).
+  let unreadBadge: UnreadBadge | null = null;
   const handlers = makeWsHandlers({
+    badge: () => unreadBadge?.snapshot() ?? null,
+    botChannel: () => channel,
     routeOwnerSend: (sessionId, input) => ownerSendRouting.route?.(sessionId, input) ?? false,
     sessions,
     tasks,
@@ -594,8 +599,9 @@ export function createApp(ctx: AppContext): AppHandle {
   const officialQuota = createOfficialQuotaService({ manager: proxy, agents: ctx.agentManager ?? null,
     catalog: async () => (await ctx.catalogService?.listLocal())?.items ?? [],
   });
-  const paStore = new PaStore(ctx.db);
   const assistantsEnabled = () => botsOn(ctx.db);
+  const channelEnabled = () => botChannelEnabled() && assistantsEnabled();
+  const paStore = new PaStore(ctx.db, Date.now, channelEnabled);
   const botMemory = new PaMemory(ctx.dataDir);
   const botConversations = new PaBotConversations(ctx.db, paStore, {
     dataDir: ctx.dataDir,
@@ -623,6 +629,7 @@ export function createApp(ctx: AppContext): AppHandle {
       }
       inbox.refreshVisibility();
     },
+    connectors: () => paConnectors,
     conversations: botConversations, memory: botMemory, agentTools: botAgentTools, ...(ctx.agentManager ? {
       router: new PaRouter({ agents: ctx.agentManager, sessions, quota: officialQuota }),
     } : {}) });
@@ -630,12 +637,26 @@ export function createApp(ctx: AppContext): AppHandle {
   ownerSendRouting.automationRan = (controlSessionId, scheduleId, name, runId) =>
     pa.journalAutomationRun(controlSessionId, scheduleId, name, runId);
   const paConnectors = isLoopbackMcpHost(ctx.config.host)
-    ? new PaConnectors(ctx.db, paStore, () => pa.wake()) : null;
+    ? new PaConnectors(ctx.db, paStore, () => pa.wake(), new ConnectorFiles(ctx.dataDir)) : null;
   if (paConnectors) registerPaIngress(app, paConnectors);
+  const connectorIngress = createSocketIngress(paConnectors);
   const paActivity = new PaActivity({ db: ctx.db, store: paStore, engine: pa, sessions, schedules: scheduleService,
     connectors: paConnectors, memory: botMemory });
   // Paired Remote devices list and talk to bots (wire.bots_v1).
+  const channel = new ChannelService(ctx.db, paStore, pa, channelEnabled,
+    botId => broadcaster.broadcast({type:'pa:changed',bot_id:botId}),
+    (id,unread) => broadcaster.broadcast({type:'session:updated',session:{id,unread}}));
+  pa.attachChannel(channel);
+  // Same reading as the Web Messages badge (see hostBadgeReader).
+  unreadBadge = new UnreadBadge({
+    onBroadcast: listener => broadcaster.onBroadcast(listener),
+    broadcast: message => broadcaster.broadcast(message),
+    read: hostBadgeReader({ sessions, store: paStore, botsOn: assistantsEnabled }),
+  });
   remote.attachBots({
+    channel,
+    management: { store: paStore, conversations: botConversations, agentTools: botAgentTools, sessions, engine: pa,
+      memory: botMemory, connectors: paConnectors, listAgents: () => (ctx.agentManager?.listAgents() ?? []).filter(a => a.enabled !== false) },
     enabled: assistantsEnabled,
     store: paStore,
     engine: pa,
@@ -675,6 +696,7 @@ export function createApp(ctx: AppContext): AppHandle {
   };
   registerSettingsRoutes(app, ctx.db, {
     onTranslationPreferencesChanged,
+    onConversationLinkTargetChanged: target => broadcaster.broadcast({ type: 'settings:conversation_link_target', target }),
     onAssistantsChanged: () => {
       inbox.refreshVisibility();
       const workers = ctx.db.prepare(`
@@ -686,6 +708,7 @@ export function createApp(ctx: AppContext): AppHandle {
         broadcaster.broadcast({ type: 'session:updated', session: { id: session_id, quiet_for_owner: isQuietConversation(ctx.db, session_id) } });
       }
       remote.notifyAssistantsChanged();
+      unreadBadge?.refresh();
     },
   });
   registerTranslationRoutes(app, ctx.db, translations, ctx.translationKeys, onTranslationPreferencesChanged);
@@ -719,7 +742,7 @@ export function createApp(ctx: AppContext): AppHandle {
   registerSessionRoutes(app, ctx.db, sessions);
   registerScheduleRoutes(app, { service: scheduleService, ledger: scheduleLedger });
   registerInboxRoutes(app, inbox);
-  registerPaRoutes(app, { store: paStore, engine: pa, sessions, broadcaster, connectors: paConnectors,
+  registerPaRoutes(app, { channel, store: paStore, engine: pa, sessions, broadcaster, connectors: paConnectors,
     conversations: botConversations, memory: botMemory, enabled: assistantsEnabled,
     activity: paActivity,
     agentTools: botAgentTools,
@@ -807,6 +830,46 @@ export function createApp(ctx: AppContext): AppHandle {
 
   // Timer ownership starts only after the app is fully assembled so boot
   // recovery never races route registration (contract K).
+  let stopChannelApprovalEvents: (() => void) | undefined;
+  let channelTimer: ReturnType<typeof setTimeout> | undefined;
+  if (botChannelEnabled()) {
+    const migration = new ChannelMigration(ctx.db,paStore);
+    stopChannelApprovalEvents = broadcaster.onBroadcast(message => {
+      if (message.type==='session:updated' && 'unread' in message.session) {
+        const bot=paStore.getBotBySession(message.session.id);
+        if (bot) channel.changed(bot.id);
+      }
+      if (message.type==='approval:updated') channel.resolveApproval(message.approval);
+      if (message.type==='approval:created' && message.approval.status==='pending') {
+        const bot = paStore.getBotBySession(message.approval.session_id);
+        if (bot) channel.pendingApprovals(bot.id);
+      }
+    });
+    ctx.db.prepare('UPDATE pa_channel_epochs SET ready=0 WHERE ready=1').run();
+    const reconcile = () => {
+      let pending = false;
+      if (channelEnabled()) {
+        const bots = ctx.db.prepare<[],{id:string;ready:number|null}>(`SELECT b.id,p.ready FROM pa_bots b
+          LEFT JOIN pa_channel_epochs p ON p.bot_id=b.id AND p.session_id=b.session_id
+          WHERE b.deleted_at IS NULL AND b.session_id IS NOT NULL AND (p.ready IS NOT 1 OR
+          EXISTS(SELECT 1 FROM pa_channel_tail t WHERE t.epoch=p.epoch))`).all();
+        for (const bot of bots) {
+          try {
+            const step = migration.step(bot.id);
+            pending ||= step.pending;
+            if (step.ready && !bot.ready) channel.pendingApprovals(bot.id);
+            channel.changed(bot.id);
+          } catch (error) {
+            console.error('[bot channel] projection failed',bot.id,error instanceof Error ? error.message : 'unknown');
+          }
+        }
+      }
+      if (!channelEnabled()) ctx.db.prepare('UPDATE pa_channel_epochs SET ready=0 WHERE ready=1').run();
+      channelTimer = setTimeout(reconcile,pending ? 10 : 1000);
+      channelTimer.unref();
+    };
+    channelTimer = setTimeout(reconcile,0);
+  }
   search.start();
   pa.start();
   scheduleOrchestrator.start();
@@ -816,6 +879,7 @@ export function createApp(ctx: AppContext): AppHandle {
 
   return {
     app,
+    connectorIngress,
     injectWebSocket,
     toolService,
     toolCredentials,
@@ -826,6 +890,9 @@ export function createApp(ctx: AppContext): AppHandle {
     search,
     startQuotaRefresh: () => officialQuota.start(),
     shutdown: async () => {
+      unreadBadge?.stop();
+      clearTimeout(channelTimer);
+      stopChannelApprovalEvents?.();
       laterReminders.stop();
       await pa.stop();
       await officialQuota.stop();

@@ -1,4 +1,3 @@
-import { randomUUID } from 'node:crypto';
 import type { ApprovalDecision, ApprovalResolvedBy } from '@gian/shared';
 import {
   isInboxUserResolutionSource,
@@ -10,6 +9,8 @@ import {
 import type { Db } from '../storage/db.js';
 import { isQuietConversation } from '../session/conversation-roles.js';
 import {
+  HOST_PROCESS_GENERATION,
+  OPEN_WORKER_REQUEST,
   inboxOccurrenceKey,
   listPreexistingOccurrenceKeys,
   listUnappliedInboxProjections,
@@ -42,13 +43,6 @@ const SWEEP_CONTINUATION_DELAY_MS = 25;
 const LOCAL_OPEN_PREFIX = 'local:';
 const LOCAL_RESOLVED_PREFIX = 'local:resolved:';
 const LOCAL_CANCELLED_PREFIX = 'local:cancelled:';
-/**
- * Stable for the life of this Host process. Adapters replaced within the
- * process share it, so only a genuinely new process owns a different
- * generation and may cancel orphaned local pendings.
- */
-const HOST_PROCESS_GENERATION = randomUUID();
-
 export interface SessionInboxStore {
   upsert(input: unknown): InboxWriteResult;
   closeExisting(input: unknown): InboxWriteResult | null;
@@ -194,15 +188,7 @@ export class SessionInboxAdapter implements SessionInboxMirror {
       WHERE f.session_id IN (
         SELECT a.session_id FROM pa_assignments a JOIN pa_bots b ON b.id = a.bot_id
         WHERE (b.deleted_at IS NOT NULL OR b.paused_at IS NOT NULL) AND (@botId IS NULL OR b.id = @botId)
-      ) AND f.direction = 'open' AND f.user_pending = 1 AND f.bound = 1
-        AND f.provider_event_id = f.occurrence_event_id
-        AND (f.source != 'local' OR f.owner_generation = @generation)
-        AND NOT EXISTS (SELECT 1 FROM inbox_projection_facts c WHERE c.session_id = f.session_id
-          AND c.source = f.source AND c.occurrence_event_id = f.occurrence_event_id
-          AND c.bound = 1 AND c.direction = 'close')
-        AND NOT EXISTS (SELECT 1 FROM turns t WHERE t.id = f.turn_id
-          AND t.session_id = f.session_id AND t.status != 'running')
-    `).all({ botId, generation: this.generation }) as Array<{
+      ) AND ${OPEN_WORKER_REQUEST}`).all({ botId, generation: this.generation }) as Array<{
       sessionId: string; interactionId: string; generation: number; source: string; writer: string; occurrence: string; paused: number;
     }>;
     const requeue = this.db.prepare(`UPDATE inbox_projection_facts SET applied = 0

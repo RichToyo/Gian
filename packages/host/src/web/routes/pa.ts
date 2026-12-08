@@ -1,3 +1,6 @@
+import { threadReplyRequestSchema } from '@gian/shared/bot-channel';
+import { registerChannelRoutes } from './pa-channel.js';
+import type { ChannelService } from '../../pa/channel-service.js';
 import type { Hono } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
 import type { SessionManager } from '../../session/manager.js';
@@ -8,22 +11,8 @@ import { PaConversationConflict, PaNeedsWorkspace, type PaBotConversations } fro
 import type { WsBroadcaster } from '../ws-broadcast.js';
 import { PaMemoryError, type PaMemory } from '../../pa/memory.js';
 import type { PaActivity } from '../../pa/activity.js';
-import { isBotColor, isBotIcon, type BotColor, type BotIcon } from '@gian/shared';
-import { BOT_AGENT_REFUSED, botAgentOption, type BotAgentTools } from '../../pa/bot-agents.js';
-
-/** A bot's icon and colour from a request body: only the shared sets. */
-function appearance(body: Record<string, unknown>): { icon?: BotIcon; color?: BotColor } | { error: string } {
-  const out: { icon?: BotIcon; color?: BotColor } = {};
-  if (body.icon !== undefined && body.icon !== null) {
-    if (!isBotIcon(body.icon)) return { error: 'Unknown bot icon' };
-    out.icon = body.icon;
-  }
-  if (body.color !== undefined && body.color !== null) {
-    if (!isBotColor(body.color)) return { error: 'Unknown bot color' };
-    out.color = body.color;
-  }
-  return out;
-}
+import { botAppearance, createOwnerBot } from '../../pa/manage-bots.js';
+import { botAgentOption, type BotAgentTools } from '../../pa/bot-agents.js';
 
 function field(body: Record<string, unknown>, key: string, limit: number, optional = false): string {
   const value = body[key];
@@ -36,8 +25,7 @@ const errorText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 /** The bot list waits this long for Agents never checked before. A later
  *  answer reaches the bots on that Agent as `pa:changed`. */
 const AGENT_CHECK_WAIT_MS = 2_500;
-/** A new bot waits this long for its Agent's answer. */
-const AGENT_CREATE_WAIT_MS = 15_000;
+
 
 /**
  * Bots (docs/bots-design.md). The owner talks to a bot in its one
@@ -49,6 +37,7 @@ const AGENT_CREATE_WAIT_MS = 15_000;
 export function registerPaRoutes(
   app: Hono,
   deps: {
+    channel?: ChannelService;
     store: PaStore;
     engine: PaEngine;
     sessions: SessionManager;
@@ -93,6 +82,8 @@ export function registerPaRoutes(
     if (c.req.method === 'GET' && path === '/api/pa/jobs') return c.json({ jobs: [], enabled: false });
     return c.json({ error: 'Assistants are turned off' }, 409);
   });
+
+  if (deps.channel) registerChannelRoutes(app, deps.channel);
 
   const workspace = (body: Record<string, unknown>): string | null => {
     const id = field(body, 'workspaceId', 256, true);
@@ -145,14 +136,9 @@ export function registerPaRoutes(
     try {
       const body = await c.req.json<Record<string, unknown>>();
       const agentId = field(body, 'agentId', 256);
-      if (!deps.listAgents().some((a) => a.id === agentId))
-        return c.json({ error: 'Unknown or disabled Agent' }, 400);
-      const look = appearance(body);
+      const look = botAppearance(body);
       if ('error' in look) return c.json({ error: look.error }, 400);
-      // Refused only on evidence: an Agent not checked yet may still be used.
-      if ((await deps.agentTools?.check(agentId, AGENT_CREATE_WAIT_MS)) === 'no')
-        return c.json({ error: BOT_AGENT_REFUSED }, 400);
-      const created = store.createBot({
+      const { bot, conversationError } = await createOwnerBot(deps, {
         agentId,
         name: field(body, 'name', 120),
         instructions: field(body, 'instructions', 8000, true),
@@ -161,11 +147,8 @@ export function registerPaRoutes(
         workspaceId: workspace(body),
         ...look,
       });
-      // The bot gets its one conversation (and its Task) right away, in its
-      // project workspace or else its own home folder.
-      const conversationError = await converse(created.id);
       return c.json(
-        { bot: engine.view(store.requireBot(created.id)), ...(conversationError ? { conversationError } : {}) },
+        { bot: engine.view(bot), ...(conversationError ? { conversationError } : {}) },
         201,
       );
     } catch (e) {
@@ -175,14 +158,15 @@ export function registerPaRoutes(
   app.get('/api/pa/bots/:id', (c) => {
     if (!store.getBot(c.req.param('id'))) return c.json({ error: 'Bot not found' }, 404);
     const limit = Number(c.req.query('limit') ?? '') || undefined;
-    return c.json(engine.detail(c.req.param('id'), { ...(limit ? { limit: Math.min(limit, 2000) } : {}) }));
+    const detail = engine.detail(c.req.param('id'), { ...(limit ? { limit: Math.min(limit, 2000) } : {}) });
+    return c.json(deps.channel?.available(c.req.param('id')) ? {...detail, capabilities:{channelVersion:1}} : detail);
   });
   app.patch('/api/pa/bots/:id', async (c) => {
     try {
       const body = await c.req.json<Record<string, unknown>>();
       const id = c.req.param('id');
       if (!store.getBot(id)) return c.json({ error: 'Assistant not found' }, 404);
-      const look = appearance(body);
+      const look = botAppearance(body);
       if ('error' in look) return c.json({ error: look.error }, 400);
       if (typeof body.instructions !== 'string' && typeof body.workspaceId !== 'string' && !look.icon && !look.color)
         return c.json({ error: 'Expected instructions, workspaceId, icon or color' }, 400);
@@ -241,10 +225,16 @@ export function registerPaRoutes(
     try {
       const body = await c.req.json<Record<string, unknown>>();
       const jobId = field(body, 'jobId', 256, true) || null;
-      const event = engine.sendUser(bot.id, field(body, 'text', 32000), field(body, 'key', 192), jobId);
+      const key=field(body,'key',192);
+      let event;
+      if (deps.channel?.available(bot.id)) {
+        const input=threadReplyRequestSchema.parse({clientKey:key,text:body.text ?? '',items:body.items,contextItems:body.contextItems});
+        deps.channel.validateSend(bot.id,input);
+        event=engine.sendUser(bot.id,input.text,key,jobId,{items:input.items,contextItems:input.contextItems});
+      } else event=engine.sendUser(bot.id,field(body,'text',32000),key,jobId);
       return c.json({ event: { ...event, delivery: paDelivery(event) } }, 202);
     } catch (e) {
-      return c.json({ error: errorText(e) }, 400);
+      return c.json({ error: errorText(e) }, deps.channel?.available(bot.id) && /idempotency key/.test(errorText(e)) ? 409 : 400);
     }
   });
   app.get('/api/pa/bots/:id/events', (c) => {
@@ -264,7 +254,10 @@ export function registerPaRoutes(
     if (!bot) return c.json({ error: 'Bot not found' }, 404);
     try {
       const body = await c.req.json<Record<string, unknown>>();
-      const { ask, event } = engine.answerAsk(bot.id, c.req.param('askId'), field(body, 'answer', 8000));
+      if ('answer' in body && 'optionId' in body) return c.json({ error: 'Choose one answer or optionId' }, 400);
+      const { ask, event } = 'optionId' in body
+        ? engine.answerAskOption(bot.id, c.req.param('askId'), field(body, 'optionId', 512))
+        : engine.answerAsk(bot.id, c.req.param('askId'), field(body, 'answer', 8000));
       return c.json({ ask, event: { ...event, delivery: paDelivery(event) } });
     } catch (e) {
       return c.json({ error: errorText(e) }, 409);
@@ -335,7 +328,7 @@ export function registerPaRoutes(
     }
   });
   app.get('/api/pa/bots/:id/connectors', (c) =>
-    c.json({ available: !!deps.connectors, bindings: deps.connectors?.list(c.req.param('id')) ?? [] }),
+    c.json({ available: !!deps.connectors, bindings: deps.connectors?.listForBot(c.req.param('id')) ?? [] }),
   );
   app.post('/api/pa/bots/:id/connectors', async (c) => {
     if (!deps.connectors) return c.json({ error: 'Requires a loopback Host' }, 403);
@@ -345,6 +338,17 @@ export function registerPaRoutes(
         return c.json({ error: 'Invalid wake policy' }, 400);
       c.header('Cache-Control', 'no-store');
       return c.json(deps.connectors.create(c.req.param('id'), field(body, 'name', 120), body.wake === true), 201);
+    } catch (e) {
+      return c.json({ error: errorText(e) }, e instanceof PaConnectorError ? e.status : 400);
+    }
+  });
+  app.post('/api/pa/bots/:id/connectors/:binding/rotate', async c => {
+    if (!deps.connectors) return c.json({ error: 'Requires a loopback Host' }, 403);
+    try {
+      const body = await c.req.json<Record<string, unknown>>();
+      if (typeof body.wake !== 'boolean') return c.json({ error: 'Invalid wake policy' }, 400);
+      c.header('Cache-Control', 'no-store');
+      return c.json(deps.connectors.rotateAsOwner(c.req.param('id'), c.req.param('binding'), body.wake));
     } catch (e) {
       return c.json({ error: errorText(e) }, e instanceof PaConnectorError ? e.status : 400);
     }

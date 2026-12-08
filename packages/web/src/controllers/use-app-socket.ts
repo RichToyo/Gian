@@ -27,6 +27,7 @@ import {
   SLASH_CACHE_INVALIDATED_EVENT,
 } from '../components/composer/capabilities.js';
 import { invalidateAllChangesDiffs } from './use-changes-diff.js';
+import { isQuietSession } from '../presentation/messages-inbox.js';
 import { toast } from '../feedback.js';
 import { EN } from '../i18n/en.js';
 import type { OperationDispatcher } from '../operations/dispatcher.js';
@@ -620,6 +621,8 @@ export function useAppSocket(input: UseAppSocketInput): void {
             else if (consumeForkNavigation(message.session.id)) selectCreatedSession();
             return;
           }
+          // The Host also announces background Worker creation to every window.
+          if (isQuietSession(message.session)) return;
           selectCreatedSession();
           // The creating/forking busy state is driven by the pending
           // operation run in App and ends on operation:result — nothing to
@@ -864,6 +867,9 @@ export function useAppSocket(input: UseAppSocketInput): void {
           // questions or follow-ups changed: its views re-read it.
           invalidateBot(message.bot_id);
           return;
+        case 'settings:conversation_link_target':
+          current.setSystemConfig(config => config && { ...config, conversation_link_target: message.target });
+          break;
         case 'translation:updated':
           // Host-canonical translation change (switch, automatic progress,
           // new record, preference save). The translation hook re-reads the

@@ -38,7 +38,7 @@
 }
 .status-panel[data-mode="side"] {
   flex: none;
-  width: 340px;
+  width: var(--sp-width, 340px);
   box-shadow: inset 1px 0 0 var(--hairline-2, var(--hairline));
 }
 .status-panel[data-mode="overlay"] {
@@ -46,7 +46,7 @@
   top: 4px;
   right: 8px;
   z-index: 45;
-  width: min(340px, calc(100% - 16px));
+  width: min(var(--sp-width, 340px), calc(100% - 16px));
   max-height: calc(100% - 12px);
   border-radius: var(--r-3);
   box-shadow: var(--shadow-2);

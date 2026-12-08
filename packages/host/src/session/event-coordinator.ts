@@ -44,7 +44,7 @@ import {
 } from './token-usage.js';
 import { kimiContentText } from './input-items.js';
 import { AttentionDispatcher } from './attention.js';
-import { turnReachesOwner } from './conversation-roles.js';
+import { isQuietConversation, turnReachesOwner } from './conversation-roles.js';
 import { withLaterCleared } from './later.js';
 import { recordLocalUsage, warnUsageFailure } from '../usage/ingestion.js';
 import { usageRecorderFor, usageSourceKey } from '../usage/recorder.js';
@@ -197,7 +197,7 @@ export class SessionEventCoordinator {
     private callbacks: EventCoordinatorCallbacks,
     attention?: AttentionDispatcher,
   ) {
-    this.attention = attention ?? new AttentionDispatcher(broadcaster);
+    this.attention = attention ?? AttentionDispatcher.forHost(db, broadcaster);
     this.traceEvidence = new TraceEvidenceStore(db);
   }
 
@@ -1903,7 +1903,9 @@ export class SessionEventCoordinator {
     this.broadcaster.broadcast({
       type: 'session:updated',
       // Leaving Done also leaves Later (migration 109 clears the columns).
-      session: { id, ...withLaterCleared(partial) },
+      session: { id, ...withLaterCleared(partial),
+        ...(partial.status ? { quiet_for_owner: isQuietConversation(this.db, id) } : {}),
+      },
     });
   }
 

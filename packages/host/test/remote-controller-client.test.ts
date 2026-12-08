@@ -41,7 +41,10 @@ test('controller reports only capabilities negotiated by its connected relay', a
     assert.ok(offer.capabilities.includes('wire.execution_hints_v1'), 'the desktop controller asks for change hints');
     assert.ok(offer.capabilities.includes('wire.execution_detail_v1'), 'and for history item detail');
     assert.ok(offer.capabilities.includes('wire.execution_activity_v1'), 'and for turn activity (reasoning, sub-agent detail)');
-    assert.ok(!offer.capabilities.includes('wire.session_directory_v1'));
+    assert.ok(offer.capabilities.includes('wire.session_directory_v1'));
+    assert.ok(offer.capabilities.includes('wire.bots_v1'));
+    assert.ok(offer.capabilities.includes('wire.bot_management_v1'));
+    assert.equal(f.client.supports('wire.bot_management_v1'), false, 'the peer must accept management');
 
     relay.negotiatedCapabilities = [feature];
     assert.equal(f.client.supports(feature), true);

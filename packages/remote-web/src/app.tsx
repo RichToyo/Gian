@@ -20,6 +20,8 @@ import { PairingApp } from './ui/pairing.js';
 import { Rail, RailPage } from './ui/rail.js';
 import { SettingsMainPanel, SettingsPage } from './ui/settings.js';
 import { useViewportMode } from './ui/viewport.js';
+import { BotManagementView, isBotManagementView } from './ui/bot-manage/pages.js';
+import { useBotManagement } from './ui/bot-manage/common.js';
 
 function InitialConnectionPanel() {
   const t = useT();
@@ -134,6 +136,7 @@ function DesktopShell() {
   // Wide: the file opens beside the chat; mid: it replaces the chat.
   const fileAsPanel = fileOpen && mode === 'wide';
   const fileAsMain = fileOpen && mode === 'mid';
+  const { management } = useBotManagement();
 
   let main;
   if (awaitingInitialSnapshot) {
@@ -142,6 +145,8 @@ function DesktopShell() {
     main = <FileMainPanel />;
   } else if (view.kind === 'settings') {
     main = <SettingsMainPanel />;
+  } else if (management && isBotManagementView(view.kind)) {
+    main = <BotManagementView />;
   } else if (view.kind === 'new-chat') {
     main = <main className="main"><NewChatMain /></main>;
   } else if (session) {
@@ -169,7 +174,11 @@ function NarrowShell() {
   const page = state.mobilePage;
   const awaitingInitialSnapshot = state.auth.kind === 'challenge-login' && state.snapshotReceivedAt === null;
   const { session, opening } = useCurrentSession();
+  const { management } = useBotManagement();
 
+  if (management && (page === 'bots' || page === 'bot' || page === 'bot-new') && isBotManagementView(state.view.kind)) {
+    return <div className="rw-app" data-mode="narrow"><BotManagementView /></div>;
+  }
   if (page === 'rail') {
     return <div className="rw-app" data-mode="narrow"><RailPage /></div>;
   }

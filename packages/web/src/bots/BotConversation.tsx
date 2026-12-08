@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from 'react';
 import { CheckCheck, CircleAlert } from 'lucide-react';
-import { formatTime, type TranscriptExtra } from '@gian/chat-ui';
+import { MarkdownText, formatTime, type TranscriptExtra } from '@gian/chat-ui';
 import { useT } from '../i18n/index.js';
 import { toast } from '../feedback.js';
 import {
@@ -81,7 +81,7 @@ function EventLine({ item }: { item: StatusItem & { targetSessionId?: string } }
           <img className="event-icon-dark" src={item.icon.dark} alt="" />
         </span>
       )}
-      <span className="event-text">{item.text}</span>
+      <span className="event-text"><MarkdownText linksOnly>{item.text}</MarkdownText></span>
     </div>
   );
 }
@@ -236,7 +236,7 @@ function AskCard({ botId, bot, ask, workerName, onOpenWorker }: {
           {t('bot.ask.head')}{worker ? ` · ${t('assistant.needsYou.worker')} “${worker}”` : ''}
         </small>
       </div>
-      <p className="bot-ask-question">{ask.question}</p>
+      <p className="bot-ask-question"><MarkdownText linksOnly>{ask.question}</MarkdownText></p>
       {ask.options.length > 0 && (
         <div className="bot-ask-options">
           {ask.options.map(option => (

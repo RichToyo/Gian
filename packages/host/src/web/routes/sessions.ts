@@ -1,3 +1,4 @@
+import { ChannelReader } from '../../pa/channel-reader.js';
 import type { Hono } from 'hono';
 import type { SessionManager } from '../../session/manager.js';
 import {
@@ -195,7 +196,10 @@ export function registerSessionRoutes(app: Hono, db: Db, sessions: SessionManage
         console.warn(`[gian] failed to rebuild events for session ${id}:`, error);
       }
       markAccessed(db, id);
-      return c.json(sessions.listEventPage(id, before, pageSize));
+      const page=sessions.listEventPage(id,before,pageSize);
+      const epoch=ChannelReader.legacyEpoch(db,id);
+      if (epoch) new ChannelReader(db).legacyPage(epoch,id,page.events);
+      return c.json(page);
     } catch (error) {
       return c.json({ error: String(error) }, 404);
     }

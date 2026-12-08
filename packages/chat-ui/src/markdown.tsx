@@ -214,9 +214,11 @@ function rehypeInlineSlots() {
   return (tree: SlotTreeNode) => visit(tree, false);
 }
 
-export function MarkdownText({ children, preserveBoundarySpaces = false, renderSlot }: {
+export function MarkdownText({ children, preserveBoundarySpaces = false, linksOnly = false, renderSlot }: {
   children: string;
   preserveBoundarySpaces?: boolean;
+  /** Keep only inline links in compact cards and event details. */
+  linksOnly?: boolean;
   /** Renders inline slot tokens (see inlineSlotToken) as widgets spliced into
    *  the markdown flow; the slot element's text child carries the index. */
   renderSlot?: (index: number) => React.ReactNode;
@@ -259,6 +261,7 @@ export function MarkdownText({ children, preserveBoundarySpaces = false, renderS
         ? [remarkGfm, remarkMath, remarkCjkFriendly, [remarkBoundarySpaces, { source }]]
         : [remarkGfm, remarkMath, remarkCjkFriendly]}
       rehypePlugins={rehypePlugins as never}
+      {...(linksOnly ? { allowedElements: ['a'], unwrapDisallowed: true } : {})}
       components={components}
     >
       {source}

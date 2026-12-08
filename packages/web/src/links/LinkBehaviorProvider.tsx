@@ -15,16 +15,21 @@ export function LinkBehaviorProvider({
   openFileInSheet,
   openRelativeFileHref,
   openUrlInBrowser,
+  openWebUrl,
   children,
 }: {
   openFileInSheet: (absPath: string, permanent: boolean, line?: number) => Promise<unknown> | void;
   openRelativeFileHref: (href: string) => void;
   openUrlInBrowser: (url: string) => boolean;
+  openWebUrl?: ((url: string, alternate?: boolean) => void) | undefined;
   children: React.ReactNode;
 }) {
   const behavior = useMemo(
-    () => createWebLinkBehavior({ openFileInSheet, openRelativeFileHref, openUrlInBrowser }),
-    [openFileInSheet, openRelativeFileHref, openUrlInBrowser],
+    () => ({
+      ...createWebLinkBehavior({ openFileInSheet, openRelativeFileHref, openUrlInBrowser }),
+      ...(openWebUrl ? { openWebUrl } : {}),
+    }),
+    [openFileInSheet, openRelativeFileHref, openUrlInBrowser, openWebUrl],
   );
   const preview = useMemo(() => createLinkPreviewClient(), []);
   return (

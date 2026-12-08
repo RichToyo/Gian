@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
+import type { ChannelFocus } from '@gian/shared/bot-channel';
 import type {
   PaBotActivityView,
   PaNeedsYouItem,
@@ -14,6 +15,7 @@ import {
   Check,
   ChevronDown,
   ChevronRight,
+  CircleHelp,
   CircleAlert,
   CircleCheck,
   CircleDashed,
@@ -129,7 +131,7 @@ export function useActivityFocus(botId: string | null, onShow: () => void): void
  * timeline), Watching, Done, and its memory and context. In the status panel
  * beside the conversation, or pinned as a tab (two columns when wide).
  */
-export function BotActivityView({ bot, view, variant, onUnpin, onLeave, onShowConversation, workers }: {
+export function BotActivityView({ bot, view, variant, onUnpin, onLeave, onShowConversation, workers, channel }: {
   bot: Bot;
   view: PaBotActivityView;
   /** pinned: a tab of its own; panel: inside the status panel, which has
@@ -143,6 +145,10 @@ export function BotActivityView({ bot, view, variant, onUnpin, onLeave, onShowCo
   onShowConversation?: () => void;
   /** The bot's Workers and what each is doing, after Needs you (panel). */
   workers?: ReactNode;
+  /** A channel bot (0.7.3): questions are answered where they were asked,
+   *  so Needs you links to the question, Jobs opens threads, and Background lists what
+   *  never posts in the channel. */
+  channel?: { onFocus: (focus: ChannelFocus) => void; background?: ReactNode };
 }) {
   const t = useT();
   const ui = useActivityUi();
@@ -182,10 +188,14 @@ export function BotActivityView({ bot, view, variant, onUnpin, onLeave, onShowCo
           {view.needsYou.length > 0 && (
             <section data-testid="activity-needs-you">
               <h3 className="av-h need">{t('activity.section.needsYou')}<span className="n">· {view.needsYou.length}</span></h3>
-              {view.needsYou.map(item => (
+              {view.needsYou.map(item => (channel && item.focus ? (
+                <ChannelLinkRow key={item.id} need title={item.detail || item.title}
+                                sub={needWhere(item, t)} onGo={() => channel.onFocus(item.focus!)}
+                                testId={`activity-need-${item.id}`} />
+              ) : (
                 <NeedsYouCard key={item.id} botId={bot.id} item={item}
                               onShowConversation={onShowConversation ?? leave} onLeave={leave} />
-              ))}
+              )))}
             </section>
           )}
           {answered.map(([id, entry]) => (
@@ -195,7 +205,19 @@ export function BotActivityView({ bot, view, variant, onUnpin, onLeave, onShowCo
             </div>
           ))}
           {workers}
-          {(!panel || view.working.length > 0) && (
+          {channel && (view.working.length > 0 || view.done.length > 0) && (
+            <section data-testid="activity-jobs">
+              <h3 className="av-h">{t('channel.status.jobs')}<span className="n">· {view.working.length + view.done.length}</span></h3>
+              {[...view.working, ...view.done].map(task => (
+                <ChannelLinkRow key={task.id} title={task.title} state={task.state}
+                                sub={[...new Set([t(`activity.task.state.${task.state}`), taskSubline(task, t)])].filter(Boolean).join(' · ')}
+                                onGo={task.focus ? () => channel.onFocus(task.focus!) : undefined}
+                                testId={`activity-task-${task.id}`} />
+              ))}
+            </section>
+          )}
+          {channel?.background}
+          {!channel && (!panel || view.working.length > 0) && (
             <section data-testid="activity-working">
               <h3 className="av-h">
                 {t('activity.section.working')}
@@ -218,7 +240,7 @@ export function BotActivityView({ bot, view, variant, onUnpin, onLeave, onShowCo
               ))}
             </section>
           )}
-          {view.done.length > 0 && (
+          {!channel && view.done.length > 0 && (
             <section data-testid="activity-done">
               <h3 className="av-h">{t('activity.section.done')}<span className="n">· {t('activity.section.recent')}</span></h3>
               {view.done.map(task => (
@@ -266,6 +288,34 @@ export function BotActivityView({ bot, view, variant, onUnpin, onLeave, onShowCo
 }
 
 // ─── Needs you ──────────────────────────────────────────────────────────────
+
+/** Where a channel bot's question waits, for its Status link. */
+function needWhere(item: PaNeedsYouItem, t: (key: string) => string): string {
+  if (item.focus?.kind === 'channel_question') return `${t('channel.status.inChannel')} · ${formatTime(item.at)}`;
+  return `${t('channel.status.inThread')} · ${item.title}`;
+}
+
+/** A Status row of a channel bot that only links to where the thing is. */
+function ChannelLinkRow({ title, sub, onGo, need, state, testId }: {
+  title: string;
+  sub: string;
+  onGo?: () => void;
+  need?: boolean;
+  state?: PaTaskSummary['state'];
+  testId: string;
+}) {
+  const t = useT();
+  const body = (
+    <>
+      {need ? <CircleHelp className="lead need" aria-hidden /> : <span className="lead dot" data-state={state} aria-hidden />}
+      <span className="mid"><b>{title}</b>{sub && <span className="sub">{sub}</span>}</span>
+      {onGo && <span className="r go">{t(need ? 'channel.status.go' : 'channel.thread.title')}<ChevronRight className="chev" size={ICON_SIZE_SMALL} aria-hidden /></span>}
+    </>
+  );
+  return onGo
+    ? <button type="button" className={`av-row av-link${need ? ' need' : ''}`} data-testid={testId} onClick={onGo}>{body}</button>
+    : <div className={`av-row av-link${need ? ' need' : ''}`} data-testid={testId}>{body}</div>;
+}
 
 function NeedsYouCard({ botId, item, onShowConversation, onLeave }: {
   botId: string;
@@ -621,7 +671,7 @@ function Chips({ chips, className, onLeave, onOpenFiles }: {
           : chip.tone === 'bad' ? <CircleX size={ICON_SIZE_SMALL} aria-hidden />
           : <CircleCheck size={ICON_SIZE_SMALL} aria-hidden />;
         const onClick = chip.url
-          ? () => { onLeave(); if (actions?.openUrl) actions.openUrl(chip.url!); else window.open(chip.url, '_blank', 'noopener'); }
+          ? (event: React.MouseEvent) => { onLeave(); if (actions?.openUrl) actions.openUrl(chip.url!, event.metaKey); else window.open(chip.url, '_blank', 'noopener'); }
           : chip.kind === 'files' && onOpenFiles ? onOpenFiles : undefined;
         return onClick ? (
           <button key={chip.key} type="button" className="av-chip" data-tone={chip.tone} title={chip.title} onClick={onClick}>

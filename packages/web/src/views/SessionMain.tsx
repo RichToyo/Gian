@@ -11,6 +11,7 @@ import type {
   UserAgentStatus,
   Workspace,
 } from '@gian/shared';
+import { projectSearchText } from '@gian/shared';
 import {
   Composer,
   discardComposerDraft,
@@ -18,12 +19,21 @@ import {
 import { loadAgents } from '../api.js';
 import { remoteRequest } from '../remote-environments.js';
 import { DeletedAgentDialog } from '../components/DeletedAgentDialog.js';
+import { ApprovalCard } from '../transcript/items.js';
 import { ChatStatus } from '../components/ChatStatus.js';
 import { StatusPanel } from '../components/StatusPanel.js';
 import { TaskCard, useActivityFocus } from '../bots/BotActivity.js';
 import { useAssistantJob } from '../controllers/use-assistant-job.js';
 import { useBotActivity, useBotDetail, useBots, refreshBot } from '../bots/bots-store.js';
-import { useStatusPanel } from '../presentation/status-panel.js';
+import { BOT_CHANNEL_PANE_WIDTH, useStatusPanel } from '../presentation/status-panel.js';
+import { httpChannelAdapter, type UploadedFile } from '../bots/channel/channel-adapter.js';
+import { ChannelContext } from '../bots/channel/channel-context.js';
+import { useBotChannel } from '../bots/channel/use-bot-channel.js';
+import { BotChannel } from '../bots/channel/BotChannel.js';
+import { BotThreadPane } from '../bots/channel/BotThreadPane.js';
+import { BotBackgroundSection } from '../bots/channel/BotBackground.js';
+import { dispatchAttachmentUpload } from '../operations/message.js';
+import '../styles/bot-channel.css';
 import { sendBotMessage } from '../bots/bots-client.js';
 import {
   BotAgentNotice,
@@ -412,7 +422,11 @@ export function SessionMain({
   // when the chat column fits at its max width next to it, else floating.
   const botActivity = useBotActivity(bot?.id ?? null);
   const conversationAreaRef = useRef<HTMLDivElement>(null);
-  const statusPanel = useStatusPanel(conversationAreaRef, session.id);
+  // A bot whose Host projects its conversation as a channel (0.7.3,
+  // capability channelVersion 1). Without it the flat conversation below
+  // renders exactly as before.
+  const channelOn = isBot && !!bot?.sessionId && botDetail?.capabilities?.channelVersion === 1;
+  const statusPanel = useStatusPanel(conversationAreaRef, session.id, channelOn ? BOT_CHANNEL_PANE_WIDTH : undefined);
   // A task card's "Timeline ›" opens the panel at that task.
   useActivityFocus(bot?.id ?? null, statusPanel.show);
   // The "[From …]" of a Worker a bot started (the Worker's parent is the
@@ -426,6 +440,57 @@ export function SessionMain({
     const worker = directory?.find(sessionId);
     return worker ? { name: worker.name ?? undefined, proxy: worker.proxy_plugin_id ?? null } : undefined;
   }, [directory]);
+
+  const channelAdapter = useMemo(() => {
+    if (!channelOn || !bot) return null;
+    const upload = dispatch ? async (file: File): Promise<UploadedFile> => {
+      const uploaded = await dispatchAttachmentUpload(dispatch, { sessionId: session.id, blob: file, filename: file.name });
+      return uploaded.mime.startsWith('image/') ? { ...uploaded, previewUrl: URL.createObjectURL(file) } : uploaded;
+    } : undefined;
+    return httpChannelAdapter(bot.id, session.id, upload, session.executor);
+  }, [channelOn, bot?.id, session.id, session.executor, dispatch]); // eslint-disable-line react-hooks/exhaustive-deps
+  const channelBot = useMemo(() => (bot ? { id: bot.id, name: bot.name, icon: bot.icon ?? null, color: bot.color ?? null } : null),
+    [bot?.id, bot?.name, bot?.icon, bot?.color]); // eslint-disable-line react-hooks/exhaustive-deps
+  const [channelNow, setChannelNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (!channelOn) return;
+    const timer = window.setInterval(() => setChannelNow(Date.now()), 30_000);
+    return () => window.clearInterval(timer);
+  }, [channelOn]);
+  const channel = useBotChannel({
+    adapter: channelAdapter,
+    bot: channelBot,
+    statusPanel,
+    scrollRef: mainScrollRef,
+    readOnly: transcriptReadOnly,
+    now: channelNow,
+    transcript: items,
+    ...(directory ? { openWorker: (workerId: string) => directory.open(workerId) } : {}),
+    renderApproval: (target, response) => {
+      if (target.sessionId !== session.id) {
+        return directory && <button type="button" onClick={() => directory.open(target.sessionId)}>{t('activity.needs.openWorker')}</button>;
+      }
+      const item = items.find(entry => entry.kind === 'approval' && entry.approvalId === target.interactionId);
+      if (item?.kind === 'approval') {
+        const respond: typeof onApprove = (id, decision, answers, context) => {
+          const choice = response?.choices.find(option => option.kind === 'native' && option.optionId === context?.nativeOptionId);
+          onApprove(id, choice?.kind === 'native' ? choice.decision : decision, answers, context);
+        };
+        return <ApprovalCard item={item} onApprove={respond} {...(transcriptReadOnly ? { lockedReason: t('transcript.selection.readOnly') } : {})} />;
+      }
+      const pending = botDetail?.interactions.find(entry => entry.id === target.interactionId && entry.sessionId === session.id);
+      return pending && onLoadMessageContext && <button type="button" onClick={() => void onLoadMessageContext({ turnId: pending.turnId })}>{t('channel.question.openRequest')}</button>;
+    },
+  });
+
+  // Conversation Find over the channel and its thread pane: the same Host
+  // find, matched to rows by the transcript message each row shows.
+  const channelFindTexts = channel.env?.findTexts;
+  const channelFindProjection = useCallback((messageId: string) => {
+    const text = channelFindTexts?.get(messageId);
+    return text === undefined ? undefined : projectSearchText(text);
+  }, [channelFindTexts]);
+  const channelFindSignal = `${channel.channel.page?.revision ?? 0}:${channel.channel.page?.items.length ?? 0}`;
 
   const presented = useMemo(() => {
     if (isBot) return presentBotItems(items, workerLookup);
@@ -565,6 +630,7 @@ export function SessionMain({
   }
   function onTranscriptClick(event: React.MouseEvent | React.KeyboardEvent): void {
     if ('key' in event && event.key !== 'Enter' && event.key !== ' ') return;
+    if ((event.target as Element).closest('a')) return;
     const workerLine = (event.target as HTMLElement).closest<HTMLElement>('[data-target-session]');
     if (!workerLine || !directory) return;
     event.preventDefault();
@@ -592,15 +658,16 @@ export function SessionMain({
             job={isBot ? null : assistantJob}
             bot={botDetail}
             activity={botActivity}
-            open={statusPanel.shown}
-            onToggle={statusPanel.toggle}
+            open={statusPanel.shown && !channel.thread}
+            onToggle={channelOn ? channel.toggleStatus : statusPanel.toggle}
           />
         )}
       />
       {/* The top-right +N/-N Git badge was removed (2026-09-09 owner call);
           changes open from the Diffs rail or the transcript's change chips. */}
+      <ChannelContext.Provider value={channel.env}>
       <div className="main-row" ref={conversationAreaRef}
-           data-status-panel={statusPanel.shown && statusPanel.mode ? statusPanel.mode : undefined}>
+           data-status-panel={(statusPanel.shown || channel.thread) && statusPanel.mode ? statusPanel.mode : undefined}>
         <div className="main-body">
           {sessionCompleted && (
             <div className="session-banner">
@@ -649,6 +716,16 @@ export function SessionMain({
             onClick={onTranscriptClick}
             onKeyDown={onTranscriptClick}
           >
+            {channel.env ? (
+              <BotChannel
+                channel={channel.channel}
+                scrollRef={mainScrollRef}
+                now={channelNow}
+                flashId={channel.flashId}
+                pending={channel.pending}
+                onRetryPending={channel.retryPending}
+              />
+            ) : (
             <Transcript
               key={session.id}
               items={shownItems}
@@ -694,8 +771,19 @@ export function SessionMain({
               scheduleFocus={scheduleFocus}
               onConsumeScheduleFocus={onConsumeScheduleFocus}
             />
+            )}
           </div>
-          <ConversationFind
+          {channel.env && <ConversationFind
+            sessionId={session.id}
+            scopeRef={conversationAreaRef}
+            items={items}
+            contentSignal={channelFindSignal}
+            sourceAttribute="data-find-source-id"
+            projectionFor={channelFindProjection}
+            onLocateMatch={match => channel.locate({ turnId: match.target.turn_id, messageId: match.target.message_id })}
+            onActiveChange={setFindActive}
+          />}
+          {!channel.env && <ConversationFind
             sessionId={session.id}
             scopeRef={mainScrollRef}
             items={shownItems}
@@ -703,7 +791,7 @@ export function SessionMain({
             contentSignal={contentSignal}
             onLoadMessageContext={onLoadMessageContext}
             onActiveChange={setFindActive}
-          />
+          />}
           {history?.detachedFromLatest && onReturnToLatest && (
             <button
               type="button"
@@ -714,7 +802,7 @@ export function SessionMain({
               {t('find.returnToLatest')}
             </button>
           )}
-          <TranscriptMinimap items={shownItems} />
+          {!channel.env && <TranscriptMinimap items={shownItems} />}
           <QueueList
             sessionId={session.id}
             queue={queue}
@@ -737,7 +825,7 @@ export function SessionMain({
           />
           {translation.error && <div className="translation-error" role="alert">{translation.error}</div>}
           {bot && <BotAgentNotice bot={bot} />}
-          {bot && botDetail && (
+          {bot && botDetail && !channel.env && (
             <BotNeedsYou
               botId={bot.id}
               bot={bot}
@@ -768,7 +856,8 @@ export function SessionMain({
                   toast({ kind: 'warning', message: t('assistant.textOnly') });
                   return Promise.reject(new Error(t('assistant.textOnly')));
                 }
-                void sendToBot(text);
+                if (channel.env) void channel.send(text);
+                else void sendToBot(text);
                 return;
               }
               if (!translation.state.enabled || !text.trim()) {
@@ -811,8 +900,8 @@ export function SessionMain({
             }}
             onSendSkill={onSendSkill}
             onStop={onStop}
-            onQueueAdd={isBot ? text => { void sendToBot(text); } : onQueueAdd}
-            onSteer={isBot ? text => { void sendToBot(text); } : onSteer}
+            onQueueAdd={isBot ? text => { void (channel.env ? channel.send(text) : sendToBot(text)); } : onQueueAdd}
+            onSteer={isBot ? text => { void (channel.env ? channel.send(text) : sendToBot(text)); } : onSteer}
             onSetMode={onSetMode}
             onSetModel={onSetModel}
             onSetEffort={onSetEffort}
@@ -844,7 +933,17 @@ export function SessionMain({
               : null}
           />
         </div>
-        {statusPanel.shown && statusPanel.mode && (
+        {channel.thread && statusPanel.mode ? (
+          <BotThreadPane
+            key={channel.thread.rootId}
+            rootId={channel.thread.rootId}
+            {...(channel.thread.focusEntryId ? { focusEntryId: channel.thread.focusEntryId } : {})}
+            keepFocus={channel.thread.keepFocus ?? false}
+            mode={statusPanel.mode}
+            now={channelNow}
+            onClose={channel.closeThread}
+          />
+        ) : statusPanel.shown && statusPanel.mode && (
           <StatusPanel
             session={session}
             items={items}
@@ -860,9 +959,14 @@ export function SessionMain({
             onClose={statusPanel.toggle}
             onDismiss={statusPanel.dismiss}
             onShowLastTurn={onShowLastTurnChanges}
+            {...(channel.env && channelAdapter ? { channel: {
+              onFocus: channel.focus,
+              background: <BotBackgroundSection adapter={channelAdapter} now={channelNow} />,
+            } } : {})}
           />
         )}
       </div>
+      </ChannelContext.Provider>
       {agentDeleted && knownAgents !== null && !agentRepairDismissed && (
         <DeletedAgentDialog
           session={session}

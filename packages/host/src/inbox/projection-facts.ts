@@ -1,5 +1,23 @@
+import { randomUUID } from 'node:crypto';
 import type { Db } from '../storage/db.js';
 import { boundedInteractionId } from './signal.js';
+
+/**
+ * Stable for the life of this Host process. Adapters replaced within the
+ * process share it, so only a genuinely new process owns a different
+ * generation and may cancel orphaned local pendings.
+ */
+export const HOST_PROCESS_GENERATION = randomUUID();
+
+/** Pending Worker handoff, scoped to projection fact f and the current Host generation. */
+export const OPEN_WORKER_REQUEST = `f.direction = 'open' AND f.user_pending = 1 AND f.bound = 1
+        AND f.provider_event_id = f.occurrence_event_id
+        AND (f.source != 'local' OR f.owner_generation = @generation)
+        AND NOT EXISTS (SELECT 1 FROM inbox_projection_facts c WHERE c.session_id = f.session_id
+          AND c.source = f.source AND c.occurrence_event_id = f.occurrence_event_id
+          AND c.bound = 1 AND c.direction = 'close')
+        AND NOT EXISTS (SELECT 1 FROM turns t WHERE t.id = f.turn_id
+          AND t.session_id = f.session_id AND t.status != 'running')`;
 
 const IDENT = /^[A-Za-z0-9._:-]{1,128}$/;
 const FACT_SELECT = `session_id, provider_event_id, turn_id, interaction_id, direction,

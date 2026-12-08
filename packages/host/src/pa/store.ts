@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { DEFAULT_BOT_ICON, defaultBotColor, type BotColor, type BotIcon } from '@gian/shared';
+import { ChannelProjection } from './channel-projection.js';
 import type { Db } from '../storage/db.js';
 
 /** A bot owns one conversation with the owner, the Worker conversations it
@@ -141,7 +142,13 @@ export interface PaAsk {
   createdAt: number;
   answeredAt: number | null;
 }
+export type PaChannelRoute = { epoch: string; scope: 'channel'; rootId: null }
+  | { epoch: string; scope: 'background'; rootId: null }
+  | { epoch: string; scope: 'thread'; rootId: string };
+
 export interface PaEventInput {
+  route?: PaChannelRoute;
+  alsoSendToChannel?: boolean;
   botId: string;
   jobId?: string | null;
   source: PaSource;
@@ -193,6 +200,7 @@ export class PaStore {
   constructor(
     private readonly db: Db,
     private readonly now: () => number = Date.now,
+    private readonly channelEnabled: () => boolean = () => false,
   ) {}
 
   /** Change hint for live clients. Called inside the writing transaction:
@@ -208,7 +216,7 @@ export class PaStore {
     this.eventListeners.add(listener);
     return () => this.eventListeners.delete(listener);
   }
-  private touch(botId: string | null | undefined): void {
+  touch(botId: string | null | undefined): void {
     if (!botId) return;
     for (const listener of this.listeners) listener(botId);
   }
@@ -296,6 +304,8 @@ export class PaStore {
       this.requireBot(id);
       const now = this.now();
       this.db.prepare('UPDATE pa_bots SET deleted_at=? WHERE id=?').run(now, id);
+      this.db.prepare(`INSERT INTO pa_connector_audit(binding_id,bot_id,operation,actor,at)
+        SELECT id,bot_id,'revoke','owner',? FROM pa_connectors WHERE bot_id=? AND revoked_at IS NULL`).run(now, id);
       this.db.prepare('UPDATE pa_connectors SET revoked_at=? WHERE bot_id=? AND revoked_at IS NULL').run(now, id);
       this.db
         .prepare("UPDATE pa_events SET state='suppressed' WHERE bot_id=? AND state IN ('pending','claimed')")
@@ -320,6 +330,12 @@ export class PaStore {
     if (change.color) this.db.prepare('UPDATE pa_bots SET color=? WHERE id=?').run(change.color, id);
     this.touch(id);
     return this.getBot(id);
+  }
+  configureBot(id: string, changes: Partial<Pick<PaBot, 'name' | 'instructions' | 'agentId' | 'modelId' | 'effort' | 'icon' | 'color' | 'workspaceId'>>) {
+    const bot = { ...this.requireBot(id), ...changes };
+    this.db.prepare('UPDATE pa_bots SET name=?, instructions=?, agent_id=?, model_id=?, effort=?, icon=?, color=?, workspace_id=? WHERE id=?')
+      .run(bot.name, bot.instructions, bot.agentId, bot.modelId, bot.effort, bot.icon, bot.color, bot.workspaceId, id);
+    this.touch(id);
   }
   updateBotInstructions(id: string, instructions: string): PaBot | null {
     this.db.prepare('UPDATE pa_bots SET instructions=? WHERE id=?').run(instructions, id);
@@ -379,6 +395,13 @@ export class PaStore {
   forgetConversation(id: string): { scheduleIds: string[] } {
     return this.db.transaction(() => {
       const bot = this.requireBot(id);
+      if (bot.sessionId) {
+        for (const [source,table] of [['jobs','pa_jobs'],['events','pa_events'],['asks','pa_asks']]) {
+          this.db.prepare(`INSERT INTO pa_channel_import_floors(bot_id,source,floor) SELECT ?,?,coalesce(max(rowid),0)
+            FROM ${table} WHERE bot_id=? ON CONFLICT(bot_id,source) DO UPDATE SET floor=max(floor,excluded.floor)`).run(id,source,id);
+        }
+        this.db.prepare('DELETE FROM pa_channel_epochs WHERE bot_id=? AND session_id=?').run(id,bot.sessionId);
+      }
       const scheduleIds = this.db
         .prepare<[string], string>(
           "SELECT schedule_id FROM pa_timers WHERE bot_id=? AND status='scheduled' AND schedule_id IS NOT NULL",
@@ -491,7 +514,10 @@ export class PaStore {
           input.triggerRef ?? null,
         );
       this.touch(input.botId);
-      return { job: this.requireJob(id), created: true };
+      const job = this.requireJob(id);
+      const epoch = this.readyEpoch(job.botId);
+      if (epoch) new ChannelProjection(this.db).job(epoch, job);
+      return { job, created: true };
     })();
   }
   getJob(id: string): PaJob | null {
@@ -520,7 +546,7 @@ export class PaStore {
       )
       .all(botId);
   }
-  setJobStatus(id: string, status: PaJobStatus, outcome?: 'succeeded' | 'failed'): PaJob {
+  setJobStatus(id: string, status: PaJobStatus, outcome?: 'succeeded' | 'failed', summary?: string): PaJob {
     return this.db.transaction(() => {
       const job = this.requireJob(id);
       if (job.status === status) return job;
@@ -546,8 +572,11 @@ export class PaStore {
           .run(id);
         this.db.prepare("UPDATE pa_asks SET status='closed' WHERE job_id=? AND status='open'").run(id);
       }
+      const updated = this.requireJob(id);
+      const epoch = this.readyEpoch(job.botId);
+      if (epoch) new ChannelProjection(this.db).job(epoch, updated, summary);
       this.touch(job.botId);
-      return this.requireJob(id);
+      return updated;
     })();
   }
   cancelJob(id: string): PaJob {
@@ -809,14 +838,85 @@ export class PaStore {
   latestEventAt(botId: string): number | null {
     return this.db.prepare<[string], number | null>('SELECT max(created_at) FROM pa_events WHERE bot_id=?').pluck().get(botId) ?? null;
   }
+  eventRoute(eventId: string): PaChannelRoute | undefined {
+    return this.db.prepare<[string], PaChannelRoute>(
+      'SELECT epoch,scope,root_id rootId FROM pa_channel_event_routes WHERE event_id=?',
+    ).get(eventId);
+  }
+
+  readyEpoch(botId: string): string | undefined {
+    if (!this.channelEnabled()) return undefined;
+    return this.db.prepare<[string], string>(`
+      SELECT p.epoch FROM pa_channel_epochs p JOIN pa_bots b
+        ON b.id=p.bot_id AND b.session_id=p.session_id WHERE b.id=? AND p.ready=1 AND b.deleted_at IS NULL
+    `).pluck().get(botId);
+  }
+
+  routesFor(ids: string[]): Map<string,PaChannelRoute> {
+    const rows = this.db.prepare<[string],PaChannelRoute & {id:string}>(`SELECT event_id id,epoch,scope,root_id rootId
+      FROM pa_channel_event_routes WHERE event_id IN (SELECT value FROM json_each(?))`).all(JSON.stringify(ids));
+    return new Map(rows.map(r=>[r.id,r]));
+  }
+
+  turnRoute(botId:string, turnId:string): PaChannelRoute | undefined {
+    const persisted = this.db.prepare<[string,string],PaChannelRoute>(`SELECT r.epoch,r.scope,r.root_id rootId FROM pa_channel_turn_routes r
+      JOIN pa_channel_epochs p USING(epoch) WHERE p.bot_id=? AND r.turn_id=?`).get(botId,turnId);
+    if (persisted) return persisted;
+    return this.db.prepare<[string,string],PaChannelRoute>(`SELECT DISTINCT r.epoch,r.scope,r.root_id rootId
+      FROM turns t JOIN tool_deliveries d ON d.session_id=t.session_id AND (d.turn_id=t.id OR d.request_id=t.tool_request_id)
+      JOIN pa_events e ON e.delivery_id=d.id JOIN pa_channel_event_routes r ON r.event_id=e.id
+      JOIN pa_channel_epochs p ON p.epoch=r.epoch AND p.session_id=t.session_id WHERE e.bot_id=? AND t.id=? LIMIT 1`).get(botId,turnId);
+  }
+
+  channelFocus(botId:string, sourceKey:string): import('@gian/shared/bot-channel').ChannelFocus | undefined {
+    const epoch = this.readyEpoch(botId);
+    if (!epoch) return undefined;
+    const row = this.db.prepare<[string,string],{id:string;root_id:string|null;kind:string;root_kind:string|null}>(`
+      SELECT e.id,e.root_id,e.kind,r.kind root_kind FROM pa_channel_entries e LEFT JOIN pa_channel_entries r ON r.id=e.root_id
+      WHERE e.epoch=? AND e.source_key=?`).get(epoch,sourceKey);
+    if (!row) return undefined;
+    if (row.kind==='job') return {kind:'job' as const,botId,rootId:row.id};
+    if (row.kind!=='question') return undefined;
+    if (!row.root_id) return {kind:'channel_question' as const,botId,entryId:row.id};
+    return {kind:row.root_kind==='job'?'job_question' as const:'message_question' as const,botId,rootId:row.root_id,questionEntryId:row.id};
+  }
+
+  private routeInput(input: PaEventInput, eventId: string): void {
+    const epoch = this.readyEpoch(input.botId);
+    if (input.route && input.route.epoch !== epoch) throw new Error('Channel epoch unavailable');
+    if (!epoch) return;
+    let route = input.route;
+    if (!route && input.jobId && input.source !== 'user' && input.source !== 'connector' && input.source !== 'timer') {
+      const root = this.db.prepare<[string,string],string>(
+        "SELECT id FROM pa_channel_entries WHERE epoch=? AND kind='job' AND source_key=?",
+      ).pluck().get(epoch, 'job:' + input.jobId);
+      if (root) route = { epoch, scope: 'thread', rootId: root };
+    }
+    const destination = route ?? (input.source === 'user' ? {epoch,scope:'channel' as const,rootId:null}
+      : {epoch,scope:'background' as const,rootId:null});
+    this.db.prepare('INSERT INTO pa_channel_event_routes(event_id,epoch,scope,root_id) VALUES(?,?,?,?)')
+      .run(eventId, epoch, destination.scope, destination.rootId);
+    if (input.source === 'user' && input.kind === 'message') {
+      new ChannelProjection(this.db).owner(this.getEvent(eventId)!, destination, !!input.alsoSendToChannel);
+    }
+  }
+
   enqueue(input: PaEventInput): PaEvent {
     return this.db.transaction(() => {
+      if (input.source === 'user' && input.kind === 'message' && this.db.prepare(`SELECT 1 FROM pa_channel_send_keys k
+          JOIN pa_channel_epochs p USING(epoch) JOIN pa_bots b ON b.id=p.bot_id AND b.session_id=p.session_id
+          WHERE b.id=? AND k.client_key=?`).get(input.botId,input.key)) throw new Error('Conflicting PA event idempotency key');
       const prior = this.findEvent(input.botId, input.source, input.key);
       if (prior) {
         if (
+          (input.route && !!input.alsoSendToChannel !== !!this.db.prepare(
+            'SELECT 1 FROM pa_channel_entries WHERE epoch=? AND source_key=?',
+          ).get(input.route.epoch,'mirror:' + prior.id)) ||
+          (input.route && !isDeepStrictEqual(this.eventRoute(prior.id), input.route)) ||
+          (!input.route && input.source === 'user' && this.eventRoute(prior.id)?.scope === 'thread') ||
           prior.kind !== input.kind ||
           prior.wake !== input.wake ||
-          (prior.jobId ?? null) !== (input.jobId ?? null) ||
+          (!input.route && (prior.jobId ?? null) !== (input.jobId ?? null)) ||
           !isDeepStrictEqual(prior.payload, JSON.parse(JSON.stringify(input.payload)))
         )
           throw new Error('Conflicting PA event idempotency key');
@@ -851,6 +951,7 @@ export class PaStore {
           state,
           now,
         );
+      this.routeInput(input, id);
       if (job) this.db.prepare('UPDATE pa_jobs SET updated_at=? WHERE id=?').run(now, job.id);
       this.touch(input.botId);
       const event = this.getEvent(id)!;
@@ -904,7 +1005,9 @@ export class PaStore {
       ' WHERE ' +
       live +
       (botId ? ' AND bot_id=?' : '') +
-      " ORDER BY CASE WHEN source='user' THEN 0 ELSE 1 END,created_at,rowid";
+      (botId && filter === 'undelivered' && this.readyEpoch(botId)
+        ? ' ORDER BY created_at,rowid'
+        : " ORDER BY CASE WHEN source='user' THEN 0 ELSE 1 END,created_at,rowid");
     return this.db
       .prepare<string[], RawEvent>(sql)
       .all(...(botId ? [botId] : []))
@@ -916,6 +1019,12 @@ export class PaStore {
     try {
       return this.db
         .transaction(() => {
+          if (ids.length > 1) {
+            const routes = this.db.prepare(`SELECT DISTINCT e.bot_id,r.epoch,r.scope,r.root_id FROM pa_events e
+              LEFT JOIN pa_channel_event_routes r ON r.event_id=e.id WHERE e.id IN (SELECT value FROM json_each(?)) LIMIT 2`)
+              .all(JSON.stringify(ids));
+            if (routes.length !== 1) throw new BatchLost();
+          }
           const claim = this.db.prepare(
             "UPDATE pa_events SET state='claimed',attempt_key=? WHERE id=? AND state='pending' RETURNING bot_id",
           );
@@ -1113,6 +1222,8 @@ export class PaStore {
     jobId?: string | null;
     sessionId?: string | null;
     interactionId?: string | null;
+    rootId?: string;
+    originTurnId?: string;
   }): { ask: PaAsk; created: boolean } {
     return this.db.transaction(() => {
       const options = input.options ?? [];
@@ -1153,7 +1264,15 @@ export class PaStore {
         );
       this.refreshJobStatus(input.jobId ?? null);
       this.touch(input.botId);
-      return { ask: this.getAsk(id)!, created: true };
+      const ask = this.getAsk(id)!;
+      const epoch = this.readyEpoch(input.botId);
+      if (epoch) {
+        new ChannelProjection(this.db).question(epoch,ask,ask.createdAt,false,input.rootId);
+        if (input.originTurnId) this.db.prepare(`INSERT INTO pa_channel_ask_turns(ask_id,turn_id)
+          SELECT ?,t.id FROM turns t JOIN pa_channel_epochs p ON p.session_id=t.session_id WHERE p.epoch=? AND t.id=?`)
+          .run(id,epoch,input.originTurnId);
+      }
+      return { ask, created: true };
     })();
   }
   getAsk(id: string): PaAsk | null {
@@ -1170,20 +1289,27 @@ export class PaStore {
   }
   /** The owner's answer goes back to the bot as an owner message. Retrying
    *  the same answer is a no-op; a different second answer is refused. */
-  answerAsk(id: string, answer: string): { ask: PaAsk; event: PaEvent } {
+  answerAsk(id: string, answer: string, optionId?: string): { ask: PaAsk; event: PaEvent } {
     return this.db.transaction(() => {
       const ask = this.getAsk(id);
       if (!ask) throw new Error('Unknown question: ' + id);
       if (!answer.trim()) throw new Error('An answer is required');
       if (ask.status === 'answered') {
-        if (ask.answer !== answer) throw new Error('This question already has a different answer');
+        const prior = this.findEvent(ask.botId, 'user', 'ask:' + id);
+        if (ask.answer !== answer || (optionId !== undefined && prior?.payload.optionId !== optionId))
+          throw new Error('This question already has a different answer');
+        if (prior) return { ask, event: prior };
       } else if (ask.status !== 'open') throw new Error('This question is closed');
       else
         this.db
           .prepare("UPDATE pa_asks SET status='answered',answer=?,answered_at=? WHERE id=? AND status='open'")
           .run(answer, this.now(), id);
       const job = ask.jobId ? this.getJob(ask.jobId) : null;
+      const focus = this.channelFocus(ask.botId,'ask:'+id);
+      const epoch = this.readyEpoch(ask.botId);
+      const route = epoch && focus && 'rootId' in focus ? {epoch,scope:'thread' as const,rootId:focus.rootId} : undefined;
       const event = this.enqueue({
+        route,
         botId: ask.botId,
         jobId: job && !closedJob(job.status) ? job.id : null,
         source: 'user',
@@ -1192,6 +1318,7 @@ export class PaStore {
         wake: true,
         payload: {
           askId: id,
+          ...(optionId === undefined ? {} : { optionId }),
           question: ask.question,
           answer,
           ...(ask.sessionId ? { sessionId: ask.sessionId } : {}),
@@ -1199,7 +1326,9 @@ export class PaStore {
         },
       });
       this.refreshJobStatus(ask.jobId);
-      return { ask: this.getAsk(id)!, event };
+      const updated = this.getAsk(id)!;
+      if (epoch) new ChannelProjection(this.db).question(epoch,updated,this.now(),false,route?.rootId);
+      return { ask: updated, event };
     })();
   }
   closeAsk(id: string): boolean {

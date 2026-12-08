@@ -80,10 +80,15 @@ export type OperationName =
   | 'bot.delete'
   | 'bot.openWork'
   | 'bot.createConnector'
+  | 'bot.rotateConnector'
   | 'bot.revokeConnector'
   | 'bot.saveMemoryFile'
   | 'bot.saveSettings'
   | 'bot.cancelJob'
+  | 'bot.channel.reply'
+  | 'bot.channel.react'
+  | 'bot.channel.read'
+  | 'bot.channel.retry'
   // Task (the Tasks view is gone; see operations/task.ts)
   | 'task.reopenSubtask'
   // Workspace
@@ -213,7 +218,12 @@ export const OPERATION_POLICIES = {
   'bot.pause': 'pending',
   'bot.delete': 'pending',
   'bot.openWork': 'pending',
+  'bot.channel.reply': 'pending',
+  'bot.channel.react': 'pending',
+  'bot.channel.read': 'pending',
+  'bot.channel.retry': 'pending',
   'bot.createConnector': 'pending',
+  'bot.rotateConnector': 'pending',
   'bot.revokeConnector': 'pending',
   'bot.saveMemoryFile': 'pending',
   'bot.saveSettings': 'pending',

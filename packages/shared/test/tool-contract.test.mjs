@@ -10,8 +10,8 @@ import {
 } from '../dist/tool.js';
 
 test('Gian Tool contract exposes a closed method and error surface', () => {
-  assert.equal(new Set(GIAN_TOOL_METHODS).size, 53);
-  assert.equal(new Set(GIAN_TOOL_MUTATION_METHODS).size, 34);
+  assert.equal(new Set(GIAN_TOOL_METHODS).size, 59);
+  assert.equal(new Set(GIAN_TOOL_MUTATION_METHODS).size, 38);
   assert.ok(GIAN_TOOL_ERROR_CODES.includes('IDEMPOTENCY_CONFLICT'));
   assert.ok(GIAN_TOOL_ERROR_CODES.includes('AGENT_DELETED'));
   assert.ok(GIAN_TOOL_ERROR_CODES.includes('PERMISSION_DENIED'));
@@ -47,10 +47,14 @@ test('every mutation requires a stable idempotency key', () => {
     'interaction.respond': { session_id: 'session-1', interaction_id: 'interaction-1', decision: 'decline' },
     'pa.delegate': {title:'Investigate',spec:'Read logs',reason:'Query only',difficulty:'simple'},
     'pa.progress': {note:'Found the failing check'},
+    'pa.connectors.create': {name:'Build'},
+    'pa.connectors.rotate': {binding_id:'binding'},
+    'pa.connectors.revoke': {binding_id:'binding'},
     'pa.deadline': {due_at:'2026-12-02T12:00:00Z',note:'Check the result'},
     'pa.finish': {summary:'Acceptance criteria verified'},
     'pa.work': {title:'Release 0.7',goal:'Ship the bots core'},
     'pa.ask': {question:'Allow the Worker to push?',options:['Allow','Deny']},
+    'pa.channel.react': {entry_id:'entry',emoji:'👍',present:true},
     'schedule.create': { name: 'Nightly', prompt: 'Run checks', trigger: { kind: 'cron', expression: '30 9 * * *' }, timezone: 'UTC' },
     'schedule.update': { schedule_id: 'schedule-1', expected_revision: 1, name: 'Renamed' },
     'schedule.pause': { schedule_id: 'schedule-1' },

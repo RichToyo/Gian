@@ -17,6 +17,7 @@ import type {
 import type { FreshSessionAttention } from '../inbox/session-adapter.js';
 import type { Db } from '../storage/db.js';
 import type { WsBroadcaster } from '../web/ws-broadcast.js';
+import { turnReachesOwner } from './conversation-roles.js';
 
 const ATTENTION_DEDUPE_LIMIT = 1_024;
 
@@ -199,6 +200,15 @@ export class AttentionDispatcher {
      *  roles: quiet conversations and a bot's background turns don't). */
     private reachesOwner?: (event: ChatEvent) => boolean,
   ) {}
+
+  static forHost(db: Db, broadcaster: WsBroadcaster, gate?: AttentionGate): AttentionDispatcher {
+    return new AttentionDispatcher(
+      broadcaster,
+      gate,
+      sessionId => db.prepare('SELECT name FROM sessions WHERE id = ?').pluck().get(sessionId),
+      event => turnReachesOwner(db, event.session_id, event.turn),
+    );
+  }
 
   claim(event: ChatEvent): AttentionMessage | null {
     const message = attentionMessageForEvent(event, this.readSessionName?.(event.session_id));

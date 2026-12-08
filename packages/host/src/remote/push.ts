@@ -16,7 +16,7 @@ import {
 import type { PaStore } from '../pa/store.js';
 import type { SessionManager } from '../session/manager.js';
 import type { Db } from '../storage/db.js';
-import { isQuietConversation } from '../session/conversation-roles.js';
+import { botTurnAnsweredOwner, conversationRole } from '../session/conversation-roles.js';
 import type { RemoteDeviceRecord, RemoteDeviceStore } from './device-store.js';
 
 /** The events a device can ask notices for (wire.push_v1). */
@@ -212,26 +212,15 @@ export class RemotePushBotRules {
   }
 
   role(sessionId: string): RemotePushBotRole | null {
-    // A Worker while bots are on, or any other conversation another
-    // conversation created (conversation roles: quiet).
-    const live = this.live();
-    if (isQuietConversation(this.db, sessionId, { botsOn: () => live })) return { kind: 'worker' };
-    if (!live) return null;
-    const bot = this.db.prepare('SELECT id, name FROM pa_bots WHERE session_id = ? AND deleted_at IS NULL')
-      .get(sessionId) as { id: string; name: string } | undefined;
-    return bot ? { kind: 'bot', botId: bot.id, name: bot.name } : null;
+    const role = conversationRole(this.db, sessionId, { botsOn: () => this.live() });
+    return role?.kind === 'quiet' ? { kind: 'worker' } : role;
   }
 
   /** Whether turn `turn` of a bot's conversation carried a delivery from the
    *  owner: a delivery bound to that turn (started it, or steered into it)
    *  whose bot events include one the owner sent. */
   answeredOwner(sessionId: string, turn: number): boolean {
-    return !!this.db.prepare(`SELECT 1 FROM pa_bots b
-      JOIN turns t ON t.session_id = b.session_id AND t.turn_number = ?
-      JOIN tool_deliveries d ON d.session_id = b.session_id
-        AND (d.turn_id = t.id OR (t.tool_request_id IS NOT NULL AND d.request_id = t.tool_request_id))
-      JOIN pa_events e ON e.delivery_id = d.id AND e.bot_id = b.id
-      WHERE b.session_id = ? AND b.deleted_at IS NULL AND e.source = 'user' LIMIT 1`).get(turn, sessionId);
+    return botTurnAnsweredOwner(this.db, sessionId, turn);
   }
 
   /** An open question a live bot asks the owner, with the bot's

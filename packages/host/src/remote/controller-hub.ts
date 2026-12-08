@@ -4,7 +4,7 @@ import {
   type AccountLoginStarted, type ExecutionSession, type CommandStatusResult,
   type RemoteInteraction, type RemoteMethod, type RemoteTranscriptItem,
   type ExecutionHistoryEntry, type ExecutionItemDetail, type ExecutionReasoning, type ExecutionSyncResult,
-  remoteAgentCatalogSchema,
+  botManagementParams, botsReadResultSchema, parseRemoteMethodParams, remoteAgentCatalogSchema,
   remoteExecutionTargetSchema,
   remoteFileRefSchema,
   commandStatusResultSchema,
@@ -702,6 +702,30 @@ export class RemoteControllerHub {
     const client = this.client(environmentId);
     await client.connect({ user: true });
     return client;
+  }
+
+  async botCommand(environmentId: string, method: RemoteMethod, params: unknown, commandId?: string, conversationBotId?: string) {
+    const client = await this.userClient(environmentId);
+    if (!client.supports('wire.session_directory_v1') || !client.supports('wire.bots_v1')
+      || (Object.hasOwn(botManagementParams, method) && !client.supports('wire.bot_management_v1')))
+      throw new RemoteProtocolError('REMOTE_CAPABILITY_DENIED', 'Host does not support this bot command');
+    if (conversationBotId) {
+      const { bot, workers } = botsReadResultSchema.parse(await client.request('bots.read', { bot_id: conversationBotId }));
+      if (!bot.session_id) throw new RemoteProtocolError('PRECONDITION_FAILED', 'bot conversation unavailable');
+      if (method === 'interaction.respond') {
+        const interaction = (params as { interaction_id?: unknown })?.interaction_id;
+        const sub = REMOTE_METHOD_RESULTS['session.subscribe'].parse(await client.request('session.subscribe', { session_id: bot.session_id }));
+        if (!sub.interactions?.some(i => i.id === interaction))
+          throw new RemoteProtocolError('RESOURCE_NOT_FOUND', 'bot interaction unavailable');
+      } else {
+        const requested = (params as { session_id?: unknown } | null)?.session_id ?? bot.session_id;
+        if (requested !== bot.session_id && !((method === 'session.page' || method === 'session.subscribe')
+          && workers.some(worker => worker.session_id === requested)))
+          throw new RemoteProtocolError('RESOURCE_NOT_FOUND', 'conversation unavailable for this bot command');
+        params = { ...(params as Record<string, unknown>), session_id: requested };
+      }
+    }
+    return client.request(method, parseRemoteMethodParams(method, params), commandId);
   }
 
   async catalog(environmentId: string) {

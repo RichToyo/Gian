@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import {
   COMMAND_RETENTION_MS,
   COMMAND_TIMESTAMP_SKEW_MS,
@@ -51,6 +52,7 @@ import type { RemoteFileRefService } from './file-ref.js';
 import { remoteConfigOption, type RemoteExecutionJournal } from './execution-journal.js';
 import type { RemoteDirectory } from './directory.js';
 import type { RemotePushStore } from './push.js';
+import { BOT_MANAGEMENT_GRANTS, isBotManagement } from './grants.js';
 import { botsEffective, type RemoteBots } from './bots.js';
 import { RemoteProjector, assertNoLeak, projectRemoteTranslation, projectRemoteTranslationState, projectReadyTranslationState, remoteInteractionResourceId, remoteStableUuid, resolveRemoteAction, resolveRemoteAnswerValues, REMOTE_TRANSLATION_INLINE_TEXT_LIMIT } from './projection.js';
 
@@ -154,11 +156,20 @@ export class RemoteCommandAdapter {
   private async executeScoped(device: RemoteDeviceRecord, command: CommandRequest, hooks?: RemoteCommandHooks): Promise<{
     ok: boolean; data?: unknown; error?: { code: string; message: string };
   }> {
+    const prior = this.ledger(device.id, command.command_id);
+    if (prior && (isBotManagement(prior.method) || isBotManagement(command.method))) {
+      const saved = prior.tool_result_json && JSON.parse(prior.tool_result_json);
+      if (prior.method !== command.method || saved?.input_digest !== botInputDigest(command))
+        return fail('IDEMPOTENCY_CONFLICT', 'command identity was used for different input');
+    }
+    if (isBotManagement(command.method)
+      && (!botsEffective(hooks?.wireFeatures) || !hooks?.wireFeatures?.includes('wire.bot_management_v1')))
+      return fail('REMOTE_CAPABILITY_DENIED', 'bot management unavailable');
     let directoryClaimed = false;
     let dispatched = false;
     let data: unknown;
     try {
-      const claimed = this.claim(device, command);
+      const claimed = this.claim(device, command, prior, hooks?.wireFeatures ?? []);
       if (claimed.kind === 'done') return claimed.result;
       directoryClaimed = true;
       await hooks?.onAccepted?.();
@@ -183,7 +194,8 @@ export class RemoteCommandAdapter {
         const frozen = prior ? this.directoryCreateReceipt(prior) : null;
         const state = dispatched && data !== undefined && isPostAuthorizationFailure(mapped.code) ? 'succeeded'
           : mapped.code === 'UNKNOWN_OUTCOME' || effectDispatched ? 'unknown_outcome' : 'failed';
-        if (!frozen || directoryClaimed) this.upsertLedger(device.id, command, state,
+        const protectedReceipt = frozen || (prior && isBotManagement(prior.method));
+        if (!protectedReceipt || directoryClaimed) this.upsertLedger(device.id, command, state,
           state === 'succeeded' ? this.createReceipt(device, command, data) ?? data : frozen ?? this.createReceipt(device, command), outcome);
         this.record(device, command, categoryFor(outcome.code));
       }
@@ -194,6 +206,8 @@ export class RemoteCommandAdapter {
   private claim(
     device: RemoteDeviceRecord,
     command: CommandRequest,
+    prior: LedgerRow | null,
+    features: readonly string[],
   ):
     | { kind: 'done'; result: { ok: boolean; data?: unknown; error?: { code: string; message: string } } }
     | { kind: 'accepted'; params: unknown } {
@@ -202,7 +216,9 @@ export class RemoteCommandAdapter {
       this.record(device, command, 'expired');
       return { kind: 'done', result: fail('COMMAND_EXPIRED', 'command_id is outside the 90-day window') };
     }
-    const prior = this.ledger(device.id, command.command_id);
+    if (prior && isBotManagement(command.method) && prior.state === 'accepted') {
+      return { kind: 'done', result: fail('UNKNOWN_OUTCOME', 'bot command already accepted') };
+    }
     if (prior && this.directoryCreateReceipt(prior)) {
       const receipt = this.directoryCreateReceipt(prior)!;
       if (!this.deps.directory.negotiated(device.id)) {
@@ -215,7 +231,7 @@ export class RemoteCommandAdapter {
       if (recovered) return { kind: 'done', result: { ok: true, data: recovered } };
     }
     if (prior?.state === 'succeeded' || prior?.state === 'failed' || prior?.state === 'unknown_outcome') {
-      return { kind: 'done', result: this.reproject(device, prior) };
+      return { kind: 'done', result: this.reproject(device, prior, features) };
     }
     const params = parseRemoteMethodParams(command.method, command.params);
     this.rejectCraftedFields(command.params);
@@ -223,7 +239,9 @@ export class RemoteCommandAdapter {
       && command.method !== 'proxy.logo' && command.method !== 'execution.list' && command.method !== 'execution.sync'
       && command.method !== 'translation.state' && command.method !== 'translation.result_text'
       && command.method !== 'translation.request_status' && command.method !== 'translation.cancel'
-      && command.method !== 'bots.list' && command.method !== 'bots.read') {
+      && !(isBotManagement(command.method) && BOT_MANAGEMENT_GRANTS[command.method] === 'session.read')
+      && command.method !== 'bots.list' && command.method !== 'bots.read'
+      && command.method !== 'bots.channel' && command.method !== 'bots.thread') {
       this.upsertLedger(device.id, command, 'accepted', this.createReceipt(device, command));
     }
     return { kind: 'accepted', params };
@@ -262,6 +280,10 @@ export class RemoteCommandAdapter {
     hooks?: RemoteCommandHooks,
   ): Promise<unknown> {
     const method = command.method;
+    if (isBotManagement(method)) {
+      return this.requireBots().manage(device, method, params, hooks?.wireFeatures ?? [],
+        input => this.toolCall(device, command, 'session.update', input));
+    }
     switch (method) {
       case 'directory.list':
         return this.deps.directory.list(device, params, hooks?.wireFeatures ?? []);
@@ -299,7 +321,7 @@ export class RemoteCommandAdapter {
       case 'session.page':
         return this.page(device, params as { session_id: string; turns?: number; cursor?: string }, hooks);
       case 'command.status':
-        return this.status(device, params as { command_id: string });
+        return this.status(device, params as { command_id: string }, hooks?.wireFeatures ?? []);
       case 'session.create':
         return this.createSession(device, command, params as Record<string, unknown>);
       case 'session.update':
@@ -372,6 +394,9 @@ export class RemoteCommandAdapter {
       }
       case 'bots.list':
         return this.requireBots().list(device, hooks?.wireFeatures ?? []);
+      case 'bots.channel':
+      case 'bots.thread':
+        return this.requireBots().channel(device,method,params,hooks?.wireFeatures ?? []);
       case 'bots.read':
         return this.requireBots().read(device, params, hooks?.wireFeatures ?? []);
       case 'bots.answer':
@@ -716,7 +741,7 @@ export class RemoteCommandAdapter {
     return { state: 'failed', error: outcome.error ?? 'Translation failed' };
   }
 
-  private status(device: RemoteDeviceRecord, params: { command_id: string }): CommandStatusResult {
+  private status(device: RemoteDeviceRecord, params: { command_id: string }, features: readonly string[]): CommandStatusResult {
     if (this.commandExpired(params.command_id)) {
       return { command_id: params.command_id, state: 'expired' };
     }
@@ -726,7 +751,7 @@ export class RemoteCommandAdapter {
       const session = this.recoverDirectoryCreate(device, row);
       if (session) return { command_id: params.command_id, state: 'succeeded', result: session };
     }
-    const projected = this.reproject(device, row);
+    const projected = this.reproject(device, row, features);
     return {
       command_id: params.command_id,
       state: row.state === 'accepted' ? 'accepted'
@@ -1252,22 +1277,27 @@ export class RemoteCommandAdapter {
       command.method,
       command.attempt_id,
       state,
-      data === undefined ? null : JSON.stringify(data),
+      isBotManagement(command.method)
+        ? JSON.stringify({ input_digest: botInputDigest(command), result: data,
+          bot_id: command.method === 'bots.create' ? (data as { bot_id?: string } | undefined)?.bot_id : (command.params as { bot_id?: string })?.bot_id })
+        : data === undefined ? null : JSON.stringify(data),
       error ? JSON.stringify(error) : null,
       now,
       now,
     );
   }
 
-  private reproject(device: RemoteDeviceRecord, row: LedgerRow): { ok: boolean; data?: unknown; error?: { code: string; message: string } } {
+  private reproject(device: RemoteDeviceRecord, row: LedgerRow, features: readonly string[]): { ok: boolean; data?: unknown; error?: { code: string; message: string } } {
     if (this.directoryCreateReceipt(row)) {
       const session = this.recoverDirectoryCreate(device, row);
       if (session) return { ok: true, data: session };
       return { ok: false, error: row.error_json ? asRemoteError(JSON.parse(row.error_json))
         : { code: 'UNKNOWN_OUTCOME', message: 'create outcome is not yet known; retain the original command identity' } };
     }
-    if (row.tool_result_json) {
-      const data = JSON.parse(row.tool_result_json) as unknown;
+    if (row.tool_result_json && (!isBotManagement(row.method) || row.state === 'succeeded')) {
+      const stored = JSON.parse(row.tool_result_json);
+      const data: unknown = isBotManagement(row.method) ? stored.result : stored;
+      if (isBotManagement(row.method)) this.requireBots().authorizeReceipt(device, row.method, features, stored.bot_id);
       this.authorizeDirectoryResult(device, row.method, data);
       assertNoLeak(data);
       return { ok: true, data };
@@ -1316,6 +1346,7 @@ export class RemoteCommandAdapter {
       'session.stop': 'session.stop', 'queue.update': 'queue.update', 'queue.remove': 'queue.remove',
       'queue.clear': 'queue.clear', 'queue.send_now': 'queue.send_now', 'interaction.respond': 'interaction.respond',
       'translation.request': 'session.send', 'translation.set_auto': 'session.send',
+      ...BOT_MANAGEMENT_GRANTS,
       'bots.answer': 'session.send',
     };
     const grant = grants[method];
@@ -1354,6 +1385,10 @@ interface DirectoryCreateReceipt {
   session_id?: string;
 }
 
+function botInputDigest(command: CommandRequest): string {
+  return createHash('sha256').update(canonicalJson([command.method, command.params])).digest('hex');
+}
+
 function isMutation(method: RemoteMethod): boolean {
   return method === 'execution.create' || method === 'execution.configure' || method === 'session.create'
     || method === 'session.update'
@@ -1371,6 +1406,7 @@ function isMutation(method: RemoteMethod): boolean {
     // Stores or deletes the device's push key: a retry answers from the
     // ledger, which keeps only the { enabled } result, never the key.
     || method === 'push.configure'
+    || (isBotManagement(method) && BOT_MANAGEMENT_GRANTS[method] !== 'session.read')
     || method === 'bots.answer';
 }
 

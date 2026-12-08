@@ -6,11 +6,12 @@
  * its Summary show.
  */
 import type { BotAgentSupport, PaBotActivityView, PaTaskDetail, Schedule } from '@gian/shared';
+import type { BotChannelCapabilities } from '@gian/shared/bot-channel';
 import type { PaAssignment, PaInteraction, PaJobStatus, PaTimer } from '../assistants/pa-client.js';
 import { loadPaResource } from '../api.js';
 import {
   runAnswerBotAsk, runCreateBot, runCreateBotConnector, runDeleteBot, runEnsureBotConversation, runOpenBotWork,
-  runPauseBot, runRevokeBotConnector, runSaveBotMemoryFile, runSaveBotSettings, runSendBotMessage,
+  runPauseBot, runRotateBotConnector, runRevokeBotConnector, runSaveBotMemoryFile, runSaveBotSettings, runSendBotMessage,
   runUpdateBotInstructions, runUpdateBotLook,
 } from '../operations/bots.js';
 
@@ -116,12 +117,31 @@ export interface BotDetail {
   automations: Schedule[];
   /** Pre-0.7 job chats, read-only. */
   history: Array<{ jobId: string; title: string; sessionId: string }>;
+  /** `channelVersion: 1` once the Host projects this bot's conversation as
+   *  a channel with threads (0.7.3). Absent: the flat conversation. */
+  capabilities?: BotChannelCapabilities;
 }
 
 export interface BotConnector {
+  managed?: boolean;
+  send_command?: string;
+  description?: string;
+  creatorBotId?: string | null;
+  createdAt?: number;
+  lastEventAt?: number | null;
   id: string;
   name: string;
   wake: boolean;
+}
+
+export function connectorSummary(binding: BotConnector, botName: string, t: ReturnType<typeof import('../i18n/index.js').useT>): string {
+  return [
+    t('connectors.addedBy').replace('{bot}', botName),
+    binding.description,
+    binding.createdAt == null ? '' : t('connectors.createdAt').replace('{time}', new Date(binding.createdAt).toLocaleString()),
+    t(binding.lastEventAt == null ? 'connectors.awaiting' : 'connectors.receiving'),
+    binding.lastEventAt == null ? '' : t('connectors.lastEvent').replace('{time}', new Date(binding.lastEventAt).toLocaleString()),
+  ].filter(Boolean).join(' · ');
 }
 
 function getJson<T>(path: string, signal?: AbortSignal): Promise<T> {
@@ -184,6 +204,7 @@ export async function loadBot(botId: string, signal?: AbortSignal): Promise<BotD
     events: list<BotEvent>(body.events),
     automations: list<Schedule>(body.automations),
     history: list<BotDetail['history'][number]>(body.history),
+    ...(body.capabilities?.channelVersion === 1 ? { capabilities: { channelVersion: 1 as const } } : {}),
   };
 }
 
@@ -244,6 +265,10 @@ export async function loadBotConnectors(botId: string, signal?: AbortSignal): Pr
 
 export async function createBotConnector(botId: string, name: string, wake: boolean): Promise<{ binding: BotConnector; token: string }> {
   return await runCreateBotConnector({ botId, name, wake });
+}
+
+export function rotateBotConnector(botId: string, bindingId: string, wake: boolean) {
+  return runRotateBotConnector({ botId, bindingId, wake });
 }
 
 export async function revokeBotConnector(botId: string, bindingId: string): Promise<boolean> {

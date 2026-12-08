@@ -127,6 +127,6 @@ describe('content-owned link routing', () => {
     );
 
     await user.click(screen.getByRole('link', { name: 'Gian docs' }));
-    expect(openBrowser).toHaveBeenCalledWith('https://example.com/docs');
+    expect(openBrowser).toHaveBeenCalledWith('https://example.com/docs', false);
   });
 });

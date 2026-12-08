@@ -613,7 +613,7 @@ export class RemoteControllerClient {
       // activity (reasoning, sub-agent detail); Hosts that predate them
       // answer without the features, keep being polled and send bare
       // history items.
-      hello: { executionHintsV1: true, executionDetailV1: true, interactionDetailV1: true, executionActivityV1: true },
+      hello: { sessionDirectoryV1: true, botsV1: true, botManagementV1: true, executionHintsV1: true, executionDetailV1: true, interactionDetailV1: true, executionActivityV1: true },
       identity: { hostId: environment.host_id, publicJwk: publicKey, sign: bytes => this.sign(bytes) },
       handlers: {
         onNotice: notice => {
@@ -800,7 +800,8 @@ function accessKey(environment: RemoteControllerEnvironment): string {
 }
 
 function isRead(method: RemoteMethod): boolean {
-  return ['execution.list', 'execution.sync', 'catalog.read', 'catalog.agent', 'state.refresh', 'session.page',
+  return ['bots.list', 'bots.read', 'bots.work', 'bots.settings', 'bots.memory.list', 'bots.memory.read', 'bots.connectors.list',
+    'execution.list', 'execution.sync', 'catalog.read', 'catalog.agent', 'state.refresh', 'session.page',
     'proxy.logo', 'file.preview', 'file.resolve', 'file.tree', 'file.list', 'git.read', 'command.status'].includes(method);
 }
 function timestampOf(commandId: string): number { return Number.parseInt(commandId.replaceAll('-', '').slice(0, 12), 16); }

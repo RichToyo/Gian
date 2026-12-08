@@ -15,6 +15,7 @@
 import type { TranscriptHistoryErrorState, TranscriptItem } from '@gian/chat-ui';
 import type {
   BotsReadResult,
+  BotManagementMethod,
   EffectiveCapabilities,
   RemoteBot,
   RemoteDirectoryEntry,
@@ -22,13 +23,18 @@ import type {
   RemoteSession,
   RemoteTask,
 } from '@gian/remote-protocol';
-import type { catalogReadResultSchema } from '@gian/remote-protocol';
+import type { botManagementParams, botManagementResults, catalogReadResultSchema } from '@gian/remote-protocol';
 import type { z } from 'zod';
 import type { Locale } from '../i18n/messages.js';
+import type { ChannelQuery, RemoteChannelPage, RemoteThreadPage } from './channel.js';
 
 /** `catalog.read` result — inferred from the protocol schema (the package
  *  exports no alias for it). */
 export type RemoteCatalog = z.infer<typeof catalogReadResultSchema>;
+
+/** Params and results of the bot management commands (docs/remote-bots.md). */
+export type BotCommandParams<M extends BotManagementMethod> = z.input<(typeof botManagementParams)[M]>;
+export type BotCommandResult<M extends BotManagementMethod> = z.infer<(typeof botManagementResults)[M]>;
 
 export type ThemeName = 'light' | 'warm' | 'dark' | 'system';
 export type AccentName = 'rose' | 'azure' | 'moss' | 'plum';
@@ -408,6 +414,13 @@ export interface BotsUiState {
   sending: Record<string, BotLocalSend[]>;
   /** bots.answer in flight or failed, per question id. */
   answering: Record<string, { phase: 'pending' | 'failed'; error?: string }>;
+  /** wire.bot_management_v1 negotiated: this device may manage the bots
+   *  (owner 0.7.3: pairing alone grants it). Optional for old fixtures. */
+  management?: boolean;
+  /** wire.bot_channel_v1 negotiated and a channel adapter is present. */
+  channel?: boolean;
+  /** bots.list revision; management screens re-read when it changes. */
+  revision?: string;
 }
 
 export function emptyBotsState(hostId: string | null = null): BotsUiState {
@@ -422,10 +435,17 @@ export type MainView =
   | { kind: 'chat'; sessionId: string }
   | { kind: 'new-chat'; presetTaskId: string }
   | { kind: 'settings' }
+  /** Bot management (wire.bot_management_v1): the list of bots. */
+  | { kind: 'bots' }
+  /** One bot's page; `from` says where Back goes. */
+  | { kind: 'bot'; botId: string; tab: BotTab; from?: 'chat' | 'bots' }
+  | { kind: 'bot-new' }
   | { kind: 'empty' };
 
+export type BotTab = 'activity' | 'settings' | 'memory' | 'connectors';
+
 /** Narrow-layout (<768px) full-screen pages; chat is the home page. */
-export type MobilePage = 'chat' | 'rail' | 'settings' | 'file' | 'new-chat';
+export type MobilePage = 'chat' | 'rail' | 'settings' | 'file' | 'new-chat' | 'bots' | 'bot' | 'bot-new';
 
 // ---------------------------------------------------------------------------
 // Pairing / auth (B1) — standalone pages outside the app shell.
@@ -567,6 +587,23 @@ export interface RemoteUiActions {
   answerBotAsk?(botId: string, askId: string, answer: string): void;
   /** Send a message that was not delivered again. */
   retryBotSend?(botId: string, text: string, key: string): void;
+
+  // Bot management (wire.bot_management_v1; absent or refused on older Hosts)
+  openBots?(): void;
+  openBot?(botId: string, tab?: BotTab, from?: 'chat' | 'bots'): void;
+  openNewBot?(): void;
+  /** bots.read for a bot page (its asks, tasks and Workers). */
+  readBotDetail?(botId: string): void;
+  // Bot channel (wire.bot_channel_v1 with a channel adapter; absent otherwise)
+  /** Read a page of the bot's channel (`bots.channel`). */
+  botChannel?(botId: string, query?: ChannelQuery): Promise<RemoteChannelPage>;
+  /** Read a page of one thread (`bots.thread`). */
+  botThread?(botId: string, rootId: string, query?: ChannelQuery): Promise<RemoteThreadPage>;
+  /** One management command. Reads may be retried freely; a mutation that
+   *  must recover its receipt is retried with its original `commandId` and
+   *  the same params (connector registration and revocation). */
+  botCommand?<M extends BotManagementMethod>(method: M, params: BotCommandParams<M>,
+    options?: { commandId?: string }): Promise<BotCommandResult<M>>;
 
   // New chat
   refreshCatalog(): void;

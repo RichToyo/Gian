@@ -1,0 +1,401 @@
+/* The bot channel (0.7.3, bots/channel). Left-aligned IM rows for everyone,
+   one card per job, threads in the shared right pane. Every rule is scoped
+   under .bc-* and uses the app's tokens (tokens.css) only. */
+
+.bc-col {
+  max-width: var(--chat-col);
+  margin: 0 auto;
+  padding-bottom: 6px;
+  -webkit-user-select: text;
+  user-select: text;
+}
+.bc-state { display: flex; justify-content: center; padding-top: 40px; color: var(--text-3); font-size: var(--fz-12); }
+.bc-loading { display: inline-flex; align-items: center; gap: 6px; color: var(--text-3); font-size: var(--fz-12); padding: 12px 14px; }
+.bc-loading svg { width: 14px; height: 14px; animation: bc-spin 1s linear infinite; }
+@keyframes bc-spin { to { transform: rotate(360deg); } }
+.bc-error { display: flex; align-items: center; gap: 10px; padding: 12px 14px; color: var(--text-2); font-size: var(--fz-12); }
+.bc-older { display: flex; justify-content: center; margin: 0 0 8px; }
+.bc-empty { padding: 24px 0; color: var(--text-3); font-size: var(--fz-12); text-align: center; }
+
+/* Day separator and the New divider */
+.bc-day { display: flex; align-items: center; gap: 10px; margin: 14px 0 8px; color: var(--text-2); font-size: 11.5px; font-weight: 600; }
+.bc-day::before, .bc-day::after { content: ""; height: 1px; flex: 1; background: var(--hairline); }
+.bc-day span { padding: 2px 10px; border-radius: var(--r-pill); box-shadow: inset 0 0 0 1px var(--hairline); background: var(--surface); }
+.bc-newdiv { display: flex; align-items: center; gap: 8px; margin: 10px 0 4px; color: var(--danger); font-size: var(--fz-10); font-weight: 650; }
+.bc-newdiv::before { content: ""; height: 1px; flex: 1; background: var(--danger); opacity: .5; }
+
+/* A row: avatar gutter, then name/time, body, reactions, thread link. */
+.bc-msg {
+  display: grid;
+  grid-template-columns: 36px minmax(0, 1fr);
+  column-gap: 10px;
+  padding: 6px 10px 4px;
+  margin: 0 -10px;
+  border-radius: var(--r-2);
+  position: relative;
+  text-align: left;
+}
+.bc-msg.cont { padding-top: 1px; }
+.bc-msg:hover, .bc-msg:has(:focus-visible), .bc-msg.menu-open { background: var(--hairline-2); }
+.bc-msg.flash { animation: bc-flash 1.6s ease-out; }
+@keyframes bc-flash { 0%, 30% { background: var(--accent-soft); } 100% { background: transparent; } }
+.bc-gut { padding-top: 2px; display: flex; justify-content: center; align-items: flex-start; min-width: 0; }
+.bc-msg.cont .bc-gut { padding-top: 0; }
+.bc-ctm { font-size: 10.5px; color: var(--text-3); line-height: 22px; visibility: hidden; font-variant-numeric: tabular-nums; }
+.bc-msg.cont:hover .bc-ctm, .bc-msg.cont:has(:focus-visible) .bc-ctm { visibility: visible; }
+.bc-main { min-width: 0; }
+.bc-hd { display: flex; align-items: baseline; gap: 7px; line-height: 1.3; margin-bottom: 2px; min-width: 0; }
+.bc-hd b { font-weight: 650; font-size: 13.5px; color: var(--text); }
+.bc-tag { font-size: 10px; font-weight: 650; letter-spacing: .03em; padding: 0 4px; border-radius: 3px; background: var(--surface-3); color: var(--text-2); align-self: center; }
+.bc-hd time { font-size: var(--fz-10); color: var(--text-3); font-variant-numeric: tabular-nums; }
+.bc-bd { font-size: var(--fz-13); line-height: 1.55; color: var(--text); min-width: 0; overflow-wrap: anywhere; }
+.bc-bd p { margin: 0 0 4px; }
+.bc-bd p:last-child { margin-bottom: 0; }
+/* A bot message's tool and reasoning history: the flat view's "Worked
+   for…" fold with its own styling, collapsed under the message. */
+.bc-work { margin-top: 2px; min-width: 0; }
+.bc-work > .turn-work-block { margin: 0; }
+/* Conversation Find places its image/math marker inside this scroller. */
+.bc-th-scroll[data-find-scroller] { position: relative; }
+.bc-bd ul, .bc-bd ol { margin: 2px 0 4px; padding-left: 20px; }
+.bc-bd code { font-size: 12.5px; background: var(--surface-2); box-shadow: inset 0 0 0 1px var(--hairline-2); padding: 0 4px; border-radius: var(--r-1); }
+.bc-bd a { color: var(--accent-text); text-decoration: none; }
+.bc-msg.pending .bc-bd { color: var(--text-2); }
+.bc-sending { font-size: var(--fz-10); color: var(--text-3); margin-top: 2px; }
+.bc-uav {
+  display: inline-flex; align-items: center; justify-content: center; flex: none;
+  border-radius: 9px; background: var(--surface-3); color: var(--text-2);
+  font: 650 var(--fz-12) var(--font-sans);
+}
+.bc-uav[data-size="sm"] { border-radius: 7px; font-size: var(--fz-10); }
+.bc-uav[data-size="xs"] { border-radius: var(--r-1); font-size: 8px; }
+
+/* Read-styled posts: a finished/closed job's excerpt and a thread result.
+   They never count as unread. */
+.bc-msg.fin .bc-hd b { font-weight: 550; color: var(--text-2); }
+.bc-msg.fin .bc-bd { color: var(--text-2); }
+.bc-via { display: flex; align-items: center; gap: 5px; font-size: 11.5px; color: var(--text-3); margin-bottom: 2px; min-width: 0; flex-wrap: wrap; }
+.bc-via svg { width: 13px; height: 13px; flex: none; }
+.bc-via.fin[data-outcome="done"] svg { color: var(--ok); }
+.bc-via.fin[data-outcome="failed"] svg { color: var(--danger); }
+.bc-via button { border: 0; padding: 0; background: none; font: inherit; color: var(--accent-text); cursor: pointer; }
+.bc-via button:hover { text-decoration: underline; text-underline-offset: 2px; }
+.bc-via-sub.quiet { opacity: .8; }
+
+/* Attachments */
+.bc-atts { display: flex; flex-direction: column; gap: 6px; margin-top: 6px; }
+.bc-img { margin: 0; max-width: 420px; border-radius: var(--r-3); overflow: hidden; box-shadow: var(--shadow-1); background: var(--surface-2); }
+.bc-img-open { display: block; width: 100%; padding: 0; border: 0; background: none; cursor: zoom-in; }
+.bc-img img { display: block; width: 100%; height: auto; }
+.bc-img figcaption { display: flex; align-items: center; gap: 6px; padding: 6px 10px; font-size: var(--fz-11); color: var(--text-2); border-top: 1px solid var(--hairline-2); background: var(--surface); }
+.bc-img figcaption svg { width: 14px; height: 14px; flex: none; color: var(--text-3); }
+.bc-img figcaption span { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bc-file { display: inline-flex; align-items: center; gap: 6px; font-size: var(--fz-11); color: var(--text-2); }
+.bc-file svg { width: 14px; height: 14px; }
+.bc-file a { color: var(--accent-text); }
+
+/* Reactions: soft signals; the bot's status reaction carries its avatar. */
+.bc-rx { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 5px; align-items: center; position: relative; }
+.bc-rc {
+  height: 24px; display: inline-flex; align-items: center; gap: 4px; padding: 0 7px 0 6px;
+  border: 0; border-radius: var(--r-pill); background: var(--surface-2); box-shadow: inset 0 0 0 1px var(--hairline);
+  font: inherit; font-size: var(--fz-11); color: var(--text-2); font-variant-numeric: tabular-nums; cursor: pointer;
+}
+.bc-rc:hover:not(:disabled) { box-shadow: inset 0 0 0 1px var(--border); background: var(--surface-3); }
+.bc-rc .e { font-size: var(--fz-13); line-height: 1; }
+.bc-rc.mine { background: var(--accent-soft); box-shadow: inset 0 0 0 1px var(--accent-ring); color: var(--accent-text); font-weight: 600; }
+.bc-receipt { padding-right: 5px; cursor: default; }
+.bc-rc { position: relative; }
+.bc-tip {
+  display: none; position: absolute; left: 0; bottom: calc(100% + 6px); z-index: 70; width: 260px; padding: 8px 10px;
+  border-radius: var(--r-2); background: var(--text); color: var(--surface); box-shadow: var(--shadow-2);
+  font: 400 var(--fz-11) / 1.4 var(--font-sans); text-align: left; white-space: normal; pointer-events: none;
+}
+.bc-tip b { display: block; margin-bottom: 2px; font-weight: 650; }
+.bc-tip span { opacity: .8; }
+.bc-rc:hover .bc-tip, .bc-rc:focus-visible .bc-tip { display: block; }
+.bc-rx-add {
+  width: 28px; height: 24px; border: 0; border-radius: var(--r-pill); display: none; align-items: center; justify-content: center;
+  background: none; color: var(--text-3); box-shadow: inset 0 0 0 1px var(--hairline); cursor: pointer;
+}
+.bc-rx-add svg { width: 15px; height: 15px; }
+.bc-msg:hover .bc-rx-add, .bc-msg:has(:focus-visible) .bc-rx-add, .bc-rx-add[aria-expanded="true"] { display: inline-flex; }
+.bc-rx-add:hover { color: var(--text); background: var(--surface-2); }
+.bc-fail { display: flex; align-items: center; gap: 6px; margin-top: 3px; font-size: var(--fz-11); color: var(--danger); flex-wrap: wrap; }
+.bc-fail svg { width: 14px; height: 14px; }
+.bc-fail button { border: 0; padding: 0; background: none; font: inherit; color: var(--accent-text); font-weight: 550; cursor: pointer; }
+
+/* The emoji picker */
+.bc-picker { position: absolute; z-index: 60; margin-top: 4px; background: var(--surface); border-radius: var(--r-3); box-shadow: var(--shadow-2); padding: 6px; }
+.bc-picker-grid { display: grid; grid-template-columns: repeat(6, 32px); gap: 2px; }
+.bc-picker-grid button { width: 32px; height: 32px; border: 0; border-radius: 6px; background: none; font-size: 18px; display: inline-flex; align-items: center; justify-content: center; cursor: pointer; }
+.bc-picker-grid button:hover, .bc-picker-grid button:focus-visible { background: var(--surface-2); outline: none; }
+.bc-picker-note { max-width: 204px; margin: 4px 0 0; padding: 6px 4px 2px; border-top: 1px solid var(--hairline-2); font-size: var(--fz-10); color: var(--text-3); line-height: 1.4; }
+
+/* "N replies" / "Reply in thread": always visible under a root. */
+.bc-tl { display: flex; align-items: center; gap: 8px; margin-top: 5px; font-size: var(--fz-11); color: var(--text-3); min-width: 0; }
+.bc-threadlink {
+  display: inline-flex; align-items: center; gap: 5px; border: 0; background: none; font: inherit;
+  color: var(--accent-text); font-weight: 650; cursor: pointer; white-space: nowrap;
+  padding: 2px 6px; margin-left: -6px; border-radius: var(--r-1);
+}
+.bc-threadlink svg { width: 15px; height: 15px; }
+.bc-threadlink:hover { background: var(--accent-soft); text-decoration: underline; text-underline-offset: 2px; }
+.bc-threadlink:focus-visible, .bc-qchip:focus-visible, .bc-tb button:focus-visible, .bc-rc:focus-visible, .bc-rx-add:focus-visible { outline: 2px solid var(--accent-ring); outline-offset: 1px; }
+[data-empty] > .bc-threadlink { color: var(--text-2); font-weight: 550; }
+[data-empty] > .bc-threadlink:hover { color: var(--accent-text); }
+.bc-nw { display: inline-flex; align-items: center; gap: 4px; color: var(--accent-text); font-weight: 600; white-space: nowrap; }
+.bc-nw::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--accent); }
+.bc-qchip {
+  display: inline-flex; align-items: center; gap: 4px; border: 0; font: inherit; cursor: pointer;
+  color: var(--warn-text); font-weight: 600; white-space: nowrap; padding: 1px 6px; border-radius: var(--r-pill); background: var(--warn-soft);
+}
+.bc-qchip svg { width: 13px; height: 13px; }
+.bc-tl-sub { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bc-tl-go { display: none; align-items: center; gap: 2px; color: var(--text-2); white-space: nowrap; }
+.bc-tl-go svg { width: 13px; height: 13px; }
+.bc-msg:hover .bc-tl-go { display: inline-flex; }
+
+/* The hover/focus toolbar, with a labelled Reply in thread */
+.bc-tb {
+  position: absolute; top: -14px; right: 10px; display: none; align-items: center; gap: 1px; padding: 2px;
+  border-radius: var(--r-2); background: var(--surface); box-shadow: var(--shadow-2); z-index: 20;
+}
+/* Keyboard: the toolbar follows focus on the row's link, reactions or the
+   toolbar itself, so Tab reaches it; a focused answer button does not. */
+.bc-msg:hover > .bc-tb, .bc-msg.menu-open > .bc-tb,
+.bc-msg:has(> .bc-main > .bc-tl :focus-visible) > .bc-tb,
+.bc-msg:has(> .bc-main > .bc-rx :focus-visible) > .bc-tb,
+.bc-msg > .bc-tb:focus-within { display: flex; }
+.bc-tb button {
+  min-width: 28px; height: 26px; border: 0; border-radius: 5px; background: none; display: inline-flex; align-items: center; justify-content: center;
+  color: var(--text-2); font-size: 15px; cursor: pointer; padding: 0;
+}
+.bc-tb button svg { width: 16px; height: 16px; }
+.bc-tb button:hover { background: var(--surface-2); color: var(--text); }
+.bc-tb .q { font-size: var(--fz-13); }
+.bc-tb .tsep { width: 1px; height: 16px; background: var(--hairline); margin: 0 2px; }
+.bc-tb button.lbl { padding: 0 8px 0 7px; gap: 5px; font: 550 var(--fz-11) var(--font-sans); color: var(--text); }
+
+/* Worker lines, decisions and progress in a job thread */
+.bc-sys {
+  display: grid; grid-template-columns: 28px minmax(0, 1fr); column-gap: 8px; width: calc(100% + 20px);
+  padding: 3px 10px; margin: 0 -10px; border: 0; border-radius: var(--r-2); background: none; font: inherit; text-align: left;
+  color: var(--text-3); font-size: 12.5px; line-height: 1.45;
+}
+.bc-worker-link { border: 0; padding: 0; color: var(--text-2); background: none; font: inherit; font-weight: 600; cursor: pointer; }
+.bc-worker-link:hover { text-decoration: underline; }
+.bc-sys .bc-gut { padding-top: 2px; }
+.bc-sys .bc-gut svg { width: 15px; height: 15px; }
+.bc-sys[data-tone="allowed"] .bc-gut svg { color: var(--accent); }
+.bc-sys[data-tone="denied"] .bc-gut svg, .bc-sys[data-tone="failed"] .x { color: var(--danger); }
+.bc-sys[data-tone="done"] .x { color: var(--text-2); }
+.bc-ln { display: flex; align-items: baseline; gap: 6px; min-width: 0; flex-wrap: wrap; }
+.bc-ln b { color: var(--text-2); font-weight: 600; white-space: nowrap; }
+.bc-ln .x { min-width: 0; flex: 1 1 140px; overflow-wrap: anywhere; }
+.bc-ln time { margin-left: auto; padding-left: 8px; font-size: var(--fz-10); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.bc-sys.flash { animation: bc-flash 1.6s ease-out; }
+
+/* The job card: one per job, updated in place; the whole card opens it. */
+.bc-job {
+  margin-top: 6px; max-width: 560px; border-radius: var(--r-3); background: var(--surface); box-shadow: var(--shadow-1);
+  padding: 10px 12px 0; cursor: pointer; position: relative; transition: box-shadow var(--dur-fast);
+}
+.bc-job:hover { box-shadow: 0 0 0 1px var(--border), var(--shadow-1); }
+.bc-job.sel { box-shadow: 0 0 0 1.5px var(--accent-ring); }
+.bc-job:focus-within { box-shadow: 0 0 0 1.5px var(--accent-ring); }
+.bc-msg.flash .bc-job { animation: bc-jobupd 1.4s ease-out; }
+@keyframes bc-jobupd { 0%, 25% { box-shadow: 0 0 0 2px var(--accent-ring), 0 0 0 6px var(--accent-soft); } }
+.bc-j1 { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.bc-ji { width: 22px; height: 22px; border-radius: 6px; display: inline-flex; align-items: center; justify-content: center; background: var(--surface-2); color: var(--text-2); flex: none; }
+.bc-ji svg { width: 14px; height: 14px; }
+.bc-job.done .bc-ji { color: var(--ok); }
+.bc-job.fail .bc-ji, .bc-job[data-state="cancelled"] .bc-ji { color: var(--text-3); }
+.bc-j1 b { font-size: 13.5px; font-weight: 650; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bc-j1 .bc-chip { margin-left: auto; }
+.bc-chip { display: inline-flex; align-items: center; gap: 5px; height: 20px; padding: 0 8px; border-radius: var(--r-pill); font-size: var(--fz-10); font-weight: 600; white-space: nowrap; flex: none; background: var(--surface-2); color: var(--text-2); }
+.bc-chip::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+.bc-chip.work { background: var(--accent-soft); color: var(--accent-text); }
+.bc-chip.work::before { animation: bc-pulse 1.4s ease-in-out infinite; }
+.bc-chip.done { background: var(--ok-soft); color: var(--ok); }
+.bc-chip.need { background: var(--warn-soft); color: var(--warn-text); }
+.bc-chip.fail { background: var(--danger-soft); color: var(--danger); }
+@keyframes bc-pulse { 50% { opacity: .35; } }
+.bc-steps { display: flex; align-items: center; gap: 8px; margin: 8px 0 0 30px; font-size: var(--fz-11); color: var(--text-2); min-width: 0; }
+.bc-bar { display: flex; gap: 3px; flex: none; }
+.bc-bar i { width: 18px; height: 4px; border-radius: 2px; background: var(--surface-3); }
+.bc-bar i.d { background: var(--ok); }
+.bc-bar i.c { background: var(--accent); animation: bc-pulse 1.4s ease-in-out infinite; }
+.bc-steps span:last-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bc-wk { display: flex; flex-wrap: wrap; gap: 5px; margin: 8px 0 0 30px; }
+.bc-wchip { display: inline-flex; align-items: center; gap: 6px; height: 24px; padding: 0 8px 0 5px; border-radius: var(--r-2); background: var(--surface-2); font-size: var(--fz-11); color: var(--text-2); max-width: 100%; }
+.bc-wchip > span:not(.st):not(.agent-logo) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bc-wchip .st { display: inline-flex; align-items: center; gap: 4px; font-size: var(--fz-10); white-space: nowrap; }
+.bc-wchip .st::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+.bc-wchip[data-state="done"] .st { color: var(--ok); }
+.bc-wchip[data-state="working"] .st { color: var(--accent-text); }
+.bc-wchip[data-state="failed"] .st, .bc-wchip[data-state="denied"] .st { color: var(--danger); }
+.bc-wchip[data-state="waiting"] .st { color: var(--warn-text); }
+.bc-wchip[data-state="stopped"] .st { color: var(--text-3); }
+.bc-last { display: flex; gap: 6px; margin: 8px 0 0 30px; font-size: 12.5px; color: var(--text); line-height: 1.45; }
+.bc-last svg { width: 14px; height: 14px; flex: none; color: var(--text-3); margin-top: 2px; }
+.bc-last > span { min-width: 0; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.bc-last time { color: var(--text-3); font-size: var(--fz-10); margin-left: 4px; white-space: nowrap; }
+.bc-jf {
+  display: flex; align-items: center; gap: 8px; margin: 9px -12px 0; padding: 7px 12px 8px 42px;
+  border-top: 1px solid var(--hairline-2); font-size: var(--fz-11); color: var(--text-3); min-width: 0;
+}
+.bc-jf .avs { display: flex; flex: none; }
+.bc-jf .avs .av { display: inline-flex; border-radius: var(--r-1); box-shadow: 0 0 0 2px var(--surface); margin-right: -3px; overflow: hidden; }
+.bc-jf .rep { color: var(--accent-text); font-weight: 650; margin-left: 4px; white-space: nowrap; }
+.bc-jf .sub { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bc-jf .q {
+  display: inline-flex; align-items: center; gap: 4px; border: 0; font: inherit; cursor: pointer; white-space: nowrap;
+  color: var(--warn-text); font-weight: 600; padding: 1px 6px; margin: 0 -2px; border-radius: var(--r-pill); background: var(--warn-soft);
+}
+.bc-jf .q svg { width: 13px; height: 13px; }
+.bc-jf .q:hover { text-decoration: underline; }
+.bc-open {
+  margin-left: auto; display: inline-flex; align-items: center; gap: 4px; border: 0; background: none; font: inherit; cursor: pointer;
+  color: var(--accent-text); font-weight: 600; white-space: nowrap; padding: 2px 6px; margin-right: -6px; border-radius: var(--r-1);
+}
+.bc-open svg { width: 15px; height: 15px; }
+.bc-open svg:last-child { width: 13px; height: 13px; }
+.bc-job:hover .bc-open { background: var(--accent-soft); }
+.bc-open:focus-visible, .bc-jf .q:focus-visible { outline: 2px solid var(--accent-ring); outline-offset: 1px; }
+.bc-job.root { max-width: none; margin-top: 0; cursor: default; padding-bottom: 11px; }
+.bc-job.root:hover { box-shadow: var(--shadow-1); }
+.bc-job.root .bc-j1 b, .bc-job.root .bc-wchip > span, .bc-job.root .bc-steps span:last-child { white-space: normal; }
+.bc-job.root .bc-wchip { height: auto; min-height: 24px; padding-top: 2px; padding-bottom: 2px; }
+
+/* A question for the owner, shown once where it was asked */
+.bc-ask {
+  margin-top: 6px; max-width: 560px; border-radius: var(--r-3); background: var(--surface); box-shadow: var(--shadow-1);
+  border-left: 3px solid var(--warn); padding: 9px 12px 11px 13px;
+}
+.bc-ask small { display: flex; align-items: center; gap: 6px; font: 650 10.5px var(--font-sans); letter-spacing: .06em; text-transform: uppercase; color: var(--warn-text); }
+.bc-ask small svg { width: 13px; height: 13px; }
+.bc-ask .q { font-size: var(--fz-13); font-weight: 550; margin: 4px 0 8px; }
+.bc-ask .opts { display: flex; flex-wrap: wrap; gap: 6px; }
+.bc-ask .opts button {
+  height: 28px; padding: 0 11px; border: 0; border-radius: var(--r-2); background: var(--surface-2); box-shadow: inset 0 0 0 1px var(--border);
+  font: 550 12.5px var(--font-sans); color: var(--text); cursor: pointer;
+}
+.bc-ask .opts button:hover:not(:disabled) { background: var(--accent-soft); color: var(--accent-text); box-shadow: inset 0 0 0 1px var(--accent-ring); }
+.bc-ask .opts button.first { background: var(--accent); color: var(--on-accent); box-shadow: none; }
+.bc-ask .opts button.first:hover:not(:disabled) { background: var(--accent); color: var(--on-accent); filter: brightness(1.06); }
+.bc-ask .opts button:focus-visible { outline: 2px solid var(--accent-ring); outline-offset: 2px; }
+.bc-ask .alt { margin-top: 7px; font-size: 11.5px; color: var(--text-3); }
+.bc-ask .link { border: 0; padding: 0; background: none; font: inherit; color: var(--accent-text); cursor: pointer; }
+.bc-ask-own { display: flex; gap: 6px; margin-top: 8px; }
+.bc-ask-own .input { flex: 1; min-width: 0; }
+.bc-ask-own button { height: 28px; padding: 0 11px; border: 0; border-radius: var(--r-2); background: var(--accent); color: var(--on-accent); font: 550 12.5px var(--font-sans); cursor: pointer; }
+.bc-ask-own button:disabled { opacity: .5; cursor: default; }
+.bc-ask.answered { border-left-color: var(--ok); padding-bottom: 9px; }
+.bc-ask.answered small { color: var(--ok); }
+.bc-ask.answered .q { margin-bottom: 4px; color: var(--text-2); font-weight: 500; }
+.bc-ask .ans { display: flex; align-items: center; gap: 6px; font-size: 12.5px; color: var(--text); }
+.bc-ask .ans svg { width: 14px; height: 14px; color: var(--ok); }
+.bc-msg.flash .bc-ask { animation: bc-askflash 1.8s ease-out; }
+@keyframes bc-askflash { 0%, 30% { box-shadow: 0 0 0 2px var(--warn), 0 0 0 7px var(--warn-soft); } }
+
+/* The thread pane (shares the status panel's slot, width and modes) */
+.bc-th-head { height: 42px; border-bottom: 1px solid var(--hairline-2); }
+.bc-th-head h2 { flex: none; }
+.bc-th-head .sub { flex: 1; min-width: 0; margin-left: 8px; font-size: 12.5px; color: var(--text-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bc-thread .bc-th-scroll { flex: 1 1 auto; }
+.status-panel.bc-thread[data-mode="overlay"] { bottom: 8px; max-height: none; }
+.status-panel.bc-thread[data-mode="overlay"] .bc-th-scroll { flex: 1 1 auto; }
+.bc-th-root { padding: 12px 14px 4px; }
+.bc-th-root > .bc-msg { margin: 0 -10px; }
+.bc-th-count { display: flex; align-items: center; gap: 10px; margin: 8px 14px 4px; font-size: 11.5px; color: var(--text-3); }
+.bc-th-count::after { content: ""; height: 1px; flex: 1; background: var(--hairline); }
+.bc-th-list { padding: 0 14px 8px; }
+.bc-th-list .bc-msg, .bc-th-root .bc-msg { grid-template-columns: 28px minmax(0, 1fr); column-gap: 8px; }
+.bc-th-list .bc-bd, .bc-th-root .bc-bd { font-size: 13.5px; }
+.bc-th-list .bc-tb, .bc-th-root .bc-tb { right: 4px; }
+.bc-thread .bc-ask, .bc-thread .bc-img { max-width: 100%; }
+
+/* The thread composer */
+.bc-comp {
+  flex: none; margin: 0 12px 12px; background: var(--surface-2); border-radius: var(--r-3); padding: 9px 10px 7px 12px;
+  box-shadow: inset 0 0 0 1px var(--hairline-2);
+}
+.bc-comp:focus-within { box-shadow: inset 0 0 0 1px var(--border); }
+.bc-comp-in {
+  display: block; width: 100%; border: 0; outline: 0; background: none; font: inherit; font-size: var(--fz-13);
+  min-height: 24px; max-height: 160px; padding: 0; resize: none; color: var(--text);
+}
+.bc-comp-in::placeholder { color: var(--text-3); }
+.bc-comp-bar { display: flex; align-items: center; gap: 4px; margin-top: 4px; min-width: 0; flex-wrap: wrap; }
+.bc-comp-bar .grow { flex: 1; }
+.bc-also { display: inline-flex; align-items: center; gap: 6px; font-size: var(--fz-11); color: var(--text-2); cursor: pointer; min-width: 0; }
+.bc-also input { accent-color: var(--accent); margin: 0; }
+.bc-comp-btn {
+  width: 28px; height: 28px; border: 0; border-radius: var(--r-2); background: none; color: var(--text-2);
+  display: inline-flex; align-items: center; justify-content: center; cursor: pointer;
+}
+.bc-comp-btn:hover { background: var(--surface-3); color: var(--text); }
+.bc-comp-btn svg, .bc-send svg { width: 16px; height: 16px; }
+.bc-send {
+  width: 28px; height: 28px; border: 0; border-radius: var(--r-2); background: var(--accent); color: var(--on-accent);
+  display: inline-flex; align-items: center; justify-content: center; flex: none; cursor: pointer;
+}
+.bc-send:disabled { opacity: .45; cursor: default; }
+.bc-comp-btn:focus-visible, .bc-send:focus-visible { outline: 2px solid var(--accent-ring); outline-offset: 1px; }
+.bc-comp-atts { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 8px; }
+.bc-comp-att {
+  width: 52px; height: 52px; border-radius: var(--r-2); background: var(--surface) center / cover no-repeat; box-shadow: var(--shadow-1);
+  position: relative; display: inline-flex; align-items: center; justify-content: center; font-size: 9px; color: var(--text-3); overflow: visible;
+}
+.bc-comp-att > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 46px; }
+.bc-comp-att button {
+  position: absolute; top: -6px; right: -6px; width: 18px; height: 18px; border: 0; border-radius: 50%; background: var(--text); color: var(--surface);
+  display: inline-flex; align-items: center; justify-content: center; cursor: pointer; padding: 0;
+}
+.bc-comp-att button svg { width: 11px; height: 11px; }
+.bc-comp-note { margin-top: 4px; font-size: var(--fz-10); color: var(--text-3); }
+
+/* Status of a channel bot: link rows, and Background */
+.bot-activity .av-link .lead.dot[data-state="done"] { background: var(--ok); }
+.bot-activity .av-link .lead.dot[data-state="needs_you"] { background: var(--warn); }
+.bot-activity .av-link .lead.dot[data-state="failed"] { background: var(--danger); }
+.bot-activity .av-link .lead.dot[data-state="cancelled"] { background: var(--text-3); }
+.bot-activity .av-link { cursor: pointer; }
+.bot-activity .av-link .lead.need { color: var(--warn); width: 16px; height: 16px; }
+.bot-activity .av-link .r.go { color: var(--text-3); display: inline-flex; align-items: center; gap: 2px; }
+.bot-activity .av-link:hover .r.go, .bot-activity .av-link:focus-visible .r.go { color: var(--accent-text); }
+.bc-bg { padding-bottom: 4px; }
+.bc-bg-hint { margin: 0 6px 4px; font-size: 11.5px; color: var(--text-3); }
+.status-panel .bc-bg .bc-bg-hint { margin-left: 14px; margin-right: 14px; }
+.bc-bgrow { border-radius: var(--r-2); margin: 0 6px; }
+.bc-bgrow .bgl, .bc-sys { position: relative; }
+/* Keep the row clickable while its text links remain independent controls. */
+.bc-bgrow button.chev::after, .bc-worker-link::after { content: ""; position: absolute; inset: 0; }
+.bc-bgrow .bgl a, .bc-sys a { position: relative; z-index: 1; }
+.bc-bgrow .bgl {
+  display: grid; grid-template-columns: 18px minmax(0, 1fr) auto 12px; column-gap: 8px; align-items: start; width: 100%;
+  padding: 6px; border: 0; border-radius: var(--r-2); background: none; font: inherit; text-align: left; color: inherit;
+}
+.bc-bgrow.has .bgl { cursor: pointer; }
+.bc-bgrow.has .bgl:hover { background: var(--surface-2); }
+.bc-bgrow .bgl:has(.chev:focus-visible) { outline: 2px solid var(--accent-ring); outline-offset: -1px; }
+.bc-bgrow .ic { color: var(--text-3); display: flex; justify-content: center; padding-top: 2px; }
+.bc-bgrow .ic svg { width: 15px; height: 15px; }
+.bc-bgrow .bt { min-width: 0; }
+.bc-bgrow .bt b { display: block; font-weight: 550; font-size: 12.5px; color: var(--text-2); }
+.bc-bgrow .bt small { display: block; font-size: 11.5px; color: var(--text-3); line-height: 1.4; }
+.bc-bgrow time { font-size: var(--fz-10); color: var(--text-3); font-variant-numeric: tabular-nums; padding-top: 2px; }
+.bc-bgrow .chev { background: none; border: 0; padding: 0; cursor: pointer; color: var(--text-3); padding-top: 3px; display: flex; }
+.bc-bgrow .chev svg { width: 12px; height: 12px; transition: transform var(--dur-fast); }
+.bc-bgrow.open .chev svg { transform: rotate(90deg); }
+.bc-bgrow .det {
+  margin: 0 6px 6px 32px; padding: 7px 10px; border-radius: var(--r-2); background: var(--surface-2); color: var(--text-2);
+  font-size: var(--fz-11); box-shadow: inset 0 0 0 1px var(--hairline-2);
+}
+.bc-bgrow .det pre { margin: 0; font: 11.5px/1.45 var(--font-mono); white-space: pre-wrap; color: var(--text-2); }
+.bc-bgrow .det .meta { margin-top: 6px; color: var(--text-3); font-size: 11.5px; }
+
+@media (prefers-reduced-motion: reduce) {
+  .bc-msg.flash, .bc-msg.flash .bc-job, .bc-msg.flash .bc-ask, .bc-chip.work::before, .bc-bar i.c { animation: none; }
+}

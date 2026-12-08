@@ -179,6 +179,22 @@ describe('WS-003: Host dispatch failure through the real Web client chain', () =
     } finally { view.unmount(); ops.dispose(); ws.disconnect(); }
   });
 
+  it('keeps the owner chat selected across quiet Worker creation and completion', async () => {
+    const ws = new GianWs('ws://test.invalid/ws', () => 'token');
+    const store = createOperationStore();
+    const ops = createOperationDispatcher({ store, transport: ws });
+    const view = render(<ClientReducerHarness ws={ws} store={store} ops={ops} />);
+    try {
+      const socket = getMockWebSockets()[0]!;
+      await act(async () => { socket.fakeOpen(); await Promise.resolve(); });
+      const worker = sessionContractFixture({ id: 'worker', quiet_for_owner: true });
+      act(() => socket.fakeMessage({ type: 'session:created', origin: 'tool-create', session: worker }));
+      act(() => socket.fakeMessage({ type: 'session:updated', session: { id: worker.id, status: 'done' } }));
+      expect(snapshot().activeSessionId).toBe('session-wire');
+      expect(snapshot().pendingBySession[worker.id]).toBe(false);
+    } finally { view.unmount(); ops.dispose(); ws.disconnect(); }
+  });
+
   it('opens the locally requested Fork when its canonical session:created arrives', async () => {
     const parent = sessionContractFixture();
     const ws = new GianWs('ws://test.invalid/ws', () => 'token');

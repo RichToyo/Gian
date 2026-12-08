@@ -1,3 +1,5 @@
+import { getRequestListener } from '@hono/node-server';
+import type { Hono } from 'hono';
 import { chmod, lstat, mkdir, unlink } from 'node:fs/promises';
 import { createServer, request as httpRequest, type IncomingMessage, type ServerResponse } from 'node:http';
 import { dirname, join } from 'node:path';
@@ -83,12 +85,18 @@ export interface GianToolRpcHandle {
 export async function startGianToolRpc(options: {
   dataDir: string;
   service: GianToolService;
+  connectorIngress?: Hono;
 }): Promise<GianToolRpcHandle> {
   const socketPath = gianToolSocketPath(options.dataDir);
   await prepareSocket(socketPath);
   let active = 0;
   let activeWaits = 0;
+  const ingress = options.connectorIngress && getRequestListener(options.connectorIngress.fetch);
   const server = createServer(async (request, response) => {
+    if (ingress && request.url?.startsWith('/integrations/pa/')) {
+      await ingress(request, response);
+      return;
+    }
     if (request.method === 'GET' && request.url === '/ping') {
       json(response, 200, { ok: true, protocol: 'gian.tool', version: 1 });
       return;

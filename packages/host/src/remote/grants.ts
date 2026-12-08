@@ -1,3 +1,4 @@
+import type { BotManagementMethod } from '@gian/remote-protocol';
 import type { GianToolMethod } from '@gian/shared';
 
 /** Exact V1 Remote device Tool grants from the Remote Web proposal §5.4. */
@@ -46,4 +47,24 @@ export function assertExactRemoteGrants(grants: readonly string[]): GianToolMeth
     }
   }
   return unique as GianToolMethod[];
+}
+
+/** Pairing already supplies these grants, including on pre-management devices. */
+export const BOT_MANAGEMENT_GRANTS = {
+  'bots.work': 'session.read',
+  'bots.settings': 'session.read',
+  'bots.create': 'session.create',
+  'bots.update': 'session.update',
+  'bots.pause': 'session.update',
+  'bots.delete': 'session.update',
+  'bots.memory.list': 'session.read',
+  'bots.memory.read': 'session.read',
+  'bots.memory.write': 'session.update',
+  'bots.connectors.list': 'session.read',
+  'bots.connectors.create': 'session.update',
+  'bots.connectors.revoke': 'session.update',
+} as const satisfies Record<BotManagementMethod, GianToolMethod>;
+
+export function isBotManagement(method: string): method is BotManagementMethod {
+  return Object.hasOwn(BOT_MANAGEMENT_GRANTS, method);
 }

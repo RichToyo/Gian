@@ -84,6 +84,10 @@ export function ToolSettingsPage({
           <ToggleRow label={t('settings.tool.sidechat.confirm')} value={tools.side_chat.confirm_before_close} onChange={confirm_before_close => update('side_chat', { confirm_before_close })} />
         </>}
         {tool === 'browser' && <>
+          <SelectRow label={t('settings.tool.browser.conversationLinks')} value={config.conversation_link_target ?? 'system'}
+                     options={[['system', t('settings.tool.browser.defaultBrowser')], ['gian', t('settings.tool.browser.browserPanel')]]}
+                     description={t('settings.tool.browser.conversationHint')}
+                     onChange={value => onPatch({ conversation_link_target: value === 'gian' ? 'gian' : 'system' })} />
           <dt>{t('settings.tool.browser.home')}</dt>
           <dd><input className="input" value={tools.browser.home_page}
                      placeholder="https://"
@@ -113,7 +117,8 @@ function ToggleRow({ label, value, onChange, anchor }: { label: string; value: b
   return <><dt className="settings-toggle-spacer" aria-hidden="true" /><dd className="settings-toggle-row" id={anchor ? `settings-control-${anchor}` : undefined}><Switch checked={value} onChange={onChange} label={label} /></dd></>;
 }
 
-function SelectRow({ label, value, options, onChange, anchor }: {
+function SelectRow({ label, value, options, onChange, anchor, description }: {
+  description?: string;
   label: string;
   value: string;
   options: Array<[string, string]>;
@@ -124,5 +129,5 @@ function SelectRow({ label, value, options, onChange, anchor }: {
 }) {
   return <><dt>{label}</dt><dd id={anchor ? `settings-control-${anchor}` : undefined}><select className="select" aria-label={label} value={value} onChange={event => onChange(event.target.value)}>
     {options.map(([option, text]) => <option value={option} key={option}>{text}</option>)}
-  </select></dd></>;
+  </select>{description && <p className="s2-help">{description}</p>}</dd></>;
 }

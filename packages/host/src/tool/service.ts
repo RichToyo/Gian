@@ -336,10 +336,16 @@ export class GianToolService {
       case 'pa.status':
       case 'pa.progress':
       case 'pa.delegate':
+      case 'pa.connectors.list':
+      case 'pa.connectors.create':
+      case 'pa.connectors.rotate':
+      case 'pa.connectors.revoke':
       case 'pa.deadline':
       case 'pa.finish':
       case 'pa.work':
       case 'pa.ask':
+      case 'pa.channel.read':
+      case 'pa.channel.react':
       case 'pa.search': {
         const actor = context?.actor;
         if (!this.pa || !actor || actor.kind !== 'internal_session') fail('PERMISSION_DENIED', "PA tools require a bot's conversation");

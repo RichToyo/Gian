@@ -162,6 +162,7 @@ export class RemoteConnector {
     private readonly services?: {
       authorize?: () => Promise<void>;
       hostVersion?: string;
+      botChannelV1?: () => boolean;
       attachments?: RemoteAttachmentService;
       fileRefs?: RemoteFileRefService;
       transcriptPage?: (sessionId: string, deviceId: string, options?: { wireFeatures?: readonly string[] }) => {
@@ -331,6 +332,7 @@ export class RemoteConnector {
         if (this.protocolMode !== 'pending') throw new RemoteProtocolError('INVALID_FRAME', 'hello must be the first business message');
         try {
           const reply = acceptRemoteHello(message, {
+            botChannelV1: this.services?.botChannelV1?.(),
             deviceId: this.device.id, connectionId: this.crypto.connectionId,
             hostGeneration: this.crypto.hostGeneration, hostVersion: this.services?.hostVersion ?? 'unknown',
           });
@@ -725,7 +727,8 @@ const URGENT_COMMAND_METHODS: ReadonlySet<RemoteMethod> = new Set<RemoteMethod>(
 const BACKGROUND_READ_METHODS: ReadonlySet<RemoteMethod> = new Set<RemoteMethod>([
   'execution.list', 'catalog.read', 'catalog.agent', 'state.refresh', 'directory.list', 'session.page',
   'translation.state', 'translation.result_text', 'file.preview', 'file.resolve', 'file.tree', 'file.list',
-  'git.read', 'proxy.logo', 'bots.list', 'bots.read',
+  'git.read', 'proxy.logo', 'bots.list', 'bots.read', 'bots.channel', 'bots.thread',
+  'bots.work', 'bots.settings', 'bots.memory.list', 'bots.memory.read', 'bots.connectors.list',
 ]);
 
 function commandSessionId(command: CommandRequest): string | null {

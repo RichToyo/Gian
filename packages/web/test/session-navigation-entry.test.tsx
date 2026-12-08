@@ -1118,6 +1118,24 @@ describe('P1a session navigation entries', () => {
     expect(attr('data-session-id')).toBe('');
   });
 
+  it('keeps the focused pane and tabs in place when a background Worker finishes', async () => {
+    const user = userEvent.setup();
+    const owner = session({ id: 'owner', name: 'Owner chat' });
+    const worker = session({ id: 'worker', name: 'Worker', quiet_for_owner: true });
+    world.sessions = [owner];
+    await boot(installNavigation(null));
+    await deliverSync();
+    await user.click(await screen.findByText('Owner chat'));
+    await expectOpenSession(owner.id, 'Owner chat');
+
+    const socket = getMockWebSockets()[0]!;
+    act(() => socket.fakeMessage({ type: 'session:created', origin: 'tool-create', session: worker }));
+    act(() => socket.fakeMessage({ type: 'session:updated', session: { id: worker.id, status: 'done' } }));
+    await expectOpenSession(owner.id, 'Owner chat');
+    expect(screen.queryByTestId('tab-chat:worker')).toBeNull();
+    expect(requests.some(item => item.url.startsWith('/api/sessions/worker/events'))).toBe(false);
+  });
+
   it('does not let a later session:created fork reclaim a session the user already opened', async () => {
     const user = userEvent.setup();
     const bound = session({ id: 'bound', name: 'Bound', type: 'subtask', task_id: 'task-1' });

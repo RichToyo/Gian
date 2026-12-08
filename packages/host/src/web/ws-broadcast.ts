@@ -1,3 +1,4 @@
+import type { BotChannelChanged } from '@gian/shared/bot-channel';
 import { EVENT_SUBSCRIPTION_SET_MAX, type EventsSubscribedMessage, type ServerToClientMessage } from '@gian/shared';
 import type { WSContext } from 'hono/ws';
 
@@ -73,10 +74,15 @@ export class WsBroadcaster {
       && message.type !== 'auth_ok'
       && message.type !== 'attention'
       && message.type !== 'attention:control'
+      && message.type !== 'attention:badge'
     ) {
       return;
     }
     this.deliver(client, JSON.stringify(message));
+  }
+
+  sendChannelHint(client: WSContext, hint: BotChannelChanged): void {
+    if (this.clients.has(client) && this.clientModes.get(client) === 'full') this.deliver(client,JSON.stringify(hint));
   }
 
   broadcast(message: ServerToClientMessage): void {
@@ -89,8 +95,11 @@ export class WsBroadcaster {
     }
     const clients = Array.from(this.clients).filter(client => {
       if (this.clientModes.get(client) === 'attention') {
-        return message.type === 'attention' || message.type === 'attention:control';
+        return message.type === 'attention' || message.type === 'attention:control'
+          || message.type === 'attention:badge';
       }
+      // The Dock badge is Desktop-only; Web computes its own from sessions.
+      if (message.type === 'attention:badge') return false;
       if (message.type === 'event') {
         const subscription = this.eventSubscriptions.get(client);
         // Undefined preserves compatibility with clients that predate the

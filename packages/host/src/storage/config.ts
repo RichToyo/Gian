@@ -246,6 +246,9 @@ function parseUserSettingsFile(): Partial<SystemConfig> {
     if (typeof raw.accent === 'string' && VALID_ACCENTS.has(raw.accent as Accent)) {
       parsed.accent = raw.accent as Accent;
     }
+    if (raw.conversation_link_target === 'system' || raw.conversation_link_target === 'gian') {
+      parsed.conversation_link_target = raw.conversation_link_target;
+    }
     if (typeof raw.system_light_theme === 'string'
       && VALID_SYSTEM_LIGHT_THEMES.has(raw.system_light_theme)) {
       parsed.system_light_theme = raw.system_light_theme as SystemConfig['system_light_theme'];
@@ -288,6 +291,7 @@ function userSettingsDocument(config: SystemConfig): Record<string, unknown> {
     workspace_root: config.workspace_root,
     theme: config.theme,
     accent: config.accent,
+    conversation_link_target: config.conversation_link_target ?? 'system',
     system_light_theme: config.system_light_theme ?? 'warm',
     frame_opacity: config.frame_opacity ?? FRAME_OPACITY_DEFAULT,
     assistants_enabled: config.assistants_enabled !== false,
@@ -618,6 +622,7 @@ export function loadConfig(db: Db): SystemConfig {
     theme,
     accent,
     system_light_theme: systemLightTheme,
+    conversation_link_target: map.get('conversation_link_target') === 'gian' ? 'gian' : 'system',
     frame_opacity: frameOpacity,
     // Bots are on unless turned off on this Mac.
     assistants_enabled: map.get('assistants_enabled') !== 'false',

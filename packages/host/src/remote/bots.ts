@@ -1,6 +1,11 @@
+import { ChannelError } from '../pa/channel-reader.js';
+import { botChannelParamsSchema, botThreadParamsSchema, MAX_RELAY_PLAINTEXT_BYTES } from '@gian/remote-protocol';
+import { channelPageSchema, threadPageSchema } from '@gian/shared/bot-channel';
+import type { ChannelService } from '../pa/channel-service.js';
+import { remoteChannelPage } from './channel-page.js';
 import {
   BOT_ASK_OPTIONS_MAX, BOT_ASKS_MAX, BOT_NOTES_MAX, BOT_PARTS_MAX, BOT_PENDING_MAX, BOT_TASKS_MAX, BOT_WORKERS_MAX,
-  BOTS_MAX, RemoteProtocolError, botsAnswerParamsSchema, botsListResultSchema, botsReadParamsSchema,
+  botManagementParams, type BotManagementMethod, BOTS_MAX, RemoteProtocolError, botsAnswerParamsSchema, botsListResultSchema, botsReadParamsSchema,
   botsReadResultSchema, redactRemoteConversationText, redactRemoteText,
   type BotsListResult, type BotsReadResult, type RemoteBot, type RemoteBotPart, type RemoteBotState,
   type RemoteTranscriptItem,
@@ -10,6 +15,10 @@ import type { SessionManager } from '../session/manager.js';
 import type { PaActivity } from '../pa/activity.js';
 import { paDelivery, type PaEngine } from '../pa/engine.js';
 import type { PaBot, PaEvent, PaStore } from '../pa/store.js';
+import { BOT_MANAGEMENT_GRANTS } from './grants.js';
+import { botAppearance, createOwnerBot, checkBotAgent, type BotCreationDeps } from '../pa/manage-bots.js';
+import type { PaMemory } from '../pa/memory.js';
+import type { PaConnectors } from '../pa/connectors.js';
 import type { RemoteDeviceRecord } from './device-store.js';
 import type { RemoteDirectory } from './directory.js';
 import { BOT_QUIET_EVENT_KINDS, BOT_TASK_START_KINDS, botEventTag, describeBotEvent, workerTaskText } from './bot-lines.js';
@@ -25,6 +34,13 @@ import { remoteStableUuid } from './projection.js';
 
 /** What the bots engine offers Remote. */
 export interface RemoteBotsSource {
+  channel?: ChannelService;
+  management?: BotCreationDeps & {
+    sessions: Pick<SessionManager, 'getSession' | 'getResourceRevision'>;
+    engine: Pick<PaEngine, 'setPaused' | 'deleteBot' | 'changeBotAgent' | 'wake'>;
+    memory: PaMemory;
+    connectors: PaConnectors | null;
+  };
   /** The Host's assistants switch. */
   enabled: () => boolean;
   store: Pick<PaStore, 'listBots' | 'getBot' | 'getBotBySession' | 'assignmentsForSession' | 'events' | 'asks'
@@ -37,7 +53,7 @@ export interface RemoteBotsSource {
 
 interface Deps {
   sessions: Pick<SessionManager, 'getSession'>;
-  directory: Pick<RemoteDirectory, 'currentDevice' | 'canAccess' | 'activity'>;
+  directory: Pick<RemoteDirectory, 'currentDevice' | 'canAccess' | 'activity' | 'assertWorkspace'>;
   hostGeneration: string;
 }
 
@@ -69,6 +85,7 @@ function line(value: string, fallback = ' '): string {
 export class RemoteBots {
   private source: RemoteBotsSource | null = null;
   private epoch = 0;
+  private readonly editing = new Set<string>();
 
   constructor(private readonly deps: Deps) {}
 
@@ -92,7 +109,7 @@ export class RemoteBots {
     }
   }
 
-  private gate(features: readonly string[], device: RemoteDeviceRecord, grant: 'session.read' | 'session.send'): RemoteDeviceRecord {
+  private gate(features: readonly string[], device: RemoteDeviceRecord, grant: RemoteDeviceRecord['grants'][number]): RemoteDeviceRecord {
     if (!botsEffective(features)) {
       throw new RemoteProtocolError('REMOTE_CAPABILITY_DENIED', 'bots v1 was not negotiated with the session directory');
     }
@@ -121,6 +138,39 @@ export class RemoteBots {
       .sort((a, b) => (b.last_activity_at ?? 0) - (a.last_activity_at ?? 0) || a.name.localeCompare(b.name))
       .slice(0, BOTS_MAX);
     return botsListResultSchema.parse({ version: 1, enabled: true, revision, bots });
+  }
+
+  get channelAvailable(): boolean {
+    const source = this.live();
+    return source?.channel?.anyAvailable() === true;
+  }
+
+  channel(captured:RemoteDeviceRecord, method:'bots.channel'|'bots.thread', raw:unknown, features:readonly string[]) {
+    const device = this.gate(features,captured,'session.read');
+    if (!features.includes('wire.bot_channel_v1')) throw new RemoteProtocolError('REMOTE_CAPABILITY_DENIED','Channel unavailable');
+    const source = this.requireLive();
+    const query = (method==='bots.thread' ? botThreadParamsSchema : botChannelParamsSchema).parse(raw);
+    const bot = this.visibleBot(source,query.bot_id,device);
+    const service = source.channel;
+    if (!bot.sessionId || !service?.available(bot.id)) throw new RemoteProtocolError('REMOTE_CAPABILITY_DENIED','Channel unavailable');
+    const epoch = service.epoch(bot.id);
+    const root = 'root_id' in query ? String(query.root_id) : null;
+    let limit = query.limit ?? 50;
+    while (limit >= 1) {
+      const local = (() => {
+        try { return service.page(epoch,'owner-local',root?'thread':'channel',root,{cursor:query.cursor,around:query.around,limit},false); }
+        catch (error) {
+          if (error instanceof ChannelError) throw new RemoteProtocolError(
+            error.status===404?'RESOURCE_NOT_FOUND':error.status===409?'PRECONDITION_FAILED':'INVALID_FRAME',error.message);
+          throw error;
+        }
+      })();
+      const page = remoteChannelPage(bot.id,root ? threadPageSchema.parse(local) : channelPageSchema.parse(local),
+        id=>this.canOpen(id,device));
+      if (Buffer.byteLength(JSON.stringify(page)) < MAX_RELAY_PLAINTEXT_BYTES-8192) return page;
+      limit = Math.floor(limit/2);
+    }
+    throw new RemoteProtocolError('INVALID_FRAME','Channel entry exceeds frame size');
   }
 
   read(captured: RemoteDeviceRecord, raw: unknown, features: readonly string[]): BotsReadResult {
@@ -213,6 +263,153 @@ export class RemoteBots {
     return { ask_id: ask.id, status: 'answered' };
   }
 
+  authorizeReceipt(device: RemoteDeviceRecord, method: BotManagementMethod, features: readonly string[], botId: string) {
+    if (!features.includes('wire.bot_management_v1')) throw new RemoteProtocolError('REMOTE_CAPABILITY_DENIED', 'bot management unavailable');
+    const current = this.gate(features, device, BOT_MANAGEMENT_GRANTS[method]);
+    const source = this.requireLive();
+    if (method === 'bots.delete' && !source.store.getBot(botId)) return;
+    this.visibleBot(source, botId, current);
+  }
+
+  async manage(device: RemoteDeviceRecord, method: BotManagementMethod, raw: unknown, features: readonly string[],
+    updateSession: (params: Record<string, unknown>) => Promise<unknown>) {
+    if (!features.includes('wire.bot_management_v1')) throw new RemoteProtocolError('REMOTE_CAPABILITY_DENIED', 'bot management unavailable');
+    const authorize = () => this.gate(features, device, BOT_MANAGEMENT_GRANTS[method]);
+    authorize();
+    const source = this.requireLive();
+    const deps = source.management;
+    if (!deps) throw new RemoteProtocolError('REMOTE_CAPABILITY_DENIED', 'bot management unavailable');
+    const agent = (id: string) => {
+      const match = deps.listAgents().find(a => remoteStableUuid('agent', a.id) === id);
+      if (!match) throw new RemoteProtocolError('RESOURCE_NOT_FOUND', 'Agent unavailable');
+      return match.id;
+    };
+    if (method === 'bots.create') {
+      const p = botManagementParams[method].parse(raw);
+      const recheck = () => {
+        authorize();
+        this.requireLive();
+        if (p.workspace_id) this.deps.directory.assertWorkspace(p.workspace_id);
+      };
+      const look = botAppearance(p);
+      if ('error' in look) throw new RemoteProtocolError('INVALID_FRAME', look.error);
+      const { bot } = await createOwnerBot(deps, { ...look, name: p.name, instructions: p.instructions ?? '',
+        agentId: agent(p.agent_id), modelId: p.model_id ?? null, effort: p.effort ?? null,
+        workspaceId: p.workspace_id ?? null }, recheck);
+      return { bot_id: bot.id, conversation_ready: bot.sessionId !== null };
+    }
+    const { bot_id } = botManagementParams[method].parse(raw);
+    const visible = () => this.visibleBot(this.requireLive(), bot_id, authorize());
+    const bot = visible();
+    if ((method === 'bots.update' || method === 'bots.delete') && (this.editing.has(bot_id) || deps.conversations?.creating(bot_id)))
+      throw new RemoteProtocolError('PRECONDITION_FAILED', 'another bot change is in progress');
+    switch (method) {
+      case 'bots.work': {
+        const { offset = 0, work_id } = botManagementParams[method].parse(raw);
+        const jobs = work_id ? [deps.store.getJob(work_id)].filter(job => job?.botId === bot_id) : deps.store.listJobs(bot_id);
+        if (work_id && !jobs.length) throw new RemoteProtocolError('RESOURCE_NOT_FOUND', 'work item unavailable');
+        const items = jobs.slice(offset, offset + 16).flatMap(job => job ? [{
+          id: job.id, title: name(job.title, 'Task'), goal: redactRemoteConversationText(job.goal).slice(0, 2048),
+          status: job.status, updated_at: job.updatedAt, outcome: job.outcome ? name(job.outcome, 'Done') : null,
+          workers: [...new Set(deps.store.listAssignments(bot_id, job.id).map(a => a.sessionId))]
+            .filter(id => uuid(id) && this.canOpen(id, device)).slice(0, BOT_WORKERS_MAX),
+        }] : []);
+        return { items, next_offset: offset + items.length < jobs.length ? offset + items.length : null };
+      }
+      case 'bots.settings': {
+        let workspace = bot.workspaceId;
+        if (workspace) {
+          try { this.deps.directory.assertWorkspace(workspace); } catch { workspace = null; }
+        }
+        return { name: bot.name, instructions: bot.instructions, agent_id: remoteStableUuid('agent', bot.agentId),
+          model_id: bot.modelId, effort: bot.effort, workspace_id: workspace, icon: bot.icon, color: bot.color };
+      }
+      case 'bots.update': {
+        this.editing.add(bot_id);
+        try {
+          return await this.updateBot(deps, botManagementParams[method].parse(raw), visible, agent, updateSession);
+        } finally {
+          this.editing.delete(bot_id);
+        }
+      }
+      case 'bots.pause': deps.engine.setPaused(bot_id, botManagementParams[method].parse(raw).paused); break;
+      case 'bots.delete': deps.engine.deleteBot(bot_id); break;
+      case 'bots.memory.list': {
+        const { offset = 0 } = botManagementParams[method].parse(raw);
+        deps.memory.ensure(bot_id, bot.name);
+        const files = deps.memory.list(bot_id);
+        return { files: files.slice(offset, offset + 64).map(f => f.path),
+          next_offset: offset + 64 < files.length ? offset + 64 : null };
+      }
+      case 'bots.memory.read': {
+        const { file, offset = 0 } = botManagementParams[method].parse(raw);
+        const text = deps.memory.read(bot_id, file).content;
+        const end = offset + 16000;
+        return { content: text.slice(offset, end), next_offset: end < text.length ? end : null };
+      }
+      case 'bots.memory.write': {
+        const p = botManagementParams[method].parse(raw);
+        deps.memory.write(bot_id, bot.name, p.file, p.content);
+        break;
+      }
+      case 'bots.connectors.list': {
+        const { offset = 0 } = botManagementParams[method].parse(raw);
+        const bindings = deps.connectors?.list(bot_id) ?? [];
+        return { bindings: bindings.slice(offset, offset + 64).map(({ id, name, wake }) => ({ id, name, wake })),
+          next_offset: offset + 64 < bindings.length ? offset + 64 : null };
+      }
+      case 'bots.connectors.create': {
+        const p = botManagementParams[method].parse(raw);
+        if (!deps.connectors) throw new RemoteProtocolError('REMOTE_CAPABILITY_DENIED', 'connectors unavailable');
+        return { binding_id: deps.connectors.register(bot_id, p.name, p.wake, p.credential_digest).id };
+      }
+      case 'bots.connectors.revoke':
+        if (!deps.connectors?.revoke(bot_id, botManagementParams[method].parse(raw).binding_id))
+          throw new RemoteProtocolError('RESOURCE_NOT_FOUND', 'connector unavailable');
+        break;
+    }
+    return { bot_id };
+  }
+
+  private async updateBot(deps: NonNullable<RemoteBotsSource['management']>,
+    p: ReturnType<(typeof botManagementParams)['bots.update']['parse']>, visible: () => PaBot,
+    agent: (id: string) => string, updateSession: (params: Record<string, unknown>) => Promise<unknown>) {
+    const { bot_id } = p;
+    const agentId = p.agent_id ? agent(p.agent_id) : undefined;
+    if (agentId) await checkBotAgent(deps, agentId);
+    const current = visible();
+    if (p.conversation && (p.conversation.id !== current.sessionId ||
+      p.conversation.revision !== deps.sessions.getResourceRevision(p.conversation.id)))
+      throw new RemoteProtocolError('PRECONDITION_FAILED', 'bot conversation changed');
+    const look = botAppearance(p);
+    if ('error' in look) throw new RemoteProtocolError('INVALID_FRAME', look.error);
+    if (p.workspace_id) this.deps.directory.assertWorkspace(p.workspace_id);
+    const changes = { ...look, ...(p.workspace_id && { workspaceId: p.workspace_id }), ...(p.name !== undefined && { name: p.name }), ...(p.instructions !== undefined && { instructions: p.instructions }),
+      ...(agentId && { agentId }), ...(p.model_id !== undefined && { modelId: p.model_id }), ...(p.effort !== undefined && { effort: p.effort }) };
+    if (agentId && agentId !== current.agentId) {
+      deps.engine.changeBotAgent(bot_id, { modelId: null, effort: null, ...changes });
+      // The settings are committed. A provider startup failure is
+      // recorded on the bot, just as it is for desktop creation.
+      try { await deps.conversations?.ensure(bot_id); }
+      catch { return { bot_id, conversation_ready: false }; }
+    } else {
+      if (current.sessionId && (p.name || p.model_id !== undefined || p.effort !== undefined)) {
+        const config = { ...(p.model_id !== undefined && { model: p.model_id }),
+          ...(p.effort !== undefined && { thinking_effort: p.effort }) };
+        await updateSession({ session_id: current.sessionId, expected_session_revision: deps.sessions.getResourceRevision(current.sessionId),
+          ...(p.name && { name: p.name }), ...(Object.keys(config).length && { config }) });
+        if (deps.store.getBot(bot_id)?.sessionId !== current.sessionId) throw new RemoteProtocolError('PRECONDITION_FAILED', 'bot conversation changed');
+        const session = deps.sessions.getSession(current.sessionId);
+        changes.modelId = session.model;
+        changes.effort = session.thinking_effort;
+      }
+      if (p.workspace_id) this.deps.directory.assertWorkspace(p.workspace_id);
+      deps.store.configureBot(bot_id, changes);
+      if (p.workspace_id) deps.engine.wake();
+    }
+    return { bot_id, conversation_ready: deps.store.requireBot(bot_id).sessionId !== null };
+  }
+
   // ── transcript ──────────────────────────────────────────────────────────
 
   /**
@@ -265,7 +462,13 @@ export class RemoteBots {
 
   private visible(bot: PaBot, device: RemoteDeviceRecord): boolean {
     if (!uuid(bot.id)) return false;
-    return bot.sessionId === null || this.canOpen(bot.sessionId, device);
+    if (bot.sessionId) return this.canOpen(bot.sessionId, device);
+    const workspace = bot.workspaceId ?? bot.homeWorkspaceId;
+    if (workspace) {
+      try { this.deps.directory.assertWorkspace(workspace); }
+      catch { return false; }
+    }
+    return true;
   }
 
   private visibleBot(source: RemoteBotsSource, botId: string, device: RemoteDeviceRecord): PaBot {

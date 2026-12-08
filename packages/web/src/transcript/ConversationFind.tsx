@@ -134,6 +134,9 @@ export function ConversationFind({
   contentSignal,
   onLoadMessageContext,
   onActiveChange,
+  sourceAttribute = 'data-transcript-source-id',
+  projectionFor,
+  onLocateMatch,
 }: {
   sessionId: string;
   /** The `.main-scroll` transcript scope. */
@@ -148,6 +151,16 @@ export function ConversationFind({
   contentSignal?: string;
   onLoadMessageContext?: (request: FindContextRequest) => Promise<boolean>;
   onActiveChange: (active: boolean) => void;
+  /** The attribute naming a rendered message's transcript identity. The bot
+   *  channel marks its rows with its own attribute (the flat view's message
+   *  menu keys on the default one). */
+  sourceAttribute?: string;
+  /** The projected text of a rendered message outside `items` (a bot
+   *  channel row), in the shared projection the Host index uses. */
+  projectionFor?: (messageId: string) => string | undefined;
+  /** Brings an unmounted match into view another way than a transcript
+   *  context window (the bot channel loads the row that shows it). */
+  onLocateMatch?: (match: FindMatch) => Promise<boolean>;
 }) {
   const t = useT();
   const [open, setOpen] = useState(false);
@@ -623,9 +636,9 @@ export function ConversationFind({
    */
   function mapMatch(scope: HTMLElement, match: FindMatch, q: string): MappedRange | 'stale' | 'unmappable' | 'unmounted' {
     const messageId = match.target.message_id;
-    const projected = projections.get(messageId);
+    const projected = projectionFor?.(messageId) ?? projections.get(messageId);
     const element = scope.querySelector<HTMLElement>(
-      `[data-transcript-source-id="${CSS.escape(messageId)}"]`,
+      `[${sourceAttribute}="${CSS.escape(messageId)}"]`,
     );
     if (!element || projected === undefined) return 'unmounted';
     // The indexed range must still select the query in the live projection —
@@ -733,7 +746,10 @@ export function ConversationFind({
       // back to the hit the user just left.
       if (!chaseSuspendedRef.current) {
         revealTranscriptMatch(scope, activeRange);
-        if (activeAtomic) showAtomicMarker(scope, activeAtomic);
+        if (activeAtomic) {
+          // The marker follows its hit inside the scroller that holds it.
+          showAtomicMarker(activeAtomic.closest<HTMLElement>('.main-scroll, [data-find-scroller]') ?? scope, activeAtomic);
+        }
         else clearAtomicMarker();
       } else {
         clearAtomicMarker();
@@ -751,7 +767,14 @@ export function ConversationFind({
       }
       return;
     }
-    if (pendingContext && onLoadMessageContext) {
+    const loadContext = onLocateMatch
+      ?? (onLoadMessageContext && ((match: FindMatch) => onLoadMessageContext({
+        turnId: match.target.turn_id,
+        turn: match.target.turn,
+        documentId: match.document_id,
+        textRevision: match.target.text_revision,
+      })));
+    if (pendingContext && loadContext) {
       const match = pendingContext;
       if (contextLoadingRef.current.has(match.id)) return;
       const failureKey = JSON.stringify([sessionId, q, match.id, match.target.text_revision, locateSeqRef.current]);
@@ -760,12 +783,7 @@ export function ConversationFind({
       contextLoadingRef.current.set(match.id, ticket);
       const seqAtEffect = requestSeqRef.current;
       const locateSeq = locateSeqRef.current;
-      void onLoadMessageContext({
-        turnId: match.target.turn_id,
-        turn: match.target.turn,
-        documentId: match.document_id,
-        textRevision: match.target.text_revision,
-      }).then(ok => {
+      void loadContext(match).then(ok => {
         // Only this ticket may release the slot. A newer load of the same
         // match, or a repeated step that already took the slot, keeps its
         // lock. Failure refreshes only while this locate intent is still current.

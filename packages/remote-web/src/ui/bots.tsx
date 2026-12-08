@@ -14,7 +14,7 @@ import {
   MessageSquare, Microscope, Newspaper, Notebook, Palette, Radar, Rocket, Server, Shield, ShieldCheck,
   Sparkles, Target, Telescope, Terminal, Users, Wallet, Wrench, type LucideIcon,
 } from 'lucide-react';
-import { UserMessage, type MsgItem, type TranscriptExtra, type TranscriptItem } from '@gian/chat-ui';
+import { MarkdownText, UserMessage, type MsgItem, type TranscriptExtra, type TranscriptItem } from '@gian/chat-ui';
 import { BOT_COLORS, DEFAULT_BOT_ICON, defaultBotColor, type BotColor, type BotIcon } from '@gian/shared';
 import type { BotsReadResult, RemoteBot } from '@gian/remote-protocol';
 import {
@@ -40,6 +40,12 @@ const BOT_GLYPHS: Record<BotIcon, LucideIcon> = {
   compass: Compass, target: Target, briefcase: Briefcase, wallet: Wallet, users: Users, palette: Palette,
   lightbulb: Lightbulb, languages: Languages,
 };
+
+/** A bot icon's glyph alone (pickers). */
+export function BotGlyph({ icon, size = 16 }: { icon: string; size?: number }) {
+  const Glyph = BOT_GLYPHS[icon in BOT_GLYPHS ? icon as BotIcon : DEFAULT_BOT_ICON];
+  return <Glyph size={size} aria-hidden />;
+}
 
 export function BotAvatar({ bot, size = 20 }: { bot: Pick<RemoteBot, 'id' | 'name' | 'icon' | 'color'>; size?: number }) {
   const icon: BotIcon = bot.icon in BOT_GLYPHS ? bot.icon as BotIcon : DEFAULT_BOT_ICON;
@@ -78,18 +84,24 @@ function BotRow({ bot }: { bot: RemoteBot }) {
   const mode = useViewportMode();
   const active = state.view.kind === 'chat' && bot.session_id !== null && state.view.sessionId === bot.session_id;
   const word = botStateLabelKey(bot);
+  const manageable = botsState(state).management === true && typeof actions.openBot === 'function';
+  const openable = bot.session_id !== null || manageable;
   const open = () => {
-    if (!bot.session_id) return;
+    if (!bot.session_id) {
+      // Not ready yet: with management its page says why and holds its settings.
+      if (manageable) actions.openBot?.(bot.id, 'activity', 'bots');
+      return;
+    }
     actions.selectSession(bot.session_id);
     if (mode === 'narrow') actions.openMobilePage('chat');
   };
   const tone = bot.state === 'needs_you' ? 'need' : bot.state === 'working' ? 'work' : bot.state === 'failed' ? 'fail' : 'idle';
   return (
     <div
-      className={`rw-row rw-bot-row${active ? ' active' : ''}${bot.session_id ? '' : ' disabled'}`}
+      className={`rw-row rw-bot-row${active ? ' active' : ''}${openable ? '' : ' disabled'}`}
       role="button"
-      tabIndex={bot.session_id ? 0 : -1}
-      aria-disabled={bot.session_id ? undefined : true}
+      tabIndex={openable ? 0 : -1}
+      aria-disabled={openable ? undefined : true}
       aria-current={active ? 'page' : undefined}
       aria-label={[bot.name, word ? t(word) : null].filter(Boolean).join(' — ')}
       data-bot-id={bot.id}
@@ -125,15 +137,17 @@ function storedCollapsed(): boolean {
 export function BotsSection() {
   const t = useT();
   const state = useRemoteState();
+  const actions = useRemoteActions();
   const bots = visibleBots(state);
   const [collapsed, setCollapsed] = useState(storedCollapsed);
-  if (bots.length === 0) return null;
+  const manageable = botsState(state).management === true && typeof actions.openBots === 'function';
+  // With management the section stays (empty) so a first bot can be made.
+  if (bots.length === 0 && !(manageable && botsState(state).enabled)) return null;
   const toggle = () => setCollapsed((current) => {
     try { localStorage.setItem(BOTS_COLLAPSED_KEY, current ? '0' : '1'); } catch { /* not essential */ }
     return !current;
   });
-  return (
-    <div className="rw-group rw-bots" data-testid="rw-bots">
+  const head = (
       <div
         className={`rw-group-head${collapsed ? '' : ' open'}`}
         role="button"
@@ -153,6 +167,22 @@ export function BotsSection() {
         <span className="rw-group-name">{t('bots.section')}</span>
         {collapsed && <span className="rw-group-count">{bots.length}</span>}
       </div>
+  );
+  return (
+    <div className="rw-group rw-bots" data-testid="rw-bots">
+      {manageable ? (
+        <div className="rw-bots-head">
+          {head}
+          <button type="button" className="rw-bots-act" title={t('botm.list.manage')} aria-label={t('botm.list.manage')}
+            data-testid="rw-bots-manage" onClick={() => actions.openBots?.()}>
+            <Icon name="settings" size={14} />
+          </button>
+          <button type="button" className="rw-bots-act" title={t('botm.new.title')} aria-label={t('botm.new.title')}
+            data-testid="rw-bots-new" onClick={() => actions.openNewBot?.()}>
+            <Icon name="plus" size={14} />
+          </button>
+        </div>
+      ) : head}
       {!collapsed && bots.map(bot => <BotRow key={bot.id} bot={bot} />)}
     </div>
   );
@@ -190,7 +220,7 @@ function AskCard({ bot, ask }: { bot: RemoteBot; ask: BotsReadResult['asks'][num
         <span>{t('bots.ask.head')}</span>
         {ask.task_title && <span className="rw-bot-ask-task">{t('bots.ask.about', { task: ask.task_title })}</span>}
       </div>
-      <p className="rw-bot-ask-question">{ask.question}</p>
+      <p className="rw-bot-ask-question"><MarkdownText linksOnly>{ask.question}</MarkdownText></p>
       {ask.options.length > 0 && (
         <div className="rw-bot-ask-options">
           {ask.options.map(option => (
@@ -280,7 +310,7 @@ export function botTranscriptExtras(input: {
           {...(row.targetSessionId ? { 'data-target-session': row.targetSessionId, role: 'button', tabIndex: 0 } : {})}
         >
           <span className="event-tag">{row.tag}</span>
-          <span className="event-text">{row.text}</span>
+          <span className="event-text"><MarkdownText linksOnly>{row.text}</MarkdownText></span>
         </div>
       ),
     });

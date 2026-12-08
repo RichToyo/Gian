@@ -2748,7 +2748,7 @@ describe('Remote Web directory and attachments', () => {
     try {
       controller.actions.challengeLogin(hostId);
       await viWait(async () => controller.state.connection.kind === 'online');
-      expect(helloOptions).toEqual({ sessionDirectoryV1: true, botsV1: true });
+      expect(helloOptions).toEqual({ sessionDirectoryV1: true, botsV1: true, botManagementV1: true });
       expect(controller.state.directory?.supported).toBe(true);
       await answer(relays[0]!, 'state.refresh', sampleSnapshot(hostId, 'Office'));
       const first = entry(generateCanonicalId());
@@ -3076,10 +3076,10 @@ describe('Remote Web bots (wire.bots_v1)', () => {
     return { version: 1, bot: bot(), working: false, last_seen_at: null, pending: [], asks: [], tasks: [], workers: [], notes: [], ...partial };
   }
 
-  async function connected(capabilities = ['wire.session_directory_v1', 'wire.bots_v1']) {
+  async function connected(capabilities = ['wire.session_directory_v1', 'wire.bots_v1'], botChannelV1 = false) {
     const relays: FakeRelay[] = [];
     let hello: unknown;
-    const paired = await pairedController({ createRelay: (input: DeviceRelayClientOptions) => {
+    const paired = await pairedController({ botChannelV1, createRelay: (input: DeviceRelayClientOptions) => {
       hello = (input as { hello?: unknown }).hello;
       const relay = new FakeRelay(input);
       relay.negotiatedCapabilities = capabilities;
@@ -3112,12 +3112,51 @@ describe('Remote Web bots (wire.bots_v1)', () => {
   it('lists bots after the snapshot when the Host negotiated bots with the directory', async () => {
     const { controller, relays, hello } = await connected();
     try {
-      expect(hello).toEqual({ sessionDirectoryV1: true, botsV1: true });
+      expect(hello).toEqual({ sessionDirectoryV1: true, botsV1: true, botManagementV1: true });
       expect(controller.state.bots?.supported).toBe(true);
       await answer(relays[0]!, 'state.refresh', { ...sampleSnapshot(hostId, 'Office'), sessions: [{ ...remoteSession(botSession), name: 'Release bot' }] });
       await answer(relays[0]!, 'bots.list', { version: 1, enabled: true, revision: 'g:1', bots: [bot({ state: 'working' })] });
       await viWait(async () => controller.state.bots?.status === 'ready');
       expect(controller.state.bots?.bots.map(item => item.name)).toEqual(['Release bot']);
+    } finally { controller.close(); }
+  });
+
+  it('requests channel and thread pages only with an opted-in client and a negotiated Host', async () => {
+    const capabilities=['wire.session_directory_v1','wire.bots_v1','wire.bot_channel_v1'];
+    for (const [optIn,features] of [[false,capabilities],[true,capabilities.slice(0,2)]] as const) {
+      const {controller,relays}=await connected(features,optIn);
+      try {
+        expect(controller.state.bots?.channel).toBe(false);
+        await expect(controller.actions.botChannel!(botId)).rejects.toThrow();
+        expect(relays[0]!.sent.some(m=>m.method==='bots.channel')).toBe(false);
+      } finally {controller.close();}
+    }
+    const {controller,relays,hello}=await connected(capabilities,true);
+    try {
+      expect(hello).toMatchObject({botChannelV1:true});
+      const relay=relays[0]!;
+      const page={version:1,bot_id:botId,epoch:generateCanonicalId(),revision:1,next_cursor:null,newer_cursor:null,items:[]};
+      const read=controller.actions.botChannel!(botId,{limit:4});
+      const command=await answer(relay,'bots.channel',page);
+      expect(command.params).toEqual({bot_id:botId,limit:4});
+      expect(await read).toEqual(page);
+      const root={id:generateCanonicalId(),seq:1,created_at:1,text:'Owner',kind:'message',author:'owner',reply_count:0,new_count:0,question_count:0};
+      const thread=controller.actions.botThread!(botId,root.id);
+      await answer(relay,'bots.thread',{...page,root});
+      expect((await thread).root.id).toBe(root.id);
+    } finally { controller.close(); }
+  });
+
+  it('uses the bot settings command for model edits on a management-capable Host', async () => {
+    const { controller, relays } = await connected(['wire.session_directory_v1', 'wire.bots_v1', 'wire.bot_management_v1']);
+    try {
+      const session = remoteSession(botSession);
+      await answer(relays[0]!, 'state.refresh', { ...sampleSnapshot(hostId, 'Office'), sessions: [session] });
+      await answer(relays[0]!, 'bots.list', { version: 1, enabled: true, revision: 'g:1', bots: [bot()] });
+      await viWait(async () => controller.state.bots?.status === 'ready');
+      controller.actions.updateSessionConfig(botSession, { model: 'fixture-model' });
+      const request = await answer(relays[0]!, 'bots.update', { bot_id: botId, conversation_ready: true });
+      expect(request.params).toEqual({ bot_id: botId, conversation: { id: botSession, revision: session.revision }, model_id: 'fixture-model' });
     } finally { controller.close(); }
   });
 
@@ -3360,6 +3399,7 @@ function remoteSession(id: string) {
 }
 
 async function pairedController(options: {
+  botChannelV1?: boolean;
   beforeGet?: () => Promise<void>;
   hostSelection?: import('../src/host-selection.js').HostSelectionStore;
   pairingHost?: string;
@@ -3497,6 +3537,7 @@ async function pairedController(options: {
     fetchFn: options.identityFetch ?? serverIdentityFetch,
     autoRestore: options.autoRestore ?? false,
     createRelay: options.createRelay,
+    botChannelV1: options.botChannelV1,
     readStallMs: options.readStallMs,
     readTimeoutMs: options.readTimeoutMs,
     reconnectBaseMs: options.reconnectBaseMs,

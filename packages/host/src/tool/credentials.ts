@@ -18,6 +18,11 @@ const ADMIN_ONLY_METHODS = new Set<GianToolMethod>(['task.create', 'task.update'
 // grants; external controllers manage Schedules via the Desktop REST API.
 const INTERNAL_ONLY_METHODS = new Set<GianToolMethod>([
   'pa.routes', 'pa.status', 'pa.delegate', 'pa.progress', 'pa.deadline', 'pa.finish', 'pa.work', 'pa.ask', 'pa.search',
+  'pa.channel.read', 'pa.channel.react',
+  'pa.connectors.list',
+  'pa.connectors.create',
+  'pa.connectors.rotate',
+  'pa.connectors.revoke',
   'browser.tabs',
   'browser.open',
   'browser.snapshot',
@@ -44,7 +49,8 @@ const INTERNAL_ONLY_METHODS = new Set<GianToolMethod>([
 export type GianToolRole = 'standard' | 'admin';
 
 export function defaultGianToolGrants(role: GianToolRole): GianToolMethod[] {
-  return GIAN_TOOL_METHODS.filter(method => role === 'admin' || !ADMIN_ONLY_METHODS.has(method));
+  return GIAN_TOOL_METHODS.filter(method =>
+    !method.startsWith('pa.connectors.') && !method.startsWith('pa.channel.') && (role === 'admin' || !ADMIN_ONLY_METHODS.has(method)));
 }
 
 /** The user-facing Task tools. Gian no longer shows Tasks (owner

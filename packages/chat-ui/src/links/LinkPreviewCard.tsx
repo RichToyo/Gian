@@ -49,7 +49,7 @@ export function WebLink({
   children,
 }: {
   href: string;
-  openWebUrl?: ((url: string) => void) | null;
+  openWebUrl?: ((url: string, alternate?: boolean) => void) | null;
   icon: React.ReactNode;
   children?: React.ReactNode;
 }) {
@@ -126,7 +126,7 @@ export function WebLink({
       onClick={event => {
         event.preventDefault();
         close();
-        openWebUrl(href);
+        openWebUrl(href, event.metaKey);
       }}
     >
       {icon}

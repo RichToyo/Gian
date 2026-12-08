@@ -36,6 +36,7 @@ import { GitHistoryRequestError, loadGitHistoryCommitReachability } from './api.
 import { useHistoryMovementRevision } from './controllers/use-history.js';
 import { applyChangesScopeRequest, requestChangesDiffAnchor } from './controllers/use-changes-diff.js';
 import './operations/git-history.js';
+import { LinkBehaviorContext } from '@gian/chat-ui';
 import { FileRefRehypeContext } from './transcript/items.js';
 import type { PlanLifecycleState } from './transcript/apply.js';
 import {
@@ -1033,6 +1034,7 @@ export function App() {
     openWorkspaceInSheet,
     openRelativeFileHref,
     openUrlInBrowser,
+    openConversationUrl,
     showChangesDiff,
     openTranscriptDiffInSheet,
     openCommitInSheet,
@@ -1049,6 +1051,8 @@ export function App() {
     activeWorkspace,
     workspaces,
     workingTrees,
+    conversationLinkTarget: displayConfig?.conversation_link_target,
+    onShowBrowserPanel: () => ide.setRightView('browser'),
     terminalPreferences: displayConfig?.terminal ?? DEFAULT_TERMINAL_PREFERENCES,
     terminalSystemShell: terminalOptions?.system_shell ?? '',
     mode,
@@ -3253,7 +3257,7 @@ export function App() {
         openTab(state, { kind: 'connectors', connectorId: `${botId}:${bindingId}`, name }, { target: 'other', relativeTo: paneId, preview: false })),
       openMemory: botId => ide.updateWorkbench(state =>
         openTab(state, { kind: 'memory', botId, path: BOT_MEMORY_CORE }, { target: 'other', relativeTo: paneId, preview: false })),
-      openUrl: url => { if (!openUrlInBrowser(url)) window.open(url, '_blank', 'noopener'); },
+      openUrl: openConversationUrl,
     };
   };
   const renderChatTab = (session: Session, pane: Pane, focused: boolean) => {
@@ -3284,8 +3288,8 @@ export function App() {
               if (target) openFileTab({ ...target, preview: !permanent, line: line ?? null, fromPaneId: pane.id });
               else openDocFrom(pane.id, session.id, () => { void openFileInSheetRef.current(absolutePath, permanent, line); });
             }}
+          onOpenWebUrl={desktopBridge()?.browser ? openConversationUrl : undefined}
           onOpenRelativeFile={href => openDocFrom(pane.id, session.id, () => openRelativeFileHref(href))}
-          onOpenUrl={openUrlInBrowser}
           onOpenDiff={item => openDocFrom(pane.id, session.id, () => { void openTranscriptDiffInSheet(item); })}
           onOpenPlan={payload => openPanelTab(session.id, { kind: 'plan', id: payload.id }, pane.id)}
           onOpenChat={request => openPanelTab(session.id, request, pane.id)}
@@ -3450,7 +3454,8 @@ export function App() {
             if (target) openFileTab({ ...target, preview: !permanent, line: line ?? null, fromPaneId: pane.id });
             else openDocFrom(pane.id, null, () => { void openFileInSheetRef.current(path, permanent, line); });
           }}
-                                openRelativeFileHref={openRelativeFileHref} openUrlInBrowser={openUrlInBrowser}>
+                                openRelativeFileHref={openRelativeFileHref} openUrlInBrowser={openUrlInBrowser}
+                                openWebUrl={ref.panel.kind === 'activity' ? openConversationUrl : undefined}>
             <FileRefRehypeContext.Provider value={session.id === activeSessionId ? fileRehype : null}>
               <SessionDirectoryContext.Provider value={ref.panel.kind === 'activity' ? {
                 find: sessionDirectory.find,
@@ -3511,15 +3516,17 @@ export function App() {
       }
       case 'sidechat':
         return (
-          <SideChatTab
-            key={tab.id}
-            parent={findSession(ref.parentSessionId) ?? null}
-            sideChat={sideChats.find(entry => entry.id === ref.sideChatId) ?? null}
-            sideChatId={ref.sideChatId}
-            items={itemsBySidechat[ref.sideChatId] ?? []}
-            onOpenParent={() => openChatTab(ref.parentSessionId, { target: 'other', relativeTo: pane.id, preview: false })}
-            onClosed={sidechatId => { handleSideChatClosed(sidechatId); closeTabWithEffects(tab); }}
-          />
+          <LinkBehaviorContext.Provider value={desktopBridge()?.browser ? { openWebUrl: openConversationUrl } : null}>
+            <SideChatTab
+              key={tab.id}
+              parent={findSession(ref.parentSessionId) ?? null}
+              sideChat={sideChats.find(entry => entry.id === ref.sideChatId) ?? null}
+              sideChatId={ref.sideChatId}
+              items={itemsBySidechat[ref.sideChatId] ?? []}
+              onOpenParent={() => openChatTab(ref.parentSessionId, { target: 'other', relativeTo: pane.id, preview: false })}
+              onClosed={sidechatId => { handleSideChatClosed(sidechatId); closeTabWithEffects(tab); }}
+            />
+          </LinkBehaviorContext.Provider>
         );
       case 'file':
         return (

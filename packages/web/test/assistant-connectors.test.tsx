@@ -4,6 +4,7 @@ import { describe, expect, it, beforeEach } from 'vitest';
 import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { LocaleProvider } from '../src/i18n/index.js';
+import type { BotConnector } from '../src/bots/bots-client.js';
 import { AssistantConnectors } from '../src/assistants/AssistantConnectors.js';
 import { __resetFeedback, getSnapshot, resolveConfirm } from '../src/feedback.js';
 import { mockFetch } from './setup.js';
@@ -16,7 +17,7 @@ const BOT = {
   deletedAt: null, activity: 'idle', unseenMessages: 0, activeWorkers: 0, openAsks: 0, openWorkItems: 0,
 };
 
-function install(calls: Call[], bindings: Array<{ id: string; name: string; wake: boolean }> = [], off = false) {
+function install(calls: Call[], bindings: BotConnector[] = [], off = false) {
   mockFetch(async (input, init) => {
     const url = String(input);
     const method = init?.method ?? 'GET';
@@ -39,12 +40,15 @@ describe('AssistantConnectors', () => {
   beforeEach(() => __resetFeedback());
 
   it('lists each bot with its connectors', async () => {
-    install([], [{ id: 'bind-1', name: 'Nightly script', wake: false }]);
+    install([], [{ id: 'bind-1', name: 'Nightly script', wake: false, creatorBotId: BOT.id,
+      createdAt: 100, lastEventAt: 101, description: 'Nightly CI' }]);
     render(<LocaleProvider locale="en"><AssistantConnectors /></LocaleProvider>);
     const bot = await screen.findByTestId('pa-connectors-bot-1');
     expect(bot).toHaveTextContent('Release bot');
     expect(await within(bot).findByTestId('pa-binding-bind-1')).toHaveTextContent('Nightly script');
-    expect(within(bot).getByTestId('pa-binding-bind-1')).toHaveTextContent('Records only');
+    const row = within(bot).getByTestId('pa-binding-bind-1');
+    for (const text of ['Records only', 'Added by Release bot', 'Nightly CI', 'Created', 'Last event', 'events received'])
+      expect(row).toHaveTextContent(text);
   });
 
   it('issues access and offers the token once', async () => {

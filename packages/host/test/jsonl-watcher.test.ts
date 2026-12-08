@@ -319,6 +319,20 @@ test('claude turn_duration explicitly completes the current turn', async () => {
   }
 });
 
+test('a quiet native turn finishes without broadcasting owner attention', async () => {
+  const h = setupCcHarness();
+  try {
+    h.db.prepare("UPDATE sessions SET created_by_actor_kind = 'internal_session' WHERE id = ?").run(h.sessionId);
+    h.watcher.start(h.sessionId, h.filePath, 'claude');
+    await new Promise(resolve => setTimeout(resolve, WATCH_ATTACH_MS));
+    appendFileSync(h.filePath, ccUserLine('work') + ccTurnDurationLine(new Date().toISOString()));
+    await waitFor(() => h.broadcaster.messages.some(m => m.type === 'session:updated' && m.session.status === 'done'));
+    assert.equal(h.broadcaster.messages.some(m => m.type === 'attention'), false);
+  } finally {
+    h.cleanup();
+  }
+});
+
 test('restart repairs a running DB turn from the bounded native EOF terminal', () => {
   const h = setupCcHarness();
   try {

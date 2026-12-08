@@ -8,6 +8,7 @@ import type {
   GianBrowserTabSnapshot,
   GianBrowserTabsSnapshot,
   Session,
+  SystemConfig,
   TerminalPreferences,
   Workspace,
 } from '@gian/shared';
@@ -41,6 +42,7 @@ import {
   findBlankBrowserTab,
   PENDING_BROWSER_TAB_URL,
 } from '../presentation/browser-tabs.js';
+import { classifyLink } from '@gian/chat-ui';
 import { createBrowserUrlOpener } from '../links/open-url-in-browser.js';
 import { readWtViewOverride, resolveViewedTreeId, writeWtViewOverride } from '../presentation/wt-view.js';
 import type { ChatPanelRequest, ChatPanelTarget } from '../presentation/chat-panel.js';
@@ -148,6 +150,8 @@ interface UseWorkbenchInput {
   workingTrees: WorkingTree[];
   terminalPreferences?: Readonly<TerminalPreferences>;
   terminalSystemShell?: string;
+  conversationLinkTarget?: SystemConfig['conversation_link_target'];
+  onShowBrowserPanel?: () => void;
   mode: string;
   t(key: string): string;
   /** User-facing rail, panel, or sheet visibility command. Settings deep-link
@@ -169,6 +173,8 @@ export function useWorkbench({
   workingTrees,
   terminalPreferences = DEFAULT_TERMINAL_PREFERENCES,
   terminalSystemShell = '',
+  conversationLinkTarget = 'system',
+  onShowBrowserPanel,
   mode,
   t: appT,
   onSurfaceCommand,
@@ -1466,11 +1472,25 @@ export function useWorkbench({
       urls: browserTabUrlsRef.current,
       claimTab: (tabId, target) => { browserTabUrlsRef.current.set(tabId, target); },
       revealBrowserTab: (tabId) => {
-        if (tabId) revealSheetTab('browser', tabId);
+        if (tabId) {
+          revealSheetTab('browser', tabId);
+          onShowBrowserPanel?.();
+        }
         setActiveRail('browser');
       },
-      createBrowserTab: createAndRevealBrowserTab,
+      createBrowserTab: navigate => createAndRevealBrowserTab((browser, tabId) => {
+        navigate(browser, tabId);
+        onShowBrowserPanel?.();
+      }),
     })(url);
+  }
+
+  function openConversationUrl(url: string, alternate = false): void {
+    const link = classifyLink(url);
+    if (link.kind !== 'web') return;
+    const usePanel = alternate ? conversationLinkTarget === 'system' : conversationLinkTarget === 'gian';
+    if (usePanel && openUrlInBrowser(new URL(link.href).href)) return;
+    window.open(link.href, '_blank', 'noopener,noreferrer');
   }
 
   return {
@@ -1515,5 +1535,6 @@ export function useWorkbench({
     openWorkspaceInSheet,
     openProjectInBrowser,
     openUrlInBrowser,
+    openConversationUrl,
   };
 }

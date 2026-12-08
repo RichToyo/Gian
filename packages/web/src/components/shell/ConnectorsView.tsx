@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Plug, Plus } from 'lucide-react';
 import { useT } from '../../i18n/index.js';
-import { loadBotConnectors, type BotConnector, type BotView } from '../../bots/bots-client.js';
+import { connectorSummary, loadBotConnectors, type BotConnector, type BotView } from '../../bots/bots-client.js';
 import { useBots } from '../../bots/bots-store.js';
 import { ConnectorPage, NewConnectorPage } from './ConnectorPage.js';
 import { useConnectorsRevision } from '../../bots/connector-tokens.js';
@@ -99,6 +99,7 @@ export function ConnectorsView({ selected, onOpenConnector }: {
                   <Plug size={14} aria-hidden />
                   <span className="arow-main">
                     <b>{binding.name}</b>
+                    {binding.creatorBotId && <span className="arow-sub">{connectorSummary(binding, group.bot.name, t)}</span>}
                     <span className="arow-sub">{t(binding.wake ? 'connectors.wake' : 'connectors.recordOnly')}</span>
                   </span>
                 </button>

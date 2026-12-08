@@ -757,7 +757,7 @@ test('non-Codex bot conversation and Worker keep least-privilege identities thro
       assert.equal(actor?.kind,'internal_session'); assert.equal(actor?.role,'standard');
       assert.equal(actor?.sessionId,id); assert.deepEqual(actor?.grants.toSorted(),grants.toSorted());
     };
-    const grants=['pa.routes','pa.delegate','pa.status','pa.deadline','pa.finish','pa.work','pa.ask','pa.search','session.create','session.send','session.stop','interaction.list','interaction.respond',
+    const grants=['pa.connectors.list','pa.connectors.create','pa.connectors.rotate','pa.connectors.revoke','pa.routes','pa.delegate','pa.status','pa.deadline','pa.finish','pa.work','pa.ask','pa.search','session.create','session.send','session.stop','interaction.list','interaction.respond',
       'schedule.preview','schedule.create','schedule.list','schedule.get','schedule.update','schedule.pause','schedule.resume','schedule.run_now','schedule.archive'];
     const first=header();
     assertLease(first,main,grants);

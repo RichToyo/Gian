@@ -250,7 +250,11 @@ export function rangeForProjectionRange(
 /** Center a match range in the transcript scroller without disturbing the
  *  React tree. */
 export function revealTranscriptMatch(root: HTMLElement, match: Range): void {
-  const scroller = root.closest<HTMLElement>('.main-scroll');
+  // A scope spanning several scrollers (the bot channel and its thread
+  // pane) scrolls the one that holds the hit.
+  const scroller = root.closest<HTMLElement>('.main-scroll')
+    ?? match.startContainer.parentElement?.closest<HTMLElement>('.main-scroll, [data-find-scroller]')
+    ?? null;
   const rect = match.getBoundingClientRect();
   if (scroller && rect.height > 0) {
     scroller.scrollTop += rect.top - scroller.getBoundingClientRect().top

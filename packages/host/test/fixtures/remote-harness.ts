@@ -201,6 +201,7 @@ export function setupRemoteHarness(options?: {
   pushDelivery?: RemoteRuntimeDeps['pushDelivery'];
   /** The Agent offers Gian's tools over MCP, so a bot conversation can run. */
   botTools?: boolean;
+  alternateAgent?: UserAgent;
 }) {
   const dir = mkdtempSync(join(tmpdir(), 'gian-remote-'));
   const previousDataDir = process.env['GIAN_DATA_DIR'];
@@ -221,6 +222,7 @@ export function setupRemoteHarness(options?: {
     cliPathForSession: () => null,
     requireCliPathForSession: () => null,
     agentRuntime: id => {
+      if (id === options?.alternateAgent?.id) return { agent: options.alternateAgent, cliPath: null };
       if (id !== HARNESS_AGENT.id) throw new Error(`agent not found: ${id}`);
       return { agent: HARNESS_AGENT, cliPath: null };
     },

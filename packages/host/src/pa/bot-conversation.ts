@@ -48,6 +48,8 @@ export class PaBotConversations {
     private readonly deps: PaBotConversationDeps,
   ) {}
 
+  creating(botId: string): boolean { return this.running.has(botId); }
+
   ensure(botId: string): Promise<PaBot> {
     const bot = this.store.requireBot(botId);
     if (bot.sessionId) return Promise.resolve(bot);

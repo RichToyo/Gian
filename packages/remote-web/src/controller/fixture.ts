@@ -16,6 +16,7 @@ import type { MsgItem, TranscriptItem } from '@gian/chat-ui';
 import {
   DIRECTORY_RECENT_MS,
   generateCanonicalId,
+  RemoteProtocolError,
   type BotsReadResult,
   type EffectiveCapabilities,
   type RemoteBot,
@@ -49,6 +50,8 @@ import type {
 import { emptyBotsState, emptyDirectoryList, emptyDirectoryState, emptyDraft, emptyTranslationUiState, mutationsEnabled } from './types.js';
 import type { BotsUiState } from './types.js';
 import { botForSession, botKnowsSession, withPendingMessage } from './bots.js';
+import { createFixtureChannelAdapter, type FixtureChannelScene } from './channel-fixture.js';
+import { runFixtureBotCommand, type FixtureBotCall, type FixtureBotManage } from './fixture-bot-management.js';
 import type { DirectoryUiState } from './types.js';
 import type { RemoteTranslationUiState } from './types.js';
 import { applyCanonicalEvent, applyRemoteTranscriptItem } from './apply-control.js';
@@ -103,7 +106,17 @@ export interface HostData {
   /** Uploads to show in the composer, per session. */
   uploads?: RemoteUiState['uploads'];
   /** The Host's bots (wire.bots_v1); undefined = a Host without bots. */
-  bots?: { enabled?: boolean; list: RemoteBot[]; details?: Record<string, BotsReadResult> };
+  bots?: {
+    enabled?: boolean; list: RemoteBot[]; details?: Record<string, BotsReadResult>;
+    /** wire.bot_management_v1 negotiated (0.7.3 Hosts). */
+    management?: boolean;
+    /** wire.bot_channel_v1 negotiated with a channel adapter. */
+    channel?: boolean;
+    /** Which shared Release captain scene the channel adapter serves. */
+    channelScene?: FixtureChannelScene;
+    /** Per-bot management data the fixture Host serves. */
+    manage?: Record<string, FixtureBotManage>;
+  };
 }
 
 export interface FixtureTestHooks {
@@ -136,6 +149,10 @@ export interface FixtureTestHooks {
   /** Catalog invalidation notice from a state.patch. */
   invalidateCatalog(): void;
   refreshCatalogResult(catalog: RemoteCatalog): void;
+  /** Bot management commands this controller ran, oldest first. */
+  botCommands(): FixtureBotCall[];
+  /** Make the next bot management command fail with this Host error. */
+  failNextBotCommand(code: string, message?: string): void;
 }
 
 export interface FixtureController extends RemoteUiController {
@@ -455,7 +472,8 @@ export function createFixtureController(scenario: FixtureScenario = {}): Fixture
   function botsOf(data: HostData, hostId: string | null): BotsUiState {
     if (!data.bots) return emptyBotsState(hostId);
     return { ...emptyBotsState(hostId), supported: true, enabled: data.bots.enabled ?? true, status: 'ready',
-      bots: data.bots.list, details: { ...(data.bots.details ?? {}) } };
+      bots: data.bots.list, details: { ...(data.bots.details ?? {}) }, revision: 'fixture-0',
+      ...(data.bots.management ? { management: true } : {}), ...(data.bots.channel ? { channel: true } : {}) };
   }
 
   const initial = loadHost(currentHostId);
@@ -773,8 +791,84 @@ export function createFixtureController(scenario: FixtureScenario = {}): Fixture
     return state.capabilities[capId]?.state === 'supported';
   }
 
+  /** The channel adapter for the current Host (refused when not negotiated). */
+  function channelAdapter() {
+    const data = hostData.get(state.currentHostId ?? '');
+    if (!state.bots?.channel || !data?.bots?.channel) {
+      const refuse = () => Promise.reject(new RemoteProtocolError('REMOTE_CAPABILITY_DENIED', 'bot channel is not negotiated'));
+      return { channel: refuse, thread: refuse };
+    }
+    return createFixtureChannelAdapter(data.bots.channelScene ?? 'release');
+  }
+
+  const botCalls: FixtureBotCall[] = [];
+  const botHosts = new Map<string, { list: RemoteBot[]; manage: Record<string, FixtureBotManage> }>();
+  let botFailure: { code: string; message?: string } | null = null;
+  let botRevision = 0;
+  /** The fixture Host's bots changed: list them again (bots.changed). */
+  function syncBotsFromHost(list: RemoteBot[]): void {
+    const bots = state.bots ?? emptyBotsState();
+    botRevision += 1;
+    const details = Object.fromEntries(Object.entries(bots.details)
+      .filter(([id]) => list.some(bot => bot.id === id))
+      .map(([id, detail]) => [id, { ...detail, bot: list.find(bot => bot.id === id)! }]));
+    update({ bots: { ...bots, bots: list, details, revision: `fixture-${botRevision}` } });
+  }
+
   const actions: RemoteUiActions = {
     restoreBrowserSession() {},
+
+    openBots() {
+      if (!state.bots?.management) return;
+      update({ view: { kind: 'bots' }, mobilePage: 'bots', fileViewer: null });
+    },
+    openBot(botId, tab = 'activity', from) {
+      if (!state.bots?.management) return;
+      update({ view: { kind: 'bot', botId, tab, ...(from ? { from } : {}) }, mobilePage: 'bot', fileViewer: null });
+    },
+    openNewBot() {
+      if (!state.bots?.management) return;
+      update({ view: { kind: 'bot-new' }, mobilePage: 'bot-new', fileViewer: null });
+    },
+    botChannel(botId, query) {
+      return channelAdapter().channel(botId, query);
+    },
+    botThread(botId, rootId, query) {
+      return channelAdapter().thread(botId, rootId, query);
+    },
+    readBotDetail() {
+      // The fixture's details are already in state (bots.read answered).
+    },
+    async botCommand(method, params, options = {}) {
+      botCalls.push({ method, params, ...(options.commandId ? { commandId: options.commandId } : {}) });
+      await Promise.resolve();
+      if (!state.bots?.management) throw new RemoteProtocolError('REMOTE_CAPABILITY_DENIED', 'bot management is not negotiated');
+      if (botFailure) {
+        const failure = botFailure;
+        botFailure = null;
+        throw new RemoteProtocolError(failure.code as never, failure.message ?? failure.code);
+      }
+      const hostId = state.currentHostId ?? '';
+      const data = hostData.get(hostId);
+      if (!data?.bots) throw new RemoteProtocolError('REMOTE_CAPABILITY_DENIED', 'no bots');
+      // This controller's own copy: scenarios are shared between tests.
+      let botsData = botHosts.get(hostId);
+      if (!botsData) {
+        botsData = structuredClone({ list: state.bots?.bots ?? data.bots.list, manage: data.bots.manage ?? {} });
+        botHosts.set(hostId, botsData);
+      }
+      const host = botsData;
+      const result = runFixtureBotCommand({
+        list: () => host.list,
+        setList: (next) => { host.list = next; },
+        manage: host.manage,
+        newId: prefix => `${prefix}-${generateCanonicalId().slice(0, 8)}`,
+      }, method, params);
+      if (!['bots.settings', 'bots.work', 'bots.memory.list', 'bots.memory.read', 'bots.connectors.list'].includes(method)) {
+        syncBotsFromHost(host.list);
+      }
+      return result;
+    },
     startPairing() {
       update({ addingHost: true, auth: { kind: 'pairing', pairing: { kind: 'enter-code', attemptsLeft: 5 } } });
     },
@@ -1305,6 +1399,12 @@ export function createFixtureController(scenario: FixtureScenario = {}): Fixture
       },
       refreshCatalogResult(catalog) {
         update({ catalog, catalogRevision: catalog.catalog_revision, catalogInvalidated: false });
+      },
+      botCommands() {
+        return [...botCalls];
+      },
+      failNextBotCommand(code, message) {
+        botFailure = { code, ...(message ? { message } : {}) };
       },
     },
     get state() {

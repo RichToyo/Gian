@@ -177,3 +177,27 @@ test('remove and restore answer with the full environment list, and an unknown e
     { error: 'environment_not_found' });
   assert.deepEqual(calls, [`remove ${known}`, `restore ${known}`, `remove ${unknown}`, `restore ${unknown}`]);
 });
+
+test('the paired environment bot API preserves command identity and allows only bot operations', async () => {
+  const environment = generateCanonicalId();
+  const bot = generateCanonicalId();
+  const calls: unknown[][] = [];
+  const hub = { botCommand: async (...args: unknown[]) => { calls.push(args); return { bot_id: bot }; } };
+  const app = new Hono();
+  registerRemoteControllerRoutes(app, hub as unknown as RemoteControllerHub, {} as WsBroadcaster);
+  const root = '/api/remote/environments/' + environment + '/bots';
+  assert.equal((await app.request(root)).status, 200);
+  assert.deepEqual(calls.pop(), [environment, 'bots.list', {}]);
+  assert.equal((await app.request(root + '/' + bot)).status, 200);
+  assert.deepEqual(calls.pop(), [environment, 'bots.read', { bot_id: bot }]);
+  const params = { bot_id: bot, paused: true };
+  const command_id = '019c9900-0000-7000-8000-000000000001';
+  const body = { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ command_id, params }) };
+  assert.equal((await app.request(root + '/commands/bots.pause', body)).status, 200);
+  assert.deepEqual(calls.pop(), [environment, 'bots.pause', params, command_id, undefined]);
+  assert.equal((await app.request(root + '/commands/session.create', body)).status, 404);
+  assert.equal((await app.request(root + '/commands/bots.pause', { ...body, body: '{}' })).status, 400);
+  assert.equal((await app.request(root + '/commands/bots.pause', { ...body,
+    headers: { ...body.headers, 'Sec-Fetch-Site': 'cross-site' } })).status, 403);
+  assert.deepEqual(calls, []);
+});

@@ -174,6 +174,11 @@ export class SessionHistoryStore {
 
   /** Canonical replay projection shared by migration verification and history reads. */
   canonicalTurnEvents(turnId: string): EventEnvelope[] {
+    return canonicalizeHistoryEnvelopes(this.turnEventEnvelopes(turnId));
+  }
+
+  /** The attachment metadata on earlier fragments may be absent from the final snapshot. */
+  turnEventEnvelopes(turnId: string): EventEnvelope[] {
     const order = this.events.usesSequence ? 'sequence' : 'rowid';
     const rows = this.db.prepare(
       `SELECT e.id, e.session_id, e.call_id, e.type, e.data, e.created_at,
@@ -183,9 +188,7 @@ export class SessionHistoryStore {
        WHERE e.turn_id = ?
        ORDER BY e.${order} ASC`,
     ).all(turnId) as StoredEventRow[];
-    return canonicalizeHistoryEnvelopes(
-      rows.map(row => eventEnvelope(this.events, row.session_id, row, true)),
-    );
+    return rows.map(row => eventEnvelope(this.events, row.session_id, row, true));
   }
 
   /** Remove only recognized full snapshots, retaining and v3-encoding the newest row. */

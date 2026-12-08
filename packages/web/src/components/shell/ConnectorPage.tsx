@@ -7,6 +7,7 @@ import { PA_CONNECTOR_ENDPOINT } from '../../assistants/pa-client.js';
 import {
   createBotConnector,
   loadBotConnectors,
+  rotateBotConnector,
   revokeBotConnector,
   type BotConnector,
   type BotEvent,
@@ -74,7 +75,7 @@ export function ConnectorPage({ bot, bindingId, onOpenConnector, onClose, onOpen
   const [binding, setBinding] = useState<BotConnector | null | undefined>(undefined);
   const [available, setAvailable] = useState(true);
   const [busy, setBusy] = useState(false);
-  const token = connectorToken(bindingId);
+  const token = binding?.managed ? null : connectorToken(bindingId);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -103,9 +104,8 @@ export function ConnectorPage({ bot, bindingId, onOpenConnector, onClose, onOpen
     if (!(await confirm({ ...question, danger: false }))) return;
     setBusy(true);
     try {
-      const issued = await createBotConnector(bot.id, binding.name, wake);
-      rememberConnectorToken(issued.binding.id, issued.token);
-      await revokeBotConnector(bot.id, binding.id);
+      const issued = await rotateBotConnector(bot.id, binding.id, wake);
+      if (issued.token) rememberConnectorToken(issued.binding.id, issued.token);
       notifyConnectorsChanged();
       onOpenConnector?.(`${bot.id}:${issued.binding.id}`, issued.binding.name);
     } catch (error) {
@@ -144,7 +144,9 @@ export function ConnectorPage({ bot, bindingId, onOpenConnector, onClose, onOpen
     if (event.seenAt) return t('connector.event.seen').replace('{time}', formatTime(event.seenAt));
     return event.wake ? t('connector.event.waiting') : t('connector.event.recorded');
   };
-  const curl = connectorCurl(token);
+  const curl = binding.send_command
+    ? `printf '%s' '{"id":"test-1","kind":"test","data":{"text":"Hello from Gian"}}' | ${binding.send_command}`
+    : connectorCurl(token);
 
   return (
     <div className="page detail-page connector-tab" data-testid="connector-tab">

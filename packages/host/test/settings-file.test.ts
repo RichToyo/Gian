@@ -207,3 +207,25 @@ test('settings.json-only edits change Worker attention and bot availability toge
     await ctx.cleanup();
   }
 });
+
+test('conversation link destination defaults to system and persists a validated Settings change', async () => {
+  const ctx = await makeTestApp();
+  try {
+    configureUserSettingsFile(ctx.dataDir);
+    const patch = (target: string) => ctx.fetch('/api/settings', {
+      method: 'PATCH', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ conversation_link_target: target }),
+    });
+    assert.equal(loadConfig(ctx.db).conversation_link_target, 'system');
+    assert.equal((await patch('gian')).status, 200);
+    assert.equal(loadConfig(ctx.db).conversation_link_target, 'gian');
+    const saved = JSON.parse(await readFile(join(ctx.dataDir, 'settings.json'), 'utf8'));
+    assert.equal(saved.conversation_link_target, 'gian');
+    assert.equal((await patch('unknown')).status, 400);
+    assert.equal(loadConfig(ctx.db).conversation_link_target, 'gian');
+    assert.equal((await patch('system')).status, 200);
+    assert.equal(loadConfig(ctx.db).conversation_link_target, 'system');
+  } finally {
+    await ctx.cleanup();
+  }
+});

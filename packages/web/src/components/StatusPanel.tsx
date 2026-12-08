@@ -1,4 +1,5 @@
-import { useContext, useEffect, useRef, useState } from 'react';
+import { useContext, useEffect, useRef, useState, type ReactNode } from 'react';
+import type { ChannelFocus } from '@gian/shared/bot-channel';
 import type { PaBotActivityView, Session } from '@gian/shared';
 import { formatTime } from '@gian/chat-ui';
 import { Pin, X } from 'lucide-react';
@@ -80,6 +81,9 @@ export interface StatusPanelProps {
   /** A click elsewhere, Escape, or something opened from the panel. */
   onDismiss: () => void;
   onShowLastTurn: (turn: number, path: string) => void;
+  /** A channel bot (0.7.3): Needs you and jobs link into the channel, and
+   *  Background lists what never posts there. */
+  channel?: { onFocus: (focus: ChannelFocus) => void; background?: ReactNode };
 }
 
 /**
@@ -186,6 +190,7 @@ export function StatusPanel(props: StatusPanelProps) {
                 // The approval waits in this very conversation.
                 onShowConversation={onDismiss}
                 workers={<ChatStatusSections {...source} job={null} bot={botDetail} include={['workers']} />}
+                {...(props.channel ? { channel: props.channel } : {})}
               />
             ) : (
               // A Host without the Activity: the bot's detail as the 0.7.0

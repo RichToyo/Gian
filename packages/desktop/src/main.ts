@@ -108,6 +108,7 @@ import {
   AttentionClient,
   type AttentionSocket,
 } from './attention-client.js';
+import { DockBadge } from './dock-badge.js';
 import {
   FileDesktopNotificationPreferenceStore,
   NativeNotificationService,
@@ -221,6 +222,7 @@ let rendererDocumentReady = false;
 let pendingNavigationTarget: DesktopNavigationTarget | null = null;
 let notificationService: NativeNotificationService | null = null;
 let attentionClient: AttentionClient | null = null;
+const dockBadge = new DockBadge(app);
 let appUpdateController: AppUpdateController | null = null;
 let updateReadyNotification: Notification | null = null;
 let notifiedUpdateVersion: string | null = null;
@@ -787,7 +789,9 @@ function initializeDesktopServices(): void {
   });
   appUpdateController.start();
 
-  if (nativeNotificationSupported && desktopToken) {
+  // The attention socket also carries the Dock badge, so it runs whenever
+  // Main holds the desktop token; native alerts stay gated as before.
+  if (desktopToken) {
     attentionClient = new AttentionClient({
       hostUrl: targets.hostUrl,
       token: desktopToken,
@@ -795,9 +799,14 @@ function initializeDesktopServices(): void {
       socketFactory: (url, init) => (
         new WebSocket(url, init) as unknown as AttentionSocket
       ),
-      onAttention: message => { notificationService?.handleAttention(message); },
-      onControl: message => { notificationService?.applyAttentionControl(message); },
-      lookupRefs: () => notificationService?.attentionLookupRefs() ?? [],
+      onAttention: message => {
+        if (nativeNotificationSupported) notificationService?.handleAttention(message);
+      },
+      onControl: message => {
+        if (nativeNotificationSupported) notificationService?.applyAttentionControl(message);
+      },
+      onBadge: count => { dockBadge.set(count); },
+      lookupRefs: () => nativeNotificationSupported ? notificationService?.attentionLookupRefs() ?? [] : [],
     });
   }
 }

@@ -1,4 +1,5 @@
 import {
+  isAttentionBadgeMessage,
   isAttentionControlMessage,
   isAttentionMessage,
   type AttentionControlMessage,
@@ -32,6 +33,8 @@ export interface AttentionClientOptions {
   onAttention: (message: AttentionMessage) => void;
   /** Read/terminal frames. They never include Inbox bodies. */
   onControl?: (message: AttentionControlMessage) => void;
+  /** The Messages badge count (Dock badge): after each auth and on change. */
+  onBadge?: (count: number) => void;
   /** Stored OS refs to reconcile after each successful auth, including reconnect. */
   lookupRefs?: () => readonly AttentionInboxRef[];
   setTimer?: (callback: () => void, delayMs: number) => ReturnType<typeof setTimeout>;
@@ -123,6 +126,10 @@ export class AttentionClient {
       }
       if (isAttentionControlMessage(frame)) {
         this.options.onControl?.(frame);
+        return;
+      }
+      if (isAttentionBadgeMessage(frame)) {
+        this.options.onBadge?.(frame.count);
         return;
       }
       if (isAttentionMessage(frame)) this.options.onAttention(frame);

@@ -15,7 +15,7 @@ import { transcriptPolicy, type LinkPolicy } from './policy.js';
 export interface LinkBehavior {
   /** Routes http/https links to a host-owned surface (e.g. an in-app
    *  browser). Null/undefined: plain `_blank` anchor. */
-  openWebUrl?: ((url: string) => void) | null;
+  openWebUrl?: ((url: string, alternate?: boolean) => void) | null;
   /** Opens an absolute file path (the host decides what "open" means —
    *  typically an in-app preview). Null/undefined: file links render inert. */
   openFile?: ((path: string, line?: number) => void) | null;
