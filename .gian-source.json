@@ -3,7 +3,7 @@
   "product": "Gian",
   "repository": "RichToyo/Gian",
   "sourceRepository": "RichToyo/Gian-Dev",
-  "sourceCommit": "25f36f6269566fcfefc9375c921d16469751c250",
+  "sourceCommit": "7b0a18f49478fccc53f66933cad4060252cd29fd",
   "workingTree": false,
   "files": [
     {
@@ -99,7 +99,7 @@
     {
       "path": ".github/workflows/release.yml",
       "mode": 420,
-      "sha256": "1399fe5896186d9d9e59fe499d4df0859951a332098a5ed5cefef88e2f2af065"
+      "sha256": "282c52e4474284b737a97870f35e0fa3b6e9724caf831e0eab12ae7c32013fe8"
     },
     {
       "path": ".github/workflows/remote-protocol-release.yml",
