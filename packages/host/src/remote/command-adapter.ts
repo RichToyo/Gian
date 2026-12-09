@@ -24,8 +24,6 @@ import {
   type RemoteTranslationState,
   type StateSnapshotPart,
 } from '@gian/remote-protocol';
-import { writeFile } from 'node:fs/promises';
-import { basename, join } from 'node:path';
 import type {
   ComposerDocument,
   ConfigOption,
@@ -37,7 +35,7 @@ import type {
   TranslationRecord,
 } from '@gian/shared';
 import { DEFAULT_TRANSLATION_PREFERENCES, catalogModeSemantics } from '@gian/shared';
-import { ensureSessionAttachmentDir } from '../storage/attachments.js';
+import { writeAttachment } from '../storage/attachments.js';
 import type { TranslationService } from '../translation/service.js';
 import type { GianToolAccessController } from '../tool/access.js';
 import type { GianToolActor } from '../tool/credentials.js';
@@ -394,6 +392,10 @@ export class RemoteCommandAdapter {
       }
       case 'bots.list':
         return this.requireBots().list(device, hooks?.wireFeatures ?? []);
+      case 'channels.list':
+      case 'channels.history':
+      case 'channels.thread':
+        return this.requireBots().conversation(device,method,params,hooks?.wireFeatures ?? []);
       case 'bots.channel':
       case 'bots.thread':
         return this.requireBots().channel(device,method,params,hooks?.wireFeatures ?? []);
@@ -1180,12 +1182,9 @@ export class RemoteCommandAdapter {
       deviceId: device.id,
       handleId,
     });
-    const dir = await ensureSessionAttachmentDir(sessionId);
-    const filename = basename(payload.name).replace(/[^A-Za-z0-9._-]+/g, '_') || 'file.bin';
-    const path = join(dir, filename);
-    await writeFile(path, payload.bytes);
+    const path = await writeAttachment(sessionId, payload.bytes, payload.mime, payload.name);
     return {
-      type: 'localFile',
+      type: payload.mime.startsWith('image/') ? 'localImage' : 'localFile',
       path,
       name: payload.name,
       mime: payload.mime,

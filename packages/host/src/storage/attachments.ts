@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { realpathSync } from 'node:fs';
+import { mkdir, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { basename, dirname, extname, join, resolve } from 'node:path';
 import { resolveDataDir } from './paths.js';
 
@@ -59,7 +60,14 @@ export async function ensureSessionAttachmentDir(
   dataDir = resolveDataDir(),
 ): Promise<string> {
   const dir = sessionDir(sessionId, dataDir);
+  if (!sessionId || sessionId === '.' || sessionId === '..' || basename(sessionId) !== sessionId)
+    throw new Error('Invalid attachment session');
+  const parent = dirname(dir);
+  await mkdir(parent, { recursive: true });
+  const expected = join(await realpath(dataDir), 'attachments');
+  if (await realpath(parent) !== expected) throw new Error('Session attachment store was redirected');
   await mkdir(dir, { recursive: true });
+  if (await realpath(dir) !== join(expected, sessionId)) throw new Error('Session attachment directory was redirected');
   return dir;
 }
 
@@ -72,6 +80,17 @@ export function resolveAttachmentPath(sessionId: string, filename: string): stri
   if (candidate !== resolve(dir, basename(candidate))) return null;
   if (dirname(candidate) !== resolve(dir)) return null;
   return candidate;
+}
+
+/** Check a live file, including directory aliases, before giving a provider its path. */
+export function isOwnedAttachment(sessionId: string, path: string): boolean {
+  const name = basename(path);
+  if (resolveAttachmentPath(sessionId, name) !== path) return false;
+  try {
+    return realpathSync.native(path) === join(realpathSync.native(resolveDataDir()), 'attachments', sessionId, name);
+  } catch {
+    return false;
+  }
 }
 
 /** Guess MIME for the same-origin attachment route. Images may render inline;
@@ -123,7 +142,7 @@ export async function writeAttachment(
   const dir = await ensureSessionAttachmentDir(sessionId);
   const filename = `${randomUUID()}${ext}`;
   const path = join(dir, filename);
-  await writeFile(path, bytes);
+  await writeFile(path, bytes, { flag: 'wx', mode: 0o600 });
   return path;
 }
 

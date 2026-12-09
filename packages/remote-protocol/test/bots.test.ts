@@ -127,3 +127,82 @@ test('paired management and channel delivery negotiate independently', () => {
   const separate = acceptRemoteHello(channel, ready).negotiated_capabilities;
   assert.ok(separate.includes('wire.bot_channel_v1') && !separate.includes('wire.bot_management_v1'));
 });
+
+test('channel-keyed methods validate display-only pages and preserve legacy negotiation', async () => {
+  const { channelReadMethods, CHANNELS_FEATURE } = await import('../src/channels.js');
+  const channel_id = id();
+  const page = { version: 1, channel_id, epoch: id(), revision: 2, next_cursor: null, newer_cursor: null };
+  const row = { id: id(), author: { kind: 'bot', id: id(), name: 'Inbox' }, seq: 2, created_at: 3,
+    kind: 'reply', root_id: id(), also_send: true, text: 'Ready' };
+  const history = channelReadMethods['channels.history'];
+  history.params.parse({ channel_id, around: row.id });
+  history.result.parse({ ...page, items: [row] });
+  const hinted = { ...row, hint: { dismissed: false, last_shown_at: 1000, candidate_bot_ids: [id()] } };
+  history.result.parse({ ...page, items: [{ ...hinted, author: { ...row.author, kind: 'owner' } }] });
+  assert.throws(() => history.result.parse({ ...page, items: [hinted] }));
+  for (const invalid of [{ ...row, also_send: false }, { ...row, attachment_path: '/private' }]) {
+    assert.throws(() => history.result.parse({ ...page, items: [invalid] }));
+  }
+  for (const invalid of [{ bot_id: channel_id }, { channel_id, cursor: 'next', around: row.id }, { channel_id, limit: 101 }]) {
+    assert.throws(() => history.params.parse(invalid));
+  }
+  assert.equal(REMOTE_METHOD_RESULTS['channels.history'], history.result);
+  assert.ok(!createRemoteHello(id(), 'test', { botsV1: true, botChannelV1: true, sessionDirectoryV1: true })
+    .capabilities.some(feature => feature === CHANNELS_FEATURE));
+});
+
+test('rich reads require readiness and all negotiated prerequisites', async () => {
+  const { channelReadMethodsForPeer, CHANNELS_FEATURE, channelReadPrerequisites } = await import('../src/channels.js');
+  const capabilities = [...channelReadPrerequisites, CHANNELS_FEATURE];
+  assert.deepEqual(channelReadMethodsForPeer(capabilities), {});
+  for (const missing of capabilities) assert.deepEqual(channelReadMethodsForPeer(capabilities.filter(c => c !== missing), true), {});
+  assert.deepEqual(Object.keys(channelReadMethodsForPeer(capabilities, true)), ['channels.list', 'channels.history', 'channels.thread']);
+});
+
+test('rich channel negotiation is bilateral and independent of the legacy DM adapter', async () => {
+  const { CHANNELS_FEATURE, validateRemoteHelloReply } = await import('../src/index.js');
+  const identity = { deviceId: id(), connectionId: id(), hostGeneration: id(), hostVersion: 'test' };
+  const options = { channelsV1: true, sessionDirectoryV1: true, botsV1: true };
+  const offer = createRemoteHello(identity.deviceId, 'test', options);
+  for (const partial of [{ ...options, botsV1: false }, { ...options, sessionDirectoryV1: false }]) {
+    assert.ok(!createRemoteHello(identity.deviceId, 'test', partial).capabilities.includes(CHANNELS_FEATURE));
+  }
+  assert.ok(!acceptRemoteHello(offer, { ...identity, botChannelV1: true }).negotiated_capabilities.includes(CHANNELS_FEATURE));
+  const accepted = acceptRemoteHello(offer, { ...identity, channelsV1: true });
+  assert.ok(accepted.negotiated_capabilities.includes(CHANNELS_FEATURE));
+  assert.ok(!accepted.negotiated_capabilities.includes('wire.bot_channel_v1'));
+  assert.throws(() => validateRemoteHelloReply({ ...accepted, negotiated_capabilities: [CHANNELS_FEATURE] },
+    offer, identity.connectionId, identity.hostGeneration));
+  for (const [method, params] of [
+    ['channels.list', { limit: 10 }],
+    ['channels.history', { channel_id: id() }],
+    ['channels.thread', { channel_id: id(), root_id: id() }],
+  ] as const) {
+    assert.deepEqual(parseRemoteMethodParams(method, params), params);
+    assert.throws(() => parseRemoteMethodParams(method, { ...params, bot_id: id() }));
+  }
+  const notice = { type: 'channels.changed', channel_id: id(), epoch: id(), revision: 2 };
+  assert.deepEqual(parseRemoteControlMessage(notice), notice);
+  assert.equal(expectedFrameClassForInnerType('channels.changed'), 'control');
+});
+
+test('followed-threads view is registered under gated channels.list and validates live invalidations', async () => {
+  const { channelReadMethodsForPeer, channelReadPrerequisites, CHANNELS_FEATURE, followedThreadsWirePageSchema } = await import('../src/index.js');
+  const methods = channelReadMethodsForPeer([CHANNELS_FEATURE, ...channelReadPrerequisites], true);
+  assert.ok('channels.list' in methods);
+  const query = { view: 'followed_threads', cursor: 'next', limit: 10 };
+  assert.deepEqual(parseRemoteMethodParams('channels.list', query), query);
+  assert.throws(() => parseRemoteMethodParams('channels.list', { ...query, unread_only: true }));
+  const owner = { kind: 'owner', id: id(), name: 'Owner' };
+  const row = { channel_id: id(), epoch: id(), channel_kind: 'dm', channel_title: 'Inbox',
+    root: { id: id(), author: owner, excerpt: 'Ready?', seq: 1, created_at: 10 }, reply_count: 1,
+    unread_reply_count: 1, latest_reply: { id: id(), author: { ...owner, kind: 'bot' }, excerpt: 'Ready', at: 20 },
+    last_activity_at: 20, followed_reason: 'started' };
+  const page = { view: 'followed_threads', version: 1, revision: 2, items: [row], unread_thread_count: 1, next_cursor: null };
+  assert.deepEqual(REMOTE_METHOD_RESULTS['channels.list'].parse(page), page);
+  for (const invalid of [{ ...page, view: 'other' }, { ...page, items: [{ ...row, unread_reply_count: 2 }] },
+    { ...page, items: [row, row] }]) assert.throws(() => followedThreadsWirePageSchema.parse(invalid));
+  const notice = { type: 'threads.followed.changed', version: 1, revision: 2 };
+  assert.deepEqual(parseRemoteControlMessage(notice), notice);
+  assert.equal(expectedFrameClassForInnerType('threads.followed.changed'), 'control');
+});

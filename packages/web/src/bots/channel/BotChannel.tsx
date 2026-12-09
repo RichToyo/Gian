@@ -27,6 +27,8 @@ export function dayLabel(at: number, now: number, t: (key: string) => string): s
 export interface LocalSend {
   key: string;
   text: string;
+  /** The chips, sent again on a retry. */
+  fields?: import('../../im-composer/model.js').ComposerSendFields;
   at: number;
   state: 'sending' | 'failed';
   error?: string;

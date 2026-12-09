@@ -62,3 +62,5 @@ export type { RemoteSettingsSnapshot, RemoteSettingsPairing, RemoteSettingsAudit
 export * from './translation.js';
 export * from './menubar.js';
 export * from './messages-badge.js';
+export * from './conversations.js';
+export * from './bot-cost.js';

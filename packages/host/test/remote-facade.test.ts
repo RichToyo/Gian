@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import { strict as assert } from 'node:assert';
-import { writeFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { basename, join } from 'node:path';
 import {
@@ -92,7 +92,11 @@ test('RemoteMethod registry is exhaustive and rejects crafted params', async () 
   const context = setupRemoteHarness();
   try {
     const device = seedDevice(context);
-    assert.equal(REMOTE_METHODS.length, 50);
+    assert.equal(REMOTE_METHODS.length, 53);
+    const channelMethods = ['channels.list', 'channels.history', 'channels.thread'] as const;
+    assert.deepEqual(REMOTE_METHODS.filter(method => method.startsWith('channels.')), channelMethods);
+    for (const method of channelMethods)
+      assert.throws(() => parseRemoteMethodParams(method, { bot_id: randomUUID() }));
     assert.deepEqual(REMOTE_METHODS.filter(method => method.startsWith('bots.')), ['bots.list', 'bots.read', 'bots.channel', 'bots.thread', 'bots.answer',
       'bots.work', 'bots.settings', 'bots.create', 'bots.update', 'bots.pause', 'bots.delete',
       'bots.memory.list', 'bots.memory.read', 'bots.memory.write',
@@ -978,7 +982,7 @@ test('file_ref and composer reference fail closed unless the handle was Host-iss
     }));
     assert.equal(ok.ok, true, ok.error?.message);
     assert.ok(context.proxy.client.startTurnCalls[0]?.input.some((item) => (
-      item.type === 'localFile' && 'path' in item && String(item.path).endsWith('notes.md')
+      item.type === 'localFile' && item.name === 'notes.md' && readFileSync(item.path, 'utf8') === '# hello\n'
     )));
 
     const queued = await context.runtime.commands.execute(device, command('session.send', {

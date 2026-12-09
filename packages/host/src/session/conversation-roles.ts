@@ -179,14 +179,20 @@ function botTurnAttention(db:Db, sessionId:string, turn:number, includeAsk:boole
     if (scoped) {
       const asked = includeAsk && !!db.prepare('SELECT 1 FROM pa_channel_ask_turns WHERE turn_id=? LIMIT 1').get(scoped.id);
       if (asked) return true;
-      const bound = db.prepare<[string,string],string>('SELECT scope FROM pa_channel_turn_routes WHERE epoch=? AND turn_id=?')
-        .pluck().get(scoped.epoch,scoped.id);
-      if (bound && bound !== 'channel') return false;
-      const routes = db.prepare<[string,string],string>(`SELECT DISTINCT r.scope FROM turns t
-        JOIN tool_deliveries d ON d.session_id=t.session_id AND (d.turn_id=t.id OR d.request_id=t.tool_request_id)
-        JOIN pa_events e ON e.delivery_id=d.id JOIN pa_channel_event_routes r ON r.event_id=e.id
-        WHERE t.id=? AND r.epoch=?`).pluck().all(scoped.id,scoped.epoch);
-      if (routes.length && !routes.includes('channel')) return false;
+      const routed = db.prepare<[string,string],{scope:string;root_id:string|null}>(`
+        SELECT scope,root_id FROM pa_channel_turn_routes WHERE epoch=? AND turn_id=?`).get(scoped.epoch,scoped.id)
+        ?? db.prepare<[string,string],{scope:string;root_id:string|null}>(`SELECT r.scope,r.root_id FROM turns t
+          JOIN tool_deliveries d ON d.session_id=t.session_id AND (d.turn_id=t.id OR d.request_id=t.tool_request_id)
+          JOIN pa_events e ON e.delivery_id=d.id JOIN pa_channel_event_routes r ON r.event_id=e.id
+          WHERE t.id=? AND r.epoch=? LIMIT 1`).get(scoped.id,scoped.epoch);
+      if (routed?.scope === 'background') return false;
+      let participated = false;
+      if (routed?.scope === 'thread') {
+        participated = !!db.prepare(`SELECT 1 FROM pa_dm_messages m WHERE m.epoch=? AND
+          (m.id=? OR m.root_id=?) AND json_extract(m.body,'$.author')='owner' LIMIT 1`)
+          .get(scoped.epoch,routed.root_id,routed.root_id);
+        if (!participated && !db.prepare('SELECT 1 FROM pa_dm_publications WHERE turn_id=? AND also_send=1').get(scoped.id)) return false;
+      }
       const summaries = db.prepare<[string,string],string>(
         'SELECT summary FROM pa_channel_terminal_turns WHERE epoch=? AND turn_id=?',
       ).pluck().all(scoped.epoch,scoped.id);
@@ -195,7 +201,7 @@ function botTurnAttention(db:Db, sessionId:string, turn:number, includeAsk:boole
         return botTurnCarriedOwnerInput(db,sessionId,turn) && foldTurnMessages(new SessionHistoryStore(db).canonicalTurnEvents(scoped.id))
           .some(m=>m.messageKind==='assistant' && !frozen.has(m.text.trim()));
       }
-      return botTurnCarriedOwnerInput(db,sessionId,turn);
+      return participated || botTurnCarriedOwnerInput(db,sessionId,turn);
     }
   }
   return botTurnCarriedOwnerInput(db, sessionId, turn) || (includeAsk && botTurnAskedOwner(db, sessionId, turn));

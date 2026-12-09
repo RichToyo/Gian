@@ -21,6 +21,7 @@ import { useT } from '../i18n/index.js';
 import { AgentLogo } from './AgentLogo.js';
 import type { Mode } from './Topbar.js';
 import { GROUP_INITIAL_SHOWN, GROUP_SHOW_MORE_STEP, SidebarSection } from './SidebarChrome.js';
+import { SECTIONS_COLLAPSED_KEY } from '../conversations/section-collapse.js';
 import {
   useOperationDispatchOptional,
   useSessionOperationPending,
@@ -54,6 +55,7 @@ import {
 } from '../presentation/session-reveal.js';
 import {
   MESSAGES_FILTERS,
+  activeRows,
   buildInbox,
   filterRows,
   forgetMessagesView,
@@ -77,8 +79,9 @@ import {
 /** Which bots and repos are unfolded in All (`bot:<id>` / `repo:<id>`).
  *  Folded by default: each is one row until opened. */
 const MESSAGES_OPEN_KEY = 'gian.messages.open';
-/** Which of All's headed groups are collapsed (Bots). Open by default. */
-const MESSAGES_SECTIONS_KEY = 'gian.messages.sections.collapsed';
+/** Which of All's headed groups are collapsed (Bots, Sessions = `repos`).
+ *  Open by default; shared with the 0.7.4 conversation sidebar. */
+const MESSAGES_SECTIONS_KEY = SECTIONS_COLLAPSED_KEY;
 /** A list of rows in All shows 50, then Show more adds 50; a repo's or a
  *  bot's chats show 5 and add 10. */
 const SECTION_INITIAL_SHOWN = 50;
@@ -131,6 +134,7 @@ const FILTER_LABEL: Record<MessagesFilter, string> = {
   unread: 'messages.filter.unread',
   later: 'messages.filter.later',
   needs: 'messages.filter.needs',
+  active: 'messages.filter.active',
 };
 
 const EMPTY_LABEL: Record<MessagesFilter, string> = {
@@ -138,6 +142,7 @@ const EMPTY_LABEL: Record<MessagesFilter, string> = {
   unread: 'messages.empty.unread',
   later: 'messages.empty.later',
   needs: 'messages.empty.needs',
+  active: 'messages.empty.active',
 };
 
 /**
@@ -213,11 +218,11 @@ export function SessionsSidebar({
     });
   };
   const [collapsedSections, setCollapsedSections] = useState<Set<string>>(() => loadKeys(MESSAGES_SECTIONS_KEY));
-  /** Bots is open until folded. The other groups have no header and never
-   *  fold. */
+  /** Bots and Sessions (`repos`, under its 0.7.4 header) are open until
+   *  folded; pinned chats have no header and never fold. */
   const isCollapsed = (group: AllGroupId) => collapsedSections.has(group);
   const setGroupCollapsed = (group: AllGroupId, collapsed: boolean) => {
-    if (!GROUP_LABEL[group]) return;
+    if (!GROUP_LABEL[group] && group !== 'repos') return;
     setCollapsedSections(prev => {
       if (prev.has(group) === collapsed) return prev;
       const next = new Set(prev);
@@ -234,6 +239,7 @@ export function SessionsSidebar({
     [listed, bots, botHistory, workspaces],
   );
   const counts = useMemo(() => messagesCounts(listed, bots), [listed, bots]);
+  const activeCount = useMemo(() => activeRows(listed, bots).length, [listed, bots]);
   // Delegation callers (2026-10-12): the compass badge marks the session that
   // CREATED a child via the Gian MCP session.create tool.
   const delegatedCallers = useMemo(() => delegatedCallerIds(sessions), [sessions]);
@@ -475,6 +481,7 @@ export function SessionsSidebar({
     unread: counts.unread,
     later: counts.later,
     needs: counts.needsYou,
+    active: activeCount,
   };
   const empty = filter === 'all' ? inbox.bots.entries.length === 0 && inbox.chats.length === 0 : rows.length === 0;
 
@@ -550,7 +557,17 @@ export function SessionsSidebar({
         {filter === 'all' ? (
           <>
             {inbox.bots.entries.length > 0 && renderGroup(inbox.bots)}
-            {inbox.chats.map(renderGroup)}
+            {/* 0.7.4: the owner's own sessions (pinned, then by repo) under one
+                Sessions header; Workers stay under their bot. */}
+            {inbox.chats.length > 0 && (
+              <SidebarSection
+                label={t('messages.section.sessions')}
+                collapsed={isCollapsed('repos')}
+                onToggle={() => setGroupCollapsed('repos', !isCollapsed('repos'))}
+                testid="messages-section-sessions"
+              />
+            )}
+            {!isCollapsed('repos') && inbox.chats.map(renderGroup)}
           </>
         ) : rows.map(row => renderChatRow(row))}
         {empty && (

@@ -130,8 +130,8 @@ describe('a bot conversation', () => {
     // The status pill appears once the bot is known.
     await screen.findByTestId('chat-status');
 
-    typeInlineComposer(screen.getByRole('textbox'), 'Ship it today');
-    await user.click(screen.getByRole('button', { name: 'Send' }));
+    await user.type(within(screen.getByTestId('bot-dm-composer')).getByRole('textbox'), 'Ship it today');
+    await user.click(within(screen.getByTestId('bot-dm-composer')).getByRole('button', { name: 'Send' }));
 
     await waitFor(() => expect(sent).toHaveLength(1));
     expect(sent[0]!.url).toBe('/api/pa/bots/bot-1/messages');

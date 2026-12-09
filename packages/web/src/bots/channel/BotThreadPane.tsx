@@ -3,16 +3,19 @@
  * beside the channel when there is room, floating otherwise. The root on
  * top (a job's card, a message, a channel question), "N replies", the
  * replies with Worker lines, decisions and the job's result, then a
- * composer with "Also send to <bot>". Esc or × closes it; the caller puts
+ * composer with "Also send to DM" (0.7.4). Esc or × closes it; the caller puts
  * Status back if it was open and returns keyboard focus.
  */
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { ArrowUp, Plus, X } from 'lucide-react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { X } from 'lucide-react';
 import type { ThreadPage } from '@gian/shared/bot-channel';
 import { useT } from '../../i18n/index.js';
 import type { StatusPanelMode } from '../../presentation/status-panel.js';
 import { useChannelEnv } from './channel-context.js';
-import type { UploadedFile } from './channel-adapter.js';
+import { useScopeComposer } from '../../conversations/scope-memory.js';
+import { ImComposer } from '../../im-composer/ImComposer.js';
+import { buildPayload, ownerSendFields } from '../../im-composer/model.js';
+import { rememberSent } from '../../im-composer/sent.js';
 import { layoutRows, mergeRows, readFence, rootTitle, type ThreadRow } from './channel-model.js';
 import { useDocumentVisible, useThread } from './channel-store.js';
 import { ChannelRowView } from './ChannelRows.js';
@@ -21,10 +24,6 @@ import { DaySeparator, NewDivider } from './BotChannel.js';
 
 const fill = (template: string, values: Record<string, string | number>) =>
   Object.entries(values).reduce((text, [key, value]) => text.split(`{${key}}`).join(String(value)), template);
-
-/** Thread drafts by root, kept while the app runs (closing a thread keeps
- *  what was typed in it). */
-const drafts = new Map<string, { text: string; also: boolean }>();
 
 export function BotThreadPane({ rootId, focusEntryId, keepFocus = false, mode, now, onClose }: {
   rootId: string;
@@ -166,121 +165,37 @@ function ThreadComposer({ rootId, page, inputRef, onSent }: {
 }) {
   const t = useT();
   const env = useChannelEnv();
-  const saved = drafts.get(rootId);
-  const [text, setText] = useState(saved?.text ?? '');
-  const [also, setAlso] = useState(saved?.also ?? false);
-  const [files, setFiles] = useState<UploadedFile[]>([]);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const fileRef = useRef<HTMLInputElement>(null);
-  useEffect(() => {
-    const next = drafts.get(rootId);
-    setText(next?.text ?? '');
-    setAlso(next?.also ?? false);
-    setFiles([]);
-    setError(null);
-  }, [rootId]);
-  const remember = (next: { text: string; also: boolean }) => {
-    if (next.text || next.also) drafts.set(rootId, next); else drafts.delete(rootId);
-  };
-  const autosize = useCallback((element: HTMLTextAreaElement | null) => {
-    if (!element) return;
-    element.style.height = 'auto';
-    element.style.height = `${Math.min(element.scrollHeight, 160)}px`;
-  }, []);
-  useLayoutEffect(() => autosize(inputRef.current), [text, autosize, inputRef]);
-
-  const send = async () => {
-    if (busy || (!text.trim() && files.length === 0)) return;
-    setBusy(true);
-    setError(null);
-    try {
-      const result = await env.adapter.reply(rootId, {
-        clientKey: crypto.randomUUID(),
-        text,
-        ...(files.length ? { items: files.map(file => ({
-          type: file.mime.startsWith('image/') ? 'localImage' as const : 'localFile' as const,
-          path: file.path, name: file.name, mime: file.mime, ...(file.size !== undefined ? { size: file.size } : {}),
-        })) } : {}),
-        ...(also ? { alsoSendToChannel: true } : {}),
-      });
-      onSent(mergeRows([], [result.entry]));
-      setText('');
-      setFiles([]);
-      drafts.delete(rootId);
-      setAlso(false);
-    } catch (failure) {
-      setError(failure instanceof Error ? failure.message : t('channel.thread.sendFailed'));
-    } finally {
-      setBusy(false);
-      inputRef.current?.focus();
-    }
-  };
-  const attach = async (list: FileList | null) => {
-    if (!list || !env.adapter.upload) return;
-    try {
-      const uploaded = await Promise.all([...list].map(file => env.adapter.upload!(file)));
-      setFiles(previous => [...previous, ...uploaded]);
-    } catch (failure) {
-      setError(failure instanceof Error ? failure.message : t('channel.thread.uploadFailed'));
-    }
-  };
+  // The shared IM composer (channel and 0.7.4 threads use the same one):
+  // text, images, screenshots, folded pastes and local paths.
+  const composer = useScopeComposer(`bot:${env.bot.id}\u0000${rootId}`, async input => {
+    const payload = buildPayload(input.text, input.parts);
+    const result = await env.adapter.reply(rootId, {
+      clientKey: input.clientKey,
+      text: input.text,
+      ...ownerSendFields(payload),
+      ...(input.also ? { alsoSendToChannel: true } : {}),
+    });
+    rememberSent(result.entry.id, input.parts);
+    onSent(mergeRows([], [result.entry]));
+  });
+  const adapterUpload = env.adapter.upload;
+  const upload = useMemo(() => (adapterUpload
+    ? async (file: File) => { const done = await adapterUpload(file); return { path: done.path, name: done.name, mime: done.mime, size: done.size ?? file.size }; }
+    : null), [adapterUpload]);
   return (
-    <form className="bc-comp" data-testid="thread-composer" onSubmit={event => { event.preventDefault(); void send(); }}>
-      {files.length > 0 && (
-        <div className="bc-comp-atts">
-          {files.map(file => (
-            <span key={file.path} className="bc-comp-att" title={file.name}
-                  style={file.previewUrl ? { backgroundImage: `url(${file.previewUrl})` } : undefined}>
-              {!file.previewUrl && <span>{file.name}</span>}
-              <button type="button" aria-label={fill(t('channel.thread.removeFile'), { name: file.name })}
-                      onClick={() => setFiles(previous => previous.filter(entry => entry.path !== file.path))}>
-                <X aria-hidden />
-              </button>
-            </span>
-          ))}
-        </div>
-      )}
-      <textarea
-        ref={inputRef}
-        className="bc-comp-in"
-        rows={1}
-        value={text}
-        placeholder={t('channel.thread.placeholder')}
-        aria-label={t('channel.thread.placeholder')}
-        onChange={event => { setText(event.target.value); remember({ text: event.target.value, also }); }}
-        onKeyDown={event => {
-          if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
-            event.preventDefault();
-            void send();
-          }
-        }}
-      />
-      <div className="bc-comp-bar">
-        <label className="bc-also">
-          <input type="checkbox" checked={also} onChange={event => { setAlso(event.target.checked); remember({ text, also: event.target.checked }); }} />
-          {fill(t('channel.thread.also'), { bot: env.bot.name })}
-        </label>
-        <span className="grow" />
-        {env.adapter.upload && (
-          <>
-            <input ref={fileRef} type="file" multiple hidden
-                   onChange={event => { void attach(event.target.files); event.target.value = ''; }} />
-            <button type="button" className="bc-comp-btn" aria-label={t('channel.thread.attach')} title={t('channel.thread.attach')}
-                    onClick={() => fileRef.current?.click()}>
-              <Plus aria-hidden />
-            </button>
-          </>
-        )}
-        <button type="submit" className="bc-send" aria-label={t('channel.thread.send')} title={t('channel.thread.send')}
-                disabled={busy || (!text.trim() && files.length === 0)}>
-          <ArrowUp aria-hidden />
-        </button>
-      </div>
-      {error && <div className="bc-fail" role="alert">{error}</div>}
+    <>
+      <ImComposer composer={composer} upload={upload} placeholder={t('channel.thread.placeholder')} testId="thread-composer" retryTestId="thread-retry"
+                  className="bc-im-composer" inputRef={inputRef} onSent={() => inputRef.current?.focus()}
+                  failedLabel={t('channel.thread.sendFailed')} sendLabel={t('channel.thread.send')} retryLabel={t('conversations.composer.retry')}
+                  extra={(
+                    <label className="cv-also bc-also">
+                      <input type="checkbox" checked={composer.also} onChange={event => composer.edit({ also: event.target.checked })} />
+                      {fill(t('channel.thread.also'), { bot: env.bot.name })}
+                    </label>
+                  )} />
       {page.root.kind === 'job' && page.root.closedAt !== null && (
         <div className="bc-comp-note">{t('channel.thread.closedNote')}</div>
       )}
-    </form>
+    </>
   );
 }

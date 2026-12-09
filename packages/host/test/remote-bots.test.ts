@@ -15,7 +15,7 @@ import type { WsBroadcaster } from '../src/web/ws-broadcast.js';
 import type { RemoteConnector } from '../src/remote/connector.js';
 import { ChannelService } from '../src/pa/channel-service.js';
 import { ChannelMigration } from '../src/pa/channel-migration.js';
-import { botChannelResultSchema, botThreadResultSchema, MAX_RELAY_PLAINTEXT_BYTES } from '@gian/remote-protocol';
+import { channelDirectoryResultSchema, followedThreadsWirePageSchema, channelReadMethods, botChannelResultSchema, botThreadResultSchema, MAX_RELAY_PLAINTEXT_BYTES } from '@gian/remote-protocol';
 import { PaStore } from '../src/pa/store.js';
 import { PaEngine, paBotCaller } from '../src/pa/engine.js';
 import { PaActivity } from '../src/pa/activity.js';
@@ -447,6 +447,20 @@ test('paired channel access requires all negotiated capabilities and reads witho
     assert.equal(detail.ok,true,detail.error?.message);
     assert.deepEqual(botThreadResultSchema.parse(detail.data).items,[]);
     assert.equal(h.db.prepare('SELECT count(*) FROM pa_channel_issued').pluck().get(),0);
+    const rich = [...FEATURES,'wire.channels_v1'];
+    const directory = await execute(h,device,'channels.list',{},rich);
+    assert.equal(directory.ok,true,directory.error?.message);
+    const channelId = channelDirectoryResultSchema.parse(directory.data).items[0]!.channel_id;
+    const followed = await execute(h,device,'channels.list',{view:'followed_threads'},rich);
+    assert.equal(followed.ok,true,followed.error?.message);
+    assert.equal(followedThreadsWirePageSchema.parse(followed.data).items[0]!.root.id,page.items[0]!.id);
+    const history = await execute(h,device,'channels.history',{channel_id:channelId},rich);
+    assert.equal(history.ok,true,history.error?.message);
+    const richPage = channelReadMethods['channels.history'].result.parse(history.data);
+    assert.equal(richPage.items[0]!.id,page.items[0]!.id);
+    assert.doesNotMatch(richPage.items[0]!.text,/Users|example/);
+    const denied = await execute(h,device,'channels.history',{channel_id:channelId},features);
+    assert.equal(denied.error?.code,'REMOTE_CAPABILITY_DENIED');
     const missingRoot = await execute(h, device, 'bots.thread', { bot_id: bot.id, root_id: randomUUID() }, features);
     assert.equal(missingRoot.error?.code, 'RESOURCE_NOT_FOUND');
     const invalidCursor = await execute(h, device, 'bots.channel', { bot_id: bot.id, cursor: 'invalid' }, features);
@@ -493,4 +507,72 @@ test('paired job cards omit private Worker activity from their update and thread
     assert.doesNotMatch(JSON.stringify(wire), /Confidential|Private Worker|Private task/);
     assert.deepEqual(lookups, [worker]);
   } finally { teardownRemoteHarness(h); }
+});
+
+test('paired session.send delivers an uploaded image, a file handle and full paste to the bot provider', async () => {
+  const { createHash } = await import('node:crypto');
+  const { writeFile, readFile } = await import('node:fs/promises');
+  const { join } = await import('node:path');
+  const h = setupRemoteHarness({botTools:true});
+  const {engine,conversation} = setupBots(h);
+  try {
+    const device = seedDevice(h);
+    const bytes = Buffer.from('synthetic screenshot');
+    const upload = await h.runtime.attachments.begin({deviceId:device.id,sessionId:conversation,name:'paste.png',mime:'image/png',
+      size:bytes.length,sha256:createHash('sha256').update(bytes).digest('hex')});
+    await h.runtime.attachments.writeChunk({deviceId:device.id,uploadId:upload.id,offset:0,bytes});
+    await h.runtime.attachments.complete({deviceId:device.id,uploadId:upload.id});
+    await writeFile(join(h.dir,'report.md'), 'before remote send');
+    const ref = h.runtime.fileRefs.issue({deviceId:device.id,sessionId:conversation,relativePath:'report.md',contentRevision:'1'});
+    const paste = 'Complete remote paste\n'.repeat(500)+'end';
+    const response = await execute(h,device,'session.send',{session_id:conversation,text:'**Remote review**',
+      items:[{type:'attachment',attachment_id:upload.id}],
+      context_items:[{type:'file_ref',handle_id:ref.id},{type:'pasted_text',text:paste}]});
+    assert.equal(response.ok,true,response.error?.message);
+    await writeFile(join(h.dir,'report.md'), 'after remote send');
+    engine.start();
+    const deadline = Date.now()+3000;
+    while (!h.proxy.client.startTurnCalls.length && Date.now()<deadline) await new Promise(resolve=>setTimeout(resolve,10));
+    const input = h.proxy.client.startTurnCalls[0]?.input;
+    assert.ok(input);
+    const image = input.find(item=>item.type==='localImage');
+    const file = input.find(item=>item.type==='localFile');
+    assert.ok(image && file);
+    assert.deepEqual(await readFile(image.path),bytes);
+    assert.equal(await readFile(file.path,'utf8'),'before remote send');
+    const text = input.flatMap(i=>i.type==='text' ? [i.text] : []).join('\n');
+    assert.ok(text.includes('**Remote review**') && text.includes(JSON.stringify(paste)));
+  } finally {
+    await engine.stop();
+    teardownRemoteHarness(h);
+  }
+});
+
+test('B1: paired session.send delivers attachment-only message with empty text to the bot provider', async () => {
+  const { createHash } = await import('node:crypto');
+  const { readFile } = await import('node:fs/promises');
+  const h = setupRemoteHarness({botTools:true});
+  const {engine,conversation} = setupBots(h);
+  try {
+    const device = seedDevice(h);
+    const bytes = Buffer.from('remote-empty-text-image');
+    const upload = await h.runtime.attachments.begin({deviceId:device.id,sessionId:conversation,name:'shot.png',mime:'image/png',
+      size:bytes.length,sha256:createHash('sha256').update(bytes).digest('hex')});
+    await h.runtime.attachments.writeChunk({deviceId:device.id,uploadId:upload.id,offset:0,bytes});
+    await h.runtime.attachments.complete({deviceId:device.id,uploadId:upload.id});
+    const response = await execute(h,device,'session.send',{session_id:conversation,text:'',
+      items:[{type:'attachment',attachment_id:upload.id}]});
+    assert.equal(response.ok,true,response.error?.message);
+    engine.start();
+    const deadline = Date.now()+3000;
+    while (!h.proxy.client.startTurnCalls.length && Date.now()<deadline) await new Promise(resolve=>setTimeout(resolve,10));
+    const input = h.proxy.client.startTurnCalls[0]?.input;
+    assert.ok(input);
+    const image = input.find(item=>item.type==='localImage');
+    assert.ok(image);
+    assert.deepEqual(await readFile(image.path),bytes);
+  } finally {
+    await engine.stop();
+    teardownRemoteHarness(h);
+  }
 });

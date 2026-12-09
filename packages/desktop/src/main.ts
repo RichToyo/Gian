@@ -138,6 +138,7 @@ import {
   type ScreenshotPreferences,
 } from './screenshot-preferences.js';
 import { readPickedComposerResources } from './resource-picker.js';
+import { readLocalPaths } from './local-files.js';
 import { environmentSettings, productionHostIsOccupied } from './dev-environment.js';
 import { MenubarController } from './menubar-controller.js';
 import { isLocalMenubarOrigin, menubarRequestTimeout } from './menubar-state.js';
@@ -1576,6 +1577,19 @@ ipcMain.handle('desktop:resources:pick', async event => {
   });
   if (result.canceled) return { resources: [], rejectedFiles: [] };
   return readPickedComposerResources(result.filePaths);
+});
+
+// The IM composer's "+": files and folders as their absolute paths (nothing
+// read or copied; see local-files.ts).
+ipcMain.handle('desktop:files:pick', async event => {
+  if (!mainWindow || !isMainWindowSender(event.sender)) return null;
+  const result = await dialog.showOpenDialog(mainWindow, {
+    title: 'Add files and folders',
+    buttonLabel: 'Add',
+    properties: ['openFile', 'openDirectory', 'multiSelections'],
+  });
+  if (result.canceled) return { paths: [], rejected: [] };
+  return readLocalPaths(result.filePaths);
 });
 
 ipcMain.handle('desktop:screenshot:set-target', (event, value: unknown) => {

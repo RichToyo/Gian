@@ -20,10 +20,12 @@ export function sessionSendParams(
       attachment_id: attachment.id,
     })),
   ];
-  const contextItems = draft.contextItems.map((item) => (
+  // A pasted text sends its text; one without any has nothing to send.
+  type ContextParam = { type: 'pasted_text'; text: string } | { type: 'file_ref'; handle_id: string };
+  const contextItems = draft.contextItems.flatMap((item): ContextParam[] => (
     item.kind === 'file_ref'
-      ? { type: 'file_ref' as const, handle_id: item.id }
-      : { type: 'pasted_text' as const, text: item.label || item.id }
+      ? [{ type: 'file_ref', handle_id: item.id }]
+      : item.text ? [{ type: 'pasted_text', text: item.text }] : []
   ));
   const document = draft.document
     ? {

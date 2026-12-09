@@ -1,4 +1,4 @@
-import { closeSync, fstatSync, openSync, readSync, realpathSync, statSync } from 'node:fs';
+import { constants, closeSync, fstatSync, openSync, readSync, realpathSync, statSync } from 'node:fs';
 import { basename, isAbsolute, resolve, sep } from 'node:path';
 import {
   MAX_MESSAGE_CONTEXT_ITEMS,
@@ -115,7 +115,7 @@ const REFERENCE_CLOSE = '\n</GianReference>\n';
 function readFileHead(path: string, maxBytes: number): Buffer | null {
   let fd: number;
   try {
-    fd = openSync(path, 'r');
+    fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   } catch {
     return null;
   }
@@ -148,7 +148,7 @@ function readFileHead(path: string, maxBytes: number): Buffer | null {
  * Returns null when the file cannot contribute text (vanished, unreadable,
  * binary) — the caller then degrades to the generic path-only embed.
  */
-function compileFileReferencePayload(item: FileContextItem): string | null {
+export function compileFileReferencePayload(item: FileContextItem): string | null {
   const bytes = readFileHead(item.path, MAX_FILE_CONTEXT_BYTES);
   if (bytes === null) return null;
   // NUL-byte sniff on the first 8 KiB, same heuristic as the file routes.
@@ -294,8 +294,8 @@ export interface NormalizeMessageContextOptions {
    *  enforces confinement (the resolved real path must stay inside the root's
    *  real path); `null` rejects file items outright (no tree context, e.g. a
    *  Side Chat without a resolvable parent); `undefined` skips confinement —
-   *  reserved for replaying Host-compiled history, where the item was already
-   *  confined when the message was sent. */
+   *  reserved for replaying Host-compiled history and trusted local owner
+   *  bot sends. */
   workingTreeRoot?: string | null;
 }
 

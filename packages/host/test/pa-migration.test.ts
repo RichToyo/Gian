@@ -2,27 +2,28 @@
 // holds every kind of assistant record, including in-flight deliveries and
 // keys two jobs of one bot happened to share. Nothing may be lost.
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import Database from 'better-sqlite3';
 import { openDatabase } from '../src/storage/db.js';
 import { dbPath } from '../src/storage/paths.js';
+import { ChannelProjection } from '../src/pa/channel-projection.js';
 import { PaStore } from '../src/pa/store.js';
 
 const MIGRATIONS = new URL('../migrations/', import.meta.url);
 const BOTS_MIGRATION = '102_pa_bots_own_conversations.sql';
 
 /** The Host's migration runner, stopped before the bots migration. */
-function databaseBeforeBots(dir: string): Database.Database {
+function databaseBeforeBots(dir: string, stop = BOTS_MIGRATION): Database.Database {
   const db = new Database(dbPath(dir));
   db.pragma('journal_mode = WAL');
   db.pragma('foreign_keys = ON');
   db.exec("CREATE TABLE migrations (filename TEXT PRIMARY KEY, applied_at TEXT NOT NULL DEFAULT (datetime('now')))");
   const insert = db.prepare('INSERT INTO migrations (filename) VALUES (?)');
   for (const file of readdirSync(MIGRATIONS).filter((f) => f.endsWith('.sql')).sort()) {
-    if (file >= BOTS_MIGRATION) break;
+    if (file >= stop) break;
     const sql = readFileSync(new URL(file, MIGRATIONS), 'utf8');
     if (sql.slice(0, 200).includes('-- migration:no-transaction')) {
       db.exec(sql);
@@ -262,4 +263,134 @@ test('pre-102 bots import closed work, live journal rows and preserved unread in
     }
     assert.deepEqual(db.pragma('foreign_key_check'),[]);
   } finally {db.close();}
+});
+
+test('116 allocates DM lifetimes on a copied 115 fixture and leaves a restorable offline snapshot', t => {
+  const root = mkdtempSync(join(tmpdir(), 'gian-116-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const fixture = join(root, 'fixture');
+  const copy = join(root, 'upgrade');
+  mkdirSync(fixture);
+  const source = databaseBeforeBots(fixture, '116_');
+  const bots = new PaStore(source);
+  source.exec("INSERT INTO workspaces(id,name,path) VALUES('ws','Workspace','/tmp/ws')");
+  for (const session of ['ready', 'partial', 'paused']) {
+    source.prepare("INSERT INTO sessions(id,name,workspace_id,executor,native_session_id) VALUES(?,?,'ws','codex',?)").run(session, session, session);
+    const bot = bots.createBot({ name: session, instructions: '', agentId: 'codex' });
+    bots.setBotConversation(bot.id, session);
+    if (session === 'paused') source.prepare('UPDATE pa_bots SET paused_at=1 WHERE id=?').run(bot.id);
+    else source.prepare('INSERT INTO pa_channel_epochs(epoch,bot_id,session_id,ready) VALUES(?,?,?,?)')
+      .run(session, bot.id, session, Number(session === 'ready'));
+    if (session === 'ready') {
+      const event = bots.enqueue({ botId: bot.id, kind: 'message', source: 'user', key: 'legacy', payload: { text: 'Loose message' }, wake: true });
+      source.transaction(() => new ChannelProjection(source).owner(event, { epoch: session, scope: 'channel', rootId: null }, false))();
+    }
+  }
+  const entries = (db: Database.Database) => db.prepare('SELECT * FROM pa_channel_entries ORDER BY seq').all();
+  assert.equal(source.prepare('SELECT count(*) FROM pa_channel_epochs').pluck().get(),2);
+  const initial = entries(source);
+  assert.equal(initial.length, 1);
+  source.close();
+  mkdirSync(join(fixture, 'attachments'));
+  writeFileSync(join(fixture, 'attachments', 'sample.txt'), 'evidence');
+  cpSync(fixture, copy, { recursive: true });
+
+  const upgraded = openDatabase(copy);
+  const mappings = (db: Database.Database) => db.prepare('SELECT * FROM pa_dm_lifetimes ORDER BY session_id').all();
+  const ids = mappings(upgraded);
+  assert.equal(upgraded.prepare('SELECT count(*) FROM pa_channel_epochs').pluck().get(),2);
+  assert.equal(ids.length, 3);
+  assert.equal(upgraded.prepare('SELECT count(*) FROM pa_conversation_members').pluck().get(), 6);
+  assert.deepEqual(entries(upgraded), initial);
+  assert.deepEqual(upgraded.pragma('foreign_key_check'), []);
+  upgraded.close();
+  const resumed = openDatabase(copy);
+  assert.deepEqual(mappings(resumed), ids);
+  resumed.close();
+
+  const snapshots = readdirSync(root).filter(name => name.startsWith('upgrade.pre-116-'));
+  assert.equal(snapshots.length, 1);
+  const snapshot = join(root, snapshots[0]!);
+  const manifest = JSON.parse(readFileSync(join(snapshot, 'recovery.json'), 'utf8'));
+  const recovered = new Database(dbPath(manifest.copy), { readonly: true });
+  assert.equal(recovered.prepare("SELECT count(*) FROM migrations WHERE filename LIKE '116_%'").pluck().get(), 0);
+  assert.deepEqual(entries(recovered), initial);
+  assert.equal(readFileSync(join(manifest.copy, 'attachments', 'sample.txt'), 'utf8'), 'evidence');
+  recovered.close();
+  t.diagnostic('copied 115 fixture -> 116: bot conversations 3 -> 3, DM mappings 0 -> 3, members 0 -> 6, loose messages 1 -> 1, epochs 2 -> 2');
+});
+
+test('an unverifiable backup aborts before schema change and the original database can retry', t => {
+  const root = mkdtempSync(join(tmpdir(), 'gian-116-retry-'));
+  t.after(() => rmSync(root,{recursive:true,force:true}));
+  const source = join(root,'source'), copy = join(root,'copy');
+  mkdirSync(source);
+  mkdirSync(copy);
+  databaseBeforeBots(source,'116_').close();
+  symlinkSync(dbPath(source),dbPath(copy));
+  assert.throws(()=>openDatabase(copy),/snapshot/);
+  const unchanged = new Database(dbPath(source),{readonly:true});
+  assert.equal(unchanged.prepare("SELECT count(*) FROM migrations WHERE filename LIKE '116_%'").pluck().get(),0);
+  unchanged.close();
+  rmSync(dbPath(copy));
+  cpSync(dbPath(source),dbPath(copy));
+  const retried = openDatabase(copy);
+  assert.deepEqual(retried.prepare("SELECT filename FROM migrations WHERE filename LIKE '116_%' ORDER BY filename").pluck().all(),
+    ['116_dm_conversations.sql', '116_owner_decisions.sql', '116_pa_native_transitions.sql', '116_task_activity.sql', '116_z_owner_recovery.sql']);
+  retried.close();
+});
+
+test('default cost dispatch seeds a previously seen 0.7.3 native once and retains open work after upgrade', async t => {
+  const { PaEngine } = await import('../src/pa/engine.js');
+  const { ChannelService } = await import('../src/pa/channel-service.js');
+  type Sessions = import('../src/session/manager.js').SessionManager;
+  const root = mkdtempSync(join(tmpdir(), 'gian-cost-upgrade-'));
+  const dir = join(root, 'source');
+  mkdirSync(dir);
+  const before = process.env.GIAN_BOT_COST_V1;
+  delete process.env.GIAN_BOT_COST_V1;
+  t.after(() => {
+    if (before !== undefined) process.env.GIAN_BOT_COST_V1 = before;
+    rmSync(root, { recursive: true, force: true });
+  });
+  const source = databaseBeforeBots(dir, '116_');
+  const oldStore = new PaStore(source);
+  source.exec("INSERT INTO workspaces(id,name,path) VALUES('ws','Fixture','/tmp/fixture')");
+  source.exec("INSERT INTO sessions(id,name,workspace_id,executor,native_session_id) VALUES('main','Coordinator','ws','codex','old-native')");
+  const bot = oldStore.createBot({ name: 'Coordinator', agentId: 'codex' });
+  oldStore.setBotConversation(bot.id, 'main');
+  oldStore.setNativeSeen(bot.id, 'old-native');
+  source.exec("INSERT INTO turns(id,session_id,turn_number,status) VALUES('prior-turn','main',1,'completed')");
+  const job = oldStore.createJob({ botId: bot.id, title: 'Verify release candidate' }).job;
+  const { ask } = oldStore.createAsk({ botId: bot.id, jobId: job.id, key: 'decision', question: 'Which build should I verify?' });
+  source.prepare("INSERT INTO pa_channel_epochs(epoch,bot_id,session_id,ready) VALUES('old-dm',?,'main',1)").run(bot.id);
+  source.close();
+
+  const db = openDatabase(dir);
+  try {
+    const store = new PaStore(db, Date.now, () => true);
+    let preface: Parameters<Sessions['setTurnPreface']>[0] | undefined;
+    const sessions = {
+      getSession: (id: string) => db.prepare('SELECT native_session_id FROM sessions WHERE id=?').get(id),
+      setExtraWorkspaceRoots() {},
+      setTurnPreface: (fn: NonNullable<typeof preface>) => { preface = fn; },
+    };
+    const engine = new PaEngine({ db, store, sessions: sessions as unknown as Sessions, tools: { setPaEngine() {} } as never });
+    engine.attachChannel(new ChannelService(db, store, engine, () => true));
+    assert.ok(preface);
+    // This native already had turns in 0.7.3. It is current, not freshly rotated.
+    const first = preface('main', 'current');
+    assert.ok(first && typeof first === 'object');
+    assert.match(first.text, /Gian bot rules/);
+    assert.ok(first.text.includes(job.id) && first.text.includes(job.title));
+    assert.ok(first.text.includes(ask.id) && first.text.includes(ask.question));
+    first.accepted();
+    const second = preface('main', 'current');
+    assert.equal(typeof second, 'string');
+    assert.doesNotMatch(String(second), /Gian bot rules|Verify release candidate/);
+    assert.deepEqual(db.prepare('SELECT native_id FROM pa_native_seed_receipts').pluck().all(), ['old-native']);
+    assert.deepEqual(store.openJobs(bot.id).map(j => j.id), [job.id]);
+    assert.equal(store.getAsk(ask.id)?.status, 'open');
+    assert.equal(db.prepare("SELECT status FROM turns WHERE id='prior-turn'").pluck().get(), 'completed');
+  } finally { db.close(); }
 });

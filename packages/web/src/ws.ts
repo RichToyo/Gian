@@ -251,6 +251,24 @@ export class GianWs {
     return () => this.listeners.delete(listener);
   }
 
+  /**
+   * The socket the 0.7.4 conversation surfaces subscribe through
+   * (`channels.subscribe`, `threads.followed.subscribe`, answered by
+   * `channels.changed` / `threads.followed.changed`). Subscriptions are
+   * reads, not mutations: they go out only on an authenticated, synced
+   * socket and are never queued — each surface subscribes again after a
+   * reconnect, from the revision it shows.
+   */
+  conversationSocket(): { send(message: unknown): void; onMessage(listener: (raw: unknown) => void): () => void } {
+    return {
+      send: message => {
+        if (!this.ws || this.ws.readyState !== WebSocket.OPEN || !this.authed || this.awaitingStateSync) return;
+        this.ws.send(JSON.stringify(message));
+      },
+      onMessage: listener => this.onMessage(message => listener(message)),
+    };
+  }
+
   /** Subscribe to WS connection state changes. Fires immediately with current state. */
   onState(listener: WsStateListener): () => void {
     this.stateListeners.add(listener);

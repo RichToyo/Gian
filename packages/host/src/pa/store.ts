@@ -1,3 +1,5 @@
+import { ChannelMigration } from './channel-migration.js';
+import { conversationOriginSchema } from '@gian/shared';
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { DEFAULT_BOT_ICON, defaultBotColor, type BotColor, type BotIcon } from '@gian/shared';
@@ -844,6 +846,12 @@ export class PaStore {
     ).get(eventId);
   }
 
+  ownerEntryRoute(eventId: string): PaChannelRoute | undefined {
+    return this.db.prepare<[string], PaChannelRoute>(`
+      SELECT epoch,scope,root_id rootId FROM pa_channel_entries WHERE source_key='owner:'||?
+    `).get(eventId);
+  }
+
   readyEpoch(botId: string): string | undefined {
     if (!this.channelEnabled()) return undefined;
     return this.db.prepare<[string], string>(`
@@ -881,11 +889,40 @@ export class PaStore {
     return {kind:row.root_kind==='job'?'job_question' as const:'message_question' as const,botId,rootId:row.root_id,questionEntryId:row.id};
   }
 
+  assignmentOrigin(id: string) {
+    const row = this.db.prepare<[string],string>('SELECT origin FROM pa_assignment_origins WHERE assignment_id=?').pluck().get(id);
+    return row ? conversationOriginSchema.parse(JSON.parse(row)) : null;
+  }
+
+  liveAssignmentOrigin(id: string) {
+    const o = this.assignmentOrigin(id);
+    return o && this.readyEpoch(o.botId) === o.epoch && this.db.prepare(`
+      SELECT 1 FROM pa_conversation_members WHERE channel_id=? AND actor_kind='bot' AND actor_id=?
+        AND generation=? AND active=1
+    `).get(o.channelId,o.botId,o.membershipGeneration) ? o : null;
+  }
+
   private routeInput(input: PaEventInput, eventId: string): void {
-    const epoch = this.readyEpoch(input.botId);
+    let epoch = this.readyEpoch(input.botId);
+    if (!epoch && this.channelEnabled() && input.source === 'user' && input.kind === 'message' && !input.route) {
+      const bot = this.requireBot(input.botId);
+      if (bot.sessionId && this.db.prepare('SELECT 1 FROM sessions WHERE id=?').get(bot.sessionId))
+        epoch = new ChannelMigration(this.db,this).ensureEpoch(bot).epoch;
+    }
     if (input.route && input.route.epoch !== epoch) throw new Error('Channel epoch unavailable');
     if (!epoch) return;
     let route = input.route;
+    if (input.source === 'worker' && typeof input.payload.assignmentId === 'string') {
+      const origin = this.liveAssignmentOrigin(input.payload.assignmentId);
+      route = { epoch, scope: 'background', rootId: null };
+      if (origin && origin.botId === input.botId && input.wake) {
+        this.db.prepare('INSERT INTO pa_dm_dispatches(event_id,channel_id,trigger_id,generation) VALUES(?,?,?,?)')
+          .run(eventId,origin.channelId,origin.triggerId,origin.membershipGeneration);
+        route = { epoch, scope: 'thread', rootId: origin.rootId };
+      } else if (this.assignmentOrigin(input.payload.assignmentId) && !origin) {
+        this.db.prepare("UPDATE pa_events SET state='suppressed' WHERE id=?").run(eventId);
+      }
+    }
     if (!route && input.jobId && input.source !== 'user' && input.source !== 'connector' && input.source !== 'timer') {
       const root = this.db.prepare<[string,string],string>(
         "SELECT id FROM pa_channel_entries WHERE epoch=? AND kind='job' AND source_key=?",
@@ -894,11 +931,21 @@ export class PaStore {
     }
     const destination = route ?? (input.source === 'user' ? {epoch,scope:'channel' as const,rootId:null}
       : {epoch,scope:'background' as const,rootId:null});
-    this.db.prepare('INSERT INTO pa_channel_event_routes(event_id,epoch,scope,root_id) VALUES(?,?,?,?)')
-      .run(eventId, epoch, destination.scope, destination.rootId);
+    let effective = destination;
     if (input.source === 'user' && input.kind === 'message') {
-      new ChannelProjection(this.db).owner(this.getEvent(eventId)!, destination, !!input.alsoSendToChannel);
+      const trigger = new ChannelProjection(this.db).owner(this.getEvent(eventId)!, destination, !!input.alsoSendToChannel);
+      const receipt = this.db.prepare(`
+        INSERT INTO pa_dm_dispatches(event_id,channel_id,trigger_id,generation)
+        SELECT ?,d.channel_id,?,m.generation FROM pa_dm_lifetimes d
+        JOIN pa_channel_epochs p USING(bot_id,session_id)
+        JOIN pa_conversation_members m ON m.channel_id=d.channel_id AND m.actor_kind='bot' AND m.actor_id=d.bot_id
+        WHERE p.epoch=? AND d.bot_id=? AND m.active=1
+      `).run(eventId, trigger, epoch, input.botId);
+      if (!receipt.changes) throw new Error('Conversation membership unavailable');
+      effective = { epoch, scope: 'thread', rootId: destination.rootId ?? trigger };
     }
+    this.db.prepare('INSERT INTO pa_channel_event_routes(event_id,epoch,scope,root_id) VALUES(?,?,?,?)')
+      .run(eventId, epoch, effective.scope, effective.rootId);
   }
 
   enqueue(input: PaEventInput): PaEvent {
@@ -912,8 +959,8 @@ export class PaStore {
           (input.route && !!input.alsoSendToChannel !== !!this.db.prepare(
             'SELECT 1 FROM pa_channel_entries WHERE epoch=? AND source_key=?',
           ).get(input.route.epoch,'mirror:' + prior.id)) ||
-          (input.route && !isDeepStrictEqual(this.eventRoute(prior.id), input.route)) ||
-          (!input.route && input.source === 'user' && this.eventRoute(prior.id)?.scope === 'thread') ||
+          (input.route && !isDeepStrictEqual(this.ownerEntryRoute(prior.id) ?? this.eventRoute(prior.id), input.route)) ||
+          (!input.route && input.source === 'user' && this.ownerEntryRoute(prior.id)?.scope === 'thread') ||
           prior.kind !== input.kind ||
           prior.wake !== input.wake ||
           (!input.route && (prior.jobId ?? null) !== (input.jobId ?? null)) ||
@@ -1014,13 +1061,24 @@ export class PaStore {
       .map(parseEvent);
   }
   /** Claims a whole delivery batch under one Tool idempotency key, or none. */
+  dispatchAuthorized(eventId: string, importing = false): boolean {
+    const dispatch = this.db.prepare('SELECT 1 FROM pa_dm_dispatches WHERE event_id=?').get(eventId);
+    if (!dispatch) return true;
+    return !!this.db.prepare(`SELECT 1 FROM pa_dm_dispatches x JOIN pa_events e ON e.id=x.event_id
+      JOIN pa_channel_event_routes r ON r.event_id=e.id JOIN pa_channel_epochs p ON r.epoch=p.epoch
+      JOIN pa_dm_lifetimes l ON x.channel_id=l.channel_id AND p.bot_id=l.bot_id AND p.session_id=l.session_id
+      JOIN pa_bots b ON b.id=l.bot_id AND b.session_id=l.session_id JOIN pa_conversation_members m
+      ON m.channel_id=x.channel_id AND m.actor_kind='bot' AND m.actor_id=b.id WHERE e.id=?
+      AND (p.ready=1 OR ?=1) AND b.deleted_at IS NULL AND (b.paused_at IS NULL OR ?=1) AND m.active=1 AND m.generation=x.generation`).get(eventId,Number(importing),Number(importing));
+  }
+
   claimBatch(ids: string[], attemptKey: string): boolean {
     if (!ids.length) return false;
     try {
       return this.db
         .transaction(() => {
           if (ids.length > 1) {
-            const routes = this.db.prepare(`SELECT DISTINCT e.bot_id,r.epoch,r.scope,r.root_id FROM pa_events e
+            const routes = this.db.prepare(`SELECT DISTINCT e.bot_id,r.epoch,r.scope,r.root_id,CASE WHEN r.scope='thread' THEN e.id END trigger_id FROM pa_events e
               LEFT JOIN pa_channel_event_routes r ON r.event_id=e.id WHERE e.id IN (SELECT value FROM json_each(?)) LIMIT 2`)
               .all(JSON.stringify(ids));
             if (routes.length !== 1) throw new BatchLost();
@@ -1031,7 +1089,7 @@ export class PaStore {
           let botId: string | undefined;
           for (const id of ids) {
             const row = claim.get(required(attemptKey, 'attempt key'), id) as { bot_id: string } | undefined;
-            if (!row) throw new BatchLost();
+            if (!row || !this.dispatchAuthorized(id)) throw new BatchLost();
             botId = row.bot_id;
           }
           this.touch(botId);

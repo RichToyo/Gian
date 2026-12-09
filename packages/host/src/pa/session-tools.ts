@@ -65,7 +65,7 @@ export function paSessionToolScope(
   )
     return { role: 'standard', grants: botChannelEnabled() &&
       db.prepare('SELECT 1 FROM pa_channel_epochs WHERE session_id=? AND ready=1').get(sessionId)
-      ? [...PA_BOT_TOOL_GRANTS,'pa.channel.read','pa.channel.react'] : PA_BOT_TOOL_GRANTS };
+      ? [...PA_BOT_TOOL_GRANTS,'pa.channel.read','pa.channel.react','pa.channel.reply','pa.channel.post','pa.memory.read'] : PA_BOT_TOOL_GRANTS };
   if (
     parentSessionId &&
     db

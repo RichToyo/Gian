@@ -21,7 +21,7 @@ class FileContractError extends Error {
  * the read crosses the cap, and callers build Content-Length from real bytes.
  */
 export async function readBoundedFile(path: string, maxBytes: number, expected?: { dev: number; ino: number }): Promise<Buffer> {
-  const handle = await open(path, expected ? constants.O_RDONLY | constants.O_NOFOLLOW : 'r');
+  const handle = await open(path, expected ? constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK : 'r');
   try {
     const info = await handle.stat();
     if (!info.isFile()) throw new FileContractError('not-file');

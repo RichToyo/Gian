@@ -148,7 +148,7 @@ describe('Panel 1 conversation list', () => {
       expect(screen.queryByTestId(id)).toBeNull();
     }
     expect(head.compareDocumentPosition(row) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(screen.getByTestId('messages-filters')).toHaveTextContent('AllUnreadLaterNeeds you');
+    expect(screen.getByTestId('messages-filters')).toHaveTextContent('AllUnreadLaterNeeds youActive');
     fireEvent.click(screen.getByTestId('chats-new'));
     expect(handlers.onNewChat).toHaveBeenCalledTimes(1);
     fireEvent.click(row);

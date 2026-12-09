@@ -1,25 +1,45 @@
+import type { z } from 'zod';
+import type { conversationSocketSchemas } from '@gian/shared';
+import { TaskActivity } from './task-activity.js';
+import { OwnerDecisions } from './owner-decisions.js';
+import { FollowedThreads } from './followed-threads.js';
+import { conversationReceiptSchema, taskProjectionSchema } from '@gian/shared';
 import type { ApprovalUpdatedMessage } from '@gian/shared';
 import { ChannelProjection } from './channel-projection.js';
 import { randomUUID } from 'node:crypto';
-import { lstatSync } from 'node:fs';
-import { basename } from 'node:path';
-import { MAX_ATTACHMENT_BYTES, resolveAttachmentPath } from '../storage/attachments.js';
 import type {
   BotChannelChanged,
   BotChannelSubscribe,
   ThreadReplyRequest,
   ChannelReaction,
 } from '@gian/shared/bot-channel';
+import { lstat, realpath } from 'node:fs/promises';
 import type { Db } from '../storage/db.js';
+import {
+  FALLBACK_ATTACHMENT_MIME,
+  MAX_ATTACHMENT_BYTES,
+  isOwnedAttachment,
+  mimeForAttachment,
+  readAttachment,
+  resolveAttachmentPath,
+} from '../storage/attachments.js';
+import { fileReadFailure, readBoundedFile } from '../workspace/bounded-file.js';
 import type { PaStore } from './store.js';
+import { assertNotForeignAttachmentStore, ownerPathItemRef } from './composer.js';
 import type { PaEngine } from './engine.js';
-import { ChannelReader, ChannelError } from './channel-reader.js';
+import { DmReader } from './dm-reader.js';
+import { ChannelError } from './channel-reader.js';
 
 export const localViewer = 'owner-local';
 
-export class ChannelService extends ChannelReader {
+export class ChannelService extends DmReader {
+  readonly taskActivity:TaskActivity;
+  readonly decisions:OwnerDecisions;
+  readonly followed: FollowedThreads;
+  private readonly followedListeners = new Set<() => void>();
+
   constructor(
-    private readonly database: Db,
+    database: Db,
     private readonly store: PaStore,
     private readonly engine: PaEngine,
     private readonly enabled: () => boolean,
@@ -27,7 +47,15 @@ export class ChannelService extends ChannelReader {
     notifyUnread?: (sessionId: string, unread: 0 | 1) => void,
   ) {
     super(database, notifyUnread);
+    this.taskActivity = new TaskActivity(database,this.secret,enabled);
+    this.decisions = new OwnerDecisions(database,store,engine,enabled);
+    this.followed = new FollowedThreads(database,this.secret);
     store.onChange((id) => this.changed(id, false));
+  }
+
+  override page(epoch:string,actor:string,scope:Parameters<DmReader['page']>[2],rootId:string|null,
+    query:Parameters<DmReader['page']>[4],issueFence=true) {
+    return super.page(epoch,actor,scope,rootId,query,issueFence,true);
   }
 
   private readonly listeners = new Map<string, Set<() => void>>();
@@ -35,7 +63,7 @@ export class ChannelService extends ChannelReader {
 
   private readonly latestHint = new Map<string, string>();
   changed(botId: string, legacyHint = true) {
-    if (!this.listeners.has(botId) && !(legacyHint && this.invalidate)) return;
+    if (!this.followedListeners.size && !this.listeners.has(botId) && !(legacyHint && this.invalidate)) return;
     const queued = this.dirty.get(botId);
     this.dirty.set(botId, legacyHint || queued === true);
     if (queued !== undefined) return;
@@ -55,7 +83,46 @@ export class ChannelService extends ChannelReader {
         }
       }
       for (const emit of this.listeners.get(botId) ?? []) emit();
+      for (const emit of this.followedListeners) emit();
     });
+  }
+
+  subscribeFollowed(lastRevision:number,send:(revision:number)=>void) {
+    const emit = () => {
+      const revision = this.followed.revision('owner',this.enabled() ? undefined : new Set());
+      if (lastRevision!==revision) { lastRevision=revision; send(revision); }
+    };
+    this.followedListeners.add(emit);
+    emit();
+    return () => { this.followedListeners.delete(emit); };
+  }
+
+  subscribeConversation(
+    input: z.infer<typeof conversationSocketSchemas['channels.subscribe']>,
+    send: (hint: z.infer<typeof conversationSocketSchemas['channels.changed']>) => void,
+  ) {
+    const { channelId, epoch, rootId } = input;
+    const initial = this.enabled() && this.visibleDm(channelId);
+    if (!initial || initial.epoch !== epoch) return;
+    let revision = input.lastRevision;
+    const frame = { type: 'channels.changed', version: 1, channelId, epoch } as const;
+    const emit = () => {
+      const current = this.enabled() && this.visibleDm(channelId);
+      if (!current || current.epoch !== epoch || current.ownerGeneration !== initial.ownerGeneration ||
+          current.botGeneration !== initial.botGeneration) {
+        stop();
+        send({ ...frame, revision, reason: 'revoked' });
+        return;
+      }
+      if (current.revision === revision) return;
+      const previous = revision;
+      revision = current.revision;
+      if (this.tasksChangedSince(epoch, previous)) send({ ...frame, revision, reason: 'tasks' });
+      send({ ...frame, revision, reason: 'messages', ...(rootId ? { rootId } : {}) });
+    };
+    const stop = this.listen(initial.botId, emit);
+    emit();
+    return stop;
   }
 
   subscribe(input: BotChannelSubscribe, send: (hint: BotChannelChanged) => void): () => void {
@@ -124,12 +191,17 @@ export class ChannelService extends ChannelReader {
       previousEpoch = epoch;
     };
     this.epoch(botId);
+    const stop = this.listen(botId, emit);
+    emit();
+    return stop;
+  }
+
+  private listen(botId: string, emit: () => void) {
     const set = this.listeners.get(botId) ?? new Set<() => void>();
     set.add(emit);
     this.listeners.set(botId, set);
-    emit();
     return () => {
-      set.delete(emit);
+      if (!set.delete(emit)) return;
       if (!set.size) this.listeners.delete(botId);
     };
   }
@@ -154,17 +226,45 @@ export class ChannelService extends ChannelReader {
             response: request.response,
             freeText: false,
           },
-          null,
+          null, request.turnId ?? undefined,
         );
       }
     })();
     this.changed(botId);
   }
 
+  workerDecision(a: import('./store.js').PaAssignment, origin: import('@gian/shared').ConversationOrigin,
+    interaction: import('@gian/shared').GianToolInteraction, response: import('@gian/shared/bot-channel').QuestionResponse) {
+    this.database.transaction(() => {
+      if (this.store.liveAssignmentOrigin(a.id)?.dispatchId !== origin.dispatchId) return;
+      new ChannelProjection(this.database).approval(origin.epoch, a.botId, a.sessionId, interaction.id,
+        Date.parse(interaction.created_at), origin.rootId, { text: interaction.description, response, freeText:false },
+        null, interaction.turn_id, a.title);
+    })();
+    this.changed(a.botId);
+  }
+
   resolveApproval(approval: ApprovalUpdatedMessage['approval']) {
     if (!approval.session_id) return;
     const bot = this.store.getBotBySession(approval.session_id);
-    if (!bot || !this.available(bot.id)) return;
+    {
+      const rows = this.database.prepare<[string,string],{epoch:string;bot_id:string;turn_id:string}>(`
+        SELECT e.epoch,p.bot_id,json_extract(e.body,'$.workerTurnId') turn_id
+        FROM pa_channel_entries e JOIN pa_channel_epochs p USING(epoch)
+        WHERE e.kind='question' AND json_extract(e.body,'$.target.sessionId')=?
+          AND json_extract(e.body,'$.target.interactionId')=? AND json_extract(e.body,'$.resolution') IS NULL
+      `).all(approval.session_id, approval.id);
+      for (const row of rows) {
+        if (!row.turn_id || !this.available(row.bot_id) || !this.database.prepare(
+          'SELECT 1 FROM turns WHERE id=? AND session_id=? AND turn_number=?'
+        ).get(row.turn_id,approval.session_id,approval.turn_number ?? -1)) continue;
+        this.database.transaction(() => new ChannelProjection(this.database).approval(row.epoch,row.bot_id,
+          approval.session_id!,approval.id,Date.parse(approval.resolved_at),null,null,approval.decision ?? approval.status,row.turn_id))();
+        this.changed(row.bot_id);
+      }
+      if (rows.length || !bot) return;
+    }
+    if (!this.available(bot.id)) return;
     const p = new ChannelProjection(this.database);
     this.database.transaction(() =>
       p.approval(
@@ -204,17 +304,88 @@ export class ChannelService extends ChannelReader {
     return epoch;
   }
 
-  validateSend(botId: string, input: ThreadReplyRequest) {
-    if (this.store.findEvent(botId, 'user', input.clientKey)) return;
-    const sessionId = this.store.requireBot(botId).sessionId!;
-    if ((input.items?.length ?? 0) > 32) throw new ChannelError(400, 'Too many input items');
-    for (const item of input.items ?? []) {
-      if (item.type !== 'localFile' && item.type !== 'localImage') continue;
-      const path = resolveAttachmentPath(sessionId, basename(item.path));
-      const file = path === item.path ? lstatSync(path, { throwIfNoEntry: false }) : undefined;
-      if (!file?.isFile() || file.size > MAX_ATTACHMENT_BYTES || (item.size ?? 0) > MAX_ATTACHMENT_BYTES)
-        throw new ChannelError(400, 'Invalid session attachment');
-    }
+  ownerDecisionFor(botId:string,sourceKey:string) {
+    const epoch=this.store.readyEpoch(botId);
+    if (!epoch) return;
+    const id=this.database.prepare<[string,string],string>(
+      "SELECT id FROM pa_channel_entries WHERE epoch=? AND source_key=?").pluck().get(epoch,sourceKey);
+    return id ? this.decisions.card(id) : undefined;
+  }
+
+  tasksChangedSince(epoch:string,revision:number) {
+    return !!this.database.prepare('SELECT 1 FROM pa_task_activity_revisions WHERE epoch=? AND last_revision>?').get(epoch,revision);
+  }
+
+  taskProjection(botId: string, jobId: string) {
+    const job = this.store.getJob(jobId);
+    if (!job || job.botId !== botId || !this.store.getBot(botId)) throw new ChannelError(404,'Task unavailable');
+    const activity=this.available(botId) ? this.taskActivity.page(botId,jobId) : undefined;
+    const visible=activity && new Set(this.database.prepare<[string,string],string>(
+      `SELECT id FROM pa_authorized_task_assignments WHERE bot_id=? AND job_id=?`).pluck().all(botId,jobId));
+    const workers = this.store.listAssignments(botId,jobId).map(a => {
+      const note = this.database.prepare<[string,string],{note:string;at:number}>(`
+        SELECT json_extract(payload,'$.note') note,created_at at FROM pa_events
+        WHERE bot_id=? AND kind='worker.progress' AND json_extract(payload,'$.assignmentId')=? ORDER BY created_at DESC,rowid DESC LIMIT 1
+      `).get(botId,a.id);
+      return { assignmentId:a.id,sessionId:a.sessionId,botId,origin:this.store.assignmentOrigin(a.id),detailId:a.id,
+        title:a.title,status:a.status,readOnly:true,latestProgress:(!visible || visible.has(a.id)) && note?.note || null,
+        progressAt:(!visible || visible.has(a.id)) && note ? note.at : null };
+    });
+    const first = workers.find(w => w.origin)?.origin ?? null;
+    const decision = this.database.prepare<[string,string],{id:string;body:string}>(`
+      SELECT e.id,e.body FROM pa_channel_entries e JOIN pa_channel_epochs p USING(epoch)
+      JOIN pa_assignments a ON a.session_id=json_extract(e.body,'$.target.sessionId')
+      JOIN tool_deliveries d ON d.id=a.delivery_id JOIN turns t ON t.id=json_extract(e.body,'$.workerTurnId')
+        AND (t.id=d.turn_id OR t.tool_request_id=d.request_id)
+      JOIN proxy_interactions i ON i.session_id=t.session_id AND i.turn_id=t.id
+        AND i.interaction_id=json_extract(e.body,'$.target.interactionId') AND i.resolved_at IS NULL
+      WHERE a.job_id=? AND p.bot_id=? AND e.kind='question' AND json_extract(e.body,'$.resolution') IS NULL
+      ORDER BY e.seq LIMIT 1`).get(jobId,botId);
+    const body = decision && JSON.parse(decision.body);
+    return taskProjectionSchema.parse({ taskId:job.id,title:job.title,status:job.status,workers,activity,
+      origin:first && workers.every(w=>w.origin?.dispatchId===first.dispatchId) ? first : null,
+      ownerDecision:this.decisions.forTask(botId,jobId),
+      decision:decision ? {occurrenceId:decision.id,sessionId:body.target.sessionId,interactionId:body.target.interactionId,response:body.response} : null,
+      ownerResolution:workers.some(w=>w.origin && !this.store.liveAssignmentOrigin(w.assignmentId)) ? 'cancel_or_reassign' : null });
+  }
+
+  taskProjections(botId: string,cursor?: string) {
+    if (!this.store.getBot(botId)) throw new ChannelError(404,'Bot unavailable');
+    const ids = this.database.prepare<[string,string],string>('SELECT id FROM pa_jobs WHERE bot_id=? AND id>? ORDER BY id LIMIT 101')
+      .pluck().all(botId,cursor ?? '');
+    return { items: ids.slice(0,100).map(id=>this.taskProjection(botId,id)),nextCursor:ids.length>100 ? ids[99]! : null };
+  }
+
+  listConversations(cursor?: string, limit = 50, allowed?: ReadonlySet<string>) {
+    if (!this.enabled()) return { items: [], nextCursor: null };
+    return this.directory(cursor, limit, id => this.engine.busy(id), allowed);
+  }
+
+  sendConversation(input: import('zod').infer<typeof import('@gian/shared').conversationOwnerSendSchema>) {
+    return this.database.transaction(() => {
+      const dm = this.dm(input.channelId);
+      if (this.epoch(dm.botId) !== input.epoch) throw new ChannelError(409,'Epoch expired');
+      if (input.mentionedBotIds.length) throw new ChannelError(400,'DMs do not accept channel mentions');
+      if (input.action === 'reply' && !this.database.prepare(
+        'SELECT 1 FROM pa_dm_messages WHERE id=? AND epoch=? AND root_id IS NULL').get(input.rootId, input.epoch))
+        throw new ChannelError(404,'Thread unavailable');
+      const event = this.engine.sendUser(dm.botId, input.text, input.clientKey, null, {
+        ...input,
+        localOwner: true,
+        ...(input.action === 'reply' ? { route: { epoch: input.epoch, scope: 'thread', rootId: input.rootId }, alsoSendToChannel: input.alsoSend } : {}),
+      });
+      const original = this.database.prepare<[string, string], string>(
+        'SELECT receipt FROM pa_dm_owner_receipts WHERE event_id=? AND epoch=?',
+      ).pluck().get(event.id, dm.epoch);
+      if (original) return conversationReceiptSchema.parse(JSON.parse(original));
+      const entry = this.database.prepare<[string,string],{entryId:string;rootId:string;revision:number}>(
+        'SELECT id entryId,coalesce(root_id,id) rootId,revision FROM pa_channel_entries WHERE epoch=? AND source_key=?'
+      ).get(dm.epoch,'owner:' + event.id)!;
+      const receipt = conversationReceiptSchema.parse({ channelId: dm.channelId, epoch: dm.epoch, ...entry });
+      this.database.prepare('INSERT INTO pa_dm_owner_receipts(event_id,epoch,receipt) VALUES(?,?,?)')
+        .run(event.id, dm.epoch, JSON.stringify(receipt));
+      return receipt;
+    }).immediate();
   }
 
   reply(botId: string, rootId: string, input: ThreadReplyRequest) {
@@ -227,10 +398,9 @@ export class ChannelService extends ChannelReader {
         )
         .get(epoch, rootId);
       if (!root) throw new ChannelError(404, 'Thread root unavailable');
-      this.validateSend(botId, input);
       const event = this.engine.sendUser(botId, input.text, input.clientKey, root.jobId, {
-        items: input.items,
-        contextItems: input.contextItems,
+        ...input,
+        localOwner: true,
         alsoSendToChannel: input.alsoSendToChannel,
         route: { epoch, scope: 'thread', rootId },
       });
@@ -245,6 +415,117 @@ export class ChannelService extends ChannelReader {
       const [entry, mirror] = this.entries(epoch, ids).items;
       return { version: 1, entry, mirror: mirror ?? null, deliveryId: event.id };
     })();
+  }
+
+  async readEntryAttachment(
+    scope: { channelId: string } | { botId: string },
+    entryId: string,
+    ref: string,
+  ): Promise<{ bytes: Buffer; mime: string; cacheControl: string; download: boolean }> {
+    const botId = 'channelId' in scope ? this.dm(scope.channelId).botId : scope.botId;
+    const epoch = this.epoch(botId);
+    const sessionId = this.database
+      .prepare<[string], string>('SELECT session_id FROM pa_channel_epochs WHERE epoch=?')
+      .pluck()
+      .get(epoch);
+    if (!sessionId) throw new ChannelError(404, 'Attachment not found');
+    const row = 'channelId' in scope
+      ? this.database
+          .prepare<[string, string], { sourceKey: string; body: string }>(
+            'SELECT source_key sourceKey, body FROM pa_dm_messages WHERE epoch=? AND id=?',
+          )
+          .get(epoch, entryId)
+      : this.database
+          .prepare<[string, string], { sourceKey: string; body: string }>(
+            `SELECT source_key sourceKey, body FROM pa_channel_entries
+             WHERE epoch=? AND id=? AND kind IN ('message','reply','mirror')`,
+          )
+          .get(epoch, entryId);
+    if (!row) throw new ChannelError(404, 'Attachment not found');
+    const body = JSON.parse(row.body) as {
+      author?: string;
+      attachments?: Array<{ ref: string; name: string; kind: 'image' | 'file' }>;
+    };
+    if (body.author !== 'owner') throw new ChannelError(404, 'Attachment not found');
+    const prefix = row.sourceKey.startsWith('owner:')
+      ? 'owner:'
+      : row.sourceKey.startsWith('mirror:')
+        ? 'mirror:'
+        : null;
+    if (!prefix) throw new ChannelError(404, 'Attachment not found');
+    const recorded = body.attachments?.find((a) => a.ref === ref);
+    if (!recorded) throw new ChannelError(404, 'Attachment not found');
+
+    // Upload-store item (clipboard image or uploaded file): serve identically to /api/sessions/:id/attachments/:filename
+    if (!ref.startsWith('path-')) {
+      const storePath = resolveAttachmentPath(sessionId, ref);
+      if (!storePath || !isOwnedAttachment(sessionId, storePath)) {
+        throw new ChannelError(404, 'Attachment not found');
+      }
+      const bytes = await readAttachment(sessionId, ref);
+      if (!bytes) throw new ChannelError(404, 'Attachment not found');
+      const mime = mimeForAttachment(ref);
+      return {
+        bytes,
+        mime,
+        cacheControl: 'private, max-age=31536000, immutable',
+        download: mime === FALLBACK_ATTACHMENT_MIME,
+      };
+    }
+
+    // Path-forwarded item: stream images only from original disk path without copying
+    const eventId = row.sourceKey.slice(prefix.length);
+    const event = this.store.getEvent(eventId);
+    if (!event || event.botId !== botId || event.source !== 'user' || event.kind !== 'message') {
+      throw new ChannelError(404, 'Attachment not found');
+    }
+    const items = Array.isArray(event.payload.items) ? event.payload.items : [];
+    const matched = items.find(
+      (item, index): item is { type: string; path: string; name?: string } =>
+        !!item &&
+        typeof item === 'object' &&
+        (item.type === 'localImage' || item.type === 'localFile') &&
+        typeof item.path === 'string' &&
+        ownerPathItemRef(index, item.path) === ref,
+    );
+    if (!matched) throw new ChannelError(404, 'Attachment not found');
+    if (recorded.kind !== 'image' || matched.type !== 'localImage') {
+      throw new ChannelError(415, 'Only image attachments can be read from disk paths');
+    }
+    const declaredMime = mimeForAttachment(matched.path);
+    if (declaredMime === FALLBACK_ATTACHMENT_MIME) {
+      throw new ChannelError(415, 'Only image attachments can be read from disk paths');
+    }
+    let realPath: string;
+    try {
+      realPath = await realpath(matched.path);
+    } catch {
+      throw new ChannelError(404, 'Attachment not found');
+    }
+    try {
+      assertNotForeignAttachmentStore(sessionId, realPath);
+    } catch {
+      throw new ChannelError(404, 'Attachment not found');
+    }
+    const mime = mimeForAttachment(realPath);
+    if (mime === FALLBACK_ATTACHMENT_MIME) {
+      throw new ChannelError(415, 'Only image attachments can be read from disk paths');
+    }
+    try {
+      const stat = await lstat(realPath);
+      if (!stat.isFile()) throw new ChannelError(404, 'Attachment not found');
+      const bytes = await readBoundedFile(realPath, MAX_ATTACHMENT_BYTES, stat);
+      return {
+        bytes,
+        mime,
+        cacheControl: 'private, no-store',
+        download: false,
+      };
+    } catch (error) {
+      if (error instanceof ChannelError) throw error;
+      if (fileReadFailure(error).status === 413) throw new ChannelError(413, 'File too large');
+      throw new ChannelError(404, 'Attachment not found');
+    }
   }
 
   reaction(botId: string, entryId: string, reaction: ChannelReaction, add: boolean) {

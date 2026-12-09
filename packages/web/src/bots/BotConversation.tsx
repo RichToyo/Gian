@@ -20,6 +20,8 @@ import { BotAvatar } from '../components/AssistantAvatar.js';
 export interface PendingBotMessage {
   key: string;
   text: string;
+  /** The IM composer's chips, sent again on a retry. */
+  fields?: import('../im-composer/model.js').ComposerSendFields;
   at: number;
   /** Local while the request is in flight; failed when it was refused. */
   state: 'sending' | 'sent' | 'failed' | 'cancelled';

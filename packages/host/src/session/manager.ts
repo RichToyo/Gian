@@ -1,3 +1,4 @@
+import { assertBotOwnerInputItems, isBotOwnerDelivery } from '../pa/composer.js';
 import { botChannelEnabled } from '../pa/channel-config.js';
 import { loadConfig } from '../storage/config.js';
 import { compactHistoryEnvelopes } from './history-store.js';
@@ -1052,6 +1053,7 @@ export class SessionManager {
     nativeOptionId?: string,
     resolvedBy: import('@gian/shared').ApprovalResolvedBy = 'web',
     expectedInbox?: AttentionInboxRef,
+    ownerResponse?: {turnId:string; responseId:string},
   ): Promise<void> {
     // Synchronous until the first await below. The check reads the Inbox row,
     // the canonical open fact, and the live pending record before any
@@ -1103,7 +1105,18 @@ export class SessionManager {
         ? persisted !== null && persisted.turn_id === pending.turnId
         : persisted !== null;
       const responseKey = this.interactionResponseKey(sessionId, approvalId, pending?.turnId ?? persisted?.turn_id ?? null);
-      const responseId = (sameOccurrence ? persisted?.response_id : undefined)
+      if (ownerResponse && (pending?.turnId !== ownerResponse.turnId ||
+          (sameOccurrence && persisted?.response_id !== ownerResponse.responseId))) {
+        throw Object.assign(new Error('Decision occurrence already changed'), { code: 'DECISION_CONFLICT' });
+      }
+      // Other answer paths must not repurpose a response ID that the owner
+      // route is waiting to reconcile after an interrupted provider response.
+      if (!ownerResponse && sameOccurrence && persisted && this.db.prepare(
+        'SELECT 1 FROM pa_decision_answers WHERE response_id=? AND receipt IS NULL',
+      ).get(persisted.response_id)) {
+        throw Object.assign(new Error('Decision answer in progress'), { code: 'DECISION_CONFLICT' });
+      }
+      const responseId = ownerResponse?.responseId ?? (sameOccurrence ? persisted?.response_id : undefined)
         ?? this.interactionResponseIds.get(responseKey)
         ?? randomUUID();
       this.interactionResponseIds.set(responseKey, responseId);
@@ -1422,10 +1435,12 @@ export class SessionManager {
     if (translation && (items?.filter(item => item.type === 'text').length ?? 0) > 1) {
       throw new Error('Translation requires one user text input.');
     }
-    assertLocalFilesBelongToSession(sessionId, items);
+    const botOwner = (items?.length || contextItems?.length) ? isBotOwnerDelivery(this.db, sessionId, toolRequestId) : false;
+    if (botOwner) assertBotOwnerInputItems(sessionId, items);
+    else assertLocalFilesBelongToSession(sessionId, items);
     const normalizedContextItems = normalizeMessageContextItems(
       contextItems,
-      { workingTreeRoot: this.cwdForSession(session) },
+      { workingTreeRoot: botOwner ? undefined : this.cwdForSession(session) },
     );
     const normalizedDocument = normalizeMessageComposerDocument(
       composerDocument,
@@ -1502,7 +1517,7 @@ export class SessionManager {
     // otherwise a continued native session gets Gian's transcript.
     const preface = this.turnPreface?.(sessionId, continued ? 'continued' : this.hasCompletedTurn(sessionId) ? 'current' : 'new',toolRequestId);
     const continuationContext = preface !== undefined
-      ? preface
+      ? (typeof preface === 'object' && preface ? preface.text : preface)
       : continued
         ? compileContinuationContext(sessionId, this.resolveSessionTranscript)
         : null;
@@ -1674,7 +1689,7 @@ export class SessionManager {
       translation?.translatedDocument ?? normalizedDocument,
       this.resolveSessionTranscript,
     );
-    const dispatchItems = translateItemsForExecutor(
+    const translatedItems = translateItemsForExecutor(
       session.executor,
       continuationContext
         ? prependContinuationContext(compiledItems, continuationContext)
@@ -1684,7 +1699,7 @@ export class SessionManager {
       const started = await client.startTurn({
         sessionId: proxySessionId,
         turnId,
-        input: dispatchItems,
+        input: translatedItems,
         config,
       });
       try {
@@ -1693,6 +1708,7 @@ export class SessionManager {
         if (client.protocolV2 !== true) {
           this.turns.bindProviderTurn(sessionId, turnId, started.turn.id, true);
         }
+        if (preface && typeof preface === 'object') preface.accepted();
         this.persistTurnConfig(sessionId, draft);
         // Non-Claude native titles can appear while the first turn is running,
         // so start discovery as soon as the Provider accepts it. Claude writes
@@ -2200,7 +2216,7 @@ export class SessionManager {
   }
 
   /** Resolve the working dir for a session (worktree path, else workspace path). */
-  private cwdForSession(session: Session): string | null {
+  cwdForSession(session: Session): string | null {
     if (session.worktree_path) return session.worktree_path;
     const workspace = this.db
       .prepare('SELECT path FROM workspaces WHERE id = ?')
@@ -2268,10 +2284,12 @@ export class SessionManager {
   ): import('../queue/manager.js').QueueEntry {
     const session = this.getSession(sessionId);
     assertSessionAcceptsInput(session);
-    assertLocalFilesBelongToSession(sessionId, items);
+    const botOwner = (items?.length || contextItems?.length) ? isBotOwnerDelivery(this.db, sessionId, toolRequestId) : false;
+    if (botOwner) assertBotOwnerInputItems(sessionId, items);
+    else assertLocalFilesBelongToSession(sessionId, items);
     const normalizedContextItems = normalizeMessageContextItems(
       contextItems,
-      { workingTreeRoot: this.cwdForSession(session) },
+      { workingTreeRoot: botOwner ? undefined : this.cwdForSession(session) },
     );
     const normalizedDocument = normalizeMessageComposerDocument(
       composerDocument,
@@ -2471,10 +2489,12 @@ export class SessionManager {
     }
     const session = this.getSession(sessionId);
     assertSessionAcceptsInput(session);
-    assertLocalFilesBelongToSession(sessionId, items);
+    const botOwner = (items?.length || contextItems?.length) ? isBotOwnerDelivery(this.db, sessionId, toolRequestId) : false;
+    if (botOwner) assertBotOwnerInputItems(sessionId, items);
+    else assertLocalFilesBelongToSession(sessionId, items);
     const normalizedContextItems = normalizeMessageContextItems(
       contextItems,
-      { workingTreeRoot: this.cwdForSession(session) },
+      { workingTreeRoot: botOwner ? undefined : this.cwdForSession(session) },
     );
     const normalizedDocument = normalizeMessageComposerDocument(
       composerDocument,
@@ -2506,7 +2526,7 @@ export class SessionManager {
       throw new Error('The active turn ended while translating. Send the message as a new turn.');
     }
 
-    const dispatchItems = translateItemsForExecutor(
+    const translatedItems = translateItemsForExecutor(
       session.executor,
       compileContextIntoInput(
         translation?.text ?? text,
@@ -2524,7 +2544,7 @@ export class SessionManager {
     if (normalizedDocument) userMessagePayload.composer_document = normalizedDocument;
 
     if (toolRequestId) userMessagePayload.tool_request_id = toolRequestId;
-    await client.steerTurn({ sessionId: proxySessionId, input: dispatchItems });
+    await client.steerTurn({ sessionId: proxySessionId, input: translatedItems });
 
     try {
       // Only record the message after Codex accepted the steer. Persisting it
@@ -2579,15 +2599,20 @@ export class SessionManager {
     return session;
   }
 
-  private turnPreface?: (sessionId: string, native: 'new' | 'continued' | 'current', requestId?: string | null) => string | null | undefined;
+  private turnPreface?: (sessionId: string, native: 'new' | 'continued' | 'current', requestId?: string | null) => string | { text: string; accepted(): void } | null | undefined;
   /**
    * Text sent ahead of each new Turn's input, never shown in the transcript.
    * `native` tells whether the native session is brand new, continued from
    * Gian's record, or already running. Returning undefined keeps the default
    * (a continued session gets Gian's transcript); null sends nothing.
    */
+  setNativeTransitionCapture(capture: (sessionId: string, nativeId: string) => void): void {
+    this.proxySessions.captureNativeTransition = capture;
+    this.events.captureNativeTransition = capture;
+  }
+
   setTurnPreface(
-    provider: (sessionId: string, native: 'new' | 'continued' | 'current', requestId?: string | null) => string | null | undefined,
+    provider: (sessionId: string, native: 'new' | 'continued' | 'current', requestId?: string | null) => string | { text: string; accepted(): void } | null | undefined,
   ): void {
     this.turnPreface = provider;
   }

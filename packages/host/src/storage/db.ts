@@ -4,12 +4,15 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { dbPath } from './paths.js';
 
+import { snapshotBeforeConversationUpgrade } from './conversation-upgrade.js';
+
 export type Db = Database.Database;
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const MIGRATIONS_DIR = join(__dirname, '..', '..', 'migrations');
 
 export function openDatabase(dataDir: string): Db {
+  snapshotBeforeConversationUpgrade(dataDir);
   const db = new Database(dbPath(dataDir));
   db.pragma('journal_mode = WAL');
   db.pragma('foreign_keys = ON');

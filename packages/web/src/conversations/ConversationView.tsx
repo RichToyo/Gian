@@ -1,0 +1,297 @@
+/**
+ * One channel or DM, keyed by channel ID (no bot session needed): header,
+ * timeline (posts and also-sent replies), main composer for a new post,
+ * Status › Tasks in its right sidebar, and the open thread — in Panel 2 (the
+ * app's right tools panel) when the app has one, so the Status sidebar keeps
+ * its width; on its own, one right pane for either, as before. Reads are
+ * acknowledged only for the scope on screen: the top level while the
+ * timeline shows, a thread's root while that thread is open.
+ *
+ * Per scope (scope-memory.ts): the main composer's draft and unconfirmed
+ * client key (a retry is the same send), and the timeline's scroll
+ * position — restored on return, else the latest messages. "Show earlier
+ * messages" pages back and keeps the rows on screen where they were.
+ * Closing the thread pane returns focus to the thread link it came from.
+ */
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from 'react';
+import { ThreadPanelPortal, useThreadInPanel } from '../workbench/thread-panel.js';
+import { Hash, PanelRight, X } from 'lucide-react';
+import { useT } from '../i18n/index.js';
+import { DecideContext, DecidedContext, TimelineRows, type BotLook, type DecisionCardState, type DecisionHandlers } from './ConversationMessages.js';
+import type { DecisionTarget } from './decision-answers.js';
+import { ConversationThreadPane, type FollowControl, type ThreadSend } from './ConversationThreadPane.js';
+import { TasksSection, type TaskActions } from './TasksSection.js';
+import { Slot, useGroupSlots } from './group-slots.js';
+import { ownerPost, ownerReply, timelineItems, visibleReadAck } from './thread-model.js';
+import { readScroll, scopeKey, useScopeComposer, writeScroll } from './scope-memory.js';
+import { ImComposer, type ImUploader } from '../im-composer/ImComposer.js';
+import { buildPayload, ownerSendFields } from '../im-composer/model.js';
+import { rememberSent } from '../im-composer/sent.js';
+import { taskFromProjection, type TaskView } from './tasks-model.js';
+import type { ConversationStore } from './conversation-store.js';
+import type { ConversationRoot, ConversationThread } from './shared-types.js';
+import { BotAvatar } from '../components/AssistantAvatar.js';
+import { PaneResizeHandle, paneMaxWidth, usePaneWidth } from '../components/pane-resize.js';
+
+const fill = (template: string, values: Record<string, string | number>) =>
+  Object.entries(values).reduce((text, [key, value]) => text.split(`{${key}}`).join(String(value)), template);
+
+export type RightPane = { kind: 'thread'; rootId: string; focusEntryId?: string } | { kind: 'status' } | null;
+/** The open thread: its root, and the reply to show. */
+export interface ThreadRef { rootId: string; focusEntryId?: string }
+
+const NONE: ReadonlyMap<string, DecisionCardState> = new Map();
+
+/** The right pane's width before it was resizable: its narrowest and default. */
+export const CONVERSATION_PANE_WIDTH = 380;
+
+export function ConversationView({ store, channelId, bots, pane = null, onPane, status, onStatus, thread: threadShown, onThread, onOpenWorker, onDecide, decided = NONE, onTarget, follow, extraStatus, mode = 'side', agentOf, upload = null }: {
+  store: ConversationStore;
+  channelId: string;
+  bots: ReadonlyMap<string, BotLook>;
+  /** One right pane for the thread or Status (a conversation on its own). */
+  pane?: RightPane;
+  onPane?: (pane: RightPane) => void;
+  /** Status and the thread apart (inside the app): the thread shows in
+   *  Panel 2 and Status keeps its sidebar. Given `onThread`, these win. */
+  status?: boolean;
+  onStatus?: (open: boolean) => void;
+  thread?: ThreadRef | null;
+  onThread?: (thread: ThreadRef | null) => void;
+  onOpenWorker: (sessionId: string, task: TaskView | null) => void;
+  /** Answers decision cards (absent: cards without actions). */
+  onDecide?: DecisionHandlers;
+  /** What became of the answers given here, by occurrence. */
+  decided?: ReadonlyMap<string, DecisionCardState>;
+  /** Opens a decision card where it lives (its channel, root and entry). */
+  onTarget?: (target: DecisionTarget) => void;
+  /** The open thread's Follow control (absent without followed threads). */
+  follow?: (thread: ConversationThread) => FollowControl | null;
+  /** More Status sections (e.g. Background) under Tasks. */
+  extraStatus?: ReactNode;
+  mode?: 'side' | 'float';
+  /** A Worker session's Agent plugin, for its logo. */
+  agentOf?: (sessionId: string) => string | null;
+  /** Puts the composer's images and files in the Host store; none: they can't be attached here. */
+  upload?: ImUploader | null;
+}) {
+  const t = useT();
+  const slots = useGroupSlots();
+  const snapshot = useSyncExternalStore(store.subscribe, store.getSnapshot);
+  const state = snapshot.channels.get(channelId) ?? store.channel(channelId);
+  const entry = snapshot.directory.find(item => item.channelId === channelId) ?? null;
+  const kind = entry?.kind ?? 'dm';
+  const scope = scopeKey(channelId, null);
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const viewRef = useRef<HTMLDivElement>(null);
+  const split = onThread !== undefined;
+  const statusOpen = split ? status === true : pane?.kind === 'status';
+  const threadRef: ThreadRef | null = split ? threadShown ?? null : pane?.kind === 'thread' ? pane : null;
+  const showStatus = (open: boolean) => (split ? onStatus?.(open) : onPane?.(open ? { kind: 'status' } : null));
+  const showThread = useCallback((next: ThreadRef | null) => (split
+    ? onThread?.(next) : onPane?.(next ? { kind: 'thread', ...next } : null)), [split, onThread, onPane]);
+  // The thread in Panel 2 (this view owns it while a thread is open).
+  const panelOwner = `conversation:${useId()}`;
+  const inPanel = useThreadInPanel(panelOwner, split && threadRef !== null, () => onThread?.(null)) && split;
+  // The right pane's width (drag its left edge; per pane kind, remembered).
+  const paneWidth = usePaneWidth({
+    id: threadRef && !inPanel ? 'conversation-thread' : 'conversation-status',
+    min: CONVERSATION_PANE_WIDTH,
+    max: () => paneMaxWidth(CONVERSATION_PANE_WIDTH, viewRef.current?.clientWidth ?? null),
+    target: viewRef,
+    cssVar: '--cv-pane-width',
+  });
+  const [earlier, setEarlier] = useState<'idle' | 'loading' | 'failed'>('idle');
+  /** Height and position before an older page, to keep the rows in place. */
+  const anchor = useRef<{ height: number; top: number; first: string | null } | null>(null);
+
+  useEffect(() => {
+    void store.loadHistory(channelId).catch(() => undefined);
+    void store.loadTasks(channelId).catch(() => undefined);
+  }, [store, channelId]);
+  const threadRoot = threadRef?.rootId ?? null;
+  const focusEntry = threadRef?.focusEntryId ?? null;
+  useEffect(() => {
+    if (!threadRoot) return;
+    // An entry older than the latest replies: read the thread around it.
+    void store.loadThread(channelId, threadRoot).then(page => {
+      if (page && focusEntry && focusEntry !== threadRoot && page.nextCursor && !page.items.some(item => item.id === focusEntry)) {
+        return store.loadThread(channelId, threadRoot, { around: focusEntry });
+      }
+      return null;
+    }).catch(() => undefined);
+  }, [store, channelId, threadRoot, focusEntry]);
+
+  const history = state.history;
+  const items = useMemo(() => (history ? timelineItems(history) : []), [history]);
+  const roots = useMemo(() => new Map((history?.items ?? []).filter((item): item is ConversationRoot => item.kind === 'post').map(root => [root.id, root])), [history]);
+  const thread = threadRoot ? state.threads.get(threadRoot) ?? null : null;
+  const tasks = useMemo(() => state.tasks.map(task => taskFromProjection(task, agentOf ? { agentOf } : {})), [state.tasks, agentOf]);
+
+  // Acknowledge only what is on screen, per scope.
+  useEffect(() => {
+    if (!history) return;
+    const seqs = items.flatMap(item => (item.type === 'post' || item.type === 'also-sent' ? [item.message.seq] : []));
+    void store.ack(visibleReadAck(history, { rootId: null, epoch: history.epoch }, seqs)).catch(() => undefined);
+  }, [store, history, items]);
+  useEffect(() => {
+    if (!thread) return;
+    void store.ack(visibleReadAck(thread, { rootId: thread.root.id, epoch: thread.epoch }, thread.items.map(item => item.seq))).catch(() => undefined);
+  }, [store, thread]);
+
+  const openThread = useCallback((rootId: string, focusEntryId?: string) => showThread({ rootId, ...(focusEntryId ? { focusEntryId } : {}) }), [showThread]);
+  const taskActions: TaskActions = {
+    openOrigin: task => { if (task.origin) openThread(task.origin.rootId); },
+    openDecision: task => {
+      const target = task.decision?.target;
+      if (!target) { if (task.origin) openThread(task.origin.rootId); return; }
+      if (onTarget) onTarget(target);
+      else if (target.channelId === channelId) openThread(target.rootId, target.entryId);
+    },
+    openWorker: sessionId => onOpenWorker(sessionId, tasks.find(task => task.workers.some(worker => worker.sessionId === sessionId)) ?? null),
+    loadMoreActivity: task => store.loadMoreActivity(channelId, task.id),
+  };
+  const originLabel = (task: TaskView) => {
+    if (!task.origin) return null;
+    const root = roots.get(task.origin.rootId);
+    const where = kind === 'group' ? `#${entry?.title ?? channelId}` : entry?.title ?? '';
+    return root ? `${where} · ${root.author.kind === 'owner' ? t('conversations.tasks.yourMessage') : root.author.name}` : where;
+  };
+
+  const epoch = history?.epoch ?? null;
+  const composer = useScopeComposer(scope, useCallback(async input => {
+    if (!epoch) throw new Error('Not loaded');
+    const receipt = await store.send(ownerPost({ channelId, epoch, text: input.text, clientKey: input.clientKey, ...ownerSendFields(buildPayload(input.text, input.parts)) }));
+    rememberSent(receipt.entryId, input.parts);
+    await store.loadHistory(channelId).catch(() => undefined);
+  }, [store, channelId, epoch]));
+
+  const reply = async (input: ThreadSend) => {
+    if (!thread) return;
+    const receipt = await store.send(ownerReply({ channelId, epoch: thread.epoch, rootId: thread.root.id, text: input.text, alsoSend: input.alsoSend,
+      clientKey: input.clientKey, ...ownerSendFields(buildPayload(input.text, input.parts)) }));
+    rememberSent(receipt.entryId, input.parts);
+    await Promise.all([store.loadThread(channelId, thread.root.id), store.loadHistory(channelId)]).catch(() => undefined);
+  };
+
+  // Scroll: where this scope was left, else the latest; an older page keeps
+  // the rows on screen in place.
+  const shown = history !== null;
+  useLayoutEffect(() => {
+    const element = scrollRef.current;
+    if (!element || !shown) return;
+    const saved = readScroll(scope);
+    element.scrollTop = saved ?? element.scrollHeight;
+  }, [scope, shown]);
+  useLayoutEffect(() => {
+    const element = scrollRef.current;
+    const kept = anchor.current;
+    // Only once the older rows are in (the first row changed).
+    if (!element || !kept || (history?.items[0]?.id ?? null) === kept.first) return;
+    anchor.current = null;
+    element.scrollTop = kept.top + (element.scrollHeight - kept.height);
+  }, [history]);
+  const showEarlier = () => {
+    const cursor = history?.nextCursor;
+    if (!cursor || earlier === 'loading') return;
+    const element = scrollRef.current;
+    if (element) anchor.current = { height: element.scrollHeight, top: element.scrollTop, first: history.items[0]?.id ?? null };
+    setEarlier('loading');
+    void store.loadHistory(channelId, { cursor }).then(page => {
+      if (!page) anchor.current = null;
+      setEarlier('idle');
+    }, () => { anchor.current = null; setEarlier('failed'); });
+  };
+  useEffect(() => setEarlier('idle'), [channelId]);
+
+  // Back from a thread: focus returns to its link in the timeline.
+  const lastRoot = useRef<string | null>(null);
+  useEffect(() => {
+    if (threadRoot) { lastRoot.current = threadRoot; return; }
+    const root = lastRoot.current;
+    lastRoot.current = null;
+    if (!root) return;
+    [...(viewRef.current?.querySelectorAll<HTMLElement>('.cv-threadlink') ?? [])]
+      .find(link => link.dataset.testid === `thread-link-${root}`)?.focus({ preventScroll: true });
+  }, [threadRoot]);
+
+  if (state.revoked) {
+    return <div className="cv-view cv-revoked" role="status" data-testid="channel-revoked">{t('conversations.revoked')}</div>;
+  }
+  const dmBot = kind === 'dm' ? entry?.members.find(member => member.kind === 'bot') ?? null : null;
+  const threadPane = threadRef && thread ? (
+    <ConversationThreadPane key={`${channelId}:${thread.root.id}`} thread={thread} kind={kind} bots={bots} mode={inPanel ? 'side' : mode}
+                            {...(threadRef.focusEntryId ? { focusEntryId: threadRef.focusEntryId } : {})}
+                            follow={follow?.(thread) ?? null}
+                            onEarlier={() => { if (thread.nextCursor) void store.loadThread(channelId, thread.root.id, { cursor: thread.nextCursor }).catch(() => undefined); }}
+                            onClose={() => showThread(null)} onSend={reply} upload={upload} />
+  ) : null;
+  const placeholder = kind === 'group' ? fill(t('conversations.composer.channel'), { title: entry?.title ?? '' })
+    : fill(t('conversations.composer.dm'), { bot: dmBot?.name ?? '' });
+  const needs = entry?.needsYou ?? 0;
+
+  return (
+    <DecideContext.Provider value={onDecide ?? null}>
+    <DecidedContext.Provider value={decided}>
+      <div className="cv-view" ref={viewRef} data-kind={kind} data-pane={statusOpen || (threadRef && !inPanel) ? mode : undefined} data-testid={`conversation-${channelId}`}
+           style={{ '--cv-pane-width': `${paneWidth.width}px` } as CSSProperties}>
+        <div className="cv-col">
+          <header className="cv-head">
+            {kind === 'group' ? <Hash className="cv-head-hash" aria-hidden />
+              : dmBot && <BotAvatar bot={bots.get(dmBot.id) ?? { id: dmBot.id, name: dmBot.name }} size={20} />}
+            <h2>{entry?.title ?? channelId}</h2>
+            {kind === 'group' && entry && <span className="cv-head-sub">{fill(t('conversations.members'), { n: entry.members.filter(member => member.kind === 'bot').length })}</span>}
+            {/* Group track: membership. Inert until groups are negotiated. */}
+            {kind === 'group' && <Slot component={slots.membership} channelId={channelId} />}
+            <span className="cv-head-fill" />
+            <button type="button" className="cv-pill" aria-pressed={statusOpen} data-testid="status-toggle"
+                    onClick={() => showStatus(!statusOpen)}>
+              {entry?.busy && <span className="cv-pill-busy"><i className="cv-dot" data-tone="busy" aria-hidden />{t('conversations.status.busy')}</span>}
+              {needs > 0 && <span className="cv-pill-need">{fill(t('conversations.status.needs'), { n: needs })}</span>}
+              <PanelRight aria-hidden />
+            </button>
+          </header>
+          <div className="cv-scroll" ref={scrollRef} onScroll={event => writeScroll(scope, event.currentTarget.scrollTop)}>
+            {history?.nextCursor && (
+              <div className="cv-earlier-row">
+                <button type="button" className="cv-earlier" data-testid="history-earlier" disabled={earlier === 'loading'} onClick={showEarlier}>
+                  {t(earlier === 'loading' ? 'conversations.history.loading' : 'conversations.history.earlier')}
+                </button>
+                {earlier === 'failed' && <p className="cv-fail" role="alert">{t('conversations.history.earlierFailed')}</p>}
+              </div>
+            )}
+            {!history && !state.error && <p className="cv-loading">{t('channel.loading')}</p>}
+            {state.error != null && <p className="cv-fail" role="alert">{t('channel.loadFailed')}</p>}
+            {history && <TimelineRows items={items} roots={roots} bots={bots} channelId={channelId}
+                                      activeRootId={threadRoot} onOpenThread={openThread} />}
+          </div>
+          <ImComposer composer={composer} upload={upload} placeholder={placeholder} testId="main-composer" retryTestId="main-retry"
+                      className="cv-main-composer" disabled={!history}
+                      failedLabel={t('channel.failed')} sendLabel={t('conversations.composer.send')} retryLabel={t('conversations.composer.retry')}
+                      extra={<>
+                        {kind === 'group' && <Slot component={slots.mentionPicker} channelId={channelId} rootId={null} onPick={() => undefined} />}
+                        <span className="cv-composer-note">{t(kind === 'dm' ? 'conversations.composer.dmNote' : 'conversations.composer.channelNote')}</span>
+                      </>} />
+        </div>
+        {threadPane && (inPanel ? <ThreadPanelPortal owner={panelOwner}>{threadPane}</ThreadPanelPortal> : threadPane)}
+        {mode === 'side' && ((threadPane && !inPanel) || statusOpen) && (
+          <PaneResizeHandle control={paneWidth} scope={threadPane && !inPanel ? 'conversation-thread' : 'conversation-status'} />
+        )}
+        {statusOpen && (split || !threadRef) && (
+          <aside className="cv-pane" data-mode={mode} aria-label={t('conversations.status.title')} data-testid="status-pane">
+            <header className="cv-pane-hd">
+              <b>{t('conversations.status.title')}</b>
+              <span className="cv-pane-sub">{kind === 'group' ? `#${entry?.title ?? ''}` : entry?.title}</span>
+              <button type="button" className="cv-x" aria-label={t('conversations.status.close')} onClick={() => showStatus(false)}><X aria-hidden /></button>
+            </header>
+            <div className="cv-pane-body">
+              <TasksSection tasks={tasks} actions={taskActions} originLabel={originLabel} initiallyOpen={tasks.slice(0, 1).map(task => task.id)} />
+              {extraStatus}
+            </div>
+          </aside>
+        )}
+      </div>
+    </DecidedContext.Provider>
+    </DecideContext.Provider>
+  );
+}

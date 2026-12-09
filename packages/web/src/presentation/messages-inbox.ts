@@ -22,8 +22,10 @@ import {
 } from '@gian/shared';
 import type { BotView } from '../bots/bots-client.js';
 
-export type MessagesFilter = 'all' | 'unread' | 'later' | 'needs';
-export const MESSAGES_FILTERS: readonly MessagesFilter[] = ['all', 'unread', 'later', 'needs'];
+export type MessagesFilter = 'all' | 'unread' | 'later' | 'needs' | 'active';
+/** 0.7.4 (SPEC §A): All, Unread, Needs you, Active; Later stays from 0.7.3. */
+/** 0.7.3's order with Active added last; Later is always offered. */
+export const MESSAGES_FILTERS: readonly MessagesFilter[] = ['all', 'unread', 'later', 'needs', 'active'];
 
 /** The last filter chosen, kept on this device. */
 export const MESSAGES_FILTER_KEY = 'gian.messages.filter';
@@ -165,7 +167,9 @@ function chatEntry(session: Session): AllEntry {
  *
  * - Bots: one row per bot, pinned bots first (latest pin on top), then by
  *   its conversation's latest activity. Its Workers and earlier chats fold
- *   under it (owner 2026-12-06, as in 0.7.0), and are under their repos too.
+ *   under it (owner 2026-12-06, as in 0.7.0). 0.7.4 (SPEC §A): Sessions
+ *   lists only the sessions the owner runs, so a bot's Workers and earlier
+ *   chats are no longer repeated under their repos.
  * - Every other listed chat (not a bot's own conversation) is under its
  *   repo — a Task's chats too, whatever the Task's state. A pinned one leads
  *   the area, most recently pinned first, and is not repeated under its
@@ -207,7 +211,7 @@ export function buildInbox({ sessions, bots = [], botHistory = [], workspaces = 
   const pinnedChats: AllEntry[] = [];
   const looseEntries: AllEntry[] = [];
   for (const session of listed) {
-    if (botChatIds.has(session.id)) continue;
+    if (botChatIds.has(session.id) || botOf.has(session.id)) continue;
     if (session.pinned_at) {
       pinnedChats.push(chatEntry(session));
       continue;
@@ -267,8 +271,11 @@ export function locateInAll(
    *  chats already show there, so no other fold opens for them. */
   openBots: ReadonlySet<string> = new Set(),
 ): AllLocation | null {
+  // 0.7.4: a Worker or earlier chat is only under its bot, so revealing it
+  // unfolds the bot (already open ones stay open).
+  void openBots;
   for (const [index, entry] of model.bots.entries.entries()) {
-    if (entry.kind !== 'bot' || !openBots.has(entry.key)) continue;
+    if (entry.kind !== 'bot') continue;
     if (entry.workers.some(chat => chat.id === sessionId) || entry.history.some(chat => chat.id === sessionId)) {
       return { group: model.bots.id, key: entry.key, index, unfold: entry.key };
     }
@@ -304,6 +311,31 @@ export function groupUnread(chats: readonly Session[], activeId: string | null):
   return chats.some(chat => chat.unread === 1 && !isQuietSession(chat) && chat.id !== activeId);
 }
 
+/** A bot is busy while it replies or a Worker of it works (SPEC B2): its
+ *  queued work or an idle approval wait alone is not. */
+export function isBotBusy(bot: Pick<BotView, 'activity' | 'activeWorkers' | 'pausedAt'>): boolean {
+  if (bot.pausedAt || bot.activity === 'paused') return false;
+  return bot.activity === 'working' || bot.activeWorkers > 0;
+}
+
+/** Active (0.7.4): the conversations of busy bots and the busy sessions the
+ *  owner runs. A Worker stays under its bot, so it is not listed itself. */
+export function activeRows(sessions: readonly Session[], bots: readonly BotView[] = []): Session[] {
+  const listed = sessions.filter(isListed);
+  const byId = new Map(listed.map(session => [session.id, session]));
+  const owned = new Set<string>();
+  for (const bot of bots) {
+    if (bot.sessionId) owned.add(bot.sessionId);
+    for (const worker of botWorkers(bot, listed)) owned.add(worker.id);
+  }
+  const rows = bots.filter(isBotBusy).map(bot => (bot.sessionId ? byId.get(bot.sessionId) : undefined))
+    .filter((session): session is Session => !!session);
+  for (const session of listed) {
+    if (!owned.has(session.id) && !isQuietSession(session) && session.status === 'running') rows.push(session);
+  }
+  return rows.sort(byActivityDesc);
+}
+
 /** The conversations one filter lists, as flat rows. `keep` holds rows a
  *  filter keeps showing after they stopped matching (Unread: just read). */
 export function filterRows(
@@ -316,6 +348,7 @@ export function filterRows(
     return sessions.filter(isInLater)
       .sort((a, b) => (b.later_at ?? '').localeCompare(a.later_at ?? '') || a.id.localeCompare(b.id));
   }
+  if (filter === 'active') return activeRows(sessions, bots);
   if (filter === 'needs') {
     const ids = needsYouIds(sessions, bots);
     return sessions.filter(session => ids.has(session.id)).sort(byActivityDesc);

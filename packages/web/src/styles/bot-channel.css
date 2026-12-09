@@ -18,7 +18,7 @@
 .bc-empty { padding: 24px 0; color: var(--text-3); font-size: var(--fz-12); text-align: center; }
 
 /* Day separator and the New divider */
-.bc-day { display: flex; align-items: center; gap: 10px; margin: 14px 0 8px; color: var(--text-2); font-size: 11.5px; font-weight: 600; }
+.bc-day { display: flex; align-items: center; gap: 10px; margin: 14px 0 8px; color: var(--text-2); font-size: var(--fz-11); font-weight: 600; }
 .bc-day::before, .bc-day::after { content: ""; height: 1px; flex: 1; background: var(--hairline); }
 .bc-day span { padding: 2px 10px; border-radius: var(--r-pill); box-shadow: inset 0 0 0 1px var(--hairline); background: var(--surface); }
 .bc-newdiv { display: flex; align-items: center; gap: 8px; margin: 10px 0 4px; color: var(--danger); font-size: var(--fz-10); font-weight: 650; }
@@ -41,12 +41,12 @@
 @keyframes bc-flash { 0%, 30% { background: var(--accent-soft); } 100% { background: transparent; } }
 .bc-gut { padding-top: 2px; display: flex; justify-content: center; align-items: flex-start; min-width: 0; }
 .bc-msg.cont .bc-gut { padding-top: 0; }
-.bc-ctm { font-size: 10.5px; color: var(--text-3); line-height: 22px; visibility: hidden; font-variant-numeric: tabular-nums; }
+.bc-ctm { font-size: var(--fz-10); color: var(--text-3); line-height: 22px; visibility: hidden; font-variant-numeric: tabular-nums; }
 .bc-msg.cont:hover .bc-ctm, .bc-msg.cont:has(:focus-visible) .bc-ctm { visibility: visible; }
 .bc-main { min-width: 0; }
 .bc-hd { display: flex; align-items: baseline; gap: 7px; line-height: 1.3; margin-bottom: 2px; min-width: 0; }
-.bc-hd b { font-weight: 650; font-size: 13.5px; color: var(--text); }
-.bc-tag { font-size: 10px; font-weight: 650; letter-spacing: .03em; padding: 0 4px; border-radius: 3px; background: var(--surface-3); color: var(--text-2); align-self: center; }
+.bc-hd b { font-weight: 650; font-size: var(--fz-13); color: var(--text); }
+.bc-tag { font-size: var(--fz-10); font-weight: 650; letter-spacing: .03em; padding: 0 4px; border-radius: 3px; background: var(--surface-3); color: var(--text-2); align-self: center; }
 .bc-hd time { font-size: var(--fz-10); color: var(--text-3); font-variant-numeric: tabular-nums; }
 .bc-bd { font-size: var(--fz-13); line-height: 1.55; color: var(--text); min-width: 0; overflow-wrap: anywhere; }
 .bc-bd p { margin: 0 0 4px; }
@@ -58,7 +58,7 @@
 /* Conversation Find places its image/math marker inside this scroller. */
 .bc-th-scroll[data-find-scroller] { position: relative; }
 .bc-bd ul, .bc-bd ol { margin: 2px 0 4px; padding-left: 20px; }
-.bc-bd code { font-size: 12.5px; background: var(--surface-2); box-shadow: inset 0 0 0 1px var(--hairline-2); padding: 0 4px; border-radius: var(--r-1); }
+.bc-bd code { font-size: var(--fz-11); background: var(--surface-2); box-shadow: inset 0 0 0 1px var(--hairline-2); padding: 0 4px; border-radius: var(--r-1); }
 .bc-bd a { color: var(--accent-text); text-decoration: none; }
 .bc-msg.pending .bc-bd { color: var(--text-2); }
 .bc-sending { font-size: var(--fz-10); color: var(--text-3); margin-top: 2px; }
@@ -74,7 +74,7 @@
    They never count as unread. */
 .bc-msg.fin .bc-hd b { font-weight: 550; color: var(--text-2); }
 .bc-msg.fin .bc-bd { color: var(--text-2); }
-.bc-via { display: flex; align-items: center; gap: 5px; font-size: 11.5px; color: var(--text-3); margin-bottom: 2px; min-width: 0; flex-wrap: wrap; }
+.bc-via { display: flex; align-items: center; gap: 5px; font-size: var(--fz-11); color: var(--text-3); margin-bottom: 2px; min-width: 0; flex-wrap: wrap; }
 .bc-via svg { width: 13px; height: 13px; flex: none; }
 .bc-via.fin[data-outcome="done"] svg { color: var(--ok); }
 .bc-via.fin[data-outcome="failed"] svg { color: var(--danger); }
@@ -115,11 +115,11 @@
 .bc-tip span { opacity: .8; }
 .bc-rc:hover .bc-tip, .bc-rc:focus-visible .bc-tip { display: block; }
 .bc-rx-add {
-  width: 28px; height: 24px; border: 0; border-radius: var(--r-pill); display: none; align-items: center; justify-content: center;
+  width: 28px; height: 24px; border: 0; border-radius: var(--r-pill); display: inline-flex; opacity: 0; align-items: center; justify-content: center;
   background: none; color: var(--text-3); box-shadow: inset 0 0 0 1px var(--hairline); cursor: pointer;
 }
 .bc-rx-add svg { width: 15px; height: 15px; }
-.bc-msg:hover .bc-rx-add, .bc-msg:has(:focus-visible) .bc-rx-add, .bc-rx-add[aria-expanded="true"] { display: inline-flex; }
+.bc-msg:hover .bc-rx-add, .bc-msg:has(:focus-visible) .bc-rx-add, .bc-rx-add[aria-expanded="true"] { opacity: 1; }
 .bc-rx-add:hover { color: var(--text); background: var(--surface-2); }
 .bc-fail { display: flex; align-items: center; gap: 6px; margin-top: 3px; font-size: var(--fz-11); color: var(--danger); flex-wrap: wrap; }
 .bc-fail svg { width: 14px; height: 14px; }
@@ -152,9 +152,9 @@
 }
 .bc-qchip svg { width: 13px; height: 13px; }
 .bc-tl-sub { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.bc-tl-go { display: none; align-items: center; gap: 2px; color: var(--text-2); white-space: nowrap; }
+.bc-tl-go { display: inline-flex; visibility: hidden; align-items: center; gap: 2px; color: var(--text-2); white-space: nowrap; }
 .bc-tl-go svg { width: 13px; height: 13px; }
-.bc-msg:hover .bc-tl-go { display: inline-flex; }
+.bc-msg:hover .bc-tl-go { visibility: visible; }
 
 /* The hover/focus toolbar, with a labelled Reply in thread */
 .bc-tb {
@@ -169,7 +169,7 @@
 .bc-msg > .bc-tb:focus-within { display: flex; }
 .bc-tb button {
   min-width: 28px; height: 26px; border: 0; border-radius: 5px; background: none; display: inline-flex; align-items: center; justify-content: center;
-  color: var(--text-2); font-size: 15px; cursor: pointer; padding: 0;
+  color: var(--text-2); font-size: var(--fz-14); cursor: pointer; padding: 0;
 }
 .bc-tb button svg { width: 16px; height: 16px; }
 .bc-tb button:hover { background: var(--surface-2); color: var(--text); }
@@ -181,7 +181,7 @@
 .bc-sys {
   display: grid; grid-template-columns: 28px minmax(0, 1fr); column-gap: 8px; width: calc(100% + 20px);
   padding: 3px 10px; margin: 0 -10px; border: 0; border-radius: var(--r-2); background: none; font: inherit; text-align: left;
-  color: var(--text-3); font-size: 12.5px; line-height: 1.45;
+  color: var(--text-3); font-size: var(--fz-11); line-height: 1.45;
 }
 .bc-worker-link { border: 0; padding: 0; color: var(--text-2); background: none; font: inherit; font-weight: 600; cursor: pointer; }
 .bc-worker-link:hover { text-decoration: underline; }
@@ -211,7 +211,7 @@
 .bc-ji svg { width: 14px; height: 14px; }
 .bc-job.done .bc-ji { color: var(--ok); }
 .bc-job.fail .bc-ji, .bc-job[data-state="cancelled"] .bc-ji { color: var(--text-3); }
-.bc-j1 b { font-size: 13.5px; font-weight: 650; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bc-j1 b { font-size: var(--fz-13); font-weight: 650; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .bc-j1 .bc-chip { margin-left: auto; }
 .bc-chip { display: inline-flex; align-items: center; gap: 5px; height: 20px; padding: 0 8px; border-radius: var(--r-pill); font-size: var(--fz-10); font-weight: 600; white-space: nowrap; flex: none; background: var(--surface-2); color: var(--text-2); }
 .bc-chip::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
@@ -237,7 +237,7 @@
 .bc-wchip[data-state="failed"] .st, .bc-wchip[data-state="denied"] .st { color: var(--danger); }
 .bc-wchip[data-state="waiting"] .st { color: var(--warn-text); }
 .bc-wchip[data-state="stopped"] .st { color: var(--text-3); }
-.bc-last { display: flex; gap: 6px; margin: 8px 0 0 30px; font-size: 12.5px; color: var(--text); line-height: 1.45; }
+.bc-last { display: flex; gap: 6px; margin: 8px 0 0 30px; font-size: var(--fz-11); color: var(--text); line-height: 1.45; }
 .bc-last svg { width: 14px; height: 14px; flex: none; color: var(--text-3); margin-top: 2px; }
 .bc-last > span { min-width: 0; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 .bc-last time { color: var(--text-3); font-size: var(--fz-10); margin-left: 4px; white-space: nowrap; }
@@ -273,28 +273,28 @@
   margin-top: 6px; max-width: 560px; border-radius: var(--r-3); background: var(--surface); box-shadow: var(--shadow-1);
   border-left: 3px solid var(--warn); padding: 9px 12px 11px 13px;
 }
-.bc-ask small { display: flex; align-items: center; gap: 6px; font: 650 10.5px var(--font-sans); letter-spacing: .06em; text-transform: uppercase; color: var(--warn-text); }
+.bc-ask small { display: flex; align-items: center; gap: 6px; font: 650 var(--fz-10) var(--font-sans); letter-spacing: .06em; text-transform: uppercase; color: var(--warn-text); }
 .bc-ask small svg { width: 13px; height: 13px; }
 .bc-ask .q { font-size: var(--fz-13); font-weight: 550; margin: 4px 0 8px; }
 .bc-ask .opts { display: flex; flex-wrap: wrap; gap: 6px; }
 .bc-ask .opts button {
   height: 28px; padding: 0 11px; border: 0; border-radius: var(--r-2); background: var(--surface-2); box-shadow: inset 0 0 0 1px var(--border);
-  font: 550 12.5px var(--font-sans); color: var(--text); cursor: pointer;
+  font: 550 var(--fz-11) var(--font-sans); color: var(--text); cursor: pointer;
 }
 .bc-ask .opts button:hover:not(:disabled) { background: var(--accent-soft); color: var(--accent-text); box-shadow: inset 0 0 0 1px var(--accent-ring); }
 .bc-ask .opts button.first { background: var(--accent); color: var(--on-accent); box-shadow: none; }
 .bc-ask .opts button.first:hover:not(:disabled) { background: var(--accent); color: var(--on-accent); filter: brightness(1.06); }
 .bc-ask .opts button:focus-visible { outline: 2px solid var(--accent-ring); outline-offset: 2px; }
-.bc-ask .alt { margin-top: 7px; font-size: 11.5px; color: var(--text-3); }
+.bc-ask .alt { margin-top: 7px; font-size: var(--fz-11); color: var(--text-3); }
 .bc-ask .link { border: 0; padding: 0; background: none; font: inherit; color: var(--accent-text); cursor: pointer; }
 .bc-ask-own { display: flex; gap: 6px; margin-top: 8px; }
 .bc-ask-own .input { flex: 1; min-width: 0; }
-.bc-ask-own button { height: 28px; padding: 0 11px; border: 0; border-radius: var(--r-2); background: var(--accent); color: var(--on-accent); font: 550 12.5px var(--font-sans); cursor: pointer; }
+.bc-ask-own button { height: 28px; padding: 0 11px; border: 0; border-radius: var(--r-2); background: var(--accent); color: var(--on-accent); font: 550 var(--fz-11) var(--font-sans); cursor: pointer; }
 .bc-ask-own button:disabled { opacity: .5; cursor: default; }
 .bc-ask.answered { border-left-color: var(--ok); padding-bottom: 9px; }
 .bc-ask.answered small { color: var(--ok); }
 .bc-ask.answered .q { margin-bottom: 4px; color: var(--text-2); font-weight: 500; }
-.bc-ask .ans { display: flex; align-items: center; gap: 6px; font-size: 12.5px; color: var(--text); }
+.bc-ask .ans { display: flex; align-items: center; gap: 6px; font-size: var(--fz-11); color: var(--text); }
 .bc-ask .ans svg { width: 14px; height: 14px; color: var(--ok); }
 .bc-msg.flash .bc-ask { animation: bc-askflash 1.8s ease-out; }
 @keyframes bc-askflash { 0%, 30% { box-shadow: 0 0 0 2px var(--warn), 0 0 0 7px var(--warn-soft); } }
@@ -302,17 +302,17 @@
 /* The thread pane (shares the status panel's slot, width and modes) */
 .bc-th-head { height: 42px; border-bottom: 1px solid var(--hairline-2); }
 .bc-th-head h2 { flex: none; }
-.bc-th-head .sub { flex: 1; min-width: 0; margin-left: 8px; font-size: 12.5px; color: var(--text-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bc-th-head .sub { flex: 1; min-width: 0; margin-left: 8px; font-size: var(--fz-11); color: var(--text-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .bc-thread .bc-th-scroll { flex: 1 1 auto; }
 .status-panel.bc-thread[data-mode="overlay"] { bottom: 8px; max-height: none; }
 .status-panel.bc-thread[data-mode="overlay"] .bc-th-scroll { flex: 1 1 auto; }
 .bc-th-root { padding: 12px 14px 4px; }
 .bc-th-root > .bc-msg { margin: 0 -10px; }
-.bc-th-count { display: flex; align-items: center; gap: 10px; margin: 8px 14px 4px; font-size: 11.5px; color: var(--text-3); }
+.bc-th-count { display: flex; align-items: center; gap: 10px; margin: 8px 14px 4px; font-size: var(--fz-11); color: var(--text-3); }
 .bc-th-count::after { content: ""; height: 1px; flex: 1; background: var(--hairline); }
 .bc-th-list { padding: 0 14px 8px; }
 .bc-th-list .bc-msg, .bc-th-root .bc-msg { grid-template-columns: 28px minmax(0, 1fr); column-gap: 8px; }
-.bc-th-list .bc-bd, .bc-th-root .bc-bd { font-size: 13.5px; }
+.bc-th-list .bc-bd, .bc-th-root .bc-bd { font-size: var(--fz-13); }
 .bc-th-list .bc-tb, .bc-th-root .bc-tb { right: 4px; }
 .bc-thread .bc-ask, .bc-thread .bc-img { max-width: 100%; }
 
@@ -366,7 +366,7 @@
 .bot-activity .av-link .r.go { color: var(--text-3); display: inline-flex; align-items: center; gap: 2px; }
 .bot-activity .av-link:hover .r.go, .bot-activity .av-link:focus-visible .r.go { color: var(--accent-text); }
 .bc-bg { padding-bottom: 4px; }
-.bc-bg-hint { margin: 0 6px 4px; font-size: 11.5px; color: var(--text-3); }
+.bc-bg-hint { margin: 0 6px 4px; font-size: var(--fz-11); color: var(--text-3); }
 .status-panel .bc-bg .bc-bg-hint { margin-left: 14px; margin-right: 14px; }
 .bc-bgrow { border-radius: var(--r-2); margin: 0 6px; }
 .bc-bgrow .bgl, .bc-sys { position: relative; }
@@ -383,8 +383,8 @@
 .bc-bgrow .ic { color: var(--text-3); display: flex; justify-content: center; padding-top: 2px; }
 .bc-bgrow .ic svg { width: 15px; height: 15px; }
 .bc-bgrow .bt { min-width: 0; }
-.bc-bgrow .bt b { display: block; font-weight: 550; font-size: 12.5px; color: var(--text-2); }
-.bc-bgrow .bt small { display: block; font-size: 11.5px; color: var(--text-3); line-height: 1.4; }
+.bc-bgrow .bt b { display: block; font-weight: 550; font-size: var(--fz-11); color: var(--text-2); }
+.bc-bgrow .bt small { display: block; font-size: var(--fz-11); color: var(--text-3); line-height: 1.4; }
 .bc-bgrow time { font-size: var(--fz-10); color: var(--text-3); font-variant-numeric: tabular-nums; padding-top: 2px; }
 .bc-bgrow .chev { background: none; border: 0; padding: 0; cursor: pointer; color: var(--text-3); padding-top: 3px; display: flex; }
 .bc-bgrow .chev svg { width: 12px; height: 12px; transition: transform var(--dur-fast); }
@@ -393,8 +393,8 @@
   margin: 0 6px 6px 32px; padding: 7px 10px; border-radius: var(--r-2); background: var(--surface-2); color: var(--text-2);
   font-size: var(--fz-11); box-shadow: inset 0 0 0 1px var(--hairline-2);
 }
-.bc-bgrow .det pre { margin: 0; font: 11.5px/1.45 var(--font-mono); white-space: pre-wrap; color: var(--text-2); }
-.bc-bgrow .det .meta { margin-top: 6px; color: var(--text-3); font-size: 11.5px; }
+.bc-bgrow .det pre { margin: 0; font: var(--fz-11)/1.45 var(--font-mono); white-space: pre-wrap; color: var(--text-2); }
+.bc-bgrow .det .meta { margin-top: 6px; color: var(--text-3); font-size: var(--fz-11); }
 
 @media (prefers-reduced-motion: reduce) {
   .bc-msg.flash, .bc-msg.flash .bc-job, .bc-msg.flash .bc-ask, .bc-chip.work::before, .bc-bar i.c { animation: none; }

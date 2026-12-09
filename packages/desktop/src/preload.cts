@@ -1,4 +1,4 @@
-const { contextBridge, ipcRenderer } = require('electron') as typeof import('electron');
+const { contextBridge, ipcRenderer, webUtils } = require('electron') as typeof import('electron');
 import type {
   GianBrowserBounds,
   GianBrowserCreateTabInput,
@@ -54,6 +54,18 @@ contextBridge.exposeInMainWorld(
     setFrameVibrancy: (theme: string, system: boolean) => ipcRenderer.invoke('desktop:set-frame-vibrancy', theme, system),
     resources: Object.freeze({
       pick: () => ipcRenderer.invoke('desktop:resources:pick') as Promise<PickComposerResourcesResult | null>,
+    }),
+    // Local files by path (the IM composer never copies them): a dropped or
+    // picked File's absolute path ('' when it has none), and a native dialog
+    // for files and folders that answers with paths only.
+    files: Object.freeze({
+      pathForFile: (file: File) => {
+        try { return webUtils.getPathForFile(file); } catch { return ''; }
+      },
+      pick: () => ipcRenderer.invoke('desktop:files:pick') as Promise<{
+        paths: Array<{ kind: 'file' | 'folder'; path: string; name: string; mime: string | null }>;
+        rejected: string[];
+      } | null>,
     }),
     screenshot: Object.freeze({
       setTarget: (target: GianScreenshotTarget | null) =>

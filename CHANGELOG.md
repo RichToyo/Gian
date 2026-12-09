@@ -7,6 +7,31 @@ not listed.
 Releases through 0.5.5 were unsigned macOS Apple Silicon beta builds. Version
 0.6.0 establishes the Developer ID signed and Apple-notarized stable channel.
 
+## [0.7.4] - 2026-12-09
+
+### Changed
+
+- **Bot direct messages and threaded replies.** Direct messages to a bot keep the bot's answer in the thread you started. Use **Also send to DM** when a reply belongs in the main conversation too; both views point to the same reply.
+- **Shared IM composer and attachments to bots.** Bot DMs, channels and threads share one focused IM composer supporting Markdown text, local images, clipboard screenshots, folded large text pastes, and local file or folder paths. Local disk paths are forwarded directly without copying files into the working tree; only path-less clipboard content (screenshots and text pastes over 64 KB) is stored in the session attachment store. Sent messages show image thumbnails with lightbox preview, file and folder chips with copyable paths, and expandable pasted-text chips.
+- **Bot Settings controls.** Model, Thinking and Approval controls have moved out of the IM composer and into **Bot settings**, where changes apply directly to the bot's session.
+- **Threads in Panel 2 and resizable right panes.** Opening a thread from a Bot DM or channel opens it in Panel 2 so the conversation's Status sidebar keeps its width before, during and after closing the thread. Both the Status sidebar and Panel 2 are drag-resizable within safe bounds and remember their widths across reloads.
+- **Threads, Tasks and decision cards.** **Threads** lists followed conversations sorted by latest activity with unread filtering and manual follow/unfollow. **Status → Tasks** gathers assignments, progress, activity and evidence with links to read-only Worker sessions while keeping Worker traffic out of the DM. Open an outstanding decision from **Needs you** or its task to answer the exact card in place.
+- **Active**, **Unread** and **Needs you** filters surface running work, unread conversations and pending decisions. Drafts stay per conversation/thread, and thread scroll positions restore cleanly.
+- **Paired Gian Remote.** With compatible Host and Remote versions, paired Remote Web can browse authorized conversation directories, threads and followed-thread activity through the new `wire.channels_v1` capability; older paired clients retain their existing DM path.
+- **Long-running bot sessions (cost savings enabled by default).** Bot-cost mode is enabled at launch: standing instructions and a memory seed are sent once when a provider session starts, bots look up additional memory on demand, Worker completions link to bounded evidence, and long sessions rotate cleanly around 100,000 context tokens with a carried summary of open work.
+
+### Upgrading
+
+- Gian preserves existing bot conversation history and thread links. Before applying the conversation migration, the Host creates and verifies a pre-upgrade data snapshot (`<data-dir>.pre-116-*`). Keep the snapshot until you have checked your conversations, attachments and paired clients.
+- To disable bot-cost mode, set `GIAN_BOT_COST_V1=0` in the Host launch environment and restart the Host. Remove the variable and restart to restore the default.
+- To return to 0.7.3, stop Gian and any separately running Host, set aside the upgraded data directory, restore the complete pre-upgrade snapshot (including SQLite sidecars, attachments and bot files), and reopen with Gian 0.7.3.
+
+### Known issues
+
+- Paired Remote Web channel and conversation views do not yet render sent attachments or context items (scheduled for 0.7.5).
+- Shared group channels, membership management and @-mention dispatch are deferred to 0.7.5.
+- Restarting the Host while an active Worker is waiting for a native provider approval can lose that pending approval (pre-existing in 0.7.3). Stale answers are rejected; inspect the Worker and request a fresh approval.
+
 ## [0.7.3] - 2026-12-08
 
 ### Changed

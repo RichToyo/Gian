@@ -157,7 +157,10 @@ test('MCP validates and dispatches all methods through the local RPC client', as
     'pa.routes': {difficulty:'simple'},
     'pa.status': {},
     'pa.channel.read': {},
+    'pa.channel.reply': {text:'Ready'},
+    'pa.channel.post': {channel_id:'room',text:'Start'},
     'pa.channel.react': {entry_id:'owner-entry',emoji:'👍',present:true},
+    'pa.memory.read': { path: 'MEMORY.md', line: 1 },
     'pa.search': { query: 'release' },
     'pa.delegate': {title:'Investigate',spec:'Read logs',reason:'Query only',difficulty:'simple'},
     'pa.progress': {note:'Found the failing check'},
@@ -269,4 +272,21 @@ test('approved Browser screenshots use an MCP image block without duplicating pi
   assert.deepEqual(result.content[1], { type: 'image', data: 'cG5n', mimeType: 'image/png' });
   assert.equal(JSON.stringify(result.structuredContent).includes('cG5n'), false);
   assert.equal(result.structuredContent.data.width, 800);
+});
+
+test('registered bot writes and status modes match shared validators', async () => {
+  const { stagedChannelToolInputs } = await import('../dist/schemas.js');
+  const { stagedBotWrites, validateGianToolParams } = await import('@gian/shared');
+  assert.deepEqual(Object.keys(stagedChannelToolInputs).sort(), Object.keys(stagedBotWrites).sort());
+  for (const [method, schema] of Object.entries(stagedChannelToolInputs)) {
+    const definition = GIAN_MCP_TOOL_DEFINITIONS.find(tool => tool.name === method);
+    assert.deepEqual(definition.inputSchema.required, [...schema.required, 'idempotency_key']);
+    const params = Object.fromEntries(schema.required.map(key => [key, 'example']));
+    stagedBotWrites[method].params.parse(params);
+    assert.throws(() => stagedBotWrites[method].params.parse({ ...params, bot_id: 'forged' }));
+    assert.equal(schema.additionalProperties, false);
+    assert.deepEqual(Object.keys(schema.properties).sort(), Object.keys(stagedBotWrites[method].params.shape).sort());
+  }
+  const status = GIAN_MCP_TOOL_DEFINITIONS.find(tool => tool.name === 'pa.status');
+  for (const mode of status.inputSchema.properties.mode.enum) validateGianToolParams('pa.status', mode === 'detail' ? { mode, detail_id: 'evidence' } : { mode });
 });

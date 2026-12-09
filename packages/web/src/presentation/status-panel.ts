@@ -190,23 +190,29 @@ export function measureStatusPanelFit(area: HTMLElement): StatusPanelFit {
  *  panels around Panel 2 resize. Null until measured (nothing shows yet, so
  *  the column never jumps on the first paint). The floating panel's room
  *  goes straight to the area as `--sp-overlay-room` (no render per pixel). */
-export function useStatusPanelMode(areaRef: RefObject<HTMLElement | null>, panelWidth = STATUS_PANEL_WIDTH): StatusPanelMode | null {
+export function useStatusPanelMode(areaRef: RefObject<HTMLElement | null>, panelWidth = STATUS_PANEL_WIDTH,
+  /** The width shown beside the conversation when the owner widened the
+   *  pane (components/pane-resize.tsx); the mode still decides on
+   *  `panelWidth`, so widening never turns the pane into an overlay. */
+  shownWidth = panelWidth): StatusPanelMode | null {
   const [mode, setMode] = useState<StatusPanelMode | null>(null);
   useLayoutEffect(() => {
     const area = areaRef.current;
     if (!area) return;
-    area.style.setProperty('--sp-width', `${panelWidth}px`);
     const update = () => {
       const fit = { ...measureStatusPanelFit(area), panelWidth };
+      const next = statusPanelMode(fit);
+      // Floating, the pane keeps its own width; beside, the owner's.
+      area.style.setProperty('--sp-width', `${next === 'side' ? shownWidth : panelWidth}px`);
       area.style.setProperty('--sp-overlay-room', `${overlayRoom(fit)}px`);
-      setMode(statusPanelMode(fit));
+      setMode(next);
     };
     update();
     if (typeof ResizeObserver === 'undefined') return;
     const observer = new ResizeObserver(update);
     observer.observe(area);
     return () => observer.disconnect();
-  }, [areaRef, panelWidth]);
+  }, [areaRef, panelWidth, shownWidth]);
   return mode;
 }
 
@@ -224,9 +230,9 @@ export interface StatusPanelControl {
 /** The panel of one conversation view: the remembered choice, the floating
  *  state of this view and the measured mode. */
 export function useStatusPanel(areaRef: RefObject<HTMLElement | null>, conversationId: string,
-  panelWidth = STATUS_PANEL_WIDTH): StatusPanelControl {
+  panelWidth = STATUS_PANEL_WIDTH, shownWidth = panelWidth): StatusPanelControl {
   const open = useSyncExternalStore(subscribe, readOpen, () => false);
-  const mode = useStatusPanelMode(areaRef, panelWidth);
+  const mode = useStatusPanelMode(areaRef, panelWidth, shownWidth);
   const [floating, setFloating] = useState(false);
   const [seen, setSeen] = useState({ mode, conversationId });
   // Derived during render (no effect, no extra paint): a panel that loses

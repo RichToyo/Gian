@@ -1,3 +1,4 @@
+import { validateBotComposer } from '../pa/composer.js';
 import type {
   ApprovalDecision,
   ConfigOption,
@@ -92,7 +93,7 @@ interface CallContext {
    * catalog. Not part of the wire input, never provided by MCP callers. */
   paRouteValidated?: boolean;
   paAssignment?: { title: string; reason: string; modelId: string | null; effort: string | null; jobId?: string | null;
-    stepIndex?: number | null };
+    stepIndex?: number | null; initiatingTurnId?: string | null };
   /** Set by the access controller when a bot answers its own Worker's
    *  request: the answer is recorded in the bot's conversation. */
   paBotResponse?: boolean;
@@ -140,7 +141,7 @@ function cancelInputOptional(record: ApprovalRecord, optionId: string | undefine
   return optionId !== undefined && Array.isArray(actions) && actions.includes(optionId);
 }
 
-function validateInteractionAnswers(
+export function validateInteractionAnswers(
   record: ApprovalRecord,
   answers: Record<string, string | boolean | string[]> | undefined,
   optionId?: string,
@@ -332,6 +333,9 @@ export class GianToolService {
       case 'session.set_subtask_state': return this.sessionSetSubtaskState(params);
       case 'session.archive': return this.sessionArchive(params);
       case 'session.send': return this.sessionSend(params, request!, context);
+      case 'pa.channel.reply':
+      case 'pa.channel.post':
+      case 'pa.memory.read':
       case 'pa.routes':
       case 'pa.status':
       case 'pa.progress':
@@ -774,8 +778,16 @@ export class GianToolService {
         text: params.text,
         ...(params.items ? { items: params.items } : {}),
         ...(params.context_items ? { contextItems: params.context_items } : {}),
+        ...(params.composer_document ? { composer_document: params.composer_document } : {}),
       });
       if (event) return { delivery_id: event.id, state: 'queued', session_id: params.session_id };
+    }
+    if (actor?.kind === 'internal_session' && params.items?.some(i => i.type === 'localFile' || i.type === 'localImage')) {
+      try {
+        validateBotComposer(params.session_id, { items: params.items }, undefined, () => null);
+      } catch (error) {
+        fail('INVALID_ARGUMENT', error instanceof Error ? error.message : 'Invalid session attachment');
+      }
     }
     // A bot sending its Worker work: note the Worker's checkout first, so
     // Gian can tell what the delivery changed.
@@ -791,7 +803,7 @@ export class GianToolService {
         fail('CONFLICT','PA event no longer eligible for dispatch');
       }
       if (this.pa && actor?.kind === 'internal_session' && this.pa.isMain(actor.sessionId)) {
-        this.pa.track(actor.sessionId, target, row.id, context?.paAssignment, paBaseline);
+        this.pa.track(actor.sessionId, target, row.id, context?.paAssignment, paBaseline, params.text);
       }
       return row;
     })();

@@ -90,6 +90,13 @@ import { useSessionCommands } from './controllers/use-session-commands.js';
 import { reloadFailedSessionMetadata } from './controllers/session-failure-reload.js';
 import { useAppAuth } from './controllers/use-app-auth.js';
 import { useAppSocket } from './controllers/use-app-socket.js';
+import {
+  describeHostTab,
+  HostConversationsSidebar,
+  HostConversationTab,
+  HostThreadsTab,
+  useHostConversations,
+} from './conversations/HostConversations.js';
 import { useCatalogActions } from './controllers/use-catalog-actions.js';
 import { useTranscriptHydration } from './controllers/use-transcript-hydration.js';
 import { useTopbarModel } from './controllers/use-topbar-model.js';
@@ -111,6 +118,7 @@ import {
 } from './presentation/fork-navigation.js';
 import { invalidateInbox, markInboxRefRead } from './controllers/inbox.js';
 import { useIdeLayout, type RightPanelView, type SidebarView } from './workbench/use-ide-layout.js';
+import { ThreadPanelContext, ThreadPanelHost, useThreadPanelState } from './workbench/thread-panel.js';
 import { IdeShell } from './workbench/IdeShell.js';
 import {
   activateTab,
@@ -709,6 +717,10 @@ export function App() {
   // Bots (0.7): each bot's home folder is a workspace of its own that no
   // workspace list shows.
   const bots = useBots();
+  // 0.7.4 conversations: null (today's Messages and tabs) unless this Host
+  // answers the channel reads (conversations/HostConversations.tsx).
+  const conversationSocket = useMemo(() => ws.conversationSocket(), [ws]);
+  const hostConversations = useHostConversations({ ready: wsState === 'open' && authed, socket: conversationSocket });
   const displayWorkspaces = useMemo(() => {
     const homes = new Set((bots ?? []).flatMap(bot => (bot.homeWorkspaceId ? [bot.homeWorkspaceId] : [])));
     return homes.size > 0 ? storeWorkspaces.filter(workspace => !homes.has(workspace.id)) : storeWorkspaces;
@@ -2601,6 +2613,8 @@ export function App() {
       ide.setRightView(null);
       return;
     }
+    // The Thread view opens only from a conversation's thread.
+    if (view === 'thread') return;
     if (view === 'terminal' && terminalUnavailable && !wbTabs.some(tab => tab.group === 'term')) return;
     ide.setRightView(view);
     activateRail(view);
@@ -2609,7 +2623,8 @@ export function App() {
   // The top bar's corner toggle reopens the tool used last (Terminal at first).
   const lastRightViewRef = useRef<RightPanelView>('terminal');
   useEffect(() => {
-    if (ide.layout.right.view) lastRightViewRef.current = ide.layout.right.view;
+    const view = ide.layout.right.view;
+    if (view === 'browser' || view === 'terminal') lastRightViewRef.current = view;
   }, [ide.layout.right.view]);
   const toggleRightPanel = useCallback(() => {
     toggleRight(ide.layoutRef.current.right.view ?? lastRightViewRef.current);
@@ -2780,23 +2795,24 @@ export function App() {
   // The right panel: reopened after a restart with a fresh terminal or
   // browser tab; closing a tool's last tab closes the panel.
   const rightView = ide.layout.right.view;
+  const threadPanel = useThreadPanelState(rightView, view => ide.setRightView(view));
   const rightRestoredRef = useRef(false);
   useEffect(() => {
     if (rightRestoredRef.current || runtimeAuthStatus !== 'authenticated') return;
     rightRestoredRef.current = true;
     const view = ide.layoutRef.current.right.view;
     if (view === 'browser' && !window.gianDesktop?.browser) ide.setRightView(null);
-    else if (view) activateRail(view);
+    else if (view === 'browser' || view === 'terminal') activateRail(view);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [runtimeAuthStatus]);
-  const toolTabCount = rightView
+  const toolTabCount = rightView === 'browser' || rightView === 'terminal'
     ? allWbTabs.filter(tab => tab.group === (rightView === 'terminal' ? 'term' : 'browser')).length
     : 0;
   const toolTabCountRef = useRef(toolTabCount);
   useEffect(() => {
     const previous = toolTabCountRef.current;
     toolTabCountRef.current = toolTabCount;
-    if (rightView && previous > 0 && toolTabCount === 0) ide.setRightView(null);
+    if ((rightView === 'browser' || rightView === 'terminal') && previous > 0 && toolTabCount === 0) ide.setRightView(null);
   }, [ide, rightView, toolTabCount]);
 
   if (authStatus === 'checking') {
@@ -3079,6 +3095,11 @@ export function App() {
         const base = parent ? chatWhere(parent) : [];
         return [...base, { id: 'sidechat', label: appT('sidechat.tab.title') }];
       }
+      case 'conversation':
+      case 'threads': {
+        const described = describeHostTab(hostConversations, ref, bots ?? [], appT);
+        return [{ id: ref.kind, label: described.title, icon: described.icon }];
+      }
       case 'memory': {
         const bot = bots?.find(candidate => candidate.id === ref.botId);
         return [
@@ -3172,6 +3193,9 @@ export function App() {
           tooltip: tree ? `${tree.path.replace(/\/+$/, '')}/${ref.path}` : ref.path,
         };
       }
+      case 'conversation':
+      case 'threads':
+        return describeHostTab(hostConversations, ref, bots ?? [], appT);
       case 'memory': {
         const bot = bots?.find(candidate => candidate.id === ref.botId);
         return {
@@ -3540,6 +3564,36 @@ export function App() {
             onEdited={() => ide.updateWorkbench(state => pinTab(state, tab.id))}
           />
         );
+      case 'conversation':
+        return hostConversations ? (
+          <HostConversationTab
+            key={tab.id}
+            runtime={hostConversations}
+            channelId={ref.channelId}
+            active={focused}
+            bots={bots ?? []}
+            agentOf={sessionId => findSession(sessionId)?.proxy_plugin_id ?? null}
+            onOpenWorker={sessionId => openChatTab(sessionId, { target: 'other', relativeTo: pane.id, preview: false })}
+            onResolve={action => sessionMainHandlers.onApprove(action.sessionId, action.approvalId, action.decision, undefined,
+              action.nativeOptionId ? { nativeOptionId: action.nativeOptionId } : undefined)}
+            onOpenChannel={channelId => ide.updateWorkbench(state => openTab(state, { kind: 'conversation', channelId }, { preview: false }))}
+          />
+        ) : (
+          <div className="pane-note" data-testid="conversation-unavailable"><p>{appT('ide.chat.unavailable')}</p></div>
+        );
+      case 'threads':
+        return hostConversations ? (
+          <HostThreadsTab
+            runtime={hostConversations}
+            bots={bots ?? []}
+            onOpen={thread => {
+              hostConversations.requestThread(thread.channelId, thread.root.id);
+              ide.updateWorkbench(state => openTab(state, { kind: 'conversation', channelId: thread.channelId }, { target: { paneId: pane.id }, preview: false }));
+            }}
+          />
+        ) : (
+          <div className="pane-note" data-testid="conversation-unavailable"><p>{appT('ide.chat.unavailable')}</p></div>
+        );
       case 'memory':
         return (
           <BotMemoryTab
@@ -3747,7 +3801,44 @@ export function App() {
     return tab?.kind === 'commit' && tab.workingTreeId === shownTreeId ? tab.commitSha ?? null : null;
   })();
   const sidebarView = ide.layout.sidebar.view;
-  const sidebar = sidebarView === 'messages' ? chatsList
+  const hostActiveKey = focusedTab?.ref.kind === 'conversation' ? `channel:${focusedTab.ref.channelId}`
+    : focusedTab?.ref.kind === 'threads' ? 'threads'
+    : focusedTab?.ref.kind === 'chat' ? `session:${focusedTab.ref.sessionId}` : null;
+  const messagesList = hostConversations ? (
+    <HostConversationsSidebar
+      runtime={hostConversations}
+      bots={bots ?? []}
+      sessions={displaySessions}
+      workspaces={displayWorkspaces}
+      activeKey={hostActiveKey}
+      actions={{
+        openChannel: channelId => ide.updateWorkbench(state => openTab(state, { kind: 'conversation', channelId }, { preview: false })),
+        openThreads: () => ide.updateWorkbench(state => openTab(state, { kind: 'threads' }, { preview: false })),
+        openWorker: sessionId => openChatTab(sessionId, { preview: false }),
+        openSession: sessionId => openExistingSession({ sessionId, requestedListMode: 'sessions' }),
+        newSession: () => handleKeymapCommand('session.new'),
+        removeBot: async botId => {
+          const bot = bots?.find(item => item.id === botId);
+          if (!bot) return;
+          const ok = await confirmDialog({
+            title: appT('bot.delete.title').replace('{name}', bot.name),
+            message: appT('bot.delete.message'),
+            confirmLabel: appT('bot.delete.confirm'),
+            danger: true,
+          });
+          if (!ok) return;
+          await deleteBot(bot.id)
+            .then(() => refreshBots())
+            .catch(err => toast({ kind: 'error', message: err instanceof Error ? err.message : String(err) }));
+        },
+        openBotSettings: botId => {
+          const bot = bots?.find(item => item.id === botId);
+          if (bot) setInstructionsBot(bot);
+        },
+      }}
+    />
+  ) : chatsList;
+  const sidebar = sidebarView === 'messages' ? messagesList
     : sidebarView === 'files' || sidebarView === 'changes' || sidebarView === 'history' ? (
       <FilesView
         page={sidebarView}
@@ -3806,9 +3897,10 @@ export function App() {
       />
     );
 
-  // ─── Right panel: Browser and Terminal ─────────────────────────────────
+  // ─── Right panel (Panel 2): Browser, Terminal, and a conversation's Thread ──
   const rightPanel = (
     <Suspense fallback={null}>
+      <ThreadPanelHost setHost={threadPanel.setHost} hidden={rightView !== 'thread'} />
       <Sheet
         tabs={allWbTabs.filter(tab => tab.group === 'term' || tab.group === 'browser')}
         activeByGroup={activeTabByGroup}
@@ -3819,7 +3911,7 @@ export function App() {
           if (group === 'browser') addBrowserTab();
         }}
         {...(terminalUnavailable ? { terminalUnavailableReason: mirroredReason } : {})}
-        hidden={!rightView}
+        hidden={!rightView || rightView === 'thread'}
         renderTab={(sheetTab) => {
           if (sheetTab.kind === 'browser') {
             return (
@@ -3868,6 +3960,7 @@ export function App() {
     <ChatChromeContext.Provider value={chatChrome}>
     <OperationStoreProvider store={operationStore}>
     <OperationDispatcherProvider dispatcher={ops}>
+    <ThreadPanelContext.Provider value={threadPanel.panel}>
     <ImageZoomContext.Provider value={(src, alt) => setZoomImage({ src, alt })}>
     <ScheduleOpenContext.Provider value={openSchedule}>
     <ContextMenuProvider>
@@ -4004,6 +4097,7 @@ export function App() {
     </ContextMenuProvider>
     </ScheduleOpenContext.Provider>
     </ImageZoomContext.Provider>
+    </ThreadPanelContext.Provider>
     </OperationDispatcherProvider>
     </OperationStoreProvider>
     </ChatChromeContext.Provider>

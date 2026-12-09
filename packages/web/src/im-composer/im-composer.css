@@ -1,0 +1,71 @@
+/* The IM composer (bot DM, channel, thread) and its chips, also shown in
+   sent messages. Compact, quiet chips: one row of image tiles, then cards. */
+.im-composer { position: relative; }
+.imc-chips { display: flex; flex-direction: column; gap: 6px; margin: 0 0 8px; }
+.imc-tiles { display: flex; flex-wrap: wrap; gap: 6px; }
+.imc-cards { display: flex; flex-wrap: wrap; gap: 6px; }
+.imc-row { gap: 4px; }
+.imc-fill { flex: 1; }
+.imc-row .cv-composer-note, .imc-row .cv-also { flex: none; margin-left: 6px; }
+.imc-tool { display: inline-grid; place-items: center; width: 28px; height: 28px; padding: 0; border: 0; border-radius: var(--r-2);
+  background: none; color: var(--text-3); cursor: pointer; }
+.imc-tool svg { width: 16px; height: 16px; }
+.imc-tool:hover:not(:disabled) { background: var(--surface-3); color: var(--text); }
+.imc-tool:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.imc-tool:disabled { opacity: .4; cursor: default; }
+.imc-notice { overflow: hidden; max-width: 50%; color: var(--text-3); font-size: var(--fz-11); white-space: nowrap; text-overflow: ellipsis; }
+.imc-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+.imc-spin { animation: imc-spin 0.9s linear infinite; }
+@keyframes imc-spin { to { transform: rotate(360deg); } }
+
+/* Drop target */
+.im-composer[data-dragging="true"] { box-shadow: inset 0 0 0 2px var(--accent); }
+.imc-drop { position: absolute; inset: 0; display: grid; place-items: center; border-radius: inherit; background: color-mix(in oklab, var(--surface-2) 86%, transparent);
+  color: var(--accent-text); font-size: var(--fz-13); font-weight: 600; pointer-events: none; }
+
+/* Image tiles */
+.imc-tile { position: relative; display: block; flex: none; width: 72px; height: 72px; margin: 0; overflow: hidden; border-radius: var(--r-2);
+  background: var(--surface-3); box-shadow: inset 0 0 0 1px var(--hairline-2); }
+.imc-tile img { display: block; width: 100%; height: 100%; object-fit: cover; }
+.imc-tile-open { display: block; width: 100%; height: 100%; padding: 0; border: 0; background: none; cursor: zoom-in; }
+.imc-tile-open:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.imc-tile-ph { display: grid; place-items: center; width: 100%; height: 100%; color: var(--text-3); }
+.imc-tile-ph svg { width: 20px; height: 20px; }
+.imc-badge { position: absolute; left: 4px; bottom: 4px; padding: 0 4px; border-radius: 4px; background: rgb(0 0 0 / .58); color: #fff;
+  font-size: 9px; font-weight: 600; line-height: 14px; letter-spacing: .01em; }
+.imc-tile-state { position: absolute; inset: 0; display: grid; place-items: center; background: rgb(0 0 0 / .32); color: #fff; }
+.imc-tile-state[data-tone="fail"] { background: color-mix(in oklab, var(--danger) 55%, transparent); }
+.imc-tile-state svg { width: 18px; height: 18px; }
+.imc-tile .imc-remove { position: absolute; top: 3px; right: 3px; width: 18px; height: 18px; border-radius: 50%; background: rgb(0 0 0 / .62); color: #fff;
+  opacity: 0; }
+.imc-tile:hover .imc-remove, .imc-tile:focus-within .imc-remove { opacity: 1; }
+.imc-tile .imc-remove svg { width: 11px; height: 11px; }
+
+/* Cards: a folded paste, a path, an uploaded file */
+.imc-card { display: inline-flex; align-items: center; min-width: 0; max-width: 100%; height: 30px; border-radius: var(--r-2); background: var(--surface);
+  box-shadow: inset 0 0 0 1px var(--hairline-2); color: var(--text); font-size: var(--fz-12); }
+.imc-card-main { display: inline-flex; align-items: center; gap: 6px; min-width: 0; height: 100%; padding: 0 8px; border: 0; border-radius: inherit;
+  background: none; color: inherit; font: inherit; text-align: left; }
+button.imc-card-main { cursor: pointer; }
+button.imc-card-main:hover { background: var(--surface-3); }
+button.imc-card-main:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.imc-type { flex: none; width: 14px; height: 14px; color: var(--text-3); }
+.imc-type[data-tone="fail"], .imc-card[data-state="failed"] .imc-card-name { color: var(--danger); }
+.imc-card-name { overflow: hidden; flex: 0 1 auto; min-width: 4em; max-width: 240px; font-weight: 500; white-space: nowrap; text-overflow: ellipsis; }
+.imc-card-meta { flex: none; color: var(--text-3); font-size: var(--fz-11); white-space: nowrap; }
+.imc-card-path { overflow: hidden; flex: 0 3 auto; min-width: 0; max-width: 200px; text-overflow: ellipsis; }
+.imc-chev { flex: none; width: 13px; height: 13px; color: var(--text-3); }
+.imc-remove { display: inline-grid; place-items: center; flex: none; width: 22px; height: 22px; margin-right: 4px; padding: 0; border: 0; border-radius: var(--r-1);
+  background: none; color: var(--text-3); cursor: pointer; }
+.imc-remove svg { width: 12px; height: 12px; }
+.imc-remove:hover { background: var(--surface-3); color: var(--text); }
+.imc-remove:focus-visible { outline: 2px solid var(--accent); outline-offset: 0; opacity: 1; }
+.imc-paste { display: flex; flex-direction: column; gap: 4px; min-width: 0; max-width: 100%; }
+.imc-paste .imc-card { align-self: flex-start; }
+.imc-paste .imc-card-name { max-width: 320px; font-family: var(--font-mono); font-size: var(--fz-11); font-weight: 400; }
+.imc-paste-body { max-height: 220px; margin: 0; padding: 8px 10px; overflow: auto; border-radius: var(--r-2); background: var(--surface);
+  box-shadow: inset 0 0 0 1px var(--hairline-2); color: var(--text-2); font: var(--fz-11)/1.5 var(--font-mono); white-space: pre-wrap; word-break: break-word; }
+
+/* In a sent message */
+.imc-sent { display: flex; flex-direction: column; gap: 6px; margin-top: 6px; }
+.imc-sent .imc-tile { width: 120px; height: 90px; }

@@ -5,6 +5,7 @@
  * answered here; `GET /api/pa/bots/:id` is everything the conversation and
  * its Summary show.
  */
+import type { ComposerSendFields } from '../im-composer/model.js';
 import type { BotAgentSupport, PaBotActivityView, PaTaskDetail, Schedule } from '@gian/shared';
 import type { BotChannelCapabilities } from '@gian/shared/bot-channel';
 import type { PaAssignment, PaInteraction, PaJobStatus, PaTimer } from '../assistants/pa-client.js';
@@ -237,8 +238,8 @@ export async function loadBotTask(botId: string, taskId: string, signal?: AbortS
 }
 
 /** The owner's message, accepted at once (202) and delivered by the Host. */
-export async function sendBotMessage(botId: string, text: string, key: string): Promise<BotEvent> {
-  return (await runSendBotMessage({ botId, text, key })).event;
+export async function sendBotMessage(botId: string, text: string, key: string, fields: ComposerSendFields = {}): Promise<BotEvent> {
+  return (await runSendBotMessage({ botId, text, key, ...(Object.keys(fields).length ? { fields } : {}) })).event;
 }
 
 export async function answerBotAsk(botId: string, askId: string, answer: string): Promise<BotAsk> {

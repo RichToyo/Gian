@@ -1,7 +1,8 @@
-import { botChannelResultSchema, botThreadResultSchema, redactRemoteText } from '@gian/remote-protocol';
+import { remoteStableUuid } from './projection.js';
+import { channelReadMethods, botChannelResultSchema, botThreadResultSchema, redactRemoteText } from '@gian/remote-protocol';
 import type { ChannelPage, ThreadPage } from '@gian/shared/bot-channel';
 
-function display(text: string, limit = 4096) {
+export function displayChannelText(text: string, limit = 4096) {
   return redactRemoteText(text)
     .replace(/(?:file:\/\/|(?:^|[\s("'=])(?:~?\/|[a-z]:[\\/]))[^\s\n<>"')]+/gi, ' [path]')
     .slice(0, limit);
@@ -12,7 +13,7 @@ function row(r: LocalEntry, visibleWorker: (id: string) => boolean) {
     id: r.id,
     seq: r.seq,
     created_at: r.createdAt,
-    text: display(r.kind === 'job' ? r.latestUpdate : r.text),
+    text: displayChannelText(r.kind === 'job' ? r.latestUpdate : r.text),
   };
   const summary =
     'summary' in r
@@ -32,10 +33,10 @@ function row(r: LocalEntry, visibleWorker: (id: string) => boolean) {
         kind: r.kind,
         ...(r.closedAt === null && workers.length < r.workers.length ? { text: 'Worker activity' } : {}),
         job_id: r.jobId,
-        title: display(r.title, 256),
+        title: displayChannelText(r.title, 256),
         state: r.state,
-        step: r.step ? { ...r.step, title: display(r.step.title, 256) } : null,
-        workers: workers.slice(0, 32).map((w) => ({ name: display(w.agent, 256), state: w.state })),
+        step: r.step ? { ...r.step, title: displayChannelText(r.step.title, 256) } : null,
+        workers: workers.slice(0, 32).map((w) => ({ name: displayChannelText(w.agent, 256), state: w.state })),
       };
     }
     case 'message':
@@ -48,8 +49,8 @@ function row(r: LocalEntry, visibleWorker: (id: string) => boolean) {
         ...summary,
         kind: r.kind,
         ...(r.target.type === 'ask' ? { ask_id: r.target.askId } : {}),
-        options: r.options.slice(0, 16).map((s) => display(s, 256)),
-        resolution: r.resolution ? display(r.resolution, 256) : null,
+        options: r.options.slice(0, 16).map((s) => displayChannelText(s, 256)),
+        resolution: r.resolution ? displayChannelText(r.resolution, 256) : null,
       };
     case 'timeline':
       return {
@@ -94,4 +95,19 @@ export function remoteChannelPage(
   return 'root' in page
     ? botThreadResultSchema.parse({ ...wire, root: row(page.root, allowed) })
     : botChannelResultSchema.parse(wire);
+}
+
+export function remoteConversationPage(page: import('@gian/shared').ConversationThread | import('@gian/shared').ConversationHistory) {
+  const actor = (a: typeof page.items[number]['author']) => ({ ...a, id: remoteStableUuid('actor',a.id), name: displayChannelText(a.name,256) || 'Bot' });
+  const row = (m: import('@gian/shared').ConversationThread['root'] | typeof page.items[number]) => {
+    const base = { id: m.id, seq: m.seq, created_at: m.createdAt, text: displayChannelText(m.text), author: actor(m.author) };
+    if (m.kind === 'reply') return { ...base, kind: m.kind, root_id: m.rootId, also_send: m.alsoSend };
+    const last = m.summary.latestReply;
+    return { ...base, kind: m.kind, reply_count: m.summary.replyCount, has_unread_replies: m.summary.hasUnreadReplies,
+      latest_reply: last && { ...last, author: actor(last.author) } };
+  };
+  const wire = { version: 1, channel_id: page.channelId, epoch: page.epoch, revision: page.revision,
+    next_cursor: page.nextCursor, newer_cursor: page.newerCursor, items: page.items.map(row) };
+  return 'root' in page ? channelReadMethods['channels.thread'].result.parse({ ...wire, root: row(page.root) })
+    : channelReadMethods['channels.history'].result.parse(wire);
 }

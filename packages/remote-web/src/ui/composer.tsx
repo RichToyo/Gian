@@ -15,7 +15,7 @@ import type { EffectiveCapabilities } from '@gian/remote-protocol';
 import { ChevronDown, ShieldPlus } from 'lucide-react';
 import { AutoTranslationChip, ICON_SIZE_SMALL, isNativeImageMime } from '@gian/chat-ui';
 import { draftIsEmpty, emptyDraft, mutationsEnabled } from '../controller/types.js';
-import type { DraftState, DraftUpload, RemoteUiActions } from '../controller/types.js';
+import type { DraftContextItem, DraftState, DraftUpload, RemoteUiActions } from '../controller/types.js';
 import { translationUiFor } from '../controller/translation.js';
 import { useT } from '../i18n/index.js';
 import { useRemoteActions, useRemoteState } from './controller-context.js';
@@ -46,8 +46,8 @@ function UploadChip({ sessionId, upload }: { sessionId: string; upload: DraftUpl
   if (upload.status === 'uploading') {
     return (
       <span className="composer-chip uploading" data-kind="upload">
-        <span className="spinner" role="status" aria-label={t('chat.upload.progress', { name: upload.name })} />
-        <span className="chip-name">{upload.name}</span>
+        <span className="spinner" role="status" aria-label={t('chat.upload.progress', { name: shownName(upload.name, t) })} />
+        <span className="chip-name">{shownName(upload.name, t)}</span>
         <button
           type="button"
           className="chip-x"
@@ -77,6 +77,7 @@ function UploadChip({ sessionId, upload }: { sessionId: string; upload: DraftUpl
 }
 
 function DraftChips({ sessionId, draft, disabled }: { sessionId: string; draft: DraftState; disabled: boolean }) {
+  const t = useT();
   const actions = useRemoteActions();
   const state = useRemoteState();
   const uploads = state.uploads?.[sessionId] ?? [];
@@ -85,14 +86,21 @@ function DraftChips({ sessionId, draft, disabled }: { sessionId: string; draft: 
     <div className="composer-chips">
       {uploads.map(upload => <UploadChip key={upload.id} sessionId={sessionId} upload={upload} />)}
       {draft.attachments.map((a, index) => (
-        <span key={a.id} className="composer-chip" data-kind="attachment">
-          <Icon name="file" size={12} />
-          {/* Images read as image<N> (N = 1-based position among the
-              message's attachments) — the same numbering the main composer
-              applies at send time. The real name stays in the tooltip. */}
-          {isNativeImageMime(a.mime) ? (
-            <span title={a.name}>{`image${index + 1}`}</span>
-          ) : a.name}
+        <span key={a.id} className="composer-chip" data-kind={isStoredPaste(a.name) ? 'paste' : 'attachment'}>
+          {/* A paste over 64 KB went up as a text attachment: it reads as a paste. */}
+          {isStoredPaste(a.name) ? (
+            <>▤ {t('chat.paste.title')}<span className="chip-meta">{formatSize(a.size)}</span></>
+          ) : (
+            <>
+              <Icon name="file" size={12} />
+              {/* Images read as image<N> (N = 1-based position among the
+                  message's attachments) — the same numbering the main composer
+                  applies at send time. The real name stays in the tooltip. */}
+              {isNativeImageMime(a.mime) ? (
+                <span title={a.name}>{`image${index + 1}`}</span>
+              ) : a.name}
+            </>
+          )}
           <button
             type="button"
             className="chip-x"
@@ -105,8 +113,11 @@ function DraftChips({ sessionId, draft, disabled }: { sessionId: string; draft: 
         </span>
       ))}
       {draft.contextItems.map((c) => (
-        <span key={c.id} className="composer-chip" data-kind="context">
-          @ {c.label}
+        <span key={c.id} className="composer-chip" data-kind={c.kind === 'pasted_text' ? 'paste' : 'context'}
+              title={c.kind === 'pasted_text' ? c.text : undefined}>
+          {c.kind === 'pasted_text'
+            ? <>▤ {c.label}<span className="chip-meta">{t('chat.paste.lines', { n: String((c.text ?? '').split(/\r\n|\r|\n/).length) })}</span></>
+            : <>@ {c.label}</>}
           <button
             type="button"
             className="chip-x"
@@ -136,8 +147,9 @@ function DraftChips({ sessionId, draft, disabled }: { sessionId: string; draft: 
   );
 }
 
-/** Attach menu — files go through the controller upload path; context and
- *  document still ask the controller for handles. */
+/** Attach menu: files (photos too) go through the controller upload path.
+ *  Context comes from a large paste (folded into a chip); there is no
+ *  made-up context or document entry (their handles are Host-issued). */
 function AttachMenu({ sessionId, disabled }: { sessionId: string; disabled: boolean }) {
   const t = useT();
   const state = useRemoteState();
@@ -145,9 +157,7 @@ function AttachMenu({ sessionId, disabled }: { sessionId: string; disabled: bool
   const [open, setOpen] = useState(false);
   const fileInput = useRef<HTMLInputElement>(null);
   const attachSupported = capabilityState(state.capabilities, 'attachment.upload') !== 'unsupported';
-  const contextSupported = extraComposerSupported(state.capabilities, 'composer.context');
-  const documentSupported = extraComposerSupported(state.capabilities, 'composer.document');
-  if (!attachSupported && !contextSupported && !documentSupported) return null;
+  if (!attachSupported) return null;
   return (
     <span className="composer-attach">
       <input
@@ -184,34 +194,6 @@ function AttachMenu({ sessionId, disabled }: { sessionId: string; disabled: bool
               }}
             >
               {t('chat.attach.attachment')}
-            </button>
-          )}
-          {contextSupported && (
-            <button
-              type="button"
-              role="menuitem"
-              onClick={() => {
-                setOpen(false);
-                actions.addDraftContextItem(sessionId, {
-                  id: `ctx-${Date.now()}`,
-                  kind: 'pasted_text',
-                  label: 'context',
-                });
-              }}
-            >
-              {t('chat.attach.context')}
-            </button>
-          )}
-          {documentSupported && (
-            <button
-              type="button"
-              role="menuitem"
-              onClick={() => {
-                setOpen(false);
-                actions.setDraftDocument(sessionId, { id: `doc-${Date.now()}`, label: 'document' });
-              }}
-            >
-              {t('chat.attach.document')}
             </button>
           )}
         </div>
@@ -424,6 +406,32 @@ function labelEffortValue(value: string): string {
   return CODEX_EFFORT_LABELS[value] ?? labelConfigValue(value);
 }
 
+/** A paste over the cap, stored as a text attachment (`pasted-text-<time>.txt`). */
+export const isStoredPaste = (name: string): boolean => /^pasted-text-\d+\.txt$/.test(name);
+const shownName = (name: string, t: (key: string) => string) => (isStoredPaste(name) ? t('chat.paste.title') : name);
+const formatSize = (bytes: number) => (bytes >= 1024 * 1024 ? `${(bytes / 1024 / 1024).toFixed(1)} MB` : `${Math.max(1, Math.round(bytes / 1024))} KB`);
+
+/** A paste this long folds into a chip (the desktop composer's rule). */
+const FOLD_MIN_CHARS = 800;
+const FOLD_MIN_LINES = 8;
+/** The most one pasted block may carry (the Host's per-item cap). */
+const MAX_PASTED_BYTES = 64 * 1024;
+
+/** A large paste as a pasted-text chip; null when it stays text. */
+export function foldPaste(text: string): DraftContextItem | 'tooLarge' | null {
+  if (!text) return null;
+  const lines = text.split(/\r\n|\r|\n/);
+  if (text.length < FOLD_MIN_CHARS && lines.length < FOLD_MIN_LINES) return null;
+  if (new TextEncoder().encode(text).byteLength > MAX_PASTED_BYTES) return 'tooLarge';
+  const first = (lines.find(line => line.trim()) ?? '').trim().replace(/\s+/g, ' ');
+  return {
+    id: globalThis.crypto?.randomUUID?.() ?? `paste-${Date.now()}`,
+    kind: 'pasted_text',
+    label: first.length > 60 ? `${first.slice(0, 59)}…` : first || 'Pasted text',
+    text,
+  };
+}
+
 /** Upload picked, pasted or dropped files one after another, in order. */
 function uploadFiles(actions: RemoteUiActions, sessionId: string, files: File[]): void {
   void files.reduce(async (previous, file) => {
@@ -511,6 +519,8 @@ export function Composer({ session, bot = null }: {
   const uploading = (state.uploads?.[session.id] ?? []).some(upload => upload.status === 'uploading');
   const attachSupported = capabilityState(state.capabilities, 'attachment.upload') !== 'unsupported';
   const canAttach = attachSupported && online;
+  const contextSupported = extraComposerSupported(state.capabilities, 'composer.context');
+  const [pasteError, setPasteError] = useState<string | null>(null);
   const [dragging, setDragging] = useState(false);
   const dragDepth = useRef(0);
   const model = session.model || session.agent.name;
@@ -582,13 +592,30 @@ export function Composer({ session, bot = null }: {
             // The text stays until the Host confirms the send; editing it in
             // that window would leave a half-sent draft behind.
             readOnly={sendPending && !empty}
-            onChange={(event) => actions.setDraftText(session.id, event.target.value)}
+            onChange={(event) => { setPasteError(null); actions.setDraftText(session.id, event.target.value); }}
             onPaste={(event) => {
-              // Pasted images and files attach; pasted text stays text.
+              // Pasted images and files attach (a phone photo has no Host
+              // path: it uploads); a large paste folds into a chip.
               const files = [...event.clipboardData.files];
-              if (!files.length || !canAttach) return;
+              if (files.length && canAttach) {
+                event.preventDefault();
+                uploadFiles(actions, session.id, files);
+                return;
+              }
+              const text = event.clipboardData.getData('text/plain');
+              const fold = foldPaste(text);
+              if (fold === null || !contextSupported) return;
               event.preventDefault();
-              uploadFiles(actions, session.id, files);
+              if (fold === 'tooLarge') {
+                // Over the per-item cap: store it as a text attachment (as the
+                // desktop composer does); clipboard text has no Host path.
+                if (!canAttach) { setPasteError(t('chat.paste.noStore')); return; }
+                setPasteError(null);
+                uploadFiles(actions, session.id, [new File([text], `pasted-text-${Date.now()}.txt`, { type: 'text/plain' })]);
+                return;
+              }
+              setPasteError(null);
+              actions.addDraftContextItem(session.id, fold);
             }}
             onKeyDown={(event) => {
               // IME-friendly: Enter sends, Shift+Enter inserts a newline.
@@ -601,6 +628,7 @@ export function Composer({ session, bot = null }: {
             }}
           />
         </div>
+        {pasteError && <p className="composer-error" role="alert" data-testid="composer-paste-error">{pasteError}</p>}
         <div className="composer-bar">
           <button
             type="button"

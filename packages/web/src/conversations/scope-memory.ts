@@ -1,0 +1,138 @@
+/**
+ * What a conversation keeps per scope while the app runs (SPEC B3 local
+ * web: "scope drafts/scroll/focus to channel and root"). A scope is a
+ * channel's top level or one thread (channel + root). For each scope:
+ *
+ * - the composer draft, and in a thread the "Also send" box;
+ * - the client key of a send that has not been confirmed. Sending the same
+ *   words again reuses it, so the Host answers a retry of a send it already
+ *   took with the original receipt instead of posting twice. Editing the
+ *   draft (or the box) drops the key: different words are a different send;
+ * - the scroll position, restored when the scope shows again.
+ */
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { hasParts, NO_PARTS, releasePreviews, uploadsPending, type ImParts } from '../im-composer/model.js';
+
+export interface ScopeDraft {
+  text: string;
+  also: boolean;
+  /** Images, files, folded pastes and paths (the IM composer's chips). */
+  parts: ImParts;
+  /** The unconfirmed send's client key, while the draft is unchanged. */
+  key: string | null;
+}
+
+const EMPTY: ScopeDraft = { text: '', also: false, parts: NO_PARTS, key: null };
+const drafts = new Map<string, ScopeDraft>();
+const scrolls = new Map<string, number>();
+
+export const scopeKey = (channelId: string, rootId: string | null): string =>
+  (rootId === null ? channelId : `${channelId}\u0000${rootId}`);
+
+export function readDraft(scope: string): ScopeDraft {
+  const draft = drafts.get(scope);
+  return draft ? { ...draft, parts: draft.parts ?? NO_PARTS } : EMPTY;
+}
+
+export function writeDraft(scope: string, draft: ScopeDraft): void {
+  if (draft.text || draft.also || draft.key || hasParts(draft.parts ?? NO_PARTS)) drafts.set(scope, draft);
+  else drafts.delete(scope);
+}
+
+export function readScroll(scope: string): number | null {
+  return scrolls.get(scope) ?? null;
+}
+
+export function writeScroll(scope: string, top: number): void {
+  scrolls.set(scope, top);
+}
+
+/** Forget every draft, key and position (tests, sign-out). */
+export function clearScopeMemory(): void {
+  for (const draft of drafts.values()) releasePreviews(draft.parts?.uploads ?? []);
+  drafts.clear();
+  scrolls.clear();
+}
+
+let clientKeys = 0;
+export const nextClientKey = (): string => `web-${Date.now().toString(36)}-${(clientKeys += 1).toString(36)}`;
+
+export interface ScopeComposer {
+  text: string;
+  also: boolean;
+  sending: boolean;
+  /** The last send failed; `submit` again retries it with the same key. */
+  failed: boolean;
+  parts: ImParts;
+  /** Whether the draft can go: words or chips, and no upload still running or failed. */
+  ready: boolean;
+  edit(next: { text?: string; also?: boolean }): void;
+  /** Changes the chips. A new or removed chip is another send (the key goes);
+   *  an upload finishing is the same one (`sameSend`). */
+  editParts(update: (parts: ImParts) => ImParts, options?: { sameSend?: boolean }): void;
+  /** Sends the draft; true once the Host took it. */
+  submit(): Promise<boolean>;
+}
+
+export interface ScopeSend { text: string; also: boolean; clientKey: string; parts: ImParts }
+
+/** A composer bound to one scope's draft and unconfirmed client key. */
+export function useScopeComposer(
+  scope: string,
+  deliver: (input: ScopeSend) => Promise<unknown>,
+): ScopeComposer {
+  const [draft, setDraft] = useState<ScopeDraft>(() => readDraft(scope));
+  const [sending, setSending] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const shown = useRef(scope);
+  useEffect(() => {
+    shown.current = scope;
+    setDraft(readDraft(scope));
+    setFailed(false);
+  }, [scope]);
+
+  const edit = useCallback((next: { text?: string; also?: boolean }) => {
+    setDraft(current => {
+      // Other words (or another box) are another send: drop the old key.
+      const updated = { ...current, text: next.text ?? current.text, also: next.also ?? current.also, key: null };
+      writeDraft(scope, updated);
+      return updated;
+    });
+    setFailed(false);
+  }, [scope]);
+
+  const editParts = useCallback((update: (parts: ImParts) => ImParts, options: { sameSend?: boolean } = {}) => {
+    // Uploads finish later, maybe after the owner moved on: change the draft
+    // of the scope they started in, and show it only if it is still shown.
+    const stored = readDraft(scope);
+    const updated = { ...stored, parts: update(stored.parts), key: options.sameSend ? stored.key : null };
+    writeDraft(scope, updated);
+    if (shown.current === scope) setDraft(updated);
+    if (!options.sameSend) setFailed(false);
+  }, [scope]);
+
+  const submit = useCallback(async () => {
+    if ((!draft.text.trim() && !hasParts(draft.parts)) || uploadsPending(draft.parts) || sending) return false;
+    const sent = scope;
+    const attempt = { ...draft, key: draft.key ?? nextClientKey() };
+    writeDraft(sent, attempt);
+    setDraft(attempt);
+    setSending(true);
+    setFailed(false);
+    try {
+      await deliver({ text: attempt.text, also: attempt.also, clientKey: attempt.key, parts: attempt.parts });
+      // Clear only the draft this send came from (not one edited since).
+      if (readDraft(sent).key === attempt.key) writeDraft(sent, EMPTY);
+      if (shown.current === sent) setDraft(readDraft(sent));
+      return true;
+    } catch {
+      if (shown.current === sent) setFailed(true);
+      return false;
+    } finally {
+      setSending(false);
+    }
+  }, [draft, sending, scope, deliver]);
+
+  const ready = (draft.text.trim().length > 0 || hasParts(draft.parts)) && !uploadsPending(draft.parts);
+  return { text: draft.text, also: draft.also, parts: draft.parts, ready, sending, failed, edit, editParts, submit };
+}

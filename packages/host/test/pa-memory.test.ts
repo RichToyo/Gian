@@ -1,3 +1,4 @@
+import { readMemoryPage, searchMemory } from '../src/pa/cost/memory.js';
 import assert from 'node:assert/strict';
 import { existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -57,4 +58,22 @@ test('the memory API stays inside the memory directory', (t) => {
   assert.equal(readFileSync(join(dir, 'secret.md'), 'utf8'), 'secret');
   assert.throws(() => memory.write('bot', 'Bot', 'notes/big.md', 'x'.repeat(100_001)), /too large/);
   assert.throws(() => memory.read('bot', 'notes/missing.md'), /not found/);
+});
+
+test('private memory lookup pages long lines and rejects a linked file outside the bot', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'gian-pa-pages-'));
+  t.after(() => rmSync(dir, { recursive:true,force:true }));
+  const memory = new PaMemory(dir);
+  const root = memory.ensure('lookup','Lookup');
+  memory.write('lookup','Lookup','notes/progress.md','one\ntwo\nthree');
+  const scope = { kind:'dm' as const, botId:'lookup' };
+  assert.deepEqual(searchMemory(memory,scope,'lookup','two',1).results,[{path:'notes/progress.md',start_line:2,end_line:2,excerpt:'two'}]);
+  const page = readMemoryPage(memory,scope,'lookup',{path:'notes/progress.md',line:2,column:1,max_chars:3});
+  assert.deepEqual(page.next,{line:3,column:0});
+  assert.equal(page.text,'wo\n');
+  assert.equal(readMemoryPage(memory,scope,'lookup',{path:page.path,...page.next!}).text,'three');
+  const outside = join(dir,'private.md');
+  writeFileSync(outside,'private');
+  symlinkSync(outside,join(root,'notes','link.md'));
+  assert.throws(()=>readMemoryPage(memory,scope,'lookup',{path:'notes/link.md',line:1}),/Invalid memory path/);
 });

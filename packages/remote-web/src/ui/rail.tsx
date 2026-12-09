@@ -23,6 +23,8 @@ import { HeaderButton, PageHeader } from './page.js';
 import { ProxyLogo } from './proxy-logo.js';
 import { RemoteStatusIcon, remoteStatusGlyphShown } from './session-status.js';
 import { BotsSection } from './bots.js';
+import { ChannelsSection } from './channels.js';
+import { ThreadsEntry } from './threads.js';
 import { botSessionIds } from '../controller/bots.js';
 import { useViewportMode } from './viewport.js';
 
@@ -389,6 +391,8 @@ export function RailBody() {
         {supported && <SearchField />}
       </div>
       <div className="rw-rail-scroll">
+        {!searching && <ThreadsEntry />}
+        {!searching && <ChannelsSection />}
         {!searching && <BotsSection />}
         {searching ? <SearchView stale={stale} />
           : supported ? <RecentView stale={stale} />

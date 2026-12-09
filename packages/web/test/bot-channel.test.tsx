@@ -1,7 +1,8 @@
 import { useRef, useState } from 'react';
-import { act, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { clearScopeMemory } from '../src/conversations/scope-memory.js';
 import { LinkBehaviorContext } from '@gian/chat-ui';
 import type { ChannelFocus } from '@gian/shared/bot-channel';
 import { LocaleProvider } from '../src/i18n/index.js';
@@ -11,6 +12,9 @@ import { useBotChannel } from '../src/bots/channel/use-bot-channel.js';
 import { BotChannel } from '../src/bots/channel/BotChannel.js';
 import { BotThreadPane } from '../src/bots/channel/BotThreadPane.js';
 import { BotBackgroundSection } from '../src/bots/channel/BotBackground.js';
+
+// Thread drafts live per scope while the app runs: forget them between tests.
+afterEach(() => clearScopeMemory());
 
 const NOW = Date.UTC(2026, 11, 8, 9, 40);
 const bot = { id: 'release-captain', name: 'Release captain', icon: 'rocket', color: 'plum' };
@@ -150,7 +154,7 @@ describe('bot channel', () => {
     const pane = await screen.findByTestId('thread-pane');
     const box = await within(pane).findByRole('textbox', { name: 'Reply…' });
     await user.type(box, 'Ship it after the signing check');
-    await user.click(within(pane).getByRole('checkbox', { name: 'Also send to Release captain' }));
+    await user.click(within(pane).getByRole('checkbox', { name: 'Also send to DM' }));
     await user.keyboard('{Enter}');
     await waitFor(() => expect(adapter.writes.some(write => write.op === 'reply')).toBe(true));
     const reply = adapter.writes.find(write => write.op === 'reply')!;
@@ -189,13 +193,88 @@ describe('bot channel', () => {
     expect(screen.getByTestId('status')).toBeInTheDocument();
   });
 
-  it('accepts a non-image from the thread file picker and shows its name', async () => {
+  it('takes a picked file by its path in the desktop app (never a copy)', async () => {
+    (window as unknown as { gianDesktop: unknown }).gianDesktop = { files: { pathForFile: (file: File) => `/Users/me/Desktop/${file.name}` } };
+    onTestFinished(() => { delete (window as { gianDesktop?: unknown }).gianDesktop; });
     const { user } = await setup();
     await user.click(screen.getByTestId('thread-link-morning'));
     const composer = await screen.findByTestId('thread-composer');
-    const input = composer.querySelector<HTMLInputElement>('input[type=file]')!;
+    const input = within(composer).getByTestId('thread-composer-file-input') as HTMLInputElement;
     await user.upload(input, new File(['release evidence'], 'checks.txt', { type: 'text/plain' }));
-    await within(composer).findByText('checks.txt');
+    const chip = (await within(composer).findByText('checks.txt')).closest('.imc-card');
+    expect(chip).toHaveAttribute('title', '/Users/me/Desktop/checks.txt');
+  });
+
+  it('sends a thread reply with context_items and the composer document, not the legacy contextItems (U3)', async () => {
+    const { adapter, user } = await setup();
+    await user.click(screen.getByTestId('thread-link-morning'));
+    const composer = await screen.findByTestId('thread-composer');
+    const box = within(composer).getByRole('textbox');
+    const long = Array.from({ length: 12 }, (_, i) => `log line ${i}`).join('\n');
+    fireEvent.paste(box, { clipboardData: { items: [], getData: () => long } });
+    await user.type(box, 'see the log');
+    await user.click(within(composer).getByRole('checkbox'));
+    await user.click(within(composer).getByRole('button', { name: 'Send reply' }));
+    await waitFor(() => expect(adapter.writes.some(write => write.op === 'reply')).toBe(true));
+    const [, body] = adapter.writes.find(write => write.op === 'reply')!.args as [string, Record<string, unknown>];
+    expect(body).toMatchObject({ text: 'see the log', alsoSendToChannel: true,
+      context_items: [{ type: 'pastedText', text: long, lineCount: 12 }],
+      composer_document: { version: 1, segments: [{ type: 'text', text: 'see the log' }, expect.objectContaining({ referenceType: 'context' })] } });
+    expect(body).not.toHaveProperty('contextItems');
+  });
+
+  it('keeps a message’s pastes and paths after a reload: from the row’s context_items (U4)', async () => {
+    const adapter = fixtureChannelAdapter();
+    const read = adapter.channel.bind(adapter);
+    adapter.channel = async (...args) => {
+      const page = await read(...args);
+      const owner = page.items.find(item => item.id === 'empty-owner') as { context_items?: unknown } | undefined;
+      if (owner) owner.context_items = [
+        { type: 'pastedText', id: 'paste-1', text: 'error: signing failed\nat step 3', lineCount: 2, byteSize: 30 },
+        { type: 'folder', id: 'dir-1', path: '/Users/me/acme/logs', name: 'logs' },
+      ];
+      return page;
+    };
+    render(<Harness adapter={adapter} />);
+    const chips = await screen.findByTestId('sent-context-empty-owner');
+    expect(within(chips).getByText('error: signing failed')).toBeInTheDocument();
+    expect(within(chips).getByText('logs').closest('.imc-card')).toHaveAttribute('title', '/Users/me/acme/logs');
+  });
+
+  it('stores a 200 KB thread paste as a text attachment and shows it as a paste, in the composer and the row', async () => {
+    const { adapter, user } = await setup();
+    await user.click(screen.getByTestId('thread-link-morning'));
+    const composer = await screen.findByTestId('thread-composer');
+    const big = Array.from({ length: 5000 }, (_, i) => `frame ${i}: at verify (bundle.js:${i})`).join('\n');
+    fireEvent.paste(within(composer).getByRole('textbox'), { clipboardData: { items: [], getData: () => big } });
+    await waitFor(() => expect(composer.querySelector('.imc-paste [data-state="ready"]')).not.toBeNull());
+    expect(composer.textContent).not.toMatch(/pasted-text-/);
+    await user.click(within(composer).getByRole('button', { name: 'Send reply' }));
+    await waitFor(() => expect(adapter.writes.some(write => write.op === 'reply')).toBe(true));
+    const [, body] = adapter.writes.find(write => write.op === 'reply')!.args as [string, { items?: Array<{ type: string; path: string; mime: string }>; context_items?: unknown }];
+    expect(body.items).toEqual([expect.objectContaining({ type: 'localFile', mime: 'text/plain', path: expect.stringMatching(/^upload-pasted-text-\d+\.txt$/) })]);
+    expect(body.context_items).toBeUndefined();
+  });
+
+  it('a row’s stored paste reads as a paste after a reload, not as a file', async () => {
+    const adapter = fixtureChannelAdapter();
+    const read = adapter.channel.bind(adapter);
+    adapter.channel = async (...args) => {
+      const page = await read(...args);
+      const owner = page.items.find(item => item.id === 'empty-owner') as { attachments?: unknown[] } | undefined;
+      if (owner) owner.attachments = [{ ref: 'stored-1.txt', name: 'pasted-text-1765270000000.txt', kind: 'file' }];
+      return page;
+    };
+    render(<Harness adapter={adapter} />);
+    const chips = await screen.findByTestId('sent-context-empty-owner');
+    expect(within(chips).getByText('Pasted text')).toBeInTheDocument();
+    expect(screen.getByTestId('row-empty-owner').textContent).not.toMatch(/pasted-text-/);
+  });
+
+  it('resolves a message’s picture through the bot entry attachment route (U4)', async () => {
+    const { httpChannelAdapter } = await import('../src/bots/channel/channel-adapter.js');
+    expect(httpChannelAdapter('release captain', 'session-1').attachmentUrl('path-abc', 'entry 7'))
+      .toBe('/api/pa/bots/release%20captain/entries/entry%207/attachments/path-abc');
   });
 
   it('opens the requested job thread from Status', async () => {

@@ -25,3 +25,16 @@
   font-size: var(--fz-11);
   color: var(--danger, #d33);
 }
+/* Bot settings: Model · Thinking · Approval in one row above the instructions. */
+.bot-settings-runtime {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px 12px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  min-width: 0;
+}
+.bot-settings-runtime > legend { padding: 0; margin-bottom: 6px; }
+.bot-settings-runtime .field { min-width: 0; }
+.bot-settings-runtime .assistant-form-note { grid-column: 1 / -1; }

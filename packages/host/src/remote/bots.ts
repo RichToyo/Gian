@@ -1,8 +1,8 @@
 import { ChannelError } from '../pa/channel-reader.js';
-import { botChannelParamsSchema, botThreadParamsSchema, MAX_RELAY_PLAINTEXT_BYTES } from '@gian/remote-protocol';
+import { channelDirectoryResultSchema, followedThreadsWirePageSchema, channelReadMethods, botChannelParamsSchema, botThreadParamsSchema, MAX_RELAY_PLAINTEXT_BYTES } from '@gian/remote-protocol';
 import { channelPageSchema, threadPageSchema } from '@gian/shared/bot-channel';
 import type { ChannelService } from '../pa/channel-service.js';
-import { remoteChannelPage } from './channel-page.js';
+import { displayChannelText, remoteChannelPage, remoteConversationPage } from './channel-page.js';
 import {
   BOT_ASK_OPTIONS_MAX, BOT_ASKS_MAX, BOT_NOTES_MAX, BOT_PARTS_MAX, BOT_PENDING_MAX, BOT_TASKS_MAX, BOT_WORKERS_MAX,
   botManagementParams, type BotManagementMethod, BOTS_MAX, RemoteProtocolError, botsAnswerParamsSchema, botsListResultSchema, botsReadParamsSchema,
@@ -171,6 +171,74 @@ export class RemoteBots {
       limit = Math.floor(limit/2);
     }
     throw new RemoteProtocolError('INVALID_FRAME','Channel entry exceeds frame size');
+  }
+
+  followedRevision(device: RemoteDeviceRecord) {
+    const source = this.live();
+    if (!source?.channel || !device.grants.includes('session.read')) return;
+    const visible = source.store.listBots().filter(b=>this.visible(b,device)).map(b=>b.id);
+    return source.channel.followed.revision('device:'+device.id,new Set(visible));
+  }
+
+  conversationStamp(botId: string, device: RemoteDeviceRecord) {
+    const source = this.live();
+    const bot = source?.store.getBot(botId);
+    if (!bot || !source?.channel?.available(botId) || !device.grants.includes('session.read') || !this.visible(bot,device)) return;
+    return source.channel.dmStamp(botId);
+  }
+
+  conversation(captured: RemoteDeviceRecord, method: keyof typeof channelReadMethods, raw: unknown, features: readonly string[]) {
+    const device = this.gate(features,captured,'session.read');
+    const source = this.requireLive();
+    const service = source.channel;
+    if (!features.includes('wire.channels_v1') || !service?.anyAvailable())
+      throw new RemoteProtocolError('REMOTE_CAPABILITY_DENIED','Conversation reads unavailable');
+    if (method === 'channels.list') {
+      const q = channelReadMethods[method].params.parse(raw);
+      const ids = new Set(source.store.listBots().filter(b => this.visible(b,device)).map(b => b.id));
+      if ('view' in q) {
+        const actor = (a: {kind:'owner'|'bot';id:string;name:string}) => ({...a,id:remoteStableUuid('actor',a.id),name:name(a.name,'Bot')});
+        for (let limit=q.limit ?? 50; limit>=1; limit=Math.floor(limit/2)) {
+          let page;
+          try { page = service.followed.page('device:'+device.id,limit,q.cursor,ids); }
+          catch (error) {
+            if (error instanceof ChannelError) throw new RemoteProtocolError(error.status===409?'PRECONDITION_FAILED':'INVALID_FRAME','Followed cursor unavailable');
+            throw error;
+          }
+          const wire = followedThreadsWirePageSchema.parse({version:1,view:'followed_threads',revision:page.revision,
+            unread_thread_count:page.unreadThreadCount,next_cursor:page.nextCursor,items:page.items.map(row=>{
+              const root=row.root, s=root.summary, last=s.latestReply;
+              return {channel_id:row.channelId,epoch:row.epoch,channel_kind:row.channelKind,channel_title:name(row.channelTitle,'Bot'),
+                root:{id:root.id,seq:root.seq,created_at:root.createdAt,author:actor(root.author),excerpt:displayChannelText(root.text,512)},
+                reply_count:s.replyCount,unread_reply_count:s.unreadReplyCount,last_activity_at:row.lastActivityAt,followed_reason:row.followedReason,
+                latest_reply:last && {id:last.id,at:last.at,author:actor(last.author),excerpt:displayChannelText(last.excerpt,512)} };
+            })});
+          if (Buffer.byteLength(JSON.stringify(wire)) < MAX_RELAY_PLAINTEXT_BYTES-8192) return wire;
+        }
+        throw new RemoteProtocolError('INVALID_FRAME','Followed entry exceeds frame size');
+      }
+      const result = service.listConversations(q.cursor,q.limit,ids);
+      return channelDirectoryResultSchema.parse({ version: 1, next_cursor: result.nextCursor,
+        items: result.items.map(r => ({ channel_id: r.channelId, epoch: r.epoch, revision: r.revision,
+          title: name(r.title,'Bot'), kind: r.kind, members: r.members.map(a => ({ ...a, id: remoteStableUuid('actor',a.id), name: name(a.name,'Bot') })),
+          unread: r.unread, needs_you: r.needsYou })) });
+    }
+    const q = channelReadMethods[method].params.parse(raw);
+    try {
+      const dm = service.dm(q.channel_id);
+      this.visibleBot(source,dm.botId,device);
+      if (!service.available(dm.botId)) throw new ChannelError(404,'Conversation unavailable');
+      for (let limit=q.limit ?? 50; limit>=1; limit=Math.floor(limit/2)) {
+        const wire = remoteConversationPage(service.conversationPage(dm.channelId, 'root_id' in q ? String(q.root_id) : null,
+          { around:q.around, cursor:q.cursor, limit }, false));
+        if (Buffer.byteLength(JSON.stringify(wire)) < MAX_RELAY_PLAINTEXT_BYTES-8192) return wire;
+      }
+      throw new RemoteProtocolError('INVALID_FRAME','Conversation entry exceeds frame size');
+    } catch (error) {
+      if (error instanceof ChannelError) throw new RemoteProtocolError(error.status === 404 ? 'RESOURCE_NOT_FOUND' :
+        error.status === 409 ? 'PRECONDITION_FAILED' : 'INVALID_FRAME','Conversation page unavailable');
+      throw error;
+    }
   }
 
   read(captured: RemoteDeviceRecord, raw: unknown, features: readonly string[]): BotsReadResult {

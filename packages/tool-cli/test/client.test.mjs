@@ -77,6 +77,10 @@ test('reference client sends request, caller, method, params, and idempotency ke
       params: { name: 'Create from CLI' },
       idempotency_key: 'task-create-test',
     });
+    await callGianTool({ dataDir, callerId: 'caller-test', requestId: 'status-test',
+      method: 'pa.status', params: { mode: 'summary' } });
+    assert.deepEqual(received, { caller_id: 'caller-test', request_id: 'status-test',
+      method: 'pa.status', params: { mode: 'summary' } });
   } finally {
     await new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
     rmSync(dataDir, { recursive: true, force: true });

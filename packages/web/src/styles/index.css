@@ -43,6 +43,7 @@
 /* The 0.7.0 IDE shell (top bar, activity bar, panes and tabs) — last, so
    it owns the window layout over the older panel styles. */
 @import url('./ide-shell.css');
+@import url('./conversations.css');
 
 * {
   box-sizing: border-box;

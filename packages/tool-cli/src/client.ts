@@ -99,5 +99,5 @@ export async function callGianTool<M extends GianToolMethod>(options: {
       ...(options.idempotencyKey ? { idempotency_key: options.idempotencyKey } : {}),
     },
   });
-  return validateGianToolResult(result) as GianToolResult;
+  return validateGianToolResult(result, options);
 }

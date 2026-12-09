@@ -10,7 +10,7 @@ import type { Db } from '../storage/db.js';
 
 export class ChannelError extends Error {
   constructor(
-    readonly status: 400 | 404 | 409,
+    readonly status: 400 | 404 | 409 | 413 | 415,
     message: string,
   ) {
     super(message);
@@ -33,6 +33,8 @@ const ASSISTANT_KEY = /^assistant:([^:]{1,128}):((\d+):assistant:.+)$/;
 const USER_MESSAGE = /^(\d+):user:(.+)$/;
 function entry({ id, seq, revision, createdAt, body }: Row) {
   const row = JSON.parse(body);
+  delete row.workerTurnId;
+  delete row.workerName;
   if (row.kind === 'question' && !row.response) {
     row.response = row.target.type === 'ask' ? askQuestionResponse(row.target.askId, row.options) : { choices: [], inputs: [] };
     if (row.target.type === 'approval') row.freeText = false;
@@ -41,7 +43,7 @@ function entry({ id, seq, revision, createdAt, body }: Row) {
 }
 
 export class ChannelReader {
-  private readonly secret: Buffer;
+  protected readonly secret: Buffer;
   constructor(
     private readonly db: Db,
     private readonly notifyUnread?: (sessionId: string, unread: 0 | 1) => void,
@@ -329,7 +331,7 @@ export class ChannelReader {
     })();
   }
 
-  private revision(epoch: string): number {
+  protected revision(epoch: string): number {
     const revision = this.db
       .prepare<[string], number>('SELECT revision FROM pa_channel_epochs WHERE epoch=? AND ready=1')
       .pluck()
@@ -345,60 +347,76 @@ export class ChannelReader {
     rootId: string | null,
     input: z.infer<typeof pageQuerySchema>,
     issueFence = true,
+    publicOnly = false,
   ) {
     return this.db.transaction(() => {
       const q = pageQuerySchema.parse(input);
       const revision = this.revision(epoch);
       const root = scope === 'thread' ? this.entry(this.root(epoch, rootId!)) : undefined;
       const key = rootId ?? scope;
-      const position = q.cursor ? this.decode(q.cursor, epoch, key) : null;
-      const high =
-        position?.[3] ??
-        this.db.prepare<[], number>('SELECT coalesce(max(seq),0) FROM pa_channel_entries').pluck().get()!;
-      const limit = q.limit ?? 50;
-      const filter = 'epoch=? AND scope=? AND root_id IS ? AND seq<=?';
-      const params = [epoch, scope, rootId, high];
-      const seek = (direction: 'older' | 'newer', anchor: Pick<Row, 'createdAt' | 'seq'> | null, size: number) => {
-        const older = direction === 'older';
-        const sql = `SELECT ${columns} FROM pa_channel_entries WHERE ${filter}
-          ${anchor ? 'AND (created_at,seq)' + (older ? '<' : '>') + '(?,?)' : ''}
-          ORDER BY created_at ${older ? 'DESC' : 'ASC'},seq ${older ? 'DESC' : 'ASC'} LIMIT ?`;
-        const rows = this.db
-          .prepare<unknown[], Row>(sql)
-          .all(...params, ...(anchor ? [anchor.createdAt, anchor.seq] : []), size);
-        return older ? rows.reverse() : rows;
-      };
-      let rows: Row[];
-      if (q.around) {
-        const target = this.db
-          .prepare<unknown[], Row>(`SELECT ${columns} FROM pa_channel_entries WHERE ${filter} AND id=?`)
-          .get(...params, q.around);
-        if (!target) throw new ChannelError(404, 'Entry unavailable');
-        const before = seek('older', target, limit - 1);
-        const after = seek('newer', target, limit - 1);
-        const left = Math.min(before.length, Math.max(Math.floor((limit - 1) / 2), limit - 1 - after.length));
-        rows = [...before.slice(before.length - left), target, ...after.slice(0, limit - 1 - left)];
-      } else {
-        rows = seek(position?.[2] ?? 'older', position ? { createdAt: position[4], seq: position[5] } : null, limit);
+      const publicFilter = !publicOnly || scope==='background' ? '' : scope==='thread'
+        ? " AND kind IN ('reply','question')"
+        : " AND (kind IN ('message','question') OR (kind='mirror' AND EXISTS(SELECT 1 FROM pa_dm_messages m WHERE m.id=pa_channel_entries.origin_id)))";
+      if (publicOnly && root?.kind==='job') {
+        root.workers = [];
+        root.latestUpdate = '';
+        root.step = null;
+        root.summary = { ...root.summary,participants:root.summary.participants.filter((p:{kind:string})=>p.kind!=='worker'),
+          replyCount:this.db.prepare<[string],number>("SELECT count(*) FROM pa_channel_entries WHERE root_id=? AND kind IN ('reply','question')").pluck().get(rootId!) };
       }
-      const continuation = (direction: 'older' | 'newer', row?: Row) =>
-        row && seek(direction, row, 1).length
-          ? this.encode([epoch, key, direction, high, row.createdAt, row.seq])
-          : null;
+      const {rows,nextCursor,newerCursor} = this.window(epoch, key, q, 'pa_channel_entries',
+        'epoch=? AND scope=? AND root_id IS ?' + publicFilter, [epoch, scope, rootId]);
       const page = {
         version: 1,
         epoch,
         revision,
-        nextCursor: continuation('older', rows[0]),
-        newerCursor: continuation('newer', rows.at(-1)),
+        nextCursor, newerCursor,
         items: rows.map(this.entry),
       };
       if (scope === 'background') return page;
       const fences = issueFence
-        ? this.issuePageFence(epoch, actor, scope, rootId, key, rows)
+        ? this.issuePageFence(epoch, actor, scope, rootId, key, rows,publicOnly)
         : this.fences(epoch, actor, key);
       return { ...page, ...fences, viewerActorId: actor, ...(root ? { root } : {}) };
     })();
+  }
+
+  protected window(epoch: string, key: string, q: z.infer<typeof pageQuerySchema>,
+    table: 'pa_channel_entries' | 'pa_dm_messages', filter: string, values: unknown[]) {
+    const position = q.cursor ? this.decode(q.cursor, epoch, key) : null;
+    const high =
+      position?.[3] ??
+      this.db.prepare<[], number>('SELECT coalesce(max(seq),0) FROM pa_channel_entries').pluck().get()!;
+    const limit = q.limit ?? 50;
+    const params = [...values, high];
+    const seek = (direction: 'older' | 'newer', anchor: Pick<Row, 'createdAt' | 'seq'> | null, size: number) => {
+      const older = direction === 'older';
+      const sql = `SELECT ${columns} FROM ${table} WHERE ${filter} AND seq<=?
+        ${anchor ? 'AND (created_at,seq)' + (older ? '<' : '>') + '(?,?)' : ''}
+        ORDER BY created_at ${older ? 'DESC' : 'ASC'},seq ${older ? 'DESC' : 'ASC'} LIMIT ?`;
+      const rows = this.db
+        .prepare<unknown[], Row>(sql)
+        .all(...params, ...(anchor ? [anchor.createdAt, anchor.seq] : []), size);
+      return older ? rows.reverse() : rows;
+    };
+    let rows: Row[];
+    if (q.around) {
+      const target = this.db
+        .prepare<unknown[], Row>(`SELECT ${columns} FROM ${table} WHERE ${filter} AND seq<=? AND id=?`)
+        .get(...params, q.around);
+      if (!target) throw new ChannelError(404, 'Entry unavailable');
+      const before = seek('older', target, limit - 1);
+      const after = seek('newer', target, limit - 1);
+      const left = Math.min(before.length, Math.max(Math.floor((limit - 1) / 2), limit - 1 - after.length));
+      rows = [...before.slice(before.length - left), target, ...after.slice(0, limit - 1 - left)];
+    } else {
+      rows = seek(position?.[2] ?? 'older', position ? { createdAt: position[4], seq: position[5] } : null, limit);
+    }
+    const continuation = (direction: 'older' | 'newer', row?: Row) =>
+      row && seek(direction, row, 1).length
+        ? this.encode([epoch, key, direction, high, row.createdAt, row.seq])
+        : null;
+    return { rows, nextCursor: continuation('older', rows[0]), newerCursor: continuation('newer', rows.at(-1)) };
   }
 
   private issuePageFence(
@@ -408,6 +426,7 @@ export class ChannelReader {
     rootId: string | null,
     key: string,
     rows: { seq: number }[],
+    publicOnly = false,
   ) {
     const fences = this.fences(epoch, actor, key);
     this.db
@@ -430,6 +449,7 @@ export class ChannelReader {
         .prepare<unknown[], number>(
           `SELECT seq FROM pa_channel_entries
           WHERE epoch=? AND scope=? AND root_id IS ? AND attention!='none' AND seq>? AND seq<=?
+          ${publicOnly ? "AND kind IN ('message','reply','question')" : ''}
           AND NOT EXISTS(SELECT 1 FROM pa_channel_seen s WHERE s.epoch=? AND s.actor_id=? AND s.scope_key=? AND s.seq=pa_channel_entries.seq) ORDER BY seq LIMIT 1`,
         )
         .pluck()

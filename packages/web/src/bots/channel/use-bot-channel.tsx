@@ -8,6 +8,7 @@
  * remembers whether Status showed; closing it (Esc, ×) puts Status back
  * and returns keyboard focus; another conversation discards it.
  */
+import type { ComposerSendFields } from '../../im-composer/model.js';
 import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import type { ChannelFocus, ChannelReaction } from '@gian/shared/bot-channel';
 import type { StatusPanelControl } from '../../presentation/status-panel.js';
@@ -38,7 +39,8 @@ export interface BotChannelController {
   focus: (focus: ChannelFocus) => void;
   flashId: string | null;
   pending: LocalSend[];
-  send: (text: string) => Promise<void>;
+  /** The owner's post: its client key (a retry reuses it) and the composer's chips. */
+  send: (text: string, key?: string, fields?: ComposerSendFields) => Promise<void>;
   retryPending: (send: LocalSend) => void;
   /** The Status pill: selects Status in the pane (closing a thread). */
   toggleStatus: () => void;
@@ -57,6 +59,8 @@ export function useBotChannel(input: {
   copy?: (text: string) => void;
   readOnly?: boolean;
   now?: number;
+  /** The thread shows in Panel 2: Status stays where it is when a thread opens or closes. */
+  threadApart?: boolean;
   /** The bot conversation's loaded transcript (each turn's tool history). */
   transcript?: readonly TranscriptItem[];
 }): BotChannelController {
@@ -72,6 +76,8 @@ export function useBotChannel(input: {
   const findTexts = useMemo(() => new Map<string, string>(), [adapter]);
   const statusRef = useRef(statusPanel);
   statusRef.current = statusPanel;
+  const apart = useRef(input.threadApart === true);
+  apart.current = input.threadApart === true;
 
   // Another conversation: nothing transient follows.
   useEffect(() => {
@@ -113,13 +119,13 @@ export function useBotChannel(input: {
     const previous = threadRef.current;
     if (!previous) return;
     setThread(null);
-    if (previous.previousStatusShown && !statusRef.current.shown) statusRef.current.show();
+    if (!apart.current && previous.previousStatusShown && !statusRef.current.shown) statusRef.current.show();
     const back = previous.returnFocus;
     requestAnimationFrame(() => { if (back?.isConnected) back.focus(); });
   }, []);
 
   const toggleStatus = useCallback(() => {
-    if (thread) {
+    if (thread && !apart.current) {
       setThread(null);
       if (!statusRef.current.shown) statusRef.current.show();
       return;
@@ -164,12 +170,12 @@ export function useBotChannel(input: {
     }
   }, [openThread, reveal]);
 
-  const send = useCallback(async (text: string, key: string = crypto.randomUUID()) => {
+  const send = useCallback(async (text: string, key: string = crypto.randomUUID(), fields?: ComposerSendFields) => {
     if (!adapter) return;
     const at = Date.now();
-    setPending(previous => [...previous.filter(entry => entry.key !== key), { key, text, at, state: 'sending' }]);
+    setPending(previous => [...previous.filter(entry => entry.key !== key), { key, text, at, state: 'sending', ...(fields ? { fields } : {}) }]);
     try {
-      await adapter.send(text, key);
+      await adapter.send(text, key, fields);
       channel.reload();
       setPending(previous => previous.filter(entry => entry.key !== key));
     } catch (error) {
@@ -224,8 +230,8 @@ export function useBotChannel(input: {
     focus,
     flashId,
     pending,
-    send: text => send(text),
-    retryPending: entry => { void send(entry.text, entry.key); },
+    send: (text, key, fields) => send(text, key, fields),
+    retryPending: entry => { void send(entry.text, entry.key, entry.fields); },
     toggleStatus,
     locate,
   };

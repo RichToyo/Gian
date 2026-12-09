@@ -237,7 +237,7 @@ describe('Messages reveal', () => {
     expect(document.querySelector('[data-testid="session-row-sub-1"]')).not.toBeNull();
   });
 
-  it("unfolds the repo of a bot's Worker and raises its cap to reveal one", async () => {
+  it("unfolds the bot of a Worker and raises its cap to reveal one (0.7.4: Workers are only under their bot)", async () => {
     installBot();
     // Seven Workers: the oldest is beyond the five a repo shows at first.
     const workers = Array.from({ length: 7 }, (_, index) => session(`worker-${index + 1}`, {
@@ -252,8 +252,9 @@ describe('Messages reveal', () => {
       requestSessionReveal({ sessionId: 'worker-7' });
     });
 
-    expect(document.querySelector('[data-testid="session-row-worker-7"]')).not.toBeNull();
-    expect(document.querySelector('[data-testid="repo-row-ws-1"]')).toHaveAttribute('aria-expanded', 'true');
+    const bot = document.querySelector('[data-testid="bot-row-bot-1"]')!;
+    await vi.waitFor(() => expect(bot.querySelector('[data-testid="session-row-worker-7"]')).not.toBeNull());
+    expect(document.querySelector('[data-testid="repo-row-ws-1"]')).toBeNull();
     expect(peekSessionReveal()).toBeNull();
   });
 
@@ -276,12 +277,12 @@ describe('Messages reveal', () => {
     });
 
     await vi.waitFor(() => expect(bot.querySelector('[data-testid="session-row-worker-7"]')).not.toBeNull());
-    expect(document.querySelector('[data-testid="repo-row-ws-1"]')).toHaveAttribute('aria-expanded', 'false');
+    expect(document.querySelector('[data-testid="repo-row-ws-1"]')).toBeNull();
     expect(document.querySelectorAll('[data-testid="session-row-worker-7"]')).toHaveLength(1);
     expect(peekSessionReveal()).toBeNull();
   });
 
-  it("reveals a Worker under its repo while Bots is folded, even under an unfolded bot", async () => {
+  it("opens a folded Bots section to reveal a Worker under its bot", async () => {
     installBot();
     localStorage.setItem('gian.messages.open', JSON.stringify(['bot:bot-1']));
     localStorage.setItem('gian.messages.sections.collapsed', JSON.stringify(['bots']));
@@ -292,8 +293,9 @@ describe('Messages reveal', () => {
       requestSessionReveal({ sessionId: 'worker-1' });
     });
 
-    expect(document.querySelector('[data-testid="repo-row-ws-1"]')).toHaveAttribute('aria-expanded', 'true');
-    expect(document.querySelector('[data-testid="messages-section-bots"]')).toHaveAttribute('aria-expanded', 'false');
+    await vi.waitFor(() => expect(document.querySelector('[data-testid="bot-row-bot-1"] [data-testid="session-row-worker-1"]')).not.toBeNull());
+    expect(document.querySelector('[data-testid="repo-row-ws-1"]')).toBeNull();
+    expect(document.querySelector('[data-testid="messages-section-bots"]')).toHaveAttribute('aria-expanded', 'true');
     expect(document.querySelectorAll('[data-testid="session-row-worker-1"]')).toHaveLength(1);
     expect(peekSessionReveal()).toBeNull();
   });

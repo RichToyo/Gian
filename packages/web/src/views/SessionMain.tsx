@@ -26,10 +26,15 @@ import { TaskCard, useActivityFocus } from '../bots/BotActivity.js';
 import { useAssistantJob } from '../controllers/use-assistant-job.js';
 import { useBotActivity, useBotDetail, useBots, refreshBot } from '../bots/bots-store.js';
 import { BOT_CHANNEL_PANE_WIDTH, useStatusPanel } from '../presentation/status-panel.js';
-import { httpChannelAdapter, type UploadedFile } from '../bots/channel/channel-adapter.js';
+import { PaneResizeHandle, paneMaxWidth, usePaneWidth } from '../components/pane-resize.js';
+import { ThreadInPanel, useThreadPanel } from '../workbench/thread-panel.js';
+import { httpChannelAdapter, withoutWorkerTraffic, type UploadedFile } from '../bots/channel/channel-adapter.js';
 import { ChannelContext } from '../bots/channel/channel-context.js';
 import { useBotChannel } from '../bots/channel/use-bot-channel.js';
 import { BotChannel } from '../bots/channel/BotChannel.js';
+import { BotDmComposer } from '../im-composer/BotDmComposer.js';
+import type { ComposerSendFields } from '../im-composer/model.js';
+import { useSessionUploader } from '../im-composer/uploaders.js';
 import { BotThreadPane } from '../bots/channel/BotThreadPane.js';
 import { BotBackgroundSection } from '../bots/channel/BotBackground.js';
 import { dispatchAttachmentUpload } from '../operations/message.js';
@@ -426,7 +431,22 @@ export function SessionMain({
   // capability channelVersion 1). Without it the flat conversation below
   // renders exactly as before.
   const channelOn = isBot && !!bot?.sessionId && botDetail?.capabilities?.channelVersion === 1;
-  const statusPanel = useStatusPanel(conversationAreaRef, session.id, channelOn ? BOT_CHANNEL_PANE_WIDTH : undefined);
+  // A channel bot's right pane (Status and its threads, one slot) is
+  // drag-resizable from its left edge; floating, it keeps its own width.
+  // Inside the app a thread opens in Panel 2 (the right tools panel), so the
+  // side pane is Status only and keeps its own width.
+  const threadPanel = useThreadPanel();
+  const threadApart = channelOn && threadPanel !== null;
+  const botPaneWidth = usePaneWidth({
+    id: threadApart ? 'bot-status' : 'bot-pane',
+    min: BOT_CHANNEL_PANE_WIDTH,
+    max: () => paneMaxWidth(BOT_CHANNEL_PANE_WIDTH, conversationAreaRef.current?.clientWidth ?? null),
+    target: conversationAreaRef,
+    cssVar: '--sp-width',
+    enabled: channelOn,
+  });
+  const statusPanel = useStatusPanel(conversationAreaRef, session.id, channelOn ? BOT_CHANNEL_PANE_WIDTH : undefined,
+    channelOn ? botPaneWidth.width : undefined);
   // A task card's "Timeline ›" opens the panel at that task.
   useActivityFocus(bot?.id ?? null, statusPanel.show);
   // The "[From …]" of a Worker a bot started (the Worker's parent is the
@@ -441,13 +461,17 @@ export function SessionMain({
     return worker ? { name: worker.name ?? undefined, proxy: worker.proxy_plugin_id ?? null } : undefined;
   }, [directory]);
 
+  // The bot conversation's pictures that are not on the Host (clipboard,
+  // plain browser) upload into its session; everything else goes by path.
+  const botUpload = useSessionUploader(isBot ? session.id : null);
   const channelAdapter = useMemo(() => {
     if (!channelOn || !bot) return null;
     const upload = dispatch ? async (file: File): Promise<UploadedFile> => {
-      const uploaded = await dispatchAttachmentUpload(dispatch, { sessionId: session.id, blob: file, filename: file.name });
-      return uploaded.mime.startsWith('image/') ? { ...uploaded, previewUrl: URL.createObjectURL(file) } : uploaded;
+      // The IM composer keeps its own preview; nothing to hold here.
+      return dispatchAttachmentUpload(dispatch, { sessionId: session.id, blob: file, filename: file.name });
     } : undefined;
-    return httpChannelAdapter(bot.id, session.id, upload, session.executor);
+    // Job cards and Worker traffic live in Status › Tasks (0.7.4).
+    return withoutWorkerTraffic(httpChannelAdapter(bot.id, session.id, upload, session.executor));
   }, [channelOn, bot?.id, session.id, session.executor, dispatch]); // eslint-disable-line react-hooks/exhaustive-deps
   const channelBot = useMemo(() => (bot ? { id: bot.id, name: bot.name, icon: bot.icon ?? null, color: bot.color ?? null } : null),
     [bot?.id, bot?.name, bot?.icon, bot?.color]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -464,6 +488,7 @@ export function SessionMain({
     scrollRef: mainScrollRef,
     readOnly: transcriptReadOnly,
     now: channelNow,
+    threadApart,
     transcript: items,
     ...(directory ? { openWorker: (workerId: string) => directory.open(workerId) } : {}),
     renderApproval: (target, response) => {
@@ -505,11 +530,11 @@ export function SessionMain({
   // The owner's messages on their way to the bot, then received ("Seen").
   const [localSends, setLocalSends] = useState<PendingBotMessage[]>([]);
   const pendingSends = useMemo(() => pendingBotMessages(botDetail, localSends), [botDetail, localSends]);
-  const sendToBot = useCallback(async (text: string, key: string = crypto.randomUUID()) => {
+  const sendToBot = useCallback(async (text: string, key: string = crypto.randomUUID(), fields?: ComposerSendFields) => {
     if (!bot) return;
-    setLocalSends(previous => [...previous.filter(entry => entry.key !== key), { key, text, at: Date.now(), state: 'sending' }]);
+    setLocalSends(previous => [...previous.filter(entry => entry.key !== key), { key, text, at: Date.now(), state: 'sending', ...(fields ? { fields } : {}) }]);
     try {
-      await sendBotMessage(bot.id, text, key);
+      await sendBotMessage(bot.id, text, key, fields);
       setLocalSends(previous => previous.map(entry => (entry.key === key ? { ...entry, state: 'sent' } : entry)));
       void refreshBot(bot.id);
     } catch (error) {
@@ -533,7 +558,7 @@ export function SessionMain({
     failedLabel: t('bot.failed'),
     cancelledLabel: t('bot.cancelled'),
     retryLabel: t('bot.retry'),
-    onRetry: message => { void sendToBot(message.text, message.state === 'failed' && message.key ? crypto.randomUUID() : message.key); },
+    onRetry: message => { void sendToBot(message.text, message.state === 'failed' && message.key ? crypto.randomUUID() : message.key, message.fields); },
   }) : undefined), [bot, botDetail, pendingSends, presented.shownEventIds, presented.taskStarts, sendToBot, t, workerLookup]);
   useEffect(() => {
     if (agentDeleted && !running) setAgentRepairDismissed(false);
@@ -658,7 +683,7 @@ export function SessionMain({
             job={isBot ? null : assistantJob}
             bot={botDetail}
             activity={botActivity}
-            open={statusPanel.shown && !channel.thread}
+            open={statusPanel.shown && (threadApart || !channel.thread)}
             onToggle={channelOn ? channel.toggleStatus : statusPanel.toggle}
           />
         )}
@@ -667,7 +692,7 @@ export function SessionMain({
           changes open from the Diffs rail or the transcript's change chips. */}
       <ChannelContext.Provider value={channel.env}>
       <div className="main-row" ref={conversationAreaRef}
-           data-status-panel={(statusPanel.shown || channel.thread) && statusPanel.mode ? statusPanel.mode : undefined}>
+           data-status-panel={(statusPanel.shown || (channel.thread && !threadApart)) && statusPanel.mode ? statusPanel.mode : undefined}>
         <div className="main-body">
           {sessionCompleted && (
             <div className="session-banner">
@@ -834,106 +859,137 @@ export function SessionMain({
               onOpenWorker={directory ? sessionId => directory.open(sessionId) : undefined}
             />
           )}
-          <Composer
-            session={session}
-            remoteReadyEpoch={remoteReadyEpoch}
-            // The control row (owner 2026-12-05): Agent · effort · fast · context
-            // ring (no percentage, owner 2026-12-05) on the left; Translate, mode,
-            // + and Send on the right; nothing under the composer.
-            trailing={(
-              <AutoTranslationChip
-                on={translation.state.enabled}
-                title={t('translation.auto')}
-                label={t('translation.autoShort')}
-                testId="composer-translate"
-                disabled={!translation.ready || translation.saving || !!translation.sending}
-                onClick={() => void translation.toggle(!translation.state.enabled)}
-              />
-            )}
-            onSend={(text, options) => {
-              if (isBot) {
-                if ((options?.attachments?.length ?? 0) > 0 || (options?.contextItems?.length ?? 0) > 0) {
-                  toast({ kind: 'warning', message: t('assistant.textOnly') });
-                  return Promise.reject(new Error(t('assistant.textOnly')));
+          {/* 0.7.4 (amendment 4): a bot's Worker opens as its internal,
+              read-only conversation; the bot brings its questions and
+              approvals to the thread where the work started. */}
+          {parentBot ? (
+            <p className="worker-readonly-note" role="note" data-testid="worker-readonly">
+              {t('conversations.worker.note').split('{bot}').join(parentBot.name)}
+            </p>
+          ) : isBot && bot ? (
+            // A bot's conversation: the IM composer (Model, Thinking and
+            // Approval live in Bot Settings), not the Worker composer.
+            <BotDmComposer botId={bot.id} botName={bot.name} upload={botUpload}
+                           disabled={sessionCompleted || agentDeleted || agentDisabled || remoteUnavailable || archivedReadOnly}
+                           onSend={(text, key, fields) => (channel.env ? channel.send(text, key, fields) : sendToBot(text, key, fields))} />
+          ) : (
+            <Composer
+              session={session}
+              remoteReadyEpoch={remoteReadyEpoch}
+              // The control row (owner 2026-12-05): Agent · effort · fast · context
+              // ring (no percentage, owner 2026-12-05) on the left; Translate, mode,
+              // + and Send on the right; nothing under the composer.
+              trailing={(
+                <AutoTranslationChip
+                  on={translation.state.enabled}
+                  title={t('translation.auto')}
+                  label={t('translation.autoShort')}
+                  testId="composer-translate"
+                  disabled={!translation.ready || translation.saving || !!translation.sending}
+                  onClick={() => void translation.toggle(!translation.state.enabled)}
+                />
+              )}
+              onSend={(text, options) => {
+                if (isBot) {
+                  if ((options?.attachments?.length ?? 0) > 0 || (options?.contextItems?.length ?? 0) > 0) {
+                    toast({ kind: 'warning', message: t('assistant.textOnly') });
+                    return Promise.reject(new Error(t('assistant.textOnly')));
+                  }
+                  if (channel.env) void channel.send(text);
+                  else void sendToBot(text);
+                  return;
                 }
-                if (channel.env) void channel.send(text);
-                else void sendToBot(text);
-                return;
-              }
-              if (!translation.state.enabled || !text.trim()) {
-                onSend(text, options);
-                return;
-              }
-              const prepared = translation.prepareSend(text, options?.composerDocument);
-              if (!prepared) {
-                // Settings still loading / unconfigured / another translated
-                // send in flight: keep the composer's blocking contract so it
-                // retains the draft instead of showing a half-sent bubble.
-                return Promise.reject(new Error('Translation is not ready.'));
-              }
-              // Optimistic up-screen: the bubble renders now with an inline
-              // Translating row and the composer clears immediately (the
-              // handler returns undefined); the wire dispatch still waits for
-              // the translation (the Host validates translationId against the
-              // original text). 'original' = the user skipped translation.
-              const echo = beginTranslationEcho({
-                sessionId: session.id,
-                text,
-                exec: session.executor,
-                ...(options?.attachments ? { attachments: options.attachments } : {}),
-                ...(options?.contextItems ? { contextItems: options.contextItems } : {}),
-                ...(options?.composerDocument ? { composerDocument: options.composerDocument } : {}),
-              });
-              void prepared.then(outcome => {
-                onSend(text, {
-                  ...options,
-                  translationId: outcome === 'original' ? 'original' : outcome.id,
-                  ...(echo ? { echoId: echo.id } : {}),
-                  ...(outcome !== 'original' ? { translation: outcome } : {}),
+                if (!translation.state.enabled || !text.trim()) {
+                  onSend(text, options);
+                  return;
+                }
+                const prepared = translation.prepareSend(text, options?.composerDocument);
+                if (!prepared) {
+                  // Settings still loading / unconfigured / another translated
+                  // send in flight: keep the composer's blocking contract so it
+                  // retains the draft instead of showing a half-sent bubble.
+                  return Promise.reject(new Error('Translation is not ready.'));
+                }
+                // Optimistic up-screen: the bubble renders now with an inline
+                // Translating row and the composer clears immediately (the
+                // handler returns undefined); the wire dispatch still waits for
+                // the translation (the Host validates translationId against the
+                // original text). 'original' = the user skipped translation.
+                const echo = beginTranslationEcho({
+                  sessionId: session.id,
+                  text,
+                  exec: session.executor,
+                  ...(options?.attachments ? { attachments: options.attachments } : {}),
+                  ...(options?.contextItems ? { contextItems: options.contextItems } : {}),
+                  ...(options?.composerDocument ? { composerDocument: options.composerDocument } : {}),
                 });
-              }).catch(() => {
-                // Abandoned before dispatch (unmount / session switch): the
-                // never-sent bubble must not linger.
-                if (echo) removeTranslationEcho(session.id, echo.id);
-              });
-              return;
-            }}
-            onSendSkill={onSendSkill}
-            onStop={onStop}
-            onQueueAdd={isBot ? text => { void (channel.env ? channel.send(text) : sendToBot(text)); } : onQueueAdd}
-            onSteer={isBot ? text => { void (channel.env ? channel.send(text) : sendToBot(text)); } : onSteer}
-            onSetMode={onSetMode}
-            onSetModel={onSetModel}
-            onSetEffort={onSetEffort}
-            onSetServiceTier={onSetServiceTier}
-            onSetNativeConfig={onSetNativeConfig}
-            onSetTurnConfig={onSetTurnConfig}
-            // A bot's chat feels like IM: it never locks while the bot works.
-            disabled={(pending && !isBot) || sessionCompleted || agentDeleted || agentDisabled || remoteUnavailable || archivedReadOnly}
-            // Blocked for a reason other than a running turn: never say "queued".
-            {...(archivedReadOnly
-              ? { busyPlaceholder: t('composer.placeholder.archived') }
-              : sessionCompleted
-              ? { busyPlaceholder: t('composer.placeholder.completed') }
-              : agentDeleted || agentDisabled || remoteUnavailable
-                ? { busyPlaceholder: t('composer.placeholder.unavailable') }
-                : {})}
-            running={isTurnRunning(session.status, pending)}
-            disabledSubmitBehavior={sessionCompleted || remoteUnavailable || archivedReadOnly ? 'block' : 'queue'}
-            executor={session.executor}
-            agentId={session.agent_id ?? null}
-            workspaceId={workspace?.id}
-            workingTree={session.remote_execution ? {
-              id: `remote:${session.id}`, path: session.remote_execution.worktree_root ?? '',
-            } : workspace
-              ? {
-                  id: session.worktree_path ? `wt:${session.id}` : `ws:${session.workspace_id}`,
-                  path: session.worktree_path ?? workspace.path,
-                }
-              : null}
-          />
+                void prepared.then(outcome => {
+                  onSend(text, {
+                    ...options,
+                    translationId: outcome === 'original' ? 'original' : outcome.id,
+                    ...(echo ? { echoId: echo.id } : {}),
+                    ...(outcome !== 'original' ? { translation: outcome } : {}),
+                  });
+                }).catch(() => {
+                  // Abandoned before dispatch (unmount / session switch): the
+                  // never-sent bubble must not linger.
+                  if (echo) removeTranslationEcho(session.id, echo.id);
+                });
+                return;
+              }}
+              onSendSkill={onSendSkill}
+              onStop={onStop}
+              onQueueAdd={isBot ? text => { void (channel.env ? channel.send(text) : sendToBot(text)); } : onQueueAdd}
+              onSteer={isBot ? text => { void (channel.env ? channel.send(text) : sendToBot(text)); } : onSteer}
+              onSetMode={onSetMode}
+              onSetModel={onSetModel}
+              onSetEffort={onSetEffort}
+              onSetServiceTier={onSetServiceTier}
+              onSetNativeConfig={onSetNativeConfig}
+              onSetTurnConfig={onSetTurnConfig}
+              // A bot's chat feels like IM: it never locks while the bot works.
+              disabled={(pending && !isBot) || sessionCompleted || agentDeleted || agentDisabled || remoteUnavailable || archivedReadOnly}
+              // Blocked for a reason other than a running turn: never say "queued".
+              {...(archivedReadOnly
+                ? { busyPlaceholder: t('composer.placeholder.archived') }
+                : sessionCompleted
+                ? { busyPlaceholder: t('composer.placeholder.completed') }
+                : agentDeleted || agentDisabled || remoteUnavailable
+                  ? { busyPlaceholder: t('composer.placeholder.unavailable') }
+                  : {})}
+              running={isTurnRunning(session.status, pending)}
+              disabledSubmitBehavior={sessionCompleted || remoteUnavailable || archivedReadOnly ? 'block' : 'queue'}
+              executor={session.executor}
+              agentId={session.agent_id ?? null}
+              workspaceId={workspace?.id}
+              workingTree={session.remote_execution ? {
+                id: `remote:${session.id}`, path: session.remote_execution.worktree_root ?? '',
+              } : workspace
+                ? {
+                    id: session.worktree_path ? `wt:${session.id}` : `ws:${session.workspace_id}`,
+                    path: session.worktree_path ?? workspace.path,
+                  }
+                : null}
+            />
+          )}
         </div>
-        {channel.thread && statusPanel.mode ? (
+        {channelOn && statusPanel.mode === 'side' && ((channel.thread && !threadApart) || statusPanel.shown) && (
+          <PaneResizeHandle control={botPaneWidth} scope={channel.thread && !threadApart ? 'bot-thread' : 'bot-status'} />
+        )}
+        {channel.thread && threadApart && (
+          <ThreadInPanel owner={`bot:${session.id}`} open onClosed={channel.closeThread}>
+            <BotThreadPane
+              key={channel.thread.rootId}
+              rootId={channel.thread.rootId}
+              {...(channel.thread.focusEntryId ? { focusEntryId: channel.thread.focusEntryId } : {})}
+              keepFocus={channel.thread.keepFocus ?? false}
+              mode="side"
+              now={channelNow}
+              onClose={channel.closeThread}
+            />
+          </ThreadInPanel>
+        )}
+        {channel.thread && !threadApart && statusPanel.mode ? (
           <BotThreadPane
             key={channel.thread.rootId}
             rootId={channel.thread.rootId}

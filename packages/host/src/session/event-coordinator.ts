@@ -161,6 +161,7 @@ interface EventCoordinatorCallbacks {
 }
 
 export class SessionEventCoordinator {
+  captureNativeTransition?: (sessionId: string, nativeId: string) => void;
   private eventSubscribers: Array<(event: ChatEvent) => void> = [];
   private conversationUsageTurns = new Map<string, Set<string>>();
   private pendingSnapshots = new Map<string, {
@@ -1123,23 +1124,26 @@ export class SessionEventCoordinator {
           session.runtime_profile?.configHome ?? null, newNativeSessionId), true);
       } catch { warnUsageFailure(this.db); }
     }
-    this.db
-      .prepare(
-        `UPDATE sessions
-         SET native_session_id = ?,
-             fork_from_session_id = NULL,
-             context_tokens_used = NULL,
-             context_window_tokens = NULL,
-             context_usage_updated_at = NULL,
-             conversation_input_tokens = NULL,
-             conversation_output_tokens = NULL,
-             conversation_cached_input_tokens = NULL,
-             conversation_total_tokens = NULL,
-             conversation_usage_complete = 1,
-             updated_at = ?
-         WHERE id = ?`,
-      )
-      .run(newNativeSessionId, now, gianSessionId);
+    this.db.transaction(() => {
+      this.captureNativeTransition?.(gianSessionId, newNativeSessionId);
+      this.db
+        .prepare(
+          `UPDATE sessions
+           SET native_session_id = ?,
+               fork_from_session_id = NULL,
+               context_tokens_used = NULL,
+               context_window_tokens = NULL,
+               context_usage_updated_at = NULL,
+               conversation_input_tokens = NULL,
+               conversation_output_tokens = NULL,
+               conversation_cached_input_tokens = NULL,
+               conversation_total_tokens = NULL,
+               conversation_usage_complete = 1,
+               updated_at = ?
+           WHERE id = ?`,
+        )
+        .run(newNativeSessionId, now, gianSessionId);
+    })();
     this.broadcastSessionUpdated(gianSessionId, {
       native_session_id: newNativeSessionId,
       context_tokens_used: null,

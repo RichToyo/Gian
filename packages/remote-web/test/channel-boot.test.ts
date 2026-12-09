@@ -10,6 +10,6 @@ vi.mock('react-dom/client', () => ({ createRoot: () => ({ render: vi.fn() }) }))
 it('offers the channel to the paired Host using the production Server bootstrap', async () => {
   window.__GIAN_REMOTE__ = { publicOrigin: window.location.origin, buildId: 'test' };
   await import('../src/main.js');
-  expect(createProductionController).toHaveBeenCalledWith(expect.objectContaining({ botChannelV1: true }));
+  expect(createProductionController).toHaveBeenCalledWith(expect.objectContaining({ botChannelV1: true, channelsV1: true }));
   delete window.__GIAN_REMOTE__;
 });

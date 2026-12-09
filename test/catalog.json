@@ -469,6 +469,7 @@
         "packages/desktop/test/github-request-broker.test.ts",
         "packages/desktop/test/host-service.test.ts",
         "packages/desktop/test/host-startup-progress.test.ts",
+        "packages/desktop/test/local-files.test.ts",
         "packages/desktop/test/remote-identity-broker.test.ts"
       ],
       "module": "desktop",

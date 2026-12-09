@@ -5,6 +5,8 @@
  * signals, the bot's status reaction on the owner's sends, an always-visible
  * thread link and a hover/focus toolbar with a labelled "Reply in thread".
  */
+import { SentAttachments } from '../../im-composer/SentAttachments.js';
+import { isStoredPasteName } from '../../im-composer/model.js';
 import { useContext, useEffect, useRef, useState, type ReactNode } from 'react';
 import {
   CircleCheck, CircleHelp, CircleX, Copy, CornerDownRight, FileText, Image as ImageIcon, MessageSquareReply,
@@ -53,14 +55,17 @@ function Header({ row }: { row: AnyRow }) {
 }
 
 /** Images and files of a message, resolved through the adapter. */
-export function Attachments({ attachments }: { attachments: Message['attachments'] }) {
+export function Attachments({ attachments, entryId }: { attachments: Message['attachments']; entryId: string }) {
   const { adapter } = useChannelEnv();
   const zoom = useContext(ImageZoomContext);
-  if (attachments.length === 0) return null;
+  // A paste stored as a text attachment shows as a paste (SentAttachments).
+  const shown = attachments.filter(attachment => !isStoredPasteName(attachment.name));
+  if (shown.length === 0) return null;
   return (
     <div className="bc-atts">
-      {attachments.map(attachment => {
-        const url = adapter.attachmentUrl(attachment.ref);
+      {shown.map(attachment => {
+        // Pictures only: the route serves images (a file has no URL).
+        const url = attachment.kind === 'image' ? adapter.attachmentUrl(attachment.ref, entryId) : null;
         if (attachment.kind === 'image' && url) {
           return (
             <figure key={attachment.ref} className="bc-img">
@@ -399,7 +404,10 @@ export function ChannelRowView({ row, continued, inThread = false, originSummary
                 <MarkdownText>{text}</MarkdownText>
               </div>
             )}
-            {message && <Attachments attachments={message.attachments} />}
+            {message && <Attachments attachments={message.attachments} entryId={message.id} />}
+            {/* Folded pastes and paths sent from this window (images and files are above). */}
+            {message && <SentAttachments entryId={message.id} attachments={message.attachments.filter(attachment => isStoredPasteName(attachment.name))}
+                                         context={message.context_items ?? null} testId={`sent-context-${message.id}`} />}
             {fold && source && <TurnActivityFold source={source} result={row.kind === 'result'} />}
           </>
         )}

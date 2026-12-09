@@ -160,7 +160,7 @@ describe('Messages list', () => {
     ];
     const view = renderList(sessions);
     const filters = screen.getByTestId('messages-filters');
-    expect(within(filters).getAllByRole('tab').map(tab => tab.textContent)).toEqual(['All', 'Unread1', 'Later1', 'Needs you2']);
+    expect(within(filters).getAllByRole('tab').map(tab => tab.textContent)).toEqual(['All', 'Unread1', 'Later1', 'Needs you2', 'Active']);
     expect(screen.getByTestId('messages-filter-all')).toHaveAttribute('aria-selected', 'true');
     expect(screen.queryByTestId('messages-filter-count-all')).toBeNull();
     expect(screen.getByTestId('messages-filter-count-needs')).toHaveClass('need');
@@ -191,6 +191,7 @@ describe('Messages list', () => {
       session({ id: 'gone', name: 'Archived', archived: 1, updated_at: '2026-12-04T08:00:00.000Z' }),
     ]);
     expect(rowOrder()).toEqual([
+      'messages-section-sessions',
       'session-row-pinned-new',
       'session-row-pinned-old',
       'repo-row-ws-1',
@@ -212,7 +213,7 @@ describe('Messages list', () => {
     expect(repo).toHaveAttribute('aria-expanded', 'false');
     fireEvent.click(repo);
     expect(repo).toHaveAttribute('aria-expanded', 'true');
-    expect(rowOrder().slice(2, 5)).toEqual(['repo-row-ws-1', 'session-row-newest', 'session-row-old']);
+    expect(rowOrder().slice(3, 6)).toEqual(['repo-row-ws-1', 'session-row-newest', 'session-row-old']);
     expect(screen.getByTestId('session-row-newest')).toHaveClass('child');
     // Nothing drags: there is no Task to drop a chat on.
     expect(screen.getByTestId('session-row-newest')).not.toHaveAttribute('draggable');
@@ -231,6 +232,7 @@ describe('Messages list', () => {
       session({ id: 'plain', name: 'Plain', updated_at: '2026-12-01T08:00:00.000Z' }),
     ]);
     expect(rowOrder()).toEqual([
+      'messages-section-sessions',
       'repo-row-ws-1',
       'session-row-in-open',
       'session-row-plain',
@@ -293,13 +295,34 @@ describe('Messages list', () => {
     ], { onSelect });
     const bot = await screen.findByTestId('bot-row-bot-1');
     const row = within(bot).getByTestId('session-row-bot-chat');
-    expect(rowOrder()).toEqual(['messages-section-bots', 'session-row-bot-chat', 'repo-row-ws-1']);
+    expect(rowOrder()).toEqual(['messages-section-bots', 'session-row-bot-chat', 'messages-section-sessions', 'repo-row-ws-1']);
     expect(screen.getByTestId('session-sub-bot-chat')).toHaveTextContent(/^Claude Code$/);
     // Idle shows nothing (owner 2026-12-05): only Running, Needs you, Failed, Done.
     expect(screen.queryByTestId('session-state-bot-chat')).toBeNull();
     expect(screen.getAllByTestId('session-row-bot-chat')).toHaveLength(1);
     fireEvent.click(row);
     expect(onSelect).toHaveBeenCalledWith('bot-chat');
+  });
+
+  it('folds Sessions and Bots independently and remembers each; Later stays offered when empty (0.7.4)', async () => {
+    installPa([{ id: 'bot-1', name: 'Release bot', sessionId: 'bot-chat', taskId: 'bot-task' }]);
+    const sessions = [
+      session({ id: 'bot-chat', name: 'Release bot', task_id: 'bot-task', updated_at: '2026-12-02T08:00:00.000Z' }),
+      session({ id: 'older', name: 'Older chat', updated_at: '2026-12-01T08:00:00.000Z' }),
+    ];
+    const view = renderList(sessions);
+    await screen.findByTestId('bot-row-bot-1');
+    expect(screen.getByTestId('messages-filter-later')).toHaveTextContent(/^Later$/);
+    fireEvent.click(screen.getByTestId('messages-section-sessions'));
+    expect(screen.getByTestId('messages-section-sessions')).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.queryByTestId('repo-row-ws-1')).toBeNull();
+    expect(screen.getByTestId('session-row-bot-chat')).toBeInTheDocument();
+    expect(JSON.parse(localStorage.getItem('gian.messages.sections.collapsed') ?? '[]')).toEqual(['repos']);
+    view.unmount();
+    renderList(sessions);
+    await screen.findByTestId('bot-row-bot-1');
+    expect(screen.getByTestId('messages-section-sessions')).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.getByTestId('messages-section-bots')).toHaveAttribute('aria-expanded', 'true');
   });
 
   it('pins a bot from its row menu; pinned bots lead Bots, latest pin first, then by activity', async () => {
@@ -359,7 +382,8 @@ describe('Messages list', () => {
     expect(toggle).toHaveAttribute('aria-expanded', 'true');
     expect(rowOrder()).toEqual([
       'messages-section-bots', 'session-row-bot-chat', 'session-row-w-1', 'session-row-w-2',
-      'repo-row-ws-1', 'repo-row-ws-2',
+      // 0.7.4: Sessions lists only the owner's own sessions; w-2's repo has none left.
+      'messages-section-sessions', 'repo-row-ws-1',
     ]);
     // Indented, Agent · repo · branch, the state and the age.
     const worker = within(bot).getByTestId('session-row-w-1');
@@ -383,7 +407,7 @@ describe('Messages list', () => {
     expect(onSelect).toHaveBeenCalledTimes(2);
   });
 
-  it("lists a bot's Workers with the other chats too, under their repo, never its conversation", async () => {
+  it("lists a bot's Workers only under the bot, never under Sessions (0.7.4)", async () => {
     installPa([{ id: 'bot-1', name: 'Release bot', sessionId: 'bot-chat', taskId: 'bot-task', activity: 'working' }]);
     const onSelect = vi.fn();
     const view = renderList([
@@ -395,20 +419,19 @@ describe('Messages list', () => {
     await screen.findByTestId('bot-row-bot-1');
     expect(screen.getByTestId('session-sub-bot-chat')).toHaveTextContent(/^Claude Code · 2 Workers$/);
     expect(screen.getByTestId('session-state-bot-chat')).toHaveTextContent('Running');
-    expect(rowOrder()).toEqual(['messages-section-bots', 'session-row-bot-chat', 'repo-row-ws-1']);
-    expect(screen.getByTestId('repo-sub-ws-1')).toHaveTextContent('Repo · 3 chats');
+    expect(rowOrder()).toEqual(['messages-section-bots', 'session-row-bot-chat', 'messages-section-sessions', 'repo-row-ws-1']);
+    expect(screen.getByTestId('repo-sub-ws-1')).toHaveTextContent('Repo · 1 chat');
     fireEvent.click(screen.getByTestId('repo-row-ws-1'));
-    expect(rowOrder().slice(3)).toEqual(['session-row-w-1', 'session-row-plain', 'session-row-w-2']);
-    // Under its repo a Worker names its bot.
-    expect(screen.getByTestId('session-sub-w-1')).toHaveTextContent(/^Kimi Code · Release bot$/);
+    expect(rowOrder().slice(4)).toEqual(['session-row-plain']);
+    expect(screen.queryByTestId('session-row-w-1')).toBeNull();
     expect(screen.getByTestId('session-sub-plain')).toHaveTextContent(/^Codex$/);
-    fireEvent.click(screen.getByTestId('session-row-w-1'));
-    expect(onSelect).toHaveBeenCalledWith('w-1');
     expect(screen.getAllByTestId('session-row-bot-chat')).toHaveLength(1);
-    // Unfolding the bot too lists its Workers in both places.
+    // Unfolding the bot lists its Workers there, once each.
     fireEvent.click(screen.getByTestId('bot-workers-toggle-bot-1'));
     expect(within(screen.getByTestId('bot-row-bot-1')).getAllByTestId(/^session-row-w-/)).toHaveLength(2);
-    expect(screen.getAllByTestId('session-row-w-1')).toHaveLength(2);
+    expect(screen.getAllByTestId('session-row-w-1')).toHaveLength(1);
+    fireEvent.click(screen.getByTestId('session-row-w-1'));
+    expect(onSelect).toHaveBeenCalledWith('w-1');
     // With nothing but its conversation the bot has no Worker count.
     view.update([
       session({ id: 'bot-chat', name: 'Release bot', type: 'subtask', task_id: 'bot-task' }),
@@ -438,7 +461,7 @@ describe('Messages list', () => {
     expect(screen.queryByTestId('bot-workers-more-bot-1')).toBeNull();
   });
 
-  it("folds a bot's pre-0.7 job chats under it as earlier chats, and lists them under their repo", async () => {
+  it("folds a bot's pre-0.7 job chats under it as earlier chats, never under Sessions", async () => {
     installPa(
       [{ id: 'bot-1', name: 'Release bot', sessionId: 'bot-chat', taskId: 'bot-task', activity: 'idle' }],
       {},
@@ -463,12 +486,9 @@ describe('Messages list', () => {
     expect(within(history).getByTestId('session-sub-old-job-chat')).toHaveTextContent(/^Codex · Gian-Dev$/);
     fireEvent.click(screen.getByTestId('bot-workers-toggle-bot-1'));
     expect(screen.queryByTestId('bot-history-bot-1')).toBeNull();
-    expect(screen.getByTestId('repo-sub-ws-1')).toHaveTextContent('Repo · 2 chats');
+    expect(screen.getByTestId('repo-sub-ws-1')).toHaveTextContent('Repo · 1 chat');
     fireEvent.click(screen.getByTestId('repo-row-ws-1'));
-    expect(screen.getByTestId('session-row-old-job-chat')).toHaveClass('child');
-    expect(screen.getAllByTestId('session-row-old-job-chat')).toHaveLength(1);
-    // Under its repo an earlier chat names its bot.
-    expect(screen.getByTestId('session-sub-old-job-chat')).toHaveTextContent(/^Codex · Release bot$/);
+    expect(screen.queryByTestId('session-row-old-job-chat')).toBeNull();
   });
 
   it('lists unread Done chats in Unread and keeps a just-read row until the filter changes', () => {
@@ -592,7 +612,7 @@ describe('Messages list', () => {
     await waitFor(() => expect(screen.getByTestId('session-state-scout-chat')).toHaveTextContent('Paused'));
   });
 
-  it('marks a Worker that finished by asking something as waiting for a reply, under its repo and its bot', async () => {
+  it('marks a Worker that finished by asking something as waiting for a reply, under its bot', async () => {
     installPa(
       [{ id: 'bot-1', name: 'Lead', sessionId: 'bot-chat', taskId: 'bot-task', workersAwaitingReply: 1 }],
       {
@@ -607,10 +627,11 @@ describe('Messages list', () => {
       session({ id: 'bot-chat', name: 'Lead', type: 'subtask', task_id: 'bot-task' }),
       session({ id: 'w-1', name: 'Fix', type: 'subtask', task_id: 'bot-task' }),
     ]);
-    await waitFor(() => expect(screen.getByTestId('session-state-w-1')).toHaveTextContent('Waits for a reply'));
-    // Under its bot too.
+    await screen.findByTestId('bot-row-bot-1');
+    // 0.7.4: a Worker is listed only under its bot.
     fireEvent.click(screen.getByTestId('bot-workers-toggle-bot-1'));
-    expect(within(screen.getByTestId('bot-row-bot-1')).getByTestId('session-state-w-1')).toHaveTextContent('Waits for a reply');
+    await waitFor(() => expect(within(screen.getByTestId('bot-row-bot-1')).getByTestId('session-state-w-1')).toHaveTextContent('Waits for a reply'));
+    expect(screen.getAllByTestId('session-state-w-1')).toHaveLength(1);
   });
 
   it('says why a bot has no conversation yet', async () => {

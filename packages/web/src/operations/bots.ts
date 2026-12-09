@@ -11,6 +11,7 @@
  * entity and runs on its own. No key starts with `session:`, `task:` or
  * `workspace:`, whose unknown outcomes the app reloads as its own entities.
  */
+import type { ComposerSendFields } from '../im-composer/model.js';
 import {
   answerPaBotAsk,
   type PaBotAskAnswer,
@@ -51,7 +52,9 @@ function fingerprint(value: string): string {
 const TIMEOUT_MS = 60_000;
 const SLOW_TIMEOUT_MS = 120_000;
 
-function define<I, R>(
+/** Registers a pending `/api/pa` write and returns its runner (also used by
+ *  the 0.7.4 conversation writes, operations/conversations.ts). */
+export function define<I, R>(
   name: OperationName,
   entityKey: (input: I) => string,
   execute: (input: I) => Promise<R>,
@@ -120,8 +123,8 @@ export const runEnsureBotConversation = define(
 
 export const runSendBotMessage = define(
   'bot.sendMessage',
-  (input: { botId: string; text: string; key: string }) => `bot-message:${input.botId}:${input.key}`,
-  input => sendPaBotMessage(input.botId, input.text, input.key),
+  (input: { botId: string; text: string; key: string; fields?: ComposerSendFields }) => `bot-message:${input.botId}:${input.key}`,
+  input => sendPaBotMessage(input.botId, input.text, input.key, input.fields ?? {}),
 );
 
 export const runAnswerBotAsk = define(

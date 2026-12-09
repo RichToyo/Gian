@@ -765,7 +765,7 @@
 }
 .msg-text p + p { margin-top: 6px; }
 .msg-text code {
-  font: 11.5px/1.4 var(--font-mono);
+  line-height: 1.4;
   padding: 1px 5px;
   border-radius: var(--r-1);
   background: var(--surface-2);
@@ -982,12 +982,12 @@
 /* Markdown blocks inside the composer input — deliberately restrained so a
  * heading or list still reads as a chat draft, not a document. */
 .composer-md-h { margin: 3px 0 1px; font-weight: 600; line-height: 1.4; }
-.composer-md-h1 { font-size: 16px; }
-.composer-md-h2 { font-size: 15px; }
-.composer-md-h3 { font-size: 14px; }
+.composer-md-h1 { font-size: var(--fz-15); }
+.composer-md-h2 { font-size: var(--fz-14); }
+.composer-md-h3 { font-size: var(--fz-13); }
 .composer-md-h4,
 .composer-md-h5,
-.composer-md-h6 { font-size: 13px; }
+.composer-md-h6 { font-size: var(--fz-12); }
 .composer-md-ul,
 .composer-md-ol { margin: 2px 0; padding-left: 22px; }
 .composer-md-li { margin: 0; }

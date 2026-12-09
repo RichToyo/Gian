@@ -81,7 +81,7 @@ export class WsBroadcaster {
     this.deliver(client, JSON.stringify(message));
   }
 
-  sendChannelHint(client: WSContext, hint: BotChannelChanged): void {
+  sendChannelHint(client: WSContext, hint: BotChannelChanged | import('zod').infer<typeof import('@gian/shared').conversationSocketSchemas['channels.changed' | 'threads.followed.changed']>): void {
     if (this.clients.has(client) && this.clientModes.get(client) === 'full') this.deliver(client,JSON.stringify(hint));
   }
 

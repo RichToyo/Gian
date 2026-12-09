@@ -1,3 +1,4 @@
+import { channelReadMethods, channelsChangedSchema, followedThreadsWireChangedSchema, CHANNELS_FEATURE, channelReadPrerequisites } from './channels.js';
 import { botChannelMethods } from './bot-channel.js';
 import { z } from 'zod';
 import { directoryChangedSchema, directoryListParamsSchema, directoryListResultSchema } from './directory.js';
@@ -615,6 +616,9 @@ export const REMOTE_METHOD_PARAMS = {
   'bots.read': botsReadParamsSchema,
   'bots.channel': botChannelMethods['bots.channel'].params,
   'bots.thread': botChannelMethods['bots.thread'].params,
+  'channels.list': channelReadMethods['channels.list'].params,
+  'channels.history': channelReadMethods['channels.history'].params,
+  'channels.thread': channelReadMethods['channels.thread'].params,
   ...botManagementParams,
   'bots.answer': botsAnswerParamsSchema,
 } as const;
@@ -1007,6 +1011,9 @@ export const REMOTE_METHOD_RESULTS = {
   'bots.read': botsReadResultSchema,
   'bots.channel': botChannelMethods['bots.channel'].result,
   'bots.thread': botChannelMethods['bots.thread'].result,
+  'channels.list': channelReadMethods['channels.list'].result,
+  'channels.history': channelReadMethods['channels.history'].result,
+  'channels.thread': channelReadMethods['channels.thread'].result,
   ...botManagementResults,
   'bots.answer': botsAnswerResultSchema,
 } as const;
@@ -1265,6 +1272,8 @@ export const remoteErrorMessageSchema = z.strictObject({
 export const remoteControlMessageSchema = z.discriminatedUnion('type', [
   directoryChangedSchema,
   botsChangedSchema,
+  channelsChangedSchema,
+  followedThreadsWireChangedSchema,
   executionChangedSchema,
   helloSchema,
   helloOkSchema,
@@ -1326,6 +1335,8 @@ export const CONTENT_INNER_MESSAGE_TYPES = ['attachment.chunk'] as const;
 export const CONTROL_INNER_MESSAGE_TYPES = [
   'directory.changed',
   'bots.changed',
+  'channels.changed',
+  'threads.followed.changed',
   'execution.changed',
   'hello',
   'hello.ok',
@@ -1409,10 +1420,10 @@ export function negotiateHello(input: HelloNegotiationInput): {
   if (overlapMin > overlapMax) {
     throw new RemoteProtocolError('PROTOCOL_VERSION_UNSUPPORTED', 'minor version ranges do not overlap.');
   }
-  const localCaps = new Set(input.local_capabilities ?? WIRE_FEATURES.filter(id => id !== 'wire.bot_channel_v1'));
+  const localCaps = new Set(input.local_capabilities ?? WIRE_FEATURES.filter(id => id !== 'wire.bot_channel_v1' && id !== CHANNELS_FEATURE));
   const negotiated = WIRE_FEATURES.filter((id) => (
     localCaps.has(id) && input.peer_capabilities.includes(id)
-    && (id !== 'wire.bot_channel_v1' || ['wire.bots_v1', 'wire.session_directory_v1']
+    && ((id !== 'wire.bot_channel_v1' && id !== CHANNELS_FEATURE) || channelReadPrerequisites
       .every(required => localCaps.has(required) && input.peer_capabilities.includes(required)))
   ));
   return {

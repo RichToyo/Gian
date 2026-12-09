@@ -1,0 +1,31 @@
+/* Drag handle on a right pane's left edge (components/pane-resize.tsx). The
+   container is `position: relative`; the handle sits as far from its right
+   edge as the pane is wide, centred on the pane's edge. Nothing moves on
+   hover: only a hairline lights up. */
+.pane-resize {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  z-index: 6;
+  width: 8px;
+  transform: translateX(50%);
+  cursor: col-resize;
+  touch-action: none;
+  outline: none;
+}
+.pane-resize::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 50%;
+  width: 2px;
+  margin-left: -1px;
+  background: transparent;
+  transition: background var(--dur-fast, 120ms) var(--ease-soft, ease);
+}
+.pane-resize:hover::after,
+.pane-resize:focus-visible::after,
+.pane-resize[data-dragging]::after { background: var(--accent); }
+:root[data-pane-resizing],
+:root[data-pane-resizing] * { cursor: col-resize !important; user-select: none !important; }

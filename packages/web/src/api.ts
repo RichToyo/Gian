@@ -2317,8 +2317,22 @@ export function ensurePaBotConversation(botId: string): Promise<{ bot: BotView }
   return paWrite(`${paBotPath(botId)}/conversation`, 'POST', {});
 }
 
-export function sendPaBotMessage(botId: string, text: string, key: string): Promise<{ event: BotEvent }> {
-  return paWrite(`${paBotPath(botId)}/messages`, 'POST', { text, key });
+/** A sent message's picture, by entry (owner entries only; images only:
+ *  uploads, or pictures forwarded by their path). For `<img src>` and the
+ *  lightbox — a plain GET the Host serves read-only, nothing to dispatch. */
+export function paChannelAttachmentUrl(channelId: string, entryId: string, ref: string): string {
+  return `/api/pa/channels/${encodeURIComponent(channelId)}/entries/${encodeURIComponent(entryId)}/attachments/${encodeURIComponent(ref)}`;
+}
+
+export function paBotAttachmentUrl(botId: string, entryId: string, ref: string): string {
+  return `${paBotPath(botId)}/entries/${encodeURIComponent(entryId)}/attachments/${encodeURIComponent(ref)}`;
+}
+
+/** The owner's message to a bot, with the IM composer's chips (`items`,
+ *  `context_items`, `composer_document`) when it has any. */
+export function sendPaBotMessage(botId: string, text: string, key: string,
+  fields: import('./im-composer/model.js').ComposerSendFields = {}): Promise<{ event: BotEvent }> {
+  return paWrite(`${paBotPath(botId)}/messages`, 'POST', { text, key, ...fields });
 }
 
 export type PaBotAskAnswer = string | { optionId: string };
@@ -2361,6 +2375,29 @@ export function markPaBotChannelRead(botId: string, scopeKey: string, body: unkn
 
 export function retryPaBotEntry(botId: string, entryId: string, body: unknown): Promise<unknown> {
   return paWrite(`${paBotPath(botId)}/entries/${encodeURIComponent(entryId)}/retry`, 'POST', body);
+}
+
+// 0.7.4 conversations (@gian/shared conversationRoutes). The channel ID is
+// in the path only; the body is the contract params without it.
+const paChannelPath = (channelId: string) => `/api/pa/channels/${encodeURIComponent(channelId)}`;
+
+/** `POST /api/pa/channels/:channelId/messages` — an owner post or reply. */
+export function sendPaChannelMessage(channelId: string, body: unknown): Promise<unknown> {
+  return paWrite(`${paChannelPath(channelId)}/messages`, 'POST', body);
+}
+
+/** `PUT /api/pa/channels/:channelId/reads` — acknowledge a visible read. */
+export function markPaChannelRead(channelId: string, body: unknown): Promise<unknown> {
+  return paWrite(`${paChannelPath(channelId)}/reads`, 'PUT', body);
+}
+
+/** `PUT /api/pa/followed-threads` — follow / unfollow (`{ idempotency_key, params }`). */
+export function setPaFollowedThread(envelope: unknown): Promise<unknown> {
+  return paWrite('/api/pa/followed-threads', 'PUT', envelope);
+}
+/** Answers a decision card by its occurrence (`conversationRoutes.answerDecision`). */
+export function answerPaDecision(occurrenceId: string, envelope: unknown): Promise<unknown> {
+  return paWrite(`/api/pa/decisions/${encodeURIComponent(occurrenceId)}/answer`, 'POST', envelope);
 }
 
 export function createPaBotConnector(botId: string, name: string, wake: boolean): Promise<{ binding: BotConnector; token: string }> {

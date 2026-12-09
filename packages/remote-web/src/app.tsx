@@ -22,6 +22,9 @@ import { SettingsMainPanel, SettingsPage } from './ui/settings.js';
 import { useViewportMode } from './ui/viewport.js';
 import { BotManagementView, isBotManagementView } from './ui/bot-manage/pages.js';
 import { useBotManagement } from './ui/bot-manage/common.js';
+import { ChannelDirectoryProvider, ChannelView } from './ui/channels.js';
+import { FollowedThreadsProvider } from './ui/followed-threads.js';
+import { ThreadsView } from './ui/threads.js';
 
 function InitialConnectionPanel() {
   const t = useT();
@@ -147,6 +150,10 @@ function DesktopShell() {
     main = <SettingsMainPanel />;
   } else if (management && isBotManagementView(view.kind)) {
     main = <BotManagementView />;
+  } else if (view.kind === 'threads' && state.channels?.supported) {
+    main = <main className="main rw-threads-main"><ThreadsView /></main>;
+  } else if (view.kind === 'channel' && state.channels?.supported) {
+    main = <main className="main rw-threads-main"><ChannelView /></main>;
   } else if (view.kind === 'new-chat') {
     main = <main className="main"><NewChatMain /></main>;
   } else if (session) {
@@ -178,6 +185,12 @@ function NarrowShell() {
 
   if (management && (page === 'bots' || page === 'bot' || page === 'bot-new') && isBotManagementView(state.view.kind)) {
     return <div className="rw-app" data-mode="narrow"><BotManagementView /></div>;
+  }
+  if (page === 'threads' && state.view.kind === 'threads' && state.channels?.supported) {
+    return <div className="rw-app" data-mode="narrow"><main className="main rw-threads-main"><ThreadsView /></main></div>;
+  }
+  if (page === 'channel' && state.view.kind === 'channel' && state.channels?.supported) {
+    return <div className="rw-app" data-mode="narrow"><main className="main rw-threads-main"><ChannelView /></main></div>;
   }
   if (page === 'rail') {
     return <div className="rw-app" data-mode="narrow"><RailPage /></div>;
@@ -261,7 +274,11 @@ function Shell() {
   if (state.auth.kind === 'pairing') {
     return <PairingApp />;
   }
-  return mode === 'narrow' ? <NarrowShell /> : <DesktopShell />;
+  return (
+    <FollowedThreadsProvider>
+      <ChannelDirectoryProvider>{mode === 'narrow' ? <NarrowShell /> : <DesktopShell />}</ChannelDirectoryProvider>
+    </FollowedThreadsProvider>
+  );
 }
 
 export function App() {

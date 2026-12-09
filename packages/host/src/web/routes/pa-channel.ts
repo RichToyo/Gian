@@ -1,4 +1,5 @@
 import type { Context, Hono } from 'hono';
+import { conversationLocalMethods, groupRoutes, groupOperationSchemas, groupOperationResults } from '@gian/shared';
 import { ZodError } from 'zod';
 import {
   entriesQuerySchema,
@@ -12,7 +13,8 @@ import {
 import { ChannelError } from '../../pa/channel-reader.js';
 import { ChannelService, localViewer } from '../../pa/channel-service.js';
 
-export function registerChannelRoutes(app: Hono, service: ChannelService) {
+export type OwnerGroupOperations = Partial<Record<keyof typeof groupRoutes,(body:unknown)=>unknown>>;
+export function registerChannelRoutes(app: Hono, service: ChannelService, ownerGroupOperations?:OwnerGroupOperations) {
   const prefix = '/api/pa/bots/:id';
   const handle = (fn: (c: Context, id: string, epoch: string) => unknown) => async (c: Context) => {
     try {
@@ -26,6 +28,103 @@ export function registerChannelRoutes(app: Hono, service: ChannelService) {
       throw error;
     }
   };
+  const local = (fn: (c: Context) => unknown) => async (c: Context) => {
+    try { return c.json(await fn(c) as object); }
+    catch (error) {
+      if (error instanceof ChannelError) return c.json({ error: error.message }, error.status);
+      if (error instanceof ZodError || error instanceof SyntaxError) return c.json({ error: 'Invalid conversation request' }, 400);
+      if (error instanceof Error && /idempotency key/.test(error.message)) return c.json({ error: error.message }, 409);
+      throw error;
+    }
+  };
+  const query = (c: Context) => ({ ...c.req.query(), ...(c.req.query('limit') ? { limit: Number(c.req.query('limit')) } : {}) });
+  app.post('/api/pa/decisions/:occurrenceId/answer',local(async c => {
+    const body=await c.req.json();
+    const request=conversationLocalMethods.answerDecision.params.parse({...body,params:{...body?.params,occurrenceId:c.req.param('occurrenceId')}});
+    const receipt=await service.decisions.answer(request);
+    service.changed(service.dm(receipt.target.channelId).botId);
+    return receipt;
+  }));
+  app.get('/api/pa/bots/:botId/tasks',local(c => {
+    const p = conversationLocalMethods.tasks.params.parse({...query(c),...c.req.param()});
+    return service.taskProjections(p.botId,p.cursor);
+  }));
+  app.get('/api/pa/bots/:botId/tasks/:taskId/activity',local(c => {
+    const p=conversationLocalMethods.taskActivity.params.parse({...query(c),...c.req.param()});
+    return service.taskActivity.page(p.botId,p.taskId,p.limit,p.cursor);
+  }));
+  app.get('/api/pa/bots/:botId/tasks/:taskId/projection',local(c => {
+    const p = conversationLocalMethods.task.params.parse(c.req.param());
+    return service.taskProjection(p.botId,p.taskId);
+  }));
+  for (const key of Object.keys(ownerGroupOperations ?? {}) as (keyof typeof groupRoutes)[]) {
+    const handler = ownerGroupOperations?.[key];
+    if (!handler) continue;
+    const [verb,path] = groupRoutes[key].split(' ');
+    app.on(verb!,path!,local(async c => {
+      const body = verb==='GET' ? {} : await c.req.json();
+      const input = groupOperationSchemas[key].parse({...body,...c.req.query(),...c.req.param()});
+      return groupOperationResults[key].parse(await handler(input));
+    }));
+  }
+  app.get('/api/pa/followed-threads',local(c => {
+    const p = conversationLocalMethods.followedThreads.params.parse(query(c));
+    return service.followed.page('owner',p.limit ?? 50,p.cursor,service.anyAvailable() ? undefined : new Set());
+  }));
+  app.put('/api/pa/followed-threads',local(async c => {
+    const {params,idempotency_key} = conversationLocalMethods.setFollowing.params.parse(await c.req.json());
+    const bot = service.dm(params.channelId).botId;
+    service.epoch(bot);
+    const receipt = service.followed.set(idempotency_key,params);
+    service.changed(bot);
+    return receipt;
+  }));
+  const channels = '/api/pa/channels';
+  app.get(channels, local(c => {
+    const p = conversationLocalMethods.list.params.parse(query(c));
+    return service.listConversations(p.cursor,p.limit);
+  }));
+  for (const [op, suffix] of [['history','history'],['thread','threads/:rootId']] as const) {
+    app.get(channels + '/:channelId/' + suffix, local(c => {
+      const p = conversationLocalMethods[op].params.parse({ ...query(c), ...c.req.param() });
+      service.epoch(service.dm(p.channelId).botId);
+      return service.conversationPage(p.channelId, c.req.param('rootId') ?? null, p);
+    }));
+  }
+  app.post(channels + '/:channelId/messages', local(async c => {
+    const p = conversationLocalMethods.send.params.parse({ ...await c.req.json(), channelId: c.req.param('channelId') });
+    return service.sendConversation(p);
+  }));
+  const serveAttachment = (scope: (c: Context) => { channelId: string } | { botId: string }) => async (c: Context) => {
+    try {
+      const file = await service.readEntryAttachment(scope(c), c.req.param('entryId')!, c.req.param('ref')!);
+      return c.body(new Uint8Array(file.bytes), 200, {
+        'content-type': file.mime,
+        'cache-control': file.cacheControl,
+        'x-content-type-options': 'nosniff',
+        ...(file.download ? { 'content-disposition': 'attachment' } : {}),
+      });
+    } catch (error) {
+      if (error instanceof ChannelError) return c.json({ error: error.message }, error.status);
+      throw error;
+    }
+  };
+  app.get(
+    channels + '/:channelId/entries/:entryId/attachments/:ref',
+    serveAttachment(c => ({ channelId: c.req.param('channelId')! })),
+  );
+  app.get(
+    prefix + '/entries/:entryId/attachments/:ref',
+    serveAttachment(c => ({ botId: c.req.param('id')! })),
+  );
+  app.put(channels + '/:channelId/reads', local(async c => {
+    const p = conversationLocalMethods.acknowledge.params.parse({ ...await c.req.json(), channelId: c.req.param('channelId') });
+    const bot = service.dm(p.channelId).botId;
+    service.epoch(bot);
+    const receipt = service.acknowledgeConversation(p.channelId,p.epoch,p.rootId,p.visibleFence,p.throughSeq);
+    service.changed(bot);
+    return receipt;
+  }));
   // Before the page routes: a Find match's row in the channel or a thread.
   app.get(
     prefix + '/channel/locate',
@@ -66,9 +165,10 @@ export function registerChannelRoutes(app: Hono, service: ChannelService) {
   );
   app.post(
     prefix + '/threads/:root/replies',
-    handle(async (c, id) =>
-      service.reply(id, c.req.param('root')!, threadReplyRequestSchema.parse(await c.req.json())),
-    ),
+    handle(async (c, id) => {
+      const input = threadReplyRequestSchema.parse(await c.req.json());
+      return service.reply(id, c.req.param('root')!, input);
+    }),
   );
   for (const method of ['put', 'delete'] as const) {
     app[method](

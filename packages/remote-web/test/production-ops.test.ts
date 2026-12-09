@@ -1078,7 +1078,11 @@ describe('production controller operations', () => {
       ...emptyDraft(),
       text: 'hello',
       attachments: [{ id: generateCanonicalId(), name: 'note.txt', mime: 'text/plain', size: 4 }],
-      contextItems: [{ id: generateCanonicalId(), kind: 'pasted_text' as const, label: 'office spec' }],
+      contextItems: [
+        { id: generateCanonicalId(), kind: 'pasted_text' as const, label: 'office spec', text: 'Office spec\nRoom 4, chairs 12' },
+        // No text of its own: nothing to send (never its label).
+        { id: generateCanonicalId(), kind: 'pasted_text' as const, label: 'context' },
+      ],
       document: { id: generateCanonicalId(), label: 'brief' },
     };
     const params = sessionSendParams(generateCanonicalId(), draft);
@@ -1087,7 +1091,7 @@ describe('production controller operations', () => {
       { type: 'attachment', attachment_id: draft.attachments[0]!.id },
     ]));
     expect(params.context_items).toEqual([
-      { type: 'pasted_text', text: 'office spec' },
+      { type: 'pasted_text', text: 'Office spec\nRoom 4, chairs 12' },
     ]);
     expect(params.composer_document?.nodes).toEqual(expect.arrayContaining([
       { type: 'reference', handle_id: draft.document!.id },
@@ -3076,10 +3080,11 @@ describe('Remote Web bots (wire.bots_v1)', () => {
     return { version: 1, bot: bot(), working: false, last_seen_at: null, pending: [], asks: [], tasks: [], workers: [], notes: [], ...partial };
   }
 
-  async function connected(capabilities = ['wire.session_directory_v1', 'wire.bots_v1'], botChannelV1 = false) {
+  async function connected(capabilities = ['wire.session_directory_v1', 'wire.bots_v1'], botChannelV1 = false, channelsV1 = false,
+    extra: { reconnectBaseMs?: number } = {}) {
     const relays: FakeRelay[] = [];
     let hello: unknown;
-    const paired = await pairedController({ botChannelV1, createRelay: (input: DeviceRelayClientOptions) => {
+    const paired = await pairedController({ botChannelV1, channelsV1, ...extra, createRelay: (input: DeviceRelayClientOptions) => {
       hello = (input as { hello?: unknown }).hello;
       const relay = new FakeRelay(input);
       relay.negotiatedCapabilities = capabilities;
@@ -3249,6 +3254,100 @@ describe('Remote Web bots (wire.bots_v1)', () => {
     ]);
     expect(state[1]).toMatchObject({ tag: 'Worker', targetSessionId: botSession });
   });
+
+  describe('channel-keyed reads (wire.channels_v1)', () => {
+    const channelCaps = ['wire.session_directory_v1', 'wire.bots_v1', 'wire.channels_v1'];
+    const channelId = generateCanonicalId();
+    const rootId = generateCanonicalId();
+    const owner = { kind: 'owner' as const, id: generateCanonicalId(), name: 'You' };
+    const followedPage = (revision: number, unread = 1) => ({
+      version: 1, view: 'followed_threads', revision, unread_thread_count: unread, next_cursor: null,
+      items: [{ channel_id: channelId, epoch: generateCanonicalId(), channel_kind: 'group', channel_title: 'Build',
+        root: { id: rootId, author: owner, excerpt: 'Check the build', seq: 1, created_at: 10 },
+        reply_count: 0, unread_reply_count: 0, last_activity_at: 10, latest_reply: null, followed_reason: 'started' }],
+    });
+    const channelLists = (relay: FakeRelay) => relay.sent.filter(message => message.method === 'channels.list');
+
+    it('offers the reads only when opted in and reads nothing unless the Host negotiated them', async () => {
+      for (const [optIn, features] of [[false, channelCaps], [true, channelCaps.slice(0, 2)]] as const) {
+        const { controller, relays, hello } = await connected([...features], false, optIn);
+        try {
+          expect((hello as { channelsV1?: boolean }).channelsV1).toBe(optIn ? true : undefined);
+          await new Promise(resolve => setTimeout(resolve, 20));
+          expect(controller.state.channels).toMatchObject({ hostId, supported: false });
+          await expect(controller.actions.channels!.followedThreads()).rejects.toThrow('Channel reads are unavailable');
+          controller.actions.openThreads!();
+          expect(controller.state.view.kind).not.toBe('threads');
+          expect(channelLists(relays[0]!)).toEqual([]);
+        } finally { controller.close(); }
+      }
+    });
+
+    it('stays off when the Host refuses the probe, keeping the bot channel', async () => {
+      const { controller, relays } = await connected([...channelCaps, 'wire.bot_channel_v1'], true, true);
+      try {
+        await viWait(async () => channelLists(relays[0]!).length === 1);
+        const probe = channelLists(relays[0]!)[0]!;
+        expect(probe.params).toEqual({ view: 'followed_threads', limit: 1 });
+        await relays[0]!.emit({ type: 'command.result', command_id: String(probe.command_id), ok: false,
+          error: { code: 'REMOTE_CAPABILITY_DENIED', message: 'Channel read adapter is unavailable' } });
+        await new Promise(resolve => setTimeout(resolve, 20));
+        expect(controller.state.channels?.supported).toBe(false);
+        expect(controller.state.bots?.channel).toBe(true);
+        await expect(controller.actions.channels!.thread(channelId, rootId)).rejects.toThrow('Channel reads are unavailable');
+        expect(channelLists(relays[0]!)).toHaveLength(1);
+        expect(relays[0]!.sent.some(message => message.method === 'channels.thread')).toBe(false);
+      } finally { controller.close(); }
+    });
+
+    it('turns Threads on after the probe, reads through the relay and follows the change notices', async () => {
+      const { controller, relays } = await connected(channelCaps, false, true);
+      try {
+        const relay = relays[0]!;
+        await answer(relay, 'channels.list', followedPage(4));
+        await viWait(async () => controller.state.channels?.supported === true);
+        expect(controller.state.channels).toMatchObject({ hostId, followedRevision: 4, connection: 1, invalidation: null });
+        controller.actions.openThreads!({ channelId, rootId });
+        expect(controller.state.view).toEqual({ kind: 'threads', open: { channelId, rootId } });
+
+        const read = controller.actions.channels!.followedThreads({ limit: 20 });
+        const request = await answer(relay, 'channels.list', followedPage(4), 1);
+        expect(request.params).toEqual({ view: 'followed_threads', limit: 20 });
+        expect((await read).items[0]!.root.excerpt).toBe('Check the build');
+        // A malformed page is refused.
+        const bad = controller.actions.channels!.followedThreads();
+        await answer(relay, 'channels.list', { ...followedPage(4), unread_thread_count: -1 }, 2);
+        await expect(bad).rejects.toThrow('Unexpected channels.list result');
+
+        await relay.emit({ type: 'threads.followed.changed', version: 1, revision: 6 });
+        expect(controller.state.channels?.followedRevision).toBe(6);
+        await relay.emit({ type: 'threads.followed.changed', version: 1, revision: 5 });
+        expect(controller.state.channels?.followedRevision).toBe(6);
+        const stamp = { channel_id: channelId, epoch: generateCanonicalId(), revision: 3 };
+        await relay.emit({ type: 'channels.changed', ...stamp });
+        expect(controller.state.channels?.invalidation).toEqual(stamp);
+        // Nothing here acknowledges a read.
+        expect(relay.sent.filter(message => String(message.method ?? '').startsWith('channels.')).map(message => message.method))
+          .toEqual(['channels.list', 'channels.list', 'channels.list']);
+      } finally { controller.close(); }
+    });
+
+    it('turns the reads off on a reconnect until the new connection answers the probe again', async () => {
+      const { controller, relays } = await connected(channelCaps, false, true, { reconnectBaseMs: 5 });
+      try {
+        await answer(relays[0]!, 'channels.list', followedPage(4));
+        await viWait(async () => controller.state.channels?.supported === true);
+        relays[0]!.close('socket_closed');
+        await viWait(async () => relays.length === 2 && relays[1]!.isOpen);
+        expect(controller.state.channels?.supported).toBe(false);
+        await expect(controller.actions.channels!.followedThreads()).rejects.toThrow('Channel reads are unavailable');
+        await answer(relays[1]!, 'channels.list', followedPage(7, 0));
+        await viWait(async () => controller.state.channels?.supported === true);
+        // The connection counter moved: every channel read runs again.
+        expect(controller.state.channels).toMatchObject({ connection: 2, followedRevision: 7 });
+      } finally { controller.close(); }
+    });
+  });
 });
 
 function applyTranscriptPageForTest(items: RemoteTranscriptItem[]) {
@@ -3400,6 +3499,7 @@ function remoteSession(id: string) {
 
 async function pairedController(options: {
   botChannelV1?: boolean;
+  channelsV1?: boolean;
   beforeGet?: () => Promise<void>;
   hostSelection?: import('../src/host-selection.js').HostSelectionStore;
   pairingHost?: string;
@@ -3538,6 +3638,7 @@ async function pairedController(options: {
     autoRestore: options.autoRestore ?? false,
     createRelay: options.createRelay,
     botChannelV1: options.botChannelV1,
+    channelsV1: options.channelsV1,
     readStallMs: options.readStallMs,
     readTimeoutMs: options.readTimeoutMs,
     reconnectBaseMs: options.reconnectBaseMs,

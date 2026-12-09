@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
+import { existsSync, watch } from 'node:fs';
 import {
   access,
   chmod,
@@ -14,7 +15,7 @@ import {
   writeFile,
 } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { Hono } from 'hono';
 import {
@@ -46,6 +47,27 @@ async function waitFor(
   while (!await predicate()) {
     if (Date.now() >= deadline) throw new Error('condition timed out');
     await new Promise(resolve => setTimeout(resolve, 10));
+  }
+}
+
+async function waitForFakeGitInit(started: string, request: Promise<Response>): Promise<void> {
+  const watcher = watch(dirname(started));
+  try {
+    const ready = new Promise<void>((resolve, reject) => {
+      const check = () => {
+        if (existsSync(started)) resolve();
+      };
+      watcher.on('error', reject);
+      watcher.on('change', check);
+      check(); // The marker may already exist when the watcher starts.
+    });
+    // The request holds git init at the marker until the test releases it.
+    const response = await Promise.race([ready, request]);
+    if (response) {
+      assert.fail(`Workspace request finished before fake Git init signaled readiness (${response.status}): ${await response.text()}`);
+    }
+  } finally {
+    watcher.close();
   }
 }
 
@@ -841,7 +863,7 @@ poll();
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ name: 'owner' }),
       });
-      await waitFor(() => readFile(started, 'utf8').then(() => true, () => false));
+      await waitForFakeGitInit(started, ownerRequest);
       // Fresh initialization now stays in a sibling staging directory until
       // publication, so canonicalize the existing parent and append the
       // not-yet-published leaf instead of realpath-ing the target itself.
@@ -942,7 +964,7 @@ poll();
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ name: 'claimed' }),
       });
-      await waitFor(() => readFile(started, 'utf8').then(() => true, () => false));
+      await waitForFakeGitInit(started, request);
 
       await mkdir(target);
       const originalInode = (await stat(target)).ino;

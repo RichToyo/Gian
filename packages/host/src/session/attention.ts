@@ -206,8 +206,34 @@ export class AttentionDispatcher {
       broadcaster,
       gate,
       sessionId => db.prepare('SELECT name FROM sessions WHERE id = ?').pluck().get(sessionId),
-      event => turnReachesOwner(db, event.session_id, event.turn),
+      event => {
+        if (event.display?.type === 'state.turn-completed' && db.prepare(`
+          SELECT 1 FROM pa_live_dm_turns x JOIN turns t ON t.id=x.turn_id WHERE t.session_id=? AND t.turn_number=?
+          UNION ALL SELECT 1 FROM pa_background_origins o JOIN turns t ON t.id=o.turn_id WHERE t.session_id=? AND t.turn_number=?
+        `).get(event.session_id,event.turn,event.session_id,event.turn)) return false;
+        return turnReachesOwner(db, event.session_id, event.turn);
+      },
     );
+  }
+
+  publishConversationMessages(db: Db) {
+    const messages = db.transaction(() => {
+      const pending = db.prepare<[],{id:string;turn_id:string;session_id:string;turn:number;provider:string;ts:number;
+        name:string;eligible:number}>(`SELECT n.entry_id id,t.id turn_id,t.session_id,t.turn_number turn,
+        s.executor provider,e.created_at ts,s.name,EXISTS(SELECT 1 FROM pa_dm_attention a WHERE a.id=e.id) eligible
+        FROM pa_dm_notifications n JOIN turns t ON t.id=n.turn_id JOIN sessions s ON s.id=t.session_id
+        JOIN pa_channel_entries e ON e.id=n.entry_id JOIN pa_channel_epochs p ON p.epoch=e.epoch
+        WHERE n.claimed=0 AND p.ready=1 ORDER BY e.seq LIMIT 100`).all();
+      const claim = db.prepare('UPDATE pa_dm_notifications SET claimed=1 WHERE entry_id=?');
+      for (const row of pending) claim.run(row.id);
+      return pending;
+    }).immediate();
+    for (const row of messages) {
+      if (!row.eligible || !isProxyPluginId(row.provider) || (this.gate && !this.gate('turn-completed'))) continue;
+      const notice = attentionMessageForEvent({ session_id:row.session_id,turn:row.turn,call_id:row.id,
+        ts:row.ts,provider:row.provider,event:'message',data:{},display:{type:'state.turn-completed',data:{turnId:row.turn_id}} },row.name);
+      if (notice) this.broadcaster.broadcast(notice);
+    }
   }
 
   claim(event: ChatEvent): AttentionMessage | null {

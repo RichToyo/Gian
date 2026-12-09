@@ -180,7 +180,7 @@ describe('the All list', () => {
     expect(model.chats.flatMap(group => group.entries).some(item => item.key.endsWith('bot-chat'))).toBe(false);
   });
 
-  it("folds a bot's Workers and earlier chats under it, and lists them under their repo too", () => {
+  it("folds a bot's Workers and earlier chats under it, and lists only the owner's own sessions by repo (0.7.4)", () => {
     const model = buildInbox({
       sessions: [
         session('bot-chat', { type: 'subtask', task_id: 'bot-task', updated_at: '2026-11-02T08:00:00.000Z' }),
@@ -204,10 +204,11 @@ describe('the All list', () => {
     if (quiet.kind !== 'bot') throw new Error('expected the bot');
     expect(quiet.workers).toEqual([]);
     expect(quiet.history).toEqual([]);
-    expect(groups(model)).toEqual(['repos: repo:ws-1 repo:ws-2']);
+    // Sessions (SPEC §A): a bot's Workers and earlier chats are not repeated.
+    expect(groups(model)).toEqual(['repos: repo:ws-1']);
     const repo = model.chats[0]!.entries[0]!;
     if (repo.kind !== 'repo') throw new Error('expected a repo');
-    expect(repo.chats.map(chat => chat.id)).toEqual(['worker', 'plain', 'elsewhere', 'spawned']);
+    expect(repo.chats.map(chat => chat.id)).toEqual(['plain']);
     expect(model.botOf.get('old-job')?.id).toBe('bot-1');
     expect(model.botOf.get('worker')?.id).toBe('bot-1');
   });
@@ -257,7 +258,8 @@ describe('the All list', () => {
       workspaces: repos,
     });
     expect(locateInAll(model, 'bot-chat')).toEqual({ group: 'bots', key: 'bot:bot-1', index: 0, unfold: null });
-    expect(locateInAll(model, 'worker')).toEqual({ group: 'repos', key: 'repo:ws-1', index: 0, unfold: 'repo:ws-1' });
+    // A Worker is only under its bot: revealing it unfolds the bot.
+    expect(locateInAll(model, 'worker')).toEqual({ group: 'bots', key: 'bot:bot-1', index: 0, unfold: 'bot:bot-1' });
     expect(locateInAll(model, 'in-task')).toEqual({ group: 'repos', key: 'repo:ws-1', index: 0, unfold: 'repo:ws-1' });
     expect(locateInAll(model, 'old')).toEqual({ group: 'repos', key: 'repo:ws-2', index: 1, unfold: 'repo:ws-2' });
     expect(locateInAll(model, 'loose')).toEqual({ group: 'repos', key: 'chat:loose', index: 2, unfold: null });
@@ -270,7 +272,7 @@ describe('the All list', () => {
     expect(locateInAll(model, 'bot-chat', openBots)).toEqual({ group: 'bots', key: 'bot:bot-1', index: 0, unfold: null });
   });
 
-  it("finds a bot's earlier chat under its unfolded bot, else under its repo", () => {
+  it("finds a bot's earlier chat under its bot, folded or not", () => {
     const model = buildInbox({
       sessions: [
         session('bot-chat', { type: 'subtask', task_id: 'bot-task' }),
@@ -281,7 +283,7 @@ describe('the All list', () => {
       workspaces: repos,
     });
     expect(locateInAll(model, 'old-job', new Set(['bot:bot-1']))).toEqual({ group: 'bots', key: 'bot:bot-1', index: 0, unfold: 'bot:bot-1' });
-    expect(locateInAll(model, 'old-job')).toEqual({ group: 'repos', key: 'repo:ws-2', index: 0, unfold: 'repo:ws-2' });
+    expect(locateInAll(model, 'old-job')).toEqual({ group: 'bots', key: 'bot:bot-1', index: 0, unfold: 'bot:bot-1' });
   });
 
   it("gives a repo its chats' most pressing word, never Idle, and an unread dot", () => {

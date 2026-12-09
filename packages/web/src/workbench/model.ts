@@ -40,7 +40,12 @@ export type TabRef =
   /** A file of a working tree, in the editor; `path` is inside the tree. */
   | { kind: 'file'; workingTreeId: string; path: string }
   /** A Side Chat of a conversation, as its own tab. */
-  | { kind: 'sidechat'; sideChatId: string; parentSessionId: string };
+  | { kind: 'sidechat'; sideChatId: string; parentSessionId: string }
+  /** A channel or DM (0.7.4, only on a Host that serves the channel reads;
+   *  conversations/HostConversations.tsx). Not restored after a restart. */
+  | { kind: 'conversation'; channelId: string }
+  /** The followed Threads (0.7.4, same condition). Not restored. */
+  | { kind: 'threads' };
 
 export interface Tab {
   /** Equal to `tabKey(ref)`. */
@@ -101,6 +106,8 @@ export function tabKey(ref: TabRef): string {
     case 'memory': return `memory:${ref.botId}:${ref.path}`;
     case 'file': return `file:${ref.workingTreeId}:${ref.path}`;
     case 'sidechat': return `sidechat:${ref.sideChatId}`;
+    case 'conversation': return `conversation:${ref.channelId}`;
+    case 'threads': return 'threads';
   }
 }
 
@@ -477,6 +484,8 @@ const PERSISTED_PANEL_KINDS = new Set(['summary', 'activity']);
 /** Tabs that can come back after a restart: their content can be found
  *  again from the ref alone. */
 export function isPersistable(ref: TabRef): boolean {
+  // The Host may not serve them after a restart; the sidebar opens them again.
+  if (ref.kind === 'conversation' || ref.kind === 'threads') return false;
   if (ref.kind === 'panel') return PERSISTED_PANEL_KINDS.has(ref.panel.kind);
   if (ref.kind === 'doc') return typeof ref.path === 'string' && ref.path.length > 0;
   return true;

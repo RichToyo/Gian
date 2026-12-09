@@ -1,0 +1,136 @@
+/**
+ * A thread in the 380px right pane, DMs included. The owner's reply stays
+ * in the thread unless "Also send to channel" (group) / "Also send to DM"
+ * (DM) is checked; the box starts unchecked for every reply. The draft, the
+ * box, an unconfirmed send's client key and the scroll position are kept
+ * per channel and root (scope-memory.ts). Opened at one reply
+ * (`focusEntryId`), the pane scrolls to it and focuses it. Esc closes the
+ * pane.
+ */
+import { useEffect, useLayoutEffect, useMemo, useRef } from 'react';
+import { Bell, BellOff, X } from 'lucide-react';
+import { ImComposer, type ImUploader } from '../im-composer/ImComposer.js';
+import type { ImParts } from '../im-composer/model.js';
+import { useT } from '../i18n/index.js';
+import { RootRow, ThreadRows, type BotLook } from './ConversationMessages.js';
+import { Slot, useGroupSlots } from './group-slots.js';
+import { clearScopeMemory, readScroll, scopeKey, useScopeComposer, writeScroll } from './scope-memory.js';
+import { alsoSendLabelKey, messageTitle, threadItems, type ConversationKind } from './thread-model.js';
+import type { ConversationThread } from './shared-types.js';
+
+/** Forget every kept draft (tests, sign-out). */
+export function clearThreadDrafts(): void {
+  clearScopeMemory();
+}
+
+export interface ThreadSend { text: string; alsoSend: boolean; clientKey: string; parts: ImParts }
+
+/** Follow / Unfollow for this thread (Followed Threads amendment: manual
+ *  follow works on any thread; unfollow persists). */
+export interface FollowControl {
+  following: boolean;
+  /** A change the Host has not confirmed yet. */
+  pending: boolean;
+  /** The last change failed; `toggle` retries it. */
+  failed: boolean;
+  toggle(): void;
+}
+
+export function ConversationThreadPane({ thread, kind, bots, onClose, onSend, mode = 'side', focusEntryId, onEarlier, follow = null, upload = null }: {
+  thread: ConversationThread;
+  kind: ConversationKind;
+  bots: ReadonlyMap<string, BotLook>;
+  onClose: () => void;
+  onSend: (input: ThreadSend) => Promise<unknown>;
+  mode?: 'side' | 'float';
+  /** The reply to show and focus. */
+  focusEntryId?: string;
+  /** Loads earlier replies (shown while the thread has an older page). */
+  onEarlier?: () => void;
+  follow?: FollowControl | null;
+  /** Puts the composer's images and files in the Host store. */
+  upload?: ImUploader | null;
+}) {
+  const t = useT();
+  const slots = useGroupSlots();
+  const scope = scopeKey(thread.channelId, thread.root.id);
+  const composer = useScopeComposer(scope, input => onSend({ text: input.text, alsoSend: input.also, clientKey: input.clientKey, parts: input.parts }));
+  const inputRef = useRef<HTMLTextAreaElement>(null);
+  const bodyRef = useRef<HTMLDivElement>(null);
+  const items = useMemo(() => threadItems(thread), [thread]);
+  const title = messageTitle(thread.root, t('channel.thread.title'));
+
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => { if (event.key === 'Escape') onClose(); };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [onClose]);
+
+  // Where this thread was left, unless it opens at one reply.
+  useLayoutEffect(() => {
+    const body = bodyRef.current;
+    const saved = readScroll(scope);
+    if (body && saved !== null && !focusEntryId) body.scrollTop = saved;
+  }, [scope, focusEntryId]);
+  // Once per requested reply (not again on every reload of the thread).
+  const focused = useRef<{ id: string; row: HTMLElement } | null>(null);
+  useEffect(() => {
+    if (!focusEntryId || focused.current?.id === focusEntryId) return;
+    const row = [...(bodyRef.current?.querySelectorAll<HTMLElement>('[data-entry-id]') ?? [])].find(item => item.dataset.entryId === focusEntryId);
+    if (!row) return;
+    if (focused.current) delete focused.current.row.dataset.focused;
+    focused.current = { id: focusEntryId, row };
+    row.dataset.focused = 'true';
+    row.tabIndex = -1;
+    row.scrollIntoView({ block: 'center' });
+    row.focus({ preventScroll: true });
+  }, [focusEntryId, items]);
+
+
+
+  return (
+    <aside className="cv-pane" data-mode={mode} aria-label={`${t('channel.thread.title')}: ${title}`} data-testid="thread-pane">
+      <header className="cv-pane-hd">
+        <b>{t('channel.thread.title')}</b>
+        <span className="cv-pane-sub">{title}</span>
+        {follow && (
+          <button type="button" className="cv-follow" data-testid="thread-follow" aria-pressed={follow.following}
+                  data-state={follow.failed ? 'failed' : follow.pending ? 'pending' : undefined}
+                  title={t(follow.failed ? 'conversations.threads.updateFailed' : follow.following ? 'conversations.thread.unfollowHint' : 'conversations.thread.followHint')}
+                  onClick={follow.toggle}>
+            {follow.following ? <Bell aria-hidden /> : <BellOff aria-hidden />}
+            {t(follow.failed ? 'conversations.threads.retry' : follow.following ? 'conversations.thread.following' : 'conversations.thread.follow')}
+          </button>
+        )}
+        <button type="button" className="cv-x" aria-label={t('channel.thread.close')} title={t('channel.thread.close')} onClick={onClose}><X aria-hidden /></button>
+      </header>
+      <div className="cv-pane-body" ref={bodyRef} onScroll={event => writeScroll(scope, event.currentTarget.scrollTop)}>
+        <RootRow root={thread.root} bots={bots} channelId={thread.channelId} />
+        <div className="cv-pane-count">
+          {thread.root.summary.replyCount === 0 ? t('channel.thread.none')
+            : (thread.root.summary.replyCount === 1 ? t('channel.replies.one') : t('channel.replies.many').replace('{n}', String(thread.root.summary.replyCount)))}
+        </div>
+        {thread.nextCursor && onEarlier && (
+          <button type="button" className="cv-earlier" data-testid="thread-earlier" onClick={onEarlier}>{t('conversations.history.earlierReplies')}</button>
+        )}
+        <ThreadRows items={items} bots={bots} channelId={thread.channelId} />
+        {/* Group track: the bot-to-bot exchange pause card. Inert otherwise. */}
+        <Slot component={slots.exchangePause} channelId={thread.channelId} rootId={thread.root.id} />
+      </div>
+      <ImComposer composer={composer} upload={upload} placeholder={t('channel.thread.placeholder')} testId="thread-composer" retryTestId="thread-retry"
+                  inputRef={inputRef} rows={2} onSent={() => inputRef.current?.focus()}
+                  failedLabel={t('channel.failed')} sendLabel={t('channel.thread.send')} retryLabel={t('conversations.composer.retry')}
+                  extra={<>
+                    <label className="cv-also">
+                      <input type="checkbox" checked={composer.also} data-testid="also-send"
+                             onChange={event => composer.edit({ also: event.target.checked })} />
+                      {t(alsoSendLabelKey(kind))}
+                    </label>
+                    {kind === 'group' && (
+                      <Slot component={slots.mentionPicker} channelId={thread.channelId} rootId={thread.root.id}
+                            onPick={() => undefined} />
+                    )}
+                  </>} />
+    </aside>
+  );
+}

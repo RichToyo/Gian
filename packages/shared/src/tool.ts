@@ -1,3 +1,6 @@
+import { botEvidencePageSchema, botEvidenceQuerySchema, botMemoryReadParamsSchema, botMemoryReadResultSchema, botMemorySearchResultSchema } from './bot-cost.js';
+import type { z } from 'zod';
+import { stagedBotWrites } from './conversations.js';
 import { reactionEmojiSchema, type ChannelReaction, type ChannelPage, type ThreadPage } from './bot-channel.js';
 import type {
   ApprovalCategory,
@@ -67,7 +70,10 @@ export const GIAN_TOOL_METHODS = [
   'pa.ask',
   'pa.channel.read',
   'pa.channel.react',
+  'pa.channel.reply',
+  'pa.channel.post',
   'pa.search',
+  'pa.memory.read',
   'schedule.preview',
   'schedule.create',
   'schedule.list',
@@ -114,6 +120,8 @@ export const GIAN_TOOL_MUTATION_METHODS = [
   'pa.work',
   'pa.ask',
   'pa.channel.react',
+  'pa.channel.reply',
+  'pa.channel.post',
   'schedule.create',
   'schedule.update',
   'schedule.pause',
@@ -348,7 +356,7 @@ export interface GianToolMethodParams {
     limit?: number;
   };
   'pa.routes': GianPaRouteInput;
-  'pa.status': Record<string,never>;
+  'pa.status': { mode?: 'full' | 'summary' } | z.infer<typeof botEvidenceQuerySchema>;
   /** `job_id`: the bot's work item the Worker belongs to (optional). */
   'pa.delegate': GianPaRouteInput & { title: string; spec: string; reason: string; job_id?: string;
     /** The plan step (0-based index or its title) the Worker works on. */
@@ -367,8 +375,11 @@ export interface GianToolMethodParams {
   'pa.ask': { question: string; options?: string[]; job_id?: string; session_id?: string; interaction_id?: string };
   /** Searches the bot's own history: its conversation, its Workers'
    *  transcripts and its pre-0.7 job chats. */
-  'pa.search': { query: string; limit?: number };
-  'pa.channel.read': { root_id?: string; cursor?: string; around?: string; limit?: number };
+  'pa.memory.read': z.infer<typeof botMemoryReadParamsSchema>;
+  'pa.search': { query: string; limit?: number; scope?: 'memory' };
+  'pa.channel.read': { channel_id?: string; epoch?: string; root_id?: string; cursor?: string; around?: string; limit?: number };
+  'pa.channel.reply': z.input<(typeof stagedBotWrites)['pa.channel.reply']['params']>;
+  'pa.channel.post': z.input<(typeof stagedBotWrites)['pa.channel.post']['params']>;
   'pa.channel.react': { entry_id:string; emoji:ChannelReaction['emoji']; present:boolean };
   'session.get': { session_id: string };
   'session.read': {
@@ -575,13 +586,16 @@ export interface GianToolMethodData {
   'pa.finish': { job_id:string; status:'done' };
   'pa.work': { job_id:string; status:string };
   'pa.ask': { ask_id:string; status:string };
-  'pa.channel.read': ChannelPage | ThreadPage;
+  'pa.channel.read': ChannelPage | ThreadPage | import('./conversations.js').ConversationHistory | import('./conversations.js').ConversationThread;
+  'pa.channel.reply': z.infer<(typeof stagedBotWrites)['pa.channel.reply']['result']>;
+  'pa.channel.post': z.infer<(typeof stagedBotWrites)['pa.channel.post']['result']>;
   'pa.channel.react': {version:1;entryId:string;revision:number;reactions:ChannelReaction[]};
-  'pa.search': { results: Array<{ session_id:string; scope:'bot'|'worker'|'history'; title:string; turn:number|null;
+  'pa.memory.read': z.infer<typeof botMemoryReadResultSchema>;
+  'pa.search': z.infer<typeof botMemorySearchResultSchema> | { scope?: 'history'; results: Array<{ session_id:string; scope:'bot'|'worker'|'history'; title:string; turn:number|null;
     role:string; excerpt:string; at:string }>; complete:boolean };
   /** Bot-level since 0.7: `job_id` is the only open work item, if exactly
    *  one is open, and `status` the bot's activity. */
-  'pa.status': {job_id:string|null; status:string; bot_id?:string;
+  'pa.status': z.infer<typeof botEvidencePageSchema> | import('./bot-cost.js').BotStatusSummary | {mode?:'full'; job_id:string|null; status:string; bot_id?:string;
     work_items?:Array<{job_id:string; title:string; goal:string; status:string}>;
     open_questions?:Array<{ask_id:string; question:string; session_id:string|null; interaction_id:string|null}>;
     follow_ups?:Array<{timer_id:string; due_at:string; note:string; job_id:string|null; assignment_id:string|null; status:string}>;
@@ -863,12 +877,20 @@ export function validateGianToolParams<M extends GianToolMethod>(
       break;
     case 'session.send':
       exact(input, ['session_id', 'text', 'busy', 'items', 'context_items', 'composer_document', 'translation_id'], 'params');
-      requireId(input, 'session_id'); requireId(input, 'text');
+      requireId(input, 'session_id');
+      string(input['text'], 'params.text', false);
       if (input['busy'] !== undefined) enumValue(input['busy'], new Set(['queue', 'fail', 'steer']), 'params.busy');
       inputItems(input['items'], 'params.items');
       contextItems(input['context_items'], 'params.context_items');
       composerDocument(input['composer_document'], 'params.composer_document');
       optionalString(input['translation_id'], 'params.translation_id');
+      if (
+        (input['text'] as string).trim().length === 0
+        && !(Array.isArray(input['items']) && input['items'].length > 0)
+        && !(Array.isArray(input['context_items']) && input['context_items'].length > 0)
+      ) {
+        invalid('params.text must be a non-empty string');
+      }
       break;
     case 'session.cancel_delivery':
       exact(input, ['delivery_id'], 'params'); requireId(input, 'delivery_id');
@@ -902,6 +924,13 @@ export function validateGianToolParams<M extends GianToolMethod>(
       optionalString(input['expected_queue_revision'], 'params.expected_queue_revision');
       break;
     case 'pa.status':
+      if (input.mode === 'detail') {
+        if (!botEvidenceQuerySchema.safeParse(input).success) invalid('Invalid evidence detail request');
+        break;
+      }
+      exact(input, ['mode'], 'params');
+      if (input.mode !== undefined) enumValue(input.mode, new Set(['full', 'summary']), 'params.mode');
+      break;
     case 'browser.tabs':
       exact(input, [], 'params');
       break;
@@ -1052,18 +1081,31 @@ export function validateGianToolParams<M extends GianToolMethod>(
       if (input['goal'] !== undefined && string(input['goal'], 'params.goal').length > 8000) invalid('PA work goal is too long');
       break;
     case 'pa.channel.read':
-      exact(input,['root_id','cursor','around','limit'],'params');
+      exact(input,['channel_id','epoch','root_id','cursor','around','limit'],'params');
+      if (input.channel_id !== undefined || input.epoch !== undefined) {
+        requireId(input, 'channel_id'); requireId(input, 'epoch');
+      }
       for (const k of ['root_id','cursor','around']) optionalString(input[k],'params.'+k);
       if (input.cursor && input.around) invalid('Use one channel page position');
       if (input.limit !== undefined) finiteInteger(input.limit,'params.limit',1,100);
+      break;
+    case 'pa.channel.reply':
+      if (!stagedBotWrites['pa.channel.reply'].params.safeParse(input).success) invalid('Invalid bot channel reply');
+      break;
+    case 'pa.channel.post':
+      if (!stagedBotWrites['pa.channel.post'].params.safeParse(input).success) invalid('Invalid bot channel post');
       break;
     case 'pa.channel.react':
       exact(input,['entry_id','emoji','present'],'params');
       string(input.entry_id,'params.entry_id');
       if (typeof input.present !== 'boolean' || !reactionEmojiSchema.safeParse(input.emoji).success) invalid('Invalid channel reaction');
       break;
+    case 'pa.memory.read':
+      if (!botMemoryReadParamsSchema.safeParse(input).success) invalid('Invalid private memory locator or read budget');
+      break;
     case 'pa.search':
-      exact(input, ['query', 'limit'], 'params');
+      exact(input, ['query', 'limit', 'scope'], 'params');
+      if (input.scope !== undefined && input.scope !== 'memory') invalid('Unsupported search scope');
       if (string(input['query'], 'params.query').trim().length < 2 || (input['query'] as string).length > 200) invalid('params.query must be 2 to 200 characters');
       if (input['limit'] !== undefined) finiteInteger(input['limit'], 'params.limit', 1, 50);
       break;
@@ -1154,10 +1196,11 @@ export function validateGianToolCall(value: unknown): GianToolCall {
   if (isGianToolMutation(method) && typeof input['idempotency_key'] !== 'string') {
     invalid(`call.idempotency_key is required for ${method}`);
   }
+  if (method === 'pa.channel.reply' || method === 'pa.channel.post') string(input.idempotency_key, 'call.idempotency_key');
   return input as unknown as GianToolCall;
 }
 
-export function validateGianToolResult(value: unknown): GianToolResult {
+export function validateGianToolResult(value: unknown, call?: { method: GianToolMethod; params: unknown }): GianToolResult {
   const input = record(value, 'result');
   exact(input, ['ok', 'request_id', 'data', 'error'], 'result');
   if (typeof input['ok'] !== 'boolean') invalid('result.ok must be a boolean');
@@ -1165,6 +1208,25 @@ export function validateGianToolResult(value: unknown): GianToolResult {
   if (input['ok']) {
     if (!Object.hasOwn(input, 'data')) invalid('successful result requires data');
     if (input['error'] !== undefined) invalid('successful result must not contain error');
+    if (call?.method === 'pa.channel.reply' || call?.method === 'pa.channel.post') {
+      if (!stagedBotWrites[call.method].result.safeParse(input.data).success) invalid('Invalid channel write receipt');
+    }
+    if (call?.method === 'pa.status' && record(call.params, 'params').mode === 'detail') {
+      const query = botEvidenceQuerySchema.parse(call.params);
+      const page = botEvidencePageSchema.safeParse(input.data);
+      if (!page.success || page.data.detail_id !== query.detail_id) invalid('Invalid evidence detail page');
+    }
+    if (call?.method === 'pa.memory.read') {
+      const request = botMemoryReadParamsSchema.parse(call.params);
+      const page = botMemoryReadResultSchema.safeParse(input.data);
+      if (!page.success || page.data.path !== request.path || page.data.line !== request.line ||
+          page.data.column !== (request.column ?? 0) || page.data.text.length > (request.max_chars ?? 2048)) {
+        invalid('Memory read result differs from the requested locator or budget');
+      }
+    }
+    if (call?.method === 'pa.search' && record(call.params, 'params').scope === 'memory') {
+      if (!botMemorySearchResultSchema.safeParse(input.data).success) invalid('Invalid memory search result');
+    }
   } else {
     if (input['data'] !== undefined) invalid('failed result must not contain data');
     const error = record(input['error'], 'result.error');

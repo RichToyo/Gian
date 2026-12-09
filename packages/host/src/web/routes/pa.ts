@@ -1,3 +1,4 @@
+import { ChannelError } from '../../pa/channel-reader.js';
 import { threadReplyRequestSchema } from '@gian/shared/bot-channel';
 import { registerChannelRoutes } from './pa-channel.js';
 import type { ChannelService } from '../../pa/channel-service.js';
@@ -38,6 +39,7 @@ export function registerPaRoutes(
   app: Hono,
   deps: {
     channel?: ChannelService;
+    groupOperations?: import('./pa-channel.js').OwnerGroupOperations;
     store: PaStore;
     engine: PaEngine;
     sessions: SessionManager;
@@ -62,7 +64,15 @@ export function registerPaRoutes(
   },
 ): void {
   const { store, engine } = deps;
-  app.use('/api/pa/*', bodyLimit({ maxSize: 128 * 1024 }));
+  const defaultBodyLimit = bodyLimit({ maxSize: 128 * 1024 });
+  const ownerMessageBodyLimit = bodyLimit({ maxSize: 2 * 1024 * 1024 });
+  const ownerMessageRoute = /^\/api\/pa\/(?:channels\/[^/]+\/messages|bots\/[^/]+\/(?:messages|threads\/[^/]+\/replies))$/;
+  app.use('/api/pa/*', (c, next) => {
+    const path = new URL(c.req.url).pathname;
+    return c.req.method === 'POST' && ownerMessageRoute.test(path)
+      ? ownerMessageBodyLimit(c, next)
+      : defaultBodyLimit(c, next);
+  });
   app.use('/api/pa/*', async (c, next) => {
     if (
       c.req.method !== 'GET' &&
@@ -83,7 +93,7 @@ export function registerPaRoutes(
     return c.json({ error: 'Assistants are turned off' }, 409);
   });
 
-  if (deps.channel) registerChannelRoutes(app, deps.channel);
+  if (deps.channel) registerChannelRoutes(app, deps.channel,deps.groupOperations);
 
   const workspace = (body: Record<string, unknown>): string | null => {
     const id = field(body, 'workspaceId', 256, true);
@@ -226,14 +236,14 @@ export function registerPaRoutes(
       const body = await c.req.json<Record<string, unknown>>();
       const jobId = field(body, 'jobId', 256, true) || null;
       const key=field(body,'key',192);
-      let event;
-      if (deps.channel?.available(bot.id)) {
-        const input=threadReplyRequestSchema.parse({clientKey:key,text:body.text ?? '',items:body.items,contextItems:body.contextItems});
-        deps.channel.validateSend(bot.id,input);
-        event=engine.sendUser(bot.id,input.text,key,jobId,{items:input.items,contextItems:input.contextItems});
-      } else event=engine.sendUser(bot.id,field(body,'text',32000),key,jobId);
+      const input = threadReplyRequestSchema.parse({
+        clientKey: key, text: body.text ?? '', items: body.items, contextItems: body.contextItems,
+        context_items: body.context_items, composer_document: body.composer_document,
+      });
+      const event = engine.sendUser(bot.id, input.text, key, jobId, { ...input, localOwner: true });
       return c.json({ event: { ...event, delivery: paDelivery(event) } }, 202);
     } catch (e) {
+      if (e instanceof ChannelError) return c.json({ error: e.message }, e.status);
       return c.json({ error: errorText(e) }, deps.channel?.available(bot.id) && /idempotency key/.test(errorText(e)) ? 409 : 400);
     }
   });

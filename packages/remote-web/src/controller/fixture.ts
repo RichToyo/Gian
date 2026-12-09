@@ -47,8 +47,10 @@ import type {
   RemoteUiController,
   RemoteUiState,
 } from './types.js';
-import { emptyBotsState, emptyDirectoryList, emptyDirectoryState, emptyDraft, emptyTranslationUiState, mutationsEnabled } from './types.js';
-import type { BotsUiState } from './types.js';
+import { emptyBotsState, emptyChannelsState, emptyDirectoryList, emptyDirectoryState, emptyDraft, emptyTranslationUiState, mutationsEnabled } from './types.js';
+import type { BotsUiState, ChannelsUiState } from './types.js';
+import { CHANNEL_READ_FEATURES, createChannelsReader, type ChannelsMethod } from './channels.js';
+import { fixtureChannelsCall } from './channels-fixture.js';
 import { botForSession, botKnowsSession, withPendingMessage } from './bots.js';
 import { createFixtureChannelAdapter, type FixtureChannelScene } from './channel-fixture.js';
 import { runFixtureBotCommand, type FixtureBotCall, type FixtureBotManage } from './fixture-bot-management.js';
@@ -117,6 +119,11 @@ export interface HostData {
     /** Per-bot management data the fixture Host serves. */
     manage?: Record<string, FixtureBotManage>;
   };
+  /** wire.channels_v1 negotiated with ready adapters (the frozen 0.7.4
+   *  conversation scene); undefined = a Host without the channel reads.
+   *  `visibleGroupIds` are the group channels granted to this device
+   *  (default: the scene's Build group). */
+  channels?: { visibleGroupIds?: string[]; pagedHistory?: boolean };
 }
 
 export interface FixtureTestHooks {
@@ -153,6 +160,13 @@ export interface FixtureTestHooks {
   botCommands(): FixtureBotCall[];
   /** Make the next bot management command fail with this Host error. */
   failNextBotCommand(code: string, message?: string): void;
+  /** The current Host's channel reads (calls made, followed revision). */
+  channelReads(): ReturnType<typeof fixtureChannelsCall> | null;
+  /** Host-side: the owner read a followed thread elsewhere
+   *  (`threads.followed.changed` follows). */
+  markFollowedRead(channelId: string, rootId: string): void;
+  /** Host-side: a `channels.changed` invalidation for one channel. */
+  invalidateChannel(stamp: { channel_id: string; epoch: string; revision: number }): void;
 }
 
 export interface FixtureController extends RemoteUiController {
@@ -469,6 +483,25 @@ export function createFixtureController(scenario: FixtureScenario = {}): Fixture
   }
 
   /** The fixture answers bot reads synchronously from HostData. */
+  /** Per Host: the fixture channel reads (kept across Host switches, as a Host would). */
+  const channelReads = new Map<string, ReturnType<typeof fixtureChannelsCall>>();
+  function channelReadsOf(hostId: string | null): ReturnType<typeof fixtureChannelsCall> | null {
+    const data = hostData.get(hostId ?? '');
+    if (!hostId || !data?.channels) return null;
+    let reads = channelReads.get(hostId);
+    if (!reads) {
+      const visible = data.channels.visibleGroupIds;
+      reads = fixtureChannelsCall({ ...(visible ? { visibleGroupIds: new Set(visible) } : {}), ...(data.channels.pagedHistory ? { pagedHistory: true } : {}) });
+      channelReads.set(hostId, reads);
+    }
+    return reads;
+  }
+
+  function channelsOf(data: HostData, hostId: string | null): ChannelsUiState {
+    if (!data.channels) return emptyChannelsState(hostId);
+    return { ...emptyChannelsState(hostId), supported: true, followedRevision: channelReadsOf(hostId)?.followedRevision() ?? 0 };
+  }
+
   function botsOf(data: HostData, hostId: string | null): BotsUiState {
     if (!data.bots) return emptyBotsState(hostId);
     return { ...emptyBotsState(hostId), supported: true, enabled: data.bots.enabled ?? true, status: 'ready',
@@ -513,6 +546,7 @@ export function createFixtureController(scenario: FixtureScenario = {}): Fixture
     settings: scenario.settings ?? { theme: 'light', accent: 'plum' },
     directory: directoryOf(initial, currentHostId),
     bots: botsOf(initial, currentHostId),
+    channels: channelsOf(initial, currentHostId),
     uploads: initial.uploads ?? {},
     thumbnails: {},
   };
@@ -830,6 +864,20 @@ export function createFixtureController(scenario: FixtureScenario = {}): Fixture
       if (!state.bots?.management) return;
       update({ view: { kind: 'bot-new' }, mobilePage: 'bot-new', fileViewer: null });
     },
+    // The current Host's reads; refused when it does not serve them.
+    channels: createChannelsReader((method: ChannelsMethod, params: unknown) => {
+      const reads = state.channels?.supported ? channelReadsOf(state.currentHostId) : null;
+      if (!reads) return Promise.reject(new RemoteProtocolError('REMOTE_CAPABILITY_DENIED', 'Channel read adapter is unavailable'));
+      return reads.call(method, params);
+    }, { capabilities: CHANNEL_READ_FEATURES, ready: true })!,
+    openThreads(open) {
+      if (!state.channels?.supported) return;
+      update({ view: { kind: 'threads', ...(open ? { open } : {}) }, mobilePage: 'threads', fileViewer: null });
+    },
+    openChannel(channelId, rootId) {
+      if (!state.channels?.supported) return;
+      update({ view: { kind: 'channel', channelId, ...(rootId ? { rootId } : {}) }, mobilePage: 'channel', fileViewer: null });
+    },
     botChannel(botId, query) {
       return channelAdapter().channel(botId, query);
     },
@@ -899,6 +947,7 @@ export function createFixtureController(scenario: FixtureScenario = {}): Fixture
         translations: translationsOf(data),
         directory: directoryOf(data, hostId),
         bots: botsOf(data, hostId),
+        channels: channelsOf(data, hostId),
         queueNotice: null,
         fileViewer: null,
         fileDownload: { status: 'idle' },
@@ -1261,7 +1310,7 @@ export function createFixtureController(scenario: FixtureScenario = {}): Fixture
         hosts: [], currentHostId: null, tasks: [], sessions: [], interactions: [], workspaces: [],
         transcripts: {}, drafts: {}, translations: {}, uploads: {}, thumbnails: {},
         view: { kind: 'empty' }, mutations: {}, unknownCommandId: null, fileViewer: null,
-        directory: emptyDirectoryState(),
+        directory: emptyDirectoryState(), channels: emptyChannelsState(),
       });
     },
 
@@ -1366,7 +1415,9 @@ export function createFixtureController(scenario: FixtureScenario = {}): Fixture
         respondOutcome = outcome;
       },
       setConnection(connection) {
-        update({ connection });
+        // Back online: every channel read is redone (a reconnect).
+        const back = connection.kind === 'online' && state.connection.kind !== 'online' && state.channels;
+        update({ connection, ...(back ? { channels: { ...state.channels!, connection: state.channels!.connection + 1 } } : {}) });
       },
       resolveInteractionElsewhere(interactionId) {
         update({
@@ -1405,6 +1456,18 @@ export function createFixtureController(scenario: FixtureScenario = {}): Fixture
       },
       failNextBotCommand(code, message) {
         botFailure = { code, ...(message ? { message } : {}) };
+      },
+      channelReads() {
+        return channelReadsOf(state.currentHostId);
+      },
+      markFollowedRead(channelId, rootId) {
+        const reads = channelReadsOf(state.currentHostId);
+        if (!reads || !state.channels) return;
+        update({ channels: { ...state.channels, followedRevision: reads.markRead(channelId, rootId) } });
+      },
+      invalidateChannel(stamp) {
+        if (!state.channels) return;
+        update({ channels: { ...state.channels, invalidation: stamp } });
       },
     },
     get state() {

@@ -1,0 +1,306 @@
+/**
+ * The IM composer (bot DM, channel, thread): one clean message box, not the
+ * Worker session's AI-chat composer. No model, thinking or approval controls
+ * (those live in Bot Settings), no rich-text toolbar, emoji, clips or
+ * scheduled send. Five inputs:
+ *
+ * 1. Markdown text (Enter sends, Shift+Enter is a new line);
+ * 2. images: the image button, dropped on the box, or pasted;
+ * 3. clipboard screenshots (a pasted image without a name of its own);
+ * 4. a large paste, folded into a compact chip that expands in place;
+ * 5. local files and folders: "+" (a native dialog), dropped, or pasted as
+ *    absolute paths.
+ *
+ * Nothing already on the Host is copied (owner decision): a file or folder
+ * from "+", a drop or the image button is forwarded by its absolute path —
+ * an image as `localImage`, anything else as a `file` / `folder` context
+ * item — exactly as the Host reads a Worker's. A picture that is not on the
+ * Host (a clipboard image or screenshot, or one picked in a plain browser)
+ * can only be uploaded, through `message.uploadAttachment` (`upload`); a
+ * non-image file without a path asks to be added in the app or pasted as a
+ * path. Paths come from the desktop app (`gianDesktop.files`). A large paste
+ * is text: it folds into a chip (`pastedText`) up to the per-item cap.
+ *
+ * The draft lives with the caller (`ScopeComposer`): this box edits it.
+ */
+import { useRef, useState, type ClipboardEvent, type DragEvent, type FormEvent, type ReactNode, type Ref } from 'react';
+import { ImagePlus, Paperclip, SendHorizontal } from 'lucide-react';
+import { MAX_MESSAGE_CONTEXT_ITEMS } from '@gian/shared';
+import { MAX_FILE_BYTES, dedupeAttachmentName, isNativeImageMime } from '../attachments.js';
+import { desktopBridge, type GianDesktopFilesApi } from '../desktop-bridge.js';
+import { useT } from '../i18n/index.js';
+import type { ScopeComposer } from '../conversations/scope-memory.js';
+import { FileChip, ImageTile, PasteChip, pathChipProps } from './ImChips.js';
+import {
+  buildPayload, classifyPaste, contextCount, fitsSendLimit, isScreenshotPaste, mimeForName, ownerSendFields, partId, releasePreviews, screenshotName, uploadFor,
+  type ImParts, type ImUpload, type PathItem,
+} from './model.js';
+import './im-composer.css';
+
+export interface ImUploaded { path: string; name: string; mime: string; size: number }
+/** Puts a clipboard image in the Host attachment store; null where this conversation has nowhere to put one. */
+export type ImUploader = (file: File) => Promise<ImUploaded>;
+
+/** A file or folder on disk, to forward by its absolute path. */
+interface LocalEntry { path: string; name: string; mime: string | null; folder: boolean; size: number; file: File | null }
+
+const baseName = (path: string) => path.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || path;
+
+function pathOf(files: GianDesktopFilesApi | null, file: File): string {
+  if (!files) return '';
+  try { return files.pathForFile(file) || ''; } catch { return ''; }
+}
+
+/** The chips for entries on disk: images as tiles (`localImage` by path),
+ *  files and folders as path cards. Paths already in the draft are skipped. */
+export function localParts(entries: readonly LocalEntry[], parts: ImParts, source: ImUpload['source']): { tiles: ImUpload[]; paths: PathItem[] } {
+  const known = new Set<string>([...parts.paths.map(item => item.path), ...parts.uploads.flatMap(item => (item.path ? [item.path] : []))]);
+  let room = MAX_MESSAGE_CONTEXT_ITEMS - contextCount(parts);
+  const tiles: ImUpload[] = [];
+  const paths: PathItem[] = [];
+  for (const entry of entries) {
+    if (known.has(entry.path)) continue;
+    known.add(entry.path);
+    const mime = entry.mime || mimeForName(entry.name);
+    if (!entry.folder && isNativeImageMime(mime)) {
+      tiles.push({
+        id: partId(), kind: 'image', source, name: entry.name, mime, size: entry.size,
+        previewUrl: entry.file && typeof URL.createObjectURL === 'function' ? URL.createObjectURL(entry.file) : null,
+        state: 'ready', path: entry.path, error: null,
+      });
+    } else if (room > 0) {
+      room -= 1;
+      paths.push({ type: entry.folder ? 'folder' : 'file', id: partId(), path: entry.path, name: entry.name });
+    }
+  }
+  return { tiles, paths };
+}
+
+export interface ImComposerProps {
+  composer: ScopeComposer;
+  upload: ImUploader | null;
+  placeholder: string;
+  /** The form's test ID (`main-composer`, `thread-composer`, …). */
+  testId: string;
+  /** The retry button's test ID. */
+  retryTestId: string;
+  failedLabel: string;
+  sendLabel: string;
+  retryLabel: string;
+  inputRef?: Ref<HTMLTextAreaElement>;
+  rows?: number;
+  /** Shown before Send (the thread's "Also send", a note, a mention picker). */
+  extra?: ReactNode;
+  className?: string;
+  /** After a send the Host took. */
+  onSent?: () => void;
+  disabled?: boolean;
+}
+
+export function ImComposer({
+  composer, upload, placeholder, testId, retryTestId, failedLabel, sendLabel, retryLabel, inputRef, rows = 1, extra, className = '', onSent, disabled = false,
+}: ImComposerProps) {
+  const t = useT();
+  const imageInput = useRef<HTMLInputElement>(null);
+  const fileInput = useRef<HTMLInputElement>(null);
+  const [dragging, setDragging] = useState(false);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [picking, setPicking] = useState(false);
+  const { parts } = composer;
+  const files = desktopBridge()?.files ?? null;
+
+  const addLocal = (entries: readonly LocalEntry[], source: ImUpload['source']) => {
+    if (entries.length === 0) return;
+    // Room and duplicates against the draft as it is now (not as last
+    // rendered): two quick adds never pass the cap or repeat a path.
+    composer.editParts(current => {
+      const local = localParts(entries, current, source);
+      return local.tiles.length + local.paths.length === 0 ? current
+        : { ...current, uploads: [...current.uploads, ...local.tiles], paths: [...current.paths, ...local.paths] };
+    });
+  };
+
+  /** A picture with no place on the Host (clipboard, plain browser): uploaded. */
+  const startUpload = (file: File, source: ImUpload['source'], name = file.name, paste?: ImUpload['paste']) => {
+    if (!upload) { setNotice(t(paste ? 'imComposer.pasteNoStore' : 'imComposer.uploadUnavailable')); return; }
+    if (!paste && file.size > MAX_FILE_BYTES) { setNotice(t('imComposer.tooLarge').replace('{name}', name)); return; }
+    const named = name === file.name ? file : new File([file], name, { type: file.type });
+    const chip = { ...uploadFor(named, source, name), ...(paste ? { paste } : {}) };
+    composer.editParts(current => ({ ...current, uploads: [...current.uploads, chip] }));
+    upload(named).then(
+      done => composer.editParts(current => ({ ...current, uploads: current.uploads.map(item => (item.id === chip.id
+        ? { ...item, state: 'ready', path: done.path, mime: done.mime || item.mime, size: done.size } : item)) }), { sameSend: true }),
+      (error: unknown) => composer.editParts(current => ({ ...current, uploads: current.uploads.map(item => (item.id === chip.id
+        ? { ...item, state: 'failed', error: error instanceof Error ? error.message : String(error) } : item)) }), { sameSend: true }),
+    );
+  };
+
+  /** Files from a drop, the image button or the clipboard: by path when they have one. */
+  const addFiles = (chosen: ReadonlyArray<{ file: File; folder?: boolean }>, source: 'pick' | 'drop' | 'paste') => {
+    setNotice(null);
+    const local: LocalEntry[] = [];
+    const pathless: File[] = [];
+    for (const { file, folder = false } of chosen) {
+      const path = pathOf(files, file);
+      if (path) local.push({ path, name: file.name || baseName(path), mime: folder ? null : file.type || null, folder, size: file.size, file: folder ? null : file });
+      else pathless.push(file);
+    }
+    addLocal(local, source);
+    const taken = new Set(parts.uploads.map(item => item.name));
+    for (const file of pathless) {
+      // A picture not on the Host can only be uploaded; another file needs its path.
+      if (!file.type.startsWith('image/')) { setNotice(t('imComposer.needsPath')); continue; }
+      const screenshot = source === 'paste' && isScreenshotPaste(file);
+      const name = screenshot ? screenshotName(new Date(), taken) : dedupeAttachmentName(file.name || 'image.png', taken);
+      taken.add(name);
+      startUpload(file, screenshot ? 'screenshot' : source, name);
+    }
+  };
+
+  const remove = (id: string) => {
+    composer.editParts(current => {
+      releasePreviews(current.uploads.filter(item => item.id === id));
+      return {
+        uploads: current.uploads.filter(item => item.id !== id),
+        pastes: current.pastes.filter(item => item.id !== id),
+        paths: current.paths.filter(item => item.id !== id),
+      };
+    });
+  };
+
+  const onPaste = (event: ClipboardEvent<HTMLTextAreaElement>) => {
+    const pasted = [...(event.clipboardData?.items ?? [])].filter(item => item.kind === 'file').map(item => item.getAsFile()).filter((file): file is File => file !== null);
+    if (pasted.length > 0) {
+      event.preventDefault();
+      addFiles(pasted.map(file => ({ file })), 'paste');
+      return;
+    }
+    const text = event.clipboardData?.getData('text/plain') ?? '';
+    const action = classifyPaste(text, parts);
+    if (action.kind === 'inline') return;
+    event.preventDefault();
+    setNotice(null);
+    if (action.kind === 'paths') composer.editParts(current => ({ ...current, paths: [...current.paths, ...action.paths] }));
+    else if (action.kind === 'fold') composer.editParts(current => ({ ...current, pastes: [...current.pastes, action.item] }));
+    // Over the per-item cap: stored in the session's attachments (like the Worker composer).
+    else startUpload(action.file, 'paste', action.file.name, action.paste);
+  };
+
+  const onDrop = (event: DragEvent<HTMLFormElement>) => {
+    setDragging(false);
+    const transfer = event.dataTransfer;
+    // Items know a folder from a file; the file list is the fallback.
+    const fromItems = [...(transfer?.items ?? [])].filter(item => item.kind === 'file').flatMap(item => {
+      const file = item.getAsFile();
+      const entry = (item as DataTransferItem & { webkitGetAsEntry?: () => { isDirectory: boolean } | null }).webkitGetAsEntry?.() ?? null;
+      return file ? [{ file, folder: entry?.isDirectory === true }] : [];
+    });
+    const dropped = fromItems.length ? fromItems : [...(transfer?.files ?? [])].map(file => ({ file }));
+    if (dropped.length === 0) return;
+    event.preventDefault();
+    addFiles(dropped, 'drop');
+  };
+
+  /** "+": the desktop's native dialog for files and folders, answered with paths. */
+  const pick = async () => {
+    if (!files?.pick) { fileInput.current?.click(); return; }
+    setPicking(true);
+    setNotice(null);
+    try {
+      const result = await files.pick();
+      if (!result) return;
+      addLocal(result.paths.map(entry => ({ path: entry.path, name: entry.name, mime: entry.mime, folder: entry.kind === 'folder', size: 0, file: null })), 'pick');
+      if (result.rejected.length > 0) setNotice(t('imComposer.pickRejected').replace('{names}', result.rejected.join(', ')));
+    } catch {
+      setNotice(t('imComposer.pickerFailed'));
+    } finally {
+      setPicking(false);
+    }
+  };
+
+  const submit = async (event?: FormEvent) => {
+    event?.preventDefault();
+    if (disabled) return;
+    if (!fitsSendLimit(composer.text, ownerSendFields(buildPayload(composer.text, parts)))) { setNotice(t('imComposer.tooBig')); return; }
+    if (await composer.submit()) onSent?.();
+  };
+
+  const images = parts.uploads.filter(item => item.kind === 'image');
+  const uploadedFiles = parts.uploads.filter(item => item.kind === 'file');
+  const chips = images.length + uploadedFiles.length + parts.pastes.length + parts.paths.length > 0;
+  const uploading = parts.uploads.some(item => item.state === 'uploading');
+
+  return (
+    <form className={`cv-composer im-composer ${className}`} data-testid={testId} data-dragging={dragging ? 'true' : undefined}
+          onSubmit={event => { void submit(event); }}
+          onDragOver={event => { if (event.dataTransfer?.types?.includes('Files')) { event.preventDefault(); setDragging(true); } }}
+          onDragLeave={event => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDragging(false); }}
+          onDrop={onDrop}>
+      {chips && (
+        <div className="imc-chips" data-testid={`${testId}-chips`}>
+          {images.length > 0 && (
+            <div className="imc-tiles">
+              {images.map(item => (
+                <ImageTile key={item.id} name={item.name} src={item.previewUrl} screenshot={item.source === 'screenshot'} state={item.state}
+                           error={item.error} onRemove={() => remove(item.id)} testId={`imc-image-${item.id}`} />
+              ))}
+            </div>
+          )}
+          {parts.pastes.map(item => <PasteChip key={item.id} item={item} onRemove={() => remove(item.id)} testId={`imc-paste-${item.id}`} />)}
+          {uploadedFiles.filter(item => item.paste).map(item => (
+            <PasteChip key={item.id} item={{ type: 'pastedText', id: item.id, ...item.paste! }} state={item.state} error={item.error}
+                       onRemove={() => remove(item.id)} testId={`imc-paste-${item.id}`} />
+          ))}
+          {(uploadedFiles.length > 0 || parts.paths.length > 0) && (
+            <div className="imc-cards">
+              {parts.paths.map(item => <FileChip key={item.id} {...pathChipProps(item)} onRemove={() => remove(item.id)} testId={`imc-path-${item.id}`} />)}
+              {uploadedFiles.filter(item => !item.paste).map(item => (
+                <FileChip key={item.id} name={item.name} size={item.size} state={item.state} error={item.error}
+                          onRemove={() => remove(item.id)} testId={`imc-file-${item.id}`} />
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+      <textarea ref={inputRef} rows={rows} value={composer.text} placeholder={placeholder} aria-label={placeholder} disabled={disabled}
+                onChange={event => composer.edit({ text: event.target.value })}
+                onPaste={onPaste}
+                onKeyDown={event => {
+                  if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); void submit(); }
+                }} />
+      <div className="cv-composer-row imc-row">
+        {/* Pictures and files on the Host go by path (the desktop app knows
+            them); a picture from elsewhere uploads. */}
+        <button type="button" className="imc-tool" data-testid={`${testId}-image`} disabled={disabled || (!files && !upload)}
+                aria-label={t('imComposer.addImage')} title={files || upload ? t('imComposer.addImage') : t('imComposer.uploadUnavailable')}
+                onClick={() => imageInput.current?.click()}>
+          <ImagePlus aria-hidden />
+        </button>
+        <button type="button" className="imc-tool" data-testid={`${testId}-attach`} disabled={disabled || picking || (!files && !upload)}
+                aria-label={t('imComposer.attach')} title={files ? t('imComposer.attach') : upload ? t('imComposer.attachBrowser') : t('imComposer.needsPath')}
+                onClick={() => { void pick(); }}>
+          <Paperclip aria-hidden />
+        </button>
+        <input ref={imageInput} type="file" accept="image/*" multiple hidden data-testid={`${testId}-image-input`}
+               onChange={event => { addFiles([...(event.target.files ?? [])].map(file => ({ file })), 'pick'); event.target.value = ''; }} />
+        <input ref={fileInput} type="file" multiple hidden data-testid={`${testId}-file-input`}
+               onChange={event => { addFiles([...(event.target.files ?? [])].map(file => ({ file })), 'pick'); event.target.value = ''; }} />
+        {extra}
+        <span className="imc-fill" />
+        {notice && <span className="imc-notice" role="status">{notice}</span>}
+        <button type="submit" className="cv-send" disabled={disabled || !composer.ready || composer.sending}
+                aria-label={uploading ? t('imComposer.uploading') : sendLabel} title={uploading ? t('imComposer.uploading') : sendLabel}>
+          <SendHorizontal aria-hidden />
+        </button>
+      </div>
+      {dragging && <div className="imc-drop" aria-hidden>{t('imComposer.drop')}</div>}
+      {composer.failed && (
+        <p className="cv-fail" role="alert">
+          {failedLabel}{' '}
+          <button type="button" className="cv-retry" data-testid={retryTestId} disabled={composer.sending}
+                  onClick={() => void submit()}>{retryLabel}</button>
+        </p>
+      )}
+    </form>
+  );
+}

@@ -330,8 +330,8 @@ export class ApprovalManager {
           status: 'declined',
           resolved_by: 'auto',
           resolved_at: new Date(now).toISOString(),
+          ...(record.turnNumber !== undefined ? { turn_number: record.turnNumber } : {}),
           ...(record.payload?.['localOnly'] === true ? {
-            ...(record.turnNumber !== undefined ? { turn_number: record.turnNumber } : {}),
             decision: 'decline' as const,
           } : {}),
         },
@@ -384,8 +384,8 @@ export class ApprovalManager {
         id: record.id,
         session_id: record.sessionId,
         status,
+        ...(record.turnNumber !== undefined ? { turn_number: record.turnNumber } : {}),
         ...(record.payload?.['localOnly'] === true ? {
-          ...(record.turnNumber !== undefined ? { turn_number: record.turnNumber } : {}),
           decision,
         } : {}),
         resolved_by: by,
@@ -541,8 +541,8 @@ export class ApprovalManager {
           status: 'declined',
           resolved_by: 'auto',
           resolved_at: new Date(now).toISOString(),
+          ...(record.turnNumber !== undefined ? { turn_number: record.turnNumber } : {}),
           ...(record.payload?.['localOnly'] === true ? {
-            ...(record.turnNumber !== undefined ? { turn_number: record.turnNumber } : {}),
             decision: 'decline' as const,
           } : {}),
         },

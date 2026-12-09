@@ -212,6 +212,7 @@ export function catalogChoiceDowngradeWarning(
 }
 
 export class ProxySessionCoordinator {
+  captureNativeTransition?: (sessionId: string, nativeId: string) => void;
   private sessionIds = new Map<string, string>();
   private bringUps = new Map<string, Promise<string>>();
   /** Sessions whose next attach starts a fresh native session instead of
@@ -438,10 +439,13 @@ export class ProxySessionCoordinator {
       const previous = session.native_session_id;
       if (result.nativeSessionId && result.nativeSessionId !== previous) {
         // A fresh native session starts with a fresh context.
-        this.db.prepare(
-          `UPDATE sessions SET native_session_id = ?, context_tokens_used = NULL, context_window_tokens = NULL,
-             context_usage_updated_at = NULL, updated_at = ? WHERE id = ?`,
-        ).run(result.nativeSessionId, now, session.id);
+        this.db.transaction(() => {
+          this.captureNativeTransition?.(session.id, result.nativeSessionId);
+          this.db.prepare(
+            `UPDATE sessions SET native_session_id = ?, context_tokens_used = NULL, context_window_tokens = NULL,
+               context_usage_updated_at = NULL, updated_at = ? WHERE id = ?`,
+          ).run(result.nativeSessionId, now, session.id);
+        })();
         this.callbacks.onSessionUpdated(session.id, {
           native_session_id: result.nativeSessionId,
           context_tokens_used: null,
@@ -721,8 +725,12 @@ export class ProxySessionCoordinator {
         ...(hostServices ? { hostServices } : {}),
       });
       const now = new Date().toISOString();
-      this.db.prepare('UPDATE sessions SET native_session_id = ?, updated_at = ? WHERE id = ?')
-        .run(created.nativeSessionId, now, args.sessionId);
+      const nativeId = created.nativeSessionId;
+      this.db.transaction(() => {
+        if (nativeId) this.captureNativeTransition?.(args.sessionId, nativeId);
+        this.db.prepare('UPDATE sessions SET native_session_id = ?, updated_at = ? WHERE id = ?')
+          .run(nativeId, now, args.sessionId);
+      })();
       this.callbacks.onSessionUpdated(args.sessionId, {
         native_session_id: created.nativeSessionId,
         updated_at: now,

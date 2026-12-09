@@ -1,0 +1,21 @@
+import { StrictMode } from 'react';
+import { createRoot } from 'react-dom/client';
+import { GianIconProvider } from '@gian/chat-ui';
+import { LocaleProvider } from '../src/i18n/index.js';
+import { ConversationsHarness } from '../src/conversations/harness/ConversationsHarness.js';
+import '../src/styles/index.css';
+
+const params = new URLSearchParams(window.location.search);
+document.body.dataset.theme = params.get('theme') ?? 'warm';
+// Chat text size as the app sets it (App.tsx): px / 14, default 17.5px.
+document.body.style.setProperty('--chat-zone-scale', String(Number(params.get('chatPx') ?? 17.5) / 14));
+
+createRoot(document.getElementById('root')!).render(
+  <StrictMode>
+    <GianIconProvider>
+      <LocaleProvider>
+        <ConversationsHarness />
+      </LocaleProvider>
+    </GianIconProvider>
+  </StrictMode>,
+);

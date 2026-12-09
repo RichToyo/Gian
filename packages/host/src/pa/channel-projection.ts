@@ -1,6 +1,7 @@
 import { askQuestionResponse, type QuestionResponse } from '@gian/shared/bot-channel';
 import { isProxyPluginId, type PaTaskPlan } from '@gian/shared';
 import { basename } from 'node:path';
+import { ownerPathItemRef } from './composer.js';
 import { resolveAttachmentPath } from '../storage/attachments.js';
 import { randomUUID } from 'node:crypto';
 import { redactRemoteText } from '@gian/remote-protocol';
@@ -262,8 +263,20 @@ export class ChannelProjection {
     rootId: string | null,
     prompt: { text: string; response: QuestionResponse; freeText: boolean } | null,
     resolution: string | null,
+    workerTurnId?: string,
+    workerName?: string,
   ) {
-    const key = 'approval:' + sessionId + ':' + interactionId;
+    if (prompt && workerTurnId) {
+      const older=this.db.prepare<[string,string,string,string],{source_key:string;created_at:number;body:string}>(`
+        SELECT source_key,created_at,body FROM pa_channel_entries WHERE epoch=? AND kind='question'
+        AND json_extract(body,'$.target.sessionId')=? AND json_extract(body,'$.target.interactionId')=?
+        AND json_extract(body,'$.workerTurnId') IS NOT ? AND json_extract(body,'$.resolution') IS NULL`)
+        .all(epoch,sessionId,interactionId,workerTurnId);
+      for (const row of older) this.write(epoch,row.source_key,row.created_at,{
+        ...JSON.parse(row.body),resolution:'Superseded',resolvedAt:at,attention:'none',
+      });
+    }
+    const key = 'approval:' + sessionId + ':' + interactionId + (workerTurnId ? ':' + workerTurnId : '');
     const prior = this.row(epoch, key);
     if (!prior && !prompt) return;
     const old = prior ? JSON.parse(prior.body) : null;
@@ -277,6 +290,7 @@ export class ChannelProjection {
     const fields = {
       kind: 'question' as const,
       text: prompt?.text ?? old.text,
+      ...(workerTurnId ? {workerTurnId,workerName: workerName ?? old?.workerName} : {}),
       options: prompt ? prompt.response.choices.map(choice => choice.label) : old.options,
       response: prompt?.response ?? old?.response ?? { choices: [], inputs: [] },
       target: { type: 'approval' as const, sessionId, interactionId },
@@ -379,25 +393,27 @@ export class ChannelProjection {
     );
   }
 
-  owner(event: PaEvent, route: PaChannelRoute, mirror: boolean): void {
+  owner(event: PaEvent, route: PaChannelRoute, mirror: boolean): string {
     if (route.scope === 'background') throw new Error('Invalid owner destination');
     const { epoch } = route;
     const botId = event.botId;
     const attachments: Array<{ ref: string; name: string; kind: 'image' | 'file' }> = [];
-    if (Array.isArray(event.payload.items)) {
+    const files = Array.isArray(event.payload.items) ? event.payload.items : [];
+    if (files.length) {
       const session = this.db
         .prepare<[string], string>('SELECT session_id FROM pa_channel_epochs WHERE epoch=?')
         .pluck()
         .get(epoch)!;
-      for (const item of event.payload.items) {
+      for (const [index, item] of files.entries()) {
         if (!item || !['localFile', 'localImage'].includes(item.type) || typeof item.path !== 'string') continue;
-        const ref = basename(item.path);
-        if (ref.length <= 128 && resolveAttachmentPath(session, ref) === item.path)
-          attachments.push({
-            ref,
-            name: String(item.name || ref).slice(0, 512),
-            kind: item.type === 'localImage' ? 'image' : 'file',
-          });
+        const base = basename(item.path);
+        const inStore = base.length <= 128 && resolveAttachmentPath(session, base) === item.path;
+        const ref = inStore ? base : ownerPathItemRef(index, item.path);
+        attachments.push({
+          ref,
+          name: String(item.name || base || ref).slice(0, 512),
+          kind: item.type === 'localImage' ? 'image' : 'file',
+        });
       }
     }
     const key = 'owner:' + event.id;
@@ -405,6 +421,8 @@ export class ChannelProjection {
     const old = previous ? JSON.parse(previous.body) : null;
     const body = {
       text: String(event.payload.text ?? '').slice(0, 262144),
+      ...(event.payload.contextItems ? { context_items: event.payload.contextItems as ThreadReply['context_items'] } : {}),
+      ...(event.payload.composer_document ? { composer_document: event.payload.composer_document as ThreadReply['composer_document'] } : {}),
       author: 'owner' as const,
       receipt:
         event.state === 'failed'
@@ -420,13 +438,12 @@ export class ChannelProjection {
       attachments,
     };
     if (route.scope === 'channel') {
-      this.write(epoch, key, event.createdAt, {
+      return this.write(epoch, key, event.createdAt, {
         ...body,
         kind: 'message',
         destination: { scope: 'channel', botId },
         summary: old?.summary ?? emptySummary(),
       });
-      return;
     }
     const rootId = route.rootId;
     const originEntryId = this.write(epoch, key, event.createdAt, {
@@ -453,6 +470,7 @@ export class ChannelProjection {
         originRootId: rootId,
       });
     }
+    return originEntryId;
   }
 
   job(epoch: string, job: PaJob, acceptedSummary?: string): void {

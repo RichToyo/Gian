@@ -1,3 +1,11 @@
+import { canReadDm, dmTurnOrigin, ensureBackgroundPost, publishDmMessage } from './dm-dispatch.js';
+import { validateInteractionAnswers } from '../tool/service.js';
+import { normalizeLocalOwnerInputs, validateBotComposer, type BotComposerInput } from './composer.js';
+import { ChannelError } from './channel-reader.js';
+import { createBotCostDelegates } from './cost/index.js';
+import { contextOccupancy } from './cost/continuation.js';
+import { readMemoryPage, searchMemory } from './cost/memory.js';
+import { BotNativeContext } from './native-context.js';
 import { approvalResponse } from './channel-question.js';
 import { askQuestionResponse, channelPageSchema, threadPageSchema } from '@gian/shared/bot-channel';
 import type { ChannelService } from './channel-service.js';
@@ -36,6 +44,7 @@ import { closedJob, type PaChannelRoute, type PaAssignment, type PaBot, type PaE
 
 type Schedules = Pick<ScheduleService, 'createSchedule' | 'archiveSchedule' | 'scheduleRow' | 'listRuns' | 'listSchedules'>;
 interface Dependencies {
+  cost?: import('@gian/shared').BotCostDelegates;
   /** Assistants preview switch; while it reads false the engine stays idle. */
   enabled?: () => boolean;
   db: Db;
@@ -74,6 +83,9 @@ type PaMethod =
   | 'pa.ask'
   | 'pa.channel.read'
   | 'pa.channel.react'
+  | 'pa.channel.post'
+  | 'pa.channel.reply'
+  | 'pa.memory.read'
   | 'pa.search';
 type PaData = GianToolMethodData[PaMethod];
 const errorText = (e: unknown) => (e instanceof Error ? e.message : String(e));
@@ -170,6 +182,10 @@ function followupScheduleId(botId: string, key: string, kind = 'pa-followup'): s
   return `${h.slice(0, 8)}-${h.slice(8, 12)}-4${h.slice(13, 16)}-a${h.slice(17, 20)}-${h.slice(20, 32)}`;
 }
 
+function hasComposerInput(event: PaEvent) {
+  return event.source === 'user' && Boolean(event.payload.items || event.payload.contextItems || event.payload.composer_document);
+}
+
 /**
  * SQLite owns each bot's inbox; this process merely advances it. A pulse
  * inspects local receipts and starts a Provider turn only when an event needs
@@ -179,6 +195,8 @@ function followupScheduleId(botId: string, key: string, kind = 'pa-followup'): s
  * Agent supports that, and everything else right after the turn, batched.
  */
 export class PaEngine {
+  private readonly nativeContext: BotNativeContext;
+  private readonly cost?: import('@gian/shared').BotCostDelegates;
   private running = false;
   private scheduled = false;
   private unsubscribe: Array<() => void> = [];
@@ -198,6 +216,11 @@ export class PaEngine {
   private memorySeen = new Map<string, Map<string, { modifiedAt: number; size: number; content: string | null }>>();
 
   constructor(private readonly deps: Dependencies) {
+    this.nativeContext = new BotNativeContext(deps.db, deps.store);
+    this.cost = process.env.GIAN_BOT_COST_V1 === '0'
+      ? undefined
+      : deps.cost ?? createBotCostDelegates(({ botId, authorizedOrigin }) => this.nativeContext.status(botId, authorizedOrigin));
+    if (this.cost) deps.sessions.setNativeTransitionCapture?.((id, native) => this.nativeContext.capture(id, native));
     deps.tools.setPaEngine(this);
     // A bot's standing context travels ahead of each of its turns, never in
     // its transcript; its memory directory is one of the Agent's roots.
@@ -283,7 +306,7 @@ export class PaEngine {
     const { store } = this.deps;
     for (const id of typeof eventIds === 'string' ? [eventIds] : eventIds) {
       const event = store.getEvent(id);
-      if (!event || store.getBot(event.botId)?.sessionId !== sessionId) return false;
+      if (!event || store.getBot(event.botId)?.sessionId !== sessionId || !store.dispatchAuthorized(id)) return false;
       if (event.state === 'dispatched' && event.deliveryId === deliveryId) continue;
       if (!store.markDispatched(id, deliveryId)) return false;
     }
@@ -324,15 +347,44 @@ export class PaEngine {
       }));
   }
 
-  activity(botId: string): PaBotActivity {
+  ownerDecisionFor(botId:string, sourceKey:string) {
+    return this.channel?.ownerDecisionFor(botId,sourceKey);
+  }
+
+  async submitOwnerApproval(sessionId:string, interactionId:string, turnId:string,
+    decision:import('@gian/shared').ApprovalDecision, answers:Record<string,string|boolean|string[]>,
+    optionId:string|undefined, reserve:()=>string) {
+    const record=this.deps.sessions.listPendingApprovals().find(i=>i.id===interactionId && i.sessionId===sessionId && i.turnId===turnId);
+    if (!record) throw new ChannelError(409,'Approval is no longer pending');
+    try { validateInteractionAnswers(record,answers,optionId); }
+    catch { throw new ChannelError(400,'Invalid approval inputs'); }
+    const responseId=reserve();
+    try {
+      await this.deps.sessions.respondApproval(sessionId,interactionId,decision,answers,optionId,'web',undefined,{turnId,responseId});
+    } catch (error) {
+      if (error instanceof Error && 'code' in error && error.code==='DECISION_CONFLICT') {
+        throw new ChannelError(409,'Decision occurrence already changed');
+      }
+      throw error;
+    }
+  }
+
+  busy(botId: string): boolean {
     const { store, sessions } = this.deps;
+    const bot = store.getBot(botId);
+    if (!bot) return false;
+    const working = (session: string) => Boolean(sessions.getActiveTurn(session)) && !sessions.listPendingApprovals().some(i => i.sessionId === session);
+    return Boolean(bot.sessionId && working(bot.sessionId)) || store.activeAssignments(botId).some(a => working(a.sessionId));
+  }
+
+  activity(botId: string): PaBotActivity {
+    const { store } = this.deps;
     const bot = store.getBot(botId);
     if (!bot) return 'idle';
     if (bot.pausedAt) return 'paused';
     if (store.asks(botId, 'open').length || this.interactions(botId).some((i) => i.handledBy === 'owner'))
       return 'needs_you';
-    if (bot.sessionId && sessions.getActiveTurn(bot.sessionId)) return 'working';
-    if (bot.sessionId && store.pending(botId).length) return 'working';
+    if (this.busy(botId) || (bot.sessionId && store.pending(botId).length)) return 'working';
     return 'idle';
   }
   /** A bot as the UI lists it. */
@@ -402,11 +454,28 @@ export class PaEngine {
   /** Standing context sent ahead of each turn of a bot's conversation. A new
    *  or continued native session also gets the bot's memory, and a continued
    *  one the last few exchanges from Gian's record. */
-  private preface(sessionId: string, native: 'new' | 'continued' | 'current', requestId?: string | null): string | null | undefined {
+  private preface(sessionId: string, native: 'new' | 'continued' | 'current', requestId?: string | null) {
     if (!this.enabledNow()) return undefined;
     const bot = this.deps.store.getBotBySession(sessionId);
     if (!bot) return undefined;
-    const parts = [this.prompt(bot)];
+    const cost = this.cost;
+    const dm = cost && this.channel?.dmStamp(bot.id);
+    const nativeId = dm && this.deps.sessions.getSession(sessionId).native_session_id;
+    let accept: (() => void) | undefined;
+    const parts: string[] = [];
+    if (cost && dm && nativeId) {
+      if (requestId) {
+        const events = this.deps.db.prepare<[string,string],string>(`SELECT e.id FROM tool_deliveries d
+          JOIN pa_events e ON e.delivery_id=d.id WHERE d.request_id=? AND d.session_id=?`).pluck().all(requestId,sessionId);
+        if (events.some(id => !this.deps.store.dispatchAuthorized(id))) throw new Error('Conversation dispatch unavailable');
+      }
+      const seed = this.nativeContext.prepare(bot,sessionId,nativeId,cost,() => this.deps.memory?.primer(bot.id,bot.name) ?? '');
+      if (seed) {
+        parts.push(seed.text);
+        accept = seed.accepted;
+      }
+      parts.push('Bot: ' + bot.name + '\nCharter: ' + trim(bot.instructions,8192));
+    } else parts.push(this.prompt(bot));
     if (requestId) {
       const root = this.deps.db.prepare<[string,string],{epoch:string;rootId:string;label:string}>(`SELECT r.epoch,r.root_id rootId,
         coalesce(json_extract(c.body,'$.title'),json_extract(c.body,'$.text')) label
@@ -422,8 +491,8 @@ export class PaEngine {
         parts.push('Thread context (prior messages): ' + trim(root.label,1000) + '\n' + recent.reverse().map(t=>trim(t || '',800)).join('\n'));
       }
     }
-    if (native !== 'current' && this.deps.memory) parts.push(this.deps.memory.primer(bot.id, bot.name));
-    if (native === 'continued') {
+    if (!nativeId && native !== 'current' && this.deps.memory) parts.push(this.deps.memory.primer(bot.id, bot.name));
+    if (!nativeId && native === 'continued') {
       const recent = this.deps.sessions.recentExchanges(sessionId, 6);
       if (recent.length)
         parts.push(
@@ -431,7 +500,8 @@ export class PaEngine {
             recent.map((m) => (m.role === 'user' ? 'Owner/Gian' : 'You') + ':\n' + trim(m.text, 4000)).join('\n\n'),
         );
     }
-    return '<gian-bot>\n' + parts.join('\n\n') + '\n</gian-bot>';
+    const text = '<gian-bot>\n' + parts.join('\n\n') + '\n</gian-bot>';
+    return accept ? {text,accepted:accept} : text;
   }
   private extraRoots(sessionId: string): string[] {
     const bot = this.deps.store.getBotByConversation(sessionId);
@@ -702,15 +772,21 @@ export class PaEngine {
    */
   routeOwnerSend(
     sessionId: string,
-    input: { text: string; items?: readonly unknown[]; contextItems?: readonly unknown[] },
+    input: BotComposerInput & { text: string },
   ): PaEvent | null {
     if (this.deps.enabled && !this.deps.enabled()) return null;
     const bot = this.deps.store.getBotBySession(sessionId);
     if (!bot) return null;
-    return this.sendUser(bot.id, input.text, 'conversation:' + randomUUID(), null, {
-      ...(input.items?.length ? { items: input.items } : {}),
-      ...(input.contextItems?.length ? { contextItems: input.contextItems } : {}),
-    });
+    return this.sendUser(bot.id, input.text, 'conversation:' + randomUUID(), null, input);
+  }
+
+  routeLocalOwnerSend(session: string, input: BotComposerInput & { text: string }): boolean {
+    if (this.deps.enabled && !this.deps.enabled()) return false;
+    const bot = this.deps.store.getBotBySession(session);
+    if (!bot) return false;
+    const key = 'conversation:' + randomUUID();
+    this.sendUser(bot.id, input.text, key, null, { ...input, localOwner: true });
+    return true;
   }
 
   /** The owner's message is accepted at once, whatever the bot is doing.
@@ -720,12 +796,28 @@ export class PaEngine {
     text: string,
     clientKey: string,
     jobId?: string | null,
-    extra: { items?: readonly unknown[]; contextItems?: readonly unknown[]; route?: PaChannelRoute; alsoSendToChannel?: boolean } = {},
+    extra: BotComposerInput & { route?: PaChannelRoute; alsoSendToChannel?: boolean; localOwner?: boolean } = {},
   ): PaEvent {
     const { store } = this.deps;
     const bot = store.getBot(botId);
     if (!bot) throw new Error('Unknown bot');
-    const attached = !!(extra.items?.length || extra.contextItems?.length);
+    if (extra.contextItems && extra.context_items) throw new ChannelError(400, 'Provide context_items only once');
+    const localOwner = extra.localOwner === true;
+    const prepared = localOwner
+      ? normalizeLocalOwnerInputs(extra)
+      : { items: extra.items, contexts: extra.context_items ?? extra.contextItems };
+    const { items, contexts } = prepared;
+    const attached = !!(items?.length || contexts?.length);
+    if ((attached || extra.composer_document) && !store.findEvent(botId, 'user', clientKey)) {
+      if (!bot.sessionId) throw new ChannelError(400, 'Bot attachments require an active conversation');
+      validateBotComposer(
+        bot.sessionId,
+        { ...extra, items },
+        contexts,
+        () => this.deps.sessions.cwdForSession(this.deps.sessions.getSession(bot.sessionId!)),
+        localOwner,
+      );
+    }
     if ((!text.trim() && !attached) || text.length > 100_000 || !clientKey.trim() || clientKey.length > 256)
       throw new Error('Invalid PA message or client key');
     const job = jobId ? store.getJob(jobId) : null;
@@ -740,8 +832,9 @@ export class PaEngine {
       key: clientKey,
       payload: {
         text,
-        ...(extra.items?.length ? { items: extra.items } : {}),
-        ...(extra.contextItems?.length ? { contextItems: extra.contextItems } : {}),
+        ...(items?.length ? { items } : {}),
+        ...(contexts?.length ? { contextItems: contexts } : {}),
+        ...(extra.composer_document ? { composer_document: extra.composer_document } : {}),
       },
       wake: true,
     });
@@ -797,11 +890,19 @@ export class PaEngine {
       effort: string | null;
       jobId?: string | null;
       stepIndex?: number | null;
+      initiatingTurnId?: string | null;
     },
     baselineJson: string | null = null,
+    dispatchText?:string,
   ): void {
     const { store } = this.deps;
     const bot = this.activeBot(mainSessionId);
+    const epoch = store.readyEpoch(bot.id);
+    const activeTurn = epoch ? this.deps.sessions.getActiveTurn(mainSessionId)?.id ?? null : null;
+    if (meta && 'initiatingTurnId' in meta && meta.initiatingTurnId !== activeTurn)
+      return fail('PERMISSION_DENIED', 'The initiating bot turn has changed');
+    if (epoch && !canReadDm(this.deps.db, bot.id, mainSessionId, activeTurn))
+      return fail('PERMISSION_DENIED', 'Conversation dispatch unavailable');
     const direct =
       target.created_by_actor_kind === 'internal_session' && target.created_by_actor_id === mainSessionId;
     const previous = store
@@ -826,6 +927,11 @@ export class PaEngine {
       effort: meta?.effort ?? previous?.effort ?? target.thinking_effort,
       reason: meta?.reason ?? 'Follow-up to the existing Worker',
     });
+    if (dispatchText?.trim()) this.deps.db.prepare(
+      "UPDATE pa_task_activity SET text=? WHERE id=? AND speaker='bot'").run(dispatchText.slice(0,8192),'dispatch:'+assignment.id);
+    const origin = activeTurn && ensureBackgroundPost(this.deps.db, bot.id, mainSessionId, activeTurn);
+    if (origin) this.deps.db.prepare('INSERT OR IGNORE INTO pa_assignment_origins(assignment_id,origin) VALUES(?,?)')
+      .run(assignment.id, JSON.stringify(origin));
     const stepIndex = meta ? (meta.stepIndex ?? null) : (previous?.stepIndex ?? null);
     if (stepIndex !== null || baselineJson) store.setAssignmentPlacement(assignment.id, stepIndex, baselineJson);
     // Journal once the delivery is committed (this runs inside it).
@@ -860,10 +966,13 @@ export class PaEngine {
     const label = option ? `${option.kind} ${option.optionId} ${option.label}` : String(params.decision ?? '');
     const denied = /reject|deny|decline|cancel|abort/i.test(label);
     const kind = denied ? 'approval.denied' : record.category === 'question' ? 'question.answered' : 'approval.granted';
-    const assignment = store
-      .assignmentsForSession(record.sessionId)
-      .filter((a) => a.botId === bot.id)
-      .at(-1);
+    const candidates=store.assignmentsForSession(record.sessionId).filter(a=>a.botId===bot.id);
+    const delivery=this.deps.db.prepare<[string,string,string],string>(`SELECT a.id FROM pa_assignments a
+      JOIN tool_deliveries d ON d.id=a.delivery_id AND d.session_id=a.session_id JOIN turns t ON t.session_id=a.session_id
+      AND (t.id=d.turn_id OR t.tool_request_id=d.request_id)
+      WHERE a.bot_id=? AND a.session_id=? AND t.id=? ORDER BY a.created_at DESC,a.rowid DESC LIMIT 1`)
+      .pluck().get(bot.id,record.sessionId,record.turnId);
+    const assignment=delivery ? store.getAssignment(delivery) : candidates.length===1 ? candidates[0] : null;
     const job = assignment?.jobId ? store.getJob(assignment.jobId) : null;
     store.enqueue({
       botId: bot.id,
@@ -1052,14 +1161,39 @@ export class PaEngine {
     }
     const bot = this.activeBot(actor.sessionId);
     const invalid = (error: unknown): never => fail('INVALID_ARGUMENT', errorText(error));
+    if (method === 'pa.channel.reply' || method === 'pa.channel.post') {
+      const turn = sessions.getActiveTurn(actor.sessionId);
+      if (!key || !turn || !store.readyEpoch(bot.id)) return fail('PERMISSION_DENIED', 'Conversation dispatch unavailable');
+      const receipt = publishDmMessage(this.deps.db, bot.id, actor.sessionId, turn.id, key,
+        raw as GianToolMethodParams['pa.channel.reply' | 'pa.channel.post']);
+      this.channel?.changed(bot.id);
+      return receipt;
+    }
+    if (method === 'pa.memory.read' || (method === 'pa.search' && 'scope' in raw && raw.scope === 'memory')) {
+      const turn = sessions.getActiveTurn(actor.sessionId);
+      const origin = turn && store.readyEpoch(bot.id) && dmTurnOrigin(this.deps.db, bot.id, actor.sessionId, turn.id);
+      const memory = this.deps.memory;
+      if (!origin || !memory) return fail('PERMISSION_DENIED', 'Private bot memory unavailable');
+      const scope = { kind: 'dm' as const, botId: origin.botId };
+      try {
+        if (method === 'pa.memory.read') return readMemoryPage(memory, scope, bot.id, raw as GianToolMethodParams['pa.memory.read']);
+        const query = raw as GianToolMethodParams['pa.search'];
+        return searchMemory(memory, scope, bot.id, query.query, query.limit ?? 10);
+      } catch (error) { return invalid(error); }
+    }
     if (method === 'pa.channel.read' || method === 'pa.channel.react') {
       const channel = this.channel;
-      if (!channel?.available(bot.id)) fail('PERMISSION_DENIED','Channel unavailable');
+      const turn = sessions.getActiveTurn(actor.sessionId);
+      if (!channel?.available(bot.id) || !canReadDm(this.deps.db, bot.id, actor.sessionId, turn?.id ?? null))
+        fail('PERMISSION_DENIED', 'Channel unavailable');
       if (method === 'pa.channel.react') {
         const p = raw as GianToolMethodParams['pa.channel.react'];
         return channel!.reaction(bot.id,p.entry_id,{actorId:bot.id,emoji:p.emoji},p.present);
       }
-      const {root_id,...q} = raw as GianToolMethodParams['pa.channel.read'];
+      const {root_id,channel_id,epoch,...q} = raw as GianToolMethodParams['pa.channel.read'];
+      if (channel_id && !this.deps.db.prepare(`SELECT 1 FROM pa_dm_lifetimes WHERE channel_id=? AND bot_id=? AND session_id=?`)
+        .get(channel_id, bot.id, actor.sessionId)) return fail('PERMISSION_DENIED', 'Conversation unavailable');
+      if (epoch && epoch !== channel!.epoch(bot.id)) return fail('PERMISSION_DENIED', 'Conversation epoch unavailable');
       const result = channel!.page(channel!.epoch(bot.id),bot.id,root_id?'thread':'channel',root_id ?? null,q,false);
       return root_id ? threadPageSchema.parse(result) : channelPageSchema.parse(result);
     }
@@ -1088,6 +1222,27 @@ export class PaEngine {
       return this.search(bot, p.query, p.limit ?? 10);
     }
     if (method === 'pa.status') {
+      const query = raw as GianToolMethodParams['pa.status'];
+      if (query.mode === 'summary' || query.mode === 'detail') {
+        const active = sessions.getActiveTurn(actor.sessionId);
+        const origin = active && store.readyEpoch(bot.id) && dmTurnOrigin(this.deps.db,bot.id,actor.sessionId,active.id);
+        if (!origin) return fail('PERMISSION_DENIED','Scoped status unavailable');
+        if (query.mode === 'summary') {
+          if (!this.cost) return fail('CAPABILITY_NOT_SUPPORTED','Status summary unavailable');
+          return this.cost.summarizeStatus({botId:bot.id,authorizedOrigin:origin});
+        }
+        if (!('detail_id' in query)) return invalid('Missing evidence id');
+        const event = store.getEvent(query.detail_id);
+        const assignment = event && typeof event.payload.assignmentId === 'string' && store.liveAssignmentOrigin(event.payload.assignmentId);
+        if (!event || event.source !== 'worker' || event.botId !== bot.id || !assignment || assignment.botId !== bot.id || assignment.channelId !== origin.channelId ||
+          assignment.epoch !== origin.epoch || assignment.membershipGeneration !== origin.membershipGeneration)
+          return fail('PERMISSION_DENIED','Evidence unavailable');
+        const at = Number(query.cursor ?? 0);
+        const full = JSON.stringify(event.payload);
+        if (!Number.isSafeInteger(at) || at<0 || at>full.length) return invalid('Invalid evidence position');
+        const text = full.slice(at,at+8192);
+        return {mode:'detail',detail_id:event.id,text,next_cursor:at+text.length < full.length ? String(at+text.length) : null};
+      }
       const history = store.events(bot.id, { limit: 1000 });
       const notes = new Map(
         history.filter((e) => e.kind === 'worker.progress').map((e) => [e.payload.assignmentId, e]),
@@ -1345,6 +1500,7 @@ export class PaEngine {
     const req = routeRequest(raw as GianToolMethodParams['pa.routes']);
     if (method === 'pa.routes') return { candidates: await router.candidates(req) };
     const p = raw as GianToolMethodParams['pa.delegate'];
+    const initiatingTurnId = store.readyEpoch(bot.id) ? sessions.getActiveTurn(actor.sessionId)?.id ?? null : undefined;
     if (!actor.grants.includes('session.create') || !actor.grants.includes('session.send'))
       fail('PERMISSION_DENIED', 'Worker delegation requires create and send grants');
     const job = this.taskFor(
@@ -1400,6 +1556,7 @@ export class PaEngine {
       {
         actor,
         paAssignment: {
+          ...(initiatingTurnId !== undefined ? { initiatingTurnId } : {}),
           title: p.title,
           reason: p.reason + '\n' + route.reasons.join('; '),
           modelId: route.model,
@@ -1609,15 +1766,20 @@ export class PaEngine {
     } catch {
       return;
     }
-    if (bot.rotateReason && session.native_session_id !== bot.rotateFromNative) store.clearRotation(bot.id);
-    if (session.native_session_id !== bot.nativeSessionSeen) store.setNativeSeen(bot.id, session.native_session_id);
+    const managed = Boolean(this.cost && this.channel?.available(bot.id));
+    if (managed && bot.rotateReason && session.native_session_id !== bot.rotateFromNative) return;
+    if (!managed) {
+      if (bot.rotateReason && session.native_session_id !== bot.rotateFromNative) store.clearRotation(bot.id);
+      if (session.native_session_id !== bot.nativeSessionSeen) store.setNativeSeen(bot.id, session.native_session_id);
+    }
     if (sessions.isBusyForScheduledTurn(session.id)) return;
     // Before the next delivery: a fresh native session once the context is
     // large or a new day began, seeded with charter, memory, journal and
     // the last exchanges.
     const fresh = store.requireBot(bot.id);
     if (!fresh.rotateReason && store.pending(bot.id, 'undelivered').length) {
-      const reason = this.rotationDue(fresh, session);
+      const changedScope = managed && session.native_session_id && this.nativeContext.needsRotation(session.id,session.native_session_id);
+      const reason = changedScope ? 'context' : this.rotationDue(fresh, session);
       if (reason) store.requestRotation(bot.id, reason, session.native_session_id);
     }
     const target = store.conversationWorkspace(bot);
@@ -1648,6 +1810,26 @@ export class PaEngine {
     if (!used) return null;
     const tokens = session.context_tokens_used ?? null;
     const window = session.context_window_tokens ?? null;
+    if (this.cost && session.native_session_id) {
+      const volume = this.deps.db.prepare<[string,string],number>(
+        'SELECT coalesce(sum(length(e.data)),0) FROM events e JOIN turns t ON t.id=e.turn_id WHERE t.session_id=? AND t.created_at>=?'
+      ).pluck().get(session.id,since)!;
+      const seedChars = this.deps.db.prepare<[string,string],number>(`SELECT length(continuation)+coalesce(length(pending_prompt),0)
+        FROM pa_native_transitions WHERE session_id=? AND native_id=?`).pluck().get(session.id,session.native_session_id) ?? 0;
+      const observedAt = Date.parse(session.context_usage_updated_at ?? '');
+      const occupancy = contextOccupancy(session.native_session_id, tokens != null && Number.isFinite(observedAt)
+        ? { nativeId:session.native_session_id, observedAt, inputTokensIncludingCachedPrefix:tokens,
+            requestId:session.id, effectiveCacheTtlSeconds:null } : null,
+        started, {seedChars:seedChars+bot.instructions.length, transcriptChars:volume, toolChars:0});
+      const policy = this.cost.rotation({nativeId:session.native_session_id,...occupancy,
+        windowSafetyLimit:window ? Math.floor(window*PA_ROTATE_CONTEXT_RATIO) : null,
+        dispatchActive:Boolean(this.deps.sessions.getActiveTurn(session.id))});
+      if (policy.action === 'rotate_now') {
+        console.info('[pa] rotating bot context', { botId: bot.id, basis: policy.basis, threshold: policy.threshold });
+        return 'context';
+      }
+      return localDate(started)!==localDate(now) ? 'daily' : null;
+    }
     if (tokens && session.context_usage_updated_at && session.context_usage_updated_at > since) {
       if (window ? tokens / window >= PA_ROTATE_CONTEXT_RATIO : tokens >= PA_ROTATE_CONTEXT_TOKENS) return 'context';
     }
@@ -1925,6 +2107,11 @@ export class PaEngine {
 
   private routeInteraction(a: PaAssignment, i: GianToolInteraction): void {
     const question = i.kind === 'question' || i.category === 'question';
+    const origin = this.deps.store.liveAssignmentOrigin(a.id);
+    if (origin) {
+      const live = this.interactions(a.botId).find(item => item.sessionId === a.sessionId && item.turnId === i.turn_id && item.id === i.id);
+      if (live?.response) this.channel?.workerDecision(a, origin, i, live.response);
+    }
     this.deps.store.enqueue({
       botId: a.botId,
       jobId: a.jobId,
@@ -2009,6 +2196,9 @@ export class PaEngine {
     for (const e of candidates) {
       const route = routes.get(e.id);
       if (route?.epoch !== firstRoute?.epoch || route?.scope !== firstRoute?.scope || route?.rootId !== firstRoute?.rootId) break;
+      if (chosen.length && (route?.scope === 'thread' || (route && (e.source === 'connector' || chosen[0]!.source === 'connector')))) break;
+      // A composer document and its reference IDs belong to one owner message.
+      if (chosen.length && (hasComposerInput(e) || hasComposerInput(chosen[0]!))) break;
       const cost = JSON.stringify(e.payload).length;
       if (chosen.length && (size + cost > PA_BATCH_MAX_CHARS)) break;
       chosen.push(e);
@@ -2032,7 +2222,11 @@ export class PaEngine {
     const carried = (key: 'items' | 'contextItems') =>
       events.flatMap((e) => (e.source === 'user' && Array.isArray(e.payload[key]) ? (e.payload[key] as unknown[]) : []));
     const items = carried('items');
+    if (text.trim() && items.length && !items.some(item => (item as {type?: string})?.type === 'text')) {
+      items.unshift({ type: 'text', text });
+    }
     const contextItems = carried('contextItems');
+    const document = events.length === 1 ? events[0]!.payload.composer_document : undefined;
     const result = await tools.call(
       {
         request_id: randomUUID(),
@@ -2045,6 +2239,7 @@ export class PaEngine {
           busy: 'queue',
           ...(items.length ? { items } : {}),
           ...(contextItems.length ? { context_items: contextItems } : {}),
+          ...(document ? { composer_document: document } : {}),
         },
       },
       { paUserMessage: steer, paEvent: true, paEventIds: ids },
@@ -2091,6 +2286,7 @@ export class PaEngine {
       '[Gian bot] You are ' +
         bot.name +
         ', a bot the owner talks to in this one conversation. Keep your own turns short so you stay responsive; answer simple questions yourself.',
+      'You may split a long reply into a few short messages for readability.',
       'Your role is to coordinate, not to be the coding Worker. Investigating a repository, reproducing a CI failure, editing code or running tests is Worker work even if the first command looks quick. Do not open a shell or inspect the checkout yourself to decide whom to dispatch.',
       'For that work, use the Gian MCP tools pa.routes and pa.delegate (or the advertised gian_call dispatcher). Put the target, constraints and required evidence in the Worker spec. If those tools are unavailable, report the blocker rather than improvising a shell-based dispatch. End the turn after dispatch; Worker reports arrive in this conversation.',
       'Group related Workers and follow-ups into work items with pa.work and pass its job_id to pa.delegate and pa.deadline. Close a work item with pa.finish only after evidence meets its goal; a Worker ending is not acceptance.',
@@ -2150,6 +2346,20 @@ export class PaEngine {
 
   private batchText(events: PaEvent[], steered = false): string {
     const parts = events.map((e) => {
+      const assignmentId = e.payload.assignmentId;
+      if (this.cost && e.source === 'worker' && typeof assignmentId === 'string' && this.deps.store.liveAssignmentOrigin(assignmentId)) {
+        const p = e.payload;
+        const facts = p.facts as import('@gian/shared').PaWorkerFacts | undefined;
+        const failed = facts?.checks?.find(check => check.status === 'failed');
+        const blocker = p.description ?? (failed ? 'Failed '+failed.kind+': '+failed.command : undefined)
+          ?? (e.kind === 'worker.failed' ? p.report ?? 'Worker failed' : undefined)
+          ?? (e.kind === 'worker.stalled' ? 'No progress for '+String(p.minutes)+' minutes' : undefined);
+        return this.cost.compactEvent({
+          assignmentId, taskId:e.jobId ?? assignmentId, status:e.kind, blocker:blocker == null ? null : String(blocker),
+          awaitingReply:Boolean(p.awaitingReply), summary:String(p.summary ?? p.report ?? p.note ?? e.kind),
+          nextStep:p.nextStep ? String(p.nextStep) : null, detailId:e.id,
+        });
+      }
       const urgent = steered ? this.compact(e) : null;
       if (urgent) return urgent;
       const work = e.jobId ? ' (work item ' + e.jobId + ')' : '';

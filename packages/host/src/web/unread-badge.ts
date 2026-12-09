@@ -27,6 +27,7 @@ export const BADGE_INPUTS: ReadonlySet<string> = new Set([
 ]);
 
 export interface UnreadBadgeSnapshot {
+  conversationCount?: number;
   sessions: readonly BadgeSession[];
   bots: readonly BadgeBot[];
 }
@@ -59,8 +60,8 @@ export class UnreadBadge {
   /** The count now, read fresh (used on attention auth). */
   count(): number {
     try {
-      const { sessions, bots } = this.deps.read();
-      return messagesBadgeCount(sessions, bots);
+      const { sessions, bots, conversationCount } = this.deps.read();
+      return messagesBadgeCount(sessions, bots) + (conversationCount ?? 0);
     } catch (error) {
       console.error('[badge] failed to read the Messages badge', error);
       return this.current ?? 0;
@@ -99,6 +100,7 @@ export class UnreadBadge {
 }
 
 export interface HostBadgeSources {
+  conversationCounts?: () => ReadonlyMap<string,boolean>;
   sessions: { listSessions(): readonly BadgeSession[] };
   store: {
     listBots(): ReadonlyArray<{ id: string; sessionId: string | null; pausedAt: number | null }>;
@@ -114,14 +116,16 @@ export interface HostBadgeSources {
  * bots are not listed; a paused bot's question does not count (`botAsks`).
  */
 export function hostBadgeReader(sources: HostBadgeSources): () => UnreadBadgeSnapshot {
-  return () => ({
-    sessions: sources.sessions.listSessions(),
-    bots: sources.botsOn()
-      ? sources.store.listBots().map(bot => ({
-        sessionId: bot.sessionId,
-        pausedAt: bot.pausedAt,
-        openAsks: sources.store.asks(bot.id, 'open').length,
-      }))
-      : [],
-  });
+  return () => {
+    const enabled = sources.botsOn();
+    const counts = enabled ? sources.conversationCounts?.() : undefined;
+    const sessions = sources.sessions.listSessions();
+    return {
+      ...(counts ? { conversationCount:sessions.filter(s => !s.archived && counts.get(s.id)).length } : {}),
+      sessions:counts ? sessions.filter(s=>!counts.has(s.id)) : sessions,
+      bots:enabled ? sources.store.listBots().filter(b => !b.sessionId || !counts?.has(b.sessionId)).map(bot => ({
+        sessionId:bot.sessionId,pausedAt:bot.pausedAt,openAsks:sources.store.asks(bot.id,'open').length,
+      })) : [],
+    };
+  };
 }

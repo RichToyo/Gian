@@ -163,6 +163,7 @@ export class RemoteConnector {
       authorize?: () => Promise<void>;
       hostVersion?: string;
       botChannelV1?: () => boolean;
+      channelsV1?: () => boolean;
       attachments?: RemoteAttachmentService;
       fileRefs?: RemoteFileRefService;
       transcriptPage?: (sessionId: string, deviceId: string, options?: { wireFeatures?: readonly string[] }) => {
@@ -333,6 +334,7 @@ export class RemoteConnector {
         try {
           const reply = acceptRemoteHello(message, {
             botChannelV1: this.services?.botChannelV1?.(),
+            channelsV1: this.services?.channelsV1?.(),
             deviceId: this.device.id, connectionId: this.crypto.connectionId,
             hostGeneration: this.crypto.hostGeneration, hostVersion: this.services?.hostVersion ?? 'unknown',
           });

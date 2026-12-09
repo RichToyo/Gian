@@ -1,3 +1,4 @@
+import { conversationSocketSchemas } from '@gian/shared';
 import { subscribeSchema } from '@gian/shared/bot-channel';
 import type { ChannelService } from '../pa/channel-service.js';
 import { randomUUID } from 'node:crypto';
@@ -36,8 +37,8 @@ export interface WsHandlerDeps {
    *  (IM delivery); false when the session is not a bot conversation. */
   routeOwnerSend?: (
     sessionId: string,
-    input: { text: string; items?: readonly unknown[]; contextItems?: readonly unknown[] },
-  ) => boolean;
+    input: { text: string; items?: readonly unknown[]; contextItems?: readonly unknown[]; composer_document?: import('@gian/shared').ComposerDocument },
+  ) => boolean | Promise<boolean>;
   remoteController?: RemoteControllerHub;
   sessions: SessionManager;
   tasks?: TaskManager;
@@ -64,12 +65,15 @@ interface ClientState {
 }
 
 export function makeWsHandlers({ badge, sessions, tasks, broadcaster, approvals, term, db, remoteController, inbox, routeOwnerSend, botChannel }: WsHandlerDeps) {
-  const toBot = (msg: { session_id: string; text: string; items?: readonly unknown[]; context_items?: readonly unknown[] }) =>
-    routeOwnerSend?.(msg.session_id, {
+  const toBot = async (msg: { session_id: string; text: string; items?: readonly unknown[]; context_items?: readonly unknown[]; composer_document?: import('@gian/shared').ComposerDocument }) =>
+    (await routeOwnerSend?.(msg.session_id, {
       text: msg.text,
       ...(msg.items ? { items: msg.items } : {}),
       ...(msg.context_items ? { contextItems: msg.context_items } : {}),
-    }) === true;
+      ...(msg.composer_document ? { composer_document: msg.composer_document } : {}),
+    })) === true;
+  const channelSubscriptions = new WeakMap<WSContext, Map<string, () => void>>();
+  const followedSubscriptions = new WeakMap<WSContext, () => void>();
   const subscriptions = new WeakMap<WSContext, () => void>();
   const states = new WeakMap<WSContext, ClientState>();
 
@@ -119,6 +123,9 @@ export function makeWsHandlers({ badge, sessions, tasks, broadcaster, approvals,
     },
 
     onClose(_evt: WsCloseEvent, ws: WSContext) {
+      for (const stop of channelSubscriptions.get(ws)?.values() ?? []) stop();
+      channelSubscriptions.delete(ws);
+      followedSubscriptions.get(ws)?.();
       subscriptions.get(ws)?.();
       broadcaster.remove(ws);
       states.delete(ws);
@@ -194,6 +201,34 @@ export function makeWsHandlers({ badge, sessions, tasks, broadcaster, approvals,
         }
         ws.close(4003, 'attention_read_only');
         broadcaster.remove(ws);
+        return;
+      }
+
+      if ((parsed as {type:string}).type === 'threads.followed.subscribe') {
+        followedSubscriptions.get(ws)?.();
+        followedSubscriptions.delete(ws);
+        const subscription = conversationSocketSchemas['threads.followed.subscribe'].safeParse(parsed);
+        const service = botChannel?.();
+        if (service && subscription.success) followedSubscriptions.set(ws,service.subscribeFollowed(subscription.data.lastRevision,
+          revision=>broadcaster.sendChannelHint(ws,{type:'threads.followed.changed',version:1,revision})));
+        return;
+      }
+      if ((parsed as {type:string}).type === 'channels.subscribe') {
+        const subscription = conversationSocketSchemas['channels.subscribe'].safeParse(parsed);
+        const service = botChannel?.();
+        if (subscription.success && service) {
+          const { channelId } = subscription.data;
+          const watches = channelSubscriptions.get(ws) ?? new Map<string, () => void>();
+          const stop = service.subscribeConversation(subscription.data, hint => {
+            if (hint.reason === 'revoked') watches.delete(channelId);
+            broadcaster.sendChannelHint(ws, hint);
+          });
+          if (stop) {
+            watches.get(channelId)?.();
+            watches.set(channelId, stop);
+            channelSubscriptions.set(ws, watches);
+          }
+        }
         return;
       }
 
@@ -331,7 +366,7 @@ async function dispatch(
   ws: WSContext,
   term?: WorkbenchTerminalManager,
   remoteController?: RemoteControllerHub,
-  toBot: (msg: { session_id: string; text: string; items?: readonly unknown[]; context_items?: readonly unknown[] }) => boolean = () => false,
+  toBot: (msg: { session_id: string; text: string; items?: readonly unknown[]; context_items?: readonly unknown[]; composer_document?: import('@gian/shared').ComposerDocument }) => boolean | Promise<boolean> = () => false,
 ): Promise<{ result?: import('@gian/shared').OperationResultMessage['result'] } | void> {
   if (msg.type === 'events:subscribe') broadcaster.subscribeToEvents(ws, msg.session_id);
   // A seen Inbox occurrence is rejected before a remote-owned session can
@@ -485,7 +520,7 @@ async function dispatch(
     }
     case 'message:send': {
       // A bot's conversation: Gian delivers the message (IM).
-      if (toBot(msg)) return;
+      if (await toBot(msg)) return;
       await sessions.sendMessage(
         msg.session_id,
         msg.text,
@@ -501,7 +536,7 @@ async function dispatch(
       return;
     }
     case 'message:steer': {
-      if (toBot(msg)) return;
+      if (await toBot(msg)) return;
       await sessions.steerMessage(
         msg.session_id,
         msg.text,
@@ -558,7 +593,7 @@ async function dispatch(
       return;
     }
     case 'queue:add': {
-      if (toBot(msg)) return;
+      if (await toBot(msg)) return;
       sessions.enqueueMessage(
         msg.session_id,
         msg.text,

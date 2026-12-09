@@ -275,7 +275,7 @@ describe('a bot chat feels like IM', () => {
     const status = await screen.findByTestId('bot-message-status');
     expect(status).toHaveTextContent('Working on it…');
     // The composer stays usable while the bot works.
-    expect(document.querySelector('.composer-bar')).not.toBeNull();
+    expect(screen.getByTestId('bot-dm-composer')).toBeInTheDocument();
   });
 
   it('says "Seen" with the time the bot picked the message up', async () => {

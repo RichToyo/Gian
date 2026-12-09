@@ -96,8 +96,8 @@ export function fixtureChannelAdapter(options: {
       if (!entry) throw new Error('404 background');
       return { version: 1, entry: clone(entry), safeDetail: `${entry.title}\n${entry.subtitle}` };
     },
-    send: (text, clientKey) => {
-      writes.push({ op: 'send', args: [text, clientKey] });
+    send: (text, clientKey, fields) => {
+      writes.push({ op: 'send', args: [text, clientKey, ...(fields ? [fields] : [])] });
       return later(() => {
         seq += 1;
         channel.items.push({

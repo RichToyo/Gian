@@ -745,6 +745,7 @@ export class RemoteRuntime {
         },
         attachments: this.attachments,
         botChannelV1: () => this.bots.channelAvailable,
+        channelsV1: () => this.bots.channelAvailable,
         hostVersion: this.hostVersion,
         fileRefs: this.fileRefs,
         transcriptPage: (sessionId, deviceId, options) => {
@@ -1579,9 +1580,22 @@ export class RemoteRuntime {
   }
 
   /** Host broadcasts that change what bots.list or bots.read return. */
+  private readonly followedRevisionByDevice = new Map<string,number>();
+
   private observeBots(message: ServerToClientMessage): void {
     if (!this.bots.attached) return;
     if (message.type === 'pa:changed') {
+      for (const [id,connector] of this.connectors) {
+        if (!this.connectionBotsEffective(connector) || !connector.supportsFeature('wire.channels_v1')) continue;
+        const device = this.devices.getActive(id);
+        const revision = device && this.bots.followedRevision(device);
+        if (typeof revision==='number' && this.followedRevisionByDevice.get(id)!==revision) {
+          this.followedRevisionByDevice.set(id,revision);
+          void connector.sendControl({type:'threads.followed.changed',version:1,revision}).catch(()=>undefined);
+        }
+        const stamp = device && this.bots.conversationStamp(message.bot_id,device);
+        if (stamp) void connector.sendControl({type:'channels.changed',...stamp}).catch(() => undefined);
+      }
       this.botsChanged();
       return;
     }

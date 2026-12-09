@@ -8,6 +8,8 @@
  * `@gian/shared/bot-channel`; a shape the client does not understand is an
  * error, never a guess.
  */
+import { paBotAttachmentUrl } from '../../api.js';
+import type { ComposerSendFields } from '../../im-composer/model.js';
 import {
   backgroundDetailSchema,
   backgroundPageSchema,
@@ -27,7 +29,6 @@ import type { Executor } from '@gian/shared';
 import { loadPaResource, loadSearchContext, type PaBotAskAnswer } from '../../api.js';
 import { applyEnvelope } from '../../transcript/apply.js';
 import type { TranscriptItem } from '../../types.js';
-import { servedAttachmentUrl } from '../../attachments.js';
 import {
   runAnswerBotAsk,
   runMarkBotChannelRead,
@@ -54,7 +55,8 @@ export interface BotChannelAdapter {
   background(query?: PageQuery, signal?: AbortSignal): Promise<BackgroundPage>;
   backgroundDetail(entryId: string, signal?: AbortSignal): Promise<BackgroundDetail>;
   /** A channel post goes through the bot's existing `/messages` route. */
-  send(text: string, clientKey: string): Promise<void>;
+  /** The owner's post, with the IM composer's chips. */
+  send(text: string, clientKey: string, fields?: ComposerSendFields): Promise<void>;
   reply(rootId: string, body: ThreadReplyRequest): Promise<ReplyResult>;
   react(entryId: string, emoji: string, on: boolean): Promise<ReactionResult>;
   read(scopeKey: string, body: { epoch: string; throughSeq: number; deliveredThrough: number }): Promise<ReadResult>;
@@ -63,7 +65,8 @@ export interface BotChannelAdapter {
    *  conversation's existing approval path (see BotChannelView). */
   answerAsk(askId: string, answer: PaBotAskAnswer): Promise<void>;
   /** A displayable URL for an attachment ref, resolved in the owning session. */
-  attachmentUrl(ref: string): string | null;
+  /** A message's picture: the entry's attachment route (owner entries). */
+  attachmentUrl(ref: string, entryId: string): string | null;
   /** Upload a file for a thread reply (the composer's existing upload path). */
   upload?(file: File): Promise<UploadedFile>;
   /** Where a conversation Find match (a transcript message) shows: its
@@ -99,13 +102,13 @@ export function httpChannelAdapter(botId: string, sessionId: string | null,
     thread: (rootId, q, signal) => get(`/threads/${encodeURIComponent(rootId)}${query(q)}`, threadPageSchema, signal),
     background: (q, signal) => get(`/background${query(q)}`, backgroundPageSchema, signal),
     backgroundDetail: (entryId, signal) => get(`/background/${encodeURIComponent(entryId)}`, backgroundDetailSchema, signal),
-    send: async (text, clientKey) => { await runSendBotMessage({ botId, text, key: clientKey }); },
+    send: async (text, clientKey, fields = {}) => { await runSendBotMessage({ botId, text, key: clientKey, ...(Object.keys(fields).length ? { fields } : {}) }); },
     reply: async (rootId, body) => replyResultSchema.parse(await runReplyBotThread({ botId, rootId, body })),
     react: async (entryId, emoji, on) => reactionResultSchema.parse(await runSetBotReaction({ botId, entryId, emoji, on })),
     read: async (scopeKey, body) => readResultSchema.parse(await runMarkBotChannelRead({ botId, scopeKey, body })),
     retry: async (entryId, body) => retryResultSchema.parse(await runRetryBotEntry({ botId, entryId, body })),
     answerAsk: async (askId, answer) => { await runAnswerBotAsk({ botId, askId, answer }); },
-    attachmentUrl: ref => (sessionId ? servedAttachmentUrl(sessionId, ref) : null),
+    attachmentUrl: (ref, entryId) => paBotAttachmentUrl(botId, entryId, ref),
     locate: async (turnId, messageId, signal) => {
       try {
         const found = await get(`/channel/locate?${new URLSearchParams({ turnId, messageId })}`, locateResultSchema, signal);
@@ -121,5 +124,30 @@ export function httpChannelAdapter(botId: string, sessionId: string | null,
     },
     ...(upload ? { upload } : {}),
     subscribe: listener => onBotInvalidated(changed => { if (changed === null || changed === botId) listener(); }),
+  };
+}
+
+/**
+ * 0.7.4 (SPEC B2 "Tasks and decisions", amendment 4): job cards, finished-job
+ * excerpts, Worker timeline lines and terminal results belong to Status ›
+ * Tasks, never to the DM timeline or its threads. A Host that still projects
+ * them (0.7.3) is read through this wrapper so the DM shows only messages,
+ * questions and the bot's own replies. A job's own thread (opened from Status
+ * as a legacy link) keeps its root card and the bot's replies.
+ */
+export function withoutWorkerTraffic(adapter: BotChannelAdapter): BotChannelAdapter {
+  const channelRow = (row: ChannelPage['items'][number]) => row.kind !== 'job' && row.kind !== 'excerpt';
+  const threadRow = (row: ThreadPage['items'][number]) => row.kind !== 'timeline' && row.kind !== 'result';
+  return {
+    ...adapter,
+    botId: adapter.botId,
+    channel: async (q, signal) => {
+      const page = await adapter.channel(q, signal);
+      return { ...page, items: page.items.filter(channelRow) };
+    },
+    thread: async (rootId, q, signal) => {
+      const page = await adapter.thread(rootId, q, signal);
+      return { ...page, items: page.items.filter(threadRow) };
+    },
   };
 }

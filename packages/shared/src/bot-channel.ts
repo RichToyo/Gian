@@ -2,7 +2,7 @@
 import { isProxyPluginId } from './plugin-id.js';
 import { z } from 'zod';
 import type { InputItem } from './proxy.js';
-import { MAX_MESSAGE_CONTEXT_ITEMS, type MessageContextItem } from './context.js';
+import { MAX_MESSAGE_CONTEXT_ITEMS, normalizeComposerDocument, type MessageContextItem } from './context.js';
 import { isMessageContextItem } from './runtime-contracts.js';
 
 const v = z.literal(1);
@@ -35,7 +35,17 @@ const transcriptSource = z.strictObject({
   turnId: id, turn: count, messageId: z.string().min(1).max(1024).nullable(),
 });
 export type TranscriptSource = z.infer<typeof transcriptSource>;
+export const composerFields = {
+  context_items: z.array(z.custom<MessageContextItem>(isMessageContextItem)).max(MAX_MESSAGE_CONTEXT_ITEMS).optional(),
+  composer_document: z.unknown().transform((value, ctx) => {
+    const document = normalizeComposerDocument(value);
+    if (document) return document;
+    ctx.addIssue({code: 'custom', message: 'Invalid composer_document'});
+    return z.NEVER;
+  }).optional(),
+};
 const body = {
+  ...composerFields,
   author: z.enum(['owner', 'bot']), text, source: transcriptSource.optional(),
   attachments: z.array(z.strictObject({ ref: id, name: label, kind: z.enum(['image', 'file']) })),
   reactions: z.array(reactionSchema), receiptDetail: text.nullable(), receipt: z.enum(['pending', 'picked_up', 'done', 'failed']).nullable(),
@@ -166,10 +176,11 @@ const inputItemSchema = z.discriminatedUnion('type', [
 ]) satisfies z.ZodType<InputItem>;
 export const threadReplyRequestSchema = z.strictObject({
   clientKey: z.string().min(1).max(192), text: z.string().max(32000),
-  items: z.array(inputItemSchema).optional(),
+  ...composerFields,
+  items: z.array(inputItemSchema).max(32).optional(),
   contextItems: z.array(z.custom<MessageContextItem>(isMessageContextItem)).max(MAX_MESSAGE_CONTEXT_ITEMS).optional(),
   alsoSendToChannel: z.boolean().optional(),
-}).refine(input => Boolean(input.text.trim() || input.items?.length || input.contextItems?.length),
+}).refine(input => Boolean(input.text.trim() || input.items?.length || input.contextItems?.length || input.context_items?.length),
   'A reply requires text, an attachment or context');
 export type ThreadReplyRequest = z.infer<typeof threadReplyRequestSchema>;
 export const replyResultSchema = z.strictObject({

@@ -1474,3 +1474,14 @@ test('idempotent session.create preserves live sequence, active Turns and duplic
   assert.doesNotThrow(() => validator.acceptLine(notification('turn.completed', 4, { stopReason: 'completed' }, 't_2')));
   assert.throws(() => validator.acceptLine(notification('session.updated', 6, { state: 'idle', updatedAt: timestamp })), /expected 5/);
 });
+
+test('cost observations distinguish missing usage and accepted native seed receipts', async () => {
+  const { nativeContextSampleSchema, nativeRulesReceiptSchema } = await import('../src/context-cost.js');
+  const sample = { nativeId: 'native', requestId: 'request', observedAt: 3, inputTokensIncludingCachedPrefix: null, effectiveCacheTtlSeconds: null };
+  nativeContextSampleSchema.parse(sample);
+  assert.throws(() => nativeContextSampleSchema.parse({ ...sample, cumulativeTokens: 100000 }));
+  assert.throws(() => nativeContextSampleSchema.parse({ ...sample, inputTokensIncludingCachedPrefix: -1 }));
+  const receipt = { nativeId: 'native', rulesVersion: '1', seedKey: 'accepted-seed', acceptedBy: 'first_prompt' };
+  nativeRulesReceiptSchema.parse(receipt);
+  assert.throws(() => nativeRulesReceiptSchema.parse({ ...receipt, acceptedBy: 'attempted' }));
+});

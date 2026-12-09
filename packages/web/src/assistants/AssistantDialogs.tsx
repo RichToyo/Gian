@@ -6,6 +6,9 @@ import { loadPaDirectory } from './pa-client.js';
 import { createBot, updateBotInstructions, updateBotLook, type BotView } from '../bots/bots-client.js';
 import { BotLookPicker } from '../bots/BotLookPicker.js';
 import { DEFAULT_BOT_ICON, defaultBotColor, isBotColor, isBotIcon, type BotColor, type BotIcon } from '@gian/shared';
+import { useOperationDispatchOptional } from '../operations/use-operations.js';
+import { useSessionDirectory } from '../presentation/session-directory.js';
+import { applyBotSessionConfig, useBotSessionConfig, type BotConfigField } from './bot-session-config.js';
 import '../styles/assistant-dialogs.css';
 
 function useAssistantDirectory() {
@@ -126,7 +129,7 @@ export function EditBotInstructionsDialog({
   onClose,
   onSaved,
 }: {
-  bot: Pick<BotView, 'id' | 'name' | 'instructions'>;
+  bot: Pick<BotView, 'id' | 'name' | 'instructions'> & Partial<Pick<BotView, 'sessionId'>>;
   onClose: () => void;
   onSaved: (bot: BotView) => void;
 }) {
@@ -148,8 +151,9 @@ export function EditBotInstructionsDialog({
     }
   };
   return createPortal(
-    <DialogShell title={t('bot.instructions.title').replace('{name}', bot.name)} busy={busy} onClose={onClose}>
+    <DialogShell title={t('bot.settings.title').replace('{name}', bot.name)} busy={busy} onClose={onClose}>
       <form className="assistant-form" onSubmit={event => { void submit(event); }} data-testid="bot-instructions-form">
+        <BotRuntimeSettings sessionId={bot.sessionId ?? null} disabled={busy} />
         <label className="field">
           <span className="field-lbl">{t('assistants.field.instructions')}</span>
           <textarea className="input assistant-form-text bot-instructions-text" name="instructions" maxLength={8000}
@@ -167,6 +171,52 @@ export function EditBotInstructionsDialog({
       </form>
     </DialogShell>,
     document.body,
+  );
+}
+
+/**
+ * Model, Thinking and Approval for the bot (its own session's settings; the
+ * bot's conversation composer has none). A change applies at once through the
+ * registered session operation, like a Worker conversation's composer chips;
+ * Save covers only the instructions.
+ */
+function BotRuntimeSettings({ sessionId, disabled }: { sessionId: string | null; disabled: boolean }) {
+  const t = useT();
+  const directory = useSessionDirectory();
+  const dispatch = useOperationDispatchOptional();
+  const session = (sessionId && directory?.find(sessionId)) || null;
+  const config = useBotSessionConfig(session, t);
+  const [picked, setPicked] = useState<Partial<Record<'model' | 'thinking' | 'approval', string>>>({});
+  const off = disabled || !session || !config || !dispatch;
+  const field = (key: 'model' | 'thinking' | 'approval', label: string, value: BotConfigField | undefined) => {
+    const current = picked[key] ?? value?.value ?? '';
+    const choices = value?.choices ?? [];
+    return (
+      <label className="field bot-settings-field">
+        <span className="field-lbl">{label}</span>
+        <select className="select" value={current} disabled={off || choices.length === 0} data-testid={`bot-settings-${key}`}
+                onChange={event => {
+                  if (!session || !config || !dispatch) return;
+                  const next = event.target.value;
+                  setPicked(previous => ({ ...previous, [key]: next }));
+                  applyBotSessionConfig(dispatch, session, config, key, next);
+                }}>
+          {key === 'thinking' && !choices.some(choice => choice.value === current) && <option value="">{t('bot.settings.default')}</option>}
+          {choices.map(choice => <option key={choice.value} value={choice.value}>{choice.label}</option>)}
+        </select>
+      </label>
+    );
+  };
+  return (
+    <fieldset className="bot-settings-runtime" data-testid="bot-settings-runtime">
+      <legend className="field-lbl">{t('bot.settings.runtime')}</legend>
+      {field('model', t('bot.settings.model'), config?.model)}
+      {field('thinking', t('bot.settings.thinking'), config?.thinking)}
+      {field('approval', t('bot.settings.approval'), config?.approval)}
+      <span className="assistant-form-note" data-testid="bot-settings-note">
+        {session ? t('bot.settings.appliesNow') : t('bot.settings.noSession')}
+      </span>
+    </fieldset>
   );
 }
 

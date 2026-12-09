@@ -89,6 +89,10 @@ export type OperationName =
   | 'bot.channel.react'
   | 'bot.channel.read'
   | 'bot.channel.retry'
+  | 'conversation.send'
+  | 'conversation.read'
+  | 'conversation.follow'
+  | 'conversation.answer'
   // Task (the Tasks view is gone; see operations/task.ts)
   | 'task.reopenSubtask'
   // Workspace
@@ -222,6 +226,10 @@ export const OPERATION_POLICIES = {
   'bot.channel.react': 'pending',
   'bot.channel.read': 'pending',
   'bot.channel.retry': 'pending',
+  'conversation.send': 'pending',
+  'conversation.read': 'pending',
+  'conversation.follow': 'pending',
+  'conversation.answer': 'pending',
   'bot.createConnector': 'pending',
   'bot.rotateConnector': 'pending',
   'bot.revokeConnector': 'pending',

@@ -130,27 +130,34 @@ export class ChannelMigration {
       .immediate();
   }
 
+  ensureEpoch(bot: PaBot) {
+    if (!bot.sessionId || !this.db.inTransaction) throw new Error('Cannot initialize channel outside a conversation transaction');
+    const botId = bot.id;
+    let state = this.db
+      .prepare<
+        [string, string],
+        { epoch: string; ready: number }
+      >('SELECT epoch,ready FROM pa_channel_epochs WHERE bot_id=? AND session_id=?')
+      .get(botId, bot.sessionId);
+    if (!state) {
+      state = { epoch: randomUUID(), ready: 0 };
+      this.db
+        .prepare(
+          'INSERT INTO pa_channel_epochs(epoch,bot_id,session_id,legacy_unread) SELECT ?,?,id,unread FROM sessions WHERE id=?',
+        )
+        .run(state.epoch, botId, bot.sessionId);
+      this.checkpoint(bot, state.epoch);
+    }
+    return state;
+  }
+
   step(botId: string, limit = 64): { epoch: string; ready: boolean; pending: boolean } {
     if (!Number.isInteger(limit) || limit < 1 || limit > 256) throw new Error('Invalid import batch size');
     return this.db
       .transaction(() => {
         const bot = this.store.requireBot(botId);
         if (!bot.sessionId) throw new Error('Bot conversation unavailable');
-        let state = this.db
-          .prepare<
-            [string, string],
-            { epoch: string; ready: number }
-          >('SELECT epoch,ready FROM pa_channel_epochs WHERE bot_id=? AND session_id=?')
-          .get(botId, bot.sessionId);
-        if (!state) {
-          state = { epoch: randomUUID(), ready: 0 };
-          this.db
-            .prepare(
-              'INSERT INTO pa_channel_epochs(epoch,bot_id,session_id,legacy_unread) SELECT ?,?,id,unread FROM sessions WHERE id=?',
-            )
-            .run(state.epoch, botId, bot.sessionId);
-          this.checkpoint(bot, state.epoch);
-        }
+        const state = this.ensureEpoch(bot);
         const { epoch } = state;
         const checkpoints = this.db
           .prepare<
@@ -405,7 +412,7 @@ export class ChannelMigration {
           .run(id, epoch, scope, scope === 'thread' && jobRoot ? jobRoot.id : null);
       }
       if (event.source === 'user' && event.kind === 'message') {
-        const route = this.store.eventRoute(id) ?? { epoch, scope: 'channel', rootId: null };
+        const route = this.store.ownerEntryRoute(id) ?? this.store.eventRoute(id) ?? { epoch, scope: 'channel', rootId: null };
         if (route.epoch === epoch) p.owner(event, route, false);
       } else if (event.source === 'connector') {
         const name = String(event.payload.name ?? 'Connector').slice(0, 512);
@@ -652,11 +659,16 @@ export class ChannelMigration {
     // A finish Tool records its accepted summary before the producing turn settles.
     // Wait for that identity before publishing ordinary assistant rows.
     if (turn.status === 'running') return;
+    if (this.db.prepare('SELECT 1 FROM pa_dm_publications WHERE turn_id=?').get(id)) return;
     const rootId = bound
       ? bound.root_id
       : inputs.length && inputs.every((i) => i.scope === 'thread' && i.root_id === inputs[0]!.root_id)
         ? inputs[0]!.root_id
         : null;
+    const dispatch = this.db.prepare<[string,string,string],string>(`SELECT x.event_id FROM tool_deliveries d JOIN pa_events e ON e.delivery_id=d.id
+      JOIN pa_dm_dispatches x ON x.event_id=e.id WHERE d.session_id=? AND (d.turn_id=? OR d.request_id=(SELECT tool_request_id FROM turns WHERE id=?)) LIMIT 1`)
+      .pluck().get(bot.sessionId!,id,id);
+    if (dispatch && !this.store.dispatchAuthorized(dispatch,true)) return;
     const terminalSummaries = new Set(
       this.db
         .prepare<[string, string], string>('SELECT summary FROM pa_channel_terminal_turns WHERE epoch=? AND turn_id=?')
@@ -666,8 +678,8 @@ export class ChannelMigration {
     );
     const parts = assistantParts(fragments);
     for (const m of foldTurnMessages(envelopes)) {
-      if (m.messageKind === 'assistant' && !terminalSummaries.has(m.text.trim()))
-        p.assistant(
+      if (m.messageKind === 'assistant' && !terminalSummaries.has(m.text.trim())) {
+        const entry = p.assistant(
           epoch,
           'assistant:' + id + ':' + m.messageId,
           parts.get(m.messageId)?.createdAt ?? time(m.updatedAt),
@@ -677,6 +689,8 @@ export class ChannelMigration {
           historical,
           sessionAttachments(bot.sessionId!, parts.get(m.messageId)?.attachments ?? [], m.text),
         );
+        if (dispatch && !historical) this.db.prepare('INSERT OR IGNORE INTO pa_dm_notifications(entry_id,turn_id) VALUES(?,?)').run(entry,id);
+      }
     }
   }
 }

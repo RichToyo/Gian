@@ -42,6 +42,9 @@ import {
   directoryListResultSchema,
   botsListResultSchema,
   botChannelMethods,
+  channelsChangedSchema,
+  followedThreadsWireChangedSchema,
+  followedThreadsWirePageSchema,
   botManagementResults,
   type BotManagementMethod,
   botsReadResultSchema,
@@ -124,16 +127,19 @@ import {
 } from './translation.js';
 import type { RemoteTranslationUiState, TranslationSendGate } from './types.js';
 import { createHostSelectionStore, type HostSelectionStore } from '../host-selection.js';
+import { CHANNEL_READ_FEATURES, createChannelsReader, type ChannelsMethod } from './channels.js';
 import {
   connectionHeld,
   draftIsEmpty,
   emptyDirectoryList,
   emptyBotsState,
+  emptyChannelsState,
   emptyDirectoryState,
   emptyDraft,
   mutationsEnabled,
   type BotLocalSend,
   type BotsUiState,
+  type ChannelsUiState,
   type DirectoryList,
   type DirectoryListState,
   type DirectoryUiState,
@@ -188,6 +194,10 @@ export interface ProductionControllerOptions {
   wsUrl?: string;
   /** Advertise the v1 channel reader only for an explicitly enabled deployment. */
   botChannelV1?: boolean;
+  /** Advertise the channel-keyed reads (wire.channels_v1) only for an
+   *  explicitly enabled deployment. The Threads view needs them; without
+   *  them bot chats keep the bot channel (or the flat transcript). */
+  channelsV1?: boolean;
   fetchFn?: typeof fetch;
   http?: RemoteHttpClient;
   identity?: BrowserIdentityStore;
@@ -281,6 +291,8 @@ export function createProductionController(options: ProductionControllerOptions)
     reconnects: number;
     /** The current connection negotiated wire.conversation_translation. */
     translationFeature: boolean;
+    /** The current connection negotiated wire.channels_v1 and its prerequisites. */
+    channelsNegotiated: boolean;
   }>();
   /** Directory load generation per list; a newer load or a Host switch
    *  makes an older one's pages land nowhere. */
@@ -404,6 +416,7 @@ export function createProductionController(options: ProductionControllerOptions)
       recoverable: [],
       reconnects: 0,
       translationFeature: false,
+      channelsNegotiated: false,
     };
     hostRuntimes.set(hostId, current);
     return current;
@@ -445,6 +458,7 @@ export function createProductionController(options: ProductionControllerOptions)
       translations: {},
       directory: emptyDirectoryState(hostId),
       bots: emptyBotsState(hostId),
+      channels: emptyChannelsState(hostId),
       thumbnails: {}, uploads: {},
       logos: {},
       queueNotice: null, unknownCommandId, interactionErrors: {}, interactionPhases: {},
@@ -776,7 +790,7 @@ export function createProductionController(options: ProductionControllerOptions)
   async function sendReadCommand(
     method: 'catalog.read' | 'state.refresh' | 'session.subscribe' | 'session.page' | 'proxy.logo' | 'command.status'
       | 'translation.state' | 'translation.result_text' | 'translation.request_status' | 'directory.list'
-      | 'bots.list' | 'bots.read' | 'bots.channel' | 'bots.thread' | BotManagementMethod,
+      | 'bots.list' | 'bots.read' | 'bots.channel' | 'bots.thread' | BotManagementMethod | ChannelsMethod,
     params: unknown,
     label: string,
     recoverOnDisconnect = true,
@@ -971,6 +985,52 @@ export function createProductionController(options: ProductionControllerOptions)
     const result = await sendReadCommand(method, botChannelMethods[method].params.parse(params), method, false);
     if (boundRelay()?.relay !== active.relay || !botsState(state).channel) throw new RemoteProtocolError('HOST_OFFLINE', 'Bot channel connection changed');
     return result;
+  }
+
+  /** The relay whose Host answered the channel-read probe; reads go only to it. */
+  let channelsRelay: DeviceRelayLike | null = null;
+
+  function channelsState(): ChannelsUiState {
+    return state.channels ?? emptyChannelsState(state.currentHostId);
+  }
+
+  function patchChannels(patch: Partial<ChannelsUiState>): void {
+    update({ channels: { ...channelsState(), ...patch } });
+  }
+
+  /** One channel read (wire.channels_v1) on the connection that proved them. */
+  async function channelsRead(method: ChannelsMethod, params: unknown): Promise<unknown> {
+    const active = boundRelay();
+    if (!active || active.relay !== channelsRelay || !channelsState().supported) {
+      throw new RemoteProtocolError('REMOTE_CAPABILITY_DENIED', 'Channel reads are unavailable');
+    }
+    const result = await sendReadCommand(method, params, method, false);
+    if (boundRelay()?.relay !== active.relay) throw new RemoteProtocolError('HOST_OFFLINE', 'Channel connection changed');
+    return result;
+  }
+
+  /**
+   * After a connect that negotiated wire.channels_v1 and its prerequisites:
+   * ask for one followed-threads row. An answer turns the Threads view on
+   * and makes every channel read run again (a reconnect); a refusal (the
+   * Host's adapters are not ready: REMOTE_CAPABILITY_DENIED) or any failure
+   * leaves it off, and bot chats keep the bot channel or the flat view.
+   */
+  async function probeChannels(hostId: string, probing: DeviceRelayLike): Promise<void> {
+    const live = () => !closed && state.currentHostId === hostId && boundRelay()?.relay === probing;
+    try {
+      const first = followedThreadsWirePageSchema.parse(
+        await sendReadCommand('channels.list', { view: 'followed_threads', limit: 1 }, 'channels.list', false));
+      if (!live()) return;
+      channelsRelay = probing;
+      const current = channelsState();
+      patchChannels({ supported: true, connection: current.connection + 1,
+        followedRevision: Math.max(current.followedRevision, first.revision) });
+    } catch {
+      if (!live()) return;
+      channelsRelay = null;
+      if (channelsState().supported) patchChannels({ supported: false });
+    }
   }
 
   /** The bot whose chat is on screen. */
@@ -2083,6 +2143,21 @@ export function createProductionController(options: ProductionControllerOptions)
       scheduleBotsRefresh();
       return;
     }
+    if (message.type === 'channels.changed') {
+      if (state.currentHostId !== boundHostId || !channelsState().supported) return;
+      const parsed = channelsChangedSchema.safeParse(message);
+      if (!parsed.success) return;
+      const { channel_id, epoch, revision } = parsed.data;
+      patchChannels({ invalidation: { channel_id, epoch, revision } });
+      return;
+    }
+    if (message.type === 'threads.followed.changed') {
+      if (state.currentHostId !== boundHostId || !channelsState().supported) return;
+      const parsed = followedThreadsWireChangedSchema.safeParse(message);
+      if (!parsed.success || parsed.data.revision <= channelsState().followedRevision) return;
+      patchChannels({ followedRevision: parsed.data.revision });
+      return;
+    }
     if (message.type === 'resume.ok') {
       if (state.currentHostId !== boundHostId) return;
       const runtime = hostRuntime(boundHostId);
@@ -2741,7 +2816,8 @@ export function createProductionController(options: ProductionControllerOptions)
       // The directory lists every conversation this device may open (not
       // only the Doing snapshot), adds search and chats outside a Task.
       hello: { sessionDirectoryV1: true, botsV1: true, botManagementV1: true,
-        ...(options.botChannelV1 === true ? { botChannelV1: true } : {}) },
+        ...(options.botChannelV1 === true ? { botChannelV1: true } : {}),
+        ...(options.channelsV1 === true ? { channelsV1: true } : {}) },
       handlers: {
         onControl(message: { type?: string; [key: string]: unknown }) {
           return onControl(message, boundHostId, boundEpoch);
@@ -2810,6 +2886,16 @@ export function createProductionController(options: ProductionControllerOptions)
         || botsState(state).channel !== botsChannel) {
         patchBots({ supported: botsSupported, management: botsManagement, channel: botsChannel });
       }
+      const channelsNegotiated = options.channelsV1 === true && botsSupported
+        && CHANNEL_READ_FEATURES.every(feature => nextRelay.negotiatedCapabilities?.includes(feature) === true);
+      channelsRelay = null;
+      if (channelsState().hostId !== hostId) {
+        update({ channels: emptyChannelsState(hostId) });
+      } else if (channelsState().supported) {
+        // Off until this connection's Host answers the probe again.
+        patchChannels({ supported: false });
+      }
+      runtime.channelsNegotiated = channelsNegotiated;
       if (directoryState().hostId !== hostId) {
         // A Host reached without prepareHostView (a just-paired one): start
         // from an empty directory so nothing of the previous Host remains.
@@ -2841,6 +2927,7 @@ export function createProductionController(options: ProductionControllerOptions)
     }
     hostRuntime(hostId).reconnects = 0;
     update({ connection: { kind: 'online' } });
+    if (hostRuntime(hostId).channelsNegotiated) void probeChannels(hostId, nextRelay);
     await recoverPendingCommands(hostId);
   }
 
@@ -3464,6 +3551,17 @@ export function createProductionController(options: ProductionControllerOptions)
     readBotDetail(botId) {
       void readBot(botId);
     },
+    // Channel-keyed reads (wire.channels_v1); refused unless this
+    // connection's Host answered the probe.
+    channels: createChannelsReader(channelsRead, { capabilities: CHANNEL_READ_FEATURES, ready: true })!,
+    openThreads(open) {
+      if (!channelsState().supported) return;
+      update({ view: { kind: 'threads', ...(open ? { open } : {}) }, mobilePage: 'threads', fileViewer: null });
+    },
+    openChannel(channelId, rootId) {
+      if (!channelsState().supported) return;
+      update({ view: { kind: 'channel', channelId, ...(rootId ? { rootId } : {}) }, mobilePage: 'channel', fileViewer: null });
+    },
     async botChannel(botId, query = {}) {
       const result = parseClosed(botChannelMethods['bots.channel'].result, await channelRead('bots.channel', { ...query, bot_id: botId }));
       if (result.bot_id !== botId) throw new RemoteProtocolError('INVALID_FRAME', 'Unexpected bot channel');
@@ -3975,6 +4073,7 @@ function emptyUiState(): RemoteUiState {
   return {
     directory: emptyDirectoryState(),
     bots: emptyBotsState(),
+    channels: emptyChannelsState(),
     auth: { kind: 'pairing', pairing: { kind: 'enter-code', attemptsLeft: 5 } },
     connection: { kind: 'browser_offline' },
     hosts: [],

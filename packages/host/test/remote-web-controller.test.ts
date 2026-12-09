@@ -100,6 +100,7 @@ test(`production controller pairs through real Server+Host (${mode})`, async t =
     }
     controller = createProductionController({
       botChannelV1: true,
+      channelsV1: true,
       baseUrl: listened.url,
       publicOrigin: 'https://remote.test',
       wsUrl: listened.wsUrl,
@@ -146,12 +147,18 @@ test(`production controller pairs through real Server+Host (${mode})`, async t =
     assert.equal(relay?.protocolMode, silentHelloPeer ? 'legacy' : 'negotiated');
     assert.equal(relay?.negotiatedCapabilities?.includes('wire.bot_channel_v1') ?? false, channelEnabled);
     assert.equal(controller.state.bots?.channel ?? false, channelEnabled);
+    assert.equal(relay?.negotiatedCapabilities?.includes('wire.channels_v1') ?? false, channelEnabled);
     if (channelEnabled) {
       const channel = await controller.actions.botChannel!(botId);
       assert.equal(channel.bot_id, botId);
       const question = channel.items.find(row => row.kind === 'question' && row.ask_id === askId);
       assert.ok(question);
       assert.equal(question.text, 'Ready to ship?');
+      await waitUntil(() => controller?.state.channels?.supported ?? false);
+      const reader = controller.actions.channels!;
+      const dm = (await reader.list()).items[0]!;
+      const previous = (await reader.followedThreads()).revision;
+      assert.ok((await reader.history(dm.channel_id)).items.some(item => item.id === question.id));
       const post = await hostApp.fetch('/api/pa/bots/' + botId + '/threads/' + question.id + '/replies', {
         method: 'POST', headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ clientKey: 'review-reply', text: 'Please check the build', alsoSendToChannel: false }),
@@ -159,6 +166,11 @@ test(`production controller pairs through real Server+Host (${mode})`, async t =
       assert.equal(post.status, 200);
       const local = await post.json();
       const thread = await controller.actions.botThread!(botId, question.id);
+      assert.ok((await reader.thread(dm.channel_id, question.id)).items.some(item => item.id === local.entry.id));
+      const followed = await reader.followedThreads();
+      assert.ok(followed.items.some(item => item.root.id === question.id));
+      await waitUntil(() => (controller?.state.channels?.followedRevision ?? 0) > previous);
+      await waitUntil(() => controller?.state.channels?.invalidation?.channel_id === dm.channel_id);
       assert.equal(thread.epoch, channel.epoch);
       assert.deepEqual(thread.root, { ...question, reply_count: 1 });
       assert.ok(thread.items.some(row => row.kind === 'reply' && row.author === 'owner'

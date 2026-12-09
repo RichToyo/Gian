@@ -27,6 +27,7 @@ import type { botManagementParams, botManagementResults, catalogReadResultSchema
 import type { z } from 'zod';
 import type { Locale } from '../i18n/messages.js';
 import type { ChannelQuery, RemoteChannelPage, RemoteThreadPage } from './channel.js';
+import type { RemoteChannelsReader } from './channels.js';
 
 /** `catalog.read` result — inferred from the protocol schema (the package
  *  exports no alias for it). */
@@ -145,7 +146,10 @@ export function thumbnailKey(sessionId: string, url: string): string {
 export interface DraftContextItem {
   id: string;
   kind: 'pasted_text' | 'file_ref';
+  /** The chip's title (a pasted text's first line). */
   label: string;
+  /** A pasted text's own text: what the Host receives (never the label). */
+  text?: string;
 }
 
 export interface DraftDocument {
@@ -423,6 +427,30 @@ export interface BotsUiState {
   revision?: string;
 }
 
+// ---------------------------------------------------------------------------
+// Channel-keyed reads (wire.channels_v1 + prerequisites, ready Host
+// adapters; controller/channels.ts). The Threads view lists the owner's
+// followed threads (`channels.list({ view: 'followed_threads' })`).
+// Absent or unsupported: no Threads entry; bot chats keep the DM path.
+// ---------------------------------------------------------------------------
+
+export interface ChannelsUiState {
+  /** The Host this state belongs to; nothing survives a Host switch. */
+  hostId: string | null;
+  /** The rich reads are negotiated and the Host's adapters answered. */
+  supported: boolean;
+  /** Newest `threads.followed.changed` revision heard; the list re-reads when it moves. */
+  followedRevision: number;
+  /** The latest `channels.changed` invalidation (an open thread re-reads its page). */
+  invalidation: { channel_id: string; epoch: string; revision: number } | null;
+  /** Bumped on every (re)connect: every channel read is redone. */
+  connection: number;
+}
+
+export function emptyChannelsState(hostId: string | null = null): ChannelsUiState {
+  return { hostId, supported: false, followedRevision: 0, invalidation: null, connection: 0 };
+}
+
 export function emptyBotsState(hostId: string | null = null): BotsUiState {
   return { hostId, supported: false, enabled: false, status: 'idle', bots: [], details: {}, sending: {}, answering: {} };
 }
@@ -440,12 +468,16 @@ export type MainView =
   /** One bot's page; `from` says where Back goes. */
   | { kind: 'bot'; botId: string; tab: BotTab; from?: 'chat' | 'bots' }
   | { kind: 'bot-new' }
+  /** Followed threads (wire.channels_v1); one may be open beside the list. */
+  | { kind: 'threads'; open?: { channelId: string; rootId: string } }
+  /** One channel from the authorized directory (read-only), and an open thread. */
+  | { kind: 'channel'; channelId: string; rootId?: string }
   | { kind: 'empty' };
 
 export type BotTab = 'activity' | 'settings' | 'memory' | 'connectors';
 
 /** Narrow-layout (<768px) full-screen pages; chat is the home page. */
-export type MobilePage = 'chat' | 'rail' | 'settings' | 'file' | 'new-chat' | 'bots' | 'bot' | 'bot-new';
+export type MobilePage = 'chat' | 'rail' | 'settings' | 'file' | 'new-chat' | 'bots' | 'bot' | 'bot-new' | 'threads' | 'channel';
 
 // ---------------------------------------------------------------------------
 // Pairing / auth (B1) — standalone pages outside the app shell.
@@ -506,6 +538,8 @@ export interface RemoteUiState {
   directory?: DirectoryUiState;
   /** Bots (wire.bots_v1); optional so legacy fixtures and caches stay valid. */
   bots?: BotsUiState;
+  /** Channel-keyed reads (wire.channels_v1); optional for the same reason. */
+  channels?: ChannelsUiState;
   /** Per-interaction UI phase, keyed by interaction id. */
   interactionPhases: Record<string, InteractionPhase>;
   /** Last `interaction.respond` failure per interaction id; cleared on retry. */
@@ -599,6 +633,15 @@ export interface RemoteUiActions {
   botChannel?(botId: string, query?: ChannelQuery): Promise<RemoteChannelPage>;
   /** Read a page of one thread (`bots.thread`). */
   botThread?(botId: string, rootId: string, query?: ChannelQuery): Promise<RemoteThreadPage>;
+  /** Channel-keyed reads (wire.channels_v1 + prerequisites + ready Host
+   *  adapters; see controller/channels.ts). Absent: the DM path above, then
+   *  the flat transcript. */
+  channels?: RemoteChannelsReader;
+  /** The Threads view; `open` shows one thread beside the list (no-op
+   *  unless `state.channels.supported`). */
+  openThreads?(open?: { channelId: string; rootId: string }): void;
+  /** Opens a channel (wire.channels_v1), with one of its threads beside it. */
+  openChannel?(channelId: string, rootId?: string): void;
   /** One management command. Reads may be retried freely; a mutation that
    *  must recover its receipt is retried with its original `commandId` and
    *  the same params (connector registration and revocation). */

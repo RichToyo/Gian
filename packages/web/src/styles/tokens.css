@@ -115,9 +115,11 @@ body {
    defined once, while the per-element matching ensures each location
    gets its own resolved --zone-scale baked into the result. */
 
+/* 0.7.4 conversations: the channel/DM column, its thread/Status pane and Threads. */
+.cv-col, .cv-pane, .cv-threads,
 body,
 .sidebar, .topbar, .inspector,
-.transcript, .composer, .composer-wrap, .approval,
+.bc-col, .status-panel, .transcript, .composer, .composer-wrap, .approval,
 /* .translation-popover is portaled to <body> (selection translate), so it
    inherits body's fixed scale — re-declare the chat-zone tokens on it too. */
 .translation-popover,
@@ -160,11 +162,13 @@ body[data-scale-chrome="xl"] .inspector                          { --zone-scale:
 /* Chat zone is driven by concrete settings: --chat-zone-scale (px size /
    14px base; 1.25 by default, set inline on body) replaces the old data-scale-chat steps,
    and --chat-font-family swaps the transcript/composer typeface. */
-.transcript, .composer, .composer-wrap, .approval,
+.bc-col, .status-panel, .transcript, .composer, .composer-wrap, .approval,
 .translation-popover                                                     { --zone-scale: var(--chat-zone-scale, 1); }
 .transcript, .composer, .composer-wrap {
   font-family: var(--chat-font-family, var(--font-sans));
 }
+/* 0.7.4 conversations follow the chat font size like the transcript. */
+.cv-col, .cv-pane, .cv-threads                                         { --zone-scale: var(--chat-zone-scale, 1); }
 
 .sheet, .gian-terminal, .sheet-file, .md-preview                   { --zone-scale: 1; }
 body[data-scale-code="sm"] .sheet,

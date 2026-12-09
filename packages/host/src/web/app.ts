@@ -112,6 +112,8 @@ import { hostBadgeReader, UnreadBadge } from './unread-badge.js';
 import { createOfficialQuotaService } from '../agents/official-quota-reader.js';
 
 export interface AppContext {
+  botCost?: import('@gian/shared').BotCostDelegates;
+  groupOperations?: import('./routes/pa-channel.js').OwnerGroupOperations;
   db: Db;
   config: SystemConfig;
   dataDir: string;
@@ -564,7 +566,7 @@ export function createApp(ctx: AppContext): AppHandle {
 
   // Bound once the bot engine exists (below).
   const ownerSendRouting: {
-    route?: (sessionId: string, input: { text: string; items?: readonly unknown[]; contextItems?: readonly unknown[] }) => boolean;
+    route?: (sessionId: string, input: { text: string; items?: readonly unknown[]; contextItems?: readonly unknown[]; composer_document?: import('@gian/shared').ComposerDocument }) => boolean;
     automationRan?: (controlSessionId: string, scheduleId: string, scheduleName: string, runId: string) => void;
   } = {};
   // The Dock badge; bound once the bot store exists (below).
@@ -616,7 +618,7 @@ export function createApp(ctx: AppContext): AppHandle {
     onTaskCreated: task => broadcaster.broadcast({ type: 'task:created', task }),
     onSessionCreated: session => broadcaster.broadcast({ type: 'session:created', session }),
   });
-  const pa = new PaEngine({ db: ctx.db, store: paStore, tools: toolService, sessions,
+  const pa = new PaEngine({ cost: ctx.botCost, db: ctx.db, store: paStore, tools: toolService, sessions,
     broadcaster, clock: scheduleOrchestrator, enabled: assistantsEnabled, schedules: scheduleService,
     onWorkerOwnershipChanged: botId => {
       sessionInbox.restoreWorkerRequests(botId);
@@ -633,7 +635,7 @@ export function createApp(ctx: AppContext): AppHandle {
     conversations: botConversations, memory: botMemory, agentTools: botAgentTools, ...(ctx.agentManager ? {
       router: new PaRouter({ agents: ctx.agentManager, sessions, quota: officialQuota }),
     } : {}) });
-  ownerSendRouting.route = (sessionId, input) => !!pa.routeOwnerSend(sessionId, input);
+  ownerSendRouting.route = (sessionId, input) => pa.routeLocalOwnerSend(sessionId, input);
   ownerSendRouting.automationRan = (controlSessionId, scheduleId, name, runId) =>
     pa.journalAutomationRun(controlSessionId, scheduleId, name, runId);
   const paConnectors = isLoopbackMcpHost(ctx.config.host)
@@ -651,7 +653,7 @@ export function createApp(ctx: AppContext): AppHandle {
   unreadBadge = new UnreadBadge({
     onBroadcast: listener => broadcaster.onBroadcast(listener),
     broadcast: message => broadcaster.broadcast(message),
-    read: hostBadgeReader({ sessions, store: paStore, botsOn: assistantsEnabled }),
+    read: hostBadgeReader({ sessions, store: paStore, botsOn: assistantsEnabled,conversationCounts:()=>channelEnabled()?channel.badgeCounts():new Map() }),
   });
   remote.attachBots({
     channel,
@@ -742,7 +744,7 @@ export function createApp(ctx: AppContext): AppHandle {
   registerSessionRoutes(app, ctx.db, sessions);
   registerScheduleRoutes(app, { service: scheduleService, ledger: scheduleLedger });
   registerInboxRoutes(app, inbox);
-  registerPaRoutes(app, { channel, store: paStore, engine: pa, sessions, broadcaster, connectors: paConnectors,
+  registerPaRoutes(app, { groupOperations:ctx.groupOperations, channel, store: paStore, engine: pa, sessions, broadcaster, connectors: paConnectors,
     conversations: botConversations, memory: botMemory, enabled: assistantsEnabled,
     activity: paActivity,
     agentTools: botAgentTools,
@@ -835,9 +837,10 @@ export function createApp(ctx: AppContext): AppHandle {
   if (botChannelEnabled()) {
     const migration = new ChannelMigration(ctx.db,paStore);
     stopChannelApprovalEvents = broadcaster.onBroadcast(message => {
-      if (message.type==='session:updated' && 'unread' in message.session) {
+      if (message.type==='session:updated' && ('unread' in message.session || 'status' in message.session)) {
         const bot=paStore.getBotBySession(message.session.id);
         if (bot) channel.changed(bot.id);
+        else for (const id of new Set(paStore.assignmentsForSession(message.session.id).map(a=>a.botId))) channel.changed(id);
       }
       if (message.type==='approval:updated') channel.resolveApproval(message.approval);
       if (message.type==='approval:created' && message.approval.status==='pending') {
@@ -864,6 +867,7 @@ export function createApp(ctx: AppContext): AppHandle {
           }
         }
       }
+      if (channelEnabled()) attention.publishConversationMessages(ctx.db);
       if (!channelEnabled()) ctx.db.prepare('UPDATE pa_channel_epochs SET ready=0 WHERE ready=1').run();
       channelTimer = setTimeout(reconcile,pending ? 10 : 1000);
       channelTimer.unref();

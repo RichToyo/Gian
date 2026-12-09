@@ -23,6 +23,12 @@ export function sampleChannelBotsHostData(scene: FixtureChannelScene = 'release'
       ask('ask-safari', 'Accept the Safari header change?', ['Accept', 'Investigate'])] } } } };
 }
 
+/** A 0.7.4 Host with the channel reads (wire.channels_v1, ready
+ *  adapters): Threads lists the frozen scene's followed threads. */
+export function sampleChannelsHostData(now = Date.now()): HostData {
+  return { ...sampleChannelBotsHostData('release', now), channels: {} };
+}
+
 /** A 0.7.3 Host: bots with management (wire.bot_management_v1). */
 export function sampleManagedBotsHostData(now = Date.now()): HostData {
   const data = sampleBotsHostData(now);
@@ -180,6 +186,38 @@ export const FIXTURE_SCENARIOS: Record<string, FixtureScenario> = {
   'bots-channel-empty': {
     hostData: { 'host-home': sampleChannelBotsHostData('empty') },
     view: { kind: 'chat', sessionId: SAMPLE_BOT_SESSION },
+  },
+
+  /** 0.7.4 Host with wire.channels_v1: the owner's followed threads. */
+  'threads': {
+    hostData: { 'host-home': sampleChannelsHostData() },
+    view: { kind: 'threads' },
+    mobilePage: 'threads',
+  },
+  /** One followed thread open beside the list (the Build group's). */
+  'threads-open': {
+    hostData: { 'host-home': sampleChannelsHostData() },
+    view: { kind: 'threads', open: { channelId: fixtureUuid('build'), rootId: fixtureUuid('question') } },
+    mobilePage: 'threads',
+  },
+  /** A device without the Build group granted: DM threads only. */
+  'threads-dm-only': {
+    hostData: { 'host-home': { ...sampleChannelsHostData(), channels: { visibleGroupIds: [] } } },
+    view: { kind: 'threads' },
+    mobilePage: 'threads',
+  },
+
+  /** The Build channel from the rail's Channels (read-only). */
+  'channel': {
+    hostData: { 'host-home': sampleChannelsHostData() },
+    view: { kind: 'channel', channelId: fixtureUuid('build') },
+    mobilePage: 'channel',
+  },
+  /** Build with its thread open beside the timeline. */
+  'channel-thread': {
+    hostData: { 'host-home': sampleChannelsHostData() },
+    view: { kind: 'channel', channelId: fixtureUuid('build'), rootId: fixtureUuid('question') },
+    mobilePage: 'channel',
   },
 
   /** Idle session (no active turn), plain Send. */

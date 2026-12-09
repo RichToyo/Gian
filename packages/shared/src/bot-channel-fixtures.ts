@@ -181,3 +181,79 @@ export const changeNotices: BotChannelChanged[] = [
     scopes: ['channel', 'thread'], rootIds: [live.id, request.id],
     changedEntryIds: [live.id, request.id, question.id, checkoutFinish.result.id, checkoutFinish.excerpt.id], reset: false },
 ];
+
+// A fresh snapshot per call so a UI test can simulate a revocation or acknowledgment.
+export function conversationScene() {
+  const scope = { channelId: 'build', epoch: 'epoch-1' };
+  const page = { ...scope, readThrough: 1, deliveredThrough: 3, visibleFence: 'issued', revision: 3, nextCursor: null, newerCursor: null };
+  const owner = { id: 'owner', kind: 'owner', name: 'Owner' } as const;
+  const bot = { id: 'inbox', kind: 'bot', name: 'Inbox' } as const;
+  const other = { id: 'review', kind: 'bot', name: 'Review' } as const;
+  const body = { attachments: [], mentionedBotIds: [] };
+  const root = { ...body, id: 'question', kind: 'post', seq: 1, createdAt: 1000, author: owner,
+    text: 'Check the build', summary: { replyCount: 2, latestReply: { id: 'public', at: 3000, author: other }, hasUnreadReplies: true } } as const;
+  const decisionTarget = { kind: 'channel_entry', ...scope, rootId: root.id, entryId: 'private-thread' } as const;
+  const ownerDecision = { occurrenceId: 'occurrence', target: decisionTarget,
+    response: { inputs: [], choices: [{ kind: 'native' as const, optionId: 'once', label: 'Allow once', decision: 'allow_once' as const }] } };
+  const first = { ...body, decision: ownerDecision, kind: 'reply', id: 'private-thread', seq: 2, createdAt: 2000, author: bot,
+    text: 'Build passed.', rootId: root.id, alsoSend: false } as const;
+  const second = { ...body, kind: 'reply' as const, rootId: root.id, id: 'public', seq: 3, createdAt: 3000, author: other, text: 'Reviewed.', alsoSend: true } as const;
+  const origin = { ...scope, rootId: root.id, triggerId: root.id, botId: bot.id, dispatchId: 'dispatch', membershipGeneration: 1 };
+  const worker = { origin, detailId: 'worker-detail', botId: bot.id, assignmentId: 'assignment', sessionId: 'worker', readOnly: true,
+    latestProgress: 'Awaiting approval', progressAt: 2000, title: 'Check build', status: 'waiting' };
+  const followedDm = {
+    channelId: 'inbox-dm', epoch: 'dm-epoch', channelKind: 'dm', channelTitle: 'Inbox',
+    root: { id: 'update', kind: 'post', seq: 1, createdAt: 3500, author: bot, text: 'Release notes?',
+      summary: { replyCount: 3, unreadReplyCount: 2, hasUnreadReplies: true,
+        latestReply: { id: 'done', author: bot, at: 4200, excerpt: 'Published the notes.' } } },
+    lastActivityAt: 4200, followedReason: 'replied',
+  } as const;
+  const dmScope = { channelId: followedDm.channelId, epoch: followedDm.epoch };
+  const dmEntry = { ...dmScope, revision: 4, title: bot.name, kind: 'dm' as const, members: [owner, bot],
+    busy: false, unread: 2, needsYou: 0 };
+  const dmPage = { ...dmScope, revision: 4, readThrough: 2, deliveredThrough: 4, visibleFence: 'dm-issued',
+    nextCursor: null, newerCursor: null };
+  const dmRoot = { ...body, id: followedDm.root.id, kind: 'post' as const, seq: 1, createdAt: followedDm.root.createdAt,
+    author: bot, text: followedDm.root.text, summary: { replyCount: 3, hasUnreadReplies: true,
+      latestReply: { id: 'done', author: bot, at: 4200 } } };
+  const reply = { ...body, kind: 'reply' as const, rootId: dmRoot.id, alsoSend: false };
+  const dmReplies = [
+    { ...reply, id: 'publish', seq: 2, createdAt: 3600, author: owner, text: 'Please publish them.' },
+    { ...reply, id: 'publishing', seq: 3, createdAt: 3900, author: bot, text: 'Publishing now.' },
+    { ...reply, id: 'done', seq: 4, createdAt: 4200, author: bot, text: followedDm.root.summary.latestReply.excerpt },
+  ];
+  const dm = { directory: { nextCursor: null, items: [dmEntry] }, history: { ...dmPage, items: [dmRoot] },
+    thread: { ...dmPage, root: dmRoot, items: dmReplies } };
+  const assignment = { assignmentId: worker.assignmentId, workerSessionId: worker.sessionId };
+  const workerAuthor = { kind: 'worker' as const, id: worker.sessionId, name: worker.title };
+  const taskActivity = { taskId: 'task', botId: bot.id, revision: 3, nextCursor: null, items: [
+    { ...assignment, id: 'delegate', seq: 1, at: 1100, from: bot, tone: 'started' as const, text: 'Check the build output.' },
+    { ...assignment, id: 'progress', seq: 2, at: 1500, from: workerAuthor, tone: 'progress' as const, text: 'Found the signing step.' },
+    { ...assignment, id: 'waiting', seq: 3, at: 2000, from: workerAuthor, tone: 'progress' as const, text: worker.latestProgress },
+  ] };
+  const followedGroup = { ...scope, channelKind: 'group', channelTitle: 'Build',
+    root: { id: root.id, kind: root.kind, seq: root.seq, createdAt: root.createdAt, author: root.author, text: root.text,
+      summary: { ...root.summary, unreadReplyCount: 2, latestReply: { ...root.summary.latestReply, excerpt: second.text } } },
+    lastActivityAt: 3000, followedReason: 'bot_replied_to_owner_post',
+  } as const;
+  const quietDm = { ...followedDm, channelId: 'review-dm', epoch: 'review-epoch', channelTitle: 'Review',
+    root: { ...followedDm.root, id: 'later', createdAt: 2000, author: owner, text: 'Review tomorrow',
+      summary: { replyCount: 0, unreadReplyCount: 0, hasUnreadReplies: false, latestReply: null } },
+    lastActivityAt: 2000, followedReason: 'started',
+  } as const;
+  return {
+    dm,
+    followedThreads: { revision: 3, items: [followedDm, quietDm], unreadThreadCount: 1, nextCursor: null },
+    followedThreadsWithGroups: { revision: 4, items: [followedDm, followedGroup, quietDm], unreadThreadCount: 2, nextCursor: null },
+    directory: { nextCursor: null, items: [{ ...scope, revision: 3, title: 'Build', kind: 'group',
+      members: [owner, bot, other], busy: false, unread: 2, needsYou: 1 }, dmEntry] },
+    history: { ...page, items: [root, second] }, thread: { ...page, root, items: [first, second] },
+    hint: { ...scope, rootId: null, messageId: root.id, candidateBotIds: [bot.id], dismissed: false, lastShownAt: 1000 },
+    task: { taskId: 'task', title: 'Verify', status: 'waiting', workers: [worker], ownerResolution: null,
+      origin, ownerDecision, activity: taskActivity,
+      decision: { ...ownerDecision, sessionId: worker.sessionId, interactionId: 'interaction' } },
+    decisionAnswer: { idempotency_key: 'owner-choice', params: { occurrenceId: ownerDecision.occurrenceId,
+      target: decisionTarget, optionId: 'once', inputs: {} } },
+    revoked: { ...scope, revision: 4, reason: 'revoked' },
+  };
+}

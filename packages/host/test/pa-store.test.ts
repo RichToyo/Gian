@@ -271,7 +271,7 @@ test('journal routes survive retry and reopen, reject foreign roots and conflict
   const event = store.enqueue({ ...input, route });
   assert.equal(store.enqueue({ ...input, route }).id, event.id);
   assert.throws(() => store.enqueue(input), /Conflicting/);
-  assert.throws(() => store.enqueue({ ...input, key: 'foreign', route: { ...route, rootId: 'other' } }), /invalid route root/);
+  assert.throws(() => store.enqueue({ ...input, key: 'foreign', route: { ...route, rootId: 'other' } }), /invalid (route|thread) root/);
   assert.equal(store.claim(event.id), true);
   assert.equal(store.release(event.id), true);
   assert.equal(store.claim(event.id), true);
@@ -407,10 +407,10 @@ test('a scoped queue sends only consecutive matching destinations and preserves 
   assert.equal(store.claimBatch([a.id,c.id],'mixed'),false);
   engine.start();
   try {
-    for (let i=0;i<12 && batches.length<4;i++) {engine.wake(); await new Promise(resolve=>setImmediate(resolve));}
+    for (let i=0;i<12 && batches.length<5;i++) {engine.wake(); await new Promise(resolve=>setImmediate(resolve));}
   } finally {await engine.stop();}
-  assert.deepEqual(batches,[[a.id,b.id],[c.id],[d.id],[e.id]]);
-  assert.equal(store.getEvent(a.id)?.deliveryId,store.getEvent(b.id)?.deliveryId);
+  assert.deepEqual(batches,[[a.id],[b.id],[c.id],[d.id],[e.id]]);
+  assert.notEqual(store.getEvent(a.id)?.deliveryId,store.getEvent(b.id)?.deliveryId);
   assert.equal(store.eventRoute(d.id)?.scope,'background');
 });
 
@@ -847,4 +847,504 @@ test('channel rows link to the transcript messages they project, and Find matche
     {version:1,entryId:detail.id,rootId:root});
   assert.equal((await locate('in-channel','5:assistant:missing')).status,404);
   assert.equal((await app.request(path+'/channel/locate?turnId=in-channel')).status,400);
+});
+
+test('accepted owner posts reserve separate thread roots and preserve their own loose placement on retries', t => {
+  const { db, store, bot } = channelFixture(t);
+  const send = (key: string) => store.enqueue({ botId: bot.id, source: 'user', kind: 'message', key, wake: true, payload: { text: key } });
+  const first = send('one');
+  const second = send('two');
+  assert.equal(send('one').id, first.id);
+  for (const event of [first, second]) {
+    const dispatch = db.prepare<[string], { trigger_id: string; generation: number }>(
+      'SELECT trigger_id,generation FROM pa_dm_dispatches WHERE event_id=?').get(event.id)!;
+    assert.equal(dispatch.generation, 1);
+    assert.deepEqual(store.eventRoute(event.id), { epoch: 'v1', scope: 'thread', rootId: dispatch.trigger_id });
+    assert.deepEqual(store.ownerEntryRoute(event.id), { epoch: 'v1', scope: 'channel', rootId: null });
+  }
+  assert.notEqual(store.eventRoute(first.id)?.rootId, store.eventRoute(second.id)?.rootId);
+  assert.equal(db.prepare('SELECT count(*) FROM pa_dm_dispatches').pluck().get(), 2);
+});
+
+test('DM publication binds the caller, deduplicates receipts, and acknowledges only issued visible messages', async t => {
+  const {db,store,bot} = channelFixture(t);
+  const {publishDmMessage,canReadDm} = await import('../src/pa/dm-dispatch.js');
+  const {DmReader} = await import('../src/pa/dm-reader.js');
+  const user = store.enqueue({botId:bot.id, source:'user',kind:'message',key:'start',payload:{text:'Review this'},wake:true});
+  db.prepare(`INSERT INTO tool_requests(id,caller_id,idempotency_key,method,input_hash,status,created_at,updated_at)
+    VALUES('req',?,'bound','session.send','hash','succeeded',datetime('now'),datetime('now'))`).run('pa:'+bot.id);
+  db.exec(`INSERT INTO tool_deliveries(id,request_id,session_id,state,created_at,updated_at)
+    VALUES('delivery','req','conversation','started',datetime('now'),datetime('now'))`);
+  store.claim(user.id);
+  store.markDispatched(user.id,'delivery');
+  db.exec("INSERT INTO turns(id,session_id,turn_number,tool_request_id,status) VALUES('turn','conversation',1,'req','running')");
+  const publish = (key:string,input: Parameters<typeof publishDmMessage>[5]) => publishDmMessage(db,bot.id,'conversation','turn',key,input);
+  const reply = publish('r1',{text:'First answer'});
+  assert.deepEqual(publish('r1',{text:'First answer'}),reply);
+  assert.throws(()=>publish('bad',{text:'Elsewhere',channel_id:'foreign'}));
+  const also = publish('r2',{text:'Update',also_send:true});
+  const top = publish('post',{text:'New subject',channel_id:reply.channelId});
+  assert.equal(top.rootId,top.entryId);
+  const reader = new DmReader(db);
+  const list = () => reader.directory(undefined,50,()=>false).items[0]!;
+  const history = reader.conversationPage(reply.channelId,null,{});
+  assert.deepEqual(history.items.map(r=>r.id),[reply.rootId,also.entryId,top.entryId]);
+  const thread = reader.conversationPage(reply.channelId,reply.rootId,{});
+  assert.deepEqual(thread.items.map(r=>r.id),[reply.entryId,also.entryId]);
+  assert.ok('root' in thread && thread.root.summary.replyCount === 2 && thread.root.summary.hasUnreadReplies);
+  assert.equal(list().unread,3);
+  assert.throws(()=>reader.acknowledgeConversation(reply.channelId,'v1',reply.rootId,history.visibleFence!,history.deliveredThrough));
+  reader.acknowledgeConversation(reply.channelId,'v1',null,history.visibleFence!,history.deliveredThrough);
+  assert.equal(list().unread,1);
+  reader.acknowledgeConversation(reply.channelId,'v1',reply.rootId,thread.visibleFence!,thread.deliveredThrough);
+  assert.equal(list().unread,0);
+  assert.equal(canReadDm(db,bot.id,'conversation','turn'),true);
+  const engine = new PaEngine({db,store,sessions:{getActiveTurn:()=>({id:'turn'})} as never,tools:{setPaEngine(){}} as never});
+  assert.throws(() => engine.track('conversation',{} as never,'new-delivery',{
+    title:'private',reason:'test',modelId:null,effort:null,initiatingTurnId:'other-turn',
+  }), /initiating bot turn/);
+  db.prepare('UPDATE pa_conversation_members SET generation=2 WHERE actor_id=?').run(bot.id);
+  assert.equal(canReadDm(db,bot.id,'conversation','turn'),false);
+  assert.equal(canReadDm(db,bot.id,'conversation',null),true);
+  assert.throws(()=>publish('stale',{text:'stale turn'}));
+});
+
+test('Worker progress stays in Tasks and a settlement wakes the supervisor on the saved assignment root', async t => {
+  const {db,store,bot,add,job} = channelFixture(t);
+  const {ChannelService} = await import('../src/pa/channel-service.js');
+  const engine = new PaEngine({ db,store,sessions:{getActiveTurn:()=>null,listPendingApprovals:()=>[]} as never,tools:{setPaEngine(){}} as never });
+  const channel = new ChannelService(db,store,engine,()=>true);
+  const send = (key:string) => store.enqueue({botId:bot.id,source:'user',kind:'message',key,payload:{text:key},wake:true});
+  const original = send('original');
+  const rootId = store.eventRoute(original.id)!.rootId!;
+  const channelId = channel.dmStamp(bot.id)!.channel_id;
+  const origin = { channelId,epoch:'v1',rootId,triggerId:rootId,botId:bot.id,membershipGeneration:1,dispatchId:original.id };
+  const a = add();
+  db.prepare('INSERT INTO pa_assignment_origins VALUES(?,?)').run(a.id,JSON.stringify(origin));
+  send('another');
+  store.enqueue({botId:bot.id,source:'worker',kind:'worker.progress',key:'progress',jobId:job.id,wake:false,
+    payload:{assignmentId:a.id,note:'private Worker evidence'}});
+  const done = store.settleAssignment(a.id,'completed',{report:'private completion'});
+  assert.equal(store.eventRoute(done.id)?.rootId,rootId);
+  const task = channel.taskProjection(bot.id,job.id);
+  assert.deepEqual(task.workers[0]?.origin,origin);
+  assert.equal(task.workers[0]?.latestProgress,'private Worker evidence');
+  const history = channel.conversationPage(channelId,null,{});
+  assert.deepEqual(history.items.map(r=>r.text),['original','another']);
+  assert.deepEqual(channel.conversationPage(channelId,rootId,{}).items,[]);
+});
+
+test('a public reminder creates its own root before delegation, and private memory review stays background', async t => {
+  const {db,bot} = channelFixture(t);
+  const {ensureBackgroundPost,publishDmMessage} = await import('../src/pa/dm-dispatch.js');
+  db.exec(`INSERT INTO schedules(id,name,prompt,trigger_kind,trigger_json,timezone,control_session_id,creator_kind,creator_actor_id,created_at,updated_at)
+    VALUES('rem','Daily check','private reminder prompt','once','{}','UTC','conversation','internal_session','conversation',datetime('now'),datetime('now'));
+    INSERT INTO turns(id,session_id,turn_number,status) VALUES('reminder-turn','conversation',1,'running');
+    INSERT INTO schedule_runs(id,schedule_id,trigger_kind,scheduled_for,status,execution_mode,target_session_id,turn_id,created_at,updated_at)
+    VALUES('reminder-run','rem','scheduled',datetime('now'),'running','bound_session','conversation','reminder-turn',datetime('now'),datetime('now'));
+    INSERT INTO pa_channel_turn_routes(turn_id,epoch,scope,run_id) VALUES('reminder-turn','v1','background','reminder-run')`);
+  db.prepare("UPDATE pa_bots SET review_schedule_id='rem' WHERE id=?").run(bot.id);
+  assert.equal(ensureBackgroundPost(db,bot.id,'conversation','reminder-turn'),null);
+  db.prepare('UPDATE pa_bots SET review_schedule_id=NULL WHERE id=?').run(bot.id);
+  const origin = ensureBackgroundPost(db,bot.id,'conversation','reminder-turn')!;
+  assert.deepEqual(ensureBackgroundPost(db,bot.id,'conversation','reminder-turn'),origin);
+  const reply = publishDmMessage(db,bot.id,'conversation','reminder-turn','reply',{text:'The check is done'});
+  assert.equal(reply.rootId,origin.rootId);
+  assert.equal(db.prepare('SELECT count(*) FROM pa_dm_messages WHERE root_id IS NULL').pluck().get(),1);
+  assert.equal(db.prepare("SELECT count(*) FROM pa_dm_messages WHERE body LIKE '%private reminder prompt%'").pluck().get(),0);
+});
+
+test('followed DMs count unread threads across pages and persist explicit unfollow through later replies', async t => {
+  const {db,store,bot} = channelFixture(t);
+  const {ChannelService} = await import('../src/pa/channel-service.js');
+  const {ChannelProjection} = await import('../src/pa/channel-projection.js');
+  const service = new ChannelService(db,store,{} as never,()=>true);
+  const channelId = service.dmStamp(bot.id)!.channel_id;
+  const projection = new ChannelProjection(db);
+  const newRoot = (key:string) => {
+    const e = store.enqueue({botId:bot.id,source:'user',kind:'message',key,payload:{text:key},wake:true});
+    return store.eventRoute(e.id)!.rootId!;
+  };
+  const a = newRoot('first'), b = newRoot('second');
+  const reply = (id:string,key:string,at:number) => db.transaction(()=>projection.assistant('v1',key,at,bot.id,id,key,false))();
+  reply(a,'old',501);
+  reply(b,'latest',502);
+  const first = service.followed.page('owner',1);
+  assert.equal(first.unreadThreadCount,2);
+  assert.equal(first.items[0]?.root.id,b);
+  assert.equal(first.items[0]?.root.summary.latestReply?.excerpt,'latest');
+  assert.equal(service.followed.page('owner',1,first.nextCursor!).items[0]?.root.id,a);
+  assert.throws(()=>service.followed.page('device:test',1,first.nextCursor!,new Set([bot.id])),/changed/);
+  const p = {channelId,epoch:'v1',rootId:b,following:false};
+  const receipt = service.followed.set('unfollow',p);
+  assert.deepEqual(service.followed.set('unfollow',p),receipt);
+  assert.throws(()=>service.followed.set('unfollow',{...p,following:true}),/Conflicting/);
+  reply(b,'another',503);
+  assert.throws(()=>service.followed.page('owner',1,first.nextCursor!),/changed/);
+  const filtered = service.followed.page('owner',50);
+  assert.deepEqual(filtered.items.map(r=>r.root.id),[a]);
+  assert.equal(filtered.unreadThreadCount,1);
+  assert.equal(service.followed.page('device:revoked',50,undefined,new Set()).items.length,0);
+  assert.ok(db.prepare('SELECT 1 FROM pa_dm_unread WHERE root_id=?').get(b),'unfollow leaves DM unread alone');
+  const manual = db.transaction(()=>projection.assistant('v1','manual',504,bot.id,null,'Bot post',false))();
+  service.followed.set('manual',{...p,rootId:manual,following:true});
+  assert.equal(service.followed.page('owner',1).items[0]?.followedReason,'manual');
+});
+
+test('owner send retries keep the first receipt after thread activity advances the root revision', async t => {
+  const { db, store, bot } = channelFixture(t);
+  const { ChannelService } = await import('../src/pa/channel-service.js');
+  const { ChannelProjection } = await import('../src/pa/channel-projection.js');
+  const engine = new PaEngine({ db, store, sessions: {} as never, tools: { setPaEngine() {} } as never });
+  const channel = new ChannelService(db, store, engine, () => true);
+  const channelId = channel.dmStamp(bot.id)!.channel_id;
+  const input = { action: 'post' as const, clientKey: 'review', channelId, epoch: 'v1', text: 'Review', mentionedBotIds: [] };
+  const receipt = channel.sendConversation(input);
+  db.transaction(() => new ChannelProjection(db).assistant('v1','reply',600,bot.id,receipt.rootId,'Done',false))();
+  const current = db.prepare<[string],number>('SELECT revision FROM pa_channel_entries WHERE id=?').pluck().get(receipt.entryId)!;
+  assert.ok(current > receipt.revision);
+  assert.deepEqual(channel.sendConversation(input), receipt);
+  assert.throws(() => channel.sendConversation({ ...input, text: 'Different' }), /idempotency key/);
+});
+
+test('connector delegation binds a single public post and keeps the incoming payload in Background', async t => {
+  const { db, store, bot } = channelFixture(t);
+  const { ensureBackgroundPost, publishDmMessage } = await import('../src/pa/dm-dispatch.js');
+  const event = store.enqueue({ botId: bot.id, source: 'connector', kind: 'connector.update', key: 'update',
+    payload: { text: 'private connector payload' }, wake: true });
+  db.prepare(`INSERT INTO tool_requests(id,caller_id,idempotency_key,method,input_hash,status,created_at,updated_at)
+    VALUES('req',?,'wake','session.send','hash','succeeded',datetime('now'),datetime('now'))`).run('pa:'+bot.id);
+  db.exec(`INSERT INTO tool_deliveries(id,request_id,session_id,state,created_at,updated_at)
+    VALUES('delivery','req','conversation','started',datetime('now'),datetime('now'));
+    INSERT INTO turns(id,session_id,turn_number,tool_request_id,status) VALUES('connector-turn','conversation',1,'req','running')`);
+  assert.ok(store.claim(event.id));
+  assert.ok(store.markDispatched(event.id,'delivery'));
+  const origin = ensureBackgroundPost(db,bot.id,'conversation','connector-turn')!;
+  assert.deepEqual(ensureBackgroundPost(db,bot.id,'conversation','connector-turn'), origin);
+  const receipt = publishDmMessage(db,bot.id,'conversation','connector-turn','result',{text:'Sync complete'});
+  assert.equal(receipt.rootId,origin.rootId);
+  assert.equal(db.prepare('SELECT count(*) FROM pa_dm_messages WHERE root_id IS NULL').pluck().get(),1);
+  assert.equal(db.prepare("SELECT count(*) FROM pa_dm_messages WHERE body LIKE '%private connector payload%'").pluck().get(),0);
+});
+
+test('unaccepted native seed survives a Host reopen and acceptance commits its receipt and bot binding together', async t => {
+  const { dir,db,store,bot,job } = channelFixture(t);
+  const { BotNativeContext } = await import('../src/pa/native-context.js');
+  const { createBotCostDelegates } = await import('../src/pa/cost/index.js');
+  const cost = createBotCostDelegates(() => ({counts:{},blockers:[],overflowCount:0}));
+  const state = new BotNativeContext(db,store);
+  store.createAsk({botId:bot.id, key:'decision', question:'Which option?',jobId:job.id});
+  const initial = state.prepare(bot,'conversation','native',cost,()=> 'Original memory')!;
+  assert.ok(initial.text.includes(job.id) && initial.text.includes('Which option?'));
+  assert.equal(db.prepare('SELECT count(*) FROM pa_native_seed_receipts').pluck().get(),0);
+  db.close();
+  const resumed = openDatabase(dir);
+  t.after(()=>resumed.close());
+  const resumedStore = new PaStore(resumed,Date.now,()=>true);
+  const after = new BotNativeContext(resumed,resumedStore);
+  const retry = after.prepare(bot,'conversation','native',cost,()=>assert.fail('retry must use the prepared snapshot'))!;
+  assert.equal(retry.text,initial.text);
+  resumed.exec("CREATE TRIGGER reject_receipt BEFORE INSERT ON pa_native_seed_receipts BEGIN SELECT RAISE(ABORT,'fixture interruption'); END");
+  assert.throws(()=>retry.accepted(),/fixture interruption/);
+  assert.equal(resumed.prepare('SELECT accepted_receipt FROM pa_native_transitions').pluck().get(),null);
+  assert.equal(resumedStore.requireBot(bot.id).nativeSessionSeen,null);
+  resumed.exec('DROP TRIGGER reject_receipt');
+  retry.accepted();
+  retry.accepted();
+  assert.equal(after.prepare(bot,'conversation','native',cost,()=>assert.fail('already accepted')),null);
+  assert.equal(resumedStore.requireBot(bot.id).nativeSessionSeen,'native');
+  resumed.prepare('UPDATE pa_conversation_members SET generation=2 WHERE actor_id=?').run(bot.id);
+  assert.equal(after.needsRotation('conversation','native'),true);
+  assert.throws(()=>after.prepare(bot,'conversation','native',cost,()=>''),/scope changed/);
+});
+
+test('dispatch-scoped cost tools retain the failed check, page evidence and memory, and revoke continuations', async t => {
+  const previous = process.env.GIAN_BOT_COST_V1;
+  process.env.GIAN_BOT_COST_V1 = '1';
+  t.after(() => {
+    if (previous === undefined) delete process.env.GIAN_BOT_COST_V1;
+    else process.env.GIAN_BOT_COST_V1 = previous;
+  });
+
+  const {db,dir,store,bot,add,job} = channelFixture(t);
+  const { PaMemory } = await import('../src/pa/memory.js');
+  const { createBotCostDelegates } = await import('../src/pa/cost/index.js');
+  const { BotNativeContext } = await import('../src/pa/native-context.js');
+  const { dmTurnOrigin } = await import('../src/pa/dm-dispatch.js');
+  const { botEvidencePageSchema, botMemoryReadResultSchema, botMemorySearchResultSchema } = await import('@gian/shared');
+  const memory = new PaMemory(dir);
+  memory.write(bot.id,bot.name,'notes/scope.md','one\nprivate marker');
+  const pending = store.enqueue({botId:bot.id,source:'user',kind:'message',key:'cost-scope',payload:{text:'Check status'},wake:true});
+  db.exec(`INSERT INTO tool_requests(id,caller_id,idempotency_key,method,input_hash,status,created_at,updated_at)
+    VALUES('req','test','scope','session.send','hash','succeeded',datetime('now'),datetime('now'));
+    INSERT INTO tool_deliveries(id,request_id,session_id,state,created_at,updated_at)
+    VALUES('delivery','req','conversation','started',datetime('now'),datetime('now'));
+    INSERT INTO turns(id,session_id,turn_number,tool_request_id,status) VALUES('turn','conversation',1,'req','running')`);
+  assert.ok(store.claim(pending.id)); assert.ok(store.markDispatched(pending.id,'delivery'));
+  const origin = dmTurnOrigin(db,bot.id,'conversation','turn')!;
+  const worker = add();
+  db.prepare('INSERT INTO pa_assignment_origins VALUES(?,?)').run(worker.id,JSON.stringify(origin));
+  const state = new BotNativeContext(db,store);
+  const cost = createBotCostDelegates(scope=>state.status(scope.botId,scope.authorizedOrigin));
+  const engine = new PaEngine({db,store,sessions:{getActiveTurn:()=>({id:'turn'})} as never,tools:{setPaEngine(){}} as never,memory,cost});
+  const event = store.enqueue({botId:bot.id,source:'worker',kind:'worker.completed',key:'evidence',jobId:job.id,wake:true,
+    payload:{assignmentId:worker.id,report:'long private report '.repeat(650),facts:{checks:[{status:'failed',kind:'test',command:'pnpm test'}]}}});
+  const compact = engine['batchText']([event]);
+  assert.match(compact,/Failed test: pnpm test/);
+  assert.ok(compact.includes(event.id) && compact.length<=1000);
+  const ask = store.createAsk({botId:bot.id,jobId:job.id,key:'approve',question:'Allow the release?'});
+  const actor = {sessionId:'conversation'} as Parameters<typeof engine.tool>[1];
+  const summary = await engine.tool('pa.status',actor,{mode:'summary'});
+  assert.ok(summary && 'mode' in summary && summary.mode==='summary');
+  if ('blockers' in summary) assert.ok(summary.blockers.some(item=>item.text===ask.ask.question));
+  const page = async (cursor?:string) => botEvidencePageSchema.parse(await engine.tool('pa.status',actor,
+    {mode:'detail',detail_id:event.id,...(cursor ? {cursor} : {})}));
+  const first = await page();
+  assert.equal(first.text.length,8192);
+  assert.deepEqual(JSON.parse(first.text+(await page(first.next_cursor!)).text),event.payload);
+  const hits = botMemorySearchResultSchema.parse(await engine.tool('pa.search',actor,{scope:'memory',query:'private'}));
+  assert.equal(hits.results[0]?.path,'notes/scope.md');
+  const chunk = async (column=0) => botMemoryReadResultSchema.parse(await engine.tool('pa.memory.read',actor,{
+    path:'notes/scope.md',line:2,column,max_chars:4}));
+  assert.equal((await chunk()).next?.column,4);
+  db.prepare('UPDATE pa_conversation_members SET generation=2 WHERE actor_id=?').run(bot.id);
+  await assert.rejects(page(first.next_cursor!),/Scoped status unavailable/);
+  await assert.rejects(chunk(4),/Private bot memory unavailable/);
+});
+
+test('owner answers the rendered ask occurrence once and retains its first receipt across retries',async t=>{
+  const {db,store,bot,job}=channelFixture(t);
+  const {ChannelService}=await import('../src/pa/channel-service.js');
+  const {Hono}=await import('hono');
+  const {registerChannelRoutes}=await import('../src/web/routes/pa-channel.js');
+  const engine=new PaEngine({db,store,sessions:{listPendingApprovals:()=>[]} as never,tools:{setPaEngine(){}} as never});
+  const channel=new ChannelService(db,store,engine,()=>true);
+  const app=new Hono(); registerChannelRoutes(app,channel);
+  const root=store.enqueue({botId:bot.id,source:'user',kind:'message',key:'trigger',payload:{text:'Pick'},wake:true});
+  const rootId=store.eventRoute(root.id)!.rootId!;
+  const {ask}=store.createAsk({botId:bot.id,jobId:job.id,rootId,key:'choice',question:'Choose',options:['First','Second']});
+  const card=channel.taskProjection(bot.id,job.id).ownerDecision!;
+  assert.equal(card.target.rootId,rootId);
+  const post=(params:object,key='choice')=>app.request('/api/pa/decisions/'+card.occurrenceId+'/answer',{method:'POST',
+    headers:{'content-type':'application/json'},body:JSON.stringify({idempotency_key:key,params})});
+  const params={occurrenceId:'path-wins',target:card.target,optionId:(card.response.choices[1] as {optionId:string}).optionId,inputs:{}};
+  assert.equal((await post({...params,target:{...card.target,rootId:'wrong'}})).status,409);
+  const result=await post(params);
+  assert.equal(result.status,200);
+  assert.deepEqual(await (await post(params)).json(),await result.json());
+  assert.equal(store.getAsk(ask.id)?.answer,'Second');
+  assert.equal((await post({...params,optionId:'other'})).status,409);
+  assert.equal((await post(params,'different-key')).status,409);
+  db.prepare("UPDATE pa_conversation_members SET active=0 WHERE actor_kind='owner'").run();
+  assert.equal((await post(params)).status,409);
+});
+
+test('owner native decision checks the live occurrence, exact provider option and required fields',async t=>{
+  const {db,store,bot}=channelFixture(t);
+  const {ChannelService}=await import('../src/pa/channel-service.js');
+  const fields=[{id:'code',type:'text',label:'Code',required:true,sensitive:true}];
+  const request={id:'native',sessionId:'conversation',turnId:'first',description:'Choose',category:'question',
+    payload:{inputs:fields,cancelInputOptionalActions:['dismiss']},nativeOptions:[
+      {optionId:'go',label:'Same',kind:'allow_once'},{optionId:'dismiss',label:'Same',kind:'reject_once'}]};
+  let live=[request];
+  const submissions:unknown[][]=[];
+  const engine=new PaEngine({db,store,sessions:{listPendingApprovals:()=>live,
+    respondApproval:async (...args:unknown[])=>{submissions.push(args);}} as never,tools:{setPaEngine(){}} as never});
+  const service=new ChannelService(db,store,engine,()=>true);
+  service.pendingApprovals(bot.id);
+  const id=db.prepare<[],string>("SELECT id FROM pa_channel_entries WHERE kind='question'").pluck().get()!;
+  const card=service.decisions.card(id)!;
+  const params={occurrenceId:id,target:card.target,optionId:'go',inputs:{}};
+  const send=(optionId:string,inputs:Record<string,string>,key='native-answer')=>
+    Promise.resolve().then(()=>service.decisions.answer({idempotency_key:key,params:{...params,optionId,inputs}}));
+  await assert.rejects(send('go',{}),/inputs/);
+  live=[];
+  await assert.rejects(send('dismiss',{}),/unavailable/);
+  live=[{...request,turnId:'replacement'}];
+  await assert.rejects(send('dismiss',{}),/unavailable/);
+  live=[request];
+  const [first,retry]=await Promise.all([send('go',{code:'secret-fixture'}),send('go',{code:'secret-fixture'})]);
+  assert.deepEqual(first,retry);
+  assert.equal(submissions.length,1);
+  assert.deepEqual(submissions[0]!.slice(0,6),['conversation','native','allow_once',{code:'secret-fixture'},'go','web']);
+  assert.ok(!JSON.stringify(db.prepare('SELECT * FROM pa_decision_answers').all()).includes('secret-fixture'));
+  live=[{...request,turnId:'replacement'}];
+  service.pendingApprovals(bot.id);
+  const next=db.prepare<[],string>("SELECT id FROM pa_channel_entries WHERE source_key LIKE '%:replacement'").pluck().get()!;
+  const other=service.decisions.card(next)!;
+  await service.decisions.answer({idempotency_key:'cancel',params:{occurrenceId:next,target:other.target,optionId:'dismiss',inputs:{}}});
+  assert.equal(submissions.length,2);
+});
+
+test('private task activity pages both speakers and binds each cursor to the task and live membership',async t=>{
+  const {db,store,bot,job,add}=channelFixture(t);
+  const {ChannelService}=await import('../src/pa/channel-service.js');
+  const {Hono}=await import('hono');
+  const {registerChannelRoutes}=await import('../src/web/routes/pa-channel.js');
+  const engine=new PaEngine({db,store,sessions:{listPendingApprovals:()=>[]} as never,tools:{setPaEngine(){}} as never});
+  const channel=new ChannelService(db,store,engine,()=>true);
+  const app=new Hono(); registerChannelRoutes(app,channel);
+  const path=(id:string)=>'/api/pa/bots/'+bot.id+'/tasks/'+id+'/activity';
+  const first=add();
+  const note=(id:string,key:string,text:string)=>store.enqueue({botId:bot.id,source:'worker',kind:'worker.progress',key,jobId:job.id,
+    payload:{assignmentId:id,note:text},wake:false});
+  note(first.id,'check','Running tests');
+  store.settleAssignment(first.id,'completed',{report:'Passed'});
+  const page=channel.taskActivity.page(bot.id,job.id,2);
+  assert.deepEqual(page.items.map(i=>[i.from.kind,i.from.id,i.tone,i.text]),[
+    ['bot',bot.id,'started','matched capabilities'],['worker','worker','progress','Running tests']]);
+  assert.ok(page.nextCursor);
+  const next=channel.taskActivity.page(bot.id,job.id,2,page.nextCursor);
+  assert.deepEqual(next.items.map(i=>[i.seq,i.tone,i.text]),[[3,'done','Passed']]);
+  assert.equal(next.nextCursor,null);
+  assert.equal((await app.request(path(job.id)+'?limit=101')).status,400);
+  assert.deepEqual(await (await app.request(path(job.id)+'?limit=2')).json(),page);
+  const other=store.createJob({botId:bot.id,title:'Reassign'}).job;
+  assert.throws(()=>channel.taskActivity.page(bot.id,other.id,2,page.nextCursor!),/cursor/);
+  const second=add('delivery-2',other.id);
+  note(second.id,'wrong-task','private mismatched job');
+  assert.deepEqual(channel.taskActivity.page(bot.id,other.id).items.map(i=>i.assignmentId),[second.id]);
+  assert.deepEqual(channel.taskActivity.page(bot.id,job.id).items.map(i=>i.assignmentId),[first.id,first.id,first.id]);
+  assert.deepEqual(channel.taskProjection(bot.id,job.id).activity,channel.taskActivity.page(bot.id,job.id));
+  assert.ok(channel.tasksChangedSince('v1',0));
+  note(first.id,'later','More evidence');
+  assert.throws(()=>channel.taskActivity.page(bot.id,job.id,2,page.nextCursor!),/cursor/);
+  const dm=channel.dmStamp(bot.id)!;
+  assert.deepEqual(channel.conversationPage(dm.channel_id,null,{}).items,[]);
+  const cursor=channel.taskActivity.page(bot.id,job.id,1).nextCursor!;
+  db.prepare("UPDATE pa_conversation_members SET active=0 WHERE actor_kind='owner'").run();
+  assert.equal((await app.request(path(job.id)+'?cursor='+cursor)).status,404);
+  db.prepare("UPDATE pa_conversation_members SET active=1,generation=generation+1 WHERE actor_kind='owner'").run();
+  assert.deepEqual(channel.taskActivity.page(bot.id,job.id).items,[]);
+  assert.throws(()=>channel.taskActivity.page(bot.id,job.id,1,cursor),/cursor/);
+  assert.equal(channel.taskProjection(bot.id,job.id).workers[0]?.latestProgress,null);
+});
+
+test('owner answer recovers a matching provider acknowledgement after the local receipt write was interrupted',async t=>{
+  const {db,store,bot}=channelFixture(t);
+  const {ChannelService}=await import('../src/pa/channel-service.js');
+  let pending=true, calls=0;
+  const request={id:'perm',sessionId:'conversation',turnId:'original',category:'command',description:'Approve'};
+  const engine=new PaEngine({db,store,sessions:{listPendingApprovals:()=>pending?[request]:[],
+    respondApproval:async (_s:string,_i:string,_d:string,_a:unknown,_o:unknown,_by:string,_inbox:unknown,proof:{responseId:string})=>{
+      ++calls; pending=false;
+      db.prepare(`INSERT INTO proxy_interactions(session_id,interaction_id,response_id,turn_id,action_id,created_at,resolved_at)
+        VALUES('conversation','perm',?,'original','allow_once','now','now')`).run(proof.responseId);
+    }} as never,tools:{setPaEngine(){}} as never});
+  const service=new ChannelService(db,store,engine,()=>true); service.pendingApprovals(bot.id);
+  const id=db.prepare<[],string>("SELECT id FROM pa_channel_entries WHERE kind='question'").pluck().get()!;
+  const card=service.decisions.card(id)!;
+  const input={idempotency_key:'recover',params:{occurrenceId:id,target:card.target,optionId:'allow_once',inputs:{}}};
+  db.exec("CREATE TRIGGER fail_receipt BEFORE UPDATE OF receipt ON pa_decision_answers BEGIN SELECT RAISE(ABORT,'interrupted'); END");
+  await assert.rejects(Promise.resolve().then(()=>service.decisions.answer(input)),/interrupted/);
+  db.exec('DROP TRIGGER fail_receipt');
+  const proof=db.prepare<[],string>("SELECT response_id FROM proxy_interactions").pluck().get();
+  db.prepare("UPDATE proxy_interactions SET response_id='some-other-answer'").run();
+  assert.throws(()=>service.decisions.answer(input),/unavailable/);
+  db.prepare('UPDATE proxy_interactions SET response_id=?').run(proof);
+  const recovered=await service.decisions.answer(input);
+  assert.equal(recovered.answered,true);
+  assert.deepEqual(await service.decisions.answer(input),recovered);
+  assert.equal(calls,1);
+});
+
+test('a removed or replaced dispatch origin cannot expose an earlier private exchange',async t=>{
+  const {db,store,bot,job,add}=channelFixture(t);
+  const {ChannelService}=await import('../src/pa/channel-service.js');
+  const engine=new PaEngine({db,store,sessions:{listPendingApprovals:()=>[]} as never,tools:{setPaEngine(){}} as never});
+  const service=new ChannelService(db,store,engine,()=>true);
+  const a=add();
+  const origin={channelId:service.dmStamp(bot.id)!.channel_id,epoch:'v1',botId:bot.id,triggerId:'first',rootId:'first',
+    dispatchId:'a',membershipGeneration:1};
+  const put=(o:typeof origin)=>db.prepare('INSERT INTO pa_assignment_origins VALUES(?,?)').run(a.id,JSON.stringify(o));
+  put(origin);
+  assert.equal(service.taskActivity.page(bot.id,job.id).items.length,1);
+  db.prepare('DELETE FROM pa_assignment_origins WHERE assignment_id=?').run(a.id);
+  assert.deepEqual(service.taskActivity.page(bot.id,job.id).items,[]);
+  put({...origin,rootId:'second',dispatchId:'b'});
+  assert.deepEqual(service.taskActivity.page(bot.id,job.id).items,[]);
+});
+
+test('one owner socket receives sidebar and followed-thread changes while another channel is focused', async t => {
+  const { db, store, bot } = channelFixture(t);
+  const { ChannelService } = await import('../src/pa/channel-service.js');
+  const { makeWsHandlers } = await import('../src/web/ws-handler.js');
+  const { WsBroadcaster } = await import('../src/web/ws-broadcast.js');
+  const { Hono } = await import('hono');
+  const { registerChannelRoutes } = await import('../src/web/routes/pa-channel.js');
+  const service = new ChannelService(db, store, { busy: () => false } as never, () => true);
+  const other = store.createBot({ name: 'Background', agentId: 'fake' });
+  db.prepare("INSERT INTO sessions(id,name,workspace_id,executor,native_session_id) VALUES('sidebar','Background','ws','codex','native-sidebar')").run();
+  store.setBotConversation(other.id, 'sidebar');
+  db.prepare("INSERT INTO pa_channel_epochs(epoch,bot_id,session_id,ready) VALUES('v2',?,'sidebar',1)").run(other.id);
+  const post = store.enqueue({botId:other.id,source:'user',kind:'message',key:'followed',payload:{text:'Check release'},wake:true});
+  const rootId = store.eventRoute(post.id)!.rootId!;
+  const focused = service.dmStamp(bot.id)!;
+  const background = service.dmStamp(other.id)!;
+  const http = new Hono();
+  registerChannelRoutes(http, service);
+  const handlers = makeWsHandlers({ sessions:{} as never, approvals:{} as never, broadcaster:new WsBroadcaster(), botChannel:()=>service });
+  const frames: Array<{type:string; channelId?:string; reason?:string; revision?:number}> = [];
+  const ws = {send:(data:string)=>frames.push(JSON.parse(data)),close:()=>{}} as unknown as import('hono/ws').WSContext;
+  const send = (body:unknown) => handlers.onMessage(new MessageEvent('message',{data:JSON.stringify(body)}),ws);
+  const watch = (dm:typeof focused) => send({type:'channels.subscribe',version:1,channelId:dm.channel_id,epoch:dm.epoch,
+    rootId:null,lastRevision:dm.revision});
+  const flush = () => new Promise<void>(resolve=>setImmediate(resolve));
+  const subscribe = async () => {
+    handlers.onOpen(new Event('open'),ws);
+    await send({type:'auth',token:'synthetic-owner'});
+    await send({type:'threads.followed.subscribe',version:1,lastRevision:service.followed.revision('owner')});
+    await watch(background);
+    await watch(focused);
+    await watch(focused);
+    await flush();
+    frames.length=0;
+  };
+  const close = () => handlers.onClose({code:1000,reason:''} as never,ws);
+  const directory = () => service.listConversations().items.find(row=>row.channelId===background.channel_id);
+  const messages = (id:string) => frames.filter(f=>f.type==='channels.changed' && f.channelId===id && f.reason==='messages');
+  await subscribe();
+  assert.equal(directory()?.unread,0);
+  const {ask} = store.createAsk({botId:other.id,key:'deploy',question:'Ship?',options:['Yes','No'],rootId});
+  await flush();
+  assert.equal(messages(background.channel_id).length,1);
+  assert.equal(messages(focused.channel_id).length,0);
+  assert.ok(frames.some(f=>f.type==='threads.followed.changed'));
+  assert.deepEqual([directory()?.unread,directory()?.needsYou],[1,1]);
+  const followed = service.followed.page('owner',50);
+  assert.equal(followed.unreadThreadCount,1);
+  assert.equal(followed.items.find(row=>row.root.id===rootId)?.root.summary.unreadReplyCount,1);
+  frames.length=0;
+  const thread = service.conversationPage(background.channel_id,rootId,{});
+  const read=await http.request('/api/pa/channels/'+background.channel_id+'/reads',{method:'PUT',
+    headers:{'content-type':'application/json'},body:JSON.stringify({epoch:'v2',rootId,visibleFence:thread.visibleFence,throughSeq:thread.deliveredThrough})});
+  assert.equal(read.status,200);
+  await flush();
+  assert.equal(messages(background.channel_id).length,1);
+  assert.ok(frames.some(f=>f.type==='threads.followed.changed'));
+  assert.equal(directory()?.unread,0);
+  assert.equal(service.followed.page('owner',50).unreadThreadCount,0);
+  store.answerAsk(ask.id,'Yes');
+  await flush();
+  assert.equal(directory()?.needsYou,0);
+  frames.length=0;
+  store.enqueue({botId:bot.id,source:'user',kind:'message',key:'focused',payload:{text:'Hello'},wake:true});
+  await flush();
+  assert.equal(messages(focused.channel_id).length,1);
+  db.prepare("UPDATE pa_conversation_members SET active=0 WHERE channel_id=? AND actor_kind='owner'").run(background.channel_id);
+  store.touch(other.id);
+  await flush();
+  assert.ok(frames.some(f=>f.reason==='revoked' && f.channelId===background.channel_id));
+  assert.equal(directory(),undefined);
+  assert.ok(service.followed.page('owner',50).items.every(row=>row.channelId!==background.channel_id));
+  close();
+  frames.length=0;
+  store.enqueue({botId:bot.id,source:'user',kind:'message',key:'after-close',payload:{text:'Offline'},wake:true});
+  await flush();
+  assert.deepEqual(frames,[]);
+  handlers.onOpen(new Event('open'),ws);
+  await send({type:'auth',token:'synthetic-owner'});
+  await watch(focused);
+  assert.equal(messages(focused.channel_id).length,1,'reconnect catches up from the client revision');
+  close();
 });

@@ -23,7 +23,7 @@ import { EnrollmentPage } from './ui/enrollment.js';
 
 declare global {
   interface Window {
-    __GIAN_REMOTE__?: { publicOrigin: string; buildId: string; botChannelV1?: boolean };
+    __GIAN_REMOTE__?: { publicOrigin: string; buildId: string; botChannelV1?: boolean; channelsV1?: boolean };
   }
 }
 
@@ -72,6 +72,8 @@ if (window.location.pathname === '/enrollment') {
     publicOrigin: injected?.publicOrigin ?? window.location.origin,
     // Offer the reader by default. The Host decides whether it is available.
     botChannelV1: injected?.botChannelV1 !== false,
+    // Same for the channel-keyed reads (Threads): the Host decides.
+    channelsV1: injected?.channelsV1 !== false,
     pairingNonce: pairingLink.nonce,
     onPairingLinkDismissed: pairingLink.dismiss,
   });

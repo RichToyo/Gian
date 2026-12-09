@@ -267,25 +267,76 @@ describe('chat + composer (B5)', () => {
     expect(controller.test.pendingCommandIds()).toHaveLength(0);
   });
 
-  it('attachment/context/document chips can be added and removed in any mode', async () => {
+  it('attachment chips can be added and removed in any mode; there are no made-up context or document entries', async () => {
     const user = userEvent.setup();
     const { controller } = renderApp({ scenario: {}, viewport: 'wide' });
     await user.click(screen.getByRole('button', { name: 'Attach' }));
+    expect(screen.queryByRole('menuitem', { name: 'Context item' })).toBeNull();
+    expect(screen.queryByRole('menuitem', { name: 'Document' })).toBeNull();
     await user.click(screen.getByRole('menuitem', { name: 'Attachment' }));
     const fileInput = document.querySelector('input[type="file"]');
     expect(fileInput).toBeTruthy();
     await user.upload(fileInput as HTMLInputElement, new File(['x'], 'attachment.png', { type: 'image/png' }));
-    await user.click(screen.getByRole('button', { name: 'Attach' }));
-    await user.click(screen.getByRole('menuitem', { name: 'Context item' }));
-    await user.click(screen.getByRole('button', { name: 'Attach' }));
-    await user.click(screen.getByRole('menuitem', { name: 'Document' }));
     await waitFor(() => expect(controller.state.drafts['s-1']?.attachments).toHaveLength(1));
     const draft = controller.state.drafts['s-1']!;
-    expect(draft.attachments).toHaveLength(1);
-    expect(draft.contextItems).toHaveLength(1);
-    expect(draft.document).toBeTruthy();
+    expect(draft.contextItems).toHaveLength(0);
+    expect(draft.document).toBeFalsy();
     await user.click(screen.getByRole('button', { name: 'Remove attachment.png' }));
     expect(controller.state.drafts['s-1']!.attachments).toHaveLength(0);
+  });
+
+  it('a phone photo picked in the DM uploads and goes with the send (no Host path to forward)', async () => {
+    const user = userEvent.setup();
+    const { controller } = renderApp({ scenario: {}, viewport: 'wide' });
+    await user.click(screen.getByRole('button', { name: 'Attach' }));
+    await user.click(screen.getByRole('menuitem', { name: 'Attachment' }));
+    await user.upload(document.querySelector('input[type="file"]') as HTMLInputElement, new File(['jpeg'], 'IMG_0042.jpeg', { type: 'image/jpeg' }));
+    await waitFor(() => expect(controller.state.drafts['s-1']?.attachments.map(item => [item.name, item.mime])).toEqual([['IMG_0042.jpeg', 'image/jpeg']]));
+    const { sessionSendParams } = await import('../src/controller/session-send.js');
+    const draft = { ...controller.state.drafts['s-1']!, text: 'from my phone' };
+    expect(sessionSendParams('s-1', draft).items).toEqual([
+      { type: 'text', text: 'from my phone' },
+      { type: 'attachment', attachment_id: draft.attachments[0]!.id },
+    ]);
+  });
+
+  it('a large paste (64 KB and under) folds into a chip that sends its own text', async () => {
+    const user = userEvent.setup();
+    const { controller } = renderApp({ scenario: {}, viewport: 'wide' });
+    const box = screen.getByRole('textbox');
+    await user.click(box);
+    const long = Array.from({ length: 12 }, (_, i) => `stack frame ${i}`).join('\n');
+    await user.paste(long);
+    await waitFor(() => expect(controller.state.drafts['s-1']?.contextItems).toHaveLength(1));
+    const item = controller.state.drafts['s-1']!.contextItems[0]!;
+    expect(item).toMatchObject({ kind: 'pasted_text', label: 'stack frame 0', text: long });
+    expect(controller.state.drafts['s-1']?.text ?? '').toBe('');
+    expect(screen.getByText('12 lines')).toBeInTheDocument();
+    const { sessionSendParams } = await import('../src/controller/session-send.js');
+    expect(sessionSendParams('s-1', controller.state.drafts['s-1']!).context_items).toEqual([{ type: 'pasted_text', text: long }]);
+    expect(controller.state.drafts['s-1']!.attachments).toHaveLength(0);
+  });
+
+  it('a 200 KB paste in the DM becomes a stored text attachment, shown as a paste, and the send references it', async () => {
+    const user = userEvent.setup();
+    const { controller } = renderApp({ scenario: {}, viewport: 'wide' });
+    await user.click(screen.getByRole('textbox'));
+    const big = Array.from({ length: 4800 }, (_, i) => `log ${i}: verifying the signed bundle again`).join('\n');
+    expect(new TextEncoder().encode(big).byteLength).toBeGreaterThan(64 * 1024);
+    await user.paste(big);
+    await waitFor(() => expect(controller.state.drafts['s-1']?.attachments).toHaveLength(1));
+    const attachment = controller.state.drafts['s-1']!.attachments[0]!;
+    expect(attachment.name).toMatch(/^pasted-text-\d+\.txt$/);
+    expect(attachment.mime).toBe('text/plain');
+    expect(attachment.size).toBe(new Blob([big]).size);
+    expect(controller.state.drafts['s-1']!.contextItems).toHaveLength(0);
+    expect(screen.queryByTestId('composer-paste-error')).toBeNull();
+    // Shown as a paste with its size, not a file name.
+    const chip = document.querySelector('.composer-chip[data-kind="paste"]')!;
+    expect(chip).toHaveTextContent(/Pasted text\s*2\d\d KB/);
+    expect(document.querySelector('.composer-chips')!.textContent).not.toMatch(/pasted-text-/);
+    const { sessionSendParams } = await import('../src/controller/session-send.js');
+    expect(sessionSendParams('s-1', controller.state.drafts['s-1']!).items).toEqual([{ type: 'attachment', attachment_id: attachment.id }]);
   });
 
   it('picks several files at once and attaches each in order', async () => {
@@ -395,6 +446,10 @@ describe('chat + composer (B5)', () => {
     expect(screen.getByRole('menuitem', { name: 'Attachment' })).toBeInTheDocument();
     expect(screen.queryByRole('menuitem', { name: 'Context item' })).toBeNull();
     expect(screen.queryByRole('menuitem', { name: 'Document' })).toBeNull();
+    // Context unsupported: a large paste stays text.
+    await user.click(screen.getByRole('textbox'));
+    await user.paste(Array.from({ length: 12 }, (_, i) => `line ${i}`).join('\n'));
+    expect(screen.queryByText('12 lines')).toBeNull();
   });
 
   it('capability unsupported hides the attach entry; denied send disables Send', () => {

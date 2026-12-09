@@ -1836,7 +1836,11 @@ test('Bots: a deleted bot conversation is recreated; its follow-ups keep firing 
     await h.sessions.deleteSession(first);
     const waiting = engine.sendUser(bot.id, 'Still there?', 'm-1');
     engine.start();
-    for (let i = 0; i < 6; i++) await tick();
+    await until(() => {
+      const sessionId = store.requireBot(bot.id).sessionId;
+      return !!sessionId && sessionId !== first && store.getEvent(waiting.id)?.state === 'dispatched'
+        && sentText(h).includes('Still there?');
+    });
     const recreated = store.requireBot(bot.id).sessionId;
     assert.ok(recreated && recreated !== first, 'a new conversation');
     assert.equal(h.sessions.getSession(recreated).task_id, store.requireBot(bot.id).taskId, 'in the same Task');
@@ -2190,6 +2194,8 @@ test('Bots: a Worker result carries the facts Gian observed; the bot gets them, 
     const call = (method: string, params: Record<string, unknown>, key = randomUUID()) =>
       access.call(botActor(h, main), { method: method as never, request_id: randomUUID(), idempotency_key: key, params });
     const delegated = await call('pa.delegate', { title: 'Fix flaky relay test', spec: 'Fix it', reason: 'r', difficulty: 'simple', job_id: task.id });
+    const sent=h.db.prepare<[string],string>("SELECT text FROM pa_task_activity WHERE job_id=? AND speaker='bot'").pluck().get(task.id);
+    assert.ok(sent?.includes('Fix it'),'task activity retains the original delegated instructions');
     const { session_id: workerId, assignment_id: assignmentId } = delegated.data as { session_id: string; assignment_id: string };
     assert.ok(store.getAssignment(assignmentId)?.baselineJson, 'the checkout was noted before the Worker started');
     // The Worker's turn: an edit, a test run and a pull request.
@@ -2520,4 +2526,561 @@ test('bot connector MCP scope, confidential sender, atomic rotation and owner re
   assert.deepEqual(audit,[{operation:'create',actor:'bot'},{operation:'rotate',actor:'bot'},{operation:'revoke',actor:'owner'}]);
   const recorded = JSON.stringify([create,rotated,listed,audit,logs,h.db.prepare('SELECT * FROM tool_requests').all(),sentText(h)]);
   for (const token of [old,current]) assert.ok(!recorded.includes(token), 'credential appeared in public data');
+});
+
+for (const costSetting of ['1', '0'] as const) test(costSetting === '1'
+  ? 'enabled cost dispatch seeds each accepted native once and carries work through rotation'
+  : 'cost kill switch restores the full prompt on every turn without recording a seed', async t => {
+  const before = process.env.GIAN_BOT_COST_V1;
+  process.env.GIAN_BOT_COST_V1 = costSetting;
+  t.after(() => {
+    if (before === undefined) delete process.env.GIAN_BOT_COST_V1;
+    else process.env.GIAN_BOT_COST_V1 = before;
+  });
+  const { ChannelService } = await import('../src/pa/channel-service.js');
+  const h = setup();
+  const store = new PaStore(h.db,Date.now,()=>true);
+  const memory = new PaMemory(h.dir);
+  const engine = new PaEngine({db:h.db,sessions:h.sessions,store,tools:h.tool,memory});
+  const channel = new ChannelService(h.db,store,engine,()=>true);
+  engine.attachChannel(channel);
+  try {
+    const main = await createToolSession(h);
+    const bot = botFor(h,store,main);
+    h.db.prepare('INSERT INTO pa_channel_epochs(epoch,bot_id,session_id,ready) VALUES(?,?,?,1)').run('dm',bot.id,main);
+    memory.write(bot.id,bot.name,'MEMORY.md','Synthetic private memory');
+    const job = store.createJob({botId:bot.id,title:'Verify release'}).job;
+    engine.start();
+    const send = async (number:number) => {
+      engine.sendUser(bot.id,'Check '+number,'cost-'+number);
+      await until(() => h.proxy.client.startTurnCalls.length === number);
+      await tick();
+      return sentText(h);
+    };
+    const finish = async () => {
+      h.proxy.client.fire({method:'turn.completed',params:{sessionId:'proxy-session',data:{status:'completed'}}});
+      await tick(); engine.wake(); await tick(); await tick();
+    };
+    if (costSetting === '0') {
+      assert.match(await send(1), /For a status question read pa.status/);
+      await finish();
+      assert.match(await send(2), /For a status question read pa.status/);
+      assert.equal(h.db.prepare('SELECT count(*) FROM pa_native_transitions').pluck().get(), 0);
+      assert.equal(h.db.prepare('SELECT count(*) FROM pa_native_seed_receipts').pluck().get(), 0);
+      return;
+    }
+    assert.match(await send(1), /Synthetic private memory/);
+    const first = h.sessions.getSession(main).native_session_id;
+    assert.ok(first);
+    const saved = () => h.db.prepare('SELECT native_id,continuation,accepted_receipt,pending_prompt FROM pa_native_transitions ORDER BY rowid')
+      .all() as {native_id:string;continuation:string;accepted_receipt:string;pending_prompt:string|null}[];
+    assert.equal(JSON.parse(saved()[0]!.accepted_receipt).nativeId,first);
+    assert.equal(saved()[0]!.pending_prompt,null);
+    await finish();
+    assert.doesNotMatch(await send(2), /Gian bot rules|Synthetic private memory/);
+    await finish();
+    h.db.prepare("UPDATE sessions SET context_tokens_used=120000,context_window_tokens=200000,context_usage_updated_at=? WHERE id=?")
+      .run(new Date(Date.now()+1000).toISOString(),main);
+    const reseed = await send(3);
+    assert.match(reseed,/Gian bot rules/);
+    assert.ok(reseed.includes(job.id));
+    assert.equal(saved().length,2);
+    assert.equal(new Set(saved().map(s=>s.native_id)).size,2);
+    assert.equal(JSON.parse(saved()[1]!.accepted_receipt).nativeId,h.sessions.getSession(main).native_session_id);
+    assert.ok(saved()[1]!.continuation.includes(job.id));
+    assert.equal(store.requireBot(bot.id).nativeSessionSeen,saved()[1]!.native_id);
+    assert.equal(h.db.prepare('SELECT count(*) FROM pa_dm_dispatches').pluck().get(),3);
+  } finally {await engine.stop(); teardown(h);}
+});
+
+for (const surface of ['session DM', 'channel post', 'thread reply', 'also-send thread reply'] as const) {
+  test(`Bot composer delivers and retains rich input through ${surface}`, async t => {
+    const { Hono } = await import('hono');
+    const { ChannelService } = await import('../src/pa/channel-service.js');
+    const { registerChannelRoutes } = await import('../src/web/routes/pa-channel.js');
+    const { writeAttachment } = await import('../src/storage/attachments.js');
+    const h = setup();
+    const previous = process.env.GIAN_DATA_DIR;
+    process.env.GIAN_DATA_DIR = h.dir;
+    const store = new PaStore(h.db, Date.now, () => true);
+    const engine = new PaEngine({ db: h.db, sessions: h.sessions, store, tools: h.tool });
+    t.after(async () => {
+      await engine.stop();
+      teardown(h);
+      if (previous === undefined) delete process.env.GIAN_DATA_DIR;
+      else process.env.GIAN_DATA_DIR = previous;
+    });
+    h.db.prepare('UPDATE workspaces SET path=? WHERE id=?').run(h.dir, h.workspaceId);
+    const session = await createToolSession(h);
+    const bot = botFor(h, store, session);
+    const channel = new ChannelService(h.db, store, engine, () => true);
+    engine.attachChannel(channel);
+    h.db.prepare('INSERT INTO pa_channel_epochs(epoch,bot_id,session_id,ready) VALUES(?,?,?,1)').run('epoch',bot.id,session);
+    const dm = channel.dmStamp(bot.id)!;
+    const app = new Hono();
+    registerChannelRoutes(app, channel);
+    const path = '/api/pa/channels/' + dm.channel_id;
+    const post = (body: object) => app.request(path + '/messages', {
+      method: 'POST', headers: {'content-type': 'application/json'},
+      body: JSON.stringify({epoch: dm.epoch, action:'post', mentionedBotIds: [], ...body}),
+    });
+    const image = await writeAttachment(session, Buffer.from('synthetic image bytes'), 'image/png');
+    const uploadedFile = await writeAttachment(session, Buffer.from('uploaded file'), 'text/plain', 'notes.txt');
+    const localPath = join(h.dir, 'review.md');
+    writeFileSync(localPath, 'working tree file content');
+    const paste = 'a complete pasted paragraph\n'.repeat(450) + 'last line';
+    const markdown = '**Please review**';
+    const contexts = [
+      {type:'pastedText', id:'paste', text:paste, lineCount:451, byteSize:Buffer.byteLength(paste)},
+      {type:'file', id:'path', path:localPath, name:'review.md'},
+    ];
+    const document = {version:1, segments:[
+      {type:'text', text:markdown},
+      {type:'reference', id:'photo', referenceType:'attachment', label:'screenshot'},
+      {type:'reference', id:'upload', referenceType:'attachment', label:'notes.txt'},
+      {type:'reference', id:'paste', referenceType:'context', label:'large paste'},
+      {type:'reference', id:'path', referenceType:'context', label:'review.md'},
+    ]};
+    const rich = {text:markdown, items:[{type:'localImage',path:image,name:'screenshot'}, {type:'localFile',path:uploadedFile,name:'notes.txt'}],
+      context_items:contexts, composer_document:document};
+    const isThread = surface.endsWith('thread reply');
+    const alsoSend = surface === 'also-send thread reply';
+    let rootId: string | undefined;
+    if (isThread) {
+      const root = await post({text:'Original topic', clientKey:'root'});
+      assert.equal(root.status, 200);
+      rootId = (await root.json()).rootId;
+    }
+    const removed = await post({clientKey:'missing', text:'', context_items:[{...contexts[1],path:join(h.dir,'missing-file')}]});
+    assert.equal(removed.status, 400);
+    assert.match(JSON.stringify(await removed.json()), /missing-file/);
+    const foreign = await writeAttachment('another-session', Buffer.from('private image'), 'image/png');
+    const denied = await post({clientKey:'foreign', text:'', items:[{type:'localImage',path:foreign}]});
+    assert.equal(denied.status, 400);
+    assert.equal(store.findEvent(bot.id,'user','foreign'), null);
+    if (surface === 'session DM') {
+      const receipt = await call(h, 'session.send', {session_id:session, ...rich}, 'owner-send');
+      assert.equal(receipt.ok, true, JSON.stringify(receipt.error));
+    } else {
+      const receipt = await post({...rich, clientKey:'owner-send', ...(isThread ? {action:'reply',rootId,alsoSend} : {})});
+      assert.equal(receipt.status, 200, await receipt.text());
+    }
+    if (isThread) {
+      // The root is a separate genuine owner turn. Finish it before observing the reply turn.
+      engine.start();
+      await until(() => h.proxy.client.startTurnCalls.length === 1);
+      h.proxy.client.fire({method:'turn.completed',params:{sessionId:'proxy-session',data:{status:'completed'}}});
+      engine.wake();
+    } else engine.start();
+    await until(() => h.proxy.client.startTurnCalls.length === (isThread ? 2 : 1));
+    const provider = h.proxy.client.startTurnCalls.at(-1)!.input;
+    assert.ok(provider.some(item => item.type === 'localImage' && item.path === image));
+    assert.ok(provider.some(item => item.type === 'localFile' && item.path === uploadedFile));
+    const text = provider.flatMap(item => item.type === 'text' ? [item.text] : []).join('\n');
+    assert.ok(text.includes(markdown));
+    assert.ok(text.includes(JSON.stringify(paste)));
+    assert.ok(text.includes(localPath) && text.includes('working tree file content'));
+    const timeline = await (await app.request(path+'/history')).json();
+    const page = isThread ? await (await app.request(path+'/threads/'+rootId)).json() : timeline;
+    const entry = page.items.find((row: {text:string}) => row.text === markdown);
+    assert.deepEqual(entry.attachments.map((a: {kind:string}) => a.kind), ['image','file']);
+    assert.deepEqual(entry.context_items, contexts);
+    assert.deepEqual(entry.composer_document, document);
+    assert.equal(timeline.items.some((row:{id:string})=>row.id===entry.id), !isThread || alsoSend);
+  });
+}
+
+for (const executor of ['claude', 'codex'] as const) {
+  test(`B0: Local owner forwards original paths without copying to attachments dir for ${executor} bot`, async t => {
+    const { Hono } = await import('hono');
+    const { chmod, mkdir, readdir, truncate } = await import('node:fs/promises');
+    const { ChannelService } = await import('../src/pa/channel-service.js');
+    const { registerChannelRoutes } = await import('../src/web/routes/pa-channel.js');
+    const { MAX_ATTACHMENT_BYTES } = await import('../src/storage/attachments.js');
+    const h = setup();
+    const previous = process.env.GIAN_DATA_DIR;
+    process.env.GIAN_DATA_DIR = h.dir;
+    const store = new PaStore(h.db, Date.now, () => true);
+    const engine = new PaEngine({ db:h.db, store, sessions:h.sessions, tools:h.tool });
+    t.after(async () => {
+      await engine.stop();
+      teardown(h);
+      if (previous === undefined) delete process.env.GIAN_DATA_DIR;
+      else process.env.GIAN_DATA_DIR = previous;
+    });
+    const workingTree = join(h.dir, 'project');
+    const downloads = join(h.dir, 'Downloads');
+    const docsDir = join(downloads, 'spec-folder');
+    await mkdir(workingTree);
+    await mkdir(downloads);
+    await mkdir(docsDir);
+    h.db.prepare('UPDATE workspaces SET path=? WHERE id=?').run(workingTree,h.workspaceId);
+    const session = await createToolSession(h);
+    h.db.prepare('UPDATE sessions SET executor=?,proxy_plugin_id=? WHERE id=?').run(executor,executor,session);
+    const bot = botFor(h,store,session);
+    const channel = new ChannelService(h.db,store,engine,()=>true);
+    engine.attachChannel(channel);
+    h.db.prepare('INSERT INTO pa_channel_epochs(epoch,bot_id,session_id,ready) VALUES(?,?,?,1)').run('epoch',bot.id,session);
+    const app = new Hono();
+    registerChannelRoutes(app,channel);
+    const path = '/api/pa/channels/'+channel.dmStamp(bot.id)!.channel_id+'/messages';
+    const post = (input:object) => app.request(path, {method:'POST',headers:{'content-type':'application/json'},
+      body:JSON.stringify({action:'post',epoch:'epoch',text:'**Review**',mentionedBotIds:[],...input})});
+    const pdf = join(downloads,'report.pdf');
+    const image = join(downloads,'plot.png');
+    const notes = join(downloads,'notes.txt');
+    const bytes = Buffer.from('%PDF-1.6\n\0synthetic report');
+    writeFileSync(pdf,bytes);
+    writeFileSync(image,Buffer.from('synthetic image'));
+    writeFileSync(notes,'Selected text for the bot');
+    const contextFile = (file:string) => ({type:'file',id:'notes',name:'notes.txt',path:file});
+    const contextFolder = (dir:string) => ({type:'folder',id:'dir',name:'spec-folder',path:dir});
+    const missing = await post({clientKey:'missing',context_items:[contextFile(join(downloads,'missing'))]});
+    assert.equal(missing.status,400);
+    assert.match(await missing.text(),/missing or unreadable/i);
+    const unreadable = join(downloads,'unreadable.pdf');
+    writeFileSync(unreadable,bytes);
+    await chmod(unreadable,0);
+    if (process.getuid?.() !== 0) {
+      const denied = await post({clientKey:'unreadable',items:[{type:'localFile',path:unreadable}]});
+      assert.equal(denied.status,400);
+      assert.match(await denied.text(),/unreadable/i);
+    }
+    const big = join(downloads,'oversize.pdf');
+    writeFileSync(big,'');
+    await truncate(big, MAX_ATTACHMENT_BYTES+1);
+    const tooLarge = await post({clientKey:'oversize',items:[{type:'localFile',path:pdf},{type:'localFile',path:big}]});
+    assert.equal(tooLarge.status,413);
+    assert.match(await tooLarge.text(),/too large to attach/i);
+    const worker = await call(h,'session.create',{workspace_id:h.workspaceId,agent_id:AGENT.id},'worker');
+    const workerSession = (worker.data as {session:{id:string}}).session.id;
+    for (const origin of [session,workerSession]) {
+      const actor = botActor(h,origin,['session.send']);
+      for (const type of ['localFile','localImage']) {
+        const rejected = await authorizedCall(h,actor,'session.send',{
+          session_id:workerSession,text:'from agent',items:[{type,path:pdf}],
+        },'agent-'+origin+type);
+        assert.equal(rejected.ok,false);
+        assert.match(rejected.error!.message,/invalid session attachment/i);
+      }
+    }
+    const input = {
+      clientKey:'picked',
+      items:[{type:'localFile',path:pdf,name:'report.pdf'},{type:'localImage',path:image,name:'plot.png'}],
+      context_items:[contextFile(notes), contextFolder(docsDir)],
+      composer_document: {
+        version: 1,
+        segments: [
+          { type: 'text', text: '**Review**' },
+          { type: 'reference', id: 'att-pdf', referenceType: 'attachment', label: 'report.pdf' },
+          { type: 'reference', id: 'att-img', referenceType: 'attachment', label: 'image1' },
+          { type: 'reference', id: 'notes', referenceType: 'context', label: 'notes.txt', kind: 'file' },
+          { type: 'reference', id: 'dir', referenceType: 'context', label: 'spec-folder' },
+        ],
+      },
+    };
+    const [first,retry] = await Promise.all([post(input),post(input)]);
+    assert.equal(first.status,200, await first.clone().text());
+    assert.equal(retry.status,200);
+    const receipt = await first.json();
+    assert.deepEqual(await retry.json(),receipt);
+    const sessionFiles = join(h.dir,'attachments',session);
+    const staged = await readdir(sessionFiles).catch(() => []);
+    assert.deepEqual(staged, [], 'no files are copied into the session attachments store');
+    engine.start();
+    await until(()=>h.proxy.client.startTurnCalls.length===1);
+    assert.equal(h.proxy.client.startTurnCalls.length,1);
+    const blocks = h.proxy.client.startTurnCalls[0]!.input;
+    const text = blocks.flatMap(i=>i.type==='text' ? [i.text] : []).join('\n');
+    assert.ok(text.includes('Selected text for the bot'));
+    assert.ok(text.includes(notes));
+    assert.ok(text.includes(docsDir));
+    const images = blocks.filter(i=>i.type==='localImage');
+    assert.equal(images.length,1);
+    assert.equal(images[0]!.path, image, 'provider receives original image path');
+    const localFiles = blocks.filter(i=>i.type==='localFile');
+    if (executor === 'claude') {
+      assert.equal(localFiles.length,1);
+      assert.equal(localFiles[0]!.path, pdf, 'claude receives original file path');
+    } else {
+      assert.equal(localFiles.length,0, 'codex downgrades localFile to text reference');
+      assert.ok(text.includes(pdf), 'codex text reference carries original file path');
+    }
+    assert.deepEqual(await readdir(sessionFiles).catch(() => []), [], 'still no copies after dispatch');
+  });
+}
+
+test('B1: attachment-only and context-only sends with empty text reach the provider on all owner paths', async t => {
+  const { Hono } = await import('hono');
+  const { ChannelService } = await import('../src/pa/channel-service.js');
+  const { registerPaRoutes } = await import('../src/web/routes/pa.js');
+  const { writeAttachment } = await import('../src/storage/attachments.js');
+  const h = setup();
+  const previous = process.env.GIAN_DATA_DIR;
+  process.env.GIAN_DATA_DIR = h.dir;
+  const store = new PaStore(h.db, Date.now, () => true);
+  const engine = new PaEngine({ db:h.db, store, sessions:h.sessions, tools:h.tool });
+  t.after(async () => {
+    await engine.stop();
+    teardown(h);
+    if (previous === undefined) delete process.env.GIAN_DATA_DIR;
+    else process.env.GIAN_DATA_DIR = previous;
+  });
+  const session = await createToolSession(h);
+  const bot = botFor(h, store, session);
+  const channel = new ChannelService(h.db, store, engine, () => true);
+  engine.attachChannel(channel);
+  h.db.prepare('INSERT INTO pa_channel_epochs(epoch,bot_id,session_id,ready) VALUES(?,?,?,1)').run('epoch', bot.id, session);
+  const app = new Hono();
+  registerPaRoutes(app, {
+    channel, store, engine, sessions: h.sessions, broadcaster: h.broadcaster,
+    listAgents: () => [{ id: AGENT.id, name: AGENT.name }], connectors: null,
+  });
+  const dm = channel.dmStamp(bot.id)!;
+  const clip = await writeAttachment(session, Buffer.from('png-bytes'), 'image/png', 'shot.png');
+
+  // 1. 0.7.4 DM post with empty text + clipboard image only
+  const r1 = await app.request(`/api/pa/channels/${dm.channel_id}/messages`, {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ epoch: dm.epoch, action: 'post', text: '', clientKey: 'b1-dm', mentionedBotIds: [], items: [{ type: 'localImage', path: clip, name: 'shot.png' }] }),
+  });
+  assert.equal(r1.status, 200, await r1.clone().text());
+  const { rootId } = await r1.json();
+
+  // 2. 0.7.4 Thread reply (alsoSend: true) with empty text + pastedText only
+  const paste = 'empty-text folded paste\nline2';
+  const r2 = await app.request(`/api/pa/channels/${dm.channel_id}/messages`, {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      epoch: dm.epoch, action: 'reply', rootId, alsoSend: true, text: '   ', clientKey: 'b1-thread', mentionedBotIds: [],
+      context_items: [{ type: 'pastedText', id: 'p1', text: paste, lineCount: 2, byteSize: Buffer.byteLength(paste) }],
+    }),
+  });
+  assert.equal(r2.status, 200, await r2.clone().text());
+
+  // 3. 0.7.3 flat/channel bot /messages with empty text + image only
+  const r3 = await app.request(`/api/pa/bots/${bot.id}/messages`, {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ key: 'b1-bot-msg', text: '', items: [{ type: 'localImage', path: clip, name: 'shot.png' }] }),
+  });
+  assert.equal(r3.status, 202, await r3.clone().text());
+
+  engine.start();
+  for (let turn = 1; turn <= 3; turn++) {
+    await until(() => h.proxy.client.startTurnCalls.length === turn);
+    h.proxy.client.fire({ method: 'turn.completed', params: { sessionId: 'proxy-session', data: { status: 'completed' } } });
+    engine.wake();
+  }
+  assert.equal(h.proxy.client.startTurnCalls.length, 3);
+  assert.ok(h.proxy.client.startTurnCalls[0]!.input.some(i => i.type === 'localImage' && i.path === clip));
+  const replyText = h.proxy.client.startTurnCalls[1]!.input.flatMap(i => i.type === 'text' ? [i.text] : []).join('\n');
+  assert.ok(replyText.includes('empty-text folded paste'));
+  assert.ok(h.proxy.client.startTurnCalls[2]!.input.some(i => i.type === 'localImage' && i.path === clip));
+});
+
+test('B2: read-only entry attachment routes enforce owner scope, exact ref, images-only for disk paths, and 404 on missing', async t => {
+  const { Hono } = await import('hono');
+  const { readdir } = await import('node:fs/promises');
+  const { ChannelService } = await import('../src/pa/channel-service.js');
+  const { ChannelProjection } = await import('../src/pa/channel-projection.js');
+  const { registerPaRoutes } = await import('../src/web/routes/pa.js');
+  const { writeAttachment } = await import('../src/storage/attachments.js');
+  const h = setup();
+  const previous = process.env.GIAN_DATA_DIR;
+  process.env.GIAN_DATA_DIR = h.dir;
+  const store = new PaStore(h.db, Date.now, () => true);
+  const engine = new PaEngine({ db:h.db, store, sessions:h.sessions, tools:h.tool });
+  t.after(async () => {
+    await engine.stop();
+    teardown(h);
+    if (previous === undefined) delete process.env.GIAN_DATA_DIR;
+    else process.env.GIAN_DATA_DIR = previous;
+  });
+  const session = await createToolSession(h);
+  const bot = botFor(h, store, session);
+  const channel = new ChannelService(h.db, store, engine, () => true);
+  engine.attachChannel(channel);
+  h.db.prepare('INSERT INTO pa_channel_epochs(epoch,bot_id,session_id,ready) VALUES(?,?,?,1)').run('epoch', bot.id, session);
+  const app = new Hono();
+  registerPaRoutes(app, {
+    channel, store, engine, sessions: h.sessions, broadcaster: h.broadcaster,
+    listAgents: () => [{ id: AGENT.id, name: AGENT.name }], connectors: null,
+  });
+  const dm = channel.dmStamp(bot.id)!;
+
+  const clipBytes = Buffer.from('clipboard-png-data');
+  const clipPath = await writeAttachment(session, clipBytes, 'image/png', 'clip.png');
+  const diskPngBytes = Buffer.from('disk-png-data');
+  const diskPng = join(h.dir, 'photo.png');
+  const diskPdf = join(h.dir, 'manual.pdf');
+  const diskTxtAsImg = join(h.dir, 'sneaky.txt');
+  writeFileSync(diskPng, diskPngBytes);
+  writeFileSync(diskPdf, Buffer.from('%PDF-1.4'));
+  writeFileSync(diskTxtAsImg, 'not an image');
+
+  const post = await app.request(`/api/pa/channels/${dm.channel_id}/messages`, {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      epoch: dm.epoch, action: 'post', text: 'check', clientKey: 'b2-post', mentionedBotIds: [],
+      items: [
+        { type: 'localImage', path: clipPath, name: 'clip.png' },
+        { type: 'localImage', path: diskPng, name: 'photo.png' },
+        { type: 'localFile', path: diskPdf, name: 'manual.pdf' },
+        { type: 'localImage', path: diskTxtAsImg, name: 'sneaky.txt' },
+      ],
+    }),
+  });
+  assert.equal(post.status, 200, await post.clone().text());
+  const { entryId } = await post.json();
+
+  // Also record a bot-authored message with an attachment ref to verify non-owner rejection
+  const botEntryId = h.db.transaction(() =>
+    new ChannelProjection(h.db).assistant(
+      dm.epoch, 'assistant:t1:1:assistant:m1', Date.now(), bot.id, null, 'bot reply', false,
+      [{ ref: clipPath.split('/').pop()!, name: 'clip.png', kind: 'image' }],
+    ),
+  )();
+
+  const history = await (await app.request(`/api/pa/channels/${dm.channel_id}/history`)).json();
+  const row = history.items.find((item: { id: string }) => item.id === entryId);
+  assert.equal(row.attachments.length, 4);
+  const [clipRef, diskPngRef, diskPdfRef, diskTxtRef] = row.attachments.map((a: { ref: string }) => a.ref);
+
+  for (const base of [
+    `/api/pa/channels/${dm.channel_id}/entries/${entryId}/attachments`,
+    `/api/pa/bots/${bot.id}/entries/${entryId}/attachments`,
+  ]) {
+    // Allowed upload-store image
+    const okClip = await app.request(`${base}/${clipRef}`);
+    assert.equal(okClip.status, 200);
+    assert.equal(okClip.headers.get('content-type'), 'image/png');
+    assert.equal(okClip.headers.get('x-content-type-options'), 'nosniff');
+    assert.deepEqual(Buffer.from(await okClip.arrayBuffer()), clipBytes);
+
+    // Allowed path-forwarded image (streamed without copying)
+    const okDisk = await app.request(`${base}/${diskPngRef}`);
+    assert.equal(okDisk.status, 200);
+    assert.equal(okDisk.headers.get('content-type'), 'image/png');
+    assert.equal(okDisk.headers.get('cache-control'), 'private, no-store');
+    assert.deepEqual(Buffer.from(await okDisk.arrayBuffer()), diskPngBytes);
+
+    // Non-image disk path (localFile & localImage with non-image extension) -> 415
+    assert.equal((await app.request(`${base}/${diskPdfRef}`)).status, 415);
+    assert.equal((await app.request(`${base}/${diskTxtRef}`)).status, 415);
+
+    // Unknown ref -> 404
+    assert.equal((await app.request(`${base}/does-not-exist.png`)).status, 404);
+  }
+
+  // Non-owner (bot-authored) entry -> 404 on both routes
+  assert.equal((await app.request(`/api/pa/channels/${dm.channel_id}/entries/${botEntryId}/attachments/${clipRef}`)).status, 404);
+  assert.equal((await app.request(`/api/pa/bots/${bot.id}/entries/${botEntryId}/attachments/${clipRef}`)).status, 404);
+
+  // Missing disk file after send -> 404
+  rmSync(diskPng);
+  assert.equal((await app.request(`/api/pa/channels/${dm.channel_id}/entries/${entryId}/attachments/${diskPngRef}`)).status, 404);
+  assert.equal((await app.request(`/api/pa/bots/${bot.id}/entries/${entryId}/attachments/${diskPngRef}`)).status, 404);
+
+  // Confirm only the single clipboard image exists in the upload store (disk files never copied)
+  const storeFiles = await readdir(join(h.dir, 'attachments', session));
+  assert.equal(storeFiles.length, 1);
+});
+
+test('B3 & B4: 2 MiB limit on owner message/reply routes, ~/ expansion, and directory-as-file promotion', async t => {
+  const { Hono } = await import('hono');
+  const { mkdir, readdir } = await import('node:fs/promises');
+  const { homedir } = await import('node:os');
+  const { ChannelService } = await import('../src/pa/channel-service.js');
+  const { registerPaRoutes } = await import('../src/web/routes/pa.js');
+  const h = setup();
+  const previousData = process.env.GIAN_DATA_DIR;
+  const previousHome = process.env.HOME;
+  const fakeHome = join(h.dir, 'fake-home');
+  await mkdir(join(fakeHome, 'docs'), { recursive: true });
+  process.env.GIAN_DATA_DIR = h.dir;
+  process.env.HOME = fakeHome;
+  const store = new PaStore(h.db, Date.now, () => true);
+  const engine = new PaEngine({ db:h.db, store, sessions:h.sessions, tools:h.tool });
+  t.after(async () => {
+    await engine.stop();
+    teardown(h);
+    if (previousData === undefined) delete process.env.GIAN_DATA_DIR;
+    else process.env.GIAN_DATA_DIR = previousData;
+    if (previousHome === undefined) delete process.env.HOME;
+    else process.env.HOME = previousHome;
+  });
+  assert.equal(homedir(), fakeHome);
+  const session = await createToolSession(h);
+  const bot = botFor(h, store, session);
+  const channel = new ChannelService(h.db, store, engine, () => true);
+  engine.attachChannel(channel);
+  h.db.prepare('INSERT INTO pa_channel_epochs(epoch,bot_id,session_id,ready) VALUES(?,?,?,1)').run('epoch', bot.id, session);
+  const app = new Hono();
+  registerPaRoutes(app, {
+    channel, store, engine, sessions: h.sessions, broadcaster: h.broadcaster,
+    listAgents: () => [{ id: AGENT.id, name: AGENT.name }], connectors: null,
+  });
+  const dm = channel.dmStamp(bot.id)!;
+
+  // B3: > 128 KiB multi-paste payload succeeds on owner channel post, bot /messages, and bot thread reply
+  const chunk = 'x'.repeat(60 * 1024);
+  const bigPastes = Array.from({ length: 4 }, (_, i) => ({
+    type: 'pastedText', id: `p${i}`, text: chunk, lineCount: 1, byteSize: chunk.length,
+  }));
+  const rBig = await app.request(`/api/pa/channels/${dm.channel_id}/messages`, {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ epoch: dm.epoch, action: 'post', text: 'big pastes', clientKey: 'b3-dm', mentionedBotIds: [], context_items: bigPastes }),
+  });
+  assert.equal(rBig.status, 200, await rBig.clone().text());
+  const { rootId } = await rBig.json();
+
+  const rBigBot = await app.request(`/api/pa/bots/${bot.id}/messages`, {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ key: 'b3-bot', text: 'big bot', context_items: bigPastes }),
+  });
+  assert.equal(rBigBot.status, 202, await rBigBot.clone().text());
+
+  const rBigReply = await app.request(`/api/pa/bots/${bot.id}/threads/${rootId}/replies`, {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ clientKey: 'b3-reply', text: 'big reply', context_items: bigPastes }),
+  });
+  assert.equal(rBigReply.status, 200, await rBigReply.clone().text());
+
+  // Non-message /api/pa/* route still rejects > 128 KiB with 413
+  const rTooBigOther = await app.request('/api/pa/bots', {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ agentId: AGENT.id, name: 'x', instructions: 'a'.repeat(200 * 1024) }),
+  });
+  assert.equal(rTooBigOther.status, 413);
+
+  // B4: ~/ expansion for localImage & file, plus directory sent as type 'file' promoted to 'folder'
+  const tildePng = join(fakeHome, 'docs', 'shot.png');
+  const tildeNote = join(fakeHome, 'docs', 'note.md');
+  writeFileSync(tildePng, Buffer.from('tilde-png'));
+  writeFileSync(tildeNote, 'from home dir');
+  const rTilde = await app.request(`/api/pa/channels/${dm.channel_id}/messages`, {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      epoch: dm.epoch, action: 'post', text: 'home paths', clientKey: 'b4-tilde', mentionedBotIds: [],
+      items: [{ type: 'localImage', path: '~/docs/shot.png', name: 'shot.png' }],
+      context_items: [
+        { type: 'file', id: 'f1', path: '~/docs/note.md', name: 'note.md' },
+        { type: 'file', id: 'd1', path: '~/docs', name: 'docs' },
+      ],
+    }),
+  });
+  assert.equal(rTilde.status, 200, await rTilde.clone().text());
+  const { entryId } = await rTilde.json();
+  const history = await (await app.request(`/api/pa/channels/${dm.channel_id}/history`)).json();
+  const row = history.items.find((item: { id: string }) => item.id === entryId);
+  assert.equal(row.context_items[0].type, 'file');
+  assert.equal(row.context_items[0].path, tildeNote);
+  assert.equal(row.context_items[1].type, 'folder', 'directory sent as file is promoted to folder');
+  assert.equal(row.context_items[1].path, join(fakeHome, 'docs'));
+
+  // Tilde-expanded localImage streams via B2 read route without copying
+  const imgResp = await app.request(`/api/pa/channels/${dm.channel_id}/entries/${entryId}/attachments/${row.attachments[0].ref}`);
+  assert.equal(imgResp.status, 200);
+  assert.deepEqual(Buffer.from(await imgResp.arrayBuffer()), Buffer.from('tilde-png'));
+  assert.deepEqual(await readdir(join(h.dir, 'attachments', session)).catch(() => []), []);
 });

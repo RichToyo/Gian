@@ -201,12 +201,11 @@ function write(
   destructiveHint = false,
   openWorldHint = false,
 ): GianMcpToolDefinition {
-  inputSchema.properties.idempotency_key = idempotency;
-  inputSchema.required = [...(inputSchema.required ?? []), 'idempotency_key'];
   return {
     name,
     description,
-    inputSchema,
+    inputSchema: { ...inputSchema, properties: { ...inputSchema.properties, idempotency_key: idempotency },
+      required: [...(inputSchema.required ?? []), 'idempotency_key'] },
     annotations: {
       readOnlyHint: false,
       destructiveHint,
@@ -234,6 +233,15 @@ function action(
     },
   };
 }
+
+const mentionedBots = { type: 'array', maxItems: 100, items: { type: 'string', minLength: 1, maxLength: 128 },
+  description: 'Structured member IDs addressed by this message' };
+export const stagedChannelToolInputs = {
+  'pa.channel.reply': input({ text: { ...id('Reply to the bound thread'), maxLength: 262144 },
+    mentioned_bot_ids: mentionedBots, also_send: { type: 'boolean', description: 'Also show in the main timeline. Default false.' } }, ['text']),
+  'pa.channel.post': input({ channel_id: { ...id('Authorized destination channel'), maxLength: 128 },
+    mentioned_bot_ids: mentionedBots, text: { ...id('New top-level post'), maxLength: 262144 } }, ['channel_id', 'text']),
+} as const;
 
 const METHOD_TOOL_DEFINITIONS: GianMcpToolDefinition[] = [
   read('catalog.get_create_options', 'List Gian Workspaces and ready Agents, models, modes, and config options.',
@@ -437,7 +445,7 @@ const METHOD_TOOL_DEFINITIONS: GianMcpToolDefinition[] = [
     expected_interaction_revision: id('Optional Interaction revision for compare-and-write.'),
   }, ['session_id', 'interaction_id'])),
   read('pa.routes', 'Bot conversation only: rank ready Worker Agent/model/effort combinations using capabilities, quota and deadline.', input(paRoute, ['difficulty'])),
-  read('pa.status', 'Read this bot: its work items, exact Worker Sessions with their last time-stamped progress, open questions to the owner, follow-ups and recent connector facts. No Worker wake or Provider call.', input({})),
+  read('pa.status', 'Read this bot: its work items, exact Worker Sessions with their last time-stamped progress, open questions to the owner, follow-ups and recent connector facts. Omit mode for full details or request a compact summary.', input({mode:enumValue(['summary','full','detail'], 'Status detail level'), detail_id:id('Required for detail: authorized Worker evidence locator'), cursor:id('Optional evidence page cursor in detail mode')})),
   write('pa.delegate', 'Bot conversation only: create a supervised real Worker Session in this workspace, send the spec and return immediately. Its result arrives in this conversation; do not wait or poll.', input({...paRoute, title:id('Worker title'),spec:id('Deliverable, constraints, allowed edits and acceptance evidence'),reason:id('Why this route fits the work'),job_id:id('Optional work item of this bot the Worker belongs to'),step:{anyOf:[{type:'integer',minimum:0},{type:'string'}],description:'Optional plan step the Worker works on: its 0-based index or its title'}},['difficulty','title','spec','reason'])),
   write('pa.progress', 'Active PA Worker only: report concrete interim evidence to the owning bot without starting a new bot turn.', input({note:id('Brief timestamped progress; distinguish verified facts from plans')},['note'])),
   read('pa.connectors.list', 'List ingress connectors bound to this bot.', input({})),
@@ -451,10 +459,18 @@ const METHOD_TOOL_DEFINITIONS: GianMcpToolDefinition[] = [
   write('pa.work', 'Bot conversation only: open a work item (title and goal) to group Workers and follow-ups. It is a record in this conversation, not a new chat.', input({title:id('Short title'),goal:id('Goal and acceptance conditions')},['title'])),
   write('pa.ask', 'Bot conversation only: ask the owner with a Needs-you card. The answer arrives in this conversation as an owner message. For a Worker request you want the owner to decide, pass its session_id and interaction_id, then resolve it with interaction.respond.', input({question:id('The question, with what you need decided'),options:{type:'array',items:{type:'string'},description:'Optional suggested answers'},job_id:id('Optional work item'),session_id:id('Optional Worker Session the question is about'),interaction_id:id('Optional pending Worker interaction the question is about')},['question'])),
   read('pa.channel.read','Read your bot channel or a thread rooted at a channel entry. Browsing does not acknowledge owner reads.',
-    input({root_id:id('Thread root'),cursor:id('Continuation cursor'),around:id('Center on this entry'),limit:{type:'integer',minimum:1,maximum:100}},[])),
+    input({channel_id:id('Authorized channel ID; requires epoch'),epoch:id('Current epoch; requires channel_id'),root_id:id('Thread root'),cursor:id('Continuation cursor'),around:id('Center on this entry'),limit:{type:'integer',minimum:1,maximum:100}},[])),
   write('pa.channel.react','Set or remove your bot’s reaction on one canonical message.',
     input({entry_id:id('Entry to react to'),emoji:id('Supported channel emoji'),present:{type:'boolean'}},['entry_id','emoji','present'])),
-  read('pa.search', 'Bot conversation only: search your own history, your conversation, your Workers\' transcripts and your earlier job chats, for a word or phrase. Returns dated excerpts.', input({query:id('Word or phrase (2-200 characters)'),limit:{type:'integer',minimum:1,maximum:50,description:'Results (default 10).'}},['query'])),
+  write('pa.channel.reply', 'Reply to the current dispatch thread. Also show in its timeline only when requested.', stagedChannelToolInputs['pa.channel.reply']),
+  write('pa.channel.post', 'Start a new top-level post in an authorized channel.', stagedChannelToolInputs['pa.channel.post']),
+  read('pa.search', 'Bot conversation only: search your own history, your conversation, your Workers\' transcripts and your earlier job chats, for a word or phrase. Set scope to memory to search private MEMORY.md, journals and notes by relative path and line range.', input({scope:enumValue(['memory'], 'Search private bot memory files'),query:id('Word or phrase (2-200 characters)'),limit:{type:'integer',minimum:1,maximum:50,description:'Results (default 10).'}},['query'])),
+  read('pa.memory.read', 'Read private bot memory from a pa.search memory locator. Use start_line as line, then follow next. DM dispatch only.', input({
+    path: { ...id('Relative MEMORY.md, journal or notes Markdown path'), maxLength: 1024 },
+    line: { type: 'integer', minimum: 1, description: 'One-based start line' },
+    column: { type: 'integer', minimum: 0, description: 'UTF-16 column (default zero)' },
+    max_chars: { type: 'integer', minimum: 1, maximum: 8192, description: 'Maximum returned characters (default 2048)' },
+  }, ['path', 'line'])),
   read('schedule.preview', 'Preview future occurrences of a schedule trigger. Read-only.',
     input({
       trigger: triggerParam,

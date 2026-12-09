@@ -112,6 +112,19 @@ export interface GianDesktopRemoteTransportApi {
   }) => void): () => void;
 }
 
+/** Local files by path in the desktop app (the IM composer never copies
+ *  them): Electron's `webUtils.getPathForFile` (Electron 32+ has no
+ *  `File.path`; '' for a file with no place on disk, e.g. made in the page). */
+export interface GianDesktopFilesApi {
+  pathForFile(file: File): string;
+  /** A native dialog for files and folders, answered with absolute paths
+   *  only (nothing read or copied); null when it could not open. */
+  pick?(): Promise<{
+    paths: Array<{ kind: 'file' | 'folder'; path: string; name: string; mime: string | null }>;
+    rejected: string[];
+  } | null>;
+}
+
 export interface GianDesktopBridge {
   appVariant?: 'production' | 'development';
   appVersion?: string;
@@ -129,6 +142,7 @@ export interface GianDesktopBridge {
   browser?: GianBrowserApi;
   screenshot?: GianScreenshotApi;
   resources?: GianResourcePickerApi;
+  files?: GianDesktopFilesApi;
   zoom?: GianDesktopZoomApi;
   remoteTransport?: GianDesktopRemoteTransportApi;
   githubAuth?: GitHubDesktopAuthApi;

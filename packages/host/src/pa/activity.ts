@@ -347,7 +347,7 @@ export class PaActivity {
     const { store, engine } = this.deps;
     const channelReady = Boolean(store.readyEpoch(bot.id));
     const items: PaNeedsYouItem[] = store.asks(bot.id, 'open').map((ask) => ({
-      ...(channelReady ? {focus:store.channelFocus(bot.id,'ask:'+ask.id), response:askQuestionResponse(ask.id, ask.options)} : {}),
+      ...(channelReady ? {target:engine.ownerDecisionFor?.(bot.id,'ask:'+ask.id)?.target,focus:store.channelFocus(bot.id,'ask:'+ask.id), response:askQuestionResponse(ask.id, ask.options)} : {}),
       kind: 'ask' as const,
       id: ask.id,
       title: (ask.jobId && store.getJob(ask.jobId)?.title) || 'Question',
@@ -358,9 +358,12 @@ export class PaActivity {
       sessionId: ask.sessionId,
       interactionId: ask.interactionId,
     }));
-    for (const request of engine.interactions(bot.id).filter((i) => i.handledBy === 'owner')) {
+    for (const request of engine.interactions(bot.id)) {
+      const sourceKey='approval:'+request.sessionId+':'+request.id+(request.turnId ? ':'+request.turnId : '');
+      const card=channelReady && engine.ownerDecisionFor?.(bot.id,sourceKey);
+      if (request.handledBy!=='owner' && !card) continue;
       items.push({
-        ...(channelReady ? {focus:store.channelFocus(bot.id,'approval:'+request.sessionId+':'+request.id), response:request.response} : {}),
+        ...(channelReady ? {...(card ? {target:card.target} : {}),focus:store.channelFocus(bot.id,sourceKey), response:request.response} : {}),
         kind: 'approval',
         id: request.id,
         title: request.title ?? 'Permission',

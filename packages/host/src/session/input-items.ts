@@ -2,6 +2,7 @@ import type { Executor, InputItem, MessageAttachment } from '@gian/shared';
 import { existsSync } from 'node:fs';
 import { basename, resolve } from 'node:path';
 import { mimeForAttachment, resolveAttachmentPath } from '../storage/attachments.js';
+import { compileFileReferencePayload } from './context-items.js';
 
 export function kimiContentText(value: unknown): string {
   if (!value || typeof value !== 'object') return '';
@@ -12,7 +13,18 @@ export function kimiContentText(value: unknown): string {
 }
 
 export function translateItemsForExecutor(executor: Executor, items: InputItem[]): InputItem[] {
-  if (executor === 'codex') return items;
+  if (executor === 'codex') {
+    return items.map(item => {
+      if (item.type !== 'localFile') return item;
+      // Codex advertises localImage but not localFile; forward original path (and bounded text when readable) without copying.
+      const name = item.name ?? basename(item.path);
+      const content = compileFileReferencePayload({ type: 'file', id: 'attachment', path: item.path, name });
+      return {
+        type: 'text' as const,
+        text: [`[Attached file: ${item.path} (${name})]`, content].filter(Boolean).join('\n'),
+      };
+    });
+  }
   return items.map(item => item.type === 'skill'
     ? { type: 'text' as const, text: `/${item.name}` }
     : item);

@@ -1,0 +1,5 @@
+/* Panel 2's Thread view: the owner's thread pane fills the panel (Panel 2's
+   own sash sizes it; no float, no pane resize handle of its own). */
+.thread-panel { display: flex; flex-direction: column; width: 100%; height: 100%; min-height: 0; overflow: hidden; }
+.thread-panel[hidden] { display: none; }
+.thread-panel > * { flex: 1; min-height: 0; width: 100% !important; max-width: none; position: static; inset: auto; border-radius: 0; box-shadow: none; }
