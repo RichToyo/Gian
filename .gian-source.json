@@ -3,7 +3,7 @@
   "product": "Gian",
   "repository": "RichToyo/Gian",
   "sourceRepository": "RichToyo/Gian-Dev",
-  "sourceCommit": "7b0a18f49478fccc53f66933cad4060252cd29fd",
+  "sourceCommit": "7bd2e13c4cc62b5d1a1f7a10fb105a455672a941",
   "workingTree": false,
   "files": [
     {
@@ -8039,12 +8039,12 @@
     {
       "path": "packages/remote-protocol/CHANGELOG.md",
       "mode": 420,
-      "sha256": "5d41bc494bfb75a350df41539dc8f216e5f4e282fc1880fd0177d4c64c502af6"
+      "sha256": "4c0d880c3680bad8c60fb4a0b2a62385fb024553be9a3fffdbbd5811b269ed1e"
     },
     {
       "path": "packages/remote-protocol/package.json",
       "mode": 420,
-      "sha256": "8924cbc5066aa1fc910cb4ae5279c514b3056231dafb63f5257e76d221ee71c8"
+      "sha256": "76e5eb0f8fdfa2bdaead310997a52bfe68ab85756840b662126c7024d1f27796"
     },
     {
       "path": "packages/remote-protocol/src/account.ts",
