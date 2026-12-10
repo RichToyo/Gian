@@ -10,10 +10,8 @@ import {
  *  History are three views of one working tree (owner 2026-12-05: Changes
  *  and History left the Files view's header switch for their own icons). */
 export type SidebarView = 'messages' | 'automations' | 'connectors' | 'files' | 'changes' | 'history';
-/** The right panel's (Panel 2's) views: Browser and Terminal (right icon
- *  bar), and the Thread view a conversation opens a thread in (never
- *  restored after a restart: `parseIdeLayout` drops it). */
-export type RightPanelView = 'browser' | 'terminal' | 'thread';
+/** The right panel's tools (right icon bar). */
+export type RightPanelView = 'browser' | 'terminal';
 
 export interface IdeLayout {
   workbench: WorkbenchState;

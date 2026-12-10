@@ -25,6 +25,13 @@ export interface ScopeDraft {
 const EMPTY: ScopeDraft = { text: '', also: false, parts: NO_PARTS, key: null };
 const drafts = new Map<string, ScopeDraft>();
 const scrolls = new Map<string, number>();
+/** Channels whose Status sidebar is open (it stays open across tab switches). */
+const statusOpen = new Set<string>();
+
+export const readStatusOpen = (channelId: string): boolean => statusOpen.has(channelId);
+export function writeStatusOpen(channelId: string, open: boolean): void {
+  if (open) statusOpen.add(channelId); else statusOpen.delete(channelId);
+}
 
 export const scopeKey = (channelId: string, rootId: string | null): string =>
   (rootId === null ? channelId : `${channelId}\u0000${rootId}`);
@@ -52,6 +59,7 @@ export function clearScopeMemory(): void {
   for (const draft of drafts.values()) releasePreviews(draft.parts?.uploads ?? []);
   drafts.clear();
   scrolls.clear();
+  statusOpen.clear();
 }
 
 let clientKeys = 0;

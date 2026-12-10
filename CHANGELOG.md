@@ -7,6 +7,17 @@ not listed.
 Releases through 0.5.5 were unsigned macOS Apple Silicon beta builds. Version
 0.6.0 establishes the Developer ID signed and Apple-notarized stable channel.
 
+## [0.7.5] - 2026-12-09
+
+### Fixed
+
+- **Scrollable thread replies and sticky reply box.** Thread replies scroll cleanly through long conversations while keeping the Slack-style reply composer docked in view at the bottom.
+
+### Changed
+
+- **Threads open in their own tab.** Opening a thread from a bot DM or conversation now opens it as its own workbench tab alongside your conversations, leaving the conversation's Status sidebar untouched.
+- **Panel 2 Thread view removed.** The temporary Panel 2 Thread view introduced in 0.7.4 has been removed in favor of dedicated thread tabs.
+
 ## [0.7.4] - 2026-12-09
 
 ### Changed

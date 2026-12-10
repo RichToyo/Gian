@@ -2554,7 +2554,6 @@ export const EN: Messages = {
   'conversations.composer.send': 'Send',
   'conversations.composer.retry': 'Retry',
   'imComposer.addImage': 'Add an image',
-  'ide.threadView': 'Thread',
   'imComposer.attach': 'Attach files or folders',
   'imComposer.drop': 'Drop to attach',
   'imComposer.screenshot': 'Screenshot',

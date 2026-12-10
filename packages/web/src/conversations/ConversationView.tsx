@@ -13,8 +13,7 @@
  * messages" pages back and keeps the rows on screen where they were.
  * Closing the thread pane returns focus to the thread link it came from.
  */
-import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from 'react';
-import { ThreadPanelPortal, useThreadInPanel } from '../workbench/thread-panel.js';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from 'react';
 import { Hash, PanelRight, X } from 'lucide-react';
 import { useT } from '../i18n/index.js';
 import { DecideContext, DecidedContext, TimelineRows, type BotLook, type DecisionCardState, type DecisionHandlers } from './ConversationMessages.js';
@@ -45,19 +44,20 @@ const NONE: ReadonlyMap<string, DecisionCardState> = new Map();
 /** The right pane's width before it was resizable: its narrowest and default. */
 export const CONVERSATION_PANE_WIDTH = 380;
 
-export function ConversationView({ store, channelId, bots, pane = null, onPane, status, onStatus, thread: threadShown, onThread, onOpenWorker, onDecide, decided = NONE, onTarget, follow, extraStatus, mode = 'side', agentOf, upload = null }: {
+export function ConversationView({ store, channelId, bots, pane = null, onPane, status, onStatus, onThread, threadOnly = null, onOpenWorker, onDecide, decided = NONE, onTarget, follow, extraStatus, mode = 'side', agentOf, upload = null }: {
   store: ConversationStore;
   channelId: string;
   bots: ReadonlyMap<string, BotLook>;
   /** One right pane for the thread or Status (a conversation on its own). */
   pane?: RightPane;
   onPane?: (pane: RightPane) => void;
-  /** Status and the thread apart (inside the app): the thread shows in
-   *  Panel 2 and Status keeps its sidebar. Given `onThread`, these win. */
+  /** Inside the app: Status keeps its sidebar and a thread opens as its own
+   *  tab (`onThread`). Given `onThread`, these win over `pane`. */
   status?: boolean;
   onStatus?: (open: boolean) => void;
-  thread?: ThreadRef | null;
   onThread?: (thread: ThreadRef | null) => void;
+  /** A thread tab: only this thread, filling the tab. */
+  threadOnly?: ThreadRef | null;
   onOpenWorker: (sessionId: string, task: TaskView | null) => void;
   /** Answers decision cards (absent: cards without actions). */
   onDecide?: DecisionHandlers;
@@ -86,16 +86,14 @@ export function ConversationView({ store, channelId, bots, pane = null, onPane, 
   const viewRef = useRef<HTMLDivElement>(null);
   const split = onThread !== undefined;
   const statusOpen = split ? status === true : pane?.kind === 'status';
-  const threadRef: ThreadRef | null = split ? threadShown ?? null : pane?.kind === 'thread' ? pane : null;
+  // Inside the app the conversation shows no thread: a thread is a tab.
+  const threadRef: ThreadRef | null = threadOnly ?? (split ? null : pane?.kind === 'thread' ? pane : null);
   const showStatus = (open: boolean) => (split ? onStatus?.(open) : onPane?.(open ? { kind: 'status' } : null));
   const showThread = useCallback((next: ThreadRef | null) => (split
     ? onThread?.(next) : onPane?.(next ? { kind: 'thread', ...next } : null)), [split, onThread, onPane]);
-  // The thread in Panel 2 (this view owns it while a thread is open).
-  const panelOwner = `conversation:${useId()}`;
-  const inPanel = useThreadInPanel(panelOwner, split && threadRef !== null, () => onThread?.(null)) && split;
   // The right pane's width (drag its left edge; per pane kind, remembered).
   const paneWidth = usePaneWidth({
-    id: threadRef && !inPanel ? 'conversation-thread' : 'conversation-status',
+    id: threadRef && !threadOnly ? 'conversation-thread' : 'conversation-status',
     min: CONVERSATION_PANE_WIDTH,
     max: () => paneMaxWidth(CONVERSATION_PANE_WIDTH, viewRef.current?.clientWidth ?? null),
     target: viewRef,
@@ -130,10 +128,11 @@ export function ConversationView({ store, channelId, bots, pane = null, onPane, 
 
   // Acknowledge only what is on screen, per scope.
   useEffect(() => {
-    if (!history) return;
+    // A thread tab shows no timeline: nothing of it is read.
+    if (!history || threadOnly) return;
     const seqs = items.flatMap(item => (item.type === 'post' || item.type === 'also-sent' ? [item.message.seq] : []));
     void store.ack(visibleReadAck(history, { rootId: null, epoch: history.epoch }, seqs)).catch(() => undefined);
-  }, [store, history, items]);
+  }, [store, history, items, threadOnly]);
   useEffect(() => {
     if (!thread) return;
     void store.ack(visibleReadAck(thread, { rootId: thread.root.id, epoch: thread.epoch }, thread.items.map(item => item.seq))).catch(() => undefined);
@@ -220,12 +219,26 @@ export function ConversationView({ store, channelId, bots, pane = null, onPane, 
   }
   const dmBot = kind === 'dm' ? entry?.members.find(member => member.kind === 'bot') ?? null : null;
   const threadPane = threadRef && thread ? (
-    <ConversationThreadPane key={`${channelId}:${thread.root.id}`} thread={thread} kind={kind} bots={bots} mode={inPanel ? 'side' : mode}
+    <ConversationThreadPane key={`${channelId}:${thread.root.id}`} thread={thread} kind={kind} bots={bots} mode={threadOnly ? 'tab' : mode}
                             {...(threadRef.focusEntryId ? { focusEntryId: threadRef.focusEntryId } : {})}
                             follow={follow?.(thread) ?? null}
                             onEarlier={() => { if (thread.nextCursor) void store.loadThread(channelId, thread.root.id, { cursor: thread.nextCursor }).catch(() => undefined); }}
                             onClose={() => showThread(null)} onSend={reply} upload={upload} />
   ) : null;
+  if (threadOnly) {
+    // A thread tab: the thread fills the tab; its list scrolls, its box stays put.
+    return (
+      <DecideContext.Provider value={onDecide ?? null}>
+      <DecidedContext.Provider value={decided}>
+        <div className="cv-view cv-thread-tab" data-kind={kind} data-testid={`thread-tab-${channelId}`}>
+          {threadPane ?? (state.error != null
+            ? <p className="cv-fail" role="alert">{t('channel.loadFailed')}</p>
+            : <p className="cv-loading">{t('channel.loading')}</p>)}
+        </div>
+      </DecidedContext.Provider>
+      </DecideContext.Provider>
+    );
+  }
   const placeholder = kind === 'group' ? fill(t('conversations.composer.channel'), { title: entry?.title ?? '' })
     : fill(t('conversations.composer.dm'), { bot: dmBot?.name ?? '' });
   const needs = entry?.needsYou ?? 0;
@@ -233,7 +246,7 @@ export function ConversationView({ store, channelId, bots, pane = null, onPane, 
   return (
     <DecideContext.Provider value={onDecide ?? null}>
     <DecidedContext.Provider value={decided}>
-      <div className="cv-view" ref={viewRef} data-kind={kind} data-pane={statusOpen || (threadRef && !inPanel) ? mode : undefined} data-testid={`conversation-${channelId}`}
+      <div className="cv-view" ref={viewRef} data-kind={kind} data-pane={statusOpen || threadRef ? mode : undefined} data-testid={`conversation-${channelId}`}
            style={{ '--cv-pane-width': `${paneWidth.width}px` } as CSSProperties}>
         <div className="cv-col">
           <header className="cv-head">
@@ -273,9 +286,9 @@ export function ConversationView({ store, channelId, bots, pane = null, onPane, 
                         <span className="cv-composer-note">{t(kind === 'dm' ? 'conversations.composer.dmNote' : 'conversations.composer.channelNote')}</span>
                       </>} />
         </div>
-        {threadPane && (inPanel ? <ThreadPanelPortal owner={panelOwner}>{threadPane}</ThreadPanelPortal> : threadPane)}
-        {mode === 'side' && ((threadPane && !inPanel) || statusOpen) && (
-          <PaneResizeHandle control={paneWidth} scope={threadPane && !inPanel ? 'conversation-thread' : 'conversation-status'} />
+        {threadPane}
+        {mode === 'side' && (threadPane || statusOpen) && (
+          <PaneResizeHandle control={paneWidth} scope={threadPane ? 'conversation-thread' : 'conversation-status'} />
         )}
         {statusOpen && (split || !threadRef) && (
           <aside className="cv-pane" data-mode={mode} aria-label={t('conversations.status.title')} data-testid="status-pane">

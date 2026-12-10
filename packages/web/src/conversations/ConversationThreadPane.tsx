@@ -42,7 +42,7 @@ export function ConversationThreadPane({ thread, kind, bots, onClose, onSend, mo
   bots: ReadonlyMap<string, BotLook>;
   onClose: () => void;
   onSend: (input: ThreadSend) => Promise<unknown>;
-  mode?: 'side' | 'float';
+  mode?: 'side' | 'float' | 'tab';
   /** The reply to show and focus. */
   focusEntryId?: string;
   /** Loads earlier replies (shown while the thread has an older page). */
@@ -104,7 +104,11 @@ export function ConversationThreadPane({ thread, kind, bots, onClose, onSend, mo
         )}
         <button type="button" className="cv-x" aria-label={t('channel.thread.close')} title={t('channel.thread.close')} onClick={onClose}><X aria-hidden /></button>
       </header>
-      <div className="cv-pane-body" ref={bodyRef} onScroll={event => writeScroll(scope, event.currentTarget.scrollTop)}>
+      {/* The replies scroll here, and the composer is the list's last row,
+          sticky to its bottom (as in Slack): directly under the last reply
+          while the thread is short, docked at the bottom of the pane — always
+          visible and usable — once the replies overflow. */}
+      <div className="cv-pane-body cv-thread-body" ref={bodyRef} data-testid="thread-scroll" onScroll={event => writeScroll(scope, event.currentTarget.scrollTop)}>
         <RootRow root={thread.root} bots={bots} channelId={thread.channelId} />
         <div className="cv-pane-count">
           {thread.root.summary.replyCount === 0 ? t('channel.thread.none')
@@ -116,7 +120,7 @@ export function ConversationThreadPane({ thread, kind, bots, onClose, onSend, mo
         <ThreadRows items={items} bots={bots} channelId={thread.channelId} />
         {/* Group track: the bot-to-bot exchange pause card. Inert otherwise. */}
         <Slot component={slots.exchangePause} channelId={thread.channelId} rootId={thread.root.id} />
-      </div>
+        <div className="cv-thread-dock" data-testid="thread-dock">
       <ImComposer composer={composer} upload={upload} placeholder={t('channel.thread.placeholder')} testId="thread-composer" retryTestId="thread-retry"
                   inputRef={inputRef} rows={2} onSent={() => inputRef.current?.focus()}
                   failedLabel={t('channel.failed')} sendLabel={t('channel.thread.send')} retryLabel={t('conversations.composer.retry')}
@@ -131,6 +135,8 @@ export function ConversationThreadPane({ thread, kind, bots, onClose, onSend, mo
                             onPick={() => undefined} />
                     )}
                   </>} />
+        </div>
+      </div>
     </aside>
   );
 }

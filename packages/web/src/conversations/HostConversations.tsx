@@ -17,8 +17,10 @@
  *   envelopes (see conversations-http.ts), so until then the stores read on
  *   open and after a reconnect.
  */
+import { readStatusOpen, writeStatusOpen } from './scope-memory.js';
+import { messageTitle } from './thread-model.js';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactElement, type RefObject } from 'react';
-import { Hash, MessagesSquare } from 'lucide-react';
+import { Hash, MessageSquareReply, MessagesSquare } from 'lucide-react';
 import type { Session } from '@gian/shared';
 import { NewAssistantDialog } from '../assistants/AssistantDialogs.js';
 import type { BotView } from '../bots/bots-client.js';
@@ -28,7 +30,6 @@ import { useT } from '../i18n/index.js';
 import type { BotLook, DecisionCardState, DecisionHandlers } from './ConversationMessages.js';
 import { ConversationSidebar } from './ConversationSidebar.js';
 import { ConversationView, type RightPane, type ThreadRef } from './ConversationView.js';
-import { useThreadPanel } from '../workbench/thread-panel.js';
 import { ConversationStore } from './conversation-store.js';
 import type { FollowControl } from './ConversationThreadPane.js';
 import { DecisionAnswers, type DecisionAnswerState, type DecisionTarget } from './decision-answers.js';
@@ -326,7 +327,7 @@ export function followedRow(thread: ConversationThread, entry: ConversationDirec
 
 /** One channel or DM as a workbench tab, with its thread and Status panes
  *  (floating over the conversation when the tab is narrow). */
-export function HostConversationTab({ runtime, channelId, active = true, bots, agentOf, onOpenWorker, onResolve, onOpenChannel }: {
+export function HostConversationTab({ runtime, channelId, active = true, bots, agentOf, onOpenWorker, onResolve, onOpenChannel, onOpenThread, thread: threadTab, onCloseThread }: {
   runtime: HostConversationsRuntime;
   channelId: string;
   /** The tab in front of the owner: its channel gets live updates. */
@@ -338,18 +339,42 @@ export function HostConversationTab({ runtime, channelId, active = true, bots, a
   onResolve?: (action: Extract<DecisionAction, { kind: 'resolve' }>) => void;
   /** Opens another channel's tab (a decision whose card lives there). */
   onOpenChannel?: (channelId: string) => void;
+  /** Inside the app: a thread opens as its own tab (Status keeps its sidebar). */
+  onOpenThread?: (channelId: string, thread: ThreadRef) => void;
+  /** This tab is a thread tab: only this thread. */
+  thread?: ThreadRef;
+  /** A thread tab's close (×, Esc). */
+  onCloseThread?: () => void;
 }) {
-  // Status and the open thread. Inside the app (Panel 2 present) they are
-  // apart: the thread shows in Panel 2 and Status keeps its sidebar; on its
-  // own the tab has one right pane for either, as before.
-  const panel = useThreadPanel();
-  const [sides, setSides] = useState<{ status: boolean; thread: ThreadRef | null }>(() => withPane(NO_SIDES, runtime.takePane(channelId), panel !== null));
-  const split = panel !== null;
-  const setPane = useCallback((next: RightPane) => setSides(current => withPane(current, next, split)), [split]);
-  useEffect(() => runtime.onThreadRequest(() => {
-    const next = runtime.takePane(channelId);
-    if (next) setPane(next);
-  }), [runtime, channelId, setPane]);
+  // Status and the open thread. Inside the app a thread is a tab of its own
+  // (`onOpenThread`) and Status keeps its sidebar; on its own the
+  // conversation has one right pane for either, as before.
+  const split = onOpenThread !== undefined;
+  const openThread = useRef(onOpenThread);
+  openThread.current = onOpenThread;
+  // Inside the app, Status stays as the owner left it when they come back
+  // from a thread tab (the conversation tab remounts).
+  const [sides, setSides] = useState<{ status: boolean; thread: ThreadRef | null }>(() => (threadTab ? NO_SIDES
+    : split ? { status: readStatusOpen(channelId), thread: null } : withPane(runtime.takePane(channelId))));
+  useEffect(() => { if (split && !threadTab) writeStatusOpen(channelId, sides.status); }, [split, threadTab, channelId, sides.status]);
+  const setPane = useCallback((next: RightPane) => {
+    if (split && next?.kind === 'thread') {
+      openThread.current?.(channelId, { rootId: next.rootId, ...(next.focusEntryId ? { focusEntryId: next.focusEntryId } : {}) });
+      return;
+    }
+    if (split) { if (next?.kind === 'status') setSides(current => ({ ...current, status: true })); return; }
+    setSides(withPane(next));
+  }, [split, channelId]);
+  useEffect(() => {
+    // A thread tab takes no requests; a conversation tab takes its own (also
+    // one made before it opened).
+    if (threadTab) return undefined;
+    if (split) { const first = runtime.takePane(channelId); if (first) setPane(first); }
+    return runtime.onThreadRequest(() => {
+      const next = runtime.takePane(channelId);
+      if (next) setPane(next);
+    });
+  }, [runtime, channelId, setPane, split, threadTab]);
   const looks = useMemo(() => botLooks(bots), [bots]);
   const entry = useSyncExternalStore(runtime.store.subscribe, () => runtime.store.entry(channelId));
   const upload = useSessionUploader(dmUploadSession(entry, bots));
@@ -440,9 +465,14 @@ export function HostConversationTab({ runtime, channelId, active = true, bots, a
   return (
     <div className="cv-host-tab" ref={tabRef} data-testid={`host-conversation-${channelId}`}>
       <ConversationView store={runtime.store} channelId={channelId} bots={looks} mode={mode}
-                        {...(split
+                        {...(threadTab
+                          ? { threadOnly: threadTab, onThread: (thread: ThreadRef | null) => {
+                              if (!thread) onCloseThread?.();
+                              else if (thread.rootId !== threadTab.rootId) onOpenThread?.(channelId, thread);
+                            } }
+                          : split
                           ? { status: sides.status, onStatus: (open: boolean) => setSides(current => ({ ...current, status: open })),
-                              thread: sides.thread, onThread: (thread: ThreadRef | null) => setSides(current => ({ ...current, thread })) }
+                              onThread: (thread: ThreadRef | null) => { if (thread) onOpenThread?.(channelId, thread); } }
                           : { pane: sides.thread ? { kind: 'thread' as const, ...sides.thread } : sides.status ? { kind: 'status' as const } : null, onPane: setPane })}
                         onDecide={decide} decided={decided} onTarget={goTo} {...(followedStore ? { follow } : {})}
                         onOpenWorker={sessionId => onOpenWorker(sessionId)} agentOf={agentOf} upload={upload} />
@@ -452,12 +482,11 @@ export function HostConversationTab({ runtime, channelId, active = true, bots, a
 
 const NO_SIDES = { status: false, thread: null };
 
-/** A pane request applied: with Panel 2, a thread leaves Status open. */
-function withPane(current: { status: boolean; thread: ThreadRef | null }, pane: RightPane, split: boolean): { status: boolean; thread: ThreadRef | null } {
-  if (!pane) return split ? { ...current, thread: null } : NO_SIDES;
-  if (pane.kind === 'status') return split ? { ...current, status: true } : { status: true, thread: null };
-  const thread = { rootId: pane.rootId, ...(pane.focusEntryId ? { focusEntryId: pane.focusEntryId } : {}) };
-  return split ? { ...current, thread } : { status: false, thread };
+/** A pane request applied to a conversation on its own (one right pane). */
+function withPane(pane: RightPane): { status: boolean; thread: ThreadRef | null } {
+  if (!pane) return NO_SIDES;
+  if (pane.kind === 'status') return { status: true, thread: null };
+  return { status: false, thread: { rootId: pane.rootId, ...(pane.focusEntryId ? { focusEntryId: pane.focusEntryId } : {}) } };
 }
 
 /** Threads as a workbench tab. */
@@ -488,9 +517,17 @@ export function HostThreadsTab({ runtime, bots, onOpen }: {
 }
 
 /** Tab title and icon for a conversation or Threads tab. */
-export function describeHostTab(runtime: HostConversationsRuntime | null, ref: { kind: 'conversation'; channelId: string } | { kind: 'threads' },
+export function describeHostTab(runtime: HostConversationsRuntime | null,
+  ref: { kind: 'conversation'; channelId: string } | { kind: 'thread'; channelId: string; rootId: string } | { kind: 'threads' },
   bots: readonly BotView[], t: (key: string) => string): { title: string; icon: ReactElement } {
   if (ref.kind === 'threads') return { title: t('conversations.threads.title'), icon: <MessagesSquare size={16} aria-hidden /> };
+  if (ref.kind === 'thread') {
+    // The thread's root message names the tab.
+    const channel = runtime?.store.channel(ref.channelId);
+    const root = channel?.threads.get(ref.rootId)?.root
+      ?? channel?.history?.items.find(item => item.id === ref.rootId) ?? null;
+    return { title: root ? messageTitle(root, t('channel.thread.title')) : t('channel.thread.title'), icon: <MessageSquareReply size={16} aria-hidden /> };
+  }
   const entry = runtime?.store.entry(ref.channelId) ?? null;
   const bot = entry?.kind === 'dm' ? bots.find(item => entry.members.some(member => member.kind === 'bot' && member.id === item.id)) : undefined;
   return {

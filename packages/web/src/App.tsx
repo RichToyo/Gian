@@ -118,7 +118,6 @@ import {
 } from './presentation/fork-navigation.js';
 import { invalidateInbox, markInboxRefRead } from './controllers/inbox.js';
 import { useIdeLayout, type RightPanelView, type SidebarView } from './workbench/use-ide-layout.js';
-import { ThreadPanelContext, ThreadPanelHost, useThreadPanelState } from './workbench/thread-panel.js';
 import { IdeShell } from './workbench/IdeShell.js';
 import {
   activateTab,
@@ -2613,8 +2612,6 @@ export function App() {
       ide.setRightView(null);
       return;
     }
-    // The Thread view opens only from a conversation's thread.
-    if (view === 'thread') return;
     if (view === 'terminal' && terminalUnavailable && !wbTabs.some(tab => tab.group === 'term')) return;
     ide.setRightView(view);
     activateRail(view);
@@ -2623,8 +2620,7 @@ export function App() {
   // The top bar's corner toggle reopens the tool used last (Terminal at first).
   const lastRightViewRef = useRef<RightPanelView>('terminal');
   useEffect(() => {
-    const view = ide.layout.right.view;
-    if (view === 'browser' || view === 'terminal') lastRightViewRef.current = view;
+    if (ide.layout.right.view) lastRightViewRef.current = ide.layout.right.view;
   }, [ide.layout.right.view]);
   const toggleRightPanel = useCallback(() => {
     toggleRight(ide.layoutRef.current.right.view ?? lastRightViewRef.current);
@@ -2795,24 +2791,23 @@ export function App() {
   // The right panel: reopened after a restart with a fresh terminal or
   // browser tab; closing a tool's last tab closes the panel.
   const rightView = ide.layout.right.view;
-  const threadPanel = useThreadPanelState(rightView, view => ide.setRightView(view));
   const rightRestoredRef = useRef(false);
   useEffect(() => {
     if (rightRestoredRef.current || runtimeAuthStatus !== 'authenticated') return;
     rightRestoredRef.current = true;
     const view = ide.layoutRef.current.right.view;
     if (view === 'browser' && !window.gianDesktop?.browser) ide.setRightView(null);
-    else if (view === 'browser' || view === 'terminal') activateRail(view);
+    else if (view) activateRail(view);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [runtimeAuthStatus]);
-  const toolTabCount = rightView === 'browser' || rightView === 'terminal'
+  const toolTabCount = rightView
     ? allWbTabs.filter(tab => tab.group === (rightView === 'terminal' ? 'term' : 'browser')).length
     : 0;
   const toolTabCountRef = useRef(toolTabCount);
   useEffect(() => {
     const previous = toolTabCountRef.current;
     toolTabCountRef.current = toolTabCount;
-    if ((rightView === 'browser' || rightView === 'terminal') && previous > 0 && toolTabCount === 0) ide.setRightView(null);
+    if (rightView && previous > 0 && toolTabCount === 0) ide.setRightView(null);
   }, [ide, rightView, toolTabCount]);
 
   if (authStatus === 'checking') {
@@ -3096,6 +3091,7 @@ export function App() {
         return [...base, { id: 'sidechat', label: appT('sidechat.tab.title') }];
       }
       case 'conversation':
+      case 'thread':
       case 'threads': {
         const described = describeHostTab(hostConversations, ref, bots ?? [], appT);
         return [{ id: ref.kind, label: described.title, icon: described.icon }];
@@ -3194,6 +3190,7 @@ export function App() {
         };
       }
       case 'conversation':
+      case 'thread':
       case 'threads':
         return describeHostTab(hostConversations, ref, bots ?? [], appT);
       case 'memory': {
@@ -3577,6 +3574,30 @@ export function App() {
             onResolve={action => sessionMainHandlers.onApprove(action.sessionId, action.approvalId, action.decision, undefined,
               action.nativeOptionId ? { nativeOptionId: action.nativeOptionId } : undefined)}
             onOpenChannel={channelId => ide.updateWorkbench(state => openTab(state, { kind: 'conversation', channelId }, { preview: false }))}
+            // A thread opens as its own tab beside the conversation.
+            onOpenThread={(channelId, thread) => ide.updateWorkbench(state =>
+              openTab(state, { kind: 'thread', channelId, ...thread }, { target: { paneId: pane.id }, preview: false }))}
+          />
+        ) : (
+          <div className="pane-note" data-testid="conversation-unavailable"><p>{appT('ide.chat.unavailable')}</p></div>
+        );
+      case 'thread':
+        return hostConversations ? (
+          <HostConversationTab
+            key={tab.id}
+            runtime={hostConversations}
+            channelId={ref.channelId}
+            thread={{ rootId: ref.rootId, ...(ref.focusEntryId ? { focusEntryId: ref.focusEntryId } : {}) }}
+            active={focused}
+            bots={bots ?? []}
+            agentOf={sessionId => findSession(sessionId)?.proxy_plugin_id ?? null}
+            onOpenWorker={sessionId => openChatTab(sessionId, { target: 'other', relativeTo: pane.id, preview: false })}
+            onResolve={action => sessionMainHandlers.onApprove(action.sessionId, action.approvalId, action.decision, undefined,
+              action.nativeOptionId ? { nativeOptionId: action.nativeOptionId } : undefined)}
+            onOpenChannel={channelId => ide.updateWorkbench(state => openTab(state, { kind: 'conversation', channelId }, { preview: false }))}
+            onOpenThread={(channelId, thread) => ide.updateWorkbench(state =>
+              openTab(state, { kind: 'thread', channelId, ...thread }, { target: { paneId: pane.id }, preview: false }))}
+            onCloseThread={() => ide.updateWorkbench(state => closeTab(state, tab.id))}
           />
         ) : (
           <div className="pane-note" data-testid="conversation-unavailable"><p>{appT('ide.chat.unavailable')}</p></div>
@@ -3897,10 +3918,9 @@ export function App() {
       />
     );
 
-  // ─── Right panel (Panel 2): Browser, Terminal, and a conversation's Thread ──
+  // ─── Right panel: Browser and Terminal ─────────────────────────────────
   const rightPanel = (
     <Suspense fallback={null}>
-      <ThreadPanelHost setHost={threadPanel.setHost} hidden={rightView !== 'thread'} />
       <Sheet
         tabs={allWbTabs.filter(tab => tab.group === 'term' || tab.group === 'browser')}
         activeByGroup={activeTabByGroup}
@@ -3911,7 +3931,7 @@ export function App() {
           if (group === 'browser') addBrowserTab();
         }}
         {...(terminalUnavailable ? { terminalUnavailableReason: mirroredReason } : {})}
-        hidden={!rightView || rightView === 'thread'}
+        hidden={!rightView}
         renderTab={(sheetTab) => {
           if (sheetTab.kind === 'browser') {
             return (
@@ -3960,7 +3980,6 @@ export function App() {
     <ChatChromeContext.Provider value={chatChrome}>
     <OperationStoreProvider store={operationStore}>
     <OperationDispatcherProvider dispatcher={ops}>
-    <ThreadPanelContext.Provider value={threadPanel.panel}>
     <ImageZoomContext.Provider value={(src, alt) => setZoomImage({ src, alt })}>
     <ScheduleOpenContext.Provider value={openSchedule}>
     <ContextMenuProvider>
@@ -4097,7 +4116,6 @@ export function App() {
     </ContextMenuProvider>
     </ScheduleOpenContext.Provider>
     </ImageZoomContext.Provider>
-    </ThreadPanelContext.Provider>
     </OperationDispatcherProvider>
     </OperationStoreProvider>
     </ChatChromeContext.Provider>

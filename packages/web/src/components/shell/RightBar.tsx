@@ -1,11 +1,10 @@
-import { Globe, MessagesSquare, SquareTerminal } from 'lucide-react';
+import { Globe, SquareTerminal } from 'lucide-react';
 import { useT } from '../../i18n/index.js';
 import type { RightPanelView } from '../../workbench/use-ide-layout.js';
 
 /**
- * The right icon bar: Browser and Terminal, fixed, and the Thread view while
- * a conversation shows a thread there. Clicking a tool opens the right panel
- * on it; clicking the open tool closes the panel (closing the thread).
+ * The right icon bar: Browser and Terminal only, fixed. Clicking a tool
+ * opens the right panel on it; clicking the open tool closes the panel.
  */
 export function RightBar({
   view,
@@ -47,19 +46,6 @@ export function RightBar({
       >
         <SquareTerminal aria-hidden />
       </button>
-      {view === 'thread' && (
-        <button
-          type="button"
-          className="ab on"
-          data-testid="rightbar-thread"
-          aria-label={t('ide.threadView')}
-          aria-pressed
-          title={t('ide.threadView')}
-          onClick={() => onToggle('thread')}
-        >
-          <MessagesSquare aria-hidden />
-        </button>
-      )}
     </nav>
   );
 }

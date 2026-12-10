@@ -137,6 +137,29 @@ describe('App behind the conversations probe', () => {
     expect(host.calls.map(call => call.url)).toContain('/api/pa/channels/build/threads/question');
   });
 
+  it('opens a thread from a channel as its own workbench tab, beside the conversation tab', async () => {
+    const user = userEvent.setup();
+    await boot(fixtureHost({ followed: true }));
+    const sidebar = await screen.findByTestId('host-conversations-sidebar');
+    await user.click(await within(sidebar).findByTestId('channel:build'));
+    const conversation = await screen.findByTestId('conversation-build');
+    await user.click(await within(conversation).findByTestId('thread-link-question'));
+    const tab = await screen.findByTestId('thread-tab-build');
+    expect(within(tab).getByTestId('thread-pane')).toHaveAttribute('data-mode', 'tab');
+    // Two tabs: the channel and its thread (titled by the root message).
+    const tabs = screen.getAllByRole('tab');
+    expect(tabs.map(item => item.getAttribute('data-tab-id'))).toEqual(expect.arrayContaining(['conversation:build', 'thread:build:question']));
+    const threadTab = tabs.find(item => item.getAttribute('data-tab-id') === 'thread:build:question')!;
+    expect(threadTab).toHaveAttribute('aria-selected', 'true');
+    expect(threadTab).toHaveTextContent('Check the build');
+    // No thread in a split panel.
+    expect(screen.queryByTestId('thread-panel')).toBeNull();
+    // × closes the thread tab; the conversation tab remains.
+    await user.click(within(tab).getByRole('button', { name: 'Close thread (Esc)' }));
+    await waitFor(() => expect(screen.queryByTestId('thread-tab-build')).toBeNull());
+    expect(screen.getAllByRole('tab').map(item => item.getAttribute('data-tab-id'))).toContain('conversation:build');
+  });
+
   it('answers a legacy decision (no card target) through approval.resolve with the native option', async () => {
     const user = userEvent.setup();
     const host = fixtureHost({ followed: true, tamper: (url, body) => {

@@ -27,7 +27,6 @@ import { useAssistantJob } from '../controllers/use-assistant-job.js';
 import { useBotActivity, useBotDetail, useBots, refreshBot } from '../bots/bots-store.js';
 import { BOT_CHANNEL_PANE_WIDTH, useStatusPanel } from '../presentation/status-panel.js';
 import { PaneResizeHandle, paneMaxWidth, usePaneWidth } from '../components/pane-resize.js';
-import { ThreadInPanel, useThreadPanel } from '../workbench/thread-panel.js';
 import { httpChannelAdapter, withoutWorkerTraffic, type UploadedFile } from '../bots/channel/channel-adapter.js';
 import { ChannelContext } from '../bots/channel/channel-context.js';
 import { useBotChannel } from '../bots/channel/use-bot-channel.js';
@@ -433,12 +432,8 @@ export function SessionMain({
   const channelOn = isBot && !!bot?.sessionId && botDetail?.capabilities?.channelVersion === 1;
   // A channel bot's right pane (Status and its threads, one slot) is
   // drag-resizable from its left edge; floating, it keeps its own width.
-  // Inside the app a thread opens in Panel 2 (the right tools panel), so the
-  // side pane is Status only and keeps its own width.
-  const threadPanel = useThreadPanel();
-  const threadApart = channelOn && threadPanel !== null;
   const botPaneWidth = usePaneWidth({
-    id: threadApart ? 'bot-status' : 'bot-pane',
+    id: 'bot-pane',
     min: BOT_CHANNEL_PANE_WIDTH,
     max: () => paneMaxWidth(BOT_CHANNEL_PANE_WIDTH, conversationAreaRef.current?.clientWidth ?? null),
     target: conversationAreaRef,
@@ -488,7 +483,6 @@ export function SessionMain({
     scrollRef: mainScrollRef,
     readOnly: transcriptReadOnly,
     now: channelNow,
-    threadApart,
     transcript: items,
     ...(directory ? { openWorker: (workerId: string) => directory.open(workerId) } : {}),
     renderApproval: (target, response) => {
@@ -683,7 +677,7 @@ export function SessionMain({
             job={isBot ? null : assistantJob}
             bot={botDetail}
             activity={botActivity}
-            open={statusPanel.shown && (threadApart || !channel.thread)}
+            open={statusPanel.shown && !channel.thread}
             onToggle={channelOn ? channel.toggleStatus : statusPanel.toggle}
           />
         )}
@@ -692,7 +686,7 @@ export function SessionMain({
           changes open from the Diffs rail or the transcript's change chips. */}
       <ChannelContext.Provider value={channel.env}>
       <div className="main-row" ref={conversationAreaRef}
-           data-status-panel={(statusPanel.shown || (channel.thread && !threadApart)) && statusPanel.mode ? statusPanel.mode : undefined}>
+           data-status-panel={(statusPanel.shown || channel.thread) && statusPanel.mode ? statusPanel.mode : undefined}>
         <div className="main-body">
           {sessionCompleted && (
             <div className="session-banner">
@@ -973,23 +967,10 @@ export function SessionMain({
             />
           )}
         </div>
-        {channelOn && statusPanel.mode === 'side' && ((channel.thread && !threadApart) || statusPanel.shown) && (
-          <PaneResizeHandle control={botPaneWidth} scope={channel.thread && !threadApart ? 'bot-thread' : 'bot-status'} />
+        {channelOn && statusPanel.mode === 'side' && (channel.thread || statusPanel.shown) && (
+          <PaneResizeHandle control={botPaneWidth} scope={channel.thread ? 'bot-thread' : 'bot-status'} />
         )}
-        {channel.thread && threadApart && (
-          <ThreadInPanel owner={`bot:${session.id}`} open onClosed={channel.closeThread}>
-            <BotThreadPane
-              key={channel.thread.rootId}
-              rootId={channel.thread.rootId}
-              {...(channel.thread.focusEntryId ? { focusEntryId: channel.thread.focusEntryId } : {})}
-              keepFocus={channel.thread.keepFocus ?? false}
-              mode="side"
-              now={channelNow}
-              onClose={channel.closeThread}
-            />
-          </ThreadInPanel>
-        )}
-        {channel.thread && !threadApart && statusPanel.mode ? (
+        {channel.thread && statusPanel.mode ? (
           <BotThreadPane
             key={channel.thread.rootId}
             rootId={channel.thread.rootId}

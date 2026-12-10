@@ -16,6 +16,8 @@
  * `&desktop=1` plays the desktop app's `gianDesktop.files` (dropped and
  * picked files have paths under /Users/owner/Coding/acme-web; "+" answers
  * with two files and a folder);
+ * `&longthread=N` gives every thread N replies (a long thread to scroll);
+ * `&longhistory=N` gives every channel's history N posts;
  * `&filter=needs` starts the sidebar on Needs you; `&files=1` attaches two
  * files to the Build root. Two bots (Inbox, Review).
  */
@@ -35,7 +37,33 @@ const decision = params.get('decision') === '1' || params.get('decision') === 'i
 const withInputs = params.get('decision') === 'inputs';
 const answerFails = params.get('answerfail') === '1';
 const files = params.get('files') === '1';
+const longThread = Number(params.get('longthread') ?? 0);
+const lengthen = (page: { items: Array<Record<string, unknown>>; root: { summary: { replyCount: number } } }) => {
+  const sample = page.items.find(item => item.kind === 'reply') ?? page.items[0];
+  if (!sample) return page;
+  const lastSeq = Math.max(...page.items.map(item => Number(item.seq) || 0));
+  const extra = Array.from({ length: Math.max(0, longThread - page.items.length) }, (_, i) => ({
+    ...sample, id: `long-${i}`, seq: lastSeq + i + 1, createdAt: Number(sample.createdAt ?? 0) + i + 1, alsoSend: false,
+    text: i % 5 === 4 ? `Reply ${i + 1}: a longer note that wraps over more than one line, to show the list grows and scrolls while the box stays put.` : `Reply ${i + 1}`,
+  }));
+  return { ...page, items: [...page.items, ...extra], root: { ...page.root, summary: { ...page.root.summary, replyCount: page.items.length + extra.length } } };
+};
+const longHistory = Number(params.get('longhistory') ?? 0);
+const lengthenHistory = (page: { items: Array<Record<string, unknown>>; readThrough?: number }) => {
+  const sample = page.items.find(item => item.kind === 'post');
+  if (!sample) return page;
+  const count = Math.max(0, longHistory - page.items.length);
+  // Older posts take seq 1…count; the real rows move up behind them.
+  const older = Array.from({ length: count }, (_, i) => ({
+    ...sample, id: `old-${i}`, seq: i + 1, createdAt: i + 1,
+    text: `Earlier post ${i + 1}`, summary: { replyCount: 0, latestReply: null, hasUnreadReplies: false },
+  }));
+  const shifted = page.items.map(item => ({ ...item, seq: Number(item.seq) + count }));
+  return { ...page, items: [...older, ...shifted], ...(typeof page.readThrough === 'number' ? { readThrough: page.readThrough + count } : {}) };
+};
 const tamper = (url: string, body: unknown): unknown => {
+  if (longThread > 0 && url.includes('/threads/')) body = lengthen(body as Parameters<typeof lengthen>[0]);
+  if (longHistory > 0 && url.endsWith('/history')) body = lengthenHistory(body as Parameters<typeof lengthenHistory>[0]);
   if (files && url.endsWith('/build/history')) {
     const page = body as { items: Array<Record<string, unknown>> };
     return { ...page, items: page.items.map(item => (item.id === 'question'

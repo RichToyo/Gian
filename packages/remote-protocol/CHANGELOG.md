@@ -1,15 +1,5 @@
 # Remote Protocol package
 
-## [1.9.0]
-
-- Add the opt-in negotiated `wire.channels_v1` capability (requiring `wire.session_directory_v1` and `wire.bots_v1`): `channels.list` (conversation directory and `followed_threads` view), `channels.history`, `channels.thread`, `channels.changed` and `threads.followed.changed`.
-- Export `CHANNELS_FEATURE`, `channelReadPrerequisites`, `channelReadMethods`, `channelReadMethodsForPeer`, `channelDirectoryResultSchema`, `followedThreadsWireQuerySchema`, `followedThreadsWirePageSchema`, `channelsChangedSchema` and `followedThreadsWireChangedSchema`.
-
-## [1.8.0]
-
-- Export `botChannelMethods` for paired channel and thread reads under the negotiated `wire.bot_channel_v1` capability.
-- Export `botManagementResults` and the paired bot management contracts for clients that negotiate `wire.bot_management_v1`.
-
 ## [1.7.0]
 
 - Add the opt-in negotiated `wire.push_v1` capability: `push.configure` for a

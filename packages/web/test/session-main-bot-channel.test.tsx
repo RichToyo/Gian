@@ -1,10 +1,8 @@
 import userEvent from '@testing-library/user-event';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type { Session } from '@gian/shared';
-import { backgroundScene, channelScene, threadScenes } from '@gian/shared/bot-channel-fixtures';
-import { useState, type ReactNode } from 'react';
-import { ThreadPanelContext, ThreadPanelHost, useThreadPanelState } from '../src/workbench/thread-panel.js';
-import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { backgroundScene, channelScene } from '@gian/shared/bot-channel-fixtures';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { LocaleProvider } from '../src/i18n/index.js';
 import { ConversationTab } from '../src/views/ConversationTab.js';
 import { SessionMain } from '../src/views/SessionMain.js';
@@ -62,32 +60,16 @@ vi.mock('../src/api.js', async importOriginal => {
 
 const items: TranscriptItem[] = [{ kind: 'assistant', id: 'flat-1', text: 'Flat transcript reply', ts: 1_000, turn: 1 } as TranscriptItem];
 
-/** App's Panel 2, reduced: its view and the Thread host. */
-function Panel2({ children }: { children: ReactNode }) {
-  const [view, setView] = useState<string | null>(null);
-  const { panel, setHost } = useThreadPanelState(view, next => setView(next));
-  return (
-    <ThreadPanelContext.Provider value={panel}>
-      <output data-testid="panel2-view">{view ?? 'closed'}</output>
-      {children}
-      <aside data-testid="panel2"><ThreadPanelHost setHost={setHost} hidden={view !== 'thread'} /></aside>
-    </ThreadPanelContext.Provider>
-  );
-}
-
-function renderBotSession(session: Session, pending = false, transcript = items, onApprove = vi.fn(), withPanel2 = false) {
+function renderBotSession(session: Session, pending = false, transcript = items, onApprove = vi.fn()) {
   const noop = vi.fn();
-  const Wrap = withPanel2 ? Panel2 : ({ children }: { children: ReactNode }) => <>{children}</>;
   render(
     <LocaleProvider locale="en">
-      <Wrap>
       <SessionMain
         session={session} workspace={null} items={transcript} hydrated pending={pending} queue={[]}
         onSend={noop} onSendSkill={noop} onStop={noop} onApprove={onApprove} onQueueAdd={noop} onQueueRemove={noop}
         onQueueUpdate={noop} onQueueClear={noop} onQueueSendNow={noop} onSteer={noop} onSetMode={noop}
         onSetModel={noop} onSetEffort={noop} onSetServiceTier={noop} onSetNativeConfig={noop} onShowLastTurnChanges={noop}
       />
-      </Wrap>
     </LocaleProvider>,
   );
 }
@@ -276,44 +258,6 @@ describe('bot channel capability', () => {
     await userEvent.click(await within(channel).findByRole('button', { name: 'Proceed for this request' }));
     expect(approve).toHaveBeenCalledWith('native-approval', 'allow_once', undefined,
       expect.objectContaining({ nativeOptionId: 'provider.once.72' }));
-  });
-
-  it('opens a channel bot’s thread in Panel 2 and leaves Status in its own slot at its own width', async () => {
-    host.channelVersion = 1;
-    const original = fetch;
-    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-      const path = String(input);
-      const root = /\/release-captain\/threads\/([^/?]+)/.exec(path)?.[1];
-      return root && threadScenes[decodeURIComponent(root)] ? Response.json(threadScenes[decodeURIComponent(root)]) : original(input, init);
-    }));
-    // A wide window: Status sits beside the conversation (an overlay closes on any outside click).
-    const width = vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockImplementation(function measured(this: HTMLElement) {
-      return this.classList.contains('main-row') ? 1800 : 0;
-    });
-    onTestFinished(() => width.mockRestore());
-    const user = userEvent.setup();
-    renderBotSession(sessionContractFixture({ id: 'session-bot', status: 'done' }), false, items, vi.fn(), true);
-    const channel = await screen.findByTestId('bot-channel');
-    await user.click(await screen.findByTestId('chat-status'));
-    const status = await screen.findByTestId('status-panel');
-    const row = status.closest('.main-row') as HTMLElement;
-    expect(status).toHaveAttribute('data-mode', 'side');
-    const before = row.style.getPropertyValue('--sp-width');
-    expect(before).toBe('380px');
-    await user.click(within(channel).getByTestId('thread-link-morning'));
-    const pane = await within(screen.getByTestId('panel2')).findByTestId('thread-pane');
-    expect(screen.getByTestId('panel2-view')).toHaveTextContent('thread');
-    expect(within(row).queryByTestId('thread-pane')).toBeNull();
-    expect(within(pane).getByTestId('thread-composer')).toBeInTheDocument();
-    // Status is still open, in its own slot, at its own width.
-    expect(screen.getByTestId('status-panel')).toBe(status);
-    expect(row.style.getPropertyValue('--sp-width')).toBe(before);
-    expect(screen.queryByTestId('pane-resize-bot-thread')).toBeNull();
-    await user.click(within(pane).getByRole('button', { name: /Close/ }));
-    await waitFor(() => expect(screen.queryByTestId('thread-pane')).toBeNull());
-    expect(screen.getByTestId('panel2-view')).toHaveTextContent('closed');
-    expect(screen.getByTestId('status-panel')).toBe(status);
-    expect(row.style.getPropertyValue('--sp-width')).toBe(before);
   });
 
   it('ignores an unknown channel version', async () => {
