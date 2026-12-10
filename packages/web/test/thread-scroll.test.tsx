@@ -2,8 +2,9 @@
 // few replies could not be scrolled and its composer fell out of the window.
 // The pane inside Panel 2 kept `flex: none` (.cv-pane loads after the
 // panel's `> *` rule at equal specificity), so it took its content's height,
-// clipped by the panel. A thread is now its own tab. Guarded here: the
-// height chain (tab → view → pane → reply list) lets the reply list
+// clipped by the panel. A thread now sits in its conversation's right
+// sidebar (R-UI1). Guarded here: the height chain (tab → view → pane →
+// reply list) lets the reply list
 // scroll on its own, and the composer is the list's sticky last row (as in
 // Slack: under the last reply while short, docked at the bottom once the
 // replies overflow). The rendered check (40 replies and 2–3, small and
@@ -47,10 +48,7 @@ describe('the thread pane fills its container, and its replies scroll', () => {
     expect(decl(pane.body, 'min-height')).toBe('0');
   });
 
-  it('in a thread tab the pane grows to the tab (a bounded height chain down from the tab)', () => {
-    const tab = ruleFor(conversations, '.cv-pane[data-mode="tab"]')!;
-    expect(decl(tab.body, 'flex')).toBe('1 1 auto');
-    expect(decl(tab.body, 'min-height')).toBe('0');
+  it('in the right sidebar the pane fills the conversation’s height (a bounded chain down from the tab)', () => {
     const view = ruleFor(conversations, '.cv-view')!;
     expect(decl(view.body, 'display')).toBe('flex');
     expect(decl(view.body, 'height')).toBe('100%');

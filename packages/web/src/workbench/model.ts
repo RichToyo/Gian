@@ -44,9 +44,6 @@ export type TabRef =
   /** A channel or DM (0.7.4, only on a Host that serves the channel reads;
    *  conversations/HostConversations.tsx). Not restored after a restart. */
   | { kind: 'conversation'; channelId: string }
-  /** One thread of a channel or DM, as its own tab (opened from the
-   *  conversation; `focusEntryId` = the reply to show). Not restored. */
-  | { kind: 'thread'; channelId: string; rootId: string; focusEntryId?: string }
   /** The followed Threads (0.7.4, same condition). Not restored. */
   | { kind: 'threads' };
 
@@ -110,7 +107,6 @@ export function tabKey(ref: TabRef): string {
     case 'file': return `file:${ref.workingTreeId}:${ref.path}`;
     case 'sidechat': return `sidechat:${ref.sideChatId}`;
     case 'conversation': return `conversation:${ref.channelId}`;
-    case 'thread': return `thread:${ref.channelId}:${ref.rootId}`;
     case 'threads': return 'threads';
   }
 }
@@ -489,7 +485,7 @@ const PERSISTED_PANEL_KINDS = new Set(['summary', 'activity']);
  *  again from the ref alone. */
 export function isPersistable(ref: TabRef): boolean {
   // The Host may not serve them after a restart; the sidebar opens them again.
-  if (ref.kind === 'conversation' || ref.kind === 'thread' || ref.kind === 'threads') return false;
+  if (ref.kind === 'conversation' || ref.kind === 'threads') return false;
   if (ref.kind === 'panel') return PERSISTED_PANEL_KINDS.has(ref.panel.kind);
   if (ref.kind === 'doc') return typeof ref.path === 'string' && ref.path.length > 0;
   return true;
@@ -528,7 +524,9 @@ export function serializeWorkbench(state: WorkbenchState): PersistedWorkbench {
 /** A stored tab as it comes back, or null to drop it. The Tasks view is
  *  gone (owner 2026-12-07): a Task's page (`task`) is dropped, and a Task's
  *  new-chat page (`new-chat` with a `taskId`) comes back as a plain new
- *  chat. */
+ *  chat. A 0.7.5 thread tab (`thread`) is dropped too: threads open in their
+ *  conversation's right sidebar again (R-UI1, 0.7.6), and the pane falls
+ *  back to another tab. */
 function restoredRef(value: unknown): TabRef | null {
   if (!value || typeof value !== 'object') return null;
   const ref = value as Record<string, unknown>;

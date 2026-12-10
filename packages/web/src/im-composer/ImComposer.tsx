@@ -30,6 +30,7 @@ import { MAX_FILE_BYTES, dedupeAttachmentName, isNativeImageMime } from '../atta
 import { desktopBridge, type GianDesktopFilesApi } from '../desktop-bridge.js';
 import { useT } from '../i18n/index.js';
 import type { ScopeComposer } from '../conversations/scope-memory.js';
+import { useAutoGrow } from './auto-grow.js';
 import { FileChip, ImageTile, PasteChip, pathChipProps } from './ImChips.js';
 import {
   buildPayload, classifyPaste, contextCount, fitsSendLimit, isScreenshotPaste, mimeForName, ownerSendFields, partId, releasePreviews, screenshotName, uploadFor,
@@ -108,6 +109,8 @@ export function ImComposer({
   const [picking, setPicking] = useState(false);
   const { parts } = composer;
   const files = desktopBridge()?.files ?? null;
+  // As tall as the draft, up to a share of the pane; then it scrolls.
+  const textareaRef = useAutoGrow(composer.text, rows, inputRef);
 
   const addLocal = (entries: readonly LocalEntry[], source: ImUpload['source']) => {
     if (entries.length === 0) return;
@@ -262,7 +265,7 @@ export function ImComposer({
           )}
         </div>
       )}
-      <textarea ref={inputRef} rows={rows} value={composer.text} placeholder={placeholder} aria-label={placeholder} disabled={disabled}
+      <textarea ref={textareaRef} rows={rows} value={composer.text} placeholder={placeholder} aria-label={placeholder} disabled={disabled}
                 onChange={event => composer.edit({ text: event.target.value })}
                 onPaste={onPaste}
                 onKeyDown={event => {

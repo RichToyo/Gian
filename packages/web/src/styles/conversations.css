@@ -119,8 +119,13 @@
 .cv-hd b { font-size: var(--fz-14); font-weight: 650; }
 .cv-hd time { color: var(--text-3); font-size: var(--fz-11); }
 .cv-tag { padding: 0 5px; border-radius: var(--r-1); background: var(--surface-3); color: var(--text-2); font-size: var(--fz-10); font-weight: 700; letter-spacing: .06em; line-height: 16px; }
-.cv-bd { margin-top: 2px; font-size: var(--fz-14); line-height: 1.5; }
-.cv-bd p { margin: 0; }
+/* A message body is Markdown: ConversationMessages gives it the session
+   view's classes (`msg-text md`), so its type (font, size, line height,
+   block spacing, headings, lists, code, quotes, tables, links) comes from the
+   same @gian/chat-ui + gian-v2.css rules as a Worker session's transcript.
+   Only the gap under the author line is set here; never restyle the
+   Markdown under .cv-bd (test/conversation-css.test.ts). */
+.cv-bd { margin-top: 2px; }
 .cv-files { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0 0; padding: 0; list-style: none; }
 .cv-file { display: inline-flex; align-items: center; gap: 6px; max-width: 260px; padding: 4px 10px; border-radius: var(--r-2);
   background: var(--surface); box-shadow: inset 0 0 0 1px var(--hairline); color: var(--text-2); font-size: var(--fz-12); }
@@ -168,9 +173,11 @@
 .cv-decision-note[data-tone="failed"] { color: var(--danger); }
 
 /* Composers */
-.cv-composer { flex: none; margin: 0 16px 14px; padding: 9px 12px 7px; border-radius: var(--r-3); background: var(--surface-2);
-  box-shadow: inset 0 0 0 1px var(--hairline-2); }
-.cv-main-composer { width: calc(100% - 48px); max-width: calc(var(--chat-col) - 16px); margin: 0 auto 14px; }
+.cv-composer { flex: none; max-width: var(--composer-max-width); margin: 0 16px 14px; padding: 9px 12px 7px; border-radius: var(--r-3);
+  background: var(--surface-2); box-shadow: inset 0 0 0 1px var(--hairline-2); }
+/* The DM / channel composer: as wide as the message column (.cv-rows, inside
+   .cv-scroll's 24px gutters), up to the shared max. */
+.cv-main-composer { width: calc(100% - 48px); max-width: var(--composer-max-width); margin: 0 auto 14px; }
 .cv-composer textarea { width: 100%; min-height: 22px; border: 0; outline: 0; resize: none; background: none; color: var(--text);
   font: var(--fz-14)/1.45 var(--font-sans); }
 .cv-composer-row { display: flex; align-items: center; gap: 10px; margin-top: 4px; }
@@ -185,6 +192,12 @@
 /* Right pane: thread or Status (380px, wider when the owner drags its edge:
    --cv-pane-width; floats over the chat at 380px when narrow) */
 .cv-pane { display: flex; flex-direction: column; flex: none; width: var(--cv-pane-width, 380px); min-height: 0; background: var(--surface); box-shadow: inset 1px 0 0 var(--hairline); }
+/* Beside the conversation (R-UI2, 0.7.6 mockup "2"): an inset rounded panel
+   inside the main panel — 10px in from its top, right and bottom, no divider
+   line, a hairline ring. Its outer footprint stays --cv-pane-width, so the
+   drag handle stays on its left edge. What is inside is unchanged. */
+.cv-pane:not([data-mode="float"]) { width: calc(var(--cv-pane-width, 380px) - 10px); margin: 10px 10px 10px 0; border-radius: var(--r-4);
+  box-shadow: inset 0 0 0 1px var(--hairline-2); overflow: hidden; }
 .cv-pane[data-mode="float"] { position: absolute; z-index: 10; top: 8px; right: 8px; bottom: 8px; width: 380px; border-radius: var(--r-3);
   box-shadow: var(--shadow-2), inset 0 0 0 1px var(--hairline-2); }
 .cv-pane-hd { display: flex; align-items: center; gap: 10px; flex: none; height: 48px; padding: 0 10px 0 16px; box-shadow: inset 0 -1px 0 var(--hairline); }
@@ -193,17 +206,14 @@
 .cv-pane-body { flex: 1; min-height: 0; overflow: auto; padding: 8px 10px 12px; }
 .cv-pane-count { display: flex; align-items: center; gap: 8px; margin: 4px 6px; color: var(--text-3); font-size: var(--fz-12); }
 .cv-pane-count::after { content: ""; height: 1px; flex: 1; background: var(--hairline); }
-.cv-pane .cv-composer { margin: 0 10px 10px; }
+.cv-pane .cv-composer { max-width: var(--composer-max-width); margin: 0 10px 10px; }
 /* A thread: its composer is the reply list's last row, sticky to the
    bottom of the scroll area — under the last reply in a short thread,
    docked at the pane's bottom once the replies overflow. */
 .cv-thread-body { padding-bottom: 0; }
-.cv-thread-dock { position: sticky; bottom: 0; z-index: 1; margin: 6px -10px 0; padding: 0 0 10px; background: var(--surface); }
-.cv-thread-dock .cv-composer { margin: 0 10px; }
-/* A thread as its own tab: the pane fills the tab (a readable column);
-   the reply list scrolls on its own, its composer docked as in any thread. */
-.cv-thread-tab { justify-content: center; }
-.cv-pane[data-mode="tab"] { flex: 1 1 auto; width: 100%; max-width: calc(var(--chat-col, 760px) + 64px); min-width: 0; min-height: 0; box-shadow: none; }
+.cv-thread-dock { position: sticky; bottom: 0; z-index: 1; margin: 6px -10px 0; padding: 0 10px 10px; background: var(--surface); }
+/* Fills the sidebar up to the shared max; centred once dragged wider. */
+.cv-thread-dock .cv-composer { max-width: var(--composer-max-width); margin: 0 auto; }
 
 /* Status › Tasks */
 .cv-tasks { display: flex; flex-direction: column; gap: 8px; padding: 6px 4px; }
@@ -327,3 +337,55 @@
    sidebar scrolls inside the Messages column; a tab fills its pane. */
 .cv-host-side { overflow-y: auto; }
 .cv-host-tab { display: flex; flex: 1; min-width: 0; min-height: 0; height: 100%; }
+
+/* Reactions (DM and its threads; 0.7.6). Chips under the message, a "+"
+   after them, and "Add reaction" in the row's hover actions. The actions,
+   the tips and the picker sit over the row: hovering never moves it. */
+.cv-msg { position: relative; }
+.cv-rx { position: relative; display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin-top: 6px; }
+.cv-rc {
+  position: relative; height: 24px; display: inline-flex; align-items: center; gap: 4px; padding: 0 8px 0 6px;
+  border: 0; border-radius: var(--r-pill); background: var(--surface-2); box-shadow: inset 0 0 0 1px var(--hairline);
+  font: inherit; font-size: var(--fz-11); color: var(--text-2); font-variant-numeric: tabular-nums; cursor: default;
+}
+.cv-rc .e { font-size: var(--fz-13); line-height: 1; }
+.cv-rc[data-mine="true"] { background: var(--accent-soft); box-shadow: inset 0 0 0 1px var(--accent-ring); color: var(--accent-text); font-weight: 600; }
+button.cv-rc { cursor: pointer; }
+button.cv-rc:hover { box-shadow: inset 0 0 0 1px var(--accent); }
+.cv-tip {
+  position: absolute; left: 0; bottom: calc(100% + 6px); z-index: 70; width: max-content; max-width: 240px; padding: 6px 9px;
+  border-radius: var(--r-2); background: var(--text); color: var(--surface); box-shadow: var(--shadow-2);
+  font: 500 var(--fz-11) / 1.4 var(--font-sans); white-space: normal; pointer-events: none; visibility: hidden; opacity: 0;
+}
+.cv-rc:hover .cv-tip, .cv-rc:focus-visible .cv-tip { visibility: visible; opacity: 1; }
+.cv-rx-add-wrap { display: inline-flex; }
+.cv-rx-add {
+  width: 28px; height: 24px; border: 0; border-radius: var(--r-pill); display: inline-flex; align-items: center; justify-content: center;
+  background: none; color: var(--text-3); box-shadow: inset 0 0 0 1px var(--hairline); font: inherit; font-size: var(--fz-14); line-height: 1; cursor: pointer;
+}
+.cv-rx-add:hover, .cv-rx-add[aria-expanded="true"] { color: var(--text); background: var(--surface-2); }
+.cv-acts {
+  position: absolute; top: -12px; right: 10px; z-index: 20; display: flex; padding: 2px; border-radius: var(--r-2);
+  background: var(--surface); box-shadow: var(--shadow-2); opacity: 0; pointer-events: none;
+}
+.cv-msg:hover > .cv-acts, .cv-acts:focus-within, .cv-acts[data-open="true"] { opacity: 1; pointer-events: auto; }
+.cv-acts > button {
+  width: 28px; height: 26px; border: 0; border-radius: 5px; background: none; display: inline-flex; align-items: center; justify-content: center;
+  color: var(--text-2); cursor: pointer; padding: 0;
+}
+.cv-acts > button svg { width: 16px; height: 16px; }
+.cv-acts > button:hover, .cv-acts > button[aria-expanded="true"] { background: var(--surface-2); color: var(--text); }
+.cv-picker {
+  position: absolute; top: calc(100% + 4px); z-index: 60; display: flex; gap: 2px; padding: 4px;
+  border-radius: var(--r-3); background: var(--surface); box-shadow: var(--shadow-2);
+}
+.cv-acts > .cv-picker { right: 0; }
+/* From the row's start, not the "+": it fits the narrow sidebar. */
+.cv-rx-add-wrap > .cv-picker { left: 0; }
+.cv-picker button {
+  width: 32px; height: 32px; border: 0; border-radius: 6px; background: none; font-size: var(--fz-16); line-height: 1;
+  display: inline-flex; align-items: center; justify-content: center; cursor: pointer;
+}
+.cv-picker button:hover, .cv-picker button:focus-visible { background: var(--surface-2); outline: none; }
+.cv-picker button[aria-pressed="true"] { background: var(--accent-soft); box-shadow: inset 0 0 0 1px var(--accent-ring); }
+.cv-rc:focus-visible, .cv-rx-add:focus-visible, .cv-acts > button:focus-visible { outline: 2px solid var(--accent-ring); outline-offset: 1px; }

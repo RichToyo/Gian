@@ -1,4 +1,5 @@
-import type { AttentionMessage } from '@gian/shared';
+import type { AttentionMessage, VisibleNotificationSurface } from '@gian/shared';
+import type { WorkbenchState } from './workbench/model.js';
 import { desktopBridge } from './desktop-bridge.js';
 
 // v2 stores device-level fields only. The user-level master/kind switches
@@ -20,19 +21,50 @@ export const DEFAULT_DEVICE_NOTIFICATION_PREFS: DeviceNotificationPrefs = {
 
 export type BrowserNotificationPermission = NotificationPermission | 'unsupported';
 
-export function visibleSessionForNativeNotification(input: {
-  mode: import('./components/Topbar.js').Mode;
-  viewState: 'main' | 'both' | 'workbench';
-  activeSessionId: string | null;
-}): string | null {
-  // `workbench` hides the Session surface entirely; Settings, Terminal,
-  // Browser, and other full-sheet views must not suppress a useful alert for
-  // the session behind them. In `both`, the Session remains visibly present.
-  if (input.viewState === 'workbench') return null;
-  if (input.mode === 'sessions') return input.activeSessionId;
-  // Timer shows no conversation surface — the schedule detail is not the
-  // control Session, so a notification for it must not be suppressed.
+/**
+ * What is actually on screen (R-UI4), for notification suppression: the
+ * front tab of each workbench pane (the focused pane first) — a chat tab's
+ * session, or a conversation tab with the thread open in its right sidebar.
+ * A tab behind another one, or the last-selected session while a
+ * conversation, Settings or anything else is in front, is not visible.
+ */
+export function visibleNotificationSurfaces(
+  workbench: Pick<WorkbenchState, 'panes' | 'focusedPaneId'>,
+  threadRootOf: (channelId: string) => string | null,
+): VisibleNotificationSurface[] {
+  const panes = [...workbench.panes].sort((a, b) => Number(b.id === workbench.focusedPaneId) - Number(a.id === workbench.focusedPaneId));
+  const surfaces: VisibleNotificationSurface[] = [];
+  for (const pane of panes) {
+    const ref = pane.tabs.find(tab => tab.id === pane.activeTabId)?.ref;
+    if (ref?.kind === 'chat') surfaces.push({ kind: 'session', sessionId: ref.sessionId });
+    if (ref?.kind === 'conversation') surfaces.push({ kind: 'conversation', channelId: ref.channelId, threadRootId: threadRootOf(ref.channelId) });
+  }
+  return surfaces;
+}
+
+/** The session on screen (the focused pane's first), for a desktop main
+ *  process that matches suppression by session id only. */
+export function visibleSessionOf(surfaces: readonly VisibleNotificationSurface[]): string | null {
+  for (const surface of surfaces) if (surface.kind === 'session') return surface.sessionId;
   return null;
+}
+
+/**
+ * Whether the notification's subject is on screen: its session in a chat
+ * tab; or, for a `channel_entry` target, its conversation — a top-level post
+ * when the conversation shows, a thread reply only while that thread is
+ * open in the right sidebar.
+ */
+export function surfaceShowsAttention(
+  surfaces: readonly VisibleNotificationSurface[],
+  message: Pick<AttentionMessage, 'session_id' | 'target'>,
+): boolean {
+  const target = message.target;
+  if (target?.type === 'channel_entry') {
+    return surfaces.some(surface => surface.kind === 'conversation' && surface.channelId === target.channel_id
+      && (target.root_id === null || surface.threadRootId === target.root_id));
+  }
+  return surfaces.some(surface => surface.kind === 'session' && surface.sessionId === message.session_id);
 }
 
 function storage(): Storage | null {
@@ -115,14 +147,15 @@ export async function requestDesktopNotificationPermission(): Promise<BrowserNot
 /**
  * Renderer fallback delivery (Browser / GianDev): presents the Host's
  * `attention` message as-is — the title/body/privacy level and the stable
- * dedupe id are exactly what the native path delivers. Suppression mirrors
- * the native rule: a focused window already showing this Session stays
- * quiet.
+ * dedupe id are exactly what the native path delivers. Suppression: a focused
+ * window already showing the notification's subject — its session, or (R-UI4)
+ * its conversation / open thread — stays quiet.
  */
 export function maybeNotifyForAttention(
   message: AttentionMessage,
   options: {
-    visibleSessionId: string | null;
+    /** What is on screen (`visibleNotificationSurfaces`). */
+    visible: readonly VisibleNotificationSurface[];
     onClick?: () => void;
     /** Semantic-event rendering (0.6.7): the client localizes the event and
      *  uses the safe conversation name; legacy title/body pass through
@@ -140,7 +173,7 @@ export function maybeNotifyForAttention(
   if (
     document.hasFocus()
     && document.visibilityState === 'visible'
-    && options.visibleSessionId === message.session_id
+    && surfaceShowsAttention(options.visible, message)
   ) {
     return false;
   }

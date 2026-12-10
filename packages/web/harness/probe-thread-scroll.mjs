@@ -49,7 +49,7 @@ try {
       await page.waitForTimeout(500);
       const sel = scene.link
         ? { pane: '[data-testid="thread-pane"]', body: '.cv-pane-body', composer: '[data-testid="thread-composer"]', rows: '[data-entry-id]' }
-        : { pane: '.cv-view:not(.cv-thread-tab) .cv-col', body: '.cv-scroll', composer: '[data-testid="main-composer"]', rows: '[data-entry-id]' };
+        : { pane: '.cv-view .cv-col', body: '.cv-scroll', composer: '[data-testid="main-composer"]', rows: '[data-entry-id]' };
       const measure = () => page.evaluate(sel => {
         const pane = document.querySelector(sel.pane);
         const body = pane.querySelector(sel.body);

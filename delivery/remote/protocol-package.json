@@ -2,14 +2,14 @@
   "schema": 1,
   "name": "@gian/remote-protocol",
   "repository": "RichToyo/Gian",
-  "version": "1.7.0",
-  "tag": "remote-protocol-v1.7.0",
-  "filename": "gian-remote-protocol-1.7.0.tgz",
-  "url": "https://github.com/RichToyo/Gian/releases/download/remote-protocol-v1.7.0/gian-remote-protocol-1.7.0.tgz",
-  "sourceCommit": "40e5c9d78b2d3f80e66a3bd63c4abc497da47481",
-  "size": 119860,
-  "sha256": "58ffa9c4c804fb209fe16f30104a4c1f090b66b3b8602d4314394d7cc53fcb6f",
-  "integrity": "sha512-iT7viCjhxfLx7owq9avXqScH8682o1za1DYY8Ej7Oei5atz05wZBum7VU49nhXMJje/D9VL3TcmdvHjcwnh2pA==",
+  "version": "1.9.0",
+  "tag": "remote-protocol-v1.9.0",
+  "filename": "gian-remote-protocol-1.9.0.tgz",
+  "url": "https://github.com/RichToyo/Gian/releases/download/remote-protocol-v1.9.0/gian-remote-protocol-1.9.0.tgz",
+  "sourceCommit": "b47e814519a24c0aadebd46d6feccc8ccf8c36d8",
+  "size": 132650,
+  "sha256": "ccbf8ead46c9392fd2ca4c5e962ebe06dedf1883dd58869098de3a28b82cb834",
+  "integrity": "sha512-MD5LXz2kiCSGIUTRj7j1RL91T+AOvuT+yHJNGbTuk9VZt+akzou4++FBVElI2nbd7/Yc9Yo/m3P7oQEzRiNAgw==",
   "dependencies": {
     "zod": "4.6.6"
   }

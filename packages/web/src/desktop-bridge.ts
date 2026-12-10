@@ -1,8 +1,10 @@
 import type {
+  AttentionNavigationTarget,
   GianBrowserApi,
   GianResourcePickerApi,
   GianScreenshotApi,
   GitHubDesktopAuthApi,
+  VisibleNotificationSurface,
 } from '@gian/shared';
 
 export interface GianDesktopNotificationPreferences {
@@ -32,6 +34,10 @@ export type GianDesktopNavigationTarget =
        *  contract). Carried through untouched — the ack path compares the
        *  exact object, and main reads precisely this generation itself. */
       inboxRef?: { id: string; generation: number };
+      /** Semantic navigation target from the Host attention frame (e.g.
+       *  `channel_entry` for R-UI4 exact post/thread jumps, or `session` for
+       *  Worker approvals). */
+      target?: AttentionNavigationTarget;
     }
   | {
       type: 'schedule';
@@ -77,10 +83,15 @@ export interface GianDesktopNotificationsApi {
   native: boolean;
   getState: () => Promise<GianDesktopNotificationState>;
   updatePreferences: (preferences: GianDesktopNotificationPreferences) => Promise<GianDesktopNotificationState>;
-  /** `locale` is the UI-selected language (0.6.7): main localizes the
-   *  semantic attention event with it instead of the OS locale. Additive —
-   *  older main processes ignore the field. */
-  setContext: (context: { visibleSessionId: string | null; locale?: string }) => Promise<boolean>;
+  /** `visibleSurfaces` (R-UI4) reports what is actually on screen (each
+   *  workbench pane's front session or conversation + open sidebar thread);
+   *  `locale` is the UI-selected language (0.6.7). Both are additive — older
+   *  main processes ignore unknown fields. */
+  setContext: (context: {
+    visibleSessionId: string | null;
+    visibleSurfaces?: readonly VisibleNotificationSurface[];
+    locale?: string;
+  }) => Promise<boolean>;
   openSystemSettings: () => Promise<boolean>;
   onStateChanged: (listener: (state: GianDesktopNotificationState) => void) => () => void;
 }

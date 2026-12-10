@@ -943,6 +943,14 @@ export class PaStore {
       `).run(eventId, trigger, epoch, input.botId);
       if (!receipt.changes) throw new Error('Conversation membership unavailable');
       effective = { epoch, scope: 'thread', rootId: destination.rootId ?? trigger };
+    } else if (input.source === 'user' && input.kind === 'reaction.added' && typeof input.payload.entryId === 'string') {
+      this.db.prepare(`
+        INSERT INTO pa_dm_dispatches(event_id,channel_id,trigger_id,generation)
+        SELECT ?,d.channel_id,?,m.generation FROM pa_dm_lifetimes d
+        JOIN pa_channel_epochs p USING(bot_id,session_id)
+        JOIN pa_conversation_members m ON m.channel_id=d.channel_id AND m.actor_kind='bot' AND m.actor_id=d.bot_id
+        WHERE p.epoch=? AND d.bot_id=? AND m.active=1
+      `).run(eventId, input.payload.entryId, epoch, input.botId);
     }
     this.db.prepare('INSERT INTO pa_channel_event_routes(event_id,epoch,scope,root_id) VALUES(?,?,?,?)')
       .run(eventId, epoch, effective.scope, effective.rootId);

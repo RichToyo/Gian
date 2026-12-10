@@ -942,7 +942,7 @@
   position: relative;
 }
 .composer {
-  max-width: var(--chat-col); margin: 0 auto;
+  max-width: var(--composer-max-width); margin: 0 auto;
   background: var(--surface-2);
   border-radius: var(--r-3);
   overflow: hidden;

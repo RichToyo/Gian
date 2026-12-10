@@ -1348,3 +1348,198 @@ test('one owner socket receives sidebar and followed-thread changes while anothe
   assert.equal(messages(focused.channel_id).length,1,'reconnect catches up from the client revision');
   close();
 });
+
+test('owner emoji reactions on a bot message or thread reply wake the bot with scoped context and ignore self-reactions or removals', async t => {
+  const {db,store,bot,job} = channelFixture(t);
+  const {Hono} = await import('hono');
+  const {registerChannelRoutes} = await import('../src/web/routes/pa-channel.js');
+  const {ChannelProjection} = await import('../src/pa/channel-projection.js');
+  const {dmTurnOrigin,publishDmMessage} = await import('../src/pa/dm-dispatch.js');
+  const deliveries: Array<{text:string; eventIds:string[]; turnId:string; requestId:string; preface:string}> = [];
+  let prefaceFn: ((sessionId:string, native:'new'|'continued'|'current', requestId?:string|null) => string|{text:string;accepted:()=>void}|null|undefined) | null = null;
+  const tools = {
+    setPaEngine(){},
+    observePaDelivery(){return {delivery:{sessionId:'conversation',state:'completed'},interactions:[]};},
+    async call(request:{request_id:string; caller_id:string; idempotency_key:string; params:{text:string}}, context:{paEventIds:string[]}) {
+      const n = deliveries.length + 1;
+      const deliveryId = 'reaction-delivery-' + n;
+      const turnId = 'reaction-turn-' + n;
+      db.prepare(`INSERT INTO tool_requests(id,caller_id,idempotency_key,method,input_hash,status,created_at,updated_at)
+        VALUES(?,?,?,'session.send','h','succeeded',datetime('now'),datetime('now'))`).run(request.request_id, request.caller_id, request.idempotency_key);
+      db.prepare(`INSERT INTO turns(id,session_id,turn_number,tool_request_id,status) VALUES(?,'conversation',?,?,'running')`)
+        .run(turnId, n, request.request_id);
+      db.prepare(`INSERT INTO tool_deliveries(id,request_id,session_id,turn_id,state,created_at,updated_at)
+        VALUES(?,?,'conversation',?,'started',datetime('now'),datetime('now'))`).run(deliveryId, request.request_id, turnId);
+      for (const id of context.paEventIds) store.markDispatched(id, deliveryId);
+      const rawPreface = prefaceFn?.('conversation', 'current', request.request_id);
+      const preface = typeof rawPreface === 'string' ? rawPreface : (rawPreface?.text ?? '');
+      if (rawPreface && typeof rawPreface === 'object') rawPreface.accepted();
+      deliveries.push({text:request.params.text, eventIds:context.paEventIds, turnId, requestId:request.request_id, preface});
+      return {ok:true, data:{state:'started', delivery_id:deliveryId}};
+    },
+  };
+  const sessions = {
+    isBusyForScheduledTurn: () => false,
+    getActiveTurn: () => null,
+    listPendingApprovals: () => [],
+    getSession: () => ({id:'conversation', native_session_id:'native-1'}),
+    ensureProxyAttached: async () => {},
+    setTurnPreface: (fn: typeof prefaceFn) => { prefaceFn = fn; },
+    setExtraWorkspaceRoots: () => {},
+  };
+  const engine = new PaEngine({db,store,sessions:sessions as never,tools:tools as never});
+  const service = new ChannelService(db,store,engine,()=>true);
+  engine.attachChannel(service);
+  const app = new Hono();
+  registerChannelRoutes(app, service);
+  const p = new ChannelProjection(db);
+  const channelId = service.dmStamp(bot.id)!.channel_id;
+  // Seed an owner-rooted DM thread + a bot reply inside it (plus a mirror), a job-rooted channel thread + bot reply, and a top-level bot DM post.
+  const ownerPostEvent = store.enqueue({botId:bot.id, source:'user', kind:'message', key:'owner-root', payload:{text:'Check release CI'}, wake:false});
+  const dmOwnerRootId = store.eventRoute(ownerPostEvent.id)!.rootId!;
+  const dmBotReplyId = db.transaction(()=>p.assistant('v1','bot:dm-reply',150,bot.id,dmOwnerRootId,'CI is green on arm64',false))();
+  const dmBotMirrorId = 'mirror-' + dmBotReplyId;
+  db.prepare(`INSERT INTO pa_channel_entries(id,epoch,source_key,scope,root_id,origin_id,kind,created_at,revision,attention,body)
+    SELECT ?,epoch,'mirror:'||id,'channel',NULL,id,'mirror',created_at,revision,'none',
+      json_set(body,'$.kind','mirror','$.originEntryId',id,'$.originRootId',root_id,'$.originTitle','Check release CI')
+    FROM pa_channel_entries WHERE id=?`).run(dmBotMirrorId, dmBotReplyId);
+  db.transaction(()=>p.job('v1',job))();
+  const jobRootId = db.prepare<[string,string],string>('SELECT id FROM pa_channel_entries WHERE epoch=? AND source_key=?').pluck().get('v1','job:'+job.id)!;
+  const jobBotReplyId = db.transaction(()=>p.assistant('v1','bot:job-reply',190,bot.id,jobRootId,'Work item build verified',false))();
+  const botTopId = db.transaction(()=>p.assistant('v1','bot:top',200,bot.id,null,'Deploy ready for review',false))();
+  const react = (method:'PUT'|'DELETE', entryId:string, emoji:string) =>
+    app.request(`/api/pa/bots/${bot.id}/entries/${entryId}/reactions/${encodeURIComponent(emoji)}`, {method});
+  const settle = async (expected:number) => {
+    for (let i = 0; i < 40 && deliveries.length < expected; i++) await new Promise(resolve => setTimeout(resolve, 5));
+    await new Promise(resolve => setImmediate(resolve));
+  };
+
+  engine.start();
+  try {
+    // 1. Priority: owner adds 👍 on a bot reply INSIDE a bot DM thread (owner-rooted thread).
+    assert.equal((await react('PUT', dmBotReplyId, '👍')).status, 200);
+    await settle(1);
+    assert.equal(deliveries.length, 1, 'owner reaction on bot DM thread reply must wake the bot');
+    const dmDelivery = deliveries[0]!;
+    assert.match(dmDelivery.text, /👍/);
+    assert.match(dmDelivery.text, new RegExp(dmBotReplyId));
+    assert.match(dmDelivery.text, /CI is green on arm64/);
+    assert.match(dmDelivery.preface, /Thread context \(prior messages\): Check release CI/);
+    assert.match(dmDelivery.preface, /CI is green on arm64/);
+    assert.deepEqual(store.eventRoute(dmDelivery.eventIds[0]!), {epoch:'v1', scope:'thread', rootId:dmOwnerRootId});
+    const dmOrigin = dmTurnOrigin(db, bot.id, 'conversation', dmDelivery.turnId);
+    assert.equal(dmOrigin?.rootId, dmOwnerRootId);
+    assert.equal(dmOrigin?.triggerId, dmBotReplyId);
+    const dmReply = publishDmMessage(db, bot.id, 'conversation', dmDelivery.turnId, 'ack-dm-thread', {text:'Proceeding with release'});
+    assert.equal(dmReply.rootId, dmOwnerRootId);
+    assert.ok(service.conversationPage(channelId, dmOwnerRootId, {}).items.some(item => item.id === dmReply.entryId));
+    db.prepare("UPDATE turns SET status='completed' WHERE id=?").run(dmDelivery.turnId);
+
+    // 1b. Reacting on a mirror of a bot's DM thread reply resolves to the canonical thread reply and wakes the bot on that thread.
+    assert.equal((await react('PUT', dmBotMirrorId, '🔁')).status, 200);
+    await settle(2);
+    assert.equal(deliveries.length, 2, 'owner reaction on mirror of bot thread reply must wake the bot on the thread');
+    const mirrorDelivery = deliveries[1]!;
+    assert.match(mirrorDelivery.text, /🔁/);
+    assert.match(mirrorDelivery.text, new RegExp(dmBotReplyId));
+    assert.deepEqual(store.eventRoute(mirrorDelivery.eventIds[0]!), {epoch:'v1', scope:'thread', rootId:dmOwnerRootId});
+    db.prepare("UPDATE turns SET status='completed' WHERE id=?").run(mirrorDelivery.turnId);
+
+    // 2. Priority: owner adds ✅ on a bot reply INSIDE a job-rooted channel thread (propagates jobId + thread root).
+    assert.equal((await react('PUT', jobBotReplyId, '✅')).status, 200);
+    await settle(3);
+    assert.equal(deliveries.length, 3, 'owner reaction on bot channel thread reply must wake the bot');
+    const jobDelivery = deliveries[2]!;
+    assert.match(jobDelivery.text, /✅/);
+    assert.match(jobDelivery.text, new RegExp(jobBotReplyId));
+    assert.match(jobDelivery.text, /Work item build verified/);
+    assert.match(jobDelivery.text, new RegExp(`work item ${job.id}`));
+    assert.match(jobDelivery.preface, new RegExp(`Thread context \\(prior messages\\): ${job.title}`));
+    assert.deepEqual(store.eventRoute(jobDelivery.eventIds[0]!), {epoch:'v1', scope:'thread', rootId:jobRootId});
+    assert.equal(store.getEvent(jobDelivery.eventIds[0]!)?.jobId, job.id);
+
+    // 3. Duplicate PUT, DELETE removal, bot self-reaction, and reaction on owner's own message must not wake the bot.
+    assert.equal((await react('PUT', dmBotReplyId, '👍')).status, 200);
+    assert.equal((await react('DELETE', dmBotReplyId, '👍')).status, 200);
+    assert.equal((await react('PUT', dmOwnerRootId, '👍')).status, 200);
+    service.reaction(bot.id, dmBotReplyId, {actorId:bot.id, emoji:'👀'}, true);
+    await new Promise(resolve => setTimeout(resolve, 15));
+    assert.equal(deliveries.length, 3, 'duplicate, removal, owner-message reaction, and bot self-reaction must not wake the bot');
+
+    // 4. Top-level bot DM message reaction still wakes the bot and binds replies to that message's thread.
+    assert.equal((await react('PUT', botTopId, '🚀')).status, 200);
+    await settle(4);
+    assert.equal(deliveries.length, 4, 'owner reaction on top-level bot DM message must wake the bot');
+    const topDelivery = deliveries[3]!;
+    assert.match(topDelivery.text, /🚀/);
+    assert.match(topDelivery.text, new RegExp(botTopId));
+    assert.match(topDelivery.text, /Deploy ready for review/);
+    assert.deepEqual(store.eventRoute(topDelivery.eventIds[0]!), {epoch:'v1', scope:'thread', rootId:botTopId});
+    const topOrigin = dmTurnOrigin(db, bot.id, 'conversation', topDelivery.turnId);
+    assert.equal(topOrigin?.rootId, botTopId);
+    assert.equal(topOrigin?.triggerId, botTopId);
+    const topReply = publishDmMessage(db, bot.id, 'conversation', topDelivery.turnId, 'ack-top', {text:'Launching now'});
+    assert.equal(topReply.rootId, botTopId);
+
+    // 5. Plain assistant reply (without pa.channel.reply) on a reaction-triggered thread turn projects into the same thread.
+    db.prepare("UPDATE turns SET status='completed' WHERE id=?").run(jobDelivery.turnId);
+    db.prepare(`INSERT INTO events(id,session_id,turn_id,call_id,type,data)
+      VALUES('ev-job-reply','conversation',?,'m1','assistant_text',?)`).run(
+      jobDelivery.turnId,
+      JSON.stringify({text:'Projected reply in job thread', itemId:'m1', delta:false}),
+    );
+    const migration = new ChannelMigration(db, store);
+    while (migration.step(bot.id, 10).pending) {}
+    const jobThread = threadPageSchema.parse(service.page('v1', localViewer, 'thread', jobRootId, {}));
+    assert.ok(jobThread.items.some(item => item.kind === 'reply' && item.text === 'Projected reply in job thread'));
+  } finally {
+    await engine.stop();
+  }
+});
+
+test('the DM conversation pages project reactions set through the bot reaction route (thread replies included); questions carry none', async t => {
+  const {db,store,bot} = channelFixture(t);
+  const {Hono} = await import('hono');
+  const {registerChannelRoutes} = await import('../src/web/routes/pa-channel.js');
+  const {ChannelProjection} = await import('../src/pa/channel-projection.js');
+  const {conversationHistorySchema,conversationThreadSchema} = await import('@gian/shared');
+  const service = new ChannelService(db,store,{} as never,()=>true);
+  const app = new Hono();
+  registerChannelRoutes(app, service);
+  const p = new ChannelProjection(db);
+  const channelId = service.dmStamp(bot.id)!.channel_id;
+  const rootEvent = store.enqueue({botId:bot.id, source:'user', kind:'message', key:'owner-root', payload:{text:'Check release CI'}, wake:false});
+  const rootId = store.eventRoute(rootEvent.id)!.rootId!;
+  const replyId = db.transaction(()=>p.assistant('v1','bot:dm-reply',150,bot.id,rootId,'CI is green on arm64',false))();
+  const topId = db.transaction(()=>p.assistant('v1','bot:top',200,bot.id,null,'Deploy ready for review',false))();
+  const react = (method:'PUT'|'DELETE', entryId:string, emoji:string) =>
+    app.request(`/api/pa/bots/${bot.id}/entries/${entryId}/reactions/${encodeURIComponent(emoji)}`, {method});
+  const thread = () => conversationThreadSchema.parse(service.conversationPage(channelId, rootId, {}));
+  const history = () => conversationHistorySchema.parse(service.conversationPage(channelId, null, {}));
+
+  // Before any: every message carries an empty list.
+  assert.deepEqual(thread().items.find(item => item.id === replyId)?.reactions, []);
+  assert.deepEqual(history().items.find(item => item.id === topId)?.reactions, []);
+
+  assert.equal((await react('PUT', replyId, '👍')).status, 200);
+  assert.equal((await react('PUT', topId, '🎉')).status, 200);
+  assert.equal((await react('PUT', rootId, '👀')).status, 200);
+  assert.deepEqual(thread().items.find(item => item.id === replyId)?.reactions, [{emoji:'👍', actorId:localViewer}]);
+  assert.deepEqual(thread().root.reactions, [{emoji:'👀', actorId:localViewer}]);
+  assert.deepEqual(history().items.find(item => item.id === topId)?.reactions, [{emoji:'🎉', actorId:localViewer}]);
+  // A bot's own reaction shows beside the owner's.
+  service.reaction(bot.id, replyId, {actorId:bot.id, emoji:'✅'}, true);
+  assert.deepEqual(thread().items.find(item => item.id === replyId)?.reactions,
+    [{emoji:'👍', actorId:localViewer}, {emoji:'✅', actorId:bot.id}]);
+
+  assert.equal((await react('DELETE', replyId, '👍')).status, 200);
+  assert.deepEqual(thread().items.find(item => item.id === replyId)?.reactions, [{emoji:'✅', actorId:bot.id}]);
+
+  // A question (a decision card) is not a row the route reacts to: no field.
+  const {ask} = store.createAsk({botId:bot.id, key:'q', question:'Push?', options:['Yes','No']});
+  const questionId = db.transaction(()=>p.question('v1', ask, 300, false))();
+  const question = history().items.find(item => item.id === questionId);
+  assert.ok(question, 'the question is on the timeline');
+  assert.equal(question.reactions, undefined);
+  assert.equal((await react('PUT', questionId, '👍')).status, 404);
+});

@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { composerFields, channelQuestionSchema, questionResponseSchema, threadReplyRequestSchema } from './bot-channel.js';
+import { composerFields, channelQuestionSchema, questionResponseSchema, reactionSchema, threadReplyRequestSchema } from './bot-channel.js';
 
 const id = z.string().min(1).max(128);
 const label = z.string().min(1).max(512);
@@ -16,7 +16,10 @@ const card = { occurrenceId: id, response: questionResponseSchema };
 const publicDecision = z.strictObject({ ...card, workerName: label.optional(), target: conversationEntryTargetSchema.optional() });
 const decision = z.strictObject({ ...card, sessionId: id, interactionId: id, target: conversationEntryTargetSchema.optional() });
 const message = { ...composerFields, id, seq: z.int().positive(), createdAt: count, author: actor, text: z.string().max(262144),
-  decision: publicDecision.optional(), mentionedBotIds: z.array(id), attachments: z.array(z.strictObject({ ref: id, name: label, kind: z.enum(['image', 'file']) })) };
+  decision: publicDecision.optional(), mentionedBotIds: z.array(id), attachments: z.array(z.strictObject({ ref: id, name: label, kind: z.enum(['image', 'file']) })),
+  /** Emoji reactions (0.7.6), set through the bot's reaction route. Absent:
+   *  the message takes none there (a question) or the Host predates them. */
+  reactions: z.array(reactionSchema).optional() };
 const summary = z.strictObject({ replyCount: count, latestReply: z.strictObject({
   id, author: actor, at: count,
 }).nullable(), hasUnreadReplies: z.boolean() });

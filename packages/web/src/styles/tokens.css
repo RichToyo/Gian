@@ -147,6 +147,12 @@ body { --zone-scale: 1; }
 /* Width of the chat column: transcript, composer and every row aligned to
    them. Matches Remote Web's reading column. */
 :root { --chat-col: 760px; }
+/* R-UI3 (0.7.6): the one max width every composer reads — bot DM, channel,
+   thread (main area or right sidebar) and session. It is the message
+   column's, so a composer lines up with the messages above it. (0.7.5: the
+   DM/channel composer was --chat-col - 16px = 744px, a thread tab's 804px,
+   the sidebar thread's uncapped.) */
+:root { --composer-max-width: var(--chat-col); }
 
 .sidebar, .topbar, .inspector                                    { --zone-scale: 1; }
 body[data-scale-chrome="sm"] .sidebar,

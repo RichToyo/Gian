@@ -114,6 +114,7 @@ import {
   NativeNotificationService,
   deliveredInboxRead,
   desktopNavigationTargetsEqual,
+  desktopNotificationContextFromIpc,
   desktopNotificationHostId,
   inboxMarkReadHeaders,
   formatNativeAttention,
@@ -1111,7 +1112,7 @@ function installDesktopTitlebar(contents: WebContents): void {
  *  error just because the Host is still preparing (first-run Runtime copy). */
 async function showStarting(window: BrowserWindow): Promise<void> {
   await window.loadFile(join(app.getAppPath(), 'renderer', 'starting.html'));
-  if (mainWindow === window) notificationService?.setContext({ visibleSessionId: null });
+  if (mainWindow === window) notificationService?.setContext({ visibleSessionId: null, visibleSurfaces: [] });
 }
 
 async function showUnavailable(
@@ -1130,7 +1131,7 @@ async function showUnavailable(
   // error page. Treat every Session as background so attention is not queued
   // indefinitely while the Host/Web surface is unavailable.
   if (mainWindow === window) {
-    notificationService?.setContext({ visibleSessionId: null });
+    notificationService?.setContext({ visibleSessionId: null, visibleSurfaces: [] });
   }
 }
 
@@ -1467,11 +1468,11 @@ async function createMainWindow(): Promise<BrowserWindow> {
     if (mainWindow !== window) return;
     rendererReady = false;
     rendererDocumentReady = false;
-    notificationService?.setContext({ visibleSessionId: null });
+    notificationService?.setContext({ visibleSessionId: null, visibleSurfaces: [] });
   });
   window.on('unresponsive', () => {
     if (mainWindow !== window) return;
-    notificationService?.setContext({ visibleSessionId: null });
+    notificationService?.setContext({ visibleSessionId: null, visibleSurfaces: [] });
   });
   window.webContents.on('did-create-window', child => {
     hardenWebContents(child.webContents);
@@ -1489,7 +1490,7 @@ async function createMainWindow(): Promise<BrowserWindow> {
       rendererReady = false;
       rendererDocumentReady = false;
     }
-    notificationService?.setContext({ visibleSessionId: null });
+    notificationService?.setContext({ visibleSessionId: null, visibleSurfaces: [] });
   });
 
   await loadGianSurface(window);
@@ -1750,14 +1751,10 @@ ipcMain.handle('desktop:notifications:set-context', (event, value: unknown) => {
   // state overwritten at this boundary).
   notificationService?.setWindowFocused(mainWindow?.isFocused() ?? false);
   const record = value as Record<string, unknown>;
-  // `locale` is additive on this existing channel. C sends SystemConfig.locale
-  // (`zh-CN` | `en`) with visibleSessionId. Omitted or invalid locale keeps
-  // the persisted choice; Main falls back to the OS locale only when no
-  // choice has arrived. OS Chinese must not replace a stored English choice.
-  notificationService?.setContext({
-    visibleSessionId: record.visibleSessionId,
-    ...(record.locale === 'zh-CN' || record.locale === 'en' ? { locale: record.locale } : {}),
-  });
+  // `visibleSurfaces` (R-UI4) and `locale` (0.6.7) are additive on this existing
+  // channel. Omitted or invalid locale keeps the persisted choice; when
+  // `visibleSurfaces` is provided, Main suppresses exclusively by what is on screen.
+  notificationService?.setContext(desktopNotificationContextFromIpc(record));
   return true;
 });
 

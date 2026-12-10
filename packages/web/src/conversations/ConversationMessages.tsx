@@ -15,6 +15,7 @@ import { useT } from '../i18n/index.js';
 import { SentAttachments } from '../im-composer/SentAttachments.js';
 import { paChannelAttachmentUrl } from '../api.js';
 import { Slot, useGroupSlots } from './group-slots.js';
+import { ReactionAction, ReactionChips, type PickerFrom } from './MessageReactions.js';
 import { messageTitle, rootSummary, type ThreadItem, type TimelineItem } from './thread-model.js';
 import '../styles/bot-channel.css';
 import type { ConversationActor, ConversationDecision, ConversationMessage, ConversationRoot, DecisionAnswerInputs, DecisionChoice, DecisionInput } from './shared-types.js';
@@ -76,8 +77,10 @@ function MessageRow({ message, bots, children, via, testId, channelId, hint }: {
   const t = useT();
   const slots = useGroupSlots();
   const bot = message.author.kind === 'bot';
+  const [picker, setPicker] = useState<PickerFrom>(null);
   return (
-    <article className="cv-msg" data-entry-id={message.id} data-testid={testId} data-author={message.author.kind}>
+    <article className="cv-msg" data-entry-id={message.id} data-testid={testId} data-author={message.author.kind}
+             data-picker={picker ? 'true' : undefined}>
       <div className="cv-gut"><AuthorAvatar author={message.author} bots={bots} size={32} /></div>
       <div className="cv-main">
         {via}
@@ -86,17 +89,20 @@ function MessageRow({ message, bots, children, via, testId, channelId, hint }: {
           {bot && <span className="cv-tag">{t('channel.botTag')}</span>}
           <time dateTime={new Date(message.createdAt).toISOString()}>{formatTime(message.createdAt)}</time>
         </header>
-        <div className="cv-bd"><MarkdownText>{message.text}</MarkdownText></div>
+        {/* The session transcript's Markdown classes: same typography as a Worker session (t076-md). */}
+        <div className="cv-bd msg-text md"><MarkdownText>{message.text}</MarkdownText></div>
         <SentAttachments entryId={message.id} attachments={message.attachments} testId={`attachments-${message.id}`}
                          context={message.context_items ?? null}
                          attachmentUrl={ref => paChannelAttachmentUrl(channelId, message.id, ref)} />
         {message.decision && <DecisionCard card={message.decision} />}
+        <ReactionChips entryId={message.id} picker={picker} setPicker={setPicker} />
         {/* Group track: the no-@ hint under an owner message. Inert otherwise. */}
         {hint && message.author.kind === 'owner' && (
           <Slot component={slots.hint} channelId={channelId} rootId={message.kind === 'reply' ? message.rootId : null} messageId={message.id} />
         )}
         {children}
       </div>
+      <ReactionAction entryId={message.id} picker={picker} setPicker={setPicker} />
     </article>
   );
 }

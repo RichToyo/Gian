@@ -16,6 +16,7 @@
  * `&desktop=1` plays the desktop app's `gianDesktop.files` (dropped and
  * picked files have paths under /Users/owner/Coding/acme-web; "+" answers
  * with two files and a folder);
+ * `&reactions=1` serves Inbox's DM rows with reactions (0.7.6 reactions);
  * `&longthread=N` gives every thread N replies (a long thread to scroll);
  * `&longhistory=N` gives every channel's history N posts;
  * `&filter=needs` starts the sidebar on Needs you; `&files=1` attaches two
@@ -25,7 +26,7 @@ import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { GianIconProvider } from '@gian/chat-ui';
 import { App } from '../src/App.js';
-import { fixtureHost } from '../test/fixtures/conversation-host.js';
+import { fixtureHost, fixtureReactions } from '../test/fixtures/conversation-host.js';
 import { sessionContractFixture, stateSyncFixture } from '../test/fixtures/ws-contract.js';
 import '../src/styles/index.css';
 
@@ -93,7 +94,7 @@ const tamper = (url: string, body: unknown): unknown => {
 };
 const activity = params.get('activity');
 const host = params.get('host') === 'channels'
-  ? fixtureHost({ followed: true, tamper, ...(activity ? { activityPage: 2, activityFails: activity === 'fail' ? 1 : 0 } : {}) })
+  ? fixtureHost({ followed: true, tamper, ...(params.get('reactions') === '1' ? { reactions: fixtureReactions() } : {}), ...(activity ? { activityPage: 2, activityFails: activity === 'fail' ? 1 : 0 } : {}) })
   : null;
 const botView = (id: string, name: string, color: string) => ({
   id, name, instructions: '', agentId: 'claude', modelId: null, effort: null, createdAt: 1, sessionId: null, workspaceId: null, taskId: null,

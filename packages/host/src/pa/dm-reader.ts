@@ -67,6 +67,9 @@ export class DmReader extends ChannelReader {
       ...(body.context_items ? { context_items: body.context_items } : {}),
       ...(body.composer_document ? { composer_document: body.composer_document } : {}),
       mentionedBotIds: [], author: this.author(dm, body.author),
+      // The rows ChannelService.reaction changes (not questions): the same
+      // reactions the 0.7.3 view read.
+      ...(body.kind === 'question' ? {} : { reactions: body.reactions ?? [] }),
       ...(body.kind === 'question' && body.response && body.resolution === null
         ? { decision: { occurrenceId: row.id, target:{kind:'channel_entry',channelId:dm.channelId,epoch:dm.epoch,rootId:body.destination.rootId ?? row.id,entryId:row.id}, response: body.response, ...(body.workerName ? {workerName:body.workerName} : {}) } } : {}) };
     if (body.destination.scope === 'thread') {

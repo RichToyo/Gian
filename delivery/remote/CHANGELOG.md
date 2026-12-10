@@ -1,5 +1,21 @@
 # Gian Remote Changelog
 
+## [1.9.0] - 2026-12-09
+
+- Browse authorized bot conversation directories, histories, threads and followed-thread activity through the new `wire.channels_v1` capability offered by Gian 0.7.4.
+- Support folded large text pastes (with pastes over 64 KB stored as session text attachments and rendered as paste chips) and structured composer fields on Remote DM sends.
+- Consume the separately published Remote Protocol 1.9.0 package. Paired Remote Web channel attachment rendering and group channels remain scheduled for 0.7.5.
+
+## [1.8.0] - 2026-12-08
+
+- Read a paired bot's channel and threads from Remote Web, including job cards and questions.
+- Create and manage paired bots, review activity and workers, and manage settings, memory and connectors.
+- These screens negotiate the capabilities offered by Gian 0.7.3 using Remote Protocol 1.8.0.
+
+## [1.7.0] - 2026-12-06
+
+- Sync latest Gian Remote export from Gian-Dev (`2e021141`).
+
 ## [1.6.2] - 2026-11-25
 
 - Refresh Remote Web with multi-file uploads, paste and drop, upload progress and image previews.

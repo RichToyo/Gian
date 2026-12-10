@@ -1,9 +1,8 @@
 /**
  * One channel or DM, keyed by channel ID (no bot session needed): header,
- * timeline (posts and also-sent replies), main composer for a new post,
- * Status › Tasks in its right sidebar, and the open thread — in Panel 2 (the
- * app's right tools panel) when the app has one, so the Status sidebar keeps
- * its width; on its own, one right pane for either, as before. Reads are
+ * timeline (posts and also-sent replies), main composer for a new post, and
+ * the right sidebar beside it: the open thread (its header names this
+ * conversation; R-UI1, 0.7.6) or Status › Tasks. Reads are
  * acknowledged only for the scope on screen: the top level while the
  * timeline shows, a thread's root while that thread is open.
  *
@@ -16,6 +15,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from 'react';
 import { Hash, PanelRight, X } from 'lucide-react';
 import { useT } from '../i18n/index.js';
+import { ReactionsContext, useReactionsState } from './reactions.js';
 import { DecideContext, DecidedContext, TimelineRows, type BotLook, type DecisionCardState, type DecisionHandlers } from './ConversationMessages.js';
 import type { DecisionTarget } from './decision-answers.js';
 import { ConversationThreadPane, type FollowControl, type ThreadSend } from './ConversationThreadPane.js';
@@ -38,26 +38,27 @@ const fill = (template: string, values: Record<string, string | number>) =>
 export type RightPane = { kind: 'thread'; rootId: string; focusEntryId?: string } | { kind: 'status' } | null;
 /** The open thread: its root, and the reply to show. */
 export interface ThreadRef { rootId: string; focusEntryId?: string }
+/** One top-level entry to show in the timeline (R-UI4: a notification about
+ *  a post); `nonce` makes the same entry asked for again count again. */
+export interface FocusRequest { entryId: string; nonce: number }
+/** How many older pages the timeline reads back for a requested entry. */
+const FOCUS_PAGES = 5;
 
 const NONE: ReadonlyMap<string, DecisionCardState> = new Map();
 
 /** The right pane's width before it was resizable: its narrowest and default. */
 export const CONVERSATION_PANE_WIDTH = 380;
 
-export function ConversationView({ store, channelId, bots, pane = null, onPane, status, onStatus, onThread, threadOnly = null, onOpenWorker, onDecide, decided = NONE, onTarget, follow, extraStatus, mode = 'side', agentOf, upload = null }: {
+export function ConversationView({ store, channelId, bots, pane, onPane, focus = null, onOpenWorker, onDecide, decided = NONE, onTarget, follow, extraStatus, mode = 'side', agentOf, upload = null }: {
   store: ConversationStore;
   channelId: string;
   bots: ReadonlyMap<string, BotLook>;
-  /** One right pane for the thread or Status (a conversation on its own). */
-  pane?: RightPane;
-  onPane?: (pane: RightPane) => void;
-  /** Inside the app: Status keeps its sidebar and a thread opens as its own
-   *  tab (`onThread`). Given `onThread`, these win over `pane`. */
-  status?: boolean;
-  onStatus?: (open: boolean) => void;
-  onThread?: (thread: ThreadRef | null) => void;
-  /** A thread tab: only this thread, filling the tab. */
-  threadOnly?: ThreadRef | null;
+  /** The right sidebar beside the conversation: a thread (named after its
+   *  parent conversation) or Status. */
+  pane: RightPane;
+  onPane: (pane: RightPane) => void;
+  /** A top-level entry to bring into view and mark (R-UI4). */
+  focus?: FocusRequest | null;
   onOpenWorker: (sessionId: string, task: TaskView | null) => void;
   /** Answers decision cards (absent: cards without actions). */
   onDecide?: DecisionHandlers;
@@ -84,16 +85,13 @@ export function ConversationView({ store, channelId, bots, pane = null, onPane, 
   const scope = scopeKey(channelId, null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const viewRef = useRef<HTMLDivElement>(null);
-  const split = onThread !== undefined;
-  const statusOpen = split ? status === true : pane?.kind === 'status';
-  // Inside the app the conversation shows no thread: a thread is a tab.
-  const threadRef: ThreadRef | null = threadOnly ?? (split ? null : pane?.kind === 'thread' ? pane : null);
-  const showStatus = (open: boolean) => (split ? onStatus?.(open) : onPane?.(open ? { kind: 'status' } : null));
-  const showThread = useCallback((next: ThreadRef | null) => (split
-    ? onThread?.(next) : onPane?.(next ? { kind: 'thread', ...next } : null)), [split, onThread, onPane]);
+  const statusOpen = pane?.kind === 'status';
+  const threadRef: ThreadRef | null = pane?.kind === 'thread' ? pane : null;
+  const showStatus = (open: boolean) => onPane(open ? { kind: 'status' } : null);
+  const showThread = useCallback((next: ThreadRef | null) => onPane(next ? { kind: 'thread', ...next } : null), [onPane]);
   // The right pane's width (drag its left edge; per pane kind, remembered).
   const paneWidth = usePaneWidth({
-    id: threadRef && !threadOnly ? 'conversation-thread' : 'conversation-status',
+    id: threadRef ? 'conversation-thread' : 'conversation-status',
     min: CONVERSATION_PANE_WIDTH,
     max: () => paneMaxWidth(CONVERSATION_PANE_WIDTH, viewRef.current?.clientWidth ?? null),
     target: viewRef,
@@ -126,13 +124,27 @@ export function ConversationView({ store, channelId, bots, pane = null, onPane, 
   const thread = threadRoot ? state.threads.get(threadRoot) ?? null : null;
   const tasks = useMemo(() => state.tasks.map(task => taskFromProjection(task, agentOf ? { agentOf } : {})), [state.tasks, agentOf]);
 
+  // Reactions (DM and its threads): as the pages carry them; set through
+  // the DM bot's reaction route.
+  const reactionBot = kind === 'dm' ? entry?.members.find(member => member.kind === 'bot')?.id ?? null : null;
+  const viewerId = entry?.members.find(member => member.kind === 'owner')?.id ?? 'owner-local';
+  const reactionMessages = useMemo(() => [
+    ...(history?.items ?? []),
+    // The thread's pages are read after the timeline: theirs win.
+    ...(thread ? [thread.root, ...thread.items] : []),
+  ], [history, thread]);
+  const youLabel = t('conversations.react.you');
+  const nameOf = useCallback((actorId: string) => (actorId === viewerId ? youLabel : bots.get(actorId)?.name
+    ?? entry?.members.find(member => member.id === actorId)?.name ?? actorId), [viewerId, youLabel, bots, entry]);
+  const reactions = useReactionsState({ botId: reactionBot, viewerId, messages: reactionMessages,
+    revision: `${history?.revision ?? ''}:${thread?.revision ?? ''}`, nameOf });
+
   // Acknowledge only what is on screen, per scope.
   useEffect(() => {
-    // A thread tab shows no timeline: nothing of it is read.
-    if (!history || threadOnly) return;
+    if (!history) return;
     const seqs = items.flatMap(item => (item.type === 'post' || item.type === 'also-sent' ? [item.message.seq] : []));
     void store.ack(visibleReadAck(history, { rootId: null, epoch: history.epoch }, seqs)).catch(() => undefined);
-  }, [store, history, items, threadOnly]);
+  }, [store, history, items]);
   useEffect(() => {
     if (!thread) return;
     void store.ack(visibleReadAck(thread, { rootId: thread.root.id, epoch: thread.epoch }, thread.items.map(item => item.seq))).catch(() => undefined);
@@ -203,6 +215,41 @@ export function ConversationView({ store, channelId, bots, pane = null, onPane, 
   };
   useEffect(() => setEarlier('idle'), [channelId]);
 
+  // A requested top-level entry: read the latest first (the entry may be
+  // newer than what is shown), then find it, paging back a few pages for an
+  // older one; not found, the conversation stays at its latest.
+  const [focusReady, setFocusReady] = useState<number | null>(null);
+  const focusDone = useRef<number | null>(null);
+  const focusPages = useRef(0);
+  useEffect(() => {
+    if (!focus) return;
+    focusPages.current = 0;
+    let live = true;
+    void store.loadHistory(channelId).catch(() => undefined).finally(() => { if (live) setFocusReady(focus.nonce); });
+    return () => { live = false; };
+  }, [store, channelId, focus]);
+  useEffect(() => {
+    if (!focus || focusReady !== focus.nonce || focusDone.current === focus.nonce || !history) return;
+    const list = scrollRef.current;
+    const row = [...(list?.querySelectorAll<HTMLElement>('[data-entry-id]') ?? [])].find(item => item.dataset.entryId === focus.entryId);
+    if (row) {
+      focusDone.current = focus.nonce;
+      for (const old of list!.querySelectorAll<HTMLElement>('[data-focused="true"]')) delete old.dataset.focused;
+      row.dataset.focused = 'true';
+      row.tabIndex = -1;
+      row.scrollIntoView({ block: 'center' });
+      row.focus({ preventScroll: true });
+      return;
+    }
+    if (earlier === 'loading') return;
+    if (history.nextCursor && earlier !== 'failed' && focusPages.current < FOCUS_PAGES) {
+      focusPages.current += 1;
+      showEarlier();
+      return;
+    }
+    focusDone.current = focus.nonce;
+  }, [focus, focusReady, history, items, earlier]);
+
   // Back from a thread: focus returns to its link in the timeline.
   const lastRoot = useRef<string | null>(null);
   useEffect(() => {
@@ -219,31 +266,19 @@ export function ConversationView({ store, channelId, bots, pane = null, onPane, 
   }
   const dmBot = kind === 'dm' ? entry?.members.find(member => member.kind === 'bot') ?? null : null;
   const threadPane = threadRef && thread ? (
-    <ConversationThreadPane key={`${channelId}:${thread.root.id}`} thread={thread} kind={kind} bots={bots} mode={threadOnly ? 'tab' : mode}
+    <ConversationThreadPane key={`${channelId}:${thread.root.id}`} thread={thread} kind={kind} bots={bots} mode={mode} parent={kind === 'group' ? `#${entry?.title ?? channelId}` : entry?.title ?? channelId}
                             {...(threadRef.focusEntryId ? { focusEntryId: threadRef.focusEntryId } : {})}
                             follow={follow?.(thread) ?? null}
                             onEarlier={() => { if (thread.nextCursor) void store.loadThread(channelId, thread.root.id, { cursor: thread.nextCursor }).catch(() => undefined); }}
                             onClose={() => showThread(null)} onSend={reply} upload={upload} />
   ) : null;
-  if (threadOnly) {
-    // A thread tab: the thread fills the tab; its list scrolls, its box stays put.
-    return (
-      <DecideContext.Provider value={onDecide ?? null}>
-      <DecidedContext.Provider value={decided}>
-        <div className="cv-view cv-thread-tab" data-kind={kind} data-testid={`thread-tab-${channelId}`}>
-          {threadPane ?? (state.error != null
-            ? <p className="cv-fail" role="alert">{t('channel.loadFailed')}</p>
-            : <p className="cv-loading">{t('channel.loading')}</p>)}
-        </div>
-      </DecidedContext.Provider>
-      </DecideContext.Provider>
-    );
-  }
+
   const placeholder = kind === 'group' ? fill(t('conversations.composer.channel'), { title: entry?.title ?? '' })
     : fill(t('conversations.composer.dm'), { bot: dmBot?.name ?? '' });
   const needs = entry?.needsYou ?? 0;
 
   return (
+    <ReactionsContext.Provider value={reactions}>
     <DecideContext.Provider value={onDecide ?? null}>
     <DecidedContext.Provider value={decided}>
       <div className="cv-view" ref={viewRef} data-kind={kind} data-pane={statusOpen || threadRef ? mode : undefined} data-testid={`conversation-${channelId}`}
@@ -290,7 +325,7 @@ export function ConversationView({ store, channelId, bots, pane = null, onPane, 
         {mode === 'side' && (threadPane || statusOpen) && (
           <PaneResizeHandle control={paneWidth} scope={threadPane ? 'conversation-thread' : 'conversation-status'} />
         )}
-        {statusOpen && (split || !threadRef) && (
+        {statusOpen && (
           <aside className="cv-pane" data-mode={mode} aria-label={t('conversations.status.title')} data-testid="status-pane">
             <header className="cv-pane-hd">
               <b>{t('conversations.status.title')}</b>
@@ -306,5 +341,6 @@ export function ConversationView({ store, channelId, bots, pane = null, onPane, 
       </div>
     </DecidedContext.Provider>
     </DecideContext.Provider>
+    </ReactionsContext.Provider>
   );
 }

@@ -7,9 +7,11 @@ import type { AttentionMessage } from '@gian/shared';
 import type { ScheduleConfirmationAttentionMessage } from '../../shared/src/attention.js';
 import {
   attentionControlWithdraws,
+  attentionMatchesVisibleSurface,
   DEFAULT_DESKTOP_NOTIFICATION_PREFERENCES,
   deliveredInboxRead,
   desktopNavigationTargetsEqual,
+  desktopNotificationContextFromIpc,
   desktopNotificationOsId,
   FileDesktopNotificationPreferenceStore,
   inboxMarkReadHeaders,
@@ -1322,4 +1324,418 @@ test('reclaimed schedule confirmation click uses the stored confirmation id and 
   forgedClick?.();
   assert.deepEqual(activated, [confirmationNavigation]);
   void forged;
+});
+
+test('R-UI4: channel_entry target passes through click activation, ref persistence, and ack equality', () => {
+  const { service, shown, activated } = fixture();
+  service.setWindowFocused(false);
+  service.setContext({ visibleSessionId: null, visibleSurfaces: [] });
+
+  const threadMsg: AttentionMessage = {
+    type: 'attention',
+    id: 'gian:ch:thread-reply',
+    session_id: 'bot-sess-1',
+    turn: 1,
+    kind: 'turn-completed',
+    timestamp: 500,
+    title: 'Planner',
+    body: 'Turn complete',
+    provider: 'claude',
+    event: 'turn_complete',
+    session_name: 'Planner',
+    target: {
+      type: 'channel_entry',
+      channel_id: 'ch-1',
+      epoch: 'ep-1',
+      root_id: 'root-1',
+      entry_id: 'reply-9',
+    },
+  };
+
+  assert.equal(service.handleAttention(threadMsg), true);
+  assert.equal(shown.length, 1);
+  shown[0]!.callbacks.onClick();
+  assert.equal(activated.length, 1);
+  assert.deepEqual(activated[0], {
+    type: 'session',
+    sessionId: 'bot-sess-1',
+    turn: 1,
+    kind: 'turn-completed',
+    event: 'turn_complete',
+    sessionName: 'Planner',
+    target: {
+      type: 'channel_entry',
+      channel_id: 'ch-1',
+      epoch: 'ep-1',
+      root_id: 'root-1',
+      entry_id: 'reply-9',
+    },
+  });
+
+  // Ack equality distinguishes different entries / thread roots on the same bot session.
+  const nav = activated[0]!;
+  assert.equal(desktopNavigationTargetsEqual(nav, nav), true);
+  assert.equal(desktopNavigationTargetsEqual(nav, {
+    ...nav,
+    target: {
+      type: 'channel_entry',
+      channel_id: 'ch-1',
+      epoch: 'ep-1',
+      root_id: 'root-1',
+      entry_id: 'reply-other',
+    },
+  }), false);
+
+  // Persisted/sanitized ref preserves valid channel_entry targets and drops malformed ones.
+  const validRefs = sanitizeAttentionRefs([{
+    hostId: HOST_ID,
+    osId: 'os-ch-1',
+    notificationId: 'note-ch-1',
+    id: 'inbox-ch-1',
+    generation: 1,
+    revision: 1,
+    activation: {
+      type: 'session',
+      sessionId: 'bot-sess-1',
+      turn: 1,
+      kind: 'turn-completed',
+      event: 'turn_complete',
+      sessionName: 'Planner',
+      inboxRef: { id: 'inbox-ch-1', generation: 1 },
+      target: {
+        type: 'channel_entry',
+        channel_id: 'ch-1',
+        epoch: 'ep-1',
+        root_id: null,
+        entry_id: 'post-1',
+      },
+    },
+  }]);
+  assert.equal(validRefs.length, 1);
+  assert.deepEqual(
+    validRefs[0]!.activation?.type === 'session' ? validRefs[0]!.activation.target : undefined,
+    {
+      type: 'channel_entry',
+      channel_id: 'ch-1',
+      epoch: 'ep-1',
+      root_id: null,
+      entry_id: 'post-1',
+    },
+  );
+});
+
+test('R-UI4: VisibleNotificationSurface suppresses exact conversation/thread/session without stale activeSessionId', () => {
+  const topPost: AttentionMessage = {
+    type: 'attention',
+    id: 'gian:ch:top',
+    session_id: 'bot-sess-1',
+    turn: 1,
+    kind: 'turn-completed',
+    timestamp: 600,
+    title: 'Planner',
+    body: 'Turn complete',
+    provider: 'claude',
+    event: 'turn_complete',
+    session_name: 'Planner',
+    target: {
+      type: 'channel_entry',
+      channel_id: 'ch-dm-1',
+      epoch: 'ep-1',
+      root_id: null,
+      entry_id: 'post-1',
+    },
+  };
+  const threadReply: AttentionMessage = {
+    ...topPost,
+    id: 'gian:ch:reply',
+    target: {
+      type: 'channel_entry',
+      channel_id: 'ch-dm-1',
+      epoch: 'ep-1',
+      root_id: 'root-A',
+      entry_id: 'reply-1',
+    },
+  };
+  const workerApproval: AttentionMessage = {
+    type: 'attention',
+    id: 'gian:worker:perm',
+    session_id: 'worker-sess-1',
+    turn: 2,
+    kind: 'approval',
+    timestamp: 601,
+    title: 'Worker',
+    body: 'Approval needed',
+    provider: 'codex',
+    event: 'approval_needed',
+    session_name: 'Worker',
+    target: {
+      type: 'session',
+      session_id: 'worker-sess-1',
+      turn: 2,
+      interaction_id: 'perm-1',
+    },
+  };
+
+  // Viewing ch-dm-1 with no thread open: suppresses topPost, does NOT suppress threadReply or workerApproval.
+  assert.equal(attentionMatchesVisibleSurface(topPost, {
+    windowFocused: true,
+    visibleSessionId: 'stale-session-id',
+    visibleSurfaces: [{ kind: 'conversation', channelId: 'ch-dm-1', threadRootId: null }],
+  }), true);
+  assert.equal(attentionMatchesVisibleSurface(threadReply, {
+    windowFocused: true,
+    visibleSessionId: 'bot-sess-1',
+    visibleSurfaces: [{ kind: 'conversation', channelId: 'ch-dm-1', threadRootId: null }],
+  }), false);
+  assert.equal(attentionMatchesVisibleSurface(workerApproval, {
+    windowFocused: true,
+    visibleSessionId: 'worker-sess-1', // stale! visibleSurfaces is authoritative
+    visibleSurfaces: [{ kind: 'conversation', channelId: 'ch-dm-1', threadRootId: null }],
+  }), false);
+
+  // Viewing ch-dm-1 with root-A open in right sidebar: suppresses both topPost and root-A threadReply, not root-B.
+  assert.equal(attentionMatchesVisibleSurface(threadReply, {
+    windowFocused: true,
+    visibleSessionId: null,
+    visibleSurfaces: [{ kind: 'conversation', channelId: 'ch-dm-1', threadRootId: 'root-A' }],
+  }), true);
+  assert.equal(attentionMatchesVisibleSurface(threadReply, {
+    windowFocused: true,
+    visibleSessionId: null,
+    visibleSurfaces: [{ kind: 'conversation', channelId: 'ch-dm-1', threadRootId: 'root-B' }],
+  }), false);
+
+  // Viewing worker-sess-1 directly suppresses workerApproval.
+  assert.equal(attentionMatchesVisibleSurface(workerApproval, {
+    windowFocused: true,
+    visibleSessionId: null,
+    visibleSurfaces: [{ kind: 'session', sessionId: 'worker-sess-1' }],
+  }), true);
+
+  // End-to-end through NativeNotificationService.setContext({ visibleSurfaces }).
+  const { service, shown } = fixture();
+  service.setWindowFocused(true);
+  service.setContext({
+    visibleSessionId: 'bot-sess-1',
+    visibleSurfaces: [{ kind: 'conversation', channelId: 'ch-dm-1', threadRootId: 'root-B' }],
+  });
+  // root-A reply is NOT suppressed because root-B (not root-A) is open.
+  assert.equal(service.handleAttention(threadReply), true);
+  assert.equal(shown.length, 1);
+  // top-level post in ch-dm-1 IS suppressed because ch-dm-1 is visible.
+  assert.equal(service.handleAttention(topPost), false);
+  assert.equal(shown.length, 1);
+});
+
+test('R-UI4: desktop main IPC set-context forwards visibleSurfaces and suppresses by conversation + open thread', () => {
+  // Verify main.ts delegates desktop:notifications:set-context to desktopNotificationContextFromIpc.
+  const mainSource = readFileSync(new URL('../src/main.ts', import.meta.url), 'utf8');
+  assert.match(
+    mainSource,
+    /ipcMain\.handle\('desktop:notifications:set-context'[\s\S]*?notificationService\?\.setContext\(desktopNotificationContextFromIpc\(record\)\)/,
+  );
+
+  const forwarded = desktopNotificationContextFromIpc({
+    visibleSessionId: 'stale-bot-session',
+    visibleSurfaces: [
+      { kind: 'conversation', channelId: 'ch-dm-9', threadRootId: 'root-open' },
+    ],
+    locale: 'en',
+  });
+  assert.deepEqual(forwarded, {
+    visibleSessionId: 'stale-bot-session',
+    visibleSurfaces: [
+      { kind: 'conversation', channelId: 'ch-dm-9', threadRootId: 'root-open' },
+    ],
+    locale: 'en',
+  });
+
+  const { service, shown } = fixture();
+  service.setWindowFocused(true);
+  service.setContext(forwarded);
+
+  const openThreadReply: AttentionMessage = {
+    type: 'attention',
+    id: 'gian:ch:ipc-open-thread',
+    session_id: 'bot-sess-9',
+    turn: 1,
+    kind: 'turn-completed',
+    timestamp: 700,
+    title: 'Planner',
+    body: 'Turn complete',
+    provider: 'claude',
+    event: 'turn_complete',
+    session_name: 'Planner',
+    target: {
+      type: 'channel_entry',
+      channel_id: 'ch-dm-9',
+      epoch: 'ep-9',
+      root_id: 'root-open',
+      entry_id: 'reply-open-1',
+    },
+  };
+  const otherThreadReply: AttentionMessage = {
+    ...openThreadReply,
+    id: 'gian:ch:ipc-other-thread',
+    target: {
+      type: 'channel_entry',
+      channel_id: 'ch-dm-9',
+      epoch: 'ep-9',
+      root_id: 'root-closed',
+      entry_id: 'reply-closed-1',
+    },
+  };
+  const staleSessionNotice: AttentionMessage = {
+    ...openThreadReply,
+    id: 'gian:sess:stale',
+    session_id: 'stale-bot-session',
+    target: {
+      type: 'session',
+      session_id: 'stale-bot-session',
+      turn: 1,
+      interaction_id: null,
+    },
+  };
+
+  // Matching conversation + open thread is suppressed; another thread and stale visibleSessionId are NOT suppressed.
+  assert.equal(service.handleAttention(openThreadReply), false);
+  assert.equal(service.handleAttention(otherThreadReply), true);
+  assert.equal(service.handleAttention(staleSessionNotice), true);
+  assert.equal(shown.length, 2);
+
+  // Clearing visibility with empty visibleSurfaces stops suppressing ch-dm-9.
+  service.setContext(desktopNotificationContextFromIpc({
+    visibleSessionId: null,
+    visibleSurfaces: [],
+  }));
+  const nextReply: AttentionMessage = {
+    ...openThreadReply,
+    id: 'gian:ch:ipc-after-clear',
+    target: {
+      type: 'channel_entry',
+      channel_id: 'ch-dm-9',
+      epoch: 'ep-9',
+      root_id: 'root-open',
+      entry_id: 'reply-open-2',
+    },
+  };
+  assert.equal(service.handleAttention(nextReply), true);
+  assert.equal(shown.length, 3);
+});
+
+test('R-UI4: persisted channel_entry thread target survives sanitizeAttentionRefs and reclaim restart click', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'gian-native-reclaim-ch-'));
+  try {
+    const prefStore = new FileDesktopNotificationPreferenceStore(join(dir, 'prefs.json'), HOST_ID);
+    prefStore.save({ desktop: true, sound: false });
+    const osId = desktopNotificationOsId(HOST_ID, { kind: 'inbox', id: 'inbox-thread-1', generation: 1 });
+    prefStore.saveRefs([{
+      hostId: HOST_ID,
+      osId,
+      notificationId: 'note-thread-1',
+      id: 'inbox-thread-1',
+      generation: 1,
+      revision: 2,
+      activation: {
+        type: 'session',
+        sessionId: 'bot-sess-1',
+        turn: 3,
+        kind: 'turn-completed',
+        event: 'turn_complete',
+        sessionName: 'Planner',
+        inboxRef: { id: 'inbox-thread-1', generation: 1 },
+        target: {
+          type: 'channel_entry',
+          channel_id: 'ch-dm-1',
+          epoch: 'ep-1',
+          root_id: 'root-42',
+          entry_id: 'reply-99',
+        },
+      },
+    }]);
+
+    // Malformed channel_entry (extra field) is dropped without crashing.
+    const sanitizedMalformed = sanitizeAttentionRefs([{
+      hostId: HOST_ID,
+      osId: 'os-bad',
+      notificationId: 'note-bad',
+      id: 'inbox-bad',
+      generation: 1,
+      revision: 1,
+      activation: {
+        type: 'session',
+        sessionId: 'bot-sess-1',
+        turn: 1,
+        kind: 'turn-completed',
+        inboxRef: { id: 'inbox-bad', generation: 1 },
+        target: {
+          type: 'channel_entry',
+          channel_id: 'ch-dm-1',
+          epoch: 'ep-1',
+          root_id: 'root-42',
+          entry_id: 'reply-99',
+          injected: true,
+        },
+      },
+    }]);
+    assert.equal(
+      sanitizedMalformed[0]!.activation?.type === 'session'
+        ? sanitizedMalformed[0]!.activation.target
+        : 'unexpected',
+      undefined,
+    );
+
+    let reclaimClick: (() => void) | null = null;
+    const activated: DesktopNotificationTarget[] = [];
+    const reclaimedService = new NativeNotificationService({
+      hostId: HOST_ID,
+      supported: true,
+      store: prefStore,
+      refs: prefStore,
+      delivery: {
+        show: () => ({}),
+        remove: () => true,
+        reclaim: (id, callbacks) => {
+          if (id === osId) {
+            reclaimClick = callbacks.onClick;
+            return {};
+          }
+          return null;
+        },
+      },
+      onActivate: target => activated.push(target),
+    });
+    assert.ok(reclaimClick);
+    (reclaimClick as () => void)();
+    assert.equal(activated.length, 1);
+    assert.deepEqual(activated[0], {
+      type: 'session',
+      sessionId: 'bot-sess-1',
+      turn: 3,
+      kind: 'turn-completed',
+      event: 'turn_complete',
+      sessionName: 'Planner',
+      inboxRef: { id: 'inbox-thread-1', generation: 1 },
+      target: {
+        type: 'channel_entry',
+        channel_id: 'ch-dm-1',
+        epoch: 'ep-1',
+        root_id: 'root-42',
+        entry_id: 'reply-99',
+      },
+    });
+    // Ack equality rejects session target without channel_entry vs one with channel_entry symmetrically.
+    const withoutTarget: DesktopNotificationTarget = {
+      type: 'session',
+      sessionId: 'bot-sess-1',
+      turn: 3,
+      kind: 'turn-completed',
+      inboxRef: { id: 'inbox-thread-1', generation: 1 },
+    };
+    assert.equal(desktopNavigationTargetsEqual(withoutTarget, activated[0]), false);
+    assert.equal(desktopNavigationTargetsEqual(activated[0]!, withoutTarget), false);
+    reclaimedService.close();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

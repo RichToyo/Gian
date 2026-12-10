@@ -74,34 +74,36 @@ const fillComposer = async (page, testId, { screenshot = true } = {}) => {
   await page.waitForFunction(id => !document.querySelector(`[data-testid="${id}"] [data-state="uploading"]`), testId);
 };
 
-// A thread opens as its own tab: the Status sidebar keeps its width
-// (recorded before and after) while the thread tab is open.
-const statusWidth = page => page.evaluate(() => {
-  const pane = document.querySelector('[data-testid="status-pane"]');
-  return pane ? { width: Math.round(pane.getBoundingClientRect().width), mode: pane.dataset.mode } : null;
+// A thread opens in its conversation's right sidebar (R-UI1, 0.7.6): the
+// conversation stays in the main area, the sidebar header names it. Status
+// shares the same sidebar; widths recorded.
+const paneBox = page => page.evaluate(() => {
+  const pane = document.querySelector('.cv-view [data-testid="thread-pane"], .cv-view [data-testid="status-pane"]');
+  const col = document.querySelector('.cv-view .cv-col');
+  return {
+    pane: pane ? { id: pane.dataset.testid, width: Math.round(pane.getBoundingClientRect().width), mode: pane.dataset.mode } : null,
+    column: col ? Math.round(col.getBoundingClientRect().width) : null,
+    parent: document.querySelector('[data-testid="thread-parent"]')?.textContent ?? null,
+  };
 });
-const threadTabScene = (name, open, link) => ({ name, host: 'channels', viewport: { width: 1600, height: 1000 }, noFinalShot: true, steps: async (page, snap, record) => {
+const threadSidebarScene = (name, open, link) => ({ name, host: 'channels', viewport: { width: 1600, height: 1000 }, noFinalShot: true, steps: async (page, snap, record) => {
   await open(page);
   await page.click('[data-testid="status-toggle"]');
   await page.waitForSelector('[data-testid="status-pane"]');
-  const before = await statusWidth(page);
-  await snap(`${name}-1-conversation`);
+  const status = await paneBox(page);
+  await snap(`${name}-1-status`);
   await page.click(`[data-testid="${link}"]`);
-  await page.waitForSelector('[data-testid^="thread-tab-"] [data-testid="thread-pane"]');
-  await snap(`${name}-2-thread-tab`);
-  // Back to the conversation tab: Status as it was.
-  await page.click('[role="tab"][data-tab-id^="conversation:"]');
-  await page.waitForSelector('[data-testid="status-pane"]');
-  const after = await statusWidth(page);
-  await snap(`${name}-3-back`);
-  record({ scene: name, status: { before, after } });
+  await page.waitForSelector('.cv-view [data-testid="thread-pane"] [data-testid="thread-composer"]');
+  const thread = await paneBox(page);
+  await snap(`${name}-2-thread-sidebar`);
+  record({ scene: name, status, thread, tabs: await page.evaluate(() => [...document.querySelectorAll('[role="tab"][data-tab-id]')].map(tab => tab.dataset.tabId)) });
 } });
 // A thread with 40 replies (or the fixture's 2–3), scrolled to the top and
 // to the bottom, its composer always in view.
 const threadScrollScene = (name, viewport, query) => ({ name, host: 'channels', query, viewport, noFinalShot: true, steps: async (page, snap) => {
   await page.click('[data-testid="bot:inbox:open"]');
   await page.click('[data-testid="thread-link-update"]');
-  await page.waitForSelector('[data-testid^="thread-tab-"] [data-testid="thread-composer"]');
+  await page.waitForSelector('.cv-view [data-testid="thread-pane"] [data-testid="thread-composer"]');
   await page.evaluate(() => { document.querySelector('[data-testid="thread-scroll"]').scrollTop = 0; });
   await snap(`${name}-top`);
   await page.evaluate(() => { const body = document.querySelector('[data-testid="thread-scroll"]'); body.scrollTop = body.scrollHeight; });
@@ -142,8 +144,8 @@ const SCENES = [
   { name: 'narrow', host: 'channels', viewport: { width: 1024, height: 760 }, steps: async page => {
     await page.click('[data-testid="channel:build"]');
     await page.click('[data-testid="thread-link-question"]');
-    // A thread opens as its own tab, narrow window or not.
-    await page.waitForSelector('[data-testid^="thread-tab-"] [data-testid="thread-pane"]');
+    // A narrow window: the sidebar thread floats over the conversation.
+    await page.waitForSelector('.cv-view [data-testid="thread-pane"]');
   } },
   { name: 'decision', host: 'channels', query: '&decision=1', steps: async page => {
     await page.click('[data-testid="channel:build"]');
@@ -193,8 +195,8 @@ const SCENES = [
     await page.click('[data-testid="channel:build"]');
     await page.waitForSelector('[data-testid="attachments-question"]');
   } },
-  threadTabScene('thread-tab-dm', page => page.click('[data-testid="bot:inbox:open"]'), 'thread-link-update'),
-  threadTabScene('thread-tab-channel', page => page.click('[data-testid="channel:build"]'), 'thread-link-question'),
+  threadSidebarScene('thread-sidebar-dm', page => page.click('[data-testid="bot:inbox:open"]'), 'thread-link-update'),
+  threadSidebarScene('thread-sidebar-channel', page => page.click('[data-testid="channel:build"]'), 'thread-link-question'),
   threadScrollScene('thread-long-small', { width: 1024, height: 640 }, '&longthread=40'),
   threadScrollScene('thread-long-large', { width: 1920, height: 1080 }, '&longthread=40'),
   threadScrollScene('thread-short-small', { width: 1024, height: 640 }, ''),
@@ -333,7 +335,7 @@ try {
   await server.close();
 }
 if (records.length) {
-  const at = join(out, 'thread-tab-status-widths.json');
+  const at = join(out, 'thread-sidebar-widths.json');
   await writeFile(at, `${JSON.stringify(records, null, 2)}\n`);
   console.log(at);
 }

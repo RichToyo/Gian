@@ -27,6 +27,8 @@ export type {
   SessionAttentionMessage,
   ScheduleConfirmationAttentionMessage,
   AttentionInboxRef,
+  AttentionChannelEntryTarget,
+  VisibleNotificationSurface,
   AttentionNavigationTarget,
   AttentionControlItem,
   AttentionControlMessage,

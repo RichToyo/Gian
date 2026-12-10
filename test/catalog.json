@@ -196,6 +196,7 @@
         "packages/host/test/gian-tool-browser.test.ts",
         "packages/host/test/gian-tool-schedule.test.ts",
         "packages/host/test/gian-tool-service.test.ts",
+        "packages/host/test/im-attention-channel-entry.test.ts",
         "packages/host/test/pa-*.test.ts",
         "packages/host/test/github-release-fetch.test.ts",
         "packages/host/test/history-store.test.ts",

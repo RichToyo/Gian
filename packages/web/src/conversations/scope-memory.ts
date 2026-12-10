@@ -10,6 +10,7 @@
  *   draft (or the box) drops the key: different words are a different send;
  * - the scroll position, restored when the scope shows again.
  */
+import type { RightPane } from './ConversationView.js';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { hasParts, NO_PARTS, releasePreviews, uploadsPending, type ImParts } from '../im-composer/model.js';
 
@@ -25,13 +26,30 @@ export interface ScopeDraft {
 const EMPTY: ScopeDraft = { text: '', also: false, parts: NO_PARTS, key: null };
 const drafts = new Map<string, ScopeDraft>();
 const scrolls = new Map<string, number>();
-/** Channels whose Status sidebar is open (it stays open across tab switches). */
-const statusOpen = new Set<string>();
+/** What each conversation's right sidebar shows (a thread or Status), kept
+ *  while the app runs: the conversation tab remounts when another tab comes
+ *  forward, and comes back with its sidebar as the owner left it. */
+const panes = new Map<string, NonNullable<RightPane>>();
 
-export const readStatusOpen = (channelId: string): boolean => statusOpen.has(channelId);
-export function writeStatusOpen(channelId: string, open: boolean): void {
-  if (open) statusOpen.add(channelId); else statusOpen.delete(channelId);
+const paneListeners = new Set<() => void>();
+let paneVersion = 0;
+const samePane = (a: RightPane, b: RightPane) => (a === null || b === null ? a === b
+  : a.kind === b.kind && (a.kind !== 'thread' || (b.kind === 'thread' && a.rootId === b.rootId && a.focusEntryId === b.focusEntryId)));
+
+export const readPane = (channelId: string): RightPane => panes.get(channelId) ?? null;
+export function writePane(channelId: string, pane: RightPane): void {
+  if (samePane(readPane(channelId), pane)) return;
+  if (pane) panes.set(channelId, pane); else panes.delete(channelId);
+  paneVersion += 1;
+  for (const listener of [...paneListeners]) listener();
 }
+/** Which sidebar each conversation shows, as it changes (the app reports
+ *  the open thread as on screen: R-UI4 notification suppression). */
+export function subscribePanes(listener: () => void): () => void {
+  paneListeners.add(listener);
+  return () => { paneListeners.delete(listener); };
+}
+export const panesVersion = (): number => paneVersion;
 
 export const scopeKey = (channelId: string, rootId: string | null): string =>
   (rootId === null ? channelId : `${channelId}\u0000${rootId}`);
@@ -59,7 +77,9 @@ export function clearScopeMemory(): void {
   for (const draft of drafts.values()) releasePreviews(draft.parts?.uploads ?? []);
   drafts.clear();
   scrolls.clear();
-  statusOpen.clear();
+  panes.clear();
+  paneVersion += 1;
+  for (const listener of [...paneListeners]) listener();
 }
 
 let clientKeys = 0;

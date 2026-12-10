@@ -536,6 +536,9 @@ export class PaEngine {
       case 'message':
         line = 'Owner: ' + str('text') + (p.items || p.contextItems ? ' (with attachments)' : '');
         break;
+      case 'reaction.added':
+        line = `Owner reacted ${str('emoji')} to message ${str('entryId')}`;
+        break;
       case 'work.created':
         line = `Owner opened work item "${str('title')}": ${str('goal')}`;
         break;
@@ -2365,6 +2368,16 @@ export class PaEngine {
       const work = e.jobId ? ' (work item ' + e.jobId + ')' : '';
       if (e.source === 'user' && e.kind === 'message')
         return events.length === 1 && !work ? String(e.payload.text) : 'Owner' + work + ': ' + String(e.payload.text);
+      if (e.source === 'user' && e.kind === 'reaction.added') {
+        const snippet = typeof e.payload.text === 'string' && e.payload.text.trim()
+          ? ' "' + trim(e.payload.text.trim(), 500) + '"'
+          : '';
+        return (
+          '[Gian event / user / reaction.added / ' + e.id + ']' + work + '\n' +
+          'Owner reacted ' + String(e.payload.emoji) + ' to your message ' + String(e.payload.entryId) + snippet + '.' +
+          ' (A reaction is a soft signal, not an approval or permission grant.)'
+        );
+      }
       if (e.kind === 'work.created')
         return 'Owner opened work item ' + e.jobId + ': ' + String(e.payload.title) + '\nGoal: ' + String(e.payload.goal);
       if (e.kind === 'ask.answered')

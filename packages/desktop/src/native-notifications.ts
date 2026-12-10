@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { ATTENTION_EVENT_LABELS } from '@gian/shared';
 import type {
+  AttentionChannelEntryTarget,
   AttentionControlMessage,
   AttentionEvent,
   AttentionInboxRef,
@@ -9,6 +10,7 @@ import type {
   AttentionNavigationTarget,
   ScheduleConfirmationAttentionMessage,
   SessionAttentionMessage,
+  VisibleNotificationSurface,
 } from '@gian/shared';
 import {
   mkdirSync,
@@ -30,6 +32,9 @@ export interface DesktopNotificationPreferences {
 export interface DesktopNotificationContext {
   windowFocused: boolean;
   visibleSessionId: string | null;
+  /** Active on-screen surfaces reported by the renderer (R-UI4). When provided,
+   *  suppression matches exclusively against these surfaces, never a stale `visibleSessionId`. */
+  visibleSurfaces?: readonly VisibleNotificationSurface[];
 }
 
 /** Session fields stay camelCase on the existing `desktop:navigation` object.
@@ -311,10 +316,83 @@ export function desktopNavigationTargetsEqual(
       && inboxRefsEqual(expected.inboxRef, candidate.inboxRef);
   }
   if (candidate.type !== 'session') return false;
+  const expectedIsChannelEntry = expected.target?.type === 'channel_entry';
+  const actualIsChannelEntry = Boolean(
+    candidate.target
+    && typeof candidate.target === 'object'
+    && !Array.isArray(candidate.target)
+    && (candidate.target as Record<string, unknown>).type === 'channel_entry',
+  );
+  if (expectedIsChannelEntry || actualIsChannelEntry) {
+    if (!expectedIsChannelEntry || !channelEntryTargetsEqual(expected.target as AttentionChannelEntryTarget, candidate.target)) {
+      return false;
+    }
+  }
   return candidate.sessionId === expected.sessionId
     && candidate.turn === expected.turn
     && candidate.kind === expected.kind
     && inboxRefsEqual(expected.inboxRef, candidate.inboxRef);
+}
+
+function channelEntryTargetsEqual(
+  expected: AttentionChannelEntryTarget,
+  actual: unknown,
+): boolean {
+  if (!actual || typeof actual !== 'object' || Array.isArray(actual)) return false;
+  const target = actual as Record<string, unknown>;
+  return target.type === 'channel_entry'
+    && target.channel_id === expected.channel_id
+    && target.epoch === expected.epoch
+    && target.root_id === expected.root_id
+    && target.entry_id === expected.entry_id;
+}
+
+/** Extract renderer visibility context from the `desktop:notifications:set-context` IPC payload (R-UI4). */
+export function desktopNotificationContextFromIpc(
+  record: Record<string, unknown>,
+): {
+  visibleSessionId: unknown;
+  visibleSurfaces?: unknown;
+  locale?: DesktopAttentionLocale;
+} {
+  return {
+    visibleSessionId: record.visibleSessionId,
+    ...(record.visibleSurfaces !== undefined ? { visibleSurfaces: record.visibleSurfaces } : {}),
+    ...(record.locale === 'zh-CN' || record.locale === 'en' ? { locale: record.locale } : {}),
+  };
+}
+
+/** Match an attention notification against the renderer's active visible surface(s) (R-UI4). */
+export function attentionMatchesVisibleSurface(
+  message: AttentionMessage,
+  context: DesktopNotificationContext,
+): boolean {
+  if (!context.windowFocused) return false;
+  const surfaces = context.visibleSurfaces;
+  if (message.target?.type === 'channel_entry') {
+    if (!surfaces) return false;
+    const target = message.target;
+    return surfaces.some(surface => (
+      surface.kind === 'conversation'
+      && surface.channelId === target.channel_id
+      && (target.root_id === null || surface.threadRootId === target.root_id)
+    ));
+  }
+  if (surfaces !== undefined) {
+    if (message.target?.type === 'session') {
+      const targetSessionId = message.target.session_id;
+      return surfaces.some(surface => surface.kind === 'session' && surface.sessionId === targetSessionId);
+    }
+    if (message.target?.type === 'side_chat') {
+      const sidechatId = message.target.sidechat_id;
+      return surfaces.some(surface => (
+        surface.kind === 'session'
+        && (surface.sessionId === sidechatId || surface.sessionId === message.session_id)
+      ));
+    }
+    return surfaces.some(surface => surface.kind === 'session' && surface.sessionId === message.session_id);
+  }
+  return context.visibleSessionId === message.session_id;
 }
 
 function inboxRefsEqual(
@@ -406,15 +484,37 @@ export class NativeNotificationService {
   }
 
   setContext(value: unknown): void {
-    // The renderer reports only which Session is visible. Window focus is
+    // The renderer reports only what is currently visible. Window focus is
     // owned by the main process (setWindowFocused) — a renderer-reported
     // focus flag would be dead state overwritten at the IPC boundary.
     if (!value || typeof value !== 'object') return;
-    const candidate = value as { visibleSessionId?: unknown; locale?: unknown };
-    if (candidate.visibleSessionId !== null && typeof candidate.visibleSessionId !== 'string') return;
+    const candidate = value as {
+      visibleSessionId?: unknown;
+      visibleSurfaces?: unknown;
+      locale?: unknown;
+    };
+    const hasSurfaces = candidate.visibleSurfaces !== undefined;
+    if (hasSurfaces && !Array.isArray(candidate.visibleSurfaces)) return;
+    if (
+      !hasSurfaces
+      && candidate.visibleSessionId !== null
+      && typeof candidate.visibleSessionId !== 'string'
+    ) return;
+    if (
+      hasSurfaces
+      && candidate.visibleSessionId !== undefined
+      && candidate.visibleSessionId !== null
+      && typeof candidate.visibleSessionId !== 'string'
+    ) return;
+    const visibleSurfaces = hasSurfaces
+      ? sanitizeVisibleSurfaces(candidate.visibleSurfaces as unknown[])
+      : undefined;
     this.context = {
       windowFocused: this.context.windowFocused,
-      visibleSessionId: candidate.visibleSessionId?.slice(0, 512) ?? null,
+      visibleSessionId: typeof candidate.visibleSessionId === 'string'
+        ? candidate.visibleSessionId.slice(0, 512)
+        : null,
+      ...(visibleSurfaces !== undefined ? { visibleSurfaces } : {}),
     };
     if (candidate.locale === 'zh-CN' || candidate.locale === 'en') {
       this.rememberAttentionLocale('en');
@@ -508,10 +608,7 @@ export class NativeNotificationService {
       this.forgetShownNotification(message.id);
       return false;
     }
-    if (
-      this.context.windowFocused
-      && this.context.visibleSessionId === message.session_id
-    ) {
+    if (attentionMatchesVisibleSurface(message, this.context)) {
       this.forgetShownNotification(message.id);
       return false;
     }
@@ -1084,7 +1181,7 @@ function sanitizeActivation(
     candidate.sessionName !== undefined
     && (typeof candidate.sessionName !== 'string' || candidate.sessionName.length > 120)
   ) return undefined;
-  const target = sanitizeSessionTarget(candidate.target);
+  const target = sanitizeNavigationTarget(candidate.target);
   return {
     type: 'session',
     sessionId: candidate.sessionId,
@@ -1097,10 +1194,33 @@ function sanitizeActivation(
   };
 }
 
-function sanitizeSessionTarget(value: unknown): AttentionNavigationTarget | undefined {
+function sanitizeNavigationTarget(value: unknown): AttentionNavigationTarget | undefined {
   if (value === undefined) return undefined;
   if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
   const target = value as Record<string, unknown>;
+  if (target.type === 'channel_entry') {
+    if (!isBoundedString(target.channel_id, 1, 128)) return undefined;
+    if (!isBoundedString(target.epoch, 1, 128)) return undefined;
+    if (target.root_id !== null && !isBoundedString(target.root_id, 1, 128)) return undefined;
+    if (!isBoundedString(target.entry_id, 1, 128)) return undefined;
+    const keys = Object.keys(target);
+    if (keys.some(key => (
+      key !== 'type'
+      && key !== 'channel_id'
+      && key !== 'epoch'
+      && key !== 'root_id'
+      && key !== 'entry_id'
+    ))) {
+      return undefined;
+    }
+    return {
+      type: 'channel_entry',
+      channel_id: target.channel_id,
+      epoch: target.epoch,
+      root_id: target.root_id as string | null,
+      entry_id: target.entry_id,
+    };
+  }
   if (target.type !== 'session') return undefined;
   if (!isBoundedString(target.session_id, 1, 512)) return undefined;
   if (!isSafeInteger(target.turn) || target.turn < 1) return undefined;
@@ -1115,6 +1235,28 @@ function sanitizeSessionTarget(value: unknown): AttentionNavigationTarget | unde
     turn: target.turn,
     interaction_id: target.interaction_id as string | null,
   };
+}
+
+function sanitizeVisibleSurfaces(items: readonly unknown[]): VisibleNotificationSurface[] {
+  const surfaces: VisibleNotificationSurface[] = [];
+  for (const item of items) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+    const candidate = item as Record<string, unknown>;
+    if (candidate.kind === 'session') {
+      if (!isBoundedString(candidate.sessionId, 1, 512)) continue;
+      surfaces.push({ kind: 'session', sessionId: candidate.sessionId });
+    } else if (candidate.kind === 'conversation') {
+      if (!isBoundedString(candidate.channelId, 1, 128)) continue;
+      if (candidate.threadRootId !== null && !isBoundedString(candidate.threadRootId, 1, 128)) continue;
+      surfaces.push({
+        kind: 'conversation',
+        channelId: candidate.channelId,
+        threadRootId: candidate.threadRootId as string | null,
+      });
+    }
+    if (surfaces.length >= 32) break;
+  }
+  return surfaces;
 }
 
 function attentionRefKey(hostId: string, id: string, generation: number): string {

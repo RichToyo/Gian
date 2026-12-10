@@ -529,7 +529,8 @@ export class ChannelService extends DmReader {
   }
 
   reaction(botId: string, entryId: string, reaction: ChannelReaction, add: boolean) {
-    return this.database.transaction(() => {
+    let wake = false;
+    const result = this.database.transaction(() => {
       const epoch = this.epoch(botId);
       const target = this.database
         .prepare<[string, string], { id: string }>(
@@ -556,9 +557,38 @@ export class ChannelService extends DmReader {
           WHERE epoch=? AND (id=? OR origin_id=?)`,
           )
           .run(revision, JSON.stringify(reactions), epoch, target.id, target.id);
+        if (add && reaction.actorId !== botId && origin.author === 'bot') {
+          const rootId = origin.destination.scope === 'thread' ? origin.destination.rootId : target.id;
+          const rawJobId = this.database
+            .prepare<[string, string], string | null>(
+              `SELECT json_extract(body,'$.jobId') FROM pa_channel_entries WHERE epoch=? AND id=?`,
+            )
+            .pluck()
+            .get(epoch, rootId);
+          const jobId = rawJobId && this.store.getJob(rawJobId)?.botId === botId ? rawJobId : null;
+          this.store.enqueue({
+            botId,
+            jobId,
+            source: 'user',
+            kind: 'reaction.added',
+            key: `reaction:${target.id}:${reaction.emoji}:${revision}`,
+            route: { epoch, scope: 'thread', rootId },
+            payload: {
+              entryId: target.id,
+              rootId,
+              emoji: reaction.emoji,
+              actorId: reaction.actorId,
+              text: origin.text,
+            },
+            wake: true,
+          });
+          wake = true;
+        }
       }
       return { version: 1 as const, entryId: target.id, revision, reactions };
     })();
+    if (wake) this.engine.wake?.();
+    return result;
   }
 
   retry(botId: string, entryId: string, key: string, expectedRevision: number) {

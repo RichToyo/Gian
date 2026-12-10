@@ -73,6 +73,47 @@ test('legacy attention stays valid and semantic frames require name, event, and 
   }));
 });
 
+test('channel_entry attention target carries conversation and optional thread root/entry (R-UI4)', () => {
+  const threadReply = {
+    ...semantic,
+    target: {
+      type: 'channel_entry',
+      channel_id: 'ch-dm-1',
+      epoch: 'ep-1',
+      root_id: 'msg-root-1',
+      entry_id: 'msg-reply-2',
+    },
+  };
+  delete threadReply.inbox_ref;
+  assert.deepEqual(parseAttentionServerFrame(threadReply), threadReply);
+
+  const topLevelPost = {
+    ...threadReply,
+    target: {
+      type: 'channel_entry',
+      channel_id: 'ch-group-1',
+      epoch: 'ep-2',
+      root_id: null,
+      entry_id: 'msg-post-1',
+    },
+  };
+  assert.deepEqual(parseAttentionServerFrame(topLevelPost), topLevelPost);
+
+  // Reject missing entry_id, empty root_id, or unknown keys.
+  assert.throws(() => parseAttentionServerFrame({
+    ...threadReply,
+    target: { ...threadReply.target, entry_id: '' },
+  }));
+  assert.throws(() => parseAttentionServerFrame({
+    ...threadReply,
+    target: { ...threadReply.target, root_id: '' },
+  }));
+  assert.throws(() => parseAttentionServerFrame({
+    ...threadReply,
+    target: { ...threadReply.target, bot_id: 'bot-1' },
+  }));
+});
+
 test('schedule confirmation attention omits turn and keeps the confirmation target', () => {
   const confirmation = {
     type: 'attention',

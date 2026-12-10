@@ -8,10 +8,12 @@ import {
 } from '@gian/shared';
 import type {
   ApprovalRequestedData,
+  AttentionChannelEntryTarget,
   AttentionEvent,
   AttentionKind,
   AttentionMessage,
   ChatEvent,
+  Executor,
   NotificationPreferences,
 } from '@gian/shared';
 import type { FreshSessionAttention } from '../inbox/session-adapter.js';
@@ -85,6 +87,58 @@ export function attentionMessageForEvent(
       turn: event.turn,
       interaction_id: interactionIdForAttention(event, attentionEvent),
     },
+  };
+}
+
+export interface ChannelEntryAttentionInput {
+  sessionId: string;
+  turn: number;
+  provider: Executor;
+  timestamp: number;
+  title: unknown;
+  channelId: string;
+  epoch: string;
+  rootId: string | null;
+  entryId: string;
+  event?: Extract<AttentionEvent, 'turn_complete' | 'answer_needed' | 'approval_needed'>;
+}
+
+/**
+ * Attention frame targeting an exact DM or group-channel entry (R-UI4).
+ * `rootId` is null for a top-level post and the thread root entry id for a reply.
+ * Worker approval notifications do NOT use this helper; they keep `target.type === 'session'`.
+ */
+export function attentionMessageForChannelEntry(
+  input: ChannelEntryAttentionInput,
+): AttentionMessage | null {
+  if (!isProxyPluginId(input.provider)) return null;
+  if (!Number.isInteger(input.turn) || input.turn < 1) return null;
+  if (!input.channelId || !input.epoch || !input.entryId) return null;
+  const event = input.event ?? 'turn_complete';
+  const kind = ATTENTION_EVENT_KINDS[event];
+  const name = attentionSessionName(input.title);
+  const target: AttentionChannelEntryTarget = {
+    type: 'channel_entry',
+    channel_id: input.channelId,
+    epoch: input.epoch,
+    root_id: input.rootId,
+    entry_id: input.entryId,
+  };
+  return {
+    type: 'attention',
+    id: `gian:attention:${createHash('sha256')
+      .update(JSON.stringify([input.sessionId, input.turn, kind, input.entryId]))
+      .digest('base64url')}`,
+    session_id: input.sessionId,
+    turn: input.turn,
+    kind,
+    timestamp: input.timestamp,
+    title: name,
+    body: ATTENTION_EVENT_LABELS[event],
+    provider: input.provider,
+    event,
+    session_name: name,
+    target,
   };
 }
 
@@ -189,6 +243,43 @@ export function attentionGateForPreferences(
  * shares one instance across proxy events, protocol replay and JSONL Live
  * Sync so one persisted event cannot produce multiple native notifications.
  */
+/** Resolve the exact DM `channel_entry` target for a completed bot turn when projected (R-UI4). */
+function resolveDmChannelEntryForTurn(
+  db: Db,
+  sessionId: string,
+  turnNumber: number,
+): AttentionChannelEntryTarget | null {
+  try {
+    const row = db.prepare<[string, number], {
+      channel_id: string;
+      epoch: string;
+      root_id: string | null;
+      entry_id: string;
+    }>(`SELECT l.channel_id, e.epoch, e.root_id, e.id AS entry_id
+      FROM turns t
+      JOIN pa_channel_epochs p ON p.session_id = t.session_id AND p.ready = 1
+      JOIN pa_dm_lifetimes l ON l.bot_id = p.bot_id AND l.session_id = p.session_id
+      JOIN pa_channel_entries e ON e.epoch = p.epoch
+        AND e.kind IN ('message', 'reply')
+        AND (
+          e.source_key LIKE ('assistant:' || t.id || ':%')
+          OR EXISTS (SELECT 1 FROM pa_dm_publications pub WHERE pub.turn_id = t.id AND pub.entry_id = e.id)
+        )
+      WHERE t.session_id = ? AND t.turn_number = ?
+      ORDER BY e.seq DESC LIMIT 1`).get(sessionId, turnNumber);
+    if (!row) return null;
+    return {
+      type: 'channel_entry',
+      channel_id: row.channel_id,
+      epoch: row.epoch,
+      root_id: row.root_id ?? null,
+      entry_id: row.entry_id,
+    };
+  } catch {
+    return null;
+  }
+}
+
 export class AttentionDispatcher {
   private recentIds = new Set<string>();
 
@@ -199,6 +290,8 @@ export class AttentionDispatcher {
     /** Whether a finished or failed turn reaches the owner (conversation
      *  roles: quiet conversations and a bot's background turns don't). */
     private reachesOwner?: (event: ChatEvent) => boolean,
+    /** Optional resolver mapping a completed bot DM turn to its exact `channel_entry` target (R-UI4). */
+    private resolveChannelEntry?: (event: ChatEvent) => AttentionChannelEntryTarget | null,
   ) {}
 
   static forHost(db: Db, broadcaster: WsBroadcaster, gate?: AttentionGate): AttentionDispatcher {
@@ -213,25 +306,79 @@ export class AttentionDispatcher {
         `).get(event.session_id,event.turn,event.session_id,event.turn)) return false;
         return turnReachesOwner(db, event.session_id, event.turn);
       },
+      event => (
+        event.display?.type === 'state.turn-completed'
+          ? resolveDmChannelEntryForTurn(db, event.session_id, event.turn)
+          : null
+      ),
     );
+  }
+
+  publishChannelEntry(input: ChannelEntryAttentionInput): AttentionMessage | null {
+    const message = attentionMessageForChannelEntry(input);
+    if (!message || this.recentIds.has(message.id)) return null;
+    this.recentIds.add(message.id);
+    if (this.recentIds.size > ATTENTION_DEDUPE_LIMIT) {
+      const oldest = this.recentIds.values().next().value as string | undefined;
+      if (oldest !== undefined) this.recentIds.delete(oldest);
+    }
+    if (this.gate && !this.gate(message.kind)) return null;
+    this.broadcaster.broadcast(message);
+    return message;
   }
 
   publishConversationMessages(db: Db) {
     const messages = db.transaction(() => {
-      const pending = db.prepare<[],{id:string;turn_id:string;session_id:string;turn:number;provider:string;ts:number;
-        name:string;eligible:number}>(`SELECT n.entry_id id,t.id turn_id,t.session_id,t.turn_number turn,
-        s.executor provider,e.created_at ts,s.name,EXISTS(SELECT 1 FROM pa_dm_attention a WHERE a.id=e.id) eligible
+      const pending = db.prepare<[], {
+        id: string;
+        turn_id: string;
+        session_id: string;
+        turn: number;
+        provider: string;
+        ts: number;
+        name: string;
+        epoch: string;
+        root_id: string | null;
+        channel_id: string | null;
+        eligible: number;
+      }>(`SELECT n.entry_id id,t.id turn_id,t.session_id,t.turn_number turn,
+        s.executor provider,e.created_at ts,s.name,e.epoch,e.root_id,l.channel_id,
+        EXISTS(SELECT 1 FROM pa_dm_attention a WHERE a.id=e.id) eligible
         FROM pa_dm_notifications n JOIN turns t ON t.id=n.turn_id JOIN sessions s ON s.id=t.session_id
         JOIN pa_channel_entries e ON e.id=n.entry_id JOIN pa_channel_epochs p ON p.epoch=e.epoch
+        LEFT JOIN pa_dm_lifetimes l ON l.bot_id=p.bot_id AND l.session_id=p.session_id
         WHERE n.claimed=0 AND p.ready=1 ORDER BY e.seq LIMIT 100`).all();
       const claim = db.prepare('UPDATE pa_dm_notifications SET claimed=1 WHERE entry_id=?');
       for (const row of pending) claim.run(row.id);
       return pending;
     }).immediate();
     for (const row of messages) {
-      if (!row.eligible || !isProxyPluginId(row.provider) || (this.gate && !this.gate('turn-completed'))) continue;
-      const notice = attentionMessageForEvent({ session_id:row.session_id,turn:row.turn,call_id:row.id,
-        ts:row.ts,provider:row.provider,event:'message',data:{},display:{type:'state.turn-completed',data:{turnId:row.turn_id}} },row.name);
+      if (!row.eligible || !isProxyPluginId(row.provider)) continue;
+      if (row.channel_id) {
+        this.publishChannelEntry({
+          sessionId: row.session_id,
+          turn: row.turn,
+          provider: row.provider,
+          timestamp: row.ts,
+          title: row.name,
+          channelId: row.channel_id,
+          epoch: row.epoch,
+          rootId: row.root_id ?? null,
+          entryId: row.id,
+        });
+        continue;
+      }
+      if (this.gate && !this.gate('turn-completed')) continue;
+      const notice = attentionMessageForEvent({
+        session_id: row.session_id,
+        turn: row.turn,
+        call_id: row.id,
+        ts: row.ts,
+        provider: row.provider,
+        event: 'message',
+        data: {},
+        display: { type: 'state.turn-completed', data: { turnId: row.turn_id } },
+      }, row.name);
       if (notice) this.broadcaster.broadcast(notice);
     }
   }
@@ -249,6 +396,12 @@ export class AttentionDispatcher {
     // Gated-off kinds are still claimed (one persisted event → one claim) so
     // re-enabling a preference never replays a suppressed signal.
     if (this.gate && !this.gate(message.kind)) return null;
+    if (message.kind === 'turn-completed' && this.resolveChannelEntry) {
+      const channelTarget = this.resolveChannelEntry(event);
+      if (channelTarget) {
+        return { ...message, target: channelTarget };
+      }
+    }
     return message;
   }
 

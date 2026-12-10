@@ -1,4 +1,4 @@
-import { lazy, startTransition, Suspense, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { lazy, startTransition, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import type { AttentionMessage, InboxItemPublic, ProductExecutor, RunnerInfo, SearchResult, Session, SideChatInfo, TerminalOptions, Workspace } from '@gian/shared';
 import {
   Activity as ActivityIcon,
@@ -146,7 +146,7 @@ import {
 import { canMarkUnread, canToggleLater, sessionTabDot } from './workbench/tab-status.js';
 import { conversationMenuEntries } from './workbench/conversation-menu.js';
 import { useBots, putBot, invalidateBot, invalidateAllBots, refreshBots } from './bots/bots-store.js';
-import { deleteBot, pauseBot, type BotView } from './bots/bots-client.js';
+import { deleteBot, ensureBotConversation, pauseBot, type BotView } from './bots/bots-client.js';
 import { BOT_MEMORY_CORE, BotMemoryTab } from './bots/BotMemoryTab.js';
 import { ActivityActionsContext, type ActivityActions } from './bots/activity-ui.js';
 import { isTabDirty, saveDirtyTab, setTabDirty, useDirtyTabs } from './workbench/dirty-tabs.js';
@@ -182,6 +182,8 @@ import {
   type GianDesktopNavigationTarget,
 } from './desktop-bridge.js';
 import { resolveSessionNavigation, subscribeDesktopNavigation } from './desktop-navigation.js';
+import { channelEntryOf, dmChannelForBot, landBotNotification, notificationDmChannel, requestChannelEntry, resolveBotDm } from './conversations/notification-target.js';
+import { panesVersion, readPane, subscribePanes } from './conversations/scope-memory.js';
 import { peekSessionReveal, requestSessionReveal, retireSessionReveal, subscribeSessionReveal } from './presentation/session-reveal.js';
 import type {
   ConversationListMode,
@@ -192,7 +194,8 @@ import type {
 import {
   maybeNotifyForAttention,
   nativeNotificationPreferencesForMigration,
-  visibleSessionForNativeNotification,
+  visibleNotificationSurfaces,
+  visibleSessionOf,
 } from './notifications.js';
 // Importing the operations modules registers the operation definitions on
 // the product registry as a side effect (session.js directly here;
@@ -720,6 +723,32 @@ export function App() {
   // answers the channel reads (conversations/HostConversations.tsx).
   const conversationSocket = useMemo(() => ws.conversationSocket(), [ws]);
   const hostConversations = useHostConversations({ ready: wsState === 'open' && authed, socket: conversationSocket });
+  // A notification about a bot's own session opens its DM conversation (see
+  // handleDesktopNavigation); read through a ref by the desktop subscription.
+  const notificationDmRef = useRef<(sessionId: string) => string | null | Promise<string | null>>(() => null);
+  notificationDmRef.current = sessionId => notificationDmChannel(sessionId, bots, hostConversations?.store ?? null);
+  // R-UI4: a notification about one conversation entry (`channel_entry`)
+  // asks that conversation for it; false without conversations on this Host.
+  const channelEntryRef = useRef<(target: NonNullable<ReturnType<typeof channelEntryOf>>) => boolean>(() => false);
+  channelEntryRef.current = target => {
+    if (!hostConversations) return false;
+    requestChannelEntry(hostConversations, target);
+    return true;
+  };
+  // Until the Host names the entry: a bot-session notification lands in the
+  // DM at its newest bot message, or (an approval, a question) its decision.
+  const botLandingRef = useRef<(channelId: string, kind: 'turn-completed' | 'approval' | 'question' | 'error') => void>(() => {});
+  botLandingRef.current = (channelId, kind) => {
+    if (hostConversations) void landBotNotification(hostConversations, channelId, kind);
+  };
+  // What is on screen, for notification suppression (R-UI4): each pane's
+  // front tab, and the thread open beside a conversation — never the
+  // last-selected session while something else is in front.
+  const paneMemory = useSyncExternalStore(subscribePanes, panesVersion);
+  const visibleSurfaces = useMemo(() => visibleNotificationSurfaces(ide.layout.workbench, channelId => {
+    const pane = readPane(channelId);
+    return pane?.kind === 'thread' ? pane.rootId : null;
+  }), [ide.layout.workbench, paneMemory]); // paneMemory: a sidebar changed
   const displayWorkspaces = useMemo(() => {
     const homes = new Set((bots ?? []).flatMap(bot => (bot.homeWorkspaceId ? [bot.homeWorkspaceId] : [])));
     return homes.size > 0 ? storeWorkspaces.filter(workspace => !homes.has(workspace.id)) : storeWorkspaces;
@@ -1032,7 +1061,6 @@ export function App() {
     allWbTabs,
     setWbTabs,
     activeTabByGroup,
-    viewState,
     setViewState,
     fileReveal,
     restoreChatPanelForSession,
@@ -1083,6 +1111,7 @@ export function App() {
     (
       target: GianDesktopNavigationTarget,
       isCurrent?: () => boolean,
+      sessionOnly?: boolean,
     ) => DesktopNavigationDelivery | Promise<DesktopNavigationDelivery>
   >(() => 'pending');
   const sessionSnapshotReadyRef = useRef(false);
@@ -1114,16 +1143,11 @@ export function App() {
       resumeNavigationRef.current(still);
     }
   }, []);
-  const notificationContextRef = useRef({ mode, viewState, activeSessionId });
-  notificationContextRef.current = { mode, viewState, activeSessionId };
+  const notificationContextRef = useRef(visibleSurfaces);
+  notificationContextRef.current = visibleSurfaces;
   const handleAttentionMessage = useCallback((message: AttentionMessage) => {
-    const context = notificationContextRef.current;
     maybeNotifyForAttention(message, {
-      visibleSessionId: visibleSessionForNativeNotification({
-        mode: context.mode,
-        viewState: context.viewState,
-        activeSessionId: context.activeSessionId,
-      }),
+      visible: notificationContextRef.current,
       // Renderer fallback localizes the semantic event in the UI language;
       // legacy title/body messages pass through untouched.
       localizeEvent: event => appT(`attention.event.${event}`),
@@ -1158,6 +1182,8 @@ export function App() {
                 turn: message.turn,
                 kind: message.kind,
                 ...(message.inbox_ref ? { inboxRef: message.inbox_ref } : {}),
+                // R-UI4: the exact entry, as the native path carries it.
+                ...(message.target ? { target: message.target } : {}),
               },
         );
       },
@@ -1658,8 +1684,36 @@ export function App() {
   const handleDesktopNavigation = useCallback((
     target: GianDesktopNavigationTarget,
     isCurrent?: () => boolean,
+    sessionOnly = false,
   ): DesktopNavigationDelivery | Promise<DesktopNavigationDelivery> => {
     if (isCurrent && !isCurrent()) return 'dropped';
+    // A bot's DM reply (its thread replies included) is notified as a turn of
+    // the bot's own session. With the conversations on this Host the owner
+    // talks to the bot in its DM: open that conversation, as the sidebar's
+    // bot row does — not the bot's own session.
+    // R-UI4: a notification about one conversation entry opens that
+    // conversation, a thread reply in its right sidebar at the reply. (A
+    // Worker's approval carries a `session` target: its own session, below.)
+    const entry = target.type === 'session' && !sessionOnly ? channelEntryOf(target) : null;
+    if (entry && channelEntryRef.current(entry)) {
+      cancelNavigationIntent();
+      ide.updateWorkbench(state => openTab(state, { kind: 'conversation', channelId: entry.channel_id }, { preview: false }));
+      return 'settled';
+    }
+    if (target.type === 'session' && !sessionOnly) {
+      const dm = notificationDmRef.current(target.sessionId);
+      const openDm = (channelId: string): DesktopNavigationDelivery => {
+        if (isCurrent && !isCurrent()) return 'dropped';
+        cancelNavigationIntent();
+        botLandingRef.current(channelId, target.kind);
+        ide.updateWorkbench(state => openTab(state, { kind: 'conversation', channelId }, { preview: false }));
+        return 'settled';
+      };
+      if (typeof dm === 'string') return openDm(dm);
+      if (dm) {
+        return dm.then(channelId => (channelId ? openDm(channelId) : handleDesktopNavigationRef.current(target, isCurrent, true)));
+      }
+    }
     if (target.type === 'settings') {
       cancelNavigationIntent();
       setSettingsSection(target.section);
@@ -1726,7 +1780,7 @@ export function App() {
     return continueSessionRequest(request, isCurrent);
   }, [
     activateRail, appT, cancelNavigationIntent, claimNavigationIntent,
-    continueSessionRequest, openExistingSession, openSchedule,
+    continueSessionRequest, ide, openExistingSession, openSchedule,
   ]);
   handleDesktopNavigationRef.current = handleDesktopNavigation;
 
@@ -1739,6 +1793,19 @@ export function App() {
     const target = item.target;
     switch (target.type) {
       case 'session': {
+        // A bot's own session (its approval, its question): its DM, at the
+        // waiting decision — never the old bot view (as a notification click).
+        const dm = notificationDmRef.current(target.session_id);
+        if (dm) {
+          const land = (channelId: string | null) => {
+            if (!channelId) { openExistingSession({ sessionId: target.session_id, allowArchivedReadOnly: true }); return; }
+            cancelNavigationIntent();
+            botLandingRef.current(channelId, target.interaction_id ? 'approval' : 'turn-completed');
+            ide.updateWorkbench(state => openTab(state, { kind: 'conversation', channelId }, { preview: false }));
+          };
+          if (typeof dm === 'string') land(dm); else void dm.then(land);
+          return;
+        }
         // The navigation claim retires any older focus; the exact
         // turn/interaction focus is set after the claim so it survives it.
         openExistingSession({ sessionId: target.session_id, allowArchivedReadOnly: true });
@@ -1799,7 +1866,7 @@ export function App() {
         toast({ kind: 'warning', message: appT('navigation.sessionMissing') });
         return;
     }
-  }, [activateRail, appT, cancelNavigationIntent, openExistingSession]);
+  }, [activateRail, appT, cancelNavigationIntent, ide, openExistingSession]);
 
   // Global search targets (Issue #168): every kind routes through the same
   // navigation arbitration as Inbox/notification clicks and lands on the
@@ -2155,6 +2222,38 @@ export function App() {
     () => new Map((bots ?? []).flatMap(bot => (bot.sessionId ? [[bot.sessionId, bot] as const] : []))),
     [bots],
   );
+  // 0.7.6 (owner): nothing opens a bot's own session (the 0.7.3 bot view)
+  // any more. A chat tab for one — the sidebar's bot row, a notification, a
+  // Worker's "From <bot>", Activity, a connector, Timer, search, the Inbox,
+  // a tab restored from 0.7.5 — becomes the bot's DM conversation, made
+  // first when the bot has none yet. (A Host without the conversations
+  // keeps the bot view: there is no DM to go to.)
+  const botDmPendingRef = useRef(new Set<string>());
+  const openBotDm = useCallback((botId: string) => {
+    if (!hostConversations) return;
+    const { store } = hostConversations;
+    const open = (channelId: string) => ide.updateWorkbench(state => openTab(state, { kind: 'conversation', channelId }, { preview: false }));
+    const known = store.getSnapshot().directoryLoaded ? dmChannelForBot(botId, store.getSnapshot().directory) : null;
+    if (known) { open(known); return; }
+    if (botDmPendingRef.current.has(botId)) return;
+    botDmPendingRef.current.add(botId);
+    const name = bots?.find(bot => bot.id === botId)?.name ?? '';
+    const failed = () => toast({ kind: 'warning', message: appT('conversations.bot.dmUnavailable').split('{bot}').join(name) });
+    void resolveBotDm(botId, store, ensureBotConversation).then(channelId => {
+      if (channelId) open(channelId);
+      else failed();
+    }, failed).finally(() => botDmPendingRef.current.delete(botId));
+  }, [hostConversations, ide, bots, appT]);
+  useLayoutEffect(() => {
+    if (!hostConversations) return;
+    const stray = ide.layout.workbench.panes.flatMap(pane => pane.tabs.flatMap(tab => {
+      const bot = tab.ref.kind === 'chat' ? botBySession.get(tab.ref.sessionId) : undefined;
+      return bot ? [{ id: tab.id, botId: bot.id }] : [];
+    }));
+    if (stray.length === 0) return;
+    ide.updateWorkbench(state => closeTabs(state, stray.map(item => item.id)));
+    for (const { botId } of stray) openBotDm(botId);
+  }, [hostConversations, ide, ide.layout.workbench, botBySession, openBotDm]);
   const [instructionsBot, setInstructionsBot] = useState<BotView | null>(null);
   const [lookBot, setLookBot] = useState<BotView | null>(null);
   const dirtyTabs = useDirtyTabs();
@@ -2559,16 +2658,16 @@ export function App() {
   useEffect(() => {
     const notifications = desktopBridge()?.notifications;
     if (!notifications?.native) return;
-    const visibleSessionId = visibleSessionForNativeNotification({
-      mode,
-      viewState,
-      activeSessionId,
-    });
     // Focus is owned by the main process (mainWindow.isFocused()); the
-    // renderer reports which Session is visible and which language the UI
-    // is set to (main localizes semantic attention events with it).
-    void notifications.setContext({ visibleSessionId, locale });
-  }, [activeSessionId, mode, viewState, locale]);
+    // renderer reports what is on screen and which language the UI is set
+    // to (main localizes semantic attention events with it). R-UI4:
+    // `visibleSurfaces` (each pane's front session or conversation + open
+    // thread) is additive; `visibleSessionId` is the on-screen session for a
+    // main process that matches by session only — null while a conversation,
+    // Settings or anything else is in front.
+    const context = { visibleSessionId: visibleSessionOf(visibleSurfaces), visibleSurfaces, locale };
+    void notifications.setContext(context);
+  }, [visibleSurfaces, locale]);
 
   // An explicit session navigation (search, Inbox, notification) reveals its
   // row in Messages: bring that view back if the sidebar shows another one
@@ -3091,7 +3190,6 @@ export function App() {
         return [...base, { id: 'sidechat', label: appT('sidechat.tab.title') }];
       }
       case 'conversation':
-      case 'thread':
       case 'threads': {
         const described = describeHostTab(hostConversations, ref, bots ?? [], appT);
         return [{ id: ref.kind, label: described.title, icon: described.icon }];
@@ -3190,7 +3288,6 @@ export function App() {
         };
       }
       case 'conversation':
-      case 'thread':
       case 'threads':
         return describeHostTab(hostConversations, ref, bots ?? [], appT);
       case 'memory': {
@@ -3574,30 +3671,6 @@ export function App() {
             onResolve={action => sessionMainHandlers.onApprove(action.sessionId, action.approvalId, action.decision, undefined,
               action.nativeOptionId ? { nativeOptionId: action.nativeOptionId } : undefined)}
             onOpenChannel={channelId => ide.updateWorkbench(state => openTab(state, { kind: 'conversation', channelId }, { preview: false }))}
-            // A thread opens as its own tab beside the conversation.
-            onOpenThread={(channelId, thread) => ide.updateWorkbench(state =>
-              openTab(state, { kind: 'thread', channelId, ...thread }, { target: { paneId: pane.id }, preview: false }))}
-          />
-        ) : (
-          <div className="pane-note" data-testid="conversation-unavailable"><p>{appT('ide.chat.unavailable')}</p></div>
-        );
-      case 'thread':
-        return hostConversations ? (
-          <HostConversationTab
-            key={tab.id}
-            runtime={hostConversations}
-            channelId={ref.channelId}
-            thread={{ rootId: ref.rootId, ...(ref.focusEntryId ? { focusEntryId: ref.focusEntryId } : {}) }}
-            active={focused}
-            bots={bots ?? []}
-            agentOf={sessionId => findSession(sessionId)?.proxy_plugin_id ?? null}
-            onOpenWorker={sessionId => openChatTab(sessionId, { target: 'other', relativeTo: pane.id, preview: false })}
-            onResolve={action => sessionMainHandlers.onApprove(action.sessionId, action.approvalId, action.decision, undefined,
-              action.nativeOptionId ? { nativeOptionId: action.nativeOptionId } : undefined)}
-            onOpenChannel={channelId => ide.updateWorkbench(state => openTab(state, { kind: 'conversation', channelId }, { preview: false }))}
-            onOpenThread={(channelId, thread) => ide.updateWorkbench(state =>
-              openTab(state, { kind: 'thread', channelId, ...thread }, { target: { paneId: pane.id }, preview: false }))}
-            onCloseThread={() => ide.updateWorkbench(state => closeTab(state, tab.id))}
           />
         ) : (
           <div className="pane-note" data-testid="conversation-unavailable"><p>{appT('ide.chat.unavailable')}</p></div>
@@ -3837,6 +3910,7 @@ export function App() {
         openThreads: () => ide.updateWorkbench(state => openTab(state, { kind: 'threads' }, { preview: false })),
         openWorker: sessionId => openChatTab(sessionId, { preview: false }),
         openSession: sessionId => openExistingSession({ sessionId, requestedListMode: 'sessions' }),
+        openBotDm,
         newSession: () => handleKeymapCommand('session.new'),
         removeBot: async botId => {
           const bot = bots?.find(item => item.id === botId);

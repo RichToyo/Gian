@@ -142,7 +142,7 @@ export function BotChannelChat({ session, bot }: { session: RemoteSession; bot: 
                 <div key={send.key} className={`rw-ch-msg me pending${send.state === 'failed' ? ' failed' : ''}`} data-testid="channel-pending">
                   <div className="rw-ch-gut" />
                   <div className="rw-ch-main">
-                    <div className="rw-ch-bd">{send.text}</div>
+                    <div className="rw-ch-bd msg-text md">{send.text}</div>
                     {send.state === 'failed' ? (
                       <div className="rw-ch-fail" role="status">
                         <CircleAlert size={13} aria-hidden />

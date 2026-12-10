@@ -2009,7 +2009,12 @@ body[data-theme="dark"] .rw-bot-avatar {
 .rw-ch-hd { display: flex; align-items: baseline; gap: 6px; font: 400 11.5px/1.3 var(--font-sans); color: var(--text-3); }
 .rw-ch-hd b { font: 600 13.5px/1.3 var(--font-sans); color: var(--text); }
 .rw-ch-tag { padding: 0 4px; border-radius: 3px; background: var(--surface-2); font: 600 9.5px/15px var(--font-sans); letter-spacing: .04em; color: var(--text-3); }
-.rw-ch-bd { font: 400 14px/1.55 var(--font-sans); color: var(--text); overflow-wrap: anywhere; }
+/* A bot conversation body is Markdown with the session transcript's classes
+   (`rw-ch-bd msg-text md`): type, block spacing, headings, lists, code,
+   quotes, tables and links come from @gian/chat-ui's .msg-text.md rules
+   (imported first in main.tsx), at this page's chat-ui scale. No font here
+   and no element rules under .rw-ch-bd (test/bot-channel-markdown.test.tsx). */
+.rw-ch-bd { color: var(--text); overflow-wrap: anywhere; }
 .rw-ch-bd > :first-child, .rw-ch-q-text > :first-child { margin-top: 0; }
 .rw-ch-bd > :last-child, .rw-ch-q-text > :last-child { margin-bottom: 0; }
 .rw-ch-msg.fin .rw-ch-bd, .rw-ch-msg.fin .rw-ch-hd b { color: var(--text-3); }

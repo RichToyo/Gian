@@ -308,7 +308,8 @@ export function ChannelRowView({ row, continued, inThread = false, flash = false
         {!continued && <Header row={row} />}
         {row.kind === 'job' ? <JobCard card={row} inThread={inThread} />
           : row.kind === 'question' ? <QuestionCard question={row} />
-            : row.text ? <div className="rw-ch-bd"><MarkdownText>{row.text}</MarkdownText></div> : null}
+            // The session transcript's Markdown classes: @gian/chat-ui styles the body (t076-md).
+            : row.text ? <div className="rw-ch-bd msg-text md"><MarkdownText>{row.text}</MarkdownText></div> : null}
         {rootId && 'reply_count' in row && <ThreadLink rootId={rootId} summary={row} />}
       </div>
     </div>

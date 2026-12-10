@@ -7,6 +7,28 @@ not listed.
 Releases through 0.5.5 were unsigned macOS Apple Silicon beta builds. Version
 0.6.0 establishes the Developer ID signed and Apple-notarized stable channel.
 
+## [0.7.6] - 2026-12-10
+
+### Changed
+
+- **Threads back in the right sidebar.** Opening a thread from a bot DM or conversation now opens it in the right sidebar next to its parent conversation, replacing the 0.7.5 dedicated thread tabs while preserving scrollable replies, the sticky reply box, and safe loading of persisted 0.7.5 thread-tab state.
+- **Inset right sidebar frame.** The right sidebar uses an inset rounded panel frame without a hard vertical divider.
+- **Unified composer width and auto-grow height.** Bot DM, channel, thread, and session composers now share one max-width token matching the message column, and the IM composer grows cleanly with multi-line input up to its height cap before scrolling instead of clipping at two lines.
+- **Emoji reactions in bot DMs and threads.** Bot DMs and their threads now display reaction chips with toggle support and a fixed reaction picker. Owner reactions on bot messages and job-rooted thread replies wake the bot with scoped context.
+
+### Fixed
+
+- **Notification routing and on-screen suppression.** Clicking a bot reply notification opens the exact DM message or thread in the right sidebar (even when another tab was active); approval and question notifications land on their waiting decision card or Worker approval session; notification suppression now checks what is actually visible on screen rather than a stale background session.
+- **Legacy bot view redirects to DM.** Every remaining entry path into the old 0.7.3 bot session view now redirects to the bot's DM conversation.
+- **Conversation Markdown typography.** Bot DM, channel, and thread messages in both Desktop Web and paired Remote Web now use the same Markdown typography styling as session transcripts.
+
+### Known issues
+
+- Restarting the Host while an active Worker is waiting for a native provider approval loses that pending approval (pre-existing since 0.7.3). Stale answers are rejected; inspect the Worker and request a fresh approval.
+- After a Host restart, clicking a DM `turn_complete` notification that has no `inbox_ref` opens nothing.
+- On a cold start, the old 0.7.3 bot view may flash briefly before redirecting to the bot's DM.
+- Thumbs-down (👎) is not offered as a reaction in the reaction picker.
+
 ## [0.7.5] - 2026-12-09
 
 ### Fixed

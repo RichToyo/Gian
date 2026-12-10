@@ -36,13 +36,15 @@ export interface FollowControl {
   toggle(): void;
 }
 
-export function ConversationThreadPane({ thread, kind, bots, onClose, onSend, mode = 'side', focusEntryId, onEarlier, follow = null, upload = null }: {
+export function ConversationThreadPane({ thread, kind, bots, onClose, onSend, mode = 'side', focusEntryId, onEarlier, follow = null, upload = null, parent = null }: {
   thread: ConversationThread;
   kind: ConversationKind;
   bots: ReadonlyMap<string, BotLook>;
   onClose: () => void;
   onSend: (input: ThreadSend) => Promise<unknown>;
-  mode?: 'side' | 'float' | 'tab';
+  mode?: 'side' | 'float';
+  /** The parent conversation, named in the header (`#release`, `Inbox`). */
+  parent?: string | null;
   /** The reply to show and focus. */
   focusEntryId?: string;
   /** Loads earlier replies (shown while the thread has an older page). */
@@ -92,7 +94,10 @@ export function ConversationThreadPane({ thread, kind, bots, onClose, onSend, mo
     <aside className="cv-pane" data-mode={mode} aria-label={`${t('channel.thread.title')}: ${title}`} data-testid="thread-pane">
       <header className="cv-pane-hd">
         <b>{t('channel.thread.title')}</b>
-        <span className="cv-pane-sub">{title}</span>
+        {/* The thread sits beside its parent conversation: name it (R-UI1). */}
+        <span className="cv-pane-sub" title={title} data-testid="thread-parent">
+          {parent ? t('conversations.thread.in').replace('{parent}', parent) : title}
+        </span>
         {follow && (
           <button type="button" className="cv-follow" data-testid="thread-follow" aria-pressed={follow.following}
                   data-state={follow.failed ? 'failed' : follow.pending ? 'pending' : undefined}
@@ -122,7 +127,7 @@ export function ConversationThreadPane({ thread, kind, bots, onClose, onSend, mo
         <Slot component={slots.exchangePause} channelId={thread.channelId} rootId={thread.root.id} />
         <div className="cv-thread-dock" data-testid="thread-dock">
       <ImComposer composer={composer} upload={upload} placeholder={t('channel.thread.placeholder')} testId="thread-composer" retryTestId="thread-retry"
-                  inputRef={inputRef} rows={2} onSent={() => inputRef.current?.focus()}
+                  inputRef={inputRef} onSent={() => inputRef.current?.focus()}
                   failedLabel={t('channel.failed')} sendLabel={t('channel.thread.send')} retryLabel={t('conversations.composer.retry')}
                   extra={<>
                     <label className="cv-also">

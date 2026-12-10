@@ -8,8 +8,11 @@ import {
   nativeNotificationPreferencesForMigration,
   requestDesktopNotificationPermission,
   saveDeviceNotificationPrefs,
-  visibleSessionForNativeNotification,
+  surfaceShowsAttention,
+  visibleNotificationSurfaces,
+  visibleSessionOf,
 } from '../src/notifications.js';
+import { tabKey, type TabRef } from '../src/workbench/model.js';
 
 class FakeNotification {
   static permission: NotificationPermission = 'granted';
@@ -155,7 +158,7 @@ describe('maybeNotifyForAttention', () => {
       body: 'Answer needed',
     });
     const sent = maybeNotifyForAttention(message, {
-      visibleSessionId: null,
+      visible: [],
       localizeEvent: event => (event === 'answer_needed' ? 'Answer needed' : event),
       untitledLabel: 'Untitled',
     });
@@ -173,7 +176,7 @@ describe('maybeNotifyForAttention', () => {
       body: 'Turn complete',
     });
     maybeNotifyForAttention(message, {
-      visibleSessionId: null,
+      visible: [],
       localizeEvent: () => 'Turn complete',
       untitledLabel: 'Untitled conversation',
     });
@@ -196,7 +199,7 @@ describe('maybeNotifyForAttention', () => {
       inbox_ref: { id: 'inbox-1', generation: 1 },
     };
     const sent = maybeNotifyForAttention(message, {
-      visibleSessionId: null,
+      visible: [],
       localizeEvent: event => (event === 'approval_needed' ? 'Approval needed' : event),
       untitledLabel: 'Untitled',
     });
@@ -207,7 +210,7 @@ describe('maybeNotifyForAttention', () => {
 
   it('delivers the Host text verbatim with the attention id as the tag', () => {
     const message = attention();
-    const sent = maybeNotifyForAttention(message, { visibleSessionId: null });
+    const sent = maybeNotifyForAttention(message, { visible: [] });
 
     expect(sent).toBe(true);
     expect(FakeNotification.instances).toHaveLength(1);
@@ -219,29 +222,29 @@ describe('maybeNotifyForAttention', () => {
 
   it('honors the device sound preference', () => {
     saveDeviceNotificationPrefs({ desktop: true, sound: true });
-    maybeNotifyForAttention(attention(), { visibleSessionId: null });
+    maybeNotifyForAttention(attention(), { visible: [] });
     expect(FakeNotification.instances[0]!.options?.silent).toBe(false);
   });
 
   it('does not notify when device consent is off', () => {
     saveDeviceNotificationPrefs({ desktop: false, sound: false });
 
-    expect(maybeNotifyForAttention(attention(), { visibleSessionId: null })).toBe(false);
+    expect(maybeNotifyForAttention(attention(), { visible: [] })).toBe(false);
     expect(FakeNotification.instances).toHaveLength(0);
   });
 
   it('does not notify when browser permission has not been granted', () => {
     installNotification('default');
 
-    expect(maybeNotifyForAttention(attention(), { visibleSessionId: null })).toBe(false);
+    expect(maybeNotifyForAttention(attention(), { visible: [] })).toBe(false);
     expect(FakeNotification.instances).toHaveLength(0);
   });
 
   it('suppresses the session already visible in a focused window only', () => {
     focusWindow(true);
 
-    expect(maybeNotifyForAttention(attention(), { visibleSessionId: 'sess-1' })).toBe(false);
-    expect(maybeNotifyForAttention(attention({ id: 'other' }), { visibleSessionId: 'sess-2' }))
+    expect(maybeNotifyForAttention(attention(), { visible: [{ kind: 'session', sessionId: 'sess-1' }] })).toBe(false);
+    expect(maybeNotifyForAttention(attention({ id: 'other' }), { visible: [{ kind: 'session', sessionId: 'sess-2' }] }))
       .toBe(true);
     expect(FakeNotification.instances).toHaveLength(1);
   });
@@ -249,7 +252,16 @@ describe('maybeNotifyForAttention', () => {
   it('notifies a visible session while the window is unfocused', () => {
     focusWindow(false);
 
-    expect(maybeNotifyForAttention(attention(), { visibleSessionId: 'sess-1' })).toBe(true);
+    expect(maybeNotifyForAttention(attention(), { visible: [{ kind: 'session', sessionId: 'sess-1' }] })).toBe(true);
+  });
+
+  it('the renderer fallback stays quiet for a visible thread, and notifies for a hidden one', () => {
+    focusWindow(true);
+    const thread = (rootId: string) => ({ ...attention({ id: `entry-${rootId}` }),
+      target: { type: 'channel_entry' as const, channel_id: 'build', epoch: 'epoch-1', root_id: rootId, entry_id: 'reply-2' } });
+    const visible = [{ kind: 'conversation' as const, channelId: 'build', threadRootId: 'question' }];
+    expect(maybeNotifyForAttention(thread('question'), { visible })).toBe(false);
+    expect(maybeNotifyForAttention(thread('other'), { visible })).toBe(true);
   });
 
   it('leaves signed desktop delivery to Electron main to avoid duplicates', () => {
@@ -259,7 +271,7 @@ describe('maybeNotifyForAttention', () => {
       } as NonNullable<typeof window.gianDesktop>['notifications'],
     };
 
-    expect(maybeNotifyForAttention(attention(), { visibleSessionId: null })).toBe(false);
+    expect(maybeNotifyForAttention(attention(), { visible: [] })).toBe(false);
     expect(FakeNotification.instances).toHaveLength(0);
   });
 
@@ -267,13 +279,13 @@ describe('maybeNotifyForAttention', () => {
     Reflect.deleteProperty(globalThis, 'Notification');
 
     expect(browserNotificationPermission()).toBe('unsupported');
-    expect(maybeNotifyForAttention(attention(), { visibleSessionId: null })).toBe(false);
+    expect(maybeNotifyForAttention(attention(), { visible: [] })).toBe(false);
   });
 
   it('clicking focuses the window, navigates, and closes the notification', () => {
     const onClick = vi.fn();
     const focus = vi.spyOn(window, 'focus').mockImplementation(() => undefined);
-    maybeNotifyForAttention(attention(), { visibleSessionId: null, onClick });
+    maybeNotifyForAttention(attention(), { visible: [], onClick });
 
     FakeNotification.instances[0]!.onclick?.call(
       FakeNotification.instances[0]! as unknown as Notification,
@@ -285,35 +297,48 @@ describe('maybeNotifyForAttention', () => {
   });
 });
 
-describe('native notification visibility context', () => {
-  it('reports a Session only while its conversation surface is actually visible', () => {
-    expect(visibleSessionForNativeNotification({
-      mode: 'sessions',
-      viewState: 'main',
-      activeSessionId: 'sess-1',
-    })).toBe('sess-1');
-    expect(visibleSessionForNativeNotification({
-      mode: 'sessions',
-      viewState: 'both',
-      activeSessionId: 'sess-1',
-    })).toBe('sess-1');
-    expect(visibleSessionForNativeNotification({
-      mode: 'sessions',
-      viewState: 'workbench',
-      activeSessionId: 'sess-1',
-    })).toBeNull();
+describe('what is on screen, for suppression (R-UI4)', () => {
+  const tab = (ref: TabRef) => ({ id: tabKey(ref), ref, preview: false });
+  const pane = (id: string, refs: TabRef[], active: TabRef | null) => ({ id, tabs: refs.map(tab), activeTabId: active ? tabKey(active) : null, recent: [] });
+  const chat1: TabRef = { kind: 'chat', sessionId: 'sess-1' };
+  const build: TabRef = { kind: 'conversation', channelId: 'build' };
+  const settings: TabRef = { kind: 'settings' };
+  const threads = (open: Record<string, string>) => (channelId: string) => open[channelId] ?? null;
+
+  it('is each pane’s front tab: a chat’s session, a conversation and its open sidebar thread', () => {
+    expect(visibleNotificationSurfaces({ panes: [pane('p1', [chat1, build], chat1)], focusedPaneId: 'p1' }, threads({})))
+      .toEqual([{ kind: 'session', sessionId: 'sess-1' }]);
+    expect(visibleNotificationSurfaces({ panes: [pane('p1', [chat1, build], build)], focusedPaneId: 'p1' }, threads({ build: 'question' })))
+      .toEqual([{ kind: 'conversation', channelId: 'build', threadRootId: 'question' }]);
+    expect(visibleNotificationSurfaces({ panes: [pane('p1', [build], build)], focusedPaneId: 'p1' }, threads({})))
+      .toEqual([{ kind: 'conversation', channelId: 'build', threadRootId: null }]);
   });
 
-  it('reports the open chat in Messages only, never Spaces', () => {
-    expect(visibleSessionForNativeNotification({
-      mode: 'spaces',
-      viewState: 'main',
-      activeSessionId: 'sess-1',
-    })).toBeNull();
-    expect(visibleSessionForNativeNotification({
-      mode: 'timer',
-      viewState: 'main',
-      activeSessionId: 'sess-1',
-    })).toBeNull();
+  it('never the last-selected session behind another tab (a conversation, Settings)', () => {
+    const surfaces = visibleNotificationSurfaces({ panes: [pane('p1', [chat1, build], build)], focusedPaneId: 'p1' }, threads({}));
+    expect(visibleSessionOf(surfaces)).toBeNull();
+    expect(surfaceShowsAttention(surfaces, { session_id: 'sess-1' })).toBe(false);
+    expect(visibleNotificationSurfaces({ panes: [pane('p1', [chat1, settings], settings)], focusedPaneId: 'p1' }, threads({}))).toEqual([]);
+    expect(visibleNotificationSurfaces({ panes: [pane('p1', [], null)], focusedPaneId: 'p1' }, threads({}))).toEqual([]);
+  });
+
+  it('both panes of a split, the focused one first', () => {
+    const surfaces = visibleNotificationSurfaces({ panes: [pane('p1', [chat1], chat1), pane('p2', [build], build)], focusedPaneId: 'p2' }, threads({}));
+    expect(surfaces).toEqual([{ kind: 'conversation', channelId: 'build', threadRootId: null }, { kind: 'session', sessionId: 'sess-1' }]);
+    expect(visibleSessionOf(surfaces)).toBe('sess-1');
+  });
+
+  it('a channel_entry: a post while its conversation shows; a thread reply only while that thread is open', () => {
+    const entry = (rootId: string | null) => ({ session_id: 'bot-session',
+      target: { type: 'channel_entry' as const, channel_id: 'build', epoch: 'epoch-1', root_id: rootId, entry_id: 'reply-2' } });
+    const conversation = (threadRootId: string | null) => [{ kind: 'conversation' as const, channelId: 'build', threadRootId }];
+    expect(surfaceShowsAttention(conversation(null), entry(null))).toBe(true);
+    expect(surfaceShowsAttention(conversation('question'), entry(null))).toBe(true);
+    expect(surfaceShowsAttention(conversation('question'), entry('question'))).toBe(true);
+    expect(surfaceShowsAttention(conversation(null), entry('question'))).toBe(false);
+    expect(surfaceShowsAttention(conversation('other'), entry('question'))).toBe(false);
+    expect(surfaceShowsAttention([{ kind: 'conversation', channelId: 'ops', threadRootId: null }], entry(null))).toBe(false);
+    // The bot's own session on screen does not hide a conversation entry.
+    expect(surfaceShowsAttention([{ kind: 'session', sessionId: 'bot-session' }], entry(null))).toBe(false);
   });
 });
