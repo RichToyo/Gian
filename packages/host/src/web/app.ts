@@ -87,6 +87,7 @@ import { registerScheduleRoutes } from './routes/schedules.js';
 import { PaStore } from '../pa/store.js';
 import { PaEngine } from '../pa/engine.js';
 import { PaRouter } from '../pa/routing.js';
+import { ImHub, LocalBotMemberAdapter } from '../im/index.js';
 import { registerPaRoutes } from './routes/pa.js';
 import { fullAccessConfig } from '../pa/full-access.js';
 import { ConnectorFiles } from '../pa/connector-files.js';
@@ -158,10 +159,25 @@ export interface AppHandle {
   toolService: GianToolService;
   toolCredentials: GianToolCredentialManager;
   remote: RemoteRuntime;
+  /** @internal Test-facing handle for isolated multi-Host integration tests. */
+  remoteController: RemoteControllerHub;
+  /** @internal Test-facing handle for deterministic channel turn runners in integration tests. */
+  pa: PaEngine;
   scheduleService: ScheduleService;
   scheduleOrchestrator: ScheduleOrchestrator;
   inbox: InboxService;
   search: SearchModule;
+  imHub: ImHub;
+  registerMemberAdapter: (
+    adapter: import('@gian/shared').ChannelMemberAdapter,
+    source?: import('../im/index.js').MemberDirectorySource,
+  ) => () => void;
+  registerChannelOutputSink: (
+    key: string,
+    sink: import('@gian/shared').ChannelOutputSink,
+  ) => () => void;
+  imIngress: import('@gian/shared').ImIngress;
+  memberDirectory: import('@gian/shared').ChannelMemberDirectory;
 }
 
 export function createApp(ctx: AppContext): AppHandle {
@@ -647,13 +663,72 @@ export function createApp(ctx: AppContext): AppHandle {
   // Paired Remote devices list and talk to bots (wire.bots_v1).
   const channel = new ChannelService(ctx.db, paStore, pa, channelEnabled,
     botId => broadcaster.broadcast({type:'pa:changed',bot_id:botId}),
-    (id,unread) => broadcaster.broadcast({type:'session:updated',session:{id,unread}}));
+    (id,unread) => broadcaster.broadcast({type:'session:updated',session:{id,unread}}),
+    ctx.dataDir);
   pa.attachChannel(channel);
+  const groupsEnabled = () => channelEnabled() && process.env.GIAN_GROUPS_ENABLED !== '0';
+  let imHub!: ImHub;
+  imHub = new ImHub({
+    db: ctx.db,
+    enabled: groupsEnabled,
+    isHistoryTruncated: (scope) =>
+      remoteController.remoteBots.store.hasHistoryTruncation(
+        imHub.groups.rooms.members(scope).map((member) => member.id),
+      ),
+    onChannelChange: (_pos, reason) => {
+      if (reason === 'messages' || reason === 'attention' || reason === 'membership' || reason === 'revoked') {
+        unreadBadge?.refresh();
+      }
+      if (reason === 'messages' && channelEnabled()) {
+        attention.publishConversationMessages(ctx.db);
+      }
+    },
+  });
+  const localBotDirectorySource = {
+    kind: 'local_bot' as const,
+    exists: (id: string) => Boolean(paStore.getBot(id)),
+    resolve: (ids: readonly string[]) =>
+      ids.flatMap((id) => {
+        const b = paStore.getBot(id);
+        if (!b) return [];
+        const act = pa.activity(b.id);
+        return [{
+          id: b.id,
+          kind: 'local_bot' as const,
+          displayName: b.name,
+          ...(b.icon ? { icon: b.icon } : {}),
+          ...(b.color ? { color: b.color } : {}),
+          status: act === 'paused' ? ('paused' as const) : act === 'working' ? ('working' as const) : ('idle' as const),
+        }];
+      }),
+    listAssignableBots: () =>
+      paStore.listBots().map((b) => {
+        const act = pa.activity(b.id);
+        return {
+          id: b.id,
+          kind: 'local_bot' as const,
+          displayName: b.name,
+          ...(b.icon ? { icon: b.icon } : {}),
+          ...(b.color ? { color: b.color } : {}),
+          status: act === 'paused' ? ('paused' as const) : act === 'working' ? ('working' as const) : ('idle' as const),
+        };
+      }),
+  };
+  imHub.registerMemberAdapter(new LocalBotMemberAdapter(pa, imHub.ingress), localBotDirectorySource);
+  remoteController.attachImIngress(imHub.ingress);
+  imHub.registerMemberAdapter(remoteController.remoteBots, remoteController.remoteBots);
+  channel.attachIm(imHub, ctx.dataDir);
   // Same reading as the Web Messages badge (see hostBadgeReader).
   unreadBadge = new UnreadBadge({
     onBroadcast: listener => broadcaster.onBroadcast(listener),
     broadcast: message => broadcaster.broadcast(message),
-    read: hostBadgeReader({ sessions, store: paStore, botsOn: assistantsEnabled,conversationCounts:()=>channelEnabled()?channel.badgeCounts():new Map() }),
+    read: hostBadgeReader({
+      sessions,
+      store: paStore,
+      botsOn: assistantsEnabled,
+      conversationCounts: () => channelEnabled() ? channel.badgeCounts() : new Map(),
+      groupUnreadCount: () => groupsEnabled() ? channel.unreadGroupCount() : 0,
+    }),
   });
   remote.attachBots({
     channel,
@@ -744,7 +819,7 @@ export function createApp(ctx: AppContext): AppHandle {
   registerSessionRoutes(app, ctx.db, sessions);
   registerScheduleRoutes(app, { service: scheduleService, ledger: scheduleLedger });
   registerInboxRoutes(app, inbox);
-  registerPaRoutes(app, { groupOperations:ctx.groupOperations, channel, store: paStore, engine: pa, sessions, broadcaster, connectors: paConnectors,
+  registerPaRoutes(app, { groupOperations: ctx.groupOperations ?? (groupsEnabled() ? imHub.groups.ownerOperations : undefined), channel, store: paStore, engine: pa, sessions, broadcaster, connectors: paConnectors,
     conversations: botConversations, memory: botMemory, enabled: assistantsEnabled,
     activity: paActivity,
     agentTools: botAgentTools,
@@ -888,10 +963,21 @@ export function createApp(ctx: AppContext): AppHandle {
     toolService,
     toolCredentials,
     remote,
+    remoteController,
+    pa,
     scheduleService,
     scheduleOrchestrator,
     inbox,
     search,
+    imHub,
+    registerMemberAdapter: (
+      adapter: import('@gian/shared').ChannelMemberAdapter,
+      source?: import('../im/index.js').MemberDirectorySource,
+    ) => channel.registerMemberAdapter(adapter, source),
+    registerChannelOutputSink: (key: string, sink: import('@gian/shared').ChannelOutputSink) =>
+      channel.registerChannelOutputSink(key, sink),
+    imIngress: imHub.ingress,
+    memberDirectory: imHub.registry.directory,
     startQuotaRefresh: () => officialQuota.start(),
     shutdown: async () => {
       unreadBadge?.stop();

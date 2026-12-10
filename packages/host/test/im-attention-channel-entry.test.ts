@@ -295,4 +295,59 @@ describe('R-UI4 channel_entry attention targets', () => {
       assert.equal(sent.length, 2);
     });
   });
+
+  it('emits channel_entry for channel top-level, owner-participated thread, and followed thread bot replies from pa_group_notifications', () => {
+    withTempDb(db => {
+      const now = Date.now();
+      db.prepare(`INSERT INTO pa_conversations(id, kind, creator_kind, creator_id, created_at) VALUES('grp-chan-1', 'group', 'owner', 'owner-local', ?)`).run(now);
+      db.prepare(`INSERT INTO pa_group_rooms(channel_id, epoch, title) VALUES('grp-chan-1', 'grp-ep-1', '#release')`).run();
+
+      // 1. Bot top-level post.
+      db.prepare(
+        `INSERT INTO pa_group_messages(id, channel_id, epoch, root_id, created_at, author_kind, author_id, author_name, text, mentioned, attachments, also_send)
+         VALUES('g-top', 'grp-chan-1', 'grp-ep-1', NULL, ?, 'bot', 'bot-1', 'Planner', 'Release ready', '[]', '[]', 0)`,
+      ).run(now);
+      db.prepare(`INSERT INTO pa_group_notifications(entry_id) VALUES('g-top')`).run();
+
+      // 2. Owner-started thread + bot reply.
+      db.prepare(
+        `INSERT INTO pa_group_messages(id, channel_id, epoch, root_id, created_at, author_kind, author_id, author_name, text, mentioned, attachments, also_send)
+         VALUES('g-owner-root', 'grp-chan-1', 'grp-ep-1', NULL, ?, 'owner', 'owner-local', 'Owner', 'Check CI', '[]', '[]', 0)`,
+      ).run(now + 10);
+      db.prepare(
+        `INSERT INTO pa_group_messages(id, channel_id, epoch, root_id, created_at, author_kind, author_id, author_name, text, mentioned, attachments, also_send)
+         VALUES('g-owner-reply', 'grp-chan-1', 'grp-ep-1', 'g-owner-root', ?, 'bot', 'bot-1', 'Planner', 'CI green', '[]', '[]', 0)`,
+      ).run(now + 20);
+      db.prepare(`INSERT INTO pa_group_notifications(entry_id) VALUES('g-owner-reply')`).run();
+
+      // 3. Bot-started thread explicitly followed by owner + bot reply.
+      db.prepare(
+        `INSERT INTO pa_group_messages(id, channel_id, epoch, root_id, created_at, author_kind, author_id, author_name, text, mentioned, attachments, also_send)
+         VALUES('g-bot-root', 'grp-chan-1', 'grp-ep-1', NULL, ?, 'bot', 'bot-1', 'Planner', 'Tracking deploy', '[]', '[]', 0)`,
+      ).run(now + 30);
+      db.prepare(
+        `INSERT INTO pa_group_follows(channel_id, epoch, root_id, following, reason, activity_at, has_unread, root_json)
+         VALUES('grp-chan-1', 'grp-ep-1', 'g-bot-root', 1, 'explicit', ?, 1, '{}')`,
+      ).run(now + 35);
+      db.prepare(
+        `INSERT INTO pa_group_messages(id, channel_id, epoch, root_id, created_at, author_kind, author_id, author_name, text, mentioned, attachments, also_send)
+         VALUES('g-followed-reply', 'grp-chan-1', 'grp-ep-1', 'g-bot-root', ?, 'bot', 'bot-1', 'Planner', 'Deploy finished', '[]', '[]', 0)`,
+      ).run(now + 40);
+      db.prepare(`INSERT INTO pa_group_notifications(entry_id) VALUES('g-followed-reply')`).run();
+
+      const { broadcaster, sent } = makeBroadcaster();
+      const dispatcher = new AttentionDispatcher(broadcaster);
+      dispatcher.publishConversationMessages(db);
+
+      assert.equal(sent.length, 3);
+      for (const frame of sent) {
+        assert.equal(isAttentionMessage(frame), true);
+      }
+      assert.deepEqual(sent.map(m => m.target), [
+        { type: 'channel_entry', channel_id: 'grp-chan-1', epoch: 'grp-ep-1', root_id: null, entry_id: 'g-top' },
+        { type: 'channel_entry', channel_id: 'grp-chan-1', epoch: 'grp-ep-1', root_id: 'g-owner-root', entry_id: 'g-owner-reply' },
+        { type: 'channel_entry', channel_id: 'grp-chan-1', epoch: 'grp-ep-1', root_id: 'g-bot-root', entry_id: 'g-followed-reply' },
+      ]);
+    });
+  });
 });

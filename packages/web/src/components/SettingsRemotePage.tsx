@@ -31,6 +31,7 @@ import {
 } from '../controllers/use-remote-environments.js';
 import { useOperationDispatchOptional } from '../operations/use-operations.js';
 import { dispatchRemoteEnvironment } from '../operations/remote-environments.js';
+import { ChannelControllerToggle, OptedInBotsLine, useChannelControllers, useOptedInRemoteBots } from '../bots/groups/remote-channels.js';
 import type {
   RemoteDeviceInfo,
   RemoteEnrollmentInfo,
@@ -473,6 +474,8 @@ function DevicesBlock({
 }) {
   const t = useT();
   const pairedDevices = state.devices.filter(device => device.revokeStatus !== 'revoked');
+  // 0.7.7: which devices may run channel members of another Gian.
+  const channels = useChannelControllers(state.devices.map(device => `${device.id}:${device.revokeStatus}`).join(','));
   if (pairedDevices.length === 0) {
     return <p className="s2-help">{t('settings.remote.devices.empty')}</p>;
   }
@@ -483,6 +486,7 @@ function DevicesBlock({
           key={device.id}
           device={device}
           controller={controller}
+          channels={<ChannelControllerToggle device={channels.devices.get(device.id)} onChange={allow => channels.set(device.id, allow)} />}
         />
       ))}
     </div>
@@ -505,9 +509,12 @@ function remoteDeviceShortId(id: string): string {
 function DeviceRow({
   device,
   controller,
+  channels = null,
 }: {
   device: RemoteDeviceInfo;
   controller: RemoteSettingsController;
+  /** "Allow remote channels" (0.7.7). */
+  channels?: ReactNode;
 }) {
   const t = useT();
   const [editing, setEditing] = useState(false);
@@ -541,6 +548,7 @@ function DeviceRow({
             ? t('settings.remote.devices.connectedMeta').replace('{time}', relativeTime(device.lastSeenAt, t))
             : t(REVOKE_STATUS_KEY[device.revokeStatus])}
         </span>
+        {channels}
       </div>
       <div className="rs-device-actions">
         <button type="button" className="btn sm secondary" disabled={device.revokeStatus !== 'active'}
@@ -771,6 +779,8 @@ function EnvironmentsBlock({ state }: {
     ? state.enrollment.info.serverUrl
     : null;
   useEffect(() => { void refreshRemoteEnvironments(); }, []);
+  // 0.7.7: each connected Gian's bots that may join channels here.
+  const channelBots = useOptedInRemoteBots((environments ?? []).map(environment => `${environment.id}:${environment.status}`).join(','));
   const active = environments?.filter(environment => environment.status !== 'removed') ?? [];
   const removed = environments?.filter(environment => environment.status === 'removed') ?? [];
 
@@ -812,6 +822,7 @@ function EnvironmentsBlock({ state }: {
             {environmentStatusText(environment, t)}
           </span>
           {problem && <span className="rs-device-sub problem">{t(problem)}</span>}
+          {environment.status !== 'removed' && <OptedInBotsLine environmentId={environment.id} bots={channelBots.get(environment.id)} />}
         </div>
         {environment.status === 'removed'
           ? <button type="button" className="btn sm secondary" disabled={changing === environment.id}

@@ -1,4 +1,10 @@
 import { channelReadMethods, channelsChangedSchema, followedThreadsWireChangedSchema, CHANNELS_FEATURE, channelReadPrerequisites } from './channels.js';
+import {
+  REMOTE_CHANNEL_MEMBER_FEATURE,
+  botsChannelEventNoticeSchema,
+  remoteChannelMemberMethods,
+  remoteChannelMemberPrerequisites,
+} from './remote-channel-member.js';
 import { botChannelMethods } from './bot-channel.js';
 import { z } from 'zod';
 import { directoryChangedSchema, directoryListParamsSchema, directoryListResultSchema } from './directory.js';
@@ -621,6 +627,10 @@ export const REMOTE_METHOD_PARAMS = {
   'channels.thread': channelReadMethods['channels.thread'].params,
   ...botManagementParams,
   'bots.answer': botsAnswerParamsSchema,
+  'bots.channel.dispatch': remoteChannelMemberMethods['bots.channel.dispatch'].params,
+  'bots.channel.sync': remoteChannelMemberMethods['bots.channel.sync'].params,
+  'bots.channel.cancel': remoteChannelMemberMethods['bots.channel.cancel'].params,
+  'bots.channel.answer': remoteChannelMemberMethods['bots.channel.answer'].params,
 } as const;
 
 export const catalogReadResultSchema = z.strictObject({
@@ -1016,6 +1026,10 @@ export const REMOTE_METHOD_RESULTS = {
   'channels.thread': channelReadMethods['channels.thread'].result,
   ...botManagementResults,
   'bots.answer': botsAnswerResultSchema,
+  'bots.channel.dispatch': remoteChannelMemberMethods['bots.channel.dispatch'].result,
+  'bots.channel.sync': remoteChannelMemberMethods['bots.channel.sync'].result,
+  'bots.channel.cancel': remoteChannelMemberMethods['bots.channel.cancel'].result,
+  'bots.channel.answer': remoteChannelMemberMethods['bots.channel.answer'].result,
 } as const;
 
 export function parseRemoteMethodParams(method: RemoteMethod, params: unknown): unknown {
@@ -1274,6 +1288,7 @@ export const remoteControlMessageSchema = z.discriminatedUnion('type', [
   botsChangedSchema,
   channelsChangedSchema,
   followedThreadsWireChangedSchema,
+  botsChannelEventNoticeSchema,
   executionChangedSchema,
   helloSchema,
   helloOkSchema,
@@ -1337,6 +1352,7 @@ export const CONTROL_INNER_MESSAGE_TYPES = [
   'bots.changed',
   'channels.changed',
   'threads.followed.changed',
+  'bots.channel.event',
   'execution.changed',
   'hello',
   'hello.ok',
@@ -1420,10 +1436,14 @@ export function negotiateHello(input: HelloNegotiationInput): {
   if (overlapMin > overlapMax) {
     throw new RemoteProtocolError('PROTOCOL_VERSION_UNSUPPORTED', 'minor version ranges do not overlap.');
   }
-  const localCaps = new Set(input.local_capabilities ?? WIRE_FEATURES.filter(id => id !== 'wire.bot_channel_v1' && id !== CHANNELS_FEATURE));
+  const localCaps = new Set(input.local_capabilities ?? WIRE_FEATURES.filter(
+    id => id !== 'wire.bot_channel_v1' && id !== CHANNELS_FEATURE && id !== REMOTE_CHANNEL_MEMBER_FEATURE,
+  ));
   const negotiated = WIRE_FEATURES.filter((id) => (
     localCaps.has(id) && input.peer_capabilities.includes(id)
     && ((id !== 'wire.bot_channel_v1' && id !== CHANNELS_FEATURE) || channelReadPrerequisites
+      .every(required => localCaps.has(required) && input.peer_capabilities.includes(required)))
+    && (id !== REMOTE_CHANNEL_MEMBER_FEATURE || remoteChannelMemberPrerequisites
       .every(required => localCaps.has(required) && input.peer_capabilities.includes(required)))
   ));
   return {

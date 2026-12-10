@@ -219,14 +219,33 @@ describe('the channel composer', () => {
     expect(within(form).getByRole('button', { name: 'Send' })).toBeEnabled();
   });
 
-  it('says a picture not on the Host cannot go where there is nowhere to upload it (a group channel)', async () => {
-    await setup({ upload: null });
-    const form = screen.getByTestId('main-composer');
-    paste(within(form).getByRole('textbox'), { files: [png('x.png')] });
-    expect(within(form).getByRole('status')).toHaveTextContent('Images that aren’t on the Host can’t be sent here yet.');
-    // Pastes and paths need no upload.
-    paste(within(form).getByRole('textbox'), { text: '/Users/me/a.ts' });
-    expect(within(form).getByText('a.ts')).toBeInTheDocument();
+  it('a group channel (no bot session) stores a pasted picture in its own Host store and sends its path (0.7.7)', async () => {
+    const posted: Array<{ url: string; file: File }> = [];
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init: RequestInit) => {
+      const file = (init.body as FormData).get('file') as File;
+      posted.push({ url, file });
+      return new Response(JSON.stringify({ id: 'a1', ref: 'a1', path: '/store/channel/x.png', name: file.name, size: file.size, mime: file.type }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } });
+    }));
+    try {
+      const { adapter, user } = await setup({ upload: null });
+      const form = screen.getByTestId('main-composer');
+      paste(within(form).getByRole('textbox'), { files: [png('x.png')] });
+      await waitFor(() => expect(posted).toHaveLength(1));
+      expect(posted[0]!.url).toBe('/api/pa/channels/build/attachments');
+      // Paths need no upload: they go as they are, never copied.
+      paste(within(form).getByRole('textbox'), { text: '/Users/me/a.ts' });
+      expect(within(form).getByText('a.ts')).toBeInTheDocument();
+      await waitFor(() => expect(within(form).getByRole('button', { name: 'Send' })).toBeEnabled());
+      await user.click(within(form).getByRole('button', { name: 'Send' }));
+      await waitFor(() => expect(sends(adapter)).toHaveLength(1));
+      const sent = sends(adapter)[0]!;
+      expect(sent.items?.map(item => [item.type, 'path' in item ? item.path : null])).toEqual([['localImage', '/store/channel/x.png']]);
+      expect(sent.context_items?.map(item => [item.type, 'path' in item ? item.path : null])).toEqual([['file', '/Users/me/a.ts']]);
+      expect(posted).toHaveLength(1);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it('a retry after a failed send reuses the client key; a new chip is a new send', async () => {
@@ -464,12 +483,23 @@ describe('large pastes are text (never a file)', () => {
     expect(document.querySelector('[data-testid^="attachments-sent-"]')!.textContent).not.toMatch(/pasted-text-/);
   });
 
-  it('a group channel has nowhere to store a big paste: it says so', async () => {
-    await setup({ upload: null });
-    const form = screen.getByTestId('main-composer');
-    paste(within(form).getByRole('textbox'), { text: BIG });
-    expect(form.querySelector('.imc-notice')).toHaveTextContent('Pastes over 64 KB can’t be sent here yet');
-    expect(form.querySelector('.imc-paste')).toBeNull();
+  it('a group channel stores a big paste in its own Host store (0.7.7)', async () => {
+    const posted: string[] = [];
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init: RequestInit) => {
+      const file = (init.body as FormData).get('file') as File;
+      posted.push(url);
+      return new Response(JSON.stringify({ id: 'p1', ref: 'p1', path: `/store/channel/${file.name}`, name: file.name, size: file.size, mime: file.type }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } });
+    }));
+    try {
+      await setup({ upload: null });
+      const form = screen.getByTestId('main-composer');
+      paste(within(form).getByRole('textbox'), { text: BIG });
+      await waitFor(() => expect(posted).toEqual(['/api/pa/channels/build/attachments']));
+      expect(form.querySelector('.imc-notice')).toBeNull();
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it('stores a 200 KB paste in the thread composer too', async () => {

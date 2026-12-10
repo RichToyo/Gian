@@ -90,3 +90,21 @@ describe('conversation Markdown CSS guard', () => {
     expect(code.body).toMatch(/font-family:\s*var\(--font-mono\)/);
   });
 });
+
+// t077-md: the Chat font family setting reaches message text. App.tsx sets
+// --chat-font-family on body; .msg-text (session, DM, channel, thread) used
+// to force var(--font-sans) through its `font` shorthand.
+describe('message text follows the Chat font family setting', () => {
+  it('gian-v2.css .msg-text takes its family from --chat-font-family (sans fallback)', () => {
+    const msg = rules(read('src/styles/gian-v2.css')).find(rule => rule.selector === '.msg-text')!;
+    expect(msg.body).toMatch(/font:[^;]*var\(--chat-font-family,\s*var\(--font-sans\)\)/);
+    expect(msg.body).not.toMatch(/font:[^;]*\s(var\(--font-sans\)|var\(--font-mono\))\s*;/);
+  });
+
+  it('code stays monospace: chat-ui gives inline code and fenced blocks --font-mono', () => {
+    const chat = rules(read('../chat-ui/styles/chat-ui.css'));
+    const body = (selector: string) => chat.find(rule => rule.selector.split(',').map(part => part.trim()).includes(selector))!.body;
+    expect(body('.msg-text code')).toMatch(/font-family:\s*var\(--font-mono\)/);
+    expect(body('.msg-text.md pre')).toMatch(/font-family:\s*var\(--font-mono\)/);
+  });
+});

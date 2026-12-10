@@ -164,6 +164,7 @@ export class RemoteConnector {
       hostVersion?: string;
       botChannelV1?: () => boolean;
       channelsV1?: () => boolean;
+      remoteChannelMemberV1?: () => boolean;
       attachments?: RemoteAttachmentService;
       fileRefs?: RemoteFileRefService;
       transcriptPage?: (sessionId: string, deviceId: string, options?: { wireFeatures?: readonly string[] }) => {
@@ -335,6 +336,7 @@ export class RemoteConnector {
           const reply = acceptRemoteHello(message, {
             botChannelV1: this.services?.botChannelV1?.(),
             channelsV1: this.services?.channelsV1?.(),
+            remoteChannelMemberV1: this.services?.remoteChannelMemberV1?.(),
             deviceId: this.device.id, connectionId: this.crypto.connectionId,
             hostGeneration: this.crypto.hostGeneration, hostVersion: this.services?.hostVersion ?? 'unknown',
           });
@@ -730,6 +732,7 @@ const BACKGROUND_READ_METHODS: ReadonlySet<RemoteMethod> = new Set<RemoteMethod>
   'execution.list', 'catalog.read', 'catalog.agent', 'state.refresh', 'directory.list', 'session.page',
   'translation.state', 'translation.result_text', 'file.preview', 'file.resolve', 'file.tree', 'file.list',
   'git.read', 'proxy.logo', 'bots.list', 'bots.read', 'bots.channel', 'bots.thread',
+  'channels.list', 'channels.history', 'channels.thread', 'bots.channel.sync',
   'bots.work', 'bots.settings', 'bots.memory.list', 'bots.memory.read', 'bots.connectors.list',
 ]);
 

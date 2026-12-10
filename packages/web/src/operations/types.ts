@@ -93,6 +93,20 @@ export type OperationName =
   | 'conversation.read'
   | 'conversation.follow'
   | 'conversation.answer'
+  // 0.7.7 channels (@gian/shared groupRoutes) and channel uploads
+  | 'conversation.upload'
+  | 'group.create'
+  | 'group.membership'
+  | 'group.visibility'
+  | 'group.selectHint'
+  | 'group.dismissHint'
+  | 'group.updateSettings'
+  | 'group.resolveTask'
+  | 'group.retryDispatch'
+  | 'group.linkRemoteBot'
+  | 'remote.channelController'
+  | 'group.botExternalChannels'
+  | 'group.react'
   // Task (the Tasks view is gone; see operations/task.ts)
   | 'task.reopenSubtask'
   // Workspace
@@ -230,6 +244,19 @@ export const OPERATION_POLICIES = {
   'conversation.read': 'pending',
   'conversation.follow': 'pending',
   'conversation.answer': 'pending',
+  'conversation.upload': 'pending',
+  'group.create': 'pending',
+  'group.membership': 'pending',
+  'group.visibility': 'pending',
+  'group.selectHint': 'pending',
+  'group.dismissHint': 'pending',
+  'group.updateSettings': 'pending',
+  'group.resolveTask': 'pending',
+  'group.retryDispatch': 'pending',
+  'group.linkRemoteBot': 'pending',
+  'remote.channelController': 'pending',
+  'group.botExternalChannels': 'pending',
+  'group.react': 'pending',
   'bot.createConnector': 'pending',
   'bot.rotateConnector': 'pending',
   'bot.revokeConnector': 'pending',

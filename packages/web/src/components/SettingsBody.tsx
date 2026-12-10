@@ -1,4 +1,5 @@
 import { Fragment, useEffect, useRef, useState } from 'react';
+import { BotExchangeCapSetting } from '../bots/groups/GroupSettings.js';
 import { ExternalLink, X } from 'lucide-react';
 import { ICON_SIZE_SMALL } from '@gian/chat-ui';
 import type {
@@ -564,6 +565,8 @@ function SettingsBodyInner({
                   <span>{t('settings.chat.bots.hint')}</span>
                 </label>
               </dd>
+              {/* 0.7.7 channels: only while the Host serves them. */}
+              {config.assistants_enabled !== false && <BotExchangeCapSetting />}
             </dl>
           </div>
         </section>

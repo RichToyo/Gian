@@ -1,20 +1,48 @@
 import { ownerDmRows } from './dm-reader.js';
 import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
-import { followedThreadsPageSchema, type FollowedThread } from '@gian/shared';
+import { compareFollowedThreads, followedThreadsPageSchema, type FollowedThread } from '@gian/shared';
 import type { Db } from '../storage/db.js';
 import { ChannelError } from './channel-reader.js';
+import type { GroupFollowedThreads } from './groups/followed.js';
 
 interface FollowScope { channelId:string; botId:string; epoch:string; title:string; revision:number }
 interface Position { at:number; channel:string; root:string }
 
 export class FollowedThreads {
+  private groupFollowed?: GroupFollowedThreads;
+  private groupsEnabled: () => boolean = () => false;
+
   constructor(private readonly db:Db, private readonly secret:Buffer) {}
+
+  attachGroups(groups: GroupFollowedThreads, enabled: () => boolean): void {
+    this.groupFollowed = groups;
+    this.groupsEnabled = enabled;
+  }
+
+  private groupFingerprint(viewer: string): unknown[] {
+    if (!this.groupFollowed || !this.groupsEnabled() || viewer !== 'owner') return [];
+    try {
+      const hasTable = Boolean(
+        this.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='pa_group_follows'").get(),
+      );
+      if (!hasTable) return [];
+      return this.db
+        .prepare(
+          `SELECT channel_id, epoch, root_id, following, activity_at, has_unread
+           FROM pa_group_follows ORDER BY channel_id, root_id`,
+        )
+        .all();
+    } catch {
+      return [];
+    }
+  }
 
   private snapshot(viewer:string, allowed?:ReadonlySet<string>) {
     const scopes = this.db.prepare<unknown[],FollowScope>(`${ownerDmRows}
       ${allowed ? 'AND b.id IN (SELECT value FROM json_each(?))' : ''} ORDER BY d.channel_id`)
       .all(...(allowed ? [JSON.stringify([...allowed])] : []));
-    const fingerprint = createHash('sha256').update(JSON.stringify(scopes)).digest('hex');
+    const groupState = allowed === undefined ? this.groupFingerprint(viewer) : [];
+    const fingerprint = createHash('sha256').update(JSON.stringify([scopes, groupState])).digest('hex');
     const revision = this.db.prepare<[string,string],number>(`INSERT INTO pa_follow_revisions VALUES(?,?,1)
       ON CONFLICT(viewer) DO UPDATE SET revision=revision+(fingerprint IS NOT excluded.fingerprint),fingerprint=excluded.fingerprint
       RETURNING revision`).pluck().get(viewer,fingerprint)!;
@@ -56,28 +84,49 @@ export class FollowedThreads {
           USING(bot_id,session_id) WHERE p.epoch=r.epoch) channel ${base})
         ${seek ? 'WHERE last<? OR (last=? AND (channel,id)>(?,?))' : ''} ORDER BY last DESC,channel,id LIMIT ?`)
         .all(context,...(seek ? [seek.at,seek.at,seek.channel,seek.root] : []),limit+1);
-      const items = rows.slice(0,limit).map(row => {
+      const dmItems: FollowedThread[] = rows.slice(0, limit + 1).map(row => {
         const scope = visible.get(row.epoch)!;
-        const author = (kind:string) => kind==='owner' ? {kind:'owner',id:'owner-local',name:'You'} : {kind:'bot',id:scope.botId,name:scope.title};
+        const author = (kind:string) => kind==='owner' ? {kind:'owner' as const,id:'owner-local',name:'You'} : {kind:'bot' as const,id:scope.botId,name:scope.title};
         const body = JSON.parse(row.body);
         const latest = this.db.prepare<[string],{id:string;at:number;body:string}>(`SELECT id,created_at at,body FROM pa_dm_messages
           WHERE root_id=? ORDER BY created_at DESC,seq DESC LIMIT 1`).get(row.id);
         const replyCount = this.db.prepare<[string],number>('SELECT count(*) FROM pa_dm_messages WHERE root_id=?').pluck().get(row.id)!;
         const unreadReplyCount = this.db.prepare<[string],number>('SELECT count(*) FROM pa_dm_unread WHERE root_id=?').pluck().get(row.id)!;
         const last = latest && JSON.parse(latest.body);
-        return {channelId:scope.channelId,epoch:scope.epoch,channelKind:'dm',channelTitle:scope.title,lastActivityAt:row.last,followedReason:row.reason,
-          root:{id:row.id,seq:row.seq,kind:'post',createdAt:row.at,author:author(body.author),text:body.text.slice(0,512),
+        return {channelId:scope.channelId,epoch:scope.epoch,channelKind:'dm' as const,channelTitle:scope.title,lastActivityAt:row.last,followedReason:row.reason,
+          root:{id:row.id,seq:row.seq,kind:'post' as const,createdAt:row.at,author:author(body.author),text:body.text.slice(0,512),
             summary:{replyCount,unreadReplyCount,hasUnreadReplies:unreadReplyCount>0,
               latestReply:latest ? {id:latest.id,at:latest.at,author:author(last.author),excerpt:last.text.slice(0,512)} : null}}};
       });
+      let mergedItems: FollowedThread[] = dmItems;
+      let totalUnread = unreadThreadCount;
+      if (this.groupFollowed && this.groupsEnabled() && viewer === 'owner' && allowed === undefined) {
+        const groupAfter = seek ? { lastActivityAt: seek.at, channelId: seek.channel, rootId: seek.root } : null;
+        const groupSlice = this.groupFollowed.slice({ kind: 'owner' }, groupAfter, limit + 1);
+        totalUnread += groupSlice.unreadThreadCount;
+        mergedItems = [...dmItems, ...groupSlice.items].sort(compareFollowedThreads);
+      }
+      const items = mergedItems.slice(0, limit);
       const last = items.at(-1);
-      const data = last && rows.length>limit ? Buffer.from(JSON.stringify([viewer,revision,
+      const data = last && mergedItems.length > limit ? Buffer.from(JSON.stringify([viewer,revision,
         {at:last.lastActivityAt,channel:last.channelId,root:last.root.id}])).toString('base64url') : null;
-      return followedThreadsPageSchema.parse({revision,unreadThreadCount,items,nextCursor:data && data+'.'+this.mac(data)});
+      return followedThreadsPageSchema.parse({revision,unreadThreadCount:totalUnread,items,nextCursor:data && data+'.'+this.mac(data)});
     }).immediate();
   }
 
   set(key:string,p:{channelId:string;epoch:string;rootId:string;following:boolean}) {
+    if (this.groupFollowed && this.groupsEnabled()) {
+      const isGroup = Boolean(
+        this.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='pa_group_rooms'").get()
+        && this.db.prepare('SELECT 1 FROM pa_group_rooms WHERE channel_id=?').get(p.channelId),
+      );
+      if (isGroup) {
+        return this.groupFollowed.setFollowing(
+          { kind: 'owner', id: 'owner-local' },
+          { idempotency_key: key, params: p },
+        );
+      }
+    }
     return this.db.transaction(() => {
       const scope = this.snapshot('owner').scopes.find(s=>s.channelId===p.channelId && s.epoch===p.epoch);
       if (!scope || !this.db.prepare('SELECT 1 FROM pa_dm_messages WHERE epoch=? AND id=? AND root_id IS NULL').get(p.epoch,p.rootId))

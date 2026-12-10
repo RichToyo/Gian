@@ -1,5 +1,11 @@
 # Remote Protocol package
 
+## [1.10.0]
+
+- Add the opt-in negotiated `wire.remote_channel_member_v1` capability (for Gian Desktop Host controllers, requiring `wire.session_directory_v1` and `wire.bots_v1`): `bots.channel.dispatch`, `bots.channel.sync`, `bots.channel.cancel`, `bots.channel.answer`, and the `bots.channel.event` control notice.
+- Add optional `allow_external_channels` on `remoteBotSchema` and `bots.create`, `bots.update`, and `bots.settings`.
+- Export `REMOTE_CHANNEL_MEMBER_FEATURE`, `remoteChannelMemberPrerequisites`, `remoteChannelMemberMethods`, `remoteChannelMemberMethodsForPeer`, `isRemoteChannelHistoryTruncated`, the `bots.channel.*` schemas, and their bounds constants.
+
 ## [1.9.0]
 
 - Add the opt-in negotiated `wire.channels_v1` capability (requiring `wire.session_directory_v1` and `wire.bots_v1`): `channels.list` (conversation directory and `followed_threads` view), `channels.history`, `channels.thread`, `channels.changed` and `threads.followed.changed`.

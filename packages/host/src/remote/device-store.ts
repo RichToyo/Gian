@@ -18,6 +18,7 @@ export interface RemoteDeviceRecord {
   revokedAt: string | null;
   revision: number;
   cryptoConnectionId: string | null;
+  allowChannelController: boolean;
 }
 
 interface DeviceRow {
@@ -34,6 +35,7 @@ interface DeviceRow {
   revoked_at: string | null;
   revision: number;
   crypto_connection_id: string | null;
+  allow_channel_controller?: number;
 }
 
 export class RemoteDeviceStore {
@@ -162,6 +164,17 @@ export class RemoteDeviceStore {
     return this.get(id)!;
   }
 
+  setAllowChannelController(id: string, allow: boolean): RemoteDeviceRecord {
+    const current = this.getActive(id);
+    if (!current) throw new Error('device_not_found');
+    this.db.prepare(
+      `UPDATE remote_devices
+          SET allow_channel_controller = ?
+        WHERE id = ? AND revoked_at IS NULL`,
+    ).run(allow ? 1 : 0, id);
+    return this.get(id)!;
+  }
+
   revoke(id: string): RemoteDeviceRecord {
     const current = this.get(id);
     if (!current) throw new Error(`remote device not found: ${id}`);
@@ -193,7 +206,27 @@ function project(row: DeviceRow): RemoteDeviceRecord {
     revokedAt: row.revoked_at,
     revision: row.revision,
     cryptoConnectionId: row.crypto_connection_id,
+    allowChannelController: row.allow_channel_controller === 1,
   };
+}
+
+const NON_HOST_PLATFORMS = new Set(['ios', 'android', 'web', 'mobile', 'browser', 'iphone', 'ipad']);
+const DESKTOP_HOST_PLATFORMS = new Set(['darwin', 'linux', 'win32', 'macos', 'windows']);
+
+/** Whether a paired device record has Host-controller identity metadata (as
+ *  opposed to a phone or Remote Web browser). Used alongside the explicit
+ *  `allow_channel_controller = 1` owner gate — never sufficient by itself. */
+export function isHostControllerCandidate(
+  device: Pick<RemoteDeviceRecord, 'platform' | 'revokedAt'>,
+  pairing?: { platform: string | null; userAgent: string | null } | null,
+): boolean {
+  if (device.revokedAt !== null) return false;
+  const platform = (pairing?.platform ?? device.platform ?? '').trim().toLowerCase();
+  if (!platform || NON_HOST_PLATFORMS.has(platform) || !DESKTOP_HOST_PLATFORMS.has(platform)) return false;
+  if (pairing && pairing.userAgent !== null) {
+    return pairing.userAgent.trim() === 'Gian Desktop';
+  }
+  return true;
 }
 
 export function devicePublicKeyCanonical(jwk: { kty: 'EC'; crv: 'P-256'; x: string; y: string }): string {

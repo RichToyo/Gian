@@ -1,5 +1,7 @@
 import { ChannelError } from '../../pa/channel-reader.js';
+import { botExternalChannelSettingSchema } from '@gian/shared';
 import { threadReplyRequestSchema } from '@gian/shared/bot-channel';
+import { ZodError } from 'zod';
 import { registerChannelRoutes } from './pa-channel.js';
 import type { ChannelService } from '../../pa/channel-service.js';
 import type { Hono } from 'hono';
@@ -66,18 +68,28 @@ export function registerPaRoutes(
   const { store, engine } = deps;
   const defaultBodyLimit = bodyLimit({ maxSize: 128 * 1024 });
   const ownerMessageBodyLimit = bodyLimit({ maxSize: 2 * 1024 * 1024 });
+  const channelAttachmentBodyLimit = bodyLimit({ maxSize: 25 * 1024 * 1024 });
   const ownerMessageRoute = /^\/api\/pa\/(?:channels\/[^/]+\/messages|bots\/[^/]+\/(?:messages|threads\/[^/]+\/replies))$/;
+  const channelAttachmentRoute = /^\/api\/pa\/channels\/[^/]+\/attachments$/;
   app.use('/api/pa/*', (c, next) => {
     const path = new URL(c.req.url).pathname;
+    if (c.req.method === 'POST' && channelAttachmentRoute.test(path)) {
+      return channelAttachmentBodyLimit(c, next);
+    }
     return c.req.method === 'POST' && ownerMessageRoute.test(path)
       ? ownerMessageBodyLimit(c, next)
       : defaultBodyLimit(c, next);
   });
   app.use('/api/pa/*', async (c, next) => {
+    const path = new URL(c.req.url).pathname;
+    const contentType = c.req.header('Content-Type')?.split(';')[0]?.trim();
+    const isAttachmentUpload = c.req.method === 'POST' && channelAttachmentRoute.test(path);
     if (
       c.req.method !== 'GET' &&
       (c.req.header('Sec-Fetch-Site') === 'cross-site' ||
-        c.req.header('Content-Type')?.split(';')[0]?.trim() !== 'application/json')
+        (isAttachmentUpload
+          ? contentType !== 'multipart/form-data'
+          : contentType !== 'application/json'))
     )
       return c.json({ error: 'Expected a local JSON request' }, 403);
     await next();
@@ -202,6 +214,24 @@ export function registerPaRoutes(
     const body = await c.req.json<Record<string, unknown>>().catch(() => ({}) as Record<string, unknown>);
     if (typeof body.paused !== 'boolean') return c.json({ error: 'Expected paused' }, 400);
     return c.json({ bot: engine.view(engine.setPaused(id, body.paused)) });
+  });
+  /** Owner-local opt-in allowing this bot to join channels on the owner's other Gians (0.7.7). */
+  app.put('/api/pa/bots/:botId/external-channels', async (c) => {
+    const botId = c.req.param('botId');
+    if (!store.getBot(botId)) return c.json({ error: 'Bot not found' }, 404);
+    try {
+      const parsed = botExternalChannelSettingSchema.parse(await c.req.json());
+      const updated = store.setBotAllowExternalChannels(botId, parsed.allowExternalChannels);
+      deps.broadcaster.broadcast?.({ type: 'pa:changed', bot_id: botId });
+      return c.json(
+        botExternalChannelSettingSchema.parse({ allowExternalChannels: updated.allowExternalChannels }),
+      );
+    } catch (e) {
+      if (e instanceof ZodError || e instanceof SyntaxError) {
+        return c.json({ error: 'Invalid external channel setting' }, 400);
+      }
+      return c.json({ error: errorText(e) }, 400);
+    }
   });
   /** Deletes a bot. Its Task, conversation and Workers stay as history. */
   app.delete('/api/pa/bots/:id', (c) => {

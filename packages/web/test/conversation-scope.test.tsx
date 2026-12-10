@@ -96,7 +96,7 @@ describe('failed delivery', () => {
     expect(sends(adapter)[0]).toMatchObject({ action: 'post', text: 'Ship it', clientKey: attempts[0]!.clientKey });
     await waitFor(() => expect(box).toHaveValue(''));
     expect(screen.queryByRole('alert')).toBeNull();
-    expect(readDraft(scopeKey('build', null))).toEqual({ text: '', also: false, key: null, parts: { uploads: [], pastes: [], paths: [] } });
+    expect(readDraft(scopeKey('build', null))).toEqual({ text: '', also: false, key: null, parts: { uploads: [], pastes: [], paths: [] }, mentionedBotIds: [] });
   });
 
   it('an edited draft is a new send with a new key', async () => {

@@ -9,7 +9,7 @@ import { RemoteAccountRequiredError, RemoteAccountRetryError } from './server-cl
 /** Errors the Host raises itself with a code Settings shows as is. */
 const SAFE_ERRORS = ['invalid_url', 'already_enrolled', 'not_enrolled', 'identity_changed',
   'pairing_busy', 'connection_cancelled', 'pairing_not_found', 'invalid_host_name',
-  'invalid_device_name', 'device_not_found'];
+  'invalid_device_name', 'device_not_found', 'invalid_channel_controller', 'channel_controller_not_host'];
 
 /** Settings is local-Host authenticated. No Remote Server admin token enters the renderer. */
 export function registerRemoteSettingsRoutes(app: Hono, remote: RemoteRuntime): void {
@@ -108,6 +108,15 @@ export function registerRemoteSettingsRoutes(app: Hono, remote: RemoteRuntime): 
     if (typeof input.name !== 'string') throw new Error('invalid_device_name');
     return remote.renameDevice(context.req.param('id')!, input.name);
   }));
+  app.post('/api/remote/devices/:id/channel-controller', mutate(async context => {
+    const input = await body(context);
+    if (typeof input.allow !== 'boolean') throw new Error('invalid_channel_controller');
+    return remote.setDeviceChannelController(context.req.param('id')!, input.allow);
+  }, device => ({
+    id: device.id,
+    allow_channel_controller: device.allowChannelController,
+    revision: device.revision,
+  })));
   app.post('/api/remote/devices/:id/revoke', mutate(context =>
     remote.revokeDevice(context.req.param('id')!), device => ({
       id: device.id, revoked_at: device.revokedAt, revision: device.revision,

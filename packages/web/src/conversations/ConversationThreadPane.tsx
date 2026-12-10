@@ -23,7 +23,7 @@ export function clearThreadDrafts(): void {
   clearScopeMemory();
 }
 
-export interface ThreadSend { text: string; alsoSend: boolean; clientKey: string; parts: ImParts }
+export interface ThreadSend { text: string; alsoSend: boolean; clientKey: string; parts: ImParts; mentionedBotIds: string[] }
 
 /** Follow / Unfollow for this thread (Followed Threads amendment: manual
  *  follow works on any thread; unfollow persists). */
@@ -56,7 +56,7 @@ export function ConversationThreadPane({ thread, kind, bots, onClose, onSend, mo
   const t = useT();
   const slots = useGroupSlots();
   const scope = scopeKey(thread.channelId, thread.root.id);
-  const composer = useScopeComposer(scope, input => onSend({ text: input.text, alsoSend: input.also, clientKey: input.clientKey, parts: input.parts }));
+  const composer = useScopeComposer(scope, input => onSend({ text: input.text, alsoSend: input.also, clientKey: input.clientKey, parts: input.parts, mentionedBotIds: input.mentionedBotIds }));
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const bodyRef = useRef<HTMLDivElement>(null);
   const items = useMemo(() => threadItems(thread), [thread]);
@@ -137,7 +137,7 @@ export function ConversationThreadPane({ thread, kind, bots, onClose, onSend, mo
                     </label>
                     {kind === 'group' && (
                       <Slot component={slots.mentionPicker} channelId={thread.channelId} rootId={thread.root.id}
-                            onPick={() => undefined} />
+                            picked={composer.mentions} onPick={composer.mention} onUnpick={composer.unmention} />
                     )}
                   </>} />
         </div>

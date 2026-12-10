@@ -98,7 +98,11 @@ export function remoteChannelPage(
 }
 
 export function remoteConversationPage(page: import('@gian/shared').ConversationThread | import('@gian/shared').ConversationHistory) {
-  const actor = (a: typeof page.items[number]['author']) => ({ ...a, id: remoteStableUuid('actor',a.id), name: displayChannelText(a.name,256) || 'Bot' });
+  const actor = (a: typeof page.items[number]['author']) => ({
+    kind: a.kind,
+    id: remoteStableUuid('actor', a.id),
+    name: displayChannelText(a.name, 256) || 'Bot',
+  });
   const row = (m: import('@gian/shared').ConversationThread['root'] | typeof page.items[number]) => {
     const base = { id: m.id, seq: m.seq, created_at: m.createdAt, text: displayChannelText(m.text), author: actor(m.author) };
     if (m.kind === 'reply') return { ...base, kind: m.kind, root_id: m.rootId, also_send: m.alsoSend };

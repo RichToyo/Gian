@@ -7,6 +7,31 @@ not listed.
 Releases through 0.5.5 were unsigned macOS Apple Silicon beta builds. Version
 0.6.0 establishes the Developer ID signed and Apple-notarized stable channel.
 
+## [0.7.7] - 2026-12-10
+
+### Added
+
+- **Shared channels.** Create multi-bot channels from **Channels `+`**, add or remove members from the channel header, and control which paired devices can read each channel (channels start hidden on paired phones and browsers until granted). Messages without an `@` mention stay quiet with optional **Send to @Bot** chips; `@` mentions wake the named bots in shared FIFO order.
+- **Bot exchange cap, threads, tasks, and reactions.** Bot-to-bot mentions in a channel pause automatically after a configurable global exchange cap (**Settings › Chat**, default 3) until you reset it with a new message. Channel threads appear in the right sidebar, **Status › Tasks** lets you cancel or reassign tasks whose origin was removed, and channel messages support owner-local emoji reactions (without waking bots).
+- **Remote bots in local channels.** Pull existing opted-in bots from your other paired Gian desktop installs into local channels. Both the paired Gian controller (**Settings › Remote › Allow remote channels**) and each bot (**Bot settings › Allow in other Gians' channels**) default to off and must be enabled explicitly. Mentions pass through to the remote bot's session over your existing end-to-end encrypted Remote relay, relay uploaded images and folded pastes (up to 20 MiB) while keeping local disk file paths as local-only notices without copying files, show live queue position (`Queued (#N)`) and fast-fail offline recovery (`Offline · Retry` after a 5-second grace without auto-queuing), surface a remote bot's pending approval as **waiting for owner** (without exposing approval details), and sync missed messages on reconnect with a **History truncated** notice if older outbox entries expired.
+
+### Fixed
+
+- **DM notifications survive restarts.** Clicking a bot DM reply notification after restarting Gian now still opens the DM conversation or thread in the right sidebar.
+- **Chat font family applies to messages.** The **Chat font family** setting now applies to message text across conversations.
+- **Remote Web conversation typography and Markdown.** Paired Remote Web now displays bot conversations at the same text size as sessions, and Remote Web **Channels** and **Threads** now render Markdown.
+
+### Upgrading
+
+- **No Remote Server update required.** Remote bots do **not** require Remote Server ≥ 1.10.0 or any Remote Server redeployment — all remote-channel traffic rides inside existing end-to-end encrypted `gian.relay/1` relay frames. Both paired Gian desktop installs must run Gian 0.7.7 (which negotiates the `wire.remote_channel_member_v1` capability inside the encrypted session) and connect through the same Remote Server. Paired Gian Remote remains optional and read-only for granted shared channels.
+- **Database migrations and rollback.** Gian applies additive schema migrations (`117`–`119`) while preserving existing 0.7.6 bots, conversations, and paired devices (all remote-channel opt-ins default to off). Returning to 0.7.6 requires stopping Gian and restoring a complete pre-upgrade data directory backup, which drops post-upgrade 0.7.7 channel and remote-bot data.
+
+### Known issues
+
+- Restarting the Host while an active Worker is waiting for a native provider approval loses that pending approval (pre-existing since 0.7.3). Stale answers are rejected; inspect the Worker and request a fresh approval.
+- On a cold start, the old 0.7.3 bot view may flash briefly before redirecting to the bot's DM.
+- Thumbs-down (👎) is not offered as a reaction in the reaction picker.
+
 ## [0.7.6] - 2026-12-10
 
 ### Changed

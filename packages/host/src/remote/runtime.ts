@@ -45,8 +45,14 @@ import { RemoteCommandAdapter } from './command-adapter.js';
 import { RemoteDirectory } from './directory.js';
 import { BOTS_FEATURE, RemoteBots, botsEffective, type RemoteBotsSource } from './bots.js';
 import { RemoteConnector, type RemotePeerTransport } from './connector.js';
-import { RemoteDeviceStore, devicePublicKeyCanonical } from './device-store.js';
+import { RemoteDeviceStore, devicePublicKeyCanonical, isHostControllerCandidate } from './device-store.js';
 import type { RemoteDeviceRecord } from './device-store.js';
+import {
+  ExternalChannelRuntime,
+  createPaExternalChannelExecutor,
+  isPaChannelEngine,
+  type ExternalChannelExecutor,
+} from './external-channel.js';
 import {
   GENERIC_REMOTE_DEVICE_NAME,
   normalizeRemoteDeviceName,
@@ -146,6 +152,8 @@ export class RemoteRuntime {
   private directoryHintQueued = false;
   /** Remote bots (wire.bots_v1); the bots engine attaches with attachBots. */
   readonly bots: RemoteBots;
+  /** External remote-channel member runtime (wire.remote_channel_member_v1). */
+  readonly externalChannels: ExternalChannelRuntime;
   /** bots.changed coalescing: when the last hint went out, and the
    *  trailing one waiting for the window to end. */
   private botsHintSentAt = 0;
@@ -215,9 +223,14 @@ export class RemoteRuntime {
     this.audit = new RemoteMutationAudit(deps.db);
     const sessionVisible = (sessionId: string, deviceId?: string): boolean => {
       try {
-        if (deviceId && this.directory.negotiated(deviceId)) {
+        if (deviceId) {
           const device = this.devices.getActive(deviceId);
-          return !!device && this.directory.canAccess(sessionId, device);
+          if (device && this.externalChannels?.canAcceptUploadTarget(device, sessionId)) {
+            return true;
+          }
+          if (this.directory.negotiated(deviceId)) {
+            return !!device && this.directory.canAccess(sessionId, device);
+          }
         }
         const session = deps.sessions.getSession(sessionId);
         return isRemoteSessionVisible(deps.db, session)
@@ -314,7 +327,36 @@ export class RemoteRuntime {
       now: this.clock,
       ...deps.pushDelivery,
     });
-    this.bots = new RemoteBots({ sessions: deps.sessions, directory: this.directory, hostGeneration: this.generation });
+    this.bots = new RemoteBots({ db: deps.db, sessions: deps.sessions, directory: this.directory, hostGeneration: this.generation });
+    this.externalChannels = new ExternalChannelRuntime({
+      db: deps.db,
+      hostGeneration: this.generation,
+      assistantsEnabled: () => this.bots.assistantsEnabled,
+      resolveAuthorizedDevice: captured => {
+        const live = this.directory.negotiated(captured.id)
+          ? this.directory.currentDevice(captured)
+          : this.devices.getActive(captured.id);
+        if (!live) throw new RemoteProtocolError('DEVICE_REVOKED', 'device is revoked');
+        return {
+          device: live,
+          hostControllerAllowed: this.isChannelControllerAllowed(live.id, live),
+        };
+      },
+      isDispatchAuthorized: (deviceId, botId) => {
+        const live = this.devices.getActive(deviceId);
+        if (!live || !this.isChannelControllerAllowed(live.id, live)) return false;
+        const bot = this.bots.externalChannelBot(botId, live);
+        return bot !== null && bot.deletedAt === null && bot.allowExternalChannels;
+      },
+      getBot: (botId, device) => this.bots.externalChannelBot(botId, device),
+      attachments: this.attachments,
+      pushNotice: async (deviceId, notice) => {
+        const connector = this.connectors.get(deviceId);
+        if (!connector?.connected || !connector.supportsFeature('wire.remote_channel_member_v1')) return;
+        await connector.sendControl(notice);
+      },
+      now: this.clock,
+    });
     this.commands = new RemoteCommandAdapter({
       gitRead: deps.gitRead,
       executions: this.executions,
@@ -330,6 +372,7 @@ export class RemoteRuntime {
       directory: this.directory,
       push: this.push,
       bots: this.bots,
+      externalChannels: this.externalChannels,
       pushSnapshotParts: async (deviceId, part) => {
         await this.connectors.get(deviceId)?.sendControl(part);
       },
@@ -561,6 +604,35 @@ export class RemoteRuntime {
     return this.devices.rename(deviceId, normalizeRemoteDeviceName(name));
   }
 
+  /** Whether a paired device is an active Host-identity controller explicitly
+   *  authorized by the owner (`allow_channel_controller = 1`). Phones and
+   *  browsers are always denied. */
+  isChannelControllerAllowed(deviceId: string, known?: RemoteDeviceRecord | null): boolean {
+    const live = known ?? this.devices.getActive(deviceId);
+    if (!live || live.revokedAt !== null || !live.allowChannelController) return false;
+    return isHostControllerCandidate(live, this.pairings.forDevice(deviceId));
+  }
+
+  /** Owner-local Settings toggle enabling or disabling `wire.remote_channel_member_v1`
+   *  for a paired Host-identity device. Rejects non-Host devices (phones/browsers). */
+  setDeviceChannelController(deviceId: string, allow: boolean): RemoteDeviceRecord {
+    const current = this.devices.getActive(deviceId);
+    if (!current) throw new Error('device_not_found');
+    if (allow && !isHostControllerCandidate(current, this.pairings.forDevice(deviceId))) {
+      throw new Error('channel_controller_not_host');
+    }
+    const updated = this.devices.setAllowChannelController(deviceId, allow);
+    if (!allow) {
+      this.connectors.get(deviceId)?.close();
+      this.connectors.delete(deviceId);
+    }
+    return updated;
+  }
+
+  attachExternalChannelExecutor(executor: ExternalChannelExecutor | null): void {
+    this.externalChannels.attachExecutor(executor);
+  }
+
   async disableRemote(): Promise<void> {
     this.disconnect();
     // Fence late network/identity writes before dropping the saved credential.
@@ -746,6 +818,7 @@ export class RemoteRuntime {
         attachments: this.attachments,
         botChannelV1: () => this.bots.channelAvailable,
         channelsV1: () => this.bots.channelAvailable,
+        remoteChannelMemberV1: () => this.externalChannels.ready && this.isChannelControllerAllowed(device.id),
         hostVersion: this.hostVersion,
         fileRefs: this.fileRefs,
         transcriptPage: (sessionId, deviceId, options) => {
@@ -1246,6 +1319,10 @@ export class RemoteRuntime {
         return;
       }
       if (message.type === 'approval:created' || message.type === 'approval:updated') {
+        this.externalChannels.observeApproval(
+          message.approval,
+          message.type === 'approval:updated',
+        );
         this.publishInteraction(
           message.approval.id,
           message.type === 'approval:updated',
@@ -1545,8 +1622,14 @@ export class RemoteRuntime {
 
   /** The bots engine exists: Remote devices may list and talk to bots. */
   attachBots(source: RemoteBotsSource): void {
-    this.bots.attach(source);
+    const im = source.channel?.getIm();
+    const groups = source.groups ?? im?.groups;
+    const groupsEnabled = source.groupsEnabled ?? (source.groups === undefined && im ? () => im.isEnabled() : undefined);
+    this.bots.attach(groups ? { ...source, groups, ...(groupsEnabled ? { groupsEnabled } : {}) } : source);
     this.pushBots.attach(source.enabled);
+    if (isPaChannelEngine(source.engine)) {
+      this.attachExternalChannelExecutor(createPaExternalChannelExecutor(source.engine));
+    }
     this.botsChanged();
   }
 
@@ -1555,6 +1638,7 @@ export class RemoteRuntime {
    *  preference as questions in conversations. */
   botAsked(askId: string): void {
     try {
+      this.externalChannels.observeAsk(askId);
       const ask = this.pushBots.openAsk(askId);
       if (!ask) return;
       const preferences = loadConfig(this.db).notifications ?? DEFAULT_NOTIFICATION_PREFERENCES;
@@ -1814,7 +1898,7 @@ export class RemoteRuntime {
     }
   }
 
-  settingsState(): RemoteSettingsSnapshot {
+  settingsState(): HostRemoteSettingsSnapshot {
     const enrollment = this.enrollment.current();
     const latest = this.pairings.latest();
     const pairing = latest?.id === this.dismissedPairingId ? null : latest;
@@ -1849,8 +1933,9 @@ export class RemoteRuntime {
       identity_changed_at: enrollment?.identityChangedAt ?? null,
       pairing: pairing ? presentPairing(pairing) : null,
       devices: (enrollment ? this.devices.list() : []).map(device => {
+        const devicePairing = this.pairings.forDevice(device.id);
         const pairing = !device.nameCustomized && device.name === GENERIC_REMOTE_DEVICE_NAME
-          ? this.pairings.forDevice(device.id) : null;
+          ? devicePairing : null;
         return {
           id: device.id,
           name: !device.nameCustomized && device.name === GENERIC_REMOTE_DEVICE_NAME
@@ -1869,6 +1954,8 @@ export class RemoteRuntime {
           revoke_status: !device.revokedAt ? 'active'
             : this.revokingDevices.has(device.id) ? 'revoke-pending'
               : this.devices.revocationSynced(device.id) ? 'revoked' : 'pending-reconciliation',
+          allow_channel_controller: device.allowChannelController,
+          is_host_controller: isHostControllerCandidate(device, devicePairing),
         };
       }),
       pending_pairings: this.pairings.listPending().map(record => {
@@ -1909,6 +1996,13 @@ export class RemoteRuntime {
     this.authClient = null;
   }
 }
+
+export type HostRemoteSettingsSnapshot = Omit<RemoteSettingsSnapshot, 'devices'> & {
+  devices: Array<RemoteSettingsSnapshot['devices'][number] & {
+    allow_channel_controller: boolean;
+    is_host_controller: boolean;
+  }>;
+};
 
 interface ExecutionHintWindow {
   /** A change arrived that no hint has carried yet. */

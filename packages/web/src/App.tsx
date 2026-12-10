@@ -97,6 +97,7 @@ import {
   HostThreadsTab,
   useHostConversations,
 } from './conversations/HostConversations.js';
+import { GroupSlotsProvider, type GroupRuntime } from './bots/groups/GroupSlotsProvider.js';
 import { useCatalogActions } from './controllers/use-catalog-actions.js';
 import { useTranscriptHydration } from './controllers/use-transcript-hydration.js';
 import { useTopbarModel } from './controllers/use-topbar-model.js';
@@ -723,6 +724,13 @@ export function App() {
   // answers the channel reads (conversations/HostConversations.tsx).
   const conversationSocket = useMemo(() => ws.conversationSocket(), [ws]);
   const hostConversations = useHostConversations({ ready: wsState === 'open' && authed, socket: conversationSocket });
+  // 0.7.7 channels: the group controls in the conversation views (inert on a
+  // Host without groups).
+  const groupRuntime = useMemo<GroupRuntime | null>(() => (hostConversations ? {
+    store: hostConversations.store,
+    bots: bots ?? [],
+    openChannel: channelId => ide.updateWorkbench(state => openTab(state, { kind: 'conversation', channelId }, { preview: false })),
+  } : null), [hostConversations, bots, ide.updateWorkbench]);
   // A notification about a bot's own session opens its DM conversation (see
   // handleDesktopNavigation); read through a ref by the desktop subscription.
   const notificationDmRef = useRef<(sessionId: string) => string | null | Promise<string | null>>(() => null);
@@ -4153,6 +4161,7 @@ export function App() {
         onCommand={command => { setPaletteOpen(false); handleKeymapCommand(command); }}
         initialQuery={paletteInitialQuery}
       /></Suspense>}
+      <GroupSlotsProvider runtime={groupRuntime}>
       <IdeShell
         ide={ide}
         sidebar={sidebar}
@@ -4174,6 +4183,7 @@ export function App() {
         {...(terminalUnavailable ? { terminalUnavailableReason: mirroredReason } : {})}
         onToggleRight={toggleRight}
       />
+      </GroupSlotsProvider>
       {forkingSession && (
         <div className="fork-toast" role="status" aria-live="polite">
           <span className="spinner" />

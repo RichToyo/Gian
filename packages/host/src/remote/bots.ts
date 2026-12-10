@@ -1,8 +1,24 @@
 import { ChannelError } from '../pa/channel-reader.js';
-import { channelDirectoryResultSchema, followedThreadsWirePageSchema, channelReadMethods, botChannelParamsSchema, botThreadParamsSchema, MAX_RELAY_PLAINTEXT_BYTES } from '@gian/remote-protocol';
+import {
+  channelDirectoryResultSchema,
+  followedThreadsWirePageSchema,
+  channelReadMethods,
+  botChannelParamsSchema,
+  botThreadParamsSchema,
+  MAX_RELAY_PLAINTEXT_BYTES,
+  REMOTE_CHANNEL_MEMBER_FEATURE,
+} from '@gian/remote-protocol';
 import { channelPageSchema, threadPageSchema } from '@gian/shared/bot-channel';
 import type { ChannelService } from '../pa/channel-service.js';
 import { displayChannelText, remoteChannelPage, remoteConversationPage } from './channel-page.js';
+import type { Db } from '../storage/db.js';
+import {
+  getBotAllowExternalChannels,
+  setBotAllowExternalChannels,
+  type ExternalChannelBotInfo,
+  type PaChannelEngine,
+} from './external-channel.js';
+import { remoteGroupPage, type GroupPageHost } from './groups/page.js';
 import {
   BOT_ASK_OPTIONS_MAX, BOT_ASKS_MAX, BOT_NOTES_MAX, BOT_PARTS_MAX, BOT_PENDING_MAX, BOT_TASKS_MAX, BOT_WORKERS_MAX,
   botManagementParams, type BotManagementMethod, BOTS_MAX, RemoteProtocolError, botsAnswerParamsSchema, botsListResultSchema, botsReadParamsSchema,
@@ -35,6 +51,9 @@ import { remoteStableUuid } from './projection.js';
 /** What the bots engine offers Remote. */
 export interface RemoteBotsSource {
   channel?: ChannelService;
+  groups?: GroupPageHost;
+  /** Live check that shared channels are enabled (defaults to true when `groups` is injected directly). */
+  groupsEnabled?: () => boolean;
   management?: BotCreationDeps & {
     sessions: Pick<SessionManager, 'getSession' | 'getResourceRevision'>;
     engine: Pick<PaEngine, 'setPaused' | 'deleteBot' | 'changeBotAgent' | 'wake'>;
@@ -45,13 +64,14 @@ export interface RemoteBotsSource {
   enabled: () => boolean;
   store: Pick<PaStore, 'listBots' | 'getBot' | 'getBotBySession' | 'assignmentsForSession' | 'events' | 'asks'
     | 'listAssignments' | 'workersAwaitingReply' | 'getJob' | 'getAsk' | 'eventsForDelivery' | 'latestEventAt'>;
-  engine: Pick<PaEngine, 'view' | 'activity' | 'answerAsk'>;
+  engine: Pick<PaEngine, 'view' | 'activity' | 'answerAsk'> & Partial<PaChannelEngine>;
   activity: Pick<PaActivity, 'activity'>;
   /** Agents as the Host knows them (for the bot's Agent name and proxy). */
   agents?: () => Array<{ id: string; name?: string; proxy?: string; pluginId?: string }>;
 }
 
 interface Deps {
+  db?: Db;
   sessions: Pick<SessionManager, 'getSession'>;
   directory: Pick<RemoteDirectory, 'currentDevice' | 'canAccess' | 'activity' | 'assertWorkspace'>;
   hostGeneration: string;
@@ -95,8 +115,26 @@ export class RemoteBots {
   }
 
   get attached(): boolean { return this.source !== null; }
+  get assistantsEnabled(): boolean { return this.live() !== null; }
   get revision(): string { return `${this.deps.hostGeneration}:${this.epoch}`; }
   invalidate(): void { this.epoch += 1; }
+
+  externalChannelBot(botId: string, device: RemoteDeviceRecord): ExternalChannelBotInfo | null {
+    const source = this.live();
+    if (!source) return null;
+    const bot = source.store.getBot(botId);
+    if (!bot || bot.deletedAt !== null || !this.visible(bot, device)) return null;
+    return {
+      id: bot.id,
+      pausedAt: bot.pausedAt,
+      deletedAt: bot.deletedAt,
+      allowExternalChannels: this.allowExternalChannels(bot.id),
+    };
+  }
+
+  private allowExternalChannels(botId: string): boolean {
+    return this.deps.db ? getBotAllowExternalChannels(this.deps.db, botId) : false;
+  }
 
   /** Bots are on: the engine is attached and the assistants switch is on. */
   private live(): RemoteBotsSource | null {
@@ -131,18 +169,28 @@ export class RemoteBots {
     const source = this.live();
     const revision = this.revision;
     if (!source) return botsListResultSchema.parse({ version: 1, enabled: false, revision, bots: [] });
+    const includeExternalChannels = features.includes(REMOTE_CHANNEL_MEMBER_FEATURE);
     const bots = source.store.listBots()
       .filter(bot => this.visible(bot, device))
-      .map(bot => this.row(source, bot))
+      .map(bot => this.row(source, bot, undefined, includeExternalChannels))
       .filter((row): row is RemoteBot => row !== null)
       .sort((a, b) => (b.last_activity_at ?? 0) - (a.last_activity_at ?? 0) || a.name.localeCompare(b.name))
       .slice(0, BOTS_MAX);
     return botsListResultSchema.parse({ version: 1, enabled: true, revision, bots });
   }
 
+  private hasGroups(source: RemoteBotsSource): boolean {
+    if (!source.groups) return false;
+    try {
+      return source.groupsEnabled ? source.groupsEnabled() : true;
+    } catch {
+      return false;
+    }
+  }
+
   get channelAvailable(): boolean {
     const source = this.live();
-    return source?.channel?.anyAvailable() === true;
+    return source?.channel?.anyAvailable() === true || (source !== null && this.hasGroups(source));
   }
 
   channel(captured:RemoteDeviceRecord, method:'bots.channel'|'bots.thread', raw:unknown, features:readonly string[]) {
@@ -191,13 +239,15 @@ export class RemoteBots {
     const device = this.gate(features,captured,'session.read');
     const source = this.requireLive();
     const service = source.channel;
-    if (!features.includes('wire.channels_v1') || !service?.anyAvailable())
+    const groupsReady = this.hasGroups(source);
+    if (!features.includes('wire.channels_v1') || (!service?.anyAvailable() && !groupsReady))
       throw new RemoteProtocolError('REMOTE_CAPABILITY_DENIED','Conversation reads unavailable');
     if (method === 'channels.list') {
+      if (!service?.anyAvailable()) throw new RemoteProtocolError('REMOTE_CAPABILITY_DENIED','Conversation reads unavailable');
       const q = channelReadMethods[method].params.parse(raw);
       const ids = new Set(source.store.listBots().filter(b => this.visible(b,device)).map(b => b.id));
       if ('view' in q) {
-        const actor = (a: {kind:'owner'|'bot';id:string;name:string}) => ({...a,id:remoteStableUuid('actor',a.id),name:name(a.name,'Bot')});
+        const actor = (a: {kind:'owner'|'bot';id:string;name:string}) => ({kind:a.kind,id:remoteStableUuid('actor',a.id),name:name(a.name,'Bot')});
         for (let limit=q.limit ?? 50; limit>=1; limit=Math.floor(limit/2)) {
           let page;
           try { page = service.followed.page('device:'+device.id,limit,q.cursor,ids); }
@@ -220,16 +270,41 @@ export class RemoteBots {
       const result = service.listConversations(q.cursor,q.limit,ids);
       return channelDirectoryResultSchema.parse({ version: 1, next_cursor: result.nextCursor,
         items: result.items.map(r => ({ channel_id: r.channelId, epoch: r.epoch, revision: r.revision,
-          title: name(r.title,'Bot'), kind: r.kind, members: r.members.map(a => ({ ...a, id: remoteStableUuid('actor',a.id), name: name(a.name,'Bot') })),
+          title: name(r.title,'Bot'), kind: r.kind, members: r.members.map(a => ({ kind: a.kind, id: remoteStableUuid('actor',a.id), name: name(a.name,'Bot') })),
           unread: r.unread, needs_you: r.needsYou })) });
     }
     const q = channelReadMethods[method].params.parse(raw);
+    let dm: ReturnType<ChannelService['dm']> | null = null;
+    if (service) {
+      try {
+        dm = service.dm(q.channel_id);
+      } catch (error) {
+        if (!(error instanceof ChannelError && error.status === 404)) {
+          if (error instanceof ChannelError) throw new RemoteProtocolError(error.status === 409 ? 'PRECONDITION_FAILED' : 'INVALID_FRAME', 'Conversation page unavailable');
+          throw error;
+        }
+      }
+    }
+    if (!dm) {
+      if (groupsReady && source.groups) {
+        return remoteGroupPage(
+          source.groups,
+          () => {
+            const current = this.deps.directory.currentDevice(device);
+            return { id: current.id, readGrant: current.grants.includes('session.read') };
+          },
+          features,
+          method,
+          raw,
+        );
+      }
+      throw new RemoteProtocolError('RESOURCE_NOT_FOUND', 'Conversation page unavailable');
+    }
     try {
-      const dm = service.dm(q.channel_id);
       this.visibleBot(source,dm.botId,device);
-      if (!service.available(dm.botId)) throw new ChannelError(404,'Conversation unavailable');
+      if (!service!.available(dm.botId)) throw new ChannelError(404,'Conversation unavailable');
       for (let limit=q.limit ?? 50; limit>=1; limit=Math.floor(limit/2)) {
-        const wire = remoteConversationPage(service.conversationPage(dm.channelId, 'root_id' in q ? String(q.root_id) : null,
+        const wire = remoteConversationPage(service!.conversationPage(dm.channelId, 'root_id' in q ? String(q.root_id) : null,
           { around:q.around, cursor:q.cursor, limit }, false));
         if (Buffer.byteLength(JSON.stringify(wire)) < MAX_RELAY_PLAINTEXT_BYTES-8192) return wire;
       }
@@ -247,7 +322,7 @@ export class RemoteBots {
     const { bot_id: botId } = botsReadParamsSchema.parse(raw);
     const bot = this.visibleBot(source, botId, device);
     const activity = this.activityView(source, bot);
-    const row = this.row(source, bot, activity);
+    const row = this.row(source, bot, activity, features.includes(REMOTE_CHANNEL_MEMBER_FEATURE));
     if (!row) throw new RemoteProtocolError('RESOURCE_NOT_FOUND', 'bot not found');
     const events = source.store.events(bot.id, { limit: RECENT_EVENTS });
     const session = this.session(bot);
@@ -354,6 +429,9 @@ export class RemoteBots {
     };
     if (method === 'bots.create') {
       const p = botManagementParams[method].parse(raw);
+      if (p.allow_external_channels === true) {
+        throw new RemoteProtocolError('REMOTE_CAPABILITY_DENIED', 'new bots default to external channels disabled; opt in existing bots explicitly');
+      }
       const recheck = () => {
         authorize();
         this.requireLive();
@@ -390,12 +468,22 @@ export class RemoteBots {
           try { this.deps.directory.assertWorkspace(workspace); } catch { workspace = null; }
         }
         return { name: bot.name, instructions: bot.instructions, agent_id: remoteStableUuid('agent', bot.agentId),
-          model_id: bot.modelId, effort: bot.effort, workspace_id: workspace, icon: bot.icon, color: bot.color };
+          model_id: bot.modelId, effort: bot.effort, workspace_id: workspace, icon: bot.icon, color: bot.color,
+          ...(features.includes(REMOTE_CHANNEL_MEMBER_FEATURE)
+            ? { allow_external_channels: this.allowExternalChannels(bot.id) } : {}) };
       }
       case 'bots.update': {
+        const parsedUpdate = botManagementParams[method].parse(raw);
+        if (parsedUpdate.allow_external_channels === true && !features.includes(REMOTE_CHANNEL_MEMBER_FEATURE)) {
+          throw new RemoteProtocolError('REMOTE_CAPABILITY_DENIED', 'remote channel member capability required to enable external channels');
+        }
         this.editing.add(bot_id);
         try {
-          return await this.updateBot(deps, botManagementParams[method].parse(raw), visible, agent, updateSession);
+          const result = await this.updateBot(deps, parsedUpdate, visible, agent, updateSession);
+          if (parsedUpdate.allow_external_channels !== undefined && this.deps.db) {
+            setBotAllowExternalChannels(this.deps.db, bot_id, parsedUpdate.allow_external_channels);
+          }
+          return result;
         } finally {
           this.editing.delete(bot_id);
         }
@@ -571,7 +659,7 @@ export class RemoteBots {
     }
   }
 
-  private row(source: RemoteBotsSource, bot: PaBot, known?: PaBotActivityView | null): RemoteBot | null {
+  private row(source: RemoteBotsSource, bot: PaBot, known?: PaBotActivityView | null, includeExternalChannels = false): RemoteBot | null {
     const session = this.session(bot);
     const sessionId = session && uuid(session.id) ? session.id : null;
     const activity = known === undefined ? this.activityView(source, bot) : known;
@@ -603,6 +691,7 @@ export class RemoteBots {
       unseen_messages: view.unseenMessages,
       active_workers: view.activeWorkers,
       last_activity_at: lastActivity,
+      ...(includeExternalChannels ? { allow_external_channels: this.allowExternalChannels(bot.id) } : {}),
     };
   }
 

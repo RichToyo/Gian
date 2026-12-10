@@ -23,3 +23,4 @@ export * from './client/attachment-upload.js';
 export * from './client/download-transfer.js';
 export * from './bot-channel.js';
 export * from './channels.js';
+export * from './remote-channel-member.js';

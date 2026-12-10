@@ -606,14 +606,24 @@ export class RemoteControllerClient {
     const environment = this.environment;
     const publicKey = JSON.parse(environment.device_public_key_json!) as { kty: 'EC'; crv: 'P-256'; x: string; y: string };
     const relay = this.createRelay({
-      wsUrl: environment.server_origin.replace(/^https:/, 'wss:') + '/ws', ticket,
+      wsUrl: controllerRelayWsUrl(environment.server_origin), ticket,
       hostId: environment.host_id, deviceId: access.deviceId, cryptoConnectionId: access.cryptoConnectionId,
       hostPublicKey: access.hostPublicKey, application: 'gian-native', requireNegotiated: true, requireExecution: true,
       // Only this controller asks for change hints, item detail and turn
       // activity (reasoning, sub-agent detail); Hosts that predate them
       // answer without the features, keep being polled and send bare
       // history items.
-      hello: { sessionDirectoryV1: true, botsV1: true, botManagementV1: true, executionHintsV1: true, executionDetailV1: true, interactionDetailV1: true, executionActivityV1: true },
+      hello: {
+        sessionDirectoryV1: true,
+        botsV1: true,
+        botManagementV1: true,
+        channelsV1: true,
+        remoteChannelMemberV1: true,
+        executionHintsV1: true,
+        executionDetailV1: true,
+        interactionDetailV1: true,
+        executionActivityV1: true,
+      },
       identity: { hostId: environment.host_id, publicJwk: publicKey, sign: bytes => this.sign(bytes) },
       handlers: {
         onNotice: notice => {
@@ -794,13 +804,24 @@ function transientFailure(error: unknown): boolean {
 }
 
 /** The pinned Server, Host and device key a device token was issued for. */
+export function controllerRelayWsUrl(origin: string): string {
+  const url = new URL(origin);
+  const loopback = ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
+  if (url.protocol === 'http:' && loopback) {
+    return `${origin.replace(/^http:/i, 'ws:')}/ws`;
+  }
+  return `${origin.replace(/^https:/, 'wss:')}/ws`;
+}
+
 function accessKey(environment: RemoteControllerEnvironment): string {
   return canonicalJson([environment.server_origin, environment.server_identity_fingerprint, environment.host_id,
     environment.browser_id, environment.device_public_key_json ?? null, environment.host_public_key_json]);
 }
 
 function isRead(method: RemoteMethod): boolean {
-  return ['bots.list', 'bots.read', 'bots.work', 'bots.settings', 'bots.memory.list', 'bots.memory.read', 'bots.connectors.list',
+  return ['bots.list', 'bots.read', 'bots.channel', 'bots.thread', 'bots.channel.sync',
+    'channels.list', 'channels.history', 'channels.thread',
+    'bots.work', 'bots.settings', 'bots.memory.list', 'bots.memory.read', 'bots.connectors.list',
     'execution.list', 'execution.sync', 'catalog.read', 'catalog.agent', 'state.refresh', 'session.page',
     'proxy.logo', 'file.preview', 'file.resolve', 'file.tree', 'file.list', 'git.read', 'command.status'].includes(method);
 }

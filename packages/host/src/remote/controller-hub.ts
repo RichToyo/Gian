@@ -1,4 +1,5 @@
 import {
+  MAX_ATTACHMENT_BYTES,
   RemoteProtocolError, canonicalIdSchema, canonicalJson, catalogReadResultSchema, executionChangedSchema, executionSessionSchema,
   executionSyncResultSchema, generateCanonicalId, generateUuidV7, parseClosed,
   type AccountLoginStarted, type ExecutionSession, type CommandStatusResult,
@@ -12,10 +13,11 @@ import {
 } from '@gian/remote-protocol';
 import type {
   ApprovalResolvedData, ChatDisplay, ClientToServerMessage, CommandExecutionData, EventEnvelope, NoticeData, Session, RemoteSettingsSnapshot,
-  RemoteEnvironmentStatus,
+  RemoteEnvironmentStatus, ImIngress,
 } from '@gian/shared';
 import type { ApprovalCategory, ComposerDocument, InputItem, MessageContextItem } from '@gian/shared';
 import { createHash } from 'node:crypto';
+import { lstat } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 import { resolveDataDir } from '../storage/paths.js';
 import { readBoundedFile, isLikelyBinary } from '../workspace/bounded-file.js';
@@ -32,6 +34,7 @@ import type { RemoteIdentityMaterial } from './identity.js';
 import { RemoteExecutionBindings, type RemoteExecutionBinding } from './execution-bindings.js';
 import { RemoteExecutionReplicas, localRemoteTurnId } from './execution-journal.js';
 import { RemoteControllerClient, type RemoteConnectionHooks, type RemoteControllerEnvironment } from './controller-client.js';
+import { RemoteBotMemberAdapter } from './remote-bot-adapter.js';
 import { HttpRemoteServerAuthClient } from './server-client.js';
 import { REMOTE_DECISION_LABELS, remoteActionId, remoteStableUuid } from './projection.js';
 import { recordInboxProjection } from '../inbox/projection-facts.js';
@@ -174,6 +177,8 @@ export class RemoteControllerHub {
   private readonly transferSlots = new Map<string, RemoteTransferSlots>();
   private readonly transferRetryDelays: readonly number[] = TRANSFER_RETRY_DELAYS_MS;
   readonly attachmentCache: RemoteAttachmentCache;
+  /** Controller-side adapter bridging paired remote bots into local channels. */
+  readonly remoteBots: RemoteBotMemberAdapter;
   /** Attachment reads in flight, so concurrent requests share one download. */
   private readonly attachmentReads = new Map<string, Promise<CachedRemoteAttachment>>();
 
@@ -203,6 +208,57 @@ export class RemoteControllerHub {
     this.attachmentCache = new RemoteAttachmentCache(() => cacheDir ??= join(dataDir ?? resolveDataDir(), 'remote-cache', 'attachments'),
       (environmentId, localId) => this.db.prepare('SELECT 1 FROM sessions WHERE id = ? AND remote_environment_id = ?')
         .get(localId, environmentId) !== undefined);
+    this.remoteBots = new RemoteBotMemberAdapter({
+      db,
+      hub: {
+        client: environmentId => this.client(environmentId),
+        isConnected: environmentId => this.clients.get(environmentId)?.connected === true,
+      },
+      readAttachmentBytes: ref => this.readChannelAttachmentBytes(ref),
+    });
+  }
+
+  /** Read bytes ONLY for uploaded channel attachments recorded in
+   *  `pa_group_attachments` (up to 20 MiB). Arbitrary local paths are never read. */
+  private async readChannelAttachmentBytes(
+    ref: string,
+  ): Promise<{ bytes: Uint8Array; name?: string; mediaType?: string }> {
+    const row = this.db.prepare(
+      `SELECT storage_path, mime, size, name
+         FROM pa_group_attachments
+        WHERE id = ? OR storage_path = ?
+        LIMIT 1`,
+    ).get(ref, ref) as { storage_path: string; mime: string; size: number; name: string } | undefined;
+    if (!row) {
+      throw new RemoteProtocolError('ATTACHMENT_NOT_FOUND', 'channel attachment not found');
+    }
+    if (row.size > MAX_ATTACHMENT_BYTES) {
+      throw new RemoteProtocolError('FILE_TOO_LARGE', 'channel attachment exceeds 20 MiB');
+    }
+    const stat = await lstat(row.storage_path).catch(() => null);
+    if (!stat || stat.isSymbolicLink() || !stat.isFile()) {
+      throw new RemoteProtocolError('ATTACHMENT_NOT_FOUND', 'channel attachment file unavailable');
+    }
+    if (stat.size > MAX_ATTACHMENT_BYTES) {
+      throw new RemoteProtocolError('FILE_TOO_LARGE', 'channel attachment exceeds 20 MiB');
+    }
+    try {
+      const buf = await readBoundedFile(row.storage_path, MAX_ATTACHMENT_BYTES, stat);
+      return {
+        bytes: new Uint8Array(buf),
+        name: row.name,
+        mediaType: row.mime,
+      };
+    } catch (error) {
+      if (error instanceof Error && error.message === 'too-large') {
+        throw new RemoteProtocolError('FILE_TOO_LARGE', 'channel attachment exceeds 20 MiB');
+      }
+      throw new RemoteProtocolError('ATTACHMENT_NOT_FOUND', 'channel attachment file unavailable');
+    }
+  }
+
+  attachImIngress(ingress: ImIngress | null): void {
+    this.remoteBots.setIngress(ingress);
   }
 
   start(): void {
@@ -225,6 +281,16 @@ export class RemoteControllerHub {
         const client = this.clients.get(row.remote_environment_id ?? '');
         if (client?.backingOff === true || client?.refused === true) continue;
         this.poll(id);
+      }
+      // Keep environments with active remote bot members connected across restarts.
+      for (const envId of this.remoteBotEnvironments()) {
+        const existing = this.clients.get(envId);
+        if (existing?.connected || existing?.backingOff || existing?.refused) continue;
+        try {
+          void this.client(envId).connect().catch(() => undefined);
+        } catch {
+          // Environment removed or closed.
+        }
       }
     }, 1000);
     this.timer.unref();
@@ -323,8 +389,12 @@ export class RemoteControllerHub {
    *  connection that negotiated them, and one for a session this Mac has not
    *  bound (or archived) is ignored. */
   private receiveHint(client: RemoteControllerClient, environmentId: string, message: Record<string, unknown>): void {
-    if (message.type !== 'execution.changed' || this.closed || this.clients.get(environmentId) !== client
-      || !client.supports('wire.execution_hints_v1')) return;
+    if (this.closed || this.clients.get(environmentId) !== client) return;
+    if (message.type === 'bots.channel.event') {
+      this.remoteBots.handleControlMessage(environmentId, message);
+      return;
+    }
+    if (message.type !== 'execution.changed' || !client.supports('wire.execution_hints_v1')) return;
     const hint = executionChangedSchema.safeParse(message);
     if (!hint.success) return;
     const row = this.db.prepare(`SELECT b.local_session_id FROM remote_execution_bindings b
@@ -351,6 +421,7 @@ export class RemoteControllerHub {
     }
     this.broadcastEnvironments();
     if (this.closed) return;
+    void this.remoteBots.onEnvironmentConnectionChanged(environmentId, connected).catch(() => undefined);
     const ids = (this.db.prepare(`SELECT b.local_session_id FROM remote_execution_bindings b
       JOIN sessions s ON s.id = b.local_session_id WHERE s.remote_environment_id = ? AND s.archived = 0`)
       .all(environmentId) as Array<{ local_session_id: string }>).map(row => row.local_session_id);
@@ -554,6 +625,7 @@ export class RemoteControllerHub {
       this.resync.delete(id);
       this.availability.delete(id);
     }
+    this.remoteBots.onEnvironmentRemoved(environmentId);
     this.broadcastEnvironments();
     return true;
   }
@@ -569,6 +641,7 @@ export class RemoteControllerHub {
       this.offline.delete(environmentId);
       this.link(environmentId);
     }
+    this.remoteBots.onEnvironmentRemoved(environmentId);
     this.broadcastEnvironments();
     return true;
   }
@@ -598,8 +671,30 @@ export class RemoteControllerHub {
   private wantsConnection(environmentId: string): boolean {
     if (this.closed) return false;
     if (this.linkAttempts.has(environmentId)) return true;
+    if (this.hasActiveRemoteBots(environmentId)) return true;
     return this.db.prepare(`SELECT 1 FROM remote_execution_bindings b JOIN sessions s ON s.id = b.local_session_id
       WHERE s.remote_environment_id = ? AND s.archived = 0 LIMIT 1`).get(environmentId) !== undefined;
+  }
+
+  private hasActiveRemoteBots(environmentId: string): boolean {
+    try {
+      return this.remoteBots.store.hasActiveMembersForEnvironment(environmentId);
+    } catch {
+      return false;
+    }
+  }
+
+  private remoteBotEnvironments(): string[] {
+    try {
+      return (this.db.prepare(
+        `SELECT DISTINCT m.environment_id
+           FROM remote_bot_members m
+           JOIN remote_controller_environments e ON e.id = m.environment_id
+          WHERE m.unlinked_at IS NULL AND e.removed_at IS NULL`,
+      ).all() as Array<{ environment_id: string }>).map(row => row.environment_id);
+    } catch {
+      return [];
+    }
   }
 
   /** One of this environment's connection attempts failed, whoever started
@@ -726,6 +821,14 @@ export class RemoteControllerHub {
       }
     }
     return client.request(method, parseRemoteMethodParams(method, params), commandId);
+  }
+
+  listRemoteBots() {
+    return this.remoteBots.listRemoteBots();
+  }
+
+  linkRemoteBot(environmentId: string, remoteBotId: string) {
+    return this.remoteBots.linkRemoteBot(environmentId, remoteBotId);
   }
 
   async catalog(environmentId: string) {

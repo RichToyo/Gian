@@ -21,9 +21,12 @@ export interface ScopeDraft {
   parts: ImParts;
   /** The unconfirmed send's client key, while the draft is unchanged. */
   key: string | null;
+  /** Channel members picked from the @ picker (0.7.7), by ID. Only an
+   *  explicit pick mentions: two members may share a name. */
+  mentionedBotIds: readonly string[];
 }
 
-const EMPTY: ScopeDraft = { text: '', also: false, parts: NO_PARTS, key: null };
+const EMPTY: ScopeDraft = { text: '', also: false, parts: NO_PARTS, key: null, mentionedBotIds: [] };
 const drafts = new Map<string, ScopeDraft>();
 const scrolls = new Map<string, number>();
 /** What each conversation's right sidebar shows (a thread or Status), kept
@@ -98,11 +101,27 @@ export interface ScopeComposer {
   /** Changes the chips. A new or removed chip is another send (the key goes);
    *  an upload finishing is the same one (`sameSend`). */
   editParts(update: (parts: ImParts) => ImParts, options?: { sameSend?: boolean }): void;
+  /** The members picked to mention (a channel's @ picker). */
+  mentions: readonly string[];
+  /** Mentions a member: `@Name ` goes into the text. Another send (the key goes). */
+  mention(botId: string, name: string): void;
+  /** Takes a pick back (its `@Name` stays as plain text). Another send. */
+  unmention(botId: string): void;
   /** Sends the draft; true once the Host took it. */
   submit(): Promise<boolean>;
 }
 
-export interface ScopeSend { text: string; also: boolean; clientKey: string; parts: ImParts }
+export interface ScopeSend { text: string; also: boolean; clientKey: string; parts: ImParts;
+  /** The picks whose `@Name` is still in the text: deleting it from the text takes the mention back. */
+  mentionedBotIds: string[] }
+
+/** The picks a send carries: those whose `@Name` is still in the words. */
+export function sentMentions(text: string, picks: readonly string[], nameOf: (botId: string) => string | null): string[] {
+  return picks.filter(botId => {
+    const name = nameOf(botId);
+    return name !== null && text.includes(`@${name}`);
+  });
+}
 
 /** A composer bound to one scope's draft and unconfirmed client key. */
 export function useScopeComposer(
@@ -129,6 +148,28 @@ export function useScopeComposer(
     setFailed(false);
   }, [scope]);
 
+  const mention = useCallback((botId: string, name: string) => {
+    setDraft(current => {
+      const picks = current.mentionedBotIds.includes(botId) ? current.mentionedBotIds : [...current.mentionedBotIds, botId];
+      const tag = `@${name}`;
+      const text = current.text.includes(tag) ? current.text
+        : `${current.text}${current.text && !/\s$/.test(current.text) ? ' ' : ''}${tag} `;
+      const updated = { ...current, text, mentionedBotIds: picks, key: null };
+      writeDraft(scope, updated);
+      return updated;
+    });
+    setFailed(false);
+  }, [scope]);
+
+  const unmention = useCallback((botId: string) => {
+    setDraft(current => {
+      const updated = { ...current, mentionedBotIds: current.mentionedBotIds.filter(id => id !== botId), key: null };
+      writeDraft(scope, updated);
+      return updated;
+    });
+    setFailed(false);
+  }, [scope]);
+
   const editParts = useCallback((update: (parts: ImParts) => ImParts, options: { sameSend?: boolean } = {}) => {
     // Uploads finish later, maybe after the owner moved on: change the draft
     // of the scope they started in, and show it only if it is still shown.
@@ -148,7 +189,8 @@ export function useScopeComposer(
     setSending(true);
     setFailed(false);
     try {
-      await deliver({ text: attempt.text, also: attempt.also, clientKey: attempt.key, parts: attempt.parts });
+      await deliver({ text: attempt.text, also: attempt.also, clientKey: attempt.key, parts: attempt.parts,
+        mentionedBotIds: [...(attempt.mentionedBotIds ?? [])] });
       // Clear only the draft this send came from (not one edited since).
       if (readDraft(sent).key === attempt.key) writeDraft(sent, EMPTY);
       if (shown.current === sent) setDraft(readDraft(sent));
@@ -162,5 +204,6 @@ export function useScopeComposer(
   }, [draft, sending, scope, deliver]);
 
   const ready = (draft.text.trim().length > 0 || hasParts(draft.parts)) && !uploadsPending(draft.parts);
-  return { text: draft.text, also: draft.also, parts: draft.parts, ready, sending, failed, edit, editParts, submit };
+  return { text: draft.text, also: draft.also, parts: draft.parts, ready, sending, failed, edit, editParts,
+    mentions: draft.mentionedBotIds ?? [], mention, unmention, submit };
 }

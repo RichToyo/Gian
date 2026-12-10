@@ -18,6 +18,7 @@
 
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
 import { CornerDownRight, Hash } from 'lucide-react';
+import { MarkdownText } from '@gian/chat-ui';
 import type { RemoteBot } from '@gian/remote-protocol';
 import {
   channelTimeline,
@@ -159,7 +160,7 @@ function Message({ message, bots, via, children }: {
           {message.author.kind === 'bot' && <span className="rw-cv-tag">{t('channels.botTag')}</span>}
           <time dateTime={new Date(message.created_at).toISOString()}>{formatClock(message.created_at)}</time>
         </div>
-        <div className="rw-tp-text">{message.text}</div>
+        <div className="rw-tp-text msg-text md"><MarkdownText>{message.text}</MarkdownText></div>
         {children}
       </div>
     </article>

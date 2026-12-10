@@ -54,6 +54,8 @@ export interface PaBot {
   /** The owner's pick for its tile (`@gian/shared` bot-appearance sets). */
   icon: BotIcon;
   color: BotColor;
+  /** Whether this bot is opted into joining channels on the owner's other Gians (migration 118, default false). */
+  allowExternalChannels: boolean;
 }
 export interface PaJob {
   id: string;
@@ -169,8 +171,12 @@ export interface PaTimerInput {
   scheduleId?: string | null;
 }
 
-const bots =
-  'SELECT id,name,instructions,agent_id AS agentId,model_id AS modelId,effort,created_at AS createdAt,session_id AS sessionId,workspace_id AS workspaceId,task_id AS taskId,conversation_error AS conversationError,home_workspace_id AS homeWorkspaceId,rotate_reason AS rotateReason,rotate_from_native AS rotateFromNative,paused_at AS pausedAt,deleted_at AS deletedAt,review_schedule_id AS reviewScheduleId,native_session_seen AS nativeSessionSeen,native_started_at AS nativeStartedAt,current_job_id AS currentJobId,scanned_turn AS scannedTurn,COALESCE(icon,\'bot\') AS icon,COALESCE(color,\'plum\') AS color FROM pa_bots';
+const botsBase =
+  'SELECT id,name,instructions,agent_id AS agentId,model_id AS modelId,effort,created_at AS createdAt,session_id AS sessionId,workspace_id AS workspaceId,task_id AS taskId,conversation_error AS conversationError,home_workspace_id AS homeWorkspaceId,rotate_reason AS rotateReason,rotate_from_native AS rotateFromNative,paused_at AS pausedAt,deleted_at AS deletedAt,review_schedule_id AS reviewScheduleId,native_session_seen AS nativeSessionSeen,native_started_at AS nativeStartedAt,current_job_id AS currentJobId,scanned_turn AS scannedTurn,COALESCE(icon,\'bot\') AS icon,COALESCE(color,\'plum\') AS color';
+const botsWithExternal = botsBase + ',COALESCE(allow_external_channels,0) AS allowExternalChannels FROM pa_bots';
+const botsLegacy = botsBase + ',0 AS allowExternalChannels FROM pa_bots';
+type RawBot = Omit<PaBot, 'allowExternalChannels'> & { allowExternalChannels: number };
+const parseBot = (r: RawBot): PaBot => ({ ...r, allowExternalChannels: Boolean(r.allowExternalChannels) });
 const jobs =
   "SELECT id,bot_id AS botId,title,goal,session_id AS sessionId,status,created_at AS createdAt,updated_at AS updatedAt,COALESCE(started_by,'owner') AS startedBy,trigger_ref AS triggerRef,finished_at AS finishedAt,outcome,plan_json AS planJson FROM pa_jobs";
 const assignments =
@@ -255,13 +261,31 @@ export class PaStore {
     this.touch(id);
     return this.getBot(id)!;
   }
+  private hasAllowExternalChannels = false;
+
+  private hasAllowExternalChannelsColumn(): boolean {
+    if (this.hasAllowExternalChannels) return true;
+    const cols = this.db.prepare<[], { name: string }>('PRAGMA table_info(pa_bots)').all();
+    if (cols.some((c) => c.name === 'allow_external_channels')) {
+      this.hasAllowExternalChannels = true;
+      return true;
+    }
+    return false;
+  }
+
+  private botsQuery(): string {
+    return this.hasAllowExternalChannelsColumn() ? botsWithExternal : botsLegacy;
+  }
+
   /** A live bot; a deleted one no longer exists (see `getBotRecord`). */
   getBot(id: string): PaBot | null {
-    return this.db.prepare<[string], PaBot>(bots + ' WHERE id=? AND deleted_at IS NULL').get(id) ?? null;
+    const row = this.db.prepare<[string], RawBot>(this.botsQuery() + ' WHERE id=? AND deleted_at IS NULL').get(id);
+    return row ? parseBot(row) : null;
   }
   /** Also a deleted bot, for its history. */
   getBotRecord(id: string): PaBot | null {
-    return this.db.prepare<[string], PaBot>(bots + ' WHERE id=?').get(id) ?? null;
+    const row = this.db.prepare<[string], RawBot>(this.botsQuery() + ' WHERE id=?').get(id);
+    return row ? parseBot(row) : null;
   }
   requireBot(id: string): PaBot {
     const bot = this.getBot(id);
@@ -269,31 +293,38 @@ export class PaStore {
     return bot;
   }
   listBots(): PaBot[] {
-    return this.db.prepare<[], PaBot>(bots + ' WHERE deleted_at IS NULL ORDER BY created_at,rowid').all();
+    return this.db.prepare<[], RawBot>(this.botsQuery() + ' WHERE deleted_at IS NULL ORDER BY created_at,rowid').all().map(parseBot);
   }
   /** The live bot whose one conversation this is. */
   getBotBySession(sessionId: string): PaBot | null {
-    return (
-      this.db.prepare<[string], PaBot>(bots + ' WHERE session_id=? AND deleted_at IS NULL').get(sessionId) ?? null
-    );
+    const row = this.db.prepare<[string], RawBot>(this.botsQuery() + ' WHERE session_id=? AND deleted_at IS NULL').get(sessionId);
+    return row ? parseBot(row) : null;
   }
   /** The live bot of a conversation, also while its id is only reserved
    *  (the conversation is being created). */
   getBotByConversation(sessionId: string): PaBot | null {
-    return (
-      this.getBotBySession(sessionId) ??
-      this.db
-        .prepare<[string], PaBot>(
-          bots +
-            " b WHERE b.deleted_at IS NULL AND EXISTS (SELECT 1 FROM pa_create_requests r WHERE r.request_key='bot:'||b.id AND r.session_id=?)",
-        )
-        .get(sessionId) ??
-      null
-    );
+    const direct = this.getBotBySession(sessionId);
+    if (direct) return direct;
+    const row = this.db
+      .prepare<[string], RawBot>(
+        this.botsQuery() +
+          " b WHERE b.deleted_at IS NULL AND EXISTS (SELECT 1 FROM pa_create_requests r WHERE r.request_key='bot:'||b.id AND r.session_id=?)",
+      )
+      .get(sessionId);
+    return row ? parseBot(row) : null;
   }
   setBotPaused(id: string, paused: boolean): PaBot {
     this.requireBot(id);
     this.db.prepare('UPDATE pa_bots SET paused_at=? WHERE id=?').run(paused ? this.now() : null, id);
+    this.touch(id);
+    return this.requireBot(id);
+  }
+  setBotAllowExternalChannels(id: string, allow: boolean): PaBot {
+    this.requireBot(id);
+    if (!this.hasAllowExternalChannelsColumn()) {
+      throw new Error('External channel opt-in is unavailable before migration 118');
+    }
+    this.db.prepare('UPDATE pa_bots SET allow_external_channels=? WHERE id=?').run(allow ? 1 : 0, id);
     this.touch(id);
     return this.requireBot(id);
   }
@@ -376,20 +407,22 @@ export class PaStore {
   /** Bots whose conversation has turns Gian has not read yet. */
   botsWithUnscannedTurns(): PaBot[] {
     return this.db
-      .prepare<[], PaBot>(
-        bots +
+      .prepare<[], RawBot>(
+        this.botsQuery() +
           " b WHERE b.session_id IS NOT NULL AND b.deleted_at IS NULL AND EXISTS (SELECT 1 FROM turns t WHERE t.session_id=b.session_id AND t.turn_number > COALESCE(b.scanned_turn,-1))",
       )
-      .all();
+      .all()
+      .map(parseBot);
   }
   /** Bots whose conversation was deleted from under them. */
   botsWithMissingConversation(): PaBot[] {
     return this.db
-      .prepare<[], PaBot>(
-        bots +
+      .prepare<[], RawBot>(
+        this.botsQuery() +
           ' b WHERE b.session_id IS NOT NULL AND b.deleted_at IS NULL AND NOT EXISTS (SELECT 1 FROM sessions s WHERE s.id=b.session_id)',
       )
-      .all();
+      .all()
+      .map(parseBot);
   }
   /** Forget a deleted conversation so a new one is created. Follow-ups that
    *  were Automations on it fire as Gian timers instead; returns the
@@ -455,25 +488,28 @@ export class PaStore {
   /** Bots without a conversation yet (new or migrated). */
   botsWithoutConversation(): PaBot[] {
     return this.db
-      .prepare<[], PaBot>(bots + ' WHERE session_id IS NULL AND deleted_at IS NULL ORDER BY created_at')
-      .all();
+      .prepare<[], RawBot>(this.botsQuery() + ' WHERE session_id IS NULL AND deleted_at IS NULL ORDER BY created_at')
+      .all()
+      .map(parseBot);
   }
   /** Bots that talk but have no nightly memory review yet. */
   botsWithoutReview(): PaBot[] {
     return this.db
-      .prepare<[], PaBot>(bots + ' WHERE session_id IS NOT NULL AND review_schedule_id IS NULL AND deleted_at IS NULL')
-      .all();
+      .prepare<[], RawBot>(this.botsQuery() + ' WHERE session_id IS NOT NULL AND review_schedule_id IS NULL AND deleted_at IS NULL')
+      .all()
+      .map(parseBot);
   }
   /** Bots whose conversation must move or start a fresh native session. */
   botsDueForSessionChange(): PaBot[] {
     return this.db
-      .prepare<[], PaBot>(
-        bots +
+      .prepare<[], RawBot>(
+        this.botsQuery() +
           ` b WHERE b.session_id IS NOT NULL AND b.deleted_at IS NULL AND (b.rotate_reason IS NOT NULL OR EXISTS (
             SELECT 1 FROM sessions s WHERE s.id=b.session_id
               AND s.workspace_id IS NOT COALESCE(b.workspace_id,b.home_workspace_id)))`,
       )
-      .all();
+      .all()
+      .map(parseBot);
   }
 
   // ── work items ────────────────────────────────────────────────────────────

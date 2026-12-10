@@ -759,8 +759,11 @@
 .msg-body { flex: 1; min-width: 0; }
 .msg.user .msg-body { display: flex; flex-direction: column; align-items: flex-end; }
 .msg.user .msg-time { text-align: right; padding-right: 4px; }
+/* Message text follows the Chat font family setting (--chat-font-family, set
+   on body by App.tsx) in a session and in DMs/channels/threads alike; code
+   keeps --font-mono through the chat-ui .msg-text code / .md pre rules. */
 .msg-text {
-  font: var(--fz-13)/1.6 var(--font-sans);
+  font: var(--fz-13)/1.6 var(--chat-font-family, var(--font-sans));
   color: var(--text);
 }
 .msg-text p + p { margin-top: 6px; }

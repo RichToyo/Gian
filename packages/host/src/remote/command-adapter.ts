@@ -52,6 +52,11 @@ import type { RemoteDirectory } from './directory.js';
 import type { RemotePushStore } from './push.js';
 import { BOT_MANAGEMENT_GRANTS, isBotManagement } from './grants.js';
 import { botsEffective, type RemoteBots } from './bots.js';
+import {
+  REMOTE_CHANNEL_MEMBER_GRANTS,
+  isRemoteChannelMemberMethod,
+  type ExternalChannelRuntime,
+} from './external-channel.js';
 import { RemoteProjector, assertNoLeak, projectRemoteTranslation, projectRemoteTranslationState, projectReadyTranslationState, remoteInteractionResourceId, remoteStableUuid, resolveRemoteAction, resolveRemoteAnswerValues, REMOTE_TRANSLATION_INLINE_TEXT_LIMIT } from './projection.js';
 
 const UUID_V7_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
@@ -91,6 +96,8 @@ export interface RemoteCommandAdapterDeps {
   push?: RemotePushStore;
   /** Remote bots (wire.bots_v1); absent in minimal tests. */
   bots?: RemoteBots;
+  /** External remote-channel member runtime (wire.remote_channel_member_v1). */
+  externalChannels?: ExternalChannelRuntime;
   snapshot: (device: RemoteDeviceRecord, options: { wireFeatures: readonly string[] }) => unknown;
   /** Oversized state.refresh payloads follow a pending snapshot receipt. */
   pushSnapshotParts?: (deviceId: string, part: StateSnapshotPart) => Promise<void>;
@@ -155,7 +162,8 @@ export class RemoteCommandAdapter {
     ok: boolean; data?: unknown; error?: { code: string; message: string };
   }> {
     const prior = this.ledger(device.id, command.command_id);
-    if (prior && (isBotManagement(prior.method) || isBotManagement(command.method))) {
+    if (prior && (isBotManagement(prior.method) || isBotManagement(command.method)
+      || isRemoteChannelMemberMethod(prior.method) || isRemoteChannelMemberMethod(command.method))) {
       const saved = prior.tool_result_json && JSON.parse(prior.tool_result_json);
       if (prior.method !== command.method || saved?.input_digest !== botInputDigest(command))
         return fail('IDEMPOTENCY_CONFLICT', 'command identity was used for different input');
@@ -192,7 +200,7 @@ export class RemoteCommandAdapter {
         const frozen = prior ? this.directoryCreateReceipt(prior) : null;
         const state = dispatched && data !== undefined && isPostAuthorizationFailure(mapped.code) ? 'succeeded'
           : mapped.code === 'UNKNOWN_OUTCOME' || effectDispatched ? 'unknown_outcome' : 'failed';
-        const protectedReceipt = frozen || (prior && isBotManagement(prior.method));
+        const protectedReceipt = frozen || (prior && (isBotManagement(prior.method) || isRemoteChannelMemberMethod(prior.method)));
         if (!protectedReceipt || directoryClaimed) this.upsertLedger(device.id, command, state,
           state === 'succeeded' ? this.createReceipt(device, command, data) ?? data : frozen ?? this.createReceipt(device, command), outcome);
         this.record(device, command, categoryFor(outcome.code));
@@ -214,7 +222,7 @@ export class RemoteCommandAdapter {
       this.record(device, command, 'expired');
       return { kind: 'done', result: fail('COMMAND_EXPIRED', 'command_id is outside the 90-day window') };
     }
-    if (prior && isBotManagement(command.method) && prior.state === 'accepted') {
+    if (prior && (isBotManagement(command.method) || isRemoteChannelMemberMethod(command.method)) && prior.state === 'accepted') {
       return { kind: 'done', result: fail('UNKNOWN_OUTCOME', 'bot command already accepted') };
     }
     if (prior && this.directoryCreateReceipt(prior)) {
@@ -239,7 +247,9 @@ export class RemoteCommandAdapter {
       && command.method !== 'translation.request_status' && command.method !== 'translation.cancel'
       && !(isBotManagement(command.method) && BOT_MANAGEMENT_GRANTS[command.method] === 'session.read')
       && command.method !== 'bots.list' && command.method !== 'bots.read'
-      && command.method !== 'bots.channel' && command.method !== 'bots.thread') {
+      && command.method !== 'bots.channel' && command.method !== 'bots.thread'
+      && command.method !== 'channels.list' && command.method !== 'channels.history'
+      && command.method !== 'channels.thread' && command.method !== 'bots.channel.sync') {
       this.upsertLedger(device.id, command, 'accepted', this.createReceipt(device, command));
     }
     return { kind: 'accepted', params };
@@ -403,6 +413,14 @@ export class RemoteCommandAdapter {
         return this.requireBots().read(device, params, hooks?.wireFeatures ?? []);
       case 'bots.answer':
         return this.requireBots().answer(device, params, hooks?.wireFeatures ?? []);
+      case 'bots.channel.dispatch':
+        return this.requireExternalChannels().dispatch(device, params, hooks?.wireFeatures ?? []);
+      case 'bots.channel.sync':
+        return this.requireExternalChannels().sync(device, params, hooks?.wireFeatures ?? []);
+      case 'bots.channel.cancel':
+        return this.requireExternalChannels().cancel(device, params, hooks?.wireFeatures ?? []);
+      case 'bots.channel.answer':
+        return this.requireExternalChannels().answer(device, params, hooks?.wireFeatures ?? []);
       default: {
         const _exhaustive: never = method;
         throw new RemoteProtocolError('INVALID_FRAME', `unsupported method ${String(_exhaustive)}`);
@@ -413,6 +431,13 @@ export class RemoteCommandAdapter {
   private requireBots(): RemoteBots {
     if (!this.deps.bots) throw new RemoteProtocolError('REMOTE_CAPABILITY_DENIED', 'bots are unavailable');
     return this.deps.bots;
+  }
+
+  private requireExternalChannels(): ExternalChannelRuntime {
+    if (!this.deps.externalChannels) {
+      throw new RemoteProtocolError('REMOTE_CAPABILITY_DENIED', 'remote channel member runtime is unavailable');
+    }
+    return this.deps.externalChannels;
   }
 
   private async catalog(device: RemoteDeviceRecord, command: CommandRequest): Promise<unknown> {
@@ -1276,7 +1301,7 @@ export class RemoteCommandAdapter {
       command.method,
       command.attempt_id,
       state,
-      isBotManagement(command.method)
+      isBotManagement(command.method) || isRemoteChannelMemberMethod(command.method)
         ? JSON.stringify({ input_digest: botInputDigest(command), result: data,
           bot_id: command.method === 'bots.create' ? (data as { bot_id?: string } | undefined)?.bot_id : (command.params as { bot_id?: string })?.bot_id })
         : data === undefined ? null : JSON.stringify(data),
@@ -1293,10 +1318,11 @@ export class RemoteCommandAdapter {
       return { ok: false, error: row.error_json ? asRemoteError(JSON.parse(row.error_json))
         : { code: 'UNKNOWN_OUTCOME', message: 'create outcome is not yet known; retain the original command identity' } };
     }
-    if (row.tool_result_json && (!isBotManagement(row.method) || row.state === 'succeeded')) {
+    if (row.tool_result_json && ((!isBotManagement(row.method) && !isRemoteChannelMemberMethod(row.method)) || row.state === 'succeeded')) {
       const stored = JSON.parse(row.tool_result_json);
-      const data: unknown = isBotManagement(row.method) ? stored.result : stored;
+      const data: unknown = isBotManagement(row.method) || isRemoteChannelMemberMethod(row.method) ? stored.result : stored;
       if (isBotManagement(row.method)) this.requireBots().authorizeReceipt(device, row.method, features, stored.bot_id);
+      if (isRemoteChannelMemberMethod(row.method)) this.requireExternalChannels().authorizeReceipt(device, row.method, features);
       this.authorizeDirectoryResult(device, row.method, data);
       assertNoLeak(data);
       return { ok: true, data };
@@ -1346,6 +1372,7 @@ export class RemoteCommandAdapter {
       'queue.clear': 'queue.clear', 'queue.send_now': 'queue.send_now', 'interaction.respond': 'interaction.respond',
       'translation.request': 'session.send', 'translation.set_auto': 'session.send',
       ...BOT_MANAGEMENT_GRANTS,
+      ...REMOTE_CHANNEL_MEMBER_GRANTS,
       'bots.answer': 'session.send',
     };
     const grant = grants[method];
@@ -1406,7 +1433,10 @@ function isMutation(method: RemoteMethod): boolean {
     // ledger, which keeps only the { enabled } result, never the key.
     || method === 'push.configure'
     || (isBotManagement(method) && BOT_MANAGEMENT_GRANTS[method] !== 'session.read')
-    || method === 'bots.answer';
+    || method === 'bots.answer'
+    || method === 'bots.channel.dispatch'
+    || method === 'bots.channel.cancel'
+    || method === 'bots.channel.answer';
 }
 
 function isPostAuthorizationFailure(code: string): boolean {

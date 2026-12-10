@@ -1,12 +1,20 @@
 import type { z } from 'zod';
-import type { conversationSocketSchemas } from '@gian/shared';
+import {
+  conversationDirectorySchema,
+  conversationReceiptSchema,
+  taskProjectionSchema,
+  type ApprovalUpdatedMessage,
+  type ChannelMemberAdapter,
+  type ChannelOutputSink,
+  type conversationSocketSchemas,
+} from '@gian/shared';
 import { TaskActivity } from './task-activity.js';
 import { OwnerDecisions } from './owner-decisions.js';
 import { FollowedThreads } from './followed-threads.js';
-import { conversationReceiptSchema, taskProjectionSchema } from '@gian/shared';
-import type { ApprovalUpdatedMessage } from '@gian/shared';
 import { ChannelProjection } from './channel-projection.js';
 import { randomUUID } from 'node:crypto';
+import { mkdir, writeFile } from 'node:fs/promises';
+import { extname, join } from 'node:path';
 import type {
   BotChannelChanged,
   BotChannelSubscribe,
@@ -29,6 +37,7 @@ import { assertNotForeignAttachmentStore, ownerPathItemRef } from './composer.js
 import type { PaEngine } from './engine.js';
 import { DmReader } from './dm-reader.js';
 import { ChannelError } from './channel-reader.js';
+import type { ImHub, MemberDirectorySource } from '../im/index.js';
 
 export const localViewer = 'owner-local';
 
@@ -37,6 +46,8 @@ export class ChannelService extends DmReader {
   readonly decisions:OwnerDecisions;
   readonly followed: FollowedThreads;
   private readonly followedListeners = new Set<() => void>();
+  private im?: ImHub;
+  private dataDir?: string;
 
   constructor(
     database: Db,
@@ -45,12 +56,69 @@ export class ChannelService extends DmReader {
     private readonly enabled: () => boolean,
     private readonly invalidate?: (botId: string) => void,
     notifyUnread?: (sessionId: string, unread: 0 | 1) => void,
+    dataDir?: string,
   ) {
     super(database, notifyUnread);
+    this.dataDir = dataDir;
     this.taskActivity = new TaskActivity(database,this.secret,enabled);
     this.decisions = new OwnerDecisions(database,store,engine,enabled);
     this.followed = new FollowedThreads(database,this.secret);
     store.onChange((id) => this.changed(id, false));
+  }
+
+  attachIm(hub: ImHub, dataDir?: string): void {
+    this.im = hub;
+    if (dataDir) this.dataDir = dataDir;
+    this.followed.attachGroups(hub.groups.followed, () => this.enabled() && hub.isEnabled());
+    hub.onChannelChange(() => {
+      for (const emit of this.followedListeners) emit();
+    });
+  }
+
+  getIm(): ImHub | undefined {
+    return this.im;
+  }
+
+  registerMemberAdapter(adapter: ChannelMemberAdapter, source?: MemberDirectorySource): () => void {
+    if (!this.im) throw new Error('IM hub is not attached');
+    return this.im.registerMemberAdapter(adapter, source);
+  }
+
+  registerChannelOutputSink(key: string, sink: ChannelOutputSink): () => void {
+    const offEngine = this.engine.registerChannelOutputSink(key, sink);
+    const offIm = this.im?.registerChannelOutputSink(key, sink);
+    return () => {
+      offEngine();
+      offIm?.();
+    };
+  }
+
+  isGroupChannel(channelId: string): boolean {
+    return Boolean(this.im?.isEnabled() && this.im.isGroupChannel(channelId));
+  }
+
+  unreadGroupCount(): number {
+    if (!this.enabled() || !this.im?.isEnabled()) return 0;
+    try {
+      const hasTable = Boolean(
+        this.database.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='pa_group_rooms'").get(),
+      );
+      if (!hasTable) return 0;
+      const rooms = this.database
+        .prepare<[], { channel_id: string; epoch: string }>('SELECT channel_id, epoch FROM pa_group_rooms')
+        .all();
+      let unreadChannels = 0;
+      for (const r of rooms) {
+        const counts = this.im.groups.timeline.attention(
+          { channelId: r.channel_id, epoch: r.epoch },
+          { kind: 'owner' },
+        );
+        if (counts.unread > 0) unreadChannels++;
+      }
+      return unreadChannels;
+    } catch {
+      return 0;
+    }
   }
 
   override page(epoch:string,actor:string,scope:Parameters<DmReader['page']>[2],rootId:string|null,
@@ -102,6 +170,48 @@ export class ChannelService extends DmReader {
     send: (hint: z.infer<typeof conversationSocketSchemas['channels.changed']>) => void,
   ) {
     const { channelId, epoch, rootId } = input;
+    if (this.enabled() && this.isGroupChannel(channelId) && this.im) {
+      let currentPos;
+      try {
+        currentPos = this.im.groups.rooms.position({ channelId, epoch });
+      } catch {
+        return;
+      }
+      let revision = input.lastRevision;
+      const frame = { type: 'channels.changed', version: 1, channelId, epoch } as const;
+      const emitCurrent = (reason: 'messages' | 'attention' | 'membership' | 'revoked' | 'hints') => {
+        if (!this.enabled() || !this.im?.isEnabled()) {
+          stop();
+          send({ ...frame, revision, reason: 'revoked' });
+          return;
+        }
+        let pos;
+        try {
+          pos = this.im.groups.rooms.position({ channelId, epoch });
+        } catch {
+          stop();
+          send({ ...frame, revision, reason: 'revoked' });
+          return;
+        }
+        if (pos.revision === revision && reason !== 'revoked') return;
+        revision = pos.revision;
+        send({ ...frame, revision, reason, ...(rootId ? { rootId } : {}) });
+      };
+      const stop = this.im.onChannelChange((pos, reason) => {
+        if (pos.channelId !== channelId) return;
+        if (pos.epoch !== epoch) {
+          stop();
+          send({ ...frame, revision, reason: 'revoked' });
+          return;
+        }
+        emitCurrent(reason);
+      });
+      if (currentPos.revision !== revision) {
+        revision = currentPos.revision;
+        send({ ...frame, revision, reason: 'messages', ...(rootId ? { rootId } : {}) });
+      }
+      return stop;
+    }
     const initial = this.enabled() && this.visibleDm(channelId);
     if (!initial || initial.epoch !== epoch) return;
     let revision = input.lastRevision;
@@ -282,14 +392,17 @@ export class ChannelService extends DmReader {
   }
 
   anyAvailable() {
-    return (
-      this.enabled() &&
-      !!this.database
-        .prepare(
-          `SELECT 1 FROM pa_channel_epochs p JOIN pa_bots b
+    if (!this.enabled()) return false;
+    const dmReady = !!this.database
+      .prepare(
+        `SELECT 1 FROM pa_channel_epochs p JOIN pa_bots b
       ON b.id=p.bot_id AND b.session_id=p.session_id WHERE p.ready=1 AND b.deleted_at IS NULL LIMIT 1`,
-        )
-        .get()
+      )
+      .get();
+    if (dmReady) return true;
+    return Boolean(
+      this.im?.isEnabled()
+      && this.database.prepare('SELECT 1 FROM pa_group_rooms LIMIT 1').get(),
     );
   }
 
@@ -358,10 +471,74 @@ export class ChannelService extends DmReader {
 
   listConversations(cursor?: string, limit = 50, allowed?: ReadonlySet<string>) {
     if (!this.enabled()) return { items: [], nextCursor: null };
-    return this.directory(cursor, limit, id => this.engine.busy(id), allowed);
+    const dmPage = this.directory(cursor, limit, id => this.engine.busy(id), allowed);
+    if (!this.im?.isEnabled() || allowed !== undefined) return dmPage;
+    const groupPage = this.im.groups.directory.page({ kind: 'owner' }, cursor, limit, {
+      busy: (botId) => this.im!.isMemberBusy(botId) || this.engine.busy(botId),
+      visibleOpenAsk: (askId) => this.store.getAsk(askId)?.status === 'open',
+    });
+    if (!groupPage.items.length) return dmPage;
+    const merged = [...dmPage.items, ...groupPage.items].sort((a, b) =>
+      a.channelId < b.channelId ? -1 : a.channelId > b.channelId ? 1 : 0,
+    );
+    const items = merged.slice(0, limit);
+    const hasMore = merged.length > limit || dmPage.nextCursor !== null || groupPage.nextCursor !== null;
+    return conversationDirectorySchema.parse({
+      items,
+      nextCursor: hasMore && items.length ? items.at(-1)!.channelId : null,
+    });
+  }
+
+  readConversationPage(
+    channelId: string,
+    rootId: string | null,
+    query: { cursor?: string; around?: string; limit?: number },
+  ) {
+    if (this.isGroupChannel(channelId) && this.im) {
+      return this.im.groups.reader.page(
+        { kind: 'owner' },
+        { channelId, ...(rootId ? { rootId } : {}), ...query },
+      );
+    }
+    this.epoch(this.dm(channelId).botId);
+    return this.conversationPage(channelId, rootId, query);
+  }
+
+  acknowledgeAnyConversation(
+    channelId: string,
+    epoch: string,
+    rootId: string | null,
+    visibleFence: string,
+    throughSeq: number,
+  ) {
+    if (this.isGroupChannel(channelId) && this.im) {
+      return this.im.groups.reader.acknowledge(
+        { kind: 'owner' },
+        { channelId, epoch, rootId, visibleFence, throughSeq },
+      );
+    }
+    const bot = this.dm(channelId).botId;
+    this.epoch(bot);
+    const receipt = this.acknowledgeConversation(channelId, epoch, rootId, visibleFence, throughSeq);
+    this.changed(bot);
+    return receipt;
+  }
+
+  async answerDecision(request: z.infer<typeof import('@gian/shared').conversationLocalMethods['answerDecision']['params']>) {
+    if (this.isGroupChannel(request.params.target.channelId) && this.im) {
+      return this.im.answerGroupDecision(request);
+    }
+    const receipt = await this.decisions.answer(request);
+    this.changed(this.dm(receipt.target.channelId).botId);
+    return receipt;
   }
 
   sendConversation(input: import('zod').infer<typeof import('@gian/shared').conversationOwnerSendSchema>) {
+    if (this.isGroupChannel(input.channelId) && this.im) {
+      const receipt = this.im.groups.publication.ownerSend({ kind: 'owner', id: localViewer }, input);
+      void this.im.flushDispatches();
+      return receipt;
+    }
     return this.database.transaction(() => {
       const dm = this.dm(input.channelId);
       if (this.epoch(dm.botId) !== input.epoch) throw new ChannelError(409,'Epoch expired');
@@ -417,11 +594,108 @@ export class ChannelService extends DmReader {
     })();
   }
 
+  async storeGroupAttachment(
+    channelId: string,
+    input: { bytes: Buffer; mime: string; name: string },
+  ): Promise<{ id: string; ref: string; path: string; name: string; size: number; mime: string }> {
+    if (!this.isGroupChannel(channelId) || !this.im) {
+      throw new ChannelError(404, 'Channel not found');
+    }
+    if (input.bytes.byteLength > MAX_ATTACHMENT_BYTES) {
+      throw new ChannelError(413, `File too large: ${input.bytes.byteLength} bytes`);
+    }
+    const room = this.database
+      .prepare<[string], { epoch: string }>('SELECT epoch FROM pa_group_rooms WHERE channel_id=?')
+      .get(channelId);
+    if (!room) throw new ChannelError(404, 'Channel not found');
+    const rootDir = this.dataDir;
+    if (!rootDir) throw new ChannelError(409, 'Channel attachment storage unavailable');
+    const id = randomUUID();
+    const safeExt = extname(input.name).replace(/[^a-zA-Z0-9.]/g, '').slice(0, 16);
+    const dir = join(rootDir, 'attachments', 'channels', channelId);
+    await mkdir(dir, { recursive: true, mode: 0o700 });
+    const storagePath = join(dir, `${id}${safeExt}`);
+    await writeFile(storagePath, input.bytes, { mode: 0o600 });
+    const mime = input.mime.trim() || mimeForAttachment(input.name) || FALLBACK_ATTACHMENT_MIME;
+    this.database
+      .prepare(
+        `INSERT INTO pa_group_attachments(id, channel_id, epoch, message_id, storage_path, mime, size, name, created_at)
+         VALUES (?,?,?,NULL,?,?,?,?,?)`,
+      )
+      .run(id, channelId, room.epoch, storagePath, mime, input.bytes.byteLength, input.name || id, Date.now());
+    return {
+      id,
+      ref: id,
+      path: storagePath,
+      name: input.name || id,
+      size: input.bytes.byteLength,
+      mime,
+    };
+  }
+
   async readEntryAttachment(
     scope: { channelId: string } | { botId: string },
     entryId: string,
     ref: string,
   ): Promise<{ bytes: Buffer; mime: string; cacheControl: string; download: boolean }> {
+    if ('channelId' in scope && this.isGroupChannel(scope.channelId)) {
+      const msg = this.database
+        .prepare<[string, string], { epoch: string; attachments: string }>(
+          'SELECT epoch, attachments FROM pa_group_messages WHERE channel_id=? AND id=?',
+        )
+        .get(scope.channelId, entryId);
+      if (!msg) throw new ChannelError(404, 'Attachment not found');
+      const attachments = JSON.parse(msg.attachments) as Array<{ ref: string; name: string; kind: 'image' | 'file' }>;
+      const recorded = attachments.find((a) => a.ref === ref);
+      if (!recorded) throw new ChannelError(404, 'Attachment not found');
+
+      if (!ref.startsWith('path:')) {
+        const stored = this.database
+          .prepare<[string, string], { storage_path: string; mime: string }>(
+            'SELECT storage_path, mime FROM pa_group_attachments WHERE id=? AND channel_id=?',
+          )
+          .get(ref, scope.channelId);
+        if (!stored) throw new ChannelError(404, 'Attachment not found');
+        const stat = await lstat(stored.storage_path).catch(() => null);
+        if (!stat?.isFile()) throw new ChannelError(404, 'Attachment not found');
+        const bytes = await readBoundedFile(stored.storage_path, MAX_ATTACHMENT_BYTES, stat);
+        return {
+          bytes,
+          mime: stored.mime || FALLBACK_ATTACHMENT_MIME,
+          cacheControl: 'private, max-age=31536000, immutable',
+          download: (stored.mime || FALLBACK_ATTACHMENT_MIME) === FALLBACK_ATTACHMENT_MIME,
+        };
+      }
+
+      // Path-forwarded local image in a group channel: stream directly without copying!
+      const rawPath = ref.slice('path:'.length);
+      if (recorded.kind !== 'image') {
+        throw new ChannelError(415, 'Only image attachments can be read from disk paths');
+      }
+      const declaredMime = mimeForAttachment(rawPath);
+      if (declaredMime === FALLBACK_ATTACHMENT_MIME) {
+        throw new ChannelError(415, 'Only image attachments can be read from disk paths');
+      }
+      let realPath: string;
+      try {
+        realPath = await realpath(rawPath);
+      } catch {
+        throw new ChannelError(404, 'Attachment not found');
+      }
+      const mime = mimeForAttachment(realPath);
+      if (mime === FALLBACK_ATTACHMENT_MIME) {
+        throw new ChannelError(415, 'Only image attachments can be read from disk paths');
+      }
+      const stat = await lstat(realPath).catch(() => null);
+      if (!stat?.isFile()) throw new ChannelError(404, 'Attachment not found');
+      const bytes = await readBoundedFile(realPath, MAX_ATTACHMENT_BYTES, stat);
+      return {
+        bytes,
+        mime,
+        cacheControl: 'private, no-store',
+        download: false,
+      };
+    }
     const botId = 'channelId' in scope ? this.dm(scope.channelId).botId : scope.botId;
     const epoch = this.epoch(botId);
     const sessionId = this.database
@@ -526,6 +800,14 @@ export class ChannelService extends DmReader {
       if (fileReadFailure(error).status === 413) throw new ChannelError(413, 'File too large');
       throw new ChannelError(404, 'Attachment not found');
     }
+  }
+
+  channelReaction(channelId: string, entryId: string, reaction: ChannelReaction, add: boolean) {
+    if (!this.enabled()) throw new ChannelError(409, 'Channel unavailable');
+    if (this.isGroupChannel(channelId) && this.im) {
+      return this.im.groups.timeline.reaction(channelId, entryId, reaction, add);
+    }
+    throw new ChannelError(404, 'Group scope unavailable');
   }
 
   reaction(botId: string, entryId: string, reaction: ChannelReaction, add: boolean) {

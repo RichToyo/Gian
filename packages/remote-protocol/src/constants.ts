@@ -54,6 +54,10 @@ export const WIRE_FEATURES = [
   'wire.bot_channel_v1',
   'wire.channels_v1',
   'wire.bot_management_v1',
+  /** Explicitly opted-in Host-controller-only capability allowing a remote Gian
+   *  Host to pull opted-in bots into its local channels (`bots.channel.*` and
+   *  `bots.channel.event`). Never advertised by phones or browsers. */
+  'wire.remote_channel_member_v1',
   /** Explicitly opted-in turn activity in execution.sync, so a mirrored turn
    *  shows the lines the executing Host shows: the Agent's reasoning beside
    *  the history (`reasoning`, placed after a history sequence and taking
@@ -118,6 +122,10 @@ export const REMOTE_METHODS = [
   'bots.connectors.list',
   'bots.connectors.create',
   'bots.connectors.revoke',
+  'bots.channel.dispatch',
+  'bots.channel.sync',
+  'bots.channel.cancel',
+  'bots.channel.answer',
 ] as const;
 
 /** Push notifications (wire.push_v1): the events a device can ask for. */

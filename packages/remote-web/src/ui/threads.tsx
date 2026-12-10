@@ -13,6 +13,7 @@
 
 import { useEffect, useRef, useState } from 'react';
 import { Hash, MessagesSquare, User } from 'lucide-react';
+import { MarkdownText } from '@gian/chat-ui';
 import type { RemoteBot } from '@gian/remote-protocol';
 import type { ChannelsThreadResult, RemoteFollowedThread } from '../controller/channels.js';
 import { channelThreadRows } from '../controller/channels.js';
@@ -161,7 +162,7 @@ export function ThreadPane({ channelId, rootId, layout, subtitle, bot, onClose, 
           <b>{entry.author.kind === 'owner' ? t('channel.you') : entry.author.name}</b>
           <time dateTime={new Date(entry.created_at).toISOString()}>{formatClock(entry.created_at)}</time>
         </div>
-        <div className="rw-tp-text">{entry.text}</div>
+        <div className="rw-tp-text msg-text md"><MarkdownText>{entry.text}</MarkdownText></div>
       </div>
     </article>
   );

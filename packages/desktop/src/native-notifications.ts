@@ -162,9 +162,26 @@ export interface DesktopAttentionRefRecord {
   activation?: DesktopAttentionActivation;
 }
 
+/** Persisted click target for a shown non-inbox `channel_entry` notification
+ *  (e.g. bot DM or group-channel `turn_complete`) so a restart can reclaim and
+ *  navigate to the exact conversation or thread without inventing an Inbox ref. */
+export interface DesktopChannelActivationRecord {
+  hostId: string;
+  osId: string;
+  notificationId: string;
+  sessionId: string;
+  turn: number;
+  kind: AttentionKind;
+  event?: AttentionEvent;
+  sessionName?: string;
+  target: AttentionChannelEntryTarget;
+}
+
 export interface DesktopAttentionRefStore {
   loadRefs(): readonly DesktopAttentionRefRecord[];
   saveRefs(refs: readonly DesktopAttentionRefRecord[]): void;
+  loadChannelActivations?(): readonly DesktopChannelActivationRecord[];
+  saveChannelActivations?(records: readonly DesktopChannelActivationRecord[]): void;
 }
 
 export interface NativeNotificationServiceOptions {
@@ -433,6 +450,7 @@ export class NativeNotificationService {
   private listeners = new Set<(state: DesktopNotificationState) => void>();
   private active = new Map<string, NativeNotificationHandle>();
   private shownRefs: DesktopAttentionRefRecord[] = [];
+  private channelActivations: DesktopChannelActivationRecord[] = [];
   /** Exact `{host, inbox id, generation}` values that must not pop later. */
   private withdrawnKeys = new Set<string>();
   /** OS ids that were shown or restored. Pending-only refs are absent. */
@@ -459,6 +477,11 @@ export class NativeNotificationService {
     this.shownRefs = sanitizeAttentionRefs(options.refs?.loadRefs() ?? [])
       .filter(ref => ref.hostId === this.hostId)
       .slice(0, this.maxRememberedIds);
+    this.channelActivations = sanitizeChannelActivations(
+      options.refs?.loadChannelActivations?.() ?? [],
+    )
+      .filter(record => record.hostId === this.hostId)
+      .slice(-this.maxActiveNotifications);
     for (const ref of this.shownRefs) this.posted.add(ref.osId);
     this.reclaimRestored();
   }
@@ -627,12 +650,17 @@ export class NativeNotificationService {
           // Drop the strong handle here. The OS notification is removed by id;
           // the persisted ref stays until that remove succeeds.
           this.active.delete(message.id);
+          this.forgetChannelActivation(osId);
           this.withdrawOsId(osId);
           this.options.onActivate(target);
         },
-        onClose: () => { this.active.delete(message.id); },
+        onClose: () => {
+          this.active.delete(message.id);
+          if (!this.disposed) this.forgetChannelActivation(osId);
+        },
         onFailed: () => {
           this.active.delete(message.id);
+          this.forgetChannelActivation(osId);
           this.lastError = 'delivery_failed';
           this.emit();
         },
@@ -640,6 +668,9 @@ export class NativeNotificationService {
       this.posted.add(osId);
       this.active.set(message.id, handle);
       this.trackShownRef(message, this.storedRevision(message), true);
+      if (!message.inbox_ref && target.type === 'session' && target.target?.type === 'channel_entry') {
+        this.trackChannelActivation(message, { ...target, target: target.target }, osId);
+      }
       while (this.active.size > this.maxActiveNotifications) {
         const oldestId = this.active.keys().next().value as string | undefined;
         if (!oldestId) break;
@@ -684,6 +715,55 @@ export class NativeNotificationService {
     const reclaim = this.options.delivery.reclaim;
     if (!reclaim) return;
     for (const ref of [...this.shownRefs]) this.attachRestored(ref, reclaim);
+    for (const record of [...this.channelActivations]) {
+      this.attachRestoredChannelActivation(record, reclaim);
+    }
+  }
+
+  private attachRestoredChannelActivation(
+    record: DesktopChannelActivationRecord,
+    reclaim: NonNullable<NativeNotificationDelivery['reclaim']>,
+  ): void {
+    let outcome: NativeNotificationHandle | null | Promise<NativeNotificationHandle | null>;
+    try {
+      outcome = reclaim(record.osId, {
+        onClick: () => {
+          this.active.delete(record.notificationId);
+          this.forgetChannelActivation(record.osId);
+          this.withdrawOsId(record.osId);
+          this.options.onActivate(channelActivationToNavigationTarget(record));
+        },
+        onClose: () => {
+          this.active.delete(record.notificationId);
+          if (!this.disposed) this.forgetChannelActivation(record.osId);
+        },
+      });
+    } catch {
+      return;
+    }
+    const store = (handle: NativeNotificationHandle | null): void => {
+      if (this.disposed) {
+        handle?.close?.();
+        return;
+      }
+      if (!handle) {
+        this.forgetChannelActivation(record.osId);
+        return;
+      }
+      const stillTracked = this.channelActivations.some(item => (
+        item.hostId === record.hostId && item.osId === record.osId
+      ));
+      if (!stillTracked) {
+        handle.close?.();
+        return;
+      }
+      if (!this.active.has(record.notificationId)) this.active.set(record.notificationId, handle);
+    };
+    if (isPromise(outcome)) {
+      void outcome.then(store, () => undefined);
+      return;
+    }
+    store(outcome);
   }
 
   private attachRestored(
@@ -974,6 +1054,58 @@ export class NativeNotificationService {
     }
   }
 
+  private trackChannelActivation(
+    message: AttentionMessage,
+    target: Extract<DesktopNotificationTarget, { type: 'session' }> & { target: AttentionChannelEntryTarget },
+    osId: string,
+  ): void {
+    const record = sanitizeChannelActivation({
+      hostId: this.hostId,
+      osId,
+      notificationId: message.id,
+      sessionId: target.sessionId,
+      turn: target.turn,
+      kind: target.kind,
+      ...(target.event ? { event: target.event } : {}),
+      ...(target.sessionName !== undefined ? { sessionName: target.sessionName.slice(0, 120) } : {}),
+      target: { ...target.target },
+    });
+    if (!record) return;
+    const existing = this.channelActivations.findIndex(item => (
+      item.hostId === this.hostId && item.osId === osId
+    ));
+    if (existing >= 0) {
+      this.channelActivations[existing] = record;
+    } else {
+      this.channelActivations.push(record);
+    }
+    while (this.channelActivations.length > this.maxActiveNotifications) {
+      this.channelActivations.shift();
+    }
+    this.persistChannelActivations();
+  }
+
+  private forgetChannelActivation(osId: string): void {
+    const next = this.channelActivations.filter(item => !(
+      item.hostId === this.hostId && item.osId === osId
+    ));
+    if (next.length === this.channelActivations.length) return;
+    this.channelActivations = next;
+    this.persistChannelActivations();
+  }
+
+  private persistChannelActivations(): void {
+    if (!this.options.refs?.saveChannelActivations) return;
+    try {
+      this.options.refs.saveChannelActivations(
+        this.channelActivations.map(record => ({ ...record, target: { ...record.target } })),
+      );
+      this.clearRegistryErrorIfClean();
+    } catch (error) {
+      this.noteRegistryFailure(error);
+    }
+  }
+
   private persistRefs(): void {
     this.persistLocale();
     if (!this.options.refs) {
@@ -1020,6 +1152,7 @@ interface NotificationProfileFile {
   desktop?: unknown;
   sound?: unknown;
   attentionRefs?: unknown;
+  channelActivations?: unknown;
   locale?: unknown;
 }
 
@@ -1040,12 +1173,18 @@ export class FileDesktopNotificationPreferenceStore
       preferences,
       sanitizeAttentionRefs(file.attentionRefs),
       attentionLocaleOf(file.locale),
+      sanitizeChannelActivations(file.channelActivations),
     );
   }
 
   loadRefs(): readonly DesktopAttentionRefRecord[] {
     const refs = sanitizeAttentionRefs(this.read().attentionRefs);
     return this.hostId ? refs.filter(ref => ref.hostId === this.hostId) : refs;
+  }
+
+  loadChannelActivations(): readonly DesktopChannelActivationRecord[] {
+    const records = sanitizeChannelActivations(this.read().channelActivations);
+    return this.hostId ? records.filter(record => record.hostId === this.hostId) : records;
   }
 
   loadLocale(): DesktopAttentionLocale | null {
@@ -1058,6 +1197,7 @@ export class FileDesktopNotificationPreferenceStore
       sanitizeDesktopNotificationPreferences(file),
       sanitizeAttentionRefs(file.attentionRefs),
       locale,
+      sanitizeChannelActivations(file.channelActivations),
     );
   }
 
@@ -1075,6 +1215,25 @@ export class FileDesktopNotificationPreferenceStore
       sanitizeDesktopNotificationPreferences(file),
       merged,
       attentionLocaleOf(file.locale),
+      sanitizeChannelActivations(file.channelActivations),
+    );
+  }
+
+  saveChannelActivations(records: readonly DesktopChannelActivationRecord[]): void {
+    const file = this.read();
+    const existing = sanitizeChannelActivations(file.channelActivations);
+    const clean = sanitizeChannelActivations(records);
+    const merged = this.hostId
+      ? [
+          ...existing.filter(record => record.hostId !== this.hostId),
+          ...clean.filter(record => record.hostId === this.hostId),
+        ]
+      : clean;
+    this.writeProfile(
+      sanitizeDesktopNotificationPreferences(file),
+      sanitizeAttentionRefs(file.attentionRefs),
+      attentionLocaleOf(file.locale),
+      merged,
     );
   }
 
@@ -1082,10 +1241,12 @@ export class FileDesktopNotificationPreferenceStore
     preferences: DesktopNotificationPreferences,
     refs: readonly DesktopAttentionRefRecord[],
     locale: DesktopAttentionLocale | null,
+    channelActivations: readonly DesktopChannelActivationRecord[],
   ): void {
     const payload: NotificationProfileFile = { ...preferences };
     if (refs.length > 0) payload.attentionRefs = refs;
     if (locale) payload.locale = locale;
+    if (channelActivations.length > 0) payload.channelActivations = channelActivations;
     this.write(payload);
   }
 
@@ -1125,6 +1286,79 @@ export function sanitizeAttentionRefs(value: unknown): DesktopAttentionRefRecord
     if (refs.length >= 4096) break;
   }
   return refs;
+}
+
+const CHANNEL_ACTIVATION_KEYS = new Set([
+  'hostId',
+  'osId',
+  'notificationId',
+  'sessionId',
+  'turn',
+  'kind',
+  'event',
+  'sessionName',
+  'target',
+]);
+
+export function sanitizeChannelActivations(value: unknown): DesktopChannelActivationRecord[] {
+  if (!Array.isArray(value)) return [];
+  const records: DesktopChannelActivationRecord[] = [];
+  for (const item of value) {
+    const record = sanitizeChannelActivation(item);
+    if (!record) continue;
+    records.push(record);
+    if (records.length >= 256) break;
+  }
+  return records;
+}
+
+function sanitizeChannelActivation(item: unknown): DesktopChannelActivationRecord | null {
+  if (!item || typeof item !== 'object' || Array.isArray(item)) return null;
+  const record = item as Record<string, unknown>;
+  if (Object.keys(record).some(key => !CHANNEL_ACTIVATION_KEYS.has(key))) return null;
+  const candidate = item as Partial<DesktopChannelActivationRecord>;
+  const turn = candidate.turn;
+  if (
+    !isBoundedString(candidate.hostId, 1, 128)
+    || !isBoundedString(candidate.osId, 1, 128)
+    || !isBoundedString(candidate.notificationId, 1, 512)
+    || !isBoundedString(candidate.sessionId, 1, 512)
+    || !isSafeInteger(turn)
+    || turn < 1
+    || !isAttentionKind(candidate.kind)
+  ) return null;
+  if (candidate.event !== undefined && !isAttentionEvent(candidate.event)) return null;
+  if (
+    candidate.sessionName !== undefined
+    && (typeof candidate.sessionName !== 'string' || candidate.sessionName.length > 120)
+  ) return null;
+  const target = sanitizeNavigationTarget(candidate.target);
+  if (target?.type !== 'channel_entry') return null;
+  return {
+    hostId: candidate.hostId,
+    osId: candidate.osId,
+    notificationId: candidate.notificationId,
+    sessionId: candidate.sessionId,
+    turn,
+    kind: candidate.kind,
+    ...(candidate.event ? { event: candidate.event } : {}),
+    ...(candidate.sessionName !== undefined ? { sessionName: candidate.sessionName } : {}),
+    target,
+  };
+}
+
+function channelActivationToNavigationTarget(
+  record: DesktopChannelActivationRecord,
+): DesktopNotificationTarget {
+  return {
+    type: 'session',
+    sessionId: record.sessionId,
+    turn: record.turn,
+    kind: record.kind,
+    ...(record.event ? { event: record.event } : {}),
+    ...(record.sessionName !== undefined ? { sessionName: record.sessionName } : {}),
+    target: { ...record.target },
+  };
 }
 
 function sanitizeAttentionRef(item: unknown): DesktopAttentionRefRecord | null {

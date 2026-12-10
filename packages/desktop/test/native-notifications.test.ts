@@ -19,6 +19,7 @@ import {
   attentionLocaleOf,
   formatNativeAttention,
   sanitizeAttentionRefs,
+  sanitizeChannelActivations,
   sanitizeDesktopNotificationPreferences,
   type DesktopAttentionRefRecord,
   type DesktopNotificationPreferences,
@@ -1735,6 +1736,279 @@ test('R-UI4: persisted channel_entry thread target survives sanitizeAttentionRef
     assert.equal(desktopNavigationTargetsEqual(withoutTarget, activated[0]), false);
     assert.equal(desktopNavigationTargetsEqual(activated[0]!, withoutTarget), false);
     reclaimedService.close();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('bot DM turn_complete without inbox_ref survives restart and opens DM or exact thread', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'gian-native-dm-restart-'));
+  try {
+    const prefsPath = join(dir, 'notification-preferences.json');
+    const store1 = new FileDesktopNotificationPreferenceStore(prefsPath, HOST_ID);
+    store1.save({ desktop: true, sound: false });
+
+    const shownOsIds: string[] = [];
+    const service1 = new NativeNotificationService({
+      hostId: HOST_ID,
+      supported: true,
+      store: store1,
+      refs: store1,
+      delivery: {
+        show(payload, callbacks) {
+          shownOsIds.push(payload.id);
+          // Simulate Electron firing `close` when `handle.close()` runs on shutdown.
+          return { close() { callbacks.onClose(); } };
+        },
+        remove: () => true,
+      },
+      onActivate: () => undefined,
+    });
+    service1.setWindowFocused(false);
+    service1.setContext({ visibleSessionId: null, visibleSurfaces: [] });
+
+    const topDmMsg: AttentionMessage = {
+      type: 'attention',
+      id: 'gian:dm:top-1',
+      session_id: 'bot-sess-1',
+      turn: 1,
+      kind: 'turn-completed',
+      timestamp: 800,
+      title: 'Planner',
+      body: 'Turn complete',
+      provider: 'claude',
+      event: 'turn_complete',
+      session_name: 'Planner',
+      target: {
+        type: 'channel_entry',
+        channel_id: 'ch-dm-1',
+        epoch: 'ep-1',
+        root_id: null,
+        entry_id: 'post-top-1',
+      },
+    };
+    const threadDmMsg: AttentionMessage = {
+      type: 'attention',
+      id: 'gian:dm:thread-1',
+      session_id: 'bot-sess-1',
+      turn: 2,
+      kind: 'turn-completed',
+      timestamp: 801,
+      title: 'Planner',
+      body: 'Turn complete',
+      provider: 'claude',
+      event: 'turn_complete',
+      session_name: 'Planner',
+      target: {
+        type: 'channel_entry',
+        channel_id: 'ch-dm-1',
+        epoch: 'ep-1',
+        root_id: 'root-42',
+        entry_id: 'reply-9',
+      },
+    };
+
+    assert.equal(service1.handleAttention(topDmMsg), true);
+    assert.equal(service1.handleAttention(threadDmMsg), true);
+    assert.equal(shownOsIds.length, 2);
+    // Non-inbox DM completions must NOT enter the Inbox lookup/withdrawal registry.
+    assert.deepEqual(service1.attentionLookupRefs(), []);
+    assert.equal(store1.loadRefs().length, 0);
+    assert.equal(store1.loadChannelActivations().length, 2);
+
+    // Shutdown closes active handles (firing onClose) but must preserve persisted records.
+    service1.close();
+    assert.equal(store1.loadChannelActivations().length, 2);
+
+    // Restart: new store & service reclaim both OS notifications without calling show().
+    const store2 = new FileDesktopNotificationPreferenceStore(prefsPath, HOST_ID);
+    const reclaimedClicks = new Map<string, () => void>();
+    const removedOsIds: string[] = [];
+    const activated: DesktopNotificationTarget[] = [];
+    let restartShows = 0;
+
+    const service2 = new NativeNotificationService({
+      hostId: HOST_ID,
+      supported: true,
+      store: store2,
+      refs: store2,
+      delivery: {
+        show() {
+          restartShows += 1;
+          return {};
+        },
+        remove(id) {
+          removedOsIds.push(id);
+          return true;
+        },
+        async reclaim(id, callbacks) {
+          reclaimedClicks.set(id, callbacks.onClick);
+          return { close() {} };
+        },
+      },
+      onActivate: target => activated.push(target),
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+
+    assert.equal(restartShows, 0);
+    assert.deepEqual(service2.attentionLookupRefs(), []);
+    const [topOsId, threadOsId] = shownOsIds as [string, string];
+    assert.ok(reclaimedClicks.has(topOsId));
+    assert.ok(reclaimedClicks.has(threadOsId));
+
+    // Clicking the thread reply opens the bot DM at the exact thread without Inbox mark-read.
+    reclaimedClicks.get(threadOsId)!();
+    assert.equal(activated.length, 1);
+    assert.deepEqual(activated[0], {
+      type: 'session',
+      sessionId: 'bot-sess-1',
+      turn: 2,
+      kind: 'turn-completed',
+      event: 'turn_complete',
+      sessionName: 'Planner',
+      target: {
+        type: 'channel_entry',
+        channel_id: 'ch-dm-1',
+        epoch: 'ep-1',
+        root_id: 'root-42',
+        entry_id: 'reply-9',
+      },
+    });
+    assert.equal(deliveredInboxRead(activated[0]!, activated[0]!), null);
+    assert.deepEqual(removedOsIds, [threadOsId]);
+    assert.deepEqual(
+      store2.loadChannelActivations().map(r => r.osId),
+      [topOsId],
+    );
+
+    // Clicking the top-level DM notification opens the bot DM at the top-level post.
+    reclaimedClicks.get(topOsId)!();
+    assert.equal(activated.length, 2);
+    assert.deepEqual(activated[1], {
+      type: 'session',
+      sessionId: 'bot-sess-1',
+      turn: 1,
+      kind: 'turn-completed',
+      event: 'turn_complete',
+      sessionName: 'Planner',
+      target: {
+        type: 'channel_entry',
+        channel_id: 'ch-dm-1',
+        epoch: 'ep-1',
+        root_id: null,
+        entry_id: 'post-top-1',
+      },
+    });
+    assert.equal(deliveredInboxRead(activated[1]!, activated[1]!), null);
+    assert.deepEqual(removedOsIds, [threadOsId, topOsId]);
+    assert.deepEqual(store2.loadChannelActivations(), []);
+
+    service2.close();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('non-inbox channel_entry persistence prunes dismissed entries on reclaim, isolates hosts, and sanitizes records', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'gian-native-dm-prune-'));
+  try {
+    const prefsPath = join(dir, 'notification-preferences.json');
+    const hostAStore = new FileDesktopNotificationPreferenceStore(prefsPath, HOST_ID);
+    const hostBStore = new FileDesktopNotificationPreferenceStore(prefsPath, 'host-b');
+    hostAStore.save({ desktop: true, sound: false });
+
+    const osA = desktopNotificationOsId(HOST_ID, { kind: 'attention', notificationId: 'dm-dismissed-a' });
+    const osB = desktopNotificationOsId('host-b', { kind: 'attention', notificationId: 'dm-live-b' });
+    hostAStore.saveChannelActivations([{
+      hostId: HOST_ID,
+      osId: osA,
+      notificationId: 'dm-dismissed-a',
+      sessionId: 'bot-a',
+      turn: 1,
+      kind: 'turn-completed',
+      event: 'turn_complete',
+      sessionName: 'Bot A',
+      target: {
+        type: 'channel_entry',
+        channel_id: 'ch-a',
+        epoch: 'ep-a',
+        root_id: null,
+        entry_id: 'entry-a',
+      },
+    }]);
+    hostBStore.saveChannelActivations([{
+      hostId: 'host-b',
+      osId: osB,
+      notificationId: 'dm-live-b',
+      sessionId: 'bot-b',
+      turn: 1,
+      kind: 'turn-completed',
+      event: 'turn_complete',
+      sessionName: 'Bot B',
+      target: {
+        type: 'channel_entry',
+        channel_id: 'ch-b',
+        epoch: 'ep-b',
+        root_id: 'root-b',
+        entry_id: 'entry-b',
+      },
+    }]);
+
+    // Unrelated preference/locale/ref writes must preserve channelActivations for both hosts.
+    hostAStore.save({ desktop: true, sound: true });
+    hostAStore.saveLocale('en');
+    hostAStore.saveRefs([]);
+    assert.equal(hostAStore.loadChannelActivations().length, 1);
+    assert.equal(hostBStore.loadChannelActivations().length, 1);
+
+    // Reclaim returning null prunes only host-a's dismissed notification, leaving host-b intact.
+    const reclaimedIds: string[] = [];
+    const serviceA = new NativeNotificationService({
+      hostId: HOST_ID,
+      supported: true,
+      store: hostAStore,
+      refs: hostAStore,
+      delivery: {
+        show: () => ({}),
+        async reclaim(id) {
+          reclaimedIds.push(id);
+          return null;
+        },
+      },
+      onActivate: () => undefined,
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+
+    assert.deepEqual(reclaimedIds, [osA]);
+    assert.deepEqual(hostAStore.loadChannelActivations(), []);
+    assert.deepEqual(hostBStore.loadChannelActivations().map(r => r.osId), [osB]);
+    serviceA.close();
+
+    // Malformed records (non-channel_entry target or extra keys) are rejected.
+    const sanitized = sanitizeChannelActivations([
+      {
+        hostId: HOST_ID,
+        osId: osA,
+        notificationId: 'n1',
+        sessionId: 's1',
+        turn: 1,
+        kind: 'turn-completed',
+        target: { type: 'session', session_id: 's1', turn: 1, interaction_id: null },
+      },
+      {
+        hostId: HOST_ID,
+        osId: osA,
+        notificationId: 'n2',
+        sessionId: 's1',
+        turn: 1,
+        kind: 'turn-completed',
+        inboxRef: { id: 'fake', generation: 1 },
+        target: { type: 'channel_entry', channel_id: 'c1', epoch: 'e1', root_id: null, entry_id: 'p1' },
+      },
+    ]);
+    assert.deepEqual(sanitized, []);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

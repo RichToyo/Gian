@@ -12,6 +12,7 @@ import {
 } from '@gian/shared/bot-channel';
 import { ChannelError } from '../../pa/channel-reader.js';
 import { ChannelService, localViewer } from '../../pa/channel-service.js';
+import { FALLBACK_ATTACHMENT_MIME, MAX_ATTACHMENT_BYTES } from '../../storage/attachments.js';
 
 export type OwnerGroupOperations = Partial<Record<keyof typeof groupRoutes,(body:unknown)=>unknown>>;
 export function registerChannelRoutes(app: Hono, service: ChannelService, ownerGroupOperations?:OwnerGroupOperations) {
@@ -41,9 +42,7 @@ export function registerChannelRoutes(app: Hono, service: ChannelService, ownerG
   app.post('/api/pa/decisions/:occurrenceId/answer',local(async c => {
     const body=await c.req.json();
     const request=conversationLocalMethods.answerDecision.params.parse({...body,params:{...body?.params,occurrenceId:c.req.param('occurrenceId')}});
-    const receipt=await service.decisions.answer(request);
-    service.changed(service.dm(receipt.target.channelId).botId);
-    return receipt;
+    return service.answerDecision(request);
   }));
   app.get('/api/pa/bots/:botId/tasks',local(c => {
     const p = conversationLocalMethods.tasks.params.parse({...query(c),...c.req.param()});
@@ -73,6 +72,9 @@ export function registerChannelRoutes(app: Hono, service: ChannelService, ownerG
   }));
   app.put('/api/pa/followed-threads',local(async c => {
     const {params,idempotency_key} = conversationLocalMethods.setFollowing.params.parse(await c.req.json());
+    if (service.isGroupChannel(params.channelId)) {
+      return service.followed.set(idempotency_key, params);
+    }
     const bot = service.dm(params.channelId).botId;
     service.epoch(bot);
     const receipt = service.followed.set(idempotency_key,params);
@@ -87,14 +89,34 @@ export function registerChannelRoutes(app: Hono, service: ChannelService, ownerG
   for (const [op, suffix] of [['history','history'],['thread','threads/:rootId']] as const) {
     app.get(channels + '/:channelId/' + suffix, local(c => {
       const p = conversationLocalMethods[op].params.parse({ ...query(c), ...c.req.param() });
-      service.epoch(service.dm(p.channelId).botId);
-      return service.conversationPage(p.channelId, c.req.param('rootId') ?? null, p);
+      return service.readConversationPage(p.channelId, c.req.param('rootId') ?? null, p);
     }));
   }
   app.post(channels + '/:channelId/messages', local(async c => {
     const p = conversationLocalMethods.send.params.parse({ ...await c.req.json(), channelId: c.req.param('channelId') });
     return service.sendConversation(p);
   }));
+  app.post(channels + '/:channelId/attachments', async c => {
+    try {
+      const channelId = c.req.param('channelId')!;
+      const body = await c.req.parseBody();
+      const file = body['file'];
+      if (!(file instanceof File)) return c.json({ error: 'file field required' }, 400);
+      if (file.size > MAX_ATTACHMENT_BYTES) {
+        return c.json({ error: `file too large: ${file.size} bytes` }, 413);
+      }
+      const mime = file.type.trim() || FALLBACK_ATTACHMENT_MIME;
+      const stored = await service.storeGroupAttachment(channelId, {
+        bytes: Buffer.from(await file.arrayBuffer()),
+        mime,
+        name: file.name || 'attachment',
+      });
+      return c.json(stored, 201);
+    } catch (error) {
+      if (error instanceof ChannelError) return c.json({ error: error.message }, error.status);
+      throw error;
+    }
+  });
   const serveAttachment = (scope: (c: Context) => { channelId: string } | { botId: string }) => async (c: Context) => {
     try {
       const file = await service.readEntryAttachment(scope(c), c.req.param('entryId')!, c.req.param('ref')!);
@@ -119,12 +141,21 @@ export function registerChannelRoutes(app: Hono, service: ChannelService, ownerG
   );
   app.put(channels + '/:channelId/reads', local(async c => {
     const p = conversationLocalMethods.acknowledge.params.parse({ ...await c.req.json(), channelId: c.req.param('channelId') });
-    const bot = service.dm(p.channelId).botId;
-    service.epoch(bot);
-    const receipt = service.acknowledgeConversation(p.channelId,p.epoch,p.rootId,p.visibleFence,p.throughSeq);
-    service.changed(bot);
-    return receipt;
+    return service.acknowledgeAnyConversation(p.channelId,p.epoch,p.rootId,p.visibleFence,p.throughSeq);
   }));
+  for (const method of ['put', 'delete'] as const) {
+    app[method](
+      channels + '/:channelId/entries/:entryId/reactions/:emoji',
+      local(c =>
+        service.channelReaction(
+          c.req.param('channelId')!,
+          c.req.param('entryId')!,
+          { actorId: localViewer, emoji: reactionEmojiSchema.parse(c.req.param('emoji')) },
+          method === 'put',
+        ),
+      ),
+    );
+  }
   // Before the page routes: a Find match's row in the channel or a thread.
   app.get(
     prefix + '/channel/locate',

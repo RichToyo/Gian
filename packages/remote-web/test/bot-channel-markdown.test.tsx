@@ -64,3 +64,15 @@ describe('bot conversation Markdown CSS guard', () => {
     expect(chatUi.find(rule => parts(rule.selector).includes('.msg-text code'))!.body).toMatch(/font-family:\s*var\(--font-mono\)/);
   });
 });
+
+// t077-md: the body reads at the Remote session's chat scale (17.5px), not
+// the page's 14px — it is a chat zone like `.rw-app .transcript`.
+describe('bot conversation Markdown at the session scale', () => {
+  it('.rw-ch-bd redeclares the --fz-* tokens and is a 1.25 zone in .rw-app, as the transcript', () => {
+    const tokens = rules(read('src/styles/tokens.css'));
+    const typeScale = tokens.find(rule => rule.body.includes('--fz-13: calc(14px * var(--zone-scale, 1))'))!;
+    expect(parts(typeScale.selector)).toEqual(expect.arrayContaining(['.transcript', '.rw-ch-bd']));
+    const zone = rules(read('src/styles/remote-web.css')).find(rule => /--zone-scale:\s*1\.25/.test(rule.body) && parts(rule.selector).includes('.rw-app .transcript'))!;
+    expect(parts(zone.selector)).toContain('.rw-app .rw-ch-bd');
+  });
+});

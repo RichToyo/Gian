@@ -18,6 +18,7 @@ import { Slot, useGroupSlots } from './group-slots.js';
 import { ReactionAction, ReactionChips, type PickerFrom } from './MessageReactions.js';
 import { messageTitle, rootSummary, type ThreadItem, type TimelineItem } from './thread-model.js';
 import '../styles/bot-channel.css';
+import '../bots/groups/groups.css';
 import type { ConversationActor, ConversationDecision, ConversationMessage, ConversationRoot, DecisionAnswerInputs, DecisionChoice, DecisionInput } from './shared-types.js';
 
 const fill = (template: string, values: Record<string, string | number>) =>
@@ -86,6 +87,9 @@ function MessageRow({ message, bots, children, via, testId, channelId, hint }: {
         {via}
         <header className="cv-hd">
           <b>{authorName(message.author, t)}</b>
+          {/* A bot on another of the owner's Gians (0.7.7): which one. */}
+          {message.author.remote && <span className="cv-remote" data-offline={message.author.remote.connected ? undefined : 'true'}
+                                          data-testid={`remote-author-${message.id}`}>· {message.author.remote.environmentName}</span>}
           {bot && <span className="cv-tag">{t('channel.botTag')}</span>}
           <time dateTime={new Date(message.createdAt).toISOString()}>{formatTime(message.createdAt)}</time>
         </header>
@@ -95,6 +99,7 @@ function MessageRow({ message, bots, children, via, testId, channelId, hint }: {
                          context={message.context_items ?? null}
                          attachmentUrl={ref => paChannelAttachmentUrl(channelId, message.id, ref)} />
         {message.decision && <DecisionCard card={message.decision} />}
+        {message.deliveries && <Deliveries message={message} bots={bots} />}
         <ReactionChips entryId={message.id} picker={picker} setPicker={setPicker} />
         {/* Group track: the no-@ hint under an owner message. Inert otherwise. */}
         {hint && message.author.kind === 'owner' && (
@@ -104,6 +109,56 @@ function MessageRow({ message, bots, children, via, testId, channelId, hint }: {
       </div>
       <ReactionAction entryId={message.id} picker={picker} setPicker={setPicker} />
     </article>
+  );
+}
+
+/** Retries a channel delivery by its dispatch (0.7.7). Absent: no Retry. */
+export const DeliveryRetryContext = createContext<((dispatchId: string) => Promise<unknown>) | null>(null);
+
+type Delivery = NonNullable<ConversationMessage['deliveries']>[number];
+/** Shown while a delivery needs a look; a done or accepted one says nothing. */
+const DELIVERY_LABEL: Partial<Record<Delivery['state'], string>> = {
+  pending: 'groups.delivery.pending', queued: 'groups.delivery.queued', working: 'groups.delivery.working',
+  offline: 'groups.delivery.offline', paused: 'groups.delivery.paused', failed: 'groups.delivery.failed',
+  cancelled: 'groups.delivery.cancelled',
+};
+
+/** Where a channel message went: one chip per bot still on its way or in
+ *  trouble (`Queued (#2)`, `Offline · Retry`). */
+function Deliveries({ message, bots }: { message: ConversationMessage; bots: ReadonlyMap<string, BotLook> }) {
+  const t = useT();
+  const retry = useContext(DeliveryRetryContext);
+  const shown = (message.deliveries ?? []).filter(delivery => DELIVERY_LABEL[delivery.state]);
+  if (shown.length === 0) return null;
+  return (
+    <div className="cv-deliveries" data-testid={`deliveries-${message.id}`}>
+      {shown.map(delivery => {
+        const name = bots.get(delivery.botId)?.name ?? delivery.botId;
+        const key = delivery.state === 'queued' && delivery.queuePosition ? 'groups.delivery.queuedAt' : DELIVERY_LABEL[delivery.state]!;
+        const { dispatchId } = delivery;
+        const canRetry = retry && dispatchId && (delivery.state === 'offline' || delivery.state === 'failed');
+        return (
+          <span key={delivery.botId} className="cv-delivery" data-state={delivery.state} title={delivery.error}
+                data-testid={`delivery-${message.id}-${delivery.botId}`}>
+            {delivery.state === 'working' && <i className="cv-dot" data-tone="busy" aria-hidden />}
+            {fill(t(key), { name, n: delivery.queuePosition ?? 0 })}
+            {canRetry && <DeliveryRetry onRetry={() => retry(dispatchId)} />}
+          </span>
+        );
+      })}
+    </div>
+  );
+}
+
+function DeliveryRetry({ onRetry }: { onRetry: () => Promise<unknown> }) {
+  const t = useT();
+  const [busy, setBusy] = useState(false);
+  return (
+    <>
+      {' · '}
+      <button type="button" className="cv-delivery-retry" disabled={busy}
+              onClick={() => { setBusy(true); void onRetry().finally(() => setBusy(false)); }}>{t('groups.delivery.retry')}</button>
+    </>
   );
 }
 

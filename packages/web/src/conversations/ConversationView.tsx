@@ -16,13 +16,15 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, use
 import { Hash, PanelRight, X } from 'lucide-react';
 import { useT } from '../i18n/index.js';
 import { ReactionsContext, useReactionsState } from './reactions.js';
-import { DecideContext, DecidedContext, TimelineRows, type BotLook, type DecisionCardState, type DecisionHandlers } from './ConversationMessages.js';
+import { DecideContext, DecidedContext, DeliveryRetryContext, TimelineRows, type BotLook, type DecisionCardState, type DecisionHandlers } from './ConversationMessages.js';
 import type { DecisionTarget } from './decision-answers.js';
 import { ConversationThreadPane, type FollowControl, type ThreadSend } from './ConversationThreadPane.js';
 import { TasksSection, type TaskActions } from './TasksSection.js';
 import { Slot, useGroupSlots } from './group-slots.js';
 import { ownerPost, ownerReply, timelineItems, visibleReadAck } from './thread-model.js';
-import { readScroll, scopeKey, useScopeComposer, writeScroll } from './scope-memory.js';
+import { nextClientKey, readScroll, scopeKey, sentMentions, useScopeComposer, writeScroll } from './scope-memory.js';
+import { runResolveGroupTask, runRetryGroupDispatch } from '../operations/groups.js';
+import { useChannelUploader } from '../im-composer/uploaders.js';
 import { ImComposer, type ImUploader } from '../im-composer/ImComposer.js';
 import { buildPayload, ownerSendFields } from '../im-composer/model.js';
 import { rememberSent } from '../im-composer/sent.js';
@@ -49,7 +51,7 @@ const NONE: ReadonlyMap<string, DecisionCardState> = new Map();
 /** The right pane's width before it was resizable: its narrowest and default. */
 export const CONVERSATION_PANE_WIDTH = 380;
 
-export function ConversationView({ store, channelId, bots, pane, onPane, focus = null, onOpenWorker, onDecide, decided = NONE, onTarget, follow, extraStatus, mode = 'side', agentOf, upload = null }: {
+export function ConversationView({ store, channelId, bots: botLooks, pane, onPane, focus = null, onOpenWorker, onDecide, decided = NONE, onTarget, follow, extraStatus, mode = 'side', agentOf, upload = null }: {
   store: ConversationStore;
   channelId: string;
   bots: ReadonlyMap<string, BotLook>;
@@ -82,6 +84,12 @@ export function ConversationView({ store, channelId, bots, pane, onPane, focus =
   const state = snapshot.channels.get(channelId) ?? store.channel(channelId);
   const entry = snapshot.directory.find(item => item.channelId === channelId) ?? null;
   const kind = entry?.kind ?? 'dm';
+  // Members without a look here (a bot on another of the owner's Gians,
+  // 0.7.7) go by their member names; this Gian's bots keep their looks.
+  const bots = useMemo(() => {
+    const others = entry?.members.filter(member => member.kind === 'bot' && !botLooks.has(member.id)) ?? [];
+    return others.length ? new Map([...botLooks, ...others.map(member => [member.id, { id: member.id, name: member.name }] as const)]) : botLooks;
+  }, [botLooks, entry]);
   const scope = scopeKey(channelId, null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const viewRef = useRef<HTMLDivElement>(null);
@@ -124,9 +132,10 @@ export function ConversationView({ store, channelId, bots, pane, onPane, focus =
   const thread = threadRoot ? state.threads.get(threadRoot) ?? null : null;
   const tasks = useMemo(() => state.tasks.map(task => taskFromProjection(task, agentOf ? { agentOf } : {})), [state.tasks, agentOf]);
 
-  // Reactions (DM and its threads): as the pages carry them; set through
-  // the DM bot's reaction route.
+  // Reactions (a DM or group channel, and their threads): as the pages
+  // carry them; set through the DM bot's reaction route, or the channel's.
   const reactionBot = kind === 'dm' ? entry?.members.find(member => member.kind === 'bot')?.id ?? null : null;
+  const reactionChannel = kind === 'group' && entry ? channelId : null;
   const viewerId = entry?.members.find(member => member.kind === 'owner')?.id ?? 'owner-local';
   const reactionMessages = useMemo(() => [
     ...(history?.items ?? []),
@@ -136,7 +145,7 @@ export function ConversationView({ store, channelId, bots, pane, onPane, focus =
   const youLabel = t('conversations.react.you');
   const nameOf = useCallback((actorId: string) => (actorId === viewerId ? youLabel : bots.get(actorId)?.name
     ?? entry?.members.find(member => member.id === actorId)?.name ?? actorId), [viewerId, youLabel, bots, entry]);
-  const reactions = useReactionsState({ botId: reactionBot, viewerId, messages: reactionMessages,
+  const reactions = useReactionsState({ botId: reactionBot, channelId: reactionChannel, viewerId, messages: reactionMessages,
     revision: `${history?.revision ?? ''}:${thread?.revision ?? ''}`, nameOf });
 
   // Acknowledge only what is on screen, per scope.
@@ -161,6 +170,19 @@ export function ConversationView({ store, channelId, bots, pane, onPane, focus =
     },
     openWorker: sessionId => onOpenWorker(sessionId, tasks.find(task => task.workers.some(worker => worker.sessionId === sessionId)) ?? null),
     loadMoreActivity: task => store.loadMoreActivity(channelId, task.id),
+    // A channel task whose origin is gone: cancel or hand to another member (0.7.7).
+    ...(kind === 'group' ? {
+      reassignTo: (entry?.members ?? []).filter(member => member.kind === 'bot').map(member => ({ id: member.id, name: member.name })),
+      resolve: async (task: TaskView, action: { kind: 'cancel' } | { kind: 'reassign'; botId: string }) => {
+        const assignmentId = state.tasks.find(item => item.taskId === task.id)?.workers[0]?.assignmentId;
+        if (!assignmentId) throw new Error('No assignment');
+        const clientKey = nextClientKey();
+        await runResolveGroupTask(action.kind === 'cancel'
+          ? { action: 'cancel', taskId: task.id, assignmentId, clientKey }
+          : { action: 'reassign', taskId: task.id, assignmentId, clientKey, toBotId: action.botId });
+        await store.loadTasks(channelId).catch(() => undefined);
+      },
+    } : {}),
   };
   const originLabel = (task: TaskView) => {
     if (!task.origin) return null;
@@ -170,16 +192,28 @@ export function ConversationView({ store, channelId, bots, pane, onPane, focus =
   };
 
   const epoch = history?.epoch ?? null;
+  const retryDelivery = useCallback(async (dispatchId: string) => {
+    if (!epoch) return;
+    await runRetryGroupDispatch({ channelId, epoch, dispatchId, clientKey: nextClientKey() });
+    await store.loadHistory(channelId).catch(() => undefined);
+  }, [store, channelId, epoch]);
+  // A channel's bot members by name, for the @ picks a send carries.
+  const memberName = useCallback((botId: string) => entry?.members.find(member => member.kind === 'bot' && member.id === botId)?.name ?? null, [entry]);
+  // A channel (no bot session) stores clipboard images in its own Host store.
+  const channelUpload = useChannelUploader(kind === 'group' ? channelId : null);
+  const composerUpload = upload ?? channelUpload;
   const composer = useScopeComposer(scope, useCallback(async input => {
     if (!epoch) throw new Error('Not loaded');
-    const receipt = await store.send(ownerPost({ channelId, epoch, text: input.text, clientKey: input.clientKey, ...ownerSendFields(buildPayload(input.text, input.parts)) }));
+    const receipt = await store.send(ownerPost({ channelId, epoch, text: input.text, clientKey: input.clientKey,
+      mentionedBotIds: sentMentions(input.text, input.mentionedBotIds, memberName), ...ownerSendFields(buildPayload(input.text, input.parts)) }));
     rememberSent(receipt.entryId, input.parts);
     await store.loadHistory(channelId).catch(() => undefined);
-  }, [store, channelId, epoch]));
+  }, [store, channelId, epoch, memberName]));
 
   const reply = async (input: ThreadSend) => {
     if (!thread) return;
     const receipt = await store.send(ownerReply({ channelId, epoch: thread.epoch, rootId: thread.root.id, text: input.text, alsoSend: input.alsoSend,
+      mentionedBotIds: sentMentions(input.text, input.mentionedBotIds, memberName),
       clientKey: input.clientKey, ...ownerSendFields(buildPayload(input.text, input.parts)) }));
     rememberSent(receipt.entryId, input.parts);
     await Promise.all([store.loadThread(channelId, thread.root.id), store.loadHistory(channelId)]).catch(() => undefined);
@@ -270,7 +304,7 @@ export function ConversationView({ store, channelId, bots, pane, onPane, focus =
                             {...(threadRef.focusEntryId ? { focusEntryId: threadRef.focusEntryId } : {})}
                             follow={follow?.(thread) ?? null}
                             onEarlier={() => { if (thread.nextCursor) void store.loadThread(channelId, thread.root.id, { cursor: thread.nextCursor }).catch(() => undefined); }}
-                            onClose={() => showThread(null)} onSend={reply} upload={upload} />
+                            onClose={() => showThread(null)} onSend={reply} upload={composerUpload} />
   ) : null;
 
   const placeholder = kind === 'group' ? fill(t('conversations.composer.channel'), { title: entry?.title ?? '' })
@@ -279,6 +313,7 @@ export function ConversationView({ store, channelId, bots, pane, onPane, focus =
 
   return (
     <ReactionsContext.Provider value={reactions}>
+    <DeliveryRetryContext.Provider value={kind === 'group' ? retryDelivery : null}>
     <DecideContext.Provider value={onDecide ?? null}>
     <DecidedContext.Provider value={decided}>
       <div className="cv-view" ref={viewRef} data-kind={kind} data-pane={statusOpen || threadRef ? mode : undefined} data-testid={`conversation-${channelId}`}
@@ -310,14 +345,16 @@ export function ConversationView({ store, channelId, bots, pane, onPane, focus =
             )}
             {!history && !state.error && <p className="cv-loading">{t('channel.loading')}</p>}
             {state.error != null && <p className="cv-fail" role="alert">{t('channel.loadFailed')}</p>}
+            {history?.historyTruncated && <p className="cv-truncated" role="note" data-testid="history-truncated">{t('groups.history.truncated')}</p>}
             {history && <TimelineRows items={items} roots={roots} bots={bots} channelId={channelId}
                                       activeRootId={threadRoot} onOpenThread={openThread} />}
           </div>
-          <ImComposer composer={composer} upload={upload} placeholder={placeholder} testId="main-composer" retryTestId="main-retry"
+          <ImComposer composer={composer} upload={composerUpload} placeholder={placeholder} testId="main-composer" retryTestId="main-retry"
                       className="cv-main-composer" disabled={!history}
                       failedLabel={t('channel.failed')} sendLabel={t('conversations.composer.send')} retryLabel={t('conversations.composer.retry')}
                       extra={<>
-                        {kind === 'group' && <Slot component={slots.mentionPicker} channelId={channelId} rootId={null} onPick={() => undefined} />}
+                        {kind === 'group' && <Slot component={slots.mentionPicker} channelId={channelId} rootId={null} picked={composer.mentions}
+                                                       onPick={composer.mention} onUnpick={composer.unmention} />}
                         <span className="cv-composer-note">{t(kind === 'dm' ? 'conversations.composer.dmNote' : 'conversations.composer.channelNote')}</span>
                       </>} />
         </div>
@@ -341,6 +378,7 @@ export function ConversationView({ store, channelId, bots, pane, onPane, focus =
       </div>
     </DecidedContext.Provider>
     </DecideContext.Provider>
+    </DeliveryRetryContext.Provider>
     </ReactionsContext.Provider>
   );
 }

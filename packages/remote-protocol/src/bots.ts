@@ -46,6 +46,8 @@ export const remoteBotSchema = z.strictObject({
   unseen_messages: nonNegativeSafeIntegerSchema,
   active_workers: nonNegativeSafeIntegerSchema,
   last_activity_at: unixMsSchema.nullable(),
+  /** Host B per-bot opt-in for joining channels on other Gians (default false). */
+  allow_external_channels: z.boolean().optional(),
 });
 
 /** One thing a delivery into a bot's conversation carried, or one line of
@@ -164,8 +166,10 @@ export const botManagementParams = {
   'bots.work': z.strictObject({ ...botId, offset: nonNegativeSafeIntegerSchema.optional(), work_id: canonicalIdSchema.optional() }),
   'bots.settings': botsReadParamsSchema,
   'bots.create': z.strictObject({ ...botSettings, ...appearanceFields, instructions: botSettings.instructions.optional(),
-    model_id: botSettings.model_id.optional(), effort: botSettings.effort.optional(), workspace_id: canonicalIdSchema.optional() }),
+    model_id: botSettings.model_id.optional(), effort: botSettings.effort.optional(), workspace_id: canonicalIdSchema.optional(),
+    allow_external_channels: z.boolean().optional() }),
   'bots.update': z.strictObject(botSettings).partial().extend({ ...botId, ...appearanceFields, workspace_id: canonicalIdSchema.optional(),
+    allow_external_channels: z.boolean().optional(),
     conversation: z.strictObject({ id: canonicalIdSchema, revision: boundedStringSchema }).optional(),
   }).refine(p => Object.keys(p).some(key => key !== 'conversation' && key !== 'bot_id')),
   'bots.pause': z.strictObject({ ...botId, paused: z.boolean() }),
@@ -187,7 +191,8 @@ export const botManagementResults = {
     updated_at: unixMsSchema, outcome: nameSchema.nullable(),
     workers: z.array(canonicalIdSchema).max(BOT_WORKERS_MAX),
   })).max(16), next_offset: nonNegativeSafeIntegerSchema.nullable() }),
-  'bots.settings': z.strictObject({ ...botSettings, icon: nameSchema, color: nameSchema, workspace_id: canonicalIdSchema.nullable() }),
+  'bots.settings': z.strictObject({ ...botSettings, icon: nameSchema, color: nameSchema, workspace_id: canonicalIdSchema.nullable(),
+    allow_external_channels: z.boolean().optional() }),
   'bots.create': receipt.extend({ conversation_ready: z.boolean() }),
   'bots.update': receipt.extend({ conversation_ready: z.boolean() }),
   'bots.pause': receipt,

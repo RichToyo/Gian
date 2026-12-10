@@ -381,6 +381,59 @@ export class AttentionDispatcher {
       }, row.name);
       if (notice) this.broadcaster.broadcast(notice);
     }
+
+    // Group-channel notifications (table added by migration 117).
+    const hasGroupNotifications = !!db.prepare(
+      "SELECT 1 FROM sqlite_master WHERE type='table' AND name='pa_group_notifications'",
+    ).get();
+    if (!hasGroupNotifications) return;
+    const groupPending = db.transaction(() => {
+      const rows = db.prepare<[], {
+        entry_id: string;
+        channel_id: string;
+        epoch: string;
+        root_id: string | null;
+        ts: number;
+        title: string;
+        session_id: string;
+        provider: string;
+        eligible: number;
+      }>(`SELECT n.entry_id, m.channel_id, m.epoch, m.root_id, m.created_at ts, r.title,
+        coalesce(n.session_id, 'channel:' || m.channel_id) session_id,
+        coalesce(n.provider, 'io.gian.channel') provider,
+        CASE WHEN m.author_kind='bot' AND NOT EXISTS(SELECT 1 FROM pa_group_seen s WHERE s.message_id=m.id)
+          AND (m.root_id IS NULL OR m.also_send=1 OR EXISTS(
+            SELECT 1 FROM pa_group_messages p
+            WHERE p.channel_id=m.channel_id AND p.epoch=m.epoch
+              AND (p.id=m.root_id OR p.root_id=m.root_id) AND p.author_kind='owner'
+          ) OR EXISTS(
+            SELECT 1 FROM pa_group_follows f
+            WHERE f.channel_id=m.channel_id AND f.epoch=m.epoch
+              AND f.root_id=m.root_id AND f.following=1
+          )) THEN 1 ELSE 0 END eligible
+        FROM pa_group_notifications n
+        JOIN pa_group_messages m ON m.id=n.entry_id
+        JOIN pa_group_rooms r ON r.channel_id=m.channel_id AND r.epoch=m.epoch
+        WHERE n.claimed=0 ORDER BY m.seq LIMIT 100`).all();
+      const claimGroup = db.prepare('UPDATE pa_group_notifications SET claimed=1 WHERE entry_id=?');
+      for (const row of rows) claimGroup.run(row.entry_id);
+      return rows;
+    }).immediate();
+    for (const row of groupPending) {
+      if (!row.eligible) continue;
+      const provider = isProxyPluginId(row.provider) ? row.provider : ('io.gian.channel' as Executor);
+      this.publishChannelEntry({
+        sessionId: row.session_id,
+        turn: 1,
+        provider,
+        timestamp: row.ts,
+        title: row.title,
+        channelId: row.channel_id,
+        epoch: row.epoch,
+        rootId: row.root_id ?? null,
+        entryId: row.entry_id,
+      });
+    }
   }
 
   claim(event: ChatEvent): AttentionMessage | null {

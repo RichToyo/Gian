@@ -101,6 +101,7 @@ export class UnreadBadge {
 
 export interface HostBadgeSources {
   conversationCounts?: () => ReadonlyMap<string,boolean>;
+  groupUnreadCount?: () => number;
   sessions: { listSessions(): readonly BadgeSession[] };
   store: {
     listBots(): ReadonlyArray<{ id: string; sessionId: string | null; pausedAt: number | null }>;
@@ -119,9 +120,12 @@ export function hostBadgeReader(sources: HostBadgeSources): () => UnreadBadgeSna
   return () => {
     const enabled = sources.botsOn();
     const counts = enabled ? sources.conversationCounts?.() : undefined;
+    const groupUnread = enabled ? (sources.groupUnreadCount?.() ?? 0) : 0;
     const sessions = sources.sessions.listSessions();
+    const dmConversationCount = counts ? sessions.filter(s => !s.archived && counts.get(s.id)).length : 0;
+    const totalConversationCount = dmConversationCount + groupUnread;
     return {
-      ...(counts ? { conversationCount:sessions.filter(s => !s.archived && counts.get(s.id)).length } : {}),
+      ...(counts || groupUnread > 0 ? { conversationCount: totalConversationCount } : {}),
       sessions:counts ? sessions.filter(s=>!counts.has(s.id)) : sessions,
       bots:enabled ? sources.store.listBots().filter(b => !b.sessionId || !counts?.has(b.sessionId)).map(bot => ({
         sessionId:bot.sessionId,pausedAt:bot.pausedAt,openAsks:sources.store.asks(bot.id,'open').length,

@@ -201,3 +201,58 @@ test('the paired environment bot API preserves command identity and allows only 
     headers: { ...body.headers, 'Sec-Fetch-Site': 'cross-site' } })).status, 403);
   assert.deepEqual(calls, []);
 });
+
+test('/api/pa/remote-bots list and link routes validate input and delegate to hub', async () => {
+  const environment = generateCanonicalId();
+  const remoteBotId = generateCanonicalId();
+  const memberId = generateCanonicalId();
+  const linkCalls: unknown[][] = [];
+  const summary = {
+    memberId,
+    environmentId: environment,
+    environmentName: 'Mac Studio',
+    remoteBotId,
+    name: 'Builder',
+    icon: 'bot',
+    color: 'plum',
+    connected: true,
+    allowExternalChannels: true,
+    status: 'idle' as const,
+  };
+  const hub = {
+    listRemoteBots: async () => ({ items: [summary] }),
+    linkRemoteBot: async (...args: unknown[]) => {
+      linkCalls.push(args);
+      return { memberId, bot: summary };
+    },
+  };
+  const app = new Hono();
+  registerRemoteControllerRoutes(app, hub as unknown as RemoteControllerHub, {} as WsBroadcaster);
+
+  const listRes = await app.request('/api/pa/remote-bots');
+  assert.equal(listRes.status, 200);
+  assert.deepEqual(await listRes.json(), { items: [summary] });
+
+  const linkRes = await app.request('/api/pa/remote-bots/link', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ environmentId: environment, remoteBotId }),
+  });
+  assert.equal(linkRes.status, 200);
+  assert.deepEqual(await linkRes.json(), { memberId, bot: summary });
+  assert.deepEqual(linkCalls, [[environment, remoteBotId]]);
+
+  const crossSite = await app.request('/api/pa/remote-bots/link', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'Sec-Fetch-Site': 'cross-site' },
+    body: JSON.stringify({ environmentId: environment, remoteBotId }),
+  });
+  assert.equal(crossSite.status, 403);
+
+  const badLink = await app.request('/api/pa/remote-bots/link', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ environmentId: environment }),
+  });
+  assert.equal(badLink.status, 400);
+});

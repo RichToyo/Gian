@@ -45,6 +45,9 @@ export interface BotView {
   activeWorkers: number;
   /** Workers whose last turn ended by asking something. */
   workersAwaitingReply?: number;
+  /** May join channels on the owner's other Gians (0.7.7; default off;
+   *  `/api/pa/bots` sends it). An older Host omits it: the toggle stays hidden. */
+  allowExternalChannels?: boolean;
   openAsks: number;
   openWorkItems: number;
   /** Why the bot's native session will be started fresh next. */

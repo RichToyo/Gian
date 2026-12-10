@@ -9,13 +9,23 @@
  */
 import { createContext, useContext, type ComponentType } from 'react';
 
+export interface MentionPickerProps {
+  channelId: string;
+  rootId: string | null;
+  /** The members picked so far, by ID. */
+  picked: readonly string[];
+  onPick: (botId: string, name: string) => void;
+  onUnpick: (botId: string) => void;
+}
+
 export interface GroupSlots {
   /** "+" next to Channels: start a channel. */
   channelCreate: ComponentType<object> | null;
   /** Members in a channel header and Status (owner adds/removes bots). */
   membership: ComponentType<{ channelId: string }> | null;
-  /** @ autocomplete over member bots in a channel composer. */
-  mentionPicker: ComponentType<{ channelId: string; rootId: string | null; onPick: (botId: string) => void }> | null;
+  /** @ picker over member bots in a channel composer: the composer's draft
+   *  owns the picks (`ScopeDraft.mentionedBotIds`). */
+  mentionPicker: ComponentType<MentionPickerProps> | null;
   /** The no-@ "Send to @Bot" hint under an owner message. */
   hint: ComponentType<{ channelId: string; rootId: string | null; messageId: string }> | null;
   /** The bot-to-bot exchange pause card in a thread. */

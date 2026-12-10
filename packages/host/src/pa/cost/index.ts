@@ -27,7 +27,7 @@ export function rulesPrefix(version: string): string {
 type Seed = Parameters<BotCostDelegates['sessionStartSeed']>[0];
 
 export function sessionStartSeed({ scope }: Seed): string {
-  if (scope.kind === 'group') return scope.authorizedRoomSummary;
+  if (scope.kind === 'group' || scope.kind === 'external_group') return scope.authorizedRoomSummary;
   return [scope.continuation, scope.privateMemory,
     'For other memory use pa.search with scope=memory and page with pa.memory.read.'].filter(Boolean).join('\n\n');
 }

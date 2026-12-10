@@ -14,6 +14,8 @@
  */
 import { answerPaDecision, markPaChannelRead, sendPaChannelMessage, setPaFollowedThread } from '../api.js';
 import { define } from './bots.js';
+// The 0.7.7 channel writes register with the conversation writes.
+import './groups.js';
 
 export const runSendChannelMessage = define(
   'conversation.send',

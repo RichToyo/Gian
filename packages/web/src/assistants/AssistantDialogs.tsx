@@ -7,6 +7,7 @@ import { createBot, updateBotInstructions, updateBotLook, type BotView } from '.
 import { BotLookPicker } from '../bots/BotLookPicker.js';
 import { DEFAULT_BOT_ICON, defaultBotColor, isBotColor, isBotIcon, type BotColor, type BotIcon } from '@gian/shared';
 import { useOperationDispatchOptional } from '../operations/use-operations.js';
+import { runSetBotExternalChannels } from '../operations/groups.js';
 import { useSessionDirectory } from '../presentation/session-directory.js';
 import { applyBotSessionConfig, useBotSessionConfig, type BotConfigField } from './bot-session-config.js';
 import '../styles/assistant-dialogs.css';
@@ -129,7 +130,7 @@ export function EditBotInstructionsDialog({
   onClose,
   onSaved,
 }: {
-  bot: Pick<BotView, 'id' | 'name' | 'instructions'> & Partial<Pick<BotView, 'sessionId'>>;
+  bot: Pick<BotView, 'id' | 'name' | 'instructions'> & Partial<Pick<BotView, 'sessionId' | 'allowExternalChannels'>>;
   onClose: () => void;
   onSaved: (bot: BotView) => void;
 }) {
@@ -154,6 +155,9 @@ export function EditBotInstructionsDialog({
     <DialogShell title={t('bot.settings.title').replace('{name}', bot.name)} busy={busy} onClose={onClose}>
       <form className="assistant-form" onSubmit={event => { void submit(event); }} data-testid="bot-instructions-form">
         <BotRuntimeSettings sessionId={bot.sessionId ?? null} disabled={busy} />
+        {typeof bot.allowExternalChannels === 'boolean' && (
+          <ExternalChannelsToggle botId={bot.id} initial={bot.allowExternalChannels} disabled={busy} />
+        )}
         <label className="field">
           <span className="field-lbl">{t('assistants.field.instructions')}</span>
           <textarea className="input assistant-form-text bot-instructions-text" name="instructions" maxLength={8000}
@@ -258,5 +262,37 @@ export function BotLookDialog({ bot, onClose, onSaved }: {
       </form>
     </DialogShell>,
     document.body,
+  );
+}
+
+/**
+ * "Allow in other Gians' channels" (0.7.7): whether this bot may join
+ * channels hosted on the owner's other Gians. Off by default; an explicit
+ * opt-in that applies at once (like the runtime settings above), outside
+ * Save. Shown only when the Host reports the bot's setting.
+ */
+function ExternalChannelsToggle({ botId, initial, disabled }: { botId: string; initial: boolean; disabled: boolean }) {
+  const t = useT();
+  const [allow, setAllow] = useState(initial);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const change = (next: boolean) => {
+    setAllow(next);
+    setBusy(true);
+    setError('');
+    void runSetBotExternalChannels({ botId, allowExternalChannels: next })
+      .then(result => setAllow(result.allowExternalChannels),
+        err => { setAllow(!next); setError(err instanceof Error ? err.message : String(err)); })
+      .finally(() => setBusy(false));
+  };
+  return (
+    <div className="field">
+      <label className="switch" data-testid="bot-external-channels">
+        <input type="checkbox" checked={allow} disabled={disabled || busy} onChange={event => change(event.target.checked)} />
+        <span>{t('bot.externalChannels')}</span>
+      </label>
+      <span className="assistant-form-note">{t('bot.externalChannels.hint')}</span>
+      {error && <p className="assistant-form-error" role="alert">{error}</p>}
+    </div>
   );
 }

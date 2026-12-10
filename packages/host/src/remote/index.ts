@@ -1,5 +1,24 @@
 export { DEFAULT_REMOTE_DEVICE_GRANTS, defaultRemoteDeviceGrants } from './grants.js';
-export { RemoteDeviceStore, devicePublicKeyCanonical } from './device-store.js';
+export { RemoteDeviceStore, devicePublicKeyCanonical, isHostControllerCandidate } from './device-store.js';
+export {
+  ExternalChannelRuntime,
+  ExternalChannelSink,
+  getBotAllowExternalChannels,
+  setBotAllowExternalChannels,
+  withRateLimitBackoff,
+  type ExternalChannelExecutor,
+  type ExternalChannelDispatchInput,
+  type ExternalChannelDispatchOutcome,
+} from './external-channel.js';
+export {
+  RemoteBotMemberAdapter,
+  RemoteBotMemberStore,
+  REMOTE_BOT_OFFLINE_GRACE_MS,
+  type RemoteBotMemberRecord,
+  type RemoteChannelRevocationRecord,
+} from './remote-bot-adapter.js';
+export { remoteGroupPage, type GroupPageHost } from './groups/page.js';
+export { pairedGroupReadable, readPairedGroup, type GroupVisibilityStore, type GroupScope } from './groups/visibility.js';
 export { RemotePairingService } from './pairing.js';
 export { RemoteMutationAudit } from './audit.js';
 export { RemoteEnrollmentStore } from './enrollment.js';

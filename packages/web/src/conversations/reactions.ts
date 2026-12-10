@@ -9,12 +9,14 @@
  * a bot message wakes the bot. A toggle shows at once and rolls back when
  * the Host refuses it.
  *
- * Group channels: that route only reaches the bot's DM epoch, so a channel
- * offers no reactions until the Host serves a channel-scoped route.
+ * Group channels (0.7.7) use the same chips and picker; their toggles go to
+ * the channel's own route (`group.react`, PUT or DELETE
+ * /api/pa/channels/:channel/entries/:entry/reactions/:emoji), which wakes no bot.
  */
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { reactionSchema, type ChannelReaction } from '@gian/shared/bot-channel';
 import { runSetBotReaction } from '../operations/bots.js';
+import { runSetChannelReaction } from '../operations/groups.js';
 import type { ConversationMessage } from './shared-types.js';
 
 export type ReactionEmoji = ChannelReaction['emoji'];
@@ -31,6 +33,8 @@ export interface EntryReactions {
 
 export interface ReactionSource {
   set(botId: string, entryId: string, emoji: ReactionEmoji, on: boolean): Promise<ChannelReaction[]>;
+  /** A group channel's message (0.7.7). */
+  setInChannel(channelId: string, entryId: string, emoji: ReactionEmoji, on: boolean): Promise<ChannelReaction[]>;
 }
 
 const reactionList = reactionSchema.array();
@@ -38,6 +42,10 @@ const reactionList = reactionSchema.array();
 export const httpReactions: ReactionSource = {
   async set(botId, entryId, emoji, on) {
     const result = await runSetBotReaction({ botId, entryId, emoji, on }) as { reactions?: unknown } | null;
+    return reactionList.parse(result?.reactions);
+  },
+  async setInChannel(channelId, entryId, emoji, on) {
+    const result = await runSetChannelReaction({ channelId, entryId, emoji, on }) as { reactions?: unknown } | null;
     return reactionList.parse(result?.reactions);
   },
 };
@@ -88,8 +96,11 @@ export const ReactionSourceContext = createContext<ReactionSource>(httpReactions
  * on top until a newer page read (`revision`) shows the Host's own; a toggle
  * still on its way keeps its value through that read.
  */
-export function useReactionsState({ botId, viewerId, messages, revision, nameOf }: {
+export function useReactionsState({ botId, channelId = null, viewerId, messages, revision, nameOf }: {
+  /** A DM: its bot's reaction route. */
   botId: string | null;
+  /** A group channel: its own reaction route (0.7.7). */
+  channelId?: string | null;
   viewerId: string;
   messages: readonly ConversationMessage[];
   revision: string;
@@ -110,7 +121,7 @@ export function useReactionsState({ botId, viewerId, messages, revision, nameOf 
       const kept = new Map([...previous].filter(([id]) => pending.current.get(id)));
       return kept.size === previous.size ? previous : kept;
     });
-  }, [revision, botId]);
+  }, [revision, botId, channelId]);
   const of = useCallback((entryId: string): EntryReactions | null => {
     const page = fromPages.get(entryId);
     if (!page) return null;
@@ -122,7 +133,7 @@ export function useReactionsState({ botId, viewerId, messages, revision, nameOf 
 
   const toggle = useCallback((entryId: string, emoji: ReactionEmoji) => {
     const before = current.current(entryId);
-    if (!botId || !before?.reactable) return;
+    if ((!botId && !channelId) || !before?.reactable) return;
     const { next, on } = toggled(before.reactions, viewerId, emoji);
     const put = (reactions: ChannelReaction[]) => setLocal(previous => new Map(previous).set(entryId, reactions));
     put(next);
@@ -133,7 +144,7 @@ export function useReactionsState({ botId, viewerId, messages, revision, nameOf 
       else pending.current.delete(entryId);
       return left;
     };
-    source.set(botId, entryId, emoji, on).then(reactions => {
+    (channelId ? source.setInChannel(channelId, entryId, emoji, on) : source.set(botId!, entryId, emoji, on)).then(reactions => {
       // A later toggle's answer wins.
       if (settle() === 0) put(reactions);
     }, () => {
@@ -144,7 +155,7 @@ export function useReactionsState({ botId, viewerId, messages, revision, nameOf 
       const back = toggled(now.reactions, viewerId, emoji);
       if (back.on === !on) put(back.next);
     });
-  }, [source, botId, viewerId]);
+  }, [source, botId, channelId, viewerId]);
 
-  return useMemo(() => (botId ? { of, toggle, viewerId, nameOf } : null), [botId, of, toggle, viewerId, nameOf]);
+  return useMemo(() => (botId || channelId ? { of, toggle, viewerId, nameOf } : null), [botId, channelId, of, toggle, viewerId, nameOf]);
 }

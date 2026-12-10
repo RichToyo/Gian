@@ -1,0 +1,99 @@
+/* 0.7.7 channel controls (bots/groups/GroupControls.tsx): sized and coloured
+   like the 0.7.6 conversation views (styles/conversations.css), the app's
+   tokens only, so warm, light and dark follow the theme. Names only, no
+   bot avatars. Every rule is scoped under .grp-*. */
+
+.grp-host { display: inline-flex; align-items: center; height: 18px; padding: 0 6px; border-radius: var(--r-pill); flex: none;
+  background: var(--surface-2); color: var(--text-2); font-size: var(--fz-11); font-weight: 550; white-space: nowrap;
+  box-shadow: inset 0 0 0 1px var(--hairline); }
+.grp-host[data-offline="true"] { color: var(--text-3); text-decoration: line-through; }
+.grp-name { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.grp-note { margin: 2px 0 6px; color: var(--text-3); font-size: var(--fz-12); }
+
+/* Create channel dialog: the bot list. */
+.grp-pick { display: flex; flex-direction: column; gap: 2px; min-width: 0; margin: 0; padding: 0; border: 0; }
+.grp-pick-row { display: flex; align-items: center; gap: 8px; min-height: 30px; padding: 2px 6px; border-radius: var(--r-1); cursor: pointer; }
+.grp-pick-row:hover { background: var(--row-hover); }
+
+/* Popovers (Members, @). */
+.grp-wrap, .grp-mention { position: relative; display: inline-flex; align-items: center; gap: 4px; }
+.grp-btn { display: inline-flex; align-items: center; gap: 5px; height: 24px; padding: 0 8px; border: 0; border-radius: var(--r-pill);
+  background: none; color: var(--text-2); font: inherit; font-size: var(--fz-12); cursor: pointer; }
+.grp-btn:hover, .grp-btn[aria-expanded="true"] { background: var(--row-hover); color: var(--text); }
+.grp-btn svg { width: 14px; height: 14px; }
+.grp-pop { position: absolute; z-index: 30; top: 30px; left: 0; display: flex; flex-direction: column; width: 280px; max-height: 420px;
+  padding: 8px; overflow-y: auto; border-radius: var(--r-2); background: var(--surface); color: var(--text); font-size: var(--fz-13);
+  box-shadow: var(--shadow-2), inset 0 0 0 1px var(--hairline-2); }
+.grp-pop-up { top: auto; bottom: 30px; width: 240px; }
+.grp-pop h4 { margin: 6px 4px 4px; color: var(--text-3); font-size: var(--fz-11); font-weight: 650; letter-spacing: .08em; text-transform: uppercase; }
+.grp-pop h4:first-child { margin-top: 0; }
+.grp-pop .grp-note { margin: 0 4px 6px; }
+.grp-list { display: flex; flex-direction: column; gap: 1px; margin: 0; padding: 0; list-style: none; }
+.grp-list li { display: flex; align-items: center; gap: 8px; min-height: 30px; padding: 2px 6px; border-radius: var(--r-1); }
+.grp-list li[role="option"] { cursor: pointer; }
+.grp-list li:hover, .grp-list li[aria-selected="true"] { background: var(--row-hover); }
+.grp-list li .grp-name { flex: 1; }
+.grp-check { display: flex; align-items: center; gap: 8px; flex: 1; min-width: 0; cursor: pointer; }
+.grp-act { flex: none; height: 22px; padding: 0 8px; border: 0; border-radius: var(--r-pill); background: var(--surface-2); color: var(--text-2);
+  font: inherit; font-size: var(--fz-12); cursor: pointer; box-shadow: inset 0 0 0 1px var(--hairline); }
+.grp-act:hover { color: var(--text); background: var(--surface-3); }
+.grp-act:disabled { opacity: .5; cursor: default; }
+.grp-q { width: 100%; height: 28px; margin-bottom: 6px; padding: 0 8px; border: 0; border-radius: var(--r-1); background: var(--surface-2);
+  color: var(--text); font: inherit; box-shadow: inset 0 0 0 1px var(--hairline); }
+.grp-q:focus { outline: none; box-shadow: inset 0 0 0 1px var(--accent-ring); }
+
+/* @ in the composer row: the button and the picked bots as chips. */
+.grp-mention { flex-wrap: wrap; }
+/* The @ before its picks. Once a bot is picked, a narrow composer row (the
+   thread pane) wraps: the tools, @ and picks stay on the first line; "Also
+   send" and Send move to the second. Without picks the row is unchanged. */
+.grp-at { order: -1; }
+.cv-composer-row:has(.grp-chip) { flex-wrap: wrap; row-gap: 4px; }
+.cv-composer-row:has(.grp-chip) > .cv-also { order: 1; }
+.cv-composer-row:has(.grp-chip) > .imc-fill, .cv-composer-row:has(.grp-chip) > .imc-notice, .cv-composer-row:has(.grp-chip) > .cv-send { order: 2; }
+.grp-at { display: inline-grid; place-items: center; width: 24px; height: 24px; padding: 0; border: 0; border-radius: var(--r-1);
+  background: none; color: var(--text-3); cursor: pointer; }
+.grp-at:hover, .grp-at[aria-expanded="true"] { background: var(--row-hover); color: var(--text); }
+.grp-at:disabled { opacity: .4; cursor: default; }
+.grp-at svg { width: 15px; height: 15px; }
+.grp-chip { display: inline-flex; align-items: center; gap: 2px; height: 22px; padding: 0 2px 0 8px; border-radius: var(--r-pill);
+  background: var(--accent-soft); color: var(--accent-text); font-size: var(--fz-12); font-weight: 600; }
+.grp-chip button { display: inline-grid; place-items: center; width: 18px; height: 18px; padding: 0; border: 0; border-radius: 50%;
+  background: none; color: inherit; cursor: pointer; }
+.grp-chip button:hover { background: var(--row-hover); }
+.grp-chip svg { width: 12px; height: 12px; }
+
+/* No-@ hint under an owner message. */
+.grp-hint { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 6px; }
+.grp-hint-chip { height: 24px; padding: 0 10px; border: 0; border-radius: var(--r-pill); background: var(--surface-2); color: var(--text-2);
+  font: inherit; font-size: var(--fz-12); cursor: pointer; box-shadow: inset 0 0 0 1px var(--hairline); }
+.grp-hint-chip:hover { background: var(--accent-soft); color: var(--accent-text); box-shadow: inset 0 0 0 1px var(--accent-ring); }
+.grp-hint-x { display: inline-grid; place-items: center; width: 22px; height: 22px; padding: 0; border: 0; border-radius: var(--r-1);
+  background: none; color: var(--text-3); cursor: pointer; }
+.grp-hint-x:hover { background: var(--row-hover); color: var(--text); }
+.grp-hint-x svg { width: 13px; height: 13px; }
+.grp-hint-chip:disabled, .grp-hint-x:disabled { opacity: .5; cursor: default; }
+
+/* Exchange-cap pause in a thread. */
+.grp-pause { display: flex; align-items: center; gap: 8px; margin: 8px 16px; padding: 8px 12px; border-radius: var(--r-2);
+  background: var(--warn-soft); color: var(--warn-text); font-size: var(--fz-12); }
+.grp-pause svg { width: 14px; height: 14px; flex: none; }
+
+/* Channel message rows (conversations/ConversationMessages.tsx): a remote
+   author's Gian, and deliveries still on their way or in trouble. */
+.cv-remote { color: var(--text-3); font-size: var(--fz-12); font-weight: 500; }
+.cv-remote[data-offline="true"] { text-decoration: line-through; }
+.cv-deliveries { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 4px; }
+.cv-delivery { display: inline-flex; align-items: center; gap: 5px; height: 22px; padding: 0 8px; border-radius: var(--r-pill);
+  background: var(--surface-2); color: var(--text-2); font-size: var(--fz-12); box-shadow: inset 0 0 0 1px var(--hairline); }
+.cv-delivery[data-state="offline"], .cv-delivery[data-state="paused"] { background: var(--warn-soft); color: var(--warn-text); box-shadow: none; }
+.cv-delivery[data-state="failed"] { color: var(--danger); }
+.cv-delivery-retry { padding: 0; border: 0; background: none; color: var(--accent-text); font: inherit; font-weight: 650; cursor: pointer; }
+.cv-delivery-retry:hover { text-decoration: underline; }
+.cv-delivery-retry:disabled { opacity: .5; cursor: default; }
+.cv-truncated { margin: 8px 20px 0; padding: 6px 10px; border-radius: var(--r-2); background: var(--surface-2); color: var(--text-3);
+  font-size: var(--fz-12); text-align: center; }
+
+/* Status › Tasks: Cancel / Reassign for a task whose origin is gone. */
+.cv-task-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 4px 0 8px; }
+.cv-task-to { height: 26px; max-width: 220px; font-size: var(--fz-12); }

@@ -1443,6 +1443,7 @@ input, select, textarea {
 .rw-app .composer,
 .rw-app .composer-wrap,
 .rw-app .approval,
+.rw-app .rw-ch-bd,
 .rw-app .sheet { --zone-scale: 1.25; }
 .rw-app .btn { font-size: 13.5px; }
 .rw-app .btn.sm { font-size: 13px; }
@@ -2012,7 +2013,8 @@ body[data-theme="dark"] .rw-bot-avatar {
 /* A bot conversation body is Markdown with the session transcript's classes
    (`rw-ch-bd msg-text md`): type, block spacing, headings, lists, code,
    quotes, tables and links come from @gian/chat-ui's .msg-text.md rules
-   (imported first in main.tsx), at this page's chat-ui scale. No font here
+   (imported first in main.tsx), at the session transcript's 1.25 chat scale
+   (.rw-app .rw-ch-bd above; 17.5px body). No font here
    and no element rules under .rw-ch-bd (test/bot-channel-markdown.test.tsx). */
 .rw-ch-bd { color: var(--text); overflow-wrap: anywhere; }
 .rw-ch-bd > :first-child, .rw-ch-q-text > :first-child { margin-top: 0; }
@@ -2186,7 +2188,10 @@ body[data-theme="dark"] .rw-bot-avatar {
 .rw-tp-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
 .rw-tp-hd { display: flex; align-items: baseline; gap: 8px; font: 600 12.5px/1.3 var(--font-sans); color: var(--text); }
 .rw-tp-hd time { font: 400 11px/1 var(--font-sans); color: var(--text-3); }
-.rw-tp-text { font: 400 var(--fz-13, 13px)/1.5 var(--font-sans); color: var(--text); white-space: pre-wrap; overflow-wrap: anywhere; }
+/* Channels/Threads message text is Markdown with the session transcript's
+   classes (`rw-tp-text msg-text md`): @gian/chat-ui styles it, at this page's
+   scale (14px body). No font or white-space here (test/channels-markdown.test.tsx). */
+.rw-tp-text { color: var(--text); overflow-wrap: anywhere; }
 .rw-tp-sep { display: flex; align-items: center; gap: 8px; color: var(--text-3); font: 500 11.5px/1 var(--font-sans); }
 .rw-tp-sep::after { content: ''; flex: 1; height: 1px; background: var(--hairline-2); }
 .rw-tp-foot { flex: none; padding: 10px 14px; border-top: 1px solid var(--hairline-2); }

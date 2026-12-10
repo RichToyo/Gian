@@ -19,7 +19,7 @@
     "packages/tool-cli/test",
     "packages/tool-mcp/test",
     "e2e/specs",
-    "test/e2e/specs",
+    "test/e2e",
     "packages/proxies/dsh-bridge/test",
     "packages/proxies/dsh-proxy/test",
     "packages/proxies/zcode-proxy/test",
@@ -197,6 +197,7 @@
         "packages/host/test/gian-tool-schedule.test.ts",
         "packages/host/test/gian-tool-service.test.ts",
         "packages/host/test/im-attention-channel-entry.test.ts",
+        "packages/host/test/im-lifecycle-and-queue.test.ts",
         "packages/host/test/pa-*.test.ts",
         "packages/host/test/github-release-fetch.test.ts",
         "packages/host/test/history-store.test.ts",
@@ -273,6 +274,7 @@
         "packages/host/test/remote-mirrored-session-refusals.test.ts",
         "packages/host/test/remote-controller-client.test.ts",
         "packages/host/test/remote-controller-routes.test.ts",
+        "packages/host/test/remote-channel-member.test.ts",
         "packages/host/test/remote-file-scope.test.ts",
         "packages/host/test/remote-crypto-session.test.ts",
         "packages/host/test/remote-connector.test.ts",
@@ -1142,6 +1144,16 @@
       "sideEffects": ["browser", "network", "temporary-filesystem"],
       "platforms": ["any"],
       "runner": "playwright"
+    },
+    {
+      "id": "two-host-remote-bots-e2e",
+      "patterns": ["test/e2e/two-host-remote-bots.test.ts"],
+      "module": "e2e",
+      "scope": "system",
+      "purposes": ["regression", "contract"],
+      "sideEffects": ["temporary-filesystem", "temporary-sqlite", "loopback-port"],
+      "platforms": ["any"],
+      "runner": "host-node-tsx"
     },
     {
       "id": "dsh-bridge-unit",

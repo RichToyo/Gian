@@ -1,5 +1,16 @@
 import { Hono } from 'hono';
-import { botManagementParams, parseRemoteMethodParams, uuidV7Schema, type RemoteMethod, canonicalIdSchema, parseClosed, proxyLogoResultSchema, sha256Hex, RemoteProtocolError } from '@gian/remote-protocol';
+import {
+  botManagementParams,
+  parseRemoteMethodParams,
+  uuidV7Schema,
+  type RemoteMethod,
+  canonicalIdSchema,
+  parseClosed,
+  proxyLogoResultSchema,
+  sha256Hex,
+  RemoteProtocolError,
+} from '@gian/remote-protocol';
+import { remoteBotLinkRequestSchema } from '@gian/shared';
 import { RemoteServerIdentityChangedError, type RemoteControllerHub } from './controller-hub.js';
 import { isNetworkFailure } from './controller-client.js';
 import type { WsBroadcaster } from '../web/ws-broadcast.js';
@@ -187,6 +198,26 @@ export function registerRemoteControllerRoutes(app: Hono, hub: RemoteControllerH
     return c.json({ code }, status);
   });
   app.route(botsPath, botRoutes);
+  const paRemoteBotRoutes = new Hono();
+  paRemoteBotRoutes.use('*', async (c, next) => {
+    c.header('Cache-Control', 'no-store');
+    await next();
+  });
+  paRemoteBotRoutes.get('/', async c => c.json(await hub.listRemoteBots()));
+  paRemoteBotRoutes.post('/link', async c => {
+    if (c.req.header('Sec-Fetch-Site') === 'cross-site' || c.req.header('Content-Type')?.split(';')[0] !== 'application/json')
+      return c.json({ error: 'Expected local JSON request' }, 403);
+    const body = await c.req.json();
+    const parsed = remoteBotLinkRequestSchema.safeParse(body);
+    if (!parsed.success) return c.json({ code: 'INVALID_FRAME' }, 400);
+    return c.json(await hub.linkRemoteBot(parsed.data.environmentId, parsed.data.remoteBotId));
+  });
+  paRemoteBotRoutes.onError((err, c) => {
+    const code = err instanceof RemoteProtocolError ? err.code : err instanceof SyntaxError ? 'INVALID_FRAME' : 'INTERNAL_ERROR';
+    const status = FILE_ERRORS[code]?.status ?? (['IDEMPOTENCY_CONFLICT', 'UNKNOWN_OUTCOME'].includes(code) ? 409 : 500);
+    return c.json({ code, ...(err instanceof RemoteProtocolError ? { error: err.message } : {}) }, status);
+  });
+  app.route('/api/pa/remote-bots', paRemoteBotRoutes);
   app.get('/api/remote/environments/:id/catalog', async c => c.json(await hub.catalog(parseClosed(canonicalIdSchema, c.req.param('id')))));
   app.get('/api/remote/environments/:id/agents/:agentId/catalog', async c => c.json(await hub.agentCatalog(
     parseClosed(canonicalIdSchema, c.req.param('id')), parseClosed(canonicalIdSchema, c.req.param('agentId')))));

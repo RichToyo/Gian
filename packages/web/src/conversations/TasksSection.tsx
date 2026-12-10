@@ -30,6 +30,10 @@ export interface TaskActions {
   loadMoreActivity?(task: TaskView): Promise<boolean>;
   /** Opens a Worker's read-only conversation. */
   openWorker(sessionId: string): void;
+  /** A channel task whose origin is gone (0.7.7): cancel it, or reassign it
+   *  to one of `reassignTo`. Absent: the note alone. */
+  resolve?(task: TaskView, action: { kind: 'cancel' } | { kind: 'reassign'; botId: string }): Promise<unknown>;
+  reassignTo?: readonly { id: string; name: string }[];
 }
 
 export function TasksSection({ tasks, actions, originLabel, initiallyOpen = [] }: {
@@ -93,6 +97,9 @@ export function TasksSection({ tasks, actions, originLabel, initiallyOpen = [] }
                 )}
                 {task.ownerResolution && (
                   <p className="cv-task-resolve" role="status">{t('conversations.tasks.resolve')}</p>
+                )}
+                {task.ownerResolution && actions.resolve && (
+                  <ResolveTask task={task} resolve={actions.resolve} bots={actions.reassignTo ?? []} />
                 )}
                 {task.decision && (
                   <div className="cv-task-wait" data-testid={`task-decision-${task.id}`}>
@@ -161,5 +168,35 @@ function MoreActivity({ task, load }: { task: TaskView; load: (task: TaskView) =
         {state === 'loading' ? t('conversations.tasks.activityLoading') : state === 'failed' ? t('conversations.composer.retry') : t('conversations.tasks.activityMore')}
       </button>
     </p>
+  );
+}
+
+/** Cancel / Reassign for a task whose origin is gone (channels, 0.7.7). */
+function ResolveTask({ task, resolve, bots }: {
+  task: TaskView;
+  resolve: NonNullable<TaskActions['resolve']>;
+  bots: readonly { id: string; name: string }[];
+}) {
+  const t = useT();
+  const [state, setState] = useState<'idle' | 'busy' | 'failed'>('idle');
+  const [to, setTo] = useState('');
+  const run = (action: Parameters<typeof resolve>[1]) => {
+    setState('busy');
+    void resolve(task, action).then(() => setState('idle'), () => setState('failed'));
+  };
+  return (
+    <div className="cv-task-actions" data-testid={`task-resolve-${task.id}`}>
+      <button type="button" className="cv-retry" disabled={state === 'busy'} data-testid={`task-cancel-${task.id}`}
+              onClick={() => run({ kind: 'cancel' })}>{t('groups.tasks.cancel')}</button>
+      {bots.length > 0 && (
+        <select className="select cv-task-to" value={to} disabled={state === 'busy'} aria-label={t('groups.tasks.reassign')}
+                data-testid={`task-reassign-${task.id}`}
+                onChange={event => { const botId = event.target.value; setTo(''); if (botId) run({ kind: 'reassign', botId }); }}>
+          <option value="">{t('groups.tasks.reassign')}</option>
+          {bots.map(bot => <option key={bot.id} value={bot.id}>{fill(t('groups.tasks.reassignTo'), { name: bot.name })}</option>)}
+        </select>
+      )}
+      {state === 'failed' && <span className="cv-fail" role="alert">{t('groups.tasks.failed')}</span>}
+    </div>
   );
 }

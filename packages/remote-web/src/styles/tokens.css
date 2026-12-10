@@ -114,6 +114,8 @@ body {
 body,
 .sidebar, .topbar, .inspector,
 .transcript, .composer, .composer-wrap, .approval,
+/* bot conversation message body (Markdown, session typography) */
+.rw-ch-bd,
 .sheet, .gian-terminal, .sheet-file, .md-preview {
   /* Base sizes calibrated 2026-08-03 to match Air's default UI type size
      (pixel-measured on same-resolution screenshots: Gian ran ~6% small).
