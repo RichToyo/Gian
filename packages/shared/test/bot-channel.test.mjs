@@ -139,7 +139,9 @@ test('channel-keyed projections keep ordinary thread replies and private work in
   }
   assert.throws(() => c.conversationThreadSchema.parse({ ...scene.thread, items: [{ ...scene.thread.items[0], rootId: 'other' }] }));
   assert.deepEqual(c.botReplyInputSchema.parse({ text: 'Ready' }), { text: 'Ready', also_send: false });
-  assert.throws(() => c.botReplyInputSchema.parse({ text: 'Ready', root_id: 'elsewhere' }));
+  assert.deepEqual(c.botReplyInputSchema.parse({ text: 'Ready', root_id: 'root-1' }), { text: 'Ready', root_id: 'root-1', also_send: false });
+  assert.throws(() => c.botReplyInputSchema.parse({ text: 'Ready', root_id: '' }));
+  assert.throws(() => c.botReplyInputSchema.parse({ text: 'Ready', channel_id: 'elsewhere' }));
   assert.throws(() => c.botNewPostInputSchema.parse({ text: 'Ready' }));
   assert.deepEqual(c.threadReplyAttention({ authorKind: 'bot', ownerParticipated: true, alsoSend: false }),
     { rootUnread: true, conversationAttention: true });

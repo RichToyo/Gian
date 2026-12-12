@@ -8,7 +8,12 @@ import {
   type ReplayEvent,
   type SideChatSnapshot,
 } from '@gian/proxy-protocol';
-import { ProtocolV2Client, type ProtocolV2ClientOptions } from './protocol-v2-client.js';
+import {
+  PROXY_ORPHAN_CLEANUP_TIMEOUT_MS,
+  ProtocolV2Client,
+  type LateSessionCreateInfo,
+  type ProtocolV2ClientOptions,
+} from './protocol-v2-client.js';
 import type {
   CreateSessionParams,
   NativeSessionListParams,
@@ -83,7 +88,9 @@ interface ProtocolSession {
 export class ProtocolV2Host {
   private readonly client: ProtocolV2Client;
   private readonly sessions = new Map<string, ProtocolV2SessionClient>();
+  private readonly orphanClosures = new Map<string, Promise<boolean>>();
   private readonly exitHandlers = new Set<(code: number | null) => void>();
+  private readonly log: (message: string) => void;
   private initialized: Promise<InitializeResult> | null = null;
   private catalogResult: Promise<ProxyCatalog> | null = null;
   private catalogReload: Promise<ProxyCatalog> | null = null;
@@ -91,9 +98,11 @@ export class ProtocolV2Host {
   private exitCode: number | null | undefined;
 
   constructor(private readonly options: ProtocolV2HostOptions) {
+    this.log = options.log ?? (() => {});
     this.client = new ProtocolV2Client(options);
     this.client.onNotification((notification) => this.deliverNotification(notification));
     this.client.onSessionFault((error) => this.deliverSessionFault(error));
+    this.client.onLateSessionCreate((info) => this.handleLateSessionCreate(info));
     this.client.onExit((code) => this.notifyExit(code));
   }
 
@@ -210,6 +219,74 @@ export class ProtocolV2Host {
 
   deleteNativeSession(nativeSessionId: string): Promise<void> {
     return this.request('session.native.delete', { nativeSessionId });
+  }
+
+  private handleLateSessionCreate(info: LateSessionCreateInfo): void {
+    if (this.isExited()) return;
+    if (this.sessions.get(info.sessionId)?.hasAttachedSession()) {
+      this.log(
+        `[${this.pluginId}-proxy] skipped orphan cleanup for late session.create ${info.requestId} (${info.sessionId}): session is already attached`,
+      );
+      return;
+    }
+    void this.closeOrphanStream(info.sessionId, info.streamId, `late session.create ${info.requestId}`);
+  }
+
+  private closeOrphanStream(sessionId: string, streamId: string, reason: string): Promise<boolean> {
+    if (this.isExited() || this.sessions.get(sessionId)?.hasAttachedSession()) {
+      return Promise.resolve(false);
+    }
+    const tracked = this.client
+      .request('session.close', { sessionId, streamId }, { timeoutMs: PROXY_ORPHAN_CLEANUP_TIMEOUT_MS })
+      .then(() => {
+        this.log(
+          `[${this.pluginId}-proxy] closed orphan session ${sessionId} (stream ${streamId}) after ${reason}`,
+        );
+        return true;
+      })
+      .catch((error: unknown) => {
+        this.log(
+          `[${this.pluginId}-proxy] best-effort orphan session.close failed for ${sessionId} (stream ${streamId}) after ${reason}: ${String(error)}`,
+        );
+        return false;
+      })
+      .finally(() => {
+        if (this.orphanClosures.get(sessionId) === tracked) {
+          this.orphanClosures.delete(sessionId);
+        }
+      });
+    this.orphanClosures.set(sessionId, tracked);
+    return tracked;
+  }
+
+  /** Bounded recovery when `session.create` fails with CONFLICT on a session
+   *  that is NOT actively attached on this Host. Waits for any in-flight late
+   *  orphan close, probes the Proxy via core `session.get`, and closes the
+   *  orphan stream if present. Never closes an actively attached session. */
+  async recoverOrphanSession(sessionId: string): Promise<boolean> {
+    if (this.isExited() || this.sessions.get(sessionId)?.hasAttachedSession()) return false;
+    let closedByInFlight = false;
+    const inFlight = this.orphanClosures.get(sessionId);
+    if (inFlight) {
+      closedByInFlight = await inFlight;
+    }
+    if (this.isExited() || this.sessions.get(sessionId)?.hasAttachedSession()) return false;
+    try {
+      const result = await this.client.probeUnattachedSession(sessionId, {
+        timeoutMs: PROXY_ORPHAN_CLEANUP_TIMEOUT_MS,
+      });
+      if (this.isExited() || this.sessions.get(sessionId)?.hasAttachedSession()) return false;
+      if (result.session.id !== sessionId || !result.session.streamId) return closedByInFlight;
+      return await this.closeOrphanStream(sessionId, result.session.streamId, 'session.create CONFLICT');
+    } catch (error) {
+      if (error instanceof ProxyProtocolError && error.code === 'SESSION_NOT_FOUND') {
+        return closedByInFlight;
+      }
+      this.log(
+        `[${this.pluginId}-proxy] orphan probe session.get failed for ${sessionId} after CONFLICT: ${String(error)}`,
+      );
+      return closedByInFlight;
+    }
   }
 
   private deliverNotification(notification: ProxyNotification): void {
@@ -562,6 +639,11 @@ export class ProtocolV2SessionClient implements ProxyClient {
     this.invalidateSessionCatalog();
     this.activeTurnId = null;
     this.state = 'closed';
+  }
+
+  async recoverOrphanSession(): Promise<boolean> {
+    if (this.stream !== null) return false;
+    return this.host.recoverOrphanSession(this.hostSessionId);
   }
 
   replaySession() {

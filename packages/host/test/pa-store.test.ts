@@ -1543,3 +1543,883 @@ test('the DM conversation pages project reactions set through the bot reaction r
   assert.equal(question.reactions, undefined);
   assert.equal((await react('PUT', questionId, '👍')).status, 404);
 });
+
+test('connector events with matching thread_key reuse a single DM thread while silent events stay in Background', async t => {
+  const { db, store, bot } = channelFixture(t);
+  const { PaConnectors } = await import('../src/pa/connectors.js');
+  const { dmTurnOrigin, ensureBackgroundPost, publishDmMessage, connectorThreadSourceKey } = await import('../src/pa/dm-dispatch.js');
+  const connectors = new PaConnectors(db, store, () => {});
+  const { binding, token } = connectors.create(bot.id, 'GitHub', true);
+  const channelId = db.prepare<[string], string>('SELECT channel_id FROM pa_dm_lifetimes WHERE bot_id=?').pluck().get(bot.id)!;
+
+  let turnSeq = 0;
+  const dispatchIntoTurn = (eventId: string, label: string) => {
+    turnSeq++;
+    const reqId = 'req-' + label;
+    const deliveryId = 'del-' + label;
+    const turnId = 'turn-' + label;
+    db.prepare(`INSERT INTO tool_requests(id,caller_id,idempotency_key,method,input_hash,status,created_at,updated_at)
+      VALUES(?,?,?,'session.send','hash','succeeded',datetime('now'),datetime('now'))`).run(reqId, 'pa:' + bot.id, 'key-' + label);
+    db.prepare(`INSERT INTO tool_deliveries(id,request_id,session_id,state,created_at,updated_at)
+      VALUES(?,?,'conversation','started',datetime('now'),datetime('now'))`).run(deliveryId, reqId);
+    assert.ok(store.claim(eventId));
+    assert.ok(store.markDispatched(eventId, deliveryId));
+    db.prepare(`INSERT INTO turns(id,session_id,turn_number,tool_request_id,status) VALUES(?,'conversation',?,?,'running')`)
+      .run(turnId, turnSeq, reqId);
+    return turnId;
+  };
+
+  // 1. Silent connector event with thread_key does not eagerly create an empty DM root.
+  const silentReceipt = connectors.receive(token, {
+    id: 'pr-silent-1',
+    kind: 'pr.updated',
+    thread_key: 'pr:RichToyo/Gian-Dev#42',
+    data: { action: 'labeled' },
+  });
+  assert.deepEqual(store.eventRoute(silentReceipt.id), { epoch: 'v1', scope: 'background', rootId: null });
+  dispatchIntoTurn(silentReceipt.id, 'silent');
+  assert.equal(db.prepare('SELECT count(*) FROM pa_dm_messages WHERE root_id IS NULL').pluck().get(), 0);
+
+  // 2. First public output/delegation creates a single root keyed by connector-thread:<bindingId>:<threadKey>.
+  const firstReceipt = connectors.receive(token, {
+    id: 'pr-open-1',
+    kind: 'pr.opened',
+    thread_key: 'pr:RichToyo/Gian-Dev#42',
+    data: { action: 'opened' },
+  });
+  assert.deepEqual(store.eventRoute(firstReceipt.id), { epoch: 'v1', scope: 'background', rootId: null });
+  const turn1 = dispatchIntoTurn(firstReceipt.id, 't1');
+  const origin1 = ensureBackgroundPost(db, bot.id, 'conversation', turn1)!;
+  assert.ok(origin1);
+  assert.equal(
+    db.prepare<[string], string>('SELECT source_key FROM pa_channel_entries WHERE id=?').pluck().get(origin1.rootId),
+    connectorThreadSourceKey(binding.id, 'pr:RichToyo/Gian-Dev#42'),
+  );
+  const reply1 = publishDmMessage(db, bot.id, 'conversation', turn1, 'pub-t1', { text: 'Started reviewing PR #42' });
+  assert.equal(reply1.rootId, origin1.rootId);
+
+  // 3. Second event with the same thread_key routes straight into the existing thread root at enqueue time.
+  const secondReceipt = connectors.receive(token, {
+    id: 'pr-sync-2',
+    kind: 'pr.updated',
+    thread_key: 'pr:RichToyo/Gian-Dev#42',
+    data: { action: 'synchronize' },
+  });
+  assert.deepEqual(store.eventRoute(secondReceipt.id), { epoch: 'v1', scope: 'thread', rootId: origin1.rootId });
+  const turn2 = dispatchIntoTurn(secondReceipt.id, 't2');
+  const origin2 = dmTurnOrigin(db, bot.id, 'conversation', turn2)!;
+  assert.equal(origin2.rootId, origin1.rootId);
+  assert.deepEqual(ensureBackgroundPost(db, bot.id, 'conversation', turn2), origin2);
+  const reply2 = publishDmMessage(db, bot.id, 'conversation', turn2, 'pub-t2', { text: 'New commits pushed on PR #42' });
+  assert.equal(reply2.rootId, origin1.rootId);
+  assert.notEqual(reply2.entryId, origin1.rootId);
+
+  // 4. A third event on the same thread_key whose turn emits plain assistant text (without pa.channel.reply)
+  //    projects straight into the same thread root rather than Background or a new root.
+  const thirdReceipt = connectors.receive(token, {
+    id: 'pr-plain-3',
+    kind: 'pr.updated',
+    thread_key: 'pr:RichToyo/Gian-Dev#42',
+    data: { action: 'reopened' },
+  });
+  assert.deepEqual(store.eventRoute(thirdReceipt.id), { epoch: 'v1', scope: 'thread', rootId: origin1.rootId });
+  const turn3 = dispatchIntoTurn(thirdReceipt.id, 't3');
+  db.prepare("UPDATE turns SET status='completed' WHERE id=?").run(turn3);
+  db.prepare(`INSERT INTO events(id,session_id,turn_id,call_id,type,data)
+    VALUES('ev-conn-plain-3','conversation',?,'m3','assistant_text',?)`).run(
+    turn3,
+    JSON.stringify({ text: 'Plain follow-up inside PR #42 thread', itemId: 'm3', delta: false }),
+  );
+  const { ChannelMigration } = await import('../src/pa/channel-migration.js');
+  const migration = new ChannelMigration(db, store);
+  while (migration.step(bot.id, 10).pending) {}
+
+  // Channel has only 1 root and all 3 follow-ups live inside that single thread.
+  assert.equal(db.prepare('SELECT count(*) FROM pa_dm_messages WHERE root_id IS NULL').pluck().get(), 1);
+  const replies = db.prepare<[string], string>(
+    "SELECT json_extract(body,'$.text') FROM pa_dm_messages WHERE root_id=? ORDER BY seq",
+  ).pluck().all(origin1.rootId);
+  assert.deepEqual(replies, [
+    'Started reviewing PR #42',
+    'New commits pushed on PR #42',
+    'Plain follow-up inside PR #42 thread',
+  ]);
+  assert.ok(channelId);
+});
+
+test('connector events queued rapidly before root creation reuse the same thread without conflict or duplicate roots', async t => {
+  const { db, store, bot } = channelFixture(t);
+  const { PaConnectors } = await import('../src/pa/connectors.js');
+  const { dmTurnOrigin, ensureBackgroundPost, publishDmMessage } = await import('../src/pa/dm-dispatch.js');
+  const connectors = new PaConnectors(db, store, () => {});
+  const { token } = connectors.create(bot.id, 'GitHub', true);
+  const channelId = db.prepare<[string], string>('SELECT channel_id FROM pa_dm_lifetimes WHERE bot_id=?').pluck().get(bot.id)!;
+
+  // Scenario A: Both events arrive while no root exists; event 2 is claimed after turn 1 creates the root.
+  const e1 = connectors.receive(token, { id: 'burst-a-1', kind: 'pr.opened', thread_key: 'pr:org/repo#10', data: { seq: 1 } });
+  const e2 = connectors.receive(token, { id: 'burst-a-2', kind: 'pr.updated', thread_key: 'pr:org/repo#10', data: { seq: 2 } });
+  assert.deepEqual(store.eventRoute(e1.id), { epoch: 'v1', scope: 'background', rootId: null });
+  assert.deepEqual(store.eventRoute(e2.id), { epoch: 'v1', scope: 'background', rootId: null });
+
+  const makeTurn = (eventId: string, n: number, tag: string) => {
+    db.prepare(`INSERT INTO tool_requests(id,caller_id,idempotency_key,method,input_hash,status,created_at,updated_at)
+      VALUES(?,?,?,'session.send','hash','succeeded',datetime('now'),datetime('now'))`).run('req-' + tag, 'pa:' + bot.id, 'idem-' + tag);
+    db.prepare(`INSERT INTO tool_deliveries(id,request_id,session_id,state,created_at,updated_at)
+      VALUES(?,?,'conversation','started',datetime('now'),datetime('now'))`).run('del-' + tag, 'req-' + tag);
+    assert.ok(store.claim(eventId));
+    assert.ok(store.markDispatched(eventId, 'del-' + tag));
+    db.prepare(`INSERT INTO turns(id,session_id,turn_number,tool_request_id,status) VALUES(?,'conversation',?,?,'running')`)
+      .run('turn-' + tag, n, 'req-' + tag);
+    return 'turn-' + tag;
+  };
+
+  const turnA1 = makeTurn(e1.id, 1, 'a1');
+  const pubA1 = publishDmMessage(db, bot.id, 'conversation', turnA1, 'pub-a1', { channel_id: channelId, text: 'PR #10 opened' });
+  const rootA = pubA1.rootId;
+
+  // Claiming e2 reconciles its background route to the newly created thread root.
+  const turnA2 = makeTurn(e2.id, 2, 'a2');
+  assert.deepEqual(store.eventRoute(e2.id), { epoch: 'v1', scope: 'thread', rootId: rootA });
+  assert.equal(dmTurnOrigin(db, bot.id, 'conversation', turnA2)?.rootId, rootA);
+  const pubA2 = publishDmMessage(db, bot.id, 'conversation', turnA2, 'pub-a2', { text: 'PR #10 updated' });
+  assert.equal(pubA2.rootId, rootA);
+  assert.equal(db.prepare('SELECT count(*) FROM pa_dm_messages WHERE root_id IS NULL').pluck().get(), 1);
+
+  // Scenario B: Extreme race where two background turns are ALREADY dispatched before either creates the root.
+  const b1 = connectors.receive(token, { id: 'burst-b-1', kind: 'wf.started', thread_key: 'wf:org/repo:555', data: { seq: 1 } });
+  const b2 = connectors.receive(token, { id: 'burst-b-2', kind: 'wf.failed', thread_key: 'wf:org/repo:555', data: { seq: 2 } });
+  const b3 = connectors.receive(token, { id: 'burst-b-3', kind: 'wf.retried', thread_key: 'wf:org/repo:555', data: { seq: 3 } });
+  const turnB1 = makeTurn(b1.id, 3, 'b1');
+  const turnB2 = makeTurn(b2.id, 4, 'b2');
+  const turnB3 = makeTurn(b3.id, 5, 'b3');
+
+  // Turn B1 creates the root via pa.channel.post; Turn B2 (still background-routed) calls pa.channel.post;
+  // Turn B3 (still background-routed) calls ensureBackgroundPost + pa.channel.reply.
+  const pubB1 = publishDmMessage(db, bot.id, 'conversation', turnB1, 'pub-b1', { channel_id: channelId, text: 'Workflow 555 started' });
+  const pubB2 = publishDmMessage(db, bot.id, 'conversation', turnB2, 'pub-b2', { channel_id: channelId, text: 'Workflow 555 failed' });
+  // Retrying pub-b2 with the same idempotency key returns the exact same receipt.
+  assert.deepEqual(
+    publishDmMessage(db, bot.id, 'conversation', turnB2, 'pub-b2', { channel_id: channelId, text: 'Workflow 555 failed' }),
+    pubB2,
+  );
+  const originB3 = ensureBackgroundPost(db, bot.id, 'conversation', turnB3)!;
+  const pubB3 = publishDmMessage(db, bot.id, 'conversation', turnB3, 'pub-b3', { text: 'Workflow 555 retried' });
+
+  assert.equal(pubB2.rootId, pubB1.rootId);
+  assert.notEqual(pubB2.entryId, pubB1.rootId);
+  assert.equal(originB3.rootId, pubB1.rootId);
+  assert.equal(pubB3.rootId, pubB1.rootId);
+  // Root text must remain Turn B1's initial message; B2 and B3 land as replies under the same root.
+  assert.equal(
+    db.prepare<[string], string>("SELECT json_extract(body,'$.text') FROM pa_channel_entries WHERE id=?").pluck().get(pubB1.rootId),
+    'Workflow 555 started',
+  );
+  const bReplies = db.prepare<[string], string>(
+    "SELECT json_extract(body,'$.text') FROM pa_dm_messages WHERE root_id=? ORDER BY seq",
+  ).pluck().all(pubB1.rootId);
+  assert.deepEqual(bReplies, ['Workflow 555 failed', 'Workflow 555 retried']);
+  // Total DM roots across Scenario A + Scenario B is exactly 2 (one per thread_key).
+  assert.equal(db.prepare('SELECT count(*) FROM pa_dm_messages WHERE root_id IS NULL').pluck().get(), 2);
+});
+
+test('connector thread reuse isolates different thread_keys, different bindings, and preserves legacy unkeyed behavior', async t => {
+  const { db, store, bot } = channelFixture(t);
+  const { PaConnectors } = await import('../src/pa/connectors.js');
+  const { ensureBackgroundPost } = await import('../src/pa/dm-dispatch.js');
+  const connectors = new PaConnectors(db, store, () => {});
+  const bindingA = connectors.create(bot.id, 'GitHub A', true);
+  const bindingB = connectors.create(bot.id, 'GitHub B', true);
+
+  let n = 0;
+  const runAndPromote = (tokenValue: string, payload: { id: string; kind: string; thread_key?: string; data: Record<string, unknown> }) => {
+    n++;
+    const tag = 'iso-' + n;
+    const receipt = connectors.receive(tokenValue, payload);
+    db.prepare(`INSERT INTO tool_requests(id,caller_id,idempotency_key,method,input_hash,status,created_at,updated_at)
+      VALUES(?,?,?,'session.send','hash','succeeded',datetime('now'),datetime('now'))`).run('req-' + tag, 'pa:' + bot.id, 'idem-' + tag);
+    db.prepare(`INSERT INTO tool_deliveries(id,request_id,session_id,state,created_at,updated_at)
+      VALUES(?,?,'conversation','started',datetime('now'),datetime('now'))`).run('del-' + tag, 'req-' + tag);
+    assert.ok(store.claim(receipt.id));
+    assert.ok(store.markDispatched(receipt.id, 'del-' + tag));
+    db.prepare(`INSERT INTO turns(id,session_id,turn_number,tool_request_id,status) VALUES(?,'conversation',?,?,'running')`)
+      .run('turn-' + tag, n, 'req-' + tag);
+    return ensureBackgroundPost(db, bot.id, 'conversation', 'turn-' + tag)!;
+  };
+
+  // Different thread_keys on the same binding get distinct roots.
+  const pr1 = runAndPromote(bindingA.token, { id: 'a-pr1', kind: 'pr.opened', thread_key: 'pr:org/repo#1', data: {} });
+  const pr2 = runAndPromote(bindingA.token, { id: 'a-pr2', kind: 'pr.opened', thread_key: 'pr:org/repo#2', data: {} });
+  assert.notEqual(pr1.rootId, pr2.rootId);
+
+  // Same thread_key on a different binding gets its own distinct root (no cross-binding collision).
+  const pr1OtherBinding = runAndPromote(bindingB.token, { id: 'b-pr1', kind: 'pr.opened', thread_key: 'pr:org/repo#1', data: {} });
+  assert.notEqual(pr1OtherBinding.rootId, pr1.rootId);
+  assert.notEqual(pr1OtherBinding.rootId, pr2.rootId);
+
+  // Events without thread_key keep the legacy per-event root behavior (connector-post:<eventId>).
+  const legacy1 = runAndPromote(bindingA.token, { id: 'a-leg-1', kind: 'checks.finished', data: {} });
+  const legacy2 = runAndPromote(bindingA.token, { id: 'a-leg-2', kind: 'checks.finished', data: {} });
+  assert.notEqual(legacy1.rootId, legacy2.rootId);
+  assert.match(
+    db.prepare<[string], string>('SELECT source_key FROM pa_channel_entries WHERE id=?').pluck().get(legacy1.rootId)!,
+    /^connector-post:/,
+  );
+  assert.match(
+    db.prepare<[string], string>('SELECT source_key FROM pa_channel_entries WHERE id=?').pluck().get(legacy2.rootId)!,
+    /^connector-post:/,
+  );
+
+  assert.equal(db.prepare('SELECT count(*) FROM pa_dm_messages WHERE root_id IS NULL').pluck().get(), 5);
+});
+
+test('background connector turns can explicitly bind to an existing DM root via pa.channel.reply without UNIQUE conflict', async t => {
+  const { db, store, bot } = channelFixture(t);
+  const { PaConnectors } = await import('../src/pa/connectors.js');
+  const { dmTurnOrigin, ensureBackgroundPost, publishDmMessage } = await import('../src/pa/dm-dispatch.js');
+  const connectors = new PaConnectors(db, store, () => {});
+  const { token } = connectors.create(bot.id, 'GitHub', true);
+
+  // Owner manually opens a DM thread root.
+  const ownerEvent = store.enqueue({
+    botId: bot.id,
+    source: 'user',
+    kind: 'message',
+    key: 'owner-manual-thread',
+    payload: { text: 'Tracking release 0.7.8' },
+    wake: true,
+  });
+  const ownerRootId = store.eventRoute(ownerEvent.id)!.rootId!;
+  assert.equal(db.prepare('SELECT count(*) FROM pa_dm_messages WHERE root_id IS NULL').pluck().get(), 1);
+
+  let turnSeq = 0;
+  const dispatchConnector = (id: string, kind: string) => {
+    turnSeq++;
+    const tag = 'bind-' + turnSeq;
+    const ev = connectors.receive(token, { id, kind, data: { seq: turnSeq } });
+    db.prepare(`INSERT INTO tool_requests(id,caller_id,idempotency_key,method,input_hash,status,created_at,updated_at)
+      VALUES(?,?,?,'session.send','hash','succeeded',datetime('now'),datetime('now'))`).run('req-' + tag, 'pa:' + bot.id, 'idem-' + tag);
+    db.prepare(`INSERT INTO tool_deliveries(id,request_id,session_id,state,created_at,updated_at)
+      VALUES(?,?,'conversation','started',datetime('now'),datetime('now'))`).run('del-' + tag, 'req-' + tag);
+    assert.ok(store.claim(ev.id));
+    assert.ok(store.markDispatched(ev.id, 'del-' + tag));
+    db.prepare(`INSERT INTO turns(id,session_id,turn_number,tool_request_id,status) VALUES(?,'conversation',?,?,'running')`)
+      .run('turn-' + tag, turnSeq, 'req-' + tag);
+    return 'turn-' + tag;
+  };
+
+  // 1. Background connector turn 1 binds to ownerRootId via pa.channel.reply({ root_id, text }).
+  const turn1 = dispatchConnector('gh-1', 'checks.started');
+  const r1 = publishDmMessage(db, bot.id, 'conversation', turn1, 'pub-bind-1', {
+    root_id: ownerRootId,
+    text: 'CI started for release 0.7.8',
+  });
+  assert.equal(r1.rootId, ownerRootId);
+  assert.notEqual(r1.entryId, ownerRootId);
+  // Subsequent calls in turn 1 without root_id or with the same root_id stay bound to ownerRootId.
+  assert.equal(dmTurnOrigin(db, bot.id, 'conversation', turn1)?.rootId, ownerRootId);
+  assert.equal(ensureBackgroundPost(db, bot.id, 'conversation', turn1)?.rootId, ownerRootId);
+  const r1Follow = publishDmMessage(db, bot.id, 'conversation', turn1, 'pub-bind-1b', {
+    text: 'Still watching CI',
+  });
+  assert.equal(r1Follow.rootId, ownerRootId);
+  const r1SameRoot = publishDmMessage(db, bot.id, 'conversation', turn1, 'pub-bind-1c', {
+    root_id: ownerRootId,
+    text: 'Idempotent same root_id',
+  });
+  assert.equal(r1SameRoot.rootId, ownerRootId);
+
+  // 2. A second distinct background connector turn ALSO binds to the SAME ownerRootId without UNIQUE failure.
+  const turn2 = dispatchConnector('gh-2', 'checks.finished');
+  const r2 = publishDmMessage(db, bot.id, 'conversation', turn2, 'pub-bind-2', {
+    root_id: ownerRootId,
+    text: 'CI passed for release 0.7.8',
+  });
+  assert.equal(r2.rootId, ownerRootId);
+
+  // Only the owner's original root exists; no "Work started from a connector update." placeholder was created.
+  assert.equal(db.prepare('SELECT count(*) FROM pa_dm_messages WHERE root_id IS NULL').pluck().get(), 1);
+  assert.equal(
+    db.prepare("SELECT count(*) FROM pa_dm_messages WHERE body LIKE '%Work started from a connector update.%'").pluck().get(),
+    0,
+  );
+  const replies = db.prepare<[string], string>(
+    "SELECT json_extract(body,'$.text') FROM pa_dm_messages WHERE root_id=? ORDER BY seq",
+  ).pluck().all(ownerRootId);
+  assert.deepEqual(replies, [
+    'CI started for release 0.7.8',
+    'Still watching CI',
+    'Idempotent same root_id',
+    'CI passed for release 0.7.8',
+  ]);
+});
+
+test('background connector turns can bind via pa.delegate({ root_id }) so Workers, replies, and plain output land in that thread', async t => {
+  const { db, store, bot } = channelFixture(t);
+  const { PaConnectors } = await import('../src/pa/connectors.js');
+  const { dmTurnOrigin, publishDmMessage } = await import('../src/pa/dm-dispatch.js');
+  const { ChannelMigration } = await import('../src/pa/channel-migration.js');
+  const connectors = new PaConnectors(db, store, () => {});
+  const { token } = connectors.create(bot.id, 'GitHub', true);
+
+  db.exec(`INSERT INTO workspaces(id,name,path,created_at,updated_at) VALUES('ws-1','Repo','/tmp/repo',datetime('now'),datetime('now'));
+    UPDATE sessions SET workspace_id='ws-1' WHERE id='conversation'`);
+
+  const ownerEvent = store.enqueue({
+    botId: bot.id,
+    source: 'user',
+    kind: 'message',
+    key: 'owner-delegate-root',
+    payload: { text: 'PR #88 thread' },
+    wake: true,
+  });
+  const ownerRootId = store.eventRoute(ownerEvent.id)!.rootId!;
+
+  let activeTurnId: string | null = null;
+  let createdSessions = 0;
+  const fakeRouter = {
+    async select() {
+      return { agentId: 'codex', model: 'gpt-5', effort: 'medium', config: {}, reasons: ['default'] };
+    },
+    async candidates() {
+      return [];
+    },
+  };
+  let engine!: PaEngine;
+  const fakeTools = {
+    setPaEngine() {},
+    lookupRequest() { return null; },
+    async call(req: { method: string; params: Record<string, unknown> }, ctx?: { paAssignment?: Record<string, unknown> }) {
+      if (req.method === 'session.create') {
+        createdSessions++;
+        const id = 'worker-' + createdSessions;
+        db.prepare(`INSERT INTO sessions(id,workspace_id,executor,agent_id,native_session_id,name,status,created_by_actor_kind,created_by_actor_id,created_at,updated_at)
+          VALUES(?,'ws-1','codex','codex',?,?,'ready','internal_session','conversation',datetime('now'),datetime('now'))`).run(id, 'native-' + id, String(req.params.name ?? 'Worker'));
+        return { ok: true, data: { session: db.prepare('SELECT * FROM sessions WHERE id=?').get(id) } };
+      }
+      if (req.method === 'session.send') {
+        const deliveryId = 'wdel-' + createdSessions;
+        const target = db.prepare('SELECT * FROM sessions WHERE id=?').get(String(req.params.session_id)) as never;
+        engine.track('conversation', target, deliveryId, ctx?.paAssignment as never, null, String(req.params.text ?? ''));
+        return { ok: true, data: { delivery_id: deliveryId, state: 'started' } };
+      }
+      throw new Error('Unexpected tool call: ' + req.method);
+    },
+  };
+  engine = new PaEngine({
+    db,
+    store,
+    sessions: {
+      getActiveTurn: () => (activeTurnId ? { id: activeTurnId } : null),
+      getSession: (id: string) => db.prepare('SELECT * FROM sessions WHERE id=?').get(id),
+    } as never,
+    tools: fakeTools as never,
+    router: fakeRouter as never,
+  });
+  const actor = {
+    callerId: 'session:conversation',
+    sessionId: 'conversation',
+    role: 'standard' as const,
+    grants: ['session.create', 'session.send', 'pa.delegate', 'pa.channel.reply'],
+  };
+
+  let turnSeq = 0;
+  const startConnectorTurn = (id: string) => {
+    turnSeq++;
+    const tag = 'delturn-' + turnSeq;
+    const ev = connectors.receive(token, { id, kind: 'pr.updated', data: { seq: turnSeq } });
+    db.prepare(`INSERT INTO tool_requests(id,caller_id,idempotency_key,method,input_hash,status,created_at,updated_at)
+      VALUES(?,?,?,'session.send','hash','succeeded',datetime('now'),datetime('now'))`).run('req-' + tag, 'pa:' + bot.id, 'idem-' + tag);
+    db.prepare(`INSERT INTO tool_deliveries(id,request_id,session_id,state,created_at,updated_at)
+      VALUES(?,?,'conversation','started',datetime('now'),datetime('now'))`).run('del-' + tag, 'req-' + tag);
+    assert.ok(store.claim(ev.id));
+    assert.ok(store.markDispatched(ev.id, 'del-' + tag));
+    db.prepare(`INSERT INTO turns(id,session_id,turn_number,tool_request_id,status) VALUES(?,'conversation',?,?,'running')`)
+      .run('turn-' + tag, turnSeq, 'req-' + tag);
+    activeTurnId = 'turn-' + tag;
+    return 'turn-' + tag;
+  };
+
+  // Turn 1: pa.delegate with root_id binds the turn & Worker to ownerRootId, then replies without repeating root_id.
+  const turn1 = startConnectorTurn('pr88-1');
+  const delegated1 = (await engine.tool(
+    'pa.delegate',
+    actor as never,
+    { difficulty: 'simple', title: 'Check PR #88', spec: 'Run checks', reason: 'CI failed', root_id: ownerRootId },
+    'delegate-1',
+  )) as { assignment_id: string };
+  assert.equal(dmTurnOrigin(db, bot.id, 'conversation', turn1)?.rootId, ownerRootId);
+  assert.equal(store.assignmentOrigin(delegated1.assignment_id)?.rootId, ownerRootId);
+  const doneEvent = store.settleAssignment(delegated1.assignment_id, 'completed', { report: 'All green' });
+  assert.deepEqual(store.eventRoute(doneEvent.id), { epoch: 'v1', scope: 'thread', rootId: ownerRootId });
+  const reply1 = publishDmMessage(db, bot.id, 'conversation', turn1, 'pub-del-1', { text: 'Dispatched worker on PR #88' });
+  assert.equal(reply1.rootId, ownerRootId);
+
+  // Turn 2: pa.delegate with root_id + plain assistant text (no pa.channel.reply) projects into ownerRootId.
+  const turn2 = startConnectorTurn('pr88-2');
+  await engine.tool(
+    'pa.delegate',
+    actor as never,
+    { difficulty: 'simple', title: 'Retest PR #88', spec: 'Re-run', reason: 'New commit', root_id: ownerRootId },
+    'delegate-2',
+  );
+  db.prepare("UPDATE turns SET status='completed' WHERE id=?").run(turn2);
+  db.prepare(`INSERT INTO events(id,session_id,turn_id,call_id,type,data)
+    VALUES('ev-del-plain-2','conversation',?,'m2','assistant_text',?)`).run(
+    turn2,
+    JSON.stringify({ text: 'Re-running checks on PR #88', itemId: 'm2', delta: false }),
+  );
+  const migration = new ChannelMigration(db, store);
+  while (migration.step(bot.id, 10).pending) {}
+
+  // Still only 1 root (no placeholder), and both turn outputs landed inside ownerRootId.
+  assert.equal(db.prepare('SELECT count(*) FROM pa_dm_messages WHERE root_id IS NULL').pluck().get(), 1);
+  assert.equal(
+    db.prepare("SELECT count(*) FROM pa_dm_messages WHERE body LIKE '%Work started from a connector update.%'").pluck().get(),
+    0,
+  );
+  const replies = db.prepare<[string], string>(
+    "SELECT json_extract(body,'$.text') FROM pa_dm_messages WHERE root_id=? ORDER BY seq",
+  ).pluck().all(ownerRootId);
+  assert.deepEqual(replies, ['Dispatched worker on PR #88', 'Re-running checks on PR #88']);
+
+  // Turn 3: invalid root_id on pa.delegate fails BEFORE creating any Worker session.
+  startConnectorTurn('pr88-bad');
+  const beforeSessions = createdSessions;
+  await assert.rejects(
+    () =>
+      engine.tool(
+        'pa.delegate',
+        actor as never,
+        { difficulty: 'simple', title: 'Bad bind', spec: 'Nope', reason: 'Bad', root_id: 'missing-root' },
+        'delegate-bad',
+      ),
+    /Thread root unavailable/,
+  );
+  assert.equal(createdSessions, beforeSessions, 'invalid root_id must reject before session.create');
+});
+
+test('explicit root_id rejects invalid targets, cross-bot/old-epoch roots, group turns, review turns, and cross-thread rebinding', async t => {
+  const { db, store, bot } = channelFixture(t);
+  const { PaConnectors } = await import('../src/pa/connectors.js');
+  const { ChannelProjection } = await import('../src/pa/channel-projection.js');
+  const { publishDmMessage, validateBackgroundRootBind } = await import('../src/pa/dm-dispatch.js');
+  const connectors = new PaConnectors(db, store, () => {});
+  const { token } = connectors.create(bot.id, 'GitHub', true);
+
+  // Two valid roots in bot's current DM epoch plus a reply under rootA.
+  const ownerA = store.enqueue({ botId: bot.id, source: 'user', kind: 'message', key: 'owner-a', payload: { text: 'Root A' }, wake: true });
+  const ownerB = store.enqueue({ botId: bot.id, source: 'user', kind: 'message', key: 'owner-b', payload: { text: 'Root B' }, wake: true });
+  const rootA = store.eventRoute(ownerA.id)!.rootId!;
+  const rootB = store.eventRoute(ownerB.id)!.rootId!;
+  const replyUnderA = db.transaction(() => new ChannelProjection(db).assistant('v1', 'rep-under-a', 100, bot.id, rootA, 'A reply', false))();
+
+  // Another bot's DM root (different bot & epoch).
+  const otherBot = store.createBot({ name: 'Other', agentId: 'fixture' });
+  db.exec(`INSERT INTO sessions(id,executor,native_session_id,name,status,created_at,updated_at) VALUES('other-conv','fixture','native-other','Other','ready',datetime('now'),datetime('now'))`);
+  db.prepare("UPDATE pa_bots SET session_id='other-conv' WHERE id=?").run(otherBot.id);
+  db.prepare("INSERT INTO pa_channel_epochs(epoch,bot_id,session_id,ready) VALUES('v-other',?,'other-conv',1)").run(otherBot.id);
+  const otherRoot = db.transaction(() => new ChannelProjection(db).assistant('v-other', 'other-root', 100, otherBot.id, null, 'Foreign root', false))();
+
+  // An old (non-ready / stale session) epoch root on the same bot.
+  db.exec(`INSERT INTO sessions(id,executor,native_session_id,name,status,created_at,updated_at) VALUES('old-conv','fixture','native-old','Old','ready',datetime('now'),datetime('now'))`);
+  db.prepare("INSERT INTO pa_channel_epochs(epoch,bot_id,session_id,ready) VALUES('v-old',?,'old-conv',0)").run(bot.id);
+  const oldEpochRoot = db.transaction(() => new ChannelProjection(db).assistant('v-old', 'old-root', 50, bot.id, null, 'Old epoch root', false))();
+
+  // Dispatch a background connector turn.
+  const conn = connectors.receive(token, { id: 'sec-1', kind: 'pr.updated', data: {} });
+  db.prepare(`INSERT INTO tool_requests(id,caller_id,idempotency_key,method,input_hash,status,created_at,updated_at)
+    VALUES('req-sec',?,'sec','session.send','hash','succeeded',datetime('now'),datetime('now'))`).run('pa:' + bot.id);
+  db.exec(`INSERT INTO tool_deliveries(id,request_id,session_id,state,created_at,updated_at)
+    VALUES('del-sec','req-sec','conversation','started',datetime('now'),datetime('now'));
+    INSERT INTO turns(id,session_id,turn_number,tool_request_id,status) VALUES('turn-sec','conversation',1,'req-sec','running')`);
+  assert.ok(store.claim(conn.id));
+  assert.ok(store.markDispatched(conn.id, 'del-sec'));
+
+  // 1. Reject nonexistent, reply (non-root), other bot's DM root, and stale epoch root.
+  for (const badRoot of ['does-not-exist', replyUnderA, otherRoot, oldEpochRoot]) {
+    assert.throws(
+      () => validateBackgroundRootBind(db, bot.id, 'conversation', 'turn-sec', badRoot),
+      /Thread root unavailable/,
+    );
+    assert.throws(
+      () => publishDmMessage(db, bot.id, 'conversation', 'turn-sec', 'bad-' + badRoot, { root_id: badRoot, text: 'Nope' }),
+      /Thread root unavailable/,
+    );
+  }
+
+  // 2. Active user thread turn (pa_live_dm_turns bound to rootA) rejects binding to rootB, allows same rootA.
+  db.prepare(`INSERT INTO tool_requests(id,caller_id,idempotency_key,method,input_hash,status,created_at,updated_at)
+    VALUES('req-u',?,'u','session.send','hash','succeeded',datetime('now'),datetime('now'))`).run('pa:' + bot.id);
+  db.exec(`INSERT INTO tool_deliveries(id,request_id,session_id,state,created_at,updated_at)
+    VALUES('del-u','req-u','conversation','started',datetime('now'),datetime('now'));
+    INSERT INTO turns(id,session_id,turn_number,tool_request_id,status) VALUES('turn-u','conversation',2,'req-u','running')`);
+  assert.ok(store.claim(ownerA.id));
+  assert.ok(store.markDispatched(ownerA.id, 'del-u'));
+  assert.throws(
+    () => publishDmMessage(db, bot.id, 'conversation', 'turn-u', 'u-cross', { root_id: rootB, text: 'Cross-thread hijack' }),
+    /Cannot rebind an active turn/,
+  );
+  const sameOk = publishDmMessage(db, bot.id, 'conversation', 'turn-u', 'u-same', { root_id: rootA, text: 'Same thread ok' });
+  assert.equal(sameOk.rootId, rootA);
+
+  // 3. Background turn once bound to rootA rejects switching to rootB in the same turn.
+  const boundOk = publishDmMessage(db, bot.id, 'conversation', 'turn-sec', 'sec-bind-a', { root_id: rootA, text: 'Bound to A' });
+  assert.equal(boundOk.rootId, rootA);
+  assert.throws(
+    () => publishDmMessage(db, bot.id, 'conversation', 'turn-sec', 'sec-rebind-b', { root_id: rootB, text: 'Switch to B' }),
+    /Cannot rebind an active turn/,
+  );
+
+  // 4. Private nightly memory review turn cannot bind to any DM root.
+  db.exec(`INSERT INTO schedules(id,name,prompt,trigger_kind,trigger_json,timezone,control_session_id,creator_kind,creator_actor_id,created_at,updated_at)
+    VALUES('rev','Review','private','once','{}','UTC','conversation','internal_session','conversation',datetime('now'),datetime('now'));
+    INSERT INTO turns(id,session_id,turn_number,status) VALUES('turn-rev','conversation',3,'running');
+    INSERT INTO schedule_runs(id,schedule_id,trigger_kind,scheduled_for,status,execution_mode,target_session_id,turn_id,created_at,updated_at)
+    VALUES('run-rev','rev','scheduled',datetime('now'),'running','bound_session','conversation','turn-rev',datetime('now'),datetime('now'));
+    INSERT INTO pa_channel_turn_routes(turn_id,epoch,scope,run_id) VALUES('turn-rev','v1','background','run-rev')`);
+  db.prepare("UPDATE pa_bots SET review_schedule_id='rev' WHERE id=?").run(bot.id);
+  assert.throws(
+    () => publishDmMessage(db, bot.id, 'conversation', 'turn-rev', 'rev-bind', { root_id: rootA, text: 'Leak private review' }),
+    /Conversation dispatch unavailable/,
+  );
+
+  // 5. Group turn in PaEngine rejects root_id on both pa.channel.reply and pa.delegate.
+  const engine = new PaEngine({
+    db,
+    store,
+    sessions: { getActiveTurn: () => ({ id: 'turn-sec' }) } as never,
+    tools: { setPaEngine() {}, lookupRequest() { return null; } } as never,
+    router: { async select() { throw new Error('must not select'); }, async candidates() { return []; } } as never,
+  });
+  engine['activeChannelDispatches'].set('conversation', {
+    scopeKind: 'group',
+    origin: {
+      channelId: 'group-1',
+      epoch: 'g1',
+      rootId: 'group-root-1',
+      triggerId: 'group-root-1',
+      botId: bot.id,
+      membershipGeneration: 1,
+      dispatchId: 'group-disp-1',
+    },
+    sink: { publish() { throw new Error('must not publish'); } },
+  } as never);
+  const groupActor = {
+    callerId: 'session:conversation',
+    sessionId: 'conversation',
+    role: 'standard' as const,
+    grants: ['pa.channel.reply', 'pa.delegate', 'session.create', 'session.send'],
+  };
+  await assert.rejects(
+    () => engine.tool('pa.channel.reply', groupActor as never, { text: 'Nope', root_id: rootA }, 'grp-reply-root'),
+    /not allowed in group channels/,
+  );
+  await assert.rejects(
+    () =>
+      engine.tool(
+        'pa.delegate',
+        groupActor as never,
+        { difficulty: 'simple', title: 'Group worker', spec: 'Nope', reason: 'Nope', root_id: rootA },
+        'grp-del-root',
+      ),
+    /not allowed in group channels/,
+  );
+});
+
+test('PA delivery failures preserve real redacted error codes/messages instead of opaque Bot delivery: unknown', async t => {
+  const { db, store, bot } = channelFixture(t);
+  const { ProxyProtocolError } = await import('@gian/proxy-protocol');
+  const { proxyRequestTimeoutError } = await import('../src/proxy/protocol-v2-client.js');
+  const { toolError } = await import('../src/tool/errors.js');
+  const { GianToolService } = await import('../src/tool/service.js');
+
+  // 1. toolError preserves TIMEOUT, AGENT_NOT_READY (from RUNTIME_UNAVAILABLE), and CONFLICT while redacting tokens.
+  const timeoutMapped = toolError(proxyRequestTimeoutError('io.gian.antigravity', 'session.create', 30_000));
+  assert.equal(timeoutMapped.code, 'TIMEOUT');
+  assert.match(timeoutMapped.message, /did not answer session\.create within 30000ms/);
+
+  const runtimeMapped = toolError(
+    new ProxyProtocolError(
+      'RUNTIME_UNAVAILABLE',
+      '[RUNTIME_UNAVAILABLE] antigravity bootstrap failed Authorization: Bearer secret-token-xyz gian_mcp_v1.00000000-0000-4000-8000-000000000001.secretTokenPayload123456',
+      false,
+    ),
+  );
+  assert.equal(runtimeMapped.code, 'AGENT_NOT_READY');
+  assert.match(runtimeMapped.message, /RUNTIME_UNAVAILABLE/);
+  assert.ok(!runtimeMapped.message.includes('secret-token-xyz'), 'must redact Bearer tokens');
+  assert.ok(!runtimeMapped.message.includes('secretTokenPayload123456'), 'must redact Gian MCP bearer tokens');
+
+  const conflictMapped = toolError(
+    new ProxyProtocolError('CONFLICT', '[CONFLICT] Session id was reused with different creation parameters.', false),
+  );
+  assert.equal(conflictMapped.code, 'CONFLICT');
+  assert.match(conflictMapped.message, /different creation parameters/);
+
+  // 2. End-to-end PaEngine + GianToolService: sendMessage throws Proxy CONFLICT / TIMEOUT ->
+  //    tool_deliveries becomes 'unknown', tool_requests stores error_json, and PA marks event failed
+  //    with the real redacted error (never 'Bot delivery: unknown' and never spin-retrying proxy CONFLICT).
+  let nextError: Error = new ProxyProtocolError(
+    'CONFLICT',
+    '[CONFLICT] Session id was reused with different creation parameters. Authorization: Bearer gts_secret_tok_999',
+    false,
+  );
+  const fakeSessions = {
+    setDeliveryLifecycle() {},
+    getSession: (id: string) => db.prepare('SELECT * FROM sessions WHERE id=?').get(id),
+    getActiveTurn: () => null,
+    isBusyForScheduledTurn: () => false,
+    sendMessage: async () => { throw nextError; },
+    listEventPage: () => ({ events: [] }),
+    listPendingApprovals: () => [],
+    getQueue: () => [],
+    getQueueRevision: () => 1,
+    getResourceRevision: () => 1,
+  };
+  const tools = new GianToolService({
+    db,
+    sessions: fakeSessions as never,
+    workspaces: {} as never,
+    tasks: {} as never,
+    approvals: { listPending: () => [] } as never,
+    agents: {} as never,
+  });
+  const engine = new PaEngine({
+    db,
+    store,
+    sessions: fakeSessions as never,
+    tools,
+  });
+
+  // Scenario A: Proxy CONFLICT on session.create fails cleanly with preserved [CONFLICT] detail and redacted token.
+  const conflictEvent = store.enqueue({
+    botId: bot.id,
+    source: 'user',
+    kind: 'message',
+    key: 'err-conflict',
+    payload: { text: 'Trigger conflict' },
+    wake: true,
+  });
+  await engine['send'](store.requireBot(bot.id), [conflictEvent], false);
+  const afterConflict = store.getEvent(conflictEvent.id)!;
+  assert.equal(afterConflict.state, 'failed');
+  assert.match(afterConflict.error ?? '', /\[CONFLICT\]/);
+  assert.match(afterConflict.error ?? '', /different creation parameters/);
+  assert.notEqual(afterConflict.error, 'Bot delivery: unknown');
+  assert.ok(!(afterConflict.error ?? '').includes('gts_secret_tok_999'), 'must not leak bearer token into pa_events.error');
+
+  // Scenario B: Proxy request timeout preserves [TIMEOUT] and exact 30000ms detail.
+  nextError = proxyRequestTimeoutError('io.gian.antigravity', 'session.create', 30_000);
+  const timeoutEvent = store.enqueue({
+    botId: bot.id,
+    source: 'user',
+    kind: 'message',
+    key: 'err-timeout',
+    payload: { text: 'Trigger timeout' },
+    wake: true,
+  });
+  await engine['send'](store.requireBot(bot.id), [timeoutEvent], false);
+  const afterTimeout = store.getEvent(timeoutEvent.id)!;
+  assert.equal(afterTimeout.state, 'failed');
+  assert.match(afterTimeout.error ?? '', /\[TIMEOUT\]/);
+  assert.match(afterTimeout.error ?? '', /session\.create within 30000ms/);
+  assert.notEqual(afterTimeout.error, 'Bot delivery: unknown');
+
+  // Scenario C: Dispatched event reconciled on a later tick via observePaDelivery() reads tool_requests.error_json
+  // instead of overwriting with 'Bot delivery: unknown'.
+  const crashEvent = store.enqueue({
+    botId: bot.id,
+    source: 'user',
+    kind: 'message',
+    key: 'err-reconcile',
+    payload: { text: 'Crash mid-delivery' },
+    wake: true,
+  });
+  db.prepare(`INSERT INTO tool_requests(id,caller_id,idempotency_key,method,input_hash,status,domain_id,error_json,created_at,updated_at)
+    VALUES('req-obs',?,'obs','session.send','h','failed','del-obs',?,datetime('now'),datetime('now'))`).run(
+    'pa:' + bot.id,
+    JSON.stringify({ code: 'AGENT_NOT_READY', message: '[RUNTIME_UNAVAILABLE] antigravity bootstrap stalled', retryable: true }),
+  );
+  db.exec(`INSERT INTO tool_deliveries(id,request_id,session_id,state,created_at,updated_at)
+    VALUES('del-obs','req-obs','conversation','unknown',datetime('now'),datetime('now'))`);
+  assert.ok(store.claim(crashEvent.id));
+  assert.ok(store.markDispatched(crashEvent.id, 'del-obs'));
+  // Simulate tick() step 3 reconciling dispatched deliveries.
+  const observed = tools.observePaDelivery('del-obs');
+  assert.equal(observed?.delivery.state, 'unknown');
+  assert.equal(observed?.error?.code, 'AGENT_NOT_READY');
+  assert.match(observed?.error?.message ?? '', /RUNTIME_UNAVAILABLE/);
+
+  await engine['advance'](bot.id);
+  const afterReconcile = store.getEvent(crashEvent.id)!;
+  assert.equal(afterReconcile.state, 'failed');
+  assert.match(afterReconcile.error ?? '', /RUNTIME_UNAVAILABLE/);
+  assert.match(afterReconcile.error ?? '', /antigravity bootstrap stalled/);
+  assert.notEqual(afterReconcile.error, 'Bot delivery: unknown');
+});
+
+test('DM conversationPage projects persisted receipts into deliveries and pushes live changes across transitions and retry', async (t) => {
+  const { db, store, bot } = channelFixture(t);
+  const { ChannelService } = await import('../src/pa/channel-service.js');
+  const { registerChannelRoutes } = await import('../src/web/routes/pa-channel.js');
+  const { Hono } = await import('hono');
+
+  let wakes = 0;
+  const engine = new PaEngine({
+    db,
+    store,
+    sessions: { getActiveTurn: () => null, listPendingApprovals: () => [] } as never,
+    tools: { setPaEngine() {} } as never,
+  });
+  engine.wake = () => {
+    wakes += 1;
+  };
+  const service = new ChannelService(db, store, engine, () => true);
+  const stamp = service.dmStamp(bot.id)!;
+  const channelId = stamp.channel_id;
+  const epoch = stamp.epoch;
+
+  const hints: Array<{ revision: number; reason: string }> = [];
+  const stop = service.subscribeConversation(
+    { type: 'channels.subscribe', version: 1, channelId, epoch, rootId: null, lastRevision: stamp.revision },
+    (hint) => {
+      hints.push({ revision: hint.revision, reason: hint.reason });
+    },
+  );
+  t.after(() => stop?.());
+
+  const flush = () => new Promise<void>((resolve) => setTimeout(resolve, 15));
+
+  // 1. Owner sends a DM post -> immediately projected as queued (or paused when bot is paused).
+  const sent = service.sendConversation({
+    channelId,
+    epoch,
+    action: 'post',
+    text: 'Check the build',
+    clientKey: 'dm-plan-a-1',
+    mentionedBotIds: [],
+    attachments: [],
+  });
+  await flush();
+  assert.ok(hints.length >= 1, 'initial send emits channels.changed');
+  const queuedRev = hints.at(-1)!.revision;
+  let page = service.conversationPage(channelId, null, {});
+  let post = page.items.find((item) => item.id === sent.entryId)!;
+  assert.deepEqual(post.deliveries, [{ botId: bot.id, dispatchId: sent.entryId, state: 'queued' }]);
+
+  // Paused bot surfaces as 'paused' instead of silently hanging as 'queued'.
+  store.setBotPaused(bot.id, true);
+  page = service.conversationPage(channelId, null, {});
+  assert.deepEqual(page.items.find((item) => item.id === sent.entryId)!.deliveries, [
+    { botId: bot.id, dispatchId: sent.entryId, state: 'paused' },
+  ]);
+  store.setBotPaused(bot.id, false);
+
+  // 2. Event claimed, dispatched, and picked up -> projected as 'working' and pushed live.
+  const event = store.findEvent(bot.id, 'user', 'dm-plan-a-1')!;
+  assert.ok(store.claim(event.id));
+  assert.ok(store.markDispatched(event.id, 'del-live-1'));
+  assert.ok(store.markSeen(event.id));
+  await flush();
+  assert.ok(hints.at(-1)!.revision > queuedRev, 'markSeen bumps revision and pushes channels.changed');
+  const workingRev = hints.at(-1)!.revision;
+  page = service.conversationPage(channelId, null, {});
+  assert.deepEqual(page.items.find((item) => item.id === sent.entryId)!.deliveries, [
+    { botId: bot.id, dispatchId: sent.entryId, state: 'working' },
+  ]);
+
+  // 3. Delivery fails with preserved error detail -> projected as 'failed' with error text and pushed live.
+  const detail = '[TIMEOUT] proxy timed out waiting for session.create within 30000ms';
+  assert.ok(store.markEventFailed(event.id, detail));
+  await flush();
+  assert.ok(hints.at(-1)!.revision > workingRev, 'markEventFailed bumps revision and pushes channels.changed');
+  const failedRev = hints.at(-1)!.revision;
+  page = service.conversationPage(channelId, null, {});
+  assert.deepEqual(page.items.find((item) => item.id === sent.entryId)!.deliveries, [
+    { botId: bot.id, dispatchId: sent.entryId, state: 'failed', error: detail },
+  ]);
+
+  // 4. Retry via HTTP route resets event to pending, clears error, pushes channels.changed, and wakes engine.
+  const app = new Hono();
+  registerChannelRoutes(app, service);
+  const wakesBeforeRetry = wakes;
+  const retryRes = await app.request(`/api/pa/channels/${encodeURIComponent(channelId)}/messages/${encodeURIComponent(sent.entryId)}/retry`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ clientKey: 'dm-retry-key-1' }),
+  });
+  assert.equal(retryRes.status, 200);
+  const retryBody = (await retryRes.json()) as { deliveryId: string; entryId: string };
+  assert.equal(retryBody.entryId, sent.entryId);
+  assert.ok(wakes > wakesBeforeRetry, 'retry wakes PA engine');
+
+  // Idempotent replay with same clientKey succeeds without resetting again.
+  const replayRes = await app.request(`/api/pa/channels/${encodeURIComponent(channelId)}/messages/${encodeURIComponent(sent.entryId)}/retry`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ clientKey: 'dm-retry-key-1' }),
+  });
+  assert.equal(replayRes.status, 200);
+  assert.equal(((await replayRes.json()) as { deliveryId: string }).deliveryId, retryBody.deliveryId);
+
+  // Competing retry while message is no longer failed is rejected with 409.
+  const nonFailedRes = await app.request(`/api/pa/channels/${encodeURIComponent(channelId)}/messages/${encodeURIComponent(sent.entryId)}/retry`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ clientKey: 'dm-retry-key-2' }),
+  });
+  assert.equal(nonFailedRes.status, 409);
+
+  await flush();
+  assert.ok(hints.at(-1)!.revision > failedRev, 'retry bumps revision and pushes channels.changed');
+  const retriedRev = hints.at(-1)!.revision;
+  page = service.conversationPage(channelId, null, {});
+  assert.deepEqual(page.items.find((item) => item.id === sent.entryId)!.deliveries, [
+    { botId: bot.id, dispatchId: sent.entryId, state: 'queued' },
+  ]);
+
+  // 5. Retried message succeeds -> deliveries cleared (no ghost processing), and retry refuses already-done message.
+  assert.ok(store.claim(event.id));
+  assert.ok(store.markDispatched(event.id, 'del-live-2'));
+  assert.ok(store.ack(event.id));
+  await flush();
+  assert.ok(hints.at(-1)!.revision > retriedRev, 'ack bumps revision and pushes channels.changed');
+  page = service.conversationPage(channelId, null, {});
+  assert.equal(page.items.find((item) => item.id === sent.entryId)!.deliveries, undefined);
+
+  const doneRetryRes = await app.request(`/api/pa/channels/${encodeURIComponent(channelId)}/messages/${encodeURIComponent(sent.entryId)}/retry`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ clientKey: 'dm-retry-after-done' }),
+  });
+  assert.equal(doneRetryRes.status, 409);
+
+  // 6. Thread reply (alsoSend=true) projects failed delivery in both thread and timeline mirror and retries cleanly.
+  const replySent = service.sendConversation({
+    channelId,
+    epoch,
+    action: 'reply',
+    rootId: sent.entryId,
+    text: 'Follow-up in thread',
+    alsoSend: true,
+    clientKey: 'dm-plan-a-reply-1',
+    mentionedBotIds: [],
+    attachments: [],
+  });
+  const replyEvent = store.findEvent(bot.id, 'user', 'dm-plan-a-reply-1')!;
+  assert.ok(store.markEventFailed(replyEvent.id, 'CONFLICT: Session id reused'));
+  const threadPage = service.conversationPage(channelId, sent.entryId, {});
+  const threadReply = threadPage.items.find((item) => item.id === replySent.entryId)!;
+  assert.deepEqual(threadReply.deliveries, [
+    { botId: bot.id, dispatchId: replySent.entryId, state: 'failed', error: 'CONFLICT: Session id reused' },
+  ]);
+  const mirrorEntry = service.conversationPage(channelId, null, {}).items.find((item) => item.kind === 'reply' && item.text === 'Follow-up in thread')!;
+  assert.equal(mirrorEntry.deliveries?.[0]?.state, 'failed');
+  // Retrying via the mirror's entryId also succeeds cleanly.
+  const mirrorRetry = service.retryConversationEntry(channelId, mirrorEntry.id, 'dm-retry-mirror-1');
+  assert.equal(mirrorRetry.entryId, mirrorEntry.id);
+  const refreshedThread = service.conversationPage(channelId, sent.entryId, {});
+  assert.deepEqual(refreshedThread.items.find((item) => item.id === replySent.entryId)!.deliveries, [
+    { botId: bot.id, dispatchId: replySent.entryId, state: 'queued' },
+  ]);
+});

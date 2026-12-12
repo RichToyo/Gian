@@ -98,7 +98,7 @@ test('the dispatcher lists the exact params of each granted method and only thos
   assert.ok(params.includes(
     'pa.delegate (write) {difficulty*=simple|standard|complex, agent_id, model, effort, '
     + 'required_capabilities:string[], deadline_at, estimated_minutes:integer, title*, spec*, reason*, '
-    + 'job_id, step:integer|string}',
+    + 'job_id, root_id, step:integer|string}',
   ), params);
   assert.ok(params.includes('pa.routes {difficulty*=simple|standard|complex'), params);
   assert.ok(params.includes('trigger*:{kind*=once|cron|interval, at, expression, every_ms:integer, anchor_at}'), params);
@@ -107,6 +107,9 @@ test('the dispatcher lists the exact params of each granted method and only thos
   assert.equal(params.includes('idempotency_key,'), false);
 
   const full = GIAN_MCP_TOOL_DEFINITIONS.at(-1).inputSchema.properties.params.description;
+  assert.ok(full.includes(
+    'pa.channel.reply (write) {text*, root_id, mentioned_bot_ids:string[], also_send:boolean}',
+  ), full);
   for (const definition of GIAN_MCP_TOOL_DEFINITIONS.slice(0, -1)) {
     assert.ok(full.includes(gianMcpParamsSignature(definition)), definition.name);
   }

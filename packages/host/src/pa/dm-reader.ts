@@ -3,13 +3,13 @@ import { conversationDirectorySchema, conversationHistorySchema, conversationThr
 import type { Db } from '../storage/db.js';
 import { ChannelReader, ChannelError } from './channel-reader.js';
 
-export const ownerDmRows = `SELECT d.channel_id channelId,p.epoch,p.revision,b.id botId,b.name title,o.generation ownerGeneration,m.generation botGeneration,max(p.manual_unread,p.legacy_unread) manual
+export const ownerDmRows = `SELECT d.channel_id channelId,p.epoch,p.revision,b.id botId,b.name title,b.paused_at IS NOT NULL paused,o.generation ownerGeneration,m.generation botGeneration,max(p.manual_unread,p.legacy_unread) manual
   FROM pa_dm_lifetimes d JOIN pa_channel_epochs p USING(bot_id,session_id)
   JOIN pa_bots b ON b.id=d.bot_id AND b.session_id=d.session_id
   JOIN pa_conversation_members o ON o.channel_id=d.channel_id AND o.actor_kind='owner' AND o.actor_id='owner-local' AND o.active=1
   JOIN pa_conversation_members m ON m.channel_id=d.channel_id AND m.actor_kind='bot' AND m.actor_id=b.id AND m.active=1
   WHERE p.ready=1 AND b.deleted_at IS NULL`;
-type Dm = { channelId: string; epoch: string; revision: number; botId: string; title: string; manual: number; ownerGeneration: number; botGeneration: number };
+type Dm = { channelId: string; epoch: string; revision: number; botId: string; title: string; paused: number; manual: number; ownerGeneration: number; botGeneration: number };
 type MessageRow = { id: string; seq: number; body: string; createdAt: number };
 const selection = (rootId: string | null) => rootId ? 'root_id=?' : '(root_id IS NULL OR also_send=1)';
 
@@ -61,11 +61,33 @@ export class DmReader extends ChannelReader {
     return kind === 'owner' ? { kind: 'owner', id: 'owner-local', name: 'You' } : { kind: 'bot', id: dm.botId, name: dm.title };
   }
 
+  private dmDeliveries(dm: Dm, rowId: string, body: { author?: unknown; receipt?: unknown; receiptDetail?: unknown }) {
+    if (body.author !== 'owner') return undefined;
+    const receipt = typeof body.receipt === 'string' ? body.receipt : null;
+    if (!receipt || receipt === 'done') return undefined;
+    const state =
+      receipt === 'picked_up'
+        ? ('working' as const)
+        : receipt === 'failed'
+          ? ('failed' as const)
+          : receipt === 'pending'
+            ? (dm.paused ? ('paused' as const) : ('queued' as const))
+            : null;
+    if (!state) return undefined;
+    const detail =
+      state === 'failed' && typeof body.receiptDetail === 'string' && body.receiptDetail.trim()
+        ? body.receiptDetail.trim().slice(0, 2048)
+        : undefined;
+    return [{ botId: dm.botId, dispatchId: rowId, state, ...(detail ? { error: detail } : {}) }];
+  }
+
   private message(dm: Dm, row: MessageRow) {
     const body = JSON.parse(row.body);
+    const deliveries = this.dmDeliveries(dm, row.id, body);
     const base = { id: row.id, seq: row.seq, createdAt: row.createdAt, text: body.text, attachments: body.attachments ?? [],
       ...(body.context_items ? { context_items: body.context_items } : {}),
       ...(body.composer_document ? { composer_document: body.composer_document } : {}),
+      ...(deliveries ? { deliveries } : {}),
       mentionedBotIds: [], author: this.author(dm, body.author),
       // The rows ChannelService.reaction changes (not questions): the same
       // reactions the 0.7.3 view read.

@@ -13,6 +13,7 @@ import {
   normalizeProtocolCatalog,
   PROXY_SESSION_RPC_TIMEOUT_MS,
   PROXY_SIDECHAT_RPC_TIMEOUT_MS,
+  ProtocolV2Host,
   ProtocolV2SessionClient,
 } from '../src/proxy/protocol-v2-session-client.js';
 
@@ -588,4 +589,279 @@ test('rejected turn configuration leaves the attached client idle without a phan
   assert.equal(snapshot.state, 'idle');
   await assert.rejects(client.interruptTurn(), /active turn/i);
   assert.deepEqual(calls, ['turn.start']);
+});
+
+test('late session.create success triggers best-effort orphan session.close without closing actively reattached sessions', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'gian-v2-late-orphan-'));
+  const entry = join(dir, 'fixture-proxy.mjs');
+  const closedLog = join(dir, 'closed.json');
+  t.after(async () => {
+    await rm(dir, { recursive: true, force: true });
+  });
+  const source = `
+import { writeFileSync } from 'node:fs';
+import { createInterface } from 'node:readline';
+const closed = [];
+const sessions = new Map();
+const now = '2026-12-12T00:00:00.000Z';
+const input = createInterface({ input: process.stdin, crlfDelay: Infinity });
+for await (const line of input) {
+  const req = JSON.parse(line);
+  if (req.method === 'initialize') {
+    process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: req.id, result: {
+      protocol: { name: 'gian.proxy', version: '2.0' },
+      plugin: { id: 'io.gian.fixture', name: 'Fixture', version: '7.4.2' },
+      process: { scope: 'shared' },
+      capabilities: {},
+    } }) + '\\n');
+  } else if (req.method === 'catalog.list') {
+    process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: req.id, result: {
+      catalogRevision: 'rev-1', input: [{ type: 'text' }], configOptions: [], slashCommands: [],
+    } }) + '\\n');
+  } else if (req.method === 'session.create') {
+    const { sessionId } = req.params;
+    const count = (sessions.get('count:' + sessionId) ?? 0) + 1;
+    sessions.set('count:' + sessionId, count);
+    const isSlow = count === 1;
+    const streamId = isSlow ? 'stream-late-' + sessionId : 'stream-fast-' + sessionId;
+    const respond = () => {
+      sessions.set(sessionId, streamId);
+      process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: req.id, result: {
+        session: { id: sessionId, streamId, state: 'idle', sessionConfig: {}, createdAt: now, updatedAt: now },
+      } }) + '\\n');
+    };
+    if (isSlow) setTimeout(respond, 180);
+    else respond();
+  } else if (req.method === 'session.close') {
+    closed.push({ sessionId: req.params.sessionId, streamId: req.params.streamId });
+    writeFileSync(${JSON.stringify(closedLog)}, JSON.stringify(closed));
+    sessions.delete(req.params.sessionId);
+    process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: req.id, result: { ok: true } }) + '\\n');
+  } else if (req.method === 'shutdown') {
+    writeFileSync(${JSON.stringify(closedLog)}, JSON.stringify(closed));
+    process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: req.id, result: { ok: true } }) + '\\n');
+    break;
+  }
+}
+`;
+  await writeFile(entry, source, 'utf8');
+  const logs: string[] = [];
+  const host = new ProtocolV2Host({
+    entry,
+    pluginId: 'io.gian.fixture',
+    pluginVersion: '7.4.2',
+    processScope: 'shared',
+    dataDir: dir,
+    hostVersion: '0.7.8',
+    log: (m) => logs.push(m),
+  });
+  t.after(() => host.forceKill());
+  await host.initialize();
+  await host.catalog();
+
+  // Case 1: session.create times out and stays unattached -> late success triggers best-effort session.close.
+  await assert.rejects(
+    host.request(
+      'session.create',
+      { sessionId: 's-orphan', workspace: { cwd: dir, roots: [dir] }, config: {} },
+      { timeoutMs: 30 },
+    ),
+    (err: unknown) => isProxyRequestTimeout(err),
+  );
+
+  // Case 2: session.create times out, THEN the Host attaches s-active before the late response arrives.
+  const activeClient = host.createSessionClient('s-active');
+  await assert.rejects(
+    host.request(
+      'session.create',
+      { sessionId: 's-active', workspace: { cwd: dir, roots: [dir] }, config: {} },
+      { timeoutMs: 30 },
+    ),
+    (err: unknown) => isProxyRequestTimeout(err),
+  );
+  await activeClient.createSession({ cwd: dir });
+  assert.equal(activeClient.streamId(), 'stream-fast-s-active');
+
+  // Wait for both late responses (180ms) and best-effort cleanup to settle.
+  await new Promise((resolve) => setTimeout(resolve, 350));
+  assert.equal(host.isExited(), false, 'shared proxy must remain alive');
+  assert.equal(activeClient.hasAttachedSession(), true, 'actively reattached session must remain attached');
+
+  await host.shutdown().catch(() => undefined);
+  const { readFile } = await import('node:fs/promises');
+  const closed = JSON.parse(await readFile(closedLog, 'utf8')) as Array<{ sessionId: string; streamId: string }>;
+  assert.deepEqual(closed, [{ sessionId: 's-orphan', streamId: 'stream-late-s-orphan' }]);
+  assert.ok(logs.some((line) => line.includes('skipped orphan cleanup') && line.includes('s-active')));
+});
+
+test('unattached session.create CONFLICT self-heals via bounded session.get probe + session.close + single retry', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'gian-v2-conflict-heal-'));
+  const entry = join(dir, 'fixture-conflict-proxy.mjs');
+  t.after(async () => {
+    await rm(dir, { recursive: true, force: true });
+  });
+  const source = `
+import { createInterface } from 'node:readline';
+const now = '2026-12-12T00:00:00.000Z';
+const orphans = new Map([
+  ['s-healable', { streamId: 'stream-orphan-1', token: 'old-token' }],
+  ['s-stuck', { streamId: 'stream-stuck-1', token: 'old-token', sticky: true }],
+]);
+const input = createInterface({ input: process.stdin, crlfDelay: Infinity });
+for await (const line of input) {
+  const req = JSON.parse(line);
+  if (req.method === 'initialize') {
+    process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: req.id, result: {
+      protocol: { name: 'gian.proxy', version: '2.0' },
+      plugin: { id: 'io.gian.fixture', name: 'Fixture', version: '7.4.2' },
+      process: { scope: 'shared' },
+      capabilities: {},
+    } }) + '\\n');
+  } else if (req.method === 'catalog.list') {
+    process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: req.id, result: {
+      catalogRevision: 'rev-1', input: [{ type: 'text' }], configOptions: [], slashCommands: [],
+    } }) + '\\n');
+  } else if (req.method === 'session.create') {
+    const existing = orphans.get(req.params.sessionId);
+    if (existing) {
+      process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: req.id, error: {
+        code: -32004,
+        message: 'Session id was reused with different creation parameters.',
+        data: { domainCode: 'CONFLICT', retryable: false, details: {} },
+      } }) + '\\n');
+    } else {
+      process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: req.id, result: {
+        session: {
+          id: req.params.sessionId,
+          streamId: 'stream-fresh-' + req.params.sessionId,
+          state: 'idle',
+          sessionConfig: {},
+          createdAt: now,
+          updatedAt: now,
+        },
+      } }) + '\\n');
+    }
+  } else if (req.method === 'session.get') {
+    const existing = orphans.get(req.params.sessionId);
+    if (!existing) {
+      process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: req.id, error: {
+        code: -32002, message: 'Session not found', data: { domainCode: 'SESSION_NOT_FOUND', retryable: false, details: {} },
+      } }) + '\\n');
+    } else {
+      process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: req.id, result: {
+        session: {
+          id: req.params.sessionId,
+          streamId: existing.streamId,
+          state: 'idle',
+          sessionConfig: {},
+          createdAt: now,
+          updatedAt: now,
+        },
+      } }) + '\\n');
+    }
+  } else if (req.method === 'session.close') {
+    const existing = orphans.get(req.params.sessionId);
+    if (existing && existing.streamId === req.params.streamId && !existing.sticky) {
+      orphans.delete(req.params.sessionId);
+    }
+    process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: req.id, result: { ok: true } }) + '\\n');
+  } else if (req.method === 'shutdown') {
+    process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: req.id, result: { ok: true } }) + '\\n');
+    break;
+  }
+}
+`;
+  await writeFile(entry, source, 'utf8');
+  const host = new ProtocolV2Host({
+    entry,
+    pluginId: 'io.gian.fixture',
+    pluginVersion: '7.4.2',
+    processScope: 'shared',
+    dataDir: dir,
+    hostVersion: '0.7.8',
+  });
+  t.after(() => host.forceKill());
+
+  const { openDatabase } = await import('../src/storage/db.js');
+  const { SessionHistoryStore } = await import('../src/session/history-store.js');
+  const { SessionRepository } = await import('../src/session/repository.js');
+  const { ProxySessionCoordinator } = await import('../src/session/proxy-session-coordinator.js');
+  const db = openDatabase(dir);
+  t.after(() => db.close());
+
+  const coordinator = new ProxySessionCoordinator(
+    db,
+    { getOrCreate: async (sessionId: string) => host.createSessionClient(sessionId) } as never,
+    new SessionRepository(db),
+    new SessionHistoryStore(db),
+    null,
+    {
+      onSessionUpdated() {},
+      onNotification() {},
+      onProxyExit() {},
+    } as never,
+    dir,
+  );
+
+  // 1. Healable orphan: first session.create hits CONFLICT -> probe + close -> 1 retry succeeds.
+  const healed = await coordinator.bringUp({
+    sessionId: 's-healable',
+    executor: 'codex',
+    cwd: dir,
+  });
+  assert.equal(healed.proxySessionId, 's-healable');
+  assert.equal(host.createSessionClient('s-healable').streamId(), 'stream-fresh-s-healable');
+  assert.equal(host.isExited(), false);
+
+  // 2. Sticky conflict: retries at most once, does NOT infinite-loop, and surfaces the real CONFLICT error.
+  await assert.rejects(
+    coordinator.bringUp({
+      sessionId: 's-stuck',
+      executor: 'codex',
+      cwd: dir,
+    }),
+    (error: unknown) =>
+      error instanceof ProxyProtocolError
+      && error.code === 'CONFLICT'
+      && /different creation parameters/i.test(error.message),
+  );
+  assert.equal(host.isExited(), false);
+
+  // 3. Already-attached session: coordinator must NOT invoke recoverOrphanSession on CONFLICT.
+  let recoverCalls = 0;
+  let createCalls = 0;
+  const attachedCoordinator = new ProxySessionCoordinator(
+    db,
+    {
+      getOrCreate: async () => ({
+        isExited: () => false,
+        initialize: async () => ({ protocol: { name: 'gian.proxy', version: '2.0' }, plugin: { id: 'io.gian.fixture', name: 'F', version: '1.0.0' }, process: { scope: 'shared' }, capabilities: {} }),
+        catalog: async () => ({ catalogRevision: 'r1', input: [{ type: 'text' }], configOptions: [], slashCommands: [] }),
+        hasAttachedSession: () => true,
+        createSession: async () => {
+          createCalls++;
+          throw new ProxyProtocolError('CONFLICT', '[CONFLICT] Session id was reused with different creation parameters.', false);
+        },
+        recoverOrphanSession: async () => {
+          recoverCalls++;
+          return true;
+        },
+        onNotification: () => () => {},
+        onExit: () => () => {},
+      }),
+    } as never,
+    new SessionRepository(db),
+    new SessionHistoryStore(db),
+    null,
+    { onSessionUpdated() {}, onNotification() {}, onProxyExit() {} } as never,
+    dir,
+  );
+  await assert.rejects(
+    attachedCoordinator.bringUp({ sessionId: 's-already-attached', executor: 'codex', cwd: dir }),
+    /CONFLICT/,
+  );
+  assert.equal(recoverCalls, 0);
+  assert.equal(createCalls, 1);
+
+  await host.shutdown().catch(() => undefined);
 });

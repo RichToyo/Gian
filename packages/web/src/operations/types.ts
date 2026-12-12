@@ -90,6 +90,7 @@ export type OperationName =
   | 'bot.channel.read'
   | 'bot.channel.retry'
   | 'conversation.send'
+  | 'conversation.retry'
   | 'conversation.read'
   | 'conversation.follow'
   | 'conversation.answer'
@@ -241,6 +242,7 @@ export const OPERATION_POLICIES = {
   'bot.channel.read': 'pending',
   'bot.channel.retry': 'pending',
   'conversation.send': 'pending',
+  'conversation.retry': 'pending',
   'conversation.read': 'pending',
   'conversation.follow': 'pending',
   'conversation.answer': 'pending',

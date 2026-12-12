@@ -1,7 +1,19 @@
 import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, it } from 'node:test';
 import { isOfficialQuotaSnapshot, parseProxyPluginId } from '@gian/shared';
-import { OFFICIAL_QUOTA_INTERVAL_MS, OfficialQuotaService, QuotaReadError, type OfficialQuotaBinding } from '../src/agents/official-quota.js';
+import {
+  createSessionQuotaTriggerObserver,
+  OFFICIAL_QUOTA_CONCURRENCY,
+  OFFICIAL_QUOTA_INTERVAL_MS,
+  OfficialQuotaService,
+  QuotaReadError,
+  type OfficialQuotaBinding,
+} from '../src/agents/official-quota.js';
+import { SqliteOfficialQuotaStore } from '../src/agents/official-quota-store.js';
+import { openDatabase } from '../src/storage/db.js';
 import { menubarQuotaBindings } from '../src/agents/menubar-quota-bindings.js';
 import { createOfficialQuotaService, OfficialQuotaReader } from '../src/agents/official-quota-reader.js';
 import { inspectionProfileMatches, type InspectionHostOptions, type ProxyManager } from '../src/proxy/manager.js';
@@ -334,16 +346,37 @@ describe('production quota wiring with an installed saved Agent (no Provider)', 
       assert.equal(result.status, 'unsupported');
     }
   });
-  it('labels CLI snapshots before querying and never retains an unidentifiable prior CLI account on failure', async () => {
+  it('labels CLI snapshots before querying and preserves stale CLI data on transient unavailable/timeout failures', async () => {
     const f = fixture(true, 'io.gian.antigravity');
     assert.equal((await f.service.snapshot()).accounts[0]?.source, 'cli');
     assert.equal((await f.service.refresh('saved-codex')).accounts[0]?.status, 'ready');
     f.setResult({ status: 'error', source: 'cli', authRevision: null, error: 'unavailable', windows: [], balances: [] });
     const result = (await f.service.refresh('saved-codex')).accounts[0];
-    assert.equal(result?.status, 'error');
-    assert.deepEqual(result?.windows, []);
-    assert.equal(result?.fetchedAt, null);
+    assert.equal(result?.status, 'stale');
+    assert.equal(result?.freshness, 'stale');
+    assert.equal(result?.error, 'unavailable');
+    assert.equal(result?.windows.length, 1);
+    assert.notEqual(result?.fetchedAt, null);
     assert.equal(result?.source, 'cli');
+    // Explicit auth_required still clears prior CLI data.
+    f.setResult({ status: 'auth_required', source: 'cli', authRevision: null, error: null, windows: [], balances: [] });
+    const cleared = (await f.service.refresh('saved-codex')).accounts[0];
+    assert.equal(cleared?.status, 'auth_required');
+    assert.deepEqual(cleared?.windows, []);
+  });
+  it('preserves cached snapshot as stale on timeout/transport failure when firstParty is null', async () => {
+    const f = fixture(true, 'codex');
+    const initial = (await f.service.refresh('saved-codex')).accounts[0];
+    assert.equal(initial?.status, 'ready');
+    assert.equal(initial?.windows.length, 1);
+    // Simulate a transport failure before identity verification completes.
+    f.setResult(Promise.reject(new QuotaReadError('timeout')));
+    const afterTimeout = (await f.service.refresh('saved-codex')).accounts[0];
+    assert.equal(afterTimeout?.status, 'stale');
+    assert.equal(afterTimeout?.freshness, 'stale');
+    assert.equal(afterTimeout?.error, 'timeout');
+    assert.deepEqual(afterTimeout?.windows, initial?.windows);
+    assert.equal(afterTimeout?.fetchedAt, initial?.fetchedAt);
   });
   it('does not let a Runtime reader bypass identity qualification by claiming CLI data', async () => {
     const f = fixture();
@@ -397,12 +430,12 @@ describe('menubar official quota orchestration (synthetic, no Provider)', () => 
     const service = new OfficialQuotaService(async () => bindings, () => now, 100);
     const pending = bindings.map(item => service.refresh(item.agentId));
     await new Promise<void>(resolve => setImmediate(resolve));
-    assert.equal(reads, 2);
+    assert.equal(reads, OFFICIAL_QUOTA_CONCURRENCY);
     t.mock.timers.tick(100);
     await new Promise<void>(resolve => setImmediate(resolve));
     const snapshot = await service.snapshot();
     assert.equal(snapshot.accounts.filter(item => item.error === 'timeout').length, 5);
-    assert.equal(reads, 2, 'queued requests must not start after their deadline');
+    assert.equal(reads, OFFICIAL_QUOTA_CONCURRENCY, 'queued requests must not start after their deadline');
     await Promise.all(pending);
     hang = false;
     now = 30_000;
@@ -497,22 +530,22 @@ describe('menubar official quota orchestration (synthetic, no Provider)', () => 
     assert.equal(fresh.accounts[0]?.accountKey, 'new-account');
     assert.equal(fresh.accounts[0]?.fetchedAt, null);
   });
-  it('bounds concurrency at two, rejects secret-bearing results and times out without retries', async () => {
+  it('bounds concurrency at three, rejects secret-bearing results and times out without retries', async () => {
     let active = 0;
     let maximum = 0;
     const finish: Array<() => void> = [];
-    const list = ['1', '2', '3', '4'].map(id => binding(async () => {
+    const list = ['1', '2', '3', '4', '5'].map(id => binding(async () => {
       active++; maximum = Math.max(maximum, active);
       await new Promise<void>(resolve => finish.push(resolve)); active--; return data;
     }, { agentId: `a${id}`, scopeKey: `scope${id}` }));
     const service = new OfficialQuotaService(async () => list);
     const requests = list.map(item => service.refresh(item.agentId));
-    for (let index = 0; index < 4; index++) {
+    for (let index = 0; index < 5; index++) {
       await new Promise(resolve => setImmediate(resolve));
       finish[index]!();
     }
     await Promise.all(requests);
-    assert.equal(maximum, 2);
+    assert.equal(maximum, 3);
     const unsafe = new OfficialQuotaService(async () => [binding(async () => ({ ...data, token: 'must-not-leak' }))]);
     const rejected = await unsafe.refresh('a1');
     assert.equal(rejected.accounts[0]?.error, 'invalid_response');
@@ -523,7 +556,8 @@ describe('menubar official quota orchestration (synthetic, no Provider)', () => 
     await timeout.refreshDue(); assert.equal(calls, 1);
     await timeout.refresh('a1'); assert.equal(calls, 2);
   });
-  it('polls each eligible account at most every 30 minutes independently of cache reads', async () => {
+  it('polls each eligible account at most every 5 minutes independently of cache reads', async () => {
+    assert.equal(OFFICIAL_QUOTA_INTERVAL_MS, 5 * 60_000);
     let now = 100;
     let calls = 0;
     const fresh = { windows: data.windows.map(window => ({ ...window, resetAt: null })), balances: [] };
@@ -542,12 +576,17 @@ describe('menubar official quota orchestration (synthetic, no Provider)', () => 
     await service.refreshDue(); assert.equal(calls, 3);
     await service.stop();
   });
-  it('serializes background accounts and coalesces a manual request with the active account', async () => {
+  it('runs background accounts with bounded concurrency (3) and coalesces a manual request with an active flight', async () => {
+    let active = 0;
+    let maxActive = 0;
     let calls = 0;
     const finish: Array<() => void> = [];
-    const list = ['1', '2', '3'].map(id => binding(async () => {
+    const list = ['1', '2', '3', '4', '5'].map(id => binding(async () => {
       calls++;
+      active++;
+      maxActive = Math.max(maxActive, active);
       await new Promise<void>(resolve => finish.push(resolve));
+      active--;
       return data;
     }, { agentId: id, scopeKey: id }));
     const service = new OfficialQuotaService(async () => list);
@@ -556,15 +595,161 @@ describe('menubar official quota orchestration (synthetic, no Provider)', () => 
     await new Promise(resolve => setImmediate(resolve));
     const manual = service.refresh('1');
     await new Promise(resolve => setImmediate(resolve));
-    assert.equal(calls, 1);
-    for (let i = 0; i < 3; i++) {
-      assert.equal(calls, i + 1);
+    assert.equal(calls, 3);
+    assert.equal(maxActive, 3);
+    for (let i = 0; i < 5; i++) {
       finish[i]!();
       await new Promise(resolve => setImmediate(resolve));
     }
     await Promise.all([first, second, manual]);
-    assert.equal(calls, 3);
+    assert.equal(calls, 5);
+    assert.equal(maxActive, 3);
     await service.stop();
+  });
+  it('skips unsupported accounts during refreshDue until scopeKey changes', async () => {
+    let now = 1_000;
+    let calls = 0;
+    let scopeKey = 'scope-v1';
+    let result: unknown = { status: 'unsupported', authRevision: null, error: null, windows: [], balances: [] };
+    const service = new OfficialQuotaService(
+      async () => [binding(async () => { calls++; return result as never; }, { scopeKey, firstParty: null })],
+      () => now,
+    );
+    await service.refreshDue();
+    assert.equal(calls, 1);
+    assert.equal((await service.snapshot()).accounts[0]?.status, 'unsupported');
+    // Even well past the polling interval, unsupported is skipped automatically.
+    now += OFFICIAL_QUOTA_INTERVAL_MS * 10;
+    await service.refreshDue();
+    assert.equal(calls, 1);
+    // Changing scopeKey (e.g. runtime/config change) re-enables polling.
+    scopeKey = 'scope-v2';
+    result = {
+      status: 'ready',
+      authRevision: 'a'.repeat(64),
+      error: null,
+      windows: [{ id: '5h', label: '5h', usedRatio: 0.2, resetAt: now + 3_600_000, windowDurationMinutes: 300 }],
+      balances: [],
+    };
+    await service.refreshDue();
+    assert.equal(calls, 2);
+    assert.equal((await service.snapshot()).accounts[0]?.status, 'ready');
+    await service.stop();
+  });
+  it('supports debounced event-driven triggers for high usage, 429, config changes, and passed window resets', async t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    let now = 10_000;
+    let calls = 0;
+    let nextReset = now + 120_000;
+    const service = new OfficialQuotaService(
+      async () => [binding(async () => {
+        calls++;
+        return {
+          windows: [{ id: '5h', label: '5h', usedRatio: 0.4, resetAt: nextReset, windowDurationMinutes: 300 }],
+          balances: [],
+        };
+      })],
+      () => now,
+      8_000,
+      { eventDebounceMs: 100, highUsageCooldownMs: 1_000 },
+    );
+    await service.refresh('a1');
+    assert.equal(calls, 1);
+
+    // Rapid high-usage events coalesce via debounce.
+    now += 2_000;
+    const observer = createSessionQuotaTriggerObserver({
+      notify: (agentId, reason) => service.notifyTrigger(agentId, reason),
+      resolveSession: () => ({ agent_id: 'a1', conversation_total_tokens: 30_000 }),
+      highUsageTokenThreshold: 20_000,
+    });
+    observer({ session_id: 's1', display: { type: 'state.turn-completed' } });
+    service.notifyTrigger('a1', 'high_usage_turn');
+    t.mock.timers.tick(99);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(calls, 1);
+    t.mock.timers.tick(1);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(calls, 2);
+
+    // Upstream 429 error triggers debounced refresh bypassing the 5-min interval.
+    observer({ session_id: 's1', display: { type: 'state.error', data: { code: 'RATE_LIMIT', message: 'HTTP 429 Too Many Requests' } } });
+    t.mock.timers.tick(100);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(calls, 3);
+
+    // Config change trigger bypasses the 5-min interval.
+    service.notifyTrigger('a1', 'config_changed');
+    t.mock.timers.tick(100);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(calls, 4);
+
+    // When window resetAt passes, refreshDue refreshes immediately even within 5-min interval.
+    now = nextReset + 1_000;
+    nextReset = now + 300 * 60_000;
+    await service.refreshDue();
+    assert.equal(calls, 5);
+    await service.stop();
+  });
+  it('persists snapshots in SQLite and hydrates them immediately as stale across restarts', async t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const dir = mkdtempSync(join(tmpdir(), 'gian-quota-db-'));
+    try {
+      const db = openDatabase(dir);
+      try {
+        let now = 50_000;
+        const freshReading = {
+          windows: [{ id: '5h', label: '5h', usedRatio: 0.35, resetAt: now + 3_600_000, windowDurationMinutes: 300 }],
+          balances: [{ currency: 'USD', total: '14.50', granted: null, toppedUp: '14.50' }],
+        };
+        const first = new OfficialQuotaService(
+          async () => [binding(async () => freshReading)],
+          () => now,
+          8_000,
+          { store: new SqliteOfficialQuotaStore(db) },
+        );
+        await first.refresh('a1');
+        assert.equal((await first.snapshot()).accounts[0]?.status, 'ready');
+        await first.stop();
+
+        // Simulate Host restart: second instance hydrates synchronously from SQLite as stale.
+        now += 10_000;
+        let secondCalls = 0;
+        const updatedReading = {
+          windows: [{ id: '5h', label: '5h', usedRatio: 0.5, resetAt: now + 3_600_000, windowDurationMinutes: 300 }],
+          balances: [{ currency: 'USD', total: '12.00', granted: null, toppedUp: '12.00' }],
+        };
+        const second = new OfficialQuotaService(
+          async () => [binding(async () => { secondCalls++; return updatedReading; })],
+          () => now,
+          8_000,
+          { store: new SqliteOfficialQuotaStore(db) },
+        );
+        const booted = await second.snapshot();
+        assert.equal(secondCalls, 0);
+        assert.equal(isOfficialQuotaSnapshot(booted), true);
+        assert.equal(booted.accounts[0]?.status, 'stale');
+        assert.equal(booted.accounts[0]?.freshness, 'stale');
+        assert.equal(booted.accounts[0]?.fetchedAt, 50_000);
+        assert.deepEqual(booted.accounts[0]?.windows, freshReading.windows);
+        assert.deepEqual(booted.accounts[0]?.balances, freshReading.balances);
+
+        // Background start silently refreshes hydrated entries promptly.
+        second.start();
+        t.mock.timers.tick(1_000);
+        await new Promise(resolve => setImmediate(resolve));
+        assert.equal(secondCalls, 1);
+        const refreshed = await second.snapshot();
+        assert.equal(refreshed.accounts[0]?.status, 'ready');
+        assert.equal(refreshed.accounts[0]?.freshness, 'fresh');
+        assert.equal(refreshed.accounts[0]?.windows[0]?.usedRatio, 0.5);
+        await second.stop();
+      } finally {
+        db.close();
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
   it('starts polling only when enabled and stops all future timer work', async t => {
     t.mock.timers.enable({ apis: ['setTimeout'] });
@@ -587,7 +772,7 @@ describe('menubar official quota orchestration (synthetic, no Provider)', () => 
   it('aborts in-flight background work on shutdown without publishing an error or starting another account', async () => {
     let calls = 0;
     let cancelled = false;
-    const service = new OfficialQuotaService(async () => ['1', '2'].map(id => binding(async signal => {
+    const service = new OfficialQuotaService(async () => ['1', '2', '3', '4'].map(id => binding(async signal => {
       calls++;
       return new Promise<never>((_resolve, reject) => signal.addEventListener('abort', () => {
         cancelled = true; reject(signal.reason);
@@ -597,7 +782,7 @@ describe('menubar official quota orchestration (synthetic, no Provider)', () => 
     await new Promise(resolve => setImmediate(resolve));
     await service.stop(); await polling;
     assert.equal(cancelled, true);
-    assert.equal(calls, 1);
+    assert.equal(calls, OFFICIAL_QUOTA_CONCURRENCY);
     assert.equal((await service.snapshot()).accounts[0]?.error, null);
   });
   it('lists installed qualified configurations only and never invents a default-HOME binding', async () => {

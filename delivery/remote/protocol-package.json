@@ -6,5 +6,11 @@
   "tag": "remote-protocol-v1.10.0",
   "filename": "gian-remote-protocol-1.10.0.tgz",
   "url": "https://github.com/RichToyo/Gian/releases/download/remote-protocol-v1.10.0/gian-remote-protocol-1.10.0.tgz",
-  "status": "pending-publication"
+  "sourceCommit": "c1adf0b02a62d554842a690eae7e6db13b05dee2",
+  "size": 143479,
+  "sha256": "e564fdd9a6f8d9bc4160b5e8960ecb7f09994daac6d8fd6682aa7badc457762e",
+  "integrity": "sha512-N8Yf/TomeACGdLVaF4ifVfQAckCJ7kw7X8YHRVbAFgFeAPS0Iym2i25iIR8UyKE/MegNEq9CtESsyvdJ7Am2Jg==",
+  "dependencies": {
+    "zod": "4.6.6"
+  }
 }

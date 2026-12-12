@@ -912,6 +912,57 @@ export class ChannelService extends DmReader {
       }
       return { version: 1, entry: this.entries(epoch, [entryId]).items[0], deliveryId: attemptId };
     })();
+    this.changed(botId);
+    this.engine.wake();
+    return result;
+  }
+
+  retryConversationEntry(channelId: string, entryId: string, clientKey: string) {
+    if (this.isGroupChannel(channelId)) {
+      throw new ChannelError(400, 'Use group dispatch retry for group channels');
+    }
+    const { botId, result } = this.database.transaction(() => {
+      const dm = this.dm(channelId);
+      const epoch = this.epoch(dm.botId);
+      const prior = this.database
+        .prepare<
+          [string, string],
+          { event_id: string; entry_id: string; input_revision: number; attempt_id: string }
+        >('SELECT * FROM pa_channel_send_keys WHERE epoch=? AND client_key=?')
+        .get(epoch, clientKey);
+      const event = this.database
+        .prepare<[string, string], { id: string; state: string; revision: number }>(
+          `
+        SELECT e.id,e.state,c.revision FROM pa_channel_entries c
+        JOIN pa_events e ON c.source_key IN ('owner:'||e.id,'mirror:'||e.id)
+        JOIN pa_channel_event_routes r ON r.event_id=e.id AND r.epoch=c.epoch
+        WHERE c.epoch=? AND c.id=? AND c.kind IN ('message','reply')`,
+        )
+        .get(epoch, entryId);
+      if (!event) throw new ChannelError(404, 'Owner send unavailable');
+      const attemptId = prior?.attempt_id ?? randomUUID();
+      if (prior) {
+        if (prior.entry_id !== entryId) throw new ChannelError(409, 'Retry key conflict');
+      } else {
+        if (this.store.findEvent(dm.botId, 'user', clientKey)) throw new ChannelError(409, 'Retry key conflict');
+        if (event.state !== 'failed') throw new ChannelError(409, 'Only failed messages can be retried');
+        this.database
+          .prepare(
+            `INSERT INTO pa_channel_send_keys(epoch,client_key,event_id,entry_id,input_revision,attempt_id) VALUES(?,?,?,?,?,?)`,
+          )
+          .run(epoch, clientKey, event.id, entryId, event.revision, attemptId);
+        this.database
+          .prepare(
+            `UPDATE pa_events SET state='pending',delivery_id=NULL,attempt_key=NULL,seen_at=NULL,error=NULL,attempts=0 WHERE id=?`,
+          )
+          .run(event.id);
+      }
+      return {
+        botId: dm.botId,
+        result: { version: 1 as const, channelId: dm.channelId, epoch, entryId, deliveryId: attemptId },
+      };
+    }).immediate();
+    this.changed(botId);
     this.engine.wake();
     return result;
   }

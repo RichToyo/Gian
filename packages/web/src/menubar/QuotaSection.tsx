@@ -1,18 +1,19 @@
 import type { OfficialQuotaAccount, OfficialQuotaSnapshot } from '@gian/shared';
+import { QuotaWindowsList } from '../components/QuotaWindowsList.js';
 import { formatTime } from './format.js';
-import { AgentMark, agentBarColor } from './identity.js';
+import { AgentMark } from './identity.js';
 import { ICON, SvgIcon } from './icons.js';
 import { buildQuotaRow, quotaRefreshKey } from './quota-row.js';
 
 export type QuotaLoadState = 'idle' | 'loading' | 'ready' | 'error';
 
-function updatedLabel(quota: OfficialQuotaSnapshot): string | null {
+function updatedLabel(quota: OfficialQuotaSnapshot, now: number): string | null {
   const fetched = quota.accounts
     .map(a => a.fetchedAt)
     .filter((t): t is number => t != null);
   if (fetched.length === 0) return null;
   const latest = Math.max(...fetched);
-  return Date.now() - latest < 45_000
+  return now - latest < 45_000
     ? 'Updated just now'
     : `Updated ${formatTime(new Date(latest))}`;
 }
@@ -25,6 +26,7 @@ export function QuotaSection({
   refreshing,
   loadState,
   refreshFailed,
+  now,
   onExpandedChange,
   onRefresh,
   onRetry,
@@ -34,11 +36,13 @@ export function QuotaSection({
   refreshing: ReadonlySet<string>;
   loadState: QuotaLoadState;
   refreshFailed: boolean;
+  now?: number;
   onExpandedChange: (expanded: boolean) => void;
   onRefresh: (account: OfficialQuotaAccount) => void;
   onRetry: () => void;
 }) {
-  const updated = expanded && quota && loadState === 'ready' ? updatedLabel(quota) : null;
+  const clock = now ?? quota?.asOf ?? Date.now();
+  const updated = expanded && quota && loadState === 'ready' ? updatedLabel(quota, clock) : null;
   const failed = loadState === 'error' || refreshFailed;
   return (
     <section className="mb-sec">
@@ -78,6 +82,7 @@ export function QuotaSection({
               <QuotaRow
                 key={account.accountKey}
                 account={account}
+                now={clock}
                 refreshing={refreshing.has(quotaRefreshKey(account))}
                 onRefresh={() => onRefresh(account)}
               />
@@ -91,53 +96,68 @@ export function QuotaSection({
 
 function QuotaRow({
   account,
+  now,
   refreshing,
   onRefresh,
 }: {
   account: OfficialQuotaAccount;
+  now: number;
   refreshing: boolean;
   onRefresh: () => void;
 }) {
-  const row = buildQuotaRow(account);
+  const row = buildQuotaRow(account, now);
+  const isRefreshing = refreshing || row.loading;
+  const authCliHint = row.isCli && row.status === 'auth_required'
+    ? 'AGY CLI authentication needs attention.'
+    : undefined;
+
   return (
-    <div className={`mb-q-row${row.loading ? ' loading' : ''}`} data-quota-row={row.key}>
-      <AgentMark pluginId={row.pluginId} size={16} className="mb-q-ico" />
-      <span className="mb-q-main">
-        <span className="mb-q-name">{row.name}</span>
-        <span className="mb-q-sub" title={account.source === 'cli' && account.status === 'auth_required'
-          ? 'AGY CLI authentication needs attention.' : undefined}>{row.subtitle}</span>
-      </span>
-      {row.stale && !refreshing && <span className="mb-q-tag">Stale</span>}
-      <span className="mb-q-val">
-        {row.loading ? (
-          <span className="mb-q-skel" aria-label={`Loading ${row.name} quota`} />
-        ) : refreshing ? (
-          <span className="mb-spinner" aria-label={`Refreshing ${row.name}`} />
-        ) : (
-          <>
-            {row.primary != null && (
-              <span className={`mb-q-num${row.dim ? ' dim' : ''}`}>{row.primary}</span>
-            )}
-            {row.primaryUnit && !row.dim && <span className="mb-q-unit">{row.primaryUnit}</span>}
-            {row.barRatio != null && !row.dim && (
-              <span className="mb-q-bar">
-                <i style={{ width: `${Math.round(row.barRatio * 100)}%`, background: agentBarColor(row.pluginId) }} />
-              </span>
-            )}
-          </>
+    <div
+      className={`mb-q-row${row.hasData ? ' has-data' : ''}${isRefreshing ? ' refreshing' : ''}`}
+      data-quota-row={row.key}
+    >
+      <div className="mb-q-top">
+        <AgentMark pluginId={row.pluginId} size={16} className="mb-q-ico" />
+        <span className="mb-q-name" title={row.name}>{row.name}</span>
+        {row.isCli && (
+          <span className="mb-q-cli" title={authCliHint ?? 'CLI account'}>CLI</span>
         )}
-      </span>
-      {row.refreshable && !row.loading && !refreshing && (
-        <button
-          type="button"
-          className="mb-iconbtn sm mb-q-refresh"
-          title={account.fetchedAt === null ? 'Refresh' : `Refresh. Last checked: ${new Date(account.fetchedAt).toLocaleString('en')}`}
-          aria-label={`Refresh ${row.name}`}
-          onClick={onRefresh}
-        >
-          <SvgIcon d={ICON.refresh} size={13} />
-        </button>
-      )}
+        <span className="mb-q-meta">
+          {row.hasData && row.freshnessLabel && (
+            <span
+              className={row.stale || row.errorLabel ? 'mb-q-tag' : 'mb-q-age'}
+              title={row.freshnessTitle ?? undefined}
+            >
+              {row.freshnessLabel}
+            </span>
+          )}
+          {!row.hasData && isRefreshing && (
+            <span className="mb-q-skel" aria-label={`Loading ${row.name} quota`} />
+          )}
+          {!row.hasData && !isRefreshing && row.emptyStatusText && (
+            <span
+              className={`mb-q-num dim${row.errorLabel ? ' is-error' : ''}`}
+              title={authCliHint ?? row.freshnessTitle ?? undefined}
+            >
+              {row.emptyStatusText}
+            </span>
+          )}
+          {row.refreshable && (
+            <button
+              type="button"
+              className={`mb-iconbtn sm mb-q-refresh${isRefreshing ? ' spinning' : ''}`}
+              disabled={isRefreshing}
+              aria-busy={isRefreshing || undefined}
+              title={row.freshnessTitle ? `Refresh. ${row.freshnessTitle}` : 'Refresh'}
+              aria-label={row.errorLabel ? `Retry refresh ${row.name}` : `Refresh ${row.name}`}
+              onClick={onRefresh}
+            >
+              <SvgIcon d={ICON.refresh} size={13} />
+            </button>
+          )}
+        </span>
+      </div>
+      {row.hasData && <QuotaWindowsList row={row} classPrefix="mb-q" />}
     </div>
   );
 }

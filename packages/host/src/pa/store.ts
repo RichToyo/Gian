@@ -4,6 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { DEFAULT_BOT_ICON, defaultBotColor, type BotColor, type BotIcon } from '@gian/shared';
 import { ChannelProjection } from './channel-projection.js';
+import { connectorThreadSourceKeyFromPayload, findChannelRootBySourceKey } from './dm-dispatch.js';
 import type { Db } from '../storage/db.js';
 
 /** A bot owns one conversation with the owner, the Worker conversations it
@@ -959,6 +960,24 @@ export class PaStore {
         this.db.prepare("UPDATE pa_events SET state='suppressed' WHERE id=?").run(eventId);
       }
     }
+    if (!route && input.source === 'connector') {
+      const threadSourceKey = connectorThreadSourceKeyFromPayload(input.payload);
+      const existingRoot = threadSourceKey ? findChannelRootBySourceKey(this.db, epoch, threadSourceKey) : null;
+      if (existingRoot) {
+        if (input.wake) {
+          const receipt = this.db.prepare(`
+            INSERT OR IGNORE INTO pa_dm_dispatches(event_id,channel_id,trigger_id,generation)
+            SELECT ?,d.channel_id,?,m.generation FROM pa_dm_lifetimes d
+            JOIN pa_channel_epochs p USING(bot_id,session_id)
+            JOIN pa_conversation_members m ON m.channel_id=d.channel_id AND m.actor_kind='bot' AND m.actor_id=d.bot_id
+            WHERE p.epoch=? AND d.bot_id=? AND m.active=1
+          `).run(eventId, existingRoot, epoch, input.botId);
+          if (receipt.changes) route = { epoch, scope: 'thread', rootId: existingRoot };
+        } else {
+          route = { epoch, scope: 'thread', rootId: existingRoot };
+        }
+      }
+    }
     if (!route && input.jobId && input.source !== 'user' && input.source !== 'connector' && input.source !== 'timer') {
       const root = this.db.prepare<[string,string],string>(
         "SELECT id FROM pa_channel_entries WHERE epoch=? AND kind='job' AND source_key=?",
@@ -1116,11 +1135,53 @@ export class PaStore {
       AND (p.ready=1 OR ?=1) AND b.deleted_at IS NULL AND (b.paused_at IS NULL OR ?=1) AND m.active=1 AND m.generation=x.generation`).get(eventId,Number(importing),Number(importing));
   }
 
+  private reconcileConnectorThreadRoutes(ids: string[]): void {
+    const rows = this.db
+      .prepare<[string], { id: string; bot_id: string; payload: string; wake: number; epoch: string }>(
+        `SELECT e.id, e.bot_id, e.payload, e.wake, r.epoch
+         FROM pa_events e
+         JOIN pa_channel_event_routes r ON r.event_id = e.id
+         WHERE e.id IN (SELECT value FROM json_each(?))
+           AND e.source = 'connector'
+           AND e.state = 'pending'
+           AND r.scope = 'background'`,
+      )
+      .all(JSON.stringify(ids));
+    for (const row of rows) {
+      let payload: unknown;
+      try {
+        payload = JSON.parse(row.payload);
+      } catch {
+        continue;
+      }
+      const threadSourceKey = connectorThreadSourceKeyFromPayload(payload);
+      if (!threadSourceKey) continue;
+      const existingRoot = findChannelRootBySourceKey(this.db, row.epoch, threadSourceKey);
+      if (!existingRoot) continue;
+      if (row.wake) {
+        const receipt = this.db
+          .prepare(
+            `INSERT OR IGNORE INTO pa_dm_dispatches(event_id,channel_id,trigger_id,generation)
+             SELECT ?,d.channel_id,?,m.generation FROM pa_dm_lifetimes d
+             JOIN pa_channel_epochs p USING(bot_id,session_id)
+             JOIN pa_conversation_members m ON m.channel_id=d.channel_id AND m.actor_kind='bot' AND m.actor_id=d.bot_id
+             WHERE p.epoch=? AND d.bot_id=? AND m.active=1`,
+          )
+          .run(row.id, existingRoot, row.epoch, row.bot_id);
+        if (!receipt.changes) continue;
+      }
+      this.db
+        .prepare("UPDATE pa_channel_event_routes SET scope='thread', root_id=? WHERE event_id=? AND epoch=? AND scope='background'")
+        .run(existingRoot, row.id, row.epoch);
+    }
+  }
+
   claimBatch(ids: string[], attemptKey: string): boolean {
     if (!ids.length) return false;
     try {
       return this.db
         .transaction(() => {
+          this.reconcileConnectorThreadRoutes(ids);
           if (ids.length > 1) {
             const routes = this.db.prepare(`SELECT DISTINCT e.bot_id,r.epoch,r.scope,r.root_id,CASE WHEN r.scope='thread' THEN e.id END trigger_id FROM pa_events e
               LEFT JOIN pa_channel_event_routes r ON r.event_id=e.id WHERE e.id IN (SELECT value FROM json_each(?)) LIMIT 2`)

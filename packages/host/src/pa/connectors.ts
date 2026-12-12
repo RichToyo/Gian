@@ -1,5 +1,6 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { ConnectorFiles } from './connector-files.js';
+import { PA_CONNECTOR_THREAD_KEY_RE } from './dm-dispatch.js';
 import type { Db } from '../storage/db.js';
 import type { PaStore } from './store.js';
 
@@ -201,10 +202,12 @@ export class PaConnectors {
           .get(digest(token))
       : null;
     if (!binding) throw new PaConnectorError('Invalid connector credential', 401);
-    const body = envelope as { id?: unknown; kind?: unknown; data?: unknown } | null;
+    const body = envelope as { id?: unknown; kind?: unknown; data?: unknown; thread_key?: unknown } | null;
     if (
       !body ||
-      Object.keys(body).some((k) => !['id', 'kind', 'data'].includes(k)) ||
+      typeof body !== 'object' ||
+      Array.isArray(body) ||
+      Object.keys(body).some((k) => !['id', 'kind', 'data', 'thread_key'].includes(k)) ||
       typeof body.id !== 'string' ||
       !/^[a-zA-Z0-9._:-]{1,128}$/.test(body.id) ||
       typeof body.kind !== 'string' ||
@@ -214,7 +217,13 @@ export class PaConnectors {
       Array.isArray(body.data) ||
       Buffer.byteLength(JSON.stringify(body.data)) > 12_000
     )
-      throw new PaConnectorError('Expected {id, kind, data} within the event size limit', 400);
+      throw new PaConnectorError('Expected {id, kind, data} (optional thread_key) within the event size limit', 400);
+    if (
+      body.thread_key !== undefined &&
+      (typeof body.thread_key !== 'string' || !PA_CONNECTOR_THREAD_KEY_RE.test(body.thread_key))
+    )
+      throw new PaConnectorError('Invalid thread_key: expected 1-128 safe identifier characters', 400);
+    const threadKey = typeof body.thread_key === 'string' ? body.thread_key : undefined;
     const key = binding.id + ':' + body.id;
     const duplicate = this.db
       .prepare("SELECT id FROM pa_events WHERE bot_id=? AND source='connector' AND event_key=?")
@@ -241,7 +250,12 @@ export class PaConnectors {
         source: 'connector',
         kind: 'connector.' + body.kind,
         key,
-        payload: { bindingId: binding.id, name: binding.name, data: body.data },
+        payload: {
+          bindingId: binding.id,
+          name: binding.name,
+          data: body.data,
+          ...(threadKey !== undefined ? { threadKey } : {}),
+        },
         wake: !!binding.wake,
       });
       if (!duplicate) this.db.prepare('UPDATE pa_connectors SET last_event_at=? WHERE id=?').run(event.createdAt, binding.id);

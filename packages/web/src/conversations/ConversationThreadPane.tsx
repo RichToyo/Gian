@@ -12,7 +12,7 @@ import { Bell, BellOff, X } from 'lucide-react';
 import { ImComposer, type ImUploader } from '../im-composer/ImComposer.js';
 import type { ImParts } from '../im-composer/model.js';
 import { useT } from '../i18n/index.js';
-import { RootRow, ThreadRows, type BotLook } from './ConversationMessages.js';
+import { LiveDeliveryIndicator, RootRow, ThreadRows, type BotLook } from './ConversationMessages.js';
 import { Slot, useGroupSlots } from './group-slots.js';
 import { clearScopeMemory, readScroll, scopeKey, useScopeComposer, writeScroll } from './scope-memory.js';
 import { alsoSendLabelKey, messageTitle, threadItems, type ConversationKind } from './thread-model.js';
@@ -56,7 +56,11 @@ export function ConversationThreadPane({ thread, kind, bots, onClose, onSend, mo
   const t = useT();
   const slots = useGroupSlots();
   const scope = scopeKey(thread.channelId, thread.root.id);
-  const composer = useScopeComposer(scope, input => onSend({ text: input.text, alsoSend: input.also, clientKey: input.clientKey, parts: input.parts, mentionedBotIds: input.mentionedBotIds }));
+  const composer = useScopeComposer(scope, async input => {
+    const result = await onSend({ text: input.text, alsoSend: input.also, clientKey: input.clientKey, parts: input.parts, mentionedBotIds: input.mentionedBotIds });
+    if (bodyRef.current) bodyRef.current.scrollTop = bodyRef.current.scrollHeight;
+    return result;
+  });
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const bodyRef = useRef<HTMLDivElement>(null);
   const items = useMemo(() => threadItems(thread), [thread]);
@@ -123,6 +127,7 @@ export function ConversationThreadPane({ thread, kind, bots, onClose, onSend, mo
           <button type="button" className="cv-earlier" data-testid="thread-earlier" onClick={onEarlier}>{t('conversations.history.earlierReplies')}</button>
         )}
         <ThreadRows items={items} bots={bots} channelId={thread.channelId} />
+        <LiveDeliveryIndicator messages={[thread.root, ...thread.items]} bots={bots} testId="thread-live-status" />
         {/* Group track: the bot-to-bot exchange pause card. Inert otherwise. */}
         <Slot component={slots.exchangePause} channelId={thread.channelId} rootId={thread.root.id} />
         <div className="cv-thread-dock" data-testid="thread-dock">

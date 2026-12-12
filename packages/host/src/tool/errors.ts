@@ -1,4 +1,6 @@
 import type { GianToolError, GianToolErrorCode } from '@gian/shared';
+import { redactSensitiveText } from '../logging/redact.js';
+import { isProxyRequestTimeout } from '../proxy/protocol-v2-client.js';
 import { QueueRevisionConflict } from '../queue/manager.js';
 import { ScheduleError } from '../schedule/errors.js';
 
@@ -75,7 +77,7 @@ export function toolError(error: unknown): GianToolError {
   if (error instanceof GianToolServiceError) {
     return {
       code: error.code,
-      message: error.message,
+      message: redactSensitiveText(error.message),
       retryable: RETRYABLE.has(error.code),
       ...(error.details ? { details: error.details } : {}),
     };
@@ -84,17 +86,34 @@ export function toolError(error: unknown): GianToolError {
     const code = SCHEDULE_CODE_MAP[error.code] ?? 'INTERNAL_ERROR';
     return {
       code,
-      message: error.message,
+      message: redactSensitiveText(error.message),
       retryable: RETRYABLE.has(code),
       ...(error.details ? { details: error.details } : {}),
     };
   }
-  const message = error instanceof Error ? error.message : String(error);
+  const message = redactSensitiveText(error instanceof Error ? error.message : String(error));
   const code = knownCode(error);
   const mapped: GianToolErrorCode =
     code === 'PERMISSION_DENIED'
       ? 'PERMISSION_DENIED'
-      : code === 'CAPABILITY_NOT_SUPPORTED' || /does not support|not advertised/i.test(message)
+      : isProxyRequestTimeout(error) || code === 'TIMEOUT'
+        ? 'TIMEOUT'
+        : code === 'RUNTIME_UNAVAILABLE'
+            || code === 'AUTH_REQUIRED'
+            || code === 'AUTH_EXPIRED'
+            || code === 'AGENT_NOT_READY'
+          ? 'AGENT_NOT_READY'
+          : code === 'CONFLICT'
+            ? 'CONFLICT'
+            : code === 'TURN_BUSY'
+              ? 'SESSION_BUSY'
+              : code === 'SESSION_NOT_FOUND'
+                ? 'NOT_FOUND'
+                : code === 'CONFIG_VALUE_INVALID'
+                    || code === 'CONFIG_BINDING_INVALID'
+                    || code === 'INVALID_ARGUMENT'
+                  ? 'INVALID_ARGUMENT'
+                  : code === 'CAPABILITY_NOT_SUPPORTED' || /does not support|not advertised/i.test(message)
       ? 'CAPABILITY_NOT_SUPPORTED'
       : code === 'AGENT_DELETED' || /Agent was deleted/i.test(message)
         ? 'AGENT_DELETED'

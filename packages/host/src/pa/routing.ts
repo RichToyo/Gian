@@ -2,9 +2,12 @@ import type {
   ConfigOption,
   ConfigValue,
   GianToolMethodParams,
+  OfficialQuotaAccount,
+  OfficialQuotaBalance,
   OfficialQuotaSnapshot,
   OfficialQuotaWindow,
   ProxyCatalog,
+  ResolvedProxyCatalog,
   Session,
   UserAgent,
 } from '@gian/shared';
@@ -23,6 +26,11 @@ export interface PaRouteRequest {
   estimatedMinutes?: number;
 }
 
+export interface PaRouteQuotaWindow extends OfficialQuotaWindow {
+  /** Whole minutes until resetAt (null when resetAt is null or <= 0; 0 if already passed). */
+  resetsInMinutes: number | null;
+}
+
 export interface PaRouteCandidate {
   agentId: string;
   agentName: string;
@@ -36,11 +44,15 @@ export interface PaRouteCandidate {
   activeSessions: number;
   activeAccountSessions: number;
   quota: {
-    state: 'fresh' | 'unknown' | 'exhausted';
+    state: 'fresh' | 'stale' | 'unknown' | 'exhausted';
+    source?: 'cli';
     remainingRatio: number | null;
     resetAt: number | null;
     fetchedAt: number | null;
-    windows: OfficialQuotaWindow[];
+    ageSeconds: number | null;
+    error: OfficialQuotaAccount['error'];
+    windows: PaRouteQuotaWindow[];
+    balances: OfficialQuotaBalance[];
   };
   reasons: string[];
 }
@@ -51,6 +63,7 @@ interface RoutingDependencies {
     agentStatus(id: string): Promise<{ ready: boolean }>;
   } | null;
   sessions: Pick<SessionManager, 'agentCapabilities' | 'resolveAgentCatalog'> & {
+    inspectAgentForRouting?: SessionManager['inspectAgentForRouting'];
     listSessions(): Pick<Session, 'agent_id' | 'status'>[];
   };
   quota?: Pick<OfficialQuotaService, 'snapshot'> | null;
@@ -87,57 +100,142 @@ function validateRequest(r: PaRouteRequest, now: number): void {
   }
 }
 
+function withResetsIn<T extends OfficialQuotaWindow>(window: T, now: number): T & { resetsInMinutes: number | null } {
+  const resetsInMinutes =
+    window.resetAt === null || window.resetAt <= 0
+      ? null
+      : Math.max(0, Math.ceil((window.resetAt - now) / 60_000));
+  return { ...window, resetsInMinutes };
+}
+
+function isMeasuredWindow(
+  window: OfficialQuotaWindow,
+): window is OfficialQuotaWindow & { usedRatio: number } {
+  return (
+    window.usedRatio !== null &&
+    Number.isFinite(window.usedRatio) &&
+    window.usedRatio >= 0 &&
+    window.usedRatio <= 1
+  );
+}
+
+function pickLimitingWindow(
+  windows: readonly (PaRouteQuotaWindow & { usedRatio: number })[],
+): PaRouteQuotaWindow & { usedRatio: number } {
+  return windows.reduce((a, b) => {
+    if (b.usedRatio !== a.usedRatio) return b.usedRatio > a.usedRatio ? b : a;
+    const aMins = a.resetsInMinutes ?? Number.MAX_SAFE_INTEGER;
+    const bMins = b.resetsInMinutes ?? Number.MAX_SAFE_INTEGER;
+    return bMins > aMins ? b : a;
+  });
+}
+
+function effectiveWindowRemaining(window: PaRouteQuotaWindow): number {
+  if (window.usedRatio === null) return 0;
+  const remaining = Math.max(0, Math.min(1, 1 - window.usedRatio));
+  if (remaining <= 0) return 0;
+  const mins = window.resetsInMinutes;
+  if (mins === null) return remaining;
+  // A short-horizon window resetting within 60m recovers soon; relieve its scarcity
+  // relative to a nearly-depleted multi-day window.
+  if (mins <= 60) {
+    const relief = (1 - mins / 60) * 0.6;
+    return remaining + (1 - remaining) * relief;
+  }
+  // A long-horizon window (> 24h until reset) is costlier to deplete than a short rolling window.
+  if (mins > 24 * 60) {
+    return remaining * 0.85;
+  }
+  return remaining;
+}
+
+function effectiveQuotaRemaining(quota: PaRouteCandidate['quota']): number {
+  if (!quota.windows.length) return quota.remainingRatio ?? 0;
+  return Math.min(...quota.windows.map(effectiveWindowRemaining));
+}
+
 function quotaFor(
   agent: UserAgent,
   snapshot: OfficialQuotaSnapshot | null,
   now: number,
 ): PaRouteCandidate['quota'] {
   const matches =
-    snapshot?.accounts.filter(
-      (a) => a.source !== 'cli' && a.pluginId === agent.pluginId && a.agentIds.includes(agent.id),
-    ) ?? [];
-  const account = matches.length === 1 ? matches[0] : null;
-  const unknown = {
-    state: 'unknown' as const,
+    snapshot?.accounts.filter((a) => a.pluginId === agent.pluginId && a.agentIds.includes(agent.id)) ?? [];
+  const runtimeMatches = matches.filter((a) => a.source !== 'cli');
+  const account =
+    matches.length === 1 ? matches[0] : runtimeMatches.length === 1 ? runtimeMatches[0] : null;
+  const ageSeconds =
+    account?.fetchedAt != null ? Math.max(0, Math.floor((now - account.fetchedAt) / 1000)) : null;
+  const canExposeBalances =
+    !!account &&
+    account.eligibility === 'eligible' &&
+    !['auth_required', 'unsupported', 'not_implemented', 'error', 'unverified'].includes(account.status);
+  const balances = canExposeBalances ? account.balances : [];
+  const unknown: PaRouteCandidate['quota'] = {
+    state: 'unknown',
+    ...(account?.source ? { source: account.source } : {}),
     remainingRatio: null,
     resetAt: null,
     fetchedAt: account?.fetchedAt ?? null,
+    ageSeconds,
+    error: account?.error ?? null,
     windows: [],
+    balances,
   };
   if (
     !account ||
     account.eligibility !== 'eligible' ||
-    account.status !== 'ready' ||
-    account.error ||
-    account.freshness !== 'fresh' ||
     account.fetchedAt === null ||
+    account.freshness === 'none' ||
+    ['auth_required', 'unsupported', 'not_implemented', 'error', 'unverified'].includes(account.status) ||
     !account.windows.length
-  )
+  ) {
     return unknown;
+  }
 
-  // Never treat purchased balances, another login, or an expired window as usable allowance.
-  const windows = account.windows.filter((w) => w.resetAt === null || w.resetAt > now);
-  const measured = windows.filter(
-    (w): w is OfficialQuotaWindow & { usedRatio: number } =>
-      w.usedRatio !== null && Number.isFinite(w.usedRatio) && w.usedRatio >= 0 && w.usedRatio <= 1,
-  );
+  const isStale = account.freshness === 'stale' || account.status === 'stale' || account.error !== null;
+  if (isStale) {
+    const measured = account.windows.filter(isMeasuredWindow).map((w) => withResetsIn(w, now));
+    if (!measured.length) return unknown;
+    const active = measured.filter((w) => w.resetAt === null || w.resetAt <= 0 || w.resetAt > now);
+    const limiting = pickLimitingWindow(active.length ? active : measured);
+    return {
+      state: 'stale',
+      ...(account.source ? { source: account.source } : {}),
+      remainingRatio: 1 - limiting.usedRatio,
+      resetAt: limiting.resetAt,
+      fetchedAt: account.fetchedAt,
+      ageSeconds,
+      error: account.error,
+      windows: measured,
+      balances,
+    };
+  }
+
+  // Fresh snapshot: filter out already-expired windows and unknown (usedRatio === null)
+  // windows while keeping all valid measured windows instead of degrading to unknown.
+  const active = account.windows.filter((w) => w.resetAt === null || w.resetAt <= 0 || w.resetAt > now);
+  const measured = active.filter(isMeasuredWindow).map((w) => withResetsIn(w, now));
   if (!measured.length) return unknown;
-  const limiting = measured.reduce((a, b) => (a.usedRatio > b.usedRatio ? a : b));
+  const limiting = pickLimitingWindow(measured);
   const exhausted = limiting.usedRatio >= 1;
-  if (!exhausted && measured.length !== account.windows.length) return unknown;
   return {
     state: exhausted ? 'exhausted' : 'fresh',
+    ...(account.source ? { source: account.source } : {}),
     remainingRatio: 1 - limiting.usedRatio,
     resetAt: limiting.resetAt,
     fetchedAt: account.fetchedAt,
-    windows,
+    ageSeconds,
+    error: account.error,
+    windows: measured,
+    balances,
   };
 }
 
 function accountAgents(snapshot: OfficialQuotaSnapshot | null, agent: UserAgent): Set<string> {
-  const runtime = snapshot?.accounts.filter((a) => a.pluginId === agent.pluginId && a.source !== 'cli') ?? [];
-  const keys = new Set(runtime.filter((a) => a.agentIds.includes(agent.id)).map((a) => a.accountKey));
-  return new Set([agent.id, ...runtime.filter((a) => keys.has(a.accountKey)).flatMap((a) => a.agentIds)]);
+  const samePlugin = snapshot?.accounts.filter((a) => a.pluginId === agent.pluginId) ?? [];
+  const keys = new Set(samePlugin.filter((a) => a.agentIds.includes(agent.id)).map((a) => a.accountKey));
+  return new Set([agent.id, ...samePlugin.filter((a) => keys.has(a.accountKey)).flatMap((a) => a.agentIds)]);
 }
 
 function selectOption(
@@ -211,6 +309,26 @@ function defaults(options: ConfigOption[]): Config {
   return Object.fromEntries(options.map((o) => [o.id, o.defaultValue]));
 }
 
+function quotaReason(quota: PaRouteCandidate['quota']): string {
+  const origin = quota.source === 'cli' ? 'CLI' : 'runtime';
+  if (quota.state === 'fresh') {
+    const resetText =
+      quota.resetAt === null || quota.resetAt <= 0
+        ? '; reset unknown'
+        : `; resets ${new Date(quota.resetAt).toISOString()}`;
+    return `Tightest reported ${origin} window: ${Math.round(quota.remainingRatio! * 100)}% remaining${resetText}`;
+  }
+  if (quota.state === 'stale') {
+    const age = quota.ageSeconds !== null ? `${quota.ageSeconds}s old` : 'age unknown';
+    const err = quota.error ? `, ${quota.error}` : '';
+    return `Stale ${origin} quota (${age}${err}): ${Math.round(quota.remainingRatio! * 100)}% remaining at last check`;
+  }
+  if (quota.balances.length > 0) {
+    return `Runtime subscription quota unknown; prepaid balance reported (${quota.balances.map((b) => `${b.currency} ${b.total}`).join(', ')})`;
+  }
+  return 'Runtime subscription quota unknown; not evidence of free or unlimited usage';
+}
+
 /** Ranks only options from the exact Agent's catalog. A main Agent may choose any
  * qualified tuple to match the work; this policy never infers model quality from its ID. */
 export class PaRouter {
@@ -225,40 +343,87 @@ export class PaRouter {
     const liveSessions = sessions
       .listSessions()
       .filter((s) => s.status === 'running' || s.status === 'pending');
+
+    const eligibleAgents = agents
+      .listAgents()
+      .filter((agent) => agent.enabled !== false && (!request.agentId || request.agentId === agent.id));
+
+    const perAgent = await Promise.allSettled(
+      eligibleAgents.map((agent) => this.candidatesForAgent(agent, request, snapshot, liveSessions, now)),
+    );
+
     const ranked: { candidate: PaRouteCandidate; rank: Rank }[] = [];
-    for (const agent of agents.listAgents()) {
-      if (agent.enabled === false || (request.agentId && request.agentId !== agent.id)) continue;
-      const quota = quotaFor(agent, snapshot, now);
-      if (quota.state === 'exhausted') continue;
-      try {
-        if (!(await agents.agentStatus(agent.id)).ready) continue;
-        const { catalog, capabilities } = await sessions.agentCapabilities(agent.pluginId, agent.id);
-        const supported = Object.keys(capabilities).filter(
-          (k) => capabilities[k] !== false && capabilities[k] != null,
-        );
-        if (request.requiredCapabilities?.some((k) => !supported.includes(k))) continue;
-        const load = liveSessions.filter((s) => s.agent_id === agent.id).length;
-        const aliases = accountAgents(snapshot, agent);
-        const accountLoad = liveSessions.filter((s) => s.agent_id && aliases.has(s.agent_id)).length;
-        const draft = savedDraft(agent, catalog);
-        const base = { ...defaults(catalog.configOptions), ...draft.sessionConfig, ...draft.turnConfig };
-        const modelOption = selectOption(catalog, 'model', base);
-        for (const model of valuesOf(modelOption)) {
-          if (request.model && model !== request.model) continue;
-          const scoped = { sessionConfig: { ...draft.sessionConfig }, turnConfig: { ...draft.turnConfig } };
-          if (model !== null && modelOption)
+    for (const outcome of perAgent) {
+      if (outcome.status === 'fulfilled') ranked.push(...outcome.value);
+    }
+    return ranked.sort((a, b) => compareRank(a.rank, b.rank)).map((row) => row.candidate);
+  }
+
+  private async candidatesForAgent(
+    agent: UserAgent,
+    request: PaRouteRequest,
+    snapshot: OfficialQuotaSnapshot | null,
+    liveSessions: Pick<Session, 'agent_id' | 'status'>[],
+    now: number,
+  ): Promise<{ candidate: PaRouteCandidate; rank: Rank }[]> {
+    const { agents, sessions } = this.deps;
+    if (!agents) return [];
+    const quota = quotaFor(agent, snapshot, now);
+    if (quota.state === 'exhausted') return [];
+    if (!(await agents.agentStatus(agent.id)).ready) return [];
+
+    const runInspection = async (inspection: {
+      catalog: ProxyCatalog;
+      capabilities: Record<string, unknown>;
+      resolveCatalog: (params: {
+        catalogRevision: string;
+        sessionConfig: Record<string, ConfigValue>;
+        turnConfig: Record<string, ConfigValue>;
+      }) => Promise<ResolvedProxyCatalog>;
+    }) => {
+      const { catalog, capabilities, resolveCatalog } = inspection;
+      const supported = Object.keys(capabilities).filter(
+        (k) => capabilities[k] !== false && capabilities[k] != null,
+      );
+      if (request.requiredCapabilities?.some((k) => !supported.includes(k))) return [];
+
+      const load = liveSessions.filter((s) => s.agent_id === agent.id).length;
+      const aliases = accountAgents(snapshot, agent);
+      const accountLoad = liveSessions.filter((s) => s.agent_id && aliases.has(s.agent_id)).length;
+      const draft = savedDraft(agent, catalog);
+      const base = { ...defaults(catalog.configOptions), ...draft.sessionConfig, ...draft.turnConfig };
+      const modelOption = selectOption(catalog, 'model', base);
+      const models = valuesOf(modelOption).filter((model) => !request.model || model === request.model);
+
+      const effectiveRemaining = effectiveQuotaRemaining(quota);
+      const quotaTier =
+        quota.state === 'fresh'
+          ? 0
+          : quota.state === 'stale'
+            ? effectiveRemaining > 0
+              ? 1
+              : 3
+            : 2;
+
+      const resolvedModels = await Promise.allSettled(
+        models.map(async (model): Promise<{ candidate: PaRouteCandidate; rank: Rank }[]> => {
+          const scoped = {
+            sessionConfig: { ...draft.sessionConfig },
+            turnConfig: { ...draft.turnConfig },
+          };
+          if (model !== null && modelOption) {
             scoped[modelOption.binding === 'session' ? 'sessionConfig' : 'turnConfig'][modelOption.id] =
               model;
+          }
           // A global effort menu is not the model's resolved menu (notably Codex and ACP).
           const resolved = supported.includes('catalog.resolve')
-            ? await sessions
-                .resolveAgentCatalog(agent.pluginId, agent.id, {
-                  catalogRevision: catalog.catalogRevision,
-                  ...scoped,
-                })
-                .catch(() => null)
+            ? await resolveCatalog({
+                catalogRevision: catalog.catalogRevision,
+                ...scoped,
+              }).catch(() => null)
             : undefined;
-          if (resolved === null) continue;
+          if (resolved === null) return [];
+
           const options = resolved?.configOptions ?? catalog.configOptions;
           const evaluated = {
             ...defaults(options),
@@ -268,7 +433,7 @@ export class PaRouter {
             ...scoped.turnConfig,
           };
           const scopedModel = selectOption(resolved ?? catalog, 'model', evaluated);
-          if (!valuesOf(scopedModel).includes(model)) continue;
+          if (!valuesOf(scopedModel).includes(model)) return [];
           const thinking = selectOption(resolved ?? catalog, 'effort', evaluated);
           const choices = valuesOf(thinking);
           const preferred = choices
@@ -278,6 +443,8 @@ export class PaRouter {
                 effortDistance(a, request, agent.defaults.thinking || evaluated[thinking?.id ?? '']) -
                 effortDistance(b, request, agent.defaults.thinking || evaluated[thinking?.id ?? '']),
             );
+
+          const rows: { candidate: PaRouteCandidate; rank: Rank }[] = [];
           // One row per model, not a duplicate of its whole quota and capabilities
           // for every level. The PA can still lock any of its advertised efforts.
           for (const effort of preferred.slice(0, 1)) {
@@ -296,19 +463,15 @@ export class PaRouter {
             const reasons = [
               `Verified against the ${agent.name} runtime catalog`,
               `Difficulty: ${request.difficulty}; thinking: ${effort ?? 'provider default'}`,
-              quota.state === 'fresh'
-                ? `Tightest reported runtime window: ${Math.round(quota.remainingRatio! * 100)}% remaining` +
-                  (quota.resetAt === null
-                    ? '; reset unknown'
-                    : `; resets ${new Date(quota.resetAt).toISOString()}`)
-                : 'Runtime subscription quota unknown; not evidence of free or unlimited usage',
+              quotaReason(quota),
               `Active sessions: ${load} on this agent, ${accountLoad} across known account aliases`,
             ];
-            if (request.deadlineAt)
+            if (request.deadlineAt) {
               reasons.push(
                 `Deadline: ${request.deadlineAt}; estimated duration: ${request.estimatedMinutes ?? 'unknown'} min`,
               );
-            ranked.push({
+            }
+            rows.push({
               candidate: {
                 agentId: agent.id,
                 agentName: agent.name,
@@ -327,8 +490,8 @@ export class PaRouter {
               rank: [
                 effortDistance(effort, request, agent.defaults.thinking || evaluated[thinking?.id ?? '']),
                 request.deadlineAt ? accountLoad : 0,
-                quota.state === 'fresh' ? 0 : 1,
-                -(quota.remainingRatio ?? 0),
+                quotaTier,
+                -effectiveRemaining,
                 quota.resetAt ?? Number.MAX_SAFE_INTEGER,
                 accountLoad,
                 load,
@@ -336,12 +499,26 @@ export class PaRouter {
               ],
             });
           }
-        }
-      } catch {
-        // One inaccessible or incompatible runtime should not hide other verified candidates.
+          return rows;
+        }),
+      );
+
+      const rows: { candidate: PaRouteCandidate; rank: Rank }[] = [];
+      for (const outcome of resolvedModels) {
+        if (outcome.status === 'fulfilled') rows.push(...outcome.value);
       }
+      return rows;
+    };
+
+    if (typeof sessions.inspectAgentForRouting === 'function') {
+      return sessions.inspectAgentForRouting(agent.pluginId, agent.id, runInspection);
     }
-    return ranked.sort((a, b) => compareRank(a.rank, b.rank)).map((row) => row.candidate);
+    const { catalog, capabilities } = await sessions.agentCapabilities(agent.pluginId, agent.id);
+    return runInspection({
+      catalog,
+      capabilities,
+      resolveCatalog: (params) => sessions.resolveAgentCatalog(agent.pluginId, agent.id, params),
+    });
   }
 
   async select(request: PaRouteRequest): Promise<PaRouteCandidate> {

@@ -1,0 +1,129 @@
+import { fireEvent, screen, waitFor } from '@testing-library/react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { OfficialQuotaSnapshot } from '@gian/shared';
+import { AgentsView } from '../src/views/AgentsView.js';
+import { renderWithOperations } from './operation-test-utils.js';
+import { DEMO_NOW, makeQuotaAccount } from './menubar-fixtures.js';
+
+function json(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { 'content-type': 'application/json' },
+  });
+}
+
+describe('Settings › Agents multi-window quota reuse (0.7.7 layout)', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('renders multi-window quota, resetAt, +N more, separate balance, stale error, and non-flicker refresh', async () => {
+    const initialQuota: OfficialQuotaSnapshot = {
+      asOf: DEMO_NOW,
+      accounts: [
+        makeQuotaAccount({
+          accountKey: 'acct-claude',
+          agentIds: ['agent-claude'],
+          pluginId: 'claude',
+          label: 'Claude',
+          status: 'stale',
+          freshness: 'stale',
+          error: 'timeout',
+          fetchedAt: DEMO_NOW - 10 * 60_000,
+          windows: [
+            { id: '5h', label: '5h', usedRatio: 0.25, resetAt: DEMO_NOW + 90 * 60_000, windowDurationMinutes: 300 },
+            { id: 'w-opus', label: 'Weekly Opus', usedRatio: 0.88, resetAt: DEMO_NOW + 2 * 86_400_000, windowDurationMinutes: 10_080 },
+            { id: 'w-sonnet', label: 'Weekly Sonnet', usedRatio: 0.15, resetAt: DEMO_NOW + 2 * 86_400_000, windowDurationMinutes: 10_080 },
+          ],
+          balances: [{ currency: 'USD', total: '15.00', granted: null, toppedUp: '15.00' }],
+        }),
+      ],
+    };
+
+    let finishRefresh!: (res: Response) => void;
+    let refreshCalls = 0;
+
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.startsWith('/api/agents/agent-claude/official-quota/refresh') && init?.method === 'POST') {
+        refreshCalls += 1;
+        return new Promise<Response>(resolve => { finishRefresh = resolve; });
+      }
+      if (url.startsWith('/api/agents/official-quota')) return json(initialQuota);
+      if (url.startsWith('/api/agents')) {
+        return json({
+          agents: [{
+            id: 'agent-claude',
+            name: 'Claude',
+            pluginId: 'claude',
+            proxy: 'claude',
+            proxyName: 'Claude Code',
+            ready: true,
+            enabled: true,
+            cliPath: null,
+            home: null,
+            defaults: { model: '', thinking: '', mode: '', options: {} },
+            cli: { state: 'ready', path: '/bin/claude', version: '2.0.0', source: 'managed' },
+            plugin: { state: 'ready', version: '0.4.4', path: null, source: 'github-release', defaults: { model: '', thinking: '', mode: '', options: {} } },
+            runtimeProfile: null,
+            officialInstallUrl: '',
+          }],
+        });
+      }
+      if (url.startsWith('/api/proxies')) {
+        return json({ proxies: [], catalog: { source: { id: null, sequence: null, state: 'empty', error: null }, items: [] } });
+      }
+      return json({});
+    }));
+
+    renderWithOperations(<AgentsView layout="settings" />);
+
+    const quotaCard = await screen.findByTestId('agent-quota-agent-claude');
+    expect(quotaCard).toHaveTextContent('Stale · Timed out');
+    expect(quotaCard).toHaveTextContent('5h');
+    expect(quotaCard).toHaveTextContent('75%');
+    expect(quotaCard).toHaveTextContent('1h 30m');
+    expect(quotaCard).toHaveTextContent('Weekly Opus');
+    expect(quotaCard).toHaveTextContent('12%');
+    expect(quotaCard).toHaveTextContent('$15.00');
+    expect(quotaCard).not.toHaveTextContent('Weekly Sonnet');
+
+    // Expand "+1 more"
+    fireEvent.click(screen.getByRole('button', { name: '+1 more' }));
+    expect(quotaCard).toHaveTextContent('Weekly Sonnet');
+
+    // Click refresh: old data remains visible (no skeleton), button spins & disables.
+    const refreshBtn = screen.getByTestId('agent-quota-refresh-agent-claude');
+    fireEvent.click(refreshBtn);
+    await waitFor(() => expect(refreshCalls).toBe(1));
+    expect(refreshBtn).toBeDisabled();
+    expect(refreshBtn.className).toContain('spinning');
+    expect(quotaCard).toHaveTextContent('75%');
+    expect(quotaCard.querySelector('.as-q-skel')).toBeNull();
+
+    // Resolve refresh with fresh snapshot.
+    finishRefresh(json({
+      asOf: DEMO_NOW + 60_000,
+      accounts: [
+        makeQuotaAccount({
+          accountKey: 'acct-claude',
+          agentIds: ['agent-claude'],
+          pluginId: 'claude',
+          label: 'Claude',
+          status: 'ready',
+          freshness: 'fresh',
+          error: null,
+          fetchedAt: DEMO_NOW + 60_000,
+          windows: [
+            { id: '5h', label: '5h', usedRatio: 0.1, resetAt: DEMO_NOW + 90 * 60_000, windowDurationMinutes: 300 },
+          ],
+          balances: [{ currency: 'USD', total: '15.00', granted: null, toppedUp: '15.00' }],
+        }),
+      ],
+    }));
+
+    await waitFor(() => expect(quotaCard).toHaveTextContent('90%'));
+    expect(quotaCard).toHaveTextContent('Just now');
+    expect(refreshBtn).not.toBeDisabled();
+  });
+});

@@ -12,7 +12,7 @@
  * key the same way, and so is a decision answer: one key per answer, reused
  * on its retries.
  */
-import { answerPaDecision, markPaChannelRead, sendPaChannelMessage, setPaFollowedThread } from '../api.js';
+import { answerPaDecision, markPaChannelRead, retryPaChannelMessage, sendPaChannelMessage, setPaFollowedThread } from '../api.js';
 import { define } from './bots.js';
 // The 0.7.7 channel writes register with the conversation writes.
 import './groups.js';
@@ -21,6 +21,13 @@ export const runSendChannelMessage = define(
   'conversation.send',
   (input: { channelId: string; body: { clientKey: string } }) => `conversation-send:${input.channelId}:${input.body.clientKey}`,
   input => sendPaChannelMessage(input.channelId, input.body),
+);
+
+export const runRetryChannelMessage = define(
+  'conversation.retry',
+  (input: { channelId: string; entryId: string; clientKey: string }) =>
+    `conversation-retry:${input.channelId}:${input.entryId}:${input.clientKey}`,
+  input => retryPaChannelMessage(input.channelId, input.entryId, { clientKey: input.clientKey }),
 );
 
 export const runMarkChannelRead = define(

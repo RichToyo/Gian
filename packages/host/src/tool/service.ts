@@ -93,7 +93,7 @@ interface CallContext {
    * catalog. Not part of the wire input, never provided by MCP callers. */
   paRouteValidated?: boolean;
   paAssignment?: { title: string; reason: string; modelId: string | null; effort: string | null; jobId?: string | null;
-    stepIndex?: number | null; initiatingTurnId?: string | null };
+    stepIndex?: number | null; initiatingTurnId?: string | null; rootId?: string | null };
   /** Set by the access controller when a bot answers its own Worker's
    *  request: the answer is recorded in the bot's conversation. */
   paBotResponse?: boolean;
@@ -892,7 +892,7 @@ export class GianToolService {
     const final = said.join('\n').slice(-12000);
     /** The last assistant message of the turn: the Worker's own report. */
     const last = said.filter(text => text.trim()).at(-1)?.slice(-12000) ?? '';
-    return {delivery, turn, final, last, interactions:turn?.status === 'running'
+    return {delivery, turn, final, last, error: delivery.error, interactions:turn?.status === 'running'
       ? this.pendingInteractions(delivery.sessionId).filter(i => i.turn_id === turn.id) : []};
   }
 

@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { botChannelEnabled } from '../pa/channel-config.js';
 import { ChannelMigration } from '../pa/channel-migration.js';
 import { ChannelService } from '../pa/channel-service.js';
@@ -111,6 +112,7 @@ import type { BrowserToolClient } from '../tool/browser-broker.js';
 import { registerMenubarRoutes } from './routes/menubar.js';
 import { hostBadgeReader, UnreadBadge } from './unread-badge.js';
 import { createOfficialQuotaService } from '../agents/official-quota-reader.js';
+import { createSessionQuotaTriggerObserver } from '../agents/official-quota.js';
 
 export interface AppContext {
   botCost?: import('@gian/shared').BotCostDelegates;
@@ -325,6 +327,26 @@ export function createApp(ctx: AppContext): AppHandle {
             if (!status.ready) throw new Error(`agent is not ready: ${status.name}`);
             return status.runtimeProfile;
           },
+          agentCatalogCacheKey: async agentId => {
+            const status = await ctx.agentManager!.agentStatus(agentId, false);
+            if (!status.ready) return null;
+            return createHash('sha256').update(JSON.stringify({
+              agentId: status.id,
+              pluginId: status.pluginId,
+              pluginVersion: status.plugin.version ?? null,
+              pluginPath: status.plugin.path ?? null,
+              runtimeProfileId: status.runtimeProfile?.id ?? null,
+              runtimeProfileFingerprint: status.runtimeProfile?.contentFingerprint ?? null,
+              runtimeProfileVersion: status.runtimeProfile?.version ?? null,
+              runtimeProfilePath: status.runtimeProfile?.path ?? null,
+              configHome: status.runtimeProfile?.configHome ?? status.home?.path ?? null,
+              cliPath: status.cli.path ?? status.cliPath ?? null,
+              cliSource: status.cli.source ?? null,
+              defaults: status.defaults,
+              home: status.home ?? null,
+              runtime: status.runtime ?? null,
+            })).digest('hex');
+          },
         }
       : undefined,
     sessionHostServices,
@@ -477,6 +499,7 @@ export function createApp(ctx: AppContext): AppHandle {
       }
       : undefined,
   );
+  let quotaConfigChanged: ((agentId?: string) => void) | undefined;
   const runtimeDelivery = ctx.agentManager
     && ctx.catalogService
     && ctx.runtimeResolver
@@ -498,7 +521,11 @@ export function createApp(ctx: AppContext): AppHandle {
           // rejects updates before activation; staging and advancing a complete
           // replacement generation remains a separate atomic update flow.
           advanceSessions: async () => undefined,
-          onActivated: pluginId => ctx.agentManager!.managedRuntimeActivated(pluginId),
+          onActivated: pluginId => {
+            sessions.invalidateAgentCatalogCache();
+            ctx.agentManager!.managedRuntimeActivated(pluginId);
+            quotaConfigChanged?.();
+          },
         }),
       })
     : undefined;
@@ -616,7 +643,22 @@ export function createApp(ctx: AppContext): AppHandle {
 
   const officialQuota = createOfficialQuotaService({ manager: proxy, agents: ctx.agentManager ?? null,
     catalog: async () => (await ctx.catalogService?.listLocal())?.items ?? [],
+    db: ctx.db,
   });
+  quotaConfigChanged = (agentId?: string) => {
+    sessions.invalidateAgentCatalogCache(agentId);
+    officialQuota.notifyTrigger(agentId ?? null, 'config_changed');
+  };
+  sessions.onEvent(createSessionQuotaTriggerObserver({
+    notify: (agentId, reason) => officialQuota.notifyTrigger(agentId, reason),
+    resolveSession: sessionId => {
+      try {
+        return sessions.getSession(sessionId);
+      } catch {
+        return null;
+      }
+    },
+  }));
   const assistantsEnabled = () => botsOn(ctx.db);
   const channelEnabled = () => botChannelEnabled() && assistantsEnabled();
   const paStore = new PaStore(ctx.db, Date.now, channelEnabled);
@@ -863,6 +905,7 @@ export function createApp(ctx: AppContext): AppHandle {
       capabilities: async (executor, agentId) => agentId
         ? (await sessions.agentCapabilities(executor, agentId)).catalog
         : sessions.warmCapabilities(executor),
+      onAgentConfigChanged: agentId => quotaConfigChanged?.(agentId),
     });
     registerCustomizationRoutes(
       app,

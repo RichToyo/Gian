@@ -2386,6 +2386,11 @@ export function sendPaChannelMessage(channelId: string, body: unknown): Promise<
   return paWrite(`${paChannelPath(channelId)}/messages`, 'POST', body);
 }
 
+/** `POST /api/pa/channels/:channelId/messages/:entryId/retry` — retry a failed DM owner message. */
+export function retryPaChannelMessage(channelId: string, entryId: string, body: { clientKey: string }): Promise<unknown> {
+  return paWrite(`${paChannelPath(channelId)}/messages/${encodeURIComponent(entryId)}/retry`, 'POST', body);
+}
+
 /** `PUT /api/pa/channels/:channelId/reads` — acknowledge a visible read. */
 export function markPaChannelRead(channelId: string, body: unknown): Promise<unknown> {
   return paWrite(`${paChannelPath(channelId)}/reads`, 'PUT', body);

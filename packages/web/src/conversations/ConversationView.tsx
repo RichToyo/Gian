@@ -16,7 +16,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, use
 import { Hash, PanelRight, X } from 'lucide-react';
 import { useT } from '../i18n/index.js';
 import { ReactionsContext, useReactionsState } from './reactions.js';
-import { DecideContext, DecidedContext, DeliveryRetryContext, TimelineRows, type BotLook, type DecisionCardState, type DecisionHandlers } from './ConversationMessages.js';
+import { DecideContext, DecidedContext, DeliveryRetryContext, LiveDeliveryIndicator, TimelineRows, type BotLook, type DecisionCardState, type DecisionHandlers } from './ConversationMessages.js';
 import type { DecisionTarget } from './decision-answers.js';
 import { ConversationThreadPane, type FollowControl, type ThreadSend } from './ConversationThreadPane.js';
 import { TasksSection, type TaskActions } from './TasksSection.js';
@@ -24,6 +24,7 @@ import { Slot, useGroupSlots } from './group-slots.js';
 import { ownerPost, ownerReply, timelineItems, visibleReadAck } from './thread-model.js';
 import { nextClientKey, readScroll, scopeKey, sentMentions, useScopeComposer, writeScroll } from './scope-memory.js';
 import { runResolveGroupTask, runRetryGroupDispatch } from '../operations/groups.js';
+import { runRetryChannelMessage } from '../operations/conversations.js';
 import { useChannelUploader } from '../im-composer/uploaders.js';
 import { ImComposer, type ImUploader } from '../im-composer/ImComposer.js';
 import { buildPayload, ownerSendFields } from '../im-composer/model.js';
@@ -194,9 +195,15 @@ export function ConversationView({ store, channelId, bots: botLooks, pane, onPan
   const epoch = history?.epoch ?? null;
   const retryDelivery = useCallback(async (dispatchId: string) => {
     if (!epoch) return;
-    await runRetryGroupDispatch({ channelId, epoch, dispatchId, clientKey: nextClientKey() });
-    await store.loadHistory(channelId).catch(() => undefined);
-  }, [store, channelId, epoch]);
+    if (kind === 'group') {
+      await runRetryGroupDispatch({ channelId, epoch, dispatchId, clientKey: nextClientKey() });
+    } else {
+      await runRetryChannelMessage({ channelId, entryId: dispatchId, clientKey: nextClientKey() });
+    }
+    const reloads: Array<Promise<unknown>> = [store.loadHistory(channelId), store.loadDirectory()];
+    if (threadRoot) reloads.push(store.loadThread(channelId, threadRoot));
+    await Promise.all(reloads).catch(() => undefined);
+  }, [store, channelId, epoch, kind, threadRoot]);
   // A channel's bot members by name, for the @ picks a send carries.
   const memberName = useCallback((botId: string) => entry?.members.find(member => member.kind === 'bot' && member.id === botId)?.name ?? null, [entry]);
   // A channel (no bot session) stores clipboard images in its own Host store.
@@ -208,6 +215,7 @@ export function ConversationView({ store, channelId, bots: botLooks, pane, onPan
       mentionedBotIds: sentMentions(input.text, input.mentionedBotIds, memberName), ...ownerSendFields(buildPayload(input.text, input.parts)) }));
     rememberSent(receipt.entryId, input.parts);
     await store.loadHistory(channelId).catch(() => undefined);
+    if (scrollRef.current) scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
   }, [store, channelId, epoch, memberName]));
 
   const reply = async (input: ThreadSend) => {
@@ -313,7 +321,7 @@ export function ConversationView({ store, channelId, bots: botLooks, pane, onPan
 
   return (
     <ReactionsContext.Provider value={reactions}>
-    <DeliveryRetryContext.Provider value={kind === 'group' ? retryDelivery : null}>
+    <DeliveryRetryContext.Provider value={retryDelivery}>
     <DecideContext.Provider value={onDecide ?? null}>
     <DecidedContext.Provider value={decided}>
       <div className="cv-view" ref={viewRef} data-kind={kind} data-pane={statusOpen || threadRef ? mode : undefined} data-testid={`conversation-${channelId}`}
@@ -348,6 +356,7 @@ export function ConversationView({ store, channelId, bots: botLooks, pane, onPan
             {history?.historyTruncated && <p className="cv-truncated" role="note" data-testid="history-truncated">{t('groups.history.truncated')}</p>}
             {history && <TimelineRows items={items} roots={roots} bots={bots} channelId={channelId}
                                       activeRootId={threadRoot} onOpenThread={openThread} />}
+            {history && <LiveDeliveryIndicator messages={history.items} bots={bots} testId="timeline-live-status" />}
           </div>
           <ImComposer composer={composer} upload={composerUpload} placeholder={placeholder} testId="main-composer" retryTestId="main-retry"
                       className="cv-main-composer" disabled={!history}

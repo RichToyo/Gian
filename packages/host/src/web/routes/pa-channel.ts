@@ -1,6 +1,6 @@
 import type { Context, Hono } from 'hono';
 import { conversationLocalMethods, groupRoutes, groupOperationSchemas, groupOperationResults } from '@gian/shared';
-import { ZodError } from 'zod';
+import { z, ZodError } from 'zod';
 import {
   entriesQuerySchema,
   locateQuerySchema,
@@ -95,6 +95,11 @@ export function registerChannelRoutes(app: Hono, service: ChannelService, ownerG
   app.post(channels + '/:channelId/messages', local(async c => {
     const p = conversationLocalMethods.send.params.parse({ ...await c.req.json(), channelId: c.req.param('channelId') });
     return service.sendConversation(p);
+  }));
+  const channelRetrySchema = z.object({ clientKey: z.string().trim().min(1).max(128) });
+  app.post(channels + '/:channelId/messages/:entryId/retry', local(async c => {
+    const body = channelRetrySchema.parse(await c.req.json());
+    return service.retryConversationEntry(c.req.param('channelId')!, c.req.param('entryId')!, body.clientKey);
   }));
   app.post(channels + '/:channelId/attachments', async c => {
     try {

@@ -8,12 +8,19 @@ function makeQuota(overrides: Partial<OfficialQuotaSnapshot> = {}): OfficialQuot
   return {
     asOf: DEMO_NOW,
     accounts: [
-      makeQuotaAccount(),
+      makeQuotaAccount({
+        fetchedAt: DEMO_NOW - 5 * 60_000,
+        windows: [
+          { id: '5h', label: '5h', usedRatio: 0.22, resetAt: DEMO_NOW + (2 * 60 + 15) * 60_000, windowDurationMinutes: 300 },
+          { id: 'weekly', label: 'Weekly', usedRatio: 0.59, resetAt: new Date(2026, 9, 25, 8, 0, 0).getTime(), windowDurationMinutes: 10_080 },
+        ],
+      }),
       makeQuotaAccount({
         accountKey: 'acct-dsh',
         agentIds: ['dsh'],
         pluginId: 'dsh',
         label: 'DeepSeek',
+        fetchedAt: DEMO_NOW - 10_000,
         windows: [],
         balances: [{ currency: 'CNY', total: '126.40', granted: null, toppedUp: null }],
       }),
@@ -39,6 +46,7 @@ function renderSection(overrides: Partial<Parameters<typeof QuotaSection>[0]> = 
     refreshing: new Set<string>(),
     loadState: 'ready' as const,
     refreshFailed: false,
+    now: DEMO_NOW,
     onExpandedChange: vi.fn(),
     onRefresh: vi.fn(),
     onRetry: vi.fn(),
@@ -66,6 +74,7 @@ describe('QuotaSection', () => {
     rerender(<QuotaSection {...props} quota={{ asOf: DEMO_NOW, accounts: [] }} />);
     expect(screen.queryByText('No official accounts on installed agents')).toBeNull();
   });
+
   it('can be collapsed and reports expansion instead of querying', () => {
     const { props } = renderSection({ expanded: false });
     expect(screen.queryByText('ChatGPT')).toBeNull();
@@ -75,15 +84,50 @@ describe('QuotaSection', () => {
     expect(props.onExpandedChange).toHaveBeenCalledWith(true);
   });
 
-  it('renders window and balance rows with real icons and no colored dots', () => {
+  it('renders multi-window bars, percentages, resetAt countdowns, per-row freshness, and independent balances', () => {
     const { container } = renderSection();
     expect(screen.getByText('ChatGPT')).toBeInTheDocument();
+    expect(screen.getByText('5h')).toBeInTheDocument();
     expect(screen.getByText('78%')).toBeInTheDocument();
-    expect(screen.getByText('5h remaining')).toBeInTheDocument();
-    expect(screen.getByText('Weekly remaining 41%')).toBeInTheDocument();
+    expect(screen.getByText('2h 15m')).toBeInTheDocument();
+    expect(screen.getByText('2h 15m')).toHaveAttribute('title', expect.stringMatching(/^Resets /));
+    expect(screen.getByText('Weekly')).toBeInTheDocument();
+    expect(screen.getByText('41%')).toBeInTheDocument();
+    expect(screen.getByText('Sun 08:00')).toBeInTheDocument();
+    expect(screen.getByText('5m ago')).toBeInTheDocument();
+    expect(screen.getByText('Just now')).toBeInTheDocument();
     expect(screen.getByText('¥126.40')).toBeInTheDocument();
     expect(screen.getByText('Balance')).toBeInTheDocument();
+    expect(container.querySelectorAll('.mb-q-win-bar i').length).toBe(2);
     expect(container.querySelectorAll('.mb-q-ico img').length).toBeGreaterThan(0);
+  });
+
+  it('shows the top 2 tightest/primary windows with "+N more" expansion and keeps balances separate', () => {
+    renderSection({
+      quota: makeQuota({
+        accounts: [makeQuotaAccount({
+          label: 'Claude',
+          pluginId: 'claude',
+          windows: [
+            { id: '5h', label: '5h', usedRatio: 0.2, resetAt: DEMO_NOW + 60 * 60_000, windowDurationMinutes: 300 },
+            { id: 'w-opus', label: 'Weekly Opus', usedRatio: 0.9, resetAt: DEMO_NOW + 3 * 86_400_000, windowDurationMinutes: 10_080 },
+            { id: 'w-sonnet', label: 'Weekly Sonnet', usedRatio: 0.3, resetAt: DEMO_NOW + 3 * 86_400_000, windowDurationMinutes: 10_080 },
+            { id: 'w-all', label: 'Weekly', usedRatio: 0.5, resetAt: DEMO_NOW + 3 * 86_400_000, windowDurationMinutes: 10_080 },
+          ],
+          balances: [{ currency: 'USD', total: '20.00', granted: null, toppedUp: '20.00' }],
+        })],
+      }),
+    });
+    expect(screen.getByText('5h')).toBeInTheDocument();
+    expect(screen.getByText('Weekly Opus')).toBeInTheDocument();
+    expect(screen.queryByText('Weekly Sonnet')).toBeNull();
+    expect(screen.getByText('$20.00')).toBeInTheDocument();
+
+    const more = screen.getByRole('button', { name: '+2 more' });
+    fireEvent.click(more);
+    expect(screen.getByText('Weekly Sonnet')).toBeInTheDocument();
+    expect(screen.getByText('Weekly')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Show less' })).toBeInTheDocument();
   });
 
   it('keeps manual refresh available after native sign-in', () => {
@@ -106,23 +150,33 @@ describe('QuotaSection', () => {
     expect(screen.queryByRole('button', { name: /refresh grok/i })).toBeNull();
   });
 
-  it('keeps the last value and marks Stale after a failed refresh', () => {
-    renderSection({
-      quota: makeQuota({ accounts: [makeQuotaAccount({ status: 'stale', freshness: 'stale' })] }),
+  it('shows per-row Stale · Timed out with preserved data and a retry button', () => {
+    const { props } = renderSection({
+      quota: makeQuota({
+        accounts: [makeQuotaAccount({ status: 'stale', freshness: 'stale', error: 'timeout' })],
+      }),
     });
-    expect(screen.getByText('Stale')).toBeInTheDocument();
+    expect(screen.getByText('Stale · Timed out')).toBeInTheDocument();
     expect(screen.getByText('78%')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /retry refresh chatgpt/i }));
+    expect(props.onRefresh).toHaveBeenCalledTimes(1);
   });
 
-  it('shows a skeleton for loading rows and a spinner while refreshing', () => {
+  it('preserves old numbers and progress bars without a skeleton while refreshing existing data', () => {
     const { container, rerender, props } = renderSection({
-      quota: makeQuota({ accounts: [makeQuotaAccount({ status: 'loading', windows: [] })] }),
+      quota: makeQuota({ accounts: [makeQuotaAccount({ status: 'loading', windows: [], balances: [] })] }),
     });
+    // Initial load with zero retained data shows skeleton.
     expect(container.querySelector('.mb-q-skel')).not.toBeNull();
-    rerender(<QuotaSection {...props}
-      quota={makeQuota()} refreshing={new Set(['codex'])} />);
-    expect(container.querySelector('.mb-spinner')).not.toBeNull();
-    expect(screen.queryByRole('button', { name: /refresh chatgpt/i })).toBeNull();
+
+    // Refreshing an account with retained data keeps old values and bars visible, spinning only the refresh icon.
+    rerender(<QuotaSection {...props} quota={makeQuota()} refreshing={new Set(['codex'])} />);
+    expect(container.querySelector('.mb-q-skel')).toBeNull();
+    expect(screen.getByText('78%')).toBeInTheDocument();
+    expect(container.querySelectorAll('.mb-q-win-bar i').length).toBe(2);
+    const refreshBtn = screen.getByRole('button', { name: /refresh chatgpt/i });
+    expect(refreshBtn).toBeDisabled();
+    expect(refreshBtn.className).toContain('spinning');
   });
 
   it('fires refresh only from the row button', () => {

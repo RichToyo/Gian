@@ -23,6 +23,15 @@ import {
 } from './process-shutdown.js';
 import { capabilityReasonFromRpcData, redactSensitiveText } from '../logging/redact.js';
 
+/** Short bound for best-effort orphan session probe/close RPCs. */
+export const PROXY_ORPHAN_CLEANUP_TIMEOUT_MS = 5_000;
+
+export interface LateSessionCreateInfo {
+  requestId: string;
+  sessionId: string;
+  streamId: string;
+}
+
 interface PendingRequest {
   resolve: (value: unknown) => void;
   reject: (reason: unknown) => void;
@@ -114,11 +123,14 @@ function offeredProtocolVersions(options: ProtocolV2ClientOptions): string[] {
 
 /** Generic, vendor-neutral client for the gian.proxy/2.x JSON-RPC stdio contract. */
 export class ProtocolV2Client {
+  private static readonly MAX_TIMED_OUT_SESSION_CREATES = 512;
   private readonly child: ChildProcessWithoutNullStreams;
   private readonly validator: HostProtocolValidator;
   private readonly pending = new Map<string, PendingRequest>();
+  private readonly timedOutSessionCreates = new Map<string, string>();
   private readonly notificationHandlers = new Set<(value: ProxyNotification) => void>();
   private readonly sessionFaultHandlers = new Set<(error: ProxyProtocolError) => void>();
+  private readonly lateSessionCreateHandlers = new Set<(info: LateSessionCreateInfo) => void>();
   private readonly exitHandlers = new Set<(code: number | null) => void>();
   private readonly log: (message: string) => void;
   private readonly shutdownProcess: typeof shutdownProxyProcess;
@@ -228,7 +240,11 @@ export class ProtocolV2Client {
    * the whole Host (a late response must never kill a shared Proxy that is
    * serving live sessions), while a genuinely unknown id remains fatal.
    */
-  request<T>(method: ProxyMethod, params: unknown, options?: { timeoutMs?: number }): Promise<T> {
+  request<T>(
+    method: ProxyMethod,
+    params: unknown,
+    options?: { timeoutMs?: number; allowUnattachedSessionGet?: boolean },
+  ): Promise<T> {
     if (this.connectionError) return Promise.reject(this.connectionError);
     if (this.exited) return Promise.reject(new Error(`${this.options.pluginId} Proxy already exited.`));
     if (options?.timeoutMs !== undefined) {
@@ -242,7 +258,10 @@ export class ProtocolV2Client {
     const id = `req-${this.nextId++}`;
     const payload = { jsonrpc: '2.0' as const, id, method, params };
     try {
-      this.validator.registerRequest(payload);
+      this.validator.registerRequest(
+        payload,
+        options?.allowUnattachedSessionGet ? { allowUnattachedSessionGet: true } : undefined,
+      );
     } catch (error) {
       return Promise.reject(error);
     }
@@ -262,6 +281,12 @@ export class ProtocolV2Client {
       const pending = this.pending.get(id);
       if (!pending) return;
       this.pending.delete(id);
+      if (method === 'session.create' && params && typeof params === 'object' && !Array.isArray(params)) {
+        const sessionId = (params as { sessionId?: unknown }).sessionId;
+        if (typeof sessionId === 'string' && sessionId.length > 0) {
+          this.rememberTimedOutSessionCreate(id, sessionId);
+        }
+      }
       // No pending entry may survive the timeout, client or validator side.
       // A late Response is expected latency forever after: the issued-id
       // watermark below stays able to recognize it without any tombstone
@@ -271,6 +296,58 @@ export class ProtocolV2Client {
     }, timeoutMs);
     timer.unref?.();
     return promise.finally(() => clearTimeout(timer));
+  }
+
+  /** Probe a session on the Proxy via core `session.get` without requiring a
+   *  prior Host attachment, used solely for bounded orphan recovery after
+   *  `session.create` returns CONFLICT on an unattached session. */
+  probeUnattachedSession(
+    sessionId: string,
+    options?: { timeoutMs?: number },
+  ): Promise<{ session: { id: string; streamId: string } }> {
+    return this.request('session.get', { sessionId }, {
+      timeoutMs: options?.timeoutMs ?? PROXY_ORPHAN_CLEANUP_TIMEOUT_MS,
+      allowUnattachedSessionGet: true,
+    });
+  }
+
+  onLateSessionCreate(handler: (info: LateSessionCreateInfo) => void): () => void {
+    this.lateSessionCreateHandlers.add(handler);
+    return () => this.lateSessionCreateHandlers.delete(handler);
+  }
+
+  private rememberTimedOutSessionCreate(requestId: string, sessionId: string): void {
+    this.timedOutSessionCreates.set(requestId, sessionId);
+    while (this.timedOutSessionCreates.size > ProtocolV2Client.MAX_TIMED_OUT_SESSION_CREATES) {
+      const oldest = this.timedOutSessionCreates.keys().next().value;
+      if (oldest === undefined) break;
+      this.timedOutSessionCreates.delete(oldest);
+    }
+  }
+
+  private handleLateResponse(id: string, parsed: { result?: unknown; error?: unknown }): void {
+    this.log(
+      `[${this.options.pluginId}-proxy] ignored late response ${id} after request timeout`,
+    );
+    const expectedSessionId = this.timedOutSessionCreates.get(id);
+    if (!expectedSessionId) return;
+    this.timedOutSessionCreates.delete(id);
+    if (parsed.error !== undefined || !parsed.result || typeof parsed.result !== 'object' || Array.isArray(parsed.result)) {
+      return;
+    }
+    const session = (parsed.result as { session?: unknown }).session;
+    if (!session || typeof session !== 'object' || Array.isArray(session)) return;
+    const sessionId = (session as { id?: unknown }).id;
+    const streamId = (session as { streamId?: unknown }).streamId;
+    if (sessionId !== expectedSessionId || typeof streamId !== 'string' || !streamId) return;
+    const info: LateSessionCreateInfo = { requestId: id, sessionId, streamId };
+    for (const handler of this.lateSessionCreateHandlers) {
+      try {
+        handler(info);
+      } catch (error) {
+        this.log(`[${this.options.pluginId}-proxy] late session.create handler threw: ${String(error)}`);
+      }
+    }
   }
 
   /** Parse a client-issued request id. Ids are `req-<n>` with n strictly
@@ -426,9 +503,7 @@ export class ProtocolV2Client {
           // Response arrived late; it is expected latency and must not kill
           // the (possibly shared) Proxy. The issued-id watermark keeps this
           // true no matter how late or how many other requests followed.
-          this.log(
-            `[${this.options.pluginId}-proxy] ignored late response ${accepted.id} after request timeout`,
-          );
+          this.handleLateResponse(accepted.id, accepted);
           return;
         }
         throw new ProxyProtocolError(
@@ -501,9 +576,9 @@ export class ProtocolV2Client {
     // eviction), while a genuinely unknown id remains fatal.
     if (line && protocolError.message.includes('has no pending request')) {
       try {
-        const id = (JSON.parse(line) as { id?: unknown }).id;
-        if (typeof id === 'string' && this.isKnownIssuedId(id)) {
-          this.log(`[${this.options.pluginId}-proxy] ignored late response ${id} after request timeout`);
+        const parsed = JSON.parse(line) as { id?: unknown; result?: unknown; error?: unknown };
+        if (typeof parsed.id === 'string' && this.isKnownIssuedId(parsed.id)) {
+          this.handleLateResponse(parsed.id, parsed);
           return;
         }
       } catch {

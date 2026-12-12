@@ -126,6 +126,98 @@ export interface SessionAgentResolver {
    *  unknown (deleted Agents cannot start new sessions). */
   agentRuntime(agentId: string): { agent: UserAgent; cliPath: string | null };
   agentRuntimeProfile(agentId: string): Promise<SessionRuntimeProfile | null>;
+  /** Exact cache fingerprint over (agentId, pluginVersion, runtimeProfileFingerprint,
+   *  config/defaults). When absent, catalog inspection is never cached. */
+  agentCatalogCacheKey?(agentId: string): Promise<string | null>;
+}
+
+export const AGENT_CATALOG_CACHE_TTL_MS = 3 * 60_000;
+const AGENT_CATALOG_CACHE_MAX_ENTRIES = 64;
+
+interface AgentCatalogCacheEntry {
+  agentId: string;
+  expiresAt: number;
+  catalog: import('@gian/shared').ProxyCatalog;
+  capabilities: Record<string, unknown>;
+  resolved: Map<string, { expiresAt: number; value: ResolvedProxyCatalog }>;
+}
+
+function stableConfigKey(values: Record<string, ConfigValue>): string {
+  return JSON.stringify(
+    Object.keys(values).sort().map(key => [key, values[key]]),
+  );
+}
+
+function resolveParamsCacheKey(params: {
+  catalogRevision: string;
+  sessionConfig: Record<string, ConfigValue>;
+  turnConfig: Record<string, ConfigValue>;
+}): string {
+  return `${params.catalogRevision}|${stableConfigKey(params.sessionConfig)}|${stableConfigKey(params.turnConfig)}`;
+}
+
+async function exactCatalogCacheKey(
+  cache: Map<string, AgentCatalogCacheEntry> | undefined,
+  resolver: SessionAgentResolver | undefined,
+  normalizedPluginId: string,
+  agentId: string,
+): Promise<string | null> {
+  if (!cache || !resolver?.agentCatalogCacheKey) return null;
+  try {
+    const fingerprint = await resolver.agentCatalogCacheKey(agentId);
+    if (!fingerprint) return null;
+    return `${normalizedPluginId}:${fingerprint}`;
+  } catch {
+    return null;
+  }
+}
+
+function getValidCatalogCacheEntry(
+  cache: Map<string, AgentCatalogCacheEntry> | undefined,
+  cacheKey: string,
+  now: number,
+): AgentCatalogCacheEntry | undefined {
+  if (!cache) return undefined;
+  const entry = cache.get(cacheKey);
+  if (!entry) return undefined;
+  if (entry.expiresAt <= now) {
+    cache.delete(cacheKey);
+    return undefined;
+  }
+  return entry;
+}
+
+function storeCatalogCacheEntry(
+  cache: Map<string, AgentCatalogCacheEntry>,
+  cacheKey: string,
+  agentId: string,
+  value: { catalog: import('@gian/shared').ProxyCatalog; capabilities: Record<string, unknown> },
+  now: number,
+  ttlMs: number,
+): AgentCatalogCacheEntry {
+  // Drop older entries for the same agentId when its fingerprint changes.
+  for (const [existingKey, existing] of cache.entries()) {
+    if (existing.agentId === agentId && existingKey !== cacheKey) {
+      cache.delete(existingKey);
+    } else if (existing.expiresAt <= now) {
+      cache.delete(existingKey);
+    }
+  }
+  if (cache.size >= AGENT_CATALOG_CACHE_MAX_ENTRIES) {
+    const oldest = cache.keys().next().value;
+    if (oldest !== undefined) cache.delete(oldest);
+  }
+  const existing = cache.get(cacheKey);
+  const sameRevision = existing && existing.catalog.catalogRevision === value.catalog.catalogRevision;
+  const entry: AgentCatalogCacheEntry = {
+    agentId,
+    expiresAt: now + ttlMs,
+    catalog: structuredClone(value.catalog),
+    capabilities: structuredClone(value.capabilities),
+    resolved: sameRevision ? existing.resolved : new Map(),
+  };
+  cache.set(cacheKey, entry);
+  return entry;
 }
 
 function assertSessionAcceptsInput(session: Session): void {
@@ -212,6 +304,13 @@ export class SessionManager {
   private readonly interactionResponseIds = new Map<string, string>();
   private readonly sidechats: SidechatCoordinator;
   private deliveryLifecycle: DeliveryLifecycleSink | null = null;
+  private readonly agentCatalogCache = new Map<string, AgentCatalogCacheEntry>();
+  private readonly agentCatalogFlights = new Map<string, Promise<{
+    catalog: import('@gian/shared').ProxyCatalog;
+    capabilities: Record<string, unknown>;
+  }>>();
+  private catalogCacheNow: () => number = Date.now;
+  private catalogCacheTtlMs: number = AGENT_CATALOG_CACHE_TTL_MS;
 
   constructor(
     private db: Db,
@@ -2085,25 +2184,88 @@ export class SessionManager {
     return this.proxySessions.warmCapabilities(executor, path, configHome);
   }
 
+  invalidateAgentCatalogCache(agentId?: string): void {
+    if (!this.agentCatalogCache) return;
+    if (!agentId) {
+      this.agentCatalogCache.clear();
+      return;
+    }
+    for (const [key, entry] of this.agentCatalogCache.entries()) {
+      if (entry.agentId === agentId) this.agentCatalogCache.delete(key);
+    }
+  }
+
   /** Agent inspection uses the same exact generation and HOME as its next
    * Session, never the kind/CLI-only legacy capability cache. */
   async agentCapabilities(pluginId: string, agentId: string): Promise<{
     catalog: import('@gian/shared').ProxyCatalog;
     capabilities: Record<string, unknown>;
   }> {
-    const borrowed = await this.proxy.acquireInspectionHost(resolvePluginIdInput(pluginId) ?? pluginId, { agentId });
-    try {
-      const initialized = await borrowed.host.initialize();
-      return { catalog: await borrowed.host.catalog(), capabilities: initialized.capabilities };
-    } finally {
-      await borrowed.release();
+    const normalized = resolvePluginIdInput(pluginId) ?? pluginId;
+    const nowFn = typeof this.catalogCacheNow === 'function' ? this.catalogCacheNow : Date.now;
+    const ttlMs = typeof this.catalogCacheTtlMs === 'number' ? this.catalogCacheTtlMs : AGENT_CATALOG_CACHE_TTL_MS;
+    const cacheKey = await exactCatalogCacheKey(this.agentCatalogCache, this.agentResolver, normalized, agentId);
+    const now = nowFn();
+    if (cacheKey) {
+      const cached = getValidCatalogCacheEntry(this.agentCatalogCache, cacheKey, now);
+      if (cached) {
+        return {
+          catalog: structuredClone(cached.catalog),
+          capabilities: structuredClone(cached.capabilities),
+        };
+      }
+      const inFlight = this.agentCatalogFlights?.get(cacheKey);
+      if (inFlight) {
+        const value = await inFlight;
+        return {
+          catalog: structuredClone(value.catalog),
+          capabilities: structuredClone(value.capabilities),
+        };
+      }
     }
+    const load = async () => {
+      const borrowed = await this.proxy.acquireInspectionHost(normalized, { agentId });
+      try {
+        const initialized = await borrowed.host.initialize();
+        const result = { catalog: await borrowed.host.catalog(), capabilities: initialized.capabilities };
+        if (cacheKey && this.agentCatalogCache) {
+          storeCatalogCacheEntry(
+            this.agentCatalogCache,
+            cacheKey,
+            agentId,
+            result,
+            nowFn(),
+            ttlMs,
+          );
+        }
+        return result;
+      } finally {
+        await borrowed.release();
+      }
+    };
+    if (!cacheKey || !this.agentCatalogFlights) return load();
+    const flight = load().finally(() => {
+      if (this.agentCatalogFlights.get(cacheKey) === flight) this.agentCatalogFlights.delete(cacheKey);
+    });
+    this.agentCatalogFlights.set(cacheKey, flight);
+    const value = await flight;
+    return {
+      catalog: structuredClone(value.catalog),
+      capabilities: structuredClone(value.capabilities),
+    };
   }
 
   /** The Agent's Proxy capabilities from its initialize answer alone, read
    * the same way as agentCapabilities but without its catalog. */
   async agentProtocolCapabilities(pluginId: string, agentId: string): Promise<Record<string, unknown>> {
-    const borrowed = await this.proxy.acquireInspectionHost(resolvePluginIdInput(pluginId) ?? pluginId, { agentId });
+    const normalized = resolvePluginIdInput(pluginId) ?? pluginId;
+    const nowFn = typeof this.catalogCacheNow === 'function' ? this.catalogCacheNow : Date.now;
+    const cacheKey = await exactCatalogCacheKey(this.agentCatalogCache, this.agentResolver, normalized, agentId);
+    if (cacheKey) {
+      const cached = getValidCatalogCacheEntry(this.agentCatalogCache, cacheKey, nowFn());
+      if (cached) return structuredClone(cached.capabilities);
+    }
+    const borrowed = await this.proxy.acquireInspectionHost(normalized, { agentId });
     try {
       return (await borrowed.host.initialize()).capabilities;
     } finally {
@@ -2116,11 +2278,132 @@ export class SessionManager {
     agentId: string,
     params: { catalogRevision: string; sessionConfig: Record<string, ConfigValue>; turnConfig: Record<string, ConfigValue> },
   ): Promise<ResolvedProxyCatalog> {
-    const borrowed = await this.proxy.acquireInspectionHost(resolvePluginIdInput(pluginId) ?? pluginId, { agentId });
+    const normalized = resolvePluginIdInput(pluginId) ?? pluginId;
+    const nowFn = typeof this.catalogCacheNow === 'function' ? this.catalogCacheNow : Date.now;
+    const ttlMs = typeof this.catalogCacheTtlMs === 'number' ? this.catalogCacheTtlMs : AGENT_CATALOG_CACHE_TTL_MS;
+    const cacheKey = await exactCatalogCacheKey(this.agentCatalogCache, this.agentResolver, normalized, agentId);
+    const paramKey = resolveParamsCacheKey(params);
+    if (cacheKey) {
+      const now = nowFn();
+      const entry = getValidCatalogCacheEntry(this.agentCatalogCache, cacheKey, now);
+      const cachedResolved = entry?.resolved.get(paramKey);
+      if (cachedResolved && cachedResolved.expiresAt > now) {
+        return structuredClone(cachedResolved.value);
+      }
+    }
+    const borrowed = await this.proxy.acquireInspectionHost(normalized, { agentId });
     try {
-      return normalizeProtocolCatalog(await borrowed.host.request<ResolvedProxyCatalog>('catalog.resolve', params));
+      const resolved = normalizeProtocolCatalog(await borrowed.host.request<ResolvedProxyCatalog>('catalog.resolve', params));
+      if (cacheKey) {
+        const now = nowFn();
+        const entry = getValidCatalogCacheEntry(this.agentCatalogCache, cacheKey, now);
+        if (entry) {
+          entry.resolved.set(paramKey, {
+            expiresAt: Math.min(entry.expiresAt, now + ttlMs),
+            value: structuredClone(resolved),
+          });
+        }
+      }
+      return resolved;
     } finally {
       await borrowed.release();
+    }
+  }
+
+  /** Reuses a single inspection host handle across initialize + catalog +
+   *  all catalog.resolve calls for one Agent, and serves short-lived exact-key
+   *  cache hits without spawning a Proxy. */
+  async inspectAgentForRouting<T>(
+    pluginId: string,
+    agentId: string,
+    fn: (inspection: {
+      catalog: import('@gian/shared').ProxyCatalog;
+      capabilities: Record<string, unknown>;
+      resolveCatalog: (params: {
+        catalogRevision: string;
+        sessionConfig: Record<string, ConfigValue>;
+        turnConfig: Record<string, ConfigValue>;
+      }) => Promise<ResolvedProxyCatalog>;
+    }) => Promise<T>,
+  ): Promise<T> {
+    const normalized = resolvePluginIdInput(pluginId) ?? pluginId;
+    const nowFn = typeof this.catalogCacheNow === 'function' ? this.catalogCacheNow : Date.now;
+    const ttlMs = typeof this.catalogCacheTtlMs === 'number' ? this.catalogCacheTtlMs : AGENT_CATALOG_CACHE_TTL_MS;
+    const cacheKey = await exactCatalogCacheKey(this.agentCatalogCache, this.agentResolver, normalized, agentId);
+    const state: {
+      borrowed: Promise<Awaited<ReturnType<ProxyManager['acquireInspectionHost']>>> | null;
+      initialized: Promise<{ capabilities: Record<string, unknown> }> | null;
+    } = { borrowed: null, initialized: null };
+
+    const ensureHost = async () => {
+      if (!state.borrowed) {
+        state.borrowed = this.proxy.acquireInspectionHost(normalized, { agentId });
+      }
+      const borrowed = await state.borrowed;
+      if (!state.initialized) {
+        state.initialized = borrowed.host.initialize();
+      }
+      const initialized = await state.initialized;
+      return { borrowed, initialized };
+    };
+
+    try {
+      const now = nowFn();
+      let entry = cacheKey ? getValidCatalogCacheEntry(this.agentCatalogCache, cacheKey, now) : undefined;
+      let catalog: import('@gian/shared').ProxyCatalog;
+      let capabilities: Record<string, unknown>;
+      if (entry) {
+        catalog = structuredClone(entry.catalog);
+        capabilities = structuredClone(entry.capabilities);
+      } else {
+        const { borrowed, initialized } = await ensureHost();
+        catalog = await borrowed.host.catalog();
+        capabilities = initialized.capabilities;
+        if (cacheKey && this.agentCatalogCache) {
+          entry = storeCatalogCacheEntry(
+            this.agentCatalogCache,
+            cacheKey,
+            agentId,
+            { catalog, capabilities },
+            nowFn(),
+            ttlMs,
+          );
+        }
+      }
+
+      const resolveCatalog = async (params: {
+        catalogRevision: string;
+        sessionConfig: Record<string, ConfigValue>;
+        turnConfig: Record<string, ConfigValue>;
+      }): Promise<ResolvedProxyCatalog> => {
+        const paramKey = resolveParamsCacheKey(params);
+        if (entry) {
+          const checkNow = nowFn();
+          const cached = entry.resolved.get(paramKey);
+          if (cached && cached.expiresAt > checkNow) {
+            return structuredClone(cached.value);
+          }
+        }
+        const { borrowed } = await ensureHost();
+        const resolved = normalizeProtocolCatalog(
+          await borrowed.host.request<ResolvedProxyCatalog>('catalog.resolve', params),
+        );
+        if (entry) {
+          const storeNow = nowFn();
+          entry.resolved.set(paramKey, {
+            expiresAt: Math.min(entry.expiresAt, storeNow + ttlMs),
+            value: structuredClone(resolved),
+          });
+        }
+        return resolved;
+      };
+
+      return await fn({ catalog, capabilities, resolveCatalog });
+    } finally {
+      if (state.borrowed) {
+        const borrowed = await state.borrowed.catch(() => null);
+        if (borrowed) await borrowed.release();
+      }
     }
   }
 

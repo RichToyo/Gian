@@ -359,6 +359,8 @@ export interface GianToolMethodParams {
   'pa.status': { mode?: 'full' | 'summary' } | z.infer<typeof botEvidenceQuerySchema>;
   /** `job_id`: the bot's work item the Worker belongs to (optional). */
   'pa.delegate': GianPaRouteInput & { title: string; spec: string; reason: string; job_id?: string;
+    /** Optional existing DM thread root ID to bind a background turn and Worker to. */
+    root_id?: string;
     /** The plan step (0-based index or its title) the Worker works on. */
     step?: number | string };
   'pa.connectors.list': Record<string, never>;
@@ -1025,8 +1027,11 @@ export function validateGianToolParams<M extends GianToolMethod>(
     case 'pa.routes':
     case 'pa.delegate': {
       const fields = ['difficulty', 'agent_id', 'model', 'effort', 'required_capabilities', 'deadline_at', 'estimated_minutes'];
-      if (method === 'pa.delegate') fields.push('title', 'spec', 'reason', 'job_id', 'step');
+      if (method === 'pa.delegate') fields.push('title', 'spec', 'reason', 'job_id', 'root_id', 'step');
       exact(input, fields, 'params');
+      if (input['root_id'] !== undefined) {
+        if (string(input['root_id'], 'params.root_id').length > 128) invalid('params.root_id exceeds 128 characters');
+      }
       if (input['step'] !== undefined) {
         if (typeof input['step'] === 'number') finiteInteger(input['step'], 'params.step', 0, 99);
         else if (typeof input['step'] !== 'string' || !input['step'].trim() || input['step'].length > 300) invalid('params.step must be a step index or title');

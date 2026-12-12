@@ -7,6 +7,33 @@ not listed.
 Releases through 0.5.5 were unsigned macOS Apple Silicon beta builds. Version
 0.6.0 establishes the Developer ID signed and Apple-notarized stable channel.
 
+## [0.7.8] - 2026-12-12
+
+### Added
+
+- **Multi-window quota UI with reset countdowns and non-flicker refresh.** Both the menu bar quota view and **Settings › Agents** now display all official quota windows with reset countdowns, expandable overflow windows, separate balance rows, per-row freshness status, and non-flicker manual refresh that keeps existing values visible while updating.
+- **Live IM delivery feedback and explicit failure retry.** Bot direct messages and threads now show live queued and working delivery status while a bot processes your message, and surface the explicit failure reason with an inline **Retry** action if delivery fails.
+- **Connector thread reuse and background DM thread binding.** Incoming bot connectors now accept an optional `thread_key` to keep related events inside the same DM thread, and background DM turns can bind an existing thread `root_id` in `pa.reply` and `pa.delegate`.
+
+### Changed
+
+- **Quota service reliability, SQLite persistence, and faster route inspection.** Official quota snapshots now persist in SQLite across Host restarts (hydrating stale-until-refreshed rows immediately), refresh on lifecycle events, avoid redundant provider quota probes with hardened Codex `account/read` handling, and expose quota data through faster `pa.routes` inspection.
+
+### Fixed
+
+- **Orphan session cleanup, unattached conflict self-healing, and PA delivery error fidelity.** The Host now cleans up late `session.create` orphan sessions, self-heals unattached session `CONFLICT` responses, and preserves underlying Personal Assistant delivery error details instead of masking them.
+
+### Upgrading
+
+- **No Remote Server update required.** Gian 0.7.8 uses the existing Remote Protocol `1.10.0` and requires no Remote Server redeployment.
+- **Database migrations and rollback.** Gian applies an additive SQLite schema migration (`120`, `official_quota_snapshots`) while preserving existing 0.7.7 bots, channels, conversations, and paired devices. Returning to 0.7.7 requires stopping Gian and restoring a complete pre-upgrade data directory backup.
+
+### Known issues
+
+- Restarting the Host while an active Worker is waiting for a native provider approval loses that pending approval (pre-existing since 0.7.3). Stale answers are rejected; inspect the Worker and request a fresh approval.
+- On a cold start, the old 0.7.3 bot view may flash briefly before redirecting to the bot's DM.
+- Thumbs-down (👎) is not offered as a reaction in the reaction picker.
+
 ## [0.7.7] - 2026-12-10
 
 ### Added

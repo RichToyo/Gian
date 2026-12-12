@@ -237,8 +237,15 @@ function action(
 const mentionedBots = { type: 'array', maxItems: 100, items: { type: 'string', minLength: 1, maxLength: 128 },
   description: 'Structured member IDs addressed by this message' };
 export const stagedChannelToolInputs = {
-  'pa.channel.reply': input({ text: { ...id('Reply to the bound thread'), maxLength: 262144 },
-    mentioned_bot_ids: mentionedBots, also_send: { type: 'boolean', description: 'Also show in the main timeline. Default false.' } }, ['text']),
+  'pa.channel.reply': input({
+    text: { ...id('Reply to the bound thread'), maxLength: 262144 },
+    root_id: {
+      ...id('Optional existing top-level thread root ID in this bot\'s active DM (e.g. from pa.channel.read). In a background turn (connector or reminder), binds this turn and replies into that thread instead of creating a new post.'),
+      maxLength: 128,
+    },
+    mentioned_bot_ids: mentionedBots,
+    also_send: { type: 'boolean', description: 'Also show in the main timeline. Default false.' },
+  }, ['text']),
   'pa.channel.post': input({ channel_id: { ...id('Authorized destination channel'), maxLength: 128 },
     mentioned_bot_ids: mentionedBots, text: { ...id('New top-level post'), maxLength: 262144 } }, ['channel_id', 'text']),
 } as const;
@@ -446,7 +453,7 @@ const METHOD_TOOL_DEFINITIONS: GianMcpToolDefinition[] = [
   }, ['session_id', 'interaction_id'])),
   read('pa.routes', 'Bot conversation only: rank ready Worker Agent/model/effort combinations using capabilities, quota and deadline.', input(paRoute, ['difficulty'])),
   read('pa.status', 'Read this bot: its work items, exact Worker Sessions with their last time-stamped progress, open questions to the owner, follow-ups and recent connector facts. Omit mode for full details or request a compact summary.', input({mode:enumValue(['summary','full','detail'], 'Status detail level'), detail_id:id('Required for detail: authorized Worker evidence locator'), cursor:id('Optional evidence page cursor in detail mode')})),
-  write('pa.delegate', 'Bot conversation only: create a supervised real Worker Session in this workspace, send the spec and return immediately. Its result arrives in this conversation; do not wait or poll.', input({...paRoute, title:id('Worker title'),spec:id('Deliverable, constraints, allowed edits and acceptance evidence'),reason:id('Why this route fits the work'),job_id:id('Optional work item of this bot the Worker belongs to'),step:{anyOf:[{type:'integer',minimum:0},{type:'string'}],description:'Optional plan step the Worker works on: its 0-based index or its title'}},['difficulty','title','spec','reason'])),
+  write('pa.delegate', 'Bot conversation only: create a supervised real Worker Session in this workspace, send the spec and return immediately. Its result arrives in this conversation; do not wait or poll. In a background DM turn (connector or reminder), pass an existing DM root_id (from pa.channel.read) to bind this turn and Worker to that thread instead of creating a placeholder post.', input({...paRoute, title:id('Worker title'),spec:id('Deliverable, constraints, allowed edits and acceptance evidence'),reason:id('Why this route fits the work'),job_id:id('Optional work item of this bot the Worker belongs to'),root_id:{...id('Optional existing top-level thread root ID in this bot\'s active DM to bind a background turn and Worker to'),maxLength:128},step:{anyOf:[{type:'integer',minimum:0},{type:'string'}],description:'Optional plan step the Worker works on: its 0-based index or its title'}},['difficulty','title','spec','reason'])),
   write('pa.progress', 'Active PA Worker only: report concrete interim evidence to the owning bot without starting a new bot turn.', input({note:id('Brief timestamped progress; distinguish verified facts from plans')},['note'])),
   read('pa.connectors.list', 'List ingress connectors bound to this bot.', input({})),
   write('pa.connectors.create', 'Create a local ingress for your own integration. Pipe JSON events to the returned send command. Keep external authentication in your adapter.', input({
@@ -462,7 +469,7 @@ const METHOD_TOOL_DEFINITIONS: GianMcpToolDefinition[] = [
     input({channel_id:id('Authorized channel ID; requires epoch'),epoch:id('Current epoch; requires channel_id'),root_id:id('Thread root'),cursor:id('Continuation cursor'),around:id('Center on this entry'),limit:{type:'integer',minimum:1,maximum:100}},[])),
   write('pa.channel.react','Set or remove your bot’s reaction on one canonical message.',
     input({entry_id:id('Entry to react to'),emoji:id('Supported channel emoji'),present:{type:'boolean'}},['entry_id','emoji','present'])),
-  write('pa.channel.reply', 'Reply to the current dispatch thread. Also show in its timeline only when requested.', stagedChannelToolInputs['pa.channel.reply']),
+  write('pa.channel.reply', 'Reply to the current dispatch thread. In a background DM turn (connector or reminder), pass an existing DM root_id (from pa.channel.read) to bind this turn and reply into that thread instead of starting a new post. Also show in its timeline only when requested.', stagedChannelToolInputs['pa.channel.reply']),
   write('pa.channel.post', 'Start a new top-level post in an authorized channel.', stagedChannelToolInputs['pa.channel.post']),
   read('pa.search', 'Bot conversation only: search your own history, your conversation, your Workers\' transcripts and your earlier job chats, for a word or phrase. Set scope to memory to search private MEMORY.md, journals and notes by relative path and line range.', input({scope:enumValue(['memory'], 'Search private bot memory files'),query:id('Word or phrase (2-200 characters)'),limit:{type:'integer',minimum:1,maximum:50,description:'Results (default 10).'}},['query'])),
   read('pa.memory.read', 'Read private bot memory from a pa.search memory locator. Use start_line as line, then follow next. DM dispatch only.', input({

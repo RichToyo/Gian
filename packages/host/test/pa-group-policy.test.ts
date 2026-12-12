@@ -527,6 +527,10 @@ test('publication binds each bot reply to its root, preserves also-send identity
   const actor = bot(f.wakes[0]!);
   const reply = publish.botWrite(actor, 'pa.channel.reply', 'plain', { text: 'Thread only' });
   assert.equal(reply.rootId, root.entryId);
+  assert.throws(
+    () => publish.botWrite(actor, 'pa.channel.reply', 'cross-thread', { text: 'Hijack', root_id: root.entryId }),
+    /override the dispatch thread/,
+  );
   const both = publish.botWrite(actor, 'pa.channel.reply', 'both', {
     text: 'Both',
     also_send: true,

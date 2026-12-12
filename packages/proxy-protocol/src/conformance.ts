@@ -50,6 +50,7 @@ type WireId = string;
 interface PendingRequest {
   method: ProxyMethod;
   params: unknown;
+  allowUnattachedSessionGet?: boolean;
 }
 
 interface AdvertisedConfigOption {
@@ -457,7 +458,10 @@ export class HostProtocolValidator {
     this.pending.delete(id);
   }
 
-  registerRequest(value: unknown): ProxyRequest {
+  registerRequest(
+    value: unknown,
+    options?: { allowUnattachedSessionGet?: boolean },
+  ): ProxyRequest {
     const request = parseProxyRequest(value);
     if (
       !this.initialized
@@ -594,6 +598,9 @@ export class HostProtocolValidator {
     this.pending.set(request.id, {
       method: request.method,
       params: request.params,
+      ...(options?.allowUnattachedSessionGet && request.method === 'session.get'
+        ? { allowUnattachedSessionGet: true }
+        : {}),
     });
     return request;
   }
@@ -759,10 +766,17 @@ export class HostProtocolValidator {
         turnConfigOptions?: ConfigOption[];
       } }).session;
       const state = this.sessions.get(params.sessionId);
+      if (session.id !== params.sessionId) {
+        throw protocolViolation('session.get returned a different session attachment.');
+      }
       if (state === undefined) {
+        if (pending.allowUnattachedSessionGet) {
+          this.assertAvailableActions((result.data as { session: { availableActions?: AvailableActions } }).session.availableActions);
+          return { id: envelope.id, result: result.data };
+        }
         throw protocolViolation(`session.get returned an unattached session ${params.sessionId}.`);
       }
-      if (session.id !== params.sessionId || session.streamId !== state.streamId) {
+      if (session.streamId !== state.streamId) {
         throw protocolViolation('session.get returned a different session attachment.');
       }
       state.sessionConfig = session.sessionConfig;

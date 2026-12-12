@@ -84,8 +84,9 @@ export function AgentsView({ ws, terminalPreferences, focusAgent, railLayout, on
   const [catalogLoadError, setCatalogLoadError] = useState('');
   const [error, setError] = useState('');
   const [selection, setSelection] = useState<Selection>(null);
-  /** Each Agent's sign-in as the Host last saw it (a passive snapshot). */
+  /** Each Agent's sign-in and official quota as the Host last saw it (passive snapshot). */
   const [quota, setQuota] = useState<OfficialQuotaSnapshot | null>(null);
+  const [refreshingQuotaIds, setRefreshingQuotaIds] = useState<ReadonlySet<string>>(() => new Set());
   // Search deep link: select the exact Agent once the list has loaded.
   useEffect(() => {
     if (!focusAgent) return;
@@ -133,7 +134,30 @@ export function AgentsView({ ws, terminalPreferences, focusAgent, railLayout, on
 
   async function refreshQuota() {
     const next = await Promise.resolve().then(() => loadOfficialQuota()).catch(() => null);
-    setQuota(next ?? null);
+    if (next) setQuota(next);
+  }
+
+  async function refreshAccountQuota(agentId: string) {
+    setRefreshingQuotaIds(current => {
+      const next = new Set(current);
+      next.add(agentId);
+      return next;
+    });
+    try {
+      const settled = await waitForRunSettle(store, dispatch('agent.refreshQuota', { agentId }).id);
+      if (settled.phase === 'confirmed' && settled.result) {
+        setQuota(settled.result as OfficialQuotaSnapshot);
+      }
+    } catch {
+      // Keep previously loaded quota visible on transient failure (no flicker).
+    } finally {
+      setRefreshingQuotaIds(current => {
+        if (!current.has(agentId)) return current;
+        const next = new Set(current);
+        next.delete(agentId);
+        return next;
+      });
+    }
   }
 
   async function refresh() {
@@ -613,6 +637,9 @@ export function AgentsView({ ws, terminalPreferences, focusAgent, railLayout, on
         refreshButton={refreshButton}
         onAddAgent={() => openAddAgent()}
         onSetAgentEnabled={(agent, enabled) => { void setAgentEnabled(agent, enabled); }}
+        quota={quota}
+        refreshingQuotaIds={refreshingQuotaIds}
+        onRefreshQuota={agentId => { void refreshAccountQuota(agentId); }}
         renderAgentDetail={renderAgentDetail}
         renderProxyDetail={item => renderProxyDetail(item)}
         dialogs={dialogs}

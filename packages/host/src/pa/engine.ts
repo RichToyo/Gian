@@ -1,4 +1,4 @@
-import { canReadDm, dmTurnOrigin, ensureBackgroundPost, publishDmMessage } from './dm-dispatch.js';
+import { canReadDm, dmTurnOrigin, ensureBackgroundPost, publishDmMessage, validateBackgroundRootBind } from './dm-dispatch.js';
 import { validateInteractionAnswers } from '../tool/service.js';
 import { normalizeLocalOwnerInputs, validateBotComposer, type BotComposerInput } from './composer.js';
 import { ChannelError } from './channel-reader.js';
@@ -29,6 +29,7 @@ import {
   type Session,
 } from '@gian/shared';
 import { BotFifoQueue } from '../im/bot-queue.js';
+import { redactSensitiveText } from '../logging/redact.js';
 import { isQuietConversation } from '../session/conversation-roles.js';
 import type { ApprovalRecord } from '../approval/manager.js';
 import type { Db } from '../storage/db.js';
@@ -132,6 +133,22 @@ function routeRequest(p: GianToolMethodParams['pa.routes']): PaRouteRequest {
 /** Errors raised before anything reaches the Provider. Such a delivery can
  *  be tried again, under a fresh idempotency key, without risking a
  *  duplicate turn. Anything else stays a terminal failure. */
+const PA_BATCH_BIND_CONFLICT_MESSAGE = 'PA event no longer eligible for dispatch';
+
+function formatPaDeliveryError(
+  error: { code?: string; message?: string } | null | undefined,
+  fallback: string,
+): string {
+  if (!error) return fallback;
+  const code = typeof error.code === 'string' && error.code.trim() ? error.code.trim() : '';
+  const message = typeof error.message === 'string' ? redactSensitiveText(error.message).trim() : '';
+  if (message) {
+    if (!code || /^\[[A-Z0-9_]+\]\s/.test(message)) return message;
+    return `[${code}] ${message}`;
+  }
+  return code ? `[${code}]` : fallback;
+}
+
 const PRE_DISPATCH_RETRY = new Set(['SESSION_BUSY', 'EXECUTOR_NOT_READY', 'AGENT_NOT_READY']);
 /** Wait before each further attempt; after the last one the event fails. */
 export const PA_DELIVERY_RETRY_DELAYS_MS: readonly number[] = [5_000, 30_000, 120_000, 600_000];
@@ -1264,6 +1281,7 @@ export class PaEngine {
       jobId?: string | null;
       stepIndex?: number | null;
       initiatingTurnId?: string | null;
+      rootId?: string | null;
     },
     baselineJson: string | null = null,
     dispatchText?:string,
@@ -1306,7 +1324,7 @@ export class PaEngine {
     const origin: ConversationOrigin | null = channelCtx
       ? channelCtx.origin
       : activeTurn
-        ? ensureBackgroundPost(this.deps.db, bot.id, mainSessionId, activeTurn)
+        ? ensureBackgroundPost(this.deps.db, bot.id, mainSessionId, activeTurn, undefined, undefined, meta?.rootId ?? undefined)
         : null;
     if (origin) this.deps.db.prepare('INSERT OR IGNORE INTO pa_assignment_origins(assignment_id,origin) VALUES(?,?)')
       .run(assignment.id, JSON.stringify(origin));
@@ -1547,6 +1565,9 @@ export class PaEngine {
         const input = raw as GianToolMethodParams['pa.channel.reply' | 'pa.channel.post'];
         if (method === 'pa.channel.post' && 'channel_id' in input && input.channel_id !== channelCtx.origin.channelId) {
           return fail('PERMISSION_DENIED', 'Conversation dispatch unavailable');
+        }
+        if (method === 'pa.channel.reply' && 'root_id' in input && input.root_id !== undefined) {
+          return fail('PERMISSION_DENIED', 'Explicit root_id is not allowed in group channels');
         }
         return activeSink.publish({
           clientKey: key,
@@ -1910,6 +1931,11 @@ export class PaEngine {
     if (method === 'pa.routes') return { candidates: await router.candidates(req) };
     const p = raw as GianToolMethodParams['pa.delegate'];
     const initiatingTurnId = store.readyEpoch(bot.id) ? sessions.getActiveTurn(actor.sessionId)?.id ?? null : undefined;
+    if (p.root_id !== undefined) {
+      if (channelCtx) fail('PERMISSION_DENIED', 'Explicit root_id is not allowed in group channels');
+      if (!initiatingTurnId) fail('PERMISSION_DENIED', 'Conversation dispatch unavailable');
+      validateBackgroundRootBind(this.deps.db, bot.id, actor.sessionId, initiatingTurnId, p.root_id);
+    }
     if (!actor.grants.includes('session.create') || !actor.grants.includes('session.send'))
       fail('PERMISSION_DENIED', 'Worker delegation requires create and send grants');
     const job = this.taskFor(
@@ -1970,6 +1996,7 @@ export class PaEngine {
         actor,
         paAssignment: {
           ...(initiatingTurnId !== undefined ? { initiatingTurnId } : {}),
+          ...(p.root_id !== undefined ? { rootId: p.root_id } : {}),
           title: p.title,
           reason: p.reason + '\n' + route.reasons.join('; '),
           modelId: route.model,
@@ -2133,12 +2160,13 @@ export class PaEngine {
     for (const e of store.pending(id, 'dispatched')) {
       const delivery = tools.observePaDelivery(e.deliveryId!);
       if (delivery && !(await this.reattach(delivery.delivery.sessionId, e.deliveryId!))) continue;
-      const state = tools.observePaDelivery(e.deliveryId!)?.delivery.state;
+      const observed = tools.observePaDelivery(e.deliveryId!);
+      const state = observed?.delivery.state;
       if (state === 'started' || state === 'steered') store.markSeen(e.id);
       // A turn the owner stopped still showed the bot what it carried.
       if (state === 'completed' || state === 'stopped') store.ack(e.id);
       else if (!state || ['error', 'cancelled', 'unknown'].includes(state))
-        store.markEventFailed(e.id, 'Bot delivery: ' + (state ?? 'missing'));
+        store.markEventFailed(e.id, formatPaDeliveryError(observed?.error, 'Bot delivery: ' + (state ?? 'missing')));
     }
     this.syncFollowups(id);
     for (const job of store.openJobs(id)) store.refreshJobStatus(job.id);
@@ -2589,8 +2617,12 @@ export class PaEngine {
           continue;
         }
         if (recovered || known.status !== 'in_progress') {
+          const detail = formatPaDeliveryError(
+            known.error ?? recovered?.error,
+            'Unconfirmed bot delivery; refusing to replay',
+          );
           for (const e of group)
-            store.markEventFailed(e.id, known.error?.message ?? 'Unconfirmed bot delivery; refusing to replay');
+            store.markEventFailed(e.id, detail);
           continue;
         }
       }
@@ -2685,8 +2717,13 @@ export class PaEngine {
       this.retryAt.delete(bot.id);
       const receipt = result.data as GianToolMethodData['session.send'];
       for (const id of ids) {
-        if (receipt.state === 'unknown') store.markEventFailed(id, 'Provider delivery outcome is unknown; not replaying');
-        else {
+        if (receipt.state === 'unknown') {
+          const observed = tools.observePaDelivery(receipt.delivery_id);
+          store.markEventFailed(
+            id,
+            formatPaDeliveryError(observed?.error, 'Provider delivery outcome is unknown; not replaying'),
+          );
+        } else {
           store.markDispatched(id, receipt.delivery_id);
           if (receipt.state === 'started' || receipt.state === 'steered') store.markSeen(id);
         }
@@ -2696,7 +2733,7 @@ export class PaEngine {
     // A Provider that is momentarily busy or not ready yet gets the same
     // events again later; the owner's words are not dropped on a blip.
     const error = result.error!;
-    if (error.code === 'CONFLICT') {
+    if (error.code === 'CONFLICT' && error.message === PA_BATCH_BIND_CONFLICT_MESSAGE) {
       // The batch changed while it was being bound; nothing was sent.
       for (const id of ids) store.release(id);
       this.retryLater(0);
@@ -2714,7 +2751,8 @@ export class PaEngine {
       }
     }
     this.retryAt.delete(bot.id);
-    for (const id of ids) store.markEventFailed(id, error.message);
+    const detail = formatPaDeliveryError(error, 'Bot delivery failed');
+    for (const id of ids) store.markEventFailed(id, detail);
   }
 
   private prompt(bot: PaBot): string {

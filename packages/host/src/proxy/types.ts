@@ -52,6 +52,8 @@ export interface ProxyClient {
   steerTurn?(params: SteerTurnParams): Promise<{ ok: true; turnId: string }>;
   respondInteraction(params: RespondInteractionParams): Promise<void>;
   closeSession(sessionId?: string): Promise<void>;
+  /** Best-effort bounded recovery for an unattached orphan session on the Proxy after CONFLICT. */
+  recoverOrphanSession?(): Promise<boolean>;
   setName?(name: string): Promise<void>;
   listNativeSessions?(params?: NativeSessionListParams): Promise<unknown>;
   deleteNativeSession?(nativeSessionId: string): Promise<void>;

@@ -262,7 +262,7 @@ export class ProxyManager {
   async acquireInspectionHost(
     pluginId: string,
     options: InspectionHostOptions = {},
-  ): Promise<{ host: ProtocolV2Host; shared: boolean; release: () => Promise<void> }> {
+  ): Promise<{ host: ProtocolV2Host; shared: boolean; launchKey?: string; release: () => Promise<void> }> {
     const resolver = this.cfg.resolveInspectionLaunch;
     if (!resolver) {
       throw new InspectionUnavailableError('Exact Proxy inspection launch is unavailable.');
@@ -298,11 +298,13 @@ export class ProxyManager {
 
     const inspectionId = `__inspect__${randomUUID()}`;
     let client: ProxyClient;
+    let launchKey: string;
     try {
       const validated = validateLaunchBinding(binding);
+      launchKey = genericLaunchId(validated);
       const claim: SessionLaunchClaim = {
         ownerKey: validated.pluginId,
-        launchId: genericLaunchId(validated),
+        launchId: launchKey,
       };
       client = await this.acquire(inspectionId, claim, async () => ({
         binding: validated,
@@ -325,6 +327,7 @@ export class ProxyManager {
       return {
         host,
         shared: false,
+        launchKey,
         release: async () => {
           if (released) return;
           released = true;
@@ -353,6 +356,7 @@ export class ProxyManager {
     return {
       host,
       shared: true,
+      launchKey,
       release: async () => {
         if (released) return;
         released = true;

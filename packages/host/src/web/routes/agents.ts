@@ -346,6 +346,9 @@ export function registerAgentRoutes(
      *  not-installed. */
     pluginStore?: PluginStore;
     runtimeInstaller?: ManagedRuntimeInstaller;
+    /** Called when an Agent or Proxy package config changes (invalidates caches
+     *  and schedules debounced quota refreshes). */
+    onAgentConfigChanged?: (agentId?: string) => void;
   },
 ): void {
   // ------------------------------------------------------------------
@@ -508,6 +511,7 @@ export function registerAgentRoutes(
     try {
       parseProxyPluginId(pluginId);
       const receipt = await options.catalogService.install(pluginId);
+      options.onAgentConfigChanged?.();
       return c.json({ receipt });
     } catch (error) {
       return c.json(integrationErrorResponse(error, { pluginId, operation: 'proxy.install' }), installErrorStatus(error));
@@ -520,6 +524,7 @@ export function registerAgentRoutes(
     try {
       parseProxyPluginId(pluginId);
       const receipt = await options.catalogService.update(pluginId);
+      options.onAgentConfigChanged?.();
       return c.json({ receipt });
     } catch (error) {
       return c.json(integrationErrorResponse(error, { pluginId, operation: 'proxy.update' }), installErrorStatus(error));
@@ -542,6 +547,7 @@ export function registerAgentRoutes(
         /* empty body selects previous SemVer generation */
       }
       const receipt = await options.catalogService.rollback(pluginId, version);
+      options.onAgentConfigChanged?.();
       return c.json({ receipt });
     } catch (error) {
       return c.json(errorResponse(error), installErrorStatus(error));
@@ -653,6 +659,7 @@ export function registerAgentRoutes(
         ...(cliPath !== undefined ? { cliPath } : {}),
         defaults: defaultsPatch,
       });
+      options.onAgentConfigChanged?.(agent.id);
       return c.json({
         agent: publicAgentStatus(
           await options.agents.agentStatus(agent.id, true),
@@ -765,6 +772,7 @@ export function registerAgentRoutes(
           }
         }
       })();
+      options.onAgentConfigChanged?.(agent.id);
       return c.json({
         agent: publicAgentStatus(
           preferenceOnly
@@ -783,6 +791,7 @@ export function registerAgentRoutes(
     if (executor(id)) return c.json({ error: 'unsupported agent' }, 404);
     try {
       const status = await options.agents.recheckCustomRuntime(id);
+      options.onAgentConfigChanged?.(id);
       return c.json({ agent: publicAgentStatus(status, managesRuntimePaths(options.agents)) });
     } catch (error) {
       return c.json(errorResponse(error), agentErrorStatus(error));
@@ -794,6 +803,7 @@ export function registerAgentRoutes(
     if (executor(id)) return c.json({ error: 'unsupported agent' }, 404);
     try {
       await options.agents.deleteAgent(id);
+      options.onAgentConfigChanged?.(id);
       return c.json({ ok: true });
     } catch (error) {
       return c.json(errorResponse(error), agentErrorStatus(error));

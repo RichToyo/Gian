@@ -999,6 +999,52 @@ test('session.get validates against the stream owned by the current attachment',
     }))),
     /different session attachment/,
   );
+
+  // Default session.get still rejects an unattached session; opt-in orphan probe allows reading it without attaching.
+  validator.registerRequest(rpc({
+    id: 'get-unattached-default',
+    method: 'session.get',
+    params: { sessionId: 's_orphan' },
+  }));
+  assert.throws(
+    () => validator.acceptLine(JSON.stringify(rpc({
+      id: 'get-unattached-default',
+      result: {
+        session: {
+          id: 's_orphan',
+          streamId: 'stream-orphan',
+          state: 'idle',
+          sessionConfig: {},
+          createdAt: timestamp,
+          updatedAt: timestamp,
+        },
+      },
+    }))),
+    /unattached session/,
+  );
+
+  validator.registerRequest(
+    rpc({
+      id: 'get-unattached-probe',
+      method: 'session.get',
+      params: { sessionId: 's_orphan' },
+    }),
+    { allowUnattachedSessionGet: true },
+  );
+  const probed = validator.acceptLine(JSON.stringify(rpc({
+    id: 'get-unattached-probe',
+    result: {
+      session: {
+        id: 's_orphan',
+        streamId: 'stream-orphan',
+        state: 'idle',
+        sessionConfig: {},
+        createdAt: timestamp,
+        updatedAt: timestamp,
+      },
+    },
+  })));
+  assert.equal((probed as { result: { session: { streamId: string } } }).result.session.streamId, 'stream-orphan');
 });
 
 test('reasoning content is capability-gated; status is core', () => {

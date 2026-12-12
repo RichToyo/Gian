@@ -62,8 +62,9 @@ export const conversationOwnerSendSchema = z.discriminatedUnion('action', [
   'A message requires text, an attachment or context');
 
 // The authenticated active dispatch supplies bot identity and reply destination.
+// Background DM turns (connector or reminder) may bind to an existing DM thread root via optional root_id.
 const mentionedBots = z.array(id).max(100).optional();
-export const botReplyInputSchema = z.strictObject({ text, mentioned_bot_ids: mentionedBots, also_send: z.boolean().default(false) });
+export const botReplyInputSchema = z.strictObject({ text, root_id: id.optional(), mentioned_bot_ids: mentionedBots, also_send: z.boolean().default(false) });
 export const botNewPostInputSchema = z.strictObject({ channel_id: id, text, mentioned_bot_ids: mentionedBots });
 export const stagedBotWrites = {
   'pa.channel.reply': { params: botReplyInputSchema, result: conversationReceiptSchema },

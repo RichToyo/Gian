@@ -49,6 +49,7 @@ export interface ToolDeliveryRow {
   queueEntryId: string | null;
   turnId: string | null;
   state: 'pending' | 'started' | 'queued' | 'steered' | 'completed' | 'error' | 'stopped' | 'cancelled' | 'unknown';
+  error: GianToolError | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -73,6 +74,7 @@ interface StoredDeliveryRow {
   queue_entry_id: string | null;
   turn_id: string | null;
   state: ToolDeliveryRow['state'];
+  error_json?: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -118,6 +120,7 @@ function deliveryRow(row: StoredDeliveryRow): ToolDeliveryRow {
     queueEntryId: row.queue_entry_id,
     turnId: row.turn_id,
     state: row.state,
+    error: parseJson(row.error_json ?? null) as GianToolError | null,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
@@ -210,7 +213,7 @@ export class GianToolLedger implements DeliveryLifecycleSink {
 
   delivery(id: string): ToolDeliveryRow | null {
     const row = this.db.prepare(
-      `SELECT d.*, r.caller_id
+      `SELECT d.*, r.caller_id, r.error_json
          FROM tool_deliveries d JOIN tool_requests r ON r.id = d.request_id
         WHERE d.id = ?`,
     ).get(id) as StoredDeliveryRow | undefined;
@@ -219,7 +222,7 @@ export class GianToolLedger implements DeliveryLifecycleSink {
 
   deliveryByRequest(requestId: string): ToolDeliveryRow | null {
     const row = this.db.prepare(
-      `SELECT d.*, r.caller_id
+      `SELECT d.*, r.caller_id, r.error_json
          FROM tool_deliveries d JOIN tool_requests r ON r.id = d.request_id
         WHERE d.request_id = ?`,
     ).get(requestId) as StoredDeliveryRow | undefined;
@@ -228,7 +231,7 @@ export class GianToolLedger implements DeliveryLifecycleSink {
 
   latestDelivery(sessionId: string): ToolDeliveryRow | null {
     const row = this.db.prepare(
-      `SELECT d.*, r.caller_id
+      `SELECT d.*, r.caller_id, r.error_json
          FROM tool_deliveries d JOIN tool_requests r ON r.id = d.request_id
         WHERE d.session_id = ? ORDER BY d.updated_at DESC LIMIT 1`,
     ).get(sessionId) as StoredDeliveryRow | undefined;

@@ -1,10 +1,19 @@
 import type { ReactNode } from 'react';
-import { ChevronRight, Plus } from 'lucide-react';
+import { ChevronRight, Plus, RefreshCw } from 'lucide-react';
 import { ICON_SIZE_SMALL } from '@gian/chat-ui';
-import type { ManagedRuntimeStatus, ProxyCatalogEntry, ProxyCatalogItem, UserAgentStatus } from '@gian/shared';
+import type {
+  ManagedRuntimeStatus,
+  OfficialQuotaAccount,
+  OfficialQuotaSnapshot,
+  ProxyCatalogEntry,
+  ProxyCatalogItem,
+  UserAgentStatus,
+} from '@gian/shared';
 import { productExecutorForPluginId } from '@gian/shared';
 import type { useT } from '../i18n/index.js';
 import { AgentLogo } from '../components/AgentLogo.js';
+import { QuotaWindowsList } from '../components/QuotaWindowsList.js';
+import { buildQuotaRow, quotaRefreshKey } from '../menubar/quota-row.js';
 import {
   agentProxyDisplay,
   catalogInstallationStatus,
@@ -73,6 +82,9 @@ export function AgentsSettingsPage({
   refreshButton,
   onAddAgent,
   onSetAgentEnabled,
+  quota,
+  refreshingQuotaIds,
+  onRefreshQuota,
   renderAgentDetail,
   renderProxyDetail,
   dialogs,
@@ -93,10 +105,20 @@ export function AgentsSettingsPage({
   refreshButton: ReactNode;
   onAddAgent: () => void;
   onSetAgentEnabled: (agent: UserAgentStatus, enabled: boolean) => void;
+  quota?: OfficialQuotaSnapshot | null;
+  refreshingQuotaIds?: ReadonlySet<string>;
+  onRefreshQuota?: (agentId: string) => void;
   renderAgentDetail: (agent: UserAgentStatus) => ReactNode;
   renderProxyDetail: (item: ProxyCatalogItem) => ReactNode;
   dialogs: ReactNode;
 }) {
+  const quotaByAgent = new Map<string, OfficialQuotaAccount>();
+  for (const account of quota?.accounts ?? []) {
+    for (const agentId of account.agentIds) {
+      if (!quotaByAgent.has(agentId)) quotaByAgent.set(agentId, account);
+    }
+  }
+  const quotaClock = quota?.asOf ?? Date.now();
   const installed = integrationItems.filter(item => catalogInstallationStatus(item) !== 'not-installed');
   const available = integrationItems.filter(item => catalogInstallationStatus(item) === 'not-installed');
 
@@ -167,6 +189,15 @@ export function AgentsSettingsPage({
                 const display = agentProxyDisplay(agent, catalogItems, legacyProxies);
                 const open = selection?.kind === 'agent' && selection.id === agent.id;
                 const enabled = agent.enabled !== false;
+                const quotaAccount = quotaByAgent.get(agent.id);
+                const quotaRow = quotaAccount ? buildQuotaRow(quotaAccount, quotaClock) : null;
+                const quotaRefreshing = Boolean(
+                  quotaAccount && (
+                    refreshingQuotaIds?.has(agent.id)
+                    || refreshingQuotaIds?.has(quotaRefreshKey(quotaAccount))
+                    || quotaRow?.loading
+                  ),
+                );
                 return (
                   <div key={agent.id}
                        className={`as-row${open ? ' open' : ''}${enabled ? '' : ' off'}`}
@@ -200,6 +231,51 @@ export function AgentsSettingsPage({
                       </label>
                       <span className="as-chevron"><Chevron open={open} /></span>
                     </div>
+                    {quotaRow && (
+                      <div className="as-quota" data-testid={`agent-quota-${agent.id}`}>
+                        <div className="as-quota-head">
+                          <span className="as-quota-label">
+                            {quotaRow.isCli ? 'CLI quota' : 'Official quota'}
+                          </span>
+                          <span className="as-quota-meta">
+                            {quotaRow.hasData && quotaRow.freshnessLabel && (
+                              <span
+                                className={quotaRow.stale || quotaRow.errorLabel ? 'as-q-tag' : 'as-q-age'}
+                                title={quotaRow.freshnessTitle ?? undefined}
+                              >
+                                {quotaRow.freshnessLabel}
+                              </span>
+                            )}
+                            {!quotaRow.hasData && quotaRefreshing && (
+                              <span className="as-q-skel" aria-label={`Loading ${agent.name} quota`} />
+                            )}
+                            {!quotaRow.hasData && !quotaRefreshing && quotaRow.emptyStatusText && (
+                              <span
+                                className={`as-q-status${quotaRow.errorLabel ? ' is-error' : ''}`}
+                                title={quotaRow.freshnessTitle ?? undefined}
+                              >
+                                {quotaRow.emptyStatusText}
+                              </span>
+                            )}
+                            {quotaRow.refreshable && onRefreshQuota && (
+                              <button
+                                type="button"
+                                className={`btn icon ghost as-q-refresh${quotaRefreshing ? ' spinning' : ''}`}
+                                disabled={quotaRefreshing}
+                                aria-busy={quotaRefreshing || undefined}
+                                data-testid={`agent-quota-refresh-${agent.id}`}
+                                title={quotaRow.freshnessTitle ? `Refresh. ${quotaRow.freshnessTitle}` : 'Refresh'}
+                                aria-label={quotaRow.errorLabel ? `Retry refresh ${agent.name} quota` : `Refresh ${agent.name} quota`}
+                                onClick={() => onRefreshQuota(agent.id)}
+                              >
+                                <RefreshCw size={12} aria-hidden />
+                              </button>
+                            )}
+                          </span>
+                        </div>
+                        {quotaRow.hasData && <QuotaWindowsList row={quotaRow} classPrefix="as-q" />}
+                      </div>
+                    )}
                     {open && <div className="as-detail">{renderAgentDetail(agent)}</div>}
                   </div>
                 );

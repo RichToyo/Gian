@@ -16,6 +16,7 @@ import { SentAttachments } from '../im-composer/SentAttachments.js';
 import { paChannelAttachmentUrl } from '../api.js';
 import { Slot, useGroupSlots } from './group-slots.js';
 import { ReactionAction, ReactionChips, type PickerFrom } from './MessageReactions.js';
+import { deriveScopePendingStatus } from './delivery-status.js';
 import { messageTitle, rootSummary, type ThreadItem, type TimelineItem } from './thread-model.js';
 import '../styles/bot-channel.css';
 import '../bots/groups/groups.css';
@@ -124,7 +125,8 @@ const DELIVERY_LABEL: Partial<Record<Delivery['state'], string>> = {
 };
 
 /** Where a channel message went: one chip per bot still on its way or in
- *  trouble (`Queued (#2)`, `Offline · Retry`). */
+ *  trouble (`Queued (#2)`, `Offline · Retry`), with an explicit error callout
+ *  for failed deliveries so failures never stay hidden in tooltips. */
 function Deliveries({ message, bots }: { message: ConversationMessage; bots: ReadonlyMap<string, BotLook> }) {
   const t = useT();
   const retry = useContext(DeliveryRetryContext);
@@ -136,13 +138,29 @@ function Deliveries({ message, bots }: { message: ConversationMessage; bots: Rea
         const name = bots.get(delivery.botId)?.name ?? delivery.botId;
         const key = delivery.state === 'queued' && delivery.queuePosition ? 'groups.delivery.queuedAt' : DELIVERY_LABEL[delivery.state]!;
         const { dispatchId } = delivery;
-        const canRetry = retry && dispatchId && (delivery.state === 'offline' || delivery.state === 'failed');
+        const canRetry = Boolean(retry && dispatchId && (delivery.state === 'offline' || delivery.state === 'failed'));
+        if (delivery.state === 'failed') {
+          return (
+            <FailedDelivery
+              key={delivery.botId}
+              messageId={message.id}
+              delivery={delivery}
+              label={fill(t(key), { name, n: delivery.queuePosition ?? 0 })}
+              onRetry={canRetry ? () => retry!(dispatchId!) : null}
+            />
+          );
+        }
         return (
           <span key={delivery.botId} className="cv-delivery" data-state={delivery.state} title={delivery.error}
                 data-testid={`delivery-${message.id}-${delivery.botId}`}>
             {delivery.state === 'working' && <i className="cv-dot" data-tone="busy" aria-hidden />}
             {fill(t(key), { name, n: delivery.queuePosition ?? 0 })}
-            {canRetry && <DeliveryRetry onRetry={() => retry(dispatchId)} />}
+            {canRetry && (
+              <DeliveryRetry
+                testId={`delivery-retry-${message.id}-${delivery.botId}`}
+                onRetry={() => retry!(dispatchId!)}
+              />
+            )}
           </span>
         );
       })}
@@ -150,15 +168,102 @@ function Deliveries({ message, bots }: { message: ConversationMessage; bots: Rea
   );
 }
 
-function DeliveryRetry({ onRetry }: { onRetry: () => Promise<unknown> }) {
+function FailedDelivery({ messageId, delivery, label, onRetry }: {
+  messageId: string;
+  delivery: Delivery;
+  label: string;
+  onRetry: (() => Promise<unknown>) | null;
+}) {
+  const t = useT();
+  const [retryError, setRetryError] = useState<string | null>(null);
+  return (
+    <div className="cv-delivery-fail" role="alert" data-testid={`delivery-fail-${messageId}-${delivery.botId}`}>
+      <div className="cv-delivery-fail-head">
+        <span className="cv-delivery" data-state="failed" title={delivery.error}
+              data-testid={`delivery-${messageId}-${delivery.botId}`}>
+          <i className="cv-dot" data-tone="failed" aria-hidden />
+          {label}
+          {onRetry && (
+            <DeliveryRetry
+              testId={`delivery-retry-${messageId}-${delivery.botId}`}
+              onRetry={async () => {
+                setRetryError(null);
+                try {
+                  await onRetry();
+                } catch (error) {
+                  const reason = error instanceof Error && error.message ? error.message : String(error);
+                  setRetryError(fill(t('conversations.delivery.retryFailed'), { reason }));
+                }
+              }}
+            />
+          )}
+        </span>
+      </div>
+      {delivery.error && (
+        <p className="cv-delivery-reason" data-testid={`delivery-error-${messageId}-${delivery.botId}`}>
+          {delivery.error}
+        </p>
+      )}
+      {retryError && (
+        <p className="cv-delivery-reason" data-tone="retry-error" data-testid={`delivery-retry-error-${messageId}-${delivery.botId}`}>
+          {retryError}
+        </p>
+      )}
+    </div>
+  );
+}
+
+function DeliveryRetry({ onRetry, testId }: { onRetry: () => Promise<unknown>; testId?: string }) {
   const t = useT();
   const [busy, setBusy] = useState(false);
   return (
     <>
       {' · '}
-      <button type="button" className="cv-delivery-retry" disabled={busy}
-              onClick={() => { setBusy(true); void onRetry().finally(() => setBusy(false)); }}>{t('groups.delivery.retry')}</button>
+      <button type="button" className="cv-delivery-retry" disabled={busy} data-testid={testId}
+              onClick={() => {
+                setBusy(true);
+                void Promise.resolve().then(onRetry).catch(() => undefined).finally(() => setBusy(false));
+              }}>
+        {t(busy ? 'groups.delivery.retrying' : 'groups.delivery.retry')}
+      </button>
     </>
+  );
+}
+
+/** Lightweight live status row rendered directly beneath the latest messages
+ *  while any owner send in this scope is queued, paused, or actively working. */
+export function LiveDeliveryIndicator({ messages, bots, testId = 'live-delivery-status' }: {
+  messages: readonly ConversationMessage[];
+  bots: ReadonlyMap<string, BotLook>;
+  testId?: string;
+}) {
+  const t = useT();
+  const status = deriveScopePendingStatus(messages, bots);
+  if (!status) return null;
+  const first = status.bots[0]!;
+  const names = status.bots.map(bot => bot.name).join(', ');
+  let text: string;
+  if (status.state === 'working') {
+    text = status.bots.length === 1
+      ? fill(t('conversations.live.working'), { name: first.name })
+      : fill(t('conversations.live.workingMany'), { names });
+  } else if (status.state === 'queued') {
+    text = status.bots.length === 1
+      ? (first.queuePosition
+          ? fill(t('conversations.live.queuedAt'), { name: first.name, n: first.queuePosition })
+          : fill(t('conversations.live.queued'), { name: first.name }))
+      : fill(t('conversations.live.queuedMany'), { names });
+  } else {
+    text = status.bots.length === 1
+      ? fill(t('conversations.live.paused'), { name: first.name })
+      : fill(t('conversations.live.pausedMany'), { names });
+  }
+  const dotTone = status.state === 'paused' ? 'waiting' : 'busy';
+  return (
+    <div className="cv-live-status" role="status" aria-live="polite" data-state={status.state} data-testid={testId}>
+      <i className="cv-dot" data-tone={dotTone} aria-hidden />
+      <span>{text}</span>
+    </div>
   );
 }
 

@@ -3,7 +3,9 @@ import { OFFICIAL_QUOTA_REFRESH_TIMEOUT_MS } from '@gian/shared';
 import { randomBytes } from 'node:crypto';
 import { isProxyOfficialQuotaReadResult, type ProxyOfficialQuotaReadResult } from '@gian/proxy-protocol';
 import type { ProxyManager } from '../proxy/manager.js';
+import type { Db } from '../storage/db.js';
 import { OfficialQuotaService, QuotaReadError } from './official-quota.js';
+import { SqliteOfficialQuotaStore } from './official-quota-store.js';
 import { menubarQuotaBindings } from './menubar-quota-bindings.js';
 import type { LocalProxyInstallation } from '../catalog/service.js';
 
@@ -19,6 +21,7 @@ export function createOfficialQuotaService(options: {
   manager: Pick<ProxyManager, 'acquireInspectionHost'>;
   agents: { listAgents(): UserAgent[]; agentStatus(id: string, refresh?: boolean): Promise<UserAgentStatus> } | null;
   catalog: () => Promise<LocalProxyInstallation[]>;
+  db?: Db;
 }) {
   const reader = options.agents ? new OfficialQuotaReader({ manager: options.manager,
     resolveAgent: id => options.agents!.agentStatus(id, false) }) : null;
@@ -34,7 +37,9 @@ export function createOfficialQuotaService(options: {
       ...(reader ? { query: (agent: UserAgent, signal: AbortSignal) => reader.read(agent, signal),
         queryablePlugins: QUERYABLE_PLUGINS, cliAccountPlugins: CLI_ACCOUNT_PLUGINS } : {}),
     });
-  }, Date.now, OFFICIAL_QUOTA_REFRESH_TIMEOUT_MS);
+  }, Date.now, OFFICIAL_QUOTA_REFRESH_TIMEOUT_MS, {
+    ...(options.db ? { store: new SqliteOfficialQuotaStore(options.db) } : {}),
+  });
 }
 
 /** The Host never discovers credentials or calls a Provider URL. */

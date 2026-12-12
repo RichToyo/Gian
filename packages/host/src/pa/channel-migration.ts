@@ -616,10 +616,19 @@ export class ChannelMigration {
         .prepare('INSERT OR IGNORE INTO pa_channel_turn_routes(turn_id,epoch,scope,root_id) VALUES(?,?,?,?)')
         .run(id, epoch, inputs[0]!.scope, inputs[0]!.root_id);
     }
+    const explicitBackgroundRoot = this.db
+      .prepare<[string, string], string>(
+        `SELECT o.root_id FROM pa_background_origins o
+         JOIN pa_channel_entries e ON e.id=o.root_id
+         WHERE o.turn_id=? AND e.epoch=? AND o.source_key LIKE 'background-bind:%'`,
+      )
+      .pluck()
+      .get(id, epoch);
     if (
-      bound?.scope === 'background' ||
-      scheduled ||
-      (inputs.length && inputs.every((i) => i.scope === 'background' || (!i.scope && i.source !== 'user')))
+      !explicitBackgroundRoot &&
+      (bound?.scope === 'background' ||
+        scheduled ||
+        (inputs.length && inputs.every((i) => i.scope === 'background' || (!i.scope && i.source !== 'user'))))
     ) {
       const connectorEvents = this.db
         .prepare<[string, string, string, string | null], { id: string }>(
@@ -660,11 +669,13 @@ export class ChannelMigration {
     // Wait for that identity before publishing ordinary assistant rows.
     if (turn.status === 'running') return;
     if (this.db.prepare('SELECT 1 FROM pa_dm_publications WHERE turn_id=?').get(id)) return;
-    const rootId = bound
-      ? bound.root_id
-      : inputs.length && inputs.every((i) => i.scope === 'thread' && i.root_id === inputs[0]!.root_id)
-        ? inputs[0]!.root_id
-        : null;
+    const rootId =
+      explicitBackgroundRoot ??
+      (bound
+        ? bound.root_id
+        : inputs.length && inputs.every((i) => i.scope === 'thread' && i.root_id === inputs[0]!.root_id)
+          ? inputs[0]!.root_id
+          : null);
     const dispatch = this.db.prepare<[string,string,string],string>(`SELECT x.event_id FROM tool_deliveries d JOIN pa_events e ON e.delivery_id=d.id
       JOIN pa_dm_dispatches x ON x.event_id=e.id WHERE d.session_id=? AND (d.turn_id=? OR d.request_id=(SELECT tool_request_id FROM turns WHERE id=?)) LIMIT 1`)
       .pluck().get(bot.sessionId!,id,id);
@@ -689,7 +700,8 @@ export class ChannelMigration {
           historical,
           sessionAttachments(bot.sessionId!, parts.get(m.messageId)?.attachments ?? [], m.text),
         );
-        if (dispatch && !historical) this.db.prepare('INSERT OR IGNORE INTO pa_dm_notifications(entry_id,turn_id) VALUES(?,?)').run(entry,id);
+        if ((dispatch || explicitBackgroundRoot) && !historical)
+          this.db.prepare('INSERT OR IGNORE INTO pa_dm_notifications(entry_id,turn_id) VALUES(?,?)').run(entry, id);
       }
     }
   }

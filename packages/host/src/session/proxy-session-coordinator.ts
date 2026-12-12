@@ -699,8 +699,26 @@ export class ProxySessionCoordinator {
     }
     let created;
     let newUsageSource = !args.nativeSessionId && !args.forkBoundaries?.length;
+    const createSessionWithOrphanRecovery = async (createParams: import('../proxy/types.js').CreateSessionParams) => {
+      try {
+        return await client.createSession(createParams);
+      } catch (error) {
+        const isConflict =
+          (error instanceof ProxyProtocolError && error.code === 'CONFLICT')
+          || (error !== null && typeof error === 'object' && 'code' in error && (error as { code?: unknown }).code === 'CONFLICT');
+        if (!isConflict || client.hasAttachedSession?.() || !client.recoverOrphanSession) {
+          throw error;
+        }
+        console.warn(
+          `[session] ${args.sessionId} session.create returned CONFLICT while unattached; attempting bounded orphan recovery`,
+        );
+        const recovered = await client.recoverOrphanSession();
+        if (!recovered) throw error;
+        return await client.createSession(createParams);
+      }
+    };
     try {
-      created = await client.createSession({
+      created = await createSessionWithOrphanRecovery({
         cwd: args.cwd,
         workspaceRoots,
         sessionConfig,
@@ -718,7 +736,7 @@ export class ProxySessionCoordinator {
       const hasHistory = this.history.countTurns(args.sessionId) > 0;
       newUsageSource = true;
 
-      created = await client.createSession({
+      created = await createSessionWithOrphanRecovery({
         cwd: args.cwd,
         workspaceRoots,
         sessionConfig,

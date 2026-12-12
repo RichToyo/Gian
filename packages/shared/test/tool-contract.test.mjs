@@ -199,13 +199,32 @@ test('memory search results carry confined file locators and inclusive line rang
 
 test('registered channel writes require a nonempty key and a bound receipt', () => {
   const receipt = { channelId: 'channel', epoch: 'epoch', revision: 3, entryId: 'message', rootId: 'root' };
-  for (const [method, params] of [['pa.channel.reply', { text: 'Ready' }], ['pa.channel.post', { text: 'Ready', channel_id: 'channel' }]]) {
+  for (const [method, params] of [
+    ['pa.channel.reply', { text: 'Ready' }],
+    ['pa.channel.reply', { text: 'Ready', root_id: 'root-1' }],
+    ['pa.channel.post', { text: 'Ready', channel_id: 'channel' }],
+  ]) {
     const call = { method, params, caller_id: 'bot', request_id: 'request' };
     for (const key of ['', ' ']) assert.throws(() => validateGianToolCall({ ...call, idempotency_key: key }));
     validateGianToolCall({ ...call, idempotency_key: 'stable' });
     validateGianToolResult({ ok: true, request_id: 'request', data: receipt }, call);
     assert.throws(() => validateGianToolResult({ ok: true, request_id: 'request', data: { entryId: 'message' } }, call));
   }
+  validateGianToolParams('pa.delegate', {
+    title: 'Investigate',
+    spec: 'Read logs',
+    reason: 'Query only',
+    difficulty: 'simple',
+    root_id: 'root-1',
+  });
+  assert.throws(() => validateGianToolParams('pa.delegate', {
+    title: 'Investigate',
+    spec: 'Read logs',
+    reason: 'Query only',
+    difficulty: 'simple',
+    root_id: 'x'.repeat(129),
+  }));
+  assert.throws(() => validateGianToolParams('pa.channel.reply', { text: 'Ready', root_id: '' }));
   assert.throws(() => validateGianToolResult({ ok: true, request_id: 'request', data: { results: [], complete: true } },
     { method: 'pa.search', params: { query: 'build', scope: 'memory' } }));
 });

@@ -66,6 +66,8 @@ export class GroupPublication {
     const origin = actor.origin;
     if ('channel_id' in q && q.channel_id !== origin.channelId)
       throw new ChannelError(404, 'Posting requires a turn scoped to the destination');
+    if ('root_id' in q && q.root_id !== undefined)
+      throw new ChannelError(400, 'Group replies cannot override the dispatch thread');
     return this.publish(
       method,
       clientKey,

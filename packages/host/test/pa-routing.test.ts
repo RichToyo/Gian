@@ -8,6 +8,7 @@ import type {
   UserAgent,
 } from '@gian/shared';
 import { PaRouter } from '../src/pa/routing.js';
+import { AGENT_CATALOG_CACHE_TTL_MS, SessionManager } from '../src/session/manager.js';
 
 const now = Date.parse('2026-12-02T10:00:00Z');
 const agent = (id: string, attrs: Partial<UserAgent> = {}): UserAgent => ({
@@ -200,20 +201,14 @@ test('fresh exact Agent quota is ranked by the limiting window, not reset claims
   );
 });
 
-test('stale, expired, CLI-only, partial and mismatched account quotas stay unknown', async () => {
-  const partial = account('a', 0.6);
-  partial.windows.push({ ...partial.windows[0]!, id: 'unknown', usedRatio: null });
+test('expired, mismatched, and balance-only account quotas stay unknown while exposing balances', async () => {
+  const expired = account('a', 0, {
+    windows: [{ id: 'week', label: 'week', usedRatio: 0, resetAt: now - 1, windowDurationMinutes: 10_080 }],
+  });
   for (const snapshot of [
-    partial,
-    account('a', 0, { source: 'cli' }),
-    account('a', 0, { freshness: 'stale' }),
-    account('a', 0, { windows: [{ ...partial.windows[0]!, resetAt: now - 1 }] }),
+    expired,
     account('another'),
     account('a', 0, { pluginId: 'another' }),
-    account('a', 0, {
-      windows: [],
-      balances: [{ currency: 'credits', total: '9', granted: null, toppedUp: '9' }],
-    }),
   ]) {
     const result = await fixture({ accounts: [snapshot] }).router.select({ difficulty: 'standard' });
     assert.deepEqual(
@@ -221,6 +216,192 @@ test('stale, expired, CLI-only, partial and mismatched account quotas stay unkno
       ['unknown', null, null],
     );
   }
+  const balanceOnly = account('a', 0, {
+    windows: [],
+    balances: [{ currency: 'USD', total: '9.50', granted: null, toppedUp: '9.50' }],
+  });
+  const balanceResult = await fixture({ accounts: [balanceOnly] }).router.select({ difficulty: 'standard' });
+  assert.deepEqual(
+    [balanceResult.quota.state, balanceResult.quota.remainingRatio, balanceResult.quota.resetAt],
+    ['unknown', null, null],
+  );
+  assert.deepEqual(balanceResult.quota.balances, balanceOnly.balances);
+});
+
+test('cli quota is exposed with source=cli and stale snapshots preserve windows, ageSeconds, and error', async () => {
+  const cliAccount = account('a', 0.25, {
+    source: 'cli',
+    windows: [
+      { id: 'w1', label: '5h', usedRatio: 0.25, resetAt: now + 90 * 60_000, windowDurationMinutes: 300 },
+    ],
+  });
+  const cliChoice = await fixture({ accounts: [cliAccount] }).router.select({ difficulty: 'standard' });
+  assert.equal(cliChoice.quota.state, 'fresh');
+  assert.equal(cliChoice.quota.source, 'cli');
+  assert.equal(cliChoice.quota.remainingRatio, 0.75);
+  assert.equal(cliChoice.quota.windows[0]?.resetsInMinutes, 90);
+
+  const staleAccount = account('a', 0.4, {
+    status: 'stale',
+    freshness: 'stale',
+    fetchedAt: now - 125_000,
+    error: 'timeout',
+    windows: [
+      { id: 'w1', label: '5h', usedRatio: 0.4, resetAt: now + 45 * 60_000, windowDurationMinutes: 300 },
+    ],
+    balances: [{ currency: 'USD', total: '4.20', granted: null, toppedUp: '4.20' }],
+  });
+  const staleChoice = await fixture({ accounts: [staleAccount] }).router.select({ difficulty: 'standard' });
+  assert.equal(staleChoice.quota.state, 'stale');
+  assert.equal(staleChoice.quota.fetchedAt, now - 125_000);
+  assert.equal(staleChoice.quota.ageSeconds, 125);
+  assert.equal(staleChoice.quota.error, 'timeout');
+  assert.equal(staleChoice.quota.remainingRatio, 0.6);
+  assert.equal(staleChoice.quota.windows.length, 1);
+  assert.equal(staleChoice.quota.windows[0]?.resetsInMinutes, 45);
+  assert.deepEqual(staleChoice.quota.balances, staleAccount.balances);
+});
+
+test('partial usedRatio === null windows are filtered without degrading the account to unknown', async () => {
+  const partial = account('a', 0.3, {
+    windows: [
+      { id: 'known', label: '5h', usedRatio: 0.3, resetAt: now + 120 * 60_000, windowDurationMinutes: 300 },
+      { id: 'unknown', label: 'Untracked', usedRatio: null, resetAt: null, windowDurationMinutes: null },
+    ],
+  });
+  const choice = await fixture({ accounts: [partial] }).router.select({ difficulty: 'standard' });
+  assert.equal(choice.quota.state, 'fresh');
+  assert.equal(choice.quota.remainingRatio, 0.7);
+  assert.deepEqual(
+    choice.quota.windows.map((w) => [w.id, w.resetsInMinutes]),
+    [['known', 120]],
+  );
+});
+
+test('time-aware ranking prefers a short window resetting soon over a nearly-depleted weekly window', async () => {
+  const shortSoon = account('short-soon', 0.85, {
+    windows: [
+      { id: '5h', label: '5h', usedRatio: 0.85, resetAt: now + 10 * 60_000, windowDurationMinutes: 300 },
+      { id: 'week', label: 'Weekly', usedRatio: 0.2, resetAt: now + 5 * 24 * 60 * 60_000, windowDurationMinutes: 10_080 },
+    ],
+  });
+  const weekTight = account('week-tight', 0.8, {
+    windows: [
+      { id: '5h', label: '5h', usedRatio: 0.2, resetAt: now + 240 * 60_000, windowDurationMinutes: 300 },
+      { id: 'week', label: 'Weekly', usedRatio: 0.8, resetAt: now + 5 * 24 * 60 * 60_000, windowDurationMinutes: 10_080 },
+    ],
+  });
+  const { router } = fixture({
+    agents: [agent('week-tight'), agent('short-soon')],
+    accounts: [weekTight, shortSoon],
+  });
+  const picked = await router.select({ difficulty: 'standard' });
+  assert.equal(picked.agentId, 'short-soon');
+  assert.equal(picked.quota.windows.find((w) => w.id === '5h')?.resetsInMinutes, 10);
+});
+
+test('candidates inspects agents and resolves models concurrently while reusing one inspection host per agent', async () => {
+  let activeAgents = 0;
+  let maxActiveAgents = 0;
+  let activeResolves = 0;
+  let maxActiveResolves = 0;
+  const acquired: string[] = [];
+  const released: string[] = [];
+  let cacheClock = now;
+  let fingerprint = 'fp-v1';
+
+  const multiModelCatalog: ProxyCatalog = {
+    catalogRevision: 'r-multi',
+    input: [],
+    slashCommands: [],
+    configOptions: [
+      option('model', 'native.model_id', ['m1', 'm2', 'm3'], 'session'),
+      option('effort', 'native.thinking', ['low', 'medium'], 'turn'),
+    ],
+  };
+
+  const sessionContext = {
+    proxy: {
+      acquireInspectionHost: async (_plugin: string, options: { agentId: string }) => {
+        acquired.push(options.agentId);
+        activeAgents++;
+        maxActiveAgents = Math.max(maxActiveAgents, activeAgents);
+        await new Promise((resolve) => setTimeout(resolve, 15));
+        activeAgents--;
+        return {
+          shared: false,
+          host: {
+            initialize: async () => ({ capabilities: { 'catalog.resolve': 1 } }),
+            catalog: async () => multiModelCatalog,
+            request: async (_method: string, params: { sessionConfig: Record<string, unknown> }) => {
+              activeResolves++;
+              maxActiveResolves = Math.max(maxActiveResolves, activeResolves);
+              await new Promise((resolve) => setTimeout(resolve, 15));
+              activeResolves--;
+              return {
+                ...multiModelCatalog,
+                resolvedDefaults: { sessionConfig: params.sessionConfig, turnConfig: {} },
+                configOptions: multiModelCatalog.configOptions,
+              };
+            },
+          },
+          release: async () => {
+            released.push(options.agentId);
+          },
+        };
+      },
+    },
+    agentResolver: {
+      agentCatalogCacheKey: async (agentId: string) => `${agentId}:${fingerprint}`,
+    },
+    agentCatalogCache: new Map(),
+    agentCatalogFlights: new Map(),
+    catalogCacheNow: () => cacheClock,
+    catalogCacheTtlMs: AGENT_CATALOG_CACHE_TTL_MS,
+  } as unknown as SessionManager;
+  Object.setPrototypeOf(sessionContext, SessionManager.prototype);
+
+  const router = new PaRouter({
+    now: () => cacheClock,
+    agents: {
+      listAgents: () => [agent('a1'), agent('a2')],
+      agentStatus: async () => ({ ready: true }),
+    },
+    sessions: {
+      listSessions: () => [],
+      agentCapabilities: sessionContext.agentCapabilities.bind(sessionContext),
+      resolveAgentCatalog: sessionContext.resolveAgentCatalog.bind(sessionContext),
+      inspectAgentForRouting: sessionContext.inspectAgentForRouting.bind(sessionContext),
+    },
+    quota: {
+      snapshot: async () => ({ asOf: cacheClock, accounts: [] }),
+    },
+  });
+
+  const first = await router.candidates({ difficulty: 'standard' });
+  assert.equal(first.length, 6);
+  // Each agent acquired ONE inspection host for initialize + catalog + all 3 catalog.resolve calls.
+  assert.equal(acquired.length, 2);
+  assert.equal(released.length, 2);
+  assert.ok(maxActiveAgents >= 2, `expected concurrent agent inspection, got max ${maxActiveAgents}`);
+  assert.ok(maxActiveResolves >= 3, `expected concurrent model resolution, got max ${maxActiveResolves}`);
+
+  // Second call within TTL hits the exact-key cache with zero new inspection host acquisitions.
+  const second = await router.candidates({ difficulty: 'standard' });
+  assert.equal(second.length, 6);
+  assert.equal(acquired.length, 2);
+
+  // Changing runtime/plugin/config fingerprint invalidates the cache immediately.
+  fingerprint = 'fp-v2';
+  const third = await router.candidates({ difficulty: 'standard' });
+  assert.equal(third.length, 6);
+  assert.equal(acquired.length, 4);
+
+  // Advancing past TTL also expires the cache.
+  cacheClock += AGENT_CATALOG_CACHE_TTL_MS + 1;
+  const fourth = await router.candidates({ difficulty: 'standard' });
+  assert.equal(fourth.length, 6);
+  assert.equal(acquired.length, 6);
 });
 
 test('time budget rejects impossible deadlines and favors workers with available sessions', async () => {
