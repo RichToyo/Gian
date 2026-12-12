@@ -16,6 +16,9 @@ import { SentAttachments } from '../im-composer/SentAttachments.js';
 import { paChannelAttachmentUrl } from '../api.js';
 import { Slot, useGroupSlots } from './group-slots.js';
 import { ReactionAction, ReactionChips, type PickerFrom } from './MessageReactions.js';
+import { MessageCopyButton } from './MessageCopyButton.js';
+import { ImMessageTranslateButton, ImMessageTranslation } from '../translation/TranslationControls.js';
+import { useImTranslationContext } from '../translation/use-im-translation.js';
 import { deriveScopePendingStatus } from './delivery-status.js';
 import { messageTitle, rootSummary, type ThreadItem, type TimelineItem } from './thread-model.js';
 import '../styles/bot-channel.css';
@@ -78,8 +81,24 @@ function MessageRow({ message, bots, children, via, testId, channelId, hint }: {
 }) {
   const t = useT();
   const slots = useGroupSlots();
+  const translation = useImTranslationContext();
   const bot = message.author.kind === 'bot';
+  const incoming = message.author.kind !== 'owner';
+  const hasCopyableText = message.text.trim().length > 0;
+  const canTranslate = Boolean(incoming && hasCopyableText && translation?.ready);
+  const translationExpanded = Boolean(canTranslate && translation?.isReadExpanded(message.id, message.text));
   const [picker, setPicker] = useState<PickerFrom>(null);
+  const [copied, setCopied] = useState(false);
+  const leadingActions = hasCopyableText || (canTranslate && translation) ? (
+    <>
+      {hasCopyableText && (
+        <MessageCopyButton entryId={message.id} text={message.text} onCopiedChange={setCopied} />
+      )}
+      {canTranslate && translation && (
+        <ImMessageTranslateButton messageId={message.id} text={message.text} controller={translation} />
+      )}
+    </>
+  ) : null;
   return (
     <article className="cv-msg" data-entry-id={message.id} data-testid={testId} data-author={message.author.kind}
              data-picker={picker ? 'true' : undefined}>
@@ -96,6 +115,9 @@ function MessageRow({ message, bots, children, via, testId, channelId, hint }: {
         </header>
         {/* The session transcript's Markdown classes: same typography as a Worker session (t076-md). */}
         <div className="cv-bd msg-text md"><MarkdownText>{message.text}</MarkdownText></div>
+        {incoming && translation && hasCopyableText && (
+          <ImMessageTranslation messageId={message.id} text={message.text} controller={translation} />
+        )}
         <SentAttachments entryId={message.id} attachments={message.attachments} testId={`attachments-${message.id}`}
                          context={message.context_items ?? null}
                          attachmentUrl={ref => paChannelAttachmentUrl(channelId, message.id, ref)} />
@@ -108,7 +130,13 @@ function MessageRow({ message, bots, children, via, testId, channelId, hint }: {
         )}
         {children}
       </div>
-      <ReactionAction entryId={message.id} picker={picker} setPicker={setPicker} />
+      <ReactionAction
+        entryId={message.id}
+        picker={picker}
+        setPicker={setPicker}
+        keepOpen={translationExpanded || copied}
+        leading={leadingActions}
+      />
     </article>
   );
 }

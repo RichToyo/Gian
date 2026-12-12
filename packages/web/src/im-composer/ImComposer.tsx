@@ -23,9 +23,12 @@
  *
  * The draft lives with the caller (`ScopeComposer`): this box edits it.
  */
-import { useRef, useState, type ClipboardEvent, type DragEvent, type FormEvent, type ReactNode, type Ref } from 'react';
+import { useEffect, useRef, useState, type ClipboardEvent, type DragEvent, type FormEvent, type ReactNode, type Ref } from 'react';
 import { ImagePlus, Paperclip, SendHorizontal } from 'lucide-react';
 import { MAX_MESSAGE_CONTEXT_ITEMS } from '@gian/shared';
+import { AutoTranslationChip, TranslatingIndicator } from '../translation/TranslationControls.js';
+import { SEND_TRANSLATE_TIMEOUT_MS, withSendTimeout } from '../translation/send-timeout.js';
+import { useImTranslationContext, type ImTranslationController } from '../translation/use-im-translation.js';
 import { MAX_FILE_BYTES, dedupeAttachmentName, isNativeImageMime } from '../attachments.js';
 import { desktopBridge, type GianDesktopFilesApi } from '../desktop-bridge.js';
 import { useT } from '../i18n/index.js';
@@ -96,21 +99,33 @@ export interface ImComposerProps {
   /** After a send the Host took. */
   onSent?: () => void;
   disabled?: boolean;
+  /** Optional channel translation controller; defaults to the enclosing ImTranslationContext. */
+  translation?: ImTranslationController | null;
 }
 
 export function ImComposer({
-  composer, upload, placeholder, testId, retryTestId, failedLabel, sendLabel, retryLabel, inputRef, rows = 1, extra, className = '', onSent, disabled = false,
+  composer, upload, placeholder, testId, retryTestId, failedLabel, sendLabel, retryLabel, inputRef, rows = 1, extra, className = '', onSent, disabled = false, translation: translationProp,
 }: ImComposerProps) {
   const t = useT();
+  const contextTranslation = useImTranslationContext();
+  const translation = translationProp === undefined ? contextTranslation : translationProp;
   const imageInput = useRef<HTMLInputElement>(null);
   const fileInput = useRef<HTMLInputElement>(null);
   const [dragging, setDragging] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [picking, setPicking] = useState(false);
+  const [translating, setTranslating] = useState<{ phase: 'translating' } | { phase: 'failed'; error: string; timedOut: boolean } | null>(null);
+  const translateAbort = useRef<{ controller: AbortController; clear(): void } | null>(null);
   const { parts } = composer;
   const files = desktopBridge()?.files ?? null;
   // As tall as the draft, up to a share of the pane; then it scrolls.
   const textareaRef = useAutoGrow(composer.text, rows, inputRef);
+
+  useEffect(() => () => {
+    translateAbort.current?.clear();
+    translateAbort.current?.controller.abort();
+    translateAbort.current = null;
+  }, []);
 
   const addLocal = (entries: readonly LocalEntry[], source: ImUpload['source']) => {
     if (entries.length === 0) return;
@@ -221,10 +236,72 @@ export function ImComposer({
     }
   };
 
-  const submit = async (event?: FormEvent) => {
-    event?.preventDefault();
+  const sendOriginal = async () => {
+    translateAbort.current?.clear();
+    translateAbort.current?.controller.abort();
+    translateAbort.current = null;
+    setTranslating(null);
     if (disabled) return;
     if (!fitsSendLimit(composer.text, ownerSendFields(buildPayload(composer.text, parts)))) { setNotice(t('imComposer.tooBig')); return; }
+    if (await composer.submit()) onSent?.();
+  };
+
+  const runTranslatedSend = async () => {
+    if (!translation || disabled || !composer.ready || composer.sending) return;
+    const text = composer.text;
+    if (!text.trim()) {
+      if (await composer.submit()) onSent?.();
+      return;
+    }
+    translateAbort.current?.clear();
+    translateAbort.current?.controller.abort();
+    const timeout = withSendTimeout(controller => {
+      if (translateAbort.current?.controller !== controller) return;
+      translateAbort.current = null;
+      controller.abort();
+      setTranslating({
+        phase: 'failed',
+        error: t('translation.sendTimeout').replace('{s}', String(SEND_TRANSLATE_TIMEOUT_MS / 1000)),
+        timedOut: true,
+      });
+    });
+    const { controller } = timeout;
+    translateAbort.current = timeout;
+    setNotice(null);
+    setTranslating({ phase: 'translating' });
+    try {
+      const record = await translation.translateSend(text, controller.signal);
+      timeout.clear();
+      if (translateAbort.current !== timeout || controller.signal.aborted) return;
+      translateAbort.current = null;
+      const translatedText = record.text;
+      if (!fitsSendLimit(translatedText, ownerSendFields(buildPayload(translatedText, parts)))) {
+        setTranslating(null);
+        setNotice(t('imComposer.tooBig'));
+        return;
+      }
+      setTranslating(null);
+      if (await composer.submit({ textOverride: translatedText })) onSent?.();
+    } catch (error) {
+      timeout.clear();
+      if (translateAbort.current !== timeout || controller.signal.aborted) return;
+      translateAbort.current = null;
+      setTranslating({
+        phase: 'failed',
+        error: error instanceof Error ? error.message : String(error),
+        timedOut: false,
+      });
+    }
+  };
+
+  const submit = async (event?: FormEvent) => {
+    event?.preventDefault();
+    if (disabled || translating?.phase === 'translating') return;
+    if (!fitsSendLimit(composer.text, ownerSendFields(buildPayload(composer.text, parts)))) { setNotice(t('imComposer.tooBig')); return; }
+    if (translation?.state.enabled && composer.text.trim()) {
+      await runTranslatedSend();
+      return;
+    }
     if (await composer.submit()) onSent?.();
   };
 
@@ -265,8 +342,12 @@ export function ImComposer({
           )}
         </div>
       )}
-      <textarea ref={textareaRef} rows={rows} value={composer.text} placeholder={placeholder} aria-label={placeholder} disabled={disabled}
-                onChange={event => composer.edit({ text: event.target.value })}
+      <textarea ref={textareaRef} rows={rows} value={composer.text} placeholder={placeholder} aria-label={placeholder}
+                disabled={disabled || translating?.phase === 'translating'}
+                onChange={event => {
+                  if (translating?.phase === 'failed') setTranslating(null);
+                  composer.edit({ text: event.target.value });
+                }}
                 onPaste={onPaste}
                 onKeyDown={event => {
                   if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); void submit(); }
@@ -291,11 +372,48 @@ export function ImComposer({
         {extra}
         <span className="imc-fill" />
         {notice && <span className="imc-notice" role="status">{notice}</span>}
-        <button type="submit" className="cv-send" disabled={disabled || !composer.ready || composer.sending}
+        {translation?.ready && (
+          <AutoTranslationChip
+            on={translation.state.enabled}
+            title={t('translation.auto')}
+            label={t('translation.autoShort')}
+            testId={`${testId}-translate`}
+            disabled={disabled || translation.saving || translating?.phase === 'translating'}
+            onClick={() => void translation.toggle(!translation.state.enabled)}
+          />
+        )}
+        <button type="submit" className="cv-send" disabled={disabled || !composer.ready || composer.sending || translating?.phase === 'translating'}
                 aria-label={uploading ? t('imComposer.uploading') : sendLabel} title={uploading ? t('imComposer.uploading') : sendLabel}>
           <SendHorizontal aria-hidden />
         </button>
       </div>
+      {translating && (
+        <div className="translation-send-row imc-translate-row" role={translating.phase === 'failed' ? 'alert' : 'status'} data-testid={`${testId}-translate-status`}>
+          {translating.phase === 'translating' ? (
+            <>
+              <TranslatingIndicator />
+              <button type="button" className="translation-link" data-testid={`${testId}-send-original`} onClick={() => void sendOriginal()}>
+                {t('translation.sendOriginal')}
+              </button>
+            </>
+          ) : (
+            <>
+              <span className="translation-error">{translating.error}</span>
+              <button type="button" className="translation-link" data-testid={`${testId}-translate-retry`} onClick={() => void runTranslatedSend()}>
+                {t('translation.retry')}
+              </button>
+              <button type="button" className="translation-link" data-testid={`${testId}-send-original`} onClick={() => void sendOriginal()}>
+                {t('translation.sendOriginal')}
+              </button>
+            </>
+          )}
+        </div>
+      )}
+      {translation?.error && (
+        <p className="translation-error imc-translate-error" role="alert" data-testid={`${testId}-translate-error`}>
+          {translation.error}
+        </p>
+      )}
       {dragging && <div className="imc-drop" aria-hidden>{t('imComposer.drop')}</div>}
       {composer.failed && (
         <p className="cv-fail" role="alert">

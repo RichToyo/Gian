@@ -9,7 +9,7 @@ import { SentAttachments } from '../../im-composer/SentAttachments.js';
 import { isStoredPasteName } from '../../im-composer/model.js';
 import { useContext, useEffect, useRef, useState, type ReactNode } from 'react';
 import {
-  CircleCheck, CircleHelp, CircleX, Copy, CornerDownRight, FileText, Image as ImageIcon, MessageSquareReply,
+  CircleCheck, CircleHelp, CircleX, CornerDownRight, FileText, Image as ImageIcon, MessageSquareReply,
   MessageSquareText, ShieldCheck, ShieldX, SmilePlus, ChevronRight,
 } from 'lucide-react';
 import { formatTime, ImageZoomContext, MarkdownText } from '@gian/chat-ui';
@@ -26,6 +26,9 @@ import {
 import { BotJobCard } from './BotJobCard.js';
 import { TurnActivityFold } from './TurnActivityFold.js';
 import { QuestionCard } from './QuestionCard.js';
+import { MessageCopyButton } from '../../conversations/MessageCopyButton.js';
+import { ImMessageTranslateButton, ImMessageTranslation } from '../../translation/TranslationControls.js';
+import { useImTranslationContext } from '../../translation/use-im-translation.js';
 
 type Message = Extract<AnyRow, { kind: 'message' | 'reply' | 'mirror' }>;
 type Summary = Extract<ChannelRow, { kind: 'message' }>['summary'];
@@ -224,6 +227,8 @@ function Toolbar({ row, text, rootId, onPicker, reactable }: {
   const t = useT();
   const env = useChannelEnv();
   const react = useReactOptional(reactable);
+  const translation = useImTranslationContext();
+  const canTranslate = Boolean(rowAuthor(row) !== 'owner' && text.trim() && translation?.ready);
   return (
     <div className="bc-tb" role="toolbar" aria-label={t('channel.toolbar')}>
       {react && !env.readOnly && QUICK_REACTIONS.map(emoji => (
@@ -240,15 +245,18 @@ function Toolbar({ row, text, rootId, onPicker, reactable }: {
           <span className="tsep" aria-hidden />
         </>
       )}
+      {canTranslate && translation && (
+        <ImMessageTranslateButton messageId={row.id} text={text} controller={translation} />
+      )}
       {rootId && (
         <button type="button" className="lbl" data-testid={`toolbar-thread-${row.id}`}
                 onClick={event => env.openThread({ rootId, returnFocus: event.currentTarget })}>
           <MessageSquareReply aria-hidden />{t('channel.replyInThread')}
         </button>
       )}
-      <button type="button" aria-label={t('channel.copy')} title={t('channel.copy')} onClick={() => env.copy(text)}>
-        <Copy aria-hidden />
-      </button>
+      {text.trim().length > 0 && (
+        <MessageCopyButton entryId={row.id} text={text} onCopy={env.copy} />
+      )}
     </div>
   );
 }
@@ -357,6 +365,7 @@ export interface RowProps {
 export function ChannelRowView({ row, continued, inThread = false, originSummary, flash }: RowProps) {
   const t = useT();
   const env = useChannelEnv();
+  const translation = useImTranslationContext();
   const [picker, setPicker] = useState(false);
   const size = inThread ? 26 : 32;
   const message = row.kind === 'message' || row.kind === 'reply' || row.kind === 'mirror' ? row : null;
@@ -403,6 +412,9 @@ export function ChannelRowView({ row, continued, inThread = false, originSummary
               <div className="bc-bd" {...(findId ? { 'data-find-source-id': findId } : {})}>
                 <MarkdownText>{text}</MarkdownText>
               </div>
+            )}
+            {rowAuthor(row) !== 'owner' && translation && text.trim().length > 0 && (
+              <ImMessageTranslation messageId={row.id} text={text} controller={translation} />
             )}
             {message && <Attachments attachments={message.attachments} entryId={message.id} />}
             {/* Folded pastes and paths sent from this window (images and files are above). */}

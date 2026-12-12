@@ -7,6 +7,29 @@ not listed.
 Releases through 0.5.5 were unsigned macOS Apple Silicon beta builds. Version
 0.6.0 establishes the Developer ID signed and Apple-notarized stable channel.
 
+## [0.7.9] - 2026-12-12
+
+### Added
+
+- **IM translation across Bot DM, Group Channel, and Thread.** Outgoing messages can now be auto-translated using your existing **Settings › Chat** translation preferences (with per-channel toggle and retry/send-original fallback), and incoming messages expose a manual **Translate** action with cached results persisted per scope.
+- **IM message Copy button restored.** Messages across Bot DM, Group Channel, Thread, and BotChannel now provide a one-click **Copy** action.
+
+### Fixed
+
+- **Shared-channel Bot wake foreign-key error.** Fixed `FOREIGN KEY constraint failed` in `PaEngine.dispatchChannelTurn` when waking a bot in a shared channel by omitting synthetic `toolRequestId` values on channel turns and awaiting turn completion cleanly.
+- **Connector root message text.** Removed the hardcoded `"Work started from a connector update."` placeholder root text; connector-triggered threads now display the actual response text or Worker task title instead.
+
+### Upgrading
+
+- **No Remote Server update required.** Gian 0.7.9 uses the existing Remote Protocol `1.10.0` and requires no Remote Server redeployment.
+- **Database migrations and rollback.** Gian applies an additive SQLite schema migration (`121`, `im_translation_results` and `im_translation_preferences`) while preserving existing 0.7.8 bots, channels, conversations, and paired devices. Returning to 0.7.8 requires stopping Gian and restoring a complete pre-upgrade data directory backup.
+
+### Known issues
+
+- Restarting the Host while an active Worker is waiting for a native provider approval loses that pending approval (pre-existing since 0.7.3). Stale answers are rejected; inspect the Worker and request a fresh approval.
+- On a cold start, the old 0.7.3 bot view may flash briefly before redirecting to the bot's DM.
+- Thumbs-down (👎) is not offered as a reaction in the reaction picker.
+
 ## [0.7.8] - 2026-12-12
 
 ### Added

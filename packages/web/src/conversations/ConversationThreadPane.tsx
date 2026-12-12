@@ -23,7 +23,7 @@ export function clearThreadDrafts(): void {
   clearScopeMemory();
 }
 
-export interface ThreadSend { text: string; alsoSend: boolean; clientKey: string; parts: ImParts; mentionedBotIds: string[] }
+export interface ThreadSend { text: string; originalText?: string; alsoSend: boolean; clientKey: string; parts: ImParts; mentionedBotIds: string[] }
 
 /** Follow / Unfollow for this thread (Followed Threads amendment: manual
  *  follow works on any thread; unfollow persists). */
@@ -57,7 +57,14 @@ export function ConversationThreadPane({ thread, kind, bots, onClose, onSend, mo
   const slots = useGroupSlots();
   const scope = scopeKey(thread.channelId, thread.root.id);
   const composer = useScopeComposer(scope, async input => {
-    const result = await onSend({ text: input.text, alsoSend: input.also, clientKey: input.clientKey, parts: input.parts, mentionedBotIds: input.mentionedBotIds });
+    const result = await onSend({
+      text: input.text,
+      ...(input.originalText !== undefined ? { originalText: input.originalText } : {}),
+      alsoSend: input.also,
+      clientKey: input.clientKey,
+      parts: input.parts,
+      mentionedBotIds: input.mentionedBotIds,
+    });
     if (bodyRef.current) bodyRef.current.scrollTop = bodyRef.current.scrollHeight;
     return result;
   });

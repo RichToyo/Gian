@@ -616,16 +616,16 @@ export class ChannelMigration {
         .prepare('INSERT OR IGNORE INTO pa_channel_turn_routes(turn_id,epoch,scope,root_id) VALUES(?,?,?,?)')
         .run(id, epoch, inputs[0]!.scope, inputs[0]!.root_id);
     }
-    const explicitBackgroundRoot = this.db
+    const backgroundOriginRoot = this.db
       .prepare<[string, string], string>(
         `SELECT o.root_id FROM pa_background_origins o
          JOIN pa_channel_entries e ON e.id=o.root_id
-         WHERE o.turn_id=? AND e.epoch=? AND o.source_key LIKE 'background-bind:%'`,
+         WHERE o.turn_id=? AND e.epoch=?`,
       )
       .pluck()
       .get(id, epoch);
     if (
-      !explicitBackgroundRoot &&
+      !backgroundOriginRoot &&
       (bound?.scope === 'background' ||
         scheduled ||
         (inputs.length && inputs.every((i) => i.scope === 'background' || (!i.scope && i.source !== 'user'))))
@@ -670,7 +670,7 @@ export class ChannelMigration {
     if (turn.status === 'running') return;
     if (this.db.prepare('SELECT 1 FROM pa_dm_publications WHERE turn_id=?').get(id)) return;
     const rootId =
-      explicitBackgroundRoot ??
+      backgroundOriginRoot ??
       (bound
         ? bound.root_id
         : inputs.length && inputs.every((i) => i.scope === 'thread' && i.root_id === inputs[0]!.root_id)
@@ -700,7 +700,7 @@ export class ChannelMigration {
           historical,
           sessionAttachments(bot.sessionId!, parts.get(m.messageId)?.attachments ?? [], m.text),
         );
-        if ((dispatch || explicitBackgroundRoot) && !historical)
+        if ((dispatch || backgroundOriginRoot) && !historical)
           this.db.prepare('INSERT OR IGNORE INTO pa_dm_notifications(entry_id,turn_id) VALUES(?,?)').run(entry, id);
       }
     }

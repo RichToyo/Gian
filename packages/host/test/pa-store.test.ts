@@ -1998,6 +1998,196 @@ test('background connector turns can bind via pa.delegate({ root_id }) so Worker
   assert.equal(createdSessions, beforeSessions, 'invalid root_id must reject before session.create');
 });
 
+test('background connector turns never emit placeholder root text: reply-first uses reply as root, delegate-first uses worker title, and thread_key reuses root', async t => {
+  const { db, store, bot } = channelFixture(t);
+  const { PaConnectors } = await import('../src/pa/connectors.js');
+  const { dmTurnOrigin, publishDmMessage } = await import('../src/pa/dm-dispatch.js');
+  const { ChannelMigration } = await import('../src/pa/channel-migration.js');
+  const connectors = new PaConnectors(db, store, () => {});
+  const { token } = connectors.create(bot.id, 'GitHub', true);
+
+  db.exec(`INSERT INTO workspaces(id,name,path,created_at,updated_at) VALUES('ws-conn','Repo','/tmp/repo',datetime('now'),datetime('now'));
+    UPDATE sessions SET workspace_id='ws-conn' WHERE id='conversation'`);
+
+  let activeTurnId: string | null = null;
+  let createdSessions = 0;
+  let engine!: PaEngine;
+  const fakeRouter = {
+    async select() {
+      return { agentId: 'codex', model: 'gpt-5', effort: 'medium', config: {}, reasons: ['default'] };
+    },
+    async candidates() {
+      return [];
+    },
+  };
+  const fakeTools = {
+    setPaEngine() {},
+    lookupRequest() { return null; },
+    async call(req: { method: string; params: Record<string, unknown> }, ctx?: { paAssignment?: Record<string, unknown> }) {
+      if (req.method === 'session.create') {
+        createdSessions++;
+        const id = 'worker-conn-' + createdSessions;
+        db.prepare(`INSERT INTO sessions(id,workspace_id,executor,agent_id,native_session_id,name,status,created_by_actor_kind,created_by_actor_id,created_at,updated_at)
+          VALUES(?,'ws-conn','codex','codex',?,?,'ready','internal_session','conversation',datetime('now'),datetime('now'))`).run(id, 'native-' + id, String(req.params.name ?? 'Worker'));
+        return { ok: true, data: { session: db.prepare('SELECT * FROM sessions WHERE id=?').get(id) } };
+      }
+      if (req.method === 'session.send') {
+        const deliveryId = 'wdel-conn-' + createdSessions;
+        const target = db.prepare('SELECT * FROM sessions WHERE id=?').get(String(req.params.session_id)) as never;
+        engine.track('conversation', target, deliveryId, ctx?.paAssignment as never, null, String(req.params.text ?? ''));
+        return { ok: true, data: { delivery_id: deliveryId, state: 'started' } };
+      }
+      throw new Error('Unexpected tool call: ' + req.method);
+    },
+  };
+  engine = new PaEngine({
+    db,
+    store,
+    sessions: {
+      getActiveTurn: () => (activeTurnId ? { id: activeTurnId } : null),
+      getSession: (id: string) => db.prepare('SELECT * FROM sessions WHERE id=?').get(id),
+    } as never,
+    tools: fakeTools as never,
+    router: fakeRouter as never,
+  });
+  const actor = {
+    callerId: 'session:conversation',
+    sessionId: 'conversation',
+    role: 'standard' as const,
+    grants: ['session.create', 'session.send', 'pa.delegate', 'pa.channel.reply'],
+  };
+
+  let turnSeq = 0;
+  const startConnectorTurn = (payload: { id: string; kind: string; thread_key?: string; data: Record<string, unknown> }) => {
+    turnSeq++;
+    const tag = 'conn-root-' + turnSeq;
+    const ev = connectors.receive(token, payload);
+    db.prepare(`INSERT INTO tool_requests(id,caller_id,idempotency_key,method,input_hash,status,created_at,updated_at)
+      VALUES(?,?,?,'session.send','hash','succeeded',datetime('now'),datetime('now'))`).run('req-' + tag, 'pa:' + bot.id, 'idem-' + tag);
+    db.prepare(`INSERT INTO tool_deliveries(id,request_id,session_id,state,created_at,updated_at)
+      VALUES(?,?,'conversation','started',datetime('now'),datetime('now'))`).run('del-' + tag, 'req-' + tag);
+    assert.ok(store.claim(ev.id));
+    assert.ok(store.markDispatched(ev.id, 'del-' + tag));
+    db.prepare(`INSERT INTO turns(id,session_id,turn_number,tool_request_id,status) VALUES(?,'conversation',?,?,'running')`)
+      .run('turn-' + tag, turnSeq, 'req-' + tag);
+    activeTurnId = 'turn-' + tag;
+    return { eventId: ev.id, turnId: 'turn-' + tag };
+  };
+
+  // Case 1: Reply-first connector turn (no existing thread_key match, no explicit root_id) ->
+  // Bot's actual reply becomes the top-level DM root directly (no placeholder root, no duplicate child).
+  const { turnId: replyFirstTurn } = startConnectorTurn({
+    id: 'pr91-open',
+    kind: 'pr.opened',
+    thread_key: 'pr:RichToyo/Gian-Dev#91',
+    data: { pr: 91 },
+  });
+  const replyRoot = publishDmMessage(db, bot.id, 'conversation', replyFirstTurn, 'pub-reply-first', {
+    text: 'PR #91 opened: all unit tests passed.',
+  });
+  assert.equal(replyRoot.entryId, replyRoot.rootId);
+  // Idempotent retry returns the exact same receipt without duplicating.
+  assert.deepEqual(
+    publishDmMessage(db, bot.id, 'conversation', replyFirstTurn, 'pub-reply-first', {
+      text: 'PR #91 opened: all unit tests passed.',
+    }),
+    replyRoot,
+  );
+  assert.equal(
+    db.prepare<[string], string>("SELECT json_extract(body,'$.text') FROM pa_channel_entries WHERE id=?").pluck().get(replyRoot.rootId),
+    'PR #91 opened: all unit tests passed.',
+  );
+  assert.equal(
+    db.prepare<[string], number>('SELECT count(*) FROM pa_dm_messages WHERE root_id=?').pluck().get(replyRoot.rootId),
+    0,
+  );
+  // Subsequent connector event with the same thread_key attaches to that root cleanly.
+  const { eventId: replyFollowEvent, turnId: replyFollowTurn } = startConnectorTurn({
+    id: 'pr91-sync',
+    kind: 'pr.updated',
+    thread_key: 'pr:RichToyo/Gian-Dev#91',
+    data: { pr: 91, action: 'synchronize' },
+  });
+  assert.deepEqual(store.eventRoute(replyFollowEvent), { epoch: 'v1', scope: 'thread', rootId: replyRoot.rootId });
+  const replyFollow = publishDmMessage(db, bot.id, 'conversation', replyFollowTurn, 'pub-reply-follow', {
+    text: 'PR #91 updated with new commits.',
+  });
+  assert.equal(replyFollow.rootId, replyRoot.rootId);
+  assert.notEqual(replyFollow.entryId, replyRoot.rootId);
+
+  // Case 2: Delegate-first connector turn (before any assistant reply) ->
+  // Uses the Worker's title as root text (no generic placeholder), plain assistant text projects into
+  // that thread root, and subsequent thread_key events reuse that exact root.
+  const { turnId: delegateFirstTurn } = startConnectorTurn({
+    id: 'pr99-fail',
+    kind: 'checks.failed',
+    thread_key: 'pr:RichToyo/Gian-Dev#99',
+    data: { pr: 99 },
+  });
+  const delegated = (await engine.tool(
+    'pa.delegate',
+    actor as never,
+    { difficulty: 'simple', title: 'Investigate PR #99 CI failure', spec: 'Inspect failing test', reason: 'CI red' },
+    'delegate-first-99',
+  )) as { assignment_id: string };
+  const delegateOrigin = dmTurnOrigin(db, bot.id, 'conversation', delegateFirstTurn)!;
+  assert.ok(delegateOrigin);
+  assert.equal(store.assignmentOrigin(delegated.assignment_id)?.rootId, delegateOrigin.rootId);
+  assert.equal(
+    db.prepare<[string], string>("SELECT json_extract(body,'$.text') FROM pa_channel_entries WHERE id=?").pluck().get(delegateOrigin.rootId),
+    'Investigate PR #99 CI failure',
+  );
+  // Plain assistant text emitted after delegation lands inside the delegated root thread.
+  db.prepare("UPDATE turns SET status='completed' WHERE id=?").run(delegateFirstTurn);
+  db.prepare(`INSERT INTO events(id,session_id,turn_id,call_id,type,data)
+    VALUES('ev-del-first-reply','conversation',?,'m99','assistant_text',?)`).run(
+    delegateFirstTurn,
+    JSON.stringify({ text: 'Worker started on PR #99 logs.', itemId: 'm99', delta: false }),
+  );
+  const migration = new ChannelMigration(db, store);
+  while (migration.step(bot.id, 10).pending) {}
+
+  // Subsequent connector event with matching thread_key attaches to the delegate-created root.
+  const { eventId: delegateFollowEvent, turnId: delegateFollowTurn } = startConnectorTurn({
+    id: 'pr99-pass',
+    kind: 'checks.passed',
+    thread_key: 'pr:RichToyo/Gian-Dev#99',
+    data: { pr: 99 },
+  });
+  assert.deepEqual(store.eventRoute(delegateFollowEvent), { epoch: 'v1', scope: 'thread', rootId: delegateOrigin.rootId });
+  const delegateFollow = publishDmMessage(db, bot.id, 'conversation', delegateFollowTurn, 'pub-del-follow-99', {
+    text: 'PR #99 CI is now green.',
+  });
+  assert.equal(delegateFollow.rootId, delegateOrigin.rootId);
+
+  // Follow-up unkeyed background connector turn with explicit root_id also attaches cleanly.
+  const { turnId: explicitFollowTurn } = startConnectorTurn({
+    id: 'pr99-manual-note',
+    kind: 'comment.created',
+    data: { pr: 99 },
+  });
+  const explicitFollow = publishDmMessage(db, bot.id, 'conversation', explicitFollowTurn, 'pub-exp-follow-99', {
+    root_id: delegateOrigin.rootId,
+    text: 'Linked review comment on PR #99.',
+  });
+  assert.equal(explicitFollow.rootId, delegateOrigin.rootId);
+
+  // Verify total roots = 2, zero hardcoded placeholder messages anywhere, and thread contents match.
+  assert.equal(db.prepare('SELECT count(*) FROM pa_dm_messages WHERE root_id IS NULL').pluck().get(), 2);
+  assert.equal(
+    db.prepare("SELECT count(*) FROM pa_dm_messages WHERE body LIKE '%Work started from a connector update.%'").pluck().get(),
+    0,
+  );
+  assert.deepEqual(
+    db.prepare<[string], string>("SELECT json_extract(body,'$.text') FROM pa_dm_messages WHERE root_id=? ORDER BY seq").pluck().all(replyRoot.rootId),
+    ['PR #91 updated with new commits.'],
+  );
+  assert.deepEqual(
+    db.prepare<[string], string>("SELECT json_extract(body,'$.text') FROM pa_dm_messages WHERE root_id=? ORDER BY seq").pluck().all(delegateOrigin.rootId),
+    ['Worker started on PR #99 logs.', 'PR #99 CI is now green.', 'Linked review comment on PR #99.'],
+  );
+});
+
 test('explicit root_id rejects invalid targets, cross-bot/old-epoch roots, group turns, review turns, and cross-thread rebinding', async t => {
   const { db, store, bot } = channelFixture(t);
   const { PaConnectors } = await import('../src/pa/connectors.js');

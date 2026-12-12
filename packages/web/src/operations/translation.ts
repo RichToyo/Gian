@@ -65,6 +65,34 @@ export async function cancelTranslation(sessionId: string, requestId: string, di
   await perform(dispatch, 'translation.cancel', `translation:cancel:${requestId}`, () =>
     translationRequest(`${root(sessionId)}/requests/${encodeURIComponent(requestId)}`, { method: 'DELETE' }));
 }
+
+const imRoot = (channelId: string) => `/api/im/${encodeURIComponent(channelId)}/translation`;
+const performOrRun = <T>(
+  dispatch: OperationDispatcher['dispatch'] | null | undefined,
+  name: TranslationOperationName,
+  key: string,
+  execute: () => Promise<T>,
+): Promise<T> => (dispatch ? perform(dispatch, name, key, execute) : execute());
+
+export const loadImTranslationState = (channelId: string) =>
+  translationRequest<TranslationState>(`${imRoot(channelId)}/state`);
+export const setImAutoTranslation = (channelId: string, enabled: boolean, dispatch?: OperationDispatcher['dispatch'] | null) =>
+  performOrRun(dispatch, 'translation.setAuto', `translation:im:settings:${channelId}`, () =>
+    translationRequest<{ enabled: boolean }>(`${imRoot(channelId)}/state`, {
+      method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ enabled }),
+    }));
+export function translateImText(channelId: string, input: {
+  requestId: string; text: string; purpose: 'send' | 'read'; sourceId?: string;
+}, signal: AbortSignal, dispatch?: OperationDispatcher['dispatch'] | null): Promise<TranslationRecord> {
+  return performOrRun(dispatch, 'translation.run', `translation:im:request:${input.requestId}`, () =>
+    translationRequest<TranslationRecord>(`${imRoot(channelId)}/requests`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(input), signal,
+    }));
+}
+export async function cancelImTranslation(channelId: string, requestId: string, dispatch?: OperationDispatcher['dispatch'] | null): Promise<void> {
+  await performOrRun(dispatch, 'translation.cancel', `translation:im:cancel:${requestId}`, () =>
+    translationRequest(`${imRoot(channelId)}/requests/${encodeURIComponent(requestId)}`, { method: 'DELETE' }));
+}
 export const translationCatalog = (pluginId: string, agentId: string) => translationRequest<ProxyCatalog>(
   `/api/proxy/${encodeURIComponent(pluginId)}/capabilities?agent=${encodeURIComponent(agentId)}`,
 );

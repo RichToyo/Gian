@@ -44,7 +44,7 @@ export interface ChannelEnvironment {
   /** Opens a Worker's conversation (a Worker line in a job thread). */
   openWorker?: (sessionId: string) => void;
   /** Copy text (the toolbar's Copy). */
-  copy: (text: string) => void;
+  copy: (text: string) => void | Promise<boolean>;
   /** A read-only conversation (archived, completed, deleted Agent). */
   readOnly: boolean;
   /** The clock rows read elapsed times from (ticks while shown). */

@@ -14,6 +14,21 @@ export interface TranslationInput {
   document?: ComposerDocument;
 }
 
+export interface ImTranslationInput {
+  scopeId: string;
+  requestId: string;
+  text: string;
+  purpose: 'send' | 'read';
+  sourceId?: string;
+}
+
+interface TranslationTarget {
+  kind: 'session' | 'im';
+  id: string;
+  requestPrefix: string;
+  notifyId: string;
+}
+
 /**
  * Lightweight change notification owned by the Host translation service. The
  * service persists FIRST and notifies after, so a subscriber can always read
@@ -141,6 +156,43 @@ export class TranslationService {
       .all(sessionId) as { record_json: string }[]).map(row => JSON.parse(row.record_json) as TranslationRecord);
   }
 
+  imList(scopeId: string): TranslationRecord[] {
+    return (this.db.prepare('SELECT record_json FROM im_translation_results WHERE scope_id = ? ORDER BY created_at, rowid')
+      .all(scopeId) as { record_json: string }[]).map(row => JSON.parse(row.record_json) as TranslationRecord);
+  }
+
+  imEnabled(scopeId: string): boolean {
+    if (this.closing) return false;
+    return (this.db.prepare('SELECT enabled FROM im_translation_preferences WHERE scope_id = ?')
+      .get(scopeId) as { enabled: number } | undefined)?.enabled === 1;
+  }
+
+  setImEnabled(scopeId: string, enabled: boolean): void {
+    this.db.prepare(`INSERT INTO im_translation_preferences (scope_id, enabled, revision) VALUES (?, ?, 1)
+      ON CONFLICT(scope_id) DO UPDATE SET enabled = excluded.enabled,
+      revision = im_translation_preferences.revision + 1`)
+      .run(scopeId, enabled ? 1 : 0);
+    this.emit({ sessionId: `im:${scopeId}`, enabled });
+  }
+
+  imStateRevision(scopeId: string): number {
+    return (this.db.prepare('SELECT revision FROM im_translation_preferences WHERE scope_id = ?')
+      .get(scopeId) as { revision: number } | undefined)?.revision ?? 0;
+  }
+
+  cancelIm(scopeId: string, requestId: string): void {
+    this.requests.get(`im:${scopeId}:${requestId}`)?.();
+  }
+
+  translateIm(input: ImTranslationInput, preferences: TranslationPreferences, signal?: AbortSignal): Promise<TranslationRecord> {
+    return this.translateFor(
+      { kind: 'im', id: input.scopeId, requestPrefix: `im:${input.scopeId}`, notifyId: `im:${input.scopeId}` },
+      { sessionId: input.scopeId, requestId: input.requestId, text: input.text, purpose: input.purpose, sourceId: input.sourceId },
+      preferences,
+      signal,
+    );
+  }
+
   enabled(sessionId: string): boolean {
     if (this.closing) return false;
     // An exported execution consumes already-prepared controller input.
@@ -224,6 +276,20 @@ export class TranslationService {
   }
 
   async translate(input: TranslationInput, preferences: TranslationPreferences, signal?: AbortSignal): Promise<TranslationRecord> {
+    return this.translateFor(
+      { kind: 'session', id: input.sessionId, requestPrefix: input.sessionId, notifyId: input.sessionId },
+      input,
+      preferences,
+      signal,
+    );
+  }
+
+  private async translateFor(
+    target: TranslationTarget,
+    input: TranslationInput,
+    preferences: TranslationPreferences,
+    signal?: AbortSignal,
+  ): Promise<TranslationRecord> {
     if (this.closing) throw new Error('Local translation service is shutting down.');
     if (preferences.agent_id.startsWith('remote:')) throw new Error('Translation requires a local Agent. Remote translation is not supported.');
     const language = input.purpose === 'send' ? preferences.sending_language : preferences.reading_language;
@@ -236,14 +302,16 @@ export class TranslationService {
       throw new Error('Translation document does not match the message text.');
     }
     const key = createHash('sha256').update(JSON.stringify([
-      PROMPT_VERSION, input.sessionId, input.purpose, input.sourceId ?? null,
+      PROMPT_VERSION, target.kind === 'im' ? 'im' : null, target.id, input.purpose, input.sourceId ?? null,
       input.text, document ?? null, language, preferences.agent_id, preferences.model,
     ])).digest('hex');
-    const cached = this.db.prepare('SELECT record_json FROM translation_results WHERE session_id = ? AND cache_key = ?')
-      .get(input.sessionId, key) as { record_json: string } | undefined;
+    const cached = (target.kind === 'im'
+      ? this.db.prepare('SELECT record_json FROM im_translation_results WHERE scope_id = ? AND cache_key = ?').get(target.id, key)
+      : this.db.prepare('SELECT record_json FROM translation_results WHERE session_id = ? AND cache_key = ?').get(target.id, key)
+    ) as { record_json: string } | undefined;
     if (signal?.aborted) throw new Error('Translation cancelled.');
     if (cached) return JSON.parse(cached.record_json) as TranslationRecord;
-    const requestKey = `${input.sessionId}:${input.requestId}`;
+    const requestKey = `${target.requestPrefix}:${input.requestId}`;
     if (this.requests.has(requestKey)) throw new Error('Translation request is already running.');
     let job = this.jobs.get(key);
     if (job?.controller.signal.aborted) { this.jobs.delete(key); job = undefined; }
@@ -252,7 +320,7 @@ export class TranslationService {
         throw new Error('Too many translations are running. Try again shortly.');
       }
       const controller = new AbortController();
-      const promise = this.run(input, document ?? undefined, preferences, language, key, controller.signal);
+      const promise = this.run(target, input, document ?? undefined, preferences, language, key, controller.signal);
       job = { controller, promise, users: new Set() };
       this.jobs.set(key, job);
       void promise.finally(() => { if (this.jobs.get(key)?.promise === promise) this.jobs.delete(key); }).catch(() => undefined);
@@ -321,7 +389,7 @@ export class TranslationService {
     });
   }
 
-  private async run(input: TranslationInput, document: ComposerDocument | undefined, preferences: TranslationPreferences,
+  private async run(target: TranslationTarget, input: TranslationInput, document: ComposerDocument | undefined, preferences: TranslationPreferences,
     language: string, key: string, signal: AbortSignal): Promise<TranslationRecord> {
     if (signal.aborted) throw new Error('Translation cancelled.');
     const release = this.tryAcquireSlot() ?? await this.waitForSlot(input.purpose, signal);
@@ -340,15 +408,29 @@ export class TranslationService {
     const translatedDocument = document ? { ...document, segments: document.segments.map(segment => segment.type === 'text'
       ? { ...segment, text: translated[index++]! } : segment) } : undefined;
     const result: TranslationRecord = {
-      id: randomUUID(), sessionId: input.sessionId, sourceText: input.text,
+      id: randomUUID(), sessionId: target.id, sourceText: input.text,
       text: translatedDocument ? composerDocumentUserText(translatedDocument) : translated[0]!,
       targetLanguage: language, agentId: preferences.agent_id, model: preferences.model,
       purpose: input.purpose, ...(input.sourceId ? { sourceId: input.sourceId } : {}),
       ...(document ? { sourceDocument: document, translatedDocument } : {}),
     };
+    if (target.kind === 'im') {
+      this.db.prepare('INSERT OR REPLACE INTO im_translation_results (id, scope_id, cache_key, record_json) VALUES (?, ?, ?, ?)')
+        .run(result.id, target.id, key, JSON.stringify(result));
+      this.emit({ sessionId: target.notifyId, result });
+      if (input.purpose === 'send') {
+        // Keep recent IM send cache bounded per channel while preserving manual read translations.
+        this.db.prepare(`DELETE FROM im_translation_results WHERE scope_id = ?
+          AND json_extract(record_json, '$.purpose') = 'send'
+          AND id NOT IN (SELECT id FROM im_translation_results WHERE scope_id = ?
+            AND json_extract(record_json, '$.purpose') = 'send' ORDER BY rowid DESC LIMIT 256)`)
+          .run(target.id, target.id);
+      }
+      return result;
+    }
     this.db.prepare('INSERT INTO translation_results (id, session_id, cache_key, record_json) VALUES (?, ?, ?, ?)')
-      .run(result.id, input.sessionId, key, JSON.stringify(result));
-    this.emit({ sessionId: input.sessionId, result });
+      .run(result.id, target.id, key, JSON.stringify(result));
+    this.emit({ sessionId: target.notifyId, result });
     if (input.purpose === 'read' && !input.sourceId) {
       // Selection translations are a bounded cache, not conversation history.
       this.db.prepare(`DELETE FROM translation_results WHERE session_id = ?
@@ -357,7 +439,7 @@ export class TranslationService {
         AND id NOT IN (SELECT id FROM translation_results WHERE session_id = ?
           AND json_extract(record_json, '$.purpose') = 'read'
           AND json_extract(record_json, '$.sourceId') IS NULL ORDER BY rowid DESC LIMIT 256)`)
-        .run(input.sessionId, input.sessionId);
+        .run(target.id, target.id);
     }
     return result;
   }

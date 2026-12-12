@@ -6,8 +6,10 @@
  * existing props.
  */
 
+import { Globe } from 'lucide-react';
 import {
   AutoTranslationChip,
+  ICON_SIZE_SMALL,
   TranslationEchoPendingRow,
   TranslationResultBlock,
   TranslationSendRow as SharedTranslationSendRow,
@@ -19,6 +21,7 @@ import {
 import { useT } from '../i18n/index.js';
 import { SEND_TRANSLATE_TIMEOUT_MS } from './send-timeout.js';
 import type { ReadingTranslation, TranslationController } from './use-translation.js';
+import type { ImTranslationController } from './use-im-translation.js';
 
 export { AutoTranslationChip, TranslationEchoPendingRow, TranslatingIndicator, languageName };
 
@@ -70,4 +73,51 @@ export function TranslationSendRow({ controller }: { controller: TranslationCont
     onSendOriginal={() => controller.finishSend(true)}
     onReclaim={() => controller.reclaimSend()}
   />;
+}
+
+/** Explicit manual Translate button for incoming IM messages (DM, group channel, thread). */
+export function ImMessageTranslateButton({ messageId, text, controller }: {
+  messageId: string;
+  text: string;
+  controller: ImTranslationController;
+}) {
+  const t = useT();
+  const expanded = controller.isReadExpanded(messageId, text);
+  const title = t('translation.to').replace('{language}', languageName(controller.state.preferences.reading_language));
+  return (
+    <button
+      type="button"
+      className={`translation-action${expanded ? ' on' : ''}`}
+      data-testid={`translate-${messageId}`}
+      title={title}
+      aria-label={title}
+      aria-expanded={expanded}
+      aria-pressed={expanded}
+      disabled={!controller.ready}
+      onClick={() => controller.toggleRead(messageId, text)}
+    >
+      <Globe size={ICON_SIZE_SMALL} data-icon="globe" aria-hidden />
+    </button>
+  );
+}
+
+/** Inline reading-translation block beneath an incoming IM message. */
+export function ImMessageTranslation({ messageId, text, controller }: {
+  messageId: string;
+  text: string;
+  controller: ImTranslationController;
+}) {
+  const expanded = controller.isReadExpanded(messageId, text);
+  if (!expanded) return null;
+  const value = controller.result(messageId, text);
+  if (!value.pending && !value.error && !value.record) return null;
+  return (
+    <div className="cv-im-translation" data-testid={`im-translation-${messageId}`}>
+      <TranslationResult
+        value={value}
+        expanded={expanded}
+        onRetry={() => void controller.read(messageId, text)}
+      />
+    </div>
+  );
 }

@@ -68,6 +68,7 @@ import { BackToBottom } from '../components/BackToBottom.js';
 import { useT } from '../i18n/index.js';
 import { toast } from '../feedback.js';
 import { useTranslation } from '../translation/use-translation.js';
+import { ImTranslationContext, useImTranslation } from '../translation/use-im-translation.js';
 import { AutoTranslationChip, languageName } from '../translation/TranslationControls.js';
 import { beginTranslationEcho, removeTranslationEcho } from '../operations/message.js';
 import '../translation/translation.css';
@@ -419,6 +420,7 @@ export function SessionMain({
   const bot = bots?.find(candidate => candidate.sessionId === session.id) ?? null;
   const botDetail = useBotDetail(bot?.id ?? null);
   const isBot = bot !== null;
+  const imTranslation = useImTranslation(isBot ? session.id : null);
   // A chat of work started before 0.7 keeps its job Summary (read-only).
   const assistantJob = useAssistantJob(isBot || bots === null ? null : session.id);
   const directory = useSessionDirectory();
@@ -684,6 +686,7 @@ export function SessionMain({
       />
       {/* The top-right +N/-N Git badge was removed (2026-09-09 owner call);
           changes open from the Diffs rail or the transcript's change chips. */}
+      <ImTranslationContext.Provider value={isBot ? imTranslation : null}>
       <ChannelContext.Provider value={channel.env}>
       <div className="main-row" ref={conversationAreaRef}
            data-status-panel={(statusPanel.shown || channel.thread) && statusPanel.mode ? statusPanel.mode : undefined}>
@@ -1004,6 +1007,7 @@ export function SessionMain({
         )}
       </div>
       </ChannelContext.Provider>
+      </ImTranslationContext.Provider>
       {agentDeleted && knownAgents !== null && !agentRepairDismissed && (
         <DeletedAgentDialog
           session={session}

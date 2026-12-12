@@ -34,6 +34,7 @@ import type { ConversationStore } from './conversation-store.js';
 import type { ConversationRoot, ConversationThread } from './shared-types.js';
 import { BotAvatar } from '../components/AssistantAvatar.js';
 import { PaneResizeHandle, paneMaxWidth, usePaneWidth } from '../components/pane-resize.js';
+import { ImTranslationContext, useImTranslation } from '../translation/use-im-translation.js';
 
 const fill = (template: string, values: Record<string, string | number>) =>
   Object.entries(values).reduce((text, [key, value]) => text.split(`{${key}}`).join(String(value)), template);
@@ -148,6 +149,7 @@ export function ConversationView({ store, channelId, bots: botLooks, pane, onPan
     ?? entry?.members.find(member => member.id === actorId)?.name ?? actorId), [viewerId, youLabel, bots, entry]);
   const reactions = useReactionsState({ botId: reactionBot, channelId: reactionChannel, viewerId, messages: reactionMessages,
     revision: `${history?.revision ?? ''}:${thread?.revision ?? ''}`, nameOf });
+  const imTranslation = useImTranslation(channelId);
 
   // Acknowledge only what is on screen, per scope.
   useEffect(() => {
@@ -212,7 +214,7 @@ export function ConversationView({ store, channelId, bots: botLooks, pane, onPan
   const composer = useScopeComposer(scope, useCallback(async input => {
     if (!epoch) throw new Error('Not loaded');
     const receipt = await store.send(ownerPost({ channelId, epoch, text: input.text, clientKey: input.clientKey,
-      mentionedBotIds: sentMentions(input.text, input.mentionedBotIds, memberName), ...ownerSendFields(buildPayload(input.text, input.parts)) }));
+      mentionedBotIds: sentMentions(input.originalText ?? input.text, input.mentionedBotIds, memberName), ...ownerSendFields(buildPayload(input.text, input.parts)) }));
     rememberSent(receipt.entryId, input.parts);
     await store.loadHistory(channelId).catch(() => undefined);
     if (scrollRef.current) scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
@@ -221,7 +223,7 @@ export function ConversationView({ store, channelId, bots: botLooks, pane, onPan
   const reply = async (input: ThreadSend) => {
     if (!thread) return;
     const receipt = await store.send(ownerReply({ channelId, epoch: thread.epoch, rootId: thread.root.id, text: input.text, alsoSend: input.alsoSend,
-      mentionedBotIds: sentMentions(input.text, input.mentionedBotIds, memberName),
+      mentionedBotIds: sentMentions(input.originalText ?? input.text, input.mentionedBotIds, memberName),
       clientKey: input.clientKey, ...ownerSendFields(buildPayload(input.text, input.parts)) }));
     rememberSent(receipt.entryId, input.parts);
     await Promise.all([store.loadThread(channelId, thread.root.id), store.loadHistory(channelId)]).catch(() => undefined);
@@ -320,6 +322,7 @@ export function ConversationView({ store, channelId, bots: botLooks, pane, onPan
   const needs = entry?.needsYou ?? 0;
 
   return (
+    <ImTranslationContext.Provider value={imTranslation}>
     <ReactionsContext.Provider value={reactions}>
     <DeliveryRetryContext.Provider value={retryDelivery}>
     <DecideContext.Provider value={onDecide ?? null}>
@@ -389,5 +392,6 @@ export function ConversationView({ store, channelId, bots: botLooks, pane, onPan
     </DecideContext.Provider>
     </DeliveryRetryContext.Provider>
     </ReactionsContext.Provider>
+    </ImTranslationContext.Provider>
   );
 }

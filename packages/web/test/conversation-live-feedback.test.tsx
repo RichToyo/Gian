@@ -437,12 +437,16 @@ describe('IM instant feedback (Plan A)', () => {
       }),
     ]);
 
-    vi.spyOn(globalThis, 'fetch').mockResolvedValue(
-      new Response(JSON.stringify({ error: 'Only failed messages can be retried' }), {
-        status: 409,
-        headers: { 'content-type': 'application/json' },
-      }),
-    );
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url === '/api/pa/channels/dm-inbox/messages/entry-fail-2/retry' && init?.method === 'POST') {
+        return new Response(JSON.stringify({ error: 'Only failed messages can be retried' }), {
+          status: 409,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      return new Response(JSON.stringify({ error: 'not found' }), { status: 404 });
+    });
 
     const store = new ConversationStore(harness.adapter);
     store.start();

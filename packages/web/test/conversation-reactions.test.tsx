@@ -184,7 +184,7 @@ describe('where reactions are not offered', () => {
   it('a group channel: the per-bot route can’t reach its entries, so no chips, no action', async () => {
     const { conversation } = await open('build');
     await within(conversation).findByTestId('post-question');
-    expect(conversation.querySelector('.cv-rx, .cv-acts')).toBeNull();
+    expect(conversation.querySelector('.cv-rx, [data-testid^="react-"]')).toBeNull();
   });
 
   it('a message whose page carries no `reactions` (a question, an older Host): no chips, no action', async () => {
@@ -209,7 +209,7 @@ describe('where reactions are not offered', () => {
     );
     const conversation = await screen.findByTestId('conversation-inbox-dm');
     await within(conversation).findByTestId('post-update');
-    expect(conversation.querySelector('.cv-rx, .cv-acts')).toBeNull();
+    expect(conversation.querySelector('.cv-rx, [data-testid^="react-"]')).toBeNull();
   });
 });
 

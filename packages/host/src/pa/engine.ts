@@ -219,6 +219,7 @@ interface ActiveChannelDispatch {
   readonly origin: ConversationOrigin;
   readonly sink: ChannelOutputSink;
   readonly event: ChannelDispatchEvent;
+  cancelled?: boolean;
 }
 
 const AUTO_APPROVAL_MODES = new Set([
@@ -291,6 +292,8 @@ export class PaEngine {
     string,
     { scopeKind: 'group' | 'external_group'; sink: ChannelOutputSink }
   >();
+  /** Pending channel turn completion waiters released on stop(). */
+  private readonly channelTurnWaiters = new Set<() => void>();
   /** Optional test hook to run channel turns deterministically without a live Provider. */
   private channelTurnRunner?: (input: {
     bot: PaBot;
@@ -343,6 +346,8 @@ export class PaEngine {
     for (const off of this.unsubscribe.splice(0)) off();
     for (const timer of this.retryTimers) clearTimeout(timer);
     this.retryTimers.clear();
+    for (const release of this.channelTurnWaiters) release();
+    this.channelTurnWaiters.clear();
     await Promise.allSettled([...this.advancing.values()]);
   }
   wake(): void {
@@ -526,6 +531,7 @@ export class PaEngine {
         const unregisterSink = this.registerChannelOutputSink(sessionId, sink);
         try {
           const prompt = this.buildChannelPrompt(event);
+          let terminalStatus: 'completed' | 'error' | 'stopped' = 'completed';
           if (this.channelTurnRunner) {
             await this.channelTurnRunner({
               bot: liveBot,
@@ -534,15 +540,28 @@ export class PaEngine {
               event,
             });
           } else if (typeof this.deps.sessions.sendMessage === 'function') {
-            await this.deps.sessions.sendMessage(
+            // Do not pass a synthetic toolRequestId (`channel:...`): `turns.tool_request_id`
+            // has a FOREIGN KEY constraint referencing `tool_requests(id)`. Channel turns are
+            // tracked via `activeChannelDispatches` and `dispatchSinks` instead.
+            const started = await this.deps.sessions.sendMessage(
               sessionId,
               prompt,
-              undefined,
-              undefined,
-              `channel:${event.dispatchId}`,
             );
+            if (started?.turnId) {
+              terminalStatus = await this.waitForChannelTurn(sessionId, started.turnId);
+            }
           }
-          hooks?.onStateChange?.({ state: 'done', queuePosition: null });
+          if (activeCtx.cancelled || terminalStatus === 'stopped') {
+            hooks?.onStateChange?.({ state: 'cancelled', queuePosition: null });
+          } else if (terminalStatus === 'error') {
+            hooks?.onStateChange?.({
+              state: 'failed',
+              queuePosition: null,
+              error: 'Turn failed',
+            });
+          } else {
+            hooks?.onStateChange?.({ state: 'done', queuePosition: null });
+          }
         } catch (error) {
           hooks?.onStateChange?.({
             state: 'failed',
@@ -584,6 +603,7 @@ export class PaEngine {
         (ctx) => ctx.botId === botId && ctx.origin.dispatchId === matchedActive.dispatchId,
       );
       if (activeCtx) {
+        activeCtx.cancelled = true;
         try {
           await this.deps.sessions.stopTurn?.(activeCtx.sessionId);
         } catch {
@@ -625,6 +645,73 @@ export class PaEngine {
   /** Wait for a bot's FIFO queue to finish active channel work (useful in tests and graceful shutdown). */
   waitForChannelIdle(botId: string): Promise<void> {
     return this.fifoQueue.waitForIdle(botId);
+  }
+
+  /** Wait until a session turn started by `sendMessage` reaches a terminal status in `turns`. */
+  private waitForChannelTurn(
+    sessionId: string,
+    turnId: string,
+  ): Promise<'completed' | 'error' | 'stopped'> {
+    const readStatus = (): 'running' | 'completed' | 'error' | 'stopped' | null => {
+      try {
+        const row = this.deps.db
+          .prepare<[string], { status: string }>('SELECT status FROM turns WHERE id = ?')
+          .get(turnId);
+        if (!row) return null;
+        if (
+          row.status === 'running'
+          || row.status === 'completed'
+          || row.status === 'error'
+          || row.status === 'stopped'
+        ) {
+          return row.status;
+        }
+        return 'completed';
+      } catch {
+        return null;
+      }
+    };
+    const initial = readStatus();
+    if (initial !== 'running') {
+      return Promise.resolve(initial ?? 'completed');
+    }
+    return new Promise<'completed' | 'error' | 'stopped'>((resolve) => {
+      let settled = false;
+      let unsubscribe: (() => void) | undefined;
+      let timer: ReturnType<typeof setInterval> | undefined;
+      const cleanup = () => {
+        if (timer) clearInterval(timer);
+        unsubscribe?.();
+        this.channelTurnWaiters.delete(abort);
+      };
+      const finish = (status: 'completed' | 'error' | 'stopped') => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        resolve(status);
+      };
+      const check = () => {
+        const status = readStatus();
+        if (status !== 'running') {
+          finish(status ?? 'error');
+        }
+      };
+      const abort = () => finish('stopped');
+      this.channelTurnWaiters.add(abort);
+      if (typeof this.deps.broadcaster?.onBroadcast === 'function') {
+        unsubscribe = this.deps.broadcaster.onBroadcast((msg) => {
+          if (
+            (msg.type === 'session:updated' && msg.session?.id === sessionId)
+            || (msg.type === 'event' && msg.session_id === sessionId)
+          ) {
+            check();
+          }
+        });
+      }
+      timer = setInterval(check, 250);
+      timer.unref?.();
+      check();
+    });
   }
 
   private buildChannelPrompt(event: ChannelDispatchEvent): string {
@@ -1324,7 +1411,15 @@ export class PaEngine {
     const origin: ConversationOrigin | null = channelCtx
       ? channelCtx.origin
       : activeTurn
-        ? ensureBackgroundPost(this.deps.db, bot.id, mainSessionId, activeTurn, undefined, undefined, meta?.rootId ?? undefined)
+        ? ensureBackgroundPost(
+            this.deps.db,
+            bot.id,
+            mainSessionId,
+            activeTurn,
+            assignment.title.trim() || undefined,
+            undefined,
+            meta?.rootId ?? undefined,
+          )
         : null;
     if (origin) this.deps.db.prepare('INSERT OR IGNORE INTO pa_assignment_origins(assignment_id,origin) VALUES(?,?)')
       .run(assignment.id, JSON.stringify(origin));

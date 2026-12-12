@@ -7,6 +7,9 @@
 .imc-row { gap: 4px; }
 .imc-fill { flex: 1; }
 .imc-row .cv-composer-note, .imc-row .cv-also { flex: none; margin-left: 6px; }
+.imc-row .translation-auto { flex: none; margin-right: 2px; }
+.imc-translate-row { margin-top: 6px; font-size: var(--fz-12); }
+.imc-translate-error { margin: 6px 0 0; }
 .imc-tool { display: inline-grid; place-items: center; width: 28px; height: 28px; padding: 0; border: 0; border-radius: var(--r-2);
   background: none; color: var(--text-3); cursor: pointer; }
 .imc-tool svg { width: 16px; height: 16px; }

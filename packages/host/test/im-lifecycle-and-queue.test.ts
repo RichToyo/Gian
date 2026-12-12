@@ -20,6 +20,9 @@ import { PaStore } from '../src/pa/store.js';
 import { PaEngine } from '../src/pa/engine.js';
 import { ChannelService } from '../src/pa/channel-service.js';
 import { AttentionDispatcher } from '../src/session/attention.js';
+import { SessionHistoryStore } from '../src/session/history-store.js';
+import { TurnRuntime } from '../src/session/turn-runtime.js';
+import { WsBroadcaster } from '../src/web/ws-broadcast.js';
 import { ImHub, LocalBotMemberAdapter } from '../src/im/index.js';
 import { registerPaRoutes } from '../src/web/routes/pa.js';
 
@@ -1095,5 +1098,152 @@ describe('Step 2 IM layer lifecycle, FIFO queue, adapters, attachments, and boun
     assert.deepEqual(reacted.reactions, [{ actorId: 'owner-local', emoji: '✅' }]);
     const thread = hub.groups.reader.page({ kind: 'owner' }, { channelId: 'ch-118', rootId: 'm-root-118' });
     assert.deepEqual(thread.items[0]!.reactions, [{ actorId: 'owner-local', emoji: '✅' }]);
+  });
+
+  it('dispatches shared-channel turns through sendMessage + TurnRuntime with PRAGMA foreign_keys = ON without FK violation and keeps sink active until turn completion', async (t) => {
+    const dir = mkdtempSync(join(tmpdir(), 'gian-channel-fk-'));
+    const db = openDatabase(dir);
+    db.pragma('foreign_keys = ON');
+    assert.equal(db.pragma('foreign_keys', { simple: true }), 1);
+    t.after(() => {
+      db.close();
+      rmSync(dir, { recursive: true, force: true });
+    });
+
+    const store = new PaStore(db);
+    const bot = store.createBot({ name: 'ChannelBot', agentId: 'claude' });
+    const botSessionId = 'sess-channelbot-fk';
+    db.prepare(
+      `INSERT INTO sessions(id, name, executor, agent_id, native_session_id, status, created_at, updated_at)
+       VALUES(?, 'ChannelBot', 'claude', 'claude', 'native-channelbot', 'idle', datetime('now'), datetime('now'))`,
+    ).run(botSessionId);
+    store.setBotConversation(bot.id, botSessionId);
+
+    const history = new SessionHistoryStore(db);
+    const turns = new TurnRuntime(db, history);
+    const broadcaster = new WsBroadcaster();
+    const receivedToolRequestIds: Array<string | undefined> = [];
+    const startedTurnIds: string[] = [];
+    let turnSeq = 0;
+
+    const sessionsStub = {
+      getActiveTurn: (sid: string) => turns.get(sid),
+      listPendingApprovals: () => [],
+      setTurnPreface: () => {},
+      setExtraWorkspaceRoots: () => {},
+      stopTurn: async (sid: string) => {
+        turns.finish(sid, 'stopped', new Date().toISOString());
+        broadcaster.broadcast({ type: 'session:updated', session: { id: sid, status: 'done' } });
+      },
+      sendMessage: async (
+        sessionId: string,
+        _text: string,
+        _items?: unknown,
+        _oneShotBypass?: boolean,
+        toolRequestId?: string,
+      ) => {
+        receivedToolRequestIds.push(toolRequestId);
+        turnSeq += 1;
+        const turnId = `turn-fk-${turnSeq}`;
+        const active = turns.start(sessionId, turnId, new Date().toISOString(), { toolRequestId });
+        startedTurnIds.push(active.id);
+        return { turnId: active.id, turnNumber: active.number, configSnapshot: {} };
+      },
+    };
+
+    const engine = new PaEngine({
+      db,
+      store,
+      sessions: sessionsStub as never,
+      tools: { setPaEngine() {} } as never,
+      broadcaster,
+    });
+    t.after(() => engine.stop());
+
+    const publishedReplies: Array<{ text: string; action: string }> = [];
+    const stateLog: Array<{ id: string; state: string; error?: string | null; queuePosition?: number | null }> = [];
+    const mkSink = () => ({
+      kind: 'group' as const,
+      publish: (input: { text: string; action: string }) => {
+        publishedReplies.push({ text: input.text, action: input.action });
+        return { channelId: 'chan-fk', epoch: 'ep-fk', revision: publishedReplies.length, entryId: `m-${publishedReplies.length}`, rootId: 'root-fk' };
+      },
+    });
+    const mkEv = (id: string): ChannelDispatchEvent => ({
+      dispatchId: id,
+      channelId: 'chan-fk',
+      channelTitle: '#fk-test',
+      epoch: 'ep-fk',
+      membershipGeneration: 1,
+      rootId: `root-${id}`,
+      triggerEntryId: `trig-${id}`,
+      author: { kind: 'owner', id: 'owner-local', name: 'Owner' },
+      text: `@ChannelBot ${id}`,
+      createdAt: Date.now(),
+      attachments: [],
+      localPathNotices: [],
+      recentContext: [],
+      members: [{ id: bot.id, name: bot.name, kind: 'local_bot' }],
+    });
+
+    const ack1 = await engine.dispatchChannelTurn(bot.id, mkEv('disp-1'), mkSink(), {
+      onStateChange: (u) => stateLog.push({ id: 'disp-1', ...u }),
+    });
+    const ack2 = await engine.dispatchChannelTurn(bot.id, mkEv('disp-2'), mkSink(), {
+      onStateChange: (u) => stateLog.push({ id: 'disp-2', ...u }),
+    });
+
+    assert.equal(ack1.state, 'accepted');
+    assert.equal(ack2.state, 'queued');
+    assert.equal(ack2.queuePosition, 1);
+
+    // Let microtask start disp-1's sendMessage -> TurnRuntime.start.
+    await new Promise((r) => setTimeout(r, 20));
+    assert.deepEqual(receivedToolRequestIds, [undefined]);
+    assert.deepEqual(startedTurnIds, ['turn-fk-1']);
+    assert.equal(
+      stateLog.some((e) => e.id === 'disp-1' && e.state === 'failed'),
+      false,
+      `unexpected failure in stateLog: ${JSON.stringify(stateLog)}`,
+    );
+    assert.equal(
+      stateLog.some((e) => e.id === 'disp-1' && e.state === 'done'),
+      false,
+      'dispatch must remain working while the turn is still running',
+    );
+
+    // Persisted turn row must have NULL tool_request_id under PRAGMA foreign_keys = ON.
+    const row1 = db
+      .prepare<[string], { status: string; tool_request_id: string | null }>(
+        'SELECT status, tool_request_id FROM turns WHERE id = ?',
+      )
+      .get('turn-fk-1');
+    assert.deepEqual(row1, { status: 'running', tool_request_id: null });
+
+    // While turn-fk-1 is running, pa.channel.reply must still see the active channel sink.
+    const actor = {
+      callerId: `session:${botSessionId}`,
+      sessionId: botSessionId,
+      role: 'standard' as const,
+      grants: ['pa.channel.reply'],
+    };
+    await engine.tool('pa.channel.reply', actor as never, { text: 'Reply during live turn' }, 'reply-fk-1');
+    assert.deepEqual(publishedReplies, [{ text: 'Reply during live turn', action: 'reply' }]);
+
+    // Complete turn-fk-1 -> disp-1 transitions to done and queued disp-2 starts turn-fk-2.
+    turns.finish(botSessionId, 'completed', new Date().toISOString());
+    broadcaster.broadcast({ type: 'session:updated', session: { id: botSessionId, status: 'done' } });
+    await new Promise((r) => setTimeout(r, 25));
+
+    assert.ok(stateLog.some((e) => e.id === 'disp-1' && e.state === 'done'));
+    assert.deepEqual(startedTurnIds, ['turn-fk-1', 'turn-fk-2']);
+    assert.deepEqual(receivedToolRequestIds, [undefined, undefined]);
+
+    // Finish turn-fk-2 with error -> disp-2 transitions to failed.
+    turns.finish(botSessionId, 'error', new Date().toISOString());
+    broadcaster.broadcast({ type: 'session:updated', session: { id: botSessionId, status: 'error' } });
+    await engine.waitForChannelIdle(bot.id);
+
+    assert.ok(stateLog.some((e) => e.id === 'disp-2' && e.state === 'failed'));
   });
 });

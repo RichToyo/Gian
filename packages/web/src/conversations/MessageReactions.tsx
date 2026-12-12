@@ -6,7 +6,7 @@
  * picker. Nothing here moves the row on hover: the actions and tips are
  * positioned over it.
  */
-import { useEffect, useRef, type RefObject } from 'react';
+import { useEffect, useRef, type ReactNode, type RefObject } from 'react';
 import { SmilePlus } from 'lucide-react';
 import { useT } from '../i18n/index.js';
 import { PICKER_EMOJI, reactionChipViews, useConversationReactions, type ReactionEmoji } from './reactions.js';
@@ -44,20 +44,32 @@ function ReactionPicker({ entryId, onClose, returnTo }: { entryId: string; onClo
   );
 }
 
-/** The row's hover action: Add reaction (and its picker). */
-export function ReactionAction({ entryId, picker, setPicker }: { entryId: string; picker: PickerFrom; setPicker: (from: PickerFrom) => void }) {
+/** The row's hover actions: optional leading actions (e.g. manual Translate) plus Add reaction (and its picker). */
+export function ReactionAction({ entryId, picker, setPicker, leading = null, keepOpen = false }: {
+  entryId: string;
+  picker: PickerFrom;
+  setPicker: (from: PickerFrom) => void;
+  leading?: ReactNode;
+  keepOpen?: boolean;
+}) {
   const t = useT();
   const reactions = useConversationReactions();
   const button = useRef<HTMLButtonElement>(null);
-  if (!reactions?.of(entryId)?.reactable) return null;
+  const reactable = Boolean(reactions?.of(entryId)?.reactable);
+  if (!reactable && !leading) return null;
   const open = picker === 'actions';
   return (
-    <div className="cv-acts" data-open={open ? 'true' : undefined}>
-      <button ref={button} type="button" aria-label={t('channel.react.add')} title={t('channel.react.add')} aria-expanded={open}
-              aria-haspopup="dialog" data-testid={`react-${entryId}`} onClick={() => setPicker(open ? null : 'actions')}>
-        <SmilePlus aria-hidden />
-      </button>
-      {open && <ReactionPicker entryId={entryId} returnTo={button} onClose={() => setPicker(null)} />}
+    <div className="cv-acts" data-open={open || keepOpen ? 'true' : undefined}>
+      {leading}
+      {reactable && (
+        <>
+          <button ref={button} type="button" aria-label={t('channel.react.add')} title={t('channel.react.add')} aria-expanded={open}
+                  aria-haspopup="dialog" data-testid={`react-${entryId}`} onClick={() => setPicker(open ? null : 'actions')}>
+            <SmilePlus aria-hidden />
+          </button>
+          {open && <ReactionPicker entryId={entryId} returnTo={button} onClose={() => setPicker(null)} />}
+        </>
+      )}
     </div>
   );
 }

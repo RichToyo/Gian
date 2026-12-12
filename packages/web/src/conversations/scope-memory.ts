@@ -108,12 +108,19 @@ export interface ScopeComposer {
   /** Takes a pick back (its `@Name` stays as plain text). Another send. */
   unmention(botId: string): void;
   /** Sends the draft; true once the Host took it. */
-  submit(): Promise<boolean>;
+  submit(options?: { textOverride?: string }): Promise<boolean>;
 }
 
-export interface ScopeSend { text: string; also: boolean; clientKey: string; parts: ImParts;
+export interface ScopeSend {
+  text: string;
+  /** Original pre-translation draft text, when `text` was translated before dispatch. */
+  originalText?: string;
+  also: boolean;
+  clientKey: string;
+  parts: ImParts;
   /** The picks whose `@Name` is still in the text: deleting it from the text takes the mention back. */
-  mentionedBotIds: string[] }
+  mentionedBotIds: string[];
+}
 
 /** The picks a send carries: those whose `@Name` is still in the words. */
 export function sentMentions(text: string, picks: readonly string[], nameOf: (botId: string) => string | null): string[] {
@@ -180,7 +187,7 @@ export function useScopeComposer(
     if (!options.sameSend) setFailed(false);
   }, [scope]);
 
-  const submit = useCallback(async () => {
+  const submit = useCallback(async (options?: { textOverride?: string }) => {
     if ((!draft.text.trim() && !hasParts(draft.parts)) || uploadsPending(draft.parts) || sending) return false;
     const sent = scope;
     const attempt = { ...draft, key: draft.key ?? nextClientKey() };
@@ -189,8 +196,15 @@ export function useScopeComposer(
     setSending(true);
     setFailed(false);
     try {
-      await deliver({ text: attempt.text, also: attempt.also, clientKey: attempt.key, parts: attempt.parts,
-        mentionedBotIds: [...(attempt.mentionedBotIds ?? [])] });
+      const dispatchText = options?.textOverride ?? attempt.text;
+      await deliver({
+        text: dispatchText,
+        ...(options?.textOverride !== undefined ? { originalText: attempt.text } : {}),
+        also: attempt.also,
+        clientKey: attempt.key,
+        parts: attempt.parts,
+        mentionedBotIds: [...(attempt.mentionedBotIds ?? [])],
+      });
       // Clear only the draft this send came from (not one edited since).
       if (readDraft(sent).key === attempt.key) writeDraft(sent, EMPTY);
       if (shown.current === sent) setDraft(readDraft(sent));

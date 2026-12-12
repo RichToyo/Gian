@@ -153,6 +153,7 @@
         "packages/host/test/host-shutdown-steps.test.ts",
         "packages/host/test/session-continuity.test.ts",
         "packages/host/test/translation.test.ts",
+        "packages/host/test/im-translation.test.ts",
         "packages/host/test/remote-translation.test.ts",
         "packages/host/test/remote-translation-sync.test.ts",
         "packages/host/test/agent-instructions.test.ts",

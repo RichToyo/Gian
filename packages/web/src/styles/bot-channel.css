@@ -166,6 +166,7 @@
 .bc-msg:hover > .bc-tb, .bc-msg.menu-open > .bc-tb,
 .bc-msg:has(> .bc-main > .bc-tl :focus-visible) > .bc-tb,
 .bc-msg:has(> .bc-main > .bc-rx :focus-visible) > .bc-tb,
+.bc-msg:has(> .bc-tb button.copied) > .bc-tb,
 .bc-msg > .bc-tb:focus-within { display: flex; }
 .bc-tb button {
   min-width: 28px; height: 26px; border: 0; border-radius: 5px; background: none; display: inline-flex; align-items: center; justify-content: center;
@@ -173,6 +174,7 @@
 }
 .bc-tb button svg { width: 16px; height: 16px; }
 .bc-tb button:hover { background: var(--surface-2); color: var(--text); }
+.bc-tb button.copied, .bc-tb button.copied:hover { color: var(--ok); }
 .bc-tb .q { font-size: var(--fz-13); }
 .bc-tb .tsep { width: 1px; height: 16px; background: var(--hairline); margin: 0 2px; }
 .bc-tb button.lbl { padding: 0 8px 0 7px; gap: 5px; font: 550 var(--fz-11) var(--font-sans); color: var(--text); }

@@ -19,6 +19,7 @@ import type { ChannelBot, ChannelEnvironment, OpenThreadRequest } from './channe
 import { readFence } from './channel-model.js';
 import { useDocumentVisible, useChannel, type ChannelState } from './channel-store.js';
 import type { LocalSend } from './BotChannel.js';
+import { writeClipboardText } from '../../conversations/MessageCopyButton.js';
 
 export interface ThreadSelection {
   rootId: string;
@@ -215,7 +216,7 @@ export function useBotChannel(input: {
       return rest;
     }),
     ...(input.openWorker ? { openWorker: input.openWorker } : {}),
-    copy: input.copy ?? (text => { void navigator.clipboard?.writeText(text).catch(() => undefined); }),
+    copy: input.copy ?? writeClipboardText,
     readOnly: input.readOnly ?? false,
     now: input.now ?? Date.now(),
     activity,

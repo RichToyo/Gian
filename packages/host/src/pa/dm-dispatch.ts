@@ -78,16 +78,38 @@ function activeDm(db: Db, botId: string, sessionId: string) {
 }
 
 function backgroundSource(db: Db, botId: string, sessionId: string, turnId: string) {
-  const connector = db.prepare<[string, string, string], { id: string; payload: string }>(`SELECT e.id,e.payload FROM turns t
+  const connector = db.prepare<[string, string, string], { id: string; kind: string; payload: string }>(`SELECT e.id,e.kind,e.payload FROM turns t
     JOIN tool_deliveries d ON d.request_id=t.tool_request_id AND d.session_id=t.session_id
     JOIN pa_events e ON e.delivery_id=d.id AND e.bot_id=? JOIN pa_channel_event_routes r ON r.event_id=e.id
     WHERE t.id=? AND t.session_id=? AND e.source='connector' AND r.scope='background'
       AND (SELECT count(*) FROM pa_events WHERE delivery_id=d.id)=1`).get(botId, turnId, sessionId);
-  const run = db.prepare<[string, string, string], { id: string }>(`SELECT r.run_id id FROM pa_channel_turn_routes r
+  const run = db.prepare<[string, string, string], { id: string; name: string | null }>(`SELECT r.run_id id,s.name FROM pa_channel_turn_routes r
     JOIN schedules s ON s.control_session_id=? JOIN schedule_runs sr ON sr.id=r.run_id AND sr.schedule_id=s.id
     JOIN pa_bots b ON b.id=? AND b.review_schedule_id IS NOT s.id
     WHERE r.turn_id=? AND r.scope='background'`).get(sessionId, botId, turnId);
   return { connector, run };
+}
+
+/** Safe fallback root text when a background turn must open a root before
+ *  emitting a reply (e.g. direct delegation without a custom title). Never
+ *  exposes raw connector payload data or schedule prompts. */
+function defaultBackgroundRootText(
+  connector: { id: string; kind: string; payload: string } | undefined,
+  run: { id: string; name: string | null } | undefined,
+): string {
+  if (connector) {
+    const payload = parseJsonObject(connector.payload);
+    const name = typeof payload?.name === 'string' && payload.name.trim() ? payload.name.trim() : null;
+    const kind = connector.kind.replace(/^connector\./, '').trim();
+    const threadKey = typeof payload?.threadKey === 'string' && payload.threadKey.trim() ? payload.threadKey.trim() : null;
+    if (name && threadKey) return `${name}: ${threadKey}`;
+    if (name && kind) return `${name} (${kind})`;
+    if (name) return `${name} update`;
+    if (kind) return `Connector update (${kind})`;
+    return 'Connector update';
+  }
+  if (run?.name?.trim()) return run.name.trim();
+  return 'Scheduled task update';
 }
 
 function validDmRoot(db: Db, epoch: string, rootId: string): boolean {
@@ -191,13 +213,14 @@ function promoteBackgroundPost(
       rootId = existingRootId;
     } else {
       const entryKey = threadSourceKey ?? originKey;
+      const rootText = text?.trim() ? text : defaultBackgroundRootText(connector, run);
       rootId = new ChannelProjection(db).assistant(
         dm.epoch,
         entryKey,
         Date.now(),
         botId,
         null,
-        text ?? (connector ? 'Work started from a connector update.' : 'Work started from a reminder.'),
+        rootText,
         false,
       );
       createdRoot = true;
@@ -232,7 +255,16 @@ export function publishDmMessage(db: Db, botId: string, sessionId: string, turnI
       ? { origin: previous, createdRoot: false }
       : 'channel_id' in input
         ? promoteBackgroundPost(db, botId, sessionId, turnId, input.text, input.channel_id, true)
-        : promoteBackgroundPost(db, botId, sessionId, turnId, undefined, undefined, false, explicitRootId);
+        : promoteBackgroundPost(
+            db,
+            botId,
+            sessionId,
+            turnId,
+            input.text,
+            undefined,
+            explicitRootId === undefined,
+            explicitRootId,
+          );
     const origin = promoted?.origin ?? null;
     if (!origin || ('channel_id' in input && input.channel_id !== origin.channelId))
       return fail('PERMISSION_DENIED', 'Conversation dispatch unavailable');
@@ -241,7 +273,7 @@ export function publishDmMessage(db: Db, botId: string, sessionId: string, turnI
       'SELECT receipt FROM pa_dm_publications WHERE request_id=? AND dispatch_id=?').pluck().get(key, origin.dispatchId);
     if (existing) return conversationReceiptSchema.parse(JSON.parse(existing));
     const reusedThreadOnPromotion = !previous && !promoted!.createdRoot;
-    const root = 'channel_id' in input && !reusedThreadOnPromotion ? null : origin.rootId;
+    const root = (('channel_id' in input && !reusedThreadOnPromotion) || promoted!.createdRoot) ? null : origin.rootId;
     const entryId = promoted!.createdRoot
       ? origin.rootId
       : new ChannelProjection(db).assistant(origin.epoch, 'publication:' + key, Date.now(), botId, root, input.text, false);

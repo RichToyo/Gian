@@ -86,4 +86,72 @@ export function registerTranslationRoutes(app: Hono, db: Db, service: Translatio
     service.cancel(c.req.param('sessionId'), c.req.param('requestId'));
     return c.json({ ok: true });
   });
+
+  // IM-scoped translation routes (Bot DMs, Group Channels, and Threads).
+  // Keyed by channelId (or bot sessionId) without requiring a sessions(id) FK.
+  const hasImScope = (scopeId: string): boolean => Boolean(
+    db.prepare(`
+      SELECT 1 FROM pa_conversations WHERE id = ?
+      UNION ALL SELECT 1 FROM pa_dm_lifetimes WHERE channel_id = ?
+      UNION ALL SELECT 1 FROM sessions WHERE id = ?
+      LIMIT 1
+    `).get(scopeId, scopeId, scopeId),
+  );
+  app.use('/api/im/:channelId/translation/*', async (c, next) => {
+    if (!hasImScope(c.req.param('channelId'))) {
+      return c.json({ error: 'Channel not found' }, 404);
+    }
+    await next();
+  });
+  app.get('/api/im/:channelId/translation/state', c => {
+    const channelId = c.req.param('channelId');
+    return c.json({
+      enabled: service.imEnabled(channelId),
+      revision: service.imStateRevision(channelId),
+      configRevision: service.configRevision(),
+      results: service.imList(channelId).filter(record => record.purpose === 'read' && !!record.sourceId),
+      preferences: loadConfig(db).translation ?? DEFAULT_TRANSLATION_PREFERENCES,
+      automatic: {},
+    });
+  });
+  app.patch('/api/im/:channelId/translation/state', async c => {
+    const body = await c.req.json();
+    if (typeof body.enabled !== 'boolean') return c.json({ error: 'enabled must be boolean' }, 400);
+    const channelId = c.req.param('channelId');
+    const preferences = loadConfig(db).translation ?? DEFAULT_TRANSLATION_PREFERENCES;
+    if (body.enabled && !isTranslationConfigured(preferences)) {
+      return c.json({ error: 'Choose a translation Agent, model and languages in Settings first.' }, 409);
+    }
+    if (body.enabled && preferences.agent_id === OPENAI_TRANSLATION_AGENT_ID) {
+      const revision = service.configRevision();
+      try {
+        if (!keys || !await keys.getTranslationKey()) return c.json({ error: 'Configure an OpenAI API key first.' }, 409);
+      } catch { return c.json({ error: 'Secure storage is unavailable.' }, 503); }
+      if (revision !== service.configRevision()) return c.json({ error: 'Translation settings changed. Try again.' }, 409);
+      if (!hasImScope(channelId)) return c.json({ error: 'Channel not found' }, 404);
+    }
+    service.setImEnabled(channelId, body.enabled);
+    return c.json({ enabled: body.enabled });
+  });
+  app.post('/api/im/:channelId/translation/requests', async c => {
+    try {
+      const body = await c.req.json();
+      if (typeof body.requestId !== 'string' || body.requestId.length > 128 || !body.requestId
+        || typeof body.text !== 'string' || (body.purpose !== 'send' && body.purpose !== 'read')
+        || (body.sourceId !== undefined && (typeof body.sourceId !== 'string' || body.sourceId.length > 256))) {
+        return c.json({ error: 'Invalid translation request' }, 400);
+      }
+      const result = await service.translateIm({
+        scopeId: c.req.param('channelId'), requestId: body.requestId,
+        text: body.text, purpose: body.purpose, sourceId: body.sourceId,
+      }, loadConfig(db).translation ?? { ...DEFAULT_TRANSLATION_PREFERENCES }, c.req.raw.signal);
+      return c.json(result);
+    } catch (error) {
+      return c.json({ error: error instanceof Error ? error.message : 'Translation failed' }, 400);
+    }
+  });
+  app.delete('/api/im/:channelId/translation/requests/:requestId', c => {
+    service.cancelIm(c.req.param('channelId'), c.req.param('requestId'));
+    return c.json({ ok: true });
+  });
 }
