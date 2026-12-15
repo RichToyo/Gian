@@ -3,6 +3,7 @@ import { ChevronDown } from 'lucide-react';
 import type { Session } from '@gian/shared';
 import { useT } from '../i18n/index.js';
 import { useChatChrome, useConversationMenu } from '../presentation/chat-chrome.js';
+import { useSessionHeadTools } from '../panels8/SessionSide.js';
 import '../styles/chat-head.css';
 
 /**
@@ -22,6 +23,9 @@ export function ChatHead({ session, status, scrollRef }: {
   const chrome = useChatChrome(session.id);
   const menu = useConversationMenu();
   const scrolled = useScrolled(scrollRef);
+  // 0.8 UI v2: a Session's Status | Files | Git sidebar tabs (top right),
+  // when the App offers them.
+  const tools = useSessionHeadTools(session.id);
   const title = session.name || t('coding.session.untitled');
   const editing = chrome?.segments.some(segment => segment.kind === 'session' && segment.editing) ?? false;
   return (
@@ -44,8 +48,12 @@ export function ChatHead({ session, status, scrollRef }: {
       ) : (
         <h2 className="chat-head-title" data-testid="chat-head-title">{title}</h2>
       )}
-      <span className="chat-head-spacer" />
-      {status}
+      {tools ? (
+        // 0.8 Session header: title, status, then the sidebar tabs on the right.
+        <>{status}<span className="chat-head-spacer" />{tools}</>
+      ) : (
+        <><span className="chat-head-spacer" />{status}</>
+      )}
     </div>
   );
 }

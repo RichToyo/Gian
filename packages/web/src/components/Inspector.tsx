@@ -69,9 +69,11 @@ interface Props {
   /** Drop a prompt into the active session's composer (NOT auto-sent — the user
    *  reviews/edits before sending). Used by Commit / Push / Create PR. */
   onComposePrompt: (text: string) => void;
+  /** Changes tab: open the Changes diff viewer in Panel 2 › Preview when a file leaf is clicked. */
+  onOpenChangesDiff?: (path: string) => void;
 }
 
-export function Inspector({ tab, workingTreeId, workingTrees, onOpenFile, revealFile, activeSessionId, canCommit, onComposePrompt }: Props) {
+export function Inspector({ tab, workingTreeId, workingTrees, onOpenFile, revealFile, activeSessionId, canCommit, onComposePrompt, onOpenChangesDiff }: Props) {
   if (tab === 'files') {
     return (
       <FilesInspector
@@ -83,7 +85,7 @@ export function Inspector({ tab, workingTreeId, workingTrees, onOpenFile, reveal
       />
     );
   }
-  return <ChangesInspector workingTreeId={workingTreeId} activeSessionId={activeSessionId} canCommit={canCommit} onComposePrompt={onComposePrompt} />;
+  return <ChangesInspector workingTreeId={workingTreeId} activeSessionId={activeSessionId} canCommit={canCommit} onComposePrompt={onComposePrompt} onOpenChangesDiff={onOpenChangesDiff} />;
 }
 
 // ─── Files Inspector ────────────────────────────────────────────────────────
@@ -523,11 +525,13 @@ function ChangesInspector({
   activeSessionId,
   canCommit,
   onComposePrompt,
+  onOpenChangesDiff,
 }: {
   workingTreeId: string | null;
   activeSessionId?: string | null;
   canCommit: boolean;
   onComposePrompt: (text: string) => void;
+  onOpenChangesDiff?: (path: string) => void;
 }) {
   const t = useT();
   const dispatch = useOperationDispatch();
@@ -832,7 +836,10 @@ function ChangesInspector({
                   folderOpen: diffState.folderOpen,
                   scope,
                   busyPath,
-                  onReveal: path => { if (workingTreeId) requestChangesDiffAnchor(workingTreeId, path, activeSessionId); },
+                  onReveal: path => {
+                    if (workingTreeId) requestChangesDiffAnchor(workingTreeId, path, activeSessionId);
+                    onOpenChangesDiff?.(path);
+                  },
                   onToggleStage: (e, c) => { void toggleStage(e, c); },
                   t,
                 }}

@@ -3,8 +3,6 @@ import type { ReactNode } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 import { GianIconProvider, ICON_SIZE, ICON_STROKE } from '@gian/chat-ui';
 import { GianMascot } from '../src/components/GianMascot.js';
-import { ActivityBar } from '../src/components/shell/ActivityBar.js';
-import { RightBar } from '../src/components/shell/RightBar.js';
 import { Topbar } from '../src/components/Topbar.js';
 import { LocaleProvider } from '../src/i18n/index.js';
 
@@ -23,33 +21,24 @@ function expectRuleIcons(icons: NodeListOf<SVGSVGElement>, count: number) {
 }
 
 describe('stable core UI visual contracts', () => {
-  it('keeps the activity bar and the right icon bar on the Lucide icon rule', () => {
+  it('keeps the top bar icons on the Lucide icon rule', () => {
     const { container } = render(inEnglish(
-      <>
-        <ActivityBar view="messages" collapsed={false} settingsOpen={false} onSelect={vi.fn()} onOpenSettings={vi.fn()} />
-        <RightBar view="terminal" browserAvailable onToggle={vi.fn()} />
-      </>,
+      <Topbar onOpenSearch={vi.fn()} sidebarWidth={280} sidebarCollapsed={false} onToggleSidebar={vi.fn()} scope="im" onSelectScope={vi.fn()} canGoBack={false} canGoForward={false} onBack={vi.fn()} onForward={vi.fn()} panel2View="terminal" onSelectPanel2={vi.fn()} browserAvailable />,
     ));
-    // Messages, Automations, Connectors, Files, Changes, History, Settings;
-    // Browser, Terminal.
-    expectRuleIcons(container.querySelectorAll<SVGSVGElement>('.ab svg.lucide'), 9);
-    expect(screen.getByTestId('rightbar-terminal')).toHaveClass('on');
-    expect(screen.getByTestId('activity-messages')).toHaveClass('on');
+    // Sidebar toggle, ←, →, then Browser, Terminal, Preview.
+    expectRuleIcons(container.querySelectorAll<SVGSVGElement>('.tb-icon svg.lucide'), 6);
+    expect(screen.getByTestId('topbar-mode-terminal')).toHaveClass('on');
+    expect(screen.getByTestId('topbar-scope-im')).toHaveClass('on');
   });
 
-  it('renders the top bar with the path, the search, then the right-panel toggle in the corner', () => {
+  it('renders the top bar: left cluster, the search, then the Panel 2 modes', () => {
     render(inEnglish(
-      <Topbar
-        where={[{ id: 'machine', label: 'This Mac' }, { id: 'repo', label: 'gian-app' }]}
-        onOpenSearch={vi.fn()}
-        rightOpen={false}
-        onToggleRight={vi.fn()}
-      />,
+      <Topbar onOpenSearch={vi.fn()} sidebarWidth={280} sidebarCollapsed={false} onToggleSidebar={vi.fn()} scope="im" onSelectScope={vi.fn()} canGoBack={false} canGoForward={false} onBack={vi.fn()} onForward={vi.fn()} panel2View={null} onSelectPanel2={vi.fn()} browserAvailable />,
     ));
     const bar = screen.getByTestId('topbar');
-    expect(bar.firstElementChild).toBe(screen.getByTestId('topbar-where'));
-    expect(bar.lastElementChild).toHaveClass('tb-corner');
-    expect(bar.lastElementChild?.previousElementSibling).toBe(screen.getByTestId('topbar-search'));
+    expect(bar.firstElementChild).toBe(screen.getByTestId('topbar-left'));
+    expect(bar.firstElementChild?.nextElementSibling).toBe(screen.getByTestId('topbar-search'));
+    expect(bar.lastElementChild).toBe(screen.getByTestId('topbar-panel2-modes'));
     expect(screen.getByTestId('topbar-search').querySelector('kbd')).toHaveTextContent('⌘K');
   });
 

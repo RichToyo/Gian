@@ -7,19 +7,21 @@
  * these rows: the models drop it before rendering.
  */
 import { createContext, useContext, useState, type MouseEvent, type ReactNode } from 'react';
-import { ChevronRight, CornerDownRight, MessageSquareReply } from 'lucide-react';
+import { Check, ChevronRight, Copy, CornerDownRight, MessageSquareReply, Pencil } from 'lucide-react';
 import { formatTime, MarkdownText } from '@gian/chat-ui';
 import { BotAvatar } from '../components/AssistantAvatar.js';
-import { OwnerAvatar } from '../bots/channel/avatars.js';
+import { OwnerAvatar, PeerAvatar } from '../bots/channel/avatars.js';
 import { useT } from '../i18n/index.js';
 import { SentAttachments } from '../im-composer/SentAttachments.js';
 import { paChannelAttachmentUrl } from '../api.js';
 import { Slot, useGroupSlots } from './group-slots.js';
 import { ReactionAction, ReactionChips, type PickerFrom } from './MessageReactions.js';
-import { MessageCopyButton } from './MessageCopyButton.js';
-import { ImMessageTranslateButton, ImMessageTranslation } from '../translation/TranslationControls.js';
-import { useImTranslationContext } from '../translation/use-im-translation.js';
+import { useConversationReactions, type ReactionEmoji } from './reactions.js';
+import { ImRichComposer } from '../company-im/view/ImRichComposer.js';
 import { deriveScopePendingStatus } from './delivery-status.js';
+import { messageReceipts, scopeActivity, type DeliveryLineView, type PhaseMap } from './receipts-model.js';
+import { ReceiptChip } from '../company-im/view/Receipts.js';
+import '../company-im/view/company-im-view.css';
 import { messageTitle, rootSummary, type ThreadItem, type TimelineItem } from './thread-model.js';
 import '../styles/bot-channel.css';
 import '../bots/groups/groups.css';
@@ -46,9 +48,39 @@ export const DecidedContext = createContext<ReadonlyMap<string, DecisionCardStat
 
 export interface BotLook { id: string; name: string; icon?: string | null; color?: string | null }
 
-/** How an author looks: the owner's tile, or the bot's existing avatar. */
+/** The 0.8 IM message action bar (PRD §4.6; M1.5, M1.7): quick reactions,
+ *  the picker, Reply in thread, Copy and (the owner's own, when the Host
+ *  serves edits, M1.H2) Edit. Absent: the 0.7 reaction button alone. */
+export interface MessageActions {
+  /** Saved edits by entry (shown with "(edited)"). */
+  edits: ReadonlyMap<string, { text: string; editedAt: number }>;
+  /** Saves an edit; absent: no Edit action. */
+  edit?: (message: ConversationMessage, text: string) => Promise<unknown>;
+  /** The conversation has bots on another Gian: they keep the original (I5). */
+  remoteBots: boolean;
+  /** More actions for a message (Translate, Save, Forward). */
+  more?: (message: ConversationMessage) => ReactNode;
+  /** Shown right under the body (a reading translation, a translated send's Original). */
+  below?: (message: ConversationMessage, text: string) => ReactNode;
+  /** The words an edit starts from (a translated send: the original). */
+  editText?: (message: ConversationMessage) => string | null;
+  /** Above the header (the "Saved for later" mark). */
+  above?: (message: ConversationMessage) => ReactNode;
+}
+export const MessageActionsContext = createContext<MessageActions | null>(null);
+
+/** Multi-select for a merged forward (PRD §4.8): checkboxes on the left; a row click toggles. */
+export interface MessageSelection { selected: ReadonlySet<string>; toggle(message: ConversationMessage): void }
+export const MessageSelectionContext = createContext<MessageSelection | null>(null);
+
+/** Opens a bot author's profile (PRD §4.3, P6): its avatar and name become
+ *  buttons. Absent: plain text, as before. */
+export const AuthorProfileContext = createContext<((author: ConversationActor, anchor: HTMLElement) => void) | null>(null);
+
+/** How an author looks: the owner's tile, a colleague's monogram, or the bot's existing avatar. */
 export function AuthorAvatar({ author, bots, size }: { author: ConversationActor; bots: ReadonlyMap<string, BotLook>; size: number }) {
   if (author.kind === 'owner') return <OwnerAvatar size={size} />;
+  if (author.kind === 'human') return <PeerAvatar id={author.id} name={author.name} size={size} />;
   return <BotAvatar bot={bots.get(author.id) ?? { id: author.id, name: author.name }} size={size} />;
 }
 
@@ -70,7 +102,7 @@ export function NewLine() {
   return <div className="cv-new" role="separator" aria-label={t('channel.newDivider')}><span>{t('channel.newDivider')}</span></div>;
 }
 
-function MessageRow({ message, bots, children, via, testId, channelId, hint }: {
+function MessageRow({ message, bots, children, via, testId, channelId, hint, onReply }: {
   message: ConversationMessage;
   bots: ReadonlyMap<string, BotLook>;
   children?: ReactNode;
@@ -78,66 +110,141 @@ function MessageRow({ message, bots, children, via, testId, channelId, hint }: {
   testId: string;
   channelId: string;
   hint: boolean;
+  /** Reply in thread (a top-level post). */
+  onReply?: () => void;
 }) {
   const t = useT();
   const slots = useGroupSlots();
-  const translation = useImTranslationContext();
   const bot = message.author.kind === 'bot';
-  const incoming = message.author.kind !== 'owner';
-  const hasCopyableText = message.text.trim().length > 0;
-  const canTranslate = Boolean(incoming && hasCopyableText && translation?.ready);
-  const translationExpanded = Boolean(canTranslate && translation?.isReadExpanded(message.id, message.text));
   const [picker, setPicker] = useState<PickerFrom>(null);
-  const [copied, setCopied] = useState(false);
-  const leadingActions = hasCopyableText || (canTranslate && translation) ? (
-    <>
-      {hasCopyableText && (
-        <MessageCopyButton entryId={message.id} text={message.text} onCopiedChange={setCopied} />
-      )}
-      {canTranslate && translation && (
-        <ImMessageTranslateButton messageId={message.id} text={message.text} controller={translation} />
-      )}
-    </>
-  ) : null;
+  const acts = useContext(MessageActionsContext);
+  const edited = acts?.edits.get(message.id) ?? null;
+  const text = edited?.text ?? message.text;
+  const [editing, setEditing] = useState(false);
+  const [editError, setEditError] = useState<string | null>(null);
+  const canEdit = Boolean(acts?.edit) && message.author.kind === 'owner';
+  const selection = useContext(MessageSelectionContext);
+  const chosen = selection?.selected.has(message.id) ?? false;
+  const profile = useContext(AuthorProfileContext);
+  const openProfile = bot && profile ? (event: MouseEvent<HTMLElement>) => profile(message.author, event.currentTarget) : null;
+  const avatar = <AuthorAvatar author={message.author} bots={bots} size={32} />;
   return (
     <article className="cv-msg" data-entry-id={message.id} data-testid={testId} data-author={message.author.kind}
-             data-picker={picker ? 'true' : undefined}>
-      <div className="cv-gut"><AuthorAvatar author={message.author} bots={bots} size={32} /></div>
+             data-picker={picker ? 'true' : undefined} data-selecting={selection ? 'true' : undefined} data-selected={chosen ? 'true' : undefined}
+             onClick={selection ? event => { if (!(event.target as HTMLElement).closest('button, a, input')) selection.toggle(message); } : undefined}>
+      {selection && (
+        <input type="checkbox" className="cv-select" checked={chosen} onChange={() => selection.toggle(message)}
+               aria-label={fill(t('im.forward.selectOne'), { who: authorName(message.author, t) })} data-testid={`select-${message.id}`} />
+      )}
+      <div className="cv-gut">{openProfile
+        ? <button type="button" className="cv-author-av" tabIndex={-1} aria-hidden onClick={openProfile}>{avatar}</button> : avatar}</div>
       <div className="cv-main">
         {via}
+        {acts?.above?.(message)}
         <header className="cv-hd">
-          <b>{authorName(message.author, t)}</b>
+          {openProfile
+            ? <button type="button" className="cv-author" data-testid={`author-${message.id}`} aria-haspopup="dialog"
+                      onClick={openProfile}><b>{authorName(message.author, t)}</b></button>
+            : <b>{authorName(message.author, t)}</b>}
           {/* A bot on another of the owner's Gians (0.7.7): which one. */}
           {message.author.remote && <span className="cv-remote" data-offline={message.author.remote.connected ? undefined : 'true'}
                                           data-testid={`remote-author-${message.id}`}>· {message.author.remote.environmentName}</span>}
           {bot && <span className="cv-tag">{t('channel.botTag')}</span>}
           <time dateTime={new Date(message.createdAt).toISOString()}>{formatTime(message.createdAt)}</time>
+          {edited && <span className="cv-edited" data-testid={`edited-${message.id}`}>{t('im.edit.edited')}</span>}
+          {edited && acts?.remoteBots && <span className="cv-edit-hint" data-testid={`edit-hint-${message.id}`}>{t('im.edit.remoteHint')}</span>}
         </header>
-        {/* The session transcript's Markdown classes: same typography as a Worker session (t076-md). */}
-        <div className="cv-bd msg-text md"><MarkdownText>{message.text}</MarkdownText></div>
-        {incoming && translation && hasCopyableText && (
-          <ImMessageTranslation messageId={message.id} text={message.text} controller={translation} />
+        {editing && acts?.edit ? (
+          <div className="cv-edit" data-testid={`edit-${message.id}`}>
+            <ImRichComposer mode="edit" initialMarkdown={acts.editText?.(message) ?? text} placeholder={t('im.edit.placeholder')} testId={`edit-box-${message.id}`}
+                            onCancel={() => { setEditing(false); setEditError(null); }}
+                            onSubmit={async markdown => {
+                              if (markdown === (acts.editText?.(message) ?? text)) { setEditing(false); return true; }
+                              try {
+                                await acts.edit!(message, markdown);
+                                setEditing(false);
+                                setEditError(null);
+                                return true;
+                              } catch (error) {
+                                setEditError(fill(t('im.edit.failed'), { reason: error instanceof Error ? error.message : String(error) }));
+                                return false;
+                              }
+                            }} />
+            {editError && <p className="cv-fail" role="alert" data-testid={`edit-error-${message.id}`}>{editError}</p>}
+          </div>
+        ) : (
+          /* The session transcript's Markdown classes: same typography as a Worker session (t076-md). */
+          <div className="cv-bd msg-text md"><MarkdownText>{text}</MarkdownText></div>
         )}
+        {!editing && acts?.below?.(message, text)}
         <SentAttachments entryId={message.id} attachments={message.attachments} testId={`attachments-${message.id}`}
                          context={message.context_items ?? null}
                          attachmentUrl={ref => paChannelAttachmentUrl(channelId, message.id, ref)} />
         {message.decision && <DecisionCard card={message.decision} />}
+        {/* R4: receipt chips → reactions → +, then delivery lines on their own line. */}
+        <div className="cv-rx-row" data-testid={`rx-row-${message.id}`}>
+          <ReceiptChipsRow message={message} bots={bots} />
+          <ReactionChips entryId={message.id} picker={picker} setPicker={setPicker} />
+        </div>
         {message.deliveries && <Deliveries message={message} bots={bots} />}
-        <ReactionChips entryId={message.id} picker={picker} setPicker={setPicker} />
         {/* Group track: the no-@ hint under an owner message. Inert otherwise. */}
         {hint && message.author.kind === 'owner' && (
           <Slot component={slots.hint} channelId={channelId} rootId={message.kind === 'reply' ? message.rootId : null} messageId={message.id} />
         )}
         {children}
       </div>
-      <ReactionAction
-        entryId={message.id}
-        picker={picker}
-        setPicker={setPicker}
-        keepOpen={translationExpanded || copied}
-        leading={leadingActions}
-      />
+      {selection ? null : acts ? (
+        <ImMessageActions message={message} text={text} picker={picker} setPicker={setPicker} {...(onReply ? { onReply } : {})}
+                          {...(canEdit ? { onEdit: () => { setEditing(true); setEditError(null); } } : {})} more={acts.more?.(message)} />
+      ) : <ReactionAction entryId={message.id} picker={picker} setPicker={setPicker} />}
     </article>
+  );
+}
+
+const QUICK_REACTIONS: readonly ReactionEmoji[] = ['👍', '✅', '👀'];
+
+/** The hover action bar (PRD §4.6): 👍 ✅ 👀, the picker, Reply in thread,
+ *  Copy (with a brief "Copied"), Edit for the owner's own; no inspect action. */
+function ImMessageActions({ message, text, picker, setPicker, onReply, onEdit, more }: {
+  message: ConversationMessage; text: string; picker: PickerFrom; setPicker: (from: PickerFrom) => void;
+  onReply?: () => void; onEdit?: () => void; more?: ReactNode;
+}) {
+  const t = useT();
+  const reactions = useConversationReactions();
+  const entry = reactions?.of(message.id) ?? null;
+  const [copied, setCopied] = useState(false);
+  const mine = new Set((entry?.reactions ?? []).filter(item => item.actorId === reactions?.viewerId).map(item => item.emoji));
+  const copy = () => {
+    void navigator.clipboard?.writeText(text).then(() => {
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1500);
+    }, () => undefined);
+  };
+  return (
+    <div className="cv-acts cv-acts-im" role="toolbar" aria-label={t('im.acts.label')} data-open={picker === 'actions' ? 'true' : undefined}
+         data-testid={`acts-${message.id}`}>
+      {entry?.reactable && QUICK_REACTIONS.map(emoji => (
+        <button key={emoji} type="button" className="cv-act-emoji" aria-pressed={mine.has(emoji)} data-testid={`quick-${message.id}-${emoji}`}
+                aria-label={fill(t('im.acts.react'), { emoji })} title={fill(t('im.acts.react'), { emoji })}
+                onClick={() => reactions!.toggle(message.id, emoji)}>{emoji}</button>
+      ))}
+      <ReactionAction entryId={message.id} picker={picker} setPicker={setPicker} bare />
+      {onReply && (
+        <button type="button" aria-label={t('im.acts.reply')} title={t('im.acts.reply')} data-testid={`act-reply-${message.id}`} onClick={onReply}>
+          <MessageSquareReply aria-hidden />
+        </button>
+      )}
+      <button type="button" aria-label={t(copied ? 'im.acts.copied' : 'im.acts.copy')} title={t(copied ? 'im.acts.copied' : 'im.acts.copy')}
+              data-testid={`act-copy-${message.id}`} data-copied={copied ? 'true' : undefined} onClick={copy}>
+        {copied ? <Check aria-hidden /> : <Copy aria-hidden />}
+      </button>
+      {onEdit && (
+        <button type="button" aria-label={t('im.acts.edit')} title={t('im.acts.edit')} data-testid={`act-edit-${message.id}`} onClick={onEdit}>
+          <Pencil aria-hidden />
+        </button>
+      )}
+      {more}
+    </div>
   );
 }
 
@@ -145,25 +252,64 @@ function MessageRow({ message, bots, children, via, testId, channelId, hint }: {
 export const DeliveryRetryContext = createContext<((dispatchId: string) => Promise<unknown>) | null>(null);
 
 type Delivery = NonNullable<ConversationMessage['deliveries']>[number];
-/** Shown while a delivery needs a look; a done or accepted one says nothing. */
+/** The plain delivery lines (P1, C4); the chips replace Working and Failed (R5), and nothing shows before pickup (R3). */
 const DELIVERY_LABEL: Partial<Record<Delivery['state'], string>> = {
-  pending: 'groups.delivery.pending', queued: 'groups.delivery.queued', working: 'groups.delivery.working',
-  offline: 'groups.delivery.offline', paused: 'groups.delivery.paused', failed: 'groups.delivery.failed',
-  cancelled: 'groups.delivery.cancelled',
+  queued: 'groups.delivery.queued', offline: 'groups.delivery.offline', paused: 'groups.delivery.paused',
+  cancelled: 'groups.delivery.cancelled', failed: 'groups.delivery.failed',
 };
 
-/** Where a channel message went: one chip per bot still on its way or in
- *  trouble (`Queued (#2)`, `Offline · Retry`), with an explicit error callout
- *  for failed deliveries so failures never stay hidden in tooltips. */
+/** Who a bot is for a receipt: its name and, for a bot on another Gian, the host (shown on hover, P3). */
+export interface ReceiptMember { name: string; host: string | null }
+export const ReceiptMembersContext = createContext<ReadonlyMap<string, ReceiptMember>>(new Map());
+/** The phases the Host reports for this conversation (local IM extras `phases`, M2.H). */
+export const ReceiptPhasesContext = createContext<PhaseMap>(new Map());
+
+function useReceiptName(bots: ReadonlyMap<string, BotLook>) {
+  const members = useContext(ReceiptMembersContext);
+  return (botId: string) => {
+    const member = members.get(botId);
+    const name = bots.get(botId)?.name ?? member?.name ?? botId;
+    return { name, host: member?.host ?? null };
+  };
+}
+
+/** The bot-attributed receipt chips under a message (lane 1's chip, 14 px avatar). */
+function ReceiptChipsRow({ message, bots }: { message: ConversationMessage; bots: ReadonlyMap<string, BotLook> }) {
+  const t = useT();
+  const phases = useContext(ReceiptPhasesContext);
+  const who = useReceiptName(bots);
+  const { chips } = messageReceipts(message, phases);
+  if (chips.length === 0) return null;
+  return (
+    <span className="ima-receipts cv-receipts" data-testid={`receipts-${message.id}`}>
+      {chips.map(chip => {
+        const { name, host } = who(chip.botId);
+        const label = t(`im.receipt.${chip.phase}`);
+        return (
+          <ReceiptChip key={chip.botId} testId={`receipt-${message.id}-${chip.botId}`} phase={chip.phase} name={name} label={label}
+                       title={`${name}${host ? ` @ ${host}` : ''} · ${label}`}
+                       avatar={<BotAvatar bot={bots.get(chip.botId) ?? { id: chip.botId, name }} size={14} />} />
+        );
+      })}
+    </span>
+  );
+}
+
+/** Where a message stands with each bot that is not on a chip: one plain
+ *  line each (`Queued (#2)`, `Offline · Retry`, `· Paused`, `· Cancelled`),
+ *  and a failed one's reason and Retry, so a failure never hides in a tooltip. */
 function Deliveries({ message, bots }: { message: ConversationMessage; bots: ReadonlyMap<string, BotLook> }) {
   const t = useT();
   const retry = useContext(DeliveryRetryContext);
-  const shown = (message.deliveries ?? []).filter(delivery => DELIVERY_LABEL[delivery.state]);
+  const phases = useContext(ReceiptPhasesContext);
+  const who = useReceiptName(bots);
+  const shown = messageReceipts(message, phases).lines;
   if (shown.length === 0) return null;
   return (
     <div className="cv-deliveries" data-testid={`deliveries-${message.id}`}>
       {shown.map(delivery => {
-        const name = bots.get(delivery.botId)?.name ?? delivery.botId;
+        const { name: plain, host } = who(delivery.botId);
+        const name = host ? `${plain} @ ${host}` : plain;
         const key = delivery.state === 'queued' && delivery.queuePosition ? 'groups.delivery.queuedAt' : DELIVERY_LABEL[delivery.state]!;
         const { dispatchId } = delivery;
         const canRetry = Boolean(retry && dispatchId && (delivery.state === 'offline' || delivery.state === 'failed'));
@@ -181,7 +327,6 @@ function Deliveries({ message, bots }: { message: ConversationMessage; bots: Rea
         return (
           <span key={delivery.botId} className="cv-delivery" data-state={delivery.state} title={delivery.error}
                 data-testid={`delivery-${message.id}-${delivery.botId}`}>
-            {delivery.state === 'working' && <i className="cv-dot" data-tone="busy" aria-hidden />}
             {fill(t(key), { name, n: delivery.queuePosition ?? 0 })}
             {canRetry && (
               <DeliveryRetry
@@ -198,7 +343,7 @@ function Deliveries({ message, bots }: { message: ConversationMessage; bots: Rea
 
 function FailedDelivery({ messageId, delivery, label, onRetry }: {
   messageId: string;
-  delivery: Delivery;
+  delivery: DeliveryLineView;
   label: string;
   onRetry: (() => Promise<unknown>) | null;
 }) {
@@ -258,39 +403,53 @@ function DeliveryRetry({ onRetry, testId }: { onRetry: () => Promise<unknown>; t
   );
 }
 
-/** Lightweight live status row rendered directly beneath the latest messages
- *  while any owner send in this scope is queued, paused, or actively working. */
+/** The ephemeral working bar above the composer (PRD §4.5 B): `[avatar]
+ *  Inbox is working…`, `Inbox and Review @ Mac mini are working…`, or a bot
+ *  waiting for the owner; else a queued or paused send. Never written to
+ *  history; nothing before pickup (R3). */
 export function LiveDeliveryIndicator({ messages, bots, testId = 'live-delivery-status' }: {
   messages: readonly ConversationMessage[];
   bots: ReadonlyMap<string, BotLook>;
   testId?: string;
 }) {
   const t = useT();
-  const status = deriveScopePendingStatus(messages, bots);
-  if (!status) return null;
-  const first = status.bots[0]!;
-  const names = status.bots.map(bot => bot.name).join(', ');
+  const phases = useContext(ReceiptPhasesContext);
+  const who = useReceiptName(bots);
+  const activity = scopeActivity(messages, phases);
+  const label = (botId: string) => { const { name, host } = who(botId); return host ? `${name} @ ${host}` : name; };
+  const join = (ids: readonly string[]) => ids.map(label).join(', ');
+  let state: 'working' | 'waiting' | 'queued' | 'paused';
   let text: string;
-  if (status.state === 'working') {
-    text = status.bots.length === 1
-      ? fill(t('conversations.live.working'), { name: first.name })
-      : fill(t('conversations.live.workingMany'), { names });
-  } else if (status.state === 'queued') {
-    text = status.bots.length === 1
-      ? (first.queuePosition
-          ? fill(t('conversations.live.queuedAt'), { name: first.name, n: first.queuePosition })
-          : fill(t('conversations.live.queued'), { name: first.name }))
-      : fill(t('conversations.live.queuedMany'), { names });
+  let lead: string | null;
+  if (activity.working.length > 0) {
+    state = 'working';
+    lead = activity.working[0]!;
+    text = activity.working.length === 1 ? fill(t('conversations.live.working'), { name: label(lead) })
+      : fill(t('conversations.live.workingMany'), { names: join(activity.working) });
+  } else if (activity.waiting.length > 0) {
+    state = 'waiting';
+    lead = activity.waiting[0]!;
+    text = fill(t('im.live.waiting'), { names: join(activity.waiting) });
   } else {
-    text = status.bots.length === 1
-      ? fill(t('conversations.live.paused'), { name: first.name })
-      : fill(t('conversations.live.pausedMany'), { names });
+    const status = deriveScopePendingStatus(messages, bots);
+    if (!status || status.state === 'working') return null;
+    const first = status.bots[0]!;
+    const names = status.bots.map(bot => label(bot.id)).join(', ');
+    state = status.state;
+    lead = first.id;
+    text = status.state === 'queued'
+      ? (status.bots.length === 1
+        ? (first.queuePosition ? fill(t('conversations.live.queuedAt'), { name: label(first.id), n: first.queuePosition })
+          : fill(t('conversations.live.queued'), { name: label(first.id) }))
+        : fill(t('conversations.live.queuedMany'), { names }))
+      : status.bots.length === 1 ? fill(t('conversations.live.paused'), { name: label(first.id) })
+        : fill(t('conversations.live.pausedMany'), { names });
   }
-  const dotTone = status.state === 'paused' ? 'waiting' : 'busy';
   return (
-    <div className="cv-live-status" role="status" aria-live="polite" data-state={status.state} data-testid={testId}>
-      <i className="cv-dot" data-tone={dotTone} aria-hidden />
+    <div className="cv-live-status" role="status" aria-live="polite" data-state={state} data-testid={testId}>
+      {lead && <BotAvatar bot={bots.get(lead) ?? { id: lead, name: who(lead).name }} size={16} />}
       <span>{text}</span>
+      {state === 'working' && <span className="cv-typing" aria-hidden><i /><i /><i /></span>}
     </div>
   );
 }
@@ -340,7 +499,8 @@ export function TimelineRows({ items, roots, bots, channelId, activeRootId, onOp
         if (item.type === 'new') return <NewLine key={item.key} />;
         if (item.type === 'post') {
           return (
-            <MessageRow key={item.key} message={item.message} bots={bots} testId={`post-${item.message.id}`} channelId={channelId} hint>
+            <MessageRow key={item.key} message={item.message} bots={bots} testId={`post-${item.message.id}`} channelId={channelId} hint
+                        onReply={() => onOpenThread(item.message.id)}>
               <ThreadLine root={item.message} bots={bots} active={activeRootId === item.message.id}
                           onOpen={() => onOpenThread(item.message.id)} />
             </MessageRow>
@@ -395,7 +555,7 @@ const filled = (value: InputValue | undefined): boolean =>
  * sensitive field is masked and never kept). The rendered option ID and
  * the typed values go out as they are; an ask answers with its option alone.
  */
-function DecisionCard({ card }: { card: ConversationDecision }) {
+export function DecisionCard({ card }: { card: ConversationDecision }) {
   const t = useT();
   const handlers = useContext(DecideContext);
   const state = useContext(DecidedContext).get(card.occurrenceId) ?? null;

@@ -64,8 +64,34 @@ const LEGACY_DISPLAY_TYPES: Record<string, DisplayEventType | undefined> = {
   'turn.failed': 'state.error',
 };
 
+const CANONICAL_DISPLAY_TYPES: ReadonlySet<DisplayEventType> = new Set<DisplayEventType>([
+  'message',
+  'activity.reasoning',
+  'plan',
+  'activity.command',
+  'activity.file-change',
+  'activity.file-read',
+  'activity.file-search',
+  'activity.web-search',
+  'activity.tool',
+  'agent',
+  'interaction.approval',
+  'interaction.resolved',
+  'activity.classifier-denied',
+  'activity.circuit-breaker',
+  'state.turn-started',
+  'state.turn-completed',
+  'state.error',
+]);
+
 export function displayTypeForEnvelope(env: EventEnvelope): DisplayEventType | undefined {
-  return env.display?.type ?? LEGACY_DISPLAY_TYPES[env.event];
+  if (env.display?.type) return env.display.type;
+  const legacy = LEGACY_DISPLAY_TYPES[env.event];
+  if (legacy) return legacy;
+  if (CANONICAL_DISPLAY_TYPES.has(env.event as DisplayEventType)) {
+    return env.event as DisplayEventType;
+  }
+  return undefined;
 }
 
 export function displayDataForEnvelope(env: EventEnvelope): Record<string, unknown> {
@@ -618,11 +644,19 @@ export function applyEnvelope(
   // ── user_message — host-side event (not a proxy event, so no normalizer);
   // SessionManager persists/broadcasts it directly when message:send arrives.
   // Reconciles with the client-side optimistic echo if present.
-  if (env.event === 'user_message') {
+  if (env.event === 'user_message' || env.event === 'user.message') {
     // A new user turn means any question still pending from earlier was already
     // dealt with — dismiss orphans so they don't re-surface on reload.
     const base = dismissStalePendingQuestions(items);
-    let text = String(data.text ?? '');
+    let text = typeof data.text === 'string' ? data.text : '';
+    if (!text && Array.isArray(data.input)) {
+      text = data.input
+        .map(part => (typeof part === 'object' && part !== null && typeof (part as { text?: unknown }).text === 'string'
+          ? (part as { text: string }).text
+          : ''))
+        .filter(Boolean)
+        .join('\n');
+    }
     const contextItems = Array.isArray(data.context_items)
       ? data.context_items as MessageContextItem[]
       : [];
@@ -684,6 +718,11 @@ export function applyEnvelope(
       ...(contextItems.length > 0 ? { contextItems } : {}),
       ...(composerDocument ? { composerDocument } : {}),
       ...(scheduledTask ? { scheduledTask } : {}),
+      // Reserved fields (web projection, M5.H1): the turn's origin and its
+      // delivery identity, kept for the bot stream's per-turn labels. They
+      // never take part in echo reconciliation.
+      ...(typeof data.origin === 'object' && data.origin !== null && !Array.isArray(data.origin) ? { origin: data.origin as Record<string, unknown> } : {}),
+      ...(typeof data.delivery_id === 'string' && data.delivery_id ? { deliveryId: data.delivery_id } : {}),
     };
     // The host prepends a sentinel-wrapped meta block to the user text: the
     // Manager system prompt / a `create_subtask` note (<<gian:manager-system>>),

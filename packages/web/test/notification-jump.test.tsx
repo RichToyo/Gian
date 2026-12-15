@@ -17,6 +17,7 @@ import type { GianDesktopNavigationTarget } from '../src/desktop-bridge.js';
 import { fixtureHost } from './fixtures/conversation-host.js';
 import { sessionContractFixture, stateSyncFixture } from './fixtures/ws-contract.js';
 import { getMockWebSockets, mockFetch } from './setup.js';
+import { WHERE_MOVED_SEEN_KEY } from '../src/onboarding/where-things-moved.js';
 
 const workspace: Workspace = {
   id: 'workspace-nj', name: 'Notification workspace', path: '/tmp/notification-workspace', sort_order: 0, hidden: 0, pinned: 0,
@@ -86,6 +87,8 @@ async function boot({ native = false, layout }: BootOptions = {}) {
   reviewDmMade = false;
   ensureCalls.length = 0;
   if (layout) localStorage.setItem('gian.ide.layout.v1', JSON.stringify(layout));
+  // A stored 0.7 layout would offer "Where things moved" (M8); seen already.
+  if (layout) localStorage.setItem(WHERE_MOVED_SEEN_KEY, '1');
   const navigation = installNavigation();
   const notifications = installNotifications();
   window.gianDesktop = { navigation: navigation.api, ...(native ? { notifications: notifications.api as never } : {}) };
@@ -140,7 +143,7 @@ async function boot({ native = false, layout }: BootOptions = {}) {
   act(() => socket.fakeMessage(sync));
   // The conversations are mounted and the DM is in the directory.
   const sidebar = await screen.findByTestId('host-conversations-sidebar');
-  await within(sidebar).findByTestId('bot:inbox:open');
+  await within(sidebar).findByTestId('channel:inbox-dm');
   return { navigation, sidebar, notifications };
 }
 
@@ -172,7 +175,7 @@ describe('clicking a system notification', () => {
   it('with another tab in front, it brings the DM conversation tab forward (its open thread kept in the sidebar)', async () => {
     const { navigation, sidebar } = await boot();
     const user = userEvent.setup();
-    await user.click(within(sidebar).getByTestId('bot:inbox:open'));
+    await user.click(within(sidebar).getByTestId('channel:inbox-dm'));
     const dm = await screen.findByTestId('conversation-inbox-dm');
     await user.click(await within(dm).findByTestId('thread-link-update'));
     await within(dm).findByTestId('thread-pane');
@@ -334,7 +337,7 @@ describe('the old bot view is never opened', () => {
   it('the sidebar row of a bot without a DM makes the DM and opens it', async () => {
     const { sidebar } = await boot();
     const user = userEvent.setup();
-    await user.click(await within(sidebar).findByTestId('bot:review:open'));
+    await user.click(await within(sidebar).findByTestId('bot:review'));
     await waitFor(() => expect(focusedTabId()).toBe('conversation:review-dm'), { timeout: 4000 });
     expect(ensureCalls).toEqual(['review']);
     expect(tabIds()).not.toContain('chat:review-session');

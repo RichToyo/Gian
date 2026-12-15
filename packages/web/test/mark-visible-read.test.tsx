@@ -11,6 +11,7 @@ import { App } from '../src/App.js';
 import { IDE_LAYOUT_STORAGE_KEY } from '../src/workbench/use-ide-layout.js';
 import { sessionContractFixture, stateSyncFixture } from './fixtures/ws-contract.js';
 import { getMockWebSockets, mockFetch } from './setup.js';
+import { WHERE_MOVED_SEEN_KEY } from '../src/onboarding/where-things-moved.js';
 
 const workspace: Workspace = {
   id: 'workspace-read',
@@ -37,6 +38,8 @@ function json(body: unknown, status = 200): Response {
 }
 
 function restoreTabOn(sessionId: string): void {
+  // A stored 0.7 layout would offer "Where things moved" (M8); seen already.
+  localStorage.setItem(WHERE_MOVED_SEEN_KEY, '1');
   localStorage.setItem(IDE_LAYOUT_STORAGE_KEY, JSON.stringify({
     workbench: {
       v: 1,

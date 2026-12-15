@@ -23,12 +23,12 @@
  *
  * The draft lives with the caller (`ScopeComposer`): this box edits it.
  */
-import { useEffect, useRef, useState, type ClipboardEvent, type DragEvent, type FormEvent, type ReactNode, type Ref } from 'react';
-import { ImagePlus, Paperclip, SendHorizontal } from 'lucide-react';
+import { useRef, useState, type DragEvent, type FormEvent, type ReactNode, type Ref } from 'react';
+import {
+  AtSign, Bold, Code, Italic, Link2, List, ListOrdered, Quote, Scissors, SendHorizontal, Smile, SquareCode, Strikethrough, Type, ImagePlus, Paperclip,
+} from 'lucide-react';
+import { RichTextBox, type RichFormat, type RichTextBoxHandle } from './RichTextBox.js';
 import { MAX_MESSAGE_CONTEXT_ITEMS } from '@gian/shared';
-import { AutoTranslationChip, TranslatingIndicator } from '../translation/TranslationControls.js';
-import { SEND_TRANSLATE_TIMEOUT_MS, withSendTimeout } from '../translation/send-timeout.js';
-import { useImTranslationContext, type ImTranslationController } from '../translation/use-im-translation.js';
 import { MAX_FILE_BYTES, dedupeAttachmentName, isNativeImageMime } from '../attachments.js';
 import { desktopBridge, type GianDesktopFilesApi } from '../desktop-bridge.js';
 import { useT } from '../i18n/index.js';
@@ -99,33 +99,53 @@ export interface ImComposerProps {
   /** After a send the Host took. */
   onSent?: () => void;
   disabled?: boolean;
-  /** Optional channel translation controller; defaults to the enclosing ImTranslationContext. */
-  translation?: ImTranslationController | null;
+  /** 0.8 local IM (M1.10): the WYSIWYG Markdown box with Aa, emoji and @ instead of the plain textarea. */
+  rich?: boolean;
+  /** Region capture after Attach (M1.11): a picture to attach, null when cancelled.
+   *  `null`: not available here (shown disabled with why); absent: no button. */
+  capture?: (() => Promise<File | null>) | null;
+  /** Typing `@` (the toolbar button): the caller's mention picker opens. */
+  onMention?: () => void;
+  /** Hide the rich toolbar's plain `@` button when the caller provides its own mention picker in `extra`. */
+  hideMentionButton?: boolean;
+  /** More controls in the rich footer, after the emoji (the translate toggle). */
+  tools?: ReactNode;
+  /** A failed send's own words and actions (a failed translation: Send original). */
+  failure?: (composer: ScopeComposer) => { label: string; actions?: ReactNode } | null;
 }
 
+const COMPOSER_EMOJI = ['👍', '✅', '👀', '🎉', '🙏', '🔥', '😄', '🚀'];
+const FORMATS: Array<{ kind: RichFormat; icon: ReactNode; label: string }> = [
+  { kind: 'bold', icon: <Bold aria-hidden />, label: 'imComposer.format.bold' },
+  { kind: 'italic', icon: <Italic aria-hidden />, label: 'imComposer.format.italic' },
+  { kind: 'strikethrough', icon: <Strikethrough aria-hidden />, label: 'imComposer.format.strike' },
+  { kind: 'link', icon: <Link2 aria-hidden />, label: 'imComposer.format.link' },
+  { kind: 'ol', icon: <ListOrdered aria-hidden />, label: 'imComposer.format.ol' },
+  { kind: 'ul', icon: <List aria-hidden />, label: 'imComposer.format.ul' },
+  { kind: 'quote', icon: <Quote aria-hidden />, label: 'imComposer.format.quote' },
+  { kind: 'code', icon: <Code aria-hidden />, label: 'imComposer.format.code' },
+  { kind: 'codeblock', icon: <SquareCode aria-hidden />, label: 'imComposer.format.codeBlock' },
+];
+
 export function ImComposer({
-  composer, upload, placeholder, testId, retryTestId, failedLabel, sendLabel, retryLabel, inputRef, rows = 1, extra, className = '', onSent, disabled = false, translation: translationProp,
+  composer, upload, placeholder, testId, retryTestId, failedLabel, sendLabel, retryLabel, inputRef, rows = 1, extra, className = '', onSent, disabled = false,
+  rich = false, capture, onMention, hideMentionButton = false, tools, failure,
 }: ImComposerProps) {
+  const failed = composer.failed ? failure?.(composer) ?? null : null;
+  const box = useRef<RichTextBoxHandle>(null);
+  const [toolbar, setToolbar] = useState(false);
+  const [emoji, setEmoji] = useState(false);
+  const [capturing, setCapturing] = useState(false);
   const t = useT();
-  const contextTranslation = useImTranslationContext();
-  const translation = translationProp === undefined ? contextTranslation : translationProp;
   const imageInput = useRef<HTMLInputElement>(null);
   const fileInput = useRef<HTMLInputElement>(null);
   const [dragging, setDragging] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [picking, setPicking] = useState(false);
-  const [translating, setTranslating] = useState<{ phase: 'translating' } | { phase: 'failed'; error: string; timedOut: boolean } | null>(null);
-  const translateAbort = useRef<{ controller: AbortController; clear(): void } | null>(null);
   const { parts } = composer;
   const files = desktopBridge()?.files ?? null;
   // As tall as the draft, up to a share of the pane; then it scrolls.
   const textareaRef = useAutoGrow(composer.text, rows, inputRef);
-
-  useEffect(() => () => {
-    translateAbort.current?.clear();
-    translateAbort.current?.controller.abort();
-    translateAbort.current = null;
-  }, []);
 
   const addLocal = (entries: readonly LocalEntry[], source: ImUpload['source']) => {
     if (entries.length === 0) return;
@@ -186,22 +206,42 @@ export function ImComposer({
     });
   };
 
-  const onPaste = (event: ClipboardEvent<HTMLTextAreaElement>) => {
+  /** A paste: images and files become chips, paths cards, a large text a folded chip;
+   *  true when taken (anything else stays inline). */
+  const takePaste = (event: Pick<ClipboardEvent, 'clipboardData' | 'preventDefault'>): boolean => {
     const pasted = [...(event.clipboardData?.items ?? [])].filter(item => item.kind === 'file').map(item => item.getAsFile()).filter((file): file is File => file !== null);
     if (pasted.length > 0) {
       event.preventDefault();
       addFiles(pasted.map(file => ({ file })), 'paste');
-      return;
+      return true;
     }
     const text = event.clipboardData?.getData('text/plain') ?? '';
     const action = classifyPaste(text, parts);
-    if (action.kind === 'inline') return;
+    if (action.kind === 'inline') return false;
     event.preventDefault();
     setNotice(null);
     if (action.kind === 'paths') composer.editParts(current => ({ ...current, paths: [...current.paths, ...action.paths] }));
     else if (action.kind === 'fold') composer.editParts(current => ({ ...current, pastes: [...current.pastes, action.item] }));
     // Over the per-item cap: stored in the session's attachments (like the Worker composer).
     else startUpload(action.file, 'paste', action.file.name, action.paste);
+    return true;
+  };
+
+  /** Region capture (M1.11): the picture lands as a screenshot tile, like a pasted one. */
+  const runCapture = async () => {
+    if (!capture) return;
+    setCapturing(true);
+    setNotice(null);
+    try {
+      const file = await capture();
+      if (!file) return;
+      const taken = new Set(parts.uploads.map(item => item.name));
+      startUpload(file, 'screenshot', screenshotName(new Date(), taken));
+    } catch {
+      setNotice(t('imComposer.captureFailed'));
+    } finally {
+      setCapturing(false);
+    }
   };
 
   const onDrop = (event: DragEvent<HTMLFormElement>) => {
@@ -236,72 +276,10 @@ export function ImComposer({
     }
   };
 
-  const sendOriginal = async () => {
-    translateAbort.current?.clear();
-    translateAbort.current?.controller.abort();
-    translateAbort.current = null;
-    setTranslating(null);
-    if (disabled) return;
-    if (!fitsSendLimit(composer.text, ownerSendFields(buildPayload(composer.text, parts)))) { setNotice(t('imComposer.tooBig')); return; }
-    if (await composer.submit()) onSent?.();
-  };
-
-  const runTranslatedSend = async () => {
-    if (!translation || disabled || !composer.ready || composer.sending) return;
-    const text = composer.text;
-    if (!text.trim()) {
-      if (await composer.submit()) onSent?.();
-      return;
-    }
-    translateAbort.current?.clear();
-    translateAbort.current?.controller.abort();
-    const timeout = withSendTimeout(controller => {
-      if (translateAbort.current?.controller !== controller) return;
-      translateAbort.current = null;
-      controller.abort();
-      setTranslating({
-        phase: 'failed',
-        error: t('translation.sendTimeout').replace('{s}', String(SEND_TRANSLATE_TIMEOUT_MS / 1000)),
-        timedOut: true,
-      });
-    });
-    const { controller } = timeout;
-    translateAbort.current = timeout;
-    setNotice(null);
-    setTranslating({ phase: 'translating' });
-    try {
-      const record = await translation.translateSend(text, controller.signal);
-      timeout.clear();
-      if (translateAbort.current !== timeout || controller.signal.aborted) return;
-      translateAbort.current = null;
-      const translatedText = record.text;
-      if (!fitsSendLimit(translatedText, ownerSendFields(buildPayload(translatedText, parts)))) {
-        setTranslating(null);
-        setNotice(t('imComposer.tooBig'));
-        return;
-      }
-      setTranslating(null);
-      if (await composer.submit({ textOverride: translatedText })) onSent?.();
-    } catch (error) {
-      timeout.clear();
-      if (translateAbort.current !== timeout || controller.signal.aborted) return;
-      translateAbort.current = null;
-      setTranslating({
-        phase: 'failed',
-        error: error instanceof Error ? error.message : String(error),
-        timedOut: false,
-      });
-    }
-  };
-
   const submit = async (event?: FormEvent) => {
     event?.preventDefault();
-    if (disabled || translating?.phase === 'translating') return;
+    if (disabled) return;
     if (!fitsSendLimit(composer.text, ownerSendFields(buildPayload(composer.text, parts)))) { setNotice(t('imComposer.tooBig')); return; }
-    if (translation?.state.enabled && composer.text.trim()) {
-      await runTranslatedSend();
-      return;
-    }
     if (await composer.submit()) onSent?.();
   };
 
@@ -342,16 +320,25 @@ export function ImComposer({
           )}
         </div>
       )}
-      <textarea ref={textareaRef} rows={rows} value={composer.text} placeholder={placeholder} aria-label={placeholder}
-                disabled={disabled || translating?.phase === 'translating'}
-                onChange={event => {
-                  if (translating?.phase === 'failed') setTranslating(null);
-                  composer.edit({ text: event.target.value });
-                }}
-                onPaste={onPaste}
-                onKeyDown={event => {
-                  if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); void submit(); }
-                }} />
+      {rich && toolbar && (
+        <div className="imc-toolbar" role="toolbar" aria-label={t('imComposer.format.label')} data-testid={`${testId}-toolbar`}>
+          {FORMATS.map(item => (
+            <button key={item.kind} type="button" aria-label={t(item.label)} title={t(item.label)} data-testid={`${testId}-format-${item.kind}`}
+                    onMouseDown={event => event.preventDefault()} onClick={() => box.current?.format(item.kind)}>{item.icon}</button>
+          ))}
+        </div>
+      )}
+      {rich ? (
+        <RichTextBox ref={box} value={composer.text} onChange={text => composer.edit({ text })} onSubmit={() => { void submit(); }}
+                     onPaste={takePaste} placeholder={placeholder} disabled={disabled} testId={testId} />
+      ) : (
+        <textarea ref={textareaRef} rows={rows} value={composer.text} placeholder={placeholder} aria-label={placeholder} disabled={disabled}
+                  onChange={event => composer.edit({ text: event.target.value })}
+                  onPaste={event => { takePaste(event.nativeEvent); }}
+                  onKeyDown={event => {
+                    if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); void submit(); }
+                  }} />
+      )}
       <div className="cv-composer-row imc-row">
         {/* Pictures and files on the Host go by path (the desktop app knows
             them); a picture from elsewhere uploads. */}
@@ -365,6 +352,42 @@ export function ImComposer({
                 onClick={() => { void pick(); }}>
           <Paperclip aria-hidden />
         </button>
+        {capture !== undefined && (
+          <button type="button" className="imc-tool" data-testid={`${testId}-capture`} disabled={disabled || capturing || capture === null}
+                  aria-label={t('imComposer.capture')} title={capture ? t('imComposer.capture') : t('imComposer.captureGated')}
+                  onClick={() => { void runCapture(); }}>
+            <Scissors aria-hidden />
+          </button>
+        )}
+        {rich && (
+          <>
+            <button type="button" className="imc-tool" data-testid={`${testId}-format`} aria-pressed={toolbar} disabled={disabled}
+                    aria-label={t('imComposer.format.toggle')} title={t('imComposer.format.toggle')} onClick={() => setToolbar(open => !open)}>
+              <Type aria-hidden />
+            </button>
+            <span className="imc-emoji-wrap">
+              <button type="button" className="imc-tool" data-testid={`${testId}-emoji`} aria-expanded={emoji} disabled={disabled}
+                      aria-label={t('imComposer.emoji')} title={t('imComposer.emoji')} onClick={() => setEmoji(open => !open)}>
+                <Smile aria-hidden />
+              </button>
+              {emoji && (
+                <span className="imc-emoji" role="menu">
+                  {COMPOSER_EMOJI.map(item => (
+                    <button key={item} type="button" role="menuitem" onClick={() => { box.current?.insertText(item); setEmoji(false); }}>{item}</button>
+                  ))}
+                </span>
+              )}
+            </span>
+            {!hideMentionButton && (
+              <button type="button" className="imc-tool" data-testid={`${testId}-at`} disabled={disabled}
+                      aria-label={t('imComposer.mention')} title={t('imComposer.mention')}
+                      onClick={() => (onMention ? onMention() : box.current?.insertText('@'))}>
+                <AtSign aria-hidden />
+              </button>
+            )}
+            {tools}
+          </>
+        )}
         <input ref={imageInput} type="file" accept="image/*" multiple hidden data-testid={`${testId}-image-input`}
                onChange={event => { addFiles([...(event.target.files ?? [])].map(file => ({ file })), 'pick'); event.target.value = ''; }} />
         <input ref={fileInput} type="file" multiple hidden data-testid={`${testId}-file-input`}
@@ -372,54 +395,18 @@ export function ImComposer({
         {extra}
         <span className="imc-fill" />
         {notice && <span className="imc-notice" role="status">{notice}</span>}
-        {translation?.ready && (
-          <AutoTranslationChip
-            on={translation.state.enabled}
-            title={t('translation.auto')}
-            label={t('translation.autoShort')}
-            testId={`${testId}-translate`}
-            disabled={disabled || translation.saving || translating?.phase === 'translating'}
-            onClick={() => void translation.toggle(!translation.state.enabled)}
-          />
-        )}
-        <button type="submit" className="cv-send" disabled={disabled || !composer.ready || composer.sending || translating?.phase === 'translating'}
+        <button type="submit" className="cv-send" disabled={disabled || !composer.ready || composer.sending}
                 aria-label={uploading ? t('imComposer.uploading') : sendLabel} title={uploading ? t('imComposer.uploading') : sendLabel}>
           <SendHorizontal aria-hidden />
         </button>
       </div>
-      {translating && (
-        <div className="translation-send-row imc-translate-row" role={translating.phase === 'failed' ? 'alert' : 'status'} data-testid={`${testId}-translate-status`}>
-          {translating.phase === 'translating' ? (
-            <>
-              <TranslatingIndicator />
-              <button type="button" className="translation-link" data-testid={`${testId}-send-original`} onClick={() => void sendOriginal()}>
-                {t('translation.sendOriginal')}
-              </button>
-            </>
-          ) : (
-            <>
-              <span className="translation-error">{translating.error}</span>
-              <button type="button" className="translation-link" data-testid={`${testId}-translate-retry`} onClick={() => void runTranslatedSend()}>
-                {t('translation.retry')}
-              </button>
-              <button type="button" className="translation-link" data-testid={`${testId}-send-original`} onClick={() => void sendOriginal()}>
-                {t('translation.sendOriginal')}
-              </button>
-            </>
-          )}
-        </div>
-      )}
-      {translation?.error && (
-        <p className="translation-error imc-translate-error" role="alert" data-testid={`${testId}-translate-error`}>
-          {translation.error}
-        </p>
-      )}
       {dragging && <div className="imc-drop" aria-hidden>{t('imComposer.drop')}</div>}
       {composer.failed && (
         <p className="cv-fail" role="alert">
-          {failedLabel}{' '}
+          {failed?.label ?? failedLabel}{' '}
           <button type="button" className="cv-retry" data-testid={retryTestId} disabled={composer.sending}
                   onClick={() => void submit()}>{retryLabel}</button>
+          {failed?.actions}
         </p>
       )}
     </form>

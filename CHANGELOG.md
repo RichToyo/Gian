@@ -7,6 +7,29 @@ not listed.
 Releases through 0.5.5 were unsigned macOS Apple Silicon beta builds. Version
 0.6.0 establishes the Developer ID signed and Apple-notarized stable channel.
 
+## [0.8.0] - 2026-12-15
+
+### Added
+
+- **Go Host and seven Go proxies.** The production macOS app now runs the Go Host with bundled Antigravity, Claude, Codex, DeepSeek Harness, Grok, Kimi, and ZCode proxies, including the DeepSeek Harness bridge presets and the Node runtime required by JavaScript-based provider CLIs.
+- **Cloud-First Company IM with remote-bot channel picker and local fallback.** Gian-IM adds cloud-first bot direct messages, channels, and threads with local fallback when cloud connectivity is unavailable, and lets you select published Company IM remote bots directly in 0.8 channel creation and member pickers with handle-prioritized `@` mentions.
+- **ZCode v4.2.0 support.** The ZCode proxy supports ZCode 0.18.4 and OpenAI API key authentication.
+
+### Changed
+
+- **0.8 interface redesign.** Updated navigation, inset sidebars, bot pages, settings, conversations, and Company IM layouts provide a consistent workspace across the app.
+- **Live Company IM updates.** WebSocket invalidations and transient status polling keep conversations current, and the avatar menu now opens Profile settings directly.
+- **Fast startup with live migration progress.** The desktop shell reports live Host startup and migration progress instead of blocking silently during first-launch upgrades.
+
+### Fixed
+
+- **Deleted bot task requests.** Conversations no longer request task lists for soft-deleted bots retained in historical channel membership, eliminating repeated HTTP 404 errors during mount and navigation.
+- **Company IM wake and lifecycle reliability.** Hardened aborted-unenroll wake release, bounded marker cleanup, lifecycle retry scheduling, and unpublished local bot validation in company channels.
+
+### Upgrading
+
+- **Automatic 0.7.9 to 0.8.0 migration with 30-day retention.** On first launch, Gian automatically migrates existing 0.7.9 data into 0.8.0 without requiring a manual reset, preserving bots, channels, local workspace state, and recent 30-day conversation and session history while keeping startup fast and non-destructive.
+
 ## [0.7.9] - 2026-12-12
 
 ### Added

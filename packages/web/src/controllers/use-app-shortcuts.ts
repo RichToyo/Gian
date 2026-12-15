@@ -76,6 +76,11 @@ export function useAppShortcuts({
         }
         return;
       }
+      if (comboMatches(event, keymap['workbench.closeTab'])) {
+        event.preventDefault();
+        onCommand?.('workbench.closeTab');
+        return;
+      }
       if (editing) return;
       if (comboMatches(event, keymap['session.later'])) {
         if (activeSessionId) {
@@ -98,6 +103,7 @@ export function useAppShortcuts({
       for (const command of Object.keys(keymap) as KeymapCommand[]) {
         if (command === 'app.quickSwitcher'
           || command === 'session.sendOrSteer'
+          || command === 'workbench.closeTab'
           || command === 'session.later'
           || command === 'session.archive') continue;
         if (!comboMatches(event, keymap[command])) continue;

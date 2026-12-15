@@ -23,6 +23,8 @@ export interface SearchPaletteContext {
   activeSessionMirrored?: boolean;
   /** The active session is Done, so "Later" can add it or take it out. */
   activeSessionCanToggleLater?: boolean;
+  /** Local or company IM channel creation is available on this Host. */
+  channelCreateAvailable?: boolean;
 }
 
 export interface SettingSearchEntry {
@@ -114,11 +116,13 @@ const COMMAND_AVAILABILITY: Partial<Record<KeymapCommand, (context: SearchPalett
   'session.rename': needsSession,
   'session.later': context => context.hasActiveSession && context.activeSessionCanToggleLater === true,
   'session.archive': needsSession,
+  'channel.create': context => context.channelCreateAvailable !== false,
 };
 
 const COMMAND_ALIASES: Partial<Record<KeymapCommand, string[]>> = {
   'app.settings': ['preferences', 'config'],
   'session.new': ['new conversation'],
+  'channel.create': ['create channel', 'new channel', 'channel', 'im channel'],
   'layout.toggleSidebar': ['sidebar'],
   'layout.togglePanel2': ['panel', 'workbench'],
   'layout.togglePanel3': ['inspector'],

@@ -1,0 +1,416 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/bus"
+	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/catalog"
+	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/config"
+	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/desktop"
+	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/proxy"
+	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/session"
+	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/storage"
+	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/storage/sqlite"
+	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/terminal"
+	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/ws"
+)
+
+// m2Runtime encapsulates the production M2 subsystems (Proxy v2.x Supervisor,
+// Ed25519 Catalog & Managed Runtime Manager, and Session/Turn/Event(v3)/Usage Core)
+// cleanly wired into cmd/gian-host (P1-01).
+type m2Runtime struct {
+	Supervisor *proxy.Supervisor
+	Catalog    *catalog.Manager
+	Sessions   *session.Manager
+	Terminal   *terminal.Manager
+}
+
+func newM2Runtime(
+	ctx context.Context,
+	cfg config.Config,
+	store *sqlite.DB,
+	evBus *bus.Bus,
+	wsHub *ws.Hub,
+	ghBroker *desktop.GitHubBrokerClient,
+	logger *slog.Logger,
+) (*m2Runtime, error) {
+	sup := proxy.NewSupervisor()
+	catMgr := catalog.NewManager(catalog.ManagerOptions{
+		DataDir:      cfg.DataDir,
+		GitHubBroker: ghBroker,
+	})
+	if _, err := catMgr.LoadVerifiedCatalog(); err != nil && logger != nil {
+		logger.Debug("no pre-existing verified catalog loaded at startup", "error", err)
+	}
+
+	bundledEntries, err := loadBundledProxyEntries(cfg, logger)
+	if err != nil {
+		return nil, fmt.Errorf("init bundled proxy entries: %w", err)
+	}
+	devEntries, err := loadDevProxyEntries(cfg, logger)
+	if err != nil {
+		return nil, fmt.Errorf("init dev proxy entries: %w", err)
+	}
+	localProxies := make(map[string]string, len(bundledEntries)+len(devEntries))
+	for k, v := range bundledEntries {
+		localProxies[k] = v
+	}
+	for k, v := range devEntries {
+		localProxies[k] = v
+	}
+	devRuntimes, err := loadDevRuntimeBins(cfg, logger)
+	if err != nil {
+		return nil, fmt.Errorf("init dev runtime bins: %w", err)
+	}
+	spawner := makeProductionProxySpawnerWithLocal(cfg, store, catMgr, bundledEntries, devEntries, devRuntimes)
+	sessMgr, err := session.NewManager(ctx, session.ManagerOptions{
+		DB:                 store,
+		Bus:                evBus,
+		WSHub:              wsHub,
+		Supervisor:         sup,
+		Catalog:            catMgr,
+		ProxySpawner:       spawner,
+		LocalProxies:       localProxies,
+		DevRuntimeBins:     devRuntimes,
+		AutoSpawnOnInspect: true,
+		DataDir:            cfg.DataDir,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("init session manager: %w", err)
+	}
+	sessMgr.RegisterWSCommands(wsHub)
+	termMgr := terminal.NewManager(wsHub)
+	termMgr.RegisterWSCommands(wsHub)
+	return &m2Runtime{
+		Supervisor: sup,
+		Catalog:    catMgr,
+		Sessions:   sessMgr,
+		Terminal:   termMgr,
+	}, nil
+}
+
+func (m *m2Runtime) Close(ctx context.Context) error {
+	if m == nil {
+		return nil
+	}
+	var firstErr error
+	if m.Terminal != nil {
+		if err := m.Terminal.Close(ctx); err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
+	if m.Sessions != nil {
+		if err := m.Sessions.Close(ctx); err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
+	return firstErr
+}
+
+var devProxyBinaryNames = map[string]string{
+	"antigravity-proxy": "io.gian.antigravity",
+	"cc-proxy":          "claude",
+	"claude-proxy":      "claude",
+	"codex-proxy":       "codex",
+	"dsh-proxy":         "ai.deepseek.harness",
+	"grok-proxy":        "grok",
+	"kimi-proxy":        "kimi",
+	"zcode-proxy":       "com.zhipu.zcode",
+}
+
+func validateDevProxyEntry(rawPath string) (string, error) {
+	trimmed := strings.TrimSpace(rawPath)
+	if trimmed == "" || !filepath.IsAbs(trimmed) {
+		return "", fmt.Errorf("dev proxy entry %q must be an absolute path", rawPath)
+	}
+	resolved, err := filepath.EvalSymlinks(trimmed)
+	if err != nil {
+		return "", fmt.Errorf("resolve dev proxy entry %q: %w", rawPath, err)
+	}
+	info, err := os.Stat(resolved)
+	if err != nil {
+		return "", fmt.Errorf("stat dev proxy entry %q: %w", rawPath, err)
+	}
+	if !info.Mode().IsRegular() {
+		return "", fmt.Errorf("dev proxy entry %q must be a regular file", rawPath)
+	}
+	return resolved, nil
+}
+
+func scanProxyDirectory(dir string, envLabel string) (map[string]string, error) {
+	entries := make(map[string]string)
+	trimmed := strings.TrimSpace(dir)
+	if trimmed == "" {
+		return entries, nil
+	}
+	dirEntries, err := os.ReadDir(trimmed)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, fmt.Errorf("read %s %q: %w", envLabel, trimmed, err)
+	}
+	for _, de := range dirEntries {
+		name := de.Name()
+		full := filepath.Join(trimmed, name)
+		if !de.IsDir() {
+			if pluginID, ok := devProxyBinaryNames[name]; ok {
+				if valid, vErr := validateDevProxyEntry(full); vErr == nil {
+					entries[pluginID] = valid
+				}
+			}
+			continue
+		}
+		manifestPath := filepath.Join(full, "manifest.json")
+		raw, rErr := os.ReadFile(manifestPath)
+		if rErr != nil {
+			continue
+		}
+		var mf struct {
+			ID    string `json:"id"`
+			Entry string `json:"entry"`
+		}
+		if json.Unmarshal(raw, &mf) != nil || mf.ID == "" || mf.Entry == "" {
+			continue
+		}
+		canonID := proxy.CanonicalProviderID(mf.ID)
+		if !proxy.ValidatePluginID(canonID) {
+			continue
+		}
+		entryCandidate := filepath.Join(full, mf.Entry)
+		if valid, vErr := validateDevProxyEntry(entryCandidate); vErr == nil {
+			entries[canonID] = valid
+		}
+	}
+	return entries, nil
+}
+
+func loadBundledProxyEntries(cfg config.Config, logger *slog.Logger) (map[string]string, error) {
+	entries, err := scanProxyDirectory(cfg.BundledProxiesDir, config.EnvBundledProxiesDir)
+	if err != nil {
+		return nil, err
+	}
+	if len(entries) > 0 && logger != nil {
+		logger.Info("loaded bundled proxy entries", "count", len(entries), "dir", cfg.BundledProxiesDir)
+	}
+	return entries, nil
+}
+
+func loadDevProxyEntries(cfg config.Config, logger *slog.Logger) (map[string]string, error) {
+	if cfg.ManagedPlugins {
+		return nil, nil
+	}
+	entries, err := scanProxyDirectory(cfg.DevProxyPackagesDir, config.EnvDevProxyPackagesDir)
+	if err != nil {
+		return nil, err
+	}
+
+	if rawOverrides := strings.TrimSpace(cfg.DevProxyEntries); rawOverrides != "" {
+		var parsed map[string]string
+		if err := json.Unmarshal([]byte(rawOverrides), &parsed); err != nil {
+			return nil, fmt.Errorf("parse GIAN_DEV_PROXY_ENTRIES: %w", err)
+		}
+		for rawID, rawPath := range parsed {
+			canonID := proxy.CanonicalProviderID(rawID)
+			if !proxy.ValidatePluginID(canonID) {
+				return nil, fmt.Errorf("invalid plugin id %q in GIAN_DEV_PROXY_ENTRIES", rawID)
+			}
+			validPath, err := validateDevProxyEntry(rawPath)
+			if err != nil {
+				return nil, fmt.Errorf("GIAN_DEV_PROXY_ENTRIES[%q]: %w", rawID, err)
+			}
+			entries[canonID] = validPath
+		}
+	}
+
+	if len(entries) > 0 && logger != nil {
+		logger.Info("loaded development proxy entries", "count", len(entries))
+	}
+	return entries, nil
+}
+
+func loadDevRuntimeBins(cfg config.Config, logger *slog.Logger) (map[string]string, error) {
+	if cfg.ManagedPlugins {
+		return nil, nil
+	}
+	raw := strings.TrimSpace(cfg.DevRuntimeBins)
+	if raw == "" {
+		return nil, nil
+	}
+	var parsed map[string]string
+	if err := json.Unmarshal([]byte(raw), &parsed); err != nil {
+		return nil, fmt.Errorf("parse GIAN_DEV_RUNTIME_BINS: %w", err)
+	}
+	out := make(map[string]string, len(parsed))
+	for rawID, rawPath := range parsed {
+		canonID := proxy.CanonicalProviderID(rawID)
+		if !proxy.ValidatePluginID(canonID) {
+			return nil, fmt.Errorf("invalid plugin id %q in GIAN_DEV_RUNTIME_BINS", rawID)
+		}
+		validPath, err := validateDevProxyEntry(rawPath)
+		if err != nil {
+			return nil, fmt.Errorf("GIAN_DEV_RUNTIME_BINS[%q]: %w", rawID, err)
+		}
+		out[canonID] = validPath
+	}
+	if len(out) > 0 && logger != nil {
+		logger.Info("loaded development runtime binaries", "count", len(out))
+	}
+	return out, nil
+}
+
+func makeProductionProxySpawner(cfg config.Config, store *sqlite.DB, catMgr *catalog.Manager) session.ProxySpawnResolver {
+	bundledEntries, _ := loadBundledProxyEntries(cfg, nil)
+	devEntries, _ := loadDevProxyEntries(cfg, nil)
+	devRuntimes, _ := loadDevRuntimeBins(cfg, nil)
+	return makeProductionProxySpawnerWithLocal(cfg, store, catMgr, bundledEntries, devEntries, devRuntimes)
+}
+
+func makeProductionProxySpawnerWithDev(cfg config.Config, store *sqlite.DB, catMgr *catalog.Manager, devEntries map[string]string, devRuntimes map[string]string) session.ProxySpawnResolver {
+	return makeProductionProxySpawnerWithLocal(cfg, store, catMgr, nil, devEntries, devRuntimes)
+}
+
+func makeProductionProxySpawnerWithLocal(cfg config.Config, store *sqlite.DB, catMgr *catalog.Manager, bundledEntries map[string]string, devEntries map[string]string, devRuntimes map[string]string) session.ProxySpawnResolver {
+	return func(ctx context.Context, sess storage.Session, workspacePath string) (proxy.SpawnSpec, error) {
+		pluginID := proxy.CanonicalProviderID(sess.Executor)
+		var agentHome string
+		var agentRuntimeJSON string
+		if sess.AgentID != nil && *sess.AgentID != "" {
+			if ag, err := store.Agents().Get(ctx, *sess.AgentID); err == nil {
+				if ag.PluginID != "" {
+					pluginID = proxy.CanonicalProviderID(ag.PluginID)
+				}
+				agentHome = ag.HomePath
+				agentRuntimeJSON = ag.RuntimeJSON
+			}
+		}
+		if agentHome == "" {
+			if userHome, err := os.UserHomeDir(); err == nil && userHome != "" {
+				agentHome = proxy.DefaultProviderHomePath(pluginID, userHome)
+			}
+		}
+
+		var command string
+		var args []string
+		var runtimeBin string
+		var entryPath string
+
+		// 1. Resolve verified installed Proxy plugin (P0-01: never fallback to runtime-as-Proxy!).
+		// In non-managed dev mode (!cfg.ManagedPlugins), validated GIAN_DEV_PROXY_ENTRIES /
+		// GIAN_DEV_PROXY_PACKAGES_DIR entries are allowed when no signed plugin is installed.
+		if pl, err := catMgr.ActivePlugin(pluginID); err == nil && pl != nil && pl.EntryPath != "" {
+			entryPath = pl.EntryPath
+		} else if !cfg.ManagedPlugins {
+			if devEntry, ok := devEntries[pluginID]; ok && devEntry != "" {
+				entryPath = devEntry
+			}
+		}
+		if entryPath == "" {
+			if bundledEntry, ok := bundledEntries[pluginID]; ok && bundledEntry != "" {
+				entryPath = bundledEntry
+			}
+		}
+		if entryPath == "" {
+			return proxy.SpawnSpec{}, fmt.Errorf("%w: no verified proxy plugin installed for %q", session.ErrProxyNotReady, pluginID)
+		}
+		ext := strings.ToLower(filepath.Ext(entryPath))
+		nodeBin := strings.TrimSpace(cfg.NodeBin)
+		if nodeBin == "" || !proxy.IsExecutableFile(nodeBin) {
+			nodeBin = proxy.ResolveNodeBinary(os.Getenv)
+		}
+		if ext == ".js" || ext == ".mjs" || ext == ".cjs" {
+			if nodeBin == "" {
+				return proxy.SpawnSpec{}, fmt.Errorf("proxy node runtime not found for %q", entryPath)
+			}
+			command = nodeBin
+			args = []string{entryPath}
+		} else {
+			command = entryPath
+		}
+		// 2. Resolve runtime binary (passed as GIAN_RUNTIME_BIN, NEVER as proxy command!).
+		// P0-03 (Round 5) + P1-05 (Round 7): Only treat catalog.ErrNoActiveRuntime as absent optional runtime;
+		// fail closed on ANY corrupted/missing catalog pointer (e.g. deleted current.json) or verification error!
+		gen, rtErr := catMgr.ActiveRuntimeForPlugin(pluginID)
+		if rtErr != nil {
+			if !errors.Is(rtErr, catalog.ErrNoActiveRuntime) {
+				return proxy.SpawnSpec{}, fmt.Errorf("verified managed runtime integrity check failed for %q: %w", pluginID, rtErr)
+			}
+			// Priority when no managed runtime is active:
+			// (a) Per-agent custom runtime path persisted in agents.runtime_json
+			if customPath := session.ExtractAgentCustomRuntimePath(agentRuntimeJSON); customPath != "" && proxy.IsExecutableFile(customPath) {
+				runtimeBin = customPath
+			}
+			// (b) Persisted per-plugin runtime selection in SQLite config table
+			if runtimeBin == "" && store != nil {
+				if selected := session.LoadPersistedRuntimeSelection(ctx, store, pluginID); selected != "" && proxy.IsExecutableFile(selected) {
+					runtimeBin = selected
+				}
+			}
+			// (c) Explicit GIAN_DEV_RUNTIME_BINS override (dev mode)
+			if runtimeBin == "" && !cfg.ManagedPlugins {
+				if devRT, ok := devRuntimes[pluginID]; ok && devRT != "" {
+					runtimeBin = devRT
+				}
+			}
+			// (d) Automatic local CLI discovery (works under minimal macOS GUI PATH)
+			if runtimeBin == "" {
+				if discovered := proxy.ResolveLocalRuntimeBinary(pluginID, os.Getenv); discovered != "" {
+					runtimeBin = discovered
+				}
+			}
+		} else if gen != nil && gen.Runtime != nil && gen.Runtime.EntryPath != "" {
+			runtimeBin = gen.Runtime.EntryPath
+		}
+
+		extraOverrides := map[string]string{}
+		if dshDir := strings.TrimSpace(cfg.DSHBridgePackageDir); dshDir != "" {
+			extraOverrides[config.EnvDSHBridgePackageDir] = dshDir
+		}
+		if nodeBin != "" {
+			extraOverrides[config.EnvNodeBin] = nodeBin
+		}
+		if len(extraOverrides) == 0 {
+			extraOverrides = nil
+		}
+
+		return proxy.SpawnSpec{
+			Command:     command,
+			Args:        args,
+			WorkDir:     workspacePath,
+			HostVersion: cfg.ReleaseVersion,
+			EnvOptions: proxy.ProxyEnvOptions{
+				PluginID:       pluginID,
+				PluginDataDir:  filepath.Join(cfg.DataDir, "plugin-data", pluginID),
+				RuntimeBin:     runtimeBin,
+				AgentHome:      agentHome,
+				ExtraOverrides: extraOverrides,
+			},
+		}, nil
+	}
+}
+
+func buildProductionRunnerInfo(ctx context.Context, store *sqlite.DB, startedAt time.Time) (ws.RunnerInfo, error) {
+	sysCfg, err := store.Settings().Load(ctx)
+	if err != nil {
+		return ws.RunnerInfo{}, err
+	}
+	agents, err := store.Agents().List(ctx)
+	if err != nil {
+		return ws.RunnerInfo{}, err
+	}
+	return ws.RunnerInfo{
+		Host:         sysCfg.Host,
+		Latency:      0,
+		StartedAgo:   fmt.Sprintf("%ds", int(time.Since(startedAt).Seconds())),
+		Agents:       len(agents),
+		Disk:         "?",
+		CodexVersion: "?",
+		CCVersion:    "?",
+		WSRoot:       sysCfg.WorkspaceRoot,
+	}, nil
+}

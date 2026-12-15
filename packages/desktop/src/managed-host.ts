@@ -1,12 +1,14 @@
 import type { ChildProcess } from 'node:child_process';
 import { spawn } from 'node:child_process';
 import { closeSync, existsSync, mkdirSync, openSync } from 'node:fs';
-import { join, sep } from 'node:path';
+import { dirname, join, sep } from 'node:path';
 
 export const DESKTOP_TOKEN_HEADER = 'X-Gian-Desktop-Token';
 
 export interface ManagedHostPaths {
   hostEntry: string;
+  hostBinary?: string;
+  bundledProxiesDir?: string;
   webDist: string;
   dshBridgePackageDir: string;
   dataDir: string;
@@ -17,6 +19,8 @@ export interface ManagedHostPaths {
 
 export interface ResolveManagedHostPathsOptions {
   hostEntry: string;
+  hostBinary?: string;
+  bundledProxiesDir?: string;
   resourcesPath: string;
   dataDir: string;
   sourceFirstDev?: boolean;
@@ -39,12 +43,16 @@ export interface StartManagedHostOptions {
 
 export function resolveManagedHostPaths({
   hostEntry,
+  hostBinary,
+  bundledProxiesDir,
   resourcesPath,
   dataDir,
   sourceFirstDev = false,
 }: ResolveManagedHostPathsOptions): ManagedHostPaths {
   return {
     hostEntry,
+    ...(hostBinary ? { hostBinary } : {}),
+    ...(bundledProxiesDir ? { bundledProxiesDir } : {}),
     webDist: join(resourcesPath, 'web'),
     dshBridgePackageDir: join(resourcesPath, 'dsh-bridge'),
     dataDir,
@@ -64,14 +72,24 @@ export function resolveUnpackedAppPath(path: string): string {
 }
 
 export function validateManagedHostPaths(paths: ManagedHostPaths): void {
-  if (!existsSync(paths.hostEntry)) {
+  if (paths.hostBinary) {
+    if (!existsSync(paths.hostBinary)) {
+      throw new Error(`Bundled Gian Go Host binary is missing: ${paths.hostBinary}`);
+    }
+  } else if (!existsSync(paths.hostEntry)) {
     throw new Error(`Bundled Gian Host is missing: ${paths.hostEntry}`);
   }
   if (!existsSync(join(paths.webDist, 'index.html'))) {
     throw new Error(`Bundled Gian Web assets are missing: ${paths.webDist}`);
   }
-  if (!existsSync(join(paths.dshBridgePackageDir, 'package.json'))) {
+  if (paths.dshBridgePackageDir && !existsSync(join(paths.dshBridgePackageDir, 'package.json'))) {
     throw new Error(`Bundled Gian DSH bridge is missing: ${paths.dshBridgePackageDir}`);
+  }
+  if (paths.dshBridgePackageDir && !existsSync(join(paths.dshBridgePackageDir, 'presets', 'standard.patch.yml'))) {
+    throw new Error(`Bundled Gian DSH bridge presets are missing: ${paths.dshBridgePackageDir}`);
+  }
+  if (paths.bundledProxiesDir && !existsSync(paths.bundledProxiesDir)) {
+    throw new Error(`Bundled Gian Go proxies directory is missing: ${paths.bundledProxiesDir}`);
   }
   if (paths.devProxyPackagesDir && (!existsSync(paths.devProxyPackagesDir)
     || !paths.devRuntimeAssetsDir || !existsSync(join(paths.devRuntimeAssetsDir, 'runtime-assets.json')))) {
@@ -105,6 +123,8 @@ export function buildManagedHostEnv({
 }: Omit<StartManagedHostOptions, 'electronExecutable' | 'spawnProcess'>): NodeJS.ProcessEnv {
   const { GIAN_DEV_PROXY_PACKAGES_DIR: _proxyDir, GIAN_DEV_RUNTIME_ASSETS_DIR: _assetsDir,
     GIAN_PROVISION_DEV_RUNTIMES: provision, GIAN_DEV_RUNTIME_PROVISION_MODE: mode, ...parentEnv } = env;
+  const bundledNode = paths.hostBinary ? join(dirname(paths.hostBinary), 'node') : undefined;
+  const resolvedNodeBin = env.GIAN_NODE_BIN || (bundledNode && existsSync(bundledNode) ? bundledNode : undefined);
   return {
     ...parentEnv,
     GIAN_DATA_DIR: paths.dataDir,
@@ -112,6 +132,7 @@ export function buildManagedHostEnv({
     GIAN_PORT: String(port),
     GIAN_WEB_DIST: paths.webDist,
     GIAN_DSH_BRIDGE_PACKAGE_DIR: paths.dshBridgePackageDir,
+    ...(resolvedNodeBin ? { GIAN_NODE_BIN: resolvedNodeBin } : {}),
     GIAN_DESKTOP_TOKEN: desktopToken,
     GIAN_DESKTOP_INSTANCE_ID: instanceId,
     GIAN_DESKTOP_GITHUB_BROKER_SOCKET: githubBrokerSocket,
@@ -119,6 +140,7 @@ export function buildManagedHostEnv({
     GIAN_DESKTOP_BROWSER_BROKER_SOCKET: browserBrokerSocket,
     GIAN_PARENT_MANAGED: '1',
     GIAN_MANAGED_PLUGINS: sourceFirstDev ? '0' : '1',
+    ...(paths.bundledProxiesDir ? { GIAN_BUNDLED_PROXIES_DIR: paths.bundledProxiesDir } : {}),
     ...(sourceFirstDev ? { GIAN_DEV_PROXY_PACKAGES_DIR: paths.devProxyPackagesDir,
       GIAN_DEV_RUNTIME_ASSETS_DIR: paths.devRuntimeAssetsDir,
       ...(provision === '1' ? { GIAN_PROVISION_DEV_RUNTIMES: '1' } : {}),
@@ -146,7 +168,9 @@ export function startManagedHost({
 
   const logFd = openSync(paths.logFile, 'a');
   try {
-    return spawnProcess(electronExecutable, [paths.hostEntry], {
+    const command = paths.hostBinary ?? electronExecutable;
+    const args = paths.hostBinary ? [] : [paths.hostEntry];
+    return spawnProcess(command, args, {
       env: buildManagedHostEnv({
         paths,
         host,

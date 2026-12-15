@@ -19,28 +19,36 @@
  */
 import { readPane, writePane } from './scope-memory.js';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactElement, type RefObject } from 'react';
-import { Hash, MessagesSquare } from 'lucide-react';
-import type { Session } from '@gian/shared';
+import { Bookmark, FilePenLine, Hash, House, MessagesSquare } from 'lucide-react';
 import { NewAssistantDialog } from '../assistants/AssistantDialogs.js';
 import type { BotView } from '../bots/bots-client.js';
-import { putBot, refreshBots, useBotHistory } from '../bots/bots-store.js';
+import type { TranslationPreferences } from '@gian/shared';
+import { putBot, refreshBots } from '../bots/bots-store.js';
 import { BotAvatar } from '../components/AssistantAvatar.js';
 import { useT } from '../i18n/index.js';
-import type { BotLook, DecisionCardState, DecisionHandlers } from './ConversationMessages.js';
+import type { BotLook } from './ConversationMessages.js';
 import { ConversationSidebar } from './ConversationSidebar.js';
-import { ConversationView, type FocusRequest, type RightPane } from './ConversationView.js';
+import { ConversationView, type FocusRequest, type ImSurface, type RightPane } from './ConversationView.js';
 import { ConversationStore } from './conversation-store.js';
 import type { FollowControl } from './ConversationThreadPane.js';
-import { DecisionAnswers, type DecisionAnswerState, type DecisionTarget } from './decision-answers.js';
-import { decisionAction, decisionPane, decisionTarget, type DecisionAction } from './decision-actions.js';
-
-const NO_ANSWERS: ReadonlyMap<string, DecisionAnswerState> = new Map();
+import { DecisionAnswers, type DecisionTarget } from './decision-answers.js';
+import type { DecisionAction } from './decision-actions.js';
+import { charterOf, type BotProfileData } from './BotProfile.js';
+import { HomeView } from './HomeView.js';
+import { mentionsByChannel, useHomeItems } from './home-model.js';
+import { buildImSidebar, localPresence, remotePresence } from './im-sidebar-model.js';
+import { useLocalImExtras } from './local-im-extras.js';
+import { draftChannelsKey, draftsVersion, listDrafts, subscribeDrafts } from './scope-memory.js';
+import { useLater } from './later-model.js';
+import { DraftsView, LaterView } from './SavedViews.js';
+import type { ForwardTarget } from './ForwardDialog.js';
+import { useChannelDecisions } from './use-channel-decisions.js';
 import { FollowedThreadsStore, followedKey, loadThreadsUnreadOnly, saveThreadsUnreadOnly, type FollowedThread } from './followed-threads.js';
 import { FollowedThreadsView } from './FollowedThreadsView.js';
 import type { ConversationSocket } from './conversations-http.js';
 import { connectHostConversations } from './host-conversations.js';
 import { dmUploadSession, useSessionUploader } from '../im-composer/uploaders.js';
-import { buildSidebar, loadSidebarFilter, saveSidebarFilter, type RepoRef, type SidebarFilter } from './sidebar-model.js';
+import { ImLinkScope } from './im-links.js';
 import type { ConversationDirectoryEntry, ConversationThread } from './shared-types.js';
 import '../styles/conversations.css';
 
@@ -163,13 +171,18 @@ async function loadAll(store: ConversationStore): Promise<void> {
  * The Host's conversations, or null for today's UI. `ready`: signed in and
  * connected. `connect` is the probe (tests replace it).
  */
-export function useHostConversations({ ready, socket = null, connect = connectHostConversations }: {
+export function useHostConversations({ ready, socket = null, connect = connectHostConversations, onProbe }: {
   ready: boolean;
   /** The Host connection's subscription socket (live updates); none: reads only. */
   socket?: ConversationSocket | null;
   connect?: typeof connectHostConversations;
+  /** Told once the probe settles: whether this Host serves the reads (M8:
+   *  IM shows its unavailable state instead of the 0.7 Messages list). */
+  onProbe?: (available: boolean) => void;
 }): HostConversationsRuntime | null {
   const [runtime, setRuntime] = useState<HostConversationsRuntime | null>(null);
+  const onProbeRef = useRef(onProbe);
+  onProbeRef.current = onProbe;
   const settled = useRef(false);
   const wasReady = useRef(false);
 
@@ -179,6 +192,7 @@ export function useHostConversations({ ready, socket = null, connect = connectHo
     void connect({ socket }, controller.signal).then(found => {
       if (controller.signal.aborted) return;
       settled.current = true;
+      onProbeRef.current?.(!!found.conversations);
       if (!found.conversations) return;
       const store = new ConversationStore(found.conversations);
       const followed = found.followed ? new FollowedThreadsStore(found.followed) : null;
@@ -191,7 +205,10 @@ export function useHostConversations({ ready, socket = null, connect = connectHo
         watch: (scope, lastRevision) => adapter.watch(scope, lastRevision),
         answer: envelope => adapter.answerDecision(envelope),
       }));
-    }, () => undefined);
+    }, () => {
+      // A failed probe reads as unavailable for now; the next connect retries.
+      if (!controller.signal.aborted) onProbeRef.current?.(false);
+    });
     // A probe cut short (disconnected first) runs again on the next connect.
     return () => controller.abort();
   }, [ready, socket, connect]);
@@ -216,71 +233,60 @@ export const botLooks = (bots: readonly BotView[]): ReadonlyMap<string, BotLook>
 export interface HostSidebarActions {
   openChannel(channelId: string): void;
   openThreads(): void;
-  openWorker(sessionId: string): void;
-  openSession(sessionId: string): void;
+  /** Home (0.8 M1.1): one list of what needs the owner. */
+  openHome?(): void;
+  /** Later (saved messages) and Drafts (0.8 M4.2–M4.3). */
+  openLater?(): void;
+  openDrafts?(): void;
   /** A bot's DM, made first when the bot has none (0.7.6: never the bot's own session). */
   openBotDm?(botId: string): void;
-  newSession(): void;
-  /** Asks, then removes the bot; resolves once done (or declined). */
-  removeBot?(botId: string): Promise<unknown>;
-  openBotSettings?(botId: string): void;
 }
 
-/** Messages with the Host's conversations: Threads, channels, bots with
- *  their DMs and Workers, then sessions by repository. */
-export function HostConversationsSidebar({ runtime, bots, sessions, workspaces, activeKey, actions }: {
+/** The followed threads, live (null without a source). */
+function useFollowed(runtime: HostConversationsRuntime) {
+  const followedStore = runtime.followed;
+  return useSyncExternalStore(
+    useCallback((listener: () => void) => followedStore?.subscribe(listener) ?? (() => {}), [followedStore]),
+    () => followedStore?.getSnapshot() ?? null,
+  );
+}
+
+const NO_THREADS: readonly FollowedThread[] = [];
+
+/** Local IM (0.8 PRD §4.2): Home, Threads, Channels and one DMs section. */
+export function HostConversationsSidebar({ runtime, bots, activeKey, actions }: {
   runtime: HostConversationsRuntime;
   bots: readonly BotView[];
-  sessions: readonly Session[];
-  workspaces: readonly RepoRef[];
   activeKey: string | null;
   actions: HostSidebarActions;
 }) {
   const t = useT();
+  const extras = useLocalImExtras();
   const snapshot = useSyncExternalStore(runtime.store.subscribe, runtime.store.getSnapshot);
-  const followedStore = runtime.followed;
-  const followed = useSyncExternalStore(
-    useCallback((listener: () => void) => followedStore?.subscribe(listener) ?? (() => {}), [followedStore]),
-    () => followedStore?.getSnapshot() ?? null,
-  );
-  const history = useBotHistory();
-  const [filter, setFilter] = useState<SidebarFilter>(loadSidebarFilter);
+  const followed = useFollowed(runtime);
+  const draftsKey = useSyncExternalStore(subscribeDrafts, draftChannelsKey);
+  useSyncExternalStore(subscribeDrafts, draftsVersion);
+  const draftCount = listDrafts().length;
+  const later = useLater(extras);
+  const laterCount = later.items.filter(item => !item.done).length;
+  const { items } = useHomeItems(runtime.store, followed?.threads ?? NO_THREADS, extras);
   const [newBot, setNewBot] = useState(false);
-  const workers = useMemo(() => [...snapshot.channels.values()].flatMap(state => state.tasks.flatMap(task => task.workers))
-    .filter((worker, index, all) => all.findIndex(item => item.sessionId === worker.sessionId) === index), [snapshot]);
-  const model = useMemo(() => buildSidebar({ directory: snapshot.directory, bots, sessions, workspaces, workers,
-    botHistory: history.map(chat => ({ botId: chat.botId, sessionId: chat.sessionId })), activeKey }),
-  [snapshot.directory, bots, sessions, workspaces, workers, history, activeKey]);
+  const model = useMemo(() => buildImSidebar({ directory: snapshot.directory, bots, activeKey,
+    drafts: new Set(draftsKey ? draftsKey.split('\n') : []), mentions: mentionsByChannel(items) }),
+  [snapshot.directory, bots, activeKey, draftsKey, items]);
   return (
     <aside className="sidebar messages-list cv-host-side" aria-label={t('conversations.sidebar.label')} data-testid="host-conversations-sidebar">
       <ConversationSidebar
         model={model}
-        filter={filter}
-        onFilter={next => { setFilter(next); saveSidebarFilter(next); }}
         activeKey={activeKey}
+        {...(actions.openHome ? { home: { count: items.length, active: activeKey === 'im-home', onOpen: actions.openHome } } : {})}
         {...(followed ? { threads: { unread: followed.unreadThreadCount, active: activeKey === 'threads', onOpen: actions.openThreads } } : {})}
+        {...(actions.openLater && later.served ? { later: { count: laterCount, active: activeKey === 'im-later', onOpen: actions.openLater } } : {})}
+        {...(actions.openDrafts ? { drafts: { count: draftCount, active: activeKey === 'im-drafts', onOpen: actions.openDrafts } } : {})}
         actions={{
-          // From Needs you, a channel opens at its waiting decision.
-          openChannel: channelId => {
-            const pane = filter === 'needs' ? decisionPane(runtime.store.channel(channelId).tasks) : null;
-            if (!pane) { actions.openChannel(channelId); return; }
-            if (pane.kind === 'status') { runtime.requestPane(channelId, pane); actions.openChannel(channelId); return; }
-            const { channelId: at = channelId, ...thread } = pane;
-            runtime.requestPane(at, thread);
-            actions.openChannel(at);
-          },
-          openBot: botId => {
-            const row = model.bots.find(item => item.bot.id === botId);
-            if (row?.dm) actions.openChannel(row.dm.channelId);
-            else if (actions.openBotDm) actions.openBotDm(botId);
-            else if (row?.bot.sessionId) actions.openSession(row.bot.sessionId);
-          },
-          openWorker: sessionId => actions.openWorker(sessionId),
-          openSession: actions.openSession,
+          openChannel: actions.openChannel,
+          openBot: botId => { if (actions.openBotDm) actions.openBotDm(botId); },
           addBot: () => setNewBot(true),
-          newSession: actions.newSession,
-          ...(actions.removeBot ? { removeBot: (botId: string) => { void actions.removeBot!(botId).then(() => loadAll(runtime.store)); } } : {}),
-          ...(actions.openBotSettings ? { openBotSettings: actions.openBotSettings } : {}),
         }}
       />
       {newBot && (
@@ -295,6 +301,110 @@ export function HostConversationsSidebar({ runtime, bots, sessions, workspaces, 
       )}
     </aside>
   );
+}
+
+/** Home as a workbench tab (screen 3d). */
+export function HostHomeTab({ runtime, bots, onOpenAt, onOpenWorker, onResolve }: {
+  runtime: HostConversationsRuntime;
+  bots: readonly BotView[];
+  /** Opens a conversation at a thread (and its entry) or a top-level entry. */
+  onOpenAt: (channelId: string, at: { rootId: string | null; entryId: string | null }) => void;
+  onOpenWorker: (sessionId: string) => void;
+  onResolve?: (action: Extract<DecisionAction, { kind: 'resolve' }>) => void;
+}) {
+  const extras = useLocalImExtras();
+  const followed = useFollowed(runtime);
+  const { items, home } = useHomeItems(runtime.store, followed?.threads ?? NO_THREADS, extras);
+  const looks = useMemo(() => botLooks(bots), [bots]);
+  return (
+    <div className="cv-host-tab">
+      <ImLinkScope>
+        <HomeView runtime={runtime} items={items} bots={looks} mentionsServed={extras.supports('mentions')}
+                  actions={{ openAt: onOpenAt, onOpenWorker, ...(onResolve ? { onResolve } : {}), done: key => home.markDone(key) }} />
+      </ImLinkScope>
+    </div>
+  );
+}
+
+/** A thread root's words, when the store has them (Later and Drafts quote it). */
+const rootTextOf = (runtime: HostConversationsRuntime) => (channelId: string, rootId: string): string | null => {
+  const state = runtime.store.getSnapshot().channels.get(channelId);
+  return state?.threads.get(rootId)?.root.text ?? state?.history?.items.find(item => item.id === rootId)?.text ?? null;
+};
+
+/** Later (screen 3b) as a workbench tab. */
+export function HostLaterTab({ runtime, bots, onOpenAt }: {
+  runtime: HostConversationsRuntime; bots: readonly BotView[];
+  onOpenAt: (channelId: string, at: { rootId: string | null; entryId: string | null }) => void;
+}) {
+  const extras = useLocalImExtras();
+  const later = useLater(extras);
+  const snapshot = useSyncExternalStore(runtime.store.subscribe, runtime.store.getSnapshot);
+  const looks = useMemo(() => botLooks(bots), [bots]);
+  return (
+    <div className="cv-host-tab">
+      <LaterView later={later} directory={snapshot.directory} bots={looks} onOpenAt={onOpenAt} rootText={rootTextOf(runtime)} />
+    </div>
+  );
+}
+
+/** Drafts (screen 3c) as a workbench tab. */
+export function HostDraftsTab({ runtime, bots, onOpenAt }: {
+  runtime: HostConversationsRuntime; bots: readonly BotView[];
+  onOpenAt: (channelId: string, at: { rootId: string | null; entryId: string | null }) => void;
+}) {
+  const snapshot = useSyncExternalStore(runtime.store.subscribe, runtime.store.getSnapshot);
+  const looks = useMemo(() => botLooks(bots), [bots]);
+  return (
+    <div className="cv-host-tab">
+      <DraftsView directory={snapshot.directory} bots={looks} onOpenAt={onOpenAt} rootText={rootTextOf(runtime)} />
+    </div>
+  );
+}
+
+/** Where a forward can go (PRD §4.8): DMs, channels, then active (followed) threads. */
+export function forwardTargets(runtime: HostConversationsRuntime, bots: readonly BotView[]): ForwardTarget[] {
+  const directory = runtime.store.getSnapshot().directory;
+  const titles = new Map(directory.map(entry => [entry.channelId, entry]));
+  const botsOf = (channelId: string) => (titles.get(channelId)?.members ?? []).filter(member => member.kind === 'bot')
+    .map(member => ({ id: member.id, name: member.name, ...(member.remote ? { remote: member.remote } : {}) }));
+  const nameOf = (entry: ConversationDirectoryEntry) => {
+    const bot = entry.kind === 'dm' ? entry.members.find(member => member.kind === 'bot') : undefined;
+    return (bot && !bot.remote ? bots.find(item => item.id === bot.id)?.name : undefined) ?? entry.title;
+  };
+  const conversations: ForwardTarget[] = [...directory].sort((a, b) => (a.kind === b.kind ? 0 : a.kind === 'dm' ? -1 : 1)).map(entry => ({
+    key: entry.channelId, kind: entry.kind, channelId: entry.channelId, rootId: null, title: nameOf(entry), bots: botsOf(entry.channelId),
+  }));
+  const threads: ForwardTarget[] = (runtime.followed?.getSnapshot().threads ?? []).map(thread => ({
+    key: `${thread.channelId}:${thread.root.id}`, kind: 'thread', channelId: thread.channelId, rootId: thread.root.id,
+    title: thread.root.text.slice(0, 60) || thread.channelTitle,
+    sub: thread.channelKind === 'group' ? `#${thread.channelTitle}` : thread.channelTitle, bots: botsOf(thread.channelId),
+  }));
+  return [...conversations, ...threads];
+}
+
+/** Opens a conversation at a thread (and the entry in it) or at a top-level entry. */
+export function openConversationAt(runtime: HostConversationsRuntime, channelId: string, at: { rootId: string | null; entryId: string | null }): void {
+  if (at.rootId) runtime.requestPane(channelId, { kind: 'thread', rootId: at.rootId, ...(at.entryId && at.entryId !== at.rootId ? { focusEntryId: at.entryId } : {}) });
+  else if (at.entryId) runtime.requestEntry(channelId, at.entryId);
+}
+
+/** A bot's profile as local IM shows it (this Gian's bot, or a member from another Gian). */
+export function botProfile(runtime: HostConversationsRuntime, bots: readonly BotView[], author: { id: string; name: string; remote?: { environmentName: string; connected: boolean } | undefined }): BotProfileData {
+  const directory = runtime.store.getSnapshot().directory;
+  const bot = author.remote ? null : bots.find(item => item.id === author.id) ?? null;
+  const dm = directory.find(entry => entry.kind === 'dm' && entry.members.some(member => member.kind === 'bot' && member.id === author.id)) ?? null;
+  const activeIn = directory.filter(entry => entry.kind === 'group' && entry.members.some(member => member.kind === 'bot' && member.id === author.id)).map(entry => entry.title);
+  const remote = author.remote ? { environmentId: '', remoteBotId: author.id, ...author.remote } : null;
+  return {
+    id: author.id,
+    look: bot ? { id: bot.id, name: bot.name, icon: bot.icon ?? null, color: bot.color ?? null } : { id: author.id, name: author.name },
+    local: bot !== null,
+    host: remote ? { name: remote.environmentName, connected: remote.connected } : null,
+    presence: bot ? localPresence(bot, dm) : remote ? remotePresence(remote, dm) : 'idle',
+    charter: bot ? charterOf(bot.instructions) : null,
+    activeIn,
+  };
 }
 
 /** Below this tab width the thread / Status pane floats over the conversation. */
@@ -347,7 +457,7 @@ export function followedRow(thread: ConversationThread, entry: ConversationDirec
 let focusRequests = 0;
 const focusRequest = (entryId: string | null): FocusRequest | null => (entryId ? { entryId, nonce: (focusRequests += 1) } : null);
 
-export function HostConversationTab({ runtime, channelId, active = true, bots, agentOf, onOpenWorker, onResolve, onOpenChannel }: {
+export function HostConversationTab({ runtime, channelId, active = true, bots, agentOf, onOpenWorker, onResolve, onOpenChannel, onOpenInBots, onMessageBot, translation = null }: {
   runtime: HostConversationsRuntime;
   channelId: string;
   /** The tab in front of the owner: its channel gets live updates. */
@@ -359,6 +469,12 @@ export function HostConversationTab({ runtime, channelId, active = true, bots, a
   onResolve?: (action: Extract<DecisionAction, { kind: 'resolve' }>) => void;
   /** Opens another channel's tab (a decision whose card lives there). */
   onOpenChannel?: (channelId: string) => void;
+  /** The 0.8 IM surface: shows a local bot in Bots & Sessions (title menu, profile). */
+  onOpenInBots?: (botId: string) => void;
+  /** Opens a DM with a bot (a profile's Message). */
+  onMessageBot?: (botId: string) => void;
+  /** Settings › Chat language pair (IM translation). */
+  translation?: TranslationPreferences | null;
 }) {
   // The right sidebar beside the conversation: a thread (R-UI1, 0.7.6) or
   // Status. A request (a notification, a followed thread, Needs you, a
@@ -392,53 +508,13 @@ export function HostConversationTab({ runtime, channelId, active = true, bots, a
     runtime.requestPane(target.channelId, thread);
     onOpenChannel?.(target.channelId);
   }, [runtime, channelId, onOpenChannel, setPane]);
-  // The card's room again: its thread and tasks (after an answer, or a stale/revoked one).
-  const reread = useCallback((target: DecisionTarget) => {
-    const { store } = runtime;
-    void Promise.allSettled([store.loadTasks(target.channelId), store.loadThread(target.channelId, target.rootId), store.loadHistory(target.channelId)]);
-  }, [runtime]);
-  const answers = runtime.answers;
-  const answerStates = useSyncExternalStore(
-    useCallback((listener: () => void) => answers?.subscribe(listener) ?? (() => {}), [answers]),
-    () => answers?.getSnapshot() ?? NO_ANSWERS,
-  );
-  const [resolved, setResolved] = useState<ReadonlyMap<string, DecisionCardState>>(() => new Map());
-  const settle = useCallback((target: DecisionTarget, request: Promise<{ target: DecisionTarget } | null>) => {
-    void request.then(receipt => {
-      if (receipt) goTo(receipt.target);
-      reread(receipt?.target ?? target);
-    });
-  }, [goTo, reread]);
-  const decide = useMemo<DecisionHandlers>(() => ({
-    answer(card, optionId, inputs) {
-      const tasks = runtime.store.channel(channelId).tasks;
-      const target = answers ? decisionTarget(tasks, card) : null;
-      if (answers && target) {
-        settle(target, answers.submit(card.occurrenceId, target, optionId, inputs));
-        return;
-      }
-      // A legacy card (no target): the 0.7.3 approval path, or the Worker for more.
-      const action = decisionAction(tasks, card.occurrenceId, optionId);
-      if (!action) return;
-      if (action.kind === 'open') { onOpenWorker(action.sessionId); return; }
-      if (!onResolve) return;
-      setResolved(current => new Map(current).set(card.occurrenceId, { status: 'answered', optionId, error: null }));
-      onResolve(action);
-    },
-    takesInputs(card) {
-      return answers !== null && decisionTarget(runtime.store.channel(channelId).tasks, card) !== null;
-    },
-    retry(occurrenceId) {
-      const shown = answers?.getSnapshot().get(occurrenceId);
-      if (answers && shown) settle(shown.target, answers.retry(occurrenceId));
-    },
-  }), [runtime, channelId, answers, settle, onOpenWorker, onResolve]);
-  const decided = useMemo(() => {
-    if (answerStates.size === 0) return resolved;
-    const all = new Map<string, DecisionCardState>(resolved);
-    for (const [id, state] of answerStates) all.set(id, { status: state.status, optionId: state.optionId, error: state.error });
-    return all;
-  }, [answerStates, resolved]);
+  const { decide, decided } = useChannelDecisions(runtime, channelId, { onOpenWorker, ...(onResolve ? { onResolve } : {}), goTo });
+  const im = useMemo<ImSurface | null>(() => (onOpenInBots ? {
+    profileOf: author => botProfile(runtime, bots, author),
+    openInBots: onOpenInBots,
+    forwardTargets: () => forwardTargets(runtime, bots),
+    ...(onMessageBot ? { message: onMessageBot } : {}),
+  } : null), [runtime, bots, onOpenInBots, onMessageBot]);
 
   const followedStore = runtime.followed;
   const followed = useSyncExternalStore(
@@ -465,9 +541,12 @@ export function HostConversationTab({ runtime, channelId, active = true, bots, a
 
   return (
     <div className="cv-host-tab" ref={tabRef} data-testid={`host-conversation-${channelId}`}>
-      <ConversationView store={runtime.store} channelId={channelId} bots={looks} mode={mode} pane={pane} onPane={setPane} focus={focus}
-                        onDecide={decide} decided={decided} onTarget={goTo} {...(followedStore ? { follow } : {})}
-                        onOpenWorker={sessionId => onOpenWorker(sessionId)} agentOf={agentOf} upload={upload} />
+      {/* Links in the rows go to Panel 2 › Preview / Browser (M1.12, M9.3). */}
+      <ImLinkScope>
+        <ConversationView store={runtime.store} channelId={channelId} bots={looks} mode={mode} pane={pane} onPane={setPane} focus={focus}
+                          onDecide={decide} decided={decided} onTarget={goTo} {...(followedStore ? { follow } : {})}
+                          onOpenWorker={sessionId => onOpenWorker(sessionId)} agentOf={agentOf} upload={upload} im={im} translation={translation} />
+      </ImLinkScope>
     </div>
   );
 }
@@ -502,9 +581,14 @@ export function HostThreadsTab({ runtime, bots, onOpen }: {
 
 /** Tab title and icon for a conversation or Threads tab. */
 export function describeHostTab(runtime: HostConversationsRuntime | null,
-  ref: { kind: 'conversation'; channelId: string } | { kind: 'threads' },
+  ref: { kind: 'conversation'; channelId: string } | { kind: 'threads' } | { kind: 'im'; view: 'home' | 'later' | 'drafts' },
   bots: readonly BotView[], t: (key: string) => string): { title: string; icon: ReactElement } {
   if (ref.kind === 'threads') return { title: t('conversations.threads.title'), icon: <MessagesSquare size={16} aria-hidden /> };
+  if (ref.kind === 'im') {
+    if (ref.view === 'later') return { title: t('im.saved.later'), icon: <Bookmark size={16} aria-hidden /> };
+    if (ref.view === 'drafts') return { title: t('im.drafts.title'), icon: <FilePenLine size={16} aria-hidden /> };
+    return { title: t('im.home.title'), icon: <House size={16} aria-hidden /> };
+  }
 
   const entry = runtime?.store.entry(ref.channelId) ?? null;
   const bot = entry?.kind === 'dm' ? bots.find(item => entry.members.some(member => member.kind === 'bot' && member.id === item.id)) : undefined;

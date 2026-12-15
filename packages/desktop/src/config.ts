@@ -43,16 +43,61 @@ function normalizeHttpOrigin(value: string, label: string): string {
   return parsed.origin;
 }
 
+export function isIsolatedMultiInstanceMode(
+  env: Readonly<Record<string, string | undefined>> = process.env,
+): boolean {
+  return (
+    env['GIAN_DESKTOP_SMOKE_MANAGE_HOST'] === '1'
+    || env['GIAN_DEV_MULTI_INSTANCE'] === '1'
+  );
+}
+
+export function parseUserDataDirArg(argv: readonly string[]): string | null {
+  for (let index = 0; index < argv.length; index += 1) {
+    const arg = argv[index] ?? '';
+    if (arg.startsWith('--user-data-dir=')) {
+      const value = arg.slice('--user-data-dir='.length).trim();
+      if (value) return value;
+    } else if (arg === '--user-data-dir') {
+      const value = (argv[index + 1] ?? '').trim();
+      if (value && !value.startsWith('--')) return value;
+    }
+  }
+  return null;
+}
+
+function resolveHostUrlFromEnv(
+  env: Readonly<Record<string, string | undefined>>,
+  defaultHostUrl: string,
+  allowPortOverride: boolean,
+): string {
+  const explicitUrl = env['GIAN_DESKTOP_HOST_URL']?.trim();
+  if (explicitUrl) return explicitUrl;
+  const rawPort = allowPortOverride ? env['GIAN_HOST_PORT']?.trim() : undefined;
+  if (rawPort) {
+    if (!/^\d{1,5}$/.test(rawPort)) {
+      throw new Error('GIAN_HOST_PORT must be a valid TCP port (1-65535)');
+    }
+    const port = Number(rawPort);
+    if (!Number.isInteger(port) || port < 1 || port > 65535) {
+      throw new Error('GIAN_HOST_PORT must be a valid TCP port (1-65535)');
+    }
+    return `http://127.0.0.1:${port}`;
+  }
+  return defaultHostUrl;
+}
+
 export function resolveDesktopTargets({
   isPackaged,
   channel,
   platform,
   env = process.env,
 }: ResolveDesktopTargetsOptions): DesktopTargets {
-  if (channel === 'dev' && env['GIAN_DESKTOP_SMOKE_MANAGE_HOST'] !== '1') env = {};
+  const isolatedMultiInstance = isIsolatedMultiInstanceMode(env);
+  if (channel === 'dev' && !isolatedMultiInstance) env = {};
   const defaultHostUrl = channel === 'dev' ? DEV_PACKAGE_HOST_URL : isPackaged ? PROD_HOST_URL : DEV_HOST_URL;
   const hostUrl = normalizeHttpOrigin(
-    env['GIAN_DESKTOP_HOST_URL'] ?? defaultHostUrl,
+    resolveHostUrlFromEnv(env, defaultHostUrl, isolatedMultiInstance),
     'GIAN_DESKTOP_HOST_URL',
   );
   const webUrl = normalizeHttpOrigin(
@@ -60,10 +105,11 @@ export function resolveDesktopTargets({
     'GIAN_DESKTOP_WEB_URL',
   );
   const managementDisabled = env['GIAN_DESKTOP_DISABLE_HOST_MANAGEMENT'] === '1';
-  // The packaged-app harness must exercise the real bundled Host without
-  // touching production 8990. Keep this override loopback-only and explicit.
+  // The packaged-app harness and multi-instance dev runs must exercise the real
+  // bundled Host without touching production 8990. Keep this override loopback-only
+  // and explicit.
   const smokeManagesCustomHost = (
-    env['GIAN_DESKTOP_SMOKE_MANAGE_HOST'] === '1'
+    isolatedMultiInstance
     && new URL(hostUrl).hostname === '127.0.0.1'
   );
 
@@ -113,11 +159,10 @@ export function resolveDesktopWindowChrome(
   return {
     titleBarStyle: 'hiddenInset',
     titleBarOverlay: true,
-    /* Center the lights on the cozy topbar's middle (~21px): default inset
-       centers them at ~17.75px while the 42px row's content centers at 21,
-       which read as "lights floating high" next to Air. 15 + half a 14px
-       button ≈ 22. */
-    trafficLightPosition: { x: 15, y: 15 },
+    /* Center the native traffic lights on the 46px IDE topbar's geometric
+       middle (23px): each macOS button frame is ~14px tall, so y=16 puts
+       its visual center at 23px (matching headerHeight / 2). */
+    trafficLightPosition: { x: 16, y: 16 },
   };
 }
 
@@ -126,8 +171,11 @@ export function resolveDesktopApplicationIdentity(
   appDataPath: string,
   env: Readonly<Record<string, string | undefined>> = {},
   channel?: DesktopBuildChannel,
+  argv: readonly string[] = [],
 ): DesktopApplicationIdentity {
-  const userDataOverride = env['GIAN_DESKTOP_USER_DATA_DIR']?.trim() || null;
+  const userDataOverride = env['GIAN_DESKTOP_USER_DATA_DIR']?.trim()
+    || parseUserDataDirArg(argv)
+    || null;
   return isPackaged && channel !== 'dev'
     ? { name: 'Gian', userDataPath: userDataOverride, variant: 'production' }
     : {

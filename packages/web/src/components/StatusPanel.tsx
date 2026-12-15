@@ -210,6 +210,50 @@ export function StatusPanel(props: StatusPanelProps) {
   );
 }
 
+/**
+ * Session Status tab content rendered inside the unified 0.8 PanelSideDrawer
+ * (overview + Plan, Subagents, Diff / Changed files, and existing status cards).
+ */
+export function SessionStatusBody({
+  session,
+  items,
+  planText,
+  planCompleted,
+  planStatus,
+  planTurn,
+  job = null,
+  onShowLastTurn,
+  onLeave,
+}: {
+  session: Session;
+  items: TranscriptItem[];
+  planText?: string;
+  planCompleted?: boolean;
+  planStatus?: 'active' | 'paused' | 'completed';
+  planTurn?: number;
+  job?: PaJobDetail | null;
+  onShowLastTurn: (turn: number, path: string) => void;
+  onLeave?: () => void;
+}) {
+  return (
+    <div className="psd-status-body" data-testid="session-status-body">
+      <StatusOverview session={session} items={items} bot={null} activity={null} />
+      <ChatStatusSections
+        session={session}
+        items={items}
+        planText={planText}
+        planCompleted={planCompleted}
+        planStatus={planStatus}
+        planTurn={planTurn}
+        job={job}
+        onShowLastTurn={onShowLastTurn}
+        onLeave={onLeave}
+        include={['workers', 'followUps', 'connectors', 'plan', 'agents', 'changes', 'stop']}
+      />
+    </div>
+  );
+}
+
 /** The panel's first block: who works here, what it is doing, the context
  *  and the last turn. Rows without data are left out. */
 function StatusOverview({ session, items, bot, activity }: {

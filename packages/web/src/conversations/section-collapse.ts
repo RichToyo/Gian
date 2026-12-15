@@ -6,7 +6,7 @@
  */
 import { useCallback, useState } from 'react';
 
-export type SidebarSectionId = 'channels' | 'bots' | 'repos';
+export type SidebarSectionId = 'channels' | 'bots' | 'repos' | 'dms';
 
 export const SECTIONS_COLLAPSED_KEY = 'gian.messages.sections.collapsed';
 

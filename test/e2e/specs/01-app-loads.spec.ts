@@ -9,7 +9,7 @@ test.describe('01 · App shell', () => {
   test('opening and closing the terminal leaves no viewport callbacks throwing', async ({ page }) => {
     const errors: Error[] = [];
     page.on('pageerror', error => errors.push(error));
-    const terminal = page.getByTestId('rightbar-terminal');
+    const terminal = page.getByTestId('topbar-mode-terminal');
     await terminal.click();
     await expect(page.locator('.gian-terminal .xterm-screen').first()).toBeVisible();
     await terminal.click();

@@ -105,17 +105,13 @@ describe('a Host without groups', () => {
 });
 
 describe('Create channel', () => {
-  it('creates the channel, adds the chosen local and opted-in remote bots (linking the remote one), and opens it', async () => {
+  it('links unlinked remote bots first and creates the channel atomically with all chosen bots, then opens it', async () => {
     const calls = stubHost(call => {
       if (call.method === 'GET' && call.path === '/api/pa/remote-bots') {
         return { items: [remoteBot(), remoteBot({ remoteBotId: 'quiet', name: 'Quiet', allowExternalChannels: false })] };
       }
       if (call.method === 'POST' && call.path === '/api/pa/channels') return { channelId: 'c9', epoch: 'e9', revision: 1 };
       if (call.method === 'POST' && call.path === '/api/pa/remote-bots/link') return { memberId: 'rm-1', bot: remoteBot({ memberId: 'rm-1' }) };
-      if (call.method === 'PUT' && call.path.startsWith('/api/pa/channels/c9/members/')) {
-        const input = call.body as { botId: string };
-        return { channelId: 'c9', epoch: 'e9', revision: 2, botId: input.botId, generation: 1, active: true };
-      }
       return baseHost(call);
     });
     const { user, openChannel } = await setup();
@@ -132,14 +128,11 @@ describe('Create channel', () => {
     await waitFor(() => expect(openChannel).toHaveBeenCalledWith('c9'));
     const writes = calls.filter(call => call.method !== 'GET' && !call.path.includes('/hints/'));
     expect(writes.map(call => `${call.method} ${call.path}`)).toEqual([
-      'POST /api/pa/channels',
-      'PUT /api/pa/channels/c9/members/inbox',
       'POST /api/pa/remote-bots/link',
-      'PUT /api/pa/channels/c9/members/rm-1',
+      'POST /api/pa/channels',
     ]);
-    expect(writes[0]!.body).toMatchObject({ title: 'launch' });
-    expect(writes[1]!.body).toMatchObject({ channelId: 'c9', epoch: 'e9', botId: 'inbox', action: 'add' });
-    expect(writes[2]!.body).toEqual({ environmentId: 'env-studio', remoteBotId: 'scout' });
+    expect(writes[0]!.body).toEqual({ environmentId: 'env-studio', remoteBotId: 'scout' });
+    expect(writes[1]!.body).toMatchObject({ title: 'launch', memberIds: ['inbox', 'rm-1'] });
     expect(screen.queryByTestId('channel-create-form')).toBeNull();
   });
 });

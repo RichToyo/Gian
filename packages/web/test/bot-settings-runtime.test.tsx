@@ -6,7 +6,7 @@ import userEvent from '@testing-library/user-event';
 import type { ConfigOption, Session } from '@gian/shared';
 import type { ReactNode } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { EditBotInstructionsDialog } from '../src/assistants/AssistantDialogs.js';
+import { BotRuntimeSettings } from '../src/botsv8/GearRuntime.js';
 import { LocaleProvider } from '../src/i18n/index.js';
 import type { OperationDispatcher } from '../src/operations/dispatcher.js';
 import { OperationDispatcherProvider } from '../src/operations/use-operations.js';
@@ -61,17 +61,17 @@ function open(session: Session | null, sessionId: string | null = session?.id ??
     </LocaleProvider>
   );
   render(wrap(
-    <EditBotInstructionsDialog bot={{ id: 'inbox', name: 'Inbox', instructions: 'Be brief.', sessionId }} onClose={() => {}} onSaved={() => {}} />,
+    <BotRuntimeSettings sessionId={sessionId} />,
   ));
   return { dispatch, user: userEvent.setup() };
 }
 
 const optionLabels = (select: HTMLElement) => within(select).getAllByRole('option').map(option => option.textContent);
 
-describe('Bot Settings › Model, Thinking, Approval', () => {
+describe('Gear › How it runs › Model, Thinking, Approval (moved from Edit instructions, M5.8)', () => {
   it('lists the agent’s models, thinking levels and approval modes with the bot session’s values', async () => {
     open(botSession());
-    expect(screen.getByRole('dialog', { name: /Bot settings — Inbox/ })).toBeInTheDocument();
+    expect(screen.getByTestId('bot-settings-runtime')).toBeInTheDocument();
     const model = screen.getByTestId('bot-settings-model');
     await waitFor(() => expect(optionLabels(model)).toEqual(['GPT-5.5', 'GPT-5.5 mini']));
     expect(model).toHaveValue('gpt-5.5');
@@ -82,9 +82,6 @@ describe('Bot Settings › Model, Thinking, Approval', () => {
     const approval = screen.getByTestId('bot-settings-approval');
     expect(within(approval).getAllByRole('option').map(option => (option as HTMLOptionElement).value)).toEqual(['ask', 'auto', 'full-access', 'custom']);
     expect(approval).toHaveValue('ask');
-    // Above the instructions, in the same form.
-    const form = screen.getByTestId('bot-instructions-form');
-    expect(form.firstElementChild).toBe(screen.getByTestId('bot-settings-runtime'));
   });
 
   it('applies each change at once through the session operation for the bot’s session', async () => {
@@ -100,8 +97,6 @@ describe('Bot Settings › Model, Thinking, Approval', () => {
     ]);
     expect(screen.getByTestId('bot-settings-model')).toHaveValue('gpt-5.5-mini');
     expect(screen.getByTestId('bot-settings-approval')).toHaveValue('full-access');
-    // Save stays for the instructions only.
-    expect(screen.getByTestId('bot-instructions-save')).toBeDisabled();
   });
 
   it('a catalog approval option that is not a Gian mode goes through the session’s turn config', async () => {
@@ -131,7 +126,5 @@ describe('Bot Settings › Model, Thinking, Approval', () => {
     for (const id of ['bot-settings-model', 'bot-settings-thinking', 'bot-settings-approval']) expect(screen.getByTestId(id)).toBeDisabled();
     expect(screen.getByTestId('bot-settings-note')).toHaveTextContent('Available once the bot has started its conversation.');
     expect(dispatch).not.toHaveBeenCalled();
-    // The instructions stay editable.
-    expect(screen.getByTestId('bot-instructions-text')).toBeEnabled();
   });
 });

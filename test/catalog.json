@@ -450,6 +450,7 @@
         "packages/desktop/test/screenshot-controller.test.ts",
         "packages/desktop/test/screenshot-preferences.test.ts",
         "packages/desktop/test/secret-codec.test.ts",
+        "packages/desktop/test/window-lifecycle.test.ts",
         "packages/desktop/test/zoom.test.ts"
       ],
       "module": "desktop",

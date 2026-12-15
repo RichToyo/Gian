@@ -107,6 +107,7 @@ export type OperationName =
   | 'group.linkRemoteBot'
   | 'remote.channelController'
   | 'group.botExternalChannels'
+  | 'group.botDmPolicy'
   | 'group.react'
   // Task (the Tasks view is gone; see operations/task.ts)
   | 'task.reopenSubtask'
@@ -160,12 +161,18 @@ export type OperationName =
   | 'term.spawn'
   | 'term.close'
   // Conversation-bound Schedules (Issue #51 / ADR-0053)
+  | 'schedule.create'
+  | 'schedule.delete'
   | 'schedule.update'
   | 'schedule.pause'
   | 'schedule.resume'
   | 'schedule.runNow'
   | 'schedule.archive'
-  | 'schedule.resolveConfirmation';
+  | 'schedule.resolveConfirmation'
+  // Connectors & per-bot MCP opt-outs (0.8 M7)
+  | 'connector.checkHealth'
+  | 'connector.test'
+  | 'connector.setOptOut';
 
 /**
  * The policy table — the Phase 0 source of truth. `optimistic` renders the
@@ -258,6 +265,7 @@ export const OPERATION_POLICIES = {
   'group.linkRemoteBot': 'pending',
   'remote.channelController': 'pending',
   'group.botExternalChannels': 'pending',
+  'group.botDmPolicy': 'pending',
   'group.react': 'pending',
   'bot.createConnector': 'pending',
   'bot.rotateConnector': 'pending',
@@ -313,12 +321,17 @@ export const OPERATION_POLICIES = {
   // Schedule mutations are REST-backed with a stable Idempotency-Key minted
   // per dispatch; `pending` blocks duplicate submissions on the same entity
   // (inventory §5 destructive-guard semantics apply to archive as well).
+  'schedule.create': 'pending',
+  'schedule.delete': 'pending',
   'schedule.update': 'pending',
   'schedule.pause': 'pending',
   'schedule.resume': 'pending',
   'schedule.runNow': 'pending',
   'schedule.archive': 'pending',
   'schedule.resolveConfirmation': 'pending',
+  'connector.checkHealth': 'pending',
+  'connector.test': 'pending',
+  'connector.setOptOut': 'pending',
 } satisfies Record<OperationName, OperationPolicy>;
 
 /**

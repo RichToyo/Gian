@@ -234,6 +234,12 @@ test('release and desktop packaging fail closed before expensive builds', async 
   assert.match(releaseWorkflow, /CSC_KEYCHAIN=\$\{KEYCHAIN_PATH\}/);
   assert.match(releaseWorkflow, /security delete-keychain/);
   assert.match(releaseWorkflow, /make:mac:release/);
+  assert.match(releaseWorkflow, /actions\/setup-go@v6/);
+  assert.match(releaseWorkflow, /go-version: 1\.26\.4/);
+  assert.match(releaseWorkflow, /CGO_ENABLED: '1'/);
+  assert.match(releaseWorkflow, /runtime\/gian-host/);
+  assert.match(releaseWorkflow, /for PROXY in antigravity-proxy cc-proxy codex-proxy dsh-proxy grok-proxy kimi-proxy zcode-proxy/);
+  assert.match(releaseWorkflow, /dsh-bridge\/presets\/standard\.patch\.yml/);
   assert.match(releaseWorkflow, /codesign --verify --deep --strict/);
   assert.match(releaseWorkflow, /runtime\/node\)"\n\s*echo "\$\{NODE_ENTITLEMENTS\}" \| grep -q 'com\.apple\.security\.cs\.disable-library-validation'/);
   assert.match(releaseWorkflow, /Contents\/MacOS\/Gian\)"[\s\S]{0,200}?unexpectedly carries disable-library-validation/);
@@ -254,4 +260,7 @@ test('release and desktop packaging fail closed before expensive builds', async 
     desktopPackage.scripts['bundle:build'].split(' && ')[0],
     'node ../../scripts/prepare-desktop-runtime.mjs',
   );
+  for (const script of ['package:mac', 'make:mac', 'make:mac:release']) {
+    assert.match(desktopPackage.scripts[script], /pnpm run bundle:build:go/);
+  }
 });

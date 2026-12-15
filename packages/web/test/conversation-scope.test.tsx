@@ -272,11 +272,11 @@ describe('narrow tab', () => {
       runtime.requestThread('build', 'question');
       render(<LocaleProvider><HostConversationTab runtime={runtime} channelId="build" bots={[]} agentOf={() => null} onOpenWorker={() => undefined} /></LocaleProvider>);
       const pane = await screen.findByTestId('thread-pane');
-      expect(pane).toHaveAttribute('data-mode', 'float');
+      expect(pane).toHaveAttribute('data-mode', 'overlay');
       expect(screen.getByTestId('conversation-build')).toHaveAttribute('data-pane', 'float');
       width = FLOAT_BELOW_PX + 200;
       act(() => { for (const notify of observers) notify(); });
-      expect(screen.getByTestId('thread-pane')).toHaveAttribute('data-mode', 'side');
+      expect(screen.getByTestId('thread-pane')).toHaveAttribute('data-mode', 'docked');
     } finally {
       globalThis.ResizeObserver = original;
       if (descriptor) Object.defineProperty(HTMLElement.prototype, 'clientWidth', descriptor);

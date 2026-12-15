@@ -1,18 +1,17 @@
 /* ============================================================
    ide-shell.css — the 0.7.0 IDE workbench (Track A): a full-width
    top bar, the activity bar and one sidebar view, up to two panes
-   with folder tabs (style B), the right panel and its icon bar.
+   with folder tabs (style B) and Panel 2, whose modes live in the
+   top bar (Rev 5).
    Loaded last: it owns the shell and neutralizes the old panel
    chrome of the views it hosts.
    ============================================================ */
 
 .app.ide-app {
-  --ide-top: 38px;
-  --act-w: 48px;
-  --rbar-w: 44px;
-  --tab-h: 36px;
+  --ide-top: 46px;
+  --tab-h: 44px;
   --ide-gap: 6px;
-  --strip-bg: color-mix(in oklch, var(--surface) 55%, var(--bg));
+  --strip-bg: var(--surface);
   grid-template-rows: var(--ide-top) minmax(0, 1fr);
 }
 
@@ -27,49 +26,14 @@
   position: relative;
   z-index: 60;
 }
-.where {
-  flex: 1 1 0;
-  display: flex;
-  align-items: center;
-  min-width: 0;
-  height: 26px;
-  overflow: hidden;
-}
-.wseg {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  height: 24px;
-  padding: 0 5px;
-  border: 0;
-  border-radius: 6px;
-  background: none;
-  color: var(--text-2);
-  font: 12.5px/1 var(--font-sans);
-  white-space: nowrap;
-  min-width: 0;
-  flex: 0 1 auto;
-}
-/* Read-only: the path says where you are; right-click copies a path. */
-.wseg.ctx-on { background: oklch(from var(--text) l c h / 0.06); color: var(--text); }
-.wseg > svg { flex: none; color: var(--text-3); }
-.wseg .dim { color: var(--text-3); font-weight: 400; }
-.wseg.w-last { color: var(--text); font-weight: 550; flex-shrink: 0; max-width: 60%; }
-.where-sep { width: 12px; height: 12px; color: var(--text-3); opacity: 0.65; flex: none; margin: 0 -1px; }
 
-/* The corner above the right icon bar: the right panel's toggle, centred
-   on the icon column so the search box ends where the panes end. */
-.ide-topbar { padding-right: 0; }
-.tb-corner {
-  flex: none;
-  width: var(--rbar-w);
-  margin-left: -10px;
-  display: flex;
-  justify-content: center;
-}
+/* Panel 2's modes (Rev 5): [Browser] [Terminal] [Preview] at the top
+   right. Plain icon buttons, no ring or divider; the active mode gets a
+   soft fill. */
+.tb-modes { flex: none; display: flex; align-items: center; gap: 2px; }
 .tb-icon {
-  width: 28px;
-  height: 28px;
+  width: 30px;
+  height: 30px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -80,7 +44,11 @@
   cursor: pointer;
 }
 .tb-icon:hover { background: oklch(from var(--text) l c h / 0.06); color: var(--text-2); }
-.tb-icon[aria-pressed="true"] { color: var(--text-2); }
+.tb-icon svg { width: 16px; height: 16px; }
+.tb-icon:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.tb-icon:disabled { opacity: 0.4; cursor: default; }
+.tb-icon:disabled:hover { background: none; color: var(--text-3); }
+.tb-mode.on, .tb-mode.on:hover { background: var(--accent-soft); color: var(--accent-text); }
 
 .tb-status { flex: none; display: flex; align-items: center; gap: 6px; }
 .tb-chip {
@@ -110,102 +78,142 @@
 .cmdc {
   position: relative;
   flex: none;
-  width: clamp(180px, 30%, 340px);
-  height: 26px;
+  width: clamp(200px, 42%, 620px);
+  height: 30px;
   min-width: 0;
   display: flex;
   align-items: center;
-  justify-content: center;
-  gap: 7px;
-  padding: 0 44px;
+  justify-content: flex-start;
+  gap: 8px;
+  padding: 0 44px 0 11px;
   border: 0;
-  border-radius: 7px;
-  background: oklch(from var(--text) l c h / 0.04);
-  box-shadow: inset 0 0 0 1px var(--hairline);
+  border-radius: var(--r-2, 8px);
+  background: oklch(from var(--text) l c h / 0.05);
   color: var(--text-3);
-  font: 12.5px/1 var(--font-sans);
+  font: 13px/1 var(--font-sans);
   cursor: pointer;
   container-type: inline-size;
 }
 .cmdc:hover { background: oklch(from var(--text) l c h / 0.065); color: var(--text-2); }
-.cmdc span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.cmdc span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; line-height: 1.2; }
 .cmdc .short { display: none; }
 @container (max-width: 210px) { .cmdc .long { display: none; } .cmdc .short { display: inline; } }
-.cmdc kbd { position: absolute; right: 7px; font: 500 11px var(--font-sans); color: var(--text-3); background: none; border: 0; }
+.cmdc kbd { position: absolute; right: 8px; top: 50%; transform: translateY(-50%); font: 500 11px/1 var(--font-sans); color: var(--text-3); background: none; border: 0; }
 
-/* ---------- window body ---------- */
-.win { display: flex; min-width: 0; min-height: 0; position: relative; }
-
-/* activity bar (left) and the right icon bar share the button style */
-.actbar, .rbar {
+/* ---------- shell v2: the top bar's left cluster (Rev 2 B2.4) ----------
+   Toggle · IM | Bots · ← → over the sidebar, ending at its seam so Search
+   starts where the panes start. Collapsed: everything sits side by side. */
+.tb-left { flex: none; display: flex; align-items: center; gap: 4px; min-width: 0; width: calc(var(--tb-side-w, 280px) - 22px); }
+.ide-topbar.side-collapsed .tb-left { width: auto; }
+.tb-left-fill, .tb-fill { flex: 1 1 0; min-width: 0; }
+.ide-topbar.side-collapsed .tb-left-fill { flex: 0 0 4px; }
+.tb-switch {
   flex: none;
-  display: flex;
-  flex-direction: column;
+  display: inline-flex;
   align-items: center;
-  gap: 4px;
-  padding: 1px 0 10px;
-  z-index: 40;
+  height: 30px;
+  gap: 2px;
+  padding: 3px;
+  box-sizing: border-box;
+  border-radius: var(--r-2, 8px);
+  background: oklch(from var(--text) l c h / 0.05);
 }
-.actbar { width: var(--act-w); }
-.rbar { width: var(--rbar-w); }
-.actbar .asep { width: 18px; height: 1px; background: var(--hairline); margin: 4px 0; flex: none; }
-.actbar .ab-spacer { flex: 1; }
-.ab {
-  width: 34px;
-  height: 34px;
-  border: 0;
-  border-radius: var(--r-2);
-  background: none;
+.tb-seg {
+  position: relative;
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  height: 24px;
+  padding: 0 11px;
+  border: 0;
+  border-radius: 6px;
+  background: none;
   color: var(--text-3);
-  position: relative;
+  font: 550 12.5px/1 var(--font-sans);
   cursor: pointer;
 }
-.ab svg { width: 16px; height: 16px; }
-.ab:hover:not(:disabled) { color: var(--text); background: oklch(from var(--text) l c h / 0.06); }
-.ab:disabled { opacity: 0.4; cursor: default; }
-.ab.on { color: var(--accent-text); background: var(--accent-soft); }
-.actbar .ab.on::before {
-  content: "";
+.tb-seg:hover { color: var(--text-2); }
+.tb-seg.on { background: var(--surface); color: var(--text); box-shadow: var(--shadow-1); }
+.tb-seg:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.tb-badge {
   position: absolute;
-  left: -7px;
-  top: 9px;
-  bottom: 9px;
-  width: 2px;
-  border-radius: 2px;
-  background: var(--accent);
-}
-.rbar .ab.on::before {
-  content: "";
-  position: absolute;
-  right: -5px;
-  top: 9px;
-  bottom: 9px;
-  width: 2px;
-  border-radius: 2px;
-  background: var(--accent);
-}
-.ab.tabbed { color: var(--accent-text); }
-.ab-badge {
-  position: absolute;
-  top: 2px;
-  right: 1px;
+  top: -5px;
+  right: -6px;
   min-width: 15px;
   height: 15px;
   padding: 0 4px;
-  border-radius: 999px;
-  background: var(--warn);
-  color: var(--on-warn);
+  border-radius: 8px;
+  background: var(--accent);
+  color: var(--on-accent, #fff);
   font: 650 9.5px/15px var(--font-sans);
   text-align: center;
-  box-shadow: 0 0 0 2px var(--bg);
 }
 
-/* ---------- sidebar ---------- */
+/* The Avatar (top right) and its Quick Popover (Rev 2 B5). */
+.tb-avatar-wrap { position: relative; flex: none; margin-left: 2px; display: inline-flex; align-items: center; }
+.tb-avatar { width: 30px; height: 30px; padding: 0; border: 0; border-radius: 50%; background: none; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; }
+.tb-avatar:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.av-mono {
+  width: 26px; height: 26px; border-radius: 50%;
+  display: inline-flex; align-items: center; justify-content: center;
+  background: var(--accent-soft); color: var(--accent-text);
+  font: 650 12px/1 var(--font-sans);
+}
+.tb-avatar.on .av-mono, .tb-avatar:hover .av-mono { box-shadow: 0 0 0 2px var(--accent-soft); }
+.av-mono.av-lg { width: 44px; height: 44px; font-size: 18px; flex: none; }
+.avatar-pop {
+  position: absolute; top: calc(100% + 8px); right: 0; z-index: 200;
+  width: 300px; padding: 14px 8px 8px;
+  border-radius: var(--r-4, 16px);
+  background: var(--surface); box-shadow: var(--shadow-3, 0 12px 36px rgb(0 0 0 / 0.18));
+}
+.avatar-pop-profile { display: flex; gap: 12px; align-items: center; padding: 0 8px 12px; }
+.avatar-pop-who { display: flex; flex-direction: column; gap: 3px; min-width: 0; font: 12.5px/1.35 var(--font-sans); color: var(--text); }
+.avatar-pop-who strong { font-size: 15px; font-weight: 650; }
+.avatar-pop-who .dim { color: var(--text-3); }
+.avatar-pop-status { display: inline-flex; align-items: center; gap: 6px; color: var(--text-2); }
+.avatar-pop-status .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--ok, #3a9a5b); }
+.avatar-pop-item {
+  width: 100%; display: flex; align-items: center; gap: 10px; height: 34px; padding: 0 10px;
+  border: 0; border-radius: var(--r-2, 8px); background: none; color: var(--text); font: 13px/1 var(--font-sans); cursor: pointer;
+}
+.avatar-pop-item svg { width: 15px; height: 15px; color: var(--text-3); }
+.avatar-pop-item kbd { margin-left: auto; font: 500 11px var(--font-sans); color: var(--text-3); background: none; border: 0; }
+.avatar-pop-item:hover, .avatar-pop-item:focus-visible { background: oklch(from var(--text) l c h / 0.06); outline: none; }
+
+/* ---------- window body ---------- */
+.win { display: flex; min-width: 0; min-height: 0; position: relative; padding-right: var(--ide-gap); }
+
+/* The sidebar's header (messages view, or Settings' ← Back): a title and
+   the "…" views menu, no divider. IM shows threads, channels and bot DMs;
+   Bots shows bots and coding sessions. */
+.side-top { flex: none; display: flex; align-items: center; gap: 6px; height: 40px; padding: 4px 8px 0 16px; }
+.side-title { flex: 1; min-width: 0; margin: 0; font: 650 15px/1.2 var(--font-sans); color: var(--text); }
+.side-back {
+  flex: 1;
+  min-width: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  margin-left: -8px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: var(--r-2, 8px);
+  background: none;
+  color: var(--text-2);
+  font: 550 13px/1 var(--font-sans);
+  cursor: pointer;
+  justify-content: flex-start;
+}
+.side-back svg { width: 15px; height: 15px; }
+.side-back:hover { background: oklch(from var(--text) l c h / 0.06); color: var(--text); }
+.side-back:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.ide-sidebar[data-scope="im"] .cv-sec[aria-labelledby="cv-sec-repos"],
+.ide-sidebar[data-scope="bots"] .cv-sec[aria-labelledby="cv-sec-channels"],
+.ide-sidebar[data-scope="bots"] .cv-threads-entry { display: none; }
 .ide-sidebar {
-  width: var(--side-w, 276px);
+  width: var(--side-w, 280px);
   flex: none;
   display: flex;
   flex-direction: column;
@@ -363,72 +371,69 @@ body.pane-resizing, body.pane-resizing * { cursor: col-resize !important; user-s
 .pane-body .section-view > .view-splitter { display: none; }
 .pane-body .section-view > .main { box-shadow: none; border-radius: 0; margin: 0; }
 
-/* Tab strip: the top edge of each pane card (folder tabs, style B). */
+/* Tab strip: unified floating rounded-rect pill tabs across Panel 1 and
+   Panel 2 (matches PreviewPanel `.p8-tabs` / `.p8-tab` height, typography,
+   and spacing). */
 .strip {
   height: var(--tab-h);
   flex: none;
   display: flex;
-  align-items: stretch;
+  align-items: center;
+  gap: 4px;
+  padding: 0 8px;
   position: relative;
   background: var(--strip-bg);
-  box-shadow: inset 0 -1px 0 var(--hairline);
+  /* No full-row line under the tabs (owner rule: no full-row dividers in
+     the shell; inset ones only inside conversations). */
 }
-.tabs { display: flex; align-items: flex-end; gap: 4px; min-width: 0; flex: 0 1 auto; position: relative; }
+.tabs { display: flex; align-items: center; gap: 4px; height: 100%; min-width: 0; flex: 0 1 auto; position: relative; }
 .tab {
-  display: flex;
+  display: inline-flex;
   align-items: center;
-  gap: 6px;
-  height: 30px;
-  padding: 0 10px 1px 9px;
-  min-width: 34px;
+  gap: 7px;
+  height: 32px;
+  padding: 0 4px 0 10px;
+  min-width: 56px;
   max-width: 220px;
   flex: 0 1 auto;
-  color: var(--text-3);
-  cursor: default;
+  color: var(--text-2);
+  cursor: pointer;
   position: relative;
-  font: 12.5px/1.45 var(--font-sans);
+  font: 550 13.5px/1 var(--font-sans);
   white-space: nowrap;
-  border-radius: 9px 9px 0 0;
+  border-radius: 9px;
   isolation: isolate;
   outline: none;
   user-select: none;
 }
-.tab:hover { color: var(--text-2); }
+.tab:hover { color: var(--text); background: oklch(from var(--text) l c h / 0.05); }
 .tab:focus-visible { box-shadow: inset 0 0 0 1.5px var(--accent-ring); }
-.tab .tt, .tab-ghost .tt { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.tab .tt, .tab-ghost .tt { overflow: hidden; text-overflow: ellipsis; min-width: 0; flex: 1 1 auto; line-height: 1.2; }
 .tab .tl { width: 16px; height: 16px; flex: none; display: inline-flex; align-items: center; justify-content: center; color: var(--text-3); }
-.tab .tl > * { max-width: 16px; max-height: 16px; }
+.tab.on .tl { color: var(--text-2); }
+.tab .tl > * { max-width: 15px; max-height: 15px; }
 .tab.preview .tt { font-style: italic; }
-/* The ×: no width of its own; on hover it sits over the end of the title,
-   which fades under it. */
+/* Inline close button matching `.p8-tab-x`: visible on active, hover, focus,
+   or when carrying a status dot. */
 .tab .tab-x {
-  position: absolute;
-  right: 3px;
-  top: calc(50% - 9.5px);
-  width: 18px;
-  height: 18px;
+  flex: none;
+  width: 22px;
+  height: 22px;
   padding: 0;
   border: 0;
-  border-radius: 5px;
+  border-radius: 6px;
   background: none;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
+  display: inline-grid;
+  place-items: center;
   color: var(--text-3);
-  visibility: hidden;
+  opacity: 0;
   cursor: pointer;
 }
-.tab .tab-x svg { width: 14px; height: 14px; }
-.tab:hover .tab-x, .tab:focus-visible .tab-x { visibility: visible; }
-.tab .tab-x:hover { background: var(--surface-3); color: var(--text); }
-.tab:not(.dotted):hover .tt {
-  -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 24px), transparent calc(100% - 9px));
-  mask-image: linear-gradient(to right, #000 calc(100% - 24px), transparent calc(100% - 9px));
-}
-/* A dot (status or unsaved) takes its own small space; the × replaces it
-   on hover. */
-.tab.dotted { padding-right: 23px; }
-.tab.dotted .tab-x { visibility: visible; }
+.tab .tab-x svg { width: 13px; height: 13px; }
+.tab:hover .tab-x, .tab.on .tab-x, .tab:focus-visible .tab-x, .tab .tab-x:focus-visible { opacity: 1; }
+.tab .tab-x:hover { background: oklch(from var(--text) l c h / 0.07); color: var(--text); }
+/* A dot (status or unsaved) shows in the close slot at rest; × replaces it on hover. */
+.tab.dotted .tab-x { opacity: 1; }
 .tab.dotted .tab-x svg { display: none; }
 .tab.dotted .tab-x::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--dot, var(--text-3)); }
 .tab.dotted:hover .tab-x svg { display: block; }
@@ -440,27 +445,12 @@ body.pane-resizing, body.pane-resizing * { cursor: col-resize !important; user-s
 .tab.st-need { --dot: var(--warn); }
 .tab.st-fail { --dot: var(--danger); }
 @keyframes ide-tabpulse { 50% { opacity: 0.5; } }
-.tab:not(.on)::after { content: ""; position: absolute; inset: 3px 0 5px; border-radius: 7px; z-index: -1; }
-.tab:not(.on):hover::after { background: oklch(from var(--text) l c h / 0.05); }
 .tab.on {
-  background: var(--surface);
+  background: var(--surface-2);
   color: var(--text);
-  filter: drop-shadow(0 0 0.6px oklch(from var(--text) l c h / 0.35));
-  clip-path: inset(-3px -12px 0 -12px);
+  box-shadow: inset 0 0 0 1px oklch(from var(--text) l c h / 0.08);
 }
 .pane:not(.focused) .tab.on { color: var(--text-2); }
-.tab.on::before, .tab.on::after { content: ""; position: absolute; bottom: 0; width: 9px; height: 9px; pointer-events: none; }
-.tab.on::before { left: -9px; background: radial-gradient(circle at 0 0, transparent 8.5px, var(--surface) 9px); }
-.tab.on::after { right: -9px; background: radial-gradient(circle at 100% 0, transparent 8.5px, var(--surface) 9px); }
-/* Flush at the left end: the first tab meets the card's edge… */
-.tab:first-child { border-top-left-radius: 10px; }
-.tab.on:first-child::before { display: none; }
-.tab.on:first-child { clip-path: inset(-3px -12px 0 0); }
-/* …and at the right end when the tabs fill the strip. */
-.strip.full .tab:last-child { border-top-right-radius: 10px; }
-.strip.full .tab.on:last-child::after { display: none; }
-.strip.full .tab.on:last-child { clip-path: inset(-3px 0 0 -12px); }
-.strip.full .tab.on:first-child:last-child { clip-path: inset(-3px 0 0 0); }
 
 /* Dragging: the tab lifts into a ghost; the others slide aside. */
 .tabs.sliding .tab { transition: transform 0.15s ease; }
@@ -490,17 +480,17 @@ body.tab-dragging .tab:not(.dotted) .tab-x { visibility: hidden; }
   position: fixed;
   z-index: 200;
   pointer-events: none;
-  display: flex;
+  display: inline-flex;
   align-items: center;
-  gap: 6px;
-  height: 30px;
-  padding: 0 10px 1px 9px;
-  border-radius: 9px 9px 3px 3px;
-  background: var(--surface);
+  gap: 7px;
+  height: 32px;
+  padding: 0 10px;
+  border-radius: 9px;
+  background: var(--surface-2);
   color: var(--text);
-  font: 12.5px/1.45 var(--font-sans);
+  font: 550 13.5px/1 var(--font-sans);
   white-space: nowrap;
-  box-shadow: 0 0 0 1px var(--hairline);
+  box-shadow: inset 0 0 0 1px oklch(from var(--text) l c h / 0.08);
 }
 .tab-ghost.lift {
   transform: translateY(-2px) scale(1.03);
@@ -617,6 +607,19 @@ body.tab-dragging .tab:not(.dotted) .tab-x { visibility: hidden; }
 .rpanel[hidden] { display: none !important; }
 .rp-sash { position: absolute; top: 0; bottom: 0; left: 0; width: var(--ide-gap); cursor: col-resize; z-index: 5; }
 .rpanel .pane-card > .sheet { flex: 1; min-height: 0; width: auto !important; display: flex; flex-direction: column; }
+.rpanel .pane-card > .p2-preview { flex: 1; min-height: 0; display: flex; }
+.p2-preview-empty {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 24px;
+  color: var(--text-3);
+  font-size: 13px;
+  text-align: center;
+}
+.p2-preview-empty svg { width: 16px; height: 16px; flex: none; opacity: 0.7; }
 .rpanel .sheet-group { flex: 1; min-height: 0; display: flex; flex-direction: column; border-radius: 0; box-shadow: none; margin: 0; }
 
 /* ---------- right-click menus ---------- */
@@ -795,3 +798,12 @@ body.tab-dragging .tab:not(.dotted) .tab-x { visibility: hidden; }
 .arow .st::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--text-3); }
 .arow .st.done::before { background: var(--ok); }
 .arow .st.paused::before { background: transparent; box-shadow: inset 0 0 0 1.2px var(--text-3); }
+
+/* IM without the Host's conversation reads (0.8 M8): replaces the 0.7
+   Messages list that used to stand in for IM. */
+.im-unavailable { padding: 14px 16px; display: flex; flex-direction: column; align-items: flex-start; gap: 6px; }
+.im-unavailable p { margin: 0; }
+.im-unavailable-wait { font: 400 13px/1.4 var(--font-sans); color: var(--text-3); }
+.im-unavailable-title { font: 600 13px/1.35 var(--font-sans); color: var(--text); }
+.im-unavailable-body { font: 400 13px/1.45 var(--font-sans); color: var(--text-2); }
+.im-unavailable .btn { margin-top: 6px; }

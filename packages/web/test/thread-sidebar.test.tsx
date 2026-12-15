@@ -109,6 +109,57 @@ describe('a thread opens in the right sidebar beside its conversation', () => {
     expect(await within(await screen.findByTestId('conversation-build')).findByTestId('thread-pane')).toBeInTheDocument();
   });
 
+  it('docked: the drawer card heads the thread with its title + close, and the main head shows an active Thread tab', async () => {
+    const runtime = await runtimeFor();
+    const user = userEvent.setup();
+    render(tabFor(runtime, 'build'));
+    const conversation = await screen.findByTestId('conversation-build');
+    expect(within(conversation).queryByTestId('conversation-side-tabs')).toBeNull();
+    await user.click(await within(conversation).findByTestId('thread-link-question'));
+    const pane = await within(conversation).findByTestId('thread-pane');
+    expect(pane).toHaveAttribute('data-mode', 'docked');
+    expect(within(pane).getByTestId('thread-title')).toHaveTextContent('Thread');
+    expect(within(pane).getByTestId('thread-close')).toHaveAccessibleName('Close thread (Esc)');
+    // The thread's tab sits in the main title row, outside the card.
+    const tab = within(conversation).getByTestId('conversation-side-tab-thread');
+    expect(tab.closest('.cv-head')).not.toBeNull();
+    expect(pane).not.toContainElement(tab);
+    expect(tab).toHaveAttribute('aria-pressed', 'true');
+    // Clicking the active Thread tab closes the thread.
+    await user.click(tab);
+    expect(within(conversation).queryByTestId('thread-pane')).toBeNull();
+    expect(within(conversation).queryByTestId('conversation-side-tabs')).toBeNull();
+  });
+
+  it('floating: the card omits its title row; the exposed Thread tab and Escape close it', async () => {
+    const runtime = await runtimeFor();
+    const user = userEvent.setup();
+    const width = Object.getOwnPropertyDescriptor(Element.prototype, 'clientWidth')!;
+    Object.defineProperty(Element.prototype, 'clientWidth', { configurable: true, get(this: Element) {
+      return this.classList.contains('cv-view') ? 600 : 0;
+    } });
+    try {
+      render(tabFor(runtime, 'build'));
+      const conversation = await screen.findByTestId('conversation-build');
+      await user.click(await within(conversation).findByTestId('thread-link-question'));
+      const pane = await within(conversation).findByTestId('thread-pane');
+      expect(pane).toHaveAttribute('data-mode', 'overlay');
+      expect(pane).toHaveAttribute('data-head', 'none');
+      expect(within(pane).queryByTestId('thread-title')).toBeNull();
+      expect(within(pane).queryByTestId('thread-close')).toBeNull();
+      // The context line (parent + Follow) still leads the thread.
+      expect(within(pane).getByTestId('thread-parent')).toHaveTextContent('in #Build');
+      await user.click(within(conversation).getByTestId('conversation-side-tab-thread'));
+      expect(within(conversation).queryByTestId('thread-pane')).toBeNull();
+      await user.click(await within(conversation).findByTestId('thread-link-question'));
+      expect(await within(conversation).findByTestId('thread-pane')).toBeInTheDocument();
+      await user.keyboard('{Escape}');
+      expect(within(conversation).queryByTestId('thread-pane')).toBeNull();
+    } finally {
+      Object.defineProperty(Element.prototype, 'clientWidth', width);
+    }
+  });
+
   it('closing it leaves the conversation; Status takes the same sidebar', async () => {
     const runtime = await runtimeFor();
     const user = userEvent.setup();

@@ -1,4 +1,5 @@
 import { invalidateAllBots, invalidateBot } from '../bots/bots-store.js';
+import { invalidateCompanyIm, invalidateCompanyImDirectory } from '../company-im/provider.js';
 import { applyEventsSubscribed, resubscribeFollowedSessions } from './event-subscriptions.js';
 import { useEffect, useRef, type Dispatch, type MutableRefObject, type SetStateAction } from 'react';
 import type {
@@ -138,6 +139,8 @@ interface UseAppSocketInput {
   /** Fired after `state_sync` has written the session list into the ref.
    *  An empty list here is a real catalog, not "still loading". */
   onSessionSnapshot?: () => void;
+  /** Fired when a newly created session is selected so App can switch mode to sessions. */
+  onSessionCreatedSelect?: (sessionId: string) => void;
   /** Fork recovery for `state_sync` and `session:created`. The session is
    *  already in `sessionsRef`. The handler compares the stored fork sequence
    *  with later user navigation and consumes the stored intent. */
@@ -464,10 +467,15 @@ export function useAppSocket(input: UseAppSocketInput): void {
           // App start AND every reconnect: re-pull pending schedule create
           // confirmations so the cards survive any socket drop (contract L).
           void hydrateScheduleConfirmations();
+          // Re-sync Company IM state across host WS connect / reconnect.
+          invalidateCompanyIm();
+          invalidateCompanyImDirectory();
           return;
         case 'state_sync':
-          // A (re)connect: bot hints sent while away were missed.
+          // A (re)connect: bot hints and Company IM updates sent while away were missed.
           invalidateAllBots();
+          invalidateCompanyIm();
+          invalidateCompanyImDirectory();
           current.setWorkspaces(message.workspaces);
           // Message handling can continue in the same task before React runs
           // an effect. Keep lifecycle guards on the authoritative sync state,
@@ -611,6 +619,7 @@ export function useAppSocket(input: UseAppSocketInput): void {
             ...previous.filter(session => session.id !== message.session.id),
           ]);
           const selectCreatedSession = () => {
+            current.onSessionCreatedSelect?.(message.session.id);
             current.setActiveSessionId(message.session.id);
           };
           if (sessionFork) {
@@ -866,6 +875,34 @@ export function useAppSocket(input: UseAppSocketInput): void {
           // A bot's conversation state, events, Workers, work items,
           // questions or follow-ups changed: its views re-read it.
           invalidateBot(message.bot_id);
+          return;
+        case 'im:status':
+        case 'im:member':
+          invalidateCompanyIm();
+          invalidateCompanyImDirectory();
+          return;
+        case 'im:changed':
+          invalidateCompanyIm();
+          if (
+            message.scope === 'member' ||
+            message.scope === 'members' ||
+            message.scope === 'bots' ||
+            message.scope === 'sync'
+          ) {
+            invalidateCompanyImDirectory();
+          }
+          return;
+        case 'im:message':
+        case 'im:message_updated':
+        case 'im:conversation':
+        case 'im:read':
+        case 'im:reaction':
+        case 'im:receipt':
+        case 'im:working':
+        case 'im:later':
+        case 'im:drafts':
+        case 'im:home':
+          invalidateCompanyIm();
           return;
         case 'settings:conversation_link_target':
           current.setSystemConfig(config => config && { ...config, conversation_link_target: message.target });

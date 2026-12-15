@@ -1,12 +1,14 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { environmentSettings, productionHostIsOccupied } from '../src/dev-environment.js';
+import { environmentSettings, productionHostIsOccupied, resolveDevStartupEnvironment } from '../src/dev-environment.js';
 import {
   desktopRequestBoundaryUrls,
   DEV_HOST_URL,
   DEV_WEB_URL,
+  isIsolatedMultiInstanceMode,
   isSafeExternalUrl,
   isTrustedDesktopUrl,
+  parseUserDataDirArg,
   PROD_HOST_URL,
   resolveDesktopApplicationIdentity,
   resolveDesktopDisplayName,
@@ -192,7 +194,123 @@ test('macOS uses full-height content with inset native traffic lights', () => {
   assert.deepEqual(resolveDesktopWindowChrome('darwin'), {
     titleBarStyle: 'hiddenInset',
     titleBarOverlay: true,
-    trafficLightPosition: { x: 15, y: 15 },
+    trafficLightPosition: { x: 16, y: 16 },
   });
   assert.deepEqual(resolveDesktopWindowChrome('win32'), {});
+});
+
+test('multi-instance dev mode honors GIAN_HOST_PORT and --user-data-dir for isolated instances', () => {
+  assert.equal(isIsolatedMultiInstanceMode({}), false);
+  assert.equal(isIsolatedMultiInstanceMode({ GIAN_DEV_MULTI_INSTANCE: '1' }), true);
+  assert.equal(isIsolatedMultiInstanceMode({ GIAN_DESKTOP_SMOKE_MANAGE_HOST: '1' }), true);
+
+  const targets = resolveDesktopTargets({
+    isPackaged: true,
+    channel: 'dev',
+    platform: 'darwin',
+    env: {
+      GIAN_DEV_MULTI_INSTANCE: '1',
+      GIAN_HOST_PORT: '48181',
+    },
+  });
+  assert.equal(targets.hostUrl, 'http://127.0.0.1:48181');
+  assert.equal(targets.healthUrl, 'http://127.0.0.1:48181/health');
+  assert.equal(targets.webUrl, 'http://127.0.0.1:48181');
+  assert.equal(targets.manageHost, true);
+
+  assert.throws(
+    () =>
+      resolveDesktopTargets({
+        isPackaged: true,
+        channel: 'dev',
+        platform: 'darwin',
+        env: {
+          GIAN_DEV_MULTI_INSTANCE: '1',
+          GIAN_HOST_PORT: '99999',
+        },
+      }),
+    /valid TCP port/,
+  );
+
+  assert.equal(parseUserDataDirArg(['GianDev', '--user-data-dir=/tmp/inst1']), '/tmp/inst1');
+  assert.equal(parseUserDataDirArg(['GianDev', '--user-data-dir', '/tmp/inst2']), '/tmp/inst2');
+  assert.equal(parseUserDataDirArg(['GianDev', '--other=1']), null);
+
+  assert.equal(
+    resolveDesktopApplicationIdentity(
+      true,
+      '/tmp/app-data',
+      {},
+      'dev',
+      ['GianDev', '--user-data-dir=/tmp/inst1-profile'],
+    ).userDataPath,
+    '/tmp/inst1-profile',
+  );
+  assert.equal(
+    resolveDesktopApplicationIdentity(
+      true,
+      '/tmp/app-data',
+      { GIAN_DESKTOP_USER_DATA_DIR: '/tmp/env-wins' },
+      'dev',
+      ['GianDev', '--user-data-dir=/tmp/cli-loses'],
+    ).userDataPath,
+    '/tmp/env-wins',
+  );
+});
+
+test('GianDev auto-boots directly into dev mode without an environment picker and never selects production ~/.gian', () => {
+  // Default launch (no overrides): boots straight into ~/.gian-dev.
+  assert.deepEqual(resolveDevStartupEnvironment({}, '/tmp/home'), {
+    dataDir: '/tmp/home/.gian-dev',
+    title: 'GianDev · Dev',
+    productionDataSelected: false,
+  });
+
+  // Inherited production GIAN_DATA_DIR is ignored and forced to ~/.gian-dev.
+  assert.deepEqual(
+    resolveDevStartupEnvironment({ GIAN_DATA_DIR: '/tmp/home/.gian' }, '/tmp/home'),
+    {
+      dataDir: '/tmp/home/.gian-dev',
+      title: 'GianDev · Dev',
+      productionDataSelected: false,
+    },
+  );
+
+  // Explicit custom non-production GIAN_DATA_DIR and label are honored cleanly.
+  assert.deepEqual(
+    resolveDevStartupEnvironment(
+      { GIAN_DATA_DIR: '/tmp/custom-dev-data', GIAN_DESKTOP_LABEL: 'GianDev · Custom' },
+      '/tmp/home',
+    ),
+    {
+      dataDir: '/tmp/custom-dev-data',
+      title: 'GianDev · Custom',
+      productionDataSelected: false,
+    },
+  );
+
+  // Multi-instance / smoke mode preserves strict isolation outside ~/.gian and ~/.gian-dev.
+  assert.deepEqual(
+    resolveDevStartupEnvironment(
+      { GIAN_DEV_MULTI_INSTANCE: '1', GIAN_DATA_DIR: '/tmp/inst1-data', GIAN_DESKTOP_LABEL: 'GianDev · Inst1' },
+      '/tmp/home',
+    ),
+    {
+      dataDir: '/tmp/inst1-data',
+      title: 'GianDev · Inst1',
+      productionDataSelected: false,
+    },
+  );
+  assert.throws(
+    () => resolveDevStartupEnvironment({ GIAN_DEV_MULTI_INSTANCE: '1' }, '/tmp/home'),
+    /dedicated GIAN_DATA_DIR/,
+  );
+  assert.throws(
+    () => resolveDevStartupEnvironment({ GIAN_DEV_MULTI_INSTANCE: '1', GIAN_DATA_DIR: '/tmp/home/.gian' }, '/tmp/home'),
+    /dedicated GIAN_DATA_DIR/,
+  );
+  assert.throws(
+    () => resolveDevStartupEnvironment({ GIAN_DEV_MULTI_INSTANCE: '1', GIAN_DATA_DIR: '/tmp/home/.gian-dev' }, '/tmp/home'),
+    /dedicated GIAN_DATA_DIR/,
+  );
 });

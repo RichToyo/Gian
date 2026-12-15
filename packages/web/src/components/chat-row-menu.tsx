@@ -7,6 +7,7 @@ import {
   BookmarkX,
   Columns2,
   ExternalLink,
+  GitFork,
   MailOpen,
   Pencil,
   Pin,
@@ -25,6 +26,7 @@ export interface ChatRowActions {
   /** Which side "Open in split" lands on, for the menu label. */
   splitSide: () => 'left' | 'right';
   rename: (sessionId: string) => void;
+  fork?: (sessionId: string) => { disabled?: boolean; title?: string; onFork: () => void } | null;
   markUnread: (sessionId: string) => void;
   /** Later (Messages): set a Done conversation aside, with an optional
    *  reminder (ISO-8601), or take it out. */
@@ -124,6 +126,17 @@ export function chatRowMenuEntries(
     }
     if (session.completed_at == null) {
       entries.push({ id: 'rename', label: t('rowMenu.rename'), icon: Pencil, onSelect: () => actions.rename(session.id) });
+      const forkInfo = actions.fork?.(session.id);
+      if (forkInfo) {
+        entries.push({
+          id: 'fork',
+          label: t('fork.title'),
+          icon: GitFork,
+          disabled: forkInfo.disabled,
+          ...(forkInfo.title ? { title: forkInfo.title } : {}),
+          onSelect: forkInfo.onFork,
+        });
+      }
     }
     const later = laterMenuEntries(session, actions, t);
     if (later.length > 0) entries.push({ kind: 'separator', id: 'sep-later' }, ...later);

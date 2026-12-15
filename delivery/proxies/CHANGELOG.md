@@ -1,5 +1,76 @@
 # Gian Proxies Changelog
 
+## Runtime CLI refresh batch - 2026-12-14
+
+- **Codex Proxy 0.4.6 candidate**: Upgrade managed Codex Runtime from `0.177.3` to official `0.177.4` (`rust-v0.177.4` archive `3bde8796…`, 170807262 bytes). No app-server protocol change across `0.177.3 -> 0.177.4` (upstream stops inheriting the source turn's access program for composer predictions, #67501); per-session lanes, bounded interrupts, explicit `approvalsReviewer` routing, `CODEX_HOME` mapping, and ChatGPT subscription quota inspection remain compatible.
+- **Grok Proxy 0.4.4 candidate**: Upgrade managed Grok CLI Runtime from `1.0.109` to official `1.0.112` (`ac589c59…`, 193596768 bytes). Verified credential-free `--version` and ACP stdio `initialize` (`protocolVersion: 1`, `grokShell: true`); no Proxy code change, and MCP config replacement plus session lifecycle from 0.4.2/0.4.3 remain unchanged.
+- Release selection (`codex`, `grok` on signed RichToyo Catalog 92) and selection tests; versions in packages, manifests, Catalog entry/sidecar, dev-runtime-coordinates, managed Runtime candidate pins, capture evidence notes/tests, delivery README/CHANGELOG, and Codex/Grok setup/overview docs.
+- Antigravity, Claude, DeepSeek Harness, Kimi and ZCode are unchanged. The deferred ZCode v4.0.0 / CLI 0.18.0 upgrade remains excluded (upstream major release modifies `zcode-protocol-entrypoint.ts` and has no qualified 0.18.0 Host CLI coordinate).
+- Exact-artifact hosted qualification and publication remain required.
+
+## Antigravity Proxy 0.1.11 candidate - 2026-12-13
+
+- **Antigravity Proxy 0.1.11 candidate**: Upgrade managed Antigravity CLI Runtime from `agy 1.5.29` to official `agy 1.5.30` (`1.5.30-6546581994995712`, source SHA-256 `c211043d…`, binary SHA-256 `7cd27f5a…`, packed archive SHA-256 `5e80a665…`, 97811780 bytes) and add `1.5.30` to `qualified-agy.json` and `AGY_ISOLATED_WORKER_DIGESTS`. No Proxy code change; bounded `session.create`, orphan `CONFLICT` recovery, cold catalog hardening, isolated per-session workers, private MCP discovery, and Gian tools relay remain unchanged.
+- Release selection (`antigravity` on signed RichToyo Catalog 91) and selection tests; versions in package, manifest, Catalog entry/sidecar, dev-runtime-coordinates, Antigravity Runtime source pin, capture evidence notes/tests, delivery README/CHANGELOG, and Antigravity setup/overview/troubleshooting docs.
+- Claude, Codex, DeepSeek Harness, Grok, Kimi and ZCode are unchanged.
+- Exact-artifact hosted qualification and publication remain required.
+
+## Runtime CLI refresh batch - 2026-12-12
+
+- **Claude Proxy 0.4.6 candidate**: Upgrade managed Claude Code Runtime from `2.1.341` to official `2.1.346` (`65f4f3b6…`, 319535184 bytes). No Proxy code change; background-task lifecycle handling, streaming-input mode, native control requests, and `turn.steer` remain unchanged.
+- **Codex Proxy 0.4.5 candidate**: Upgrade managed Codex Runtime from `0.177.1` to official `0.177.3` (`rust-v0.177.3` archive `5cd7fc47…`, 170640825 bytes). No app-server protocol change across `0.177.1 -> 0.177.3` (upstream adds GPT-6.3 Astra to bundled model catalogs and fixes Bedrock/Vertex option visibility); per-session lanes, bounded interrupts, explicit `approvalsReviewer` routing, `CODEX_HOME` mapping, and ChatGPT subscription quota inspection remain compatible.
+- Release selection (`claude`, `codex` on signed RichToyo Catalog 90) and selection tests; versions in packages, manifests, Catalog entry/sidecar, dev-runtime-coordinates, managed Runtime candidate pins, capture evidence notes/tests, delivery README/CHANGELOG, and Codex setup/overview docs.
+- DeepSeek Harness, Grok, Kimi, Antigravity and ZCode are unchanged.
+- Exact-artifact hosted qualification and publication remain required.
+
+## Codex Proxy 0.4.4 candidate - 2026-12-12
+
+- **Codex Proxy 0.4.4 candidate**: Upgrade managed Codex Runtime from `0.175.0` to official `0.177.1` (`rust-v0.177.1` archive `1a293515…`, 170613867 bytes). No breaking app-server protocol change across `0.175.0 -> 0.177.1`; per-session lanes, bounded interrupts, explicit `approvalsReviewer` routing, `CODEX_HOME` mapping, and ChatGPT subscription quota inspection (including the new enterprise consumption `planType` variants `hc_consumption`, `law`, and `finserv`) remain compatible.
+- Release selection (`codex` on signed RichToyo Catalog 89) and selection tests; versions in package, manifest, Catalog entry/sidecar, dev-runtime-coordinates, managed Runtime candidate pin, capture evidence notes/tests, delivery README/CHANGELOG, and Codex setup/overview docs.
+- Claude, DeepSeek Harness, Grok, Kimi, Antigravity and ZCode are unchanged.
+- Exact-artifact hosted qualification and publication remain required.
+
+## Antigravity Proxy 0.1.10 candidate - 2026-12-11
+
+- Select Antigravity alone on Catalog 88 while keeping the pinned agy 1.5.29 compatibility baseline (`1.5.29-4984632496750592`) and all other providers unchanged.
+- Bound `session.create` end-to-end (26s, safely under Host's 30s RPC timeout) across native attach, cold-start model/mode hydration, and fresh-worker retry; cleanly reap late-settling native sessions without stopping sibling sessions in the shared runtime.
+- Prevent permanent `CONFLICT` wedges after timed-out fresh-native session creates: serialize concurrent in-flight `session.create` calls for the same session id and allow clean takeover of an orphaned never-used attachment when only the ephemeral `hostServices` Authorization bearer token rotated, while preserving strict `CONFLICT` checks for all parameter changes and post-turn reuses.
+- Harden cold catalog queries against transient `agy models` TLS timeouts: cap production `cliModels` queries at 22s, isolate `account.quota.read` and sessionless `catalog.*` lanes from each other, fall back to a verified warm catalog on transient `timeout` only (never across helper/home changes or non-timeout errors), and avoid holding the global notification barrier on read-only sessionless queries.
+- Exact-artifact hosted qualification and publication remain required.
+
+## Antigravity Proxy 0.1.9 candidate - 2026-12-11
+
+- Select Antigravity alone on Catalog 87 while upgrading the pinned managed Antigravity CLI Runtime from agy 1.5.28 to agy 1.5.29 (`1.5.29-4984632496750592`), keeping all other providers unchanged.
+- Guard cold-started `--process-per-session` workers against transient network/TLS timeouts returning incomplete `configOptions`: wait and probe boundedly (and recycle/retry degraded workers when `model` is missing) instead of permanently caching a broken session snapshot, failing cleanly with a retryable error when models remain unavailable.
+- Self-heal live `configOptions` at runtime: adopt background `config_option_update` notifications without dropping hydrated models or downgrading `liveMode`, and perform one bounded live config refresh before rejecting `turn.start` for missing `model` or cold-start omitted `mode: "auto"` while preserving strict validation against genuinely invalid values.
+- Pass an absolute `--gemini-dir` path (with `--app-data-dir` relative to it) when launching isolated `agy` workers, eliminating `must be an absolute path` fallback warnings while preserving keyring OAuth sign-in, native history, and per-session MCP isolation.
+- Exact-artifact hosted qualification and publication remain required.
+
+## Antigravity Proxy 0.1.8 candidate - 2026-12-11
+
+- Select Antigravity alone on Catalog 84. Keep the signed base and its other providers unchanged.
+- Pin agy 1.5.28 (`1.5.28-5974023193100288`) and offer the bound CLI's advertised Gemini and Claude models and Thinking levels.
+- Release native session slots on confirmed ACP `session/close` and failed attach cleanup instead of retaining closed native sessions toward the 32-session cap; transparently hibernate least-recently-used idle sessions when the runtime supports `session/close` and `session/resume` and capacity is reached, auto-resuming them on demand without interrupting active turns, replay, fork, or Side Chat parents.
+- Keep Host credentials out of native HTTP MCP. Revoke the private channel and its Side Chat branches on detach; check Side Chat approval at the relay before forwarding.
+- Exact-artifact hosted qualification and publication remain required.
+
+## Runtime CLI refresh batch - 2026-12-11
+
+- **Kimi Proxy 0.5.6 candidate**: Upgrade managed Kimi Code Runtime from `2.9.1` to `2.10.0` (`3c5d3193…`, 61719224 bytes) and add `2.10.0` to `SUPPORTED_KIMI_VERSIONS`. No Proxy code change; the per-session `kimi acp` Gian-tools lane and `kimi web` path from 0.5.4 are unchanged.
+- Release selection (kimi on catalog-v1.84.0) and the two selection tests; versions in packages, manifests, Catalog entry/sidecar, dev-runtime-coordinates and Kimi supported versions; delivery CHANGELOG and setup/troubleshooting docs.
+- Claude, Codex, DeepSeek Harness, Grok, Antigravity and ZCode are unchanged. Antigravity is held for its dedicated release ticket and the deferred ZCode v4.0.0 / CLI 0.18.0 upgrade is not part of this batch.
+- Exact-artifact hosted qualification and publication remain required.
+
+## Runtime CLI refresh batch - 2026-12-10
+
+- **Claude Proxy 0.4.5 candidate**: Upgrade managed Claude Code Runtime from `2.1.334` to `2.1.341` (`d8764aa7…`, 313691088 bytes). No Proxy code change; the streaming-input mode, native control requests and `turn.steer` from 0.4.4 are unchanged.
+- **Codex Proxy 0.4.3 candidate**: Upgrade managed Codex Runtime from `0.173.0` to official `0.175.0` (`rust-v0.175.0` archive `b945d88a…`, 167643989 bytes). No Proxy code change; per-session lanes, bounded interrupts and `CODEX_HOME` mapping are unchanged.
+- **Grok Proxy 0.4.3 candidate**: Upgrade managed Grok CLI Runtime from `1.0.98` to `1.0.109` (`e6be4c60…`, 192092080 bytes). No Proxy code change; the MCP config replacement and session lifecycle from 0.4.2 are unchanged.
+- **Kimi Proxy 0.5.5 candidate**: Upgrade managed Kimi Code Runtime from `2.8.1` to `2.9.1` (`9bbcf6f9…`, 61984147 bytes) and add `2.9.1` to `SUPPORTED_KIMI_VERSIONS`. No Proxy code change; the per-session `kimi acp` Gian-tools lane and `kimi web` path from 0.5.4 are unchanged.
+- Release selection (claude, codex, grok, kimi on catalog-v1.83.0) and the two selection tests; versions in packages, manifests, Catalog entry/sidecar, dev-runtime-coordinates and Kimi supported versions; delivery CHANGELOG and setup/overview docs.
+- Antigravity, DeepSeek Harness and ZCode are unchanged. The deferred ZCode v4.0.0 / CLI 0.18.0 upgrade is not part of this batch.
+- Exact-artifact hosted qualification and publication remain required.
+
 ## Catalog 83
 
 - Catalog 83 selects Antigravity 0.1.7. Catalog 82 was tagged, but its documentation check failed before signing. It was never published.

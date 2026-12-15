@@ -1,5 +1,7 @@
 import { spawn, type ChildProcess } from 'node:child_process';
-import { homedir } from 'node:os';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { join, relative, resolve } from 'node:path';
+import { homedir, tmpdir } from 'node:os';
 import { Readable, Writable, Transform } from 'node:stream';
 
 import {
@@ -24,7 +26,7 @@ import {
   type FrameCursor,
 } from './frames.js';
 import { antigravityChildEnv, antigravityCliChildEnv } from './home.js';
-import { AGY_SUBSCRIPTION_ONLY_ARGS, isSubscriptionOnlyAgyBinary } from './qualified-agy.js';
+import { AGY_SUBSCRIPTION_ONLY_ARGS, isIsolatedWorkerAgyBinary, isSubscriptionOnlyAgyBinary } from './qualified-agy.js';
 import {
   ANTIGRAVITY_CLI_ACP_ARGS,
   assertServerExecutable,
@@ -77,6 +79,23 @@ export interface AntigravityProcessTransport {
  * group reap finishes. This never uses a provider-wide pkill. Windows cannot
  * address the group and can only signal the leader handle.
  */
+/**
+ * Build `--process-per-session` directory flags for qualified `agy` builds.
+ * `agy`'s CLI launcher requires `--gemini-dir` to be an absolute path
+ * (otherwise it logs a warning and falls back to `~/.gemini`), whereas its
+ * language server requires `--app-data-dir` to remain relative to
+ * `--gemini-dir`.
+ */
+export function isolatedWorkerDirArgs(configRoot: string, home: string): string[] {
+  const resolvedConfigRoot = resolve(configRoot);
+  const resolvedAppDataDir = resolve(home, '.gemini', 'antigravity-cli');
+  return [
+    '--process-per-session',
+    '--gemini-dir', resolvedConfigRoot,
+    '--app-data-dir', relative(resolvedConfigRoot, resolvedAppDataDir),
+  ];
+}
+
 export async function spawnAntigravityProcess(
   client: Client,
   options: {
@@ -105,7 +124,8 @@ export async function spawnAntigravityProcess(
   let args: string[] = cli ? [...ANTIGRAVITY_CLI_ACP_ARGS] : [];
   if (childEnv.GIAN_AGY_SUBSCRIPTION_ONLY === '1') {
     if (!(await isSubscriptionOnlyAgyBinary(options.binaryPath))) throw new AntigravityRuntimeError('Unqualified subscription-only runtime.');
-    for (const key of ['GEMINI_API_KEY','GOOGLE_API_KEY','GOOGLE_APPLICATION_CREDENTIALS','GOOGLE_CLOUD_PROJECT','GOOGLE_GENAI_USE_VERTEXAI']) {
+    for (const key of ['AGY_ADC_AUTH', 'GEMINI_API_KEY', 'GOOGLE_API_KEY', 'GOOGLE_APPLICATION_CREDENTIALS',
+      'GOOGLE_CLOUD_PROJECT', 'GOOGLE_GENAI_USE_VERTEXAI']) {
       if (childEnv[key]) throw new AntigravityRuntimeError('Alternate billing credentials are not supported in subscription-only mode.');
     }
     args = [...AGY_SUBSCRIPTION_ONLY_ARGS];
@@ -120,6 +140,15 @@ export async function spawnAntigravityProcess(
     }
     prepared = await prepareAgyLaunch(options.launch, { home: childEnv.HOME || homedir(), laneRoot: options.laneRoot });
     args = [...args, ...prepared.args];
+  }
+  let configRoot: string | undefined;
+  if (cli && childEnv.GIAN_AGY_SUBSCRIPTION_ONLY !== '1' && await isIsolatedWorkerAgyBinary(options.binaryPath)) {
+    // Separate MCP discovery from account sign-in and native history. Each
+    // session's worker is given just its own ACP server descriptors.
+    const home = childEnv.HOME || homedir();
+    configRoot = resolve(await mkdtemp(join(tmpdir(), 'gian-agy-config-')));
+    if (!args.includes('--include-default-customizations=false')) args.push('--include-default-customizations=false');
+    args.push(...isolatedWorkerDirArgs(configRoot, home));
   }
   const child = spawn(options.binaryPath, args, {
     cwd: options.cwd,
@@ -167,6 +196,7 @@ export async function spawnAntigravityProcess(
     const pid = child.pid;
     if (pid !== undefined && pid > 0) await reapOwnedGroup(pid, options.gracefulStopMs, options.onCleanupDiagnostic);
     releaseOwnership();
+    if (configRoot) await rm(configRoot, { force: true, recursive: true });
     await prepared?.cleanup().catch(() => undefined);
     if (frameError && !event.error) return { ...event, error: frameError };
     return event;

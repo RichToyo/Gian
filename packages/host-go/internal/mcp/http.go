@@ -1,0 +1,615 @@
+package mcp
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"mime"
+	"net"
+	"net/http"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/config"
+	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/connector"
+	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/pa"
+)
+
+const (
+	MaxMCPRequestBytes    = 1024 * 1024
+	MaxConcurrentRequests = 32
+	MCPProtocolVersion    = "2025-03-26"
+)
+
+var supportedMCPProtocolVersions = map[string]bool{
+	"2025-06-18": true,
+	"2025-03-26": true,
+	"2024-11-05": true,
+}
+
+// ServerOptions configures the Streamable HTTP /internal/mcp server and /api/mcp/* routes.
+type ServerOptions struct {
+	Host       string // Must be loopback to register /internal/mcp
+	Port       int
+	Dispatcher *Dispatcher
+	Connector  *connector.Service
+}
+
+// Server serves Streamable HTTP MCP at POST /internal/mcp and external MCP server
+// registry + credential management endpoints at /api/mcp/*.
+type Server struct {
+	host         string
+	port         int
+	expectedHost string
+	dispatcher   *Dispatcher
+	conn         *connector.Service
+	reqSem       chan struct{}
+}
+
+// NewServer constructs an MCP HTTP Server.
+func NewServer(opts ServerOptions) (*Server, error) {
+	if opts.Dispatcher == nil {
+		return nil, errors.New("mcp server: dispatcher is required")
+	}
+	host := strings.TrimSpace(opts.Host)
+	if host == "" {
+		host = "127.0.0.1"
+	}
+	port := opts.Port
+	if port <= 0 {
+		port = 8990
+	}
+	return &Server{
+		host:         host,
+		port:         port,
+		expectedHost: net.JoinHostPort(host, strconv.Itoa(port)),
+		dispatcher:   opts.Dispatcher,
+		conn:         opts.Connector,
+		reqSem:       make(chan struct{}, MaxConcurrentRequests),
+	}, nil
+}
+
+// EndpointURL returns the exact loopback Streamable HTTP MCP URL matching expectedHost,
+// or empty string if the server host is not loopback.
+func (s *Server) EndpointURL() string {
+	if s == nil || !config.IsLoopbackHost(s.host) {
+		return ""
+	}
+	return "http://" + s.expectedHost + "/internal/mcp"
+}
+
+// RegisterInternalMCP mounts ONLY `/internal/mcp` (loopback-only guard) on mux,
+// suitable for mounting on the Host's OutOfBandMux before Desktop/Web auth.
+func (s *Server) RegisterInternalMCP(mux *http.ServeMux) {
+	if config.IsLoopbackHost(s.host) {
+		mux.HandleFunc("POST /internal/mcp", s.handleInternalMCP)
+		mux.HandleFunc("GET /internal/mcp", s.handleMethodNotAllowed)
+		mux.HandleFunc("DELETE /internal/mcp", s.handleMethodNotAllowed)
+	}
+}
+
+// RegisterAPIRoutes mounts `/api/mcp/*` management routes on mux (inside Desktop/Web auth).
+func (s *Server) RegisterAPIRoutes(mux *http.ServeMux) {
+	mux.HandleFunc("GET /api/mcp/tools", s.handleListBuiltinTools)
+	mux.HandleFunc("GET /api/mcp/servers", s.handleListServers)
+	mux.HandleFunc("POST /api/mcp/servers", s.handleCreateServer)
+	mux.HandleFunc("GET /api/mcp/servers/{id}", s.handleGetServer)
+	mux.HandleFunc("PATCH /api/mcp/servers/{id}", s.handleUpdateServer)
+	mux.HandleFunc("DELETE /api/mcp/servers/{id}", s.handleDeleteServer)
+	mux.HandleFunc("POST /api/mcp/servers/{id}/health", s.handleServerHealth)
+	mux.HandleFunc("POST /api/mcp/servers/{id}/test", s.handleServerTest)
+
+	mux.HandleFunc("GET /api/mcp/credentials", s.handleListCredentials)
+	mux.HandleFunc("POST /api/mcp/credentials", s.handleCreateCredential)
+	mux.HandleFunc("DELETE /api/mcp/credentials/{id}", s.handleRevokeCredential)
+}
+
+// RegisterRoutes mounts BOTH `/internal/mcp` (loopback-only guard!) and `/api/mcp/*`
+// management routes on mux.
+func (s *Server) RegisterRoutes(mux *http.ServeMux) {
+	s.RegisterInternalMCP(mux)
+	s.RegisterAPIRoutes(mux)
+}
+
+func (s *Server) setSecurityHeaders(w http.ResponseWriter) {
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+}
+
+func (s *Server) handleMethodNotAllowed(w http.ResponseWriter, r *http.Request) {
+	s.setSecurityHeaders(w)
+	writeHTTPJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "mcp_method_not_allowed"})
+}
+
+func (s *Server) handleInternalMCP(w http.ResponseWriter, r *http.Request) {
+	s.setSecurityHeaders(w)
+
+	// 1. Exact Host header check -> 421 mcp_host_required.
+	if r.Host != s.expectedHost {
+		writeHTTPJSON(w, http.StatusMisdirectedRequest, map[string]string{"error": "mcp_host_required"})
+		return
+	}
+
+	// 2. ANY presence of Origin header (including empty Origin: ) forbidden -> 403 (P1-19).
+	if _, hasOrigin := r.Header["Origin"]; hasOrigin {
+		writeHTTPJSON(w, http.StatusForbidden, map[string]string{"error": "mcp_browser_origin_forbidden"})
+		return
+	}
+
+	// 3. Validate Content-Type: application/json (P1-19).
+	mediaType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	if err != nil || !strings.EqualFold(mediaType, "application/json") {
+		writeHTTPJSON(w, http.StatusUnsupportedMediaType, map[string]string{"error": "invalid_mcp_content_type"})
+		return
+	}
+
+	// 4. Validate MCP-Protocol-Version header when present (P1-19).
+	if pv := strings.TrimSpace(r.Header.Get("MCP-Protocol-Version")); pv != "" {
+		if !supportedMCPProtocolVersions[pv] {
+			writeHTTPJSON(w, http.StatusBadRequest, map[string]string{"error": "unsupported_mcp_protocol_version"})
+			return
+		}
+	}
+
+	// 5. Concurrency cap (32) -> 429 too_many_mcp_requests + Retry-After: 1.
+	select {
+	case s.reqSem <- struct{}{}:
+		defer func() { <-s.reqSem }()
+	default:
+		w.Header().Set("Retry-After", "1")
+		writeHTTPJSON(w, http.StatusTooManyRequests, map[string]string{"error": "too_many_mcp_requests"})
+		return
+	}
+
+	// 6. Bearer token authentication -> 401 invalid_tool_credential + WWW-Authenticate.
+	actor, err := s.dispatcher.Credentials().AuthenticateBearer(r.Context(), r.Header.Get("Authorization"))
+	if err != nil {
+		w.Header().Set("WWW-Authenticate", `Bearer realm="gian-tool"`)
+		writeHTTPJSON(w, http.StatusUnauthorized, map[string]string{"error": "invalid_tool_credential"})
+		return
+	}
+
+	// 7. Max body 1 MiB -> 413 mcp_request_too_large.
+	rawBody, err := io.ReadAll(io.LimitReader(r.Body, MaxMCPRequestBytes+1))
+	if err != nil {
+		writeHTTPJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_mcp_json"})
+		return
+	}
+	if len(rawBody) > MaxMCPRequestBytes {
+		writeHTTPJSON(w, http.StatusRequestEntityTooLarge, map[string]string{"error": "mcp_request_too_large"})
+		return
+	}
+
+	var rpcReq struct {
+		JSONRPC string          `json:"jsonrpc"`
+		ID      json.RawMessage `json:"id"`
+		Method  string          `json:"method"`
+		Params  json.RawMessage `json:"params"`
+	}
+	if err := json.Unmarshal(rawBody, &rpcReq); err != nil || rpcReq.JSONRPC != "2.0" || rpcReq.Method == "" {
+		writeHTTPJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_mcp_json"})
+		return
+	}
+
+	// Validate JSON-RPC id: omitted/null = notification; otherwise MUST be JSON string or number (P1-19).
+	trimmedID := bytes.TrimSpace(rpcReq.ID)
+	if len(trimmedID) == 0 || bytes.Equal(trimmedID, []byte("null")) {
+		w.WriteHeader(http.StatusAccepted)
+		return
+	}
+	reqIDStr, validID := parseValidJSONRPCID(trimmedID)
+	if !validID {
+		writeHTTPJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_mcp_json"})
+		return
+	}
+
+	switch rpcReq.Method {
+	case "initialize":
+		instructions := "Gian Tool MCP Server. Use canonical Gian tools or gian_call to interact with Gian Host."
+		if actor.HasGrant("schedule.create") {
+			instructions += " When proposing a recurring or one-shot automation via schedule.create, provide an explicit IANA timezone and wait for owner confirmation."
+		}
+		writeJSONRPCResult(w, trimmedID, map[string]any{
+			"protocolVersion": MCPProtocolVersion,
+			"capabilities": map[string]any{
+				"tools": map[string]any{},
+			},
+			"serverInfo": map[string]any{
+				"name":    "gian-host-mcp",
+				"version": "0.8.0",
+			},
+			"instructions": instructions,
+		})
+
+	case "ping":
+		writeJSONRPCResult(w, trimmedID, map[string]any{})
+
+	case "tools/list":
+		tools := make([]ToolDefinition, 0, len(actor.Grants)+1)
+		for _, g := range actor.Grants {
+			if def, ok := LookupTool(g); ok {
+				tools = append(tools, def)
+			}
+		}
+		tools = append(tools, BuildGianCallTool(actor.Grants))
+		writeJSONRPCResult(w, trimmedID, map[string]any{
+			"tools": tools,
+		})
+
+	case "tools/call":
+		var callParams struct {
+			Name      string         `json:"name"`
+			Arguments map[string]any `json:"arguments"`
+		}
+		if err := json.Unmarshal(rpcReq.Params, &callParams); err != nil || strings.TrimSpace(callParams.Name) == "" {
+			writeJSONRPCError(w, trimmedID, -32602, "invalid tools/call params")
+			return
+		}
+
+		var targetMethod string
+		var toolRes ToolResult
+		if callParams.Name == "gian_call" {
+			if m, ok := callParams.Arguments["method"].(string); ok {
+				targetMethod = m
+			}
+			toolRes = s.dispatcher.DispatchGianCall(r.Context(), actor, reqIDStr, callParams.Arguments)
+		} else {
+			if _, ok := LookupTool(callParams.Name); !ok {
+				writeJSONRPCError(w, trimmedID, -32602, fmt.Sprintf("unknown MCP tool %q", callParams.Name))
+				return
+			}
+			targetMethod = callParams.Name
+			toolRes = s.dispatcher.Dispatch(r.Context(), actor, reqIDStr, callParams.Name, callParams.Arguments, "")
+		}
+
+		writeJSONRPCResult(w, trimmedID, projectMCPCallResult(targetMethod, toolRes))
+
+	default:
+		writeJSONRPCError(w, trimmedID, -32601, fmt.Sprintf("unknown JSON-RPC method %q", rpcReq.Method))
+	}
+}
+
+// parseValidJSONRPCID ensures JSON-RPC id is strictly a JSON string or finite number
+// (rejecting objects {}, arrays [], booleans true/false) (P1-19).
+func parseValidJSONRPCID(raw []byte) (string, bool) {
+	if len(raw) == 0 {
+		return "", false
+	}
+	if raw[0] == '"' {
+		var s string
+		if err := json.Unmarshal(raw, &s); err != nil {
+			return "", false
+		}
+		return s, true
+	}
+	if raw[0] == '-' || (raw[0] >= '0' && raw[0] <= '9') {
+		var num json.Number
+		dec := json.NewDecoder(bytes.NewReader(raw))
+		dec.UseNumber()
+		if err := dec.Decode(&num); err != nil {
+			return "", false
+		}
+		if _, eofErr := dec.Token(); !errors.Is(eofErr, io.EOF) {
+			return "", false
+		}
+		if _, err := num.Float64(); err != nil {
+			return "", false
+		}
+		return num.String(), true
+	}
+	return "", false
+}
+
+// projectMCPCallResult formats GianToolResult as an MCP tools/call result envelope.
+// For `browser.screenshot`, strips `base64` from structuredContent and the JSON text
+// block and emits it solely as a second MCP image content item.
+func projectMCPCallResult(targetMethod string, res ToolResult) map[string]any {
+	var imageBase64 string
+	var imageMime string
+	projected := res
+
+	if targetMethod == "browser.screenshot" && res.OK {
+		if dataMap, ok := res.Data.(map[string]any); ok {
+			cloned := make(map[string]any, len(dataMap))
+			for k, v := range dataMap {
+				if k == "base64" {
+					if b64, ok := v.(string); ok {
+						imageBase64 = b64
+					}
+					continue
+				}
+				cloned[k] = v
+			}
+			if mt, ok := cloned["mime_type"].(string); ok && mt != "" {
+				imageMime = mt
+			} else {
+				imageMime = "image/png"
+			}
+			projected.Data = cloned
+		}
+	}
+
+	jsonBytes, _ := json.Marshal(projected)
+	content := []map[string]any{
+		{
+			"type": "text",
+			"text": string(jsonBytes),
+		},
+	}
+	if imageBase64 != "" {
+		content = append(content, map[string]any{
+			"type":     "image",
+			"data":     imageBase64,
+			"mimeType": imageMime,
+		})
+	}
+
+	out := map[string]any{
+		"content":           content,
+		"structuredContent": projected,
+	}
+	if !projected.OK {
+		out["isError"] = true
+	}
+	return out
+}
+
+// --- /api/mcp/* External Server Registry & Credentials HTTP Handlers ---
+
+func (s *Server) handleListBuiltinTools(w http.ResponseWriter, r *http.Request) {
+	s.setSecurityHeaders(w)
+	writeHTTPJSON(w, http.StatusOK, map[string]any{
+		"protocol":  "gian.tool",
+		"version":   1,
+		"tools":     AllCanonicalTools(),
+		"mutations": AllMutationMethodNames(),
+		"errors":    AllErrorCodes(),
+	})
+}
+
+func (s *Server) requireConnectorService(w http.ResponseWriter) *connector.Service {
+	if s.conn == nil {
+		writeHTTPJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "mcp server registry unavailable"})
+		return nil
+	}
+	return s.conn
+}
+
+func (s *Server) handleListServers(w http.ResponseWriter, r *http.Request) {
+	s.setSecurityHeaders(w)
+	svc := s.requireConnectorService(w)
+	if svc == nil {
+		return
+	}
+	list, err := svc.ListExternalConnectors(r.Context())
+	if err != nil {
+		writeHTTPJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	writeHTTPJSON(w, http.StatusOK, map[string]any{"servers": list})
+}
+
+func (s *Server) handleCreateServer(w http.ResponseWriter, r *http.Request) {
+	s.setSecurityHeaders(w)
+	svc := s.requireConnectorService(w)
+	if svc == nil {
+		return
+	}
+	var req connector.ExternalConnector
+	req.Enabled = true
+	if err := json.NewDecoder(io.LimitReader(r.Body, MaxMCPRequestBytes)).Decode(&req); err != nil {
+		writeHTTPJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON body"})
+		return
+	}
+	created, err := svc.CreateExternalConnector(r.Context(), req)
+	if err != nil {
+		status := http.StatusInternalServerError
+		if errors.Is(err, connector.ErrInvalidArgument) {
+			status = http.StatusBadRequest
+		}
+		writeHTTPJSON(w, status, map[string]string{"error": err.Error()})
+		return
+	}
+	writeHTTPJSON(w, http.StatusCreated, created)
+}
+
+func (s *Server) handleGetServer(w http.ResponseWriter, r *http.Request) {
+	s.setSecurityHeaders(w)
+	svc := s.requireConnectorService(w)
+	if svc == nil {
+		return
+	}
+	srv, err := svc.GetExternalConnector(r.Context(), r.PathValue("id"))
+	if err != nil {
+		if errors.Is(err, connector.ErrNotFound) {
+			writeHTTPJSON(w, http.StatusNotFound, map[string]string{"error": "mcp server not found"})
+			return
+		}
+		writeHTTPJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	writeHTTPJSON(w, http.StatusOK, srv)
+}
+
+func (s *Server) handleUpdateServer(w http.ResponseWriter, r *http.Request) {
+	s.setSecurityHeaders(w)
+	svc := s.requireConnectorService(w)
+	if svc == nil {
+		return
+	}
+	var patch map[string]any
+	if err := json.NewDecoder(io.LimitReader(r.Body, MaxMCPRequestBytes)).Decode(&patch); err != nil {
+		writeHTTPJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON body"})
+		return
+	}
+	updated, err := svc.UpdateExternalConnector(r.Context(), r.PathValue("id"), patch)
+	if err != nil {
+		status := http.StatusInternalServerError
+		if errors.Is(err, connector.ErrNotFound) {
+			status = http.StatusNotFound
+		} else if errors.Is(err, connector.ErrInvalidArgument) {
+			status = http.StatusBadRequest
+		}
+		writeHTTPJSON(w, status, map[string]string{"error": err.Error()})
+		return
+	}
+	writeHTTPJSON(w, http.StatusOK, updated)
+}
+
+func (s *Server) handleDeleteServer(w http.ResponseWriter, r *http.Request) {
+	s.setSecurityHeaders(w)
+	svc := s.requireConnectorService(w)
+	if svc == nil {
+		return
+	}
+	if err := svc.DeleteExternalConnector(r.Context(), r.PathValue("id")); err != nil {
+		if errors.Is(err, connector.ErrNotFound) {
+			writeHTTPJSON(w, http.StatusNotFound, map[string]string{"error": "mcp server not found"})
+			return
+		}
+		writeHTTPJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	writeHTTPJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+func (s *Server) handleServerHealth(w http.ResponseWriter, r *http.Request) {
+	s.setSecurityHeaders(w)
+	svc := s.requireConnectorService(w)
+	if svc == nil {
+		return
+	}
+	health, err := svc.CheckExternalHealth(r.Context(), r.PathValue("id"))
+	if err != nil {
+		if errors.Is(err, connector.ErrNotFound) {
+			writeHTTPJSON(w, http.StatusNotFound, map[string]string{"error": "mcp server not found"})
+			return
+		}
+		writeHTTPJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	writeHTTPJSON(w, http.StatusOK, health)
+}
+
+func (s *Server) handleServerTest(w http.ResponseWriter, r *http.Request) {
+	s.setSecurityHeaders(w)
+	svc := s.requireConnectorService(w)
+	if svc == nil {
+		return
+	}
+	res, err := svc.TestExternalConnector(r.Context(), r.PathValue("id"))
+	if err != nil {
+		if errors.Is(err, connector.ErrNotFound) {
+			writeHTTPJSON(w, http.StatusNotFound, map[string]string{"error": "mcp server not found"})
+			return
+		}
+		writeHTTPJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	writeHTTPJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) handleListCredentials(w http.ResponseWriter, r *http.Request) {
+	s.setSecurityHeaders(w)
+	list, err := s.dispatcher.Credentials().ListCredentials(r.Context())
+	if err != nil {
+		writeHTTPJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	writeHTTPJSON(w, http.StatusOK, map[string]any{"credentials": list})
+}
+
+func (s *Server) handleCreateCredential(w http.ResponseWriter, r *http.Request) {
+	s.setSecurityHeaders(w)
+	var req struct {
+		ActorKind         string   `json:"actor_kind"`
+		ClientID          string   `json:"client_id"`
+		SessionID         string   `json:"session_id"`
+		Role              string   `json:"role"`
+		Grants            []string `json:"grants"`
+		TTLSeconds        int64    `json:"ttl_seconds"`
+		ChannelEpochReady bool     `json:"channel_epoch_ready"`
+		SearchScope       string   `json:"search_scope"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, MaxMCPRequestBytes)).Decode(&req); err != nil {
+		writeHTTPJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON body"})
+		return
+	}
+	var issued IssuedCredential
+	var err error
+	if req.ActorKind == string(ActorInternalSession) {
+		scope := pa.SearchScope(req.SearchScope)
+		if scope == "" {
+			scope = pa.SearchScopeDM
+		}
+		issued, err = s.dispatcher.Credentials().IssueInternalSessionCredential(r.Context(), InternalCredentialOptions{
+			SessionID:         req.SessionID,
+			Role:              ActorRole(req.Role),
+			Grants:            req.Grants,
+			ChannelEpochReady: req.ChannelEpochReady,
+			SearchScope:       scope,
+		})
+	} else {
+		role := ActorRole(req.Role)
+		if role == "" {
+			role = RoleStandard
+		}
+		issued, err = s.dispatcher.Credentials().IssueExternalCredential(
+			r.Context(),
+			req.ClientID,
+			role,
+			req.Grants,
+			time.Duration(req.TTLSeconds)*time.Second,
+		)
+	}
+	if err != nil {
+		status := http.StatusInternalServerError
+		if errors.Is(err, ErrCredentialInvalid) {
+			status = http.StatusBadRequest
+		}
+		writeHTTPJSON(w, status, map[string]string{"error": err.Error()})
+		return
+	}
+	writeHTTPJSON(w, http.StatusCreated, issued)
+}
+
+func (s *Server) handleRevokeCredential(w http.ResponseWriter, r *http.Request) {
+	s.setSecurityHeaders(w)
+	if err := s.dispatcher.Credentials().RevokeCredential(r.Context(), r.PathValue("id")); err != nil {
+		if errors.Is(err, ErrInvalidCredential) {
+			writeHTTPJSON(w, http.StatusNotFound, map[string]string{"error": "credential not found"})
+			return
+		}
+		writeHTTPJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	writeHTTPJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+func writeHTTPJSON(w http.ResponseWriter, status int, payload any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(payload)
+}
+
+func writeJSONRPCResult(w http.ResponseWriter, id json.RawMessage, result any) {
+	writeHTTPJSON(w, http.StatusOK, map[string]any{
+		"jsonrpc": "2.0",
+		"id":      id,
+		"result":  result,
+	})
+}
+
+func writeJSONRPCError(w http.ResponseWriter, id json.RawMessage, code int, msg string) {
+	writeHTTPJSON(w, http.StatusOK, map[string]any{
+		"jsonrpc": "2.0",
+		"id":      id,
+		"error": map[string]any{
+			"code":    code,
+			"message": msg,
+		},
+	})
+}

@@ -1,21 +1,25 @@
 /**
  * The IDE shell chrome (0.7.0 Track A): the top bar (the focused pane's path,
- * status chips only when needed, search on the right), the activity bar, the
- * right icon bar (Browser and Terminal only), the panes' folder tabs with
+ * status chips only when needed, search, then Panel 2's [Browser] [Terminal]
+ * [Preview] modes, Rev 5), the activity bar, the panes' folder tabs with
  * status dots, and right-click menus.
  */
 import { describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { useState, type ReactNode } from 'react';
-import { ActivityBar } from '../src/components/shell/ActivityBar.js';
-import { RightBar } from '../src/components/shell/RightBar.js';
+import { AvatarQuickPopover } from '../src/components/shell/AvatarQuickPopover.js';
+import { PreviewEmptyState } from '../src/components/shell/PreviewEmptyState.js';
+import { Sheet, type SheetTab } from '../src/components/Sheet.js';
+import type { SheetActions } from '../src/components/sheet-model.js';
 import { HostStatusChip } from '../src/components/shell/StatusChips.js';
 import { SideHead } from '../src/components/shell/SideHead.js';
 import { Workbench, type TabDescription } from '../src/components/shell/Workbench.js';
 import { ContextMenuProvider, tidyEntries, useContextMenu } from '../src/components/ContextMenu.js';
 import { Topbar } from '../src/components/Topbar.js';
 import { LocaleProvider } from '../src/i18n/index.js';
+import { IdeShell } from '../src/workbench/IdeShell.js';
+import { nextPanel2View, useIdeLayout, type RightPanelView } from '../src/workbench/use-ide-layout.js';
 import {
   initialWorkbench,
   openTab,
@@ -27,82 +31,143 @@ function inApp(node: ReactNode) {
   return <LocaleProvider locale="en"><ContextMenuProvider>{node}</ContextMenuProvider></LocaleProvider>;
 }
 
-describe('top bar', () => {
-  it('shows where the focused pane is, the search, then the right-panel toggle in the corner; no back/forward', async () => {
+/** Every Topbar prop, for tests that only care about a few. */
+function topbarProps(overrides: Partial<React.ComponentProps<typeof Topbar>> = {}): React.ComponentProps<typeof Topbar> {
+  return {
+    onOpenSearch: vi.fn(), sidebarWidth: 280, sidebarCollapsed: false, onToggleSidebar: vi.fn(),
+    scope: 'im', onSelectScope: vi.fn(), canGoBack: false, canGoForward: false, onBack: vi.fn(), onForward: vi.fn(),
+    panel2View: null, onSelectPanel2: vi.fn(), browserAvailable: true, ...overrides,
+  };
+}
+
+describe('top bar (0.8 shell, Rev 2 B2.4)', () => {
+  it('reads: sidebar toggle · IM | Bots · ← → · Search · Panel 2 modes · Avatar; no path, no split toggle', () => {
+    render(inApp(<Topbar {...topbarProps({ avatar: <AvatarQuickPopover onOpenSettings={vi.fn()} /> })} />));
+    const bar = screen.getByTestId('topbar');
+    const left = screen.getByTestId('topbar-left');
+    expect(Array.from(left.querySelectorAll('button')).map(node => node.dataset.testid)).toEqual([
+      'topbar-toggle-sidebar', 'topbar-scope-im', 'topbar-scope-bots', 'topbar-back', 'topbar-forward',
+    ]);
+    expect(left.nextElementSibling).toBe(screen.getByTestId('topbar-search'));
+    expect(screen.getByTestId('topbar-search')).toHaveTextContent('Search chats, files, commands');
+    expect(bar.lastElementChild).toContainElement(screen.getByTestId('topbar-avatar'));
+    expect(screen.getByTestId('topbar-avatar').closest('.tb-avatar-wrap')?.previousElementSibling)
+      .toBe(screen.getByTestId('topbar-panel2-modes'));
+    for (const id of ['topbar-where', 'topbar-toggle-right', 'activity-bar']) expect(screen.queryByTestId(id)).toBeNull();
+    // Search starts at the sidebar seam.
+    expect(bar.style.getPropertyValue('--tb-side-w')).toBe('280px');
+  });
+
+  it('switches IM | Bots, shows the needs-you badge on Bots, and selects neither for other views', async () => {
+    const user = userEvent.setup();
+    const onSelectScope = vi.fn();
+    const { rerender } = render(inApp(<Topbar {...topbarProps({ onSelectScope, botsBadge: 2 })} />));
+    expect(screen.getByTestId('topbar-scope-im')).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByTestId('topbar-scope-bots')).toHaveAttribute('aria-pressed', 'false');
+    expect(screen.getByTestId('topbar-scope-bots')).toHaveAttribute('title', 'Bots & Sessions');
+    expect(screen.getByTestId('topbar-bots-badge')).toHaveTextContent('2');
+    await user.click(screen.getByTestId('topbar-scope-bots'));
+    expect(onSelectScope).toHaveBeenLastCalledWith('bots');
+    // Keyboard: Tab onto IM, Enter.
+    screen.getByTestId('topbar-scope-im').focus();
+    await user.keyboard('{Enter}');
+    expect(onSelectScope).toHaveBeenLastCalledWith('im');
+    rerender(inApp(<Topbar {...topbarProps({ scope: null })} />));
+    expect(screen.getByTestId('topbar-scope-im')).toHaveAttribute('aria-pressed', 'false');
+    expect(screen.getByTestId('topbar-scope-bots')).toHaveAttribute('aria-pressed', 'false');
+    expect(screen.queryByTestId('topbar-bots-badge')).toBeNull();
+  });
+
+  it('toggles the sidebar; collapsed, ← → and Search sit beside the switcher', async () => {
+    const user = userEvent.setup();
+    const onToggleSidebar = vi.fn();
+    const { rerender } = render(inApp(<Topbar {...topbarProps({ onToggleSidebar })} />));
+    const toggle = screen.getByTestId('topbar-toggle-sidebar');
+    expect(toggle).toHaveAccessibleName('Hide sidebar');
+    expect(toggle).toHaveAttribute('aria-pressed', 'true');
+    await user.click(toggle);
+    expect(onToggleSidebar).toHaveBeenCalledTimes(1);
+    rerender(inApp(<Topbar {...topbarProps({ sidebarCollapsed: true })} />));
+    expect(screen.getByTestId('topbar')).toHaveClass('side-collapsed');
+    expect(screen.getByTestId('topbar-toggle-sidebar')).toHaveAccessibleName('Show sidebar');
+  });
+
+  it('← → follow the history: disabled at either end, and step when pressed', async () => {
+    const user = userEvent.setup();
+    const onBack = vi.fn();
+    const onForward = vi.fn();
+    const { rerender } = render(inApp(<Topbar {...topbarProps({ onBack, onForward })} />));
+    expect(screen.getByTestId('topbar-back')).toBeDisabled();
+    expect(screen.getByTestId('topbar-forward')).toBeDisabled();
+    rerender(inApp(<Topbar {...topbarProps({ onBack, onForward, canGoBack: true, canGoForward: true })} />));
+    expect(screen.getByTestId('topbar-back')).toHaveAttribute('title', 'Back  ⌘[');
+    await user.click(screen.getByTestId('topbar-back'));
+    await user.click(screen.getByTestId('topbar-forward'));
+    expect(onBack).toHaveBeenCalledTimes(1);
+    expect(onForward).toHaveBeenCalledTimes(1);
+  });
+
+  it('opens search; status chips sit right of it only when given', async () => {
     const user = userEvent.setup();
     const onOpenSearch = vi.fn();
-    const onToggleRight = vi.fn();
-    const where = [
-      { id: 'machine', label: 'This Mac' },
-      { id: 'repo', label: 'gian-app', path: '/Users/demo/gian-app' },
-      { id: 'conversation', label: 'Fix login' },
-    ];
-    const { rerender } = render(inApp(
-      <Topbar where={where} onOpenSearch={onOpenSearch} rightOpen={false} onToggleRight={onToggleRight} />,
-    ));
-    const path = screen.getByTestId('topbar-where');
-    expect(within(path).getAllByText(/This Mac|gian-app|Fix login/).map(node => node.textContent))
-      .toEqual(['This Mac', 'gian-app', 'Fix login']);
-    expect(screen.getByTestId('where-conversation')).toHaveClass('w-last');
-    for (const id of ['topbar-back', 'topbar-forward', 'topbar-toggle-sidebar', 'topbar-toggle-p3']) {
-      expect(screen.queryByTestId(id)).toBeNull();
-    }
-    // The search box, then the corner holding the right panel's toggle (owner 2026-12-05).
-    const bar = screen.getByTestId('topbar');
-    const toggle = screen.getByTestId('topbar-toggle-right');
-    expect(bar.lastElementChild).toBe(toggle.parentElement);
-    expect(toggle.parentElement?.previousElementSibling).toBe(screen.getByTestId('topbar-search'));
-    expect(screen.getByTestId('topbar-search')).toHaveTextContent('Search chats, files, commands');
-    expect(toggle).toHaveAttribute('aria-label', 'Show the right panel');
-    expect(toggle).toHaveAttribute('aria-pressed', 'false');
+    const { rerender } = render(inApp(<Topbar {...topbarProps({ onOpenSearch })} />));
+    expect(document.querySelector('.tb-status')).toBeNull();
     await user.click(screen.getByTestId('topbar-search'));
     expect(onOpenSearch).toHaveBeenCalledTimes(1);
-    await user.click(toggle);
-    expect(onToggleRight).toHaveBeenCalledTimes(1);
-    rerender(inApp(
-      <Topbar where={where} onOpenSearch={onOpenSearch} rightOpen onToggleRight={onToggleRight} />,
-    ));
-    expect(screen.getByTestId('topbar-toggle-right')).toHaveAttribute('aria-label', 'Hide the right panel');
-    expect(screen.getByTestId('topbar-toggle-right')).toHaveAttribute('aria-pressed', 'true');
+    rerender(inApp(<Topbar {...topbarProps({ chips: <span data-testid="chip">x</span> })} />));
+    expect(screen.getByTestId('chip')).toBeInTheDocument();
+    expect(document.querySelector('.tb-status')?.nextElementSibling).toBe(screen.getByTestId('topbar-panel2-modes'));
   });
+});
 
-  it('is read-only: no segment opens a menu or switches anything; right-click offers Copy path only', async () => {
+describe('Avatar Quick Popover (Rev 2 B5, Q6)', () => {
+  it('opens from the Avatar with who you are, Local · this Mac, and Settings… ⌘,', async () => {
     const user = userEvent.setup();
-    const writeText = vi.fn(async () => undefined);
-    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
-    render(inApp(
-      <Topbar
-        where={[
-          { id: 'machine', label: 'This Mac' },
-          { id: 'repo', label: 'gian-app', path: '/Users/demo/gian-app' },
-          { id: 'branch', label: 'fix-login', path: '/Users/demo/gian-app/.worktrees/fix-login' },
-          { id: 'conversation', label: 'Fix login' },
-        ]}
-        onOpenSearch={vi.fn()}
-      />,
-    ));
-    const where = screen.getByTestId('topbar-where');
-    expect(within(where).queryAllByRole('button')).toHaveLength(0);
-    expect(where.querySelector('[aria-haspopup]')).toBeNull();
-    for (const id of ['machine', 'repo', 'branch', 'conversation']) {
-      await user.click(screen.getByTestId(`where-${id}`));
-      expect(screen.queryByRole('menu')).toBeNull();
-    }
-    // Segments without a place on disk keep no menu at all.
-    fireEvent.contextMenu(screen.getByTestId('where-conversation'));
-    expect(screen.queryByRole('menu')).toBeNull();
-    fireEvent.contextMenu(screen.getByTestId('where-branch'));
-    expect(screen.getAllByRole('menuitem').map(item => item.textContent)).toEqual(['Copy path']);
-    await user.click(screen.getByRole('menuitem', { name: 'Copy path' }));
-    expect(writeText).toHaveBeenCalledWith('/Users/demo/gian-app/.worktrees/fix-login');
+    const onOpenSettings = vi.fn();
+    render(inApp(<AvatarQuickPopover onOpenSettings={onOpenSettings} />));
+    const avatar = screen.getByTestId('topbar-avatar');
+    expect(avatar).toHaveAttribute('aria-haspopup', 'dialog');
+    expect(avatar).toHaveAttribute('aria-expanded', 'false');
+    await user.click(avatar);
+    const pop = screen.getByTestId('avatar-popover');
+    expect(pop).toHaveAttribute('role', 'dialog');
+    expect(pop).toHaveTextContent('You');
+    expect(screen.getByTestId('avatar-status')).toHaveTextContent('Local · this Mac');
+    expect(screen.getByTestId('avatar-settings')).toHaveTextContent('Settings…⌘,');
+    expect(screen.getByTestId('avatar-settings')).toHaveFocus();
+    await user.keyboard('{Enter}');
+    expect(onOpenSettings).toHaveBeenCalledTimes(1);
+    expect(screen.queryByTestId('avatar-popover')).toBeNull();
   });
 
-  it('shows status chips left of the search only when given', () => {
-    const { rerender } = render(inApp(<Topbar where={[]} onOpenSearch={vi.fn()} />));
-    expect(document.querySelector('.tb-status')).toBeNull();
-    rerender(inApp(<Topbar where={[]} chips={<span data-testid="chip">x</span>} onOpenSearch={vi.fn()} />));
-    const status = document.querySelector('.tb-status')!;
-    expect(status.nextElementSibling).toBe(screen.getByTestId('topbar-search'));
+  it('closes on Esc (focus back on the Avatar) and on a click elsewhere', async () => {
+    const user = userEvent.setup();
+    render(inApp(<><AvatarQuickPopover onOpenSettings={vi.fn()} /><button type="button">elsewhere</button></>));
+    await user.click(screen.getByTestId('topbar-avatar'));
+    await user.keyboard('{Escape}');
+    expect(screen.queryByTestId('avatar-popover')).toBeNull();
+    expect(screen.getByTestId('topbar-avatar')).toHaveFocus();
+    await user.click(screen.getByTestId('topbar-avatar'));
+    await user.click(screen.getByRole('button', { name: 'elsewhere' }));
+    expect(screen.queryByTestId('avatar-popover')).toBeNull();
+  });
+
+  it('closes the popover and calls onOpenProfile (or falls back to onOpenSettings) when Edit is clicked', async () => {
+    const user = userEvent.setup();
+    const onOpenSettings = vi.fn();
+    const onOpenProfile = vi.fn();
+    const { rerender } = render(inApp(<AvatarQuickPopover onOpenSettings={onOpenSettings} onOpenProfile={onOpenProfile} />));
+    await user.click(screen.getByTestId('topbar-avatar'));
+    await user.click(screen.getByTestId('avatar-edit'));
+    expect(screen.queryByTestId('avatar-popover')).toBeNull();
+    expect(onOpenProfile).toHaveBeenCalledTimes(1);
+    expect(onOpenSettings).not.toHaveBeenCalled();
+
+    rerender(inApp(<AvatarQuickPopover onOpenSettings={onOpenSettings} />));
+    await user.click(screen.getByTestId('topbar-avatar'));
+    await user.click(screen.getByTestId('avatar-edit'));
+    expect(screen.queryByTestId('avatar-popover')).toBeNull();
+    expect(onOpenSettings).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -124,60 +189,214 @@ describe('connection chip', () => {
   });
 });
 
-describe('activity bar', () => {
-  it('lists Messages, Automations, Connectors, a divider, Files, Changes, History, and Settings at the bottom', () => {
-    render(inApp(
-      <ActivityBar view="messages" collapsed={false} badges={{ messages: 2 }} settingsOpen={false}
-                   onSelect={vi.fn()} onOpenSettings={vi.fn()} />,
-    ));
-    const bar = screen.getByTestId('activity-bar');
-    const ids = Array.from(bar.children).map(node => (node as HTMLElement).dataset.testid ?? node.className);
-    expect(ids).toEqual([
-      'activity-messages', 'activity-automations', 'activity-connectors', 'asep', 'activity-files',
-      'activity-changes', 'activity-history', 'ab-spacer', 'activity-settings',
-    ]);
-    expect(screen.getByTestId('activity-messages')).toHaveAttribute('aria-pressed', 'true');
-    expect(screen.getByTestId('activity-messages')).toHaveAccessibleName('Messages (2)');
-    expect(screen.getByTestId('activity-changes')).toHaveAccessibleName('Changes');
-    expect(screen.getByTestId('activity-changes')).toHaveAttribute('title', 'Changes');
-    expect(screen.getByTestId('activity-history')).toHaveAccessibleName('History');
+describe('sidebar (no icon rails, Rev 2 B1.1)', () => {
+  function Shell({ onSettingsBack, view = 'messages', scope = 'im' }: { onSettingsBack?: () => void; view?: string; scope?: 'im' | 'bots' }) {
+    const ide = useIdeLayout();
+    return (
+      <>
+        <Topbar {...topbarProps({ scope: ide.layout.sidebar.view === 'messages' ? ide.layout.sidebar.scope : null, onSelectScope: ide.setSidebarScope,
+          sidebarCollapsed: ide.layout.sidebar.collapsed, onToggleSidebar: () => ide.setSidebarCollapsed(!ide.layout.sidebar.collapsed) })} />
+        <button type="button" data-testid="seed" onClick={() => { ide.setSidebarScope(scope); if (view !== 'messages') ide.setSidebarView(view as never); }}>seed</button>
+        <IdeShell
+          ide={ide}
+          sidebar={<div data-testid="sidebar-body" />}
+          {...(onSettingsBack ? { onSettingsBack } : {})}
+          workbench={{ describe: () => ({ title: 'tab' }) as TabDescription, renderTab: () => null, renderEmpty: () => null, tabMenu: () => [], stripMenu: () => [], onClose: vi.fn() }}
+          rightPanel={null}
+        />
+      </>
+    );
+  }
+
+  it('titles the messages view by scope, switches with IM | Bots, and folds from the toggle', async () => {
+    localStorage.clear();
+    const user = userEvent.setup();
+    render(inApp(<Shell />));
+    const sidebar = () => screen.queryByTestId('ide-sidebar');
+    expect(sidebar()).toHaveAttribute('data-scope', 'im');
+    expect(screen.getByTestId('sidebar-title')).toHaveTextContent('IM');
+    await user.click(screen.getByTestId('topbar-scope-bots'));
+    expect(sidebar()).toHaveAttribute('data-scope', 'bots');
+    expect(screen.getByTestId('sidebar-title')).toHaveTextContent('Bots & Sessions');
+    await user.click(screen.getByTestId('topbar-toggle-sidebar'));
+    expect(sidebar()).toBeNull();
+    // IM | Bots brings it back.
+    await user.click(screen.getByTestId('topbar-scope-im'));
+    expect(sidebar()).toHaveAttribute('data-scope', 'im');
   });
 
-  it('reports the view clicked; a folded sidebar shows no active view', async () => {
+  it('omits the removed left-rail overflow "…" button and legacy views menu', () => {
+    localStorage.clear();
+    render(inApp(<Shell />));
+    expect(screen.queryByTestId('sidebar-more')).toBeNull();
+  });
+
+  it('offers ← Back while Settings is focused', async () => {
+    localStorage.clear();
     const user = userEvent.setup();
-    const onSelect = vi.fn();
-    const onOpenSettings = vi.fn();
-    render(inApp(
-      <ActivityBar view="files" collapsed settingsOpen onSelect={onSelect} onOpenSettings={onOpenSettings} />,
-    ));
-    expect(screen.getByTestId('activity-files')).toHaveAttribute('aria-pressed', 'false');
-    expect(screen.getByTestId('activity-settings')).toHaveClass('tabbed');
-    await user.click(screen.getByTestId('activity-files'));
-    expect(onSelect).toHaveBeenLastCalledWith('files');
-    await user.click(screen.getByTestId('activity-changes'));
-    expect(onSelect).toHaveBeenLastCalledWith('changes');
-    await user.click(screen.getByTestId('activity-history'));
-    expect(onSelect).toHaveBeenLastCalledWith('history');
-    await user.click(screen.getByTestId('activity-settings'));
-    expect(onOpenSettings).toHaveBeenCalledTimes(1);
+    const onSettingsBack = vi.fn();
+    render(inApp(<Shell onSettingsBack={onSettingsBack} />));
+    expect(screen.queryByTestId('sidebar-title')).toBeNull();
+    await user.click(screen.getByTestId('settings-back'));
+    expect(onSettingsBack).toHaveBeenCalledTimes(1);
   });
 });
 
-describe('right icon bar', () => {
-  it('holds Browser and Terminal only', async () => {
+describe('shell chrome has no full-row dividers', () => {
+  it('Panel 1\'s tab strip, the top bar, the sidebar header and the conversation headers draw no line along their bottom edge', async () => {
+    const { readFile } = await import('node:fs/promises');
+    const rule = (css: string, selector: string) => {
+      const start = css.indexOf(`\n${selector} {`);
+      return start < 0 ? '' : css.slice(start, css.indexOf('}', start));
+    };
+    const files: Array<[string, string[]]> = [
+      ['src/styles/ide-shell.css', ['.strip', '.ide-topbar', '.side-top']],
+      // The channel, thread / Status pane and Worker headers (owner lock: headers are divider-free).
+      ['src/styles/conversations.css', ['.cv-head', '.cv-pane-hd', '.cv-worker-hd']],
+    ];
+    for (const [file, selectors] of files) {
+      const css = await readFile(file, 'utf8');
+      for (const selector of selectors) {
+        expect(rule(css, selector), selector).not.toBe('');
+        expect(rule(css, selector), selector).not.toMatch(/border-bottom|inset 0 -1px/);
+      }
+    }
+  });
+});
+
+describe('Panel 2 modes in the top bar (Rev 5)', () => {
+  function bar(panel2View: RightPanelView | null, onSelectPanel2 = vi.fn(), browserAvailable = true) {
+    return inApp(
+      <Topbar {...topbarProps({ panel2View, onSelectPanel2, browserAvailable })} />,
+    );
+  }
+
+  it('holds [Browser] [Terminal] [Preview] in that order; each opens its own mode', async () => {
     const user = userEvent.setup();
-    const onToggle = vi.fn();
-    render(inApp(<RightBar view="terminal" browserAvailable onToggle={onToggle} />));
-    expect(Array.from(screen.getByTestId('right-bar').children).map(node => (node as HTMLElement).dataset.testid))
-      .toEqual(['rightbar-browser', 'rightbar-terminal']);
-    expect(screen.getByTestId('rightbar-terminal')).toHaveAttribute('aria-pressed', 'true');
-    await user.click(screen.getByTestId('rightbar-browser'));
-    expect(onToggle).toHaveBeenLastCalledWith('browser');
+    const onSelect = vi.fn();
+    render(bar(null, onSelect));
+    const buttons = Array.from(screen.getByTestId('topbar-panel2-modes').children) as HTMLElement[];
+    expect(buttons.map(node => node.dataset.testid))
+      .toEqual(['topbar-mode-browser', 'topbar-mode-terminal', 'topbar-mode-preview']);
+    expect(buttons.map(node => node.getAttribute('aria-label'))).toEqual(['Browser', 'Terminal', 'Preview']);
+    for (const button of buttons) expect(button).toHaveAttribute('aria-pressed', 'false');
+    await user.click(screen.getByTestId('topbar-mode-browser'));
+    await user.click(screen.getByTestId('topbar-mode-terminal'));
+    await user.click(screen.getByTestId('topbar-mode-preview'));
+    expect(onSelect.mock.calls.map(call => call[0])).toEqual(['browser', 'terminal', 'preview']);
+  });
+
+  it('marks only the active mode (soft fill) and is reachable by keyboard', async () => {
+    const user = userEvent.setup();
+    const onSelect = vi.fn();
+    render(bar('preview', onSelect));
+    expect(screen.getByTestId('topbar-mode-preview')).toHaveClass('on');
+    expect(screen.getByTestId('topbar-mode-preview')).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByTestId('topbar-mode-browser')).not.toHaveClass('on');
+    expect(screen.getByTestId('topbar-mode-terminal')).not.toHaveClass('on');
+    screen.getByTestId('topbar-mode-terminal').focus();
+    await user.keyboard('{Enter}');
+    expect(onSelect).toHaveBeenLastCalledWith('terminal');
   });
 
   it('greys the Browser off the desktop app', () => {
-    render(inApp(<RightBar view={null} browserAvailable={false} onToggle={vi.fn()} />));
-    expect(screen.getByTestId('rightbar-browser')).toBeDisabled();
+    render(bar(null, vi.fn(), false));
+    expect(screen.getByTestId('topbar-mode-browser')).toBeDisabled();
+    expect(screen.getByTestId('topbar-mode-preview')).toBeEnabled();
+  });
+
+  it('R5-D1: the active mode collapses Panel 2; another mode switches without collapsing', () => {
+    expect(nextPanel2View(null, 'terminal')).toBe('terminal');
+    expect(nextPanel2View('terminal', 'terminal')).toBeNull();
+    expect(nextPanel2View('terminal', 'preview')).toBe('preview');
+    expect(nextPanel2View('preview', 'browser')).toBe('browser');
+    expect(nextPanel2View('preview', 'preview')).toBeNull();
+  });
+
+  it('opens Panel 2 in the pressed mode, collapses it on the active one, and has no right icon bar', async () => {
+    const user = userEvent.setup();
+    function Harness() {
+      const ide = useIdeLayout();
+      return (
+        <>
+          <Topbar {...topbarProps({
+            panel2View: ide.layout.right.view,
+            onSelectPanel2: view => ide.setRightView(nextPanel2View(ide.layoutRef.current.right.view, view)),
+          })} />
+          <IdeShell
+            ide={ide}
+            sidebar={null}
+            onSelectView={vi.fn()}
+            workbench={{ describe: () => ({ title: 'tab' }) as TabDescription, renderTab: () => null, renderEmpty: () => null, tabMenu: () => [], stripMenu: () => [], onClose: vi.fn() }}
+            rightPanel={ide.layout.right.view === 'preview' ? <PreviewEmptyState /> : <div data-testid="tool-body" />}
+          />
+        </>
+      );
+    }
+    localStorage.clear();
+    render(inApp(<Harness />));
+    const panel = screen.getByTestId('right-panel');
+    expect(panel).not.toBeVisible();
+    expect(screen.queryByTestId('right-bar')).toBeNull();
+    await user.click(screen.getByTestId('topbar-mode-terminal'));
+    expect(panel).toBeVisible();
+    expect(panel).toHaveAttribute('data-mode', 'terminal');
+    await user.click(screen.getByTestId('topbar-mode-preview'));
+    expect(panel).toHaveAttribute('data-mode', 'preview');
+    expect(screen.getByTestId('panel2-preview-empty')).toHaveTextContent('Open a file, diff or Side Chat to preview it here.');
+    await user.click(screen.getByTestId('topbar-mode-preview'));
+    expect(panel).not.toBeVisible();
+    expect(screen.getByTestId('topbar-mode-preview')).toHaveAttribute('aria-pressed', 'false');
+  });
+});
+
+describe('Panel 2 tabs per mode', () => {
+  const tabs: SheetTab[] = [
+    { id: 't1', group: 'term', name: 'zsh', kind: 'term', icoKind: 'term', ico: '>' },
+    { id: 't2', group: 'term', name: 'zsh (2)', kind: 'term', icoKind: 'term', ico: '>' },
+    { id: 'b1', group: 'browser', name: 'Docs', kind: 'browser', icoKind: 'browser', ico: '◎' },
+  ];
+  const actions: SheetActions = { activateTab: vi.fn(), closeTab: vi.fn(), pinTab: vi.fn(), setTabViewMode: vi.fn(), setTabName: vi.fn() };
+  function sheet(activeGroup: 'term' | 'browser' | null, hidden = false) {
+    return inApp(
+      <Sheet
+        tabs={tabs}
+        activeByGroup={{ term: 't2', browser: 'b1' }}
+        activeGroup={activeGroup}
+        actions={actions}
+        hidden={hidden}
+        renderTab={tab => <div data-testid={`body-${tab.id}`} />}
+      />,
+    );
+  }
+
+  it('R5-D2: each mode keeps its own tabs and reopens its last-used tab; bodies never remount', () => {
+    const view = render(sheet('term'));
+    const term = screen.getByTestId('body-t2');
+    const page = screen.getByTestId('body-b1');
+    expect(screen.getByTestId('sheet-strip-term')).toBeVisible();
+    expect(screen.getByTestId('sheet-strip-browser')).not.toBeVisible();
+    expect(screen.getByTestId('workbench-sheet').querySelector('.sheet-group:not([style*="none"])'))
+      .toHaveAttribute('data-active-tab-id', 't2');
+    // Switch to Browser, then Preview (the Sheet hides), then back to Terminal.
+    view.rerender(sheet('browser'));
+    expect(screen.getByTestId('sheet-strip-term')).not.toBeVisible();
+    view.rerender(sheet(null, true));
+    expect(screen.getByTestId('workbench-sheet')).not.toBeVisible();
+    view.rerender(sheet('term'));
+    expect(screen.getByTestId('body-t2')).toBe(term);
+    expect(screen.getByTestId('body-b1')).toBe(page);
+    expect(screen.getByTestId('workbench-sheet').querySelector('.sheet-group:not([style*="none"])'))
+      .toHaveAttribute('data-active-tab-id', 't2');
+  });
+
+  it('the tab bar holds only tabs: no mode switcher in it', () => {
+    render(sheet('term'));
+    const strip = screen.getByTestId('sheet-strip-term');
+    for (const id of ['topbar-mode-browser', 'topbar-mode-terminal', 'topbar-mode-preview', 'rightbar-browser', 'rightbar-terminal']) {
+      expect(within(strip).queryByTestId(id)).toBeNull();
+    }
+    expect(within(strip).queryByRole('group')).toBeNull();
   });
 });
 

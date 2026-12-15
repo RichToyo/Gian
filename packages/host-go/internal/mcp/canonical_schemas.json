@@ -1,0 +1,3162 @@
+[
+  {
+    "name": "catalog.get_create_options",
+    "kind": "read",
+    "signature": "catalog.get_create_options {refresh:boolean}",
+    "description": "List Gian Workspaces and ready Agents, models, modes, and config options.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "refresh": {
+          "type": "boolean",
+          "description": "Refresh Provider catalogs before returning."
+        }
+      },
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "task.list",
+    "kind": "read",
+    "signature": "task.list {statuses:array of open|done|archived, include_sessions:boolean}",
+    "description": "List canonical Gian Tasks.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "statuses": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string",
+            "enum": [
+              "open",
+              "done",
+              "archived"
+            ]
+          },
+          "description": "Task statuses to include."
+        },
+        "include_sessions": {
+          "type": "boolean",
+          "description": "Include Sessions attached to each Task."
+        }
+      },
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "task.get",
+    "kind": "read",
+    "signature": "task.get {task_id*}",
+    "description": "Get one canonical Task and its Sessions.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "task_id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Task ID."
+        }
+      },
+      "required": [
+        "task_id"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "task.create",
+    "kind": "write",
+    "signature": "task.create (write) {name*, description:string|null}",
+    "description": "Create one Gian Task.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Task name."
+        },
+        "description": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Optional Task description."
+        },
+        "idempotency_key": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "description": "Stable unique key for this intended write. Reuse it only to retry the exact same call."
+        }
+      },
+      "required": [
+        "name",
+        "idempotency_key"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "task.update",
+    "kind": "write",
+    "signature": "task.update (write) {task_id*, name, description:string|null, status=open|done|archived, pinned:boolean}",
+    "description": "Update one Gian Task. Besides task_id, supply at least one of name, description, status or pinned.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "task_id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Task ID."
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "description": "New Task name."
+        },
+        "description": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "New description; null clears it."
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "open",
+            "done",
+            "archived"
+          ],
+          "description": "New Task lifecycle state."
+        },
+        "pinned": {
+          "type": "boolean",
+          "description": "Whether the Task is pinned."
+        },
+        "idempotency_key": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "description": "Stable unique key for this intended write. Reuse it only to retry the exact same call."
+        }
+      },
+      "required": [
+        "task_id",
+        "idempotency_key"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "session.list",
+    "kind": "read",
+    "signature": "session.list {task_id:string|null, workspace_id:string|null, agent_id:string|null, proxy, status:array of new|running|pending|error|done, archived=active|archived|all, limit:integer}",
+    "description": "List canonical Gian Sessions with optional filters.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "task_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Task ID filter; null selects unassigned Sessions."
+        },
+        "workspace_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Workspace ID filter."
+        },
+        "agent_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Agent ID filter."
+        },
+        "proxy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^(?:claude|codex|kimi|grok|[a-z0-9]+(?:[.-][a-z0-9]+)+)$",
+          "description": "Underlying Proxy pluginId filter."
+        },
+        "status": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string",
+            "enum": [
+              "new",
+              "running",
+              "pending",
+              "error",
+              "done"
+            ]
+          },
+          "description": "Session statuses."
+        },
+        "archived": {
+          "type": "string",
+          "enum": [
+            "active",
+            "archived",
+            "all"
+          ],
+          "description": "Archive filter."
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 200,
+          "description": "Maximum rows."
+        }
+      },
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "session.get",
+    "kind": "read",
+    "signature": "session.get {session_id*}",
+    "description": "Get one Gian Session with resolved Agent/config state.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "session_id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Session ID."
+        }
+      },
+      "required": [
+        "session_id"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "session.read",
+    "kind": "read",
+    "signature": "session.read {session_id*, before_turn:integer|null, turns:integer, view=messages|events}",
+    "description": "Read recent Session messages or raw projected events.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "session_id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Session ID."
+        },
+        "before_turn": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 1
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Read Turns before this Turn number; null or omitted reads the latest."
+        },
+        "turns": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 10,
+          "description": "Number of Turns."
+        },
+        "view": {
+          "type": "string",
+          "enum": [
+            "messages",
+            "events"
+          ],
+          "description": "Projection to return."
+        }
+      },
+      "required": [
+        "session_id"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "session.create",
+    "kind": "write",
+    "signature": "session.create (write) {workspace_id*, task_id, agent_id*, name, config:{model:string|null, thinking_effort:string|null, approval_mode:plan|ask|auto|custom|full-access|null, service_tier:fast|null, session:object, turn:object}}",
+    "description": "Create a Session from explicit Workspace and saved Agent IDs.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "workspace_id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Workspace ID from catalog.get_create_options."
+        },
+        "task_id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Optional Task ID."
+        },
+        "agent_id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Saved Agent ID from catalog.get_create_options."
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Optional Session name."
+        },
+        "config": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "model": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Provider model ID; null restores the Agent default."
+            },
+            "thinking_effort": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Provider thinking/reasoning option; null restores the default."
+            },
+            "approval_mode": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "enum": [
+                    "plan",
+                    "ask",
+                    "auto",
+                    "custom",
+                    "full-access"
+                  ]
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Approval mode; null restores the Agent default."
+            },
+            "service_tier": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "enum": [
+                    "fast"
+                  ]
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Use fast or null. Legacy flex is read-only."
+            },
+            "session": {
+              "type": "object",
+              "additionalProperties": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "boolean"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "turn": {
+              "type": "object",
+              "additionalProperties": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "boolean"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "idempotency_key": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "description": "Stable unique key for this intended write. Reuse it only to retry the exact same call."
+        }
+      },
+      "required": [
+        "workspace_id",
+        "agent_id",
+        "idempotency_key"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "session.update",
+    "kind": "write",
+    "signature": "session.update (write) {session_id*, name, config:{model:string|null, thinking_effort:string|null, approval_mode:plan|ask|auto|custom|full-access|null, service_tier:fast|null, session:object, turn:object}, expected_session_revision}",
+    "description": "Update Session metadata or config for its next Turn. Besides session_id, supply name, config or both.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "session_id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Session ID."
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "description": "New Session name."
+        },
+        "config": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "model": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Provider model ID; null restores the Agent default."
+            },
+            "thinking_effort": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Provider thinking/reasoning option; null restores the default."
+            },
+            "approval_mode": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "enum": [
+                    "plan",
+                    "ask",
+                    "auto",
+                    "custom",
+                    "full-access"
+                  ]
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Approval mode; null restores the Agent default."
+            },
+            "service_tier": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "enum": [
+                    "fast"
+                  ]
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Use fast or null. Legacy flex is read-only."
+            },
+            "session": {
+              "type": "object",
+              "additionalProperties": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "boolean"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "turn": {
+              "type": "object",
+              "additionalProperties": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "boolean"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "expected_session_revision": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Optional Session revision for compare-and-write."
+        },
+        "idempotency_key": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "description": "Stable unique key for this intended write. Reuse it only to retry the exact same call."
+        }
+      },
+      "required": [
+        "session_id",
+        "idempotency_key"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "session.assign_task",
+    "kind": "write",
+    "signature": "session.assign_task (write) {session_id*, task_id*}",
+    "description": "Assign an existing Session to an open Task.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "session_id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Session ID."
+        },
+        "task_id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Task ID."
+        },
+        "idempotency_key": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "description": "Stable unique key for this intended write. Reuse it only to retry the exact same call."
+        }
+      },
+      "required": [
+        "session_id",
+        "task_id",
+        "idempotency_key"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "session.set_subtask_state",
+    "kind": "write",
+    "signature": "session.set_subtask_state (write) {session_id*, state*=completed|open}",
+    "description": "Mark a Task Session completed or reopen it.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "session_id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Session ID."
+        },
+        "state": {
+          "type": "string",
+          "enum": [
+            "completed",
+            "open"
+          ],
+          "description": "Desired Subtask state."
+        },
+        "idempotency_key": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "description": "Stable unique key for this intended write. Reuse it only to retry the exact same call."
+        }
+      },
+      "required": [
+        "session_id",
+        "state",
+        "idempotency_key"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "session.archive",
+    "kind": "write",
+    "signature": "session.archive (write) {session_id*, archived*:boolean}",
+    "description": "Explicitly archive or restore one Session.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "session_id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Session ID."
+        },
+        "archived": {
+          "type": "boolean",
+          "description": "Desired archive flag."
+        },
+        "idempotency_key": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "description": "Stable unique key for this intended write. Reuse it only to retry the exact same call."
+        }
+      },
+      "required": [
+        "session_id",
+        "archived",
+        "idempotency_key"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "idempotentHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "session.send",
+    "kind": "write",
+    "signature": "session.send (write) {session_id*, text*, busy=queue|fail|steer, items:object[], context_items:object[], composer_document:{version*:integer, segments*:object[]}}",
+    "description": "Deliver a user message to a Session. Busy Sessions queue by default.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "session_id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Session ID."
+        },
+        "text": {
+          "type": "string",
+          "minLength": 1,
+          "description": "User message."
+        },
+        "busy": {
+          "type": "string",
+          "enum": [
+            "queue",
+            "fail",
+            "steer"
+          ],
+          "description": "Behavior when a Turn is active."
+        },
+        "items": {
+          "type": "array",
+          "maxItems": 32,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "type"
+            ],
+            "properties": {
+              "type": {
+                "type": "string",
+                "enum": [
+                  "text",
+                  "localImage",
+                  "localFile",
+                  "skill"
+                ],
+                "description": "Item kind."
+              },
+              "text": {
+                "type": "string",
+                "description": "type text only: the text."
+              },
+              "path": {
+                "type": "string",
+                "description": "Absolute path for localImage, localFile and skill."
+              },
+              "name": {
+                "type": "string",
+                "description": "Display name; required for skill."
+              },
+              "mime": {
+                "type": "string",
+                "description": "MIME type for localImage and localFile."
+              },
+              "size": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Size in bytes for localImage and localFile."
+              }
+            }
+          },
+          "description": "Optional structured input items. Host ownership checks still apply."
+        },
+        "context_items": {
+          "type": "array",
+          "maxItems": 16,
+          "items": {
+            "type": "object",
+            "required": [
+              "type",
+              "id"
+            ],
+            "properties": {
+              "type": {
+                "type": "string",
+                "enum": [
+                  "pastedText",
+                  "folder",
+                  "file",
+                  "session",
+                  "browserElement"
+                ],
+                "description": "Context item kind."
+              },
+              "id": {
+                "type": "string",
+                "description": "Context item ID."
+              },
+              "text": {
+                "type": "string",
+                "description": "pastedText: the pasted text."
+              },
+              "lineCount": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "pastedText: line count."
+              },
+              "byteSize": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "pastedText: size in bytes."
+              },
+              "origin": {
+                "type": "string",
+                "enum": [
+                  "selection"
+                ],
+                "description": "pastedText: optional origin."
+              },
+              "path": {
+                "type": "string",
+                "description": "folder or file: absolute path."
+              },
+              "name": {
+                "type": "string",
+                "description": "folder or file: display name."
+              },
+              "sessionId": {
+                "type": "string",
+                "description": "session: referenced Session ID."
+              },
+              "title": {
+                "type": "string",
+                "description": "session: Session title."
+              },
+              "workspaceName": {
+                "type": "string",
+                "description": "session: optional Workspace name."
+              }
+            }
+          },
+          "description": "Optional message context items."
+        },
+        "composer_document": {
+          "type": "object",
+          "properties": {
+            "version": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 1,
+              "description": "Composer document version; always 1."
+            },
+            "segments": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": [
+                  "type"
+                ],
+                "properties": {
+                  "type": {
+                    "type": "string",
+                    "enum": [
+                      "text",
+                      "reference"
+                    ],
+                    "description": "Segment kind."
+                  },
+                  "text": {
+                    "type": "string",
+                    "description": "text: the text."
+                  },
+                  "id": {
+                    "type": "string",
+                    "description": "reference: ID of an item in items or context_items."
+                  },
+                  "referenceType": {
+                    "type": "string",
+                    "enum": [
+                      "attachment",
+                      "context"
+                    ],
+                    "description": "reference: attachment (items) or context (context_items)."
+                  },
+                  "label": {
+                    "type": "string",
+                    "description": "reference: chip label."
+                  },
+                  "kind": {
+                    "type": "string",
+                    "enum": [
+                      "file",
+                      "session"
+                    ],
+                    "description": "reference: optional chip kind."
+                  }
+                }
+              },
+              "description": "Text and reference segments in order."
+            }
+          },
+          "required": [
+            "version",
+            "segments"
+          ],
+          "additionalProperties": false,
+          "description": "Optional composer document compiled with the message text."
+        },
+        "idempotency_key": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "description": "Stable unique key for this intended write. Reuse it only to retry the exact same call."
+        }
+      },
+      "required": [
+        "session_id",
+        "text",
+        "idempotency_key"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "session.cancel_delivery",
+    "kind": "write",
+    "signature": "session.cancel_delivery (write) {delivery_id*}",
+    "description": "Cancel a queued delivery before its Turn starts.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "delivery_id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Delivery ID returned by session.send."
+        },
+        "idempotency_key": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "description": "Stable unique key for this intended write. Reuse it only to retry the exact same call."
+        }
+      },
+      "required": [
+        "delivery_id",
+        "idempotency_key"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "idempotentHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "session.wait",
+    "kind": "read",
+    "signature": "session.wait {session_id*, delivery_id, until:array of interaction|turn_terminal, timeout_ms:integer}",
+    "description": "Wait for a Session interaction or terminal Turn/delivery state.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "session_id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Session ID."
+        },
+        "delivery_id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Optional delivery ID to follow."
+        },
+        "until": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string",
+            "enum": [
+              "interaction",
+              "turn_terminal"
+            ]
+          },
+          "description": "Events that may end the wait."
+        },
+        "timeout_ms": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 45000,
+          "description": "Wait limit in milliseconds."
+        }
+      },
+      "required": [
+        "session_id"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "session.stop",
+    "kind": "write",
+    "signature": "session.stop (write) {session_id*, expected_session_revision}",
+    "description": "Stop the active Turn; succeeds as a no-op when already idle.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "session_id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Session ID."
+        },
+        "expected_session_revision": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Optional Session revision for compare-and-write."
+        },
+        "idempotency_key": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "description": "Stable unique key for this intended write. Reuse it only to retry the exact same call."
+        }
+      },
+      "required": [
+        "session_id",
+        "idempotency_key"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "idempotentHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "queue.update",
+    "kind": "write",
+    "signature": "queue.update (write) {session_id*, queue_id*, text*, expected_queue_revision}",
+    "description": "Edit one queued message text without changing attachments or position.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "session_id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Session ID."
+        },
+        "queue_id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Queue entry ID."
+        },
+        "text": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Replacement text."
+        },
+        "expected_queue_revision": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Optional Queue revision for compare-and-write."
+        },
+        "idempotency_key": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "description": "Stable unique key for this intended write. Reuse it only to retry the exact same call."
+        }
+      },
+      "required": [
+        "session_id",
+        "queue_id",
+        "text",
+        "idempotency_key"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "queue.remove",
+    "kind": "write",
+    "signature": "queue.remove (write) {session_id*, queue_id*, expected_queue_revision}",
+    "description": "Remove one Queue entry and cancel its Tool delivery if present.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "session_id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Session ID."
+        },
+        "queue_id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Queue entry ID."
+        },
+        "expected_queue_revision": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Optional Queue revision for compare-and-write."
+        },
+        "idempotency_key": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "description": "Stable unique key for this intended write. Reuse it only to retry the exact same call."
+        }
+      },
+      "required": [
+        "session_id",
+        "queue_id",
+        "idempotency_key"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "queue.clear",
+    "kind": "write",
+    "signature": "queue.clear (write) {session_id*, expected_queue_revision}",
+    "description": "Clear the Session Queue and cancel Tool-created queued deliveries.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "session_id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Session ID."
+        },
+        "expected_queue_revision": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Optional Queue revision for compare-and-write."
+        },
+        "idempotency_key": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "description": "Stable unique key for this intended write. Reuse it only to retry the exact same call."
+        }
+      },
+      "required": [
+        "session_id",
+        "idempotency_key"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "idempotentHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "queue.send_now",
+    "kind": "write",
+    "signature": "queue.send_now (write) {session_id*, expected_queue_revision}",
+    "description": "Start the Queue head or steer the whole Queue into the active Turn.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "session_id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Session ID."
+        },
+        "expected_queue_revision": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Optional Queue revision for compare-and-write."
+        },
+        "idempotency_key": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "description": "Stable unique key for this intended write. Reuse it only to retry the exact same call."
+        }
+      },
+      "required": [
+        "session_id",
+        "idempotency_key"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "idempotentHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "browser.tabs",
+    "kind": "read",
+    "signature": "browser.tabs {}",
+    "description": "List the tabs in Gian Browser, including page generation, lifecycle, URL, title, and control state.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": true
+    }
+  },
+  {
+    "name": "browser.open",
+    "kind": "write",
+    "signature": "browser.open (write) {url*, tab_id, activate:boolean}",
+    "description": "Open a URL in Gian Browser. Omit tab_id to create a visible panel2 tab; provide tab_id to navigate an existing tab.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "url": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 8192,
+          "description": "HTTP(S), gian-browser, or allowed about URL."
+        },
+        "tab_id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Existing Browser tab ID. Omit to create a tab."
+        },
+        "activate": {
+          "type": "boolean",
+          "description": "Present a newly created tab in panel2. Defaults to true."
+        },
+        "idempotency_key": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "description": "Stable unique key for this intended write. Reuse it only to retry the exact same call."
+        }
+      },
+      "required": [
+        "url",
+        "idempotency_key"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": true
+    }
+  },
+  {
+    "name": "browser.snapshot",
+    "kind": "read",
+    "signature": "browser.snapshot {tab_id*, max_nodes:integer}",
+    "description": "Read the page accessibility tree. Interactive nodes receive @e refs that can be used only with this snapshot_id and page generation.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "tab_id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Browser tab ID."
+        },
+        "max_nodes": {
+          "type": "integer",
+          "minimum": 20,
+          "maximum": 1000,
+          "description": "Maximum AX nodes to inspect; defaults to 500."
+        }
+      },
+      "required": [
+        "tab_id"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": true
+    }
+  },
+  {
+    "name": "browser.click",
+    "kind": "write",
+    "signature": "browser.click (write) {tab_id*, snapshot_id*, ref*}",
+    "description": "Click an element from the latest Browser accessibility snapshot using its @e ref.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "tab_id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Browser tab ID."
+        },
+        "snapshot_id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Snapshot ID returned by browser.snapshot."
+        },
+        "ref": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Interactive element ref such as @e3."
+        },
+        "idempotency_key": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "description": "Stable unique key for this intended write. Reuse it only to retry the exact same call."
+        }
+      },
+      "required": [
+        "tab_id",
+        "snapshot_id",
+        "ref",
+        "idempotency_key"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": true
+    }
+  },
+  {
+    "name": "browser.fill",
+    "kind": "write",
+    "signature": "browser.fill (write) {tab_id*, snapshot_id*, ref*, text*}",
+    "description": "Replace the value of an editable element from a Browser accessibility snapshot and dispatch input/change events.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "tab_id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Browser tab ID."
+        },
+        "snapshot_id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Snapshot ID returned by browser.snapshot."
+        },
+        "ref": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Editable element ref such as @e3."
+        },
+        "text": {
+          "type": "string",
+          "maxLength": 100000,
+          "description": "Replacement text."
+        },
+        "idempotency_key": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "description": "Stable unique key for this intended write. Reuse it only to retry the exact same call."
+        }
+      },
+      "required": [
+        "tab_id",
+        "snapshot_id",
+        "ref",
+        "text",
+        "idempotency_key"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": true
+    }
+  },
+  {
+    "name": "browser.press",
+    "kind": "write",
+    "signature": "browser.press (write) {tab_id*, key*, snapshot_id, ref}",
+    "description": "Press a keyboard key or chord in the page. Supply snapshot_id and ref together to focus a snapshot element first.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "tab_id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Browser tab ID."
+        },
+        "key": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100,
+          "description": "Key or chord, for example Enter, Tab, Escape, or Control+A."
+        },
+        "snapshot_id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Optional snapshot ID used with ref."
+        },
+        "ref": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Optional element ref to focus before pressing."
+        },
+        "idempotency_key": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "description": "Stable unique key for this intended write. Reuse it only to retry the exact same call."
+        }
+      },
+      "required": [
+        "tab_id",
+        "key",
+        "idempotency_key"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": true
+    }
+  },
+  {
+    "name": "browser.wait",
+    "kind": "read",
+    "signature": "browser.wait {tab_id*, condition=load|text, text, timeout_ms:integer}",
+    "description": "Wait until the page stops loading or visible body text appears.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "tab_id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Browser tab ID."
+        },
+        "condition": {
+          "type": "string",
+          "enum": [
+            "load",
+            "text"
+          ],
+          "description": "Condition; defaults to load."
+        },
+        "text": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Required text when condition is text."
+        },
+        "timeout_ms": {
+          "type": "integer",
+          "minimum": 100,
+          "maximum": 30000,
+          "description": "Wait limit; defaults to 10000 ms."
+        }
+      },
+      "required": [
+        "tab_id"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": true
+    }
+  },
+  {
+    "name": "browser.evaluate",
+    "kind": "action",
+    "signature": "browser.evaluate {tab_id*, expression*}",
+    "description": "Evaluate JavaScript in the page main world as a non-idempotent escape hatch for complex operations. Prefer snapshot/click/fill/press first. Result must be serializable and at most 256 KiB and is never written to the Gian Tool ledger.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "tab_id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Browser tab ID."
+        },
+        "expression": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100000,
+          "description": "JavaScript expression, optionally returning a Promise."
+        }
+      },
+      "required": [
+        "tab_id",
+        "expression"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": true
+    }
+  },
+  {
+    "name": "browser.screenshot",
+    "kind": "read",
+    "signature": "browser.screenshot {tab_id*, max_width:integer}",
+    "description": "Capture the current Browser viewport as a PNG image.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "tab_id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Browser tab ID."
+        },
+        "max_width": {
+          "type": "integer",
+          "minimum": 320,
+          "maximum": 2000,
+          "description": "Maximum image width; defaults to 1600."
+        }
+      },
+      "required": [
+        "tab_id"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": true
+    }
+  },
+  {
+    "name": "browser.go_back",
+    "kind": "write",
+    "signature": "browser.go_back (write) {tab_id*}",
+    "description": "Navigate one step back in a Gian Browser tab.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "tab_id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Browser tab ID."
+        },
+        "idempotency_key": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "description": "Stable unique key for this intended write. Reuse it only to retry the exact same call."
+        }
+      },
+      "required": [
+        "tab_id",
+        "idempotency_key"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": true
+    }
+  },
+  {
+    "name": "browser.reload",
+    "kind": "write",
+    "signature": "browser.reload (write) {tab_id*, ignore_cache:boolean}",
+    "description": "Reload a Gian Browser tab and invalidate prior element refs.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "tab_id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Browser tab ID."
+        },
+        "ignore_cache": {
+          "type": "boolean",
+          "description": "Reload without cached resources."
+        },
+        "idempotency_key": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "description": "Stable unique key for this intended write. Reuse it only to retry the exact same call."
+        }
+      },
+      "required": [
+        "tab_id",
+        "idempotency_key"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": true
+    }
+  },
+  {
+    "name": "browser.close",
+    "kind": "write",
+    "signature": "browser.close (write) {tab_id*}",
+    "description": "Close a Gian Browser tab.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "tab_id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Browser tab ID."
+        },
+        "idempotency_key": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "description": "Stable unique key for this intended write. Reuse it only to retry the exact same call."
+        }
+      },
+      "required": [
+        "tab_id",
+        "idempotency_key"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "idempotentHint": true,
+      "openWorldHint": true
+    }
+  },
+  {
+    "name": "interaction.list",
+    "kind": "read",
+    "signature": "interaction.list {session_id}",
+    "description": "List pending approvals, questions, and native choices.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "session_id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Optional Session ID filter."
+        }
+      },
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "interaction.respond",
+    "kind": "write",
+    "signature": "interaction.respond (write) {session_id*, interaction_id*, decision=allow_once|allow_session|decline|accept_with_auto|accept_with_ask|keep_planning, answers:object, native_option_id, expected_interaction_revision}",
+    "description": "Resolve one pending interaction using only its advertised choices. Besides session_id and interaction_id, supply decision, answers or native_option_id.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "session_id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Session ID."
+        },
+        "interaction_id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Interaction ID."
+        },
+        "decision": {
+          "type": "string",
+          "enum": [
+            "allow_once",
+            "allow_session",
+            "decline",
+            "accept_with_auto",
+            "accept_with_ask",
+            "keep_planning"
+          ],
+          "description": "Advertised standard decision."
+        },
+        "answers": {
+          "type": "object",
+          "additionalProperties": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            ]
+          },
+          "description": "Answers keyed by advertised question ID."
+        },
+        "native_option_id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Advertised native Provider option ID."
+        },
+        "expected_interaction_revision": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Optional Interaction revision for compare-and-write."
+        },
+        "idempotency_key": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "description": "Stable unique key for this intended write. Reuse it only to retry the exact same call."
+        }
+      },
+      "required": [
+        "session_id",
+        "interaction_id",
+        "idempotency_key"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "pa.routes",
+    "kind": "read",
+    "signature": "pa.routes {difficulty*=simple|standard|complex, agent_id, model, effort, required_capabilities:string[], deadline_at, estimated_minutes:integer}",
+    "description": "Bot conversation only: rank ready Worker Agent/model/effort combinations using capabilities, quota and deadline.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "difficulty": {
+          "type": "string",
+          "enum": [
+            "simple",
+            "standard",
+            "complex"
+          ],
+          "description": "Required level for this subtask."
+        },
+        "agent_id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Exact configured Agent ID to lock."
+        },
+        "model": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Exact advertised model to lock."
+        },
+        "effort": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Exact advertised reasoning effort to lock."
+        },
+        "required_capabilities": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Required runtime capabilities."
+        },
+        "deadline_at": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Optional ISO deadline with timezone."
+        },
+        "estimated_minutes": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Estimated worker duration in minutes."
+        }
+      },
+      "required": [
+        "difficulty"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "pa.status",
+    "kind": "read",
+    "signature": "pa.status {mode=summary|full|detail, detail_id, cursor}",
+    "description": "Read this bot: its work items, exact Worker Sessions with their last time-stamped progress, open questions to the owner, follow-ups and recent connector facts. Omit mode for full details or request a compact summary.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "mode": {
+          "type": "string",
+          "enum": [
+            "summary",
+            "full",
+            "detail"
+          ],
+          "description": "Status detail level"
+        },
+        "detail_id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Required for detail: authorized Worker evidence locator"
+        },
+        "cursor": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Optional evidence page cursor in detail mode"
+        }
+      },
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "pa.delegate",
+    "kind": "write",
+    "signature": "pa.delegate (write) {difficulty*=simple|standard|complex, agent_id, model, effort, required_capabilities:string[], deadline_at, estimated_minutes:integer, title*, spec*, reason*, job_id, root_id, step:integer|string}",
+    "description": "Bot conversation only: create a supervised real Worker Session in this workspace, send the spec and return immediately. Its result arrives in this conversation; do not wait or poll. In a background DM turn (connector or reminder), pass an existing DM root_id (from pa.channel.read) to bind this turn and Worker to that thread instead of creating a placeholder post.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "difficulty": {
+          "type": "string",
+          "enum": [
+            "simple",
+            "standard",
+            "complex"
+          ],
+          "description": "Required level for this subtask."
+        },
+        "agent_id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Exact configured Agent ID to lock."
+        },
+        "model": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Exact advertised model to lock."
+        },
+        "effort": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Exact advertised reasoning effort to lock."
+        },
+        "required_capabilities": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Required runtime capabilities."
+        },
+        "deadline_at": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Optional ISO deadline with timezone."
+        },
+        "estimated_minutes": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Estimated worker duration in minutes."
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Worker title"
+        },
+        "spec": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Deliverable, constraints, allowed edits and acceptance evidence"
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Why this route fits the work"
+        },
+        "job_id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Optional work item of this bot the Worker belongs to"
+        },
+        "root_id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Optional existing top-level thread root ID in this bot's active DM to bind a background turn and Worker to",
+          "maxLength": 128
+        },
+        "step": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0
+            },
+            {
+              "type": "string"
+            }
+          ],
+          "description": "Optional plan step the Worker works on: its 0-based index or its title"
+        },
+        "idempotency_key": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "description": "Stable unique key for this intended write. Reuse it only to retry the exact same call."
+        }
+      },
+      "required": [
+        "difficulty",
+        "title",
+        "spec",
+        "reason",
+        "idempotency_key"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "pa.progress",
+    "kind": "write",
+    "signature": "pa.progress (write) {note*}",
+    "description": "Active PA Worker only: report concrete interim evidence to the owning bot without starting a new bot turn.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "note": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Brief timestamped progress; distinguish verified facts from plans"
+        },
+        "idempotency_key": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "description": "Stable unique key for this intended write. Reuse it only to retry the exact same call."
+        }
+      },
+      "required": [
+        "note",
+        "idempotency_key"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "pa.connectors.list",
+    "kind": "read",
+    "signature": "pa.connectors.list {}",
+    "description": "List ingress connectors bound to this bot.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "pa.connectors.create",
+    "kind": "write",
+    "signature": "pa.connectors.create (write) {name*, description, wake:boolean}",
+    "description": "Create a local ingress for your own integration. Pipe JSON events to the returned send command. Keep external authentication in your adapter.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Stable connector name"
+        },
+        "description": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Purpose of the integration"
+        },
+        "wake": {
+          "type": "boolean",
+          "description": "Wake this bot on new facts. Default false."
+        },
+        "idempotency_key": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "description": "Stable unique key for this intended write. Reuse it only to retry the exact same call."
+        }
+      },
+      "required": [
+        "name",
+        "idempotency_key"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "pa.connectors.rotate",
+    "kind": "write",
+    "signature": "pa.connectors.rotate (write) {binding_id*}",
+    "description": "Rotate this bot’s connector credential atomically. The old token stops working. Existing managed send commands continue working.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "binding_id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Connector ID"
+        },
+        "idempotency_key": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "description": "Stable unique key for this intended write. Reuse it only to retry the exact same call."
+        }
+      },
+      "required": [
+        "binding_id",
+        "idempotency_key"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "pa.connectors.revoke",
+    "kind": "write",
+    "signature": "pa.connectors.revoke (write) {binding_id*}",
+    "description": "Revoke a connector belonging to this bot.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "binding_id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Connector ID"
+        },
+        "idempotency_key": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "description": "Stable unique key for this intended write. Reuse it only to retry the exact same call."
+        }
+      },
+      "required": [
+        "binding_id",
+        "idempotency_key"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "pa.deadline",
+    "kind": "write",
+    "signature": "pa.deadline (write) {due_at*, note*, assignment_id, job_id}",
+    "description": "Bot conversation only: register a durable one-time follow-up. It becomes a one-time Automation in this conversation; tie it to an assignment so the Worker result cancels it.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "due_at": {
+          "type": "string",
+          "minLength": 1,
+          "description": "ISO instant with timezone"
+        },
+        "note": {
+          "type": "string",
+          "minLength": 1,
+          "description": "What to check when due"
+        },
+        "assignment_id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Optional active assignment of this bot"
+        },
+        "job_id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Optional work item of this bot"
+        },
+        "idempotency_key": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "description": "Stable unique key for this intended write. Reuse it only to retry the exact same call."
+        }
+      },
+      "required": [
+        "due_at",
+        "note",
+        "idempotency_key"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "pa.finish",
+    "kind": "write",
+    "signature": "pa.finish (write) {summary*, job_id, outcome=succeeded|failed}",
+    "description": "Bot conversation only: close a work item only when its acceptance conditions are met, citing evidence. Worker completion alone does not close it.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "summary": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Outcome and acceptance evidence"
+        },
+        "job_id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Work item to close; optional when exactly one is open"
+        },
+        "outcome": {
+          "type": "string",
+          "enum": [
+            "succeeded",
+            "failed"
+          ],
+          "description": "Whether the goal was met (default succeeded)"
+        },
+        "idempotency_key": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "description": "Stable unique key for this intended write. Reuse it only to retry the exact same call."
+        }
+      },
+      "required": [
+        "summary",
+        "idempotency_key"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "pa.work",
+    "kind": "write",
+    "signature": "pa.work (write) {title*, goal}",
+    "description": "Bot conversation only: open a work item (title and goal) to group Workers and follow-ups. It is a record in this conversation, not a new chat.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Short title"
+        },
+        "goal": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Goal and acceptance conditions"
+        },
+        "idempotency_key": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "description": "Stable unique key for this intended write. Reuse it only to retry the exact same call."
+        }
+      },
+      "required": [
+        "title",
+        "idempotency_key"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "pa.ask",
+    "kind": "write",
+    "signature": "pa.ask (write) {question*, options:string[], job_id, session_id, interaction_id}",
+    "description": "Bot conversation only: ask the owner with a Needs-you card. The answer arrives in this conversation as an owner message. For a Worker request you want the owner to decide, pass its session_id and interaction_id, then resolve it with interaction.respond.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "question": {
+          "type": "string",
+          "minLength": 1,
+          "description": "The question, with what you need decided"
+        },
+        "options": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Optional suggested answers"
+        },
+        "job_id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Optional work item"
+        },
+        "session_id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Optional Worker Session the question is about"
+        },
+        "interaction_id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Optional pending Worker interaction the question is about"
+        },
+        "idempotency_key": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "description": "Stable unique key for this intended write. Reuse it only to retry the exact same call."
+        }
+      },
+      "required": [
+        "question",
+        "idempotency_key"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "pa.channel.read",
+    "kind": "read",
+    "signature": "pa.channel.read {channel_id, epoch, root_id, cursor, around, limit:integer}",
+    "description": "Read your bot channel or a thread rooted at a channel entry. Browsing does not acknowledge owner reads.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "channel_id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Authorized channel ID; requires epoch"
+        },
+        "epoch": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Current epoch; requires channel_id"
+        },
+        "root_id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Thread root"
+        },
+        "cursor": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Continuation cursor"
+        },
+        "around": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Center on this entry"
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100
+        }
+      },
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "pa.channel.react",
+    "kind": "write",
+    "signature": "pa.channel.react (write) {entry_id*, emoji*, present*:boolean}",
+    "description": "Set or remove your bot’s reaction on one canonical message.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "entry_id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Entry to react to"
+        },
+        "emoji": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Supported channel emoji"
+        },
+        "present": {
+          "type": "boolean"
+        },
+        "idempotency_key": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "description": "Stable unique key for this intended write. Reuse it only to retry the exact same call."
+        }
+      },
+      "required": [
+        "entry_id",
+        "emoji",
+        "present",
+        "idempotency_key"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "pa.channel.reply",
+    "kind": "write",
+    "signature": "pa.channel.reply (write) {text*, root_id, mentioned_bot_ids:string[], also_send:boolean}",
+    "description": "Reply to the current dispatch thread. In a background DM turn (connector or reminder), pass an existing DM root_id (from pa.channel.read) to bind this turn and reply into that thread instead of starting a new post. Also show in its timeline only when requested.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "text": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Reply to the bound thread",
+          "maxLength": 262144
+        },
+        "root_id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Optional existing top-level thread root ID in this bot's active DM (e.g. from pa.channel.read). In a background turn (connector or reminder), binds this turn and replies into that thread instead of creating a new post.",
+          "maxLength": 128
+        },
+        "mentioned_bot_ids": {
+          "type": "array",
+          "maxItems": 100,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "description": "Structured member IDs addressed by this message"
+        },
+        "also_send": {
+          "type": "boolean",
+          "description": "Also show in the main timeline. Default false."
+        },
+        "idempotency_key": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "description": "Stable unique key for this intended write. Reuse it only to retry the exact same call."
+        }
+      },
+      "required": [
+        "text",
+        "idempotency_key"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "pa.channel.post",
+    "kind": "write",
+    "signature": "pa.channel.post (write) {channel_id*, mentioned_bot_ids:string[], text*}",
+    "description": "Start a new top-level post in an authorized channel.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "channel_id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Authorized destination channel",
+          "maxLength": 128
+        },
+        "mentioned_bot_ids": {
+          "type": "array",
+          "maxItems": 100,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "description": "Structured member IDs addressed by this message"
+        },
+        "text": {
+          "type": "string",
+          "minLength": 1,
+          "description": "New top-level post",
+          "maxLength": 262144
+        },
+        "idempotency_key": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "description": "Stable unique key for this intended write. Reuse it only to retry the exact same call."
+        }
+      },
+      "required": [
+        "channel_id",
+        "text",
+        "idempotency_key"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "pa.search",
+    "kind": "read",
+    "signature": "pa.search {scope=memory, query*, limit:integer}",
+    "description": "Bot conversation only: search your own history, your conversation, your Workers' transcripts and your earlier job chats, for a word or phrase. Set scope to memory to search private MEMORY.md, journals and notes by relative path and line range.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "scope": {
+          "type": "string",
+          "enum": [
+            "memory"
+          ],
+          "description": "Search private bot memory files"
+        },
+        "query": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Word or phrase (2-200 characters)"
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 50,
+          "description": "Results (default 10)."
+        }
+      },
+      "required": [
+        "query"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "pa.memory.read",
+    "kind": "read",
+    "signature": "pa.memory.read {path*, line*:integer, column:integer, max_chars:integer}",
+    "description": "Read private bot memory from a pa.search memory locator. Use start_line as line, then follow next. DM dispatch only.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Relative MEMORY.md, journal or notes Markdown path",
+          "maxLength": 1024
+        },
+        "line": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "One-based start line"
+        },
+        "column": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "UTF-16 column (default zero)"
+        },
+        "max_chars": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 8192,
+          "description": "Maximum returned characters (default 2048)"
+        }
+      },
+      "required": [
+        "path",
+        "line"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "schedule.preview",
+    "kind": "read",
+    "signature": "schedule.preview {trigger*:{kind*=once|cron|interval, at, expression, every_ms:integer, anchor_at}, timezone*, after, limit:integer}",
+    "description": "Preview future occurrences of a schedule trigger. Read-only.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "trigger": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "once",
+                "cron",
+                "interval"
+              ],
+              "description": "Trigger kind."
+            },
+            "at": {
+              "type": "string",
+              "description": "kind once only: RFC 3339 instant with Z or explicit offset."
+            },
+            "expression": {
+              "type": "string",
+              "description": "kind cron only: standard 5-field cron (minute hour day-of-month month day-of-week)."
+            },
+            "every_ms": {
+              "type": "integer",
+              "minimum": 300000,
+              "maximum": 31536000000,
+              "description": "kind interval only: interval in ms (>= 5 minutes)."
+            },
+            "anchor_at": {
+              "type": "string",
+              "description": "kind interval only: RFC 3339 instant anchoring the interval grid."
+            }
+          },
+          "description": "Trigger: {kind:\"once\", at} | {kind:\"cron\", expression} | {kind:\"interval\", every_ms, anchor_at}, with no other fields. Minimum pace is 5 minutes."
+        },
+        "timezone": {
+          "type": "string",
+          "minLength": 1,
+          "description": "IANA timezone name."
+        },
+        "after": {
+          "type": "string",
+          "minLength": 1,
+          "description": "RFC 3339 instant to preview after; defaults to now."
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 3,
+          "maximum": 10,
+          "description": "Occurrence count (3-10)."
+        }
+      },
+      "required": [
+        "trigger",
+        "timezone"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "schedule.create",
+    "kind": "write",
+    "signature": "schedule.create (write) {name*, prompt*, trigger*:{kind*=once|cron|interval, at, expression, every_ms:integer, anchor_at}, timezone*, misfire_policy=skip|run_once, confirmation_timeout_ms:integer}",
+    "description": "Propose a schedule bound to this conversation. When the requested action and timing are known, call this tool to show the user a confirmation card. Results default to this conversation; destination and formatting are not required clarifications. Blocks until the user approves or rejects it in Gian; creation is host-enforced confirmation, never silent.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Schedule name."
+        },
+        "prompt": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Durable prompt sent to the bound conversation on every occurrence."
+        },
+        "trigger": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "once",
+                "cron",
+                "interval"
+              ],
+              "description": "Trigger kind."
+            },
+            "at": {
+              "type": "string",
+              "description": "kind once only: RFC 3339 instant with Z or explicit offset."
+            },
+            "expression": {
+              "type": "string",
+              "description": "kind cron only: standard 5-field cron (minute hour day-of-month month day-of-week)."
+            },
+            "every_ms": {
+              "type": "integer",
+              "minimum": 300000,
+              "maximum": 31536000000,
+              "description": "kind interval only: interval in ms (>= 5 minutes)."
+            },
+            "anchor_at": {
+              "type": "string",
+              "description": "kind interval only: RFC 3339 instant anchoring the interval grid."
+            }
+          },
+          "description": "Trigger: {kind:\"once\", at} | {kind:\"cron\", expression} | {kind:\"interval\", every_ms, anchor_at}, with no other fields. Minimum pace is 5 minutes."
+        },
+        "timezone": {
+          "type": "string",
+          "minLength": 1,
+          "description": "IANA timezone name."
+        },
+        "misfire_policy": {
+          "type": "string",
+          "enum": [
+            "skip",
+            "run_once"
+          ],
+          "description": "Behavior for occurrences missed while the Host was down."
+        },
+        "confirmation_timeout_ms": {
+          "type": "integer",
+          "minimum": 5000,
+          "maximum": 1800000,
+          "description": "How long to wait for the user decision (5 minute default)."
+        },
+        "idempotency_key": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "description": "Stable unique key for this intended write. Reuse it only to retry the exact same call."
+        }
+      },
+      "required": [
+        "name",
+        "prompt",
+        "trigger",
+        "timezone",
+        "idempotency_key"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "schedule.list",
+    "kind": "read",
+    "signature": "schedule.list {status:array of active|paused|completed|archived, limit:integer, cursor}",
+    "description": "List schedules bound to this conversation.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "status": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string",
+            "enum": [
+              "active",
+              "paused",
+              "completed",
+              "archived"
+            ]
+          },
+          "description": "Schedule statuses to include."
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 200,
+          "description": "Maximum rows."
+        },
+        "cursor": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Opaque pagination cursor from a previous page."
+        }
+      },
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "schedule.get",
+    "kind": "read",
+    "signature": "schedule.get {schedule_id*, include_runs:boolean}",
+    "description": "Get one schedule of this conversation with optional recent runs.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "schedule_id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Schedule ID."
+        },
+        "include_runs": {
+          "type": "boolean",
+          "description": "Include the latest runs."
+        }
+      },
+      "required": [
+        "schedule_id"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "schedule.update",
+    "kind": "write",
+    "signature": "schedule.update (write) {schedule_id*, expected_revision*:integer, name, prompt, trigger:{kind*=once|cron|interval, at, expression, every_ms:integer, anchor_at}, timezone, misfire_policy=skip|run_once}",
+    "description": "Update a schedule of this conversation. Revision CAS required. Besides schedule_id and expected_revision, supply at least one of name, prompt, trigger, timezone or misfire_policy.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "schedule_id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Schedule ID."
+        },
+        "expected_revision": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Current schedule revision."
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "description": "New name."
+        },
+        "prompt": {
+          "type": "string",
+          "minLength": 1,
+          "description": "New durable prompt."
+        },
+        "trigger": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "once",
+                "cron",
+                "interval"
+              ],
+              "description": "Trigger kind."
+            },
+            "at": {
+              "type": "string",
+              "description": "kind once only: RFC 3339 instant with Z or explicit offset."
+            },
+            "expression": {
+              "type": "string",
+              "description": "kind cron only: standard 5-field cron (minute hour day-of-month month day-of-week)."
+            },
+            "every_ms": {
+              "type": "integer",
+              "minimum": 300000,
+              "maximum": 31536000000,
+              "description": "kind interval only: interval in ms (>= 5 minutes)."
+            },
+            "anchor_at": {
+              "type": "string",
+              "description": "kind interval only: RFC 3339 instant anchoring the interval grid."
+            }
+          },
+          "description": "Trigger: {kind:\"once\", at} | {kind:\"cron\", expression} | {kind:\"interval\", every_ms, anchor_at}, with no other fields. Minimum pace is 5 minutes."
+        },
+        "timezone": {
+          "type": "string",
+          "minLength": 1,
+          "description": "New IANA timezone."
+        },
+        "misfire_policy": {
+          "type": "string",
+          "enum": [
+            "skip",
+            "run_once"
+          ],
+          "description": "New misfire policy."
+        },
+        "idempotency_key": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "description": "Stable unique key for this intended write. Reuse it only to retry the exact same call."
+        }
+      },
+      "required": [
+        "schedule_id",
+        "expected_revision",
+        "idempotency_key"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "schedule.pause",
+    "kind": "write",
+    "signature": "schedule.pause (write) {schedule_id*, expected_revision:integer}",
+    "description": "Pause a schedule of this conversation.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "schedule_id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Schedule ID."
+        },
+        "expected_revision": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Optional revision CAS."
+        },
+        "idempotency_key": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "description": "Stable unique key for this intended write. Reuse it only to retry the exact same call."
+        }
+      },
+      "required": [
+        "schedule_id",
+        "idempotency_key"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "schedule.resume",
+    "kind": "write",
+    "signature": "schedule.resume (write) {schedule_id*, expected_revision:integer}",
+    "description": "Resume a paused schedule of this conversation.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "schedule_id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Schedule ID."
+        },
+        "expected_revision": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Optional revision CAS."
+        },
+        "idempotency_key": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "description": "Stable unique key for this intended write. Reuse it only to retry the exact same call."
+        }
+      },
+      "required": [
+        "schedule_id",
+        "idempotency_key"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "schedule.run_now",
+    "kind": "write",
+    "signature": "schedule.run_now (write) {schedule_id*}",
+    "description": "Trigger one immediate run of a schedule of this conversation.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "schedule_id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Schedule ID."
+        },
+        "idempotency_key": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "description": "Stable unique key for this intended write. Reuse it only to retry the exact same call."
+        }
+      },
+      "required": [
+        "schedule_id",
+        "idempotency_key"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "schedule.archive",
+    "kind": "write",
+    "signature": "schedule.archive (write) {schedule_id*, expected_revision:integer}",
+    "description": "Irreversibly archive a schedule of this conversation.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "schedule_id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Schedule ID."
+        },
+        "expected_revision": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Optional revision CAS."
+        },
+        "idempotency_key": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "description": "Stable unique key for this intended write. Reuse it only to retry the exact same call."
+        }
+      },
+      "required": [
+        "schedule_id",
+        "idempotency_key"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "idempotentHint": true,
+      "openWorldHint": false
+    }
+  }
+]

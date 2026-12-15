@@ -23,6 +23,30 @@ const RUNTIME_NAMES: Readonly<Record<string, string>> = {
 
 const PROVISIONING = /^\[gian\] provisioning (\S+) \S+ into /;
 const MIGRATION = /^\[gian\] applied migration /;
+const LEGACY_IMPORT = /^\[gian\] legacy-import:\s*(.+)$/;
+
+function formatLegacyImportDetail(rest: string): string {
+  const lower = rest.trim().toLowerCase();
+  if (lower.startsWith('importing settings')) {
+    return 'Migrating your local Gian settings and workspaces...';
+  }
+  if (lower.startsWith('importing sessions') || lower.startsWith('importing events') || lower.startsWith('importing artifacts')) {
+    return 'Migrating your local Gian conversations...';
+  }
+  if (lower.startsWith('importing bots')) {
+    return 'Migrating your local Gian bots and channels...';
+  }
+  if (lower.startsWith('verifying')) {
+    return 'Verifying your migrated Gian data...';
+  }
+  if (lower.startsWith('copying files')) {
+    return 'Migrating your local Gian bot memory and files...';
+  }
+  if (lower.startsWith('complete')) {
+    return 'Finalizing your local Gian upgrade...';
+  }
+  return 'Migrating your local Gian data...';
+}
 
 export function runtimeDisplayName(runtimeId: string): string {
   return RUNTIME_NAMES[runtimeId] ?? runtimeId;
@@ -51,6 +75,9 @@ export class HostStartupProgress {
   private startedAt = 0;
   private step = 0;
   private detail: string | null = null;
+  private migrating = false;
+  private lastMigrationActivityAt: number | null = null;
+  private migrationEventCount = 0;
 
   constructor(
     private readonly logFile: string,
@@ -63,6 +90,9 @@ export class HostStartupProgress {
     this.step = 0;
     this.detail = null;
     this.partial = '';
+    this.migrating = false;
+    this.lastMigrationActivityAt = null;
+    this.migrationEventCount = 0;
     try {
       this.offset = existsSync(this.logFile) ? statSync(this.logFile).size : 0;
     } catch {
@@ -70,14 +100,39 @@ export class HostStartupProgress {
     }
   }
 
+  isMigrationActive(): boolean {
+    return this.migrating;
+  }
+
+  getLastMigrationActivityAt(): number | null {
+    return this.lastMigrationActivityAt;
+  }
+
+  getMigrationEventCount(): number {
+    return this.migrationEventCount;
+  }
+
   poll(): HostStartupStatus {
     for (const line of this.readNewLines()) {
       const runtime = PROVISIONING.exec(line);
       if (runtime) {
         this.step += 1;
+        this.migrating = false;
         this.detail = `Preparing ${runtimeDisplayName(runtime[1]!)}`;
-      } else if (MIGRATION.test(line) && this.step === 0) {
-        this.detail = 'Updating your local data';
+      } else {
+        const legacyImport = LEGACY_IMPORT.exec(line);
+        if (legacyImport) {
+          const rest = legacyImport[1]!;
+          this.lastMigrationActivityAt = this.now();
+          this.migrationEventCount += 1;
+          this.migrating = !rest.trim().toLowerCase().startsWith('complete');
+          if (this.step === 0) {
+            this.detail = formatLegacyImportDetail(rest);
+          }
+        } else if (MIGRATION.test(line) && this.step === 0) {
+          this.migrating = false;
+          this.detail = 'Updating your local data';
+        }
       }
     }
     return {

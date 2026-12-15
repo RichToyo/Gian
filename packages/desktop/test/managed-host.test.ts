@@ -114,3 +114,29 @@ test('bundled host entry resolves to the unpacked dependency tree for Node', () 
   );
   assert.equal(resolveUnpackedAppPath('/workspace/packages/host/dist/index.js'), '/workspace/packages/host/dist/index.js');
 });
+
+test('managed host paths and env support direct Go Host binary and bundled Go proxies', () => {
+  const paths = resolveManagedHostPaths({
+    hostEntry: '',
+    hostBinary: '/Applications/Gian.app/Contents/Resources/runtime/gian-host',
+    bundledProxiesDir: '/Applications/Gian.app/Contents/Resources/proxies',
+    resourcesPath: '/Applications/Gian.app/Contents/Resources',
+    dataDir: '/Users/test/gian-0.8-test/data',
+  });
+  assert.equal(paths.hostBinary, '/Applications/Gian.app/Contents/Resources/runtime/gian-host');
+  assert.equal(paths.bundledProxiesDir, '/Applications/Gian.app/Contents/Resources/proxies');
+  const env = buildManagedHostEnv({
+    paths,
+    host: '127.0.0.1',
+    port: 48080,
+    desktopToken: 'tok',
+    instanceId: 'inst-go',
+    githubBrokerSocket: '/tmp/gh.sock',
+    remoteBrokerSocket: '/tmp/rm.sock',
+    browserBrokerSocket: '/tmp/br.sock',
+    env: { PATH: '/usr/bin' },
+  });
+  assert.equal(env.GIAN_BUNDLED_PROXIES_DIR, '/Applications/Gian.app/Contents/Resources/proxies');
+  assert.equal(env.GIAN_PARENT_MANAGED, '1');
+  assert.equal(env.GIAN_PORT, '48080');
+});

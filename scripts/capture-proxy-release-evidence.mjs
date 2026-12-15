@@ -13,11 +13,11 @@ const repository = 'RichToyo/Gian-Proxies';
 export const proxyReleaseNotes = {
   claude: {
     id: 'claude', directory: 'claude',
-    text: 'Upgrade the managed Claude Code Runtime from 2.1.330 to 2.1.334 with independently verified official binary bytes. Retain background-task lifecycle handling, streaming-input mode, native control requests, and turn.steer. Use Proxy Protocol SDK 1.0.5 and the shared proxy-kit wire server. Exact artifacts pass hosted qualification; real account, Provider and Desktop acceptance are not claimed.',
+    text: 'Upgrade the managed Claude Code Runtime from 2.1.341 to 2.1.346 with independently verified official binary bytes. Retain background-task lifecycle handling, streaming-input mode, native control requests, and turn.steer. Use Proxy Protocol SDK 1.0.5 and the shared proxy-kit wire server. Exact artifacts pass hosted qualification; real account, Provider and Desktop acceptance are not claimed.',
   },
   codex: {
     id: 'codex', directory: 'codex',
-    text: 'Upgrade the managed Codex Runtime from 0.171.0 to official 0.173.0 with pinned archive bytes. Retain per-session lanes, bounded interrupts, CODEX_HOME mapping, and read-only ChatGPT subscription quota inspection. Use Proxy Protocol SDK 1.0.5 and the shared proxy-kit wire server. Exact artifacts pass hosted qualification; real account, Provider and Desktop acceptance are not claimed.',
+    text: 'Upgrade the managed Codex Runtime from 0.177.3 to official 0.177.4 with pinned archive bytes. Retain per-session lanes, bounded interrupts, CODEX_HOME mapping, and read-only ChatGPT subscription quota inspection. Use Proxy Protocol SDK 1.0.5 and the shared proxy-kit wire server. Exact artifacts pass hosted qualification; real account, Provider and Desktop acceptance are not claimed.',
   },
   dsh: {
     id: 'ai.deepseek.harness', directory: 'ai.deepseek.harness',
@@ -25,15 +25,15 @@ export const proxyReleaseNotes = {
   },
   kimi: {
     id: 'kimi', directory: 'kimi',
-    text: 'Give bots and their Workers Gian tools: their conversations run on a per-session kimi acp lane that gives each conversation only its own Gian tool server, and a conversation whose tools do not connect fails to start instead of running without them. That lane has no rename, fork, Side Chat, history replay or skills, and a steered message is sent when Kimi\'s current reply ends. Conversations without Gian tools stay on kimi web, unchanged. The managed Runtime stays Kimi Code 2.8.1. Use Proxy Protocol SDK 1.0.5 and the shared proxy-kit wire server. Exact artifacts pass hosted qualification; real account, Provider and Desktop acceptance are not claimed.',
+    text: 'Give bots and their Workers Gian tools: their conversations run on a per-session kimi acp lane that gives each conversation only its own Gian tool server, and a conversation whose tools do not connect fails to start instead of running without them. That lane has no rename, fork, Side Chat, history replay or skills, and a steered message is sent when Kimi\'s current reply ends. Conversations without Gian tools stay on kimi web, unchanged. Upgrade the managed Kimi Code Runtime from 2.9.1 to 2.10.0 with pinned archive bytes; add 2.10.0 to SUPPORTED_KIMI_VERSIONS. Use Proxy Protocol SDK 1.0.5 and the shared proxy-kit wire server. Exact artifacts pass hosted qualification; real account, Provider and Desktop acceptance are not claimed.',
   },
   grok: {
     id: 'grok', directory: 'grok',
-    text: 'Give bots and their Workers Gian tools on the real Grok CLI 1.0.98: the Proxy accepts the Gian server as Grok lists it and, for every session, turns off each MCP server Grok would load from its own config, imported configs or plugins. Plain Grok conversations no longer reach MCP servers from the user\'s Grok config either. The managed Runtime stays Grok CLI 1.0.98. Use Proxy Protocol SDK 1.0.5 and the shared proxy-kit wire server. Exact artifacts pass hosted qualification; real account, Provider and Desktop acceptance are not claimed.',
+    text: 'Upgrade the managed Grok CLI Runtime from 1.0.109 to official 1.0.112 with independently verified official binary bytes. Retain per-session Gian tools injection, MCP config turn-off across user/project/plugin configs, and session lifecycle handling. Use Proxy Protocol SDK 1.0.5 and the shared proxy-kit wire server. Exact artifacts pass hosted qualification; real account, Provider and Desktop acceptance are not claimed.',
   },
   antigravity: {
     id: 'io.gian.antigravity', directory: 'io.gian.antigravity',
-    text: 'Add three Agent options for agy\'s own permissions: Terminal sandbox, Tool permission (Ask, Run sandboxed without asking or Never ask) and Files outside the project. Each starts at Use my agy settings, which passes nothing; an explicit choice runs the chat in an agy started with a private copy of the user\'s agy settings, and the user\'s agy settings file is never written. A chat keeps its options and no running chat restarts when they change. Bots and their Workers run in an agy that never asks for approval. agy now runs in a folder of the Proxy\'s own, so files outside the chat\'s folder follow the user\'s agy setting. Reopening a session after Gian closes it no longer reports a conflict. The managed Runtime stays agy 1.5.24. Use Proxy Protocol SDK 1.0.5. Exact artifacts pass hosted qualification; real account, Provider and Desktop acceptance are not claimed.',
+    text: 'Upgrade the managed Antigravity CLI Runtime from agy 1.5.29 to official agy 1.5.30 with pinned archive bytes, isolated per-session workers, and private MCP discovery. Retain bounded session.create within the host timeout budget, clean orphan worker recovery without false CONFLICT errors, hardened catalog.resolve stale-cache fallback, advertised Gemini and Claude models and Thinking levels, the three permission options (Terminal sandbox, Tool permission, Files outside the project), never-ask bot lanes, Side Chat relay approval, and 32-session LRU idle hibernation. Use Proxy Protocol SDK 1.0.5. Exact artifacts pass hosted qualification; real account, Provider and Desktop acceptance are not claimed.',
   },
   zcode: {
     id: 'com.zhipu.zcode', directory: 'com.zhipu.zcode',

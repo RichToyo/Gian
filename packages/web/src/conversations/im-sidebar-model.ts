@@ -1,0 +1,130 @@
+/**
+ * The 0.8 local IM sidebar (PRD §4.2, M1.1–M1.3): utility entries, then
+ * Channels, then one DMs section for local and remote bots. No session
+ * filters, repositories or Worker trees: those live in Bots & Sessions.
+ *
+ * - Channels: directory entries of kind `group`, with unread, Needs you,
+ *   owner mentions and an unsent-draft marker.
+ * - DMs: every DM in the directory (a remote bot's carries its host), then
+ *   each local bot that has no DM yet (opening it makes one). Each row has
+ *   a presence: working, waiting (needs the owner), idle, paused, or
+ *   offline (a remote bot whose host is not connected).
+ */
+import type { BotView } from '../bots/bots-client.js';
+import { botBusy } from './sidebar-model.js';
+import type { ConversationActor, ConversationDirectoryEntry } from './shared-types.js';
+
+export type Presence = 'working' | 'waiting' | 'idle' | 'paused' | 'offline';
+
+export interface ImChannelRow {
+  kind: 'channel';
+  key: string;
+  entry: ConversationDirectoryEntry;
+  unread: number;
+  needsYou: number;
+  mentions: number;
+  draft: boolean;
+}
+
+export interface ImDmRow {
+  kind: 'dm';
+  key: string;
+  title: string;
+  /** The DM; null for a local bot without one yet. */
+  channelId: string | null;
+  /** The DM's bot (as a member), when there is one. */
+  member: Pick<ConversationActor, 'id' | 'name' | 'remote'> | null;
+  /** This Gian's bot behind the row; null for a remote bot. */
+  bot: BotView | null;
+  /** Another of the owner's Gians: its name and whether it is connected. */
+  host: { name: string; connected: boolean } | null;
+  presence: Presence;
+  unread: number;
+  needsYou: number;
+  mentions: number;
+  draft: boolean;
+}
+
+export interface ImSidebarModel {
+  channels: ImChannelRow[];
+  dms: ImDmRow[];
+}
+
+export interface ImSidebarInput {
+  directory: readonly ConversationDirectoryEntry[];
+  bots: readonly BotView[];
+  /** The conversation open now (`channel:<id>`): it does not count as unread. */
+  activeKey?: string | null;
+  /** Channels with an unsent draft (top level or a thread). */
+  drafts?: ReadonlySet<string>;
+  /** Open owner mentions by channel. */
+  mentions?: ReadonlyMap<string, number>;
+}
+
+/** A local bot's presence dot (SPEC B2 busy rule; paused wins). */
+export function localPresence(bot: BotView, entry: ConversationDirectoryEntry | null): Presence {
+  if (bot.pausedAt || bot.activity === 'paused') return 'paused';
+  if (bot.activity === 'needs_you' || bot.openAsks > 0 || (entry?.needsYou ?? 0) > 0) return 'waiting';
+  if (botBusy(bot, 0).busy || entry?.busy) return 'working';
+  return 'idle';
+}
+
+/** A remote bot's presence: offline while its host is away, else working or idle. */
+export function remotePresence(remote: NonNullable<ConversationActor['remote']>, entry: ConversationDirectoryEntry | null): Presence {
+  if (!remote.connected) return 'offline';
+  if ((entry?.needsYou ?? 0) > 0) return 'waiting';
+  return entry?.busy ? 'working' : 'idle';
+}
+
+export function buildImSidebar(input: ImSidebarInput): ImSidebarModel {
+  const drafts = input.drafts ?? new Set<string>();
+  const mentions = input.mentions ?? new Map<string, number>();
+  const open = (channelId: string) => `channel:${channelId}` === input.activeKey;
+  const channels: ImChannelRow[] = input.directory.filter(entry => entry.kind === 'group').map(entry => ({
+    kind: 'channel' as const,
+    key: `channel:${entry.channelId}`,
+    entry,
+    unread: open(entry.channelId) ? 0 : entry.unread,
+    needsYou: entry.needsYou,
+    mentions: mentions.get(entry.channelId) ?? 0,
+    draft: drafts.has(entry.channelId),
+  }));
+  const live = input.bots.filter(bot => !bot.deletedAt);
+  const byId = new Map(live.map(bot => [bot.id, bot]));
+  const withDm = new Set<string>();
+  const dms: ImDmRow[] = input.directory.filter(entry => entry.kind === 'dm').map(entry => {
+    const member = entry.members.find(item => item.kind === 'bot') ?? null;
+    const bot = member && !member.remote ? byId.get(member.id) ?? null : null;
+    if (bot) withDm.add(bot.id);
+    const remote = member?.remote ?? null;
+    return {
+      kind: 'dm' as const,
+      key: `channel:${entry.channelId}`,
+      title: bot?.name ?? member?.name ?? entry.title,
+      channelId: entry.channelId,
+      member: member ? { id: member.id, name: member.name, ...(remote ? { remote } : {}) } : null,
+      bot,
+      host: remote ? { name: remote.environmentName, connected: remote.connected } : null,
+      presence: remote ? remotePresence(remote, entry) : bot ? localPresence(bot, entry) : (entry.busy ? 'working' : 'idle'),
+      unread: open(entry.channelId) ? 0 : entry.unread,
+      needsYou: entry.needsYou,
+      mentions: mentions.get(entry.channelId) ?? 0,
+      draft: drafts.has(entry.channelId),
+    };
+  });
+  const without = live.filter(bot => !withDm.has(bot.id)).sort((a, b) => a.name.localeCompare(b.name)).map(bot => ({
+    kind: 'dm' as const,
+    key: `bot:${bot.id}`,
+    title: bot.name,
+    channelId: null,
+    member: null,
+    bot,
+    host: null,
+    presence: localPresence(bot, null),
+    unread: 0,
+    needsYou: bot.openAsks > 0 && !bot.pausedAt ? bot.openAsks : 0,
+    mentions: 0,
+    draft: false,
+  }));
+  return { channels, dms: [...dms, ...without] };
+}

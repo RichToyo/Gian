@@ -12,9 +12,9 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { sessionActionControlState } from '../src/components/action-gating.js';
 import type { CatalogActionDescriptor } from '../src/components/composer/capabilities.js';
-import { RightBar } from '../src/components/shell/RightBar.js';
 import { PathBreadcrumb } from '../src/components/PathBreadcrumb.js';
 import { Sheet, type SheetTab } from '../src/components/Sheet.js';
+import { Topbar } from '../src/components/Topbar.js';
 import { useTopbarModel } from '../src/controllers/use-topbar-model.js';
 import { useWorkbench } from '../src/controllers/use-workbench.js';
 import { EN } from '../src/i18n/en.js';
@@ -107,15 +107,18 @@ describe('mirrored sessions', () => {
     expect(screen.getByTestId('menu-recover')).toBeEnabled();
   });
 
-  it('grey the right bar terminal with the reason, but an open terminal can still be closed', () => {
-    const view = render(<RightBar view={null} browserAvailable onToggle={vi.fn()} terminalUnavailableReason={REASON} />);
-    expect(screen.getByTestId('rightbar-terminal')).toBeDisabled();
-    expect(screen.getByTestId('rightbar-terminal')).toHaveAttribute('title', REASON);
-    view.rerender(<RightBar view="terminal" browserAvailable onToggle={vi.fn()} terminalUnavailableReason={REASON} />);
-    expect(screen.getByTestId('rightbar-terminal')).toBeEnabled();
-    view.rerender(<RightBar view={null} browserAvailable onToggle={vi.fn()} />);
-    expect(screen.getByTestId('rightbar-terminal')).toBeEnabled();
-    expect(screen.getByTestId('rightbar-terminal')).toHaveAttribute('title', EN['dock.terminal']);
+  it('grey the top bar Terminal mode with the reason, but an open terminal can still be collapsed', () => {
+    const bar = (props: Partial<React.ComponentProps<typeof Topbar>>) => (
+      <Topbar onOpenSearch={vi.fn()} sidebarWidth={280} sidebarCollapsed={false} onToggleSidebar={vi.fn()} scope="im" onSelectScope={vi.fn()} canGoBack={false} canGoForward={false} onBack={vi.fn()} onForward={vi.fn()} panel2View={null} onSelectPanel2={vi.fn()} browserAvailable {...props} />
+    );
+    const view = render(bar({ terminalUnavailableReason: REASON }));
+    expect(screen.getByTestId('topbar-mode-terminal')).toBeDisabled();
+    expect(screen.getByTestId('topbar-mode-terminal')).toHaveAttribute('title', REASON);
+    view.rerender(bar({ panel2View: 'terminal', terminalUnavailableReason: REASON }));
+    expect(screen.getByTestId('topbar-mode-terminal')).toBeEnabled();
+    view.rerender(bar({}));
+    expect(screen.getByTestId('topbar-mode-terminal')).toBeEnabled();
+    expect(screen.getByTestId('topbar-mode-terminal')).toHaveAttribute('title', EN['dock.terminal']);
   });
 
   it('grey the terminal strip\'s "+" with the reason', () => {

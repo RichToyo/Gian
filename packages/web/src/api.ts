@@ -628,34 +628,57 @@ async function agentResponse<T>(response: Response): Promise<T> {
 const AGENT_CACHE_TTL_MS = 30_000;
 let agentCache: { agents: UserAgentStatus[]; expiresAt: number } | null = null;
 let agentRequest: Promise<UserAgentStatus[]> | null = null;
+let agentRequestRefresh = false;
+let agentCacheGeneration = 0;
 
 export function peekAgents(): UserAgentStatus[] | null {
   return agentCache?.agents ?? null;
 }
 
+/** Clear the module-level agent list cache so the next `loadAgents()` fetches
+ *  fresh data from the Host. */
+export function invalidateAgentCache(): void {
+  agentCacheGeneration += 1;
+  agentCache = null;
+}
+
 function cacheAgent(agent: UserAgentStatus): UserAgentStatus {
-  const current = agentCache?.agents ?? [];
-  agentCache = {
-    agents: [agent, ...current.filter(candidate => candidate.id !== agent.id)],
-    expiresAt: Date.now() + AGENT_CACHE_TTL_MS,
-  };
+  agentCacheGeneration += 1;
+  if (agentCache) {
+    agentCache = {
+      agents: [agent, ...agentCache.agents.filter(candidate => candidate.id !== agent.id)],
+      expiresAt: Date.now() + AGENT_CACHE_TTL_MS,
+    };
+  }
   return agent;
 }
 
 /** Saved user Agents with their live path/Proxy probe status. Unsaved
  *  catalog kinds are never listed (issue #97). */
 export async function loadAgents(options: { refresh?: boolean } = {}): Promise<UserAgentStatus[]> {
-  if (!options.refresh && agentCache && agentCache.expiresAt > Date.now()) return agentCache.agents;
-  if (agentRequest) return agentRequest;
-  const query = options.refresh ? '?refresh=1' : '';
-  agentRequest = fetch(`/api/agents${query}`)
+  const refresh = options.refresh === true;
+  if (!refresh && agentCache && agentCache.expiresAt > Date.now()) return agentCache.agents;
+  if (agentRequest && (!refresh || agentRequestRefresh)) return agentRequest;
+  if (refresh) agentCacheGeneration += 1;
+  const query = refresh ? '?refresh=1' : '';
+  const generation = agentCacheGeneration;
+  const request = fetch(`/api/agents${query}`)
     .then(response => agentResponse<{ agents: UserAgentStatus[] }>(response))
     .then(body => {
-      agentCache = { agents: body.agents, expiresAt: Date.now() + AGENT_CACHE_TTL_MS };
+      if (agentCacheGeneration === generation) {
+        agentCache = { agents: body.agents, expiresAt: Date.now() + AGENT_CACHE_TTL_MS };
+      }
       return body.agents;
     })
-    .finally(() => { agentRequest = null; });
-  return agentRequest;
+    .finally(() => {
+      if (agentRequest === request) {
+        agentRequest = null;
+        agentRequestRefresh = false;
+      }
+    });
+  agentRequest = request;
+  agentRequestRefresh = refresh;
+  return request;
 }
 
 /** Static Proxy-kind catalog metadata (no spawn, no probe). */
@@ -722,6 +745,7 @@ async function catalogMutation(pluginId: string, action: string): Promise<Catalo
     body: '{}',
   });
   const body = await agentResponse<{ receipt: CatalogMutationReceipt }>(response);
+  invalidateAgentCache();
   return body.receipt;
 }
 
@@ -773,6 +797,7 @@ export async function uninstallIntegration(pluginId: string): Promise<Integratio
     }
     throw new Error(body.error ?? `Agent request failed (${response.status})`);
   }
+  invalidateAgentCache();
   return body.receipt!;
 }
 
@@ -832,9 +857,12 @@ export async function installManagedRuntime(
   if (!response.ok) return agentResponse<{ generation: ManagedRuntimeGeneration }>(response)
     .then(body => body.generation);
   if (onProgress && response.headers.get('content-type')?.includes('application/x-ndjson')) {
-    return readManagedRuntimeInstallStream(response, onProgress);
+    const generation = await readManagedRuntimeInstallStream(response, onProgress);
+    invalidateAgentCache();
+    return generation;
   }
   const body = await agentResponse<{ generation: ManagedRuntimeGeneration }>(response);
+  invalidateAgentCache();
   return body.generation;
 }
 
@@ -1041,6 +1069,7 @@ export async function updateAgent(
 export async function recheckAgentRuntime(agentId: string): Promise<UserAgentStatus> {
   const response = await fetch(`/api/agents/${encodeURIComponent(agentId)}/check-runtime`, { method: 'POST' });
   const { agent } = await agentResponse<{ agent: UserAgentStatus }>(response);
+  agentCacheGeneration += 1;
   if (agentCache) {
     agentCache = {
       agents: agentCache.agents.map(candidate => candidate.id === agentId ? agent : candidate),
@@ -1053,6 +1082,7 @@ export async function recheckAgentRuntime(agentId: string): Promise<UserAgentSta
 export async function deleteAgent(agentId: string): Promise<void> {
   const response = await fetch(`/api/agents/${agentId}`, { method: 'DELETE' });
   await agentResponse<{ ok: boolean }>(response);
+  agentCacheGeneration += 1;
   if (agentCache) {
     agentCache = {
       agents: agentCache.agents.filter(candidate => candidate.id !== agentId),
@@ -1076,14 +1106,18 @@ export async function installAgentCli(executor: Executor): Promise<AgentInstallR
   const response = await fetch(`/api/agents/${executor}/install-cli`, {
     method: 'POST',
   });
-  return agentResponse<AgentInstallResult>(response);
+  const result = await agentResponse<AgentInstallResult>(response);
+  invalidateAgentCache();
+  return result;
 }
 
 export async function installAgentProxy(executor: Executor): Promise<AgentInstallResult> {
   const response = await fetch(`/api/agents/${executor}/install-proxy`, {
     method: 'POST',
   });
-  return agentResponse<AgentInstallResult>(response);
+  const result = await agentResponse<AgentInstallResult>(response);
+  invalidateAgentCache();
+  return result;
 }
 
 /** Read-only "newer compatible Proxy release available?" probe (issue #86).
@@ -1732,6 +1766,63 @@ export async function loadScheduleRuns(
   const suffix = params.size ? `?${params.toString()}` : '';
   const response = await fetch(`/api/schedules/${encodeURIComponent(scheduleId)}/runs${suffix}`);
   return scheduleResponse<import('@gian/shared').ScheduleRunListResponse>(response);
+}
+
+export interface ScheduleCreateInput {
+  idempotencyKey: string;
+  name: string;
+  prompt: string;
+  trigger: import('@gian/shared').ScheduleTrigger;
+  timezone: string;
+  misfirePolicy: import('@gian/shared').ScheduleMisfirePolicy;
+  controlSessionId: string;
+  target: { kind: 'bot'; botId: string; sessionId: string } | { kind: 'session'; sessionId: string };
+}
+
+async function readErrorMessage(response: Response): Promise<string> {
+  let message = `HTTP ${response.status}`;
+  try {
+    const body = await response.json() as { error?: string | { message?: string } };
+    if (typeof body.error === 'string' && body.error) message = body.error;
+    else if (body.error && typeof body.error === 'object' && body.error.message) message = body.error.message;
+  } catch { /* ignore */ }
+  return message;
+}
+
+export async function createSchedule(
+  input: ScheduleCreateInput,
+): Promise<import('@gian/shared').Schedule> {
+  const response = await fetch('/api/schedules', {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/json',
+      'Idempotency-Key': input.idempotencyKey,
+    },
+    body: JSON.stringify({
+      name: input.name,
+      prompt: input.prompt,
+      trigger: input.trigger,
+      timezone: input.timezone,
+      misfire_policy: input.misfirePolicy,
+      control_session_id: input.controlSessionId,
+      target: input.target,
+    }),
+  });
+  if (!response.ok) throw new Error(await readErrorMessage(response));
+  return await response.json() as import('@gian/shared').Schedule;
+}
+
+export async function deleteSchedule(
+  scheduleId: string,
+  input: { idempotencyKey: string },
+): Promise<void> {
+  const response = await fetch(`/api/schedules/${encodeURIComponent(scheduleId)}`, {
+    method: 'DELETE',
+    headers: {
+      'Idempotency-Key': input.idempotencyKey,
+    },
+  });
+  if (!response.ok) throw new Error(await readErrorMessage(response));
 }
 
 export interface ScheduleUpdateInput {
@@ -2428,4 +2519,42 @@ export function savePaSettings(input: { workerStallMinutes: number }): Promise<{
 /** Stops a pre-0.7 assistant job and its Workers. */
 export function cancelPaJobRequest(jobId: string): Promise<{ stopErrors?: string[] }> {
   return paWrite(`/api/pa/jobs/${encodeURIComponent(jobId)}/cancel`, 'POST', {});
+}
+
+export interface ConnectorHealthApiResponse {
+  state?: 'alive' | 'unreachable' | 'disabled';
+  ok?: boolean;
+  status?: string;
+  checkedAt?: number;
+  latencyMs?: number;
+  error?: string;
+}
+
+export interface ConnectorTestApiResponse {
+  ok?: boolean;
+  message?: string;
+  error?: string;
+}
+
+export async function checkConnectorHealth(connectorId: string): Promise<ConnectorHealthApiResponse | null> {
+  const response = await fetch(`/api/connectors/${encodeURIComponent(connectorId)}/health`, { method: 'POST' });
+  if (!response.ok) return null;
+  return await response.json() as ConnectorHealthApiResponse;
+}
+
+export async function testConnector(connectorId: string): Promise<ConnectorTestApiResponse | null> {
+  const response = await fetch(`/api/connectors/${encodeURIComponent(connectorId)}/test`, { method: 'POST' });
+  if (!response.ok) return null;
+  return await response.json() as ConnectorTestApiResponse;
+}
+
+export async function savePaBotMcpOptOuts(botId: string, optOuts: string[]): Promise<void> {
+  const response = await fetch(`${paBotPath(botId)}/mcp-opt-outs`, {
+    method: 'PUT',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ optOuts }),
+  });
+  if (!response.ok) {
+    throw new Error(`Failed to update MCP opt-outs (HTTP ${response.status})`);
+  }
 }

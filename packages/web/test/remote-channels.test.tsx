@@ -9,7 +9,7 @@ import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SettingsRemotePage } from '../src/components/SettingsRemotePage.js';
-import { EditBotInstructionsDialog } from '../src/assistants/AssistantDialogs.js';
+import { ExternalChannelsToggle } from '../src/botsv8/GearRuntime.js';
 import { LocaleProvider } from '../src/i18n/index.js';
 import { __resetFeedback } from '../src/feedback.js';
 import { __resetRemoteEnvironmentsForTest } from '../src/controllers/use-remote-environments.js';
@@ -88,18 +88,12 @@ describe('Settings › Remote for channels', () => {
 });
 
 describe("a bot's opt-in to other Gians' channels", () => {
-  const open = (allowExternalChannels?: boolean) => render(
+  // Gear › How it runs (M5.8); Gear shows it only while the Host reports the setting (bot-config.test.tsx).
+  const open = (allowExternalChannels: boolean) => render(
     <LocaleProvider>
-      <EditBotInstructionsDialog bot={{ id: 'inbox', name: 'Inbox', instructions: '', sessionId: null,
-        ...(allowExternalChannels === undefined ? {} : { allowExternalChannels }) }} onClose={() => {}} onSaved={() => {}} />
+      <ExternalChannelsToggle botId="inbox" initial={allowExternalChannels} />
     </LocaleProvider>,
   );
-
-  it('is hidden while the Host does not report it', () => {
-    stubHost(() => undefined);
-    open();
-    expect(screen.queryByTestId('bot-external-channels')).toBeNull();
-  });
 
   it('is off by default and turning it on is an explicit write', async () => {
     const calls = stubHost(({ method, path, body }) => (method === 'PUT' && path === '/api/pa/bots/inbox/external-channels' ? body : undefined));

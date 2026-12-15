@@ -209,6 +209,69 @@ export const runSetBotExternalChannels = define(
   },
 );
 
+// ── A bot's DM visibility policy (private vs public) ───────────────────────
+
+export type BotDmVisibility = 'private' | 'public';
+
+export interface BotDmPolicy {
+  botMemberId: string;
+  visibility: BotDmVisibility;
+  allowedMachineIds: string[];
+  hostMachineId?: string;
+}
+
+function parseBotDmPolicy(raw: unknown): BotDmPolicy | null {
+  const obj = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : null;
+  const policy = obj?.policy && typeof obj.policy === 'object' ? (obj.policy as Record<string, unknown>) : obj;
+  if (!policy) return null;
+  const vis = policy.dm_visibility === 'public' ? 'public' : policy.dm_visibility === 'private' ? 'private' : null;
+  if (!vis) return null;
+  return {
+    botMemberId: typeof policy.bot_member_id === 'string' ? policy.bot_member_id : '',
+    visibility: vis,
+    allowedMachineIds: Array.isArray(policy.allowed_machine_ids)
+      ? policy.allowed_machine_ids.filter((item): item is string => typeof item === 'string')
+      : [],
+    ...(typeof policy.host_machine_id === 'string' && policy.host_machine_id ? { hostMachineId: policy.host_machine_id } : {}),
+  };
+}
+
+/** Reads a bot's persisted DM visibility policy (`GET /api/im/bots/:id/dm-policy`). */
+export async function readBotDmPolicy(botId: string, signal?: AbortSignal): Promise<BotDmPolicy | null> {
+  const response = await fetch(`/api/im/bots/${encodeURIComponent(botId)}/dm-policy`, {
+    credentials: 'same-origin',
+    cache: 'no-store',
+    ...(signal ? { signal } : {}),
+  });
+  if (!response.ok) return null;
+  return parseBotDmPolicy(await response.json().catch(() => null));
+}
+
+/** Updates a bot's persisted DM visibility policy (`PUT /api/im/bots/:id/dm-policy`). */
+export const runSetBotDmPolicy = define(
+  'group.botDmPolicy',
+  (input: { botId: string; visibility: BotDmVisibility; allowedMachineIds?: string[]; hostMachineId?: string }) =>
+    `bot-dm-policy:${input.botId}`,
+  async input => {
+    const response = await fetch(`/api/im/bots/${encodeURIComponent(input.botId)}/dm-policy`, {
+      method: 'PUT',
+      credentials: 'same-origin',
+      cache: 'no-store',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        dm_visibility: input.visibility,
+        allowed_machine_ids: input.allowedMachineIds ?? [],
+        ...(input.hostMachineId ? { host_machine_id: input.hostMachineId } : {}),
+      }),
+    });
+    const data = await response.json().catch(() => null) as { error?: string } | null;
+    if (!response.ok) throw new Error(data?.error || `Update failed (${response.status})`);
+    const parsed = parseBotDmPolicy(data);
+    if (!parsed) throw new Error('Invalid DM policy response');
+    return parsed;
+  },
+);
+
 // ── Reactions in a group channel ───────────────────────────────────────────
 
 /** An owner reaction on a group channel message (PUT adds, DELETE removes;

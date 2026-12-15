@@ -4,13 +4,11 @@
 .imc-chips { display: flex; flex-direction: column; gap: 6px; margin: 0 0 8px; }
 .imc-tiles { display: flex; flex-wrap: wrap; gap: 6px; }
 .imc-cards { display: flex; flex-wrap: wrap; gap: 6px; }
-.imc-row { gap: 4px; }
-.imc-fill { flex: 1; }
-.imc-row .cv-composer-note, .imc-row .cv-also { flex: none; margin-left: 6px; }
-.imc-row .translation-auto { flex: none; margin-right: 2px; }
-.imc-translate-row { margin-top: 6px; font-size: var(--fz-12); }
-.imc-translate-error { margin: 6px 0 0; }
-.imc-tool { display: inline-grid; place-items: center; width: 28px; height: 28px; padding: 0; border: 0; border-radius: var(--r-2);
+.cv-composer-row.imc-row { gap: 4px; min-width: 0; flex-wrap: wrap; row-gap: 4px; }
+.imc-fill { flex: 1 1 0; min-width: 0; }
+.cv-composer-row.imc-row .cv-composer-note { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-left: 4px; }
+.cv-composer-row.imc-row .cv-also { flex: 0 1 auto; min-width: 0; margin-left: 6px; }
+.imc-tool { display: inline-grid; place-items: center; flex: none; flex-shrink: 0; width: 28px; height: 28px; padding: 0; border: 0; border-radius: var(--r-2);
   background: none; color: var(--text-3); cursor: pointer; }
 .imc-tool svg { width: 16px; height: 16px; }
 .imc-tool:hover:not(:disabled) { background: var(--surface-3); color: var(--text); }

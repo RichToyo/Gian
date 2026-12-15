@@ -81,16 +81,18 @@ describe('Settings › Agents multi-window quota reuse (0.7.7 layout)', () => {
     const quotaCard = await screen.findByTestId('agent-quota-agent-claude');
     expect(quotaCard).toHaveTextContent('Stale · Timed out');
     expect(quotaCard).toHaveTextContent('5h');
-    expect(quotaCard).toHaveTextContent('75%');
-    expect(quotaCard).toHaveTextContent('1h 30m');
+    expect(quotaCard).toHaveTextContent('75% left');
     expect(quotaCard).toHaveTextContent('Weekly Opus');
-    expect(quotaCard).toHaveTextContent('12%');
+    expect(quotaCard).toHaveTextContent('12% left');
     expect(quotaCard).toHaveTextContent('$15.00');
-    expect(quotaCard).not.toHaveTextContent('Weekly Sonnet');
-
-    // Expand "+1 more"
-    fireEvent.click(screen.getByRole('button', { name: '+1 more' }));
+    // M10.4 (PRD §§3.4–3.5): every simultaneous window, as in the avatar
+    // popover, with the exact reset inline (the countdown is the hover).
     expect(quotaCard).toHaveTextContent('Weekly Sonnet');
+    expect(screen.queryByRole('button', { name: '+1 more' })).toBeNull();
+    const resets = [...quotaCard.querySelectorAll('[data-testid="quota-reset-exact"]')];
+    expect(resets).toHaveLength(3);
+    expect(resets.every(node => /^Resets /.test(node.textContent ?? ''))).toBe(true);
+    expect(resets.map(node => node.getAttribute('title'))).toContain('1h 30m');
 
     // Click refresh: old data remains visible (no skeleton), button spins & disables.
     const refreshBtn = screen.getByTestId('agent-quota-refresh-agent-claude');

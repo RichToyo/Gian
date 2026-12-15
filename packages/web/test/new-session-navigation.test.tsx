@@ -147,12 +147,19 @@ describe('New Session navigation lifecycle', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     localStorage.clear();
-    // Messages folds a repo's chats under its row; these tests click them.
-    localStorage.setItem('gian.messages.open', JSON.stringify(['repo:ws-1']));
   });
 
   it('lets an existing Session replace the draft, restores it on return, and clears it on confirm', async () => {
-    const initial = props();
+    // The App's list (Bots & Sessions) drives the view: New posts gian:new-session,
+    // a row selects through App, and the new active session closes the form.
+    const initial: CodingViewProps = props();
+    const sidebar = (
+      <nav>
+        <button type="button" data-testid="chats-new" onClick={() => window.dispatchEvent(new Event('gian:new-session'))}>New</button>
+        <button type="button" data-testid="session-row-session-1" onClick={() => initial.onSelectSession('session-1')}>Session 1</button>
+      </nav>
+    );
+    Object.assign(initial, { sidebar });
     const view = render(<CodingView {...initial} />, { wrapper });
 
     await userEvent.click(screen.getByTestId('chats-new'));
@@ -162,6 +169,7 @@ describe('New Session navigation lifecycle', () => {
 
     await userEvent.click(screen.getByTestId('session-row-session-1'));
     expect(initial.onSelectSession).toHaveBeenCalledWith('session-1');
+    view.rerender(<CodingView {...initial} activeSessionId="session-1" />);
     expect(screen.queryByTestId('ns-message-input')).toBeNull();
 
     await userEvent.click(screen.getByTestId('chats-new'));
@@ -174,7 +182,7 @@ describe('New Session navigation lifecycle', () => {
     }));
 
     const confirmedRun = { ...pendingRun, phase: 'confirmed' as const };
-    view.rerender(<CodingView {...initial} sessionCreateRun={confirmedRun} />);
+    view.rerender(<CodingView {...initial} activeSessionId="session-1" sessionCreateRun={confirmedRun} />);
     await waitFor(() => expect(screen.queryByTestId('ns-message-input')).toBeNull());
 
     await userEvent.click(screen.getByTestId('chats-new'));

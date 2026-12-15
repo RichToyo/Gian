@@ -44,7 +44,17 @@ test('packaging wires the Node signing hook as the bundled Node\'s only signer',
   const hookSource = readFileSync(new URL('../packages/desktop/ci-sign-node.cjs', import.meta.url), 'utf8');
   assert.match(hookSource, /entitlements\.mac\.node\.plist/);
   assert.match(hookSource, /--timestamp=none/);
+  assert.match(hookSource, /args\.push\('--options', 'runtime', '--timestamp'\)/);
   assert.match(hookSource, /Developer ID Application/);
+  assert.deepEqual(hook.GO_PROXIES, [
+    'antigravity-proxy',
+    'cc-proxy',
+    'codex-proxy',
+    'dsh-proxy',
+    'grok-proxy',
+    'kimi-proxy',
+    'zcode-proxy',
+  ]);
 });
 
 test('afterPack ignores non-macOS packaging', async () => {
@@ -77,6 +87,35 @@ test('hook rejects a missing bundled Node instead of shipping an unsigned runtim
     assert.throws(
       () => hook.signBundledNode(join(root, 'Fixture.app'), { identity: '-', projectDir: desktopDir }),
       /missing/,
+    );
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('hook signs the Go Host and all seven Go proxies', { skip: !darwin }, () => {
+  const root = mkdtempSync(join(tmpdir(), 'gian-go-sign-'));
+  try {
+    const appPath = join(root, 'Fixture.app');
+    const resources = join(appPath, 'Contents', 'Resources');
+    mkdirSync(join(resources, 'runtime'), { recursive: true });
+    mkdirSync(join(resources, 'proxies'), { recursive: true });
+    copyFileSync('/usr/bin/true', join(resources, 'runtime', 'gian-host'));
+    for (const name of hook.GO_PROXIES) copyFileSync('/usr/bin/true', join(resources, 'proxies', name));
+    const signed = hook.signBundledGoBinaries(appPath, { identity: '-' });
+    assert.equal(signed.length, 8);
+    for (const binary of signed) execFileSync('codesign', ['--verify', '--strict', binary]);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('hook rejects a missing Go proxy instead of shipping an incomplete runtime', () => {
+  const root = mkdtempSync(join(tmpdir(), 'gian-go-sign-missing-'));
+  try {
+    assert.throws(
+      () => hook.signBundledGoBinaries(join(root, 'Fixture.app'), { identity: '-' }),
+      /runtime[\\/]gian-host/,
     );
   } finally {
     rmSync(root, { recursive: true, force: true });

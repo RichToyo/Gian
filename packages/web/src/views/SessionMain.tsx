@@ -51,6 +51,8 @@ import {
   WorkerOrigin,
 } from '../bots/BotConversation.js';
 import { ChatHead } from '../components/ChatHead.js';
+import { useBotPageEmbedded } from '../botsv8/BotPage.js';
+import { useSessionSideEmbedded } from '../panels8/SessionSide.js';
 import { useContextMenu } from '../components/ContextMenu.js';
 import { dispatchTurnFork } from '../components/ForkControls.js';
 import { transcriptItemIdentity } from '../transcript/identity.js';
@@ -68,7 +70,6 @@ import { BackToBottom } from '../components/BackToBottom.js';
 import { useT } from '../i18n/index.js';
 import { toast } from '../feedback.js';
 import { useTranslation } from '../translation/use-translation.js';
-import { ImTranslationContext, useImTranslation } from '../translation/use-im-translation.js';
 import { AutoTranslationChip, languageName } from '../translation/TranslationControls.js';
 import { beginTranslationEcho, removeTranslationEcho } from '../operations/message.js';
 import '../translation/translation.css';
@@ -313,6 +314,7 @@ export function SessionMain({
   const remoteReconnecting = !!session.remote_execution && remoteStatus === 'reconnecting';
   const remoteUnavailable = !!session.remote_execution && remoteStatus !== 'ready' && !remoteReconnecting;
   const [knownAgents, setKnownAgents] = useState<UserAgentStatus[] | null>(null);
+  const [verifiedMissingAgentId, setVerifiedMissingAgentId] = useState<string | null>(null);
   const [agentRepairRunId, setAgentRepairRunId] = useState<string>();
   const agentRepairRun = useOperationRun(agentRepairRunId);
   const agentRepairPending = !!agentRepairRun
@@ -320,18 +322,43 @@ export function SessionMain({
     && agentRepairRun.phase !== 'timed-out';
   const [agentRepairError, setAgentRepairError] = useState('');
   const [agentRepairDismissed, setAgentRepairDismissed] = useState(false);
+  const localAgentId = !session.remote_execution && session.agent_id ? session.agent_id : null;
+  const knownHasLocalAgent = !!localAgentId && !!knownAgents?.some(agent => agent.id === localAgentId);
+  const needsAgentRefresh = knownAgents === null
+    || (!!localAgentId && !knownHasLocalAgent && verifiedMissingAgentId !== localAgentId);
+
   useEffect(() => {
+    if (verifiedMissingAgentId !== null && verifiedMissingAgentId !== localAgentId) {
+      setVerifiedMissingAgentId(null);
+    }
+  }, [localAgentId, verifiedMissingAgentId]);
+
+  useEffect(() => {
+    if (!needsAgentRefresh) return;
     let alive = true;
-    loadAgents()
-      .then(list => { if (alive) setKnownAgents(list); })
-      .catch(() => { if (alive) setKnownAgents([]); });
+    const forceRefresh = !!localAgentId && !knownHasLocalAgent;
+    loadAgents(forceRefresh ? { refresh: true } : undefined)
+      .then(list => {
+        if (!alive) return;
+        setKnownAgents(list);
+        if (localAgentId && !list.some(agent => agent.id === localAgentId)) {
+          setVerifiedMissingAgentId(localAgentId);
+        } else {
+          setVerifiedMissingAgentId(null);
+        }
+      })
+      .catch(() => {
+        // Keep current cached state on transient fetch errors instead of declaring the agent deleted.
+      });
     return () => { alive = false; };
-  }, []);
+  }, [needsAgentRefresh, localAgentId, knownHasLocalAgent]);
+
   // A deleted Agent's session stays readable from its snapshots. New turns
   // remain blocked until the user chooses a same-Proxy replacement.
-  const agentDeleted = !session.remote_execution && !!session.agent_id
+  const agentDeleted = !!localAgentId
     && knownAgents !== null
-    && !knownAgents.some(agent => agent.id === session.agent_id);
+    && !knownHasLocalAgent
+    && verifiedMissingAgentId === localAgentId;
   // A disabled Agent keeps its session history readable but cannot continue.
   const agentDisabled = !!session.agent_id
     && knownAgents?.find(agent => agent.id === session.agent_id)?.enabled === false;
@@ -420,7 +447,9 @@ export function SessionMain({
   const bot = bots?.find(candidate => candidate.sessionId === session.id) ?? null;
   const botDetail = useBotDetail(bot?.id ?? null);
   const isBot = bot !== null;
-  const imTranslation = useImTranslation(isBot ? session.id : null);
+  const embeddedInBotPage = useBotPageEmbedded();
+  const embeddedInSessionFrame = useSessionSideEmbedded();
+  const suppressLegacyStatus = embeddedInBotPage || embeddedInSessionFrame;
   // A chat of work started before 0.7 keeps its job Summary (read-only).
   const assistantJob = useAssistantJob(isBot || bots === null ? null : session.id);
   const directory = useSessionDirectory();
@@ -440,12 +469,13 @@ export function SessionMain({
     max: () => paneMaxWidth(BOT_CHANNEL_PANE_WIDTH, conversationAreaRef.current?.clientWidth ?? null),
     target: conversationAreaRef,
     cssVar: '--sp-width',
-    enabled: channelOn,
+    enabled: channelOn && !suppressLegacyStatus,
   });
   const statusPanel = useStatusPanel(conversationAreaRef, session.id, channelOn ? BOT_CHANNEL_PANE_WIDTH : undefined,
     channelOn ? botPaneWidth.width : undefined);
+  const showLegacyStatus = !suppressLegacyStatus && statusPanel.shown;
   // A task card's "Timeline ›" opens the panel at that task.
-  useActivityFocus(bot?.id ?? null, statusPanel.show);
+  useActivityFocus(suppressLegacyStatus ? null : (bot?.id ?? null), statusPanel.show);
   // The "[From …]" of a Worker a bot started (the Worker's parent is the
   // bot's conversation).
   const parentSessionId = isBot ? null : session.created_by_session_id ?? null;
@@ -664,32 +694,33 @@ export function SessionMain({
           thread summary), always there in a Chat or a Bot; it toggles the
           status panel below. A bot's pill reads its Activity (by task);
           until that is read, or on a Host without it, its Workers do. */}
-      <ChatHead
-        session={session}
-        scrollRef={mainScrollRef}
-        status={(
-          <ChatStatus
-            session={session}
-            items={items}
-            planText={planText}
-            planCompleted={codexPlanCompleted}
-            planStatus={codexPlanStatus}
-            planTurn={codexPlanTurn}
-            onShowLastTurn={onShowLastTurnChanges}
-            job={isBot ? null : assistantJob}
-            bot={botDetail}
-            activity={botActivity}
-            open={statusPanel.shown && !channel.thread}
-            onToggle={channelOn ? channel.toggleStatus : statusPanel.toggle}
-          />
-        )}
-      />
+      {!embeddedInBotPage && (
+        <ChatHead
+          session={session}
+          scrollRef={mainScrollRef}
+          status={suppressLegacyStatus ? undefined : (
+            <ChatStatus
+              session={session}
+              items={items}
+              planText={planText}
+              planCompleted={codexPlanCompleted}
+              planStatus={codexPlanStatus}
+              planTurn={codexPlanTurn}
+              onShowLastTurn={onShowLastTurnChanges}
+              job={isBot ? null : assistantJob}
+              bot={botDetail}
+              activity={botActivity}
+              open={showLegacyStatus && !channel.thread}
+              onToggle={channelOn ? channel.toggleStatus : statusPanel.toggle}
+            />
+          )}
+        />
+      )}
       {/* The top-right +N/-N Git badge was removed (2026-09-09 owner call);
           changes open from the Diffs rail or the transcript's change chips. */}
-      <ImTranslationContext.Provider value={isBot ? imTranslation : null}>
       <ChannelContext.Provider value={channel.env}>
       <div className="main-row" ref={conversationAreaRef}
-           data-status-panel={(statusPanel.shown || channel.thread) && statusPanel.mode ? statusPanel.mode : undefined}>
+           data-status-panel={(showLegacyStatus || channel.thread) && statusPanel.mode ? statusPanel.mode : undefined}>
         <div className="main-body">
           {sessionCompleted && (
             <div className="session-banner">
@@ -970,7 +1001,7 @@ export function SessionMain({
             />
           )}
         </div>
-        {channelOn && statusPanel.mode === 'side' && (channel.thread || statusPanel.shown) && (
+        {!suppressLegacyStatus && channelOn && statusPanel.mode === 'side' && (channel.thread || showLegacyStatus) && (
           <PaneResizeHandle control={botPaneWidth} scope={channel.thread ? 'bot-thread' : 'bot-status'} />
         )}
         {channel.thread && statusPanel.mode ? (
@@ -983,7 +1014,7 @@ export function SessionMain({
             now={channelNow}
             onClose={channel.closeThread}
           />
-        ) : statusPanel.shown && statusPanel.mode && (
+        ) : showLegacyStatus && statusPanel.mode && (
           <StatusPanel
             session={session}
             items={items}
@@ -1007,7 +1038,6 @@ export function SessionMain({
         )}
       </div>
       </ChannelContext.Provider>
-      </ImTranslationContext.Provider>
       {agentDeleted && knownAgents !== null && !agentRepairDismissed && (
         <DeletedAgentDialog
           session={session}

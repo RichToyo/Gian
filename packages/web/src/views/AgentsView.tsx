@@ -692,7 +692,7 @@ export function AgentsView({ ws, terminalPreferences, focusAgent, railLayout, on
                                 className={`catalog-item ${selectedAgent?.id === agent.id ? 'active' : ''}`}
                                 data-testid={`agent-row-${agent.id}`}
                                 onClick={() => { setSelection({ kind: 'agent', id: agent.id }); }}>
-                          <AgentLogo proxy={agent.proxy} logo={display.logo ?? undefined}
+                          <AgentLogo proxy={agent.proxy ?? agent.pluginId} logo={display.logo ?? undefined}
                                      fallback={display.name} size={28} />
                           <span className="grow">
                             <span className="catalog-name">{agent.name}</span>

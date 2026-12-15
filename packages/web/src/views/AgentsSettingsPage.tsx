@@ -273,7 +273,7 @@ export function AgentsSettingsPage({
                             )}
                           </span>
                         </div>
-                        {quotaRow.hasData && <QuotaWindowsList row={quotaRow} classPrefix="as-q" />}
+                        {quotaRow.hasData && <QuotaWindowsList row={quotaRow} classPrefix="as-q" complete />}
                       </div>
                     )}
                     {open && <div className="as-detail">{renderAgentDetail(agent)}</div>}

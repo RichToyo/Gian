@@ -60,7 +60,7 @@
 .sidebar .sb-group .sb-group-ico { width: 14px; }
 
 /* Rows. */
-.sidebar .rail-item.session-row {
+:is(.sidebar, .b8-side) .rail-item.session-row {
   display: grid;
   grid-template-columns: 20px minmax(0, 1fr) auto;
   column-gap: 8px;
@@ -69,24 +69,24 @@
   margin-bottom: 1px;
   border-radius: var(--r-2);
 }
-.sidebar .rail-item.session-row:hover { background: var(--row-hover); }
-.sidebar .rail-item.session-row.active,
-.sidebar .rail-item.session-row.active:hover {
+:is(.sidebar, .b8-side) .rail-item.session-row:hover { background: var(--row-hover); }
+:is(.sidebar, .b8-side) .rail-item.session-row.active,
+:is(.sidebar, .b8-side) .rail-item.session-row.active:hover {
   background: var(--surface);
   box-shadow: var(--shadow-1);
 }
-.sidebar .rail-item.session-row.child { margin-left: 18px; width: calc(100% - 18px); }
-.sidebar .session-row .ri-agent {
+:is(.sidebar, .b8-side) .rail-item.session-row.child { margin-left: 18px; width: calc(100% - 18px); }
+:is(.sidebar, .b8-side) .session-row .ri-agent {
   width: 20px;
   height: 20px;
   min-width: 20px;
 }
-.sidebar .session-row .ri-agent img,
-.sidebar .session-row .ri-agent svg,
-.sidebar .session-row .ri-agent .agent-logo { width: 20px; height: 20px; border-radius: 5px; }
-.sidebar .session-row .ri-body { min-width: 0; gap: 1px; }
-.sidebar .session-row .ri-row1 { padding-right: 0; gap: 4px; }
-.sidebar .session-row .ri-title {
+:is(.sidebar, .b8-side) .session-row .ri-agent img,
+:is(.sidebar, .b8-side) .session-row .ri-agent svg,
+:is(.sidebar, .b8-side) .session-row .ri-agent .agent-logo { width: 20px; height: 20px; border-radius: 5px; }
+:is(.sidebar, .b8-side) .session-row .ri-body { min-width: 0; gap: 1px; }
+:is(.sidebar, .b8-side) .session-row .ri-row1 { padding-right: 0; gap: 4px; }
+:is(.sidebar, .b8-side) .session-row .ri-title {
   flex: 0 1 auto;
   font: 550 var(--fz-13)/1.3 var(--font-sans);
   color: var(--text);
@@ -94,16 +94,16 @@
 /* Remote / delegation / timer markers sit right after the title, never in
    the avatar column (owner 2026-12-03: they smudged the avatar and shifted
    the title). */
-.sidebar .session-row :is(.ri-remote-badge, .ri-delegate-badge, .ri-schedule-badge, .ri-pin-badge) {
+:is(.sidebar, .b8-side) .session-row :is(.ri-remote-badge, .ri-delegate-badge, .ri-schedule-badge, .ri-pin-badge) {
   width: auto;
   margin: 0;
   opacity: 1;
   color: var(--text-3);
 }
-.sidebar .session-row .ri-remote-badge.disconnected { color: var(--danger); }
-.sidebar .rail-item.session-row.active .ri-title { font-weight: 600; }
-.sidebar .session-row.unread .ri-title { font-weight: 700; }
-.sidebar .session-row.unread .ri-title::after {
+:is(.sidebar, .b8-side) .session-row .ri-remote-badge.disconnected { color: var(--danger); }
+:is(.sidebar, .b8-side) .rail-item.session-row.active .ri-title { font-weight: 600; }
+:is(.sidebar, .b8-side) .session-row.unread .ri-title { font-weight: 700; }
+:is(.sidebar, .b8-side) .session-row.unread .ri-title::after {
   content: "";
   display: inline-block;
   width: 6px;
@@ -113,7 +113,7 @@
   background: var(--accent);
   vertical-align: middle;
 }
-.sidebar .session-row .ri-sub {
+:is(.sidebar, .b8-side) .session-row .ri-sub {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -121,10 +121,10 @@
   font: 11.5px/1.3 var(--font-sans);
   color: var(--text-3);
 }
-.sidebar .session-row .ri-sub code { font: 11px/1 var(--font-mono); }
+:is(.sidebar, .b8-side) .session-row .ri-sub code { font: 11px/1 var(--font-mono); }
 /* Row end: the status word on the title's line, the age on the subtitle's
    line — each line box matches its neighbour so both pairs align. */
-.sidebar .session-row .ri-meta {
+:is(.sidebar, .b8-side) .session-row .ri-meta {
   align-self: stretch;
   display: flex;
   flex-direction: column;
@@ -135,17 +135,17 @@
   color: var(--text-3);
   transition: opacity 100ms var(--ease);
 }
-.sidebar .session-row.deciding .ri-meta,
-.sidebar .session-row.deleting .ri-meta { justify-content: center; }
-.sidebar .session-row .ri-meta .ri-state { line-height: calc(var(--fz-13) * 1.3); }
-.sidebar .session-row .ri-age {
+:is(.sidebar, .b8-side) .session-row.deciding .ri-meta,
+:is(.sidebar, .b8-side) .session-row.deleting .ri-meta { justify-content: center; }
+:is(.sidebar, .b8-side) .session-row .ri-meta .ri-state { line-height: calc(var(--fz-13) * 1.3); }
+:is(.sidebar, .b8-side) .session-row .ri-age {
   margin-top: auto;
   font: 11px var(--font-sans);
   line-height: calc(11.5px * 1.3);
   font-variant-numeric: tabular-nums;
   color: var(--text-3);
 }
-.sidebar .session-row:hover .ri-meta { opacity: 0; }
+:is(.sidebar, .b8-side) .session-row:hover .ri-meta { opacity: 0; }
 
 /* Status word with its dot. */
 .ri-state {
@@ -189,12 +189,12 @@
   cursor: pointer;
 }
 .ri-mini button.go { background: var(--warn, oklch(0.72 0.16 70)); color: var(--on-warn); box-shadow: none; }
-.sidebar .session-row.deciding:hover .ri-meta { opacity: 1; }
-.sidebar .session-row.deciding .ri-acts { display: none; }
+:is(.sidebar, .b8-side) .session-row.deciding:hover .ri-meta { opacity: 1; }
+:is(.sidebar, .b8-side) .session-row.deciding .ri-acts { display: none; }
 
 /* A repo's "N chats ⌄" and a bot's "N Workers ⌄" open and close its
    chats. */
-.sidebar .session-row .ri-wtog {
+:is(.sidebar, .b8-side) .session-row .ri-wtog {
   display: inline-flex;
   align-items: center;
   gap: 2px;
@@ -203,9 +203,9 @@
   border-radius: 4px;
   cursor: pointer;
 }
-.sidebar .session-row .ri-wtog:hover { color: var(--text); background: oklch(0.30 0.04 55 / .06); }
-.sidebar .session-row .ri-wtog svg { transition: transform .15s; transform: rotate(-90deg); }
-.sidebar .session-row .ri-wtog.open svg { transform: none; }
+:is(.sidebar, .b8-side) .session-row .ri-wtog:hover { color: var(--text); background: oklch(0.30 0.04 55 / .06); }
+:is(.sidebar, .b8-side) .session-row .ri-wtog svg { transition: transform .15s; transform: rotate(-90deg); }
+:is(.sidebar, .b8-side) .session-row .ri-wtog.open svg { transform: none; }
 .sidebar .bot-row-pending .ri-sub { color: var(--text-3); }
 .sidebar .sb-showmore.child { padding-left: 36px; }
 
@@ -266,14 +266,14 @@
 
 /* Later: the reminder leads the second line; the age and a ✓ that takes
    it out of Later sit at the row end and stay while hovered. */
-.sidebar .session-row .ri-meta.ri-later {
+:is(.sidebar, .b8-side) .session-row .ri-meta.ri-later {
   flex-direction: row;
   align-items: center;
   justify-content: flex-end;
   gap: 8px;
 }
-.sidebar .session-row.later-row:hover .ri-meta { opacity: 1; }
-.sidebar .session-row .ri-sub .ri-remind {
+:is(.sidebar, .b8-side) .session-row.later-row:hover .ri-meta { opacity: 1; }
+:is(.sidebar, .b8-side) .session-row .ri-sub .ri-remind {
   display: inline-flex;
   align-items: center;
   gap: 3px;
@@ -302,7 +302,7 @@
 /* A repo in All: a folder badge, its chats' most pressing state and its
    latest activity on the right. It has no hover
    actions, so the state stays while hovered. */
-.sidebar .session-row .ri-agent.repo-badge {
+:is(.sidebar, .b8-side) .session-row .ri-agent.repo-badge {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -310,5 +310,5 @@
   background: var(--text-3);
   color: #fff;
 }
-.sidebar .session-row .ri-agent.repo-badge svg { width: 13px; height: 13px; border-radius: 0; }
-.sidebar .session-row.repo-row:hover :is(.ri-meta, .ri-age) { opacity: 1; }
+:is(.sidebar, .b8-side) .session-row .ri-agent.repo-badge svg { width: 13px; height: 13px; border-radius: 0; }
+:is(.sidebar, .b8-side) .session-row.repo-row:hover :is(.ri-meta, .ri-age) { opacity: 1; }

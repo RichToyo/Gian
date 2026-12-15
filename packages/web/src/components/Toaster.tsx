@@ -59,6 +59,9 @@ function ConfirmModal({ record }: { record: ConfirmRecord }) {
   return (
     <div
       className="confirm-overlay"
+      role="dialog"
+      aria-modal="true"
+      aria-label={record.title ?? record.message}
       onPointerDown={e => { if (e.target === e.currentTarget) resolveConfirm(record.id, false); }}
     >
       <div className="confirm-modal" role="alertdialog" aria-modal="true"

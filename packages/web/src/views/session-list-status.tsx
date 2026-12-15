@@ -2,10 +2,23 @@ import type { CSSProperties } from 'react';
 import type { SessionStatus } from '@gian/shared';
 import { useT } from '../i18n/index.js';
 
+const SQLITE_NAIVE_UTC_RE = /^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}(?:\.\d+)?$/;
+
+/** Parse a Host timestamp as UTC even if a legacy SQLite row omitted the trailing `Z`. */
+export function parseHostTimestampMs(iso: string | null | undefined): number {
+  if (!iso) return Number.NaN;
+  const trimmed = iso.trim();
+  if (!trimmed) return Number.NaN;
+  if (SQLITE_NAIVE_UTC_RE.test(trimmed)) {
+    return Date.parse(`${trimmed.replace(' ', 'T')}Z`);
+  }
+  return Date.parse(trimmed);
+}
+
 export function relTime(iso: string): string {
-  const milliseconds = Date.now() - Date.parse(iso);
+  const milliseconds = Date.now() - parseHostTimestampMs(iso);
   if (Number.isNaN(milliseconds)) return '';
-  const minutes = Math.floor(milliseconds / 60_000);
+  const minutes = Math.floor(Math.max(0, milliseconds) / 60_000);
   if (minutes < 1) return 'now';
   if (minutes < 60) return `${minutes}m`;
   const hours = Math.floor(minutes / 60);

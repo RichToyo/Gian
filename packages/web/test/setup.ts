@@ -11,6 +11,8 @@ import { __resetDirtyTabsForTests } from '../src/workbench/dirty-tabs.js';
 import { __resetEventSubscriptionsForTests } from '../src/controllers/event-subscriptions.js';
 import { __resetConnectorTokensForTests } from '../src/bots/connector-tokens.js';
 import { __resetStatusPanelForTests } from '../src/presentation/status-panel.js';
+import { __resetWhereThingsMovedForTests } from '../src/onboarding/where-things-moved.js';
+import { __resetBotSidesForTests } from '../src/botsv8/bot-side.js';
 
 // React Testing Library — tear down any rendered tree after each test
 // so the next test sees a clean document. Module stores (the bots list,
@@ -22,6 +24,8 @@ afterEach(() => {
   __resetEventSubscriptionsForTests();
   __resetConnectorTokensForTests();
   __resetStatusPanelForTests();
+  __resetWhereThingsMovedForTests();
+  __resetBotSidesForTests();
 });
 
 // ---------------------------------------------------------------------------

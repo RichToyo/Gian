@@ -1,0 +1,188 @@
+/* 0.8 Panels (M9 as superseded by Rev 3–5, mock 8): Panel 2 Collapse /
+   Fullscreen, Panel 2 › Preview tabs, and a Session's File · Git sidebars.
+   Soft and rounded; no full-row dividers. */
+
+/* ---------- Panel 2 tools ---------- */
+.rpanel .pane-card { position: relative; }
+.rp8-tools { position: absolute; top: 8px; right: 8px; z-index: 3; display: flex; gap: 2px; }
+.rp8-tools .tb-icon svg { width: 15px; height: 15px; }
+.rpanel .pane-card > .sheet .sheet-group > :first-child,
+.rpanel .p8-tabs { padding-right: 76px; }
+/* Expand Panel 2: hides only Panel 1 (`.wb-host`), leaving the sidebar
+   independent. When the sidebar is open, Panel 2 fills the remaining width
+   beside it; when the sidebar is collapsed, Panel 2 fills the full window. */
+.win.p2-full > .wb-host { display: none; }
+.win.p2-full .rpanel {
+  flex: 1 1 0;
+  width: auto;
+  min-width: 0;
+  padding-left: 2px;
+}
+.win.p2-full.side-closed .rpanel {
+  padding-left: var(--ide-gap);
+}
+.win.p2-full .rp-sash { display: none; }
+
+/* ---------- Preview ---------- */
+.p8 { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.p8-tabs { flex: none; display: flex; align-items: center; gap: 4px; height: var(--tab-h, 44px); padding: 0 8px; overflow-x: auto; scrollbar-width: none; }
+.p8-tab {
+  flex: 0 1 auto; display: inline-flex; align-items: center; min-width: 96px; max-width: 220px; height: 32px; border-radius: 9px; color: var(--text-2);
+}
+.p8-tab:hover:not(.on) { background: oklch(from var(--text) l c h / 0.05); color: var(--text); }
+.p8-tab.on { background: var(--surface-2); color: var(--text); box-shadow: inset 0 0 0 1px oklch(from var(--text) l c h / 0.08); }
+.p8-tab-main {
+  display: inline-flex; align-items: center; gap: 7px; min-width: 0; height: 100%; padding: 0 4px 0 10px; border: 0; background: none;
+  color: inherit; cursor: pointer; font: 550 13.5px/1 var(--font-sans);
+}
+.p8-tab-main span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.p8-tab-main svg { width: 14px; height: 14px; flex: none; color: var(--text-3); }
+.p8-tab.ephemeral .p8-tab-main span { font-style: italic; }
+.p8-tab-x {
+  display: inline-grid; place-items: center; width: 22px; height: 22px; margin-right: 4px; border: 0; border-radius: 6px;
+  background: none; color: var(--text-3); cursor: pointer; opacity: 0;
+}
+.p8-tab:hover .p8-tab-x, .p8-tab.on .p8-tab-x, .p8-tab-x:focus-visible { opacity: 1; }
+.p8-tab-x:hover { background: oklch(from var(--text) l c h / 0.07); color: var(--text); }
+.p8-tab-x svg { width: 13px; height: 13px; }
+.p8-body { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
+.p8-body > * { flex: 1; min-height: 0; }
+
+/* ---------- Session header: Status | Files | Git tabs (top right) ---------- */
+/* The sidebar tabs (PanelSideTabs `.psd-tabs`) sit at the right end of the
+   chat head's row, never inside the sidebar card; they shrink before the
+   title does. */
+.s8-side-tabs { flex: none; }
+
+/* A Session's chat head shares IM / Bot's head rhythm: 48px, the same
+   horizontal inset (the title button's own 6px padding is absorbed so its
+   text starts where `#channel` and the bot avatar do), the same 16px title. */
+.s8-chat .chat-head {
+  box-sizing: border-box;
+  height: var(--pane-head-h, 48px);
+  padding: 0 var(--pane-head-pad-r, 14px) 0 calc(var(--pane-head-pad-l, 20px) - 6px);
+}
+.s8-chat .chat-head .ctitle b,
+.s8-chat .chat-head .chat-head-title { font-size: var(--fz-15); font-weight: 650; }
+.s8-chat .chat-head .chat-head-title { margin-left: 6px; }
+.s8-chat .chat-head .ctitle { min-width: 0; }
+/* Seamless main surface (0.8 UI v2): no hairline under the chat head, even
+   once the transcript scrolls (the soft fade below it stays). */
+.s8-chat .chat-head.scrolled { box-shadow: none; }
+
+/* ---------- Session frame + unified PanelSideDrawer ---------- */
+.s8-frame { position: relative; flex: 1; min-width: 0; min-height: 0; display: flex; gap: 0; height: 100%; }
+.s8-chat { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; margin: 0; border: 0; border-radius: 0; box-shadow: none; container: p1main / inline-size; }
+.s8-chat > * { flex: 1; min-height: 0; }
+/* The Session line (0.8 UI v2): the conversation's `.main` island kept its
+   floating card chrome (4px margin, radius, `--shadow-1` ring) inside the
+   frame, drawing a hairline right under the Panel tab strip. Inside Panel 1's
+   single `.pane-card` it is one open surface, like IM. */
+.s8-chat > .main { margin: 0; border-radius: 0; box-shadow: none; }
+.s8-crumb {
+  display: flex; align-items: center; gap: 8px; margin: 4px 12px 6px; padding: 7px 10px; border-radius: 9px;
+  background: var(--surface); box-shadow: inset 0 0 0 1px oklch(from var(--text) l c h / 0.07);
+  font: 13px/1.2 var(--font-sans); color: var(--text-2); min-width: 0;
+}
+.s8-crumb svg { width: 14px; height: 14px; flex: none; color: var(--text-3); }
+.s8-crumb span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.s8-side-foot { flex: none; display: flex; align-items: center; gap: 6px; min-width: 0; padding: 6px 16px 12px; font: 12.5px var(--font-sans); color: var(--text-3); }
+.s8-side-foot svg { width: 13px; height: 13px; flex: none; }
+
+/* Q24's last step: Panel 2 folds to its tab bar (bodies stay mounted). */
+.win.p2-folded .rpanel { width: 240px; }
+.win.p2-folded .rpanel .p8-body,
+.win.p2-folded .rpanel .sheet-content { display: none; }
+.win.p2-folded .rpanel .p8-tabs { flex-wrap: wrap; height: auto; padding: 8px 8px 4px; }
+.win.p2-folded .rpanel .p2-preview, .win.p2-folded .rpanel .sheet-group { flex: none; }
+.rp8-folded { margin: 6px 12px 12px; font: 12px/1.45 var(--font-sans); color: var(--text-3); }
+
+/* File › folder bar (Q19, mock 8 `pbar`, `goto`, `qsw`). */
+.s8-folder { position: relative; flex: none; }
+.s8-pbar { display: flex; align-items: center; gap: 4px; padding: 4px 8px 6px; }
+.s8-ibtn {
+  width: 28px; height: 28px; flex: none; display: grid; place-items: center; border: 0; border-radius: 8px;
+  background: transparent; color: var(--text-2); cursor: pointer;
+}
+.s8-ibtn svg { width: 15px; height: 15px; }
+.s8-ibtn.on, .s8-ibtn:hover { background: oklch(from var(--text) l c h / 0.07); color: var(--text); }
+.s8-crumbs {
+  flex: 1; min-width: 0; height: 28px; display: flex; align-items: center; gap: 1px; padding: 0 4px 0 6px; overflow: hidden;
+  border-radius: 8px; background: var(--surface); box-shadow: inset 0 0 0 1px oklch(from var(--text) l c h / 0.08);
+  font: 12.5px/1 var(--font-sans); white-space: nowrap;
+}
+.s8-crumbs.editing { box-shadow: 0 0 0 2px var(--accent-ring, oklch(from var(--accent) l c h / 0.3)), inset 0 0 0 1px var(--accent); }
+.s8-cr-wrap { display: inline-flex; align-items: center; flex: none; }
+.s8-cr { border: 0; background: transparent; padding: 2px 4px; border-radius: 4px; color: var(--text-2); font: inherit; cursor: pointer; }
+.s8-cr:hover { background: oklch(from var(--text) l c h / 0.07); color: var(--text); }
+.s8-cr.last { color: var(--text); font-weight: 600; }
+.s8-crs { color: var(--text-3); }
+.s8-cr-end { flex: 1; min-width: 16px; align-self: stretch; border: 0; background: transparent; cursor: text; }
+.s8-pop {
+  position: absolute; z-index: 12; left: 8px; right: 8px; top: 38px; padding: 6px; border-radius: 12px; background: var(--surface);
+  box-shadow: 0 0 0 1px oklch(from var(--text) l c h / 0.08), 0 18px 40px -18px oklch(0 0 0 / 0.35); font: 13px var(--font-sans);
+  max-height: 420px; overflow: auto;
+}
+.s8-pop-k { display: flex; align-items: center; padding: 4px 8px 6px; font-size: 11.5px; font-weight: 650; color: var(--text-3); }
+.s8-pop kbd { margin-left: auto; font: 500 11px var(--font-sans); color: var(--text-3); padding: 0 5px; border-radius: 4px; box-shadow: inset 0 0 0 1px oklch(from var(--text) l c h / 0.1); }
+.s8-pop-f { padding: 6px 9px 2px; font-size: 11.5px; color: var(--text-3); }
+.s8-goto-in {
+  display: flex; align-items: center; gap: 6px; height: 30px; padding: 0 9px; margin-bottom: 4px; border-radius: 8px;
+  box-shadow: 0 0 0 2px var(--accent-ring, oklch(from var(--accent) l c h / 0.3)), inset 0 0 0 1px var(--accent);
+}
+.s8-goto-in > svg { width: 13px; height: 13px; flex: none; color: var(--text-3); }
+.s8-goto-field { position: relative; flex: 1; min-width: 0; display: flex; }
+.s8-goto-field input { flex: 1; min-width: 0; border: 0; outline: 0; padding: 0; background: transparent; color: var(--text); font: 12.5px var(--font-mono); position: relative; z-index: 1; }
+.s8-goto-ghost { position: absolute; inset: 0; pointer-events: none; font: 12.5px var(--font-mono); color: var(--text-3); white-space: pre; overflow: hidden; display: flex; align-items: center; }
+.s8-goto-ghost > span { visibility: hidden; }
+.s8-goto-r { display: flex; align-items: center; gap: 7px; height: 30px; padding: 0 9px; border-radius: 8px; font: 12.5px var(--font-mono); color: var(--text-2); cursor: pointer; }
+.s8-goto-r > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.s8-goto-r svg { width: 13px; height: 13px; flex: none; color: var(--text-3); }
+.s8-goto-r b { color: var(--text); }
+.s8-goto-r.on { background: var(--accent-soft, oklch(from var(--accent) l c h / 0.12)); }
+.s8-qs-sec + .s8-qs-sec { margin-top: 2px; }
+.s8-qs-r, .s8-qs-f {
+  width: 100%; display: flex; align-items: center; gap: 9px; padding: 5px 9px; border: 0; border-radius: 8px; background: transparent;
+  color: var(--text); font: inherit; text-align: left; cursor: pointer;
+}
+.s8-qs-r:hover:not(:disabled), .s8-qs-f:hover:not(:disabled) { background: oklch(from var(--text) l c h / 0.06); }
+.s8-qs-r.on { background: var(--accent-soft, oklch(from var(--accent) l c h / 0.12)); }
+.s8-qs-r:disabled, .s8-qs-f:disabled { cursor: not-allowed; opacity: 0.55; }
+.s8-qs-ic { width: 20px; height: 20px; flex: none; display: grid; place-items: center; border-radius: 6px; background: oklch(from var(--text) l c h / 0.06); color: var(--text-2); }
+.s8-qs-ic svg { width: 12px; height: 12px; }
+.s8-qs-t { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.s8-qs-t b { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.s8-qs-t small { font-size: 11.5px; color: var(--text-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.s8-qs-check { width: 14px; height: 14px; flex: none; color: var(--accent); }
+.s8-qs-f { margin-top: 4px; padding-top: 8px; border-top: 1px solid oklch(from var(--text) l c h / 0.07); border-radius: 0 0 8px 8px; font-size: 12.5px; color: var(--text-2); }
+.s8-qs-f svg { width: 14px; height: 14px; }
+.s8-gate { display: flex; align-items: flex-start; gap: 6px; margin: 6px 9px 2px; font: 12px/1.4 var(--font-sans); color: var(--text-3); }
+.s8-gate svg { width: 13px; height: 13px; flex: none; margin-top: 1px; }
+.s8-side-body.dimmed { opacity: 0.45; }
+.s8-folder-list { list-style: none; margin: 0; padding: 2px 4px; flex: 0 0 auto !important; }
+.s8-ft {
+  width: 100%; display: flex; align-items: center; gap: 7px; height: 28px; padding: 0 8px; border: 0; border-radius: 7px;
+  background: transparent; color: var(--text); font: 13px var(--font-sans); text-align: left; cursor: pointer;
+}
+.s8-ft:hover { background: oklch(from var(--text) l c h / 0.06); }
+.s8-ft svg { width: 14px; height: 14px; flex: none; color: var(--text-3); }
+.s8-ft span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.s8-folder-note { margin: 8px 6px; font: 12.5px/1.4 var(--font-sans); color: var(--text-3); flex: 0 0 auto !important; }
+.s8-folder-back {
+  display: inline-flex; align-items: center; gap: 6px; margin: 8px 9px 0; padding: 5px 10px; border: 0; border-radius: 8px;
+  background: oklch(from var(--text) l c h / 0.06); color: var(--text); font: 12.5px var(--font-sans); cursor: pointer;
+}
+.s8-folder-back svg { width: 13px; height: 13px; }
+
+/* Preview › a sent picture (Q20). */
+.p8-attachment { margin: 0; height: 100%; display: flex; flex-direction: column; gap: 8px; padding: 14px; box-sizing: border-box; }
+.p8-attachment-stage {
+  flex: 1; min-height: 0; display: grid; place-items: center; border-radius: 10px; overflow: hidden;
+  background: repeating-conic-gradient(var(--surface-2) 0 25%, var(--surface) 0 50%) 0 0 / 16px 16px;
+}
+.p8-attachment-stage img { max-width: 100%; max-height: 100%; object-fit: contain; display: block; }
+.p8-attachment figcaption { flex: none; font: 12.5px var(--font-sans); color: var(--text-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* Preview › Split right (R5-D3): the duplicated Panel 1 tab fills the body. */
+.p8-split { height: 100%; min-height: 0; display: flex; flex-direction: column; }
+.p8-split > * { flex: 1; min-height: 0; }

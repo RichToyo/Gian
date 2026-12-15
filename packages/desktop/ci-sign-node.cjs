@@ -8,6 +8,15 @@ const { execFileSync } = require('node:child_process');
 const { existsSync } = require('node:fs');
 const { join } = require('node:path');
 
+const GO_PROXIES = [
+  'antigravity-proxy',
+  'cc-proxy',
+  'codex-proxy',
+  'dsh-proxy',
+  'grok-proxy',
+  'kimi-proxy',
+  'zcode-proxy',
+];
 const NODE_ENTITLEMENTS = join('resources', 'entitlements.mac.node.plist');
 const BUNDLED_NODE = join('Contents', 'Resources', 'runtime', 'node');
 const REQUIRED_ENTITLEMENTS = [
@@ -42,8 +51,40 @@ function signBundledNode(appPath, { identity, keychain, projectDir }) {
   return node;
 }
 
+function signBundledGoBinaries(appPath, { identity, keychain }) {
+  const adhoc = identity === '-' || process.env.CSC_IDENTITY_AUTO_DISCOVERY === 'false';
+  const signId = adhoc ? '-' : findDeveloperIdIdentity(keychain);
+  const resources = join(appPath, 'Contents', 'Resources');
+  const targets = [
+    join(resources, 'runtime', 'gian-host'),
+    ...GO_PROXIES.map(name => join(resources, 'proxies', name)),
+  ];
+  for (const bin of targets) {
+    if (!existsSync(bin)) throw new Error(`Bundled Go binary is missing: ${bin}`);
+    const args = ['--force', '--sign', signId];
+    if (!adhoc) {
+      args.push('--options', 'runtime', '--timestamp');
+      if (keychain) args.push('--keychain', keychain);
+    } else {
+      args.push('--timestamp=none');
+    }
+    args.push(bin);
+    execFileSync('codesign', args, { stdio: 'inherit' });
+    execFileSync('codesign', ['--verify', '--strict', bin]);
+  }
+  return targets;
+}
+
 module.exports = async function afterPack(context) {
   if (context.electronPlatformName !== 'darwin') return;
+  const appPath = join(context.appOutDir, `${context.packager.appInfo.productFilename}.app`);
+  if (process.env.GIAN_ALLOW_LOCAL_GO_TEST_PACKAGE === '1') {
+    signBundledGoBinaries(appPath, {
+      identity: '-',
+      keychain: process.env.CSC_KEYCHAIN,
+    });
+    return;
+  }
   const { assertExecutionAllowed } = await import('../../scripts/execution-policy.mjs');
   if (process.env.GIAN_ALLOW_LOCAL_DEV_PACKAGE === '1') {
     const { assertLocalDevPackageContext } = require('../../scripts/local-dev-package-guard.cjs');
@@ -52,12 +93,19 @@ module.exports = async function afterPack(context) {
   } else {
     assertExecutionAllowed('package');
   }
-  const appPath = join(context.appOutDir, `${context.packager.appInfo.productFilename}.app`);
-  signBundledNode(appPath, {
+  if (existsSync(join(appPath, BUNDLED_NODE))) {
+    signBundledNode(appPath, {
+      identity: context.packager.platformSpecificBuildOptions.identity,
+      keychain: process.env.CSC_KEYCHAIN,
+      projectDir: context.packager.projectDir,
+    });
+  }
+  signBundledGoBinaries(appPath, {
     identity: context.packager.platformSpecificBuildOptions.identity,
     keychain: process.env.CSC_KEYCHAIN,
-    projectDir: context.packager.projectDir,
   });
 };
 module.exports.signBundledNode = signBundledNode;
+module.exports.signBundledGoBinaries = signBundledGoBinaries;
 module.exports.BUNDLED_NODE = BUNDLED_NODE;
+module.exports.GO_PROXIES = GO_PROXIES;

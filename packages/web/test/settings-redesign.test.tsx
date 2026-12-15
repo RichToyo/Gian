@@ -82,7 +82,7 @@ describe('Panel-2 Settings redesign', () => {
     const labels = [...navigation.querySelectorAll<HTMLButtonElement>('.s2-navitem')].map(button => button.textContent);
     expect(labels).toEqual([
       'General', 'Chat', 'Workbench', 'Browser & Terminal', 'Open with', 'Shortcuts', 'Notifications & Updates',
-      'Remote', 'Account', 'Archive',
+      'Remote', 'Company IM', 'Account', 'Archive',
     ]);
     // Adopt (native CLI session adoption) was removed.
     expect(labels).not.toContain('Adopt');

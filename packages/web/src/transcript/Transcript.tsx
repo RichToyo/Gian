@@ -12,7 +12,7 @@
  * Local Web and Remote Web render the same components — this file only maps
  * web state onto chat-ui's DTOs/callbacks.
  */
-import { useCallback, useEffect, useMemo, useRef, type ReactNode } from 'react';
+import { useCallback, useContext, useEffect, useMemo, useRef, type ReactNode } from 'react';
 import type { ApprovalDecision } from '@gian/shared';
 import {
   renderChatItem,
@@ -25,6 +25,8 @@ import type { TranscriptHistoryError } from '../controllers/use-transcript-hydra
 import { useT } from '../i18n/index.js';
 import type { ApprovalActionContext, StatusItem, TranscriptItem } from '../types.js';
 import { ApprovalCard, UserMessage } from './items.js';
+import { TurnOriginContext } from '../botsv8/turn-origins.js';
+import { TurnOriginLabel } from '../botsv8/TurnOriginLabel.js';
 import { GianMascot } from '../components/GianMascot.js';
 import { ForkFromTurnControl } from '../components/ForkControls.js';
 import type { ActionControlState } from '../components/action-gating.js';
@@ -277,7 +279,10 @@ export function Transcript({
   // its dispatch exists) renders the row under its bubble. Composer sends
   // carry controller send state (error/retry affordances); flows without it
   // (the new-session first message) still get the bare Translating row.
-  const renderWithTranslation = useCallback((item: TranscriptItem, ctx: RenderItemContext): ReactNode => {
+  // A bot's stream labels each user turn with where it came from (PRD §5.3,
+  // M5.5); the bot page provides the resolver, every other transcript has none.
+  const originOf = useContext(TurnOriginContext);
+  const renderUserTurn = useCallback((item: TranscriptItem, ctx: RenderItemContext): ReactNode => {
     const statusRow = item.kind === 'user' && userMessageStatus
       && transcriptItemIdentity(item) === userMessageStatus.id ? userMessageStatus.node : null;
     if (item.kind !== 'user' || ((!translation || !item.sendTranslation) && !statusRow)) return renderItem(item, ctx);
@@ -297,6 +302,16 @@ export function Transcript({
     }
     return <UserMessage key={identity} item={item} sendStatus={row} />;
   }, [translation, userMessageStatus]);
+  const renderWithTranslation = useCallback((item: TranscriptItem, ctx: RenderItemContext): ReactNode => {
+    const node = renderUserTurn(item, ctx);
+    if (!originOf || item.kind !== 'user') return node;
+    return (
+      <div key={`origin:${transcriptItemIdentity(item)}`} className="src8-turnwrap">
+        <TurnOriginLabel resolved={originOf(item)} />
+        {node}
+      </div>
+    );
+  }, [originOf, renderUserTurn]);
   // Read-only transcripts (archived): approval/question cards render their
   // state but cannot submit — the lock replaces the live onApprove path.
   const renderWithLock = useCallback((item: TranscriptItem, ctx: RenderItemContext): ReactNode => {

@@ -156,4 +156,23 @@ describe('useHostConversations', () => {
     expect(watch.mock.calls.map(([scope]) => scope.channelId)).toEqual(['build', 'inbox-dm', 'build', 'inbox-dm']);
     hook.unmount();
   });
+
+  it('reports the probe outcome to onProbe (M8: IM waits, then shows unavailable)', async () => {
+    const adapter = Object.assign(fixtureConversations(), { watch: vi.fn(), task: vi.fn() }) as unknown as HttpConversationAdapter;
+    const served = vi.fn();
+    const found = renderHook(() => useHostConversations({ ready: true, connect: async () => ({ conversations: adapter, followed: null }), onProbe: served }));
+    await waitFor(() => expect(served).toHaveBeenCalledWith(true));
+    found.unmount();
+
+    const missing = vi.fn();
+    const none = renderHook(() => useHostConversations({ ready: true, connect: async () => ({ conversations: null, followed: null }), onProbe: missing }));
+    await waitFor(() => expect(missing).toHaveBeenCalledWith(false));
+    expect(none.result.current).toBeNull();
+    none.unmount();
+
+    const failed = vi.fn();
+    const broken = renderHook(() => useHostConversations({ ready: true, connect: async () => { throw new Error('offline'); }, onProbe: failed }));
+    await waitFor(() => expect(failed).toHaveBeenCalledWith(false));
+    broken.unmount();
+  });
 });

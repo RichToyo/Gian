@@ -55,6 +55,7 @@ import {
   type IntervalUnit,
 } from '../presentation/schedule.js';
 import { ScheduleForkTranscript } from './ScheduleForkTranscript.js';
+import { TimeZoneSelect } from '../automations8/TimeZoneSelect.js';
 
 type DetailTab = 'definition' | 'runs';
 
@@ -335,7 +336,7 @@ export function ScheduleDetailActions({
 
 // ── Definition tab ─────────────────────────────────────────────────────────
 
-interface Draft {
+export interface Draft {
   name: string;
   prompt: string;
   misfirePolicy: ScheduleMisfirePolicy;
@@ -382,7 +383,7 @@ function draftFromSchedule(schedule: Schedule): Draft {
   };
 }
 
-function draftTrigger(draft: Draft): ScheduleTrigger | null {
+export function draftTrigger(draft: Draft): ScheduleTrigger | null {
   switch (draft.repeat) {
     case 'once': {
       const at = localInputToInstant(draft.onceLocal);
@@ -401,8 +402,27 @@ function draftTrigger(draft: Draft): ScheduleTrigger | null {
   }
 }
 
+export type { Draft as ScheduleDraft };
+
+/** A blank draft for a new automation (0.8 New automation sheet). */
+export function emptyScheduleDraft(): Draft {
+  return {
+    name: '',
+    prompt: '',
+    misfirePolicy: 'skip',
+    repeat: 'custom',
+    onceLocal: '',
+    intervalValue: 30,
+    intervalUnit: 'minutes',
+    intervalAnchorAt: null,
+    custom: DEFAULT_CUSTOM_FREQUENCY,
+    rawCron: null,
+  };
+}
+
 /** Timezone is not a draft field (2026-09-15 owner): saves always pin the
- *  viewer's system timezone. */
+ *  viewer's system timezone, unless the form shows the 0.8 Time zone
+ *  field (C5, `withTimeZone`). */
 function systemTimezone(): string {
   return Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
 }
@@ -412,14 +432,18 @@ export function DefinitionForm({
   controlSession,
   onOpenConversation,
   onSaved,
+  withTimeZone = false,
 }: {
   schedule: Schedule;
   controlSession: Session | null;
   onOpenConversation: (sessionId: string) => void;
   onSaved: () => void;
+  /** 0.8 (C5): show a Time zone field; saves use the picked zone. */
+  withTimeZone?: boolean;
 }) {
   const t = useT();
   const dispatch = useOperationDispatch();
+  const [zone, setZone] = useState(schedule.timezone || systemTimezone());
   const readOnly = schedule.status === 'archived' || schedule.status === 'completed';
   const [draft, setDraft] = useState<Draft>(() => draftFromSchedule(schedule));
   const [dirty, setDirty] = useState(false);
@@ -489,7 +513,7 @@ export function DefinitionForm({
       name: draft.name.trim(),
       prompt: draft.prompt,
       trigger,
-      timezone: systemTimezone(),
+      timezone: withTimeZone ? zone : systemTimezone(),
       misfirePolicy: draft.misfirePolicy,
     });
     setSaveRunId(run.id);
@@ -550,6 +574,13 @@ export function DefinitionForm({
         />
       </label>
       <FrequencyEditor draft={draft} readOnly={readOnly} onChange={patch} />
+      {withTimeZone && (
+        <label className="schedule-field">
+          <span className="schedule-label">{t('auto8.timeZone')}</span>
+          <TimeZoneSelect value={zone} disabled={readOnly} testId="schedule-field-timezone"
+                          onChange={next => { setZone(next); setDirty(true); }} />
+        </label>
+      )}
       <label className="schedule-field">
         <span className="schedule-label">{t('schedule.form.misfire')}</span>
         <select
@@ -588,7 +619,7 @@ export function DefinitionForm({
 /** Codex-style frequency card (2026-09-15 owner): label left, control
  *  right, hairline between rows. Compiles to the stored trigger model —
  *  users never type a cron expression. */
-function FrequencyEditor({
+export function FrequencyEditor({
   draft,
   readOnly,
   onChange,

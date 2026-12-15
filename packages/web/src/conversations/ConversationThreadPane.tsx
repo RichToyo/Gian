@@ -7,9 +7,9 @@
  * (`focusEntryId`), the pane scrolls to it and focuses it. Esc closes the
  * pane.
  */
-import { useEffect, useLayoutEffect, useMemo, useRef } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, type ReactNode } from 'react';
 import { Bell, BellOff, X } from 'lucide-react';
-import { ImComposer, type ImUploader } from '../im-composer/ImComposer.js';
+import { ImComposer, type ImComposerProps, type ImUploader } from '../im-composer/ImComposer.js';
 import type { ImParts } from '../im-composer/model.js';
 import { useT } from '../i18n/index.js';
 import { LiveDeliveryIndicator, RootRow, ThreadRows, type BotLook } from './ConversationMessages.js';
@@ -23,7 +23,7 @@ export function clearThreadDrafts(): void {
   clearScopeMemory();
 }
 
-export interface ThreadSend { text: string; originalText?: string; alsoSend: boolean; clientKey: string; parts: ImParts; mentionedBotIds: string[] }
+export interface ThreadSend { text: string; alsoSend: boolean; clientKey: string; parts: ImParts; mentionedBotIds: string[] }
 
 /** Follow / Unfollow for this thread (Followed Threads amendment: manual
  *  follow works on any thread; unfollow persists). */
@@ -36,13 +36,15 @@ export interface FollowControl {
   toggle(): void;
 }
 
-export function ConversationThreadPane({ thread, kind, bots, onClose, onSend, mode = 'side', focusEntryId, onEarlier, follow = null, upload = null, parent = null }: {
+export function ConversationThreadPane({ thread, kind, bots, onClose, onSend, mode = 'side', embedded = false, focusEntryId, onEarlier, follow = null, upload = null, parent = null, composerOptions, extraRows = null }: {
   thread: ConversationThread;
   kind: ConversationKind;
   bots: ReadonlyMap<string, BotLook>;
   onClose: () => void;
   onSend: (input: ThreadSend) => Promise<unknown>;
   mode?: 'side' | 'float';
+  /** True when hosted inside the unified 0.8 PanelSideDrawer shell. */
+  embedded?: boolean;
   /** The parent conversation, named in the header (`#release`, `Inbox`). */
   parent?: string | null;
   /** The reply to show and focus. */
@@ -52,19 +54,16 @@ export function ConversationThreadPane({ thread, kind, bots, onClose, onSend, mo
   follow?: FollowControl | null;
   /** Puts the composer's images and files in the Host store. */
   upload?: ImUploader | null;
+  /** The 0.8 IM composer (rich box, region capture) for this thread. */
+  composerOptions?: Pick<ImComposerProps, 'rich' | 'capture' | 'tools' | 'failure'>;
+  /** Rows after the replies (merged forwards into this thread). */
+  extraRows?: ReactNode;
 }) {
   const t = useT();
   const slots = useGroupSlots();
   const scope = scopeKey(thread.channelId, thread.root.id);
   const composer = useScopeComposer(scope, async input => {
-    const result = await onSend({
-      text: input.text,
-      ...(input.originalText !== undefined ? { originalText: input.originalText } : {}),
-      alsoSend: input.also,
-      clientKey: input.clientKey,
-      parts: input.parts,
-      mentionedBotIds: input.mentionedBotIds,
-    });
+    const result = await onSend({ text: input.text, alsoSend: input.also, clientKey: input.clientKey, parts: input.parts, mentionedBotIds: input.mentionedBotIds });
     if (bodyRef.current) bodyRef.current.scrollTop = bodyRef.current.scrollHeight;
     return result;
   });
@@ -101,25 +100,42 @@ export function ConversationThreadPane({ thread, kind, bots, onClose, onSend, mo
 
 
 
-  return (
-    <aside className="cv-pane" data-mode={mode} aria-label={`${t('channel.thread.title')}: ${title}`} data-testid="thread-pane">
-      <header className="cv-pane-hd">
-        <b>{t('channel.thread.title')}</b>
-        {/* The thread sits beside its parent conversation: name it (R-UI1). */}
-        <span className="cv-pane-sub" title={title} data-testid="thread-parent">
-          {parent ? t('conversations.thread.in').replace('{parent}', parent) : title}
-        </span>
-        {follow && (
-          <button type="button" className="cv-follow" data-testid="thread-follow" aria-pressed={follow.following}
-                  data-state={follow.failed ? 'failed' : follow.pending ? 'pending' : undefined}
-                  title={t(follow.failed ? 'conversations.threads.updateFailed' : follow.following ? 'conversations.thread.unfollowHint' : 'conversations.thread.followHint')}
-                  onClick={follow.toggle}>
-            {follow.following ? <Bell aria-hidden /> : <BellOff aria-hidden />}
-            {t(follow.failed ? 'conversations.threads.retry' : follow.following ? 'conversations.thread.following' : 'conversations.thread.follow')}
-          </button>
-        )}
-        <button type="button" className="cv-x" aria-label={t('channel.thread.close')} title={t('channel.thread.close')} onClick={onClose}><X aria-hidden /></button>
+  const followButton = follow && (
+    <button type="button" className="cv-follow" data-testid="thread-follow" aria-pressed={follow.following}
+            data-state={follow.failed ? 'failed' : follow.pending ? 'pending' : undefined}
+            title={t(follow.failed ? 'conversations.threads.updateFailed' : follow.following ? 'conversations.thread.unfollowHint' : 'conversations.thread.followHint')}
+            onClick={follow.toggle}>
+      {follow.following ? <Bell aria-hidden /> : <BellOff aria-hidden />}
+      {t(follow.failed ? 'conversations.threads.retry' : follow.following ? 'conversations.thread.following' : 'conversations.thread.follow')}
+    </button>
+  );
+  // The thread sits beside its parent conversation: name it (R-UI1).
+  const parentLine = (
+    <span className="cv-pane-sub" title={title} data-testid="thread-parent">
+      {parent ? t('conversations.thread.in').replace('{parent}', parent) : title}
+    </span>
+  );
+
+  const inner = (
+    <>
+      {embedded ? (
+        // Inside the unified PanelSideDrawer (0.8 UI v2) the drawer card owns
+        // the title row ("Thread" + close, docked only); the parent and the
+        // Follow control lead the thread as a quiet context line instead.
+        <div className="cv-thread-ctx" data-testid="thread-context">
+          {parentLine}
+          {followButton}
+        </div>
+      ) : (
+      <header className="cv-pane-hd cv-pane-hd-v08">
+        <div className="cv-pane-who">
+          <h3>{t('channel.thread.title')}</h3>
+          {parentLine}
+        </div>
+        {followButton}
+        <button type="button" className="tb-icon cv-pane-close" aria-label={t('channel.thread.close')} title={t('channel.thread.close')} onClick={onClose}><X aria-hidden /></button>
       </header>
+      )}
       {/* The replies scroll here, and the composer is the list's last row,
           sticky to its bottom (as in Slack): directly under the last reply
           while the thread is short, docked at the bottom of the pane — always
@@ -134,12 +150,15 @@ export function ConversationThreadPane({ thread, kind, bots, onClose, onSend, mo
           <button type="button" className="cv-earlier" data-testid="thread-earlier" onClick={onEarlier}>{t('conversations.history.earlierReplies')}</button>
         )}
         <ThreadRows items={items} bots={bots} channelId={thread.channelId} />
-        <LiveDeliveryIndicator messages={[thread.root, ...thread.items]} bots={bots} testId="thread-live-status" />
+        {extraRows}
         {/* Group track: the bot-to-bot exchange pause card. Inert otherwise. */}
         <Slot component={slots.exchangePause} channelId={thread.channelId} rootId={thread.root.id} />
         <div className="cv-thread-dock" data-testid="thread-dock">
+          {/* The ephemeral working bar sits right above the composer (PRD §4.5 B). */}
+          <LiveDeliveryIndicator messages={[thread.root, ...thread.items]} bots={bots} testId="thread-live-status" />
       <ImComposer composer={composer} upload={upload} placeholder={t('channel.thread.placeholder')} testId="thread-composer" retryTestId="thread-retry"
-                  inputRef={inputRef} onSent={() => inputRef.current?.focus()}
+                  inputRef={inputRef} onSent={() => inputRef.current?.focus()} {...composerOptions}
+                  hideMentionButton={kind === 'group' && Boolean(slots.mentionPicker)}
                   failedLabel={t('channel.failed')} sendLabel={t('channel.thread.send')} retryLabel={t('conversations.composer.retry')}
                   extra={<>
                     <label className="cv-also">
@@ -154,6 +173,14 @@ export function ConversationThreadPane({ thread, kind, bots, onClose, onSend, mo
                   </>} />
         </div>
       </div>
+    </>
+  );
+
+  if (embedded) return inner;
+
+  return (
+    <aside className="psd-shell cv-thread-drawer" data-chrome="v08" data-mode={mode === 'float' ? 'overlay' : 'docked'} aria-label={`${t('channel.thread.title')}: ${title}`} data-testid="thread-pane">
+      {inner}
     </aside>
   );
 }

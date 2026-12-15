@@ -31,7 +31,7 @@ import type {
 } from '../src/contracts.js';
 import { AntigravityProxyError } from '../src/core/errors.js';
 import { AntigravityProxyService, MAX_BUFFER_PER_NATIVE, MAX_BUFFER_TOTAL, MAX_DRAIN_ROUNDS } from '../src/core/service.js';
-import { toGianConfigOptions } from '../src/core/catalog.js';
+import { toGianConfigOptions, withTargetThinking } from '../src/core/catalog.js';
 import { AntigravityProtocolV2Adapter } from '../src/protocol/v2-adapter.js';
 import { configOptions } from './fixtures/config-options.js';
 
@@ -43,7 +43,7 @@ function prompt(text: string): ContentBlock[] {
 
 function selectOption(
   id: string,
-  category: 'mode' | 'model',
+  category: 'mode' | 'model' | 'thought_level',
   current: string,
   values: string[],
 ): SessionConfigOption {
@@ -111,7 +111,10 @@ class FakeRuntime implements AntigravityRuntimeClient {
   readonly prompts: PromptRequest[] = [];
   readonly configWrites: Array<{ sessionId: string; configId: string; value: string }> = [];
   readonly newSessionRequests: NewSessionRequest[] = [];
+  readonly resumeRequests: ResumeSessionRequest[] = [];
   options: SessionConfigOption[] = defaultOptions();
+  advertisedSessionCapabilities: NonNullable<InitializeResponse['agentCapabilities']>['sessionCapabilities'] | undefined = undefined;
+  supportsClose = true;
   ensureStartedCount = 0;
   stopCount = 0;
   nextId = 1;
@@ -138,7 +141,12 @@ class FakeRuntime implements AntigravityRuntimeClient {
     this.calls.push('ensureStarted');
     this.ensureStartedCount += 1;
     if (this.onEnsureStarted) this.onEnsureStarted(this.ensureStartedCount);
-    const response: InitializeResponse = { protocolVersion: 1 };
+    const response: InitializeResponse = {
+      protocolVersion: 1,
+      ...(this.advertisedSessionCapabilities
+        ? { agentCapabilities: { sessionCapabilities: this.advertisedSessionCapabilities } }
+        : {}),
+    };
     this.negotiated = response;
     return response;
   }
@@ -176,6 +184,7 @@ class FakeRuntime implements AntigravityRuntimeClient {
   }
 
   async resumeSession(params: ResumeSessionRequest): Promise<ResumeSessionResponse> {
+    this.resumeRequests.push(structuredClone(params));
     this.calls.push('resumeSession');
     if (this.historyText) this.emitUpdate(params.sessionId, this.historyText);
     return { configOptions: structuredClone(this.options) };
@@ -197,6 +206,7 @@ class FakeRuntime implements AntigravityRuntimeClient {
   closeHangs = false;
 
   async closeSession(sessionId: string): Promise<boolean> {
+    if (!this.supportsClose) return false;
     if (this.closeError) throw this.closeError;
     if (this.closeHangs) return new Promise<boolean>(() => {});
     this.closedSessions.push(sessionId);
@@ -310,18 +320,34 @@ interface Harness {
 }
 
 function harness(options?: {
+  allowClaude?: boolean;
   maxSessions?: number;
   approvalTimeoutMs?: number;
   cancelTimeoutMs?: number;
+  coldStartConfigGuard?: boolean;
+  coldStartModelWaitMs?: number;
+  coldStartModeWaitMs?: number;
+  coldStartPollIntervalMs?: number;
+  coldStartMaxRetries?: number;
+  configRefreshTimeoutMs?: number;
+  sessionCreateTimeoutMs?: number;
 }): Harness {
   const runtime = new FakeRuntime();
   const events: ServiceEvent[] = [];
   const service = new AntigravityProxyService({
     runtime,
+    allowClaude: options?.allowClaude ?? false,
     now: () => new Date('2026-04-01T00:00:00.000Z'),
     approvalTimeoutMs: options?.approvalTimeoutMs ?? 40,
     cancelTimeoutMs: options?.cancelTimeoutMs ?? 40,
     ...(options?.maxSessions !== undefined ? { maxSessions: options.maxSessions } : {}),
+    ...(options?.coldStartConfigGuard !== undefined ? { coldStartConfigGuard: options.coldStartConfigGuard } : {}),
+    ...(options?.coldStartModelWaitMs !== undefined ? { coldStartModelWaitMs: options.coldStartModelWaitMs } : {}),
+    ...(options?.coldStartModeWaitMs !== undefined ? { coldStartModeWaitMs: options.coldStartModeWaitMs } : {}),
+    ...(options?.coldStartPollIntervalMs !== undefined ? { coldStartPollIntervalMs: options.coldStartPollIntervalMs } : {}),
+    ...(options?.coldStartMaxRetries !== undefined ? { coldStartMaxRetries: options.coldStartMaxRetries } : {}),
+    ...(options?.configRefreshTimeoutMs !== undefined ? { configRefreshTimeoutMs: options.configRefreshTimeoutMs } : {}),
+    ...(options?.sessionCreateTimeoutMs !== undefined ? { sessionCreateTimeoutMs: options.sessionCreateTimeoutMs } : {}),
   });
   service.setEventSink((event) => { events.push(event); });
   return { runtime, service, events };
@@ -471,6 +497,27 @@ test('missing native Default cannot silently turn a new session into YOLO', asyn
   await assert.rejects(attach(h, 'never'), error => proxy(error).domainCode === 'CONFIG_VALUE_INVALID');
   assert.deepEqual(h.runtime.configWrites, []);
   assert.deepEqual(h.runtime.prompts, []);
+  await h.service.close();
+});
+
+test('a Side Chat relay requires an owner response even when ACP never asks', async () => {
+  const h = harness({ approvalTimeoutMs: 5000 });
+  await attach(h, 'side');
+  h.service.setAutoAllow(() => true);
+  const signal = new AbortController();
+  const ask = () => h.service.approveRelayCall('side', 'gian_call', { word: 'probe' }, signal.signal);
+  assert.equal(await ask(), false, 'no active turn');
+  await h.service.startTurn({ sessionId: 'side', turnId: 't', prompt: prompt('hello') });
+  for (const action of ['deny', 'allow', 'abort']) {
+    const pending = ask();
+    const event = h.events.at(-2);
+    assert.ok(event?.kind === 'permission.requested');
+    if (action === 'abort') signal.abort();
+    else h.service.respondPermission({ sessionId: 'side', interactionId: event.interactionId, optionId: action });
+    assert.equal(await pending, action === 'allow');
+  }
+  h.runtime.resolvePrompt('native-1');
+  await Promise.resolve();
   await h.service.close();
 });
 
@@ -951,7 +998,7 @@ test('a model value outside the advertised choices is rejected', async () => {
       const proxyError = proxy(error);
       assert.equal(proxyError.domainCode, 'CONFIG_VALUE_INVALID');
       assert.equal(proxyError.retryable, false);
-      assert.match(proxyError.message, /not an available Gemini model/);
+      assert.match(proxyError.message, /not an available Antigravity model/);
       return true;
     },
   );
@@ -1014,7 +1061,10 @@ test('duplicate native ownership and capacity fail before another native create'
   );
   assert.equal(capped.runtime.calls.includes('resumeSession'), false);
 
+  // Legacy runtime without native session/close keeps closed sessions retained
+  // until the runtime stops, though the same native id can still be rebound.
   const retained = harness({ maxSessions: 2 });
+  retained.runtime.supportsClose = false;
   const alpha = await attach(retained, 'gian-a');
   await attach(retained, 'gian-b');
   await retained.service.closeSession('gian-a');
@@ -1024,6 +1074,20 @@ test('duplicate native ownership and capacity fail before another native create'
   const rebound = await attach(retained, 'gian-d', { nativeSessionId: alpha.nativeSessionId, resumeMode: 'resume' });
   assert.equal(rebound.nativeSessionId, alpha.nativeSessionId);
   assert.equal(retained.runtime.calls.filter((call) => call === 'newSession').length, 2);
+
+  // Runtime with confirmed native session/close frees its slot immediately.
+  const releasable = harness({ maxSessions: 2 });
+  const firstRel = await attach(releasable, 'rel-a');
+  await attach(releasable, 'rel-b');
+  await releasable.service.closeSession('rel-a');
+  assert.equal(releasable.runtime.stopCount, 0);
+  assert.deepEqual(releasable.runtime.closedSessions, [firstRel.nativeSessionId]);
+  const replacement = await attach(releasable, 'rel-c');
+  assert.notEqual(replacement.nativeSessionId, firstRel.nativeSessionId);
+  assert.equal(releasable.runtime.calls.filter((call) => call === 'newSession').length, 3);
+  await releasable.service.closeSession('rel-b');
+  const resumed = await attach(releasable, 'rel-d', { nativeSessionId: firstRel.nativeSessionId, resumeMode: 'resume' });
+  assert.equal(resumed.nativeSessionId, firstRel.nativeSessionId);
 });
 
 test('an unconfirmed close does not free the native session for someone else', async () => {
@@ -1662,7 +1726,7 @@ test('session create rejects an explicit non-Gemini model before setConfigOption
       assert.equal(proxyError.domainCode, 'CONFIG_VALUE_INVALID');
       assert.equal(proxyError.retryable, false);
       assert.match(proxyError.message, /claude-sonnet/);
-      assert.match(proxyError.message, /not an available Gemini model/);
+      assert.match(proxyError.message, /not an available Antigravity model/);
       assert.equal(proxyError.details?.configId, 'model');
       return true;
     },
@@ -1704,6 +1768,60 @@ test('model is written first and dependent settings use the refreshed choices', 
   );
   assert.deepEqual(h.runtime.configWrites.map(item => item.configId), ['model']);
   assert.equal(h.runtime.prompts.length, 0);
+});
+
+test('model switch preflight uses bound catalog, then checks fresh ACP Thinking before any prompt', async t => {
+  const gemini = 'gemini-4-neon';
+  const claude = 'claude-sonnet-5-5';
+  const fixed = 'gemini-pro-orchestrator';
+  const base = ['low', 'medium', 'high'];
+  const levels = (model: string) => model === gemini ? [...base, 'xhigh'] : base;
+  const cold: SessionConfigOption[] = [{
+    id: 'model', name: 'Model', category: 'model', type: 'select', currentValue: '',
+    options: [gemini, claude].flatMap(model => levels(model).map(level => ({
+      value: `${model}-${level}`, name: `${model} (${level})`,
+    }))),
+  }];
+  for (const [from, to, requested, freshRejection] of [
+    [gemini, claude, 'medium', false], [claude, gemini, 'xhigh', false],
+    [gemini, claude, 'xhigh', false], [claude, gemini, 'xhigh', true],
+    [fixed, claude, 'low', false],
+  ] as const) {
+    await t.test(`${from} to ${to} at ${requested}; native drift ${freshRejection}`, async () => {
+      const h = harness({ allowClaude: true });
+      h.runtime.options = [
+        selectOption('model', 'model', from, [gemini, claude, fixed]),
+      ];
+      if (from !== fixed) h.runtime.options.push(
+        selectOption('thought_level', 'thought_level', from === gemini ? 'xhigh' : 'low', levels(from)),
+      );
+      const write = h.runtime.setConfigOption.bind(h.runtime);
+      h.runtime.setConfigOption = async params => {
+        await write(params);
+        if (params.configId === 'model') h.runtime.options[1] = selectOption(
+          'thought_level', 'thought_level', 'high', freshRejection ? base : levels(to),
+        );
+        return { configOptions: structuredClone(h.runtime.options) };
+      };
+      const session = await attach(h, 'switch');
+      const config = { model: to, thinking: requested };
+      const send = () => h.service.startTurn({
+        sessionId: 'switch', turnId: 'turn', prompt: [{ type: 'text', text: 'test' }],
+        config, targetOptions: withTargetThinking(session.configOptions, cold, config),
+      });
+      if (freshRejection || !levels(to).includes(requested)) {
+        await assert.rejects(send, (error: unknown) => proxy(error).domainCode === 'CONFIG_VALUE_INVALID');
+        assert.equal(h.runtime.prompts.length, 0);
+        assert.deepEqual(h.runtime.configWrites.map(write => write.configId), freshRejection ? ['model'] : []);
+      } else {
+        await send();
+        assert.deepEqual(h.runtime.configWrites.map(({ configId, value }) => [configId, value]), [
+          ['model', to], ['thought_level', requested],
+        ]);
+        assert.equal(h.runtime.prompts.length, 1);
+      }
+    });
+  }
 });
 
 test('startTurn translates canonical thinking to ACP 1.5.0 thinking_level after model write', async () => {
@@ -1922,4 +2040,469 @@ test('a fork creates a new native session from an idle one and never from a busy
     (error: unknown) => proxy(error).domainCode === 'SESSION_BUSY',
   );
   assert.equal(h.runtime.forkRequests.length, 1, 'a refused fork asks agy for nothing');
+});
+
+test('confirmed session/close releases native slots across more than 32 create/close cycles with active anchors', async () => {
+  const h = harness();
+  // Keep 5 anchor sessions attached (mirroring always-on Bots in a shared lane).
+  for (let i = 1; i <= 5; i += 1) await attach(h, `bot-${i}`);
+  // Create and close 40 ephemeral sessions (exceeding DEFAULT_MAX_SESSIONS=32).
+  let firstEphemeralNative = '';
+  for (let i = 1; i <= 40; i += 1) {
+    const s = await attach(h, `worker-${i}`);
+    if (i === 1) firstEphemeralNative = s.nativeSessionId;
+    await h.service.closeSession(`worker-${i}`);
+  }
+  assert.equal(h.runtime.stopCount, 0);
+  assert.equal(h.runtime.closedSessions.length, 40);
+  // A previously closed session can still be resumed cleanly.
+  const resumed = await attach(h, 'worker-1-reopen', { nativeSessionId: firstEphemeralNative, resumeMode: 'resume' });
+  assert.equal(resumed.nativeSessionId, firstEphemeralNative);
+  await h.service.close();
+});
+
+test('failed session attach closes its newly created native session and does not leak capacity', async () => {
+  const h = harness({ maxSessions: 2 });
+  await attach(h, 'anchor');
+  for (let i = 1; i <= 5; i += 1) {
+    await assert.rejects(
+      () => attach(h, `bad-${i}`, { config: { model: 'gemini-invented' } }),
+      (error: unknown) => proxy(error).domainCode === 'CONFIG_VALUE_INVALID',
+    );
+  }
+  assert.equal(h.runtime.closedSessions.length, 5);
+  const ok = await attach(h, 'good');
+  assert.equal(ok.state, 'idle');
+  await h.service.close();
+});
+
+test('idle native hibernation parks LRU idle sessions at capacity and transparently wakes them on turn or fork', async () => {
+  const h = harness({ maxSessions: 3 });
+  h.runtime.advertisedSessionCapabilities = { close: {}, resume: {} };
+  const mcp = [{ name: 'gian', command: '/usr/bin/true', args: [], env: [] }];
+  const s1 = await attach(h, 's1', { mcpServers: mcp, config: { mode: 'ask' } });
+  const s2 = await attach(h, 's2');
+  const s3 = await attach(h, 's3');
+
+  // Make s2 actively running so it must never be parked; s1 is the oldest idle.
+  await h.service.startTurn({ sessionId: 's2', turnId: 't2', prompt: prompt('busy') });
+
+  // Creating s4 hits maxSessions=3 and parks s1 (LRU idle) via session/close.
+  const s4 = await attach(h, 's4');
+  assert.equal(s4.state, 'idle');
+  assert.deepEqual(h.runtime.closedSessions, [s1.nativeSessionId]);
+  assert.equal(h.service.getSession('s1').state, 'idle', 'Host still sees s1 attached and idle');
+
+  // Another session cannot hijack s1's parked nativeSessionId.
+  await assert.rejects(
+    () => attach(h, 'hijack', { nativeSessionId: s1.nativeSessionId, resumeMode: 'resume' }),
+    (error: unknown) => proxy(error).domainCode === 'CONFLICT',
+  );
+
+  // Sending a turn to parked s1 wakes it via session/resume (parking s3, next LRU idle),
+  // preserves its mcpServers and mode, and dispatches the prompt without touching running s2.
+  h.runtime.options = defaultOptions(); // simulates agy resuming with default mode 'plan' instead of 'ask'
+  await h.service.startTurn({ sessionId: 's1', turnId: 't1', prompt: prompt('wake up') });
+  assert.deepEqual(h.runtime.closedSessions, [s1.nativeSessionId, s3.nativeSessionId]);
+  assert.equal(h.runtime.resumeRequests.length, 1);
+  assert.equal(h.runtime.resumeRequests[0]?.sessionId, s1.nativeSessionId);
+  assert.deepEqual(h.runtime.resumeRequests[0]?.mcpServers, mcp);
+  assert.equal(h.runtime.configWrites.at(-1)?.configId, 'mode');
+  assert.equal(h.runtime.configWrites.at(-1)?.value, 'ask');
+  h.runtime.resolvePrompt(s1.nativeSessionId);
+  await Promise.resolve();
+
+  // Forking from parked s3 wakes s3 first (parking s4) and succeeds.
+  const forked = await attach(h, 's3-fork', { forkFromNativeSessionId: s3.nativeSessionId });
+  assert.equal(forked.state, 'idle');
+  assert.equal(h.runtime.forkRequests.at(-1)?.sessionId, s3.nativeSessionId);
+  assert.equal(h.runtime.closedSessions.includes(s4.nativeSessionId), true);
+
+  // Closing an already-parked session (s4) does not send a redundant session/close.
+  const closedBefore = h.runtime.closedSessions.length;
+  await h.service.closeSession('s4');
+  assert.equal(h.runtime.closedSessions.length, closedBefore);
+  assert.equal(h.service.getSession('s4').state, 'closed');
+
+  h.runtime.resolvePrompt(s2.nativeSessionId);
+  await Promise.resolve();
+  await h.service.close();
+});
+
+test('hibernation never parks pinned sessions or running turns and fails closed when all slots are busy', async () => {
+  const h = harness({ maxSessions: 2 });
+  h.runtime.advertisedSessionCapabilities = { close: {}, resume: {} };
+  const pinned = new Set<string>(['parent']);
+  h.service.setPinnedChecker((id) => pinned.has(id));
+
+  const parent = await attach(h, 'parent');
+  const other = await attach(h, 'other');
+
+  // parent is older, but pinned (e.g. has an active Side Chat) -> parks 'other' instead.
+  await attach(h, 'third');
+  assert.deepEqual(h.runtime.closedSessions, [other.nativeSessionId]);
+  assert.equal(h.runtime.closedSessions.includes(parent.nativeSessionId), false);
+
+  // If both slots are unparkable (parent pinned + third running), creating another fails with CONFLICT.
+  await h.service.startTurn({ sessionId: 'third', turnId: 't3', prompt: prompt('work') });
+  await assert.rejects(
+    () => attach(h, 'fourth'),
+    (error: unknown) => proxy(error).domainCode === 'CONFLICT',
+  );
+
+  // Once unpinned, parent becomes eligible to park.
+  pinned.delete('parent');
+  await attach(h, 'fourth');
+  assert.deepEqual(h.runtime.closedSessions, [other.nativeSessionId, parent.nativeSessionId]);
+
+  h.runtime.resolvePrompt('native-3');
+  await Promise.resolve();
+  await h.service.close();
+});
+
+test('cold-start missing model recovers via live probe before createSession returns', async () => {
+  const h = harness({
+    allowClaude: true,
+    coldStartConfigGuard: true,
+    coldStartModelWaitMs: 200,
+    coldStartModeWaitMs: 0,
+    coldStartPollIntervalMs: 10,
+    coldStartMaxRetries: 0,
+  });
+  h.runtime.options = [selectOption('mode', 'mode', 'default', ['default', 'accept-edits', 'auto', 'plan'])];
+  let probes = 0;
+  h.runtime.setConfigOption = async (params) => {
+    h.runtime.configWrites.push(params);
+    probes += 1;
+    if (probes >= 2) {
+      h.runtime.options = configOptions('gemini-3.8-flash-high', 'default');
+    }
+    return { configOptions: structuredClone(h.runtime.options) };
+  };
+  const session = await attach(h, 'cold-model-heal');
+  assert.equal(probes >= 2, true);
+  assert.equal(session.configOptions.some((o) => o.id === 'model'), true);
+  assert.equal(h.runtime.calls.filter((c) => c === 'newSession').length, 1);
+  await h.service.close();
+});
+
+test('cold-start missing model retries with a fresh worker and fails cleanly if network stays down', async () => {
+  const h = harness({
+    allowClaude: true,
+    maxSessions: 2,
+    coldStartConfigGuard: true,
+    coldStartModelWaitMs: 30,
+    coldStartModeWaitMs: 0,
+    coldStartPollIntervalMs: 10,
+    coldStartMaxRetries: 1,
+  });
+  const modeOnly = [selectOption('mode', 'mode', 'default', ['default', 'accept-edits', 'auto', 'plan'])];
+  h.runtime.options = modeOnly;
+  let newCalls = 0;
+  const origNew = h.runtime.newSession.bind(h.runtime);
+  h.runtime.newSession = async (params) => {
+    newCalls += 1;
+    h.runtime.options = newCalls >= 2 ? configOptions('gemini-3.8-flash-high', 'default') : modeOnly;
+    return origNew(params);
+  };
+  const recovered = await attach(h, 'retry-ok');
+  assert.equal(newCalls, 2);
+  assert.equal(recovered.nativeSessionId, 'native-2');
+  assert.equal(recovered.configOptions.some((o) => o.id === 'model'), true);
+  assert.deepEqual(h.runtime.closedSessions, ['native-1']);
+
+  // Network permanently down: never caches degraded session and releases native slots.
+  h.runtime.newSession = async (params) => {
+    h.runtime.options = modeOnly;
+    return origNew(params);
+  };
+  await assert.rejects(
+    () => attach(h, 'retry-fail'),
+    (error: unknown) => {
+      const e = proxy(error);
+      assert.equal(e.domainCode, 'RUNTIME_UNAVAILABLE');
+      assert.equal(e.retryable, true);
+      assert.equal(e.details?.reason, 'cold_start_models_unavailable');
+      return true;
+    },
+  );
+  assert.throws(() => h.service.getSession('retry-fail'), (error: unknown) => proxy(error).domainCode === 'SESSION_NOT_FOUND');
+  // Slot released cleanly: a subsequent healthy session fits within maxSessions=2 alongside retry-ok.
+  h.runtime.newSession = async (params) => {
+    h.runtime.options = configOptions('gemini-3.8-flash-high', 'default');
+    return origNew(params);
+  };
+  const healthy = await attach(h, 'healthy-after-fail');
+  assert.equal(healthy.state, 'idle');
+  await h.service.close();
+});
+
+test('cold-start missing auto mode heals during attach or on demand at turn.start while still rejecting bogus values', async () => {
+  const degradedModes: SessionConfigOption[] = configOptions('gemini-3.8-flash-high', 'default').map((o) => (
+    o.id === 'mode' && o.type === 'select'
+      ? { ...o, options: o.options.filter((c) => 'value' in c && c.value !== 'auto') } as SessionConfigOption
+      : o
+  ));
+  const fullModes = configOptions('gemini-3.8-flash-high', 'default');
+
+  // Case 1: mode 'auto' arrives during createSession grace window via config_option_update.
+  const h1 = harness({
+    allowClaude: true,
+    coldStartConfigGuard: true,
+    coldStartModelWaitMs: 50,
+    coldStartModeWaitMs: 200,
+    coldStartPollIntervalMs: 20,
+  });
+  h1.runtime.options = degradedModes;
+  const origNew1 = h1.runtime.newSession.bind(h1.runtime);
+  h1.runtime.newSession = async (params) => {
+    const res = await origNew1(params);
+    setTimeout(() => h1.runtime.emitConfig(res.sessionId, fullModes), 15);
+    return res;
+  };
+  const s1 = await attach(h1, 'mode-heal-attach');
+  const m1 = s1.configOptions.find((o) => o.id === 'mode');
+  assert.ok(m1 && m1.type === 'select');
+  assert.equal(m1.options.some((c) => 'value' in c && c.value === 'auto'), true);
+  await h1.service.close();
+
+  // Case 2: createSession finishes with 3 modes, then later turn.start({ mode: 'auto' })
+  // triggers one bounded probe, adopts 'auto', emits session.changed, and dispatches the turn.
+  const h2 = harness({
+    allowClaude: true,
+    coldStartConfigGuard: true,
+    coldStartModelWaitMs: 50,
+    coldStartModeWaitMs: 0,
+    coldStartPollIntervalMs: 10,
+  });
+  h2.runtime.options = degradedModes;
+  const s2 = await attach(h2, 'mode-heal-turn');
+  const m2 = s2.configOptions.find((o) => o.id === 'mode');
+  assert.ok(m2 && m2.type === 'select');
+  assert.equal(m2.options.some((c) => 'value' in c && c.value === 'auto'), false);
+  // Bogus mode is rejected immediately without probing.
+  await assert.rejects(
+    h2.service.startTurn({ sessionId: 'mode-heal-turn', turnId: 'bogus', prompt: prompt('no'), config: { mode: 'bogus' } }),
+    (error: unknown) => proxy(error).domainCode === 'CONFIG_VALUE_INVALID',
+  );
+  assert.equal(h2.runtime.configWrites.length, 0);
+
+  // Now experiments finish in worker; setConfigOption probe returns fullModes.
+  const origSet = h2.runtime.setConfigOption.bind(h2.runtime);
+  h2.runtime.setConfigOption = async (params) => {
+    h2.runtime.options = fullModes.map((o) => (
+      o.id === params.configId && o.type === 'select' ? { ...o, currentValue: params.value } : o
+    ));
+    return origSet(params);
+  };
+  await h2.service.startTurn({
+    sessionId: 'mode-heal-turn',
+    turnId: 'auto-turn',
+    prompt: prompt('run in auto'),
+    config: { mode: 'auto' },
+  });
+  assert.equal(h2.runtime.prompts.length, 1);
+  assert.equal(h2.runtime.configWrites.some((w) => w.configId === 'mode' && w.value === 'auto'), true);
+  h2.runtime.resolvePrompt(s2.nativeSessionId);
+  await Promise.resolve();
+  await h2.service.close();
+});
+
+test('background config_option_update self-heals a live session and partial updates never drop hydrated models', async () => {
+  const h = harness({ allowClaude: true, coldStartConfigGuard: false });
+  const modeOnly = [selectOption('mode', 'mode', 'default', ['default', 'accept-edits', 'plan'])];
+  h.runtime.options = modeOnly;
+  const s = await attach(h, 'live-heal');
+  assert.equal(s.configOptions.some((o) => o.id === 'model'), false);
+
+  // Worker later pushes full config_option_update -> session heals and emits session.changed.
+  const beforeChanges = countKind(h.events, 'session.changed');
+  h.runtime.emitConfig(s.nativeSessionId, configOptions('gemini-3.8-flash-high', 'default'));
+  assert.equal(countKind(h.events, 'session.changed'), beforeChanges + 1);
+  assert.equal(h.service.getSession('live-heal').configOptions.some((o) => o.id === 'model'), true);
+
+  // A subsequent partial update containing only mode updates mode without dropping model.
+  h.runtime.emitConfig(s.nativeSessionId, [selectOption('mode', 'mode', 'auto', ['default', 'accept-edits', 'auto', 'plan'])]);
+  const afterPartial = h.service.getSession('live-heal').configOptions;
+  assert.equal(afterPartial.some((o) => o.id === 'model'), true);
+  assert.equal(afterPartial.find((o) => o.id === 'mode' && o.type === 'select')?.currentValue, 'auto');
+  await h.service.close();
+});
+
+test('cold-start missing model with mcpServers recycles the degraded worker immediately so MCP tools preload cleanly', async () => {
+  const h = harness({
+    allowClaude: true,
+    coldStartConfigGuard: true,
+    coldStartModelWaitMs: 200,
+    coldStartModeWaitMs: 0,
+    coldStartPollIntervalMs: 10,
+    coldStartMaxRetries: 1,
+  });
+  const modeOnly = [selectOption('mode', 'mode', 'default', ['default', 'accept-edits', 'auto', 'plan'])];
+  let resumeCalls = 0;
+  h.runtime.resumeSession = async (params) => {
+    h.runtime.resumeRequests.push(structuredClone(params));
+    h.runtime.calls.push('resumeSession');
+    resumeCalls += 1;
+    return {
+      configOptions: resumeCalls === 1
+        ? structuredClone(modeOnly)
+        : configOptions('gemini-3.8-flash-high', 'default'),
+    };
+  };
+  const mcp = [{ name: 'gian', command: '/bin/echo', args: ['relay'], env: [] }];
+  const s = await attach(h, 'mcp-cold-resume', {
+    nativeSessionId: 'native-mcp-1',
+    resumeMode: 'resume',
+    mcpServers: mcp,
+  });
+  assert.equal(resumeCalls, 2);
+  assert.deepEqual(h.runtime.closedSessions, ['native-mcp-1']);
+  assert.equal(h.runtime.configWrites.length, 0, 'recycled degraded MCP worker before polling');
+  assert.equal(s.configOptions.some((o) => o.id === 'model'), true);
+  await h.service.close();
+});
+
+test('session.create timeout fails cleanly below Host budget, preserves siblings, and reaps the late native session', async () => {
+  const h = harness({ allowClaude: true, sessionCreateTimeoutMs: 60 });
+  const sibling = await attach(h, 'sib-1');
+  const origNew = h.runtime.newSession.bind(h.runtime);
+  let releaseLate!: (value: { sessionId: string; configOptions: SessionConfigOption[] }) => void;
+  const lateRpc = new Promise<{ sessionId: string; configOptions: SessionConfigOption[] }>((resolve) => {
+    releaseLate = resolve;
+  });
+  let slowOnce = true;
+  h.runtime.newSession = async (params) => {
+    if (slowOnce) {
+      slowOnce = false;
+      h.runtime.calls.push('newSession');
+      return lateRpc;
+    }
+    return origNew(params);
+  };
+  const eventsBefore = h.events.length;
+  await assert.rejects(
+    () => attach(h, 'slow-1'),
+    (error: unknown) => {
+      const e = proxy(error);
+      assert.equal(e.domainCode, 'RUNTIME_UNAVAILABLE');
+      assert.equal(e.retryable, true);
+      assert.equal(e.details?.reason, 'session_create_timeout');
+      assert.equal(e.details?.resent, false);
+      return true;
+    },
+  );
+  assert.throws(() => h.service.getSession('slow-1'), (error: unknown) => proxy(error).domainCode === 'SESSION_NOT_FOUND');
+  assert.equal(h.events.slice(eventsBefore).some((ev) => 'sessionId' in ev && ev.sessionId === 'slow-1'), false);
+  assert.equal(h.service.getSession(sibling.id).state, 'idle', 'sibling session stays live and runtime was not stopped');
+  assert.equal(h.runtime.stopCount, 0);
+
+  // When agy finishes the timed-out session/new late, the proxy closes it cleanly instead of leaking a worker.
+  releaseLate({ sessionId: 'late-native-worker', configOptions: configOptions('gemini-3.8-flash-high', 'default') });
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.deepEqual(h.runtime.closedSessions, ['late-native-worker']);
+
+  // Subsequent retry for the same Gian session id attaches cleanly.
+  const recovered = await attach(h, 'slow-1');
+  assert.equal(recovered.state, 'idle');
+  assert.notEqual(recovered.nativeSessionId, 'late-native-worker');
+  await h.service.close();
+});
+
+test('session.create deadline caps cold-start hydration wait and cleans up degraded workers', async () => {
+  const h = harness({
+    allowClaude: true,
+    coldStartConfigGuard: true,
+    sessionCreateTimeoutMs: 90,
+    coldStartModelWaitMs: 5_000,
+    coldStartModeWaitMs: 5_000,
+    coldStartPollIntervalMs: 25,
+    coldStartMaxRetries: 1,
+    maxSessions: 2,
+  });
+  const modeOnly = [selectOption('mode', 'mode', 'default', ['default', 'accept-edits', 'plan'])];
+  const origNew = h.runtime.newSession.bind(h.runtime);
+  h.runtime.newSession = async (params) => {
+    await new Promise((resolve) => setTimeout(resolve, 35));
+    h.runtime.options = modeOnly;
+    return origNew(params);
+  };
+  const started = Date.now();
+  await assert.rejects(
+    () => attach(h, 'bounded-cold'),
+    (error: unknown) => {
+      const e = proxy(error);
+      assert.equal(e.domainCode, 'RUNTIME_UNAVAILABLE');
+      assert.equal(e.retryable, true);
+      return true;
+    },
+  );
+  const elapsed = Date.now() - started;
+  assert.ok(elapsed < 1_000, `expected bounded failure well under coldStartModelWaitMs, got ${elapsed}ms`);
+  assert.throws(() => h.service.getSession('bounded-cold'), (error: unknown) => proxy(error).domainCode === 'SESSION_NOT_FOUND');
+  assert.ok(h.runtime.closedSessions.length >= 1, 'degraded native session was closed');
+  await h.service.close();
+});
+
+test('timed-out resumeSession closes un-reclaimed late attaches without closing a reclaimed retry', async () => {
+  const h = harness({ allowClaude: true, sessionCreateTimeoutMs: 40 });
+  let releaseFirst!: (value: { configOptions: SessionConfigOption[] }) => void;
+  const firstRpc = new Promise<{ configOptions: SessionConfigOption[] }>((resolve) => { releaseFirst = resolve; });
+  let releaseSecond!: (value: { configOptions: SessionConfigOption[] }) => void;
+  const secondRpc = new Promise<{ configOptions: SessionConfigOption[] }>((resolve) => { releaseSecond = resolve; });
+  let calls = 0;
+  h.runtime.resumeSession = async (params) => {
+    h.runtime.calls.push('resumeSession');
+    calls += 1;
+    if (params.sessionId === 'nat-r1' && calls === 1) return firstRpc;
+    if (params.sessionId === 'nat-r2') return secondRpc;
+    return { configOptions: configOptions('gemini-3.8-flash-high', 'default') };
+  };
+
+  // Case 1: nat-r1 times out, retry reclaims nat-r1 before first RPC settles -> late settle must NOT close nat-r1.
+  await assert.rejects(
+    () => attach(h, 'resume-1', { nativeSessionId: 'nat-r1', resumeMode: 'resume' }),
+    (error: unknown) => proxy(error).details?.reason === 'session_create_timeout',
+  );
+  const reclaimed = await attach(h, 'resume-1', { nativeSessionId: 'nat-r1', resumeMode: 'resume' });
+  assert.equal(reclaimed.nativeSessionId, 'nat-r1');
+  releaseFirst({ configOptions: configOptions('gemini-3.8-flash-high', 'default') });
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(h.runtime.closedSessions.includes('nat-r1'), false, 'must not close reclaimed native session');
+
+  // Case 2: nat-r2 times out and nobody retries -> late settle closes nat-r2 cleanly.
+  await assert.rejects(
+    () => attach(h, 'resume-2', { nativeSessionId: 'nat-r2', resumeMode: 'resume' }),
+    (error: unknown) => proxy(error).details?.reason === 'session_create_timeout',
+  );
+  releaseSecond({ configOptions: configOptions('gemini-3.8-flash-high', 'default') });
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(h.runtime.closedSessions.includes('nat-r2'), true, 'un-reclaimed late resume must be closed');
+  await h.service.close();
+});
+
+test('best-effort cold-start mode wait never discards an already-hydrated session near create deadline', async () => {
+  const h = harness({
+    allowClaude: true,
+    coldStartConfigGuard: true,
+    sessionCreateTimeoutMs: 120,
+    coldStartModelWaitMs: 500,
+    coldStartModeWaitMs: 500,
+    coldStartPollIntervalMs: 20,
+  });
+  const missingAuto: SessionConfigOption[] = configOptions('gemini-3.8-flash-high', 'default').map((o) => (
+    o.id === 'mode' && o.type === 'select'
+      ? { ...o, options: o.options.filter((c) => 'value' in c && c.value !== 'auto') } as SessionConfigOption
+      : o
+  ));
+  const origNew = h.runtime.newSession.bind(h.runtime);
+  h.runtime.newSession = async (params) => {
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    h.runtime.options = missingAuto;
+    return origNew(params);
+  };
+  const s = await attach(h, 'hydrated-near-deadline');
+  assert.equal(s.state, 'idle');
+  assert.equal(s.configOptions.some((o) => o.id === 'model'), true);
+  await h.service.close();
 });

@@ -138,6 +138,16 @@ export function applySessionUpdate(
  *  `workspace_order`; NULL = never dragged — those keep the activity order
  *  ABOVE the manual range so a fresh session still lands on top), then by
  *  last activity. */
+const SQLITE_NAIVE_UTC_RE = /^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}(?:\.\d+)?$/;
+
+function parseUtcMs(iso: string): number {
+  const trimmed = iso.trim();
+  if (SQLITE_NAIVE_UTC_RE.test(trimmed)) {
+    return Date.parse(`${trimmed.replace(' ', 'T')}Z`);
+  }
+  return Date.parse(trimmed);
+}
+
 export function sortSessionsForRail<
   T extends Pick<Session, 'pinned_at' | 'updated_at'> & { workspace_order?: number | null },
 >(
@@ -147,12 +157,12 @@ export function sortSessionsForRail<
     const ap = a.pinned_at ? 1 : 0;
     const bp = b.pinned_at ? 1 : 0;
     if (ap !== bp) return bp - ap;
-    if (a.pinned_at && b.pinned_at) return Date.parse(b.pinned_at) - Date.parse(a.pinned_at);
+    if (a.pinned_at && b.pinned_at) return parseUtcMs(b.pinned_at) - parseUtcMs(a.pinned_at);
     const am = a.workspace_order != null ? 1 : 0;
     const bm = b.workspace_order != null ? 1 : 0;
     if (am !== bm) return am - bm;
     if (am && bm) return a.workspace_order! - b.workspace_order!;
-    return Date.parse(b.updated_at) - Date.parse(a.updated_at);
+    return parseUtcMs(b.updated_at) - parseUtcMs(a.updated_at);
   });
 }
 

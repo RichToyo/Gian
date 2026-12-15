@@ -1,0 +1,135 @@
+/* Settings › Company IM (Rev 6). Soft, rounded groups; rows separated by
+   inset hairlines inside a group only; no full-row dividers. */
+.coim { display: flex; flex-direction: column; gap: 18px; max-width: 700px; }
+.coim-group {
+  background: var(--surface);
+  border: 1px solid var(--hairline);
+  border-radius: var(--r-4, 14px);
+  padding: 14px 16px 6px;
+}
+.coim-k {
+  font-size: var(--fz-11); font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase;
+  color: var(--text-3); margin-bottom: 4px;
+}
+.coim-row { display: flex; align-items: center; gap: 16px; padding: 10px 0; position: relative; }
+.coim-row + .coim-row::before {
+  content: ''; position: absolute; top: 0; left: 0; right: 0; height: 1px; background: var(--hairline);
+}
+.coim-row-t { flex: 1; min-width: 0; }
+.coim-row-title { font-weight: 600; color: var(--text); font-size: var(--fz-14); }
+.coim-row-hint { color: var(--text-2); font-size: var(--fz-12); margin-top: 2px; line-height: 1.45; }
+.coim-row-v { flex: none; display: flex; align-items: center; gap: 8px; color: var(--text); }
+.coim-muted { color: var(--text-2); font-size: var(--fz-12); }
+.coim-code {
+  font-family: var(--font-mono); font-size: var(--fz-12); padding: 4px 8px;
+  border: 1px solid var(--hairline); border-radius: var(--r-2); background: var(--surface-2);
+}
+.coim-me { display: inline-flex; align-items: center; gap: 6px; }
+.coim-av { width: 20px; height: 20px; font-size: 10px; border-radius: 50%; display: inline-grid; place-items: center; }
+.coim-botname { display: inline-flex; align-items: center; gap: 8px; }
+
+.coim-pill {
+  display: inline-flex; align-items: center; gap: 5px; height: 22px; padding: 0 9px;
+  border-radius: var(--r-pill); font-size: var(--fz-12); font-weight: 600;
+  background: var(--surface-2); color: var(--text-2);
+}
+.coim-pill .dot { width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+.coim-pill[data-tone='ok'] { background: var(--ok-soft); color: var(--ok); }
+.coim-pill[data-tone='fail'] { background: var(--danger-soft); color: var(--danger); }
+.coim-pill[data-tone='warn'] { background: var(--warn-soft); color: var(--warn-text); }
+.coim-pill[data-tone='busy'] { background: var(--accent-soft); color: var(--accent-text); }
+
+.coim-banner {
+  display: flex; gap: 10px; padding: 12px 14px; border-radius: var(--r-4, 14px);
+  background: var(--danger-soft); color: var(--text);
+}
+.coim-banner-ic { color: var(--danger); flex: none; padding-top: 1px; }
+.coim-banner-ic svg, .coim-field-e svg, .coim-note svg, .coim-newbot svg { width: 15px; height: 15px; }
+.coim-banner b { display: block; margin-bottom: 2px; }
+.coim-banner div > div { color: var(--text-2); font-size: var(--fz-13); line-height: 1.45; }
+.coim-actions { display: flex; gap: 8px; margin-top: 10px; }
+.coim-actions .btn svg, .coim-row-v .btn svg { width: 13px; height: 13px; }
+.coim-loading { display: flex; gap: 8px; align-items: center; color: var(--text-2); }
+.coim .spin, .coim-dialog .spin { width: 14px; height: 14px; animation: coim-spin 0.9s linear infinite; }
+@keyframes coim-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .coim .spin { animation: none; } }
+
+.coim-vis { list-style: none; margin: 2px 0 8px; padding: 0; display: flex; flex-direction: column; gap: 9px; }
+.coim-vis.tight { gap: 10px; margin: 0 0 12px; }
+.coim-vis li { display: flex; gap: 10px; font-size: var(--fz-13); line-height: 1.45; color: var(--text-2); }
+.coim-vis b { color: var(--text); font-weight: 600; }
+.coim-vis-ic { color: var(--text-3); flex: none; padding-top: 2px; }
+.coim-vis-ic svg { width: 14px; height: 14px; }
+
+.coim-field { display: flex; flex-direction: column; gap: 6px; padding: 8px 0; }
+.coim-field-l { display: flex; gap: 8px; align-items: baseline; font-size: var(--fz-13); }
+.coim-field-l span { color: var(--text-3); font-size: var(--fz-12); }
+.coim-field .input { max-width: 440px; width: 100%; height: 32px; border-radius: var(--r-2); }
+.coim-field .input.mono { font-family: var(--font-mono); font-size: var(--fz-13); }
+.coim-field .input[readonly] { opacity: 0.7; }
+.coim-field.err .input { box-shadow: 0 0 0 1px var(--danger) inset; }
+.coim-field-e { display: flex; gap: 6px; align-items: flex-start; color: var(--danger); font-size: var(--fz-12); line-height: 1.45; max-width: 520px; }
+.coim-secret { position: relative; max-width: 440px; display: block; }
+.coim-secret .input { padding-right: 34px; }
+.coim-eye { position: absolute; right: 6px; top: 50%; transform: translateY(-50%); color: var(--text-3); display: grid; place-items: center; width: 24px; height: 24px; border-radius: var(--r-2); }
+.coim-eye:hover { background: var(--surface-2); color: var(--text); }
+.coim-eye svg { width: 14px; height: 14px; }
+.coim-formfoot { display: flex; align-items: center; gap: 8px; padding: 10px 0 8px; }
+.coim-formfoot .coim-muted { flex: 1; display: inline-flex; align-items: center; gap: 6px; }
+.coim-error { color: var(--danger); font-size: var(--fz-12); margin: 4px 0 8px; }
+
+.coim-dialog { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+.coim-dialog p { margin: 0; }
+.coim-pick { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+.coim-pickrow {
+  width: 100%; display: flex; align-items: center; gap: 10px; padding: 8px 10px; border-radius: var(--r-3);
+  text-align: left; color: var(--text);
+}
+.coim-pickrow:hover { background: var(--row-hover); }
+.coim-pickrow.on { background: var(--accent-soft); }
+.coim-pickrow b { flex: 1; font-weight: 600; }
+.coim-cbx {
+  width: 16px; height: 16px; border-radius: 5px; border: 1.5px solid var(--text-3); display: grid; place-items: center; flex: none;
+}
+.coim-pickrow.on .coim-cbx { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+.coim-cbx svg { width: 11px; height: 11px; }
+.coim-handle {
+  font-family: var(--font-mono); font-size: var(--fz-12); color: var(--text-2);
+  padding: 3px 8px; border-radius: var(--r-2); background: var(--surface-2);
+}
+.coim-note {
+  display: flex; gap: 8px; padding: 10px 12px; border-radius: var(--r-3); background: var(--surface-2);
+  font-size: var(--fz-12); line-height: 1.5; color: var(--text-2);
+}
+.coim-note svg { flex: none; margin-top: 1px; }
+.coim-note b { color: var(--text); }
+.btn.coim-dangerfill { background: var(--danger); color: var(--on-danger, #fff); }
+
+/* Avatar popover line (R6-D5) and the New local bot note (R6-D6). */
+.coim-idline {
+  display: flex; align-items: center; gap: 7px; width: 100%; padding: 6px 10px; margin: 2px 0 4px;
+  border-radius: var(--r-2); color: var(--text-2); font-size: var(--fz-12); text-align: left;
+}
+.coim-idline:hover { background: var(--row-hover); color: var(--text); }
+.coim-idline b { color: var(--text); font-weight: 600; }
+.coim-idline-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--text-3); flex: none; }
+.coim-idline-dot[data-tone='ok'] { background: var(--ok); }
+.coim-idline-dot[data-tone='fail'] { background: var(--danger); }
+.coim-idline-state { margin-left: auto; color: var(--danger); font-weight: 600; }
+/* In the M10 Avatar popover (0.8 integration): directly under the
+   Owner · this Gian / Local · this Mac lines, dot and text aligned with the
+   Local line (design-v1 Rev 6, 1 --avatar-company). 64px = profile padding 8
+   + avatar 44 + gap 12. */
+.avatar-pop .coim-idline {
+  align-items: flex-start; gap: 6px; margin: -9px 0 10px; padding: 3px 8px 3px 64px;
+  font: 12.5px/1.35 var(--font-sans);
+}
+/* The popover is narrower than the mock, so a long host wraps under the text
+   (hanging indent) instead of being cut off. */
+.avatar-pop .coim-idline-dot { margin-top: calc((1.35em - 7px) / 2); }
+.coim-newbot { display: flex; align-items: center; gap: 6px; margin: 0; font-size: var(--fz-12); color: var(--text-2); }
+.coim-newbot b { color: var(--text); font-family: var(--font-mono); font-weight: 500; }
+/* R6-X1: a refused publish, under its row in the publish dialog. */
+.coim-handle.taken { color: var(--danger); text-decoration: line-through; text-decoration-thickness: 1px; }
+.coim-pick-err { display: flex; gap: 6px; align-items: flex-start; margin: 2px 10px 6px 36px; color: var(--danger); font-size: var(--fz-12); line-height: 1.45; }
+.coim-pick-err svg { width: 13px; height: 13px; flex: none; margin-top: 2px; }

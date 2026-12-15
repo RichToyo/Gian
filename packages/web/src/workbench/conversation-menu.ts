@@ -1,6 +1,7 @@
 import {
   Archive,
   Brain,
+  CalendarClock,
   Copy,
   Download,
   GitFork,
@@ -23,6 +24,9 @@ import type { ContextMenuEntry } from '../components/ContextMenu.js';
 export interface ConversationMenuExtras {
   /** "Open side chat": a new side chat, as a tab in the other pane. */
   sideChat?: { disabled?: boolean; title?: string; onOpen: () => void } | null;
+  /** "Schedule…" (Q9, a Session's ▾ menu): a new automation targeting this
+   *  Session. Disabled with the reason where the adapter can't create. */
+  schedule?: { disabled?: boolean; title?: string; onOpen: () => void } | null;
   /** The conversation's side chats, to reopen ("Side chats (N) ›"). */
   sideChats?: Array<{ id: string; label: string; onOpen: () => void }>;
   /** "Pin Summary beside" (a Summary tab in the other pane); a bot's
@@ -96,6 +100,16 @@ export function conversationMenuEntries(
       icon: MessagesSquare,
       onSelect: () => undefined,
       submenu: extras.sideChats.map(entry => ({ id: `side-chat-${entry.id}`, label: entry.label, onSelect: entry.onOpen })),
+    });
+  }
+  if (extras.schedule && !bot) {
+    entries.push({
+      id: 'schedule',
+      label: t('convMenu.schedule'),
+      icon: CalendarClock,
+      disabled: extras.schedule.disabled,
+      ...(extras.schedule.title ? { title: extras.schedule.title, hint: t('auto8.unavailable.short') } : {}),
+      onSelect: extras.schedule.onOpen,
     });
   }
   if (extras.onPinSummary) {

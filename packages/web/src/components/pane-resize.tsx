@@ -60,8 +60,10 @@ export function paneMaxWidth(min: number, container: number | null, windowWidth 
 export interface PaneWidthOptions {
   /** The pane kind; its width is stored as `gian.pane.width.<id>`. */
   id: string;
-  /** Today's width: the narrowest, and the default. */
+  /** Narrowest width allowed. */
   min: number;
+  /** Initial / reset width when nothing is stored; defaults to `min`. */
+  defaultWidth?: number;
   /** The widest for the current layout. */
   max: () => number;
   /** The container whose CSS property carries the width while dragging. */
@@ -89,16 +91,17 @@ export interface PaneWidth {
   bounds(): { min: number; max: number };
 }
 
-export function usePaneWidth({ id, min, max, target, cssVar, enabled = true }: PaneWidthOptions): PaneWidth {
+export function usePaneWidth({ id, min, defaultWidth = min, max, target, cssVar, enabled = true }: PaneWidthOptions): PaneWidth {
   const maxRef = useRef(max);
   maxRef.current = max;
+  const fallback = Math.max(min, defaultWidth);
   const bounds = useCallback(() => ({ min, max: Math.max(min, Math.round(maxRef.current())) }), [min]);
   // The owner's width (remembered), and what fits now.
   const [state, setState] = useState(() => {
-    const preferred = readStored(id) ?? min;
-    return { id, preferred, max: min };
+    const preferred = readStored(id) ?? fallback;
+    return { id, preferred, max: fallback };
   });
-  const current = state.id === id ? state : { id, preferred: readStored(id) ?? min, max: state.max };
+  const current = state.id === id ? state : { id, preferred: readStored(id) ?? fallback, max: state.max };
   if (current !== state) setState(current);
 
   const refit = useCallback(() => {
@@ -119,7 +122,7 @@ export function usePaneWidth({ id, min, max, target, cssVar, enabled = true }: P
     };
   }, [refit, target, enabled]);
 
-  const width = enabled ? clamp(current.preferred, min, current.max) : min;
+  const width = enabled ? clamp(current.preferred, min, current.max) : fallback;
   const preview = useCallback((px: number) => {
     const element = target?.current;
     if (element && cssVar) element.style.setProperty(cssVar, `${px}px`);
@@ -133,9 +136,9 @@ export function usePaneWidth({ id, min, max, target, cssVar, enabled = true }: P
   }, [bounds, id, preview]);
   const reset = useCallback(() => {
     writeStored(id, null);
-    setState(previous => ({ ...previous, id, preferred: min }));
-    preview(clamp(min, min, bounds().max));
-  }, [bounds, id, min, preview]);
+    setState(previous => ({ ...previous, id, preferred: fallback }));
+    preview(clamp(fallback, min, bounds().max));
+  }, [bounds, id, min, fallback, preview]);
   return { id, ...(cssVar ? { cssVar } : {}), width, min, max: Math.max(min, current.max), preview, commit, reset, bounds };
 }
 

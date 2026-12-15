@@ -198,6 +198,10 @@
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
 }
+/* Settings (M10.4): every window, "% left" and the exact reset inline, as in the avatar popover. */
+.as-q-complete .as-q-win { grid-template-columns: minmax(80px, 1fr) 96px auto minmax(150px, auto); }
+.as-q-complete .as-q-win-pct { font-family: var(--font-sans); font-weight: 600; white-space: nowrap; }
+.as-q-complete .as-q-win-reset { font: 500 11px/1.2 var(--font-sans); text-align: left; }
 .as-q-more {
   align-self: flex-start;
   padding: 1px 0;

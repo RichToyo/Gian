@@ -28,7 +28,7 @@ export type TabRef =
   /** The Automations page, or one automation (`scheduleId`, titled `name`). */
   | { kind: 'automations'; scheduleId?: string | null; name?: string }
   /** The Connectors page, or one connector (`connectorId`, titled `name`). */
-  | { kind: 'connectors'; connectorId?: string | null; name?: string }
+  | { kind: 'connectors'; connectorId?: string | null; name?: string; attach?: string }
   /** Something that belongs to a conversation, shown beside it: its pinned
    *  Summary, its side chats, a plan, an Agent's detail… */
   | { kind: 'panel'; sessionId: string; panel: PanelRequestLike }
@@ -36,7 +36,10 @@ export type TabRef =
    *  document store's id; `path` lets a file come back after a restart. */
   | { kind: 'doc'; docId: string | null; path?: string; name?: string }
   /** One of a bot's memory files (MEMORY.md, a journal day, a note). */
-  | { kind: 'memory'; botId: string; path: string }
+  | { kind: 'memory'; botId: string; path: string; mode?: 'preview' | 'source' }
+  /** A local bot's page in Bots & Sessions (0.8 M5): Activity ·
+   *  Automations · Connectors, with the `.botpane`. */
+  | { kind: 'bot'; botId: string }
   /** A file of a working tree, in the editor; `path` is inside the tree. */
   | { kind: 'file'; workingTreeId: string; path: string }
   /** A Side Chat of a conversation, as its own tab. */
@@ -45,7 +48,9 @@ export type TabRef =
    *  conversations/HostConversations.tsx). Not restored after a restart. */
   | { kind: 'conversation'; channelId: string }
   /** The followed Threads (0.7.4, same condition). Not restored. */
-  | { kind: 'threads' };
+  | { kind: 'threads' }
+  /** A local IM list (0.8 M1/M4): Home, Later, Drafts. Same condition; not restored. */
+  | { kind: 'im'; view: 'home' | 'later' | 'drafts' };
 
 export interface Tab {
   /** Equal to `tabKey(ref)`. */
@@ -104,10 +109,12 @@ export function tabKey(ref: TabRef): string {
     case 'panel': return `panel:${ref.sessionId}:${ref.panel.kind}${ref.panel.id ? `:${ref.panel.id}` : ''}`;
     case 'doc': return ref.docId ? `doc:${ref.docId}` : `doc-path:${ref.path ?? ''}`;
     case 'memory': return `memory:${ref.botId}:${ref.path}`;
+    case 'bot': return `bot:${ref.botId}`;
     case 'file': return `file:${ref.workingTreeId}:${ref.path}`;
     case 'sidechat': return `sidechat:${ref.sideChatId}`;
     case 'conversation': return `conversation:${ref.channelId}`;
     case 'threads': return 'threads';
+    case 'im': return `im:${ref.view}`;
   }
 }
 
@@ -485,7 +492,7 @@ const PERSISTED_PANEL_KINDS = new Set(['summary', 'activity']);
  *  again from the ref alone. */
 export function isPersistable(ref: TabRef): boolean {
   // The Host may not serve them after a restart; the sidebar opens them again.
-  if (ref.kind === 'conversation' || ref.kind === 'threads') return false;
+  if (ref.kind === 'conversation' || ref.kind === 'threads' || ref.kind === 'im') return false;
   if (ref.kind === 'panel') return PERSISTED_PANEL_KINDS.has(ref.panel.kind);
   if (ref.kind === 'doc') return typeof ref.path === 'string' && ref.path.length > 0;
   return true;
@@ -548,13 +555,15 @@ function validRef(value: unknown): value is TabRef {
     case 'new-chat': return true;
     case 'settings': return true;
     case 'automations': return ref.scheduleId === undefined || ref.scheduleId === null || typeof ref.scheduleId === 'string';
-    case 'connectors': return ref.connectorId === undefined || ref.connectorId === null || typeof ref.connectorId === 'string';
+    case 'connectors': return (ref.connectorId === undefined || ref.connectorId === null || typeof ref.connectorId === 'string')
+      && (ref.attach === undefined || typeof ref.attach === 'string');
     case 'panel': {
       const panel = ref.panel as Record<string, unknown> | undefined;
       return typeof ref.sessionId === 'string' && !!panel && typeof panel.kind === 'string'
         && PERSISTED_PANEL_KINDS.has(panel.kind);
     }
     case 'doc': return typeof ref.path === 'string' && ref.path.length > 0;
+    case 'bot': return typeof ref.botId === 'string' && ref.botId.length > 0;
     case 'memory': return typeof ref.botId === 'string' && ref.botId.length > 0
       && typeof ref.path === 'string' && ref.path.length > 0;
     case 'file': return typeof ref.workingTreeId === 'string' && ref.workingTreeId.length > 0

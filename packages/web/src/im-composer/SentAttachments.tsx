@@ -2,7 +2,7 @@
  * A sent message's chips: the same tiles and cards the composer showed.
  * Images and files come from the row's `attachments` — a picture from the
  * entry's attachment route (`attachmentUrl`), so it survives a reload, and
- * opens in the lightbox; folded pastes and paths from its `context_items`
+ * opens in Panel 2 › Preview (the lightbox where there is no Preview); folded pastes and paths from its `context_items`
  * (else from what this window just sent, `sent.ts`). A path card copies its
  * path.
  */
@@ -14,6 +14,7 @@ import { ClipboardPaste } from 'lucide-react';
 import { FileChip, ImageTile, PasteChip } from './ImChips.js';
 import { isStoredPasteName } from './model.js';
 import { sentParts } from './sent.js';
+import { usePreviewRoute } from '../panels8/preview-routing.js';
 import './im-composer.css';
 
 export interface RowAttachment { ref: string; name: string; kind: 'image' | 'file' }
@@ -29,6 +30,7 @@ export function SentAttachments({ entryId, attachments, context, testId, attachm
 }) {
   const t = useT();
   const zoom = useContext(ImageZoomContext);
+  const route = usePreviewRoute();
   const local = sentParts(entryId);
   const items = context ?? local?.context ?? [];
   const images = attachments.filter(file => file.kind === 'image');
@@ -47,7 +49,9 @@ export function SentAttachments({ entryId, attachments, context, testId, attachm
             const src = local?.previews.get(file.name) ?? url;
             return (
               <ImageTile key={file.ref} name={file.name} src={src} screenshot={file.name.startsWith('Screenshot ')}
-                         testId={`sent-image-${file.ref}`} {...(src && zoom ? { onOpen: () => zoom(url ?? src, file.name) } : {})} />
+                         testId={`sent-image-${file.ref}`}
+                         {...(src && route ? { onOpen: () => route.openAttachment({ key: `${entryId}:${file.ref}`, name: file.name, url: url ?? src }) }
+                           : src && zoom ? { onOpen: () => zoom(url ?? src, file.name) } : {})} />
             );
           })}
         </div>

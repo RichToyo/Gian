@@ -1,10 +1,13 @@
 // The 0.7.4 conversations mounted in App behind the Host probe
-// (conversations/HostConversations.tsx). A Host without the channel routes
-// (today's) leaves the app exactly as it was — the same DOM before and after
-// the probe settles; a Host serving the contract routes gets the channel
-// sidebar, channel and Threads tabs, and a followed thread opens in its
-// conversation with the thread pane.
-import { act, render, screen, waitFor, within } from '@testing-library/react';
+// (conversations/HostConversations.tsx). Since 0.8 M8 the 0.7 Messages list
+// no longer stands in for IM: while the probe runs IM waits, and a Host
+// without the channel routes gets IM's unavailable state, with sessions
+// still listed in Bots & Sessions. A Host serving the contract routes gets
+// the channel sidebar, channel and Threads tabs, and a followed thread opens
+// in its conversation with the thread pane. 0.8 (lane B): the IM sidebar is
+// Home · Threads · Channels · DMs, Home answers in place, IM has no Status
+// pane, and a local bot's DM jumps to Bots & Sessions and back.
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import type { UserAgentStatus, Workspace } from '@gian/shared';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -58,7 +61,7 @@ async function boot(host: ReturnType<typeof fixtureHost> | null, { bots }: { bot
     const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
     requests.push(url);
     if (bots && url === '/api/pa/bots') return json({ bots, agents: [], enabled: true });
-    if (url.startsWith('/api/pa/channels') || url.startsWith('/api/pa/bots/') || url.startsWith('/api/pa/followed-threads') || url.startsWith('/api/pa/decisions/')) {
+    if (url.startsWith('/api/pa/channels') || url === '/api/pa/bots' || url.startsWith('/api/pa/bots/') || url.startsWith('/api/pa/followed-threads') || url.startsWith('/api/pa/decisions/')) {
       return host ? host.fn(input, init) : json({ error: 'Not found' }, 404);
     }
     if (url === '/api/auth/me') return json({ user: 'fixture-user' });
@@ -90,26 +93,48 @@ describe('App behind the conversations probe', () => {
     localStorage.setItem('gian.messages.open', JSON.stringify(['repo:workspace-cv']));
   });
 
-  it('is the same app, to the byte, when the Host does not serve the channel reads', async () => {
+  it('waits in IM while the probe runs, then shows IM unavailable, never the 0.7 Messages list', async () => {
     let resolve: (value: HostConversations) => void = () => {};
     control.gate = { promise: new Promise<HostConversations>(done => { resolve = done; }), resolve: value => resolve(value) };
-    const { container } = await boot(null);
-    await screen.findByTestId('messages-filters');
-    await new Promise(done => setTimeout(done, 50));
-    const before = container.innerHTML;
+    await boot(null);
+    expect(await screen.findByTestId('im-unavailable')).toHaveAttribute('data-state', 'pending');
+    expect(screen.queryByTestId('messages-filters')).toBeNull();
+    expect(screen.queryByTestId('messages-list')).toBeNull();
     await act(async () => { resolve({ conversations: null, followed: null }); await new Promise(done => setTimeout(done, 50)); });
-    expect(container.innerHTML).toBe(before);
+    expect(screen.getByTestId('im-unavailable')).toHaveAttribute('data-state', 'unavailable');
+    expect(screen.queryByTestId('messages-filters')).toBeNull();
     expect(screen.queryByTestId('host-conversations-sidebar')).toBeNull();
   });
 
-  it('probes today’s Host, gets 404s, and keeps today’s Messages list', async () => {
+  it('probes today’s Host, gets 404s, and keeps its sessions in Bots & Sessions', async () => {
+    const user = userEvent.setup();
     const { requests } = await boot(null);
     await waitFor(() => expect(requests.some(url => url.startsWith('/api/pa/channels'))).toBe(true));
     await waitFor(() => expect(requests.some(url => url.startsWith('/api/pa/followed-threads'))).toBe(true));
-    await new Promise(done => setTimeout(done, 50));
-    expect(screen.getByTestId('messages-filters')).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByTestId('im-unavailable')).toHaveAttribute('data-state', 'unavailable'));
+    expect(screen.queryByTestId('messages-filters')).toBeNull();
     expect(screen.queryByTestId('host-conversations-sidebar')).toBeNull();
-    expect(screen.getByTestId('session-row-chat-1')).toBeInTheDocument();
+    // The way out: Bots & Sessions lists the same session the old list did.
+    await user.click(screen.getByTestId('im-unavailable-open-bots'));
+    const sidebar = await screen.findByTestId('bots8-sidebar');
+    for (const fold of sidebar.querySelectorAll<HTMLElement>('button.b8-repo-row[aria-expanded="false"]')) fireEvent.click(fold);
+    expect(await within(sidebar).findByTestId('bots8-session:chat-1')).toBeInTheDocument();
+  });
+
+  it('does not offer "Where things moved" on a fresh install (M8)', async () => {
+    await boot(null);
+    await waitFor(() => expect(screen.getByTestId('im-unavailable')).toHaveAttribute('data-state', 'unavailable'));
+    expect(screen.queryByTestId('where-moved')).toBeNull();
+  });
+
+  it('offers "Where things moved" once to a 0.7 user after sign-in (M8)', async () => {
+    const user = userEvent.setup();
+    localStorage.setItem('gian.ide.layout.v1', JSON.stringify({ sidebar: { view: 'messages', scope: 'im' } }));
+    await boot(null);
+    expect(await screen.findByRole('dialog', { name: 'Where things moved' })).toBeInTheDocument();
+    await user.click(screen.getByTestId('where-moved-done'));
+    expect(screen.queryByTestId('where-moved')).toBeNull();
+    expect(localStorage.getItem('gian.v08.whereThingsMoved.seen')).toBe('1');
   });
 
   it('mounts the channel sidebar, channel and Threads tabs on a Host serving the contract routes', async () => {
@@ -119,8 +144,10 @@ describe('App behind the conversations probe', () => {
     const sidebar = await screen.findByTestId('host-conversations-sidebar');
     expect(screen.queryByTestId('messages-filters')).toBeNull();
     const build = await within(sidebar).findByTestId('channel:build');
-    // Today's sessions stay listed under Sessions.
-    expect(within(sidebar).getByTestId('section-sessions')).toBeInTheDocument();
+    // 0.8 IM (PRD §4.2): Home, Channels and DMs; sessions live in Bots & Sessions only.
+    expect(within(sidebar).getByTestId('im-home-entry')).toBeInTheDocument();
+    expect(within(sidebar).getByTestId('section-dms')).toBeInTheDocument();
+    expect(within(sidebar).queryByTestId('section-sessions')).toBeNull();
     // The Threads entry carries the Host's unread thread count.
     expect(await within(sidebar).findByTestId('threads-entry-count')).toHaveTextContent('2');
 
@@ -209,21 +236,49 @@ describe('App behind the conversations probe', () => {
     expect(frames.find(frame => frame.type === 'approval:resolve')).toBeUndefined();
   });
 
-  it('shows a task’s bot ↔ Worker activity in Status › Tasks and reads the next page from the Host', async () => {
+  it('keeps execution detail out of IM (PRD §4.1, M1.4): no Status › Tasks pane; Needs you goes to the card', async () => {
     const user = userEvent.setup();
     const host = fixtureHost({ followed: true, activityPage: 2 });
     await boot(host);
     const sidebar = await screen.findByTestId('host-conversations-sidebar');
     await user.click(await within(sidebar).findByTestId('channel:build'));
-    await user.click(await screen.findByTestId('status-toggle'));
-    const list = await screen.findByTestId('task-activity-task');
-    expect([...list.querySelectorAll('li')].map(item => item.dataset.from)).toEqual(['bot', 'worker']);
-    await user.click(screen.getByTestId('task-activity-more-task'));
-    await waitFor(() => expect(list.querySelectorAll('li')).toHaveLength(3));
-    expect(host.calls.filter(call => call.url.includes('/activity')).map(call => call.url)).toEqual([
-      '/api/pa/bots/inbox/tasks/task/activity?cursor=activity%3A3%3A2',
-    ]);
-    expect(screen.queryByTestId('task-activity-more-task')).toBeNull();
+    const conversation = await screen.findByTestId('conversation-build');
+    expect(within(conversation).queryByTestId('status-toggle')).toBeNull();
+    await user.click(await within(conversation).findByTestId('needs-jump'));
+    const pane = await screen.findByTestId('thread-pane');
+    expect(await within(pane).findByTestId('decision-occurrence')).toBeInTheDocument();
+    expect(screen.queryByTestId('status-pane')).toBeNull();
+    expect(host.calls.some(call => call.url.includes('/activity'))).toBe(false);
+  });
+
+  it('opens Home from the sidebar and answers a waiting decision there', async () => {
+    const user = userEvent.setup();
+    const host = fixtureHost({ followed: true });
+    await boot(host);
+    const sidebar = await screen.findByTestId('host-conversations-sidebar');
+    await waitFor(() => expect(within(sidebar).getByTestId('im-home-count')).toHaveTextContent(/\d/));
+    await user.click(within(sidebar).getByTestId('im-home-entry'));
+    const home = await screen.findByTestId('im-home');
+    const item = await within(home).findByTestId('im-home-item-needs:occurrence');
+    await user.click(within(item).getByRole('button', { name: 'Allow once' }));
+    await waitFor(() => expect(host.calls.some(call => call.url === '/api/pa/decisions/occurrence/answer')).toBe(true));
+    // The card shows the answer; it leaves Home once the Host's task projection drops it.
+    expect(await within(item).findByTestId('decision-answered-occurrence')).toBeInTheDocument();
+  });
+
+  it('jumps from a local bot DM to Bots & Sessions and ‹ comes back to the same DM (M1.6)', async () => {
+    const user = userEvent.setup();
+    await boot(fixtureHost({ followed: true }), { bots: [botView('inbox', 'Inbox')] });
+    const sidebar = await screen.findByTestId('host-conversations-sidebar');
+    await user.click(await within(sidebar).findByTestId('channel:inbox-dm'));
+    const dm = await screen.findByTestId('conversation-inbox-dm');
+    await user.click(await within(dm).findByTestId('conversation-title-menu'));
+    await user.click(within(dm).getByTestId('conversation-open-in-bots'));
+    expect(await screen.findByTestId('bots8-sidebar')).toBeInTheDocument();
+    expect(screen.queryByTestId('conversation-inbox-dm')).toBeNull();
+    await user.click(screen.getByTestId('topbar-back'));
+    expect(await screen.findByTestId('host-conversations-sidebar')).toBeInTheDocument();
+    expect(await screen.findByTestId('conversation-inbox-dm')).toBeInTheDocument();
   });
 
   it('watches every listed channel on the one socket and keeps an unfocused channel’s unread count live', async () => {
@@ -236,7 +291,7 @@ describe('App behind the conversations probe', () => {
     const sidebar = await screen.findByTestId('host-conversations-sidebar');
     await user.click(await within(sidebar).findByTestId('channel:build'));
     const socket = getMockWebSockets()[0]!;
-    const dmBadge = async () => (await within(sidebar).findByTestId('bot:inbox:open')).querySelector('.cv-count')?.textContent;
+    const dmBadge = async () => (await within(sidebar).findByTestId('channel:inbox-dm')).querySelector('.cv-count')?.textContent;
     const watches = () => socket.parsedSent<{ type: string; channelId: string; epoch: string }>()
       .filter(frame => frame.type === 'channels.subscribe').map(frame => `${frame.channelId}@${frame.epoch}`);
     await waitFor(() => expect(watches().sort()).toEqual(['build@epoch-1', 'inbox-dm@dm-epoch']));

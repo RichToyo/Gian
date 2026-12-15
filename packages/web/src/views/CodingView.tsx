@@ -3,7 +3,6 @@ import { MessageSquareText } from 'lucide-react';
 import type { ApprovalDecision, ApprovalMode, ComposerDocument, ConfigValue, Executor, MessageContextItem, NativeConfigValue, Session, Workspace } from '@gian/shared';
 import { useT } from '../i18n/index.js';
 import type { Mode } from '../components/Topbar.js';
-import { SessionsSidebar } from '../components/SessionsSidebar.js';
 import { useResizableWidth, RailSplitter } from '../components/RailLayout.js';
 import type { RailLayoutController } from '../components/RailLayout.js';
 import type { ActionControlState } from '../components/action-gating.js';
@@ -331,26 +330,9 @@ export function CodingView(p: CodingViewProps) {
       className={`view${rail.collapsed ? ' rail-collapsed' : ''}`}
       style={{ '--rail-w': `${rail.width}px` } as React.CSSProperties}
     >
-      {/* Panel 1. Collapsed, it unmounts; group-collapse state is persisted in
-          localStorage, so nothing is lost. */}
-      {!rail.collapsed && (p.sidebar ?? (
-        <SessionsSidebar
-          mode={p.mode}
-          workspaces={p.workspaces}
-          sessions={p.sessions}
-          activeSessionId={p.activeSessionId}
-          onNewWorkspace={p.onNewWorkspace}
-          onNewChat={() => {
-            setNewForWs(undefined);
-            setNewPrefill(undefined);
-            if (!preserveCreateRun) p.onClearSessionCreateRun();
-            setShowNew(true);
-          }}
-          onPinSession={p.onPinSession}
-          onArchiveSession={p.onArchiveSession}
-          onSelect={id => { resetNewSession(); p.onSelectSession(id); }}
-        />
-      ))}
+      {/* Panel 1: the App's list (the 0.7 SessionsSidebar fallback is retired,
+          0.8 F2). Collapsed, it unmounts. */}
+      {!rail.collapsed && p.sidebar}
       <RailSplitter onMouseDown={rail.onMouseDown} ariaLabel="Resize sidebar" />
       {showNew ? newSessionView : p.activeSession ? (
         <SessionMain

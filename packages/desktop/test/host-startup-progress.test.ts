@@ -68,3 +68,70 @@ test('counts the Runtimes a GianDev bundle carries', () => {
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('parses [gian] legacy-import progress lines into user-facing startup status', () => {
+  const dir = tempDir();
+  try {
+    const log = join(dir, 'desktop-host.log');
+    writeFileSync(log, '[gian] legacy-import: starting retain_days=30\n');
+    let now = 5_000;
+    const progress = new HostStartupProgress(log, 2, () => now);
+    progress.start();
+    // Lines before start() are ignored.
+    assert.equal(progress.poll().detail, null);
+
+    appendFileSync(log, '[gian] legacy-import: starting retain_days=30\n');
+    assert.equal(progress.poll().detail, 'Migrating your local Gian data...');
+    assert.equal(progress.isMigrationActive(), true);
+    assert.equal(progress.getLastMigrationActivityAt(), 5_000);
+
+    appendFileSync(log, '[gian] legacy-import: importing settings migrating settings, workspaces, and agents\n');
+    now = 6_000;
+    assert.equal(progress.poll().detail, 'Migrating your local Gian settings and workspaces...');
+    assert.equal(progress.getLastMigrationActivityAt(), 6_000);
+
+    appendFileSync(log, '[gian] legacy-import: importing sessions migrating sessions, turns, events, and artifacts\n');
+    assert.equal(progress.poll().detail, 'Migrating your local Gian conversations...');
+
+    appendFileSync(log, '[gian] legacy-import: importing events migrated 5000 events\n');
+    now = 7_500;
+    assert.equal(progress.poll().detail, 'Migrating your local Gian conversations...');
+    assert.equal(progress.isMigrationActive(), true);
+    assert.equal(progress.getLastMigrationActivityAt(), 7_500);
+
+    appendFileSync(log, '[gian] legacy-import: importing artifacts migrated 500 artifact chunks (12 MiB)\n');
+    assert.equal(progress.poll().detail, 'Migrating your local Gian conversations...');
+
+    appendFileSync(log, '[gian] legacy-import: importing bots migrating schedules, bots, channels, and inbox\n');
+    assert.equal(progress.poll().detail, 'Migrating your local Gian bots and channels...');
+
+    appendFileSync(log, '[gian] legacy-import: verifying reconciling migrated tables and checking integrity\n');
+    assert.equal(progress.poll().detail, 'Verifying your migrated Gian data...');
+
+    appendFileSync(log, '[gian] legacy-import: copying files migrating bot memory, connectors, and attachments\n');
+    assert.equal(progress.poll().detail, 'Migrating your local Gian bot memory and files...');
+
+    appendFileSync(log, '[gian] legacy-import: complete imported 12 sessions (4 pruned)\n');
+    now = 9_000;
+    assert.deepEqual(progress.poll(), {
+      detail: 'Finalizing your local Gian upgrade...',
+      step: 0,
+      total: 2,
+      elapsedMs: 4_000,
+    });
+    assert.equal(progress.isMigrationActive(), false);
+    assert.equal(progress.getLastMigrationActivityAt(), 9_000);
+    assert.equal(progress.getMigrationEventCount(), 9);
+
+    // Runtime provisioning still takes precedence once it begins.
+    appendFileSync(log, '[gian] provisioning claude 2.1.330 into /data/runtimes\n');
+    assert.deepEqual(progress.poll(), {
+      detail: 'Preparing Claude Code',
+      step: 1,
+      total: 2,
+      elapsedMs: 4_000,
+    });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

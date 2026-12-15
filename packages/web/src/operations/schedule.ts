@@ -27,11 +27,16 @@ import type {
 
 import {
   ScheduleApiError,
+  type ScheduleCreateInput,
+  createSchedule,
+  deleteSchedule,
   resolveScheduleConfirmation,
   scheduleAction,
   updateSchedule,
 } from '../api.js';
 import { toast } from '../feedback.js';
+import { notifyScheduleResync } from '../presentation/schedule-sync.js';
+import { define } from './bots.js';
 import { registry } from './registry.js';
 import type { OperationDefinition } from './types.js';
 
@@ -75,7 +80,7 @@ const scheduleUpdate: OperationDefinition<ScheduleUpdateOperationInput, Schedule
   entityKey: input => scheduleEntityKey(input.scheduleId),
   execute: async input => {
     try {
-      return await updateSchedule(input.scheduleId, {
+      const updated = await updateSchedule(input.scheduleId, {
         expectedRevision: input.expectedRevision,
         idempotencyKey: mintIdempotencyKey(),
         ...(input.name !== undefined ? { name: input.name } : {}),
@@ -84,6 +89,8 @@ const scheduleUpdate: OperationDefinition<ScheduleUpdateOperationInput, Schedule
         ...(input.timezone !== undefined ? { timezone: input.timezone } : {}),
         ...(input.misfirePolicy !== undefined ? { misfirePolicy: input.misfirePolicy } : {}),
       });
+      notifyScheduleResync();
+      return updated;
     } catch (error) {
       if (error instanceof ScheduleApiError && error.code === 'SCHEDULE_REVISION_CONFLICT') {
         throw new Error(SCHEDULE_REVISION_CONFLICT_MESSAGE);
@@ -103,10 +110,14 @@ interface ScheduleActionInput {
 const schedulePause: OperationDefinition<ScheduleActionInput, Schedule> = {
   policy: 'pending',
   entityKey: input => scheduleEntityKey(input.scheduleId),
-  execute: input => scheduleAction(input.scheduleId, 'pause', {
-    idempotencyKey: mintIdempotencyKey(),
-    ...(input.expectedRevision !== undefined ? { expectedRevision: input.expectedRevision } : {}),
-  }) as Promise<Schedule>,
+  execute: async input => {
+    const res = await scheduleAction(input.scheduleId, 'pause', {
+      idempotencyKey: mintIdempotencyKey(),
+      ...(input.expectedRevision !== undefined ? { expectedRevision: input.expectedRevision } : {}),
+    }) as Schedule;
+    notifyScheduleResync();
+    return res;
+  },
   rollback: toastFailure,
   timeoutMs: REST_TIMEOUT_MS,
 };
@@ -114,10 +125,14 @@ const schedulePause: OperationDefinition<ScheduleActionInput, Schedule> = {
 const scheduleResume: OperationDefinition<ScheduleActionInput, Schedule> = {
   policy: 'pending',
   entityKey: input => scheduleEntityKey(input.scheduleId),
-  execute: input => scheduleAction(input.scheduleId, 'resume', {
-    idempotencyKey: mintIdempotencyKey(),
-    ...(input.expectedRevision !== undefined ? { expectedRevision: input.expectedRevision } : {}),
-  }) as Promise<Schedule>,
+  execute: async input => {
+    const res = await scheduleAction(input.scheduleId, 'resume', {
+      idempotencyKey: mintIdempotencyKey(),
+      ...(input.expectedRevision !== undefined ? { expectedRevision: input.expectedRevision } : {}),
+    }) as Schedule;
+    notifyScheduleResync();
+    return res;
+  },
   rollback: toastFailure,
   timeoutMs: REST_TIMEOUT_MS,
 };
@@ -127,9 +142,13 @@ const scheduleResume: OperationDefinition<ScheduleActionInput, Schedule> = {
 const scheduleRunNow: OperationDefinition<{ scheduleId: string }, ScheduleRun> = {
   policy: 'pending',
   entityKey: input => scheduleEntityKey(input.scheduleId),
-  execute: input => scheduleAction(input.scheduleId, 'run', {
-    idempotencyKey: mintIdempotencyKey(),
-  }) as Promise<ScheduleRun>,
+  execute: async input => {
+    const res = await scheduleAction(input.scheduleId, 'run', {
+      idempotencyKey: mintIdempotencyKey(),
+    }) as ScheduleRun;
+    notifyScheduleResync();
+    return res;
+  },
   rollback: toastFailure,
   timeoutMs: REST_TIMEOUT_MS,
 };
@@ -137,10 +156,14 @@ const scheduleRunNow: OperationDefinition<{ scheduleId: string }, ScheduleRun> =
 const scheduleArchive: OperationDefinition<ScheduleActionInput, Schedule> = {
   policy: 'pending',
   entityKey: input => scheduleEntityKey(input.scheduleId),
-  execute: input => scheduleAction(input.scheduleId, 'archive', {
-    idempotencyKey: mintIdempotencyKey(),
-    ...(input.expectedRevision !== undefined ? { expectedRevision: input.expectedRevision } : {}),
-  }) as Promise<Schedule>,
+  execute: async input => {
+    const res = await scheduleAction(input.scheduleId, 'archive', {
+      idempotencyKey: mintIdempotencyKey(),
+      ...(input.expectedRevision !== undefined ? { expectedRevision: input.expectedRevision } : {}),
+    }) as Schedule;
+    notifyScheduleResync();
+    return res;
+  },
   rollback: toastFailure,
   timeoutMs: REST_TIMEOUT_MS,
 };
@@ -167,3 +190,24 @@ registry.register('schedule.resume', scheduleResume);
 registry.register('schedule.runNow', scheduleRunNow);
 registry.register('schedule.archive', scheduleArchive);
 registry.register('schedule.resolveConfirmation', scheduleResolveConfirmation);
+
+export const runCreateSchedule = define<ScheduleCreateInput, Schedule>(
+  'schedule.create',
+  input => `schedule-create:${input.idempotencyKey}`,
+  async input => {
+    const created = await createSchedule(input);
+    notifyScheduleResync();
+    return created;
+  },
+  REST_TIMEOUT_MS,
+);
+
+export const runDeleteSchedule = define<{ scheduleId: string; idempotencyKey: string }, void>(
+  'schedule.delete',
+  input => `schedule-delete:${input.scheduleId}`,
+  async input => {
+    await deleteSchedule(input.scheduleId, { idempotencyKey: input.idempotencyKey });
+    notifyScheduleResync();
+  },
+  REST_TIMEOUT_MS,
+);

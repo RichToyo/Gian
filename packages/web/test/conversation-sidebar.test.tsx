@@ -1,8 +1,9 @@
-// 0.7.4 sidebar (SPEC §A, B2 "Busy semantics", amendment 4): Channels /
-// Bots / Sessions, the Active / Unread / Needs you filters, Workers under
-// their bot, Sessions without Workers, and the inert group slots. Owner
-// feedback 2026-12-08: Later always offered, collapsible sections that stay
-// collapsed, and the Threads entry at the top.
+// The 0.7.4 sidebar model (SPEC §A, B2 "Busy semantics", amendment 4) that
+// Bots & Sessions still reads (filters, Workers under their bot, Sessions
+// by repository), and the 0.8 local IM sidebar (PRD §4.2): Home, Threads,
+// Channels and one DMs section with presence, host badges, drafts and
+// mentions; no filters, Workers or repositories; collapsible sections that
+// stay collapsed; the inert group slots.
 import { fireEvent, render, screen, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { conversationScene } from '@gian/shared/bot-channel-fixtures';
@@ -10,6 +11,7 @@ import type { Session } from '@gian/shared';
 import type { BotView } from '../src/bots/bots-client.js';
 import { LocaleProvider } from '../src/i18n/index.js';
 import { ConversationSidebar, type SidebarActions } from '../src/conversations/ConversationSidebar.js';
+import { buildImSidebar, localPresence } from '../src/conversations/im-sidebar-model.js';
 import { GroupSlotsContext, INERT_GROUP_SLOTS } from '../src/conversations/group-slots.js';
 import { SIDEBAR_FILTERS, applySidebarFilter, botBusy, buildSidebar, type SidebarFilter } from '../src/conversations/sidebar-model.js';
 import { SECTIONS_COLLAPSED_KEY } from '../src/conversations/section-collapse.js';
@@ -107,68 +109,8 @@ describe('sidebar model', () => {
   });
 });
 
-describe('ConversationSidebar', () => {
-  beforeEach(() => { localStorage.clear(); });
-
-  function renderSidebar(filter: SidebarFilter = 'all', actions: Partial<SidebarActions> = {},
-    extra: Partial<Parameters<typeof ConversationSidebar>[0]> = {}) {
-    const onFilter = vi.fn();
-    const all: SidebarActions = {
-      openChannel: vi.fn(), openBot: vi.fn(), openWorker: vi.fn(), openSession: vi.fn(),
-      addBot: vi.fn(), removeBot: vi.fn(), openBotSettings: vi.fn(), ...actions,
-    };
-    const view = render(<LocaleProvider><ConversationSidebar model={model()} filter={filter} onFilter={onFilter} activeKey={null} actions={all} {...extra} /></LocaleProvider>);
-    return { onFilter, actions: all, view };
-  }
-
-  it('shows the three groups and opens a channel, a bot DM, a Worker and a session', () => {
-    const { actions } = renderSidebar();
-    expect(screen.getByTestId('section-channels')).toHaveTextContent('Channels');
-    expect(screen.getByTestId('section-bots')).toHaveTextContent('Bots');
-    expect(screen.getByTestId('section-sessions')).toHaveTextContent('Sessions');
-    fireEvent.click(screen.getByTestId('channel:build'));
-    expect(actions.openChannel).toHaveBeenCalledWith('build');
-    fireEvent.click(screen.getByTestId('bot:inbox:open'));
-    expect(actions.openBot).toHaveBeenCalledWith('inbox');
-    // Folded until opened, then the Worker row opens its read-only conversation.
-    expect(screen.queryByTestId('worker:worker')).toBeNull();
-    fireEvent.click(screen.getByTestId('bot:inbox:fold'));
-    expect(screen.getByTestId('bot:inbox:fold')).toHaveAttribute('aria-expanded', 'true');
-    fireEvent.click(screen.getByTestId('worker:worker'));
-    expect(actions.openWorker).toHaveBeenCalledWith('worker', 'inbox');
-    fireEvent.click(screen.getByTestId('session:cart'));
-    expect(actions.openSession).toHaveBeenCalledWith('cart');
-    // Workers are never listed under Sessions.
-    expect(within(screen.getByTestId('section-sessions')).queryByText('worker')).toBeNull();
-  });
-
-  it('adds and removes bots from the Bots group', () => {
-    const { actions } = renderSidebar();
-    fireEvent.click(screen.getByTestId('bot-add'));
-    expect(actions.addBot).toHaveBeenCalled();
-    fireEvent.click(screen.getByTestId('bot:review:menu'));
-    fireEvent.click(screen.getByTestId('bot:review:remove'));
-    expect(actions.removeBot).toHaveBeenCalledWith('review');
-  });
-
-  it('shows filter counts, always offers Later, and hides channels under Active', () => {
-    const { onFilter } = renderSidebar('active');
-    expect(screen.getByTestId('filter-unread')).toHaveTextContent('Unread3');
-    expect(screen.getByTestId('filter-needs')).toHaveTextContent('Needs you2');
-    // Later stays available even with nothing set aside (as in 0.7.3).
-    expect(screen.getByTestId('filter-later')).toHaveTextContent(/^Later$/);
-    expect(screen.getAllByRole('tab').map(tab => tab.textContent!.replace(/\d+$/, ''))).toEqual(['All', 'Unread', 'Later', 'Needs you', 'Active']);
-    expect(screen.getByTestId('filter-active')).toHaveAttribute('aria-selected', 'true');
-    expect(screen.queryByTestId('section-channels')).toBeNull();
-    expect(screen.getByTestId('bot:review')).toBeInTheDocument();
-    expect(screen.queryByTestId('bot:inbox')).toBeNull();
-    fireEvent.click(screen.getByTestId('filter-needs'));
-    expect(onFilter).toHaveBeenCalledWith('needs');
-    fireEvent.click(screen.getByTestId('filter-later'));
-    expect(onFilter).toHaveBeenCalledWith('later');
-  });
-
-  it('keeps Later in its 0.7.3 place in both sidebars and lists set-aside sessions under it', () => {
+describe('session filters (Bots & Sessions keeps them; IM has none)', () => {
+  it('keeps Later in its 0.7.3 place in the Bots & Sessions filters and lists set-aside sessions under it', () => {
     expect(SIDEBAR_FILTERS).toEqual(['all', 'unread', 'later', 'needs', 'active']);
     expect(MESSAGES_FILTERS).toEqual(SIDEBAR_FILTERS);
     const later = session('shipped', { status: 'done', later_at: '2026-12-08T10:00:00.000Z', workspace_id: 'acme' } as Partial<Session>);
@@ -176,62 +118,122 @@ describe('ConversationSidebar', () => {
     expect(m.counts.later).toBe(1);
     const shown = applySidebarFilter(m, 'later');
     expect(shown.sessions.flatMap(group => group.sessions.map(row => row.key))).toEqual(['session:shipped']);
+    expect(applySidebarFilter(m, 'all' as SidebarFilter)).toBe(m);
+  });
+});
+
+describe('IM sidebar model (0.8 PRD §4.2)', () => {
+  const remote = { environmentId: 'env-mini', environmentName: 'Mac mini', remoteBotId: 'r-1', connected: true };
+  const remoteDm = { ...dm.directory.items[0]!, channelId: 'remote-dm', epoch: 'r-epoch', title: 'Review',
+    members: [dm.directory.items[0]!.members[0]!, { kind: 'bot' as const, id: 'review-remote', name: 'Review', remote }], unread: 1, busy: true };
+  const offlineDm = { ...remoteDm, channelId: 'ops-dm', title: 'Ops', unread: 0, busy: false,
+    members: [remoteDm.members[0]!, { kind: 'bot' as const, id: 'ops', name: 'Ops', remote: { ...remote, environmentName: 'Studio', connected: false } }] };
+  const imModel = (extra: Partial<Parameters<typeof buildImSidebar>[0]> = {}) =>
+    buildImSidebar({ directory: [...directory, remoteDm, offlineDm], bots, ...extra });
+
+  it('lists channels, then one DMs list: every DM (local and remote) and the local bots without one', () => {
+    const m = imModel();
+    expect(m.channels.map(row => row.key)).toEqual(['channel:build']);
+    expect(m.dms.map(row => row.key)).toEqual(['channel:inbox-dm', 'channel:remote-dm', 'channel:ops-dm', 'bot:idle-bot', 'bot:review']);
+    const local = m.dms[0]!;
+    expect(local.bot?.id).toBe('inbox');
+    expect(local.host).toBeNull();
+    const far = m.dms[1]!;
+    expect(far.bot).toBeNull();
+    expect(far.host).toEqual({ name: 'Mac mini', connected: true });
+    expect(far.presence).toBe('working');
+    expect(m.dms[2]!.presence).toBe('offline');
   });
 
-  it('collapses Channels, Bots and Sessions independently and remembers each', () => {
+  it('derives presence from the local bot (paused wins, then waiting, then working)', () => {
+    expect(localPresence(bot('a', { activity: 'working' }), null)).toBe('working');
+    expect(localPresence(bot('a', { openAsks: 1, activity: 'working' }), null)).toBe('waiting');
+    expect(localPresence(bot('a', { pausedAt: 1, openAsks: 1 }), null)).toBe('paused');
+    expect(localPresence(bot('a'), null)).toBe('idle');
+  });
+
+  it('marks drafts and mentions per channel and does not count the open one as unread', () => {
+    const m = imModel({ drafts: new Set(['inbox-dm']), mentions: new Map([['build', 2]]), activeKey: 'channel:inbox-dm' });
+    expect(m.channels[0]!.mentions).toBe(2);
+    expect(m.dms[0]!.draft).toBe(true);
+    expect(m.dms[0]!.unread).toBe(0);
+    expect(m.channels[0]!.unread).toBe(2);
+  });
+});
+
+describe('ConversationSidebar (local IM)', () => {
+  beforeEach(() => { localStorage.clear(); });
+  const remote = { environmentId: 'env-mini', environmentName: 'Mac mini', remoteBotId: 'r-1', connected: false };
+  const remoteDm = { ...dm.directory.items[0]!, channelId: 'remote-dm', epoch: 'r-epoch', title: 'Review',
+    members: [dm.directory.items[0]!.members[0]!, { kind: 'bot' as const, id: 'review-remote', name: 'Review', remote }] };
+
+  function renderSidebar(actions: Partial<SidebarActions> = {}, extra: Partial<Parameters<typeof ConversationSidebar>[0]> = {}) {
+    const all: SidebarActions = { openChannel: vi.fn(), openBot: vi.fn(), addBot: vi.fn(), ...actions };
+    const model = buildImSidebar({ directory: [...directory, remoteDm], bots, drafts: new Set(['build']), mentions: new Map([['build', 1]]) });
+    const view = render(<LocaleProvider><ConversationSidebar model={model} activeKey={null} actions={all} {...extra} /></LocaleProvider>);
+    return { actions: all, view };
+  }
+
+  it('shows Home, Threads, Channels and DMs; no filters, Bots, Workers or Sessions', () => {
+    const onHome = vi.fn();
+    renderSidebar({}, { home: { count: 3, active: false, onOpen: onHome }, threads: { unread: 2, active: false, onOpen: vi.fn() } });
+    const utilities = screen.getByTestId('im-utilities');
+    expect([...utilities.children].map(item => item.getAttribute('data-testid'))).toEqual(['im-home-entry', 'threads-entry']);
+    expect(screen.getByTestId('im-home-count')).toHaveTextContent('3');
+    expect(screen.getByTestId('im-home-entry')).toHaveAttribute('data-hot', 'true');
+    fireEvent.click(screen.getByTestId('im-home-entry'));
+    expect(onHome).toHaveBeenCalled();
+    expect(screen.getByTestId('section-channels')).toHaveTextContent('Channels');
+    expect(screen.getByTestId('section-dms')).toHaveTextContent('DMs');
+    for (const gone of ['sidebar-filters', 'section-bots', 'section-sessions', 'worker:worker', 'session:cart']) expect(screen.queryByTestId(gone)).toBeNull();
+  });
+
+  it('opens a channel and a DM; a bot without a DM opens its DM through the bot', () => {
+    const { actions } = renderSidebar();
+    fireEvent.click(screen.getByTestId('channel:build'));
+    expect(actions.openChannel).toHaveBeenCalledWith('build');
+    fireEvent.click(screen.getByTestId('channel:inbox-dm'));
+    expect(actions.openChannel).toHaveBeenCalledWith('inbox-dm');
+    fireEvent.click(screen.getByTestId('bot:review'));
+    expect(actions.openBot).toHaveBeenCalledWith('review');
+    fireEvent.click(screen.getByTestId('bot-add'));
+    expect(actions.addBot).toHaveBeenCalled();
+  });
+
+  it('marks drafts, mentions, unread and presence; a remote bot carries its host badge', () => {
+    renderSidebar();
+    const build = screen.getByTestId('channel:build');
+    expect(within(build).getByRole('img', { name: 'Unsent draft' })).toBeInTheDocument();
+    expect(within(build).getByTestId('channel:build:mentions')).toHaveTextContent('1');
+    expect(build).toHaveAttribute('data-unread', 'true');
+    expect(screen.getByTestId('channel:inbox-dm:presence')).toHaveAccessibleName('Idle');
+    expect(screen.getByTestId('bot:review:presence')).toHaveAccessibleName('Working');
+    const far = screen.getByTestId('channel:remote-dm');
+    expect(within(far).getByTestId('host-badge')).toHaveTextContent('@ Mac mini');
+    expect(within(far).getByTestId('host-badge')).toHaveAttribute('data-off', 'true');
+    expect(within(far).getByRole('img', { name: 'Offline' })).toBeInTheDocument();
+  });
+
+  it('collapses Channels and DMs independently and remembers each', () => {
     const { view } = renderSidebar();
     const toggle = (id: string) => screen.getByTestId(`section-${id}-toggle`);
-    for (const id of ['channels', 'bots', 'sessions']) expect(toggle(id)).toHaveAttribute('aria-expanded', 'true');
     fireEvent.click(toggle('channels'));
-    expect(toggle('channels')).toHaveAttribute('aria-expanded', 'false');
     expect(screen.queryByTestId('channel:build')).toBeNull();
-    // A folded section with unread rows keeps a dot on its header.
     expect(within(toggle('channels')).getByRole('img', { name: 'Has unread' })).toBeInTheDocument();
-    expect(screen.getByTestId('bot:inbox')).toBeInTheDocument();
-    fireEvent.click(toggle('sessions'));
-    expect(screen.queryByTestId('session:cart')).toBeNull();
-    expect(JSON.parse(localStorage.getItem(SECTIONS_COLLAPSED_KEY)!)).toEqual(['channels', 'repos']);
-
-    // Remounted (reload): the same sections stay folded; Bots stays open.
+    fireEvent.click(toggle('dms'));
+    expect(screen.queryByTestId('channel:inbox-dm')).toBeNull();
+    expect(JSON.parse(localStorage.getItem(SECTIONS_COLLAPSED_KEY)!)).toEqual(['channels', 'dms']);
     view.unmount();
     renderSidebar();
     expect(toggle('channels')).toHaveAttribute('aria-expanded', 'false');
-    expect(toggle('sessions')).toHaveAttribute('aria-expanded', 'false');
-    expect(toggle('bots')).toHaveAttribute('aria-expanded', 'true');
-    fireEvent.click(toggle('bots'));
-    expect(screen.queryByTestId('bot:inbox')).toBeNull();
-    fireEvent.click(toggle('channels'));
-    expect(screen.getByTestId('channel:build')).toBeInTheDocument();
-    expect(JSON.parse(localStorage.getItem(SECTIONS_COLLAPSED_KEY)!)).toEqual(['repos', 'bots']);
+    expect(toggle('dms')).toHaveAttribute('aria-expanded', 'false');
     // The section's own actions stay reachable while folded.
     expect(screen.getByTestId('bot-add')).toBeInTheDocument();
   });
 
-  it('shares the stored fold with the 0.7.3 Messages list (bots, repos)', () => {
-    localStorage.setItem(SECTIONS_COLLAPSED_KEY, JSON.stringify(['bots']));
+  it('has no Home or Threads entry until their sources are wired', () => {
     renderSidebar();
-    expect(screen.getByTestId('section-bots-toggle')).toHaveAttribute('aria-expanded', 'false');
-    expect(screen.getByTestId('section-channels-toggle')).toHaveAttribute('aria-expanded', 'true');
-  });
-
-  it('heads the sidebar with Threads and its unread count, only when a source is wired', () => {
-    const onOpen = vi.fn();
-    const { view } = renderSidebar('all', {}, { threads: { unread: 2, active: false, onOpen } });
-    const nav = screen.getByTestId('conversation-sidebar');
-    const entry = screen.getByTestId('threads-entry');
-    expect(nav.firstElementChild).toBe(entry);
-    expect(entry).toHaveTextContent('Threads2');
-    expect(within(entry).getByTestId('threads-entry-count')).toHaveAccessibleName('Unread threads: 2');
-    fireEvent.click(entry);
-    expect(onOpen).toHaveBeenCalled();
-    view.unmount();
-    renderSidebar('all', {}, { threads: { unread: 0, active: true, onOpen } });
-    expect(screen.getByTestId('threads-entry')).toHaveAttribute('aria-current', 'page');
-    expect(screen.queryByTestId('threads-entry-count')).toBeNull();
-  });
-
-  it('has no Threads entry without a followed-threads source', () => {
-    renderSidebar();
+    expect(screen.queryByTestId('im-home-entry')).toBeNull();
     expect(screen.queryByTestId('threads-entry')).toBeNull();
   });
 
@@ -240,8 +242,9 @@ describe('ConversationSidebar', () => {
     expect(within(screen.getByTestId('section-channels')).queryByRole('button', { name: 'New channel' })).toBeNull();
     render(
       <GroupSlotsContext.Provider value={{ ...INERT_GROUP_SLOTS, channelCreate: () => <button type="button">New channel</button> }}>
-        <ConversationSidebar model={model()} filter="all" onFilter={() => undefined} activeKey={null}
-                             actions={{ openChannel: vi.fn(), openBot: vi.fn(), openWorker: vi.fn(), openSession: vi.fn() }} />
+        <LocaleProvider>
+          <ConversationSidebar model={buildImSidebar({ directory, bots })} activeKey={null} actions={{ openChannel: vi.fn(), openBot: vi.fn() }} />
+        </LocaleProvider>
       </GroupSlotsContext.Provider>,
     );
     expect(screen.getByRole('button', { name: 'New channel' })).toBeInTheDocument();

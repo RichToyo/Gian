@@ -12,6 +12,7 @@ import { AtSign, Pause, Plus, Users, X } from 'lucide-react';
 import { useT } from '../../i18n/index.js';
 import { DialogShell } from '../../views/workspace-dialog.js';
 import type { MemberCandidate } from './group-model.js';
+import { BotAvatar } from '../../components/AssistantAvatar.js';
 import './groups.css';
 
 const fill = (template: string, values: Record<string, string | number>) =>
@@ -76,6 +77,7 @@ export function ChannelCreateDialog({ candidates, busy, error, onCreate, onClose
           {candidates.map(bot => (
             <label key={bot.key} className="grp-pick-row" data-testid={`channel-create-bot-${bot.key}`}>
               <input type="checkbox" checked={chosen.has(bot.key)} onChange={event => toggle(bot.key, event.target.checked)} />
+              <CandidateAvatar candidate={bot} />
               <span className="grp-name">{bot.name}</span>
               {bot.remote && <HostPill name={bot.remote.environmentName} connected={bot.remote.connected} />}
             </label>
@@ -110,7 +112,7 @@ export function ChannelCreateButton({ onOpen }: { onOpen: () => void }) {
 export interface MemberRow { id: string; name: string; remote: { environmentName: string; connected: boolean } | null }
 export interface DeviceRow { id: string; name: string; visible: boolean | null }
 
-export function MembersPopover({ members, candidates, devices, busy, error, onAdd, onRemove, onVisibility, onOpen }: {
+export function MembersPopover({ members, candidates, devices, busy, error, onAdd, onRemove, onVisibility, onOpen, onOpenChange }: {
   members: readonly MemberRow[];
   candidates: readonly MemberCandidate[];
   devices: readonly DeviceRow[];
@@ -121,16 +123,21 @@ export function MembersPopover({ members, candidates, devices, busy, error, onAd
   onVisibility: (deviceId: string, visible: boolean) => void;
   /** Each time the popover opens (to read candidates and devices again). */
   onOpen?: () => void;
+  onOpenChange?: (open: boolean) => void;
 }) {
   const t = useT();
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
   const id = useId();
-  useDismiss(ref, open, () => setOpen(false));
+  const setOpenState = (next: boolean) => {
+    setOpen(next);
+    onOpenChange?.(next);
+  };
+  useDismiss(ref, open, () => setOpenState(false));
   return (
     <div className="grp-wrap" ref={ref}>
       <button type="button" className="grp-btn" aria-expanded={open} aria-controls={id} data-testid="members-toggle"
-              onClick={() => { if (!open) onOpen?.(); setOpen(!open); }}>
+              onClick={() => { if (!open) onOpen?.(); setOpenState(!open); }}>
         <Users aria-hidden />{t('groups.members.title')}
       </button>
       {open && (
@@ -153,6 +160,7 @@ export function MembersPopover({ members, candidates, devices, busy, error, onAd
               <ul className="grp-list">
                 {candidates.map(candidate => (
                   <li key={candidate.key} data-testid={`member-candidate-${candidate.key}`}>
+                    <CandidateAvatar candidate={candidate} />
                     <span className="grp-name">{candidate.name}</span>
                     {candidate.remote && <HostPill name={candidate.remote.environmentName} connected={candidate.remote.connected} />}
                     <button type="button" className="grp-act" disabled={busy} data-testid={`member-add-${candidate.key}`}
@@ -295,4 +303,10 @@ export function ExchangePauseBanner({ cap, children }: { cap: number; children?:
       {children}
     </div>
   );
+}
+
+/** A candidate's face (PRD §8): a local bot's look, or a remote bot's
+ *  read-only monogram (its home host manages its avatar). */
+function CandidateAvatar({ candidate }: { candidate: MemberCandidate }) {
+  return <BotAvatar bot={{ id: candidate.key, name: candidate.name, color: candidate.color }} size={16} remote={candidate.remote ? {} : undefined} />;
 }

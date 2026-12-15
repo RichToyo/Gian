@@ -1,0 +1,83 @@
+import { execFileSync } from 'node:child_process';
+import { chmod, copyFile, mkdir, rm, stat, writeFile } from 'node:fs/promises';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { assertPortableMacNodeRuntime } from './desktop-runtime-portability.mjs';
+
+if (process.platform !== 'darwin' || process.arch !== 'arm64') {
+  throw new Error('Gian 0.8 Go desktop runtime preparation currently targets macOS arm64.');
+}
+if (process.versions.node.split('.')[0] !== '24') {
+  throw new Error(`Gian desktop runtime requires Node 24, received ${process.version}.`);
+}
+
+const linkedLibraries = execFileSync('/usr/bin/otool', ['-L', process.execPath], {
+  encoding: 'utf8',
+});
+assertPortableMacNodeRuntime(linkedLibraries);
+
+const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+const runtimeDir = join(root, 'packages', 'desktop', 'runtime');
+const proxiesDir = join(root, 'packages', 'desktop', 'proxies-bin');
+const hostGoDir = join(root, 'packages', 'host-go');
+const proxiesGoDir = join(root, 'packages', 'proxies-go');
+
+const GO_PROXIES = [
+  'antigravity-proxy',
+  'cc-proxy',
+  'codex-proxy',
+  'dsh-proxy',
+  'grok-proxy',
+  'kimi-proxy',
+  'zcode-proxy',
+];
+
+await rm(runtimeDir, { recursive: true, force: true });
+await rm(proxiesDir, { recursive: true, force: true });
+await mkdir(runtimeDir, { recursive: true });
+await mkdir(proxiesDir, { recursive: true });
+
+const nodeRoot = resolve(dirname(process.execPath), '..');
+const nodeLicense = join(nodeRoot, 'LICENSE');
+await stat(nodeLicense);
+await copyFile(process.execPath, join(runtimeDir, 'node'));
+await chmod(join(runtimeDir, 'node'), 0o755);
+await copyFile(nodeLicense, join(runtimeDir, 'NODE-LICENSE'));
+
+const goEnv = {
+  ...process.env,
+  CGO_ENABLED: '1',
+  GOOS: 'darwin',
+  GOARCH: 'arm64',
+};
+
+const hostOut = join(runtimeDir, 'gian-host');
+console.log(`Building Go Host -> ${hostOut}`);
+execFileSync('go', ['build', '-tags', 'sqlite_fts5', '-o', hostOut, './cmd/gian-host'], {
+  cwd: hostGoDir,
+  env: goEnv,
+  stdio: 'inherit',
+});
+await chmod(hostOut, 0o755);
+
+for (const name of GO_PROXIES) {
+  const outPath = join(proxiesDir, name);
+  console.log(`Building Go Proxy ${name} -> ${outPath}`);
+  execFileSync('go', ['build', '-o', outPath, `./cmd/${name}`], {
+    cwd: proxiesGoDir,
+    env: { ...goEnv, CGO_ENABLED: '0' },
+    stdio: 'inherit',
+  });
+  await chmod(outPath, 0o755);
+}
+
+const githubClientId = (process.env.GIAN_GITHUB_CLIENT_ID ?? '').trim();
+if (githubClientId && !/^[A-Za-z0-9_-]{8,200}$/.test(githubClientId)) {
+  throw new Error('GIAN_GITHUB_CLIENT_ID is not a valid GitHub OAuth client id.');
+}
+await writeFile(
+  join(runtimeDir, 'github-auth.json'),
+  `${JSON.stringify({ clientId: githubClientId })}\n`,
+  { mode: 0o644 },
+);
+console.log(`Prepared Go Host, Node ${process.version}, and ${GO_PROXIES.length} Go proxies under ${runtimeDir} and ${proxiesDir}`);

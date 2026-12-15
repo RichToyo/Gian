@@ -121,9 +121,15 @@ export const REST_MUTATION_TO_OPERATION = {
   login: ['auth.login'],
   logout: ['auth.logout'],
   // Conversation-bound Schedules (Issue #51 / ADR-0053): Timer mutations.
+  createSchedule: ['schedule.create'],
+  deleteSchedule: ['schedule.delete'],
   updateSchedule: ['schedule.update'],
   scheduleAction: ['schedule.pause', 'schedule.resume', 'schedule.runNow', 'schedule.archive'],
   resolveScheduleConfirmation: ['schedule.resolveConfirmation'],
+  // Connectors & per-bot MCP opt-outs (0.8 M7).
+  checkConnectorHealth: ['connector.checkHealth'],
+  testConnector: ['connector.test'],
+  savePaBotMcpOptOuts: ['connector.setOptOut'],
   // Bots (0.7): every write under /api/pa (operations/bots.ts).
   createPaBot: ['bot.create'],
   ensurePaBotConversation: ['bot.ensureConversation'],

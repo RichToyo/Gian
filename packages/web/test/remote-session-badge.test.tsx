@@ -12,7 +12,7 @@ import { useState } from 'react';
 import type { ServerToClientMessage, Session } from '@gian/shared';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { LocaleProvider } from '../src/i18n/index.js';
-import { SessionRow } from '../src/components/SessionsSidebar.js';
+import { SessionRow } from '../src/botsv8/SessionRow.js';
 import { PathBreadcrumb } from '../src/components/PathBreadcrumb.js';
 import { useAppSocket } from '../src/controllers/use-app-socket.js';
 import { __resetScheduleBadgeForTest } from '../src/controllers/use-schedules.js';

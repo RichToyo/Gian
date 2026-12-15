@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  DEFAULT_MIGRATION_INACTIVITY_MS,
   ensureHostAvailable,
   isHostHealthy,
+  MAX_HOST_STARTUP_MS,
   type HealthRequest,
 } from '../src/host-service.js';
 
@@ -301,4 +303,96 @@ test('a development Desktop that never started the Host keeps its quick budget',
     hostStarting: () => true,
   });
   assert.deepEqual(result, { ready: false, checks: 3, startAttempted: false });
+});
+
+test('active legacy migration with heartbeats extends readiness past maxStartupMs', async () => {
+  let now = 0;
+  let lastMigrationAt: number | null = null;
+  let migrating = false;
+  let checks = 0;
+  const result = await ensureHostAvailable({
+    healthUrl: 'http://gian.test/health',
+    manageHost: true,
+    // Become healthy at check 16 (t = 900_000ms), well past maxStartupMs = 300_000ms.
+    request: async () => {
+      checks += 1;
+      return { ok: true, json: async () => ({ ok: checks >= 16 }) };
+    },
+    startHost: () => undefined,
+    sleep: async delay => { now += delay; },
+    now: () => now,
+    maxChecks: 2,
+    intervalMs: 60_000,
+    maxStartupMs: 300_000,
+    migrationInactivityMs: 180_000,
+    hostStarting: () => true,
+    hostExited: () => false,
+    onPoll: () => {
+      if (now < 840_000) {
+        migrating = true;
+        lastMigrationAt = now;
+      } else {
+        // Migration completed at 840_000; Host finishes booting and answers at 900_000.
+        migrating = false;
+        lastMigrationAt = 840_000;
+      }
+    },
+    migrationActive: () => migrating,
+    lastMigrationActivityAt: () => lastMigrationAt,
+  });
+  assert.deepEqual(result, { ready: true, checks: 16, startAttempted: true });
+});
+
+test('stalled legacy migration with no heartbeats times out after migrationInactivityMs', async () => {
+  let now = 0;
+  let lastMigrationAt: number | null = null;
+  const result = await ensureHostAvailable({
+    healthUrl: 'http://gian.test/health',
+    manageHost: true,
+    request: healthRequest([false]),
+    startHost: () => undefined,
+    sleep: async delay => { now += delay; },
+    now: () => now,
+    maxChecks: 2,
+    intervalMs: 60_000,
+    maxStartupMs: 600_000,
+    migrationInactivityMs: 180_000,
+    hostStarting: () => true,
+    hostExited: () => false,
+    onPoll: () => {
+      // One heartbeat at t=0, then completely stalled.
+      if (lastMigrationAt === null) lastMigrationAt = now;
+    },
+    migrationActive: () => true,
+    lastMigrationActivityAt: () => lastMigrationAt,
+  });
+  assert.equal(result.ready, false);
+  assert.equal(result.exited, undefined);
+  assert.equal(now, 180_000);
+});
+
+test('DEFAULT_MIGRATION_INACTIVITY_MS never shortens below MAX_HOST_STARTUP_MS (600s)', () => {
+  assert.ok(DEFAULT_MIGRATION_INACTIVITY_MS >= MAX_HOST_STARTUP_MS);
+  assert.ok(DEFAULT_MIGRATION_INACTIVITY_MS >= 600_000);
+});
+
+test('Host exiting mid-migration stops immediately with exited=true', async () => {
+  let now = 0;
+  let checks = 0;
+  const result = await ensureHostAvailable({
+    healthUrl: 'http://gian.test/health',
+    manageHost: true,
+    request: async () => { checks += 1; return { ok: false, json: async () => ({}) }; },
+    startHost: () => undefined,
+    sleep: async delay => { now += delay; },
+    now: () => now,
+    maxChecks: 2,
+    intervalMs: 60_000,
+    migrationInactivityMs: 300_000,
+    hostStarting: () => checks < 4,
+    hostExited: () => checks >= 4,
+    migrationActive: () => true,
+    lastMigrationActivityAt: () => now,
+  });
+  assert.deepEqual(result, { ready: false, checks: 4, startAttempted: true, exited: true });
 });

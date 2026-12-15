@@ -5,9 +5,10 @@
  * Both read through operations/groups.ts; on a Host without them they
  * render nothing.
  */
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { RemoteBotSummary } from '@gian/shared';
 import { useT } from '../../i18n/index.js';
+import { useCompanyImDirectoryVersion } from '../../company-im/provider.js';
 import { readPairedDevices, readRemoteBots, runSetDeviceChannelController, type PairedDevice } from '../../operations/groups.js';
 
 /** The paired devices' channel gate, read again when `revision` changes. */
@@ -56,15 +57,58 @@ export function ChannelControllerToggle({ device, onChange }: {
 /** Opted-in bots on the owner's other Gians, by Gian (`GET /api/pa/remote-bots`). */
 export function useOptedInRemoteBots(revision: unknown): ReadonlyMap<string, RemoteBotSummary[]> {
   const [byGian, setByGian] = useState<ReadonlyMap<string, RemoteBotSummary[]>>(new Map());
-  useEffect(() => {
-    const controller = new AbortController();
+  const directoryVersion = useCompanyImDirectoryVersion();
+  const inFlightRef = useRef(false);
+  const dirtyRef = useRef(false);
+  const controllerRef = useRef<AbortController | null>(null);
+
+  const runFetch = useCallback(() => {
+    const controller = controllerRef.current;
+    if (!controller || controller.signal.aborted) return;
+    if (inFlightRef.current) {
+      dirtyRef.current = true;
+      return;
+    }
+    inFlightRef.current = true;
+    dirtyRef.current = false;
     void readRemoteBots(controller.signal).then(items => {
+      if (controller.signal.aborted) return;
       const next = new Map<string, RemoteBotSummary[]>();
       for (const bot of items.filter(item => item.allowExternalChannels)) next.set(bot.environmentId, [...(next.get(bot.environmentId) ?? []), bot]);
       setByGian(next);
-    }, () => { if (!controller.signal.aborted) setByGian(new Map()); });
-    return () => controller.abort();
-  }, [revision]);
+    }, () => {
+      // Preserve last-known-good snapshot on transient read failure.
+    }).finally(() => {
+      inFlightRef.current = false;
+      if (controllerRef.current !== controller || controller.signal.aborted) return;
+      if (dirtyRef.current) {
+        dirtyRef.current = false;
+        runFetch();
+      }
+    });
+  }, []);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    controllerRef.current = controller;
+    inFlightRef.current = false;
+    dirtyRef.current = false;
+    runFetch();
+    return () => {
+      controller.abort();
+      if (controllerRef.current === controller) controllerRef.current = null;
+      inFlightRef.current = false;
+      dirtyRef.current = false;
+    };
+  }, [runFetch]);
+
+  const prevRef = useRef<{ revision: unknown; directoryVersion: number }>({ revision, directoryVersion });
+  useEffect(() => {
+    if (prevRef.current.revision === revision && prevRef.current.directoryVersion === directoryVersion) return;
+    prevRef.current = { revision, directoryVersion };
+    runFetch();
+  }, [revision, directoryVersion, runFetch]);
+
   return byGian;
 }
 

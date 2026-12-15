@@ -23,10 +23,11 @@ export function orderMemoryFiles(files: readonly BotMemoryFile[]): BotMemoryFile
  * unsaved; ⌘S saves through the bot's memory API. The picker in the header
  * opens the bot's other memory files (journal days, notes) as tabs.
  */
-export function BotMemoryTab({ tabId, botId, path, onOpenFile }: {
+export function BotMemoryTab({ tabId, botId, path, initialMode, onOpenFile }: {
   tabId: string;
   botId: string;
   path: string;
+  initialMode?: 'preview' | 'source';
   onOpenFile: (path: string) => void;
 }) {
   const t = useT();
@@ -35,7 +36,10 @@ export function BotMemoryTab({ tabId, botId, path, onOpenFile }: {
   const [saved, setSaved] = useState<string | null>(null);
   const [text, setText] = useState<string | null>(null);
   const [error, setError] = useState('');
-  const [mode, setMode] = useState<'preview' | 'source'>('preview');
+  const [mode, setMode] = useState<'preview' | 'source'>(initialMode ?? 'preview');
+  useEffect(() => {
+    if (initialMode === 'source') setMode('source');
+  }, [initialMode]);
   const [status, setStatus] = useState<'idle' | 'saving' | 'saved'>('idle');
   const dirty = text !== null && saved !== null && text !== saved;
   const textRef = useRef(text);
@@ -115,17 +119,28 @@ export function BotMemoryTab({ tabId, botId, path, onOpenFile }: {
           {!files.some(file => file.path === path) && <option value={path}>{path}</option>}
           {files.map(file => <option key={file.path} value={file.path}>{file.path}</option>)}
         </select>
-        <span>{t('bot.memory.markdown')}</span>
-        {shown !== null && <span>{t('ide.file.lines').replace('{n}', String(shown.split('\n').length))}</span>}
+        <span className="bot-memory-meta">{t('bot.memory.markdown')}</span>
+        {shown !== null && <span className="bot-memory-meta">{t('ide.file.lines').replace('{n}', String(shown.split('\n').length))}</span>}
         <span className="sp" />
-        {dirty
-          ? <span className="bot-memory-state" data-testid="bot-memory-unsaved">{t('bot.memory.unsaved')}</span>
-          : status === 'saved' && <span className="bot-memory-state" data-testid="bot-memory-saved">{t('bot.memory.saved')}</span>}
-        <span className="seg-sm" role="group" aria-label={t('ide.file.view')}>
-          <button type="button" className={mode === 'source' ? 'on' : ''} aria-pressed={mode === 'source'}
-                  data-testid="bot-memory-source" onClick={() => setMode('source')}>{t('ide.file.source')}</button>
-          <button type="button" className={mode === 'preview' ? 'on' : ''} aria-pressed={mode === 'preview'}
-                  data-testid="bot-memory-preview" onClick={() => setMode('preview')}>{t('ide.file.preview')}</button>
+        <span className="bot-memory-actions">
+          {dirty
+            ? <span className="bot-memory-state" data-testid="bot-memory-unsaved">{t('bot.memory.unsaved')}</span>
+            : status === 'saved' && <span className="bot-memory-state" data-testid="bot-memory-saved">{t('bot.memory.saved')}</span>}
+          <button
+            type="button"
+            className="bot-memory-save"
+            data-testid="bot-memory-save"
+            disabled={!dirty || status === 'saving'}
+            onClick={() => { void save(); }}
+          >
+            {status === 'saving' ? t('common.saving') : t('common.save')}
+          </button>
+          <span className="seg-sm" role="group" aria-label={t('ide.file.view')}>
+            <button type="button" className={mode === 'source' ? 'on' : ''} aria-pressed={mode === 'source'}
+                    data-testid="bot-memory-source" onClick={() => setMode('source')}>{t('ide.file.source')}</button>
+            <button type="button" className={mode === 'preview' ? 'on' : ''} aria-pressed={mode === 'preview'}
+                    data-testid="bot-memory-preview" onClick={() => setMode('preview')}>{t('ide.file.preview')}</button>
+          </span>
         </span>
       </div>
       {error && <p className="bot-memory-error" role="alert">{error}</p>}

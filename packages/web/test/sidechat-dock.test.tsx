@@ -3,7 +3,7 @@
  * contract over the REAL operation dispatcher + store. Since 0.7.0 each Side
  * Chat is an ordinary tab:
  *
- * - the conversation menu: "Open side chat" (gated, with its reason) and
+ * - the conversation menu: "New Side Chat" (gated, with its reason) and
  *   "Side chats (N) ›" listing the existing ones to reopen;
  * - starting one: a client-minted id dispatched with `sidechat:create`, so
  *   the tab opens right away (creating → the record → the conversation);
@@ -282,14 +282,14 @@ describe('conversation menu Side Chat entries', () => {
     return entry;
   }
 
-  it('"Open side chat" is always listed with its reason, greyed when gating disallows it', () => {
+  it('"New Side Chat" is always listed with its reason, greyed when gating disallows it', () => {
     const entry = item(menu({ sideChat: { disabled: true, title: 'Runtime has no side-context primitive.', onOpen: () => {} } }), 'side-chat');
     expect(entry.label).toBe(EN['convMenu.openSideChat']);
     expect(entry.disabled).toBe(true);
     expect(entry.title).toBe('Runtime has no side-context primitive.');
   });
 
-  it('"Open side chat" starts a new one every time (no open/close toggle)', () => {
+  it('"New Side Chat" starts a new one every time (no open/close toggle)', () => {
     const onOpen = vi.fn();
     const entry = item(menu({ sideChat: { disabled: false, onOpen } }), 'side-chat');
     expect(entry.disabled).toBe(false);

@@ -199,13 +199,13 @@ export function buildSidebar(input: SidebarInput): SidebarModel {
       ? projected.map(worker => {
         const session = byId.get(worker.sessionId);
         owned.add(worker.sessionId);
-        return { key: `worker:${worker.sessionId}`, sessionId: worker.sessionId, title: worker.title, agent: session?.proxy_plugin_id ?? null,
+        return { key: `worker:${worker.sessionId}`, sessionId: worker.sessionId, title: worker.title, agent: session?.proxy_plugin_id ?? session?.executor ?? null,
           state: workerState(worker.status), updatedAt: session?.updated_at ?? new Date(worker.progressAt ?? 0).toISOString() };
       })
       : [...ids].filter(id => id !== bot.sessionId && !history.some(entry => entry.botId === bot.id && entry.sessionId === id))
         .map(id => byId.get(id)).filter((session): session is Session => !!session).sort(byActivityDesc)
         .map(session => ({ key: `worker:${session.id}`, sessionId: session.id, title: session.name || session.id,
-          agent: session.proxy_plugin_id ?? null, state: workerState(session.status), updatedAt: session.updated_at }));
+          agent: session.proxy_plugin_id ?? session.executor ?? null, state: workerState(session.status), updatedAt: session.updated_at }));
     const dm = dmForBot(directory, bot.id);
     const working = workers.filter(worker => worker.state === 'working').length;
     const { busy, replying } = botBusy(bot, working);

@@ -1,27 +1,32 @@
 import type { CSSProperties } from 'react';
-import { DEFAULT_BOT_ICON, defaultBotColor, isBotColor, isBotIcon, type BotColor, type BotIcon } from '@gian/shared';
 import { AgentLogo } from './AgentLogo.js';
-import { BOT_ICON_GLYPHS } from '../bots/bot-icons.js';
+import { IdentityFace } from '../identity/IdentityFace.js';
+import { remoteLook, useBotLook } from '../identity/looks.js';
 import '../styles/assistant-avatar.css';
 
 /**
- * A bot's face: a tinted rounded tile in its colour with its icon (both the
- * owner's pick; the bot icon and a colour by id until then), and optionally
- * the Agent it runs on as a small badge in the corner.
+ * A bot's face (PRD §8, M0.6): its Rev 4 look from the shared resolver —
+ * the uploaded image, else its initial on its colour — as a rounded tile,
+ * and optionally the Agent it runs on as a small badge in the corner. A
+ * remote bot shows only what its home host supplies (read-only).
+ *
+ * `icon` is the 0.7.6 look and is no longer drawn; `color` (0.7.6) only
+ * seeds the default letter colour of a bot nobody picked a look for.
  */
 export function AssistantAvatar({
   name,
   seed,
-  icon,
   color,
   agentProxy = null,
   agentName,
   size = 28,
   className = '',
+  remote,
 }: {
   name: string;
-  /** Stable identity (the bot id): picks the colour until one is chosen. */
+  /** Stable identity (the bot id). */
   seed?: string;
+  /** @deprecated 0.7.6 icon: ignored (Rev 4 has no icons). */
   icon?: string | null;
   color?: string | null;
   /** The main Agent's proxy, shown as the corner badge. */
@@ -29,10 +34,12 @@ export function AssistantAvatar({
   agentName?: string;
   size?: number;
   className?: string;
+  /** A bot from another host: its image URL if it sent one. */
+  remote?: { avatarUrl?: string | null };
 }) {
-  const shownIcon: BotIcon = isBotIcon(icon) ? icon : DEFAULT_BOT_ICON;
-  const shownColor: BotColor = isBotColor(color) ? color : defaultBotColor(seed ?? name);
-  const Glyph = BOT_ICON_GLYPHS[shownIcon];
+  const id = seed ?? name;
+  const local = useBotLook({ id, color });
+  const look = remote ? remoteLook({ id, name, avatarUrl: remote.avatarUrl }) : local;
   const badge = Math.max(10, Math.round(size * 0.4));
   const style = { '--aa-size': `${size}px`, '--aa-badge': `${badge}px` } as CSSProperties;
   return (
@@ -41,12 +48,11 @@ export function AssistantAvatar({
       style={style}
       role="img"
       aria-label={name}
-      data-icon={shownIcon}
-      data-color={shownColor}
+      data-look={look.kind}
+      data-color={look.color}
+      data-remote={remote ? 'true' : undefined}
     >
-      <span className="aa-tile" aria-hidden="true">
-        <Glyph className="aa-glyph" size={Math.round(size * 0.62)} strokeWidth={size < 20 ? 2 : 1.75} aria-hidden />
-      </span>
+      <IdentityFace name={name} look={look} size={size} shape="tile" />
       {agentProxy && size >= 18 && (
         <span className="aa-badge" title={agentName} aria-hidden="true">
           <AgentLogo proxy={agentProxy} fallback={agentName ?? agentProxy} size={badge - 2} />
@@ -56,11 +62,12 @@ export function AssistantAvatar({
   );
 }
 
-/** A bot's avatar from its view (icon, colour, id, name). */
-export function BotAvatar({ bot, size = 20, className }: {
+/** A bot's avatar from its view (id, name, 0.7.6 colour). */
+export function BotAvatar({ bot, size = 20, className, remote }: {
   bot: { id: string; name: string; icon?: string | null; color?: string | null };
   size?: number;
   className?: string;
+  remote?: { avatarUrl?: string | null };
 }) {
-  return <AssistantAvatar name={bot.name} seed={bot.id} icon={bot.icon} color={bot.color} size={size} className={className} />;
+  return <AssistantAvatar name={bot.name} seed={bot.id} color={bot.color} size={size} className={className} remote={remote} />;
 }

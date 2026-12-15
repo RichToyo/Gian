@@ -9,13 +9,21 @@ import type { Mode } from '../components/Topbar.js';
 export interface ViewNavEntry {
   mode: Mode;
   sessionId: string | null;
+  /** An explicit place (0.8 M1.6): the IM ↔ Bots & Sessions entity jump
+   *  records where it left (scope + tab) so ‹ returns there. */
+  place?: ViewNavPlace;
 }
+
+/** A sidebar scope and the tab in front, restored by ‹ › (an entity jump only). */
+export interface ViewNavPlace { scope: 'im' | 'bots'; tabId: string | null }
 
 interface UseViewNavInput {
   mode: Mode;
   activeSessionId: string | null;
   setMode: (mode: Mode) => void;
   setActiveSessionId: Dispatch<SetStateAction<string | null>>;
+  /** Restores an entry's place (scope + tab). */
+  restorePlace?: (place: ViewNavPlace) => void;
 }
 
 function sameEntry(a: ViewNavEntry, b: ViewNavEntry): boolean {
@@ -27,6 +35,7 @@ export function useViewNav({
   activeSessionId,
   setMode,
   setActiveSessionId,
+  restorePlace,
 }: UseViewNavInput) {
   const [navStack, setNavStack] = useState<ViewNavEntry[]>([
     { mode, sessionId: activeSessionId },
@@ -56,11 +65,22 @@ export function useViewNav({
     setNavIndex(navIndex + delta);
     setMode(entry.mode);
     setActiveSessionId(entry.sessionId);
+    if (entry.place) restorePlace?.(entry.place);
+  }
+
+  /** An entity jump: the current entry keeps where it left (`from`), and a
+   *  new entry holds where it went (`to`), so ‹ goes back and › forward. */
+  function jump(from: ViewNavPlace, to: ViewNavPlace): void {
+    const here = navStack[navIndex] ?? { mode, sessionId: activeSessionId };
+    const next = [...navStack.slice(0, navIndex), { ...here, place: from }, { ...here, place: to }];
+    setNavStack(next);
+    setNavIndex(next.length - 1);
   }
 
   return {
     canGoBack: navIndex > 0,
     canGoForward: navIndex < navStack.length - 1,
     navigate,
+    jump,
   };
 }

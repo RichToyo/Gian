@@ -1,9 +1,17 @@
 /* A bot's memory file as a tab: the file view's slim header with a file
-   picker, Preview by default, Source as plain text until the code editor
-   takes over. */
+   picker, Save action, and Source | Preview toggle that remain visible even
+   in narrow Panel 2 widths. */
+.bot-memory .fhead {
+  height: auto;
+  min-height: 32px;
+  flex-wrap: wrap;
+  gap: 6px 8px;
+  padding: 4px 8px 4px 12px;
+}
 .bot-memory .bot-memory-pick {
   field-sizing: content;
-  max-width: 260px;
+  min-width: 0;
+  max-width: 220px;
   padding: 1px 4px;
   border: 0;
   border-radius: 4px;
@@ -12,8 +20,47 @@
   font: 500 12px/1.4 var(--font-sans);
 }
 .bot-memory .bot-memory-pick:hover { background: var(--surface); }
-.bot-memory .bot-memory-state { color: var(--text-3); font-size: 11.5px; }
+.bot-memory .bot-memory-meta { flex: none; }
+.bot-memory .bot-memory-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+  margin-left: auto;
+}
+.bot-memory .bot-memory-state { color: var(--text-3); font-size: 11.5px; flex: none; }
+.bot-memory .bot-memory-save {
+  flex: none;
+  height: 24px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 6px;
+  background: var(--accent);
+  color: var(--on-accent, var(--text-inv));
+  font: 600 11.5px/1 var(--font-sans);
+  cursor: pointer;
+}
+.bot-memory .bot-memory-save:disabled {
+  background: var(--surface-2);
+  color: var(--text-3);
+  cursor: default;
+}
 .bot-memory .bot-memory-error { margin: 6px 14px 0; color: var(--danger); font-size: 12px; }
+.bot-memory .doc-body { min-width: 0; }
+.bot-memory .md-preview {
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+.bot-memory .md-preview code {
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+.bot-memory .md-preview pre {
+  max-width: 100%;
+  overflow-x: auto;
+}
 .bot-memory .bot-memory-source {
   display: block;
   box-sizing: border-box;
@@ -28,4 +75,5 @@
   color: var(--text);
   font: 12.5px/1.6 var(--font-mono);
   white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }

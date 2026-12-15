@@ -52,6 +52,7 @@ import {
   terminalLaunchLabel,
 } from '../terminal-launch-profile.js';
 import { isMirroredSession } from '../remote-environments.js';
+import { getV08Prefs } from '../settings/prefs-adapter.js';
 
 let terminalTabSequence = 0;
 
@@ -1383,7 +1384,9 @@ export function useWorkbench({
   function terminalLaunchProfile(): TerminalLaunchProfile {
     const wtId = defaultWorkingTreeIdFor(activeSession);
     const wtPath = wtId ? workingTrees.find(w => w.id === wtId)?.path : null;
-    const contextCwd = wtPath ?? activeWorkspace?.path ?? workspaces[0]?.path ?? null;
+    // No Session tree (IM, a bot): Settings › General › Default Workspace
+    // when set (M10.2), else the workspace in view.
+    const contextCwd = wtPath ?? getV08Prefs().defaultWorkspace ?? activeWorkspace?.path ?? workspaces[0]?.path ?? null;
     return resolveTerminalLaunchProfile(terminalPreferences, contextCwd);
   }
 

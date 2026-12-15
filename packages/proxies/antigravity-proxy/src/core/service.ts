@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { isAbsolute } from 'node:path';
 
 import type {
@@ -24,13 +25,21 @@ import type {
   CreateServiceSession,
   NativeHistory,
   InteractionOutcome,
+  ResolveTargetOptions,
   RuntimeStopped,
   ServiceEvent,
   ServiceSession,
   SessionState,
   StartServiceTurn,
 } from '../contracts.js';
-import { ConfigValidationError, validateConfigValues } from './catalog.js';
+import {
+  advertisedModeValues,
+  ConfigValidationError,
+  defaultTargetThinking,
+  hasUsableModelOption,
+  restrictLegacyModels,
+  validateConfigValues,
+} from './catalog.js';
 import { AntigravityProxyError, type AntigravityErrorDetails } from './errors.js';
 import { normalizeInputItems } from './input.js';
 import { HISTORY_UPDATE_KINDS } from './replay.js';
@@ -52,7 +61,27 @@ const MAX_HISTORY_BYTES = 96 * 1024 * 1024;
 const NATIVE_CLOSE_WAIT_MS = 3_000;
 /** Modes that approve work without asking: agy's own and the generic ACP ones. */
 const PERMISSIVE_MODES = new Set(['accept-edits', 'auto', 'auto_edit', 'yolo']);
+/** Known agy execution modes (used to distinguish transient cold-start omissions from bogus values). */
+const KNOWN_AGY_MODES = new Set(['default', 'accept-edits', 'auto', 'plan']);
 const DEFAULT_MAX_SESSIONS = 32;
+/** Cold-start hydration bounds for `--process-per-session` workers whose initial network fetches timed out.
+ *  agy caches a failed loadCodeAssist attempt for ~10s before retrying, so 16s
+ *  comfortably spans one negative-cache window plus the retry round-trip. */
+const DEFAULT_COLD_START_MODEL_WAIT_MS = 16_000;
+const DEFAULT_COLD_START_MODE_WAIT_MS = 5_000;
+const DEFAULT_COLD_START_POLL_INTERVAL_MS = 1_500;
+const DEFAULT_COLD_START_MAX_RETRIES = 1;
+const DEFAULT_CONFIG_REFRESH_TIMEOUT_MS = 10_000;
+/** End-to-end budget for `session.create` (attach + cold-start hydration + config apply).
+ *  Stays safely below Host's 30s `PROXY_SESSION_RPC_TIMEOUT_MS` while still allowing
+ *  a cold-started `agy` worker to recover from two 10s TLS timeouts (~22s) without
+ *  failing after Host timed out and leaving an orphaned session in the shared Proxy. */
+const DEFAULT_SESSION_CREATE_TIMEOUT_MS = 26_000;
+/** Minimum remaining budget required before starting a fresh-worker cold-start retry. */
+const MIN_COLD_START_RETRY_BUDGET_MS = 2_000;
+/** Reserve left for post-hydration config resolution/writes so the optional best-effort
+ *  mode grace wait never exhausts `createDeadline` on an already-hydrated session. */
+const MODE_HYDRATION_DEADLINE_RESERVE_MS = 3_000;
 /** Per-native queue. The next update invalidates the stream instead of dropping a prefix. */
 export const MAX_BUFFER_PER_NATIVE = 200;
 /** Process-wide queue. Overflow invalidates the stream that could not be stored. */
@@ -92,6 +121,16 @@ interface InternalSession {
   /** The steer prompt agy has not accepted yet: its refusal answers the
    *  steer request and does not fail the turn. */
   pendingSteer: number;
+  /** Admitted MCP servers for this attachment, re-passed if a parked session wakes via resume. */
+  mcpServers: readonly McpServer[];
+  /** Monotonic activity sequence for LRU idle hibernation ordering. */
+  lastActivitySeq: number;
+  /** True when this session's native side was closed at capacity and will auto-resume on demand. */
+  parked: boolean;
+  /** In-flight park (`session/close`) operation, awaited before wake or close. */
+  parking: Promise<void> | null;
+  /** In-flight wake (`session/resume`) operation, awaited before turn or close. */
+  waking: Promise<void> | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -119,9 +158,17 @@ interface NativeHold {
 
 export interface AntigravityProxyServiceOptions {
   runtime: AntigravityRuntimeClient;
+  allowClaude?: boolean;
   approvalTimeoutMs?: number;
   cancelTimeoutMs?: number;
   maxSessions?: number;
+  coldStartConfigGuard?: boolean;
+  coldStartModelWaitMs?: number;
+  coldStartModeWaitMs?: number;
+  coldStartPollIntervalMs?: number;
+  coldStartMaxRetries?: number;
+  configRefreshTimeoutMs?: number;
+  sessionCreateTimeoutMs?: number;
   now?: () => Date;
 }
 
@@ -144,17 +191,28 @@ export interface AntigravityProxyServiceOptions {
  */
 export class AntigravityProxyService implements AntigravityService {
   private readonly runtime: AntigravityRuntimeClient;
+  private readonly allowClaude: boolean;
   private readonly approvalTimeoutMs: number;
   private readonly cancelTimeoutMs: number;
   private readonly maxSessions: number;
+  private readonly coldStartConfigGuard: boolean | undefined;
+  private readonly coldStartModelWaitMs: number;
+  private readonly coldStartModeWaitMs: number;
+  private readonly coldStartPollIntervalMs: number;
+  private readonly coldStartMaxRetries: number;
+  private readonly configRefreshTimeoutMs: number;
+  private readonly sessionCreateTimeoutMs: number;
   private readonly now: () => Date;
   private sink: ((event: ServiceEvent) => void) | null = null;
   private autoAllow: AutoAllowPolicy | null = null;
+  private pinnedChecker: ((sessionId: string) => boolean) | null = null;
   private readonly sessions = new Map<string, InternalSession>();
-  /** Live Gian owner, or `retained:<nativeId>` after a local detach. */
+  /** Live Gian owner, or `retained:<nativeId>` when native close was not confirmed. */
   private readonly nativeOwners = new Map<string, string>();
   private readonly retained = new Map<string, NativeHold>();
   private reservations = 0;
+  private activitySeq = 0;
+  private stopUncertain = false;
   private readonly buffers = new Map<string, BufferedUpdate[]>();
   private readonly overflowed = new Set<string>();
   private bufferTotal = 0;
@@ -165,6 +223,7 @@ export class AntigravityProxyService implements AntigravityService {
   private readonly histories = new Map<string, NativeHistory>();
   private readonly permissions = new Map<string, PendingPermission>();
   private readonly turnWaiters = new Map<string, Array<() => void>>();
+  private readonly configUpdateWaiters = new Map<string, Array<() => void>>();
   private permissionSeq = 0;
   private generation = 0;
   private ready = false;
@@ -179,9 +238,29 @@ export class AntigravityProxyService implements AntigravityService {
 
   constructor(options: AntigravityProxyServiceOptions) {
     this.runtime = options.runtime;
+    this.allowClaude = options.allowClaude ?? false;
     this.approvalTimeoutMs = finiteDuration(options.approvalTimeoutMs, DEFAULT_APPROVAL_TIMEOUT_MS, 'approvalTimeoutMs');
     this.cancelTimeoutMs = finiteDuration(options.cancelTimeoutMs, DEFAULT_CANCEL_TIMEOUT_MS, 'cancelTimeoutMs');
     this.maxSessions = positiveInteger(options.maxSessions, DEFAULT_MAX_SESSIONS, 'maxSessions');
+    this.coldStartConfigGuard = options.coldStartConfigGuard;
+    this.coldStartModelWaitMs = finiteDuration(
+      options.coldStartModelWaitMs, DEFAULT_COLD_START_MODEL_WAIT_MS, 'coldStartModelWaitMs',
+    );
+    this.coldStartModeWaitMs = finiteDuration(
+      options.coldStartModeWaitMs, DEFAULT_COLD_START_MODE_WAIT_MS, 'coldStartModeWaitMs',
+    );
+    this.coldStartPollIntervalMs = positiveInteger(
+      options.coldStartPollIntervalMs, DEFAULT_COLD_START_POLL_INTERVAL_MS, 'coldStartPollIntervalMs',
+    );
+    this.coldStartMaxRetries = nonNegativeInteger(
+      options.coldStartMaxRetries, DEFAULT_COLD_START_MAX_RETRIES, 'coldStartMaxRetries',
+    );
+    this.configRefreshTimeoutMs = finiteDuration(
+      options.configRefreshTimeoutMs, DEFAULT_CONFIG_REFRESH_TIMEOUT_MS, 'configRefreshTimeoutMs',
+    );
+    this.sessionCreateTimeoutMs = finiteDuration(
+      options.sessionCreateTimeoutMs, DEFAULT_SESSION_CREATE_TIMEOUT_MS, 'sessionCreateTimeoutMs',
+    );
     this.now = options.now ?? (() => new Date());
     this.runtime.setPermissionHandler((request) => this.onPermission(request));
     this.runtime.on('sessionUpdate', (notification) => this.onSessionUpdate(notification));
@@ -194,6 +273,10 @@ export class AntigravityProxyService implements AntigravityService {
 
   setAutoAllow(policy: AutoAllowPolicy | null): void {
     this.autoAllow = policy;
+  }
+
+  setPinnedChecker(checker: ((sessionId: string) => boolean) | null): void {
+    this.pinnedChecker = checker;
   }
 
   async initialize(): Promise<InitializeResponse> {
@@ -242,7 +325,7 @@ export class AntigravityProxyService implements AntigravityService {
     return response;
   }
 
-  async createSession(params: CreateServiceSession): Promise<ServiceSession> {
+  async createSession(params: CreateServiceSession, resolveTargetOptions?: ResolveTargetOptions): Promise<ServiceSession> {
     this.assertAdmitting();
     await this.ensureRuntime();
     this.assertAdmitting();
@@ -269,62 +352,30 @@ export class AntigravityProxyService implements AntigravityService {
     if (forking) this.assertForkSourceIdle(forkFrom);
     assertMcpServers(params.mcpServers);
     const mode = params.resumeMode ?? (restoring ? 'load' : undefined);
-    const session = this.blankSession(sessionId, cwd);
+    const session = this.blankSession(sessionId, cwd, params.mcpServers ?? []);
     this.sessions.set(sessionId, session);
-    let reservedNew = false;
-    let ownedNative = false;
+    const attachState = { reservedNew: false, ownedNative: false, timedOutInAttach: false };
+    const attachParams = {
+      sessionId,
+      cwd,
+      restoring,
+      nativeSessionId,
+      mode,
+      collectHistory: params.collectHistory === true,
+      forking,
+      forkFrom,
+      mcpServers: params.mcpServers,
+    };
+    const createDeadline = this.sessionCreateTimeoutMs > 0
+      ? Date.now() + this.sessionCreateTimeoutMs
+      : null;
     try {
-      let responseConfig: SessionConfigOption[] | null | undefined;
-      if (restoring) {
-        this.holdNative(nativeSessionId, sessionId);
-        ownedNative = true;
-        session.nativeSessionId = nativeSessionId;
-        this.pendingReplay.add(nativeSessionId);
-        const collect = mode === 'load' && params.collectHistory === true;
-        if (collect) this.historyCollectors.set(nativeSessionId, { notifications: [], truncated: false, bytes: 0 });
-        if (mode === 'resume') {
-          const response = await this.runtime.resumeSession(resumeRequest(nativeSessionId, cwd, params.mcpServers));
-          responseConfig = response.configOptions;
-        } else {
-          const response = await this.runtime.loadSession(loadRequest(nativeSessionId, cwd, params.mcpServers));
-          responseConfig = response.configOptions;
-          const collected = this.historyCollectors.get(nativeSessionId);
-          this.historyCollectors.delete(nativeSessionId);
-          if (collect && collected) {
-            this.histories.set(sessionId, { notifications: collected.notifications, truncated: collected.truncated });
-          }
-        }
-      } else if (forking) {
-        this.reserveNewNative();
-        reservedNew = true;
-        const response = await this.runtime.forkSession({
-          sessionId: forkFrom,
-          cwd,
-          mcpServers: params.mcpServers ?? [],
-        });
-        const createdId = nativeIdFromNew(response);
-        this.claimReservedNative(createdId, sessionId);
-        reservedNew = false;
-        ownedNative = true;
-        session.nativeSessionId = createdId;
-        responseConfig = response.configOptions;
-      } else {
-        this.reserveNewNative();
-        reservedNew = true;
-        const response = await this.runtime.newSession({
-          cwd,
-          mcpServers: params.mcpServers ?? [],
-        });
-        const createdId = nativeIdFromNew(response);
-        this.claimReservedNative(createdId, sessionId);
-        reservedNew = false;
-        ownedNative = true;
-        session.nativeSessionId = createdId;
-        responseConfig = response.configOptions;
-      }
+      const responseConfig = await this.attachNative(session, attachParams, attachState, createDeadline);
       this.assertAttachCurrent(session);
       this.adoptConfigOptions(session, responseConfig ?? []);
       this.drainAttach(session);
+      this.assertAttachCurrent(session);
+      await this.hydrateColdStartConfig(session, attachParams, attachState, params.config, createDeadline);
       this.assertAttachCurrent(session);
       // Options exist only after the native create/load/resume response.
       const config = { ...params.config };
@@ -334,13 +385,20 @@ export class AntigravityProxyService implements AntigravityService {
         && (PERMISSIVE_MODES.has(String(option.currentValue))
           || option.options.some(choice => 'value' in choice && choice.value === 'default'))
       ))) config.mode = 'default';
-      await this.applyStringConfig(session, config);
+      const native = session.configOptions;
+      const target = resolveTargetOptions
+        ? await this.awaitWithinCreateDeadline(resolveTargetOptions(native, config), createDeadline)
+        : native;
+      this.assertAttachCurrent(session);
+      if (target === native) await this.applyStringConfig(session, config);
+      else await this.applyStringConfig(session, defaultTargetThinking(target, config), target);
       this.assertAttachCurrent(session);
       this.drainAttach(session);
       this.assertAttachCurrent(session);
       this.assertAdmitting();
       session.phase = 'live';
       session.state = 'idle';
+      session.lastActivitySeq = ++this.activitySeq;
       session.updatedAt = this.timestamp();
       const snapshot = this.snapshot(session);
       this.emit({ kind: 'session.changed', session: snapshot });
@@ -351,7 +409,13 @@ export class AntigravityProxyService implements AntigravityService {
         : wrapRuntime(error, 'Native session attach failed.');
       const enriched = annotateNative(proxyError, session.nativeSessionId);
       if (this.runtimeStopped || isDead(session)) throw enriched;
-      this.abandonCreate(session, reservedNew, ownedNative);
+      // If we timed out while the native attach RPC itself was still pending,
+      // the late-settlement handler closes the native session once agy finishes
+      // opening it; skip closeNative here so we do not stall an extra 3s.
+      const nativeClosed = !attachState.timedOutInAttach && attachState.ownedNative && session.nativeSessionId
+        ? await this.closeNative(session)
+        : false;
+      this.abandonCreate(session, attachState.reservedNew, attachState.ownedNative, nativeClosed);
       throw enriched;
     }
   }
@@ -361,6 +425,26 @@ export class AntigravityProxyService implements AntigravityService {
     if (!session) {
       throw this.error('SESSION_NOT_FOUND', `Session ${sessionId} is not attached.`, false, { sessionId });
     }
+    return this.snapshot(session);
+  }
+
+  /**
+   * Ask the live worker for its current `configOptions` using a bounded,
+   * side-effect-free probe (or wake a parked session via `session/resume`).
+   * Used to self-heal stale cold-start snapshots once background model or
+   * experiment fetches finish.
+   */
+  async refreshSessionConfig(sessionId: string): Promise<ServiceSession> {
+    this.assertAdmitting();
+    const session = this.requireOperable(sessionId);
+    if (session.activeTurnId !== null || session.state === 'running' || session.state === 'waiting_interaction') {
+      return this.snapshot(session);
+    }
+    if (session.parked) {
+      await this.ensureNativeLive(session);
+      return this.snapshot(session);
+    }
+    await this.probeConfigOptions(session);
     return this.snapshot(session);
   }
 
@@ -379,9 +463,21 @@ export class AntigravityProxyService implements AntigravityService {
     session.turnSettled = false;
     session.turnPhase = 'starting';
     session.state = 'running';
+    session.lastActivitySeq = ++this.activitySeq;
     session.updatedAt = this.timestamp();
     try {
-      await this.applyStringConfig(session, params.config);
+      await this.ensureNativeLive(session, params.config !== undefined && Object.hasOwn(params.config, 'mode'));
+      this.assertTurnCurrent(session, turnId);
+      this.assertAdmitting();
+      try {
+        await this.applyStringConfig(session, params.config, params.targetOptions);
+      } catch (error) {
+        if (!this.shouldRefreshConfigOnTurnError(session.configOptions, params.config, error)) throw error;
+        const refreshed = await this.probeConfigOptions(session);
+        this.assertTurnCurrent(session, turnId);
+        this.assertAdmitting();
+        await this.applyStringConfig(session, params.config, refreshed ? undefined : params.targetOptions);
+      }
       this.assertTurnCurrent(session, turnId);
       this.assertAdmitting();
       session.nativePromptLive = true;
@@ -561,30 +657,34 @@ export class AntigravityProxyService implements AntigravityService {
       this.markCancelUnconfirmed(session, error);
       throw error;
     }
+    if (session.parking) await session.parking;
+    if (session.waking) await session.waking.catch(() => undefined);
     if ((session.state as SessionState) !== 'closed') {
-      await this.closeNative(session);
-      this.detach(session, false);
+      const nativeClosed = session.parked ? true : await this.closeNative(session);
+      this.detach(session, false, nativeClosed);
     }
     if (this.liveCount() === 0) await this.stopRuntime();
   }
 
   /**
    * Tell agy the session is closed so it stops that session's subagents and
-   * background work (agy 1.5.10+). Best effort and bounded: Gian's close
-   * never waits long on, or fails because of, agy's answer. The native
+   * background work (agy 1.5.10+). Returns true only when the runtime
+   * confirmed ACP `session/close` within the bounded wait. The native
    * session stays on disk, so the conversation can be resumed later.
    */
-  private async closeNative(session: InternalSession): Promise<void> {
+  private async closeNative(session: InternalSession): Promise<boolean> {
     const nativeId = session.nativeSessionId;
-    if (!nativeId || session.phase === 'dead' || this.runtimeStopped) return;
+    if (!nativeId || session.phase === 'dead' || this.runtimeStopped) return false;
     let timer: NodeJS.Timeout | undefined;
     try {
-      await Promise.race([
+      const closed = await Promise.race([
         this.runtime.closeSession(nativeId),
-        new Promise<void>((resolve) => { timer = setTimeout(resolve, NATIVE_CLOSE_WAIT_MS); timer.unref?.(); }),
+        new Promise<false>((resolve) => { timer = setTimeout(() => resolve(false), NATIVE_CLOSE_WAIT_MS); timer.unref?.(); }),
       ]);
+      return closed === true;
     } catch {
       // agy already ended it, or the runtime is going away; detach regardless.
+      return false;
     } finally {
       if (timer) clearTimeout(timer);
     }
@@ -625,6 +725,16 @@ export class AntigravityProxyService implements AntigravityService {
     if (failures.length > 0) throw this.shutdownFailure(failures);
   }
 
+  async approveRelayCall(id: string, tool: string, args: unknown, signal: AbortSignal): Promise<boolean> {
+    const session = this.sessions.get(id);
+    if (!session || signal.aborted) return false;
+    const response = await this.openPermission({
+      sessionId: session.nativeSessionId, toolCall: { toolCallId: randomUUID(), title: 'Run ' + tool, kind: 'other', rawInput: args },
+      options: [{ optionId: 'allow', kind: 'allow_once', name: 'Allow once' }, { optionId: 'deny', kind: 'reject_once', name: 'Deny' }],
+    }, signal);
+    return !signal.aborted && response.outcome.outcome === 'selected' && response.outcome.optionId === 'allow';
+  }
+
   private onPermission(request: RequestPermissionRequest): Promise<RequestPermissionResponse> {
     try {
       return this.openPermission(request);
@@ -642,7 +752,7 @@ export class AntigravityProxyService implements AntigravityService {
   }
 
   /** Registers the pending request and returns its promise. Does not call the runtime. */
-  private openPermission(request: RequestPermissionRequest): Promise<RequestPermissionResponse> {
+  private openPermission(request: RequestPermissionRequest, relaySignal?: AbortSignal): Promise<RequestPermissionResponse> {
     const nativeId = typeof request.sessionId === 'string' ? request.sessionId : '';
     const session = nativeId ? this.findLiveNative(nativeId) : null;
     const optionIds = Array.isArray(request.options)
@@ -658,7 +768,7 @@ export class AntigravityProxyService implements AntigravityService {
       && new Set(optionIds).size === optionIds.length;
     if (!acceptable || !session || !turnId) return Promise.resolve(cancelledPermission());
     const once = request.options.find((option) => option.kind === 'allow_once');
-    if (once && this.autoAllows(session.id, request)) {
+    if (!relaySignal && once && this.autoAllows(session.id, request)) {
       return Promise.resolve({ outcome: { outcome: 'selected', optionId: once.optionId } });
     }
     const interactionId = `perm:${session.id}:${turnId}:${++this.permissionSeq}`;
@@ -673,6 +783,11 @@ export class AntigravityProxyService implements AntigravityService {
         resolve,
       };
       this.permissions.set(interactionId, pending);
+      if (relaySignal) {
+        const abort = () => this.settlePermission(pending, 'cancelled', cancelledPermission());
+        pending.resolve = value => { relaySignal.removeEventListener('abort', abort); resolve(value); };
+        relaySignal.addEventListener('abort', abort, { once: true });
+      }
       session.state = 'waiting_interaction';
       session.updatedAt = this.timestamp();
       this.emit({
@@ -696,14 +811,17 @@ export class AntigravityProxyService implements AntigravityService {
     if (!this.acceptUpdates || this.runtimeStopped || this.generation === 0) return;
     const nativeId = notification.sessionId;
     if (typeof nativeId !== 'string' || nativeId.length === 0) return;
+    const isConfigUpdate = notification.update.sessionUpdate === 'config_option_update';
     const session = this.findLiveNative(nativeId);
-    if (session && session.generation !== this.generation) return;
+    if (session && (session.generation !== this.generation || session.parked)) return;
     if (session && session.generation === this.generation && session.phase === 'live') {
       if (session.turnPhase === 'starting') {
         this.pushBuffer(nativeId, { generation: this.generation, replay: false, notification });
+        if (isConfigUpdate) this.notifyConfigWaiters(nativeId);
         return;
       }
       this.publishUpdate(session, notification, false);
+      if (isConfigUpdate) this.notifyConfigWaiters(nativeId);
       return;
     }
     const collector = this.pendingReplay.has(nativeId) ? this.historyCollectors.get(nativeId) : undefined;
@@ -716,6 +834,7 @@ export class AntigravityProxyService implements AntigravityService {
       replay: this.pendingReplay.has(nativeId),
       notification,
     });
+    if (isConfigUpdate) this.notifyConfigWaiters(nativeId);
   }
 
   /** Keep a replayed update; past the bound, drop the oldest ones. */
@@ -731,7 +850,7 @@ export class AntigravityProxyService implements AntigravityService {
   }
 
   /** A fork copies a settled conversation: never one with a turn running. */
-  private assertForkSourceIdle(nativeId: string): void {
+  private assertForkSourceIdle(nativeId: string): InternalSession {
     const source = this.findLiveNative(nativeId);
     if (!source || isDead(source)) {
       throw this.error('SESSION_NOT_FOUND', 'The session to fork is not attached.', false);
@@ -739,6 +858,7 @@ export class AntigravityProxyService implements AntigravityService {
     if (source.activeTurnId !== null || source.state === 'running' || source.state === 'waiting_interaction') {
       throw this.error('SESSION_BUSY', 'Fork requires an idle session.', true, { sessionId: source.id });
     }
+    return source;
   }
 
   takeHistory(sessionId: string): NativeHistory | null {
@@ -758,11 +878,15 @@ export class AntigravityProxyService implements AntigravityService {
     this.pendingReplay.clear();
     this.lostCancels.clear();
     this.reservations = 0;
+    this.stopUncertain = false;
     const message = unexpectedExitMessage(event);
     for (const pending of [...this.permissions.values()]) {
       this.settlePermission(pending, 'runtime_ended', cancelledPermission(), true);
     }
     for (const session of this.sessions.values()) {
+      session.parked = false;
+      session.parking = null;
+      session.waking = null;
       if (session.state === 'closed') continue;
       const turnId = session.activeTurnId;
       if (turnId && !session.turnSettled) {
@@ -790,6 +914,7 @@ export class AntigravityProxyService implements AntigravityService {
     this.retained.clear();
     this.nativeOwners.clear();
     this.notifyAllWaiters();
+    this.notifyAllConfigWaiters();
     this.emit({ kind: 'runtime.stopped', event });
   }
 
@@ -896,6 +1021,7 @@ export class AntigravityProxyService implements AntigravityService {
     session.nativePromptLive = false;
     session.state = 'idle';
     session.lastError = null;
+    session.lastActivitySeq = ++this.activitySeq;
     session.updatedAt = this.timestamp();
     this.emit({ kind: 'turn.completed', sessionId, turnId, response });
     this.emit({ kind: 'session.changed', session: this.snapshot(session) });
@@ -921,6 +1047,7 @@ export class AntigravityProxyService implements AntigravityService {
       : (error instanceof AntigravityProxyError ? error : wrapRuntime(error, 'The native turn failed. The prompt was not resent.'));
     session.lastError = proxyError.message;
     session.state = isDead(session) || this.runtimeStopped ? 'stale' : 'error';
+    session.lastActivitySeq = ++this.activitySeq;
     session.updatedAt = this.timestamp();
     this.emit({ kind: 'turn.failed', sessionId, turnId, error: proxyError });
     this.emit({ kind: 'session.changed', session: this.snapshot(session) });
@@ -941,18 +1068,21 @@ export class AntigravityProxyService implements AntigravityService {
     this.notifyTurnWaiter(session.id, turnId);
   }
 
-  private async applyStringConfig(session: InternalSession, config: ConfigValues | undefined): Promise<void> {
+  private async applyStringConfig(
+    session: InternalSession, config: ConfigValues | undefined, targetOptions?: SessionConfigOption[],
+  ): Promise<void> {
     if (!config) return;
     const attaching = session.phase === 'attaching';
     const turnId = session.activeTurnId;
     // Catalog accepts or rejects the whole batch before any native write.
     // Model selectors stay first. Each later value is checked again because
     // a model write can replace effort choices.
-    const settings = this.validatedConfig(session.configOptions, config);
+    const settings = this.validatedConfig(targetOptions ?? session.configOptions, config);
     settings.sort((left, right) => (
       configRank(left.configId, session.configOptions) - configRank(right.configId, session.configOptions)
     ));
-    for (const setting of settings) {
+    for (let index = 0; index < settings.length; index += 1) {
+      const setting = settings[index]!;
       const [approved] = this.validatedConfig(session.configOptions, {
         [setting.configId]: setting.value,
       });
@@ -976,7 +1106,8 @@ export class AntigravityProxyService implements AntigravityService {
       else if (turnId !== null) this.assertTurnCurrent(session, turnId);
       this.assertAdmitting();
       if (!this.adoptConfigResponse(session, updated)) {
-        if (updated && typeof updated === 'object' && 'configOptions' in updated) {
+        if ((targetOptions && configRank(approved.configId, session.configOptions) === 0)
+          || (updated && typeof updated === 'object' && 'configOptions' in updated)) {
           throw this.error('RUNTIME_ERROR', 'The native runtime returned unreadable config options. The prompt was not sent.', false);
         }
         this.rememberSelectValue(session, approved.configId, approved.value);
@@ -985,11 +1116,17 @@ export class AntigravityProxyService implements AntigravityService {
       if (selected?.type !== 'select' || selected.currentValue !== approved.value) {
         throw this.error('CONFIG_VALUE_INVALID', 'The native runtime did not select the requested configuration. The prompt was not sent.', false, { configId: approved.configId });
       }
+      if (targetOptions && configRank(approved.configId, session.configOptions) === 0) {
+        // A fixed model can hide ACP's effort selector entirely. Translate the
+        // pending canonical Thinking value only after ACP reveals its real id.
+        const remaining = this.validatedConfig(session.configOptions, config)
+          .filter(item => item.configId !== approved.configId);
+        settings.splice(index + 1, settings.length, ...remaining);
+      }
     }
     // A later setter may refresh/drop model choices. Recheck the original pair
     // against the final advertisement before admitting the prompt.
-    this.validatedConfig(session.configOptions, config);
-    for (const setting of settings) {
+    for (const setting of this.validatedConfig(session.configOptions, config)) {
       const selected = session.configOptions.find(item => item.id === setting.configId);
       if (selected?.type !== 'select' || selected.currentValue !== setting.value) {
         throw this.error('CONFIG_VALUE_INVALID', 'The native configuration changed while applying settings. The prompt was not sent.', false, { configId: setting.configId });
@@ -1072,7 +1209,9 @@ export class AntigravityProxyService implements AntigravityService {
     const update = notification.update;
     if (update.sessionUpdate === 'config_option_update' && this.adoptConfigOptions(session, update.configOptions)) {
       session.updatedAt = this.timestamp();
-      this.emit({ kind: 'session.changed', session: this.snapshot(session) });
+      if (session.phase === 'live') {
+        this.emit({ kind: 'session.changed', session: this.snapshot(session) });
+      }
     }
     const attributable = session.turnPhase === 'prompting' || session.turnPhase === 'cancelling';
     const turnId = !replay && attributable && session.activeTurnId !== null
@@ -1297,8 +1436,9 @@ export class AntigravityProxyService implements AntigravityService {
     this.lostCancels.clear();
   }
 
-  private detach(session: InternalSession, uncertain: boolean): void {
+  private detach(session: InternalSession, uncertain: boolean, nativeClosed = false): void {
     const nativeId = session.nativeSessionId;
+    session.parked = false;
     session.phase = 'dead';
     session.state = 'closed';
     session.activeTurnId = null;
@@ -1308,35 +1448,188 @@ export class AntigravityProxyService implements AntigravityService {
     const keepUncertain = uncertain || (nativeId
       ? this.retained.get(nativeId)?.uncertain === true || this.overflowed.has(nativeId)
       : false);
-    if (nativeId && !this.runtimeStopped) {
+    if (nativeId && !this.runtimeStopped && (!nativeClosed || keepUncertain)) {
       this.retained.set(nativeId, { uncertain: keepUncertain });
       this.nativeOwners.set(nativeId, retainedKey(nativeId));
     } else if (nativeId) {
-      this.nativeOwners.delete(nativeId);
-      this.retained.delete(nativeId);
+      const owner = this.nativeOwners.get(nativeId);
+      if (owner === session.id || owner === retainedKey(nativeId)) {
+        this.nativeOwners.delete(nativeId);
+      }
+      if (!keepUncertain) this.retained.delete(nativeId);
+      this.discardNativeBuffer(nativeId);
     }
     this.pendingReplay.delete(nativeId);
+    this.historyCollectors.delete(nativeId);
+    this.histories.delete(session.id);
     this.emit({ kind: 'session.changed', session: this.snapshot(session) });
   }
 
-  private abandonCreate(session: InternalSession, reservedNew: boolean, ownedNative: boolean): void {
+  private abandonCreate(session: InternalSession, reservedNew: boolean, ownedNative: boolean, nativeClosed = false): void {
     this.pendingReplay.delete(session.nativeSessionId);
     this.historyCollectors.delete(session.nativeSessionId);
     this.histories.delete(session.id);
     if (session.nativeSessionId) this.takeBuffer(session.nativeSessionId, session.generation);
     if (reservedNew) this.reservations = Math.max(0, this.reservations - 1);
-    if (ownedNative && session.nativeSessionId && !this.runtimeStopped) {
+    if (ownedNative && session.nativeSessionId && !this.runtimeStopped && !nativeClosed) {
       this.retained.set(session.nativeSessionId, { uncertain: false });
       this.nativeOwners.set(session.nativeSessionId, retainedKey(session.nativeSessionId));
     } else if (session.nativeSessionId) {
       const owner = this.nativeOwners.get(session.nativeSessionId);
-      if (owner === session.id) this.nativeOwners.delete(session.nativeSessionId);
+      if (owner === session.id || owner === retainedKey(session.nativeSessionId)) {
+        this.nativeOwners.delete(session.nativeSessionId);
+      }
+      this.retained.delete(session.nativeSessionId);
     }
+    session.parked = false;
     session.phase = 'dead';
     this.sessions.delete(session.id);
   }
 
+  private canHibernate(): boolean {
+    const caps = this.runtime.negotiated?.agentCapabilities?.sessionCapabilities;
+    return caps?.close != null && caps?.resume != null;
+  }
+
+  private isSessionPinned(sessionId: string): boolean {
+    try {
+      return this.pinnedChecker?.(sessionId) === true;
+    } catch {
+      return true;
+    }
+  }
+
+  private hasPendingPermission(sessionId: string): boolean {
+    for (const pending of this.permissions.values()) {
+      if (pending.sessionId === sessionId && !pending.settled) return true;
+    }
+    return false;
+  }
+
+  /**
+   * Free a native slot at capacity by closing the least-recently-used idle
+   * session in `agy` while keeping its Gian session attached. Active turns,
+   * pending approvals, pinned parents (live Side Chats), and explicitly
+   * excluded sessions are never parked.
+   */
+  private async ensureCapacity(excludeSessionId?: string, excludeNativeId?: string): Promise<void> {
+    if (this.stopUncertain) throw this.stopUncertainError();
+    while (this.nativeOwners.size + this.reservations >= this.maxSessions) {
+      if (!this.canHibernate()) throw this.capacityError();
+      const parked = await this.parkOneIdleSession(excludeSessionId, excludeNativeId);
+      if (!parked) throw this.capacityError();
+      if (this.runtimeStopped || this.admissionClosed) return;
+      if (this.stopUncertain) throw this.stopUncertainError();
+    }
+  }
+
+  private async parkOneIdleSession(excludeSessionId?: string, excludeNativeId?: string): Promise<boolean> {
+    const candidate = this.findLruIdleSession(excludeSessionId, excludeNativeId);
+    if (!candidate) return false;
+    let released = false;
+    const operation = (async () => {
+      const closed = await this.closeNative(candidate);
+      if (closed && !this.runtimeStopped && candidate.phase === 'live') {
+        candidate.parked = true;
+        if (this.nativeOwners.get(candidate.nativeSessionId) === candidate.id) {
+          this.nativeOwners.delete(candidate.nativeSessionId);
+        }
+        this.discardNativeBuffer(candidate.nativeSessionId);
+        released = true;
+      }
+    })();
+    candidate.parking = operation;
+    try {
+      await operation;
+    } finally {
+      if (candidate.parking === operation) candidate.parking = null;
+    }
+    return released;
+  }
+
+  private findLruIdleSession(excludeSessionId?: string, excludeNativeId?: string): InternalSession | null {
+    let oldest: InternalSession | null = null;
+    for (const session of this.sessions.values()) {
+      if (session.id === excludeSessionId) continue;
+      if (!session.nativeSessionId || session.nativeSessionId === excludeNativeId) continue;
+      if (session.phase !== 'live' || session.parked || session.parking || session.waking) continue;
+      if (session.state !== 'idle' && session.state !== 'error') continue;
+      if (session.activeTurnId !== null || !session.turnSettled || session.cancelInFlight || session.nativePromptLive) continue;
+      if (session.invalidation || this.overflowed.has(session.nativeSessionId)) continue;
+      if (this.nativeOwners.get(session.nativeSessionId) !== session.id) continue;
+      if (this.hasPendingPermission(session.id) || this.isSessionPinned(session.id)) continue;
+      if (!oldest || session.lastActivitySeq < oldest.lastActivitySeq) oldest = session;
+    }
+    return oldest;
+  }
+
+  /** Transparently re-open a parked session in `agy` via `session/resume`. */
+  private async ensureNativeLive(session: InternalSession, skipModeRestore = false): Promise<void> {
+    if (session.parking) await session.parking;
+    if (!session.parked) return;
+    if (session.waking) {
+      await session.waking;
+      return;
+    }
+    const operation = (async () => {
+      this.assertAdmitting();
+      if (this.runtimeStopped || isDead(session)) return;
+      await this.ensureCapacity(session.id, session.nativeSessionId);
+      this.assertAdmitting();
+      if (this.runtimeStopped || isDead(session)) return;
+      const previousMode = skipModeRestore
+        ? undefined
+        : session.configOptions.find((option) => option.id === 'mode' && option.type === 'select')?.currentValue;
+      this.holdNative(session.nativeSessionId, session.id);
+      let response;
+      try {
+        response = await this.runtime.resumeSession(
+          resumeRequest(session.nativeSessionId, session.cwd, [...session.mcpServers]),
+        );
+      } catch (error) {
+        if (this.nativeOwners.get(session.nativeSessionId) === session.id) {
+          this.nativeOwners.delete(session.nativeSessionId);
+        }
+        throw wrapRuntime(error, 'Parked native session failed to resume.');
+      }
+      this.assertAdmitting();
+      if (this.runtimeStopped || isDead(session)) {
+        if (this.nativeOwners.get(session.nativeSessionId) === session.id) {
+          this.nativeOwners.delete(session.nativeSessionId);
+        }
+        return;
+      }
+      session.parked = false;
+      session.lastActivitySeq = ++this.activitySeq;
+      if (response.configOptions && response.configOptions.length > 0) {
+        this.adoptConfigOptions(session, response.configOptions);
+      }
+      if (typeof previousMode === 'string') {
+        const resumedMode = session.configOptions.find((option) => option.id === 'mode' && option.type === 'select');
+        if (resumedMode && resumedMode.currentValue !== previousMode) {
+          await this.applyStringConfig(session, { mode: previousMode });
+        }
+      }
+    })();
+    session.waking = operation;
+    try {
+      await operation;
+    } finally {
+      if (session.waking === operation) session.waking = null;
+    }
+  }
+
   private holdNative(nativeId: string, gianId: string): void {
+    if (this.stopUncertain) throw this.stopUncertainError();
+    const existingLive = this.findLiveNative(nativeId);
+    if (existingLive && existingLive.id !== gianId) {
+      throw this.error(
+        'CONFLICT',
+        `Native session ${nativeId} is already owned by another Gian session.`,
+        false,
+        { nativeSessionId: nativeId, sessionId: gianId },
+      );
+    }
     const owner = this.nativeOwners.get(nativeId);
     const retained = this.retained.get(nativeId);
     if (owner && owner !== gianId) {
@@ -1359,8 +1652,18 @@ export class AntigravityProxyService implements AntigravityService {
   }
 
   private reserveNewNative(): void {
+    if (this.stopUncertain) throw this.stopUncertainError();
     if (this.nativeOwners.size + this.reservations >= this.maxSessions) throw this.capacityError();
     this.reservations += 1;
+  }
+
+  private stopUncertainError(): AntigravityProxyError {
+    return this.error(
+      'CONFLICT',
+      'Antigravity runtime shutdown was not confirmed. Close the runtime before attaching another session.',
+      false,
+      { uncertain: true },
+    );
   }
 
   private claimReservedNative(nativeId: string, gianId: string): void {
@@ -1449,6 +1752,7 @@ export class AntigravityProxyService implements AntigravityService {
   }
 
   private markStopUncertain(): void {
+    this.stopUncertain = true;
     for (const nativeId of this.retained.keys()) {
       this.retained.set(nativeId, { uncertain: true });
     }
@@ -1631,7 +1935,7 @@ export class AntigravityProxyService implements AntigravityService {
     return session;
   }
 
-  private blankSession(id: string, cwd: string): InternalSession {
+  private blankSession(id: string, cwd: string, mcpServers: readonly McpServer[]): InternalSession {
     const timestamp = this.timestamp();
     return {
       id,
@@ -1653,6 +1957,11 @@ export class AntigravityProxyService implements AntigravityService {
       superseded: null,
       supersedeWaiters: new Map(),
       pendingSteer: 0,
+      mcpServers: structuredClone(mcpServers),
+      lastActivitySeq: ++this.activitySeq,
+      parked: false,
+      parking: null,
+      waking: null,
       createdAt: timestamp,
       updatedAt: timestamp,
     };
@@ -1686,8 +1995,448 @@ export class AntigravityProxyService implements AntigravityService {
       if (!isSessionConfigOption(entry)) return false;
       next.push(entry);
     }
-    session.configOptions = cloneConfigOptions(next);
+    const filtered = this.allowClaude ? next : restrictLegacyModels(next);
+    // Do not drop an already-hydrated model selector if a partial update or
+    // transient background refresh omits the model option altogether.
+    if (hasUsableModelOption(session.configOptions, this.allowClaude) && !filtered.some(isModelConfigOption)) {
+      const merged = mergePreservingModel(session.configOptions, filtered);
+      session.configOptions = cloneConfigOptions(merged);
+      return true;
+    }
+    session.configOptions = cloneConfigOptions(filtered);
     return true;
+  }
+
+  private shouldGuardColdStartConfig(): boolean {
+    if (this.coldStartConfigGuard !== undefined) return this.coldStartConfigGuard;
+    return this.runtime.negotiated?.agentInfo?.name === 'Antigravity ACP Server';
+  }
+
+  private async attachNative(
+    session: InternalSession,
+    params: {
+      sessionId: string;
+      cwd: string;
+      restoring: boolean;
+      nativeSessionId: string;
+      mode: 'load' | 'resume' | undefined;
+      collectHistory: boolean;
+      forking: boolean;
+      forkFrom: string;
+      mcpServers: McpServer[] | undefined;
+    },
+    state: { reservedNew: boolean; ownedNative: boolean; timedOutInAttach: boolean },
+    deadline: number | null = null,
+  ): Promise<SessionConfigOption[] | null | undefined> {
+    const attachGeneration = session.generation;
+    if (params.restoring) {
+      if (!this.nativeOwners.has(params.nativeSessionId)) {
+        await this.ensureCapacity(params.sessionId, params.nativeSessionId);
+        this.assertAttachCurrent(session);
+        this.assertAdmitting();
+      }
+      this.assertWithinCreateDeadline(deadline);
+      this.holdNative(params.nativeSessionId, params.sessionId);
+      state.ownedNative = true;
+      session.nativeSessionId = params.nativeSessionId;
+      this.pendingReplay.add(params.nativeSessionId);
+      const collect = params.mode === 'load' && params.collectHistory;
+      if (collect) this.historyCollectors.set(params.nativeSessionId, { notifications: [], truncated: false, bytes: 0 });
+      const onLateRestoreSettled = (succeeded: boolean) => {
+        if (this.runtimeStopped || this.generation !== attachGeneration) return;
+        const retained = retainedKey(params.nativeSessionId);
+        const currentOwner = this.nativeOwners.get(params.nativeSessionId);
+        // If a subsequent attach already reclaimed this native id, leave it alone.
+        if (currentOwner !== undefined && currentOwner !== retained) return;
+        this.pendingReplay.delete(params.nativeSessionId);
+        this.historyCollectors.delete(params.nativeSessionId);
+        this.discardNativeBuffer(params.nativeSessionId);
+        if (!succeeded) {
+          if (currentOwner === retained) this.nativeOwners.delete(params.nativeSessionId);
+          this.retained.delete(params.nativeSessionId);
+          return;
+        }
+        void this.runtime.closeSession(params.nativeSessionId).then((closed) => {
+          if (!closed || this.runtimeStopped || this.generation !== attachGeneration) return;
+          if (this.nativeOwners.get(params.nativeSessionId) === retained) {
+            this.nativeOwners.delete(params.nativeSessionId);
+            this.retained.delete(params.nativeSessionId);
+          }
+        }, () => undefined);
+      };
+      if (params.mode === 'resume') {
+        const rpc = this.runtime.resumeSession(resumeRequest(params.nativeSessionId, params.cwd, params.mcpServers));
+        const response = await this.awaitWithinCreateDeadline(
+          rpc,
+          deadline,
+          () => { state.timedOutInAttach = true; },
+          () => onLateRestoreSettled(true),
+          () => onLateRestoreSettled(false),
+        );
+        return response.configOptions;
+      }
+      const rpc = this.runtime.loadSession(loadRequest(params.nativeSessionId, params.cwd, params.mcpServers));
+      const response = await this.awaitWithinCreateDeadline(
+        rpc,
+        deadline,
+        () => { state.timedOutInAttach = true; },
+        () => onLateRestoreSettled(true),
+        () => onLateRestoreSettled(false),
+      );
+      const collected = this.historyCollectors.get(params.nativeSessionId);
+      this.historyCollectors.delete(params.nativeSessionId);
+      if (collect && collected) {
+        this.histories.set(params.sessionId, { notifications: collected.notifications, truncated: collected.truncated });
+      }
+      return response.configOptions;
+    }
+    const onLateCreated = (lateResponse: { sessionId?: unknown } | undefined) => {
+      const lateId = typeof lateResponse?.sessionId === 'string' && lateResponse.sessionId.length > 0
+        ? lateResponse.sessionId
+        : '';
+      if (!lateId || this.runtimeStopped || this.generation !== attachGeneration) return;
+      if (this.nativeOwners.has(lateId)) return;
+      this.discardNativeBuffer(lateId);
+      void this.runtime.closeSession(lateId).catch(() => undefined);
+    };
+    if (params.forking) {
+      const source = this.assertForkSourceIdle(params.forkFrom);
+      await this.ensureNativeLive(source);
+      this.assertAttachCurrent(session);
+      this.assertAdmitting();
+      this.assertForkSourceIdle(params.forkFrom);
+      await this.ensureCapacity(params.sessionId, params.forkFrom);
+      this.assertAttachCurrent(session);
+      this.assertAdmitting();
+      this.assertWithinCreateDeadline(deadline);
+      this.reserveNewNative();
+      state.reservedNew = true;
+      const rpc = this.runtime.forkSession({
+        sessionId: params.forkFrom,
+        cwd: params.cwd,
+        mcpServers: params.mcpServers ?? [],
+      });
+      const response = await this.awaitWithinCreateDeadline(
+        rpc,
+        deadline,
+        () => { state.timedOutInAttach = true; },
+        onLateCreated,
+      );
+      const createdId = nativeIdFromNew(response);
+      this.claimReservedNative(createdId, params.sessionId);
+      state.reservedNew = false;
+      state.ownedNative = true;
+      session.nativeSessionId = createdId;
+      return response.configOptions;
+    }
+    await this.ensureCapacity(params.sessionId);
+    this.assertAttachCurrent(session);
+    this.assertAdmitting();
+    this.assertWithinCreateDeadline(deadline);
+    this.reserveNewNative();
+    state.reservedNew = true;
+    const rpc = this.runtime.newSession({
+      cwd: params.cwd,
+      mcpServers: params.mcpServers ?? [],
+    });
+    const response = await this.awaitWithinCreateDeadline(
+      rpc,
+      deadline,
+      () => { state.timedOutInAttach = true; },
+      onLateCreated,
+    );
+    const createdId = nativeIdFromNew(response);
+    this.claimReservedNative(createdId, params.sessionId);
+    state.reservedNew = false;
+    state.ownedNative = true;
+    session.nativeSessionId = createdId;
+    return response.configOptions;
+  }
+
+  private sessionCreateTimeoutError(): AntigravityProxyError {
+    return this.error(
+      'RUNTIME_UNAVAILABLE',
+      'Antigravity did not finish creating the session in time. Retry in a moment.',
+      true,
+      { reason: 'session_create_timeout', resent: false },
+    );
+  }
+
+  private remainingCreateMs(deadline: number | null): number | null {
+    if (deadline === null) return null;
+    return Math.max(0, deadline - Date.now());
+  }
+
+  private assertWithinCreateDeadline(deadline: number | null): void {
+    if (deadline !== null && Date.now() >= deadline) {
+      throw this.sessionCreateTimeoutError();
+    }
+  }
+
+  private async awaitWithinCreateDeadline<T>(
+    promise: Promise<T>,
+    deadline: number | null,
+    onTimeout?: () => void,
+    onLateResolve?: (value: T) => void,
+    onLateReject?: () => void,
+  ): Promise<T> {
+    if (deadline === null) return promise;
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) {
+      onTimeout?.();
+      void promise.then((value) => { onLateResolve?.(value); }, () => { onLateReject?.(); });
+      throw this.sessionCreateTimeoutError();
+    }
+    let timedOut = false;
+    let timer: NodeJS.Timeout | undefined;
+    try {
+      return await Promise.race([
+        promise,
+        new Promise<never>((_resolve, reject) => {
+          timer = setTimeout(() => {
+            timedOut = true;
+            onTimeout?.();
+            reject(this.sessionCreateTimeoutError());
+          }, remaining);
+          unrefTimer(timer);
+        }),
+      ]);
+    } catch (error) {
+      if (timedOut) {
+        void promise.then((value) => { onLateResolve?.(value); }, () => { onLateReject?.(); });
+      }
+      throw error;
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+
+  private async hydrateColdStartConfig(
+    session: InternalSession,
+    attachParams: Parameters<AntigravityProxyService['attachNative']>[1],
+    attachState: { reservedNew: boolean; ownedNative: boolean; timedOutInAttach: boolean },
+    requestedConfig: ConfigValues | undefined,
+    deadline: number | null = null,
+  ): Promise<void> {
+    if (!this.shouldGuardColdStartConfig()) return;
+    if (!hasUsableModelOption(session.configOptions, this.allowClaude)) {
+      const hasMcp = (attachParams.mcpServers?.length ?? 0) > 0;
+      const maxAttempts = 1 + this.coldStartMaxRetries;
+      for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+        const canRetryFreshWorker = attempt + 1 < maxAttempts;
+        // When loadCodeAssist times out during cold boot, agy also treats
+        // admin controls as disabled and skips MCP server preloading for that
+        // worker. Recycle a degraded MCP session into a fresh worker before
+        // falling back to in-worker polling so MCP tools are actually loaded.
+        const deferWaitUntilFreshWorker = hasMcp && canRetryFreshWorker;
+        if (!deferWaitUntilFreshWorker && this.coldStartModelWaitMs > 0) {
+          const canProbe = selectConfigProbe(session.configOptions) !== null;
+          const baseBudget = !canProbe && canRetryFreshWorker
+            ? Math.min(this.coldStartModelWaitMs, this.coldStartPollIntervalMs * 2)
+            : this.coldStartModelWaitMs;
+          const remaining = this.remainingCreateMs(deadline);
+          const waitBudget = remaining === null ? baseBudget : Math.min(baseBudget, remaining);
+          if (waitBudget > 0) {
+            await this.waitForConfigCondition(
+              session,
+              waitBudget,
+              () => hasUsableModelOption(session.configOptions, this.allowClaude),
+            );
+          }
+        }
+        if (hasUsableModelOption(session.configOptions, this.allowClaude)) break;
+        if (!canRetryFreshWorker) break;
+        const remainingBeforeRetry = this.remainingCreateMs(deadline);
+        if (remainingBeforeRetry !== null && remainingBeforeRetry < MIN_COLD_START_RETRY_BUDGET_MS) break;
+        const closed = await this.closeNative(session);
+        if (attachParams.restoring && !closed) break;
+        this.releaseDegradedNativeForRetry(session, attachState, closed);
+        this.assertAttachCurrent(session);
+        this.assertAdmitting();
+        this.assertWithinCreateDeadline(deadline);
+        const retryConfig = await this.attachNative(session, attachParams, attachState, deadline);
+        this.assertAttachCurrent(session);
+        this.adoptConfigOptions(session, retryConfig ?? []);
+        this.drainAttach(session);
+        this.assertAttachCurrent(session);
+        if (hasUsableModelOption(session.configOptions, this.allowClaude)) break;
+      }
+      if (!hasUsableModelOption(session.configOptions, this.allowClaude)) {
+        throw this.error(
+          'RUNTIME_UNAVAILABLE',
+          'Antigravity did not finish loading available models during session startup. Retry in a moment.',
+          true,
+          { reason: 'cold_start_models_unavailable', resent: false },
+        );
+      }
+    }
+    if (this.coldStartModeWaitMs > 0 && needsModeHydration(session.configOptions, requestedConfig)) {
+      const remaining = this.remainingCreateMs(deadline);
+      const modeBudget = remaining === null
+        ? this.coldStartModeWaitMs
+        : Math.min(this.coldStartModeWaitMs, Math.max(0, remaining - MODE_HYDRATION_DEADLINE_RESERVE_MS));
+      if (modeBudget > 0) {
+        await this.waitForConfigCondition(
+          session,
+          modeBudget,
+          () => !needsModeHydration(session.configOptions, requestedConfig),
+        );
+      }
+    }
+  }
+
+  private releaseDegradedNativeForRetry(
+    session: InternalSession,
+    state: { reservedNew: boolean; ownedNative: boolean },
+    nativeClosed: boolean,
+  ): void {
+    const oldId = session.nativeSessionId;
+    if (oldId) {
+      this.pendingReplay.delete(oldId);
+      this.historyCollectors.delete(oldId);
+      this.discardNativeBuffer(oldId);
+      if (nativeClosed) {
+        const owner = this.nativeOwners.get(oldId);
+        if (owner === session.id || owner === retainedKey(oldId)) this.nativeOwners.delete(oldId);
+        this.retained.delete(oldId);
+      } else {
+        this.retained.set(oldId, { uncertain: false });
+        this.nativeOwners.set(oldId, retainedKey(oldId));
+      }
+    }
+    this.histories.delete(session.id);
+    state.ownedNative = false;
+    session.nativeSessionId = '';
+    session.configOptions = [];
+  }
+
+  private async waitForConfigCondition(
+    session: InternalSession,
+    budgetMs: number,
+    satisfied: () => boolean,
+  ): Promise<void> {
+    const deadline = Date.now() + budgetMs;
+    while (!satisfied()) {
+      this.assertAttachCurrent(session);
+      this.assertAdmitting();
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) break;
+      const stepMs = Math.min(remaining, this.coldStartPollIntervalMs);
+      const notified = await this.waitForConfigUpdate(session.nativeSessionId, stepMs);
+      this.assertAttachCurrent(session);
+      this.assertAdmitting();
+      this.drainAttach(session);
+      this.assertAttachCurrent(session);
+      if (satisfied()) break;
+      if (!notified) {
+        const probeBudget = Math.min(this.configRefreshTimeoutMs, Math.max(1, deadline - Date.now()));
+        await this.probeConfigOptions(session, probeBudget);
+        this.assertAttachCurrent(session);
+        this.assertAdmitting();
+        this.drainAttach(session);
+        this.assertAttachCurrent(session);
+        if (satisfied()) break;
+      }
+    }
+  }
+
+  private async probeConfigOptions(session: InternalSession, timeoutMs = this.configRefreshTimeoutMs): Promise<boolean> {
+    const nativeId = session.nativeSessionId;
+    if (!nativeId || isDead(session) || this.runtimeStopped || this.admissionClosed) return false;
+    const probe = selectConfigProbe(session.configOptions);
+    if (!probe) return false;
+    const before = JSON.stringify(session.configOptions);
+    let timer: NodeJS.Timeout | undefined;
+    try {
+      const call = this.runtime.setConfigOption({
+        sessionId: nativeId,
+        configId: probe.configId,
+        value: probe.value,
+      });
+      void call.catch(() => undefined);
+      const updated = timeoutMs > 0
+        ? await Promise.race([
+          call,
+          new Promise<undefined>((resolve) => {
+            timer = setTimeout(() => resolve(undefined), timeoutMs);
+            unrefTimer(timer);
+          }),
+        ])
+        : await call;
+      if (timer) clearTimeout(timer);
+      if (updated === undefined) return false;
+      if (this.admissionClosed || this.runtimeStopped || isDead(session) || session.generation !== this.generation) {
+        return false;
+      }
+      if (!this.adoptConfigResponse(session, updated)) return false;
+      const changed = JSON.stringify(session.configOptions) !== before;
+      if (changed && session.phase === 'live') {
+        session.updatedAt = this.timestamp();
+        this.emit({ kind: 'session.changed', session: this.snapshot(session) });
+      }
+      return changed;
+    } catch {
+      return false;
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+
+  private shouldRefreshConfigOnTurnError(
+    options: readonly SessionConfigOption[],
+    config: ConfigValues | undefined,
+    error: unknown,
+  ): boolean {
+    if (!config || !(error instanceof AntigravityProxyError) || error.domainCode !== 'CONFIG_VALUE_INVALID') {
+      return false;
+    }
+    if (!hasUsableModelOption(options, this.allowClaude)) return true;
+    const configId = typeof error.details?.configId === 'string' ? error.details.configId : '';
+    if (configId === 'mode' && config.mode === 'auto' && !advertisedModeValues(options).includes('auto')) {
+      return true;
+    }
+    if ((configId === 'model' || configId === 'mode' || configId === 'thinking') && error.message.startsWith('Unknown config id')) {
+      return true;
+    }
+    return false;
+  }
+
+  private waitForConfigUpdate(nativeId: string, timeoutMs: number): Promise<boolean> {
+    if (!nativeId || timeoutMs <= 0) return Promise.resolve(false);
+    return new Promise((resolve) => {
+      let settled = false;
+      const finish = (notified: boolean) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        const waiters = this.configUpdateWaiters.get(nativeId);
+        if (waiters) {
+          const next = waiters.filter((item) => item !== onUpdate);
+          if (next.length === 0) this.configUpdateWaiters.delete(nativeId);
+          else this.configUpdateWaiters.set(nativeId, next);
+        }
+        resolve(notified);
+      };
+      const onUpdate = () => finish(true);
+      const existing = this.configUpdateWaiters.get(nativeId);
+      if (existing) existing.push(onUpdate);
+      else this.configUpdateWaiters.set(nativeId, [onUpdate]);
+      const timer = setTimeout(() => finish(false), timeoutMs);
+      unrefTimer(timer);
+    });
+  }
+
+  private notifyConfigWaiters(nativeId: string): void {
+    const waiters = this.configUpdateWaiters.get(nativeId);
+    if (!waiters) return;
+    this.configUpdateWaiters.delete(nativeId);
+    for (const waiter of waiters) waiter();
+  }
+
+  private notifyAllConfigWaiters(): void {
+    const waiters = [...this.configUpdateWaiters.values()].flat();
+    this.configUpdateWaiters.clear();
+    for (const waiter of waiters) waiter();
   }
 
   private rememberSelectValue(session: InternalSession, configId: string, value: string): void {
@@ -1790,6 +2539,60 @@ function positiveInteger(value: number | undefined, fallback: number, name: stri
     });
   }
   return value;
+}
+
+function nonNegativeInteger(value: number | undefined, fallback: number, name: string): number {
+  if (value === undefined) return fallback;
+  if (!Number.isInteger(value) || value < 0) {
+    throw new AntigravityProxyError('CONFIG_VALUE_INVALID', `${name} must be a non-negative integer.`, false, {
+      configId: name,
+    });
+  }
+  return value;
+}
+
+function isModelConfigOption(option: SessionConfigOption): boolean {
+  return option.category === 'model' || (option.category === undefined && option.id === 'model');
+}
+
+function mergePreservingModel(
+  previous: readonly SessionConfigOption[],
+  incoming: readonly SessionConfigOption[],
+): SessionConfigOption[] {
+  const incomingById = new Map(incoming.map((option) => [option.id, option]));
+  const merged: SessionConfigOption[] = [];
+  const seen = new Set<string>();
+  for (const option of previous) {
+    const replacement = incomingById.get(option.id);
+    merged.push(replacement ?? option);
+    seen.add(option.id);
+  }
+  for (const option of incoming) {
+    if (!seen.has(option.id)) merged.push(option);
+  }
+  return merged;
+}
+
+function selectConfigProbe(options: readonly SessionConfigOption[]): { configId: string; value: string } | null {
+  const mode = options.find(
+    (option) => option.id === 'mode' && option.type === 'select' && typeof option.currentValue === 'string' && option.currentValue.length > 0,
+  );
+  if (mode && mode.type === 'select') return { configId: mode.id, value: mode.currentValue };
+  const fallback = options.find(
+    (option) => option.type === 'select' && typeof option.currentValue === 'string' && option.currentValue.length > 0,
+  );
+  if (fallback && fallback.type === 'select') return { configId: fallback.id, value: fallback.currentValue };
+  return null;
+}
+
+function needsModeHydration(options: readonly SessionConfigOption[], requestedConfig: ConfigValues | undefined): boolean {
+  const values = advertisedModeValues(options);
+  if (values.length === 0) return false;
+  if (typeof requestedConfig?.mode === 'string' && KNOWN_AGY_MODES.has(requestedConfig.mode) && !values.includes(requestedConfig.mode)) {
+    return true;
+  }
+  // agy's cold-start ListExperiments timeout advertises default/accept-edits/plan without auto.
+  return values.includes('default') && values.includes('accept-edits') && values.includes('plan') && !values.includes('auto');
 }
 
 /** ACP reserves this JSON-RPC code for "Authentication required" (`RequestError.authRequired`). */

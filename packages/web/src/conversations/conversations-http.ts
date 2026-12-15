@@ -13,9 +13,9 @@
  * - thread     → `GET /api/pa/channels/:channelId/threads/:rootId`
  * - send       → `POST /api/pa/channels/:channelId/messages`
  * - ack        → `PUT /api/pa/channels/:channelId/reads`
- * - tasks      → `GET /api/pa/bots/:botId/tasks` for each bot member of the
- *                channel, kept when the task's origin is this channel (a DM
- *                also keeps its bot's tasks without an origin)
+ * - tasks      → `GET /api/pa/bots/:botId/tasks` for each active bot member
+ *                of the channel, kept when the task's origin is this channel
+ *                (a DM also keeps its bot's tasks without an origin)
  * - task       → `GET /api/pa/bots/:botId/tasks/:taskId/projection`
  * - taskActivity → `GET /api/pa/bots/:botId/tasks/:taskId/activity` (later
  *                pages of a task's private bot ↔ Worker exchange)
@@ -35,6 +35,7 @@
 import { conversationLocalMethods, conversationRoutes, conversationSocketSchemas, taskProjectionSchema } from '@gian/shared';
 import { loadPaResource } from '../api.js';
 import { runAnswerDecision, runMarkChannelRead, runSendChannelMessage } from '../operations/conversations.js';
+import { loadBots } from '../bots/bots-client.js';
 import type { ConversationAdapter, PageQuery } from './conversation-store.js';
 import type { FollowedThreadsSocket } from './followed-threads-http.js';
 import type { ConversationDirectory, ConversationOwnerSend, ConversationReadAck, DecisionAnswerEnvelope, DecisionAnswerReceipt, TaskActivityPage, TaskProjection } from './shared-types.js';
@@ -73,8 +74,24 @@ export function httpConversations(options: { socket?: ConversationSocket | null 
   const get = (url: string, signal?: AbortSignal) => loadPaResource<unknown>(url, signal);
   /** The latest directory, for the bot members a channel's tasks come from. */
   let directory: ConversationDirectory | null = null;
+  let activeBots: Promise<ReadonlySet<string>> | null = null;
+
+  const activeBotIds = (signal?: AbortSignal): Promise<ReadonlySet<string>> => {
+    if (!activeBots) {
+      const pending = loadBots(signal).then(
+        result => new Set(result.bots.filter(bot => !bot.deletedAt).map(bot => bot.id)),
+        err => {
+          if (activeBots === pending) activeBots = null;
+          throw err;
+        },
+      );
+      activeBots = pending;
+    }
+    return activeBots;
+  };
 
   const listDirectory = async (signal?: AbortSignal): Promise<ConversationDirectory> => {
+    activeBots = null;
     const items: ConversationDirectory['items'] = [];
     let cursor: string | undefined;
     for (let page = 0; page < MAX_PAGES; page += 1) {
@@ -124,9 +141,10 @@ export function httpConversations(options: { socket?: ConversationSocket | null 
     async tasks(channelId: string, signal?: AbortSignal) {
       const entry = (directory ?? await listDirectory(signal)).items.find(item => item.channelId === channelId);
       if (!entry) return [];
+      const active = await activeBotIds(signal);
       const byId = new Map<string, TaskProjection>();
       for (const member of entry.members) {
-        if (member.kind !== 'bot') continue;
+        if (member.kind !== 'bot' || member.remote || !active.has(member.id)) continue;
         for (const task of await botTasks(member.id, signal)) {
           const mine = task.origin ? task.origin.channelId === channelId : entry.kind === 'dm';
           if (mine) byId.set(task.taskId, task);

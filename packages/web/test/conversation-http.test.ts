@@ -94,6 +94,17 @@ describe('HTTP conversation adapter', () => {
     expect(host.calls.at(-1)!.url).toBe('/api/pa/bots/inbox/tasks/dm-task/projection');
   });
 
+  it('does not request tasks for soft-deleted bots retained in channel membership', async () => {
+    const host = serve(fixtureHost({ deletedBots: ['review'] }));
+    const adapter = httpConversations();
+    await adapter.directory();
+    await adapter.tasks('build');
+    const calls = host.calls.map(call => call.url);
+    expect(calls).toContain('/api/pa/bots/inbox/tasks');
+    expect(calls).not.toContain('/api/pa/bots/review/tasks');
+    expect(calls.filter(url => url === '/api/pa/bots')).toHaveLength(1);
+  });
+
   it('rejects a malformed answer, another channel’s page and a Host error', async () => {
     serve(fixtureHost({ tamper: (_, body) => ({ ...(body as object), extra: true }) }));
     await expect(httpConversations().history('build', {})).rejects.toThrow();

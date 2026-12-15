@@ -43,12 +43,25 @@ export interface EnsureHostAvailableOptions {
   hostStarting?: () => boolean;
   /** True once the Host process this Desktop started has exited: stop at once. */
   hostExited?: () => boolean;
+  /** Optional hook run on every readiness poll (e.g. to advance startup log progress). */
+  onPoll?: () => void;
+  /** True while the started Host is actively running a legacy database migration. */
+  migrationActive?: () => boolean;
+  /** Timestamp (same clock as `now`) of the latest observed legacy-import progress/heartbeat. */
+  lastMigrationActivityAt?: () => number | null;
+  /** Inactivity timeout while legacy migration is active; reset on each fresh heartbeat. */
+  migrationInactivityMs?: number;
   maxStartupMs?: number;
   now?: () => number;
 }
 
 /** Upper bound for a live but not yet listening Host (first-run Runtime copy). */
 export const MAX_HOST_STARTUP_MS = 10 * 60_000;
+/**
+ * Upper bound with zero legacy-import heartbeat progress before treating migration as stalled.
+ * Matches MAX_HOST_STARTUP_MS (600s) so legitimate silent operations never time out sooner.
+ */
+export const DEFAULT_MIGRATION_INACTIVITY_MS = MAX_HOST_STARTUP_MS;
 
 const defaultSleep = (delayMs: number): Promise<void> =>
   new Promise(resolve => setTimeout(resolve, delayMs));
@@ -103,11 +116,16 @@ export async function ensureHostAvailable({
   requestTimeoutMs = 1_500,
   hostStarting,
   hostExited,
+  onPoll,
+  migrationActive,
+  lastMigrationActivityAt,
+  migrationInactivityMs = DEFAULT_MIGRATION_INACTIVITY_MS,
   maxStartupMs = MAX_HOST_STARTUP_MS,
   now = Date.now,
 }: EnsureHostAvailableOptions): Promise<HostReadiness> {
   const checks = Math.max(1, maxChecks);
-  const deadline = now() + maxStartupMs;
+  let deadline = now() + maxStartupMs;
+  let lastObservedMigrationAt: number | null = null;
   let startAttempted = false;
 
   for (let index = 0; ; index += 1) {
@@ -132,15 +150,33 @@ export async function ensureHostAvailable({
       }
     }
 
+    onPoll?.();
+    const observedMigrationAt = lastMigrationActivityAt?.() ?? null;
+    if (
+      observedMigrationAt !== null &&
+      (lastObservedMigrationAt === null || observedMigrationAt > lastObservedMigrationAt)
+    ) {
+      lastObservedMigrationAt = observedMigrationAt;
+      deadline = Math.max(deadline, observedMigrationAt + migrationInactivityMs);
+    }
+
     // A Host that already exited will never answer: report it now instead of
     // polling out the budget behind a blank window.
     if (startAttempted && hostExited?.()) {
       return { ready: false, checks: index + 1, startAttempted, exited: true };
     }
     if (index + 1 < checks) continue;
-    // Out of quick checks: keep waiting only for a live Host this Desktop
-    // started (it may still be preparing Runtimes), never past the deadline.
-    if (startAttempted && hostStarting?.() && now() < deadline) continue;
+    // Out of quick checks: keep waiting only for a live Host this Desktop started.
+    // While legacy migration is emitting progress/heartbeats, use an inactivity deadline
+    // reset on each heartbeat so large-DB upgrades do not prematurely time out at 600s.
+    if (startAttempted && hostStarting?.()) {
+      const currentNow = now();
+      if (migrationActive?.() && lastObservedMigrationAt !== null) {
+        if (currentNow < lastObservedMigrationAt + migrationInactivityMs) continue;
+      } else if (currentNow < deadline) {
+        continue;
+      }
+    }
     return { ready: false, checks: index + 1, startAttempted };
   }
 }

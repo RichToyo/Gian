@@ -13,6 +13,8 @@ import {
   channelRevocationSchema,
   conversationDirectorySchema,
   conversationHistorySchema,
+  conversationThreadSchema,
+  threadReplyAttention,
   groupOperationResults,
   groupOperationSchemas,
   groupRoutes,
@@ -20,6 +22,7 @@ import {
   memberMessageInputSchema,
   memberPublishAuthSchema,
   privateMemoryBotId,
+  MAX_REMOTE_BOTS_LIST,
   remoteBotLinkRequestSchema,
   remoteBotLinkResultSchema,
   remoteBotRoutes,
@@ -258,6 +261,96 @@ test('conversations.ts additive remote member, delivery, truncation, retryDispat
     status: 'idle',
   };
   remoteBotsListResultSchema.parse({ items: [summary] });
+  remoteBotsListResultSchema.parse({
+    items: [{ ...summary, memberId: 'mem_remote_1', handle: 'scout_b', hostDeviceId: 'dev_mac_studio_b' }],
+  });
+  assert.equal(MAX_REMOTE_BOTS_LIST, 1000);
+  remoteBotsListResultSchema.parse({
+    items: Array.from({ length: MAX_REMOTE_BOTS_LIST }, (_, i) => ({ ...summary, remoteBotId: `rbot-${i}` })),
+  });
+  assert.throws(() => remoteBotsListResultSchema.parse({
+    items: Array.from({ length: MAX_REMOTE_BOTS_LIST + 1 }, (_, i) => ({ ...summary, remoteBotId: `rbot-${i}` })),
+  }));
+  groupOperationSchemas.create.parse({ title: 'plain', clientKey: 'ck-1' });
+  groupOperationSchemas.create.parse({ title: 'with-members', clientKey: 'ck-2', memberIds: ['inbox', 'mem_remote_1'] });
   remoteBotLinkRequestSchema.parse({ environmentId: 'env-1', remoteBotId: 'rbot-1' });
   remoteBotLinkResultSchema.parse({ memberId: 'member-remote-1', bot: summary });
+});
+
+test('P2-BUG-10: conversations.ts accepts remote human peer actors and computes incoming thread attention', () => {
+  const peer = { kind: 'human', id: 'mem_alice_r2', name: 'Alice R2' };
+  const owner = { kind: 'owner', id: 'owner', name: 'Owner' };
+  const remoteBot = {
+    kind: 'bot',
+    id: 'mem_bot_r2',
+    name: 'CloudPubBot0204',
+    remote: { environmentId: 'Alice-Mac-R2', environmentName: 'Alice-Mac-R2', remoteBotId: 'mem_bot_r2', connected: true },
+  };
+  conversationDirectorySchema.parse({
+    nextCursor: null,
+    items: [{
+      channelId: 'conv_peer_1',
+      epoch: '1',
+      revision: 1,
+      title: 'team-sync',
+      kind: 'group',
+      members: [owner, peer, remoteBot],
+      busy: false,
+      unread: 0,
+      needsYou: 0,
+    }],
+  });
+  const root = {
+    kind: 'post',
+    id: 'msg-root',
+    seq: 1,
+    createdAt: 1700000000000,
+    author: owner,
+    text: 'Hello team',
+    mentionedBotIds: [],
+    attachments: [],
+    summary: { replyCount: 1, latestReply: { id: 'msg-rep', author: peer, at: 1700000001000 }, hasUnreadReplies: true },
+  };
+  conversationHistorySchema.parse({
+    channelId: 'conv_peer_1',
+    epoch: '1',
+    revision: 2,
+    readThrough: 1,
+    deliveredThrough: 1,
+    visibleFence: null,
+    nextCursor: null,
+    newerCursor: null,
+    items: [root],
+  });
+  conversationThreadSchema.parse({
+    channelId: 'conv_peer_1',
+    epoch: '1',
+    revision: 2,
+    readThrough: 1,
+    deliveredThrough: 2,
+    visibleFence: null,
+    nextCursor: null,
+    newerCursor: null,
+    root,
+    items: [{
+      kind: 'reply',
+      id: 'msg-rep',
+      seq: 2,
+      createdAt: 1700000001000,
+      author: peer,
+      text: 'Reply from Alice',
+      mentionedBotIds: [],
+      attachments: [],
+      rootId: 'msg-root',
+      alsoSend: false,
+    }],
+  });
+  assert.deepEqual(threadReplyAttention({ authorKind: 'human', ownerParticipated: true, alsoSend: false }), {
+    rootUnread: true,
+    conversationAttention: true,
+  });
+  assert.deepEqual(threadReplyAttention({ authorKind: 'owner', ownerParticipated: true, alsoSend: true }), {
+    rootUnread: false,
+    conversationAttention: false,
+  });
 });

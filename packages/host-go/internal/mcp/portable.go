@@ -1,0 +1,424 @@
+package mcp
+
+import (
+	_ "embed"
+	"encoding/json"
+	"fmt"
+	"regexp"
+	"strings"
+	"unicode/utf8"
+)
+
+//go:embed canonical_schemas.json
+var canonicalSchemasJSON []byte
+
+// forbiddenRootKeywords are rejected by OpenAI Chat Completions / Responses / Gemini.
+var forbiddenRootKeywords = map[string]bool{
+	"oneOf": true,
+	"anyOf": true,
+	"allOf": true,
+	"enum":  true,
+	"const": true,
+	"not":   true,
+}
+
+// forbiddenAnywhereKeywords break cross-provider portability (OpenAI / Gemini / Anthropic).
+var forbiddenAnywhereKeywords = map[string]bool{
+	"oneOf":            true,
+	"allOf":            true,
+	"not":              true,
+	"const":            true,
+	"if":               true,
+	"then":             true,
+	"else":             true,
+	"dependentSchemas": true,
+	"$ref":             true,
+	"$defs":            true,
+	"definitions":      true,
+}
+
+// ValidatePortableSchema enforces the exact cross-provider portable JSON Schema
+// subset (02-proxy-mcp-im-contract.md Section 2.1, packages/tool-mcp/src/portable.ts).
+func ValidatePortableSchema(toolName string, schema map[string]any) error {
+	if schema == nil {
+		return fmt.Errorf("tool %q: schema is nil", toolName)
+	}
+	if typ, _ := schema["type"].(string); typ != "object" {
+		return fmt.Errorf("tool %q: root schema type must be \"object\", got %v", toolName, schema["type"])
+	}
+	for k := range forbiddenRootKeywords {
+		if _, exists := schema[k]; exists {
+			return fmt.Errorf("tool %q: forbidden root keyword %q", toolName, k)
+		}
+	}
+	return validatePortableNode(toolName, "$", schema)
+}
+
+func validatePortableNode(toolName, path string, node any) error {
+	m, ok := node.(map[string]any)
+	if !ok {
+		return nil
+	}
+	for k := range forbiddenAnywhereKeywords {
+		if _, exists := m[k]; exists {
+			return fmt.Errorf("tool %q at %s: forbidden keyword %q", toolName, path, k)
+		}
+	}
+	if t, exists := m["type"]; exists {
+		if _, isStr := t.(string); !isStr {
+			return fmt.Errorf("tool %q at %s: \"type\" must be a single string, got %T", toolName, path, t)
+		}
+		if t == "array" {
+			if _, hasItems := m["items"]; !hasItems {
+				return fmt.Errorf("tool %q at %s: array schema must declare \"items\"", toolName, path)
+			}
+		}
+	}
+	if props, ok := m["properties"].(map[string]any); ok {
+		for k, v := range props {
+			if err := validatePortableNode(toolName, path+".properties."+k, v); err != nil {
+				return err
+			}
+		}
+	}
+	if items, ok := m["items"]; ok {
+		if err := validatePortableNode(toolName, path+".items", items); err != nil {
+			return err
+		}
+	}
+	if anyOf, ok := m["anyOf"].([]any); ok {
+		for i, branch := range anyOf {
+			if err := validatePortableNode(toolName, fmt.Sprintf("%s.anyOf[%d]", path, i), branch); err != nil {
+				return err
+			}
+		}
+	}
+	if ap, ok := m["additionalProperties"].(map[string]any); ok {
+		if err := validatePortableNode(toolName, path+".additionalProperties", ap); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+type embeddedToolSchema struct {
+	Name        string          `json:"name"`
+	Kind        MethodKind      `json:"kind"`
+	Signature   string          `json:"signature"`
+	Description string          `json:"description"`
+	InputSchema map[string]any  `json:"inputSchema"`
+	Annotations ToolAnnotations `json:"annotations"`
+}
+
+var (
+	canonicalTools     []ToolDefinition
+	canonicalToolByKey map[string]ToolDefinition
+)
+
+func init() {
+	var raw []embeddedToolSchema
+	if err := json.Unmarshal(canonicalSchemasJSON, &raw); err != nil {
+		panic(fmt.Sprintf("mcp: failed to parse embedded canonical_schemas.json: %v", err))
+	}
+	canonicalTools = make([]ToolDefinition, 0, len(raw))
+	canonicalToolByKey = make(map[string]ToolDefinition, len(raw))
+	for _, r := range raw {
+		def := ToolDefinition{
+			Name:        r.Name,
+			Kind:        r.Kind,
+			Description: r.Description,
+			Signature:   r.Signature,
+			InputSchema: r.InputSchema,
+			Annotations: r.Annotations,
+		}
+		canonicalTools = append(canonicalTools, def)
+		canonicalToolByKey[def.Name] = def
+	}
+}
+
+// AllCanonicalTools returns a copy of all 62 canonical Gian Tool definitions.
+func AllCanonicalTools() []ToolDefinition {
+	out := make([]ToolDefinition, len(canonicalTools))
+	copy(out, canonicalTools)
+	return out
+}
+
+// LookupTool returns a canonical tool definition by name.
+func LookupTool(name string) (ToolDefinition, bool) {
+	t, ok := canonicalToolByKey[name]
+	return t, ok
+}
+
+// AllMethodNames returns all 62 canonical method names in canonical order.
+func AllMethodNames() []string {
+	out := make([]string, len(canonicalTools))
+	for i, t := range canonicalTools {
+		out[i] = t.Name
+	}
+	return out
+}
+
+// AllMutationMethodNames returns the 40 write mutation method names requiring idempotency_key.
+func AllMutationMethodNames() []string {
+	out := make([]string, 0, 40)
+	for _, t := range canonicalTools {
+		if t.Kind == KindWrite {
+			out = append(out, t.Name)
+		}
+	}
+	return out
+}
+
+// BuildGianCallTool constructs the actor-narrowed `gian_call` compatibility dispatcher tool
+// matching TS packages/tool-mcp/src/schemas.ts `dispatcherDefinition` verbatim (P1-14).
+func BuildGianCallTool(granted []string) ToolDefinition {
+	allowed := make(map[string]bool, len(granted))
+	enumVals := make([]any, 0, len(granted))
+	for _, name := range granted {
+		if _, ok := canonicalToolByKey[name]; ok && !allowed[name] {
+			allowed[name] = true
+			enumVals = append(enumVals, name)
+		}
+	}
+	sigs := make([]string, 0, len(allowed))
+	for _, def := range canonicalTools {
+		if allowed[def.Name] {
+			sigs = append(sigs, def.Signature)
+		}
+	}
+	paramsDesc := "Exact params object of the selected method, with no other fields. For kind=native_choice, pass one advertised native_options[].optionId as native_option_id and omit decision. Fields per method (* required; strings unless typed; = lists the allowed values; (write) methods also need idempotency_key): " + strings.Join(sigs, "; ")
+	return ToolDefinition{
+		Name:        "gian_call",
+		Kind:        KindRead,
+		Description: "Call any canonical Gian Tool method with the same params as its method-specific tool. Use this compatibility dispatcher when a method-specific MCP tool is deferred or not visible; it adds no domain behavior. params lists each method's exact fields.",
+		Signature:   "gian_call {method*, params*, idempotency_key}",
+		InputSchema: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"method": map[string]any{
+					"type":        "string",
+					"enum":        enumVals,
+					"description": "Canonical Gian Tool method name.",
+				},
+				"params": map[string]any{
+					"type":                 "object",
+					"additionalProperties": true,
+					"description":          paramsDesc,
+				},
+				"idempotency_key": map[string]any{
+					"type":        "string",
+					"minLength":   float64(1),
+					"maxLength":   float64(256),
+					"description": "Required for the (write) methods; omit for reads. Reuse only to retry the exact same call.",
+				},
+			},
+			"required":             []any{"method", "params"},
+			"additionalProperties": false,
+		},
+		Annotations: ToolAnnotations{ReadOnlyHint: false, DestructiveHint: false, IdempotentHint: true, OpenWorldHint: false},
+	}
+}
+
+// ValidateToolParams recursively validates params against a canonical tool's input schema
+// using Unicode codepoint string lengths matching JSON Schema / JS semantics (P1-14, P2-3).
+func ValidateToolParams(def ToolDefinition, params map[string]any) error {
+	if params == nil {
+		params = map[string]any{}
+	}
+	props, _ := def.InputSchema["properties"].(map[string]any)
+	reqList := schemaStrSlice(def.InputSchema["required"])
+
+	for k := range params {
+		if k == "idempotency_key" {
+			continue
+		}
+		if _, allowed := props[k]; !allowed {
+			return fmt.Errorf("unknown parameter %q. Accepted params: %s", k, def.Signature)
+		}
+	}
+	for _, r := range reqList {
+		if r == "idempotency_key" {
+			continue
+		}
+		v, exists := params[r]
+		if !exists || v == nil {
+			return fmt.Errorf("missing required parameter %q. Accepted params: %s", r, def.Signature)
+		}
+	}
+	for k, v := range params {
+		if k == "idempotency_key" {
+			continue
+		}
+		ps, _ := props[k].(map[string]any)
+		if err := validateValueAgainstSchema(k, v, ps); err != nil {
+			return fmt.Errorf("%s. Accepted params: %s", err.Error(), def.Signature)
+		}
+	}
+	return nil
+}
+
+func validateValueAgainstSchema(name string, v any, schema map[string]any) error {
+	if schema == nil {
+		return nil
+	}
+	if anyOf, ok := schema["anyOf"].([]any); ok {
+		for _, branch := range anyOf {
+			bs, _ := branch.(map[string]any)
+			if validateValueAgainstSchema(name, v, bs) == nil {
+				return nil
+			}
+		}
+		return fmt.Errorf("parameter %q does not match allowed types", name)
+	}
+	typ, _ := schema["type"].(string)
+	switch typ {
+	case "null":
+		if v != nil {
+			return fmt.Errorf("parameter %q must be null", name)
+		}
+	case "string":
+		s, ok := v.(string)
+		if !ok {
+			return fmt.Errorf("parameter %q must be a string", name)
+		}
+		// P2-3: Measure Unicode codepoints (matching JSON Schema), NOT raw UTF-8 bytes!
+		runeLen := int64(utf8.RuneCountInString(s))
+		if minL, ok := schemaInt64(schema["minLength"]); ok && runeLen < minL {
+			return fmt.Errorf("parameter %q must be at least %d chars", name, minL)
+		}
+		if maxL, ok := schemaInt64(schema["maxLength"]); ok && runeLen > maxL {
+			return fmt.Errorf("parameter %q exceeds max length %d", name, maxL)
+		}
+		if pat, ok := schema["pattern"].(string); ok && pat != "" {
+			if re, err := regexp.Compile(pat); err == nil && !re.MatchString(s) {
+				return fmt.Errorf("parameter %q does not match required format", name)
+			}
+		}
+		if enumVals, ok := schema["enum"].([]any); ok && len(enumVals) > 0 {
+			matched := false
+			for _, ev := range enumVals {
+				if es, ok := ev.(string); ok && es == s {
+					matched = true
+					break
+				}
+			}
+			if !matched {
+				return fmt.Errorf("parameter %q has invalid value %q", name, s)
+			}
+		}
+	case "boolean":
+		if _, ok := v.(bool); !ok {
+			return fmt.Errorf("parameter %q must be a boolean", name)
+		}
+	case "number":
+		switch v.(type) {
+		case float64, int, int64:
+		default:
+			return fmt.Errorf("parameter %q must be a number", name)
+		}
+	case "integer":
+		var n int64
+		switch num := v.(type) {
+		case float64:
+			if num != float64(int64(num)) {
+				return fmt.Errorf("parameter %q must be an integer", name)
+			}
+			n = int64(num)
+		case int:
+			n = int64(num)
+		case int64:
+			n = num
+		default:
+			return fmt.Errorf("parameter %q must be an integer", name)
+		}
+		if minV, ok := schemaInt64(schema["minimum"]); ok && n < minV {
+			return fmt.Errorf("parameter %q must be >= %d", name, minV)
+		}
+		if maxV, ok := schemaInt64(schema["maximum"]); ok && n > maxV {
+			return fmt.Errorf("parameter %q must be <= %d", name, maxV)
+		}
+	case "array":
+		arr, ok := v.([]any)
+		if !ok {
+			return fmt.Errorf("parameter %q must be an array", name)
+		}
+		if minItems, ok := schemaInt64(schema["minItems"]); ok && int64(len(arr)) < minItems {
+			return fmt.Errorf("parameter %q requires at least %d items", name, minItems)
+		}
+		if maxItems, ok := schemaInt64(schema["maxItems"]); ok && int64(len(arr)) > maxItems {
+			return fmt.Errorf("parameter %q exceeds max items %d", name, maxItems)
+		}
+		if itemSchema, ok := schema["items"].(map[string]any); ok {
+			for i, item := range arr {
+				if err := validateValueAgainstSchema(fmt.Sprintf("%s[%d]", name, i), item, itemSchema); err != nil {
+					return err
+				}
+			}
+		}
+	case "object":
+		obj, ok := v.(map[string]any)
+		if !ok {
+			return fmt.Errorf("parameter %q must be an object", name)
+		}
+		subProps, hasProps := schema["properties"].(map[string]any)
+		if hasProps {
+			if ap, hasAP := schema["additionalProperties"].(bool); hasAP && !ap {
+				for sk := range obj {
+					if _, allowed := subProps[sk]; !allowed {
+						return fmt.Errorf("parameter %q contains unknown key %q", name, sk)
+					}
+				}
+			}
+			for _, rk := range schemaStrSlice(schema["required"]) {
+				if rv, exists := obj[rk]; !exists || rv == nil {
+					return fmt.Errorf("parameter %q missing required key %q", name, rk)
+				}
+			}
+			// Recursive validation of every nested property value.
+			for sk, sv := range obj {
+				if ps, ok := subProps[sk].(map[string]any); ok {
+					if err := validateValueAgainstSchema(name+"."+sk, sv, ps); err != nil {
+						return err
+					}
+				}
+			}
+		} else if apSchema, ok := schema["additionalProperties"].(map[string]any); ok {
+			for sk, sv := range obj {
+				if err := validateValueAgainstSchema(name+"."+sk, sv, apSchema); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	return nil
+}
+
+func schemaStrSlice(v any) []string {
+	switch list := v.(type) {
+	case []string:
+		return list
+	case []any:
+		out := make([]string, 0, len(list))
+		for _, item := range list {
+			if s, ok := item.(string); ok {
+				out = append(out, s)
+			}
+		}
+		return out
+	default:
+		return nil
+	}
+}
+
+func schemaInt64(v any) (int64, bool) {
+	switch n := v.(type) {
+	case int:
+		return int64(n), true
+	case int64:
+		return n, true
+	case float64:
+		return int64(n), true
+	default:
+		return 0, false
+	}
+}

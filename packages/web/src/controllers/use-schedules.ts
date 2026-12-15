@@ -15,6 +15,18 @@ import { onScheduleChanged, onScheduleResync } from '../presentation/schedule-sy
 
 const PAGE_SIZE = 50;
 
+// Tracks schedule IDs currently being permanently deleted so in-flight WS
+// `schedule:changed` broadcasts never trigger 404 detail/runs refetches.
+const deletingScheduleIds = new Set<string>();
+
+export function markScheduleDeleting(scheduleId: string): void {
+  deletingScheduleIds.add(scheduleId);
+}
+
+export function unmarkScheduleDeleting(scheduleId: string): void {
+  deletingScheduleIds.delete(scheduleId);
+}
+
 export interface ScheduleListState {
   schedules: Schedule[];
   /** First-page load in flight (no data shown yet or refreshing). */
@@ -133,7 +145,7 @@ export function useScheduleDetail(scheduleId: string | null) {
   const runsGenerationRef = useRef(0);
 
   const refresh = useCallback(async () => {
-    if (!scheduleId) return;
+    if (!scheduleId || deletingScheduleIds.has(scheduleId)) return;
     const generation = ++generationRef.current;
     setLoading(true);
     try {
@@ -150,7 +162,7 @@ export function useScheduleDetail(scheduleId: string | null) {
   }, [scheduleId]);
 
   const refreshRuns = useCallback(async () => {
-    if (!scheduleId) return;
+    if (!scheduleId || deletingScheduleIds.has(scheduleId)) return;
     const generation = ++runsGenerationRef.current;
     setRuns(previous => ({ ...previous, loading: true, error: null }));
     try {
@@ -216,7 +228,7 @@ export function useScheduleDetail(scheduleId: string | null) {
   // Schedule's last_run_at / next_run_at, and the payloads are identities
   // only, so re-pulling both keeps the detail canonical.
   useEffect(() => onScheduleChanged(message => {
-    if (!scheduleId || message.schedule_id !== scheduleId) return;
+    if (!scheduleId || message.schedule_id !== scheduleId || deletingScheduleIds.has(scheduleId)) return;
     void refresh();
     void refreshRuns();
   }), [scheduleId, refresh, refreshRuns]);

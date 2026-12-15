@@ -6,7 +6,7 @@ const id = z.string().min(1).max(128);
 const label = z.string().min(1).max(512);
 const count = z.int().nonnegative();
 const text = z.string().min(1).max(262144);
-const actor = z.strictObject({ kind: z.enum(['owner', 'bot']), id, name: label, remote: remoteMemberOriginSchema.optional() });
+const actor = z.strictObject({ kind: z.enum(['owner', 'bot', 'human']), id, name: label, remote: remoteMemberOriginSchema.optional() });
 const scope = { channelId: id, epoch: id };
 const position = { ...scope, revision: count };
 export const conversationEntryTargetSchema = z.strictObject({
@@ -97,7 +97,7 @@ export const groupOperationSchemas = {
   readVisibility: z.strictObject({ ...scope, deviceId: id }),
   readSettings: z.strictObject({}),
   updateSettings: z.strictObject({ botExchangeCap: z.int().positive(), clientKey: id }),
-  create: z.strictObject({ title: label, clientKey: id }),
+  create: z.strictObject({ title: label, clientKey: id, memberIds: z.array(id).max(100).optional() }),
   requestInvite: z.strictObject({ ...scope, botId: id, clientKey: id }),
   membership: z.strictObject({ ...scope, botId: id, action: z.enum(['add', 'remove']), clientKey: id }),
   visibility: z.strictObject({ ...scope, deviceId: id, visible: z.boolean(), clientKey: id }),
@@ -163,8 +163,8 @@ export const conversationReadAckSchema = z.strictObject({ ...scope, rootId: id.n
   visibleFence: z.string().min(1).max(8192), throughSeq: count });
 export const conversationSubscriptionSchema = z.strictObject({ ...scope, rootId: id.nullable() });
 
-export function threadReplyAttention(input: { authorKind: 'owner' | 'bot'; ownerParticipated: boolean; alsoSend: boolean }) {
-  const incoming = input.authorKind === 'bot';
+export function threadReplyAttention(input: { authorKind: 'owner' | 'bot' | 'human'; ownerParticipated: boolean; alsoSend: boolean }) {
+  const incoming = input.authorKind !== 'owner';
   return { rootUnread: incoming && input.ownerParticipated,
     conversationAttention: incoming && (input.ownerParticipated || input.alsoSend) };
 }
@@ -373,11 +373,17 @@ export const remoteBotSummarySchema = z.strictObject({
   connected: z.boolean(),
   allowExternalChannels: z.boolean(),
   status: channelMemberStatusSchema,
+  handle: id.optional(),
+  hostDeviceId: id.optional(),
+  avatarUrl: z.string().min(1).max(2048).optional(),
 });
 export type RemoteBotSummary = z.infer<typeof remoteBotSummarySchema>;
 
+/** Maximum number of remote bots returned in a single directory list (aligned with host-go). */
+export const MAX_REMOTE_BOTS_LIST = 1000;
+
 export const remoteBotsListResultSchema = z.strictObject({
-  items: z.array(remoteBotSummarySchema).max(256),
+  items: z.array(remoteBotSummarySchema).max(MAX_REMOTE_BOTS_LIST),
 });
 export const remoteBotLinkRequestSchema = z.strictObject({
   environmentId: id,

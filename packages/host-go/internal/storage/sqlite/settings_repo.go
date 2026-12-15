@@ -1,0 +1,997 @@
+package sqlite
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"fmt"
+	"math"
+	"os"
+	"regexp"
+	"strconv"
+	"strings"
+
+	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/storage"
+)
+
+type SettingsRepo struct {
+	db *DB
+}
+
+var _ storage.SettingsRepo = (*SettingsRepo)(nil)
+
+var (
+	validThemes = map[string]bool{
+		"light": true, "warm": true, "dark": true, "system": true,
+	}
+	validAccents = map[string]bool{
+		"rose": true, "ember": true, "citron": true, "moss": true,
+		"teal": true, "azure": true, "ink": true, "plum": true,
+	}
+	validSystemLightThemes = map[string]bool{
+		"light": true, "warm": true,
+	}
+	validLinkTargets = map[string]bool{
+		"system": true, "gian": true,
+	}
+	validDensities = map[string]bool{
+		"compact": true, "cozy": true, "roomy": true,
+	}
+	validFontScales = map[string]bool{
+		"sm": true, "md": true, "lg": true, "xl": true,
+	}
+	validChatFontFamilies = map[string]bool{
+		"system": true, "manrope": true, "serif": true, "mono": true,
+	}
+	validTranslationLangs = map[string]bool{
+		"en": true, "zh-CN": true, "zh-TW": true, "ja": true, "ko": true,
+		"fr": true, "de": true, "es": true, "pt": true, "ru": true, "ar": true,
+	}
+	validOpenAppCategories = map[string]bool{
+		"code": true, "web": true, "images": true, "pdf": true, "other": true,
+	}
+	validTerminalFonts = map[string]bool{
+		"jetbrains-mono": true, "system-mono": true, "sf-mono": true, "menlo": true,
+	}
+	validTerminalCursors = map[string]bool{
+		"block": true, "bar": true, "underline": true,
+	}
+	validTerminalStartDirs = map[string]bool{
+		"context": true, "home": true,
+	}
+	validTerminalScrollbacks = map[int]bool{
+		1000: true, 5000: true, 10000: true, 50000: true,
+	}
+
+	validShortcutActions = map[string]bool{
+		"commandPalette":    true,
+		"steerOrSendNow":    true,
+		"createClaudeChild": true,
+		"createCodexChild":  true,
+		"markUnread":        true,
+		"approveOnce":       true,
+		"approveSession":    true,
+		"decline":           true,
+	}
+	shortcutModifiers = map[string]bool{
+		"mod": true, "shift": true, "alt": true,
+	}
+	shortcutKeyRe = regexp.MustCompile(`^[a-z0-9]{1,16}$`)
+
+	validKeymapCommands = map[string]bool{
+		"app.quickSwitcher":     true,
+		"app.settings":          true,
+		"session.new":           true,
+		"layout.toggleSidebar":  true,
+		"layout.togglePanel2":   true,
+		"layout.togglePanel3":   true,
+		"tool.files":            true,
+		"tool.diffs":            true,
+		"tool.history":          true,
+		"tool.sideChat":         true,
+		"tool.browser":          true,
+		"tool.terminal":         true,
+		"session.sendOrSteer":   true,
+		"session.previous":      true,
+		"session.next":          true,
+		"workbench.previousTab": true,
+		"workbench.nextTab":     true,
+		"workbench.closeTab":    true,
+		"navigation.back":       true,
+		"navigation.forward":    true,
+		"session.rename":        true,
+		"session.later":         true,
+		"session.archive":       true,
+	}
+	keymapModifiers = map[string]bool{
+		"mod": true, "cmd": true, "ctrl": true, "shift": true, "alt": true,
+	}
+	keymapNamedKeys = map[string]bool{
+		"enter": true, "escape": true, "tab": true, "space": true, "backspace": true,
+		"delete": true, "left": true, "right": true, "up": true, "down": true,
+		"home": true, "end": true, "pageup": true, "pagedown": true,
+	}
+	keymapFKeyRe   = regexp.MustCompile(`^f(?:[1-9]|1[0-2])$`)
+	keymapSingleRe = regexp.MustCompile("^[a-z0-9`\\[\\],.;=/\\-]$")
+)
+
+// EditableSettingsKeys matches the exact 23-key whitelist in packages/host/src/web/routes/settings.ts.
+var EditableSettingsKeys = map[string]bool{
+	"translation":              true,
+	"port":                     true,
+	"theme":                    true,
+	"accent":                   true,
+	"conversation_link_target": true,
+	"system_light_theme":       true,
+	"frame_opacity":            true,
+	"assistants_enabled":       true,
+	"density":                  true,
+	"font_scale_chrome":        true,
+	"font_scale_chat":          true,
+	"font_scale_code":          true,
+	"chat_font_size":           true,
+	"chat_font_family":         true,
+	"shortcuts":                true,
+	"keymap":                   true,
+	"layout":                   true,
+	"tools":                    true,
+	"notifications":            true,
+	"terminal":                 true,
+	"locale":                   true,
+	"external_editors":         true,
+	"open_apps":                true,
+}
+
+func (r *SettingsRepo) GetRaw(ctx context.Context, key string) (string, bool, error) {
+	var val string
+	err := r.db.reader.QueryRowContext(ctx, `SELECT value FROM config WHERE key = ?`, key).Scan(&val)
+	if err == sql.ErrNoRows {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, err
+	}
+	return val, true, nil
+}
+
+func (r *SettingsRepo) SetRaw(ctx context.Context, key, value string) error {
+	if strings.TrimSpace(key) == "" {
+		return fmt.Errorf("%w: config key cannot be empty", storage.ErrInvalid)
+	}
+	return r.db.withWriteTx(ctx, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `
+			INSERT INTO config (key, value, updated_at)
+			VALUES (?, ?, datetime('now'))
+			ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = datetime('now')
+		`, key, value)
+		return err
+	})
+}
+
+func (r *SettingsRepo) Load(ctx context.Context) (storage.SystemConfig, error) {
+	return r.loadFrom(ctx, r.db.reader)
+}
+
+func (r *SettingsRepo) loadFrom(ctx context.Context, q queryContext) (storage.SystemConfig, error) {
+	rows, err := q.QueryContext(ctx, `SELECT key, value FROM config`)
+	if err != nil {
+		return storage.SystemConfig{}, err
+	}
+	defer rows.Close()
+
+	kv := map[string]string{}
+	for rows.Next() {
+		var k, v string
+		if err := rows.Scan(&k, &v); err != nil {
+			return storage.SystemConfig{}, err
+		}
+		kv[k] = v
+	}
+	if err := rows.Err(); err != nil {
+		return storage.SystemConfig{}, err
+	}
+
+	cfg := storage.DefaultSystemConfig(r.db.defaultHost, r.db.defaultPort)
+
+	// Explicit env vars win; otherwise persisted DB host/port take precedence over defaults.
+	if !r.db.hostFromEnv {
+		if v, ok := kv["host"]; ok && strings.TrimSpace(v) != "" {
+			cfg.Host = v
+		}
+	}
+	if !r.db.portFromEnv {
+		if v, ok := kv["port"]; ok {
+			if p, err := strconv.Atoi(v); err == nil && p >= 1 && p <= 65535 {
+				cfg.Port = p
+			}
+		}
+	}
+
+	if v, ok := kv["workspace_root"]; ok && strings.TrimSpace(v) != "" {
+		cfg.WorkspaceRoot = v
+	}
+	if v, ok := kv["theme"]; ok && validThemes[v] {
+		cfg.Theme = v
+	}
+	if v, ok := kv["accent"]; ok && validAccents[v] {
+		cfg.Accent = v
+	}
+	if v, ok := kv["system_light_theme"]; ok && validSystemLightThemes[v] {
+		cfg.SystemLightTheme = v
+	}
+	if v, ok := kv["conversation_link_target"]; ok && validLinkTargets[v] {
+		cfg.ConversationLinkTarget = v
+	}
+	if v, ok := kv["frame_opacity"]; ok {
+		if n, err := strconv.Atoi(v); err == nil && n >= 20 && n <= 100 {
+			cfg.FrameOpacity = n
+		}
+	}
+	if v, ok := kv["assistants_enabled"]; ok {
+		cfg.AssistantsEnabled = v != "false"
+	}
+	if v, ok := kv["chat_font_size"]; ok {
+		if f, err := strconv.ParseFloat(v, 64); err == nil && isValidChatFontSize(f) {
+			cfg.ChatFontSize = f
+		}
+	}
+	if v, ok := kv["chat_font_family"]; ok && validChatFontFamilies[v] {
+		cfg.ChatFontFamily = v
+	}
+	if v, ok := kv["default_claude_model"]; ok {
+		cfg.DefaultClaudeModel = v
+	}
+	if v, ok := kv["default_claude_effort"]; ok {
+		cfg.DefaultClaudeEffort = v
+	}
+	if v, ok := kv["default_codex_model"]; ok {
+		cfg.DefaultCodexModel = v
+	}
+	if v, ok := kv["default_codex_effort"]; ok {
+		cfg.DefaultCodexEffort = v
+	}
+	if v, ok := kv["auth_username"]; ok {
+		cfg.AuthUsername = v
+	}
+
+	if v, ok := kv["translation"]; ok {
+		var tr storage.TranslationPreferences
+		if err := json.Unmarshal([]byte(v), &tr); err == nil && validTranslationLangs[tr.SendingLanguage] && validTranslationLangs[tr.ReadingLanguage] {
+			cfg.Translation = tr
+		}
+	}
+	if v, ok := kv["shortcuts"]; ok {
+		var sc map[string]string
+		if err := json.Unmarshal([]byte(v), &sc); err == nil && sc != nil {
+			cfg.Shortcuts = sc
+		}
+	}
+	if v, ok := kv["keymap"]; ok {
+		var km storage.KeymapPreferences
+		if err := json.Unmarshal([]byte(v), &km); err == nil && km.Preset == "default" {
+			if km.Bindings == nil {
+				km.Bindings = map[string]*string{}
+			}
+			cfg.Keymap = km
+		}
+	}
+	if v, ok := kv["layout"]; ok {
+		var lo storage.LayoutPreferences
+		if err := json.Unmarshal([]byte(v), &lo); err == nil {
+			cfg.Layout = lo
+		}
+	}
+	if v, ok := kv["tools"]; ok {
+		var tl storage.ToolPreferences
+		if err := json.Unmarshal([]byte(v), &tl); err == nil {
+			cfg.Tools = tl
+		}
+	}
+	if v, ok := kv["notifications"]; ok {
+		var np storage.NotificationPreferences
+		if err := json.Unmarshal([]byte(v), &np); err == nil {
+			cfg.Notifications = np
+		}
+	}
+	if v, ok := kv["terminal"]; ok {
+		var tp storage.TerminalPreferences
+		if err := json.Unmarshal([]byte(v), &tp); err == nil {
+			cfg.Terminal = tp
+		}
+	}
+	if v, ok := kv["external_editors"]; ok {
+		var eds []storage.ExternalEditor
+		if err := json.Unmarshal([]byte(v), &eds); err == nil && eds != nil {
+			cfg.ExternalEditors = eds
+		}
+	}
+	if v, ok := kv["open_apps"]; ok {
+		var apps map[string]string
+		if err := json.Unmarshal([]byte(v), &apps); err == nil && apps != nil {
+			cfg.OpenApps = apps
+		}
+	}
+
+	// Product UI locale always resolves to "en".
+	cfg.Locale = "en"
+	return cfg, nil
+}
+
+func (r *SettingsRepo) Patch(ctx context.Context, updates map[string]any) (storage.SystemConfig, error) {
+	return r.PatchWithHook(ctx, updates, nil)
+}
+
+// PatchWithHook validates and persists settings updates together with an optional hook
+// inside a SINGLE atomic SQLite write transaction so dependent state (such as translation
+// config revision bumps) commits or rolls back atomically with the settings (R2-08).
+func (r *SettingsRepo) PatchWithHook(ctx context.Context, updates map[string]any, hook func(tx *sql.Tx) error) (storage.SystemConfig, error) {
+	if updates == nil {
+		return storage.SystemConfig{}, fmt.Errorf("%w: settings patch must be an object", storage.ErrInvalid)
+	}
+
+	validated := make(map[string]string, len(updates))
+	for key, raw := range updates {
+		if !EditableSettingsKeys[key] {
+			return storage.SystemConfig{}, fmt.Errorf("%w: setting %s is not editable", storage.ErrInvalid, key)
+		}
+		encoded, persist, err := validateAndEncodeSetting(key, raw)
+		if err != nil {
+			return storage.SystemConfig{}, fmt.Errorf("%w: %s", storage.ErrInvalid, err.Error())
+		}
+		if persist {
+			validated[key] = encoded
+		}
+	}
+
+	if len(validated) > 0 || hook != nil {
+		err := r.db.withWriteTx(ctx, func(tx *sql.Tx) error {
+			if len(validated) > 0 {
+				stmt, err := tx.PrepareContext(ctx, `
+					INSERT INTO config (key, value, updated_at)
+					VALUES (?, ?, datetime('now'))
+					ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = datetime('now')
+				`)
+				if err != nil {
+					return err
+				}
+				defer stmt.Close()
+				for k, v := range validated {
+					if _, err := stmt.ExecContext(ctx, k, v); err != nil {
+						return err
+					}
+				}
+			}
+			if hook != nil {
+				if err := hook(tx); err != nil {
+					return err
+				}
+			}
+			return nil
+		})
+		if err != nil {
+			return storage.SystemConfig{}, err
+		}
+	}
+
+	return r.Load(ctx)
+}
+
+func validateAndEncodeSetting(key string, raw any) (string, bool, error) {
+	switch key {
+	case "port":
+		n, ok := asInt(raw)
+		if !ok || n < 1 || n > 65535 {
+			return "", false, fmt.Errorf("port must be an integer between 1 and 65535")
+		}
+		return strconv.Itoa(n), true, nil
+
+	case "theme":
+		s, ok := raw.(string)
+		if !ok || !validThemes[s] {
+			return "", false, fmt.Errorf("theme must be one of: light, warm, dark, system")
+		}
+		return s, true, nil
+
+	case "accent":
+		s, ok := raw.(string)
+		if !ok || !validAccents[s] {
+			return "", false, fmt.Errorf("accent must be a valid accent name")
+		}
+		return s, true, nil
+
+	case "conversation_link_target":
+		s, ok := raw.(string)
+		if !ok || !validLinkTargets[s] {
+			return "", false, fmt.Errorf("conversation_link_target must be one of: system, gian")
+		}
+		return s, true, nil
+
+	case "system_light_theme":
+		s, ok := raw.(string)
+		if !ok || !validSystemLightThemes[s] {
+			return "", false, fmt.Errorf("system_light_theme must be one of: light, warm")
+		}
+		return s, true, nil
+
+	case "assistants_enabled":
+		b, ok := raw.(bool)
+		if !ok {
+			return "", false, fmt.Errorf("assistants_enabled must be a boolean")
+		}
+		return strconv.FormatBool(b), true, nil
+
+	case "frame_opacity":
+		n, ok := asInt(raw)
+		if !ok || n < 20 || n > 100 {
+			return "", false, fmt.Errorf("frame_opacity must be an integer between 20 and 100")
+		}
+		return strconv.Itoa(n), true, nil
+
+	case "density":
+		s, ok := raw.(string)
+		if !ok || !validDensities[s] {
+			return "", false, fmt.Errorf("density must be one of: compact, cozy, roomy")
+		}
+		return "", false, nil
+
+	case "font_scale_chrome", "font_scale_chat", "font_scale_code":
+		s, ok := raw.(string)
+		if !ok || !validFontScales[s] {
+			return "", false, fmt.Errorf("%s must be one of: sm, md, lg, xl", key)
+		}
+		return "", false, nil
+
+	case "chat_font_size":
+		f, ok := asFloat(raw)
+		if !ok || !isValidChatFontSize(f) {
+			return "", false, fmt.Errorf("chat_font_size must be a whole or half pixel size between 12 and 20")
+		}
+		return strconv.FormatFloat(f, 'f', -1, 64), true, nil
+
+	case "chat_font_family":
+		s, ok := raw.(string)
+		if !ok || !validChatFontFamilies[s] {
+			return "", false, fmt.Errorf("chat_font_family must be one of: system, manrope, serif, mono")
+		}
+		return s, true, nil
+
+	case "locale":
+		s, ok := raw.(string)
+		if !ok || (s != "en" && s != "zh-CN") {
+			return "", false, fmt.Errorf("locale must be one of: zh-CN, en")
+		}
+		return "en", true, nil
+
+	case "translation":
+		m, err := requireExactObject(raw, "translation", []string{"sending_language", "reading_language", "agent_id", "model"})
+		if err != nil {
+			return "", false, err
+		}
+		sendLang, ok1 := m["sending_language"].(string)
+		readLang, ok2 := m["reading_language"].(string)
+		agentID, ok3 := m["agent_id"].(string)
+		model, ok4 := m["model"].(string)
+		if !ok1 || !ok2 || !ok3 || !ok4 ||
+			!validTranslationLangs[sendLang] || !validTranslationLangs[readLang] ||
+			len(agentID) > 128 || strings.HasPrefix(agentID, "remote:") || len(model) > 256 {
+			return "", false, fmt.Errorf("invalid translation preferences")
+		}
+		b, err := json.Marshal(storage.TranslationPreferences{
+			SendingLanguage: sendLang,
+			ReadingLanguage: readLang,
+			AgentID:         agentID,
+			Model:           model,
+		})
+		return string(b), true, err
+
+	case "notifications":
+		m, err := requireExactObject(raw, "notifications", []string{"enabled", "session_done", "approval_needed", "errors"})
+		if err != nil {
+			return "", false, err
+		}
+		enabled, ok1 := m["enabled"].(bool)
+		done, ok2 := m["session_done"].(bool)
+		approval, ok3 := m["approval_needed"].(bool)
+		errs, ok4 := m["errors"].(bool)
+		if !ok1 || !ok2 || !ok3 || !ok4 {
+			return "", false, fmt.Errorf("notifications fields must be booleans")
+		}
+		b, err := json.Marshal(storage.NotificationPreferences{
+			Enabled:        enabled,
+			SessionDone:    done,
+			ApprovalNeeded: approval,
+			Errors:         errs,
+		})
+		return string(b), true, err
+
+	case "layout":
+		m, err := requireExactObject(raw, "layout", []string{
+			"sidebar_width", "sidebar_start_collapsed", "main_panel_ratio",
+			"inspector_width", "inspector_auto_open", "remember_sizes",
+		})
+		if err != nil {
+			return "", false, err
+		}
+		sw, ok1 := asFloat(m["sidebar_width"])
+		sc, ok2 := m["sidebar_start_collapsed"].(bool)
+		mpr, ok3 := asFloat(m["main_panel_ratio"])
+		iw, ok4 := asFloat(m["inspector_width"])
+		iao, ok5 := m["inspector_auto_open"].(bool)
+		rs, ok6 := m["remember_sizes"].(bool)
+		if !ok1 || sw < 200 || sw > 480 || !ok2 ||
+			!ok3 || mpr < 0.25 || mpr > 0.75 ||
+			!ok4 || iw < 220 || iw > 500 || !ok5 || !ok6 {
+			return "", false, fmt.Errorf("layout fields out of bounds or invalid type")
+		}
+		b, err := json.Marshal(storage.LayoutPreferences{
+			SidebarWidth:          sw,
+			SidebarStartCollapsed: sc,
+			MainPanelRatio:        mpr,
+			InspectorWidth:        iw,
+			InspectorAutoOpen:     iao,
+			RememberSizes:         rs,
+		})
+		return string(b), true, err
+
+	case "terminal":
+		m, err := requireExactObject(raw, "terminal", []string{
+			"font_family", "font_size", "line_height", "cursor_style",
+			"cursor_blink", "scrollback_lines", "shell", "start_directory",
+		})
+		if err != nil {
+			return "", false, err
+		}
+		ff, ok1 := m["font_family"].(string)
+		fs, ok2 := asInt(m["font_size"])
+		lh, ok3 := asFloat(m["line_height"])
+		cs, ok4 := m["cursor_style"].(string)
+		cb, ok5 := m["cursor_blink"].(bool)
+		sb, ok6 := asInt(m["scrollback_lines"])
+		sh, ok7 := m["shell"].(string)
+		sd, ok8 := m["start_directory"].(string)
+		if !ok1 || !validTerminalFonts[ff] ||
+			!ok2 || fs < 10 || fs > 22 ||
+			!ok3 || lh < 1.0 || lh > 1.6 ||
+			!ok4 || !validTerminalCursors[cs] ||
+			!ok5 ||
+			!ok6 || !validTerminalScrollbacks[sb] ||
+			!ok7 || len(sh) > 4096 ||
+			!ok8 || !validTerminalStartDirs[sd] {
+			return "", false, fmt.Errorf("terminal preferences invalid")
+		}
+		trimmedShell := strings.TrimSpace(sh)
+		if trimmedShell != "" && !IsAvailableTerminalShell(trimmedShell) {
+			return "", false, fmt.Errorf("terminal.shell must be an available login shell")
+		}
+		b, err := json.Marshal(storage.TerminalPreferences{
+			FontFamily:      ff,
+			FontSize:        fs,
+			LineHeight:      lh,
+			CursorStyle:     cs,
+			CursorBlink:     cb,
+			ScrollbackLines: sb,
+			Shell:           trimmedShell,
+			StartDirectory:  sd,
+		})
+		return string(b), true, err
+
+	case "open_apps":
+		m, ok := raw.(map[string]any)
+		if !ok {
+			return "", false, fmt.Errorf("open_apps must be an object")
+		}
+		clean := map[string]string{}
+		for cat, val := range m {
+			if !validOpenAppCategories[cat] {
+				return "", false, fmt.Errorf("open_apps.%s is not allowed", cat)
+			}
+			s, ok := val.(string)
+			if !ok || len(s) > 256 {
+				return "", false, fmt.Errorf("open_apps.%s must be a string <= 256 chars", cat)
+			}
+			if s != "" {
+				clean[cat] = s
+			}
+		}
+		b, err := json.Marshal(clean)
+		return string(b), true, err
+
+	case "external_editors":
+		arr, ok := raw.([]any)
+		if !ok || len(arr) > 64 {
+			return "", false, fmt.Errorf("external_editors must be an array of at most 64 entries")
+		}
+		editors := make([]storage.ExternalEditor, 0, len(arr))
+		seen := map[string]bool{}
+		for i, item := range arr {
+			m, err := requireExactObject(item, fmt.Sprintf("external_editors[%d]", i), []string{"id", "name", "command", "args"})
+			if err != nil {
+				return "", false, err
+			}
+			id, ok1 := m["id"].(string)
+			name, ok2 := m["name"].(string)
+			cmd, ok3 := m["command"].(string)
+			argsRaw, ok4 := m["args"].([]any)
+			if !ok1 || strings.TrimSpace(id) == "" || len(id) > 128 || seen[id] ||
+				!ok2 || strings.TrimSpace(name) == "" || len(name) > 64 ||
+				!ok3 || strings.TrimSpace(cmd) == "" || len(cmd) > 4096 ||
+				!ok4 || len(argsRaw) > 128 {
+				return "", false, fmt.Errorf("external_editors[%d] invalid", i)
+			}
+			args := make([]string, len(argsRaw))
+			for j, a := range argsRaw {
+				as, ok := a.(string)
+				if !ok || len(as) > 4096 {
+					return "", false, fmt.Errorf("external_editors[%d].args[%d] invalid", i, j)
+				}
+				args[j] = as
+			}
+			seen[id] = true
+			editors = append(editors, storage.ExternalEditor{ID: id, Name: name, Command: cmd, Args: args})
+		}
+		b, err := json.Marshal(editors)
+		return string(b), true, err
+
+	case "shortcuts":
+		m, ok := raw.(map[string]any)
+		if !ok {
+			return "", false, fmt.Errorf("shortcuts must be an object")
+		}
+		clean := map[string]string{}
+		for action, v := range m {
+			if !validShortcutActions[action] {
+				return "", false, fmt.Errorf("shortcuts.%s is not a remappable action", action)
+			}
+			s, ok := v.(string)
+			if !ok || !isValidShortcutCombo(s) {
+				return "", false, fmt.Errorf("shortcuts.%s is not a valid key combo", action)
+			}
+			clean[action] = s
+		}
+		b, err := json.Marshal(clean)
+		return string(b), true, err
+
+	case "keymap":
+		m, err := requireExactObject(raw, "keymap", []string{"preset", "bindings"})
+		if err != nil {
+			return "", false, err
+		}
+		preset, ok := m["preset"].(string)
+		if !ok || preset != "default" {
+			return "", false, fmt.Errorf("keymap.preset must be default")
+		}
+		bindingsRaw, ok := m["bindings"].(map[string]any)
+		if !ok {
+			return "", false, fmt.Errorf("keymap.bindings must be an object")
+		}
+		bindings := map[string]*string{}
+		for cmd, v := range bindingsRaw {
+			if !validKeymapCommands[cmd] {
+				return "", false, fmt.Errorf("keymap.bindings.%s is not a remappable command", cmd)
+			}
+			if v == nil {
+				bindings[cmd] = nil
+				continue
+			}
+			s, ok := v.(string)
+			if !ok || !isValidKeymapBinding(s) {
+				return "", false, fmt.Errorf("keymap.bindings.%s is not a valid key combo", cmd)
+			}
+			cp := s
+			bindings[cmd] = &cp
+		}
+		b, err := json.Marshal(storage.KeymapPreferences{Preset: "default", Bindings: bindings})
+		return string(b), true, err
+
+	case "tools":
+		parsed, err := parseToolPreferencesStrict(raw)
+		if err != nil {
+			return "", false, err
+		}
+		out, err := json.Marshal(parsed)
+		return string(out), true, err
+	}
+
+	return "", false, fmt.Errorf("unsupported setting %s", key)
+}
+
+func parseToolPreferencesStrict(raw any) (storage.ToolPreferences, error) {
+	top, err := requireExactObject(raw, "tools", []string{"files", "diffs", "history", "side_chat", "browser", "terminal"})
+	if err != nil {
+		return storage.ToolPreferences{}, err
+	}
+	files, err := requireExactObject(top["files"], "tools.files", []string{
+		"compact_folders", "show_hidden_files", "show_ignored_files",
+		"reveal_active_file", "open_on", "word_wrap",
+	})
+	if err != nil {
+		return storage.ToolPreferences{}, err
+	}
+	diffs, err := requireExactObject(top["diffs"], "tools.diffs", []string{"layout", "word_wrap", "default_scope"})
+	if err != nil {
+		return storage.ToolPreferences{}, err
+	}
+	history, err := requireExactObject(top["history"], "tools.history", []string{
+		"show_graph", "default_ref", "date_format", "single_click_preview",
+	})
+	if err != nil {
+		return storage.ToolPreferences{}, err
+	}
+	sideChat, err := requireExactObject(top["side_chat"], "tools.side_chat", []string{"open_after_create", "confirm_before_close"})
+	if err != nil {
+		return storage.ToolPreferences{}, err
+	}
+	browser, err := requireExactObject(top["browser"], "tools.browser", []string{"home_page", "restore_last_page", "external_links"})
+	if err != nil {
+		return storage.ToolPreferences{}, err
+	}
+	term, err := requireExactObject(top["terminal"], "tools.terminal", []string{
+		"option_as_meta", "copy_on_selection", "bell", "shell_integration",
+	})
+	if err != nil {
+		return storage.ToolPreferences{}, err
+	}
+
+	reqBool := func(m map[string]any, field, key string) (bool, error) {
+		v, ok := m[key].(bool)
+		if !ok {
+			return false, fmt.Errorf("%s.%s must be a boolean", field, key)
+		}
+		return v, nil
+	}
+	reqEnum := func(m map[string]any, field, key string, allowed ...string) (string, error) {
+		v, ok := m[key].(string)
+		if !ok {
+			return "", fmt.Errorf("%s.%s must be a string", field, key)
+		}
+		for _, a := range allowed {
+			if v == a {
+				return v, nil
+			}
+		}
+		return "", fmt.Errorf("%s.%s must be one of: %s", field, key, strings.Join(allowed, ", "))
+	}
+
+	var out storage.ToolPreferences
+	if out.Files.CompactFolders, err = reqBool(files, "tools.files", "compact_folders"); err != nil {
+		return out, err
+	}
+	if out.Files.ShowHiddenFiles, err = reqBool(files, "tools.files", "show_hidden_files"); err != nil {
+		return out, err
+	}
+	if out.Files.ShowIgnoredFiles, err = reqBool(files, "tools.files", "show_ignored_files"); err != nil {
+		return out, err
+	}
+	if out.Files.RevealActiveFile, err = reqBool(files, "tools.files", "reveal_active_file"); err != nil {
+		return out, err
+	}
+	if out.Files.OpenOn, err = reqEnum(files, "tools.files", "open_on", "single-click", "double-click"); err != nil {
+		return out, err
+	}
+	if out.Files.WordWrap, err = reqBool(files, "tools.files", "word_wrap"); err != nil {
+		return out, err
+	}
+
+	if out.Diffs.Layout, err = reqEnum(diffs, "tools.diffs", "layout", "split", "stacked"); err != nil {
+		return out, err
+	}
+	if out.Diffs.WordWrap, err = reqBool(diffs, "tools.diffs", "word_wrap"); err != nil {
+		return out, err
+	}
+	if out.Diffs.DefaultScope, err = reqEnum(diffs, "tools.diffs", "default_scope", "all", "last-turn"); err != nil {
+		return out, err
+	}
+
+	if out.History.ShowGraph, err = reqBool(history, "tools.history", "show_graph"); err != nil {
+		return out, err
+	}
+	if out.History.DefaultRef, err = reqEnum(history, "tools.history", "default_ref", "current", "all"); err != nil {
+		return out, err
+	}
+	if out.History.DateFormat, err = reqEnum(history, "tools.history", "date_format", "relative", "absolute"); err != nil {
+		return out, err
+	}
+	if out.History.SingleClickPreview, err = reqBool(history, "tools.history", "single_click_preview"); err != nil {
+		return out, err
+	}
+
+	if out.SideChat.OpenAfterCreate, err = reqBool(sideChat, "tools.side_chat", "open_after_create"); err != nil {
+		return out, err
+	}
+	if out.SideChat.ConfirmBeforeClose, err = reqBool(sideChat, "tools.side_chat", "confirm_before_close"); err != nil {
+		return out, err
+	}
+
+	homePage, ok := browser["home_page"].(string)
+	if !ok || len(homePage) > 4096 {
+		return out, fmt.Errorf("tools.browser.home_page must be a string <= 4096 chars")
+	}
+	out.Browser.HomePage = homePage
+	if out.Browser.RestoreLastPage, err = reqBool(browser, "tools.browser", "restore_last_page"); err != nil {
+		return out, err
+	}
+	if out.Browser.ExternalLinks, err = reqEnum(browser, "tools.browser", "external_links", "gian", "system"); err != nil {
+		return out, err
+	}
+
+	if out.Terminal.OptionAsMeta, err = reqBool(term, "tools.terminal", "option_as_meta"); err != nil {
+		return out, err
+	}
+	if out.Terminal.CopyOnSelection, err = reqBool(term, "tools.terminal", "copy_on_selection"); err != nil {
+		return out, err
+	}
+	if out.Terminal.Bell, err = reqBool(term, "tools.terminal", "bell"); err != nil {
+		return out, err
+	}
+	if out.Terminal.ShellIntegration, err = reqBool(term, "tools.terminal", "shell_integration"); err != nil {
+		return out, err
+	}
+	return out, nil
+}
+
+func requireExactObject(raw any, field string, required []string) (map[string]any, error) {
+	m, ok := raw.(map[string]any)
+	if !ok || m == nil {
+		return nil, fmt.Errorf("%s must be an object", field)
+	}
+	allowed := make(map[string]bool, len(required))
+	for _, k := range required {
+		allowed[k] = true
+	}
+	for k := range m {
+		if !allowed[k] {
+			return nil, fmt.Errorf("%s.%s is not allowed", field, k)
+		}
+	}
+	for _, k := range required {
+		if _, exists := m[k]; !exists {
+			return nil, fmt.Errorf("%s.%s is required", field, k)
+		}
+	}
+	return m, nil
+}
+
+func isValidShortcutCombo(v string) bool {
+	if v == "" || len(v) > 64 {
+		return false
+	}
+	parts := strings.Split(v, "+")
+	if len(parts) < 1 || len(parts) > 4 {
+		return false
+	}
+	key := parts[len(parts)-1]
+	if shortcutModifiers[key] || !shortcutKeyRe.MatchString(key) {
+		return false
+	}
+	seen := map[string]bool{}
+	for _, mod := range parts[:len(parts)-1] {
+		if !shortcutModifiers[mod] || seen[mod] {
+			return false
+		}
+		seen[mod] = true
+	}
+	return true
+}
+
+func isValidKeymapBinding(v string) bool {
+	if v == "" || len(v) > 96 {
+		return false
+	}
+	parts := strings.Split(strings.ToLower(v), "+")
+	if len(parts) == 0 {
+		return false
+	}
+	key := parts[len(parts)-1]
+	if keymapModifiers[key] {
+		return false
+	}
+	seen := map[string]bool{}
+	for _, mod := range parts[:len(parts)-1] {
+		if !keymapModifiers[mod] || seen[mod] {
+			return false
+		}
+		seen[mod] = true
+	}
+	return keymapNamedKeys[key] || keymapFKeyRe.MatchString(key) || keymapSingleRe.MatchString(key)
+}
+
+// IsAvailableTerminalShell reports whether shellPath is an available login shell on this host.
+func IsAvailableTerminalShell(shellPath string) bool {
+	if shellPath == "" || !strings.HasPrefix(shellPath, "/") || strings.ContainsAny(shellPath, "\x00\r\n") {
+		return false
+	}
+	candidates := AvailableTerminalShells()
+	for _, c := range candidates {
+		if c == shellPath {
+			return true
+		}
+	}
+	return false
+}
+
+// AvailableTerminalShells enumerates valid executable login shells on the host.
+func AvailableTerminalShells() []string {
+	seen := map[string]bool{}
+	out := []string{}
+	add := func(p string) {
+		p = strings.TrimSpace(p)
+		if p == "" || !strings.HasPrefix(p, "/") || seen[p] {
+			return
+		}
+		info, err := os.Stat(p)
+		if err != nil || info.IsDir() || info.Mode()&0o111 == 0 {
+			return
+		}
+		seen[p] = true
+		out = append(out, p)
+	}
+
+	if envShell := os.Getenv("SHELL"); envShell != "" {
+		add(envShell)
+	}
+	if raw, err := os.ReadFile("/etc/shells"); err == nil {
+		for _, line := range strings.Split(string(raw), "\n") {
+			line = strings.TrimSpace(line)
+			if line == "" || strings.HasPrefix(line, "#") {
+				continue
+			}
+			add(line)
+		}
+	}
+	for _, fallback := range []string{"/bin/zsh", "/bin/bash", "/bin/sh", "/opt/homebrew/bin/fish", "/usr/local/bin/fish"} {
+		add(fallback)
+	}
+	return out
+}
+
+func isValidChatFontSize(f float64) bool {
+	if math.IsNaN(f) || math.IsInf(f, 0) || f < 12 || f > 20 {
+		return false
+	}
+	doubled := f * 2
+	return math.Abs(doubled-math.Round(doubled)) < 1e-9
+}
+
+func asFloat(v any) (float64, bool) {
+	switch n := v.(type) {
+	case float64:
+		if math.IsNaN(n) || math.IsInf(n, 0) {
+			return 0, false
+		}
+		return n, true
+	case int:
+		return float64(n), true
+	case int64:
+		return float64(n), true
+	case json.Number:
+		f, err := n.Float64()
+		if err != nil || math.IsNaN(f) || math.IsInf(f, 0) {
+			return 0, false
+		}
+		return f, true
+	default:
+		return 0, false
+	}
+}
+
+func asInt(v any) (int, bool) {
+	switch n := v.(type) {
+	case int:
+		return n, true
+	case int64:
+		return int(n), true
+	case float64:
+		if math.IsNaN(n) || math.IsInf(n, 0) || math.Trunc(n) != n {
+			return 0, false
+		}
+		return int(n), true
+	case json.Number:
+		i, err := n.Int64()
+		if err != nil {
+			return 0, false
+		}
+		return int(i), true
+	default:
+		return 0, false
+	}
+}

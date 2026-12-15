@@ -24,6 +24,8 @@ export interface ScopeDraft {
   /** Channel members picked from the @ picker (0.7.7), by ID. Only an
    *  explicit pick mentions: two members may share a name. */
   mentionedBotIds: readonly string[];
+  /** When the draft last changed (Drafts lists newest first). */
+  editedAt?: number;
 }
 
 const EMPTY: ScopeDraft = { text: '', also: false, parts: NO_PARTS, key: null, mentionedBotIds: [] };
@@ -63,8 +65,48 @@ export function readDraft(scope: string): ScopeDraft {
 }
 
 export function writeDraft(scope: string, draft: ScopeDraft): void {
-  if (draft.text || draft.also || draft.key || hasParts(draft.parts ?? NO_PARTS)) drafts.set(scope, draft);
+  if (draft.text || draft.also || draft.key || hasParts(draft.parts ?? NO_PARTS)) drafts.set(scope, { ...draft, editedAt: Date.now() });
   else drafts.delete(scope);
+  draftVersion += 1;
+  for (const listener of [...draftListeners]) listener();
+}
+
+/** Unsent drafts change (the IM sidebar's pencil marker, M1.3 / M4.3). */
+const draftListeners = new Set<() => void>();
+let draftVersion = 0;
+export function subscribeDrafts(listener: () => void): () => void {
+  draftListeners.add(listener);
+  return () => { draftListeners.delete(listener); };
+}
+export const draftsVersion = (): number => draftVersion;
+
+/** A scope with words or chips in its composer (not just a box ticked). */
+const unsent = (draft: ScopeDraft) => draft.text.trim().length > 0 || hasParts(draft.parts ?? NO_PARTS);
+
+/** The channels with an unsent draft at the top level or in a thread, as
+ *  one stable string (a snapshot for useSyncExternalStore). */
+export function draftChannelsKey(): string {
+  const ids = new Set<string>();
+  for (const [scope, draft] of drafts) if (unsent(draft)) ids.add(scope.split('\u0000')[0]!);
+  return [...ids].sort().join('\n');
+}
+
+/** Throws a draft away (Drafts › Discard): its words, chips and unconfirmed key. */
+export function discardDraft(channelId: string, rootId: string | null): void {
+  const scope = scopeKey(channelId, rootId);
+  releasePreviews(drafts.get(scope)?.parts?.uploads ?? []);
+  writeDraft(scope, EMPTY);
+}
+
+/** Every unsent draft, newest first: channel, thread root (null: the top level), words and when. */
+export interface DraftEntry { channelId: string; rootId: string | null; text: string; editedAt: number; attachments: number }
+export function listDrafts(): DraftEntry[] {
+  return [...drafts].filter(([, draft]) => unsent(draft)).map(([scope, draft]) => {
+    const [channelId, rootId] = scope.split('\u0000');
+    const parts = draft.parts ?? NO_PARTS;
+    return { channelId: channelId!, rootId: rootId ?? null, text: draft.text, editedAt: draft.editedAt ?? 0,
+      attachments: parts.uploads.length + parts.paths.length };
+  }).sort((a, b) => b.editedAt - a.editedAt);
 }
 
 export function readScroll(scope: string): number | null {
@@ -79,6 +121,8 @@ export function writeScroll(scope: string, top: number): void {
 export function clearScopeMemory(): void {
   for (const draft of drafts.values()) releasePreviews(draft.parts?.uploads ?? []);
   drafts.clear();
+  draftVersion += 1;
+  for (const listener of [...draftListeners]) listener();
   scrolls.clear();
   panes.clear();
   paneVersion += 1;
@@ -108,19 +152,12 @@ export interface ScopeComposer {
   /** Takes a pick back (its `@Name` stays as plain text). Another send. */
   unmention(botId: string): void;
   /** Sends the draft; true once the Host took it. */
-  submit(options?: { textOverride?: string }): Promise<boolean>;
+  submit(): Promise<boolean>;
 }
 
-export interface ScopeSend {
-  text: string;
-  /** Original pre-translation draft text, when `text` was translated before dispatch. */
-  originalText?: string;
-  also: boolean;
-  clientKey: string;
-  parts: ImParts;
+export interface ScopeSend { text: string; also: boolean; clientKey: string; parts: ImParts;
   /** The picks whose `@Name` is still in the text: deleting it from the text takes the mention back. */
-  mentionedBotIds: string[];
-}
+  mentionedBotIds: string[] }
 
 /** The picks a send carries: those whose `@Name` is still in the words. */
 export function sentMentions(text: string, picks: readonly string[], nameOf: (botId: string) => string | null): string[] {
@@ -187,7 +224,7 @@ export function useScopeComposer(
     if (!options.sameSend) setFailed(false);
   }, [scope]);
 
-  const submit = useCallback(async (options?: { textOverride?: string }) => {
+  const submit = useCallback(async () => {
     if ((!draft.text.trim() && !hasParts(draft.parts)) || uploadsPending(draft.parts) || sending) return false;
     const sent = scope;
     const attempt = { ...draft, key: draft.key ?? nextClientKey() };
@@ -196,15 +233,8 @@ export function useScopeComposer(
     setSending(true);
     setFailed(false);
     try {
-      const dispatchText = options?.textOverride ?? attempt.text;
-      await deliver({
-        text: dispatchText,
-        ...(options?.textOverride !== undefined ? { originalText: attempt.text } : {}),
-        also: attempt.also,
-        clientKey: attempt.key,
-        parts: attempt.parts,
-        mentionedBotIds: [...(attempt.mentionedBotIds ?? [])],
-      });
+      await deliver({ text: attempt.text, also: attempt.also, clientKey: attempt.key, parts: attempt.parts,
+        mentionedBotIds: [...(attempt.mentionedBotIds ?? [])] });
       // Clear only the draft this send came from (not one edited since).
       if (readDraft(sent).key === attempt.key) writeDraft(sent, EMPTY);
       if (shown.current === sent) setDraft(readDraft(sent));

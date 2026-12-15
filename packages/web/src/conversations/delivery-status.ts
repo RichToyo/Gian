@@ -25,7 +25,8 @@ const RANK: Record<ScopePendingState, number> = {
 
 function normalizePendingState(state: NonNullable<ConversationMessage['deliveries']>[number]['state']): ScopePendingState | null {
   if (state === 'working') return 'working';
-  if (state === 'queued' || state === 'pending') return 'queued';
+  // Nothing before pickup (PRD R3): a pending send says nothing yet.
+  if (state === 'queued') return 'queued';
   if (state === 'paused') return 'paused';
   return null;
 }

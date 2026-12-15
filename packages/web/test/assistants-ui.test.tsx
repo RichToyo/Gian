@@ -7,8 +7,9 @@ import type { Session, Workspace } from '@gian/shared';
 import { LocaleProvider } from '../src/i18n/index.js';
 import { AssistantAvatar } from '../src/components/AssistantAvatar.js';
 import { BotLookDialog, NewAssistantDialog } from '../src/assistants/AssistantDialogs.js';
-import { BOT_COLORS, BOT_ICONS, defaultBotColor } from '@gian/shared';
-import { SessionsSidebar } from '../src/components/SessionsSidebar.js';
+import { __resetBotLooksForTest, botLookOf, seedColor } from '../src/identity/looks.js';
+import { configureIdentityApi, createMockIdentityApi } from '../src/identity/identity-api.js';
+import { BotsSidebarHost } from '../src/botsv8/BotsSidebar.js';
 import { ContextMenuProvider } from '../src/components/ContextMenu.js';
 import { StatusHarness } from './status-harness.js';
 import { __resetScheduleBadgeForTest } from '../src/controllers/use-schedules.js';
@@ -49,28 +50,30 @@ function installPa(calls: Call[], options: { bots?: typeof BOT[]; jobStatus?: st
   });
 }
 
-describe('AssistantAvatar', () => {
-  it('shows the bot\'s icon on a tile in its colour, never initials', () => {
+describe('AssistantAvatar (PRD §8: Upload image or Letter)', () => {
+  beforeEach(() => __resetBotLooksForTest());
+
+  it("shows a bot's initial on a tile in the colour nearest its 0.7.6 colour, with the Agent badge", () => {
     render(<AssistantAvatar name="Release bot" seed="bot-1" icon="rocket" color="teal" agentProxy="claude" agentName="Claude Code" size={28} />);
     const avatar = screen.getByRole('img', { name: 'Release bot' });
-    expect(avatar).toHaveTextContent('');
-    expect(avatar).toHaveAttribute('data-icon', 'rocket');
+    expect(avatar).toHaveAttribute('data-look', 'letter');
     expect(avatar).toHaveAttribute('data-color', 'teal');
-    expect(avatar.querySelector('.aa-tile svg')).not.toBeNull();
+    expect(within(avatar).getByTestId('identity-face')).toHaveTextContent('R');
     expect(avatar.querySelector('.aa-badge')).not.toBeNull();
   });
 
-  it('falls back to the bot icon and a colour kept per bot id, with no badge at list-row size', () => {
-    render(<AssistantAvatar name="Release bot" seed="bot-1" icon="not-an-icon" agentProxy="claude" size={16} />);
+  it('falls back to a colour kept per bot id, with no badge at list-row size', () => {
+    render(<AssistantAvatar name="Release bot" seed="bot-1" agentProxy="claude" size={16} />);
     const avatar = screen.getByRole('img', { name: 'Release bot' });
-    expect(avatar).toHaveAttribute('data-icon', 'bot');
-    expect(avatar).toHaveAttribute('data-color', defaultBotColor('bot-1'));
+    expect(avatar).toHaveAttribute('data-color', seedColor('bot-1'));
     expect(avatar.querySelector('.aa-badge')).toBeNull();
   });
 });
 
-describe('Bot icon and colour', () => {
-  it('picks an icon and a colour when creating a bot and sends them', async () => {
+describe('Bot avatar: creation and the conversation menu (R5-D4)', () => {
+  beforeEach(() => { __resetBotLooksForTest(); configureIdentityApi(null); });
+
+  it('picks Letter + a colour when creating a bot; no 0.7.6 icon or colour goes to the Host', async () => {
     const calls: Call[] = [];
     installPa(calls);
     const user = userEvent.setup();
@@ -81,67 +84,67 @@ describe('Bot icon and colour', () => {
     );
     const form = await screen.findByTestId('new-assistant-form');
     await user.type(within(form).getByRole('textbox', { name: 'Name' }), 'Inbox');
-    expect(within(form).getAllByRole('radio').length).toBe(BOT_ICONS.length + BOT_COLORS.length);
-    await user.click(screen.getByTestId('bot-icon-inbox'));
-    await user.click(screen.getByTestId('bot-color-teal'));
+    expect(within(form).getByTestId('avatar-mode-letter')).toHaveAttribute('aria-checked', 'true');
+    expect(within(form).getByTestId('avatar-saved-note')).toHaveTextContent('Saved on this device');
+    await user.click(within(form).getByTestId('avatar-color-azure'));
     await waitFor(() => expect(within(form).getByRole('combobox', { name: 'Runs on' })).toBeEnabled());
     await user.click(within(form).getByRole('button', { name: 'Create assistant' }));
     await waitFor(() => expect(calls.some(call => call.url === '/api/pa/bots' && call.method === 'POST')).toBe(true));
-    expect(calls.find(call => call.url === '/api/pa/bots')!.body).toMatchObject({ name: 'Inbox', icon: 'inbox', color: 'teal' });
+    const body = calls.find(call => call.url === '/api/pa/bots')!.body as Record<string, unknown>;
+    expect(body).toMatchObject({ name: 'Inbox' });
+    expect(body).not.toHaveProperty('icon');
+    await waitFor(() => expect(botLookOf({ id: 'bot-2' })).toEqual({ kind: 'letter', color: 'azure' }));
   });
 
-  it('changes a bot\'s icon and colour from its menu (PATCH)', async () => {
+  it("changes a bot's avatar from its menu through the identity adapter, never a 0.7.6 PATCH", async () => {
     const calls: Call[] = [];
     installPa(calls);
-    const onSaved = vi.fn();
+    const api = createMockIdentityApi();
+    configureIdentityApi(api);
+    const onClose = vi.fn();
     render(
       <LocaleProvider locale="en">
-        <BotLookDialog bot={{ id: 'bot-1', name: 'Release bot', icon: 'bot', color: 'plum' }} onClose={vi.fn()} onSaved={onSaved} />
+        <BotLookDialog bot={{ id: 'bot-1', name: 'Release bot', color: 'plum' }} onClose={onClose} />
       </LocaleProvider>,
     );
-    fireEvent.click(screen.getByTestId('bot-icon-rocket'));
-    fireEvent.click(screen.getByTestId('bot-color-amber'));
+    expect(screen.queryByTestId('avatar-saved-note')).toBeNull();
+    fireEvent.click(screen.getByTestId('avatar-color-citron'));
     fireEvent.click(screen.getByTestId('bot-look-save'));
-    await waitFor(() => expect(calls.some(call => call.url === '/api/pa/bots/bot-1' && call.method === 'PATCH')).toBe(true));
-    expect(calls.find(call => call.method === 'PATCH')!.body).toEqual({ icon: 'rocket', color: 'amber' });
+    await waitFor(() => expect(onClose).toHaveBeenCalled());
+    expect(api.saved).toEqual([{ kind: 'bot', botId: 'bot-1', look: { kind: 'letter', color: 'citron' } }]);
+    expect(calls.some(call => call.method === 'PATCH')).toBe(false);
+    configureIdentityApi(null);
   });
 });
 
-describe('Messages: a new bot from the header menu', () => {
+describe('Bots & Sessions: a new local bot from the Bots group (ported from Messages, 0.8 F2)', () => {
   beforeEach(() => __resetScheduleBadgeForTest());
 
-  it('creates the bot through the bots API and opens its one conversation', async () => {
+  it('creates the bot through the bots API and opens its page', async () => {
     const calls: Call[] = [];
     installPa(calls, { bots: [{ ...BOT, sessionId: 'bot-chat' } as typeof BOT] });
     const user = userEvent.setup();
-    const onSelect = vi.fn();
+    const openBot = vi.fn();
+    const bot = { ...BOT, sessionId: 'bot-chat', workspaceId: null, taskId: null, conversationError: null, homeWorkspaceId: null,
+      pausedAt: null, deletedAt: null, activity: 'idle', unseenMessages: 0, activeWorkers: 0, openAsks: 0, openWorkItems: 0,
+      modelId: null, effort: null, createdAt: 1 } as const;
     renderWithOperations(
       <LocaleProvider locale="en">
         <ContextMenuProvider>
-          <SessionsSidebar
-            mode="sessions"
-            workspaces={[workspace]}
-            sessions={[{ id: 'bot-chat', name: 'Release bot', workspace_id: 'ws-1', task_id: null, type: 'session',
-              executor: 'claude', status: 'done', unread: 0, archived: 0, pinned_at: null,
-              updated_at: '2026-12-01T00:00:00.000Z' } as Session]}
-            activeSessionId={null}
-            onNewWorkspace={vi.fn()}
-            onPinSession={vi.fn()} onArchiveSession={vi.fn()} onSelect={onSelect}
-          />
+          <BotsSidebarHost runtime={null} bots={[bot]} sessions={[] as Session[]} workspaces={[workspace]} activeKey={null}
+                           actions={{ openBot, openWorker: vi.fn(), openSession: vi.fn() }} />
         </ContextMenuProvider>
       </LocaleProvider>,
     );
-    // The bot's conversation shows the bot, not the Agent logo.
-    await waitFor(() => expect(within(screen.getByTestId('session-row-bot-chat'))
-      .getByRole('img', { name: 'Release bot' })).toBeInTheDocument());
+    // The bot's row shows the bot, not the Agent logo.
+    expect(within(screen.getByTestId('bots8-bot:bot-1:open')).getByRole('img', { name: 'Release bot' })).toBeInTheDocument();
 
-    await user.click(screen.getByTestId('messages-more'));
-    await user.click(await screen.findByTestId('ctx-new-bot'));
+    await user.click(screen.getByTestId('bots8-add'));
     const form = await screen.findByTestId('new-assistant-form');
     await user.type(within(form).getByRole('textbox', { name: 'Name' }), 'Docs bot');
     await waitFor(() => expect(within(form).getByRole('combobox', { name: 'Runs on' })).toBeEnabled());
     await user.click(within(form).getByRole('button', { name: 'Create assistant' }));
-    await waitFor(() => expect(onSelect).toHaveBeenCalledWith('docs-chat'));
+    await waitFor(() => expect(openBot).toHaveBeenCalledWith('bot-2'));
     expect(calls.find(call => call.url === '/api/pa/bots' && call.method === 'POST')!.body)
       .toMatchObject({ name: 'Docs bot', agentId: 'agent-claude' });
     expect(calls.some(call => call.url === '/api/pa/jobs')).toBe(false);

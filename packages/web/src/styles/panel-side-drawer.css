@@ -1,0 +1,313 @@
+/* ============================================================
+   Unified 0.8 Panel Inner Sidebar (`PanelSideDrawer`), shared by IM
+   (Thread), Bot (Now / Upcoming / History / Memory / Bot settings) and
+   Session (Status / Files / Git).
+
+   Claude's 0.8 mockup card, restored (supersedes the flush split):
+   - Docked: an inset rounded warm card (`--surface-2`, 1px hairline,
+     `--psd-radius`) floating inside Panel 1's single `.pane-card` with a
+     `--psd-inset` white margin on its top, right and bottom. Its outer
+     footprint stays exactly `--psd-width`, so the invisible drag handle
+     (pane-resize.css) sits on the card's left edge. Its own head (panel
+     title + close) is centred on the main area's 48px title row.
+   - Overlay (Panel 1 narrower than main min + sidebar): the same card,
+     elevated, starting BELOW the main title row (`--pane-head-h`) so the
+     main title and its top-right tabs stay fully exposed; no title row.
+   - The tabs live in the main title row (`.psd-tabs`, PanelSideTabs.tsx),
+     never inside the card.
+   ============================================================ */
+@import './settings-v08.css';
+
+/* Click-outside catcher (overlay only): transparent, and it starts below
+   the main title row so the exposed tabs stay clickable. */
+.psd-backdrop {
+  position: absolute;
+  top: var(--pane-head-h, 48px);
+  right: 0;
+  bottom: 0;
+  left: 0;
+  z-index: 14;
+  background: transparent;
+}
+
+.psd-shell {
+  position: relative;
+  flex: none;
+  align-self: stretch;
+  width: calc(var(--psd-width, 320px) - var(--psd-inset, 8px));
+  min-width: calc(260px - var(--psd-inset, 8px));
+  max-width: calc(520px - var(--psd-inset, 8px));
+  min-height: 0;
+  margin: var(--psd-inset, 8px) var(--psd-inset, 8px) var(--psd-inset, 8px) 0;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border: 1px solid var(--psd-hairline, oklch(from var(--text) l c h / 0.07));
+  border-radius: var(--psd-radius, 16px);
+  background: var(--surface-2);
+  box-shadow: none;
+}
+
+.psd-shell[data-mode="overlay"] {
+  position: absolute;
+  top: var(--pane-head-h, 48px);
+  right: var(--psd-inset, 8px);
+  bottom: var(--psd-inset, 8px);
+  z-index: 16;
+  margin: 0;
+  width: min(calc(var(--psd-width, 320px) - var(--psd-inset, 8px)), calc(100% - 48px));
+  min-width: 0;
+  background: var(--surface-2);
+  box-shadow: 0 16px 40px oklch(0 0 0 / 0.18);
+}
+
+/* The invisible handle spans only the card's own height. */
+[data-panel-side-mode="docked"] > .pane-resize {
+  top: var(--psd-inset, 8px);
+  bottom: var(--psd-inset, 8px);
+}
+
+[data-panel-side-mode="overlay"] > .pane-resize {
+  top: var(--pane-head-h, 48px);
+  bottom: var(--psd-inset, 8px);
+  z-index: 18;
+}
+
+/* Docked title row: the panel's title on the left, close on the right,
+   centred on the main area's 48px title row (card inset + 1px border on
+   both sides: 48 - 2 * 8 - 2 = 30px). */
+.psd-head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  box-sizing: border-box;
+  height: var(--psd-head-h, calc(var(--pane-head-h, 48px) - 2 * var(--psd-inset, 8px) - 2px));
+  padding: 0 6px 0 14px;
+  min-width: 0;
+}
+
+.psd-title {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font: 650 var(--fz-13, 13px)/1.2 var(--font-sans);
+  color: var(--text);
+}
+
+.psd-close {
+  flex: none;
+  width: 26px;
+  height: 26px;
+}
+
+.psd-close svg {
+  width: 15px;
+  height: 15px;
+}
+
+/* ---------- Main title row tabs (PanelSideTabs) ---------- */
+.psd-tabs {
+  flex: 0 1 auto;
+  min-width: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 10px;
+  background: oklch(from var(--text) l c h / 0.05);
+}
+
+.psd-tab {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  height: 26px;
+  padding: 0 9px;
+  border: 0;
+  border-radius: 8px;
+  background: none;
+  color: var(--text-2);
+  font: 550 12.5px/1 var(--font-sans);
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.psd-tab svg {
+  width: 13px;
+  height: 13px;
+  flex: none;
+}
+
+.psd-tab-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.psd-tab:hover:not(:disabled):not(.on) {
+  background: oklch(from var(--text) l c h / 0.05);
+  color: var(--text);
+}
+
+.psd-tab.on {
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: var(--shadow-1);
+}
+
+.psd-tab:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.psd-tab.icon-only {
+  padding: 0 7px;
+}
+
+.psd-tab:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.psd-tab .tab8-n {
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  font-size: 10.5px;
+  line-height: 16px;
+}
+
+/* Narrow main area: labels collapse to icons (still the accessible name
+   and tooltip), so the title on the left never collides with the tabs. */
+@container p1main (max-width: 420px) {
+  .psd-tab:not(.icon-only) {
+    padding: 0 7px;
+  }
+  .psd-tab:has(svg) .psd-tab-label {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    margin: -1px;
+    padding: 0;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+    white-space: nowrap;
+  }
+}
+
+.psd-subtabs {
+  flex: none;
+  display: flex;
+  padding: 2px 12px 8px;
+}
+
+.psd-shell[data-head="none"] .psd-subtabs {
+  padding-top: 10px;
+}
+
+.psd-subtabs-seg {
+  width: 100%;
+}
+
+.psd-subtabs-seg button {
+  flex: 1 1 0;
+  justify-content: center;
+}
+
+/* Session Status tab using the exact `.bp8-card` surface tokens. */
+.psd-status-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: 6px 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.psd-status-body .sp-overview,
+.psd-status-body .cs-sec {
+  margin: 0;
+  padding: 11px 12px;
+  border-radius: 12px;
+  background: var(--surface);
+  box-shadow: inset 0 0 0 1px oklch(from var(--text) l c h / 0.06);
+}
+
+/* Files & Git inspector normalization inside PanelSideDrawer (drop 0.7 card chrome). */
+.psd-inspector-body {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  padding: 0 4px 8px;
+}
+
+.psd-inspector-body .inspector,
+.psd-inspector-body .insp {
+  width: 100% !important;
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 0;
+  max-width: 100%;
+  border-radius: 0 !important;
+  box-shadow: none !important;
+  background: transparent !important;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.psd-inspector-body .insp-head {
+  display: none;
+}
+
+/* Git footer: the primary "Commit or push" spans the row; "Attach diff"
+   and "Create PR" share the row below in equal halves, so nothing wraps
+   awkwardly at any sidebar width. */
+.psd-inspector-body .changes-foot {
+  padding: 10px 12px 8px;
+}
+
+.psd-inspector-body .changes-foot .changes-actions {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 6px;
+  align-items: stretch;
+}
+
+.psd-inspector-body .changes-foot .changes-commit {
+  grid-column: 1 / -1;
+  min-width: 0;
+}
+
+.psd-inspector-body .changes-foot .changes-actions .btn {
+  width: 100%;
+  min-width: 0;
+  justify-content: center;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.psd-inspector-body .h-row .refs {
+  flex-shrink: 0;
+  max-width: 55%;
+  overflow: hidden;
+}
+
+.psd-inspector-body .h-row .h-ref {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 80px;
+}

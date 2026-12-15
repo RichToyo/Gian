@@ -16,6 +16,7 @@ import { GroupSlotsContext, INERT_GROUP_SLOTS, type GroupSlots } from '../../con
 import { nextClientKey } from '../../conversations/scope-memory.js';
 import type { ConversationMessage } from '../../conversations/shared-types.js';
 import { useT } from '../../i18n/index.js';
+import { useCompanyImDirectoryVersion } from '../../company-im/provider.js';
 import {
   readGroupHints, readGroupSettings, readGroupVisibility, readPairedDevices, readRemoteBots,
   runCreateGroup, runDismissGroupHint, runLinkRemoteBot, runSelectGroupHint, runSetGroupMembership, runSetGroupVisibility,
@@ -39,6 +40,16 @@ interface GroupEnv extends GroupRuntime {
   hintVersion: number;
   bumpHints(): void;
   loadHints: Parameters<typeof useGroupHints>[2];
+  openCreateChannel(): void;
+}
+
+const createChannelListeners = new Set<() => void>();
+
+/** Opens the Create channel dialog from outside the IM sidebar (e.g. Command Palette). */
+export function requestCreateChannel(): boolean {
+  if (createChannelListeners.size === 0) return false;
+  for (const listener of createChannelListeners) listener();
+  return true;
 }
 
 const Env = createContext<GroupEnv | null>(null);
@@ -64,20 +75,60 @@ function useMembers(channelId: string): MemberRow[] {
   })), [entry]);
 }
 
-/** Bots a channel may take: this Gian's, then opted-in remote ones. */
-function candidates(bots: readonly BotView[], remote: readonly RemoteBotSummary[], except: ReadonlySet<string>): MemberCandidate[] {
-  return [
-    ...bots.filter(bot => !except.has(bot.id)).map(bot => ({
-      key: bot.id, name: bot.name, icon: bot.icon ?? null, color: bot.color ?? null, memberId: bot.id, remote: null,
-    })),
-    ...remote.filter(bot => bot.allowExternalChannels && !(bot.memberId && except.has(bot.memberId))).map(bot => ({
-      key: `remote:${bot.environmentId}:${bot.remoteBotId}`, name: bot.name, icon: bot.icon, color: bot.color, memberId: bot.memberId,
-      remote: { environmentId: bot.environmentId, environmentName: bot.environmentName, remoteBotId: bot.remoteBotId, connected: bot.connected },
-    })),
-  ];
+/** Bots a channel may take: this Gian's, then opted-in remote ones, deduplicated cleanly. */
+export function candidates(bots: readonly BotView[], remote: readonly RemoteBotSummary[], except: ReadonlySet<string>): MemberCandidate[] {
+  const localIds = new Set<string>();
+  const seenKeys = new Set<string>();
+  const seenMemberIds = new Set<string>(except);
+  const result: MemberCandidate[] = [];
+
+  for (const bot of bots) {
+    localIds.add(bot.id);
+    localIds.add(`bot_${bot.id}`);
+    if (seenMemberIds.has(bot.id) || seenKeys.has(bot.id)) continue;
+    seenKeys.add(bot.id);
+    seenMemberIds.add(bot.id);
+    result.push({
+      key: bot.id,
+      name: bot.name,
+      icon: bot.icon ?? null,
+      color: bot.color ?? null,
+      memberId: bot.id,
+      remote: null,
+    });
+  }
+
+  for (const bot of remote) {
+    if (!bot.allowExternalChannels) continue;
+    const memberId = bot.memberId ?? null;
+    const bareMemberId = memberId?.startsWith('bot_') ? memberId.slice(4) : memberId;
+    if (memberId && (seenMemberIds.has(memberId) || localIds.has(memberId) || (bareMemberId && localIds.has(bareMemberId)))) {
+      continue;
+    }
+    if (except.has(bot.remoteBotId) || localIds.has(bot.remoteBotId)) continue;
+    const key = `remote:${bot.environmentId}:${bot.remoteBotId}`;
+    if (seenKeys.has(key)) continue;
+    seenKeys.add(key);
+    if (memberId) seenMemberIds.add(memberId);
+    result.push({
+      key,
+      name: bot.name,
+      icon: bot.icon,
+      color: bot.color,
+      memberId,
+      remote: {
+        environmentId: bot.environmentId,
+        environmentName: bot.environmentName,
+        remoteBotId: bot.remoteBotId,
+        connected: bot.connected,
+      },
+    });
+  }
+
+  return result;
 }
 
-/** The member ID a candidate joins with (a remote bot is linked first). */
+/** The member ID a candidate joins with (Company IM remote bots already carry memberId; legacy paired bots link first). */
 async function memberIdOf(candidate: MemberCandidate): Promise<string> {
   if (candidate.memberId) return candidate.memberId;
   if (!candidate.remote) throw new Error('Unknown bot');
@@ -85,34 +136,121 @@ async function memberIdOf(candidate: MemberCandidate): Promise<string> {
   return linked.memberId;
 }
 
-function useRemoteBots(): [readonly RemoteBotSummary[], () => void] {
+/**
+ * Loads Company IM remote bots while `active`, coalescing directory-only WS
+ * invalidations without aborting an in-flight read and preserving last-good
+ * results alongside an explicit error message on failure.
+ */
+function useRemoteBots(active: boolean): { remote: readonly RemoteBotSummary[]; error: string | null } {
   const [remote, setRemote] = useState<readonly RemoteBotSummary[]>([]);
-  const refresh = useCallback(() => { void readRemoteBots().then(setRemote, () => setRemote([])); }, []);
-  return [remote, refresh];
+  const [error, setError] = useState<string | null>(null);
+  const directoryVersion = useCompanyImDirectoryVersion();
+  const inFlightRef = useRef(false);
+  const dirtyRef = useRef(false);
+  const controllerRef = useRef<AbortController | null>(null);
+
+  const runFetch = useCallback(() => {
+    const controller = controllerRef.current;
+    if (!controller || controller.signal.aborted) return;
+    if (inFlightRef.current) {
+      dirtyRef.current = true;
+      return;
+    }
+    inFlightRef.current = true;
+    dirtyRef.current = false;
+    void readRemoteBots(controller.signal).then(
+      items => {
+        if (controller.signal.aborted) return;
+        setRemote(items);
+        setError(null);
+      },
+      err => {
+        if (controller.signal.aborted) return;
+        setError(message(err));
+      },
+    ).finally(() => {
+      inFlightRef.current = false;
+      if (controllerRef.current !== controller || controller.signal.aborted) return;
+      if (dirtyRef.current) {
+        dirtyRef.current = false;
+        runFetch();
+      }
+    });
+  }, []);
+
+  useEffect(() => {
+    if (!active) {
+      controllerRef.current?.abort();
+      controllerRef.current = null;
+      inFlightRef.current = false;
+      dirtyRef.current = false;
+      return;
+    }
+    const controller = new AbortController();
+    controllerRef.current = controller;
+    inFlightRef.current = false;
+    dirtyRef.current = false;
+    runFetch();
+    return () => {
+      controller.abort();
+      if (controllerRef.current === controller) {
+        controllerRef.current = null;
+      }
+      inFlightRef.current = false;
+      dirtyRef.current = false;
+    };
+  }, [active, runFetch]);
+
+  const prevVersionRef = useRef(directoryVersion);
+  useEffect(() => {
+    if (prevVersionRef.current === directoryVersion) return;
+    prevVersionRef.current = directoryVersion;
+    if (active) runFetch();
+  }, [active, directoryVersion, runFetch]);
+
+  return { remote, error };
 }
 
 // ── Slots ──────────────────────────────────────────────────────────────────
 
 function CreateSlot() {
   const env = useEnv();
-  const [open, setOpen] = useState(false);
+  return <ChannelCreateButton onOpen={env.openCreateChannel} />;
+}
+
+function CreateChannelHost({ open, onClose }: { open: boolean; onClose: () => void }) {
+  const env = useEnv();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [remote, refreshRemote] = useRemoteBots();
+  const { remote, error: remoteError } = useRemoteBots(open);
   const choices = useMemo(() => candidates(env.bots, remote, new Set()), [env.bots, remote]);
+  useEffect(() => {
+    if (!open) return;
+    setError(null);
+  }, [open]);
+  if (!open) return null;
   const create = async (title: string, keys: string[]) => {
     setBusy(true);
     setError(null);
     try {
-      const position = await runCreateGroup({ title, clientKey: nextClientKey() });
+      const memberIds: string[] = [];
+      const seen = new Set<string>();
       for (const key of keys) {
         const candidate = choices.find(item => item.key === key);
         if (!candidate) continue;
         const botId = await memberIdOf(candidate);
-        await runSetGroupMembership({ channelId: position.channelId, epoch: position.epoch, botId, action: 'add', clientKey: nextClientKey() });
+        if (!seen.has(botId)) {
+          seen.add(botId);
+          memberIds.push(botId);
+        }
       }
+      const position = await runCreateGroup({
+        title,
+        clientKey: nextClientKey(),
+        ...(memberIds.length > 0 ? { memberIds } : {}),
+      });
       await env.store.loadDirectory().catch(() => null);
-      setOpen(false);
+      onClose();
       env.openChannel(position.channelId);
     } catch (err) {
       setError(message(err));
@@ -122,11 +260,13 @@ function CreateSlot() {
     }
   };
   return (
-    <>
-      <ChannelCreateButton onOpen={() => { refreshRemote(); setError(null); setOpen(true); }} />
-      {open && <ChannelCreateDialog candidates={choices} busy={busy} error={error} onClose={() => setOpen(false)}
-                                    onCreate={(title, keys) => { void create(title, keys); }} />}
-    </>
+    <ChannelCreateDialog
+      candidates={choices}
+      busy={busy}
+      error={error ?? remoteError}
+      onClose={onClose}
+      onCreate={(title, keys) => { void create(title, keys); }}
+    />
   );
 }
 
@@ -134,7 +274,8 @@ function MembershipSlot({ channelId }: { channelId: string }) {
   const env = useEnv();
   const entry = useEntry(channelId);
   const members = useMembers(channelId);
-  const [remote, refreshRemote] = useRemoteBots();
+  const [popoverOpen, setPopoverOpen] = useState(false);
+  const { remote, error: remoteError } = useRemoteBots(popoverOpen);
   const [paired, setPaired] = useState<readonly PairedDevice[]>([]);
   const [visible, setVisible] = useState<ReadonlyMap<string, boolean>>(new Map());
   const [busy, setBusy] = useState(false);
@@ -143,7 +284,6 @@ function MembershipSlot({ channelId }: { channelId: string }) {
   const choices = useMemo(() => candidates(env.bots, remote, memberIds), [env.bots, remote, memberIds]);
   const epoch = entry?.epoch ?? null;
   const refresh = () => {
-    refreshRemote();
     setError(null);
     void readPairedDevices().then(async devices => {
       setPaired(devices);
@@ -165,7 +305,7 @@ function MembershipSlot({ channelId }: { channelId: string }) {
   const devices: DeviceRow[] = paired.map(device => ({ id: device.id, name: device.name, visible: visible.get(device.id) ?? null }));
   if (!entry || !epoch) return null;
   return (
-    <MembersPopover members={members} candidates={choices} devices={devices} busy={busy} error={error} onOpen={refresh}
+    <MembersPopover members={members} candidates={choices} devices={devices} busy={busy} error={error ?? remoteError} onOpen={refresh} onOpenChange={setPopoverOpen}
       onAdd={candidate => { void run(async () => {
         const botId = await memberIdOf(candidate);
         await runSetGroupMembership({ channelId, epoch, botId, action: 'add', clientKey: nextClientKey() });
@@ -287,6 +427,13 @@ export function GroupSlotsProvider({ runtime, probe = readGroupSettings, childre
     window.addEventListener('focus', again);
     return () => window.removeEventListener('focus', again);
   }, [store, cap === null, probe]);
+  const [createOpen, setCreateOpen] = useState(false);
+  const openCreateChannel = useCallback(() => setCreateOpen(true), []);
+  useEffect(() => {
+    if (!store || cap === null) return;
+    createChannelListeners.add(openCreateChannel);
+    return () => { createChannelListeners.delete(openCreateChannel); };
+  }, [store, cap === null, openCreateChannel]);
   const [hintVersion, setHintVersion] = useState(0);
   const loadHints = useMemo(() => hintLoader(), [hintVersion]);
   const bumpHints = useCallback(() => setHintVersion(version => version + 1), []);
@@ -294,12 +441,13 @@ export function GroupSlotsProvider({ runtime, probe = readGroupSettings, childre
   openRef.current = runtime?.openChannel;
   const env = useMemo<GroupEnv | null>(() => (runtime && cap !== null ? {
     store: runtime.store, bots: runtime.bots, openChannel: channelId => openRef.current?.(channelId),
-    cap, hintVersion, bumpHints, loadHints,
-  } : null), [runtime?.store, runtime?.bots, cap, hintVersion, bumpHints, loadHints]);
+    cap, hintVersion, bumpHints, loadHints, openCreateChannel,
+  } : null), [runtime?.store, runtime?.bots, cap, hintVersion, bumpHints, loadHints, openCreateChannel]);
   return (
     <Env.Provider value={env}>
       <GroupSlotsContext.Provider value={env ? SLOTS : INERT_GROUP_SLOTS}>
         {children}
+        {env && <CreateChannelHost open={createOpen} onClose={() => setCreateOpen(false)} />}
       </GroupSlotsContext.Provider>
     </Env.Provider>
   );

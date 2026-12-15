@@ -23,6 +23,8 @@
 
 export interface SessionRevealRequest {
   readonly sessionId: string;
+  /** A bot's row instead of a session's (0.8 Bots & Sessions: opening a bot from IM). */
+  readonly botId?: string;
   readonly nonce: number;
 }
 
@@ -32,11 +34,17 @@ const listeners = new Set<() => void>();
 
 export function requestSessionReveal(input: {
   sessionId: string;
+  botId?: string;
 }): SessionRevealRequest {
   counter += 1;
   latest = { ...input, nonce: counter };
   for (const listener of [...listeners]) listener();
   return latest;
+}
+
+/** Reveal a bot's row in Bots & Sessions (PRD §5.2 "Reveal / Locate"). */
+export function requestBotReveal(botId: string): SessionRevealRequest {
+  return requestSessionReveal({ sessionId: '', botId });
 }
 
 export function peekSessionReveal(): SessionRevealRequest | null {

@@ -158,6 +158,8 @@ const list = <T>(value: unknown): T[] => (Array.isArray(value) ? value as T[] : 
 export interface BotAgent {
   id: string;
   name: string;
+  pluginId?: string;
+  proxy?: string | null;
   /** Whether a bot can run on it (older Hosts omit it: not known). */
   canRunBots?: BotAgentSupport;
 }

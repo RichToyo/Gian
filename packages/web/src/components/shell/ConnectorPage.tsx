@@ -294,12 +294,15 @@ export function ConnectorPage({ bot, bindingId, onOpenConnector, onClose, onOpen
 
 /** A bot's new connector: a name and the mode; the token shows once on the
  *  connector's page. */
-export function NewConnectorPage({ bot, onOpenConnector }: {
+export function NewConnectorPage({ bot, onOpenConnector, attachName }: {
   bot: BotView;
   onOpenConnector?: (id: string, name: string) => void;
+  /** Attach an existing connector (0.8 S16, C7): its name is fixed so the
+   *  binding joins it in Connectors & MCP. */
+  attachName?: string;
 }) {
   const t = useT();
-  const [name, setName] = useState('');
+  const [name, setName] = useState(attachName ?? '');
   const [wake, setWake] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -326,7 +329,7 @@ export function NewConnectorPage({ bot, onOpenConnector }: {
         <div className="ph">
           <span className="ph-ico"><Plug aria-hidden /></span>
           <div className="ph-main">
-            <h1>{t('connector.new.title')}</h1>
+            <h1>{attachName ? t('connector.attach.title').replace('{name}', attachName) : t('connector.new.title')}</h1>
             <div className="sub"><span className="owner"><BotAvatar bot={bot} size={16} />{bot.name}</span></div>
           </div>
         </div>
@@ -334,8 +337,10 @@ export function NewConnectorPage({ bot, onOpenConnector }: {
           <div className="kv">
             <span>{t('connectors.name')}</span>
             <span className="v">
-              <input className="input" value={name} maxLength={120} autoFocus placeholder={t('connectors.namePlaceholder')}
-                     aria-label={t('connectors.name')} onChange={event => setName(event.target.value)} />
+              <input className="input" value={name} maxLength={120} autoFocus={!attachName} placeholder={t('connectors.namePlaceholder')}
+                     aria-label={t('connectors.name')} readOnly={!!attachName} data-testid="connector-new-name"
+                     onChange={event => setName(event.target.value)} />
+              {attachName && <span className="note" data-testid="connector-attach-note">{t('connector.attach.note').replace('{bot}', bot.name)}</span>}
             </span>
             <span />
           </div>

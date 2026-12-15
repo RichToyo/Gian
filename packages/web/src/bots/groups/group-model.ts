@@ -30,7 +30,7 @@ export function memberBots(entry: ConversationDirectoryEntry | null): Conversati
 export function exchangePause(messages: readonly ConversationMessage[], cap: number): { paused: boolean; exchanges: number } {
   let exchanges = 0;
   for (const message of messages) {
-    if (message.author.kind === 'owner') { exchanges = 0; continue; }
+    if (message.author.kind !== 'bot') { exchanges = 0; continue; }
     for (const botId of message.mentionedBotIds) {
       if (exchanges >= cap) break;
       if (botId !== message.author.id) exchanges += 1;

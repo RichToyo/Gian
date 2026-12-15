@@ -78,7 +78,7 @@ describe('conversation menu', () => {
       onArchive: vi.fn(),
     }, t);
     expect(labels(entries)).toEqual([
-      'Rename', EN['fork.title'], 'Open side chat', 'Pin Summary in left pane',
+      'Rename', EN['fork.title'], 'New Side Chat', 'Pin Summary in left pane',
       '—', 'Export as Markdown', EN['path.menu.copyName'], EN['path.menu.markUnread'], '—', EN['coding.session.archive'],
     ]);
   });
@@ -98,7 +98,7 @@ describe('conversation menu', () => {
       bot,
     }, t);
     expect(labels(entries)).toEqual([
-      'Rename', 'Edit instructions', 'Icon and colour…', 'Open memory', '—', 'Open side chat', 'Pin Activity in right pane',
+      'Rename', 'Edit instructions', 'Avatar…', 'Open memory', '—', 'New Side Chat', 'Pin Activity in right pane',
       '—', 'Copy link', '—', 'Pause bot', EN['coding.session.archive'], 'Delete bot…',
     ]);
     const pick = (id: string) => {

@@ -1611,7 +1611,7 @@ function SessionCreateForm({
               onClick={() => agentDrop.setOpen(open => !open)}
             >
               {selectedAgent && (
-                <AgentLogo proxy={selectedAgent.proxy} environmentId={executionEnvironmentId} size={18} />
+                <AgentLogo proxy={selectedAgent.proxy ?? selectedAgent.pluginId} environmentId={executionEnvironmentId} size={18} />
               )}
               <span className="name">
                 {selectedAgent ? selectedAgent.name : t('coding.new.agent.select')}
@@ -1620,7 +1620,7 @@ function SessionCreateForm({
             </button>
           ) : selectedAgent ? (
             <span className="composer-opt ns-chip-static" data-testid="ns-agent-picker">
-              <AgentLogo proxy={selectedAgent.proxy} environmentId={executionEnvironmentId} size={18} />
+              <AgentLogo proxy={selectedAgent.proxy ?? selectedAgent.pluginId} environmentId={executionEnvironmentId} size={18} />
               <span className="name">{selectedAgent.name}</span>
             </span>
           ) : null}

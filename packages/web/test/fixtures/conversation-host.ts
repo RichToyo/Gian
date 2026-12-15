@@ -14,6 +14,7 @@ const withoutActivity = ({ activity: _activity, ...task }: TaskProjection): Task
 
 export interface FixtureHostOptions {
   followed?: boolean;
+  deletedBots?: string[];
   tamper?: (url: string, body: unknown) => unknown;
   /** Serves each task's activity in pages of this size (cursor = offset). */
   activityPage?: number;
@@ -88,6 +89,19 @@ export function fixtureHost(options: FixtureHostOptions = {}) {
     const parts = pathname.split('/').map(decodeURIComponent);
     const answer = async (): Promise<unknown> => {
       if (pathname === '/api/pa/channels') return fixture.directory();
+      if (pathname === '/api/pa/bots') {
+        const bots = new Map<string, { id: string; name: string; deletedAt: number | null }>();
+        for (const entry of (await fixture.directory()).items) {
+          for (const member of entry.members) {
+            if (member.kind === 'bot') bots.set(member.id, {
+              id: member.id,
+              name: member.name,
+              deletedAt: options.deletedBots?.includes(member.id) ? 1 : null,
+            });
+          }
+        }
+        return { enabled: true, bots: [...bots.values()], agents: [] };
+      }
       if (pathname === '/api/pa/followed-threads' && options.followed) {
         return method === 'PUT' ? followed.setFollowing(body as never) : followed.list(query);
       }

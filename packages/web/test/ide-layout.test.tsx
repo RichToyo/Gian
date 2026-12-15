@@ -15,10 +15,10 @@ describe('IDE layout persistence', () => {
   it('round-trips the panes, the sidebar and the right panel', () => {
     const layout = initialIdeLayout();
     layout.workbench = setSplit(openTab(openTab(layout.workbench, { kind: 'settings' }), { kind: 'chat', sessionId: 'a' }, { target: 'other' }), 0.4);
-    layout.sidebar = { view: 'files', collapsed: true, width: 300 };
+    layout.sidebar = { view: 'files', scope: 'bots', collapsed: true, width: 300 };
     layout.right = { view: 'terminal', width: 420 };
     const restored = parseIdeLayout(JSON.parse(JSON.stringify(serializeIdeLayout(layout))));
-    expect(restored.sidebar).toEqual({ view: 'files', collapsed: true, width: 300 });
+    expect(restored.sidebar).toEqual({ view: 'files', scope: 'bots', collapsed: true, width: 300 });
     expect(restored.right).toEqual({ view: 'terminal', width: 420 });
     expect(restored.workbench.panes.map(pane => pane.tabs.map(tab => tab.id))).toEqual([['settings'], ['chat:a']]);
     expect(restored.workbench.split).toBe(0.4);
@@ -33,9 +33,21 @@ describe('IDE layout persistence', () => {
     expect(parseIdeLayout({ sidebar: { view: 'files', collapsed: false, width: 276 } }).sidebar.view).toBe('files');
   });
 
+  it('starts on IM at 280 px; the IM | Bots scope persists and falls back to IM', () => {
+    expect(initialIdeLayout().sidebar).toEqual({ view: 'messages', scope: 'im', collapsed: false, width: 280 });
+    expect(parseIdeLayout({ sidebar: { scope: 'bots' } }).sidebar.scope).toBe('bots');
+    expect(parseIdeLayout({ sidebar: { scope: 'nope' } }).sidebar.scope).toBe('im');
+  });
+
+  it('stores Preview as a third Panel 2 mode and drops unknown modes', () => {
+    expect(parseIdeLayout({ right: { view: 'preview', width: 400 } }).right).toEqual({ view: 'preview', width: 400 });
+    expect(parseIdeLayout(serializeIdeLayout({ ...initialIdeLayout(), right: { view: 'preview', width: 400 } })).right.view).toBe('preview');
+    expect(parseIdeLayout({ right: { view: 'files' } }).right.view).toBeNull();
+  });
+
   it('keeps the valid parts of a damaged record and clamps sizes', () => {
     const restored = parseIdeLayout({ sidebar: { view: 'nope', width: 9999 }, right: { view: 'browser', width: 10 }, workbench: 7 });
-    expect(restored.sidebar).toEqual({ view: 'messages', collapsed: false, width: 480 });
+    expect(restored.sidebar).toEqual({ view: 'messages', scope: 'im', collapsed: false, width: 480 });
     expect(restored.right).toEqual({ view: 'browser', width: 300 });
     expect(restored.workbench).toEqual(initialIdeLayout().workbench);
     expect(parseIdeLayout('garbage')).toEqual(initialIdeLayout());

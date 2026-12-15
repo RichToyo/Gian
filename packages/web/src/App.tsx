@@ -1,13 +1,10 @@
-import { lazy, startTransition, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { lazy, startTransition, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import type { AttentionMessage, InboxItemPublic, ProductExecutor, RunnerInfo, SearchResult, Session, SideChatInfo, TerminalOptions, Workspace } from '@gian/shared';
 import {
   Activity as ActivityIcon,
   Brain,
   CalendarClock,
   Columns2,
-  Folder,
-  GitBranch,
-  Laptop,
   MessagesSquare,
   PanelRight,
   Plug,
@@ -54,7 +51,15 @@ import {
 } from './controllers/schedule-confirmations.js';
 import { resolveScheduleConfirmationNavigation } from './controllers/schedule-confirmation-navigation.js';
 import { ImageLightbox, type ZoomImage } from './components/ImageLightbox.js';
-import { Topbar, type WhereSegment } from './components/Topbar.js';
+import { AvatarQuickPopover } from './components/shell/AvatarQuickPopover.js';
+import { PreviewPanel } from './panels8/PreviewPanel.js';
+import { AttachmentPreviewView, PreviewRouteContext, type PreviewRoute } from './panels8/preview-routing.js';
+import { closePreview, getPreview, openPreview, prunePreview, updatePreview, type PreviewRef, type PreviewTab } from './panels8/preview-model.js';
+import { SessionStatusBody } from './components/StatusPanel.js';
+import { SessionFrame, SessionHeadToolsContext, SessionSideTabs, useAnySessionSide } from './panels8/SessionSide.js';
+import { Inspector } from './components/Inspector.js';
+import { sideChatCloseConfirmMessage } from './presentation/sidechat.js';
+import { Topbar } from './components/Topbar.js';
 import type { Mode } from './components/Topbar.js';
 import { Toaster } from './components/Toaster.js';
 import { confirm as confirmDialog, getSnapshot as getFeedbackSnapshot, subscribe as subscribeFeedback, toast } from './feedback.js';
@@ -69,11 +74,9 @@ import type { RemoteSettingsController } from './remote-settings/types.js';
 import { makeWorkbenchWire } from './components/terminal-wire.js';
 import { WorkspaceDialog } from './views/workspace-dialog.js';
 import { RemindAtDialog } from './components/RemindAtDialog.js';
-import { messagesBadge, messagesCounts } from './presentation/messages-inbox.js';
 import { GettingStarted } from './getting-started/GettingStarted.js';
 import { SHOW_GETTING_STARTED_EVENT, useGettingStartedHidden } from './getting-started/state.js';
 import type { WorkspaceDialogState } from './views/workspace-dialog.js';
-import { SessionsSidebar } from './components/SessionsSidebar.js';
 import { AssistantConnectors } from './assistants/AssistantConnectors.js';
 import { SessionDirectoryContext, type SessionDirectory } from './presentation/session-directory.js';
 import { ChatChromeContext, type ChatChrome } from './presentation/chat-chrome.js';
@@ -81,6 +84,7 @@ import { ChatChromeContext, type ChatChrome } from './presentation/chat-chrome.j
 // (it renders on every launch) and its suspension used to tear down the whole
 // shell via the root Suspense boundary (the "full-screen flash" bug).
 import { CodingView } from './views/CodingView.js';
+import { parseHostTimestampMs } from './views/session-list-status.js';
 import type { SystemConfig } from '@gian/shared';
 import type { QueueEntry, TranscriptItem } from './types.js';
 import { applyGianIconAppearance } from './brand-icon.js';
@@ -94,10 +98,17 @@ import {
   describeHostTab,
   HostConversationsSidebar,
   HostConversationTab,
+  HostDraftsTab,
+  HostHomeTab,
+  HostLaterTab,
   HostThreadsTab,
+  openConversationAt,
   useHostConversations,
 } from './conversations/HostConversations.js';
-import { GroupSlotsProvider, type GroupRuntime } from './bots/groups/GroupSlotsProvider.js';
+import { ImUnavailable } from './conversations/ImUnavailable.js';
+import { WhereThingsMovedSheet } from './onboarding/WhereThingsMoved.js';
+import { openWhereThingsMoved, shouldOfferWhereThingsMoved } from './onboarding/where-things-moved.js';
+import { GroupSlotsProvider, requestCreateChannel, type GroupRuntime } from './bots/groups/GroupSlotsProvider.js';
 import { useCatalogActions } from './controllers/use-catalog-actions.js';
 import { useTranscriptHydration } from './controllers/use-transcript-hydration.js';
 import { useTopbarModel } from './controllers/use-topbar-model.js';
@@ -108,7 +119,7 @@ import { useViewNav } from './controllers/use-view-nav.js';
 import { useWorkingTrees } from './controllers/use-working-trees.js';
 import { sessionActionControlState } from './components/action-gating.js';
 import { isMirroredSession, MIRRORED_SESSION_UNAVAILABLE } from './remote-environments.js';
-import { peekSteerCached, queueSendNowEnabled } from './components/composer/capabilities.js';
+import { fetchCatalogCached, getCatalogCached, peekSteerCached, queueSendNowEnabled } from './components/composer/capabilities.js';
 import { dispatchHeadFork, useForkRunSettledToast } from './components/ForkControls.js';
 import {
   consumeForkNavigation,
@@ -118,8 +129,8 @@ import {
   retireForkNavigationIntent,
 } from './presentation/fork-navigation.js';
 import { invalidateInbox, markInboxRefRead } from './controllers/inbox.js';
-import { useIdeLayout, type RightPanelView, type SidebarView } from './workbench/use-ide-layout.js';
-import { IdeShell } from './workbench/IdeShell.js';
+import { nextPanel2View, useIdeLayout, type RightPanelView } from './workbench/use-ide-layout.js';
+import { IdeShell, PANEL1_MIN_WIDTH } from './workbench/IdeShell.js';
 import {
   activateTab,
   activeTab,
@@ -146,8 +157,8 @@ import {
 } from './workbench/model.js';
 import { canMarkUnread, canToggleLater, sessionTabDot } from './workbench/tab-status.js';
 import { conversationMenuEntries } from './workbench/conversation-menu.js';
-import { useBots, putBot, invalidateBot, invalidateAllBots, refreshBots } from './bots/bots-store.js';
-import { deleteBot, ensureBotConversation, pauseBot, type BotView } from './bots/bots-client.js';
+import { useBots, putBot, invalidateBot, invalidateAllBots } from './bots/bots-store.js';
+import { ensureBotConversation, pauseBot, type BotView } from './bots/bots-client.js';
 import { BOT_MEMORY_CORE, BotMemoryTab } from './bots/BotMemoryTab.js';
 import { ActivityActionsContext, type ActivityActions } from './bots/activity-ui.js';
 import { isTabDirty, saveDirtyTab, setTabDirty, useDirtyTabs } from './workbench/dirty-tabs.js';
@@ -171,7 +182,17 @@ import { ChatRowActionsContext, type ChatRowActions } from './components/chat-ro
 import { AgentLogo } from './components/AgentLogo.js';
 import { ConversationTab } from './views/ConversationTab.js';
 import { PanelTab } from './views/PanelTab.js';
-import { SettingsTab } from './views/SettingsTab.js';
+import { SettingsNav, SettingsView } from './settings/SettingsView.js';
+import { BotsNewButton, BotsSidebarHost, botsNeedsYouCount } from './botsv8/BotsSidebar.js';
+import { setBotWorker, useBotWorker } from './botsv8/bot-worker.js';
+import { BotPageTab } from './botsv8/BotPage.js';
+import { BotDeleteHost, deleteBotWithConfirm } from './botsv8/BotCompanyIm.js';
+import { AutomationsSettingsPage, NewAutomationSheet, type AutomationLinks } from './automations8/AutomationsV8.js';
+import { automationsApi } from './automations8/automations-adapter.js';
+import { ConnectorsSettingsPage, type ConnectorLinks } from './connectors8/ConnectorsV8.js';
+import { locationForLegacy, type SettingsLocation } from './settings/registry.js';
+import { pickWorkspaceFolder } from './api.js';
+import { useV08Prefs } from './settings/prefs-adapter.js';
 import type { ChatPanelRequest } from './presentation/chat-panel.js';
 import { useAppZoom } from './display-prefs.js';
 import { setKeymapPreferences } from './shortcut-prefs.js';
@@ -211,6 +232,7 @@ import './operations/files.js';
 import './operations/browser.js';
 import './operations/sidechat.js';
 import './operations/schedule.js';
+import './operations/connectors.js';
 import './operations/translation.js';
 import { applySessionOverlays, sessionEntityKey, wireSessionCanonicalPatch } from './operations/session.js';
 import {
@@ -255,6 +277,10 @@ const Sheet = lazy(() =>
   import('./components/Sheet.js').then(module => ({ default: module.Sheet })));
 const SheetDocument = lazy(() =>
   import('./components/Sheet.js').then(module => ({ default: module.SheetDocument })));
+/** Below this width, Session sidebar + Panel 2 collapse the app sidebar (Q24). */
+const NARROW_AUTO_COLLAPSE_PX = 1600;
+const HistoryInspector8 = lazy(() =>
+  import('./components/HistoryInspector.js').then(module => ({ default: module.HistoryInspector })));
 const Terminal = lazy(() =>
   import('./components/Terminal.js').then(module => ({ default: module.Terminal })));
 const HistoryCommitBody = lazy(() =>
@@ -414,6 +440,9 @@ export function App() {
   const [mode, setMode] = useState<Mode>('sessions');
   const modeRef = useRef(mode);
   modeRef.current = mode;
+  // "Where things moved" (M8, screen 0): decided on the first render, before
+  // the 0.8 layout is stored, so only a 0.7 user's layout counts.
+  const [offerWhereMoved] = useState(() => shouldOfferWhereThingsMoved());
   // The IDE workbench (0.7.0 Track A): panes, tabs, sidebar and right panel,
   // persisted. Every explicit navigation bumps navSeq so the focused pane
   // shows its target even when the target did not change.
@@ -440,7 +469,16 @@ export function App() {
   }, [reloadWorkingTrees]);
   // Active Settings section — owned here (controlled into SettingsBody +
   // internal Settings directory) so it survives rail collapse/restore.
-  const [settingsSection, setSettingsSection] = useState<NavKey>('appearance');
+  const [settingsSection, setSettingsSectionKey] = useState<NavKey>('appearance');
+  // The 0.8 Settings view's place (M10): a section, and the 0.7.7 page it
+  // shows if any. Deep links by 0.7.7 key land on the section hosting it.
+  const [settingsLocation, setSettingsLocation] = useState<SettingsLocation>({ section: 'general', legacy: null });
+  const setSettingsSection = useCallback((key: NavKey) => {
+    setSettingsSectionKey(key);
+    setSettingsLocation(locationForLegacy(key));
+  }, []);
+  // Where Settings' "← Back" returns to ("IM · Dev Bot").
+  const settingsBackToRef = useRef<string | null>(null);
   // Both GianDev and packaged Desktop use the same local Host adapter.
   const [remoteController, setRemoteController] = useState<RemoteSettingsController | null>(null);
   useEffect(() => {
@@ -500,6 +538,8 @@ export function App() {
   const [wsDialog, setWsDialog] = useState<WorkspaceDialogState | null>(null);
   // "Remind me › Pick a time…" on a conversation row (Messages Later).
   const [remindPickFor, setRemindPickFor] = useState<string | null>(null);
+  /** A Session's ▾ Schedule… sheet (Q9, S15). */
+  const [scheduleSession, setScheduleSession] = useState<Session | null>(null);
   // Timer's New scheduled task CTA (design 05): opens the new-session page with a
   // prefilled guidance prompt; CodingView consumes it once.
   const [newSessionPrefill, setNewSessionPrefill] = useState<string | null>(null);
@@ -720,17 +760,24 @@ export function App() {
   // Bots (0.7): each bot's home folder is a workspace of its own that no
   // workspace list shows.
   const bots = useBots();
-  // 0.7.4 conversations: null (today's Messages and tabs) unless this Host
-  // answers the channel reads (conversations/HostConversations.tsx).
+  // 0.7.4 conversations: null until this Host answers the channel reads
+  // (conversations/HostConversations.tsx); IM waits for them.
   const conversationSocket = useMemo(() => ws.conversationSocket(), [ws]);
-  const hostConversations = useHostConversations({ ready: wsState === 'open' && authed, socket: conversationSocket });
+  // M8: IM shows its own wait / unavailable state until (or unless) the
+  // probe finds the reads; the 0.7 Messages list no longer stands in.
+  const [imProbe, setImProbe] = useState<'pending' | 'available' | 'unavailable'>('pending');
+  const onImProbe = useCallback((available: boolean) => setImProbe(available ? 'available' : 'unavailable'), []);
+  const hostConversations = useHostConversations({ ready: wsState === 'open' && authed, socket: conversationSocket, onProbe: onImProbe });
   // 0.7.7 channels: the group controls in the conversation views (inert on a
   // Host without groups).
   const groupRuntime = useMemo<GroupRuntime | null>(() => (hostConversations ? {
     store: hostConversations.store,
     bots: bots ?? [],
-    openChannel: channelId => ide.updateWorkbench(state => openTab(state, { kind: 'conversation', channelId }, { preview: false })),
-  } : null), [hostConversations, bots, ide.updateWorkbench]);
+    openChannel: channelId => {
+      ide.setSidebarScope('im');
+      ide.updateWorkbench(state => openTab(state, { kind: 'conversation', channelId }, { preview: false }));
+    },
+  } : null), [hostConversations, bots, ide.setSidebarScope, ide.updateWorkbench]);
   // A notification about a bot's own session opens its DM conversation (see
   // handleDesktopNavigation); read through a ref by the desktop subscription.
   const notificationDmRef = useRef<(sessionId: string) => string | null | Promise<string | null>>(() => null);
@@ -761,6 +808,12 @@ export function App() {
     const homes = new Set((bots ?? []).flatMap(bot => (bot.homeWorkspaceId ? [bot.homeWorkspaceId] : [])));
     return homes.size > 0 ? storeWorkspaces.filter(workspace => !homes.has(workspace.id)) : storeWorkspaces;
   }, [bots, storeWorkspaces]);
+  // A Session's File folder switcher (Q19): served trees list for real;
+  // Default Workspace is Settings › General's override of workspace_root.
+  const v08Prefs = useV08Prefs();
+  const folderTrees = useMemo(() => workingTrees.map(tree => ({ id: tree.id, path: tree.path })), [workingTrees]);
+  const folderWorkspaces = useMemo(() => displayWorkspaces.map(ws => ({ id: ws.id, name: ws.name, path: ws.path })), [displayWorkspaces]);
+  const folderDefaultWorkspace = v08Prefs.defaultWorkspace ?? systemConfig?.workspace_root ?? null;
   // Rendered settings = canonical + settings.save overlays (Phase 3b):
   // SettingsBody, the appearance side-effect, and the Sheet's editor/app
   // lists all read the merged config so optimistic writes apply in the same
@@ -849,9 +902,16 @@ export function App() {
       const tab = pane.tabs.find(candidate => candidate.id === pane.activeTabId);
       if (tab?.ref.kind === 'chat' && tab.ref.sessionId !== activeSessionId) ids.push(tab.ref.sessionId);
       if (tab?.ref.kind === 'panel' && tab.ref.sessionId !== activeSessionId) ids.push(tab.ref.sessionId);
+      // A bot page's Activity is its own conversation's stream (M5.5): load and
+      // follow it like any other visible conversation.
+      if (tab?.ref.kind === 'bot') {
+        const botId = tab.ref.botId;
+        const sessionId = bots?.find(candidate => candidate.id === botId)?.sessionId;
+        if (sessionId && sessionId !== activeSessionId) ids.push(sessionId);
+      }
     }
     return ids;
-  }, [ide.layout.workbench.panes, activeSessionId]);
+  }, [ide.layout.workbench.panes, activeSessionId, bots]);
   // Active-session transcript hydration effect. (The returned hydrate
   // callback was only consumed by the retired per-Task Manager mount.)
   const {
@@ -1289,6 +1349,9 @@ export function App() {
     translate: appT,
     onAttention: handleAttentionMessage,
     onSessionSnapshot,
+    onSessionCreatedSelect: () => {
+      if (modeRef.current !== 'sessions') chooseMode('sessions');
+    },
     onRecoveredForkSession: sessionId => { recoveredForkRef.current(sessionId); },
     isTranscriptDetached: sessionId => historyBySessionRef.current[sessionId]?.detachedFromLatest === true,
   });
@@ -1896,7 +1959,6 @@ export function App() {
   const [agentFocus, setAgentFocus] = useState<{ id: string; nonce: number } | null>(null);
   // The Connectors section shows assistant connectors + MCP; skills, hooks
   // and rules stay one click away on the same page until their new home is decided.
-  const [customPage, setCustomPage] = useState<'connectors' | 'customizations'>('connectors');
   const openSearchTarget = useCallback((result: SearchResult) => {
     const target = result.target;
     setPaletteOpen(false);
@@ -2219,6 +2281,8 @@ export function App() {
   const wb = ide.layout.workbench;
   const focusedPaneState = focusedPane(wb);
   const focusedTab = activeTab(focusedPaneState);
+  // The Worker its bot's page shows (M5.10); read here, before any early return.
+  const focusedBotWorker = useBotWorker(focusedTab?.ref.kind === 'bot' ? focusedTab.ref.botId : null);
   const sessionById = useMemo(() => new Map(displaySessions.map(session => [session.id, session])), [displaySessions]);
   const findSession = useCallback((sessionId: string): Session | undefined =>
     sessionById.get(sessionId) ?? (readOnlySession?.id === sessionId ? readOnlySession : undefined),
@@ -2308,8 +2372,12 @@ export function App() {
       : null;
     if (intent || (pendingIntent && pendingIntent.expires < Date.now())) openIntentRef.current = null;
     const pendingNew = pendingNewChatRef.current;
+    const createdAtMs = navTarget.kind === 'chat'
+      ? parseHostTimestampMs(findSession(navTarget.sessionId)?.created_at)
+      : Number.NaN;
     const created = navTarget.kind === 'chat' && pendingNew
-      ? Date.parse(findSession(navTarget.sessionId)?.created_at ?? '') >= pendingNew.since - 2_000
+      ? ((!Number.isNaN(createdAtMs) && createdAtMs >= pendingNew.since - 5_000)
+        || (Date.now() - pendingNew.since <= 15_000))
       : false;
     if (pendingNew && created) pendingNewChatRef.current = null;
     ide.updateWorkbench(state => {
@@ -2389,6 +2457,10 @@ export function App() {
   // not repeated for the same update of the conversation (until it changes
   // or the connection comes back), so a refusal cannot loop either.
   const markReadTries = useRef(new Map<string, { runId: string; updatedAt: string }>());
+  // Opens once the app is signed in, not over the login page.
+  useEffect(() => {
+    if (offerWhereMoved && authed) openWhereThingsMoved();
+  }, [offerWhereMoved, authed]);
   const markReadReady = wsState === 'open' && authed;
   useEffect(() => {
     if (!markReadReady) {
@@ -2469,9 +2541,89 @@ export function App() {
     if (pending.expires >= Date.now()) pending.run();
   }, [activeSessionId]);
 
+  // ─── Panel 2 › Preview (0.8 M9, Rev 3–5) ───────────────────────────────
+  // Its own tabs: a single click opens an ephemeral tab, a double click pins.
+  // 0.8 (Q24): with a Session sidebar and Panel 2 both open on a narrow
+  // window, the app sidebar collapses so the chat keeps a usable width.
+  const anySessionSide = useAnySessionSide();
+  const setSidebarCollapsed = ide.setSidebarCollapsed;
+  // Q24 order: the left sidebar collapses first — also whenever Panel 2
+  // alone would leave Panel 1 under its minimum — before internal
+  // sidebars overlay and, last, Panel 2 folds (IdeShell).
+  useEffect(() => {
+    if (ide.layout.right.view == null || typeof window === 'undefined') return;
+    const current = ide.layoutRef.current;
+    const squeezed = window.innerWidth - current.right.width - current.sidebar.width < PANEL1_MIN_WIDTH;
+    if (!squeezed && (!anySessionSide || window.innerWidth >= NARROW_AUTO_COLLAPSE_PX)) return;
+    // Fires on the transition only, so the user can reopen the sidebar.
+    if (!current.sidebar.collapsed) setSidebarCollapsed(true);
+  }, [anySessionSide, ide.layout.right.view, ide.layoutRef, setSidebarCollapsed]);
+
+  /** Which pane surface last held user focus: Workbench (Panel 1) or Preview (Panel 2). */
+  const activeSurfaceRef = useRef<'workbench' | 'preview'>('workbench');
+  useEffect(() => {
+    if (ide.layout.right.view !== 'preview') activeSurfaceRef.current = 'workbench';
+  }, [ide.layout.right.view]);
+
+  const openInPreview = useCallback((ref: PreviewRef, pin: boolean) => {
+    updatePreview(state => openPreview(state, ref, { pin }));
+    ide.setRightView('preview');
+    activeSurfaceRef.current = 'preview';
+  }, [ide]);
+
+  const confirmClosePreviewTab = useCallback(async (tab: PreviewTab): Promise<boolean> => {
+    if (tab.ref.kind !== 'sidechat') return true;
+    // Close on a Side Chat deletes permanently.
+    const accepted = await confirmDialog({
+      title: appT('sidechat.close'),
+      message: sideChatCloseConfirmMessage(appT),
+      danger: true,
+      confirmLabel: appT('sidechat.closeConfirm.confirmLabel'),
+    });
+    if (accepted) ops.dispatch('sidechat.close', { sidechatId: tab.ref.sideChatId });
+    return accepted;
+  }, [appT, ops]);
+
+  const closeActivePreviewTab = useCallback(async () => {
+    const previewState = getPreview();
+    const active = previewState.tabs.find(tab => tab.id === previewState.activeId) ?? previewState.tabs.at(-1);
+    if (!active) return;
+    if (!(await confirmClosePreviewTab(active))) return;
+    updatePreview(state => closePreview(state, active.id));
+    if (getPreview().tabs.length === 0) {
+      activeSurfaceRef.current = 'workbench';
+      ide.setRightView(null);
+    }
+  }, [confirmClosePreviewTab, ide]);
+  /** Run a Sheet opener (diff, commit, path outside a tree) so its document
+   *  lands in Preview. */
+  const openDocInPreview = useCallback((sessionId: string | null, pin: boolean, open: () => void) => {
+    const run = () => {
+      docIntentRef.current = { target: 'focused', expires: Date.now() + 15_000, toPreview: { pin } };
+      open();
+    };
+    if (sessionId) runWhenActive(sessionId, run); else run();
+  }, [runWhenActive]);
+  /** A path from a Session (its File sidebar, a path chip): a file in a
+   *  known tree opens in the editor view, anything else through the Sheet. */
+  const openPathInPreview = (sessionId: string | null, absolutePath: string, pin: boolean, line?: number | null) => {
+    const target = fileTabTarget(absolutePath);
+    if (target) openInPreview({ kind: 'file', ...target, ...(line ? { line } : {}) }, pin);
+    else openDocInPreview(sessionId, pin, () => { void openFileInSheetRef.current(absolutePath, pin, line ?? undefined); });
+  };
+  // What a conversation's clicks reach (M1.12, Q20): paths and sent
+  // pictures go to Preview, web URLs to Browser. Stable for the context.
+  const previewRouteRef = useRef({ openPathInPreview, openInPreview, openUrlInBrowser });
+  previewRouteRef.current = { openPathInPreview, openInPreview, openUrlInBrowser };
+  const previewRoute = useMemo<PreviewRoute>(() => ({
+    openPath: (path, options) => previewRouteRef.current.openPathInPreview(null, path, options?.pin ?? false, options?.line ?? null),
+    openAttachment: (attachment, options) => previewRouteRef.current.openInPreview({ kind: 'attachment', ...attachment }, options?.pin ?? false),
+    openUrl: url => previewRouteRef.current.openUrlInBrowser(url),
+  }), []);
+
   // Documents (files, diffs, commits, worktrees) open as main-area tabs.
   const DOC_GROUPS: ReadonlySet<SheetGroup> = useMemo(() => new Set<SheetGroup>(['files', 'diffs', 'history', 'workspaces']), []);
-  const docIntentRef = useRef<{ target: PaneTarget; relativeTo?: string; replaceTabId?: string; expires: number } | null>(null);
+  const docIntentRef = useRef<{ target: PaneTarget; relativeTo?: string; replaceTabId?: string; expires: number; toPreview?: { pin: boolean } } | null>(null);
   const [docReveals, setDocReveals] = useState<string[]>([]);
   revealDocRef.current = (group, id) => {
     if (!DOC_GROUPS.has(group)) return;
@@ -2488,6 +2640,15 @@ export function App() {
       let next = state;
       for (const id of ready) {
         const sheetTab = allWbTabs.find(tab => tab.id === id)!;
+        // 0.8 (mock 8): opened from a Session's File · Git or a path chip,
+        // a document goes to Panel 2 › Preview instead of Panel 1.
+        if (intent?.toPreview) {
+          openInPreview({
+            kind: 'doc', docId: id, name: sheetTab.name,
+            ...(sheetTab.kind === 'file' && sheetTab.fullPath ? { path: sheetTab.fullPath } : {}),
+          }, intent.toPreview.pin);
+          continue;
+        }
         const ref: TabRef = {
           kind: 'doc',
           docId: id,
@@ -2511,35 +2672,9 @@ export function App() {
 
   const openFileInSheetRef = useRef(openFileInSheet);
   openFileInSheetRef.current = openFileInSheet;
-  const openDocFrom = useCallback((originPaneId: string | null, sessionId: string | null, open: () => void) => {
-    const run = () => {
-      docIntentRef.current = originPaneId
-        ? { target: 'other', relativeTo: originPaneId, expires: Date.now() + 15_000 }
-        : { target: 'focused', expires: Date.now() + 15_000 };
-      open();
-    };
-    if (sessionId) runWhenActive(sessionId, run); else run();
-  }, [runWhenActive]);
-
-  // ─── Working-tree files in the editor ──────────────────────────────────
-  /** The line a file tab reveals (a link to `path:42`), with a nonce so the
-   *  same line can be revealed again. */
-  const [fileLines, setFileLines] = useState<Record<string, { line: number; nonce: number }>>({});
-  const openFileTab = useCallback((input: {
-    workingTreeId: string;
-    path: string;
-    preview: boolean;
-    line?: number | null;
-    fromPaneId?: string | null;
-  }) => {
-    const ref = { kind: 'file' as const, workingTreeId: input.workingTreeId, path: input.path };
-    const id = tabKey(ref);
-    const line = input.line;
-    if (line && line > 0) setFileLines(previous => ({ ...previous, [id]: { line, nonce: (previous[id]?.nonce ?? 0) + 1 } }));
-    ide.updateWorkbench(state => openTab(state, ref, input.fromPaneId
-      ? { target: 'other', relativeTo: input.fromPaneId, preview: input.preview }
-      : { preview: input.preview }));
-  }, [ide]);
+  // 0.8 (M9.3, M9.7): documents and working-tree files from a conversation
+  // or a sidebar open in Panel 2 › Preview (openPathInPreview,
+  // openDocInPreview); Panel 1 no longer gets ephemeral file or doc tabs.
   /** A path in a known working tree (not an image, a PDF or a remote
    *  reference) opens in the editor; null when it does not. */
   const fileTabTarget = useCallback((absolutePath: string): { workingTreeId: string; path: string } | null => {
@@ -2571,16 +2706,11 @@ export function App() {
   }, [openExistingSession, setOpenIntent]);
 
   /** A Side Chat as its own tab, opposite its conversation. */
+  // 0.8 (Rev 4 #5): a Side Chat opens as a tab in Panel 2 › Preview.
   const openSideChatTab = useCallback((parentSessionId: string, sideChatId: string, fromPaneId?: string | null) => {
-    ide.updateWorkbench(state => {
-      const origin = fromPaneId ?? paneOfTab(state, tabKey({ kind: 'chat', sessionId: parentSessionId })) ?? state.focusedPaneId;
-      return openTab(state, { kind: 'sidechat', sideChatId, parentSessionId }, {
-        target: 'other',
-        relativeTo: origin,
-        preview: false,
-      });
-    });
-  }, [ide]);
+    void fromPaneId;
+    openInPreview({ kind: 'sidechat', sideChatId, parentSessionId }, true);
+  }, [openInPreview]);
 
   /** Open what belongs to a conversation (Summary, a plan…) in the pane
    *  opposite it; a side chat opens as its own tab. */
@@ -2599,7 +2729,7 @@ export function App() {
     });
   }, [ide, openSideChatTab]);
 
-  /** "Open side chat": a new Side Chat of the conversation, straight into a
+  /** "New Side Chat": a new Side Chat of the conversation, straight into a
    *  tab opposite it. */
   const startSideChatFor = useCallback((sessionId: string, fromPaneId?: string | null) => {
     const { sidechatId } = startSideChat(ops.dispatch, sessionId);
@@ -2621,7 +2751,10 @@ export function App() {
     const now = new Set(sideChats.map(entry => entry.id));
     const gone = [...knownSideChatsRef.current].filter(id => !now.has(id));
     knownSideChatsRef.current = now;
-    if (gone.length > 0) ide.updateWorkbench(state => closeTabs(state, gone.map(id => tabKey({ kind: 'sidechat', sideChatId: id, parentSessionId: '' }))));
+    if (gone.length > 0) {
+      ide.updateWorkbench(state => closeTabs(state, gone.map(id => tabKey({ kind: 'sidechat', sideChatId: id, parentSessionId: '' }))));
+      updatePreview(state => prunePreview(state, tab => tab.ref.kind !== 'sidechat' || !gone.includes(tab.ref.sideChatId)));
+    }
   }, [ide, sideChats]);
 
   // A fork opens beside the conversation it came from.
@@ -2691,12 +2824,24 @@ export function App() {
 
   // History (⌘[ ⌘] and the mouse's back/forward buttons): sidebar view
   // (mode) + conversation selection.
-  const { canGoBack, canGoForward, navigate: navGo } = useViewNav({
+  const { canGoBack, canGoForward, navigate: navGo, jump: navJump } = useViewNav({
     mode,
     activeSessionId,
     setMode,
     setActiveSessionId,
+    // 0.8 M1.6: ‹ from a bot opened out of IM returns to that IM tab (its scroll is kept per scope).
+    restorePlace: place => {
+      ide.setSidebarScope(place.scope);
+      if (place.tabId && findTab(ide.layoutRef.current.workbench, place.tabId)) ide.updateWorkbench(state => activateTab(state, place.tabId!));
+    },
   });
+  /** IM → Bots & Sessions for a local bot (PRD §4.3): a real view switch ‹ comes back from. */
+  const openInBots = useCallback((botId: string) => {
+    const from = focusedTab?.id ?? null;
+    ide.setSidebarScope('bots');
+    ide.updateWorkbench(state => openTab(state, { kind: 'bot', botId }, { preview: false }));
+    navJump({ scope: 'im', tabId: from }, { scope: 'bots', tabId: tabKey({ kind: 'bot', botId }) });
+  }, [focusedTab?.id, ide, navJump]);
   const navigateHistory = useCallback((delta: -1 | 1) => {
     cancelNavigationIntent();
     navGo(delta);
@@ -2710,21 +2855,26 @@ export function App() {
   }
 
   const openNewChatTab = useCallback(() => {
+    if (modeRef.current !== 'sessions') chooseMode('sessions');
     ide.updateWorkbench(state => openTab(state, { kind: 'new-chat' }));
-  }, [ide]);
+  }, [chooseMode, ide]);
 
   const toggleRight = useCallback((view: RightPanelView) => {
     retireSettingsScrollRef.current();
-    if (ide.layoutRef.current.right.view === view) {
+    if (nextPanel2View(ide.layoutRef.current.right.view, view) === null) {
       ide.setRightView(null);
       return;
     }
     if (view === 'terminal' && terminalUnavailable && !wbTabs.some(tab => tab.group === 'term')) return;
     ide.setRightView(view);
-    activateRail(view);
+    // Browser and Terminal reopen their last-used tab, or open a new one
+    // when they have none (R5-D2). Preview has no tab infrastructure yet
+    // (M9): it shows its own empty state.
+    if (view !== 'preview') activateRail(view);
   }, [activateRail, ide, terminalUnavailable, wbTabs]);
 
-  // The top bar's corner toggle reopens the tool used last (Terminal at first).
+  // ⌘-toggle of Panel 2 (layout.togglePanel2) reopens the mode used last
+  // (Terminal at first).
   const lastRightViewRef = useRef<RightPanelView>('terminal');
   useEffect(() => {
     if (ide.layout.right.view) lastRightViewRef.current = ide.layout.right.view;
@@ -2733,21 +2883,18 @@ export function App() {
     toggleRight(ide.layoutRef.current.right.view ?? lastRightViewRef.current);
   }, [ide, toggleRight]);
 
-  const selectSidebarView = useCallback((view: SidebarView) => {
-    const current = ide.layoutRef.current.sidebar;
-    if (current.view === view && !current.collapsed) {
-      ide.setSidebarCollapsed(true);
-      return;
-    }
-    // An activity-bar icon only switches the sidebar view (owner 2026-12-05);
-    // opening an automation or a connector from the list opens its tab.
-    ide.setSidebarView(view);
-  }, [ide]);
-
+  /** Split right (R5-D3, mock 8 `--split`): a pinned duplicate of a Panel 1
+   *  tab in Panel 2 › Preview; Panel 1 keeps its tab and can move on. A
+   *  restored two-pane layout still moves tabs between its panes. */
+  const splitRightTab = useCallback((tab: Tab) => {
+    openInPreview({ kind: 'split', key: tab.id, name: '', tab: tab.ref }, true);
+  }, [openInPreview]);
   const splitFocusedTab = useCallback(() => {
     const tab = activeTab(focusedPane(ide.layoutRef.current.workbench));
-    if (tab) ide.updateWorkbench(state => splitTab(state, tab.id));
-  }, [ide]);
+    if (!tab) return;
+    if (ide.layoutRef.current.workbench.panes.length === 2) ide.updateWorkbench(state => splitTab(state, tab.id));
+    else splitRightTab(tab);
+  }, [ide, splitRightTab]);
 
   const handleKeymapCommand = useCallback((command: import('@gian/shared').KeymapCommand) => {
     if (command === 'app.settings') {
@@ -2756,6 +2903,10 @@ export function App() {
     }
     if (command === 'session.new') {
       openNewChatTab();
+      return;
+    }
+    if (command === 'channel.create') {
+      requestCreateChannel();
       return;
     }
     if (command === 'layout.toggleSidebar') {
@@ -2820,6 +2971,16 @@ export function App() {
       return;
     }
     if (command === 'workbench.closeTab') {
+      const previewFocused = ide.layoutRef.current.right.view === 'preview'
+        && getPreview().tabs.length > 0
+        && (
+          activeSurfaceRef.current === 'preview'
+          || Boolean(document.activeElement instanceof Element && document.activeElement.closest('[data-testid="panel2-preview"], [data-testid="right-panel"]'))
+        );
+      if (previewFocused) {
+        void closeActivePreviewTab();
+        return;
+      }
       const tab = activeTab(focusedPane(ide.layoutRef.current.workbench));
       if (tab) closeTabWithEffects(tab);
       return;
@@ -2828,7 +2989,7 @@ export function App() {
     if (command === 'navigation.forward' && canGoForward) navigateHistory(1);
     if (command === 'session.rename') handleRenameStart();
   }, [
-    activeSessionId, canGoBack, canGoForward, chooseMode, closeTabWithEffects, displaySessions,
+    activeSessionId, canGoBack, canGoForward, chooseMode, closeActivePreviewTab, closeTabWithEffects, displaySessions,
     handleRenameStart, handleToggleSideChat, ide, navigateHistory, openExistingSession, openNewChatTab,
     ops, toggleRight, toggleRightPanel,
   ]);
@@ -2868,7 +3029,6 @@ export function App() {
   }, [canGoBack, canGoForward, navigateHistory, runtimeAuthStatus, splitFocusedTab]);
 
   // The Messages icon's badge (owner 2026-12-05): Needs you + Unread.
-  const messagesBadgeCount = messagesBadge(messagesCounts(displaySessions, bots ?? []));
 
   // Beginner guide in an empty main area. "Show getting started guide" in
   // Settings brings it back.
@@ -2904,18 +3064,19 @@ export function App() {
     rightRestoredRef.current = true;
     const view = ide.layoutRef.current.right.view;
     if (view === 'browser' && !window.gianDesktop?.browser) ide.setRightView(null);
-    else if (view) activateRail(view);
+    else if (view && view !== 'preview') activateRail(view);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [runtimeAuthStatus]);
-  const toolTabCount = rightView
-    ? allWbTabs.filter(tab => tab.group === (rightView === 'terminal' ? 'term' : 'browser')).length
-    : 0;
-  const toolTabCountRef = useRef(toolTabCount);
+  // Only a mode's own last tab closing collapses Panel 2: switching to a
+  // mode with fewer tabs (Preview has none yet) must not.
+  const toolGroup = rightView === 'terminal' ? 'term' : rightView === 'browser' ? 'browser' : null;
+  const toolTabCount = toolGroup ? allWbTabs.filter(tab => tab.group === toolGroup).length : 0;
+  const toolTabCountRef = useRef({ view: rightView, count: toolTabCount });
   useEffect(() => {
     const previous = toolTabCountRef.current;
-    toolTabCountRef.current = toolTabCount;
-    if (rightView && previous > 0 && toolTabCount === 0) ide.setRightView(null);
-  }, [ide, rightView, toolTabCount]);
+    toolTabCountRef.current = { view: rightView, count: toolTabCount };
+    if (toolGroup && previous.view === rightView && previous.count > 0 && toolTabCount === 0) ide.setRightView(null);
+  }, [ide, rightView, toolGroup, toolTabCount]);
 
   if (authStatus === 'checking') {
     return (
@@ -2947,6 +3108,31 @@ export function App() {
     find: sessionId => displaySessions.find(candidate => candidate.id === sessionId),
     open: sessionId => openChatTab(sessionId, { allowArchivedReadOnly: true }),
   };
+  const forkControlForSession = (session: Session) => {
+    if (session.id === activeSessionId && forkControl) return forkControl;
+    const cached = getCatalogCached(session.executor, session.agent_id ?? null);
+    if (!cached) {
+      void fetchCatalogCached(session.executor, session.agent_id ?? null).catch(() => undefined);
+      if (!isMirroredSession(session) && session.available_actions?.['session.fork']?.enabled === true) {
+        return { visible: true as const, enabled: true };
+      }
+    }
+    return sessionActionControlState(session, cached?.actions, 'session.fork', mirroredReason);
+  };
+  const forkEntryForSession = (session: Session) => {
+    const control = forkControlForSession(session);
+    return {
+      disabled: control.enabled !== true || forkHeadForking,
+      title: control.enabled
+        ? (forkHeadForking ? appT('fork.forking') : appT('fork.headTitle'))
+        : (control.reason ?? appT('fork.unavailable')),
+      onFork: () => {
+        if (control.enabled !== true || forkHeadForking) return;
+        const run = dispatchHeadFork(ops.dispatch, session.id);
+        setForkHeadRunId(run.id);
+      },
+    };
+  };
   const chatRowActions: ChatRowActions = {
     open: (sessionId, options) => openChatTab(sessionId, {
       preview: options.preview,
@@ -2954,6 +3140,11 @@ export function App() {
     }),
     splitSide: () => otherPaneSide(ide.layoutRef.current.workbench, ide.layoutRef.current.workbench.focusedPaneId),
     rename: sessionId => runWhenActive(sessionId, () => handleRenameStart()),
+    fork: sessionId => {
+      const session = findSession(sessionId);
+      if (!session || session.completed_at != null || botBySession.has(sessionId)) return null;
+      return forkEntryForSession(session);
+    },
     markUnread: sessionId => ops.dispatch('session.setUnread', { sessionId, unread: true }),
     setLater: (sessionId, input) => ops.dispatch('session.setLater', {
       sessionId,
@@ -2963,21 +3154,6 @@ export function App() {
     }),
     pickRemindTime: sessionId => setRemindPickFor(sessionId),
   };
-  // Messages (0.7.0, IM inbox 2026-12-05): one list for bots and chats,
-  // with the All / Unread / Later / Needs you filters.
-  const chatsList = (
-    <SessionsSidebar
-      mode={mode}
-      workspaces={displayWorkspaces}
-      sessions={displaySessions}
-      activeSessionId={activeSessionId}
-      onPinSession={sessionMainHandlers.onPin}
-      onArchiveSession={sessionId => sessionMainHandlers.onArchive(sessionId, true)}
-      onSelect={sessionId => openExistingSession({ sessionId, requestedListMode: 'sessions' })}
-      onNewChat={() => handleKeymapCommand('session.new')}
-      onNewWorkspace={() => setWsDialog({ kind: 'create' })}
-    />
-  );
   // The conversation's own chrome (title and menu) for the active chat.
   const chatChrome: ChatChrome | null = activeSession ? {
     sessionId: activeSession.id,
@@ -2993,7 +3169,26 @@ export function App() {
     const isActive = session.id === activeSessionId;
     const side = paneId ? otherPaneSide(wb, paneId) : 'right';
     const bot = botBySession.get(session.id);
-    return conversationMenuEntries(isActive ? sessionMenu : null, {
+    const resolvedMenu: import('./components/PathBreadcrumb.js').SessionMenuActions | null = isActive && sessionMenu
+      ? sessionMenu
+      : session.completed_at == null
+        ? {
+            onRename: () => runWhenActive(session.id, () => handleRenameStart()),
+            onCopyName: () => {
+              try { void navigator.clipboard?.writeText(session.name || ''); } catch { /* ignore */ }
+            },
+            ...(isMirroredSession(session) ? {} : {
+              onForceRecover: () => ops.dispatch('session.recover', { sessionId: session.id }),
+              recovering: pendingRuns.some(run => run.name === 'session.recover' && run.entityKey === sessionEntityKey(session.id)),
+            }),
+            ...(canMarkUnread(session) ? {
+              onMarkUnread: () => ops.dispatch('session.setUnread', { sessionId: session.id, unread: true }),
+            } : {}),
+            ...(!bot ? { forkHead: forkEntryForSession(session) } : {}),
+            onDelete: () => undefined,
+          }
+        : null;
+    return conversationMenuEntries(resolvedMenu, {
       otherSide: side,
       ...(bot ? {
         bot: {
@@ -3005,19 +3200,7 @@ export function App() {
             relativeTo: paneId ?? paneOfTab(state, tabKey({ kind: 'chat', sessionId: session.id })) ?? state.focusedPaneId,
             preview: false,
           })),
-          onDelete: () => {
-            void confirmDialog({
-              title: appT('bot.delete.title').replace('{name}', bot.name),
-              message: appT('bot.delete.message'),
-              confirmLabel: appT('bot.delete.confirm'),
-              danger: true,
-            }).then(ok => {
-              if (!ok) return;
-              void deleteBot(bot.id)
-                .then(() => refreshBots())
-                .catch(err => toast({ kind: 'error', message: err instanceof Error ? err.message : String(err) }));
-            });
-          },
+          onDelete: () => { void deleteBotWithConfirm(bot); },
           onTogglePause: () => {
             const paused = bot.pausedAt === null;
             void pauseBot(bot.id, paused)
@@ -3025,6 +3208,12 @@ export function App() {
               .catch(err => toast({ kind: 'error', message: err instanceof Error ? err.message : String(err) }));
           },
         },
+      } : {}),
+      // Q9: "Schedule…" targets this Session (fixed), gated on create (S02).
+      ...(!bot ? {
+        schedule: automationsApi().capabilities.create
+          ? { onOpen: () => setScheduleSession(session) }
+          : { disabled: true, title: appT('auto8.new.unavailable'), onOpen: () => undefined },
       } : {}),
       sideChat: {
         disabled: isActive ? sideChatControl?.enabled !== true : false,
@@ -3053,165 +3242,11 @@ export function App() {
       onArchive: session.archived === 1 ? null : () => sessionMainHandlers.onArchive(session.id, true),
     }, appT);
   };
-  const machineSegment = (session: Session | null): WhereSegment => ({
-    id: 'machine',
-    label: session?.remote_execution?.environment_name ?? appT('remote.local'),
-    icon: <Laptop size={14} aria-hidden />,
-  });
-  const repoSegment = (label: string, path: string | null): WhereSegment => ({
-    id: 'repo',
-    label,
-    icon: <Folder size={14} aria-hidden />,
-    ...(path ? { path } : {}),
-  });
-  const branchSegment = (label: string, path: string | null): WhereSegment => ({
-    id: 'branch',
-    label,
-    icon: <GitBranch size={14} aria-hidden />,
-    ...(path ? { path } : {}),
-  });
-  const chatWhere = (session: Session): WhereSegment[] => {
-    const isActive = session.id === activeSessionId;
-    const bot = botBySession.get(session.id);
-    if (bot) {
-      return [{
-        id: 'conversation',
-        label: bot.name,
-        icon: <BotAvatar bot={bot} size={16} />,
-        detail: ` · ${session.agent_name || session.executor}`,
-      }];
-    }
-    const workspace = displayWorkspaces.find(candidate => candidate.id === session.workspace_id) ?? null;
-    const tree = workingTrees.find(candidate => candidate.id === viewedWorkingTreeId(session)) ?? null;
-    const segments: WhereSegment[] = [machineSegment(session)];
-    const repoLabel = session.remote_execution?.repository_name ?? workspace?.name ?? null;
-    if (repoLabel) segments.push(repoSegment(repoLabel, session.remote_execution ? null : workspace?.path ?? null));
-    const branchLabel = isActive ? activeWorktreeName : tree ? worktreeDisplayName(tree) : null;
-    if (branchLabel) segments.push(branchSegment(branchLabel, session.remote_execution ? null : tree?.path ?? null));
-    segments.push({
-      id: 'conversation',
-      label: session.name || appT('coding.session.untitled'),
-      icon: <AgentLogo proxy={(session.proxy_plugin_id ?? session.executor) as ProductExecutor | null} fallback={session.agent_name || session.executor} size={14} />,
-      detail: session.agent_name ? ` · ${session.agent_name}` : undefined,
-    });
-    return segments;
-  };
-  const docWhere = (sheetTab: SheetTab | undefined, fallbackName: string): WhereSegment[] => {
-    if (!sheetTab) return [{ id: 'doc', label: fallbackName, icon: <DocIcon kind="md" size={14} /> }];
-    const tree = sheetTab.workingTreeId ? workingTrees.find(candidate => candidate.id === sheetTab.workingTreeId) ?? null : null;
-    const segments: WhereSegment[] = [machineSegment(sheetTab.sessionId ? findSession(sheetTab.sessionId) ?? null : null)];
-    const root = tree?.path.replace(/\/+$/, '');
-    if (tree) {
-      segments.push(repoSegment(tree.workspace_name, tree.path));
-      if (tree.branch) segments.push(branchSegment(worktreeDisplayName(tree), tree.path));
-    }
-    const rel = sheetTab.fullPath && root && sheetTab.fullPath.startsWith(`${root}/`)
-      ? sheetTab.fullPath.slice(root.length + 1)
-      : sheetTab.fileTreePath ?? null;
-    const folders = rel ? rel.split('/').slice(0, -1) : [];
-    folders.forEach((folder, index) => segments.push({
-      id: `dir-${index}`,
-      label: folder,
-      ...(root ? { path: `${root}/${folders.slice(0, index + 1).join('/')}` } : {}),
-    }));
-    segments.push({
-      id: 'doc',
-      label: sheetTab.name,
-      icon: <DocIcon kind={sheetTab.icoKind} size={14} />,
-      ...(sheetTab.fullPath ? { path: sheetTab.fullPath } : {}),
-    });
-    return segments;
-  };
-  /** The top bar for a working-tree file: machine › repo › branch ›
-   *  folders › file (Copy path on the file). */
-  const fileWhere = (workingTreeId: string, path: string): WhereSegment[] => {
-    const tree = workingTrees.find(candidate => candidate.id === workingTreeId) ?? null;
-    const segments: WhereSegment[] = [machineSegment(null)];
-    const root = tree ? tree.path.replace(/\/+$/, '') : null;
-    if (tree) {
-      segments.push(repoSegment(tree.workspace_name, tree.path));
-      if (tree.branch) segments.push(branchSegment(worktreeDisplayName(tree), tree.path));
-    }
-    const parts = path.split('/');
-    parts.slice(0, -1).forEach((folder, index) => segments.push({
-      id: `dir-${index}`,
-      label: folder,
-      ...(root ? { path: `${root}/${parts.slice(0, index + 1).join('/')}` } : {}),
-    }));
-    const absolute = root ? `${root}/${path}` : path;
-    segments.push({
-      id: 'doc',
-      label: parts.at(-1) ?? path,
-      icon: <DocIcon kind={fileIcoKind(path)} size={14} />,
-      path: absolute,
-    });
-    return segments;
-  };
   const panelTitleKey = (kind: string) => kind === 'summary' ? 'chatStatus.summary'
     : kind === 'activity' ? 'activity.title'
     : kind === 'sidechat' ? 'sidechat.title'
     : kind === 'plan' ? 'sheet.tab.plan'
     : 'ide.tab.detail';
-  const where: WhereSegment[] = (() => {
-    const tab = focusedTab;
-    if (!tab) return [];
-    const ref = tab.ref;
-    switch (ref.kind) {
-      case 'chat': {
-        const session = findSession(ref.sessionId);
-        return session ? chatWhere(session) : [];
-      }
-      case 'panel': {
-        const session = findSession(ref.sessionId);
-        const base = session ? chatWhere(session) : [];
-        return [...base, {
-          id: 'panel',
-          label: appT(panelTitleKey(ref.panel.kind)),
-          ...(ref.panel.kind === 'activity' ? { icon: <ActivityIcon size={14} aria-hidden /> } : {}),
-        }];
-      }
-      case 'doc':
-        return docWhere(ref.docId ? allWbTabs.find(sheetTab => sheetTab.id === ref.docId) : undefined, ref.name ?? ref.path ?? '');
-      case 'settings':
-        return [
-          { id: 'settings', label: appT('dock.settings'), icon: <SettingsIcon size={14} aria-hidden /> },
-          ...(mode === 'custom' ? [{ id: 'settings-page', label: appT('settings.nav.mcp') }]
-            : mode === 'agents' ? [{ id: 'settings-page', label: appT('settings.nav.agents') }] : []),
-        ];
-      case 'automations':
-        return [
-          { id: 'automations', label: appT('ide.view.automations'), icon: <CalendarClock size={14} aria-hidden /> },
-          ...(ref.scheduleId ? [{ id: 'automation', label: scheduleNames[ref.scheduleId] ?? ref.name ?? appT('ide.tab.automation') }] : []),
-        ];
-      case 'connectors':
-        return [
-          { id: 'connectors', label: appT('ide.view.connectors'), icon: <Plug size={14} aria-hidden /> },
-          ...(ref.connectorId ? [{ id: 'connector', label: ref.name ?? appT('ide.tab.connector') }] : []),
-        ];
-      case 'new-chat':
-        return [{ id: 'new-chat', label: appT('ide.tab.newChat'), icon: <SquarePen size={14} aria-hidden /> }];
-      case 'file':
-        return fileWhere(ref.workingTreeId, ref.path);
-      case 'sidechat': {
-        const parent = findSession(ref.parentSessionId);
-        const base = parent ? chatWhere(parent) : [];
-        return [...base, { id: 'sidechat', label: appT('sidechat.tab.title') }];
-      }
-      case 'conversation':
-      case 'threads': {
-        const described = describeHostTab(hostConversations, ref, bots ?? [], appT);
-        return [{ id: ref.kind, label: described.title, icon: described.icon }];
-      }
-      case 'memory': {
-        const bot = bots?.find(candidate => candidate.id === ref.botId);
-        return [
-          ...(bot ? [{ id: 'bot', label: bot.name, icon: <BotAvatar bot={bot} size={16} /> }] : []),
-          { id: 'memory', label: appT('bot.memory.tab'), icon: <Brain size={14} aria-hidden /> },
-          { id: 'memory-file', label: ref.path },
-        ];
-      }
-    }
-  })();
 
   // ─── Tabs: title, icon, dot ────────────────────────────────────────────
   const describeTab = (tab: Tab): TabDescription => {
@@ -3297,7 +3332,16 @@ export function App() {
       }
       case 'conversation':
       case 'threads':
+      case 'im':
         return describeHostTab(hostConversations, ref, bots ?? [], appT);
+      case 'bot': {
+        const bot = bots?.find(candidate => candidate.id === ref.botId);
+        return {
+          title: bot?.name ?? appT('bots8.bot'),
+          icon: bot ? <BotAvatar bot={bot} size={16} /> : <Brain size={16} aria-hidden />,
+          tooltip: bot ? `${bot.name} · ${appT('shell.scope.botsTitle')}` : undefined,
+        };
+      }
       case 'memory': {
         const bot = bots?.find(candidate => candidate.id === ref.botId);
         return {
@@ -3322,15 +3366,19 @@ export function App() {
       { kind: 'separator', id: 'sep-close' },
     ];
     if (tab.preview) entries.push({ id: 'keep-open', label: appT('tabs.keepOpen'), onSelect: () => ide.updateWorkbench(state => pinTab(state, tab.id)) });
-    entries.push({
+    entries.push(wb.panes.length === 2 ? {
       id: 'split',
-      label: appT(wb.panes.length === 2
-        ? (side === 'left' ? 'tabs.moveLeft' : 'tabs.moveRight')
-        : 'tabs.openInSplit'),
+      label: appT(side === 'left' ? 'tabs.moveLeft' : 'tabs.moveRight'),
       icon: Columns2,
       shortcut: '⌘\\',
       disabled: !canSplit,
       onSelect: () => ide.updateWorkbench(state => splitTab(state, tab.id)),
+    } : {
+      id: 'split',
+      label: appT('tabs.splitRight'),
+      icon: Columns2,
+      shortcut: '⌘\\',
+      onSelect: () => splitRightTab(tab),
     });
     if (tab.ref.kind === 'file') {
       const ref = tab.ref;
@@ -3394,9 +3442,14 @@ export function App() {
       openHere: sessionId => openChatTab(sessionId, { target: { paneId: pane.id }, preview: false, allowArchivedReadOnly: true }),
       otherSide: otherPaneSide(wb, pane.id),
     };
-    return (
-      <ChatChromeContext.Provider value={chatChrome}>
-        <ActivityActionsContext.Provider value={botBySession.has(session.id) ? activityActionsFor(session.id, pane.id) : null}>
+    // 0.8 (Rev 3 §1, mock 8): a coding Session gets File · Git toggles in
+    // its header and its own sidebar; its files, diffs and commits open in
+    // Panel 2 › Preview. Bot conversations keep the plain chat.
+    const isNonBotSession = !botBySession.has(session.id);
+    const codingSession = isNonBotSession && !session.remote_execution;
+    const treeId = codingSession ? viewedWorkingTreeId(session) : null;
+    const tree = treeId ? workingTrees.find(candidate => candidate.id === treeId) ?? null : null;
+    const conversation = (
         <ConversationTab
           key={session.id}
           session={session}
@@ -3408,18 +3461,15 @@ export function App() {
           plan={planStateBySession[session.id]}
           commands={sessionMainHandlers}
           fileRehype={isActive ? fileRehype : null}
-          onOpenFile={(absolutePath, permanent, line) =>
-            {
-              const target = fileTabTarget(absolutePath);
-              if (target) openFileTab({ ...target, preview: !permanent, line: line ?? null, fromPaneId: pane.id });
-              else openDocFrom(pane.id, session.id, () => { void openFileInSheetRef.current(absolutePath, permanent, line); });
-            }}
+          // 0.8 (mock 8 `--path`, Q20, M9.7): paths, diffs and last-turn
+          // changes open in Panel 2 › Preview — a click is ephemeral.
+          onOpenFile={(absolutePath, permanent, line) => openPathInPreview(session.id, absolutePath, permanent, line)}
           onOpenWebUrl={desktopBridge()?.browser ? openConversationUrl : undefined}
-          onOpenRelativeFile={href => openDocFrom(pane.id, session.id, () => openRelativeFileHref(href))}
-          onOpenDiff={item => openDocFrom(pane.id, session.id, () => { void openTranscriptDiffInSheet(item); })}
+          onOpenRelativeFile={href => openDocInPreview(session.id, false, () => openRelativeFileHref(href))}
+          onOpenDiff={item => openDocInPreview(session.id, false, () => { void openTranscriptDiffInSheet(item); })}
           onOpenPlan={payload => openPanelTab(session.id, { kind: 'plan', id: payload.id }, pane.id)}
           onOpenChat={request => openPanelTab(session.id, request, pane.id)}
-          onShowLastTurnChanges={(turn, path) => openDocFrom(pane.id, session.id, () => showLastTurnChanges(session, turn, path))}
+          onShowLastTurnChanges={(turn, path) => openDocInPreview(session.id, false, () => showLastTurnChanges(session, turn, path))}
           onReopen={() => { ops.dispatch('task.reopenSubtask', { sessionId: session.id }); }}
           onOpenAgents={() => { cancelNavigationIntent(); startTransition(() => { setMode('agents'); bumpNavSeq(); }); }}
           onLoadOlder={() => loadOlder(session.id, session.executor)}
@@ -3444,78 +3494,176 @@ export function App() {
           onConsumeMessageFocus={() => setMessageFocus(null)}
           directory={directory}
         />
+    );
+    return (
+      <ChatChromeContext.Provider value={chatChrome}>
+        <ActivityActionsContext.Provider value={botBySession.has(session.id) ? activityActionsFor(session.id, pane.id) : null}>
+        {isNonBotSession ? (
+          <SessionHeadToolsContext.Provider value={sessionId => (sessionId === session.id
+            ? <SessionSideTabs sessionId={session.id} filesAvailable={!!tree} gitAvailable={!!tree?.branch} />
+            : null)}>
+            <SessionFrame
+              sessionId={session.id}
+              root={tree?.path ?? null}
+              branchLine={tree?.branch ? tree.branch : null}
+              filesAvailable={!!tree}
+              gitAvailable={!!tree?.branch}
+              folderNav={tree ? {
+                root: tree.path,
+                sessionLabel: displayWorkspaces.find(candidate => candidate.id === session.workspace_id)?.name ?? tree.path.split('/').filter(Boolean).at(-1) ?? tree.path,
+                defaultWorkspace: folderDefaultWorkspace,
+                workspaces: folderWorkspaces.filter(ws => ws.id !== session.workspace_id),
+                trees: folderTrees,
+                onOpenFile: (path, permanent) => openPathInPreview(session.id, path, permanent),
+                onPickFolder: async () => (await pickWorkspaceFolder().catch(() => ({ path: undefined }))).path ?? null,
+              } : null}
+              renderStatus={() => {
+                const planState = planStateBySession[session.id];
+                return (
+                  <SessionStatusBody
+                    session={session}
+                    items={itemsBySession[session.id] ?? []}
+                    planText={planState?.text}
+                    planCompleted={planState?.completed}
+                    planStatus={planState?.status}
+                    planTurn={planState?.turn}
+                    onShowLastTurn={(turn, path) => openDocInPreview(session.id, false, () => showLastTurnChanges(session, turn, path))}
+                  />
+                );
+              }}
+              renderFiles={() => (
+                <Inspector
+                  key={`s8-files:${treeId ?? ''}`}
+                  tab="files"
+                  workingTreeId={treeId}
+                  workingTrees={workingTrees}
+                  revealFile={null}
+                  activeSessionId={session.id}
+                  onOpenFile={(rel, permanent) => {
+                    if (!tree) return;
+                    openPathInPreview(session.id, `${tree.path.replace(/\/+$/, '')}/${rel}`, permanent);
+                  }}
+                  canCommit={false}
+                  onComposePrompt={text => injectComposerDraft(session.id, text)}
+                />
+              )}
+              renderGitDiff={() => (
+                <Inspector
+                  key={`s8-changes:${treeId ?? ''}`}
+                  tab="changes"
+                  workingTreeId={treeId}
+                  workingTrees={workingTrees}
+                  revealFile={null}
+                  activeSessionId={session.id}
+                  onOpenFile={(rel, permanent) => {
+                    if (!tree) return;
+                    openPathInPreview(session.id, `${tree.path.replace(/\/+$/, '')}/${rel}`, permanent);
+                  }}
+                  canCommit
+                  onComposePrompt={text => injectComposerDraft(session.id, text)}
+                  onOpenChangesDiff={() => openDocInPreview(session.id, false, () => showChangesDiff())}
+                />
+              )}
+              renderGitHistory={() => (
+                <Suspense fallback={null}>
+                  <HistoryInspector8
+                    workingTreeId={treeId}
+                    ownerSessionId={session.id}
+                    selectedSha={null}
+                    onOpenCommit={commit => {
+                      if (treeId) openDocInPreview(null, false, () => openCommitInSheet({ workingTreeId: treeId, ...commit }));
+                    }}
+                  />
+                </Suspense>
+              )}
+            >
+              {conversation}
+            </SessionFrame>
+          </SessionHeadToolsContext.Provider>
+        ) : conversation}
         </ActivityActionsContext.Provider>
       </ChatChromeContext.Provider>
     );
   };
 
-  // Settings › MCP servers: the MCP servers Agents use (and, one click
-  // away, skills, hooks and rules).
-  const mcpSettingsPage = (
-    <main className="main settings-page mcp-settings-page" data-testid="settings-page">
+  // 0.8 Automations and Connectors & MCP (M6/M7): where their rows lead.
+  // Opening something from the Settings view leaves it first.
+  const automationLinks: AutomationLinks = {
+    openRun: (sessionId, runId) => { leaveSettings(); openScheduledTurn(sessionId, runId); },
+    openTarget: target => {
+      leaveSettings();
+      if (target.kind === 'bot') ide.updateWorkbench(state => openTab(state, { kind: 'bot', botId: target.bot.id }, { preview: false }));
+      else openChatTab(target.sessionId, { preview: false, allowArchivedReadOnly: true });
+    },
+  };
+  const connectorLinks: ConnectorLinks = {
+    openBinding: (botId, bindingId, name) => {
+      leaveSettings();
+      ide.updateWorkbench(state => openTab(state, { kind: 'connectors', connectorId: `${botId}:${bindingId}`, name }, { preview: false }));
+    },
+    newInbound: (botId, connectorName) => {
+      leaveSettings();
+      // S16 (C7): attaching an existing connector carries its name, so the new binding joins it.
+      ide.updateWorkbench(state => openTab(state, {
+        kind: 'connectors', connectorId: botId,
+        name: connectorName ? appT('connector.attach.tab').replace('{name}', connectorName) : appT('connector.new'),
+        ...(connectorName ? { attach: connectorName } : {}),
+      }, { preview: false }));
+    },
+    renderCustomizations: () => mcpSettingsBody,
+  };
+  // Agent customizations (skills, hooks, rules), one click from Settings ›
+  // Connectors & MCP. I3: no per-agent MCP inventory here any more; the
+  // registry is the only MCP home and agent-local MCPs are ignored.
+  const mcpSettingsBody = (
       <Suspense fallback={null}>
-        {customPage === 'connectors' ? (
-          <CustomView
-            key="mcp"
-            workspaces={displayWorkspaces}
-            kinds={['mcp']}
-            title={appT('settings.nav.mcp')}
-            listHeading={appT('connectors.mcp')}
-            headAction={(
-              <button type="button" className="btn xs ghost" data-testid="open-customizations"
-                      title={appT('connectors.customizations')}
-                      onClick={() => setCustomPage('customizations')}>
-                {appT('connectors.customizationsShort')}
-              </button>
-            )}
-            onOpenAgents={() => chooseMode('agents')}
-          />
-        ) : (
-          <CustomView
-            key="customizations"
-            workspaces={displayWorkspaces}
-            kinds={['skill', 'hook', 'rule']}
-            title={appT('connectors.customizationsShort')}
-            headAction={(
-              <button type="button" className="btn xs ghost" data-testid="open-connectors"
-                      onClick={() => setCustomPage('connectors')}>
-                {appT('settings.nav.mcp')}
-              </button>
-            )}
-            onOpenAgents={() => chooseMode('agents')}
-          />
-        )}
-      </Suspense>
-    </main>
-  );
-  const settingsPage = mode === 'custom' ? mcpSettingsPage : mode === 'agents' ? (
-    <main className="main settings-page agents-settings-page" data-testid="settings-page">
-      <Suspense fallback={null}>
-        <AgentsView
-          layout="settings"
-          ws={ws}
-          terminalPreferences={displayConfig?.terminal ?? DEFAULT_TERMINAL_PREFERENCES}
-          focusAgent={agentFocus}
+        <CustomView
+          key="customizations"
+          workspaces={displayWorkspaces}
+          kinds={['skill', 'hook', 'rule']}
+          title={appT('connectors.customizationsShort')}
+          onOpenAgents={() => chooseMode('agents')}
         />
       </Suspense>
-    </main>
-  ) : (
-    <main className="main settings-page" data-testid="settings-page">
-      <SettingsBody
-        listInPanel1
-        config={displayConfig}
-        apps={apps}
-        terminalOptions={terminalOptions}
-        activeSection={settingsSection}
-        onSectionChange={onSettingsNavSelect}
-        workspaces={displayWorkspaces}
-        identity={identity}
-        onSignOut={signOut}
-        onOpenAgentsPage={() => chooseMode('agents')}
-        remoteController={remoteController}
-      />
-    </main>
   );
+  const renderAgentsSettings = () => (
+    <Suspense fallback={null}>
+      <AgentsView
+        layout="settings"
+        ws={ws}
+        terminalPreferences={displayConfig?.terminal ?? DEFAULT_TERMINAL_PREFERENCES}
+        focusAgent={agentFocus}
+      />
+    </Suspense>
+  );
+  const renderLegacySettings = (key: NavKey) => (
+    <SettingsBody
+      listInPanel1
+      pageTitleShown
+      config={displayConfig}
+      apps={apps}
+      terminalOptions={terminalOptions}
+      activeSection={key}
+      onSectionChange={setSettingsSection}
+      workspaces={displayWorkspaces}
+      identity={identity}
+      onSignOut={signOut}
+      onOpenAgentsPage={() => chooseMode('agents')}
+      remoteController={remoteController}
+    />
+  );
+  const effectiveSettingsLocation: SettingsLocation = mode === 'agents' ? { section: 'agents', legacy: null }
+    : mode === 'custom' ? { section: 'connectors', legacy: null }
+    : settingsLocation;
+  const navigateSettings = (next: SettingsLocation) => {
+    retireSettingsScrollRef.current();
+    setSettingsLocation(next);
+    if (next.legacy) setSettingsSectionKey(next.legacy);
+    if (next.section === 'agents') chooseMode('agents');
+    else if (next.section === 'connectors') chooseMode('custom');
+    else chooseMode('settings');
+  };
+  const patchSettings = (patch: Partial<SystemConfig>) => { ops.dispatch('settings.save', { patch }); };
 
   const renderSheetSlot = (sheetTab: SheetTab) => {
     if (sheetTab.kind === 'workspace') {
@@ -3575,11 +3723,7 @@ export function App() {
         const session = findSession(ref.sessionId);
         if (!session) return <div className="pane-note"><p>{appT('chatPanel.unavailable')}</p></div>;
         return (
-          <LinkBehaviorProvider openFileInSheet={(path, permanent, line) => {
-            const target = fileTabTarget(path);
-            if (target) openFileTab({ ...target, preview: !permanent, line: line ?? null, fromPaneId: pane.id });
-            else openDocFrom(pane.id, null, () => { void openFileInSheetRef.current(path, permanent, line); });
-          }}
+          <LinkBehaviorProvider openFileInSheet={(path, permanent, line) => openPathInPreview(null, path, permanent, line)}
                                 openRelativeFileHref={openRelativeFileHref} openUrlInBrowser={openUrlInBrowser}
                                 openWebUrl={ref.panel.kind === 'activity' ? openConversationUrl : undefined}>
             <FileRefRehypeContext.Provider value={session.id === activeSessionId ? fileRehype : null}>
@@ -3598,7 +3742,7 @@ export function App() {
                 request={ref.panel as ChatPanelRequest}
                 items={itemsBySession[session.id] ?? []}
                 plan={planStateBySession[session.id]}
-                onShowLastTurn={(turn, path) => openDocFrom(pane.id, session.id, () => showLastTurnChanges(session, turn, path))}
+                onShowLastTurn={(turn, path) => openDocInPreview(session.id, false, () => showLastTurnChanges(session, turn, path))}
                 onOpenChat={request => ide.updateWorkbench(state => openTab(state, { kind: 'panel', sessionId: session.id, panel: request as PanelRequestLike }, { target: { paneId: pane.id } }))}
                 onClose={() => closeTabWithEffects(tab)}
               />
@@ -3661,8 +3805,8 @@ export function App() {
             tabId={tab.id}
             workingTreeId={ref.workingTreeId}
             path={ref.path}
-            line={fileLines[tab.id]?.line ?? null}
-            lineNonce={fileLines[tab.id]?.nonce ?? 0}
+            line={null}
+            lineNonce={0}
             onEdited={() => ide.updateWorkbench(state => pinTab(state, tab.id))}
           />
         );
@@ -3679,6 +3823,38 @@ export function App() {
             onResolve={action => sessionMainHandlers.onApprove(action.sessionId, action.approvalId, action.decision, undefined,
               action.nativeOptionId ? { nativeOptionId: action.nativeOptionId } : undefined)}
             onOpenChannel={channelId => ide.updateWorkbench(state => openTab(state, { kind: 'conversation', channelId }, { preview: false }))}
+            onOpenInBots={openInBots}
+            translation={systemConfig?.translation ?? null}
+            onMessageBot={botId => {
+              const dm = dmChannelForBot(botId, hostConversations.store.getSnapshot().directory);
+              if (dm) ide.updateWorkbench(state => openTab(state, { kind: 'conversation', channelId: dm }, { preview: false }));
+              else openBotDm(botId);
+            }}
+          />
+        ) : (
+          <div className="pane-note" data-testid="conversation-unavailable"><p>{appT('ide.chat.unavailable')}</p></div>
+        );
+      case 'im':
+        if (hostConversations && ref.view !== 'home') {
+          const openAt = (channelId: string, at: { rootId: string | null; entryId: string | null }) => {
+            openConversationAt(hostConversations, channelId, at);
+            ide.updateWorkbench(state => openTab(state, { kind: 'conversation', channelId }, { target: { paneId: pane.id }, preview: false }));
+          };
+          return ref.view === 'later'
+            ? <HostLaterTab runtime={hostConversations} bots={bots ?? []} onOpenAt={openAt} />
+            : <HostDraftsTab runtime={hostConversations} bots={bots ?? []} onOpenAt={openAt} />;
+        }
+        return hostConversations ? (
+          <HostHomeTab
+            runtime={hostConversations}
+            bots={bots ?? []}
+            onOpenAt={(channelId, at) => {
+              openConversationAt(hostConversations, channelId, at);
+              ide.updateWorkbench(state => openTab(state, { kind: 'conversation', channelId }, { target: { paneId: pane.id }, preview: false }));
+            }}
+            onOpenWorker={sessionId => openChatTab(sessionId, { target: 'other', relativeTo: pane.id, preview: false })}
+            onResolve={action => sessionMainHandlers.onApprove(action.sessionId, action.approvalId, action.decision, undefined,
+              action.nativeOptionId ? { nativeOptionId: action.nativeOptionId } : undefined)}
           />
         ) : (
           <div className="pane-note" data-testid="conversation-unavailable"><p>{appT('ide.chat.unavailable')}</p></div>
@@ -3696,29 +3872,53 @@ export function App() {
         ) : (
           <div className="pane-note" data-testid="conversation-unavailable"><p>{appT('ide.chat.unavailable')}</p></div>
         );
+      case 'bot': {
+        const bot = bots?.find(candidate => candidate.id === ref.botId);
+        if (!bot) return <div className="pane-note" data-testid="bot-unavailable"><p>{appT('bots8.unavailable')}</p></div>;
+        const botSession = bot.sessionId ? findSession(bot.sessionId) : null;
+        const sessionNote = <div className="pane-note"><p>{appT(bot.conversationError ? 'bots8.noConversation' : 'sheet.loading')}</p></div>;
+        const openMemory = (path: string, mode?: 'preview' | 'source') => ide.updateWorkbench(state => openTab(state, {
+          kind: 'memory', botId: bot.id, path: path || BOT_MEMORY_CORE, ...(mode ? { mode } : {}),
+        }, { target: 'other', relativeTo: pane.id, preview: false }));
+        return (
+          <BotPageTab
+            bot={bot}
+            workspaceName={displayWorkspaces.find(candidate => candidate.id === (bot.homeWorkspaceId ?? bot.workspaceId))?.name ?? null}
+            activity={botSession ? renderChatTab(botSession, pane, focused) : sessionNote}
+            renderSession={sessionId => {
+              const worker = findSession(sessionId);
+              return worker ? renderChatTab(worker, pane, focused) : sessionNote;
+            }}
+            actions={{
+              openDm: () => openBotDm(bot.id),
+              openMemory,
+              openSession: sessionId => openChatTab(sessionId, { preview: false, allowArchivedReadOnly: true }),
+              editInstructions: () => setInstructionsBot(bot),
+              pause: () => { void pauseBot(bot.id, !bot.pausedAt).then(next => { putBot(next); invalidateBot(next.id); })
+                .catch(err => toast({ kind: 'error', message: err instanceof Error ? err.message : String(err) })); },
+              delete: () => { void deleteBotWithConfirm(bot, () => closeTabWithEffects(tab)); },
+              openAutomationsSettings: () => navigateSettings({ section: 'automations', legacy: null }),
+              openConnectorsSettings: () => navigateSettings({ section: 'connectors', legacy: null }),
+              openCompanyIm: () => openSettingsSection('companyIm'),
+            }}
+          />
+        );
+      }
       case 'memory':
         return (
           <BotMemoryTab
             tabId={tab.id}
             botId={ref.botId}
             path={ref.path}
+            initialMode={ref.mode}
             onOpenFile={path => ide.updateWorkbench(state =>
               openTab(state, { kind: 'memory', botId: ref.botId, path }, { target: { paneId: pane.id }, preview: false }))}
           />
         );
       case 'settings':
-        return (
-          <SettingsTab
-            section={settingsSection}
-            agentsActive={mode === 'agents'}
-            mcpActive={mode === 'custom'}
-            onSelect={onSettingsNavSelect}
-            onOpenAgents={() => chooseMode('agents')}
-            onOpenMcp={() => { setCustomPage('connectors'); chooseMode('custom'); }}
-          >
-            {settingsPage}
-          </SettingsTab>
-        );
+        // The page itself is the full-shell view (IdeShell fullView) while
+        // this tab is focused; here it only marks its place.
+        return <div className="pane-note" data-testid="settings-tab"><p>{appT('settings8.inTab')}</p></div>;
       case 'automations':
         if (ref.scheduleId) {
           return (
@@ -3751,6 +3951,7 @@ export function App() {
           return (
             <ConnectorTab
               connectorId={ref.connectorId}
+              {...(ref.attach ? { attachName: ref.attach } : {})}
               onOpenConnector={(connectorId, name) => ide.updateWorkbench(state => {
                 // An issued or rotated connector takes this tab's place.
                 const opened = openTab(state, { kind: 'connectors', connectorId, name }, { target: { paneId: pane.id }, preview: false });
@@ -3905,43 +4106,52 @@ export function App() {
   const sidebarView = ide.layout.sidebar.view;
   const hostActiveKey = focusedTab?.ref.kind === 'conversation' ? `channel:${focusedTab.ref.channelId}`
     : focusedTab?.ref.kind === 'threads' ? 'threads'
-    : focusedTab?.ref.kind === 'chat' ? `session:${focusedTab.ref.sessionId}` : null;
+    : focusedTab?.ref.kind === 'im' ? `im-${focusedTab.ref.view}` : null;
   const messagesList = hostConversations ? (
     <HostConversationsSidebar
       runtime={hostConversations}
       bots={bots ?? []}
-      sessions={displaySessions}
-      workspaces={displayWorkspaces}
       activeKey={hostActiveKey}
       actions={{
         openChannel: channelId => ide.updateWorkbench(state => openTab(state, { kind: 'conversation', channelId }, { preview: false })),
         openThreads: () => ide.updateWorkbench(state => openTab(state, { kind: 'threads' }, { preview: false })),
-        openWorker: sessionId => openChatTab(sessionId, { preview: false }),
-        openSession: sessionId => openExistingSession({ sessionId, requestedListMode: 'sessions' }),
+        openHome: () => ide.updateWorkbench(state => openTab(state, { kind: 'im', view: 'home' }, { preview: false })),
+        openLater: () => ide.updateWorkbench(state => openTab(state, { kind: 'im', view: 'later' }, { preview: false })),
+        openDrafts: () => ide.updateWorkbench(state => openTab(state, { kind: 'im', view: 'drafts' }, { preview: false })),
         openBotDm,
-        newSession: () => handleKeymapCommand('session.new'),
-        removeBot: async botId => {
-          const bot = bots?.find(item => item.id === botId);
-          if (!bot) return;
-          const ok = await confirmDialog({
-            title: appT('bot.delete.title').replace('{name}', bot.name),
-            message: appT('bot.delete.message'),
-            confirmLabel: appT('bot.delete.confirm'),
-            danger: true,
-          });
-          if (!ok) return;
-          await deleteBot(bot.id)
-            .then(() => refreshBots())
-            .catch(err => toast({ kind: 'error', message: err instanceof Error ? err.message : String(err) }));
-        },
-        openBotSettings: botId => {
-          const bot = bots?.find(item => item.id === botId);
-          if (bot) setInstructionsBot(bot);
-        },
       }}
     />
-  ) : chatsList;
-  const sidebar = sidebarView === 'messages' ? messagesList
+  ) : (
+    <ImUnavailable
+      state={imProbe === 'unavailable' ? 'unavailable' : 'pending'}
+      onOpenBots={() => ide.setSidebarScope('bots')}
+    />
+  );
+  // Bots & Sessions (0.8 M5): its own sidebar; a bot opens its page.
+  // A Worker open in its bot's page marks the Worker row (M5.10): focusedBotWorker.
+  const botsActiveKey = focusedTab?.ref.kind === 'bot' ? (focusedBotWorker ? `worker:${focusedBotWorker}` : `bot:${focusedTab.ref.botId}`)
+    : focusedTab?.ref.kind === 'chat' ? (botBySession.has(focusedTab.ref.sessionId) ? `bot:${botBySession.get(focusedTab.ref.sessionId)!.id}` : `session:${focusedTab.ref.sessionId}`)
+    : null;
+  const botsList = (
+    <BotsSidebarHost
+      runtime={hostConversations ?? null}
+      bots={bots ?? []}
+      sessions={displaySessions}
+      workspaces={displayWorkspaces}
+      activeKey={botsActiveKey}
+      actions={{
+        openBot: botId => ide.updateWorkbench(state => openTab(state, { kind: 'bot', botId }, { preview: false })),
+        openWorker: (sessionId, botId) => {
+          ide.updateWorkbench(state => openTab(state, { kind: 'bot', botId }, { preview: false }));
+          setBotWorker(botId, sessionId);
+        },
+        openSession: sessionId => openExistingSession({ sessionId, requestedListMode: 'sessions' }),
+        pinSession: sessionMainHandlers.onPin,
+        archiveSession: sessionId => sessionMainHandlers.onArchive(sessionId, true),
+      }}
+    />
+  );
+  const sidebar = sidebarView === 'messages' ? (ide.layout.sidebar.scope === 'bots' ? botsList : messagesList)
     : sidebarView === 'files' || sidebarView === 'changes' || sidebarView === 'history' ? (
       <FilesView
         page={sidebarView}
@@ -3959,12 +4169,10 @@ export function App() {
           // The tree shown: picked by hand, else the focused conversation's.
           const tree = shownTreeId ? workingTrees.find(candidate => candidate.id === shownTreeId) : null;
           if (!tree) return;
-          const absolute = `${tree.path.replace(/\/+$/, '')}/${rel}`;
-          if (fileTabTarget(absolute)) openFileTab({ workingTreeId: tree.id, path: rel, preview: !permanent });
-          else openDocFrom(null, null, () => { void openFileInSheetRef.current(absolute, permanent); });
+          openPathInPreview(null, `${tree.path.replace(/\/+$/, '')}/${rel}`, permanent);
         }}
         onOpenCommit={commit => {
-          if (shownTreeId) openDocFrom(null, null, () => openCommitInSheet({ workingTreeId: shownTreeId, ...commit }));
+          if (shownTreeId) openDocInPreview(null, false, () => openCommitInSheet({ workingTreeId: shownTreeId, ...commit }));
         }}
         canCommit={!!activeSession}
         onComposePrompt={text => { if (activeSessionId) injectComposerDraft(activeSessionId, text); }}
@@ -4000,7 +4208,85 @@ export function App() {
       />
     );
 
-  // ─── Right panel: Browser and Terminal ─────────────────────────────────
+  const previewTitle = (tab: PreviewTab): string => {
+    switch (tab.ref.kind) {
+      case 'file': return tab.ref.path.split('/').at(-1) ?? tab.ref.path;
+      case 'doc': return tab.ref.name;
+      case 'sidechat': {
+        const ref = tab.ref;
+        const records = sideChats
+          .filter(entry => entry.parent_session_id === ref.parentSessionId)
+          .sort((a, b) => a.created_at.localeCompare(b.created_at));
+        const index = records.findIndex(entry => entry.id === ref.sideChatId);
+        return index >= 0
+          ? `${appT('sidechat.tab.title')} · ${sideChatLabel(appT, records[index]!, index)}`
+          : appT('sidechat.tab.title');
+      }
+      case 'split': return appT('tabs.splitTitle').replace('{name}', describeTab({ id: tab.ref.key, ref: tab.ref.tab, preview: false }).title);
+      case 'attachment': return tab.ref.name;
+    }
+  };
+  const renderPreviewTab = (tab: PreviewTab): ReactNode => {
+    const ref = tab.ref;
+    switch (ref.kind) {
+      case 'file':
+        return (
+          <FileEditorTab
+            key={tab.id}
+            tabId={`preview:${tab.id}`}
+            workingTreeId={ref.workingTreeId}
+            path={ref.path}
+            line={ref.line ?? null}
+            lineNonce={0}
+            onEdited={() => updatePreview(state => openPreview(state, ref, { pin: true }))}
+          />
+        );
+      case 'doc': {
+        const sheetTab = allWbTabs.find(candidate => candidate.id === ref.docId);
+        if (!sheetTab) return <div className="pane-note" data-testid="preview-doc-gone"><p className="pane-note-path">{ref.path ?? ref.name}</p></div>;
+        return (
+          <Suspense fallback={null}>
+            <SheetDocument
+              tab={sheetTab}
+              actions={sheetActions}
+              renderTab={renderSheetSlot}
+              externalEditors={displayConfig?.external_editors ?? []}
+              openApps={displayConfig?.open_apps}
+              onOpenWith={handleOpenWith}
+              onConfigureEditors={() => openSettingsSection('openwith')}
+            />
+          </Suspense>
+        );
+      }
+      case 'sidechat':
+        return (
+          <LinkBehaviorContext.Provider value={desktopBridge()?.browser ? { openWebUrl: openConversationUrl } : null}>
+            <SideChatTab
+              key={tab.id}
+              parent={findSession(ref.parentSessionId) ?? null}
+              sideChat={sideChats.find(entry => entry.id === ref.sideChatId) ?? null}
+              sideChatId={ref.sideChatId}
+              items={itemsBySidechat[ref.sideChatId] ?? []}
+              onOpenParent={() => openChatTab(ref.parentSessionId, { preview: false })}
+              onClosed={sidechatId => { handleSideChatClosed(sidechatId); updatePreview(state => closePreview(state, tab.id)); }}
+            />
+          </LinkBehaviorContext.Provider>
+        );
+      case 'split': {
+        // A second, live render of the Panel 1 tab. Its own pane id keeps
+        // focus, keyboard and "open beside" in Panel 1's hands.
+        const duplicate: Tab = { id: `split:${ref.key}`, ref: ref.tab, preview: false };
+        const pane: Pane = { id: 'p2-split', tabs: [duplicate], activeTabId: duplicate.id, recent: [duplicate.id] };
+        return <div key={tab.id} className="p8-split" data-testid="preview-split">{renderTab(duplicate, pane, false)}</div>;
+      }
+      case 'attachment':
+        return <AttachmentPreviewView key={tab.id} name={ref.name} url={ref.url} />;
+    }
+  };
+
+  // ─── Panel 2: Browser, Terminal and Preview (Rev 5) ────────────────────
+  // Browser and Terminal tabs stay mounted in the Sheet across mode
+  // switches (display:none), so terminals and pages never remount.
   const rightPanel = (
     <Suspense fallback={null}>
       <Sheet
@@ -4013,7 +4299,7 @@ export function App() {
           if (group === 'browser') addBrowserTab();
         }}
         {...(terminalUnavailable ? { terminalUnavailableReason: mirroredReason } : {})}
-        hidden={!rightView}
+        hidden={rightView !== 'browser' && rightView !== 'terminal'}
         renderTab={(sheetTab) => {
           if (sheetTab.kind === 'browser') {
             return (
@@ -4046,8 +4332,53 @@ export function App() {
           return null;
         }}
       />
+      {rightView === 'preview' && (
+        <PreviewPanel
+          title={previewTitle}
+          render={renderPreviewTab}
+          onFocus={() => { activeSurfaceRef.current = 'preview'; }}
+          onEmptied={() => {
+            activeSurfaceRef.current = 'workbench';
+            ide.setRightView(null);
+          }}
+          onCloseTab={confirmClosePreviewTab}
+        />
+      )}
     </Suspense>
   );
+
+  // Settings is a full-shell view (Rev 2 B2.3): while it is the focused tab
+  // the sidebar header offers "← Back" to where you came from, else it just
+  // closes.
+  const settingsFocused = focusedTab?.ref.kind === 'settings';
+  if (focusedTab && focusedTab.ref.kind !== 'settings') {
+    settingsBackToRef.current = `${appT(ide.layout.sidebar.scope === 'bots' ? 'shell.scope.bots' : 'shell.scope.im')} · ${describeTab(focusedTab).title}`;
+  }
+  const settingsFullView = settingsFocused ? {
+    sidebar: (
+      <SettingsNav
+        active={effectiveSettingsLocation.section}
+        onSelect={section => navigateSettings({ section, legacy: null })}
+      />
+    ),
+    main: (
+      <SettingsView
+        location={effectiveSettingsLocation}
+        config={displayConfig}
+        patch={patchSettings}
+        onNavigate={navigateSettings}
+        renderLegacy={renderLegacySettings}
+        renderAgents={renderAgentsSettings}
+        renderAutomations={() => <AutomationsSettingsPage bots={bots ?? []} sessions={displaySessions} links={automationLinks} />}
+        renderConnectorsPage={() => <ConnectorsSettingsPage bots={bots} sessions={displaySessions} links={connectorLinks} />}
+      />
+    ),
+  } : null;
+  // Settings is a full-shell view, not a place in Panel 1 (M10): leaving
+  // it closes its tab, which shows the tab you came from.
+  const leaveSettings = () => {
+    if (focusedTab?.ref.kind === 'settings') closeTabWithEffects(focusedTab);
+  };
 
   const chips = (
     <>
@@ -4083,11 +4414,42 @@ export function App() {
       data-connection={wsState === 'open' && authed ? 'ready' : wsState}
     >
       <Topbar
-        where={where}
         chips={chips}
         onOpenSearch={() => setPaletteOpen(true)}
-        rightOpen={rightView !== null}
-        onToggleRight={toggleRightPanel}
+        sidebarWidth={ide.layout.sidebar.width}
+        sidebarCollapsed={ide.layout.sidebar.collapsed}
+        onToggleSidebar={() => ide.setSidebarCollapsed(!ide.layoutRef.current.sidebar.collapsed)}
+        scope={ide.layout.sidebar.view === 'messages' && !settingsFocused ? ide.layout.sidebar.scope : null}
+        onSelectScope={scope => {
+          // Neither segment is selected in Settings; picking one leaves it
+          // (mock 7, note 1).
+          if (settingsFocused) leaveSettings();
+          ide.setSidebarScope(scope);
+        }}
+        botsBadge={botsNeedsYouCount(bots ?? [], displaySessions)}
+        canGoBack={canGoBack}
+        canGoForward={canGoForward}
+        onBack={() => navigateHistory(-1)}
+        onForward={() => navigateHistory(1)}
+        avatar={(
+          <AvatarQuickPopover
+            onOpenSettings={() => chooseMode('settings')}
+            onOpenProfile={() => navigateSettings({ section: 'profile', legacy: null })}
+            onOpenCompanyIm={() => openSettingsSection('companyIm')}
+            {...(displayConfig ? {
+              appearance: {
+                theme: displayConfig.theme,
+                accent: displayConfig.accent,
+                lightTheme: displayConfig.system_light_theme ?? 'warm',
+                onPatch: patchSettings,
+              },
+            } : {})}
+          />
+        )}
+        panel2View={rightView}
+        onSelectPanel2={toggleRight}
+        browserAvailable={!!window.gianDesktop?.browser}
+        {...(terminalUnavailable ? { terminalUnavailableReason: mirroredReason } : {})}
       />
       <ImageLightbox image={zoomImage} onClose={() => setZoomImage(null)} />
       {unsavedClose && (
@@ -4106,11 +4468,7 @@ export function App() {
         />
       )}
       {lookBot && (
-        <BotLookDialog
-          bot={lookBot}
-          onClose={() => setLookBot(null)}
-          onSaved={next => { putBot(next); invalidateBot(next.id); }}
-        />
+        <BotLookDialog bot={lookBot} onClose={() => setLookBot(null)} />
       )}
       {instructionsBot && (
         <EditBotInstructionsDialog
@@ -4141,6 +4499,20 @@ export function App() {
           })}
         />
       )}
+      <WhereThingsMovedSheet />
+      <BotDeleteHost />
+      {scheduleSession && (
+        <div className="a8-sheet-layer" data-testid="schedule-session-layer"
+             onMouseDown={event => { if (event.target === event.currentTarget) setScheduleSession(null); }}>
+          <NewAutomationSheet
+            bots={bots ?? []}
+            sessions={displaySessions}
+            fixedSession={scheduleSession}
+            onClose={() => setScheduleSession(null)}
+            onCreated={created => toast({ kind: 'success', message: appT('auto8.new.scheduled').replace('{name}', created.name).replace('{session}', scheduleSession.name ?? appT('coding.session.untitled')) })}
+          />
+        </div>
+      )}
       {paletteOpen && <Suspense fallback={null}><CommandPalette
         open={paletteOpen}
         onClose={() => { setPaletteOpen(false); setPaletteInitialQuery(undefined); }}
@@ -4155,20 +4527,27 @@ export function App() {
           inspectorAvailable: !!activeSessionId,
           browserAvailable: !!window.gianDesktop?.browser,
           activeSessionMirrored: sessionViewActive && activeSessionMirrored,
+          channelCreateAvailable: hostConversations !== null,
         }}
         onNavigate={openSearchTarget}
         onOpenSetting={openSettingsSection}
         onCommand={command => { setPaletteOpen(false); handleKeymapCommand(command); }}
         initialQuery={paletteInitialQuery}
       /></Suspense>}
+      <PreviewRouteContext.Provider value={previewRoute}>
       <GroupSlotsProvider runtime={groupRuntime}>
       <IdeShell
         ide={ide}
         sidebar={sidebar}
-        badges={{ messages: messagesBadgeCount }}
-        settingsOpen={wb.panes.some(pane => pane.tabs.some(tab => tab.ref.kind === 'settings'))}
-        onSelectView={selectSidebarView}
-        onOpenSettings={() => chooseMode('settings')}
+        sideActions={sidebarView === 'messages' && ide.layout.sidebar.scope === 'bots'
+          ? <BotsNewButton onNewSession={() => handleKeymapCommand('session.new')} /> : null}
+        onFocusWorkbench={() => { activeSurfaceRef.current = 'workbench'; }}
+        onFocusRightPanel={() => {
+          if (ide.layoutRef.current.right.view === 'preview') activeSurfaceRef.current = 'preview';
+        }}
+        {...(settingsFocused ? { onSettingsBack: leaveSettings } : {})}
+        settingsBackTo={settingsBackToRef.current}
+        fullView={settingsFullView}
         workbench={{
           describe: describeTab,
           renderTab,
@@ -4179,11 +4558,9 @@ export function App() {
           onStripDoubleClick: pane => { ide.updateWorkbench(state => focusPane(state, pane.id)); openNewChatTab(); },
         }}
         rightPanel={rightPanel}
-        browserAvailable={!!window.gianDesktop?.browser}
-        {...(terminalUnavailable ? { terminalUnavailableReason: mirroredReason } : {})}
-        onToggleRight={toggleRight}
       />
       </GroupSlotsProvider>
+      </PreviewRouteContext.Provider>
       {forkingSession && (
         <div className="fork-toast" role="status" aria-live="polite">
           <span className="spinner" />

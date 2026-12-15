@@ -1,0 +1,114 @@
+/* 0.8 Automations (M6, mocks 5 and 4 --automations), shared with
+   Connectors & MCP (M7, mock 6): list + detail in the main area, sheets.
+   Soft and rounded; inset dividers only. */
+@import './bots-v08.css';
+
+.set8-full { position: relative; }
+
+/* ---------- list + detail ---------- */
+.a8-page { position: relative; flex: 1; min-height: 0; display: flex; }
+.a8-list { flex: none; width: 380px; min-height: 0; display: flex; flex-direction: column; padding: 18px 10px 0 14px; }
+.a8-list-head { display: flex; align-items: center; gap: 10px; padding: 0 6px 10px 6px; }
+.a8-list-head h2 { flex: 1; min-width: 0; margin: 0; display: flex; align-items: baseline; gap: 8px; font: 650 17px/1.3 var(--font-sans); color: var(--text); }
+.a8-list-head h2 span { font: 450 14px/1.3 var(--font-sans); color: var(--text-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.a8-chips { padding: 0 6px 10px; }
+.a8-scroll { flex: 1; min-height: 0; overflow-y: auto; padding: 0 0 24px; display: flex; flex-direction: column; gap: 4px; }
+.a8-empty { margin: 12px 8px; font: 13px/1.5 var(--font-sans); color: var(--text-3); }
+.a8-error { margin: 8px 0 0; padding: 8px 10px; border-radius: 9px; background: var(--danger-soft); color: var(--danger); font: 13px/1.45 var(--font-sans); }
+
+.a8-group { display: flex; flex-direction: column; gap: 2px; margin-top: 6px; }
+.a8-group-hd {
+  display: flex; align-items: center; gap: 6px; height: 30px; padding: 0 8px; border: 0; background: none; cursor: pointer;
+  font: 650 11.5px/1 var(--font-sans); letter-spacing: 0.09em; text-transform: uppercase; color: var(--text-3);
+}
+.a8-group-hd svg { width: 14px; height: 14px; }
+.a8-group-hd span:first-of-type { flex: 1; text-align: left; }
+.a8-n { font-variant-numeric: tabular-nums; letter-spacing: 0; }
+
+.a8-row {
+  display: flex; align-items: center; gap: 11px; width: 100%; padding: 9px 10px; border: 0; border-radius: 12px;
+  background: none; cursor: pointer; text-align: left; color: var(--text);
+}
+.a8-row:hover { background: oklch(from var(--text) l c h / 0.04); }
+.a8-row.on { background: var(--surface-2); box-shadow: inset 0 0 0 1px oklch(from var(--text) l c h / 0.06); }
+.a8-row-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+.a8-row-text strong { font: 600 14.5px/1.3 var(--font-sans); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.a8-row-text > span { font: 13px/1.35 var(--font-sans); color: var(--text-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.a8-row-next, .a8-row-last { flex: none; font: 12.5px/1 var(--font-sans); color: var(--text-3); white-space: nowrap; }
+.a8-logo { border-radius: 6px; }
+
+.a8-detail { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; background: var(--surface); }
+.a8-detail-empty { align-items: center; justify-content: center; gap: 10px; color: var(--text-3); font: 14px var(--font-sans); }
+.a8-detail-empty svg { width: 28px; height: 28px; }
+.a8-detail-head { flex: none; display: flex; align-items: center; gap: 10px; padding: 18px 28px 8px; }
+.a8-head-icon { width: 20px; height: 20px; color: var(--text-2); }
+.a8-title {
+  display: inline-flex; align-items: center; gap: 4px; min-width: 0; border: 0; background: none; padding: 2px 6px; margin-left: -6px;
+  border-radius: 8px; cursor: pointer; font: 650 18px/1.3 var(--font-sans); color: var(--text);
+}
+.a8-title span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.a8-title svg { width: 16px; height: 16px; color: var(--text-3); flex: none; }
+.a8-title:hover { background: oklch(from var(--text) l c h / 0.05); }
+.a8-detail-body { flex: 1; min-height: 0; overflow-y: auto; padding: 14px 28px 40px; display: flex; flex-direction: column; gap: 16px; max-width: 1100px; }
+.a8-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 16px; align-items: start; }
+.a8-card { padding: 14px 18px 14px; display: flex; flex-direction: column; gap: 6px; }
+.a8-card .cap8 { display: flex; align-items: center; gap: 7px; }
+.a8-card .cap8 svg { width: 14px; height: 14px; }
+.a8-big { font: 650 17px/1.35 var(--font-sans); color: var(--text); display: flex; align-items: center; gap: 9px; }
+.a8-line { margin: 0; font: 13.5px/1.5 var(--font-sans); color: var(--text-3); }
+.a8-line strong { color: var(--text-2); }
+.a8-prompt { margin: 0; font: 14.5px/1.55 var(--font-sans); color: var(--text); white-space: pre-wrap; }
+.a8-run { gap: 14px; padding: 9px 0; }
+.a8-run-when { flex: none; width: 150px; font: 13.5px var(--font-sans); color: var(--text-2); }
+.a8-run-sum { flex: 1; min-width: 0; font: 13.5px var(--font-sans); color: var(--text-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* ---------- sheets ---------- */
+.a8-sheet {
+  position: absolute; z-index: 20; top: 10px; right: 10px; bottom: 10px; width: min(460px, calc(100% - 20px));
+  display: flex; flex-direction: column; background: var(--surface); border-radius: 16px;
+  box-shadow: var(--shadow-3, 0 18px 50px oklch(0 0 0 / 0.2)), inset 0 0 0 1px oklch(from var(--text) l c h / 0.08);
+}
+.a8-sheet-head { flex: none; display: flex; align-items: center; gap: 10px; padding: 16px 18px 6px; }
+.a8-sheet-head h2 { flex: 1; margin: 0; font: 650 17px/1.3 var(--font-sans); color: var(--text); }
+.a8-sheet-body { flex: 1; min-height: 0; overflow-y: auto; padding: 10px 18px 18px; display: flex; flex-direction: column; gap: 16px; }
+.a8-sheet-foot { flex: none; display: flex; justify-content: flex-end; gap: 10px; padding: 12px 18px 16px; }
+.a8-sheet .schedule-form { gap: 14px; }
+.a8-sheet .schedule-field { display: flex; flex-direction: column; gap: 6px; }
+.a8-radios { border: 0; padding: 0; margin: 0; gap: 8px; }
+.a8-radios label { display: flex; align-items: center; gap: 9px; font: 450 14px var(--font-sans); color: var(--text); }
+.a8-radios input { accent-color: var(--accent); width: 16px; height: 16px; }
+.a8-textarea { min-height: 84px; resize: vertical; padding: 8px 10px; }
+.a8-fixed { display: inline-flex; align-items: center; gap: 8px; font: 600 14px var(--font-sans); color: var(--text); }
+.a8-note {
+  margin: 4px 0 0; display: flex; gap: 8px; padding: 10px 12px; border-radius: 10px;
+  background: oklch(0.6 0.05 230 / 0.12); color: var(--text-2); font: 13px/1.5 var(--font-sans);
+}
+.a8-note svg { flex: none; width: 15px; height: 15px; margin-top: 2px; color: var(--text-3); }
+
+/* ---------- bot page tab ---------- */
+.a8-bot { display: flex; flex-direction: column; gap: 16px; max-width: 1080px; padding: 6px 4px 32px; position: relative; min-height: 100%; }
+.a8-bot-head { display: flex; align-items: flex-start; gap: 16px; }
+.a8-bot-head > div { flex: 1; min-width: 0; }
+.a8-bot-head h2 { margin: 0 0 4px; font: 650 17px/1.3 var(--font-sans); color: var(--text); }
+.a8-bot-head p { margin: 0; font: 14px/1.5 var(--font-sans); color: var(--text-3); }
+.a8-bot-card { padding: 12px 18px 12px; display: flex; flex-direction: column; }
+.a8-bot-card .cap8 { display: flex; align-items: center; gap: 7px; margin-bottom: 6px; }
+.a8-bot-card .cap8 svg { width: 14px; height: 14px; }
+.a8-bot-row { gap: 14px; }
+.a8-row-icon { width: 17px; height: 17px; color: var(--text-3); flex: none; }
+.a8-open { border: 0; background: none; padding: 0; text-align: left; cursor: pointer; }
+.a8-open:hover strong { text-decoration: underline; text-underline-offset: 3px; }
+.a8-settings-link { align-self: flex-start; }
+
+/* ---------- capability gates (S02: Create/Delete/Test where the Host can't) ---------- */
+.a8-gate {
+  margin: 0 6px 10px; display: flex; gap: 7px; align-items: flex-start;
+  font: 12.5px/1.45 var(--font-sans); color: var(--text-3);
+}
+.a8-gate svg { flex: none; width: 14px; height: 14px; margin-top: 2px; }
+.a8-bot > .a8-gate { margin: -8px 0 0; }
+.btn8:disabled { cursor: not-allowed; opacity: 0.5; }
+.btn8:not(.primary8):disabled:hover { background: var(--surface); }
+
+/* A Session's ▾ Schedule… (Q9): the same sheet, over the whole window. */
+.a8-sheet-layer { position: fixed; inset: 0; z-index: 60; background: oklch(0 0 0 / 0.12); }

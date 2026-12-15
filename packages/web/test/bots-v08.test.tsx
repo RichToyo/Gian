@@ -1,0 +1,252 @@
+/**
+ * 0.8 Bots & Sessions (M5, mock 4): the sidebar (status labels, Workers,
+ * repo folders, the "?" icon fix, the needs-you badge), the bot page tabs,
+ * the `.botpane`, the Gear sheet and Workers in the main pane. The bots
+ * store is mocked: nothing reaches the network.
+ */
+import { describe, expect, it, vi } from 'vitest';
+import { act, render, screen, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import type { ReactNode } from 'react';
+import type { PaBotActivityView, Session } from '@gian/shared';
+import type { BotDetail, BotView } from '../src/bots/bots-client.js';
+
+const activity: PaBotActivityView = {
+  botId: 'b1',
+  activity: 'working',
+  counts: { working: 1, needsYou: 1, watching: 2 },
+  needsYou: [{ kind: 'ask', id: 'ask1', title: 'Close #1190 as superseded?', detail: 'Asked in Thread · #release', options: ['Close #1190', 'Keep it open'], at: 1, taskId: null, sessionId: null, interactionId: null }],
+  working: [{ id: 't1', botId: 'b1', title: 'Ship acme-web 0.8.0-beta', goal: '', state: 'working', startedAt: 1, updatedAt: 2, finishedAt: null, startedBy: 'owner', currentStep: { index: 6, total: 8, title: '5 of 8 checks done' }, workers: { active: 1, total: 2 } }],
+  watching: [
+    { kind: 'automation', id: 'a1', title: 'Nightly e2e', detail: 'Every day at 02:00', status: 'active', lastFiredAt: null, nextRunAt: null },
+    { kind: 'connector', id: 'c1', title: 'CI webhooks', detail: 'Wakes the bot', status: 'active', lastFiredAt: null, nextRunAt: null },
+  ],
+  done: [],
+  memoryUpdatedAt: null,
+  context: null,
+} as unknown as PaBotActivityView;
+
+vi.mock('../src/bots/bots-store.js', () => ({
+  useBotActivity: () => activity,
+  useBotDetail: () => null,
+  useBotAgentName: () => 'Claude Code',
+  useBotAgents: () => [],
+  useBotHistory: () => [],
+  putBot: vi.fn(),
+  refreshBot: vi.fn(async () => {}),
+  refreshBots: vi.fn(async () => {}),
+  refreshBotActivity: vi.fn(async () => {}),
+}));
+
+const { ContextMenuProvider } = await import('../src/components/ContextMenu.js');
+const { LocaleProvider } = await import('../src/i18n/index.js');
+const { BotsSidebar, botStatus, botsNeedsYouCount, sessionLogo, ago } = await import('../src/botsv8/BotsSidebar.js');
+const { BotPage } = await import('../src/botsv8/BotPage.js');
+const { buildSidebar } = await import('../src/conversations/sidebar-model.js');
+const { turnSource } = await import('../src/botsv8/bot-adapter.js');
+const { setBotWorker, botWorker, __resetBotWorkersForTest } = await import('../src/botsv8/bot-worker.js');
+const { openBotSettings } = await import('../src/botsv8/bot-side.js');
+
+function inApp(node: ReactNode) {
+  return <LocaleProvider locale="en"><ContextMenuProvider>{node}</ContextMenuProvider></LocaleProvider>;
+}
+
+const bot = {
+  id: 'b1', name: 'Dev Bot', instructions: 'Ship carefully.', agentId: 'cc', modelId: null, effort: null, createdAt: 1,
+  sessionId: 's-bot', workspaceId: null, taskId: null, conversationError: null, homeWorkspaceId: null, pausedAt: null, deletedAt: null,
+  activity: 'working', unseenMessages: 0, activeWorkers: 1, openAsks: 1, openWorkItems: 1, allowExternalChannels: false,
+} as unknown as BotView;
+
+function session(id: string, extra: Partial<Session> = {}): Session {
+  return {
+    id, name: `Session ${id}`, executor: 'codex', status: 'idle', unread: 0, archived: 0, type: 'chat', workspace_id: 'w1', updated_at: '2026-12-12T10:00:00Z',
+    created_at: '2026-12-12T09:00:00Z', ...extra,
+  } as unknown as Session;
+}
+
+describe('Bots sidebar (0.8 M5)', () => {
+  it('falls back to the executor for a session icon (the "?" fix)', () => {
+    expect(sessionLogo({ proxy_plugin_id: null, executor: 'codex' } as never)).toBe('codex');
+    expect(sessionLogo({ proxy_plugin_id: 'claude-code', executor: 'cc' } as never)).toBe('claude-code');
+  });
+
+  it('labels bots Running, Needs you or Paused, never Idle', () => {
+    expect(botStatus({ paused: true, needsYou: 1, busy: true })).toBe('paused');
+    expect(botStatus({ paused: false, needsYou: 2, busy: true })).toBe('needs');
+    expect(botStatus({ paused: false, needsYou: 0, busy: true })).toBe('running');
+    expect(botStatus({ paused: false, needsYou: 0, busy: false })).toBeNull();
+    expect(ago('2026-12-12T10:00:00Z', Date.parse('2026-12-12T10:02:00Z'))).toBe('2m');
+    expect(ago('2026-12-11T10:00:00Z', Date.parse('2026-12-12T10:00:00Z'))).toBe('1d');
+  });
+
+  it('counts what needs you for the Bots badge', () => {
+    expect(botsNeedsYouCount([bot], [])).toBe(1);
+    expect(botsNeedsYouCount([{ ...bot, openAsks: 0 }], [])).toBe(0);
+  });
+
+  it('shows the chips, two-line bot rows, Workers, and collapsible Sessions group with repo folders', async () => {
+    localStorage.clear();
+    const user = userEvent.setup();
+    const model = buildSidebar({
+      bots: [bot],
+      sessions: [session('s1'), session('s2', { proxy_plugin_id: 'claude-code' } as Partial<Session>), session('w9', { status: 'running' } as Partial<Session>)],
+      workspaces: [{ id: 'w1', name: 'acme-web' }],
+      workers: [{ botId: 'b1', sessionId: 'w9', title: 'Fix flaky checkout test', status: 'working' } as never],
+    });
+    const openBot = vi.fn();
+    const openWorker = vi.fn();
+    render(inApp(
+      <BotsSidebar model={model} filter="all" onFilter={vi.fn()} activeKey={null} history={[]}
+                   actions={{ openBot, openWorker, openSession: vi.fn() }} />,
+    ));
+    expect(within(screen.getByRole('tablist')).getAllByRole('tab').map(tab => tab.textContent?.replace(/\d+$/, ''))).toEqual(['All', 'Unread', 'Later', 'Needs you']);
+    const row = screen.getByTestId('bots8-bot:b1:open');
+    expect(row).toHaveTextContent('Dev Bot');
+    expect(row).toHaveTextContent('Claude Code · 1 Worker');
+    expect(within(row).getByTestId('status-pill')).toHaveTextContent('Needs you');
+    await user.click(screen.getByTestId('bots8-bot:b1:fold'));
+    expect(openBot).not.toHaveBeenCalled();
+    await user.click(screen.getByTestId('bots8-worker:w9'));
+    expect(openWorker).toHaveBeenCalledWith('w9', 'b1');
+    await user.click(row);
+    expect(openBot).toHaveBeenCalledWith('b1');
+    expect(screen.getByText('Repo · 2 chats')).toBeInTheDocument();
+    const sessionsToggle = screen.getByTestId('bots8-sessions-toggle');
+    expect(sessionsToggle).toHaveTextContent('Sessions');
+    expect(sessionsToggle).toHaveAttribute('aria-expanded', 'true');
+    await user.click(sessionsToggle);
+    expect(sessionsToggle).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.queryByText('Repo · 2 chats')).toBeNull();
+    await user.click(sessionsToggle);
+    expect(screen.getByText('Repo · 2 chats')).toBeInTheDocument();
+  });
+});
+
+describe('bot page (0.8 M5, mock 4)', () => {
+  const detail = {
+    bot, workItems: [], followups: [], asks: [], interactions: [], automations: [], history: [],
+    events: [
+      { id: 'e1', botId: 'b1', jobId: null, source: 'user', kind: 'message', key: 'k1', payload: {}, wake: true, state: 'done', error: null, createdAt: 1, seenAt: 1, delivery: 'seen' },
+      { id: 'e2', botId: 'b1', jobId: null, source: 'user', kind: 'message', key: 'k2', payload: { channelName: 'release', threadRootId: 'r1' }, wake: true, state: 'done', error: null, createdAt: 2, seenAt: 2, delivery: 'seen' },
+    ],
+    workers: [{ id: 'wk1', jobId: 'j1', sessionId: 'w9', title: 'Fix flaky checkout test', agentId: null, modelId: null, effort: null, reason: 'Waiting for the iframe', status: 'active', createdAt: 1, updatedAt: 2 }],
+  } as unknown as BotDetail;
+
+  function page(extra: Partial<Parameters<typeof BotPage>[0]['actions']> = {}) {
+    const actions = { openDm: vi.fn(), openMemory: vi.fn(), openSession: vi.fn(), editInstructions: vi.fn(), pause: vi.fn(), delete: vi.fn(), ...extra };
+    render(inApp(
+      <BotPage bot={bot} detail={detail} workspaceName="acme-web" activity={<div data-testid="stream">stream</div>}
+               renderSession={id => <div data-testid={`session-${id}`}>worker {id}</div>} actions={actions} />,
+    ));
+    return actions;
+  }
+
+  it('renders conversation directly with no main tabs, unified header toggle, and title ▾ menu', async () => {
+    const user = userEvent.setup();
+    const actions = page();
+    expect(screen.getByTestId('stream')).toBeInTheDocument();
+    expect(screen.queryByTestId('bot-sources')).toBeNull();
+    expect(screen.queryByTestId('bot-tab-activity-button')).toBeNull();
+    expect(screen.queryByTestId('bot-tab-automations-button')).toBeNull();
+    expect(screen.queryByTestId('bot-tab-connectors-button')).toBeNull();
+    // No standalone sidebar toggle: the tabs at the head's top right open it.
+    expect(screen.queryByTestId('bot-pane-toggle')).toBeNull();
+    expect(screen.getByTestId('bot-side-tab-now')).toHaveAttribute('aria-pressed', 'true');
+    // The needs-you count rides on the Now tab.
+    expect(screen.getByTestId('bot-side-tab-now')).toHaveTextContent('Now1');
+    // Connectors appear compactly in the default Now tab; Automations appear in Upcoming.
+    expect(within(screen.getByTestId('botpane')).getByTestId('botpane-connectors')).toHaveTextContent('CI webhooks');
+    await user.click(screen.getByTestId('bot-side-tab-upcoming'));
+    expect(within(screen.getByTestId('botpane')).getByTestId('botpane-automations')).toHaveTextContent('Nightly e2e');
+    await user.click(screen.getByTestId('bot-title-menu'));
+    const menu = screen.getByTestId('context-menu');
+    expect(within(menu).getAllByRole('menuitem').map(item => item.textContent)).toEqual(expect.arrayContaining([
+      'Bot settings…', 'Open memory', 'Open DM in IM', 'Hide bot sidebar', 'Copy name', 'Pause bot', 'Delete bot…',
+    ]));
+    await user.click(within(menu).getByText('Open DM in IM'));
+    expect(actions.openDm).toHaveBeenCalled();
+  });
+
+  it('shows the .botpane: current work, what waits on you, Workers that open in the main pane', async () => {
+    const user = userEvent.setup();
+    page();
+    const pane = screen.getByTestId('botpane');
+    expect(within(pane).getByTestId('botpane-current')).toHaveTextContent('Ship acme-web 0.8.0-beta');
+    expect(within(pane).getByTestId('botpane-ask-ask1')).toHaveTextContent('Close #1190 as superseded?');
+    await user.click(within(pane).getByTestId('botpane-worker-w9'));
+    expect(screen.getByTestId('session-w9')).toBeInTheDocument();
+    expect(screen.getByTestId('bot-worker')).toHaveTextContent('Dev Bot/Fix flaky checkout test');
+    await user.click(screen.getByTestId('bot-worker-back'));
+    expect(screen.getByTestId('stream')).toBeInTheDocument();
+    await user.click(screen.getByTestId('bot-side-tab-upcoming'));
+    expect(screen.getByTestId('botpane')).toHaveTextContent('Nightly e2e');
+    expect(screen.getByTestId('botpane')).toHaveTextContent('CI webhooks');
+  });
+
+  it('shows the Worker a sidebar row opened through the bot, and ← Back clears it (M5.10)', async () => {
+    const user = userEvent.setup();
+    __resetBotWorkersForTest();
+    setBotWorker('b1', 'w9');
+    page();
+    expect(screen.getByTestId('session-w9')).toBeInTheDocument();
+    expect(screen.getByTestId('bot-worker')).toHaveTextContent('Dev Bot/Fix flaky checkout test');
+    await user.click(screen.getByTestId('bot-worker-back'));
+    expect(botWorker('b1')).toBeNull();
+    expect(screen.getByTestId('stream')).toBeInTheDocument();
+    __resetBotWorkersForTest();
+  });
+
+  it('opens Bot settings in the unified sidebar; its Connectors block is a read-only summary that links to Settings Connectors', async () => {
+    const user = userEvent.setup();
+    const openConnectorsSettings = vi.fn();
+    const actions = page({ openConnectorsSettings });
+    await user.click(screen.getByTestId('bot-side-tab-settings'));
+    const gear = screen.getByTestId('gear-sheet');
+    // The same PanelSideDrawer card as the bot views: docked title + close,
+    // no sheet of its own.
+    const side = screen.getByTestId('bot-side');
+    expect(side).toContainElement(gear);
+    expect(screen.getByTestId('bot-side-title')).toHaveTextContent('Bot settings');
+    expect(screen.getByTestId('bot-side-tab-settings')).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.queryByTestId('gear-close')).toBeNull();
+    expect(within(gear).getByTestId('gear-instructions')).toHaveTextContent('Ship carefully.');
+    const connectors = within(gear).getByTestId('gear-connectors');
+    expect(within(connectors).getByTestId('gear-mcp-summary')).toHaveTextContent('Gian Built-in MCPAliveAlways on');
+    expect(connectors).toHaveTextContent('CI webhooks · Wakes the bot');
+    expect(within(connectors).queryByRole('switch')).toBeNull();
+    await user.click(within(gear).getByTestId('gear-delete'));
+    expect(actions.delete).toHaveBeenCalled();
+    await user.click(within(gear).getByTestId('gear-open-connectors'));
+    expect(screen.queryByTestId('gear-sheet')).toBeNull();
+    expect(screen.getByTestId('botpane')).toBeInTheDocument();
+    expect(openConnectorsSettings).toHaveBeenCalledTimes(1);
+  });
+
+  it('routes every Bot settings entry point to the unified sidebar and toggles it from the tabs', async () => {
+    const user = userEvent.setup();
+    page();
+    // Title menu "Bot settings…" opens the Settings panel in the same drawer.
+    await user.click(screen.getByTestId('bot-title-menu'));
+    await user.click(within(screen.getByTestId('context-menu')).getByText('Bot settings…'));
+    expect(screen.getByTestId('bot-side')).toContainElement(screen.getByTestId('gear-sheet'));
+    // Clicking the active Settings entry again closes the sidebar.
+    await user.click(screen.getByTestId('bot-side-tab-settings'));
+    expect(screen.queryByTestId('bot-side')).toBeNull();
+    expect(screen.getByTestId('bot-side-tab-settings')).toHaveAttribute('aria-pressed', 'false');
+    // An external entry point (openBotSettings) opens it too.
+    act(() => openBotSettings('b1'));
+    expect(screen.getByTestId('gear-sheet')).toBeInTheDocument();
+    // "Show bot sidebar" from the title menu reopens the last bot view.
+    await user.click(screen.getByTestId('bot-side-close'));
+    await user.click(screen.getByTestId('bot-title-menu'));
+    await user.click(within(screen.getByTestId('context-menu')).getByText('Show bot sidebar'));
+    expect(screen.getByTestId('bot-side-title')).toHaveTextContent('Now');
+  });
+
+  it('reads turn sources from bot events (stub until the Host sends them)', () => {
+    expect(turnSource({ source: 'user', payload: {} })).toEqual({ kind: 'dm' });
+    expect(turnSource({ source: 'user', payload: { channelName: 'release' } })).toEqual({ kind: 'channel', name: 'release' });
+    expect(turnSource({ source: 'timer', payload: {} })).toEqual({ kind: 'automation', name: null });
+    expect(turnSource({ source: 'bot', payload: {} })).toEqual({ kind: 'workbench' });
+  });
+});

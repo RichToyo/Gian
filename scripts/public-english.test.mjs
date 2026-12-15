@@ -91,7 +91,7 @@ test('media review is an exact path and digest, never an extension or SVG waiver
 
 test('reviewed bytes match the manifest and private snapshots stay out', () => {
   const reviews = loadMediaReviews(readFileSync(mediaReviewPath(), 'utf8'));
-  assert.equal(reviews.size, 33);
+  assert.equal(reviews.size, 47);
   assert.ok(reviews.has('packages/desktop/resources/gian-menubarTemplate.png'));
   assert.ok(reviews.has('packages/desktop/resources/gian-menubarTemplate@2x.png'));
   for (const review of reviews.values()) {

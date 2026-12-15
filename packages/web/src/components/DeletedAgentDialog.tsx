@@ -82,7 +82,12 @@ export function DeletedAgentDialog({
   }, [busy, onLater]);
 
   return createPortal(
-    <div className="confirm-overlay" data-testid="deleted-agent-overlay">
+    <div
+      className="confirm-overlay"
+      role="dialog"
+      aria-modal="true"
+      data-testid="deleted-agent-overlay"
+    >
       <div
         ref={dialogRef}
         className="confirm-modal deleted-agent-dialog"

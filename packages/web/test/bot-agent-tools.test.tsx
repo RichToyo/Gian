@@ -7,7 +7,8 @@ import userEvent from '@testing-library/user-event';
 import type { Session, Workspace } from '@gian/shared';
 import { LocaleProvider } from '../src/i18n/index.js';
 import { NewAssistantDialog } from '../src/assistants/AssistantDialogs.js';
-import { SessionsSidebar } from '../src/components/SessionsSidebar.js';
+import { BotsNewButton, BotsSidebarHost } from '../src/botsv8/BotsSidebar.js';
+import type { BotView } from '../src/bots/bots-client.js';
 import { ContextMenuProvider } from '../src/components/ContextMenu.js';
 import { BotAgentNotice } from '../src/bots/BotConversation.js';
 import { mockFetch } from './setup.js';
@@ -101,40 +102,43 @@ describe('New bot: Agents that can\'t run bots', () => {
     expect(screen.queryByTestId('new-assistant-agent-note')).toBeNull();
   });
 
-  it('Messages: New bot is disabled with the reason when no Agent can run bots', async () => {
+  it('Bots & Sessions: New local bot is disabled with the reason when no Agent can run bots (SquarePen and +)', async () => {
     installPa([{ id: 'zcode', name: 'ZCode', canRunBots: 'no' }], [{ ...EXISTING }]);
     const user = userEvent.setup();
     renderWithOperations(
       <LocaleProvider locale="en">
         <ContextMenuProvider>
-          <SessionsSidebar mode="sessions" workspaces={[workspace]} sessions={[]} activeSessionId={null}
-                           onNewWorkspace={vi.fn()} onPinSession={vi.fn()} onArchiveSession={vi.fn()} onSelect={vi.fn()} />
+          <BotsNewButton onNewSession={vi.fn()} />
+          <BotsSidebarHost runtime={null} bots={[EXISTING as BotView]} sessions={[] as Session[]} workspaces={[workspace]} activeKey={null}
+                           actions={{ openBot: vi.fn(), openWorker: vi.fn(), openSession: vi.fn() }} />
         </ContextMenuProvider>
       </LocaleProvider>,
     );
-    // The bots list (and its Agents) has been read.
-    await screen.findByTestId('bot-row-bot-1');
-    await user.click(screen.getByTestId('messages-more'));
+    // The Agents have been read.
+    await waitFor(() => expect(screen.getByTestId('bots8-add')).toBeDisabled());
+    expect(screen.getByTestId('bots8-add')).toHaveAttribute('title', "None of your Agents can run bots: they don't provide Gian tools.");
+    await user.click(screen.getByTestId('bots8-new'));
     const item = await screen.findByTestId('ctx-new-bot');
     expect(item).toBeDisabled();
     expect(item).toHaveAttribute('title', "None of your Agents can run bots: they don't provide Gian tools.");
+    expect(screen.getByTestId('ctx-new-session')).toBeEnabled();
   });
 });
 
 describe('An existing bot on an Agent that can\'t run bots', () => {
   const bot = EXISTING;
 
-  it('its Messages row gives the reason instead of the last error', async () => {
+  it('its Bots row gives the reason instead of the last error', async () => {
     installPa([{ id: 'zcode', name: 'ZCode', canRunBots: 'no' }], [bot]);
     renderWithOperations(
       <LocaleProvider locale="en">
         <ContextMenuProvider>
-          <SessionsSidebar mode="sessions" workspaces={[workspace]} sessions={[] as Session[]} activeSessionId={null}
-                           onNewWorkspace={vi.fn()} onPinSession={vi.fn()} onArchiveSession={vi.fn()} onSelect={vi.fn()} />
+          <BotsSidebarHost runtime={null} bots={[bot as BotView]} sessions={[] as Session[]} workspaces={[workspace]} activeKey={null}
+                           actions={{ openBot: vi.fn(), openWorker: vi.fn(), openSession: vi.fn() }} />
         </ContextMenuProvider>
       </LocaleProvider>,
     );
-    const row = await screen.findByTestId('bot-row-bot-1');
+    const row = await screen.findByTestId('bots8-bot:bot-1:open');
     expect(row).toHaveTextContent(CANT);
     expect(row).not.toHaveTextContent('Some earlier failure');
     expect(row).toHaveAttribute('title', CANT);

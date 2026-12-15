@@ -136,12 +136,9 @@ function Dialog({ label, onClose, children }: {
   children: ReactNode;
 }) {
   return (
-    <div className="confirm-overlay" onClick={onClose}>
+    <div className="confirm-overlay" role="dialog" aria-modal="true" aria-label={label} onClick={onClose}>
       <div
         className="confirm-modal rs-modal"
-        role="dialog"
-        aria-modal="true"
-        aria-label={label}
         onClick={event => event.stopPropagation()}
       >
         {children}
@@ -714,7 +711,7 @@ function PairingClaimDialog({
   const busy = pairing.decision === 'pending';
 
   return (
-    <div className="confirm-overlay">
+    <div className="confirm-overlay" role="dialog" aria-modal="true" aria-label={t('settings.remote.pair.claim.title')}>
       <div
         className="confirm-modal rs-claim-modal"
         role="alertdialog"

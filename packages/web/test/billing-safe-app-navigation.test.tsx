@@ -1,10 +1,29 @@
-import { act, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import type { UserAgentStatus, Workspace } from '@gian/shared';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { App } from '../src/App.js';
 import { sessionContractFixture, stateSyncFixture } from './fixtures/ws-contract.js';
 import { getMockWebSockets, mockFetch } from './setup.js';
+import { IDE_LAYOUT_STORAGE_KEY } from '../src/workbench/use-ide-layout.js';
+import { WHERE_MOVED_SEEN_KEY } from '../src/onboarding/where-things-moved.js';
+
+/** 0.8 M8: the 0.7 Messages list no longer stands in for IM, so a session's
+ *  row is in Bots & Sessions, under its repo folder (folded at first). */
+async function sessionRow(id: string): Promise<HTMLElement> {
+  return waitFor(() => {
+    const sidebar = screen.getByTestId('bots8-sidebar');
+    for (const fold of sidebar.querySelectorAll<HTMLElement>('button.b8-repo-row[aria-expanded="false"]')) fireEvent.click(fold);
+    return within(within(sidebar).getByTestId(`bots8-session:${id}`)).getByTestId(`session-row-${id}`);
+  });
+}
+
+/** The sidebar starts on Bots & Sessions (top bar IM | Bots, M5). */
+function startOnBots(): void {
+  localStorage.setItem(IDE_LAYOUT_STORAGE_KEY, JSON.stringify({ sidebar: { view: 'messages', scope: 'bots' } }));
+  // A stored 0.7 layout would offer "Where things moved" (M8); seen already.
+  localStorage.setItem(WHERE_MOVED_SEEN_KEY, '1');
+}
 
 const workspace: Workspace = {
   id: 'workspace-billing',
@@ -54,8 +73,8 @@ describe('BILLING-001: read-only App navigation', () => {
     localStorage.clear();
     // Navigation coverage, not the main-page guide (getting-started.test.tsx).
     localStorage.setItem('gian.gettingStarted.hidden', '1');
-    // Messages folds a repo's chats under its row; this test clicks one.
-    localStorage.setItem('gian.messages.open', JSON.stringify(['repo:workspace-billing']));
+    // Sessions are listed in Bots & Sessions (M8: no 0.7 Messages list).
+    startOnBots();
   });
 
   it('opens Settings and a Claude Composer without dispatching a paid turn', async () => {
@@ -121,7 +140,7 @@ describe('BILLING-001: read-only App navigation', () => {
     act(() => socket.fakeMessage({ type: 'auth_ok', user: 'fixture-user' }));
     act(() => socket.fakeMessage(sync));
 
-    await user.click(await screen.findByTestId('session-row-claude-billing'));
+    await user.click(await sessionRow('claude-billing'));
     expect(await screen.findByRole('textbox', { name: 'Message…' })).toBeInTheDocument();
 
     await waitFor(() => {
@@ -129,12 +148,13 @@ describe('BILLING-001: read-only App navigation', () => {
       expect(requests.map(request => request.url)).toContain('/api/proxy/claude/capabilities');
     });
 
-    // Settings opens as a tab from the activity bar (0.7.0 IDE shell).
-    await user.click(screen.getByTestId('activity-settings'));
-    expect(await screen.findByTestId('settings-body')).toBeInTheDocument();
-    // Agents leads Settings (0.7.0) and opens as a Settings page
+    // Settings opens as a tab from the Avatar's Quick Popover (0.8 shell).
+    await user.click(screen.getByTestId('topbar-avatar'));
+    await user.click(await screen.findByTestId('avatar-settings'));
+    expect(await screen.findByTestId('settings8-nav')).toBeInTheDocument();
+    // Agents & Usage is a Settings section (0.8 M10)
     // (read-only GET loads: agents + proxy catalog).
-    await user.click(screen.getAllByTestId('settings-open-agents-page')[0]!);
+    await user.click(screen.getByTestId('settings8-nav-agents'));
     const mine = await screen.findByTestId('agents-group-mine');
     expect(mine).toHaveTextContent('My Agents');
     expect(mine).toHaveTextContent('1');

@@ -247,7 +247,7 @@ export class RemoteBots {
       const q = channelReadMethods[method].params.parse(raw);
       const ids = new Set(source.store.listBots().filter(b => this.visible(b,device)).map(b => b.id));
       if ('view' in q) {
-        const actor = (a: {kind:'owner'|'bot';id:string;name:string}) => ({kind:a.kind,id:remoteStableUuid('actor',a.id),name:name(a.name,'Bot')});
+        const actor = (a: {kind:'owner'|'bot'|'human';id:string;name:string}) => ({kind:a.kind==='bot'?'bot':'owner',id:remoteStableUuid('actor',a.id),name:name(a.name,'Bot')});
         for (let limit=q.limit ?? 50; limit>=1; limit=Math.floor(limit/2)) {
           let page;
           try { page = service.followed.page('device:'+device.id,limit,q.cursor,ids); }

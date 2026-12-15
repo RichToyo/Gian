@@ -1,0 +1,56 @@
+/**
+ * Which panel a bot page's unified sidebar shows (0.8 UI v2): one of the
+ * bot's views (`now`, `upcoming`, `history`, `memory`) or its settings
+ * (`settings`), or nothing (closed). One slot per bot, shared by every entry
+ * point (the header tabs, the title menu's "Bot settings...", external
+ * callers through `openBotSettings`), and kept while the bot's tab is
+ * switched away and back.
+ *
+ * A bot nobody has touched shows `now` (the sidebar starts open).
+ */
+import { useSyncExternalStore } from 'react';
+
+export type BotSideTab = 'now' | 'upcoming' | 'history' | 'memory' | 'settings';
+export type BotViewTab = Exclude<BotSideTab, 'settings'>;
+
+export const BOT_SIDE_DEFAULT: BotSideTab = 'now';
+
+const sides = new Map<string, BotSideTab | null>();
+/** The last bot view (not settings) each bot showed: "Show bot sidebar"
+ *  reopens it. */
+const lastViews = new Map<string, BotViewTab>();
+const listeners = new Set<() => void>();
+let version = 0;
+
+function emit() { version += 1; for (const listener of listeners) listener(); }
+function subscribe(listener: () => void) { listeners.add(listener); return () => { listeners.delete(listener); }; }
+
+export function botSide(botId: string): BotSideTab | null {
+  return sides.has(botId) ? sides.get(botId)! : BOT_SIDE_DEFAULT;
+}
+
+/** Opens the bot's sidebar on `tab` (null closes it). */
+export function setBotSide(botId: string, tab: BotSideTab | null): void {
+  if (sides.has(botId) && sides.get(botId) === tab) return;
+  sides.set(botId, tab);
+  if (tab && tab !== 'settings') lastViews.set(botId, tab);
+  emit();
+}
+
+/** The bot view "Show bot sidebar" reopens. */
+export function lastBotView(botId: string): BotViewTab {
+  return lastViews.get(botId) ?? 'now';
+}
+
+/** Opens the bot's settings in its unified sidebar (any entry point). */
+export function openBotSettings(botId: string): void {
+  setBotSide(botId, 'settings');
+}
+
+export function useBotSide(botId: string): BotSideTab | null {
+  useSyncExternalStore(subscribe, () => version, () => version);
+  return botSide(botId);
+}
+
+/** Test helper. */
+export function __resetBotSidesForTests(): void { sides.clear(); lastViews.clear(); emit(); }

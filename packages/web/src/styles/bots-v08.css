@@ -1,0 +1,290 @@
+/* 0.8 Bots & Sessions (M5, mock 4): sidebar, bot page, .botpane, Gear.
+   Soft and rounded; no full-row dividers; no header or sidebar lines. */
+@import './settings-v08.css';
+
+/* ---------- status ---------- */
+.b8-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--text-3); flex: none; }
+.b8-dot[data-tone="running"] { background: var(--ok); }
+.b8-dot[data-tone="needs"] { background: var(--warn); }
+.b8-dot[data-tone="paused"], .b8-dot[data-tone="idle"] { background: var(--text-3); }
+.b8-dot[data-tone="done"] { background: var(--azure, oklch(0.6 0.13 240)); }
+.b8-dot[data-tone="failed"] { background: var(--danger); }
+.pill8 {
+  display: inline-flex; align-items: center; gap: 5px; height: 22px; padding: 0 8px; border-radius: 7px; flex: none;
+  font: 600 12px/1 var(--font-sans); white-space: nowrap; background: oklch(from var(--text) l c h / 0.06); color: var(--text-2);
+}
+.pill8::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: currentColor; opacity: 0.9; }
+.pill8[data-tone="running"] { background: var(--ok-soft); color: color-mix(in oklch, var(--ok) 80%, var(--text)); }
+.pill8[data-tone="needs"], .pill8[data-tone="waiting"] { background: var(--warn-soft); color: var(--warn-text); }
+.pill8[data-tone="done"] { background: oklch(0.6 0.13 240 / 0.13); color: oklch(0.5 0.13 240); }
+.pill8[data-tone="failed"] { background: var(--danger-soft); color: var(--danger); }
+.pill8[data-tone="kind"]::before, .pill8[data-tone="paused"]::before, .pill8[data-tone="stopped"]::before { display: none; }
+.pill8[data-tone="kind"] { font-weight: 550; }
+
+/* ---------- sidebar ---------- */
+.b8-side { display: flex; flex-direction: column; min-height: 0; flex: 1; }
+.b8-chips { display: flex; flex-wrap: wrap; gap: 6px; padding: 4px 14px 10px; }
+.b8-chips button {
+  height: 28px; padding: 0 11px; border: 0; border-radius: 14px; cursor: pointer; font: 550 13px/1 var(--font-sans);
+  background: none; color: var(--text-2); box-shadow: inset 0 0 0 1px oklch(from var(--text) l c h / 0.1);
+  display: inline-flex; align-items: center; gap: 6px;
+}
+.b8-chips button.on { background: var(--text); color: var(--surface); box-shadow: none; }
+.b8-chip-n { font-weight: 650; opacity: 0.75; }
+.b8-scroll { flex: 1; min-height: 0; overflow-y: auto; padding: 0 8px 14px; }
+.b8-sec { margin-bottom: 6px; }
+.b8-sec-hd { display: flex; align-items: center; justify-content: space-between; padding: 6px 6px 4px 8px; }
+.b8-sec-hd h3 { margin: 0; }
+.b8-sec-hd h3 button {
+  display: inline-flex; align-items: center; gap: 6px; border: 0; background: none; padding: 0; cursor: pointer;
+  font: 650 12px/1 var(--font-sans); letter-spacing: 0.08em; text-transform: uppercase; color: var(--text-3);
+}
+.b8-sec-hd svg { width: 14px; height: 14px; }
+.b8-add { border: 0; background: none; color: var(--text-3); cursor: pointer; border-radius: 6px; width: 24px; height: 24px; display: inline-flex; align-items: center; justify-content: center; }
+.b8-add:hover { background: oklch(from var(--text) l c h / 0.06); color: var(--text); }
+.b8-row {
+  width: 100%; display: flex; align-items: center; gap: 10px; padding: 7px 8px; border: 0; border-radius: var(--r-3);
+  background: none; color: var(--text); text-align: left; cursor: pointer; font: 14px/1.3 var(--font-sans);
+}
+.b8-row:hover { background: oklch(from var(--text) l c h / 0.05); }
+.b8-row[aria-current="page"] { background: var(--surface); box-shadow: var(--shadow-1); }
+.b8-row:focus-visible { outline: 2px solid var(--accent); outline-offset: -1px; }
+.b8-av { position: relative; flex: none; display: inline-flex; }
+.b8-av-dot { position: absolute; right: -2px; bottom: -2px; width: 10px; height: 10px; border-radius: 50%; border: 2px solid var(--bg); background: var(--text-3); }
+.b8-av-dot[data-tone="running"] { background: var(--ok); }
+.b8-av-dot[data-tone="needs"] { background: var(--warn); }
+.b8-av-dot[data-tone="idle"], .b8-av-dot[data-tone="paused"] { background: var(--bg); box-shadow: inset 0 0 0 2px var(--text-3); }
+.b8-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.b8-title { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* Line 1 (design-v1 bsSide .l1): name, then the state, age and unread dot at the end. */
+.b8-l1 { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.b8-l1 .b8-title { flex: 1; min-width: 0; }
+.b8-l1 .pill8 { flex: none; }
+.b8-repo-row .pill8 { padding: 1px 7px; font-size: 11.5px; }
+.b8-repo-row .b8-title { min-width: 4.5em; }
+.b8-sub-t { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.b8-sub { display: inline-flex; align-items: center; gap: 4px; color: var(--text-3); font-size: 13px; overflow: hidden; white-space: nowrap; }
+.b8-fold, .b8-chev { display: inline-flex; width: 16px; height: 16px; border-radius: 4px; color: var(--text-3); }
+.b8-fold svg, .b8-chev { width: 14px; height: 14px; }
+.b8-fold:hover { background: oklch(from var(--text) l c h / 0.08); color: var(--text); }
+.b8-children { list-style: none; margin: 0 0 4px 22px; padding: 0 0 0 10px; position: relative; }
+.b8-children::before { content: ""; position: absolute; left: 0; top: 4px; bottom: 4px; width: 1.5px; border-radius: 1px; background: oklch(from var(--text) l c h / 0.08); }
+.b8-child { padding: 6px 8px; gap: 8px; font-size: 13.5px; }
+.b8-child .b8-title { flex: 1; font-weight: 500; color: var(--text-2); }
+.b8-earlier .b8-title, .b8-more { color: var(--text-3); font-weight: 550; }
+.b8-folder { width: 30px; height: 30px; flex: none; border-radius: 9px; display: inline-flex; align-items: center; justify-content: center; background: var(--surface); box-shadow: inset 0 0 0 1px oklch(from var(--text) l c h / 0.08); }
+.b8-folder svg { width: 15px; height: 15px; color: var(--text-3); }
+.b8-age { color: var(--text-3); font-size: 12.5px; flex: none; }
+.b8-unread { width: 8px; height: 8px; border-radius: 50%; background: var(--danger); flex: none; }
+.b8-empty { color: var(--text-3); font-size: 13px; padding: 8px 14px; }
+
+/* ---------- bot page ---------- */
+/* One seamless main surface like IM (0.8 UI v2): the main column has no
+   inner card and no divider; the docked PanelSideDrawer is an inset rounded
+   card beside it (panel-side-drawer.css), with no seam line of its own. */
+.bot8 { flex: 1; min-height: 0; display: flex; position: relative; container: bot8 / inline-size; overflow: hidden; }
+.bot8-inner { flex: 1; min-width: 0; min-height: 0; display: flex; gap: 0; position: relative; }
+.bot8-main { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; margin: 0; border: 0; border-radius: 0; box-shadow: none; container: p1main / inline-size; }
+.bot8-head {
+  flex: none; display: flex; align-items: center; gap: 8px; box-sizing: border-box; min-width: 0;
+  height: var(--pane-head-h, 48px); padding: 0 var(--pane-head-pad-r, 14px) 0 var(--pane-head-pad-l, 20px);
+}
+.bot8-title { display: inline-flex; align-items: center; gap: 4px; min-width: 0; border: 0; background: none; padding: 3px 6px; margin-left: -2px; border-radius: 8px; cursor: pointer; font: 650 var(--fz-15)/1.2 var(--font-sans); color: var(--text); }
+.bot8-title span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bot8-title svg { width: 14px; height: 14px; flex: none; color: var(--text-3); }
+.bot8-title:hover { background: oklch(from var(--text) l c h / 0.05); }
+.bot8-status { display: inline-flex; align-items: center; gap: 6px; flex: none; color: var(--text-3); font-size: var(--fz-12); }
+/* The unified sidebar tabs (Now | Upcoming | History | Memory | Bot
+   settings) at the right end of the title row; the title truncates first. */
+.bot8-head-fill { flex: 1 1 0; min-width: 8px; }
+.bot8-side-tabs { flex: none; }
+@container p1main (max-width: 600px) {
+  .bot8-head .pill8[data-tone="kind"] { display: none; }
+  .bot8-head .psd-tab:not(.icon-only) { padding: 0 7px; }
+  .bot8-head .psd-tab:has(svg) .psd-tab-label {
+    position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap;
+  }
+}
+@container p1main (max-width: 400px) {
+  .bot8-head .bot8-status { display: none; }
+}
+.tabs8 { display: flex; gap: 18px; padding: 0 18px; }
+.tabs8 button {
+  position: relative; display: inline-flex; align-items: center; gap: 6px; height: 36px; padding: 0 2px; border: 0; background: none;
+  color: var(--text-2); font: 550 14px/1 var(--font-sans); cursor: pointer;
+}
+.tabs8 button.on { color: var(--text); font-weight: 650; }
+.tabs8 button.on::after { content: ""; position: absolute; left: 0; right: 0; bottom: 2px; height: 2.5px; border-radius: 2px; background: var(--accent); }
+.tab8-n { min-width: 18px; height: 18px; padding: 0 5px; border-radius: 9px; background: oklch(from var(--text) l c h / 0.07); font: 650 11.5px/18px var(--font-sans); text-align: center; color: var(--text-2); }
+.tab8-n.warn8 { background: var(--warn-soft); color: var(--warn-text); }
+.bot8-activity, .bot8-worker { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.bot8-embed { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.bot8-embed > * { flex: 1; min-height: 0; }
+/* The 2 Bot lines (0.8 UI v2): the embedded conversation's `.main` island
+   kept its floating card chrome (4px top/bottom margin, radius and the
+   `--shadow-1` 1px ring), so its top edge drew a hairline right under the
+   bot title row and its frame boxed the stream. Inside Panel 1's single
+   `.pane-card` it is one open surface, like IM. */
+.bot8-embed > .main { margin: 0; border-radius: 0; box-shadow: none; }
+/* Per-turn origin (M5.5): a quiet badge above each user turn of the bot stream. */
+.src8-turnwrap { display: flex; flex-direction: column; }
+.src8-turn { display: flex; justify-content: flex-end; margin: 14px 0 4px; }
+.src8[data-kind="unknown"] { background: oklch(from var(--text) l c h / 0.06); color: var(--text-3); font-style: italic; }
+.src8[data-kind="workbench"] { background: oklch(from var(--text) l c h / 0.07); color: var(--text-2); }
+.src8-strip { display: flex; flex-wrap: wrap; gap: 8px; padding: 8px 18px 4px; }
+.src8-item { display: inline-flex; align-items: center; gap: 6px; color: var(--text-3); font-size: 12px; }
+.src8 {
+  display: inline-flex; align-items: center; gap: 5px; height: 24px; padding: 0 9px; border-radius: 8px;
+  font: 600 12.5px/1 var(--font-sans); background: oklch(from var(--text) l c h / 0.05); color: var(--text-2);
+}
+.src8 svg { width: 13px; height: 13px; }
+.src8[data-kind="dm"] { background: var(--accent-soft); color: var(--accent-text); }
+.src8[data-kind="thread"], .src8[data-kind="channel"] { background: oklch(0.6 0.13 240 / 0.12); color: oklch(0.5 0.13 240); }
+.bot8-crumb { display: flex; align-items: center; gap: 8px; padding: 8px var(--pane-head-pad-r, 14px) 8px var(--pane-head-pad-l, 20px); font-size: 14px; }
+.bot8-crumb-sep { color: var(--text-3); }
+.link8 { display: inline-flex; align-items: center; gap: 4px; border: 0; background: none; padding: 0; cursor: pointer; color: var(--accent-text); font: 600 13px var(--font-sans); }
+.link8 svg { width: 14px; height: 14px; }
+
+/* ---------- .botpane (inside unified PanelSideDrawer) ---------- */
+/* Body only: its tabs sit in the bot page's title row and its title + close
+   in the drawer card's head. */
+.bp8 {
+  flex: 1; min-width: 0; max-width: 100%; min-height: 0; display: flex; flex-direction: column;
+  overflow: hidden; border-radius: 0; background: transparent; box-shadow: none;
+}
+.bp8-dim { display: inline-flex; align-items: center; gap: 6px; min-width: 0; color: var(--text-3); font-size: 12.5px; line-height: 1.4; }
+.bp8-body { flex: 1; min-width: 0; min-height: 0; overflow-y: auto; overflow-x: hidden; padding: 8px 14px 16px; display: flex; flex-direction: column; gap: 8px; }
+.bp8-body .cap8 { display: flex; align-items: center; gap: 6px; margin: 8px 0 0; }
+.bp8-body .cap8 svg { width: 13px; height: 13px; }
+.bp8-split { justify-content: space-between; }
+.bp8-card {
+  display: flex; flex-direction: column; gap: 5px; padding: 11px 12px; border: 0; border-radius: 12px; background: var(--surface);
+  box-shadow: inset 0 0 0 1px oklch(from var(--text) l c h / 0.06); text-align: left; font: 13px/1.4 var(--font-sans); color: var(--text);
+}
+.bp8-card strong { display: inline-flex; align-items: center; gap: 7px; font-size: 14px; font-weight: 650; }
+.bp8-worker { flex-direction: row; flex-wrap: wrap; align-items: center; justify-content: space-between; cursor: pointer; }
+.bp8-worker.on { box-shadow: inset 0 0 0 1.5px var(--accent-ring); }
+.bp8-wide { flex-basis: 100%; }
+.bp8-bar { height: 5px; border-radius: 3px; background: oklch(from var(--text) l c h / 0.08); overflow: hidden; }
+.bp8-bar i { display: block; height: 100%; background: var(--ok); border-radius: 3px; }
+.bp8-ask { display: flex; flex-direction: column; gap: 6px; padding: 12px; border-radius: 12px; background: var(--surface); box-shadow: inset 0 0 0 1.5px oklch(from var(--warn) l c h / 0.45); font-size: 13px; }
+.bp8-ask strong { font-size: 14px; }
+.bp8-ask-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 4px; }
+.btn8.primary8 { background: var(--accent); color: var(--text-inv); box-shadow: none; }
+.btn8.danger8 { color: var(--danger); }
+.bp8-line { display: flex; align-items: center; gap: 8px; padding: 7px 8px; border: 0; border-radius: 10px; background: none; text-align: left; font: 13.5px var(--font-sans); color: var(--text); width: 100%; }
+.bp8-line svg { width: 15px; height: 15px; color: var(--text-3); flex: none; }
+.bp8-line > span:nth-of-type(1) { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+button.bp8-line { cursor: pointer; }
+button.bp8-line:hover { background: oklch(from var(--text) l c h / 0.05); }
+.bp8-empty { margin: 2px 0; color: var(--text-3); font-size: 13px; }
+/* Compact Automations & Connectors summaries inside Now tab. */
+.bp8-section { display: flex; flex-direction: column; gap: 6px; margin-top: 4px; }
+.bp8-manage { font-size: 12px; font-weight: 550; }
+.bp8-manage svg { width: 13px; height: 13px; }
+.bp8-compact-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.bp8-compact-row {
+  display: flex; align-items: center; gap: 8px; padding: 8px 10px; border-radius: 10px;
+  background: var(--surface); box-shadow: inset 0 0 0 1px oklch(from var(--text) l c h / 0.06);
+  min-width: 0;
+}
+.bp8-compact-ic { width: 14px; height: 14px; color: var(--text-3); flex: none; }
+.bp8-compact-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.bp8-compact-name { font: 600 13px/1.3 var(--font-sans); color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bp8-compact-sub { font: 12px/1.3 var(--font-sans); color: var(--text-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bp8-compact-pill { height: 20px; padding: 0 7px; font-size: 11px; flex: none; }
+/* History (day-grouped) and Memory (structured browser), M5.7. */
+.bp8-hist section { display: flex; flex-direction: column; gap: 2px; }
+.bp8-hrow { align-items: flex-start; }
+.bp8-hrow .b8-dot { margin-top: 6px; }
+.bp8-hist-t { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.bp8-hist-t strong { font-size: 13.5px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bp8-hist-t .bp8-dim { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bp8-mem { display: flex; flex-direction: column; gap: 6px; min-width: 0; max-width: 100%; }
+.bp8-mprev { min-width: 0; max-width: 100%; box-sizing: border-box; overflow: hidden; padding: 10px 12px; border-radius: 12px; background: var(--surface); box-shadow: inset 0 0 0 1px oklch(from var(--text) l c h / 0.07); }
+.bp8-mprev-h { display: flex; align-items: center; gap: 7px; min-width: 0; }
+.bp8-mprev-h svg { width: 15px; height: 15px; flex: none; color: var(--text-3); }
+.bp8-mprev-h strong { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13.5px; }
+.bp8-mprev-h .btn8 { flex: none; }
+.bp8-md {
+  margin: 8px 0 2px;
+  max-width: 100%;
+  box-sizing: border-box;
+  font: 12.5px/1.5 var(--font-mono, ui-monospace, monospace);
+  color: var(--text-2);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  max-height: 220px;
+  overflow-x: auto;
+  overflow-y: hidden;
+}
+.bp8-mf .bp8-line > .bp8-dim { flex: none; }
+.bp8-mf-kids { margin-left: 16px; padding-left: 8px; position: relative; display: flex; flex-direction: column; }
+.bp8-mf-kids::before { content: ""; position: absolute; left: 0; top: 4px; bottom: 4px; width: 1.5px; border-radius: 1px; background: oklch(from var(--text) l c h / 0.08); }
+.bp8-more span { color: var(--text-3); font-weight: 550; }
+
+/* ---------- Bot settings (a panel of the unified PanelSideDrawer) ---------- */
+/* In flow inside the drawer card, like the bot views: no sheet overlay, no
+   own head (the drawer's title row reads "Bot settings" + close). */
+.gear8 { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
+.gear8-body { flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; padding: 4px 12px 16px; display: flex; flex-direction: column; gap: 10px; }
+.gear8 .card8 { padding: 12px 14px 4px; }
+.gear8 .row8-ctl { max-width: none; min-width: 0; }
+/* Readable at the 260px-520px sidebar width: rows wrap their control under
+   the label instead of squeezing it, and inputs never overflow the card. */
+.gear8 .card8 { min-width: 0; }
+.gear8 .row8 { flex-wrap: wrap; gap: 8px 12px; min-width: 0; }
+.gear8 .row8-text { min-width: min(100%, 120px); }
+.gear8 .row8-text strong { font-size: 13.5px; }
+.gear8 .row8-text > span { font-size: 12.5px; }
+.gear8 .row8-ctl { flex-wrap: wrap; justify-content: flex-end; }
+.gear8 .select8, .gear8 .input8 { min-width: 0; max-width: 100%; }
+.gear8 .chip8 { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.gear8-quote { flex: 1; margin: 0; font: 13px/1.5 var(--font-sans); color: var(--text-2); display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+
+/* ---------- company IM (Rev 6 M5) ---------- */
+.pill8.b8-co { gap: 4px; }
+.pill8.b8-co::before { display: none; }
+.pill8.b8-co svg { width: 12px; height: 12px; }
+.btn8.b8-co-act { height: 24px; padding: 0 9px; font-size: 12.5px; }
+.btn8.b8-co-act svg { width: 13px; height: 13px; }
+.btn8 .spin { animation: coim-spin 0.9s linear infinite; }
+.cog8 .cog8-head { padding-bottom: 4px; }
+.cog8-who { display: inline-flex; align-items: center; gap: 6px; font-family: var(--font-mono); font-weight: 600; }
+.cog8-who svg { width: 14px; height: 14px; flex: none; color: var(--text-3); display: block; }
+.cog8-text { margin: 0 0 10px; font: 13px/1.5 var(--font-sans); color: var(--text-2); }
+.cog8-text b { color: var(--text); font-weight: 600; }
+.cog8[data-state="reconcile"] { box-shadow: inset 0 0 0 1.5px oklch(from var(--warn) l c h / 0.45); }
+.cog8-act { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin: 0 0 12px; font-size: 12.5px; color: var(--text-3); }
+.b8-gone { cursor: default; }
+.b8-gone:hover { background: none; }
+.b8-gone .b8-title { color: var(--text-2); }
+.b8-gone-av {
+  width: 30px; height: 30px; border-radius: 9px; display: inline-grid; place-items: center; font: 650 13px var(--font-sans);
+  color: var(--text-3); box-shadow: inset 0 0 0 1.5px oklch(from var(--text) l c h / 0.14);
+}
+.b8-gone-line { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0; }
+.b8-gone-line .link8 { font-size: 12.5px; flex: none; }
+.b8-gone-line .link8 svg { width: 13px; height: 13px; }
+.b8-gone-line .link8:disabled { opacity: 0.5; cursor: default; }
+.b8-del-ic { width: 14px; height: 14px; vertical-align: -2px; margin-right: 6px; color: var(--text-3); }
+.b8-gone-line .b8-sub { display: block; min-width: 0; text-overflow: ellipsis; }
+
+/* Gear › How it runs (M5.8–9): agent switch with its next-turn note, runtime selects. */
+.gear8-agent-btn { cursor: pointer; border: 0; }
+.gear8-agent-btn svg:last-child { width: 14px; height: 14px; }
+.gear8-agents { display: flex; flex-direction: column; gap: 2px; padding: 0 0 10px; }
+.gear8-agent-o { display: flex; align-items: center; gap: 10px; padding: 7px 8px; border: 0; border-radius: 10px; background: none; text-align: left; cursor: pointer; color: var(--text); font: 13.5px var(--font-sans); }
+.gear8-agent-o:hover:not(:disabled) { background: oklch(from var(--text) l c h / 0.05); }
+.gear8-agent-o.on { background: var(--surface); box-shadow: inset 0 0 0 1.5px var(--accent-ring); }
+.gear8-agent-o:disabled { opacity: 0.55; cursor: not-allowed; }
+.gear8-agent-t { flex: 1; display: flex; flex-direction: column; gap: 1px; }
+.gear8-agent-o small { color: var(--text-3); font-size: 12px; }
+.gear8-agent-o > svg { width: 15px; height: 15px; color: var(--accent); }
+.gear8-agent-note { display: flex; gap: 8px; margin-top: 6px; padding: 10px 12px; border-radius: 10px; background: oklch(from var(--accent) l c h / 0.08); font: 13px/1.45 var(--font-sans); color: var(--text-2); }
+.gear8-agent-note svg { width: 15px; height: 15px; flex: none; margin-top: 2px; color: var(--accent); }
+.gear8-agent-note em { font-style: normal; color: var(--text-3); }
+.gear8-agent-act { display: flex; justify-content: flex-end; gap: 8px; margin-top: 6px; }
+.gear8-runtime .select8 { min-width: 0; width: min(220px, 100%); }
+.gear8-note { margin: 2px 0 8px; }

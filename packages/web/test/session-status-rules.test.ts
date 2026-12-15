@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Session, SessionStatus } from '@gian/shared';
-import { sessionRowState } from '../src/components/SessionsSidebar.js';
+import { sessionRowState } from '../src/botsv8/SessionRow.js';
 import { chatRowMenuEntries, type ChatRowActions } from '../src/components/chat-row-menu.js';
 import { canAddToLater, canMarkUnread, canToggleLater, sessionTabDot } from '../src/workbench/tab-status.js';
 import { EN } from '../src/i18n/en.js';

@@ -166,6 +166,10 @@ describe('BrowserPanel', () => {
     expect(screen.queryByRole('menu', { name: 'More Browser actions' })).not.toBeInTheDocument();
 
     await openBrowserMenu();
+    // The menu's Escape listener is attached by the same effect that focuses
+    // its first item; under full-suite load the menu can render before that
+    // effect runs, so wait for the focus before pressing Escape.
+    await waitFor(() => expect(document.activeElement).toHaveAttribute('role', 'menuitem'));
     fireEvent.keyDown(document, { key: 'Escape' });
     expect(screen.queryByRole('menu', { name: 'More Browser actions' })).not.toBeInTheDocument();
   });

@@ -181,7 +181,7 @@ describe('the conversation’s right pane', () => {
     await open({ kind: 'thread', rootId: 'question' });
     await screen.findByTestId('thread-pane');
     expect(screen.getByTestId('pane-resize-conversation-thread')).toHaveAttribute('aria-valuenow', '520');
-    expect(screen.getByTestId('conversation-build').style.getPropertyValue('--cv-pane-width')).toBe('520px');
+    expect(screen.getByTestId('conversation-build').style.getPropertyValue('--psd-width')).toBe('520px');
   });
 });
 

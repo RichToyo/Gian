@@ -69,6 +69,7 @@ import { useT } from '../i18n/index.js';
 import type { AppIdentity } from '../controllers/use-app-auth.js';
 import { SettingsArchivePage } from './SettingsManagementPages.js';
 import { SettingsRemotePage } from './SettingsRemotePage.js';
+import { CompanyImSettingsPage } from '../company-im/settings/CompanyImSettingsPage.js';
 import type { RemoteSettingsController } from '../remote-settings/types.js';
 import { ToolSettingsPage } from './SettingsPreferencePages.js';
 import { SettingsStepper } from './SettingsStepper.js';
@@ -99,7 +100,8 @@ export type NavKey =
   | 'notifications'
   | 'updates'
   | 'account'
-  | 'remote';
+  | 'remote'
+  | 'companyIm';
 
 /** Dropdown option lists. Zoom uses the same step lattice the slider
  *  exposed (and Cmd+/- still snaps to); chat font sizes are concrete px. */
@@ -152,6 +154,7 @@ const NAV_GROUPS: Array<{ labelKey: string; pages: SettingsPage[] }> = [
     labelKey: 'settings.nav.group.connections',
     pages: [
       { key: 'remote', labelKey: 'settings.section.remote', sections: ['remote'] },
+      { key: 'companyIm', labelKey: 'settings.section.companyIm', sections: ['companyIm'] },
       { key: 'account', labelKey: 'settings.section.account', sections: ['account'] },
     ],
   },
@@ -163,7 +166,7 @@ const NAV_GROUPS: Array<{ labelKey: string; pages: SettingsPage[] }> = [
   },
 ];
 
-const SETTINGS_PAGES = NAV_GROUPS.flatMap(group => group.pages);
+export const SETTINGS_PAGES = NAV_GROUPS.flatMap(group => group.pages);
 
 /** The page that shows `section`; unknown keys (the retired AI Agents card)
  *  open General. */
@@ -221,6 +224,10 @@ interface Props {
   /** The Settings section (0.7.0): the page list lives in Panel 1, so the body
    *  renders only the selected page. */
   listInPanel1?: boolean;
+  /** The host already shows the page title (the 0.8 Settings view, M10):
+   *  the page's first section drops its own heading, so the title shows
+   *  once. Later sections keep theirs as sub-headings. */
+  pageTitleShown?: boolean;
 }
 
 /** Settings v4 — a Panel-2-owned surface. Ordinary preferences form one
@@ -246,6 +253,7 @@ export function SettingsBody({
   onOpenAgentsPage,
   remoteController = null,
   listInPanel1 = false,
+  pageTitleShown = false,
 }: Props) {
   const t = useT();
   if (!config) return <div style={{ padding: 20, color: 'var(--text-3)' }}>{t('common.loading')}</div>;
@@ -262,6 +270,7 @@ export function SettingsBody({
       onOpenAgentsPage={onOpenAgentsPage}
       remoteController={remoteController}
       listInPanel1={listInPanel1}
+      pageTitleShown={pageTitleShown}
     />
   );
 }
@@ -269,9 +278,10 @@ export function SettingsBody({
 function SettingsBodyInner({
   config, apps, terminalOptions, activeSection, identity, onSignOut,
   onSectionChange, workspaces,
-  onOpenAgentsPage, remoteController, listInPanel1,
+  onOpenAgentsPage, remoteController, listInPanel1, pageTitleShown,
 }: {
   listInPanel1: boolean;
+  pageTitleShown: boolean;
   config: SystemConfig;
   apps: string[];
   terminalOptions: TerminalOptions | null;
@@ -306,6 +316,10 @@ function SettingsBodyInner({
   // One page at a time: only the active page's sections render visibly.
   const page = settingsPageOf(activeSection);
   const onPage = (section: NavKey) => page.sections.includes(section);
+  // A section's own heading, unless it would repeat the host's page title.
+  const sectionTitle = (section: NavKey, labelKey: string) => (
+    pageTitleShown && page.sections[0] === section ? null : <h3 className="s2-sectiontitle">{t(labelKey)}</h3>
+  );
 
   function navigateToSection(section: NavKey) {
     onSectionChange?.(section);
@@ -409,7 +423,7 @@ function SettingsBodyInner({
         {/* ── Appearance ── */}
         <section id="settings-section-appearance" data-settings-section="appearance" hidden={!onPage('appearance')}
                  className="s2-section" style={{ order: 1 }}>
-          <h3 className="s2-sectiontitle">{t('settings.section.appearance')}</h3>
+          {sectionTitle('appearance', 'settings.section.appearance')}
           <div className="s2-card">
             <dl className="kv-grid">
               <dt>{t('settings.appearance.theme')}</dt>
@@ -511,7 +525,7 @@ function SettingsBodyInner({
         {/* ── Chat ── */}
         <section id="settings-section-chat" data-settings-section="chat" hidden={!onPage('chat')}
                  className="s2-section" style={{ order: 5 }}>
-          <h3 className="s2-sectiontitle">{t('settings.section.chat')}</h3>
+          {sectionTitle('chat', 'settings.section.chat')}
           <div className="s2-card">
             <dl className="kv-grid">
               <dt>{t('settings.chat.fontSize')}</dt>
@@ -579,7 +593,7 @@ function SettingsBodyInner({
         <section id="settings-section-terminal" data-settings-section="terminal" hidden={!onPage('terminal')}
                  className="s2-section" style={{ order: 11 }}>
           <div className="s2-section-heading">
-            <h3 className="s2-sectiontitle">{t('settings.section.terminal')}</h3>
+            {sectionTitle('terminal', 'settings.section.terminal')}
             <button
               type="button"
               className="btn sm secondary"
@@ -605,7 +619,7 @@ function SettingsBodyInner({
         {/* ── Notifications ── */}
         <section id="settings-section-notifications" data-settings-section="notifications" hidden={!onPage('notifications')}
                  className="s2-section" style={{ order: 16 }}>
-          <h3 className="s2-sectiontitle">{t('settings.section.notifications')}</h3>
+          {sectionTitle('notifications', 'settings.section.notifications')}
           <div className="s2-card">
             <NotificationsBlock config={config} onPatch={patch} />
           </div>
@@ -614,7 +628,7 @@ function SettingsBodyInner({
         {/* ── Updates ── */}
         <section id="settings-section-updates" data-settings-section="updates" hidden={!onPage('updates')}
                  className="s2-section" style={{ order: 17 }}>
-          <h3 className="s2-sectiontitle">{t('settings.section.updates')}</h3>
+          {sectionTitle('updates', 'settings.section.updates')}
           <div className="s2-card">
             <UpdatesBlock />
           </div>
@@ -623,7 +637,7 @@ function SettingsBodyInner({
         {/* ── Keymap ── */}
         <section id="settings-section-keymap" data-settings-section="keymap" hidden={!onPage('keymap')}
                  className="s2-section" style={{ order: 3 }}>
-          <h3 className="s2-sectiontitle">{t('settings.section.keymap')}</h3>
+          {sectionTitle('keymap', 'settings.section.keymap')}
           <div className="s2-card">
             <dl className="kv-grid shortcuts">
               {screenshotAvailable && (
@@ -711,7 +725,7 @@ function SettingsBodyInner({
         {/* ── Open with (merged: external editors + default app by file type) ── */}
         <section id="settings-section-openwith" data-settings-section="openwith" hidden={!onPage('openwith')}
                  className="s2-section" style={{ order: 12 }}>
-          <h3 className="s2-sectiontitle">{t('settings.section.openwith')}</h3>
+          {sectionTitle('openwith', 'settings.section.openwith')}
           <div className="s2-card">
             <p className="s2-help">{t('settings.openwith.help')}</p>
 
@@ -795,7 +809,7 @@ function SettingsBodyInner({
 
         <section id="settings-section-account" data-settings-section="account" hidden={!onPage('account')}
                  className="s2-section" style={{ order: 18 }}>
-          <h3 className="s2-sectiontitle">{t('settings.section.account')}</h3>
+          {sectionTitle('account', 'settings.section.account')}
           <div className="s2-card">
             <AccountBlock identity={identity} onSignOut={onSignOut} />
           </div>
@@ -804,8 +818,13 @@ function SettingsBodyInner({
         {/* ── Remote (WP5): enrollment, pairing, devices, audit ── */}
         <section id="settings-section-remote" data-settings-section="remote" hidden={!onPage('remote')}
                  className="s2-section" style={{ order: 19 }}>
-          <h3 className="s2-sectiontitle">{t('settings.section.remote')}</h3>
+          {sectionTitle('remote', 'settings.section.remote')}
           <SettingsRemotePage controller={remoteController} />
+        </section>
+        <section id="settings-section-companyIm" data-settings-section="companyIm" hidden={!onPage('companyIm')}
+                 className="s2-section" style={{ order: 20 }}>
+          {sectionTitle('companyIm', 'settings.section.companyIm')}
+          {onPage('companyIm') && <CompanyImSettingsPage />}
         </section>
         </> : (
           <SettingsArchivePage workspaces={workspaces} />

@@ -13,10 +13,10 @@
  * Closing the thread pane returns focus to the thread link it came from.
  */
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from 'react';
-import { Hash, PanelRight, X } from 'lucide-react';
+import { ArrowUpRight, Bookmark, BookmarkCheck, ChevronDown, Forward, Hash, MessagesSquare, PanelRight, X } from 'lucide-react';
 import { useT } from '../i18n/index.js';
 import { ReactionsContext, useReactionsState } from './reactions.js';
-import { DecideContext, DecidedContext, DeliveryRetryContext, LiveDeliveryIndicator, TimelineRows, type BotLook, type DecisionCardState, type DecisionHandlers } from './ConversationMessages.js';
+import { AuthorProfileContext, MessageActionsContext, MessageSelectionContext, type MessageActions, type MessageSelection, DecideContext, DecidedContext, DeliveryRetryContext, LiveDeliveryIndicator, ReceiptMembersContext, ReceiptPhasesContext, type ReceiptMember, TimelineRows, type BotLook, type DecisionCardState, type DecisionHandlers } from './ConversationMessages.js';
 import type { DecisionTarget } from './decision-answers.js';
 import { ConversationThreadPane, type FollowControl, type ThreadSend } from './ConversationThreadPane.js';
 import { TasksSection, type TaskActions } from './TasksSection.js';
@@ -31,10 +31,20 @@ import { buildPayload, ownerSendFields } from '../im-composer/model.js';
 import { rememberSent } from '../im-composer/sent.js';
 import { taskFromProjection, type TaskView } from './tasks-model.js';
 import type { ConversationStore } from './conversation-store.js';
-import type { ConversationRoot, ConversationThread } from './shared-types.js';
+import type { ConversationActor, ConversationMessage, ConversationRoot, ConversationThread } from './shared-types.js';
+import { BotProfilePopover, type BotProfileData } from './BotProfile.js';
+import { HostBadge } from './ConversationSidebar.js';
+import { decisionPane } from './decision-actions.js';
+import { useLocalImExtras, type ForwardCard, type ForwardedMessage, type LocalEdit, type LocalPhase } from './local-im-extras.js';
+import { useLater } from './later-model.js';
+import { ForwardDialog, ForwardedCardView, MAX_FORWARD, type ForwardTarget } from './ForwardDialog.js';
+import { phaseKey } from './receipts-model.js';
+import { ReadTranslateAction, SendTranslateToggle, TranslationBlock, translateWithin, useImTranslation } from './ImTranslation.js';
+import type { TranslationPreferences } from '@gian/shared';
 import { BotAvatar } from '../components/AssistantAvatar.js';
 import { PaneResizeHandle, paneMaxWidth, usePaneWidth } from '../components/pane-resize.js';
-import { ImTranslationContext, useImTranslation } from '../translation/use-im-translation.js';
+import { PanelSideDrawer, PANEL_SIDE_DEFAULT_WIDTH, PANEL_SIDE_MAX_WIDTH, PANEL_SIDE_MIN_WIDTH } from '../components/PanelSideDrawer.js';
+import { PanelSideTabs } from '../components/PanelSideTabs.js';
 
 const fill = (template: string, values: Record<string, string | number>) =>
   Object.entries(values).reduce((text, [key, value]) => text.split(`{${key}}`).join(String(value)), template);
@@ -50,10 +60,27 @@ const FOCUS_PAGES = 5;
 
 const NONE: ReadonlyMap<string, DecisionCardState> = new Map();
 
-/** The right pane's width before it was resizable: its narrowest and default. */
+/** Bounds for the IM right-hand thread / status sidebar. */
 export const CONVERSATION_PANE_WIDTH = 380;
+export const CONVERSATION_PANE_MIN_WIDTH = PANEL_SIDE_MIN_WIDTH;
+export const CONVERSATION_PANE_MAX_WIDTH = PANEL_SIDE_MAX_WIDTH;
 
-export function ConversationView({ store, channelId, bots: botLooks, pane, onPane, focus = null, onOpenWorker, onDecide, decided = NONE, onTarget, follow, extraStatus, mode = 'side', agentOf, upload = null }: {
+/** The IM surface (0.8 PRD §4.1–4.3): no Status pane or Worker navigation;
+ *  the title menu and bot profiles jump to Bots & Sessions (this Gian's bots only). */
+export interface ImSurface {
+  /** A bot author's profile (null: not a bot this view knows). */
+  profileOf(author: Pick<ConversationActor, 'id' | 'name' | 'remote'>): BotProfileData | null;
+  /** Shows a local bot in Bots & Sessions (an entity-level view switch). */
+  openInBots?(botId: string): void;
+  /** Opens a DM with a bot (made first for a local bot without one). */
+  message?(botId: string): void;
+  /** Where a forward can go: DMs, channels and active threads (M4.1). */
+  forwardTargets?(): ForwardTarget[];
+  /** After a forward was sent (opens nothing by itself). */
+  onForwarded?(target: ForwardTarget): void;
+}
+
+export function ConversationView({ store, channelId, bots: botLooks, pane, onPane, focus = null, onOpenWorker, onDecide, decided = NONE, onTarget, follow, extraStatus, mode = 'side', agentOf, upload = null, im = null, translation = null }: {
   store: ConversationStore;
   channelId: string;
   bots: ReadonlyMap<string, BotLook>;
@@ -79,8 +106,18 @@ export function ConversationView({ store, channelId, bots: botLooks, pane, onPan
   agentOf?: (sessionId: string) => string | null;
   /** Puts the composer's images and files in the Host store; none: they can't be attached here. */
   upload?: ImUploader | null;
+  /** The 0.8 IM surface; absent: the 0.7 conversation with its Status pane. */
+  im?: ImSurface | null;
+  /** Settings › Chat language pair (IM translation, I7). */
+  translation?: TranslationPreferences | null;
 }) {
   const t = useT();
+  const [profile, setProfile] = useState<{ data: BotProfileData; anchor: HTMLElement } | null>(null);
+  const [titleMenu, setTitleMenu] = useState(false);
+  const openProfile = useCallback((author: ConversationActor, anchor: HTMLElement) => {
+    const data = im?.profileOf(author) ?? null;
+    if (data) setProfile({ data, anchor });
+  }, [im]);
   const slots = useGroupSlots();
   const snapshot = useSyncExternalStore(store.subscribe, store.getSnapshot);
   const state = snapshot.channels.get(channelId) ?? store.channel(channelId);
@@ -92,6 +129,132 @@ export function ConversationView({ store, channelId, bots: botLooks, pane, onPan
     const others = entry?.members.filter(member => member.kind === 'bot' && !botLooks.has(member.id)) ?? [];
     return others.length ? new Map([...botLooks, ...others.map(member => [member.id, { id: member.id, name: member.name }] as const)]) : botLooks;
   }, [botLooks, entry]);
+  // Receipts: who each bot is (host on hover, P3) and the phases the Host reports (M2.H).
+  const receiptMembers = useMemo(() => new Map<string, ReceiptMember>((entry?.members ?? []).filter(member => member.kind === 'bot')
+    .map(member => [member.id, { name: member.name, host: member.remote?.environmentName ?? null }])), [entry]);
+  const extras = useLocalImExtras();
+  const [phaseList, setPhaseList] = useState<readonly LocalPhase[]>([]);
+  const phaseRevision = `${state.history?.revision ?? ''}:${[...state.threads.values()].map(thread => thread.revision).join(',')}`;
+  useEffect(() => {
+    if (!extras.supports('phases')) return;
+    const controller = new AbortController();
+    void extras.phases(channelId, controller.signal).then(list => { if (!controller.signal.aborted) setPhaseList(list); }, () => undefined);
+    return () => controller.abort();
+  }, [extras, channelId, phaseRevision]);
+  const phases = useMemo(() => new Map(phaseList.map(item => [phaseKey(item.entryId, item.botId), item.phase])), [phaseList]);
+  // Edits of the owner's messages (M1.7; the Host's edit route is M1.H2): read, then kept as saved here.
+  const canEdit = Boolean(im) && extras.supports('edit');
+  const [edits, setEdits] = useState<ReadonlyMap<string, LocalEdit>>(() => new Map());
+  useEffect(() => {
+    if (!canEdit) return;
+    const controller = new AbortController();
+    void extras.edits(channelId, controller.signal).then(list => {
+      if (!controller.signal.aborted) setEdits(new Map(list.map(item => [item.entryId, item])));
+    }, () => undefined);
+    return () => controller.abort();
+  }, [extras, channelId, canEdit]);
+  const remoteBots = (entry?.members ?? []).some(member => member.kind === 'bot' && member.remote);
+  // Later (M4.2) and merged forward (M4.1): the Host's (M4.H), through local IM extras.
+  const later = useLater(extras);
+  const canSave = Boolean(im) && later.served;
+  const canForward = Boolean(im) && extras.supports('forward') && Boolean(im?.forwardTargets);
+  const [cards, setCards] = useState<readonly ForwardCard[]>([]);
+  const [cardsRevision, setCardsRevision] = useState(0);
+  useEffect(() => {
+    if (!canForward) return;
+    const controller = new AbortController();
+    void extras.forwards(channelId, controller.signal).then(list => { if (!controller.signal.aborted) setCards(list); }, () => undefined);
+    return () => controller.abort();
+  }, [extras, channelId, canForward, cardsRevision]);
+  const [selecting, setSelecting] = useState<ReadonlyMap<string, ForwardedMessage> | null>(null);
+  const [forwarding, setForwarding] = useState<{ messages: ForwardedMessage[]; single: boolean } | null>(null);
+  const [forwardNote, setForwardNote] = useState<string | null>(null);
+  const asForwarded = (message: ConversationMessage, text: string): ForwardedMessage => ({ entryId: message.id, author: message.author, at: message.createdAt, text });
+  const selection = useMemo<MessageSelection | null>(() => (selecting ? {
+    selected: new Set(selecting.keys()),
+    toggle: message => setSelecting(current => {
+      if (!current) return current;
+      const next = new Map(current);
+      if (next.has(message.id)) next.delete(message.id);
+      else if (next.size < MAX_FORWARD) next.set(message.id, asForwarded(message, edits.get(message.id)?.text ?? message.text));
+      return next;
+    }),
+  } : null), [selecting, edits]);
+  // Translation in IM (M1.7–M1.9): read inline, translate before sending, re-edit from the original.
+  const tr = useImTranslation({ extras, channelId, preferences: translation, enabled: Boolean(im) });
+  const messageActions = useMemo<MessageActions | null>(() => (im ? {
+    edits,
+    remoteBots,
+    ...(canEdit ? { edit: async (message: ConversationMessage, text: string) => {
+      const original = tr.originals.get(message.id);
+      // A message sent translated: the owner edits the original; it is translated again (both bodies update).
+      const sent = original && tr.available
+        ? await translateWithin(extras, { channelId, entryId: message.id, text, purpose: 'send', to: tr.preferences.sending_language })
+        : null;
+      const saved = await extras.edit(channelId, message.id, sent?.text ?? text);
+      if (sent) tr.record(message.id, { original: text, from: sent.from, to: sent.to });
+      setEdits(current => new Map(current).set(saved.entryId, saved));
+    } } : {}),
+    editText: message => tr.originals.get(message.id)?.original ?? null,
+    more: message => {
+      const saved = canSave ? later.savedFor(channelId, message.id) : null;
+      const text = edits.get(message.id)?.text ?? message.text;
+      return (
+        <>
+          {tr.available && (
+            <ReadTranslateAction testId={`act-translate-${message.id}`} active={Boolean(tr.readings.get(message.id) && !tr.readings.get(message.id)!.hidden)}
+                                 onTranslate={() => tr.toggleRead(message, text)} />
+          )}
+          {canSave && (
+            <button type="button" aria-pressed={Boolean(saved)} data-testid={`act-save-${message.id}`}
+                    aria-label={t(saved ? 'im.saved.unsave' : 'im.saved.save')} title={t(saved ? 'im.saved.unsave' : 'im.saved.save')}
+                    onClick={() => { void (saved ? later.remove(saved.id) : later.save({ channelId, rootId: message.kind === 'reply' ? message.rootId : null,
+                      entryId: message.id, author: message.author, at: message.createdAt, text })); }}>
+              {saved ? <BookmarkCheck aria-hidden /> : <Bookmark aria-hidden />}
+            </button>
+          )}
+          {canForward && (
+            <button type="button" data-testid={`act-forward-${message.id}`} aria-label={t('im.forward.action')} title={t('im.forward.action')}
+                    onClick={() => setForwarding({ messages: [asForwarded(message, text)], single: true })}>
+              <Forward aria-hidden />
+            </button>
+          )}
+        </>
+      );
+    },
+    above: message => (canSave && later.savedFor(channelId, message.id) ? (
+      <span className="cv-saved" data-testid={`saved-${message.id}`}><Bookmark aria-hidden />{t('im.saved.mark')}</span>
+    ) : null),
+    below: (message, text) => {
+      const original = tr.originals.get(message.id);
+      const reading = tr.readings.get(message.id);
+      return (
+        <>
+          {original && <TranslationBlock kind="original" from={original.from} to={original.to} text={original.original} testId={`original-${message.id}`} />}
+          {reading && !reading.hidden && (
+            <TranslationBlock kind="read" status={reading.status} {...(reading.from ? { from: reading.from } : {})} to={reading.to}
+                              {...(reading.text !== undefined ? { text: reading.text } : {})} {...(reading.error ? { error: reading.error } : {})}
+                              onRetry={() => tr.retryRead(message, text)} onHide={() => tr.hideRead(message.id)} testId={`reading-${message.id}`} />
+          )}
+        </>
+      );
+    },
+  } : null), [im, edits, remoteBots, canEdit, extras, channelId, tr, canSave, later, canForward, t]);
+  /** A failed translated send: why, and Send original. */
+  const translateFailure = useCallback((scope: string) => (composer: { submit(): Promise<boolean> }) => {
+    const failure = tr.sendFailure.get(scope);
+    if (!failure) return null;
+    return {
+      label: fill(t('im.translate.sendFailed'), { reason: failure.error }),
+      actions: (
+        <button type="button" className="cv-retry" data-testid="send-original"
+                onClick={() => { tr.skipOnce(scope); void composer.submit(); }}>{t('im.translate.sendOriginal')}</button>
+      ),
+    };
+  }, [tr, t]);
+  // The IM composer (M1.10–11): the rich box, and region capture after Attach (M1.H3).
+  const captureFor = useCallback((rootId: string | null) => (extras.supports('capture')
+    ? () => extras.capture({ channelId, rootId }) : null), [extras, channelId]);
   const scope = scopeKey(channelId, null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const viewRef = useRef<HTMLDivElement>(null);
@@ -99,13 +262,14 @@ export function ConversationView({ store, channelId, bots: botLooks, pane, onPan
   const threadRef: ThreadRef | null = pane?.kind === 'thread' ? pane : null;
   const showStatus = (open: boolean) => onPane(open ? { kind: 'status' } : null);
   const showThread = useCallback((next: ThreadRef | null) => onPane(next ? { kind: 'thread', ...next } : null), [onPane]);
-  // The right pane's width (drag its left edge; per pane kind, remembered).
+  // Legacy 0.7 Status pane width (only used when `!im && statusOpen`).
   const paneWidth = usePaneWidth({
-    id: threadRef ? 'conversation-thread' : 'conversation-status',
+    id: 'conversation-status',
     min: CONVERSATION_PANE_WIDTH,
     max: () => paneMaxWidth(CONVERSATION_PANE_WIDTH, viewRef.current?.clientWidth ?? null),
     target: viewRef,
     cssVar: '--cv-pane-width',
+    enabled: statusOpen && !im,
   });
   const [earlier, setEarlier] = useState<'idle' | 'loading' | 'failed'>('idle');
   /** Height and position before an older page, to keep the rows in place. */
@@ -149,7 +313,6 @@ export function ConversationView({ store, channelId, bots: botLooks, pane, onPan
     ?? entry?.members.find(member => member.id === actorId)?.name ?? actorId), [viewerId, youLabel, bots, entry]);
   const reactions = useReactionsState({ botId: reactionBot, channelId: reactionChannel, viewerId, messages: reactionMessages,
     revision: `${history?.revision ?? ''}:${thread?.revision ?? ''}`, nameOf });
-  const imTranslation = useImTranslation(channelId);
 
   // Acknowledge only what is on screen, per scope.
   useEffect(() => {
@@ -213,19 +376,24 @@ export function ConversationView({ store, channelId, bots: botLooks, pane, onPan
   const composerUpload = upload ?? channelUpload;
   const composer = useScopeComposer(scope, useCallback(async input => {
     if (!epoch) throw new Error('Not loaded');
-    const receipt = await store.send(ownerPost({ channelId, epoch, text: input.text, clientKey: input.clientKey,
-      mentionedBotIds: sentMentions(input.originalText ?? input.text, input.mentionedBotIds, memberName), ...ownerSendFields(buildPayload(input.text, input.parts)) }));
+    // Translated first when the toggle is on: the bots receive the translation (I7).
+    const prepared = await tr.prepare(input.text, scope);
+    const receipt = await store.send(ownerPost({ channelId, epoch, text: prepared.text, clientKey: input.clientKey,
+      mentionedBotIds: sentMentions(input.text, input.mentionedBotIds, memberName), ...ownerSendFields(buildPayload(prepared.text, input.parts)) }));
     rememberSent(receipt.entryId, input.parts);
+    if (prepared.original) tr.record(receipt.entryId, prepared.original);
     await store.loadHistory(channelId).catch(() => undefined);
     if (scrollRef.current) scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
-  }, [store, channelId, epoch, memberName]));
+  }, [store, channelId, epoch, memberName, tr, scope]));
 
   const reply = async (input: ThreadSend) => {
     if (!thread) return;
-    const receipt = await store.send(ownerReply({ channelId, epoch: thread.epoch, rootId: thread.root.id, text: input.text, alsoSend: input.alsoSend,
-      mentionedBotIds: sentMentions(input.originalText ?? input.text, input.mentionedBotIds, memberName),
-      clientKey: input.clientKey, ...ownerSendFields(buildPayload(input.text, input.parts)) }));
+    const prepared = await tr.prepare(input.text, scopeKey(channelId, thread.root.id));
+    const receipt = await store.send(ownerReply({ channelId, epoch: thread.epoch, rootId: thread.root.id, text: prepared.text, alsoSend: input.alsoSend,
+      mentionedBotIds: sentMentions(input.text, input.mentionedBotIds, memberName),
+      clientKey: input.clientKey, ...ownerSendFields(buildPayload(prepared.text, input.parts)) }));
     rememberSent(receipt.entryId, input.parts);
+    if (prepared.original) tr.record(receipt.entryId, prepared.original);
     await Promise.all([store.loadThread(channelId, thread.root.id), store.loadHistory(channelId)]).catch(() => undefined);
   };
 
@@ -309,21 +477,64 @@ export function ConversationView({ store, channelId, bots: botLooks, pane, onPan
     return <div className="cv-view cv-revoked" role="status" data-testid="channel-revoked">{t('conversations.revoked')}</div>;
   }
   const dmBot = kind === 'dm' ? entry?.members.find(member => member.kind === 'bot') ?? null : null;
+  const threadTitle = thread ? `${t('channel.thread.title')}: ${thread.root.text || t('channel.thread.title')}` : t('channel.thread.title');
   const threadPane = threadRef && thread ? (
-    <ConversationThreadPane key={`${channelId}:${thread.root.id}`} thread={thread} kind={kind} bots={bots} mode={mode} parent={kind === 'group' ? `#${entry?.title ?? channelId}` : entry?.title ?? channelId}
-                            {...(threadRef.focusEntryId ? { focusEntryId: threadRef.focusEntryId } : {})}
-                            follow={follow?.(thread) ?? null}
-                            onEarlier={() => { if (thread.nextCursor) void store.loadThread(channelId, thread.root.id, { cursor: thread.nextCursor }).catch(() => undefined); }}
-                            onClose={() => showThread(null)} onSend={reply} upload={composerUpload} />
+    <PanelSideDrawer
+      hostRef={viewRef}
+      storageId="conversation-thread"
+      scope="conversation-thread"
+      defaultWidth={PANEL_SIDE_DEFAULT_WIDTH}
+      ariaLabel={threadTitle}
+      testId="thread-pane"
+      className="cv-thread-drawer"
+      title={t('channel.thread.title')}
+      titleTestId="thread-title"
+      closeLabel={t('channel.thread.close')}
+      closeTestId="thread-close"
+      onClose={() => showThread(null)}
+    >
+      <ConversationThreadPane
+        key={`${channelId}:${thread.root.id}`}
+        thread={thread}
+        kind={kind}
+        bots={bots}
+        mode={mode}
+        embedded
+        parent={kind === 'group' ? `#${entry?.title ?? channelId}` : entry?.title ?? channelId}
+        {...(threadRef.focusEntryId ? { focusEntryId: threadRef.focusEntryId } : {})}
+        follow={follow?.(thread) ?? null}
+        onEarlier={() => { if (thread.nextCursor) void store.loadThread(channelId, thread.root.id, { cursor: thread.nextCursor }).catch(() => undefined); }}
+        onClose={() => showThread(null)}
+        onSend={reply}
+        upload={composerUpload}
+        extraRows={cards.filter(card => card.target.rootId === thread.root.id).map(card => <ForwardedCardView key={card.id} card={card} bots={bots} />)}
+        {...(im ? { composerOptions: { rich: true, capture: captureFor(thread.root.id),
+          tools: <SendTranslateToggle translation={tr} testId="thread-composer" />,
+          failure: translateFailure(scopeKey(channelId, thread.root.id)) } } : {})}
+      />
+    </PanelSideDrawer>
   ) : null;
 
   const placeholder = kind === 'group' ? fill(t('conversations.composer.channel'), { title: entry?.title ?? '' })
     : fill(t('conversations.composer.dm'), { bot: dmBot?.name ?? '' });
   const needs = entry?.needsYou ?? 0;
+  const imDmLocal = !!(im?.openInBots && dmBot && !dmBot.remote && im.profileOf(dmBot)?.local);
+  const jumpToDecision = () => {
+    const where = decisionPane(state.tasks);
+    if (where?.kind === 'thread') {
+      const { channelId: at = channelId, ...thread } = where;
+      if (at === channelId) onPane(thread);
+      else onTarget?.({ kind: 'channel_entry', channelId: at, epoch: entry?.epoch ?? '', rootId: thread.rootId, entryId: thread.focusEntryId ?? thread.rootId });
+    } else if (dmBot && im?.openInBots && imDmLocal) im.openInBots(dmBot.id);
+  };
 
   return (
-    <ImTranslationContext.Provider value={imTranslation}>
     <ReactionsContext.Provider value={reactions}>
+    <AuthorProfileContext.Provider value={im && kind === 'group' ? openProfile : null}>
+    <ReceiptMembersContext.Provider value={receiptMembers}>
+    <ReceiptPhasesContext.Provider value={phases}>
+    <MessageActionsContext.Provider value={messageActions}>
+    <MessageSelectionContext.Provider value={selection}>
     <DeliveryRetryContext.Provider value={retryDelivery}>
     <DecideContext.Provider value={onDecide ?? null}>
     <DecidedContext.Provider value={decided}>
@@ -333,17 +544,60 @@ export function ConversationView({ store, channelId, bots: botLooks, pane, onPan
           <header className="cv-head">
             {kind === 'group' ? <Hash className="cv-head-hash" aria-hidden />
               : dmBot && <BotAvatar bot={bots.get(dmBot.id) ?? { id: dmBot.id, name: dmBot.name }} size={20} />}
-            <h2>{entry?.title ?? channelId}</h2>
-            {kind === 'group' && entry && <span className="cv-head-sub">{fill(t('conversations.members'), { n: entry.members.filter(member => member.kind === 'bot').length })}</span>}
+            {imDmLocal ? (
+              <span className="cv-title-wrap">
+                <button type="button" className="cv-title-btn" aria-haspopup="menu" aria-expanded={titleMenu} data-testid="conversation-title-menu"
+                        onClick={() => setTitleMenu(open => !open)}>
+                  <h2>{entry?.title ?? channelId}</h2><ChevronDown aria-hidden />
+                </button>
+                {titleMenu && (
+                  <span className="cv-menu cv-title-menu" role="menu" onKeyDown={event => { if (event.key === 'Escape') setTitleMenu(false); }}>
+                    <button type="button" role="menuitem" data-testid="conversation-open-in-bots"
+                            onClick={() => { setTitleMenu(false); im!.openInBots!(dmBot!.id); }}>
+                      <ArrowUpRight aria-hidden />{t('im.profile.openInBotsLong')}
+                    </button>
+                  </span>
+                )}
+              </span>
+            ) : <h2>{entry?.title ?? channelId}</h2>}
+            {im && dmBot?.remote && <HostBadge host={{ name: dmBot.remote.environmentName, connected: dmBot.remote.connected }} />}
+            {kind === 'group' && entry && (() => {
+              const botCount = entry.members.filter(member => member.kind === 'bot').length;
+              return (
+                <span className="cv-head-sub">
+                  {botCount === 1 ? t('conversations.members.one') : fill(t('conversations.members'), { n: botCount })}
+                </span>
+              );
+            })()}
             {/* Group track: membership. Inert until groups are negotiated. */}
             {kind === 'group' && <Slot component={slots.membership} channelId={channelId} />}
             <span className="cv-head-fill" />
-            <button type="button" className="cv-pill" aria-pressed={statusOpen} data-testid="status-toggle"
-                    onClick={() => showStatus(!statusOpen)}>
-              {entry?.busy && <span className="cv-pill-busy"><i className="cv-dot" data-tone="busy" aria-hidden />{t('conversations.status.busy')}</span>}
-              {needs > 0 && <span className="cv-pill-need">{fill(t('conversations.status.needs'), { n: needs })}</span>}
-              <PanelRight aria-hidden />
-            </button>
+            {/* 0.8 UI v2: while a thread is open, its tab sits at the top
+                right of the title row (never covered by the sidebar card);
+                clicking the active tab closes the thread, docked or floating. */}
+            {threadPane && (
+              <PanelSideTabs<'thread'>
+                className="cv-side-tabs"
+                label={t('channel.thread.title')}
+                testId="conversation-side-tabs"
+                active="thread"
+                onSelect={next => { if (!next) showThread(null); }}
+                items={[{ key: 'thread', label: t('channel.thread.title'), icon: MessagesSquare, title: t('channel.thread.close'), testId: 'conversation-side-tab-thread' }]}
+              />
+            )}
+            {im ? (needs > 0 && (
+              // IM keeps no Status pane (PRD §4.1): Needs you goes to the waiting card.
+              <button type="button" className="cv-pill" data-testid="needs-jump" onClick={jumpToDecision}>
+                <span className="cv-pill-need">{fill(t('conversations.status.needs'), { n: needs })}</span>
+              </button>
+            )) : (
+              <button type="button" className="cv-pill" aria-pressed={statusOpen} data-testid="status-toggle"
+                      onClick={() => showStatus(!statusOpen)}>
+                {entry?.busy && <span className="cv-pill-busy"><i className="cv-dot" data-tone="busy" aria-hidden />{t('conversations.status.busy')}</span>}
+                {needs > 0 && <span className="cv-pill-need">{fill(t('conversations.status.needs'), { n: needs })}</span>}
+                <PanelRight aria-hidden />
+              </button>
+            )}
           </header>
           <div className="cv-scroll" ref={scrollRef} onScroll={event => writeScroll(scope, event.currentTarget.scrollTop)}>
             {history?.nextCursor && (
@@ -359,22 +613,67 @@ export function ConversationView({ store, channelId, bots: botLooks, pane, onPan
             {history?.historyTruncated && <p className="cv-truncated" role="note" data-testid="history-truncated">{t('groups.history.truncated')}</p>}
             {history && <TimelineRows items={items} roots={roots} bots={bots} channelId={channelId}
                                       activeRootId={threadRoot} onOpenThread={openThread} />}
-            {history && <LiveDeliveryIndicator messages={history.items} bots={bots} testId="timeline-live-status" />}
+            {history && cards.filter(card => card.target.rootId === null).map(card => <ForwardedCardView key={card.id} card={card} bots={bots} />)}
           </div>
+          {/* The ephemeral working bar above the composer (PRD §4.5 B). */}
+          {history && <LiveDeliveryIndicator messages={history.items} bots={bots} testId="timeline-live-status" />}
+          {forwardNote && <p className="cv-forward-done" role="status" data-testid="forward-sent">{forwardNote}</p>}
+          {selecting ? (
+            <div className="cv-selbar" role="toolbar" aria-label={t('im.forward.selecting')} data-testid="forward-selbar">
+              <b>{fill(t('im.forward.selected'), { n: selecting.size })}</b>
+              {selecting.size >= MAX_FORWARD && <span className="cv-composer-note">{fill(t('im.forward.max'), { n: MAX_FORWARD })}</span>}
+              <span className="cv-tr-fill" />
+              <button type="button" className="cv-li-btn" data-testid="forward-cancel" onClick={() => setSelecting(null)}>{t('im.edit.cancel')}</button>
+              <button type="button" className="cv-li-btn primary" data-testid="forward-merge" disabled={selecting.size === 0}
+                      onClick={() => {
+                        const order = new Map([...(history?.items ?? []), ...(thread ? [thread.root, ...thread.items] : [])].map((item, index) => [item.id, index]));
+                        setForwarding({ messages: [...selecting.values()].sort((a, b) => (order.get(a.entryId) ?? a.at) - (order.get(b.entryId) ?? b.at)), single: false });
+                      }}>
+                <Forward aria-hidden />{t('im.forward.merge')}
+              </button>
+            </div>
+          ) : (
           <ImComposer composer={composer} upload={composerUpload} placeholder={placeholder} testId="main-composer" retryTestId="main-retry"
                       className="cv-main-composer" disabled={!history}
+                      {...(im ? { rich: true, capture: captureFor(null), hideMentionButton: kind === 'group' && Boolean(slots.mentionPicker),
+                        tools: <SendTranslateToggle translation={tr} testId="main-composer" />,
+                        failure: translateFailure(scope) } : {})}
                       failedLabel={t('channel.failed')} sendLabel={t('conversations.composer.send')} retryLabel={t('conversations.composer.retry')}
                       extra={<>
                         {kind === 'group' && <Slot component={slots.mentionPicker} channelId={channelId} rootId={null} picked={composer.mentions}
                                                        onPick={composer.mention} onUnpick={composer.unmention} />}
                         <span className="cv-composer-note">{t(kind === 'dm' ? 'conversations.composer.dmNote' : 'conversations.composer.channelNote')}</span>
                       </>} />
+          )}
         </div>
         {threadPane}
-        {mode === 'side' && (threadPane || statusOpen) && (
-          <PaneResizeHandle control={paneWidth} scope={threadPane ? 'conversation-thread' : 'conversation-status'} />
+        {forwarding && im?.forwardTargets && (
+          <ForwardDialog extras={extras} bots={bots} messages={forwarding.messages}
+                         source={{ channelId, title: entry?.title ?? channelId, kind }}
+                         targets={im.forwardTargets()}
+                         onClose={() => setForwarding(null)}
+                         {...(forwarding.single ? { onSelectMultiple: () => {
+                           setSelecting(new Map(forwarding.messages.map(message => [message.entryId, message])));
+                           setForwarding(null);
+                         } } : {})}
+                         onSent={(card, target) => {
+                           setForwarding(null);
+                           setSelecting(null);
+                           setForwardNote(fill(t('im.forward.sent'), { where: target.kind === 'group' ? `#${target.title}` : target.title }));
+                           setTimeout(() => setForwardNote(null), 4000);
+                           if (card.target.channelId === channelId) setCardsRevision(value => value + 1);
+                           im.onForwarded?.(target);
+                         }} />
         )}
-        {statusOpen && (
+        {mode === 'side' && statusOpen && !im && (
+          <PaneResizeHandle control={paneWidth} scope="conversation-status" />
+        )}
+        {profile && (
+          <BotProfilePopover profile={profile.data} anchor={profile.anchor} onClose={() => setProfile(null)}
+                             {...(im?.openInBots ? { onOpenInBots: () => { setProfile(null); im.openInBots!(profile.data.id); } } : {})}
+                             {...(im?.message ? { onMessage: () => { setProfile(null); im.message!(profile.data.id); } } : {})} />
+        )}
+        {statusOpen && !im && (
           <aside className="cv-pane" data-mode={mode} aria-label={t('conversations.status.title')} data-testid="status-pane">
             <header className="cv-pane-hd">
               <b>{t('conversations.status.title')}</b>
@@ -391,7 +690,11 @@ export function ConversationView({ store, channelId, bots: botLooks, pane, onPan
     </DecidedContext.Provider>
     </DecideContext.Provider>
     </DeliveryRetryContext.Provider>
+    </MessageSelectionContext.Provider>
+    </MessageActionsContext.Provider>
+    </ReceiptPhasesContext.Provider>
+    </ReceiptMembersContext.Provider>
+    </AuthorProfileContext.Provider>
     </ReactionsContext.Provider>
-    </ImTranslationContext.Provider>
   );
 }

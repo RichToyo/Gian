@@ -21,13 +21,48 @@
  * `&longhistory=N` gives every channel's history N posts;
  * `&filter=needs` starts the sidebar on Needs you; `&files=1` attaches two
  * files to the Build root. Two bots (Inbox, Review).
+ * Company IM (lane 1) runs on the in-memory mock adapter when
+ * `&companyim=disabled|unenrolled|enrolled|connecting|disconnected|auth_failed`;
+ * `&coenroll=slow` holds enrollment in flight; `&cobots=mixed` adds a bot
+ * that needs reconcile and a failed removal. Rev 6 M5 bot states:
+ * `&cobots=published` (Inbox published), `reconcile` (Inbox ambiguous),
+ * `conflict` (Review's handle taken, and taken again on its next publish),
+ * `failed` (Review refused once) and `offboard` (a deleted Scribe whose
+ * removal failed, named from this Mac's note).
+ * `&automations=1` (0.8 M6/M7) serves schedules with runs, inbound bindings
+ * per bot and a sample MCP registry ("Team chat bridge", R6-D11). On its own
+ * it plays today's Host: Create, Delete, mounts, health and Test are gated.
+ * `&caps=mock` swaps in the fixture adapters that can do them (S02): New
+ * creates into the served list, Delete removes from it, registered MCPs
+ * mount and Check health / Test answer.
+ * `&folders=1` (0.8 S12) seeds Settings › General's Default Workspace and a
+ * Pinned folder, a Recent folder and a second Gian Workspace for the File
+ * folder switcher; with `&caps=mock` those folders list from a fixture tree.
+ * `&moved=1` (0.8 M8) opens "Where things moved" as on a 0.7 user's first run.
+ * `&im=rich` (0.8 lane B): remote and offline DMs, presence, an owner
+ * mention and a draft for the local IM sidebar and Home (see below).
  */
 import { StrictMode } from 'react';
+import { DEFAULT_TRANSLATION_PREFERENCES } from '@gian/shared';
 import { createRoot } from 'react-dom/client';
 import { GianIconProvider } from '@gian/chat-ui';
 import { App } from '../src/App.js';
 import { fixtureHost, fixtureReactions } from '../test/fixtures/conversation-host.js';
 import { sessionContractFixture, stateSyncFixture } from '../test/fixtures/ws-contract.js';
+import { upsertPendingApproval } from '../src/controllers/pending-approvals.js';
+import { storeBotLook } from '../src/identity/looks.js';
+import { updateV08Prefs } from '../src/settings/prefs-adapter.js';
+import { configureBotConfigApi, createMockBotConfigApi } from '../src/botsv8/bot-config-api.js';
+import { configureCompanyImApi, createMockCompanyImApi, type MockImScenario } from '../src/company-im/index.js';
+import { configureLocalImExtras } from '../src/conversations/local-im-extras.js';
+import { createMockLocalImExtras, fixtureLater, fixtureMentions, fixturePhases } from '../src/conversations/local-im-extras-mock.js';
+import { IM_TRANSLATE_TIMEOUT } from '../src/conversations/ImTranslation.js';
+import { scopeKey, writeDraft } from '../src/conversations/scope-memory.js';
+import { NO_PARTS } from '../src/im-composer/model.js';
+import { configureAutomationsApi, createMockAutomationsApi } from '../src/automations8/automations-adapter.js';
+import { configureConnectorsApi, createMockConnectorsApi } from '../src/connectors8/connectors-adapter.js';
+import type { Schedule } from '@gian/shared';
+import { configureFolderApi, createMockFolderApi } from '../src/panels8/folder-nav.js';
 import '../src/styles/index.css';
 
 const params = new URLSearchParams(window.location.search);
@@ -62,7 +97,49 @@ const lengthenHistory = (page: { items: Array<Record<string, unknown>>; readThro
   const shifted = page.items.map(item => ({ ...item, seq: Number(item.seq) + count }));
   return { ...page, items: [...older, ...shifted], ...(typeof page.readThrough === 'number' ? { readThrough: page.readThrough + count } : {}) };
 };
+// 0.8 local IM (lane B): `&im=rich` adds remote DMs (Review @ Mac mini working,
+// Ops @ Studio offline), a second channel with an unread count, bot presence
+// (Review working, Scribe paused), the local IM extras fixture (an owner
+// mention in #Build) and an unsent draft in #Build. `&im=gated` installs no
+// extras (the production state: nothing the Host does not serve).
+const imScene = params.get('im');
+const imRich = imScene === 'rich';
+const remoteDm = (channelId: string, id: string, name: string, environmentName: string, connected: boolean, extra: Record<string, unknown> = {}) => ({
+  channelId, epoch: `${channelId}-epoch`, revision: 1, title: name, kind: 'dm', busy: false, unread: 0, needsYou: 0,
+  members: [{ kind: 'owner', id: 'owner', name: 'You' }, { kind: 'bot', id, name, remote: { environmentId: `env-${environmentName}`, environmentName, remoteBotId: id, connected } }],
+  ...extra,
+});
+// S04 receipts: `&receipts=full` puts three bot chips on #Build's root (Inbox
+// 🔨 → 🤖 delegating from the phases fixture, Review ✅, and the same-name
+// Review @ Mac mini 👀) and an Ops @ Studio Offline · Retry line;
+// `&receipts=failed` a ❌ with its reason; `&receipts=pending` a just-sent
+// message (nothing shows before pickup).
+const receipts = params.get('receipts');
+const remoteMember = (id: string, name: string, environmentName: string, connected: boolean) =>
+  ({ kind: 'bot', id, name, remote: { environmentId: `env-${environmentName}`, environmentName, remoteBotId: id, connected } });
 const tamper = (url: string, body: unknown): unknown => {
+  if (receipts && url === '/api/pa/channels') {
+    const page = body as { items: Array<{ channelId: string; members: unknown[] }> };
+    body = { ...page, items: page.items.map(entry => (entry.channelId === 'build'
+      ? { ...entry, members: [...entry.members, remoteMember('review-remote', 'Review', 'Mac mini', true), remoteMember('ops', 'Ops', 'Studio', false)] } : entry)) };
+  }
+  if (receipts && url.endsWith('/build/history')) {
+    const page = body as { items: Array<Record<string, unknown>> };
+    const deliveries = receipts === 'pending' ? [{ botId: 'inbox', state: 'pending' }, { botId: 'review', state: 'pending' }]
+      : receipts === 'failed' ? [{ botId: 'inbox', state: 'failed', dispatchId: 'dp-f', error: 'Codex exited with code 1 before replying.' }, { botId: 'review', state: 'done' }]
+        : [{ botId: 'inbox', state: 'working' }, { botId: 'review', state: 'done' }, { botId: 'review-remote', state: 'accepted' },
+          { botId: 'ops', state: 'offline', dispatchId: 'dp-o' }];
+    body = { ...page, items: page.items.map(item => (item.id === 'question' ? { ...item, deliveries } : item)) };
+  }
+  if (imRich && url === '/api/pa/channels') {
+    const page = body as { items: Array<Record<string, unknown>> };
+    return { ...page, items: [...page.items,
+      { channelId: 'release', epoch: 'release-epoch', revision: 1, title: 'release', kind: 'group', busy: true, unread: 3, needsYou: 0,
+        members: [{ kind: 'owner', id: 'owner', name: 'You' }, { kind: 'bot', id: 'inbox', name: 'Inbox' }, { kind: 'bot', id: 'review', name: 'Review' }] },
+      remoteDm('review-remote-dm', 'review-remote', 'Review', 'Mac mini', true, { busy: true, unread: 1 }),
+      remoteDm('ops-dm', 'ops', 'Ops', 'Studio', false),
+    ] };
+  }
   if (longThread > 0 && url.includes('/threads/')) body = lengthen(body as Parameters<typeof lengthen>[0]);
   if (longHistory > 0 && url.endsWith('/history')) body = lengthenHistory(body as Parameters<typeof lengthenHistory>[0]);
   if (files && url.endsWith('/build/history')) {
@@ -101,7 +178,15 @@ const botView = (id: string, name: string, color: string) => ({
   conversationError: null, homeWorkspaceId: null, pausedAt: null, deletedAt: null, activity: 'idle', unseenMessages: 0, activeWorkers: 0,
   openAsks: 0, openWorkItems: 0, color, icon: null,
 });
-const botSession = params.get('botsession') === '1';
+// `&botcfg=1|switch` (S10): Inbox with its session, finished work over three
+// days, a memory folder (MEMORY.md, journal days, notes) and three Agents;
+// `switch` also stands in a Host that can switch a bot's Agent (M5.H2 mock).
+const botCfg = params.get('botcfg');
+// `&turns=1` (S11): Inbox's stream holds one turn from every origin, in
+// order, each with the reserved origin metadata (or none: Unknown source).
+const botTurns = params.get('turns') === '1';
+const botSession = params.get('botsession') === '1' || !!botCfg || botTurns;
+if (botCfg === 'switch') configureBotConfigApi(createMockBotConfigApi());
 if (params.get('desktop') === '1') {
   const root = '/Users/owner/Coding/acme-web';
   (window as unknown as { gianDesktop: unknown }).gianDesktop = {
@@ -116,7 +201,84 @@ if (params.get('desktop') === '1') {
     },
   };
 }
-const bots = host ? [{ ...botView('inbox', 'Inbox', 'green'), ...(botSession ? { sessionId: 'inbox-session' } : {}) }, botView('review', 'Review', 'blue')] : [];
+const automations = params.get('automations') === '1';
+// `&sidebar=busy` (S08): a full Bots & Sessions list — Inbox with 7 Workers,
+// Review asking something, Scout with no conversation, two repos with 14
+// chats (unread, pending, set aside for Later).
+const busySidebar = params.get('sidebar') === 'busy';
+const bots = host ? [
+  { ...botView('inbox', 'Inbox', 'green'), ...(botSession || automations || busySidebar ? { sessionId: 'inbox-session' } : {}),
+    ...(busySidebar ? { taskId: 't-inbox', activity: 'working', activeWorkers: 2 } : {}),
+    ...(imRich ? { instructions: '# Triage the inbox and draft replies\nKeep it short.' } : {}) },
+  { ...botView('review', 'Review', 'blue'), ...(automations ? { sessionId: 'review-session' } : {}), ...(busySidebar ? { openAsks: 1 } : {}),
+    ...(imRich ? { activity: 'working', instructions: 'Review pull requests before each release.' } : {}) },
+  ...(busySidebar ? [{ ...botView('scout', 'Scout', 'amber'), conversationError: 'Pick a home repo before Scout can talk.' }] : []),
+  ...(imRich ? [{ ...botView('scribe', 'Scribe', 'plum'), pausedAt: 1 }] : []),
+] : [];
+if (receipts === 'full') configureLocalImExtras(createMockLocalImExtras({ phases: fixturePhases() }));
+if (imRich) {
+  configureLocalImExtras(createMockLocalImExtras({ mentions: fixtureMentions(), later: fixtureLater(), ...(receipts === 'full' ? { phases: fixturePhases() } : {}),
+    // `&translate=fail` refuses the first translation; `&translate=hang` never answers (the 45 s timeout).
+    ...(params.get('translate') === 'fail' ? { translateFails: 1 } : {}), ...(params.get('translate') === 'hang' ? { translateHangs: true } : {}),
+    ...(params.get('translate') === 'sent' ? { originals: { build: [{ entryId: 'question', original: 'Vérifier le build', from: 'fr', to: 'en' }] } } : {}) }));
+  if (params.get('translate') === 'hang') IM_TRANSLATE_TIMEOUT.ms = 1500;
+  writeDraft(scopeKey('build', null), { text: 'Can we pin the Windows runner before tonight?', also: false, parts: NO_PARTS, key: null, mentionedBotIds: [] });
+  // S07: a thread draft and a DM draft too (Drafts lists every root).
+  writeDraft(scopeKey('build', 'question'), { text: 'Also mention that rollback means restoring a backup.', also: false, parts: NO_PARTS, key: null, mentionedBotIds: [] });
+  writeDraft(scopeKey('inbox-dm', null), { text: 'Summarise today’s support emails, but skip anything already answered.', also: false, parts: NO_PARTS, key: null, mentionedBotIds: [] });
+}
+const schedule = (id: string, name: string, extra: Record<string, unknown>) => ({
+  id, name, status: 'active', status_reason: null, control_session_id: 'inbox-session', control_session_title: 'Inbox', agent_id: 'claude',
+  agent_name: 'Claude Code', workspace_id: 'acme', workspace_name: 'acme-web', prompt: 'Run the full e2e suite. If anything fails, open a Worker to find the cause and post a summary to #release.',
+  trigger: { kind: 'cron', expression: '0 2 * * *' }, timezone: 'Europe/Lisbon', overlap_policy: 'skip', misfire_policy: 'run_once',
+  next_run_at: new Date(Date.now() + 14 * 3_600_000).toISOString(), last_run_at: new Date(Date.now() - 10 * 3_600_000).toISOString(),
+  creator_kind: 'internal_session', creator_actor_id: null, created_at: '2026-12-01T08:00:00.000Z', updated_at: '2026-12-01T08:00:00.000Z',
+  archived_at: null, revision: 1, ...extra,
+});
+const schedules = [
+  schedule('nightly', 'Nightly e2e', {}),
+  schedule('bump', 'Weekly dependency bump', { control_session_id: 'cart', control_session_title: 'Refactor the cart store', trigger: { kind: 'cron', expression: '0 9 * * 1' }, timezone: 'UTC', prompt: 'Run pnpm audit and open a PR for any patch-level fixes.' }),
+  schedule('digest', 'Weekly release digest', { trigger: { kind: 'cron', expression: '0 16 * * 5' }, misfire_policy: 'skip' }),
+  schedule('triage', 'Morning triage digest', { control_session_id: 'review-session', trigger: { kind: 'cron', expression: '30 8 * * 1-5' } }),
+  schedule('sweep', 'Flaky test sweep', { status: 'paused', control_session_id: 'playwright', trigger: { kind: 'interval', every_ms: 6 * 3_600_000, anchor_at: '2026-12-01T00:00:00.000Z' } }),
+  schedule('notes', 'Release notes draft', { status: 'completed', trigger: { kind: 'once', at: '2026-12-11T15:00:00.000Z' } }),
+  schedule('old', 'Stale branch cleanup', { status: 'archived', archived_at: '2026-12-02T00:00:00.000Z' }),
+];
+if (params.get('caps') === 'mock') {
+  configureAutomationsApi(createMockAutomationsApi({ schedules: schedules as unknown as Schedule[] }));
+  configureConnectorsApi(createMockConnectorsApi());
+}
+const run = (id: string, hoursAgo: number, status: string, summary: string) => ({
+  id, schedule_id: 'nightly', trigger_kind: 'scheduled', scheduled_for: new Date(Date.now() - hoursAgo * 3_600_000).toISOString(), status,
+  execution_mode: 'bound_session', target_session_id: 'inbox-session', fork_anchor: null, turn_id: `turn-${id}`, missed_count: 0, missed_from: null,
+  missed_until: null, resolved_config: null, summary, error_code: status === 'failed' ? 'TURN_FAILED' : null, error_message: null,
+  created_at: '2026-12-01T00:00:00.000Z', started_at: new Date(Date.now() - hoursAgo * 3_600_000).toISOString(),
+  finished_at: new Date(Date.now() - hoursAgo * 3_600_000 + 14 * 60_000).toISOString(), updated_at: '2026-12-01T00:00:00.000Z', revision: 1,
+});
+const runs = [run('r1', 10, 'succeeded', '212 passed'), run('r2', 34, 'succeeded', '212 passed'), run('r3', 106, 'failed', '1 failed: checkout.spec.ts (WebKit)')];
+const bindings: Record<string, unknown[]> = {
+  inbox: [
+    { id: 'bind-chat', name: 'Team chat bridge', wake: true, description: '@mentions in #eng-alerts', lastEventAt: Date.now() - 60_000 },
+    { id: 'bind-ci', name: 'CI webhooks', wake: true, description: 'Failed builds on main', lastEventAt: Date.now() - 4 * 60_000 },
+  ],
+  review: [{ id: 'bind-dm', name: 'Team chat bridge', wake: false, description: 'All direct messages', lastEventAt: null }],
+};
+if (automations) {
+  const minute = 60_000;
+  localStorage.setItem('gian.v08.mcpRegistry', JSON.stringify([
+    { id: 'team-chat-bridge', name: 'Team chat bridge', icon: 'chat', enabled: true,
+      description: 'Pushes team chat messages into Gian and gives agents tools to send and search messages. One entry, two capabilities.',
+      mcp: { transport: 'stdio', command: 'team-chat-mcp --stdio', envKeys: ['CHAT_TOKEN'], tools: ['send_message', 'search_messages', 'list_channels', 'get_thread'] },
+      health: { state: 'alive', checkedAt: Date.now() - minute, latencyMs: 42 } },
+    { id: 'linear', name: 'Linear', icon: 'list', enabled: true, mcp: { transport: 'http', url: 'http://127.0.0.1:7801/mcp', envKeys: ['LINEAR_API_KEY'], tools: [] },
+      health: { state: 'unreachable', checkedAt: Date.now() - 3 * minute, error: 'ECONNREFUSED 127.0.0.1:7801', lastAliveAt: Date.now() - 26 * 3_600_000, failedChecks: 4 } },
+    { id: 'sentry', name: 'Sentry', icon: 'pulse', enabled: true, mcp: { transport: 'stdio', command: 'sentry-mcp', envKeys: [], tools: [] },
+      health: { state: 'checking', checkedAt: Date.now() } },
+    { id: 'postgres', name: 'Postgres (staging)', icon: 'db', enabled: false, mcp: { transport: 'stdio', command: 'pg-mcp --readonly', envKeys: ['PGURL'], tools: [] } },
+  ]));
+} else {
+  localStorage.removeItem('gian.v08.mcpRegistry');
+}
 if (params.get('filter')) localStorage.setItem('gian.conversations.filter', params.get('filter')!);
 else localStorage.removeItem('gian.conversations.filter');
 const workspace = { id: 'acme', name: 'acme-web', path: '/tmp/acme-web', sort_order: 0, hidden: 0, pinned: 0,
@@ -124,22 +286,226 @@ const workspace = { id: 'acme', name: 'acme-web', path: '/tmp/acme-web', sort_or
 const sync = stateSyncFixture();
 sync.config.locale = 'en';
 (sync.config as { theme: string }).theme = theme;
-sync.workspaces = [workspace];
+// 0.8 lane B (S06): the rich IM scene has the Settings › Chat language pair set up (I7).
+if (imRich) sync.config.translation = { sending_language: 'en', reading_language: 'fr', agent_id: 'gian:openai-translation', model: 'gpt-5-mini' };
+const folders = params.get('folders') === '1';
+const infraWorkspace = { ...workspace, id: 'infra', name: 'infra', path: '/Users/owner/Code/infra', sort_order: 1 };
+sync.workspaces = folders ? [workspace, infraWorkspace] : [workspace];
+if (folders) {
+  updateV08Prefs(prefs => ({ ...prefs, defaultWorkspace: '/Users/owner/Workspace', pinnedFolders: ['/Users/owner/Design/0.8 mockups'] }));
+  localStorage.setItem('gian.v08.recentFolders', JSON.stringify(['/Users/owner/Downloads']));
+  if (params.get('caps') === 'mock') {
+    configureFolderApi(createMockFolderApi({
+      '/Users/owner': ['Code/', 'Design/', 'Downloads/', 'Workspace/'],
+      '/Users/owner/Code': ['acme-web/', 'infra/'],
+      '/Users/owner/Code/infra': ['terraform/', 'README.md'],
+      '/Users/owner/Workspace': ['notes/', 'scratch/', 'todo.md'],
+      '/Users/owner/Design': ['0.8 mockups/'],
+      '/Users/owner/Design/0.8 mockups': ['session-file.png', 'switcher.png'],
+      '/Users/owner/Downloads': ['playwright-report.zip', 'Screenshot 2026-12-10 at 18.02.png'],
+    }));
+  }
+} else {
+  localStorage.removeItem('gian.v08.recentFolders');
+}
 sync.sessions = [
   sessionContractFixture({ id: 'cart', name: 'Refactor the cart store', workspace_id: 'acme', executor: 'codex', updated_at: '2026-12-08T09:40:00.000Z' }),
   sessionContractFixture({ id: 'playwright', name: 'Upgrade Playwright', workspace_id: 'acme', executor: 'claude', updated_at: '2026-12-08T08:40:00.000Z' }),
 ];
+if (busySidebar) {
+  const minutesAgo = (n: number) => new Date(Date.now() - n * 60_000).toISOString();
+  sync.workspaces.push({ ...workspace, id: 'docs', name: 'docs-site', path: '/tmp/docs-site', sort_order: 1 });
+  sync.sessions.push(sessionContractFixture({ id: 'inbox-session', name: 'Inbox', workspace_id: 'acme', executor: 'claude', updated_at: minutesAgo(3) }));
+  const workerNames = ['Fix flaky checkout test', 'Bisect the cart regression', 'Draft release notes', 'Update the e2e snapshots', 'Check the WebKit run', 'Triage #1190', 'Port the docs search'];
+  workerNames.forEach((name, i) => sync.sessions.push(sessionContractFixture({ id: `worker-${i}`, name, workspace_id: 'acme', executor: i % 2 ? 'codex' : 'claude',
+    type: 'subtask', task_id: 't-inbox', status: i < 2 ? 'running' : 'done', updated_at: minutesAgo(5 + i * 7) } as Parameters<typeof sessionContractFixture>[0])));
+  const chats: Array<[string, string, Record<string, unknown>]> = [
+    ['ship', 'Ship the 0.8 beta checklist', { status: 'pending' }],
+    ['answer', 'Why is checkout slow on Safari?', { unread: 1 }],
+    ['flags', 'Clean up feature flags', { later_at: minutesAgo(90), later_remind_at: new Date(Date.now() + 2 * 3_600_000).toISOString() }],
+    ['bundle', 'Shrink the vendor bundle', { later_at: minutesAgo(30) }],
+    ['types', 'Tighten the API types', { status: 'running' }],
+    ['ci', 'Speed up CI caching', {}], ['i18n', 'Extract the remaining strings', {}], ['a11y', 'Fix focus rings in dialogs', {}],
+    ['logs', 'Quieter server logs', {}],
+  ];
+  chats.forEach(([id, name, extra], i) => sync.sessions.push(sessionContractFixture({ id, name, workspace_id: 'acme', executor: i % 3 ? 'codex' : 'claude',
+    updated_at: minutesAgo(12 + i * 11), ...extra } as Parameters<typeof sessionContractFixture>[0])));
+  [['docs-nav', 'Rework the docs nav'], ['docs-search', 'Docs search ranking', { unread: 1 }], ['docs-404', 'Fix broken links']].forEach(([id, name, extra], i) =>
+    sync.sessions.push(sessionContractFixture({ id: id as string, name: name as string, workspace_id: 'docs', executor: 'claude', updated_at: minutesAgo(40 + i * 30), ...(extra as object ?? {}) } as Parameters<typeof sessionContractFixture>[0])));
+  // The pending approval the Needs you row decides (state_sync carries it).
+  const shipApproval = { id: 'apr-ship', session_id: 'ship', turn_id: 'turn-ship', turn_number: 1, category: 'command', title: 'Bash',
+    command: 'git push origin release/0.8', reason: null, status: 'pending', native_options: [], resolved_by: null, resolved_at: null, created_at: minutesAgo(2) };
+  sync.approvals.push(shipApproval as unknown as (typeof sync.approvals)[number]);
+  upsertPendingApproval(shipApproval as unknown as Parameters<typeof upsertPendingApproval>[0]);
+}
 if (botSession) {
   sync.sessions.push(sessionContractFixture({ id: 'inbox-session', name: 'Inbox', workspace_id: 'acme', executor: 'claude', updated_at: '2026-12-08T07:00:00.000Z',
     model: 'claude-opus', thinking_effort: 'high', approval_mode: 'ask' } as Parameters<typeof sessionContractFixture>[0]));
 }
 localStorage.setItem('gian.gettingStarted.hidden', '1');
+// `&looks=1` (S09): an uploaded image for Inbox, a Letter look for Review, and
+// the owner's profile (name + Letter colour) — one look on every surface.
+if (params.get('looks') === '1') {
+  const robot = `data:image/svg+xml,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#ffb47c"/><stop offset="1" stop-color="#b8487e"/></linearGradient></defs><rect width="64" height="64" fill="url(#g)"/><rect x="15" y="21" width="34" height="27" rx="10" fill="#fff5ea"/><circle cx="25.5" cy="34" r="3.6" fill="#3a2747"/><circle cx="38.5" cy="34" r="3.6" fill="#3a2747"/><rect x="30" y="12" width="4" height="9" rx="2" fill="#fff5ea"/></svg>')}`;
+  storeBotLook('inbox', { kind: 'image', dataUrl: robot, color: 'rose' });
+  storeBotLook('review', { kind: 'letter', color: 'citron' });
+  updateV08Prefs(prefs => ({ ...prefs, owner: { name: 'Sam Rivera', avatar: { kind: 'letter', color: 'moss' } } }));
+}
+// "Where things moved" (0.8 M8) stays out of the shots unless `&moved=1`,
+// which plays a 0.7 user's first run (a stored layout, never closed).
+if (params.get('moved') === '1') {
+  localStorage.removeItem('gian.v08.whereThingsMoved.seen');
+  if (!localStorage.getItem('gian.ide.layout.v1')) localStorage.setItem('gian.ide.layout.v1', JSON.stringify({ sidebar: { view: 'messages', scope: 'im' } }));
+} else {
+  localStorage.setItem('gian.v08.whereThingsMoved.seen', '1');
+}
 localStorage.setItem('gian.messages.open', JSON.stringify(['repo:acme']));
+
+const companyIm = params.get('companyim') as MockImScenario | null;
+if (companyIm) {
+  const cobots = params.get('cobots');
+  const taken = { code: 'HANDLE_ALREADY_TAKEN', handle: 'review' } as const;
+  if (cobots === 'offboard' || cobots === 'mixed') localStorage.setItem('gian.v08.deletedBotNames', JSON.stringify({ 'old-scribe': 'Scribe' }));
+  else localStorage.removeItem('gian.v08.deletedBotNames');
+  configureCompanyImApi(createMockCompanyImApi({
+    scenario: companyIm,
+    enrollMs: params.get('coenroll') === 'slow' ? 600_000 : 400,
+    bots: cobots === 'mixed' ? { inbox: 'ambiguous', review: 'unpublished', 'old-scribe': 'pending_offboard' }
+      : cobots === 'reconcile' ? { inbox: 'ambiguous', review: 'unpublished' }
+      : cobots === 'offboard' ? { inbox: 'active', review: 'unpublished', 'old-scribe': 'pending_offboard' }
+      : { inbox: 'active', review: 'unpublished' },
+    botDetails: cobots === 'conflict' ? { review: { failure: taken } }
+      : cobots === 'failed' ? { review: { failure: { code: 'PUBLISH_FAILED' } } } : {},
+    publishFailures: cobots === 'conflict' ? { review: taken } : {},
+  }));
+}
+
+// `&panels=1` (0.8 M9 / Rev 3–5): the cart Session's tree has files,
+// working changes and history, and one Side Chat; Preview starts empty.
+// `&nongit=1` makes that tree a plain folder (no branch).
+const panels = params.get('panels') === '1';
+const nonGit = params.get('nongit') === '1';
+const panelTree = {
+  id: 'ws:acme', kind: 'workspace', label: 'acme-web', path: '/Users/owner/Code/acme-web', branch: nonGit ? null : 'feat/cart-store',
+  workspace_id: 'acme', workspace_name: 'acme-web', session_id: null, session_name: null,
+};
+const panelDirs: Record<string, Array<{ name: string; type: 'dir' | 'file'; path: string }>> = {
+  '': [
+    { name: 'src', type: 'dir', path: 'src' },
+    { name: 'test', type: 'dir', path: 'test' },
+    { name: 'package.json', type: 'file', path: 'package.json' },
+    { name: 'README.md', type: 'file', path: 'README.md' },
+  ],
+  src: [
+    { name: 'cart', type: 'dir', path: 'src/cart' },
+    { name: 'app.tsx', type: 'file', path: 'src/app.tsx' },
+  ],
+  'src/cart': [
+    { name: 'store.ts', type: 'file', path: 'src/cart/store.ts' },
+    { name: 'selectors.ts', type: 'file', path: 'src/cart/selectors.ts' },
+  ],
+  test: [{ name: 'cart.test.ts', type: 'file', path: 'test/cart.test.ts' }],
+};
+const panelFiles: Record<string, string> = {
+  'src/cart/store.ts': [
+    "import { createStore } from '../lib/store';",
+    '',
+    'export interface CartLine { sku: string; qty: number; price: number }',
+    '',
+    'export const cart = createStore({ lines: [] as CartLine[] }, {',
+    '  add(state, line: CartLine) {',
+    '    const existing = state.lines.find(entry => entry.sku === line.sku);',
+    '    if (existing) existing.qty += line.qty;',
+    '    else state.lines.push(line);',
+    '  },',
+    '  remove(state, sku: string) {',
+    '    state.lines = state.lines.filter(entry => entry.sku !== sku);',
+    '  },',
+    '});',
+    '',
+  ].join('\n'),
+  'src/cart/selectors.ts': "export const total = (lines: { qty: number; price: number }[]) =>\n  lines.reduce((sum, line) => sum + line.qty * line.price, 0);\n",
+  'README.md': '# acme-web\n\nStorefront for Acme.\n',
+};
+const author = { name: 'Owner', email: 'owner@example.invalid' };
+const commit = (sha: string, subject: string, at: string) => ({
+  sha, parents: [], author, authoredAt: at, committedAt: at, subject, bodyPreview: '', refs: [], isMerge: false, isRoot: false,
+});
+const panelHistory = [
+  commit('a1b2c3d4e5f60718293a4b5c6d7e8f9012345678', 'Move cart lines into a store', '2026-12-08T09:20:00.000Z'),
+  commit('b2c3d4e5f60718293a4b5c6d7e8f901234567890', 'Add cart selectors', '2026-12-07T16:05:00.000Z'),
+  commit('c3d4e5f60718293a4b5c6d7e8f90123456789012', 'Upgrade Playwright to 1.49', '2026-12-06T11:42:00.000Z'),
+];
+if (panels) {
+  const preview = params.get('preview');
+  if (preview === 'file') {
+    localStorage.setItem('gian.v08.preview', JSON.stringify({
+      tabs: [
+        { id: 'file:ws:acme:README.md', ref: { kind: 'file', workingTreeId: 'ws:acme', path: 'README.md' }, ephemeral: false },
+        { id: 'sidechat:sc-panels', ref: { kind: 'sidechat', sideChatId: 'sc-panels', parentSessionId: 'cart' }, ephemeral: false },
+        { id: 'file:ws:acme:src/cart/store.ts', ref: { kind: 'file', workingTreeId: 'ws:acme', path: 'src/cart/store.ts' }, ephemeral: true },
+      ],
+      activeId: 'file:ws:acme:src/cart/store.ts',
+    }));
+  } else if (preview === 'sidechat') {
+    localStorage.setItem('gian.v08.preview', JSON.stringify({
+      tabs: [{ id: 'sidechat:sc-panels', ref: { kind: 'sidechat', sideChatId: 'sc-panels', parentSessionId: 'cart' }, ephemeral: false }],
+      activeId: 'sidechat:sc-panels',
+    }));
+  } else {
+    localStorage.removeItem('gian.v08.preview');
+  }
+} else {
+  localStorage.removeItem('gian.v08.preview');
+}
+if (panels) {
+  (sync as unknown as { sidechats: unknown[] }).sidechats = [{
+    id: 'sc-panels', parent_session_id: 'cart', ordinal: 1, name: 'Why a store?', stream_id: 'stream-sc-panels',
+    state: 'idle', status: 'open', anchor: { type: 'empty' }, session_config: {}, last_error: null, uncertain_turn_id: null,
+    events: [], user_inputs: [], created_at: '2026-12-08T09:30:00.000Z', updated_at: '2026-12-08T09:30:00.000Z',
+  }];
+}
 
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
 window.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
-  if (url === '/api/pa/bots') return json({ bots, agents: [], enabled: true });
+  if (url === '/api/pa/bots') return json({ bots, agents: botCfg ? [
+    { id: 'claude', name: 'Claude Code', canRunBots: 'yes' }, { id: 'codex', name: 'Codex', canRunBots: 'yes' },
+    { id: 'gemini', name: 'Gemini CLI', canRunBots: 'yes' }, { id: 'plain', name: 'Plain shell agent', canRunBots: 'no' },
+  ] : [], enabled: true });
+  if (botCfg && url === '/api/pa/bots/inbox/activity') {
+    const day = 86_400_000;
+    const at = (daysAgo: number, hour: number, minute = 0) => { const d = new Date(Date.now() - daysAgo * day); d.setHours(hour, minute, 0, 0); return d.getTime(); };
+    const done = (id: string, title: string, finishedAt: number, extra: Record<string, unknown> = {}) => ({ id, botId: 'inbox', title, goal: '', state: 'done',
+      startedAt: finishedAt - 3_600_000, updatedAt: finishedAt, finishedAt, startedBy: 'owner', currentStep: null, workers: { active: 0, total: 0 },
+      openAsks: 0, outcome: null, historySessionId: null, ...extra });
+    return json({ botId: 'inbox', activity: 'idle', counts: { working: 0, needsYou: 0, watching: 0 }, needsYou: [], working: [], watching: [], done: [
+      done('d1', 'Bump Playwright to 1.59', at(0, 10, 14), { workers: { active: 0, total: 1 }, outcome: { summary: '212 e2e tests pass', artifacts: {} } }),
+      done('d2', 'Nightly e2e', at(0, 2), { startedBy: 'automation', outcome: { summary: '212 passed', artifacts: {} } }),
+      done('d3', 'Release branch audit', at(1, 16, 40), { workers: { active: 0, total: 2 } }),
+      done('d4', 'Upgrade Node to 24', at(1, 13, 12), { state: 'failed', outcome: { summary: 'native module build', artifacts: {} } }),
+      done('d5', 'Triage flaky WebKit run', at(3, 9, 30), { startedBy: 'connector' }),
+    ], memoryUpdatedAt: 1, context: null });
+  }
+  if (botCfg && url === '/api/pa/bots/inbox/memory') {
+    return json({ dir: '/Users/owner/.gian/bots/inbox/memory', files: ['MEMORY.md', 'journal/2026-12-13.md', 'journal/2026-12-12.md', 'journal/2026-12-11.md',
+      'notes/release-checklist.md', 'notes/webkit.md'].map(path => ({ path, size: 400, modifiedAt: 1 })) });
+  }
+  if (botCfg && url.startsWith('/api/pa/bots/inbox/memory/file')) {
+    const path = new URL(url, 'http://h').searchParams.get('path') ?? 'MEMORY.md';
+    return json({ path, modifiedAt: 1, content: path === 'MEMORY.md'
+      ? '# Inbox\n- Owns acme-web releases and the e2e suite.\n- Never change e2e timeouts; fix waits instead.\n- Safari runs need --project=webkit.\n\n## People\n- You prefer short status updates in #release.'
+      : `# ${path}\n- Notes for ${path}.` });
+  }
+  if (automations) {
+    const connectors = /^\/api\/pa\/bots\/([^/]+)\/connectors$/.exec(url);
+    if (connectors && (init?.method ?? 'GET') === 'GET') return json({ available: true, bindings: bindings[connectors[1]!] ?? [] });
+    if (url.startsWith('/api/schedules?')) return json({ schedules, next_cursor: null });
+    const runsMatch = /^\/api\/schedules\/([^/?]+)\/runs/.exec(url);
+    if (runsMatch) return json({ runs: runsMatch[1] === 'nightly' ? runs : [], next_cursor: null });
+    const one = /^\/api\/schedules\/([^/?]+)$/.exec(url);
+    if (one && (init?.method ?? 'GET') === 'GET') return json(schedules.find(entry => entry.id === one[1]) ?? { error: { code: 'NOT_FOUND', message: 'Not found' } }, 200);
+  }
   if (url.startsWith('/api/pa/decisions/') && answerFails) return json({ error: 'The Worker went offline before your answer arrived.' }, 409);
   if (url.startsWith('/api/pa/channels') || url.startsWith('/api/pa/bots/') || url.startsWith('/api/pa/followed-threads') || url.startsWith('/api/pa/decisions/')) {
     if (failSends && init?.method === 'POST') return json({ error: 'Host unavailable' }, 503);
@@ -149,7 +515,24 @@ window.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const file = (init.body as FormData).get('file') as File;
     return json({ path: `/Users/owner/Library/Application Support/Gian/attachments/inbox/${file.name}`, name: file.name, size: file.size, mime: file.type });
   }
-  if (botSession && url.startsWith('/api/proxy/claude/')) {
+  if (panels && /^\/api\/sessions\/[^/]+\/events/.test(url)) return json([]);
+  if (botTurns && /^\/api\/sessions\/inbox-session\/events/.test(url)) {
+    const start = Date.now() - 6 * 3_600_000;
+    const turns: Array<[string, Record<string, unknown>, string]> = [
+      ['Can you check why checkout fails on Safari?', { origin: { kind: 'dm', eventId: 'ev-1' } }, 'Looking into it — I’ll start a Worker on the WebKit run.'],
+      ['@Inbox the release branch is red again', { origin: { kind: 'channel', channelName: 'release', entryId: 'entry-12' } }, 'On it. The failure is in checkout.spec.ts.'],
+      ['Is it the same iframe timing issue?', { origin: { kind: 'thread', channelName: 'release', entryId: 'entry-14' } }, 'Yes — same race; the fix waits for the iframe’s ready message.'],
+      ['Run the full e2e suite and post a summary to #release.', { scheduled_task: { schedule_id: 'nightly', run_id: 'run-81', schedule_name: 'Nightly e2e' } }, '212 passed, 1 flaky (WebKit) — summary posted.'],
+      ['Build failed on main (#4821).', { origin: { kind: 'connector', name: 'CI webhooks', eventId: 'ev-30' } }, 'It’s the Node 24 native module; I opened a fix.'],
+      ['Draft the 0.8 release notes from the merged PRs.', { origin: { kind: 'workbench', eventId: 'ev-41' } }, 'Drafted in notes/release-0.8.md.'],
+      ['(older message, no origin recorded)', {}, 'Done.'],
+    ];
+    return json(turns.flatMap(([text, extra, answer], index) => [
+      { session_id: 'inbox-session', turn: index + 1, call_id: `u${index}`, event: 'user_message', ts: start + index * 40 * 60_000, data: { text, ...extra } },
+      { session_id: 'inbox-session', turn: index + 1, call_id: `a${index}`, event: 'assistant_text', ts: start + index * 40 * 60_000 + 30_000, data: { text: answer, itemId: `a${index}` } },
+    ]));
+  }
+  if ((botSession && url.startsWith('/api/proxy/claude/')) || (panels && /^\/api\/proxy\/(claude|codex)\//.test(url))) {
     const models = [
       { id: 'claude-opus', model: 'claude-opus', displayName: 'Claude Opus', description: 'Most capable', hidden: false, isDefault: true, defaultEffort: 'high', supportedEfforts: ['low', 'medium', 'high', 'max'] },
       { id: 'claude-sonnet', model: 'claude-sonnet', displayName: 'Claude Sonnet', description: 'Fast and capable', hidden: false, isDefault: false, defaultEffort: 'medium', supportedEfforts: ['low', 'medium', 'high'] },
@@ -161,9 +544,57 @@ window.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   if (url === '/api/settings') return json(sync.config);
   if (url.startsWith('/api/agents')) return json({ agents: [] });
   if (url === '/api/apps') return json({ apps: [] });
-  if (url === '/api/workspaces') return json([workspace]);
+  if (url === '/api/workspaces') return json(sync.workspaces);
   if (url === '/api/sessions') return json(sync.sessions);
+  if (panels) {
+    const path = new URL(url, location.origin);
+    if (path.pathname === '/api/working_trees') return json([panelTree]);
+    const wt = /^\/api\/working_trees\/([^/]+)\/([a-z]+)(?:\/.*)?$/.exec(path.pathname);
+    if (wt && decodeURIComponent(wt[1]!) === 'ws:acme') {
+      const op = wt[2];
+      const at = path.searchParams.get('path') ?? '';
+      if (op === 'tree') return json(panelDirs[at] ?? []);
+      if (op === 'files') return json({ files: Object.values(panelDirs).flat().filter(entry => entry.type === 'file').map(entry => entry.path) });
+      if (op === 'file' && (init?.method ?? 'GET') === 'GET') {
+        const content = panelFiles[at] ?? '';
+        return json({ content, size: content.length, sha256: 'harness' });
+      }
+      if (nonGit) return json({ error: { code: 'not_a_git_repository', message: 'Not a Git repository' } }, 409);
+      if (op === 'changed') return json([
+        { path: 'src/cart/store.ts', kind: 'update', staged: false, added: 14, removed: 6 },
+        { path: 'src/cart/selectors.ts', kind: 'create', staged: false, added: 3, removed: 0 },
+        { path: 'src/legacy-cart.ts', kind: 'delete', staged: false, added: 0, removed: 42 },
+      ]);
+      // A commit's detail, reachability and per-file diff (S13: commits open in Preview).
+      const historySha = /\/history\/([0-9a-f]{7,40})(\/[a-z-]+)?$/.exec(path.pathname);
+      if (op === 'history' && historySha) {
+        const found = panelHistory.find(entry => entry.sha === historySha[1]) ?? panelHistory[0]!;
+        if (historySha[2] === '/reachability') return json({ sha: found.sha, reachable: true });
+        if (historySha[2]) {
+          const file = path.searchParams.get('path') ?? 'src/cart/selectors.ts';
+          return json({ sha: found.sha, base: `${found.sha}^`, path: file, truncated: false,
+            diff: `diff --git a/${file} b/${file}\n--- a/${file}\n+++ b/${file}\n@@ -1,2 +1,4 @@\n export const lines = (s) => s.cart.lines;\n+export const count = (s) => s.cart.lines.length;\n+export const total = (s) => s.cart.lines.reduce((n, l) => n + l.price, 0);\n` });
+        }
+        return json({ ...found, body: '', base: `${found.sha}^`, files: [
+          { path: 'src/cart/selectors.ts', status: 'added', added: 12, removed: 0, binary: false },
+          { path: 'src/cart/store.ts', status: 'modified', added: 4, removed: 2, binary: false },
+        ] });
+      }
+      if (op === 'history') return json({
+        items: panelHistory, nextCursor: null, snapshot: 'harness', currentRef: 'refs/heads/feat/cart-store',
+        headSha: panelHistory[0]!.sha, selectedRef: 'HEAD', availableRefs: [], availableAuthors: [author],
+      });
+      if (op === 'branches') return json({ current: 'feat/cart-store', branches: ['feat/cart-store', 'main'] });
+    }
+  }
   if (url === '/api/tasks' || url === '/api/working_trees') return json([]);
+  // An open chat reads its translation state (under the transcript) and the
+  // bot job list; without them the transcript printed "Error: Not served by
+  // the harness" in the panels shots (0.8 M8). Translation off, no jobs.
+  if (/^\/api\/sessions\/[^/]+\/translation\/state$/.test(url) && (init?.method ?? 'GET') === 'GET') {
+    return json({ enabled: false, revision: 0, configRevision: 0, preferences: { ...DEFAULT_TRANSLATION_PREFERENCES }, results: [], automatic: {} });
+  }
+  if (url === '/api/pa/jobs') return json({ jobs: [] });
   return json({ error: 'Not served by the harness' }, 404);
 }) as typeof fetch;
 

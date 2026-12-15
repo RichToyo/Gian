@@ -114,8 +114,10 @@ export function ConnectorsView({ selected, onOpenConnector }: {
 }
 
 /** A connector's tab: `botId:bindingId`, or `botId` for a new one. */
-export function ConnectorTab({ connectorId, onOpenConnector, onClose, onOpenConversation }: {
+export function ConnectorTab({ connectorId, attachName, onOpenConnector, onClose, onOpenConversation }: {
   connectorId: string;
+  /** A new binding that joins this existing connector (by name). */
+  attachName?: string;
   /** Opens another connector's tab in place of this one (issued, rotated). */
   onOpenConnector?: (id: string, name: string) => void;
   onClose?: () => void;
@@ -133,5 +135,5 @@ export function ConnectorTab({ connectorId, onOpenConnector, onClose, onOpenConv
   }
   return bindingId
     ? <ConnectorPage bot={bot} bindingId={bindingId} onOpenConnector={onOpenConnector} onClose={onClose} onOpenConversation={onOpenConversation} />
-    : <NewConnectorPage bot={bot} onOpenConnector={onOpenConnector} />;
+    : <NewConnectorPage bot={bot} onOpenConnector={onOpenConnector} {...(attachName ? { attachName } : {})} />;
 }

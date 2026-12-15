@@ -4,7 +4,7 @@
  * the sidebar, a channel or DM, threads, Status › Tasks and a Worker's
  * read-only conversation over `conversationScene()` with no Host.
  *
- * URL: `?scene=channel|thread|dm|dmthread|tasks|worker|active|unread|needs|later|revoked|threads|collapsed
+ * URL: `?scene=channel|thread|dm|dmthread|tasks|worker|revoked|threads|collapsed
  *   &theme=warm|dark|light&width=wide|narrow`.
  *
  * Followed threads come from the contract fixture (`followedThreadsWithGroups`,
@@ -26,7 +26,7 @@ import { FollowedThreadsStore, loadThreadsUnreadOnly, saveThreadsUnreadOnly } fr
 import { fixtureFollowedThreads } from '../followed-threads-fixture.js';
 import { FollowedThreadsView } from '../FollowedThreadsView.js';
 import { SECTIONS_COLLAPSED_KEY } from '../section-collapse.js';
-import { buildSidebar, type SidebarFilter } from '../sidebar-model.js';
+import { buildImSidebar } from '../im-sidebar-model.js';
 import { taskFromProjection } from '../tasks-model.js';
 import { WorkerConversation } from '../WorkerConversation.js';
 import { TasksSection } from '../TasksSection.js';
@@ -36,7 +36,7 @@ import '../../styles/conversations.css';
 const params = new URLSearchParams(window.location.search);
 const scene = params.get('scene') ?? 'channel';
 // Screenshots start from a known fold; `collapsed` folds Channels and Sessions.
-try { localStorage.setItem(SECTIONS_COLLAPSED_KEY, JSON.stringify(scene === 'collapsed' ? ['channels', 'repos'] : [])); } catch { /* harness only */ }
+try { localStorage.setItem(SECTIONS_COLLAPSED_KEY, JSON.stringify(scene === 'collapsed' ? ['channels', 'dms'] : [])); } catch { /* harness only */ }
 
 function bot(id: string, name: string, extra: Partial<BotView> = {}): BotView {
   return {
@@ -67,7 +67,6 @@ const SESSIONS: Session[] = [
   session('dock', 'Dock badge count', { status: 'done', workspace_id: 'gian', proxy_plugin_id: 'kimi', agent_name: 'Kimi Code', updated_at: '2026-12-06T08:40:00.000Z' } as Partial<Session>),
   ...(scene === 'later' ? [session('shipped', 'Ship the release notes', { status: 'done', later_at: '2026-12-08T10:00:00.000Z', workspace_id: 'gian', proxy_plugin_id: 'claude', agent_name: 'Claude Code' } as Partial<Session>)] : []),
 ];
-const WORKSPACES = [{ id: 'acme', name: 'acme-web' }, { id: 'gian', name: 'gian-app' }];
 
 const agentOf = (sessionId: string) => SESSIONS.find(item => item.id === sessionId)?.proxy_plugin_id ?? null;
 
@@ -81,8 +80,6 @@ export function ConversationsHarness() {
   const followed = useMemo(() => new FollowedThreadsStore(followedSource), [followedSource]);
   const followedSnapshot = useSyncExternalStore(followed.subscribe, followed.getSnapshot);
   const [unreadOnly, setUnreadOnly] = useState(loadThreadsUnreadOnly);
-  const initialFilter: SidebarFilter = scene === 'active' || scene === 'unread' || scene === 'needs' || scene === 'later' ? scene : 'all';
-  const [filter, setFilter] = useState<SidebarFilter>(initialFilter);
   const dmScene = scene === 'dm' || scene === 'dmthread';
   const [selection, setSelection] = useState<Selection>(scene === 'worker' ? { kind: 'worker', sessionId: 'worker' }
     : scene === 'threads' ? { kind: 'threads' } : { kind: 'channel', channelId: dmScene ? 'inbox-dm' : 'build' });
@@ -105,11 +102,8 @@ export function ConversationsHarness() {
     return () => { unread(); store.stop(); followed.stop(); };
   }, [store, adapter, followed, followedSource]);
 
-  const workers = useMemo(() => [...snapshot.channels.values()].flatMap(state => state.tasks.flatMap(task => task.workers))
-    .filter((worker, index, all) => all.findIndex(item => item.sessionId === worker.sessionId) === index), [snapshot]);
   const activeKey = selection.kind === 'worker' ? `worker:${selection.sessionId}` : selection.kind === 'threads' ? 'threads' : `channel:${selection.channelId}`;
-  const model = useMemo(() => buildSidebar({ directory: snapshot.directory, bots: BOTS, sessions: SESSIONS, workspaces: WORKSPACES,
-    workers, activeKey }), [snapshot.directory, workers, activeKey]);
+  const model = useMemo(() => buildImSidebar({ directory: snapshot.directory, bots: BOTS, activeKey }), [snapshot.directory, activeKey]);
   const looks = useMemo(() => new Map(BOTS.map(item => [item.id, { id: item.id, name: item.name, icon: item.icon ?? null, color: item.color ?? null }])), []);
   const tasks = [...snapshot.channels.values()].flatMap(state => state.tasks.map(task => taskFromProjection(task, { agentOf })))
     .filter((task, index, all) => all.findIndex(item => item.id === task.id) === index);
@@ -119,23 +113,14 @@ export function ConversationsHarness() {
   return (
     <div className="hx-app" data-width={narrow ? 'narrow' : 'wide'}>
       <aside className="hx-side">
-        <div className="hx-side-hd">Messages</div>
-        <ConversationSidebar model={model} filter={filter} onFilter={setFilter} activeKey={activeKey}
-                             initiallyOpen={['bot:inbox']}
+        <div className="hx-side-hd">IM</div>
+        <ConversationSidebar model={model} activeKey={activeKey}
                              threads={{ unread: followedSnapshot.unreadThreadCount, active: selection.kind === 'threads',
                                onOpen: () => { setSelection({ kind: 'threads' }); setPane(null); } }}
                              actions={{
                                openChannel: channelId => { setSelection({ kind: 'channel', channelId }); setPane(null); },
-                               openBot: botId => {
-                                 const dm = model.bots.find(row => row.bot.id === botId)?.dm;
-                                 if (dm) setSelection({ kind: 'channel', channelId: dm.channelId });
-                               },
-                               openWorker: sessionId => setSelection({ kind: 'worker', sessionId }),
-                               openSession: () => undefined,
+                               openBot: () => undefined,
                                addBot: () => undefined,
-                               removeBot: () => undefined,
-                               openBotSettings: () => undefined,
-                               newSession: () => undefined,
                              }} />
       </aside>
       <main className="hx-main">

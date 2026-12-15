@@ -76,6 +76,11 @@ export interface MsgItem extends ChatMsgItem {
    *  derives the unknown-outcome ("may not have been sent") state from the
    *  run's `timed-out` phase in the operation store. */
   sendRunId?: string;
+  /** Reserved (M5.H1, PRD §5.3 / I4): where this turn came from — `kind`
+   *  (dm · channel · thread · automation · connector · workbench) plus its
+   *  stable source ids. Projected as-is from the canonical `user_message`;
+   *  read only through botsv8/turn-origins.ts, which validates it. */
+  origin?: Record<string, unknown>;
   /** The canonical `user_message` has replaced this echo, but its correlated
    *  operation result is still outstanding. Excludes the item from the FIFO
    *  matcher when another compatible canonical message arrives. */

@@ -3,13 +3,11 @@ import { createPortal } from 'react-dom';
 import { useT } from '../i18n/index.js';
 import { DialogShell } from '../views/workspace-dialog.js';
 import { loadPaDirectory } from './pa-client.js';
-import { createBot, updateBotInstructions, updateBotLook, type BotView } from '../bots/bots-client.js';
-import { BotLookPicker } from '../bots/BotLookPicker.js';
-import { DEFAULT_BOT_ICON, defaultBotColor, isBotColor, isBotIcon, type BotColor, type BotIcon } from '@gian/shared';
-import { useOperationDispatchOptional } from '../operations/use-operations.js';
-import { runSetBotExternalChannels } from '../operations/groups.js';
-import { useSessionDirectory } from '../presentation/session-directory.js';
-import { applyBotSessionConfig, useBotSessionConfig, type BotConfigField } from './bot-session-config.js';
+import { createBot, updateBotInstructions, type BotView } from '../bots/bots-client.js';
+import { AvatarPicker } from '../settings/AvatarPicker.js';
+import { botLookOf, type IdentityLook } from '../identity/looks.js';
+import { saveBotAvatar, useSavedLookNote } from '../identity/save-look.js';
+import { CompanyImPublishNote } from '../company-im/settings/CompanyImLines.js';
 import '../styles/assistant-dialogs.css';
 
 function useAssistantDirectory() {
@@ -41,7 +39,9 @@ export function NewAssistantDialog({
   const [name, setName] = useState('');
   const [chosenAgent, setChosenAgent] = useState('');
   const agentField = useId();
-  const [look, setLook] = useState<{ icon: BotIcon; color: BotColor }>(() => ({ icon: DEFAULT_BOT_ICON, color: 'plum' }));
+  // PRD §8 / R5-D4: Upload image or the initial on a colour (no 0.7.6 icon).
+  const [look, setLook] = useState<IdentityLook>({ kind: 'letter', color: 'teal' });
+  const lookNote = useSavedLookNote();
   const submit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     const form = new FormData(event.currentTarget);
@@ -52,9 +52,10 @@ export function NewAssistantDialog({
         name: String(form.get('name') ?? '').trim(),
         agentId: String(form.get('agentId') ?? ''),
         instructions: String(form.get('instructions') ?? ''),
-        icon: look.icon,
-        color: look.color,
       });
+      // The look is the owner's pick from the start (identity-api: this device
+      // until the Host stores avatars, M0.H).
+      await saveBotAvatar(bot.id, look);
       onCreated(bot);
       onClose();
     } catch (err) {
@@ -85,9 +86,10 @@ export function NewAssistantDialog({
                  value={name} onChange={event => setName(event.target.value)} />
         </label>
         <div className="field">
-          <span className="field-lbl">{t('bot.look.title')}</span>
-          <BotLookPicker name={name} icon={look.icon} color={look.color} onChange={setLook} />
+          <span className="field-lbl">{t('settings8.avatar.label')}</span>
+          <AvatarPicker name={name} value={look} onChange={setLook} note={lookNote} />
         </div>
+        <CompanyImPublishNote name={name} />
         <div className="field">
           <label className="field-lbl" htmlFor={agentField}>{t('assistants.field.agent')}</label>
           <select className="select" id={agentField} name="agentId" required disabled={usable.length === 0}
@@ -124,7 +126,8 @@ export function NewAssistantDialog({
 }
 
 /** A bot's standing instructions (the conversation menu's "Edit
- *  instructions"); the bot reads them from its next turn. */
+ *  instructions"); the bot reads them from its next turn. Model, Thinking,
+ *  Approval and the other run settings are in the bot's Gear sheet (M5.8). */
 export function EditBotInstructionsDialog({
   bot,
   onClose,
@@ -152,12 +155,9 @@ export function EditBotInstructionsDialog({
     }
   };
   return createPortal(
-    <DialogShell title={t('bot.settings.title').replace('{name}', bot.name)} busy={busy} onClose={onClose}>
+    <DialogShell title={t('bot.instructions.title').replace('{name}', bot.name)} busy={busy} onClose={onClose}>
       <form className="assistant-form" onSubmit={event => { void submit(event); }} data-testid="bot-instructions-form">
-        <BotRuntimeSettings sessionId={bot.sessionId ?? null} disabled={busy} />
-        {typeof bot.allowExternalChannels === 'boolean' && (
-          <ExternalChannelsToggle botId={bot.id} initial={bot.allowExternalChannels} disabled={busy} />
-        )}
+        <p className="assistant-form-note" data-testid="bot-instructions-gear-note">{t('bot.instructions.gearNote')}</p>
         <label className="field">
           <span className="field-lbl">{t('assistants.field.instructions')}</span>
           <textarea className="input assistant-form-text bot-instructions-text" name="instructions" maxLength={8000}
@@ -178,83 +178,27 @@ export function EditBotInstructionsDialog({
   );
 }
 
-/**
- * Model, Thinking and Approval for the bot (its own session's settings; the
- * bot's conversation composer has none). A change applies at once through the
- * registered session operation, like a Worker conversation's composer chips;
- * Save covers only the instructions.
- */
-function BotRuntimeSettings({ sessionId, disabled }: { sessionId: string | null; disabled: boolean }) {
-  const t = useT();
-  const directory = useSessionDirectory();
-  const dispatch = useOperationDispatchOptional();
-  const session = (sessionId && directory?.find(sessionId)) || null;
-  const config = useBotSessionConfig(session, t);
-  const [picked, setPicked] = useState<Partial<Record<'model' | 'thinking' | 'approval', string>>>({});
-  const off = disabled || !session || !config || !dispatch;
-  const field = (key: 'model' | 'thinking' | 'approval', label: string, value: BotConfigField | undefined) => {
-    const current = picked[key] ?? value?.value ?? '';
-    const choices = value?.choices ?? [];
-    return (
-      <label className="field bot-settings-field">
-        <span className="field-lbl">{label}</span>
-        <select className="select" value={current} disabled={off || choices.length === 0} data-testid={`bot-settings-${key}`}
-                onChange={event => {
-                  if (!session || !config || !dispatch) return;
-                  const next = event.target.value;
-                  setPicked(previous => ({ ...previous, [key]: next }));
-                  applyBotSessionConfig(dispatch, session, config, key, next);
-                }}>
-          {key === 'thinking' && !choices.some(choice => choice.value === current) && <option value="">{t('bot.settings.default')}</option>}
-          {choices.map(choice => <option key={choice.value} value={choice.value}>{choice.label}</option>)}
-        </select>
-      </label>
-    );
-  };
-  return (
-    <fieldset className="bot-settings-runtime" data-testid="bot-settings-runtime">
-      <legend className="field-lbl">{t('bot.settings.runtime')}</legend>
-      {field('model', t('bot.settings.model'), config?.model)}
-      {field('thinking', t('bot.settings.thinking'), config?.thinking)}
-      {field('approval', t('bot.settings.approval'), config?.approval)}
-      <span className="assistant-form-note" data-testid="bot-settings-note">
-        {session ? t('bot.settings.appliesNow') : t('bot.settings.noSession')}
-      </span>
-    </fieldset>
-  );
-}
-
-/** A bot's icon and colour (the conversation menu's "Icon and colour…"). */
-export function BotLookDialog({ bot, onClose, onSaved }: {
-  bot: Pick<BotView, 'id' | 'name' | 'icon' | 'color'>;
+/** A bot's avatar from the conversation menu ("Avatar…"): the same Upload |
+ *  Letter picker as creation and Gear, saved through identity-api. */
+export function BotLookDialog({ bot, onClose }: {
+  bot: Pick<BotView, 'id' | 'name' | 'color'>;
   onClose: () => void;
-  onSaved: (bot: BotView) => void;
 }) {
   const t = useT();
-  const [look, setLook] = useState<{ icon: BotIcon; color: BotColor }>(() => ({
-    icon: isBotIcon(bot.icon) ? bot.icon : DEFAULT_BOT_ICON,
-    color: isBotColor(bot.color) ? bot.color : defaultBotColor(bot.id),
-  }));
+  const [look, setLook] = useState<IdentityLook>(() => botLookOf(bot));
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState('');
+  const note = useSavedLookNote();
   const save = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     setBusy(true);
-    setError('');
-    try {
-      onSaved(await updateBotLook(bot.id, look));
-      onClose();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setBusy(false);
-    }
+    const saved = await saveBotAvatar(bot.id, look);
+    setBusy(false);
+    if (saved) onClose();
   };
   return createPortal(
     <DialogShell title={t('bot.look.dialog').replace('{name}', bot.name)} busy={busy} onClose={onClose}>
       <form className="assistant-form" onSubmit={event => { void save(event); }} data-testid="bot-look-form">
-        <BotLookPicker name={bot.name} seed={bot.id} icon={look.icon} color={look.color} onChange={setLook} />
-        {error && <p className="assistant-form-error" role="alert">{error}</p>}
+        <AvatarPicker name={bot.name} value={look} onChange={setLook} note={note} />
         <div className="wsn-actions">
           <button type="button" className="btn sm ghost" onClick={onClose} disabled={busy}>{t('common.cancel')}</button>
           <button type="submit" className="btn sm primary" disabled={busy} data-testid="bot-look-save">{t('bot.instructions.save')}</button>
@@ -262,37 +206,5 @@ export function BotLookDialog({ bot, onClose, onSaved }: {
       </form>
     </DialogShell>,
     document.body,
-  );
-}
-
-/**
- * "Allow in other Gians' channels" (0.7.7): whether this bot may join
- * channels hosted on the owner's other Gians. Off by default; an explicit
- * opt-in that applies at once (like the runtime settings above), outside
- * Save. Shown only when the Host reports the bot's setting.
- */
-function ExternalChannelsToggle({ botId, initial, disabled }: { botId: string; initial: boolean; disabled: boolean }) {
-  const t = useT();
-  const [allow, setAllow] = useState(initial);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState('');
-  const change = (next: boolean) => {
-    setAllow(next);
-    setBusy(true);
-    setError('');
-    void runSetBotExternalChannels({ botId, allowExternalChannels: next })
-      .then(result => setAllow(result.allowExternalChannels),
-        err => { setAllow(!next); setError(err instanceof Error ? err.message : String(err)); })
-      .finally(() => setBusy(false));
-  };
-  return (
-    <div className="field">
-      <label className="switch" data-testid="bot-external-channels">
-        <input type="checkbox" checked={allow} disabled={disabled || busy} onChange={event => change(event.target.checked)} />
-        <span>{t('bot.externalChannels')}</span>
-      </label>
-      <span className="assistant-form-note">{t('bot.externalChannels.hint')}</span>
-      {error && <p className="assistant-form-error" role="alert">{error}</p>}
-    </div>
   );
 }

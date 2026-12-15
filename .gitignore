@@ -63,3 +63,7 @@ CLAUDE.local.md
 /.dsh-probe-tgz/
 /.dsh-probe-tgz2/
 /packages/proxies/dsh-bridge/.dsh-runtime/
+
+# Local Go proxy integration build output
+/.build-out/
+packages/desktop/proxies-bin/

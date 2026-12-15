@@ -12,7 +12,7 @@ import type {
   Task,
   Workspace,
 } from '@gian/shared';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import type { WorkingTree } from '../src/api.js';
 import { App } from '../src/App.js';
 import { clearComposerCapabilityCaches } from '../src/components/composer/capabilities.js';
@@ -20,6 +20,8 @@ import { __resetInboxForTests } from '../src/controllers/inbox.js';
 import { __resetPendingApprovals } from '../src/controllers/pending-approvals.js';
 import type { GianDesktopNavigationTarget, GianScreenshotApi } from '../src/desktop-bridge.js';
 import { __resetFeedback } from '../src/feedback.js';
+import { __resetPreviewForTests } from '../src/panels8/preview-model.js';
+import { __resetSessionSidesForTests } from '../src/panels8/SessionSide.js';
 import { makeInboxItem } from './inbox-fixtures.js';
 import {
   FORK_NAVIGATION_STORAGE_KEY,
@@ -30,6 +32,25 @@ import {
 import { sessionContractFixture, stateSyncFixture } from './fixtures/ws-contract.js';
 import { makeRun, makeSchedule } from './schedule-fixtures.js';
 import { getMockWebSockets, mockFetch, resetMockWebSockets } from './setup.js';
+import { IDE_LAYOUT_STORAGE_KEY } from '../src/workbench/use-ide-layout.js';
+import { WHERE_MOVED_SEEN_KEY } from '../src/onboarding/where-things-moved.js';
+
+/** 0.8 M8: the 0.7 Messages list no longer stands in for IM, so a session's
+ *  row is in Bots & Sessions, under its repo folder (folded at first). */
+async function sessionRow(id: string): Promise<HTMLElement> {
+  return waitFor(() => {
+    const sidebar = screen.getByTestId('bots8-sidebar');
+    for (const fold of sidebar.querySelectorAll<HTMLElement>('button.b8-repo-row[aria-expanded="false"]')) fireEvent.click(fold);
+    return within(within(sidebar).getByTestId(`bots8-session:${id}`)).getByTestId(`session-row-${id}`);
+  });
+}
+
+/** The sidebar starts on Bots & Sessions (top bar IM | Bots, M5). */
+function startOnBots(): void {
+  localStorage.setItem(IDE_LAYOUT_STORAGE_KEY, JSON.stringify({ sidebar: { view: 'messages', scope: 'bots' } }));
+  // A stored 0.7 layout would offer "Where things moved" (M8); seen already.
+  localStorage.setItem(WHERE_MOVED_SEEN_KEY, '1');
+}
 
 const workspace: Workspace = {
   id: 'workspace-nav',
@@ -320,58 +341,63 @@ async function expectOpenSession(sessionId: string, name: string): Promise<void>
 
 /** The IDE shell (0.7.0): the activity bar picks a view; Settings opens as
  *  a tab whose own list leads with Agents. */
+/** Settings comes from the Avatar's Quick Popover (0.8 shell, Rev 2 B5.5). */
+async function openSettings(user: ReturnType<typeof userEvent.setup>): Promise<void> {
+  await user.click(await screen.findByTestId('topbar-avatar'));
+  await user.click(await screen.findByTestId('avatar-settings'));
+}
+
+/** No icon rails or left-rail overflow menu: IM | Bots switches the sidebar
+ *  scope, and Settings hosts Automations, Agents, and Connectors. */
+async function showSidebarView(user: ReturnType<typeof userEvent.setup>, view: string): Promise<void> {
+  if (screen.queryByTestId('ide-sidebar')?.getAttribute('data-view') === view) return;
+  if (view === 'messages') {
+    await user.click(await screen.findByTestId('topbar-scope-im'));
+    return;
+  }
+  if (view === 'files') { await user.keyboard('{Meta>}1{/Meta}'); return; }
+  if (view === 'changes') { await user.keyboard('{Meta>}2{/Meta}'); return; }
+  if (view === 'history') { await user.keyboard('{Meta>}3{/Meta}'); return; }
+  throw new Error(`Unsupported legacy sidebar view: ${view}`);
+}
+
 async function openSection(
   user: ReturnType<typeof userEvent.setup>,
   section: 'timer' | 'agents' | 'settings' | 'chats',
 ): Promise<void> {
   if (section === 'agents') {
-    await user.click(await screen.findByTestId('activity-settings'));
-    await user.click(await screen.findByTestId('settings-open-agents-page'));
+    await openSettings(user);
+    await user.click(await screen.findByTestId('settings8-nav-agents'));
     return;
   }
-  const view = section === 'timer' ? 'automations' : section === 'chats' ? 'messages' : 'settings';
-  const button = await screen.findByTestId(`activity-${view}`);
-  // Clicking the active view's icon folds the sidebar; its page is a tab.
-  const openTab = section === 'timer' ? screen.queryByTestId('tab-automations') : null;
-  if (button.getAttribute('aria-pressed') === 'true' && openTab) {
-    await user.click(openTab);
+  if (section === 'timer') {
+    await openSettings(user);
+    await user.click(await screen.findByTestId('settings8-nav-automations'));
     return;
   }
-  await user.click(button);
+  if (section === 'settings') { await openSettings(user); return; }
+  if (section === 'chats') {
+    if (screen.queryByTestId('settings-back')) {
+      await user.click(screen.getByTestId('settings-back'));
+    }
+    await showSidebarView(user, 'messages');
+  }
 }
 
-/** Timer mode is an automation's tab: the Automations icon only switches
- *  the sidebar view (owner 2026-12-05), and a row opens its tab. */
-async function openAutomation(user: ReturnType<typeof userEvent.setup>): Promise<void> {
-  if (world.schedules.length === 0) {
-    world.schedules = [makeSchedule()];
-    world.schedule = makeSchedule();
-  }
-  const id = world.schedules[0]!.id;
-  const tab = screen.queryByTestId(`tab-automation:${id}`);
-  if (tab) {
-    await user.click(tab);
-    return;
-  }
-  const button = await screen.findByTestId('activity-automations');
-  if (button.getAttribute('aria-pressed') !== 'true') await user.click(button);
-  await user.click(await screen.findByTestId(`timer-row-${id}`));
-}
-
-/** The conversation menu (the title's caret) holds "Open side chat"; it is
+/** The conversation menu (the title's caret) holds "New Side Chat"; it is
  *  greyed until the side chat catalog has loaded. */
 async function openSideChatFromMenu(user: ReturnType<typeof userEvent.setup>): Promise<void> {
   await waitFor(async () => {
     const title = document.querySelector<HTMLElement>('.pane.focused [data-testid="chat-head-title"]');
     expect(title).not.toBeNull();
     fireEvent.click(title!);
-    const item = await screen.findByRole('menuitem', { name: 'Open side chat' });
+    const item = await screen.findByRole('menuitem', { name: 'New Side Chat' });
     if ((item as HTMLButtonElement).disabled) {
       fireEvent.keyDown(screen.getByRole('menu'), { key: 'Escape' });
       throw new Error('side chat not available yet');
     }
   });
-  await user.click(screen.getByRole('menuitem', { name: 'Open side chat' }));
+  await user.click(screen.getByRole('menuitem', { name: 'New Side Chat' }));
 }
 
 /** History: ⌘[ and ⌘] (no visible back/forward buttons in the IDE shell). */
@@ -540,10 +566,12 @@ function deliverSideChats(sidechats: SideChatInfo[]): void {
 describe('P1a session navigation entries', () => {
   beforeEach(() => {
     localStorage.clear();
+    __resetPreviewForTests();
+    __resetSessionSidesForTests();
     // Navigation coverage, not the main-page guide (getting-started.test.tsx).
     localStorage.setItem('gian.gettingStarted.hidden', '1');
-    // Messages folds a repo's chats under its row; these tests click them.
-    localStorage.setItem('gian.messages.open', JSON.stringify(['repo:workspace-nav']));
+    // Sessions are listed in Bots & Sessions (M8: no 0.7 Messages list).
+    startOnBots();
     requests.length = 0;
     inboxRows.clear();
     world.sessions = [];
@@ -632,7 +660,7 @@ describe('P1a session navigation entries', () => {
     await waitFor(() => expect(attr('data-mode')).toBe('agents'));
     navigation.push(target('loose'));
     await waitFor(() => expect(attr('data-mode')).toBe('sessions'));
-    await user.click(await screen.findByTestId('session-row-loose'));
+    await user.click(await sessionRow('loose'));
     await waitFor(() => expect(attr('data-explicit-list')).toBe('sessions'));
     // Back through Agents and Settings to the Tasks page.
     await goBack(user);
@@ -672,7 +700,7 @@ describe('P1a session navigation entries', () => {
     const navigation = installNavigation(null);
     await boot(navigation);
     await deliverSync();
-    await user.click(await screen.findByTestId('session-row-keep'));
+    await user.click(await sessionRow('keep'));
     await waitFor(() => expect(attr('data-session-id')).toBe('keep'));
 
     navigation.push(target('gone'));
@@ -680,14 +708,14 @@ describe('P1a session navigation entries', () => {
     expect(await screen.findByText('That session is no longer available.')).toBeInTheDocument();
     expect(attr('data-session-id')).toBe('keep');
     expect(attr('data-mode')).toBe('sessions');
-    expect(screen.queryByTestId('session-row-gone')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('bots8-session:gone')).not.toBeInTheDocument();
 
     navigation.push(target('old'));
     await waitFor(() => expect(navigation.acks).toHaveLength(2));
     expect(await screen.findByTestId('archived-readonly-banner')).toBeInTheDocument();
     expect(attr('data-session-id')).toBe('old');
     expect(attr('data-mode')).toBe('sessions');
-    expect(screen.queryByTestId('session-row-old')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('bots8-session:old')).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled();
     expect(requests.some(item => item.method !== 'GET' && item.url.startsWith('/api/sessions/old'))).toBe(false);
 
@@ -704,7 +732,7 @@ describe('P1a session navigation entries', () => {
     const navigation = installNavigation(null);
     await boot(navigation);
     await deliverSync();
-    await user.click(await screen.findByTestId('session-row-keep'));
+    await user.click(await sessionRow('keep'));
     await waitFor(() => expect(attr('data-session-id')).toBe('keep'));
 
     navigation.push(target('gone'));
@@ -732,7 +760,7 @@ describe('P1a session navigation entries', () => {
     const navigation = installNavigation(null);
     await boot(navigation);
     await deliverSync();
-    await user.click(await screen.findByTestId('session-row-keep'));
+    await user.click(await sessionRow('keep'));
     await waitFor(() => expect(attr('data-session-id')).toBe('keep'));
 
     world.failActive = true;
@@ -761,7 +789,7 @@ describe('P1a session navigation entries', () => {
     const navigation = installNavigation(null);
     await boot(navigation);
     await deliverSync();
-    await user.click(await screen.findByTestId('session-row-alpha'));
+    await user.click(await sessionRow('alpha'));
     await waitFor(() => expect(attr('data-session-id')).toBe('alpha'));
 
     act(() => {
@@ -789,7 +817,7 @@ describe('P1a session navigation entries', () => {
     const navigation = installNavigation(null);
     await boot(navigation);
     await deliverSync();
-    await user.click(await screen.findByTestId('session-row-alpha'));
+    await user.click(await sessionRow('alpha'));
     await waitFor(() => expect(attr('data-session-id')).toBe('alpha'));
 
     act(() => { emitScreenshot('beta', 'Beta'); });
@@ -809,21 +837,21 @@ describe('P1a session navigation entries', () => {
     await boot(navigation);
     await deliverSync();
     await openSection(user, 'timer');
-    await user.click(await screen.findByTestId('timer-row-sch-1'));
-    await user.click(await screen.findByTestId('schedule-open-chat'));
+    await user.click(await screen.findByTestId('auto8-row-sch-1'));
+    await user.click(await screen.findByTestId('auto8-open-target'));
     await waitFor(() => expect(attr('data-session-id')).toBe('session-1'));
     expect(attr('data-mode')).toBe('sessions');
     expect(attr('data-schedule-focus')).toBe('');
 
     await openSection(user, 'timer');
-    await user.click(await screen.findByTestId('timer-row-sch-1'));
-    await user.click(await screen.findByTestId('schedule-run-open-run-1'));
+    await user.click(await screen.findByTestId('auto8-row-sch-1'));
+    await user.click(await screen.findByTestId('auto8-open-run-run-1'));
     await waitFor(() => expect(attr('data-schedule-focus')).toBe('session-1:run-1'));
     expect(attr('data-mode')).toBe('sessions');
     expect(attr('data-session-id')).toBe('session-1');
   });
 
-  it('opens an automation from the Automations list as a tab titled by its name', async () => {
+  it('opens an automation inside Settings › Automations and shows its detail', async () => {
     const user = userEvent.setup();
     world.sessions = [session({ id: 'session-1', name: 'Release watch' })];
     world.schedules = [makeSchedule()];
@@ -832,39 +860,32 @@ describe('P1a session navigation entries', () => {
     const navigation = installNavigation(null);
     await boot(navigation);
     await deliverSync();
-    const modeBefore = attr('data-mode');
+    expect(screen.queryByTestId('sidebar-more')).toBeNull();
     await openSection(user, 'timer');
-    expect(screen.getByTestId('ide-sidebar')).toHaveAttribute('data-view', 'automations');
-    // The icon only switches the sidebar view: no page tab, no mode change.
-    expect(screen.queryByTestId('tab-automations')).toBeNull();
-    expect(attr('data-mode')).toBe(modeBefore);
-    await user.click(await screen.findByTestId('timer-row-sch-1'));
-    const tab = await screen.findByTestId('tab-automation:sch-1');
-    await waitFor(() => expect(tab).toHaveTextContent(makeSchedule().name));
-    expect(tab).toHaveClass('preview');
-    expect(await screen.findByTestId('schedule-open-chat')).toBeInTheDocument();
-    expect(attr('data-mode')).toBe('timer');
+    await user.click(await screen.findByTestId('auto8-row-sch-1'));
+    expect(await screen.findByTestId('auto8-detail')).toHaveTextContent(makeSchedule().name);
+    expect(await screen.findByTestId('auto8-open-target')).toBeInTheDocument();
   });
 
-  it('opens Files, Changes and History as their own sidebar views from the icons and ⌘1 ⌘2 ⌘3', async () => {
+  it('opens Files, Changes and History sidebar views via ⌘1 ⌘2 ⌘3 with no overflow menu', async () => {
     const user = userEvent.setup();
     world.sessions = [session({ id: 'session-1', name: 'Release watch' })];
     const navigation = installNavigation(null);
     await boot(navigation);
     await deliverSync();
     const sidebar = () => screen.queryByTestId('ide-sidebar');
+    expect(screen.queryByTestId('sidebar-more')).toBeNull();
 
-    await user.click(await screen.findByTestId('activity-changes'));
-    expect(sidebar()).toHaveAttribute('data-view', 'changes');
+    await user.keyboard('{Meta>}2{/Meta}');
+    await waitFor(() => expect(sidebar()).toHaveAttribute('data-view', 'changes'));
     expect(await screen.findByTestId('changes-view')).toBeInTheDocument();
     expect(screen.queryByRole('tablist', { name: 'Files' })).toBeNull();
-    // The active icon folds the sidebar, as for every view.
-    await user.click(screen.getByTestId('activity-changes'));
+    // The top bar's sidebar toggle folds it, whatever the view.
+    await user.click(screen.getByTestId('topbar-toggle-sidebar'));
     expect(sidebar()).toBeNull();
 
     await user.keyboard('{Meta>}3{/Meta}');
     await waitFor(() => expect(sidebar()).toHaveAttribute('data-view', 'history'));
-    expect(screen.getByTestId('activity-history')).toHaveAttribute('aria-pressed', 'true');
     await user.keyboard('{Meta>}2{/Meta}');
     await waitFor(() => expect(sidebar()).toHaveAttribute('data-view', 'changes'));
     await user.keyboard('{Meta>}1{/Meta}');
@@ -872,20 +893,13 @@ describe('P1a session navigation entries', () => {
     expect(await screen.findByTestId('files-view')).toBeInTheDocument();
   });
 
-  it('keeps Timer create-schedule on the new-session page', async () => {
+  it('shows the Settings › Automations empty state when no automations exist', async () => {
     const user = userEvent.setup();
     const navigation = installNavigation(null);
     await boot(navigation);
     await deliverSync();
     await openSection(user, 'timer');
-    // The top bar only switches views (0.7.0); a new automation starts from
-    // the Automations list itself.
-    await user.click(await screen.findByTestId('timer-create-empty'));
-    // The new-chat page opens as a tab with the guidance prompt; no chat is
-    // selected yet.
-    expect(await screen.findByTestId('new-chat-tab')).toBeInTheDocument();
-    expect(attr('data-session-id')).toBe('');
-    expect(await screen.findByText(/Help me create a Gian scheduled task/)).toBeInTheDocument();
+    expect(await screen.findByTestId('auto8-empty')).toBeInTheDocument();
   });
 
   it('does not let a slow session lookup reclaim a session the user already opened', async () => {
@@ -906,7 +920,7 @@ describe('P1a session navigation entries', () => {
       expect(requests.filter(item => item.url === '/api/sessions' && item.method === 'GET').length)
         .toBeGreaterThan(lookups);
     });
-    await user.click(await screen.findByTestId('session-row-beta'));
+    await user.click(await sessionRow('beta'));
     await waitFor(() => expect(attr('data-session-id')).toBe('beta'));
 
     world.activeOverride = [...world.sessions, late];
@@ -932,11 +946,11 @@ describe('P1a session navigation entries', () => {
     await boot(navigation);
     await deliverSync();
     await openSection(user, 'timer');
-    await user.click(await screen.findByTestId('timer-row-sch-1'));
+    await user.click(await screen.findByTestId('auto8-row-sch-1'));
     holdActiveLoads();
     const seen = activeListResponses;
     const lookups = requests.filter(item => item.url === '/api/sessions' && item.method === 'GET').length;
-    await user.click(await screen.findByTestId('schedule-run-open-run-1'));
+    await user.click(await screen.findByTestId('auto8-open-run-run-1'));
     await waitFor(() => {
       expect(requests.filter(item => item.url === '/api/sessions' && item.method === 'GET').length)
         .toBeGreaterThan(lookups);
@@ -960,7 +974,7 @@ describe('P1a session navigation entries', () => {
     const navigation = installNavigation(null);
     await boot(navigation);
     await deliverSync();
-    await user.click(await screen.findByTestId('session-row-alpha'));
+    await user.click(await sessionRow('alpha'));
     await waitFor(() => expect(attr('data-session-id')).toBe('alpha'));
 
     holdActiveLoads();
@@ -1012,11 +1026,11 @@ describe('P1a session navigation entries', () => {
     await boot(navigation);
     await deliverSync();
     await openSection(user, 'timer');
-    await user.click(await screen.findByTestId('timer-row-sch-1'));
+    await user.click(await screen.findByTestId('auto8-row-sch-1'));
 
     world.failActive = true;
     const before = requests.filter(item => item.url === '/api/sessions' && item.method === 'GET').length;
-    await user.click(await screen.findByTestId('schedule-run-open-run-1'));
+    await user.click(await screen.findByTestId('auto8-open-run-run-1'));
     await waitFor(() => {
       expect(requests.filter(item => item.url === '/api/sessions' && item.method === 'GET').length)
         .toBeGreaterThan(before);
@@ -1082,7 +1096,7 @@ describe('P1a session navigation entries', () => {
     const navigation = installNavigation(null);
     await boot(navigation);
     await deliverSync();
-    await user.click(await screen.findByText('Bound'));
+    await user.click(await sessionRow('bound'));
     await expectOpenSession('bound', 'Bound');
 
     world.sessions = [bound, fork];
@@ -1125,7 +1139,7 @@ describe('P1a session navigation entries', () => {
     world.sessions = [owner];
     await boot(installNavigation(null));
     await deliverSync();
-    await user.click(await screen.findByText('Owner chat'));
+    await user.click(await sessionRow('owner'));
     await expectOpenSession(owner.id, 'Owner chat');
 
     const socket = getMockWebSockets()[0]!;
@@ -1146,7 +1160,7 @@ describe('P1a session navigation entries', () => {
     const navigation = installNavigation(null);
     await boot(navigation);
     await deliverSync();
-    await user.click(await screen.findByText('Bound'));
+    await user.click(await sessionRow('bound'));
     await expectOpenSession('bound', 'Bound');
 
     const socket = getMockWebSockets()[0]!;
@@ -1189,7 +1203,7 @@ describe('P1a session navigation entries', () => {
     const navigation = installNavigation(null);
     await boot(navigation);
     await deliverSync();
-    await user.click(await screen.findByText('Keep'));
+    await user.click(await sessionRow('keep'));
     await expectOpenSession('keep', 'Keep');
 
     holdActiveLoads();
@@ -1204,7 +1218,7 @@ describe('P1a session navigation entries', () => {
     world.archived = [{ ...stale, archived: 1 }];
     releaseActiveLoads();
     expect(await screen.findByTestId('archived-readonly-banner')).toBeInTheDocument();
-    expect(screen.queryByTestId('session-row-stale')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('bots8-session:stale')).not.toBeInTheDocument();
     expect(attr('data-session-id')).toBe('stale');
     expect(attr('data-mode')).toBe('sessions');
     expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled();
@@ -1221,7 +1235,7 @@ describe('P1a session navigation entries', () => {
     const navigation = installNavigation(null);
     await boot(navigation);
     await deliverSync();
-    await user.click(await screen.findByText('Keep'));
+    await user.click(await sessionRow('keep'));
     await expectOpenSession('keep', 'Keep');
 
     holdActiveLoads();
@@ -1253,7 +1267,7 @@ describe('P1a session navigation entries', () => {
     const navigation = installNavigation(null);
     await boot(navigation);
     await deliverSync();
-    await user.click(await screen.findByText('Keep'));
+    await user.click(await sessionRow('keep'));
     await expectOpenSession('keep', 'Keep');
 
     holdActiveLoads();
@@ -1267,7 +1281,7 @@ describe('P1a session navigation entries', () => {
     await expectOpenSession('stale', 'Stale');
     expect(attr('data-mode')).toBe('sessions');
     expect(attr('data-session-id')).toBe('stale');
-    expect(screen.getAllByTestId('session-row-stale')).toHaveLength(1);
+    expect(screen.getAllByTestId('bots8-session:stale')).toHaveLength(1);
   });
 
   it('does not let a stored high-sequence fork reclaim a choice made after reload', async () => {
@@ -1280,7 +1294,7 @@ describe('P1a session navigation entries', () => {
     const navigation = installNavigation(null);
     await boot(navigation);
     await deliverSync();
-    await user.click(await screen.findByText('Bound'));
+    await user.click(await sessionRow('bound'));
     await expectOpenSession('bound', 'Bound');
 
     world.sessions = [bound, fork];
@@ -1350,7 +1364,7 @@ describe('P1a session navigation entries', () => {
     const navigation = installNavigation(null);
     await boot(navigation);
     await deliverSync();
-    await user.click(await screen.findByText('Bound'));
+    await user.click(await sessionRow('bound'));
     await expectOpenSession('bound', 'Bound');
 
     world.sessions = [bound, fork];
@@ -1369,7 +1383,7 @@ describe('P1a session navigation entries', () => {
     world.tasks = [task];
     await boot(installNavigation(null));
     await deliverSync();
-    await user.click(await screen.findByText('Bound'));
+    await user.click(await sessionRow('bound'));
     await expectOpenSession('bound', 'Bound');
     expect(sessionStorage.getItem(FORK_NAVIGATION_STORAGE_KEY)).toBeNull();
 
@@ -1380,8 +1394,8 @@ describe('P1a session navigation entries', () => {
     const navigation = installNavigation(null);
     await boot(navigation);
     await deliverSync();
-    await waitFor(() => expect(screen.queryByTestId('session-row-fork-a')).not.toBeNull());
-    expect(screen.getByTestId('session-row-bound')).toBeInTheDocument();
+    await sessionRow('fork-a');
+    expect(screen.getByTestId('bots8-session:bound')).toBeInTheDocument();
     expect(sessionStorage.getItem(FORK_NAVIGATION_STORAGE_KEY)).toBeNull();
     expect(document.querySelector('.pane.focused [data-testid="chat-head-title"] b')).toBeNull();
     expect(document.querySelector('.composer-bar')).toBeNull();
@@ -1399,7 +1413,7 @@ describe('P1a session navigation entries', () => {
     const navigation = installNavigation(null);
     await boot(navigation);
     await deliverSync();
-    await user.click(await screen.findByText('Keep'));
+    await user.click(await sessionRow('keep'));
     await expectOpenSession('keep', 'Keep');
 
     const socket = getMockWebSockets()[0]!;
@@ -1424,7 +1438,7 @@ describe('P1a session navigation entries', () => {
     const navigation = installNavigation(null);
     await boot(navigation);
     await deliverSync();
-    await user.click(await screen.findByText('Keep'));
+    await user.click(await sessionRow('keep'));
     await expectOpenSession('keep', 'Keep');
 
     const socket = getMockWebSockets()[0]!;
@@ -1434,7 +1448,7 @@ describe('P1a session navigation entries', () => {
       navigation.push(target('stale'));
     });
     expect(await screen.findByTestId('archived-readonly-banner')).toBeInTheDocument();
-    expect(screen.queryByTestId('session-row-stale')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('bots8-session:stale')).not.toBeInTheDocument();
     expect(attr('data-session-id')).toBe('stale');
     expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled();
     expect(requests.some(item => item.method !== 'GET' && item.url.startsWith('/api/sessions/stale'))).toBe(false);
@@ -1450,7 +1464,7 @@ describe('P1a session navigation entries', () => {
     const navigation = installNavigation(null);
     await boot(navigation);
     await deliverSync();
-    await user.click(await screen.findByText('Keep'));
+    await user.click(await sessionRow('keep'));
     await expectOpenSession('keep', 'Keep');
 
     world.sessions = [keep];
@@ -1477,14 +1491,14 @@ describe('P1a session navigation entries', () => {
     await boot(navigation);
     expect(navigation.acks).toHaveLength(0);
     releaseActiveLoads();
-    await waitFor(() => expect(screen.queryByTestId('session-row-stale')).not.toBeNull());
+    await sessionRow('stale');
 
     world.sessions = [staleNew];
     await deliverSync();
     await expectOpenSession('stale', 'Stale');
     expect(attr('data-mode')).toBe('sessions');
     expect(attr('data-session-id')).toBe('stale');
-    expect(screen.getAllByTestId('session-row-stale')).toHaveLength(1);
+    expect(screen.getAllByTestId('bots8-session:stale')).toHaveLength(1);
     expect(navigation.acks).toHaveLength(1);
   });
 
@@ -1500,9 +1514,9 @@ describe('P1a session navigation entries', () => {
     const navigation = installNavigation(null);
     await boot(navigation);
     await deliverSync();
-    await user.click(await screen.findByText('Keep'));
+    await user.click(await sessionRow('keep'));
     await expectOpenSession('keep', 'Keep');
-    expect(screen.getByTestId('session-row-stale')).toBeInTheDocument();
+    expect(screen.getByTestId('bots8-session:stale')).toBeInTheDocument();
 
     world.sessions = [keep, staleNew];
     act(() => {
@@ -1512,7 +1526,7 @@ describe('P1a session navigation entries', () => {
     await expectOpenSession('stale', 'Stale');
     expect(attr('data-mode')).toBe('sessions');
     expect(attr('data-session-id')).toBe('stale');
-    expect(screen.getAllByTestId('session-row-stale')).toHaveLength(1);
+    expect(screen.getAllByTestId('bots8-session:stale')).toHaveLength(1);
     expect(navigation.acks).toHaveLength(1);
   });
 
@@ -1537,8 +1551,8 @@ describe('P1a session navigation entries', () => {
     await deliverSync();
     expect(attr('data-mode')).toBe('sessions');
     expect(attr('data-explicit-list')).toBe('');
-    await openAutomation(user);
-    await waitFor(() => expect(attr('data-mode')).toBe('timer'));
+    await openSection(user, 'agents');
+    await waitFor(() => expect(attr('data-mode')).toBe('agents'));
 
     try {
       const scrolledWhileHidden = await openFontSizeFromSearch(user);
@@ -1579,7 +1593,7 @@ describe('P1a session navigation entries', () => {
   }
 
   function settingsNavItem(label: string): HTMLElement {
-    const item = [...document.querySelectorAll('.s2-navitem')].find(node => node.textContent === label);
+    const item = [...document.querySelectorAll('[data-testid^="settings8-nav-"]')].find(node => node.textContent === label);
     if (!(item instanceof HTMLElement)) throw new Error(`missing Settings page ${label}`);
     return item;
   }
@@ -1615,8 +1629,8 @@ describe('P1a session navigation entries', () => {
       await boot(navigation);
       await deliverSync();
       await waitForNavigationTrees();
-      await openAutomation(user);
-      await waitFor(() => expect(attr('data-mode')).toBe('timer'));
+      await openSection(user, 'agents');
+      await waitFor(() => expect(attr('data-mode')).toBe('agents'));
       await searchNavigationWorktree(user);
       await waitFor(() => {
         expect(focusedDocTab()).not.toBeNull();
@@ -1639,6 +1653,7 @@ describe('P1a session navigation entries', () => {
   it('does not scroll a worktree row that arrives while the sheet is hidden', async () => {
     world.serveGit = true;
     world.workingTrees = [navigationTree];
+    world.sessions = [session({ id: 'session-1', name: 'Release watch' })];
     holdGitLoads();
     const scrolled = spyWorktreeScrolls();
     try {
@@ -1647,8 +1662,8 @@ describe('P1a session navigation entries', () => {
       await boot(navigation);
       await deliverSync();
       await waitForNavigationTrees();
-      await openAutomation(user);
-      await waitFor(() => expect(attr('data-mode')).toBe('timer'));
+      await user.click(await sessionRow('session-1'));
+      await waitFor(() => expect(attr('data-session-id')).toBe('session-1'));
       await searchNavigationWorktree(user);
       await waitFor(() => {
         expect(requests.some(item => item.url === `/api/workspaces/${workspace.id}/branches`)).toBe(true);
@@ -1656,8 +1671,8 @@ describe('P1a session navigation entries', () => {
       });
       expect(scrolled).toEqual([]);
       // Another tab comes to the front: the worktree's tab is behind it.
-      await user.click(screen.getByTestId('tab-automation:sch-1'));
-      await waitFor(() => expect(attr('data-mode')).toBe('timer'));
+      await user.click(screen.getByTestId('tab-chat:session-1'));
+      await waitFor(() => expect(attr('data-session-id')).toBe('session-1'));
       expect(focusedDocTab()).toBeNull();
       releaseGitLoads();
       await act(async () => { await new Promise(resolve => setTimeout(resolve, 80)); });
@@ -1695,7 +1710,7 @@ describe('P1a session navigation entries', () => {
       await boot(navigation);
       await deliverSync();
       await waitForNavigationTrees();
-      await user.click(await screen.findByText('Side host'));
+      await user.click(await sessionRow('side-host'));
       await expectOpenSession('side-host', 'Side host');
       await searchNavigationWorktree(user);
       await waitFor(() => {
@@ -1723,7 +1738,7 @@ describe('P1a session navigation entries', () => {
     }
   });
 
-  it('opens a side chat as a tab in the other pane, lists it in the menu, and closes it when the record goes', async () => {
+  it('opens a side chat in Panel 2 › Preview, lists it in the menu, and closes it when the record goes', async () => {
     world.sideChatCatalog = true;
     world.sessions = [session({
       id: 'side-host',
@@ -1736,12 +1751,12 @@ describe('P1a session navigation entries', () => {
     const navigation = installNavigation(null);
     await boot(navigation);
     await deliverSync();
-    await user.click(await screen.findByText('Side host'));
+    await user.click(await sessionRow('side-host'));
     await expectOpenSession('side-host', 'Side host');
     const chatPane = document.querySelector('.pane.focused')!;
 
-    // "Open side chat" opens the tab at once (client-minted id), in the
-    // OTHER pane — not a panel with its own sub-tab row.
+    // "New Side Chat" opens it at once (client-minted id) as a pinned tab
+    // in Panel 2 › Preview (0.8 Rev 3), not inside the chat pane.
     await openSideChatFromMenu(user);
     const tab = await waitFor(() => {
       const found = document.querySelector<HTMLElement>('[data-testid^="sidechat-tab-"]');
@@ -1750,6 +1765,7 @@ describe('P1a session navigation entries', () => {
     });
     const id = tab.dataset.testid!.replace('sidechat-tab-', '');
     expect(chatPane.contains(tab)).toBe(false);
+    expect(screen.getByTestId('panel2-preview').contains(tab)).toBe(true);
     expect(document.querySelector('.chat-context-panel')).toBeNull();
     expect(document.querySelector('.sidechat-tabs')).toBeNull();
     const sent = getMockWebSockets()[0]!.parsedSent<{ type: string; sidechat_id?: string }>();
@@ -1759,7 +1775,7 @@ describe('P1a session navigation entries', () => {
     // The record arrives: the conversation shows; the tab title says where from.
     deliverSideChats([sideChatRecord(id, 'side-host')]);
     await screen.findByTestId(`sidechat-panel-${id}`);
-    expect(screen.getByTestId(`tab-sidechat:${id}`)).toHaveTextContent('Side chat · Chat1');
+    expect(screen.getByTestId(`preview-tab-sidechat:${id}`)).toHaveTextContent('Side chat · Chat1');
 
     // The parent's menu lists it to reopen.
     fireEvent.click(within(chatPane as HTMLElement).getByTestId('chat-head-title'));
@@ -1773,27 +1789,109 @@ describe('P1a session navigation entries', () => {
     // Deleted elsewhere (the record goes): its tab closes.
     deliverSideChats([]);
     await waitFor(() => expect(document.querySelector(`[data-testid="sidechat-tab-${id}"]`)).toBeNull());
-    expect(screen.queryByTestId(`tab-sidechat:${id}`)).toBeNull();
+    expect(screen.queryByTestId(`preview-tab-sidechat:${id}`)).toBeNull();
   });
 
-  it('Settings lists MCP servers right after Agents and opens the MCP management there', async () => {
+  it('Split right (R5-D3) duplicates a Panel 1 tab into Panel 2 › Preview, pinned, and Panel 1 keeps it (Q14: no italic Panel 1 tabs)', async () => {
+    world.sessions = [
+      session({ id: 'split-a', name: 'Read me', type: 'subtask', task_id: 'task-1' }),
+      session({ id: 'split-b', name: 'Answer here', type: 'subtask', task_id: 'task-1' }),
+    ];
+    // A wide window: at jsdom's 1024 px, opening Panel 2 collapses the
+    // left sidebar first (Q24), which this test doesn't exercise.
+    const innerWidth = window.innerWidth;
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: 1600 });
+    onTestFinished(() => { Object.defineProperty(window, 'innerWidth', { configurable: true, value: innerWidth }); });
+    const user = userEvent.setup();
+    const navigation = installNavigation(null);
+    await boot(navigation);
+    await deliverSync();
+    await user.click(await sessionRow('split-a'));
+    await expectOpenSession('split-a', 'Read me');
+    const tabA = await screen.findByTestId('tab-chat:split-a');
+    expect(tabA).not.toHaveClass('preview');
+    fireEvent.contextMenu(tabA);
+    await user.click(await screen.findByRole('menuitem', { name: /^Split right/ }));
+    const previewTab = await screen.findByTestId('preview-tab-split:chat:split-a');
+    expect(previewTab).toHaveTextContent('Read me (Split)');
+    expect(previewTab).not.toHaveAttribute('data-ephemeral');
+    const duplicate = within(screen.getByTestId('panel2-preview')).getByTestId('preview-split');
+    expect(duplicate).toBeInTheDocument();
+    // Panel 1 still has its tab and moves on to another conversation.
+    expect(screen.getByTestId('tab-chat:split-a')).toBeInTheDocument();
+    await user.click(await sessionRow('split-b'));
+    await expectOpenSession('split-b', 'Answer here');
+    expect(screen.getByTestId('tab-chat:split-b')).not.toHaveClass('preview');
+    expect(screen.getByTestId('tab-chat:split-a')).toBeInTheDocument();
+    expect(screen.getByTestId('preview-tab-split:chat:split-a')).toBeInTheDocument();
+  });
+
+  it('a Session title ▾ offers Schedule… (Q9): gated on today\'s Host, a fixed-target sheet with a create-capable adapter', async () => {
+    const adapter = await import('../src/automations8/automations-adapter.js');
+    world.sessions = [session({ id: 'sched', name: 'Refactor cart', type: 'subtask', task_id: 'task-1' })];
+    const store = { schedules: [] as Schedule[] };
+    try {
+      const user = userEvent.setup();
+      const navigation = installNavigation(null);
+      await boot(navigation);
+      await deliverSync();
+      await user.click(await sessionRow('sched'));
+      await expectOpenSession('sched', 'Refactor cart');
+      const openMenu = async () => {
+        const title = await waitFor(() => {
+          const node = document.querySelector<HTMLElement>('.pane.focused [data-testid="chat-head-title"]');
+          expect(node).not.toBeNull();
+          return node!;
+        });
+        fireEvent.click(title);
+        return screen.findByRole('menuitem', { name: /Schedule…/ });
+      };
+      // When create is gated: the item is there, disabled, with the reason.
+      adapter.configureAutomationsApi(adapter.createMockAutomationsApi(store, { capabilities: { create: false, delete: false } }));
+      const gated = await openMenu();
+      expect(gated).toBeDisabled();
+      expect(gated).toHaveAttribute('title', expect.stringContaining('needs a newer Gian Host'));
+      fireEvent.keyDown(screen.getByRole('menu'), { key: 'Escape' });
+
+      adapter.configureAutomationsApi(adapter.createMockAutomationsApi(store));
+      await user.click(await openMenu());
+      const sheet = await screen.findByTestId('auto8-new');
+      expect(sheet).toHaveTextContent('Schedule Refactor cart');
+      expect(within(sheet).getByTestId('auto8-new-fixed')).toHaveTextContent('Refactor cart');
+      expect(within(sheet).queryByTestId('auto8-new-target-bot')).toBeNull();
+      await user.type(within(sheet).getByTestId('auto8-new-name'), 'Nightly check');
+      await user.type(within(sheet).getByTestId('auto8-new-prompt'), 'Run the checks.');
+      await user.click(within(sheet).getByTestId('auto8-new-save'));
+      await waitFor(() => expect(screen.queryByTestId('schedule-session-layer')).toBeNull());
+      expect(store.schedules).toEqual([expect.objectContaining({ name: 'Nightly check', control_session_id: 'sched' })]);
+    } finally {
+      adapter.configureAutomationsApi(null);
+    }
+  });
+
+  it('Settings (0.8 M10) lists Connectors & MCP and opens the MCP management there', async () => {
     const user = userEvent.setup();
     const navigation = installNavigation(null);
     await boot(navigation);
     await deliverSync();
     await openSection(user, 'settings');
-    const agents = await screen.findByTestId('settings-open-agents-page');
-    const mcp = screen.getByTestId('settings-open-mcp-page');
-    expect(mcp).toHaveTextContent('MCP servers');
-    expect(agents.nextElementSibling).toBe(mcp);
+    const nav = await screen.findByTestId('settings8-nav');
+    expect([...nav.querySelectorAll('button')].map(node => node.textContent)).toEqual([
+      'General', 'Appearance', 'Chat', 'Agents & Usage', 'Automations', 'Connectors & MCP', 'Remote & Devices', 'Company IM', 'Profile',
+    ]);
+    const mcp = screen.getByTestId('settings8-nav-connectors');
     await user.click(mcp);
     await waitFor(() => expect(mcp).toHaveAttribute('aria-current', 'page'));
-    expect(screen.getByTestId('settings-tab')).toHaveTextContent('MCP servers');
-    expect(screen.getByTestId('topbar-where')).toHaveTextContent('Settings');
-    expect(screen.getByTestId('topbar-where')).toHaveTextContent('MCP servers');
-    // The Connectors view keeps only bot items.
-    await user.click(await screen.findByTestId('activity-connectors'));
-    expect(screen.queryByTestId('connectors-mcp')).toBeNull();
+    // The 0.8 registry (M7, mock 6); agent customizations stay one click away.
+    await waitFor(() => expect(screen.getByTestId('conn8-settings')).toHaveTextContent('Official · Built-in'));
+    expect(screen.getByTestId('conn8-detail')).toHaveTextContent('Gian Built-in MCP');
+    await user.click(screen.getByTestId('conn8-open-customizations'));
+    // I3: skills, hooks and rules only; no per-agent MCP inventory to switch to.
+    await waitFor(() => expect(screen.getByTestId('settings-page')).toHaveTextContent('Skills & rules'));
+    expect(screen.queryByTestId('open-connectors')).toBeNull();
+    expect(screen.getByTestId('settings-page')).not.toHaveTextContent('MCP servers');
+    await user.click(screen.getByTestId('settings-back'));
+    expect(screen.queryByTestId('sidebar-more')).toBeNull();
   });
 
   it('scrolls Font size only after a delayed anchor is on the visible Settings page', async () => {
@@ -1813,8 +1911,8 @@ describe('P1a session navigation entries', () => {
       const navigation = installNavigation(null);
       await boot(navigation);
       await deliverSync();
-      await openAutomation(user);
-      await waitFor(() => expect(attr('data-mode')).toBe('timer'));
+      await openSection(user, 'agents');
+      await waitFor(() => expect(attr('data-mode')).toBe('agents'));
       await user.click(screen.getByTestId('topbar-search'));
       const palette = await screen.findByPlaceholderText('Search sessions, messages, settings, commands…');
       await user.type(palette, 'font size');
@@ -1849,8 +1947,8 @@ describe('P1a session navigation entries', () => {
       const navigation = installNavigation(null);
       await boot(navigation);
       await deliverSync();
-      await openAutomation(user);
-      await waitFor(() => expect(attr('data-mode')).toBe('timer'));
+      await openSection(user, 'agents');
+      await waitFor(() => expect(attr('data-mode')).toBe('agents'));
       await user.click(screen.getByTestId('topbar-search'));
       const fontPalette = await screen.findByPlaceholderText('Search sessions, messages, settings, commands…');
       await user.type(fontPalette, 'font size');
@@ -1861,12 +1959,11 @@ describe('P1a session navigation entries', () => {
       await user.type(archivePalette, 'Archive');
       await user.click(await screen.findByText('Archive', { selector: '.pal-row-label' }));
       await waitFor(() => {
-        expect(document.querySelector('.s2-navitem.active')?.textContent).toBe('Archive');
+        expect(screen.getByTestId('settings8-legacy-archive')).toBeInTheDocument();
       });
+      expect(screen.getByTestId('settings-page')).toHaveTextContent('General');
       blockFont = false;
-      const chat = [...document.querySelectorAll('.s2-navitem')].find(node => node.textContent === 'Chat');
-      expect(chat).toBeTruthy();
-      await user.click(chat as HTMLElement);
+      await user.click(settingsNavItem('Chat'));
       await act(async () => { await new Promise(resolve => setTimeout(resolve, 400)); });
       expect(fontScrolls).toEqual([]);
       expect(realGetElementById('settings-control-chat.fontSize')).not.toBeNull();
@@ -1892,8 +1989,8 @@ describe('P1a session navigation entries', () => {
       const navigation = installNavigation(null);
       await boot(navigation);
       await deliverSync();
-      await openAutomation(user);
-      await waitFor(() => expect(attr('data-mode')).toBe('timer'));
+      await openSection(user, 'agents');
+      await waitFor(() => expect(attr('data-mode')).toBe('agents'));
       await user.click(screen.getByTestId('topbar-search'));
       const palette = await screen.findByPlaceholderText('Search sessions, messages, settings, commands…');
       await user.type(palette, 'font size');
@@ -1901,12 +1998,13 @@ describe('P1a session navigation entries', () => {
       await waitFor(() => expect(attr('data-mode')).toBe('settings'));
       await act(async () => { await new Promise(resolve => setTimeout(resolve, 80)); });
       expect(fontScrolls).toEqual([]);
-      await openAutomation(user);
-      await waitFor(() => expect(attr('data-mode')).toBe('timer'));
+      await openSection(user, 'agents');
+      await waitFor(() => expect(attr('data-mode')).toBe('agents'));
       await act(async () => { await new Promise(resolve => setTimeout(resolve, 80)); });
       blockFont = false;
       await openSection(user, 'settings');
       await waitFor(() => expect(attr('data-mode')).toBe('settings'));
+      await user.click(settingsNavItem('Chat'));
       await act(async () => { await new Promise(resolve => setTimeout(resolve, 400)); });
       expect(fontScrolls).toEqual([]);
       expect(realGetElementById('settings-control-chat.fontSize')).not.toBeNull();
@@ -2033,8 +2131,8 @@ describe('P1a session navigation entries', () => {
       expect(held.every(entry => entry.cleared)).toBe(false);
       expect(fontScrolls).toEqual([]);
 
-      await openAutomation(user);
-      await waitFor(() => expect(attr('data-mode')).toBe('timer'));
+      await openSection(user, 'agents');
+      await waitFor(() => expect(attr('data-mode')).toBe('agents'));
       expect(held.every(entry => entry.cleared)).toBe(true);
       expect(livePollCount(held)).toBe(0);
       await openSection(user, 'settings');

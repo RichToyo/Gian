@@ -34,13 +34,14 @@ import {
 import electronUpdater from 'electron-updater';
 import type { ChildProcess } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
-import { mkdirSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   desktopRequestBoundaryUrls,
+  isIsolatedMultiInstanceMode,
   isSafeExternalUrl,
   isTrustedDesktopUrl,
   resolveDesktopApplicationIdentity,
@@ -50,6 +51,12 @@ import {
 } from './config.js';
 import { ensureHostAvailable, isHostHealthy } from './host-service.js';
 import { bundledRuntimeCount, HostStartupProgress } from './host-startup-progress.js';
+import {
+  isWindowUsable,
+  loadLocalFileSafely,
+  loadSurfaceUrlSafely,
+  showWindowIfAlive,
+} from './window-lifecycle.js';
 import {
   FileGitHubCredentialStore,
   GitHubAuthService,
@@ -140,7 +147,7 @@ import {
 } from './screenshot-preferences.js';
 import { readPickedComposerResources } from './resource-picker.js';
 import { readLocalPaths } from './local-files.js';
-import { environmentSettings, productionHostIsOccupied } from './dev-environment.js';
+import { environmentSettings, productionHostIsOccupied, resolveDevStartupEnvironment } from './dev-environment.js';
 import { MenubarController } from './menubar-controller.js';
 import { isLocalMenubarOrigin, menubarRequestTimeout } from './menubar-state.js';
 
@@ -166,6 +173,7 @@ const applicationIdentity = resolveDesktopApplicationIdentity(
   app.getPath('appData'),
   process.env,
   devArtifact ? 'dev' : undefined,
+  process.argv,
 );
 const applicationName = applicationIdentity.name;
 let displayName = resolveDesktopDisplayName(applicationIdentity, process.env);
@@ -189,7 +197,7 @@ const targets = resolveDesktopTargets({
 // longer attached to Playwright. A harness-scoped stable token lets that test
 // query the replacement Host directly. Production keeps a fresh random token;
 // the override is accepted only alongside the existing packaged-smoke flag.
-const smokeDesktopToken = process.env['GIAN_DESKTOP_SMOKE_MANAGE_HOST'] === '1'
+const smokeDesktopToken = isIsolatedMultiInstanceMode(process.env)
   ? process.env['GIAN_DESKTOP_SMOKE_TOKEN']?.trim()
   : undefined;
 const desktopToken = app.isPackaged
@@ -487,16 +495,24 @@ function startProductionHost(): void {
   if (!environmentSelected) return;
   if (managedHost && managedHost.exitCode === null && !managedHost.killed) return;
 
+  const goHostBinary = process.env['GIAN_HOST_BIN']?.trim() || join(process.resourcesPath, 'runtime', 'gian-host');
+  const useGoHost = existsSync(goHostBinary);
+  const bundledProxiesCandidate = process.env['GIAN_BUNDLED_PROXIES_DIR']?.trim() || join(process.resourcesPath, 'proxies');
+  const bundledProxiesDir = existsSync(bundledProxiesCandidate) ? bundledProxiesCandidate : undefined;
+  const hostEntry = useGoHost ? '' : resolveUnpackedAppPath(require.resolve('@gian/host'));
+  const sourceFirstDev = devArtifact && !productionDataSelected && !useGoHost;
   const paths = resolveManagedHostPaths({
-    hostEntry: resolveUnpackedAppPath(require.resolve('@gian/host')),
+    hostEntry,
+    ...(useGoHost ? { hostBinary: goHostBinary } : {}),
+    ...(bundledProxiesDir ? { bundledProxiesDir } : {}),
     resourcesPath: process.resourcesPath,
     dataDir: dataDirectory(),
-    sourceFirstDev: devArtifact && !productionDataSelected,
+    sourceFirstDev,
   });
-  const provisionDevRuntimes = shouldProvisionPackagedDevRuntimes({
+  const provisionDevRuntimes = !useGoHost && shouldProvisionPackagedDevRuntimes({
     devArtifact,
     productionDataSelected,
-    smoke: process.env['GIAN_DESKTOP_SMOKE_MANAGE_HOST'] === '1',
+    smoke: isIsolatedMultiInstanceMode(process.env),
     dataDir: dataDirectory(),
     devDataDir: environmentSettings('dev', homedir()).dataDir,
   });
@@ -510,8 +526,9 @@ function startProductionHost(): void {
   );
   hostStartupProgress.start();
   managedHostExit = null;
-  const hostRuntime = join(process.resourcesPath, 'runtime', 'node');
-  const orphanedHosts = new ManagedHostProcessTree().reapOrphanedHosts(`${hostRuntime} ${paths.hostEntry}`);
+  const hostRuntime = useGoHost ? goHostBinary : join(process.resourcesPath, 'runtime', 'node');
+  const orphanPattern = useGoHost ? goHostBinary : `${hostRuntime} ${paths.hostEntry}`;
+  const orphanedHosts = new ManagedHostProcessTree().reapOrphanedHosts(orphanPattern);
   if (orphanedHosts.length > 0) {
     console.error(`[desktop] stopped ${orphanedHosts.length} Host(s) left running by an earlier Gian`);
   }
@@ -529,14 +546,14 @@ function startProductionHost(): void {
     githubBrokerSocket: githubReleaseBrokerSocketPath(),
     remoteBrokerSocket: remoteIdentityBrokerSocketPath(),
     browserBrokerSocket: browserUseBrokerSocketPath(),
-    sourceFirstDev: devArtifact && !productionDataSelected,
+    sourceFirstDev,
     env: {
       ...process.env,
       GIAN_RELEASE_VERSION: app.getVersion(),
       GIAN_RELEASE_REPOSITORY: releaseRepository(),
       GIAN_HOST_DRAINED_MARKER: managedHostDrainedMarker,
       ...(provisionDevRuntimes ? { GIAN_PROVISION_DEV_RUNTIMES: '1' } : {}),
-      ...(devArtifact && process.env['GIAN_DESKTOP_SMOKE_MANAGE_HOST'] === '1'
+      ...(sourceFirstDev && isIsolatedMultiInstanceMode(process.env)
         ? { GIAN_DEV_RUNTIME_PROVISION_MODE: 'isolated' } : {}),
     },
   });
@@ -751,7 +768,7 @@ function initializeDesktopServices(): void {
   const nativeNotificationSupported = app.isPackaged
     && signedProductionRelease
     && process.platform === 'darwin'
-    && process.env['GIAN_DESKTOP_SMOKE_MANAGE_HOST'] !== '1'
+    && !isIsolatedMultiInstanceMode(process.env)
     && Notification.isSupported();
   const notificationHostId = desktopNotificationHostId(dataDirectory());
   const notificationStore = new FileDesktopNotificationPreferenceStore(
@@ -779,7 +796,7 @@ function initializeDesktopServices(): void {
     platform: process.platform,
     variant: applicationIdentity.variant,
     disabled: process.env['GIAN_DISABLE_AUTO_UPDATE'] === '1'
-      || process.env['GIAN_DESKTOP_SMOKE_MANAGE_HOST'] === '1',
+      || isIsolatedMultiInstanceMode(process.env),
     logger: {
       warn: message => { console.warn(message); },
     },
@@ -1108,11 +1125,25 @@ function installDesktopTitlebar(contents: WebContents): void {
   });
 }
 
+let desktopQuitting = false;
+for (const sig of ['SIGTERM', 'SIGINT'] as const) {
+  process.on(sig, () => {
+    desktopQuitting = true;
+    app.quit();
+  });
+}
+
 /** Local page shown while the Host starts, so the window never opens on an
  *  error just because the Host is still preparing (first-run Runtime copy). */
 async function showStarting(window: BrowserWindow): Promise<void> {
-  await window.loadFile(join(app.getAppPath(), 'renderer', 'starting.html'));
-  if (mainWindow === window) notificationService?.setContext({ visibleSessionId: null, visibleSurfaces: [] });
+  const loaded = await loadLocalFileSafely(
+    window,
+    join(app.getAppPath(), 'renderer', 'starting.html'),
+    { isQuitting: () => desktopQuitting },
+  );
+  if (loaded && mainWindow === window) {
+    notificationService?.setContext({ visibleSessionId: null, visibleSurfaces: [] });
+  }
 }
 
 async function showUnavailable(
@@ -1120,7 +1151,8 @@ async function showUnavailable(
   reason: 'host' | 'web' | 'exited',
 ): Promise<void> {
   const path = join(app.getAppPath(), 'renderer', 'unavailable.html');
-  await window.loadFile(path, {
+  const loaded = await loadLocalFileSafely(window, path, {
+    isQuitting: () => desktopQuitting,
     query: {
       host: targets.hostUrl,
       reason,
@@ -1130,18 +1162,20 @@ async function showUnavailable(
   // No Gian renderer will perform the visibility handshake on this local
   // error page. Treat every Session as background so attention is not queued
   // indefinitely while the Host/Web surface is unavailable.
-  if (mainWindow === window) {
+  if (loaded && mainWindow === window) {
     notificationService?.setContext({ visibleSessionId: null, visibleSurfaces: [] });
   }
 }
 
 async function loadGianSurface(window: BrowserWindow): Promise<boolean> {
-  if (desktopReplacementPending()) return false;
+  if (desktopQuitting || desktopReplacementPending() || !isWindowUsable(window, desktopQuitting)) return false;
   if (loadingSurface?.window === window) return loadingSurface.promise;
   if (mainWindow === window) screenshotController?.invalidateTarget();
 
   const promise = (async () => {
-    if (app.isPackaged && !devArtifact) {
+    const isolatedDataOverride = Boolean(process.env['GIAN_DATA_DIR']?.trim())
+      || isIsolatedMultiInstanceMode(process.env);
+    if (app.isPackaged && !devArtifact && !isolatedDataOverride) {
       legacyHostRetirement ??= retireLegacyHostLaunchAgent({
         homeDir: app.getPath('home'),
       }).then(result => {
@@ -1153,6 +1187,7 @@ async function loadGianSurface(window: BrowserWindow): Promise<boolean> {
     await ensureGitHubReleaseBroker();
     await ensureRemoteIdentityBroker();
     await ensureBrowserUseBroker();
+    if (!isWindowUsable(window, desktopQuitting)) return false;
     if (productionDataSelected && await productionHostIsOccupied()) {
       dialog.showErrorBox('GianDev', 'Quit production Gian completely first (port 8990 is still in use).');
       return false;
@@ -1164,13 +1199,17 @@ async function loadGianSurface(window: BrowserWindow): Promise<boolean> {
     const healthyNow = await isHostHealthy(targets.healthUrl, fetch, 1_500, requestHeaders ?? {},
       targets.manageHost ? managedInstanceId : undefined, app.getVersion());
     let startingShown = false;
-    if (!healthyNow && !window.isDestroyed()) {
+    if (!healthyNow && isWindowUsable(window, desktopQuitting)) {
       await showStarting(window).then(() => { startingShown = true; }, () => undefined);
     }
-    const reportProgress = setInterval(() => {
-      if (!startingShown || window.isDestroyed() || !hostStartupProgress) return;
-      window.webContents.send('desktop:startup-status', hostStartupProgress.poll());
-    }, 500);
+    const emitStartupStatus = () => {
+      if (!hostStartupProgress) return;
+      const status = hostStartupProgress.poll();
+      if (!startingShown || !isWindowUsable(window, desktopQuitting)) return;
+      if (window.webContents.isDestroyed()) return;
+      window.webContents.send('desktop:startup-status', status);
+    };
+    const reportProgress = setInterval(emitStartupStatus, 500);
     let readiness: Awaited<ReturnType<typeof ensureHostAvailable>>;
     try {
       readiness = await ensureHostAvailable({
@@ -1182,24 +1221,24 @@ async function loadGianSurface(window: BrowserWindow): Promise<boolean> {
         expectedVersion: app.getVersion(),
         hostStarting: () => managedHost !== null && managedHost.exitCode === null && !managedHost.killed,
         hostExited: () => managedHost === null && managedHostExit !== null,
+        onPoll: emitStartupStatus,
+        migrationActive: () => hostStartupProgress?.isMigrationActive() ?? false,
+        lastMigrationActivityAt: () => hostStartupProgress?.getLastMigrationActivityAt() ?? null,
       });
     } finally {
       clearInterval(reportProgress);
     }
-    if (window.isDestroyed()) return false;
+    if (!isWindowUsable(window, desktopQuitting)) return false;
 
     if (!readiness.ready) {
       await showUnavailable(window, readiness.exited ? 'exited' : 'host');
       return false;
     }
 
-    try {
-      await window.loadURL(targets.webUrl);
-      return true;
-    } catch {
-      await showUnavailable(window, 'web');
-      return false;
-    }
+    return loadSurfaceUrlSafely(window, targets.webUrl, {
+      isQuitting: () => desktopQuitting,
+      onUnavailable: () => showUnavailable(window, 'web'),
+    });
   })();
   loadingSurface = { window, promise };
 
@@ -1221,7 +1260,7 @@ function buildApplicationMenu(): void {
           label: 'Reconnect',
           accelerator: 'CmdOrCtrl+R',
           click: () => {
-            if (mainWindow) void loadGianSurface(mainWindow);
+            if (isWindowUsable(mainWindow, desktopQuitting) && mainWindow) void loadGianSurface(mainWindow);
           },
         },
         {
@@ -1349,6 +1388,11 @@ async function createMainWindow(): Promise<BrowserWindow> {
     event.preventDefault();
     window.setTitle(displayName);
   });
+  if (applicationIdentity.name !== 'Gian') {
+    window.webContents.on('did-finish-load', () => {
+      void window.webContents.executeJavaScript(`document.title = ${JSON.stringify(applicationIdentity.name)}`).catch(() => {});
+    });
+  }
   mainWindow = window;
   const controller = new BrowserController({
     window,
@@ -1477,7 +1521,7 @@ async function createMainWindow(): Promise<BrowserWindow> {
   window.webContents.on('did-create-window', child => {
     hardenWebContents(child.webContents);
   });
-  window.once('ready-to-show', () => window.show());
+  window.once('ready-to-show', () => { showWindowIfAlive(window, desktopQuitting); });
   window.on('closed', () => {
     screenshotController?.invalidateTarget();
     remoteTransport?.close();
@@ -1494,7 +1538,7 @@ async function createMainWindow(): Promise<BrowserWindow> {
   });
 
   await loadGianSurface(window);
-  if (!window.isVisible()) window.show();
+  showWindowIfAlive(window, desktopQuitting);
   return window;
 }
 
@@ -2082,33 +2126,14 @@ if (!hasSingleInstanceLock) {
 
   app.whenReady().then(async () => {
     if (devArtifact) {
-      // Automated CI smoke never selects real production data.
-      if (process.env['GIAN_DESKTOP_SMOKE_MANAGE_HOST'] === '1') {
-        const path = process.env['GIAN_DATA_DIR'];
-        if (!path || path === join(homedir(), '.gian') || path === join(homedir(), '.gian-dev')) {
-          throw new Error('GianDev smoke requires an isolated data directory');
-        }
-        environmentSelected = true;
-      } else {
-        while (!environmentSelected) {
-          const { response } = await dialog.showMessageBox({
-            type: 'question', title: 'GianDev', message: 'Choose a runtime',
-            detail: 'Prod reads and writes production data directly, including database upgrades.',
-            buttons: ['Dev: ~/.gian-dev', 'Prod: ~/.gian', 'Quit'],
-            defaultId: 0, cancelId: 2, noLink: true,
-          });
-          if (response === 2) { app.quit(); return; }
-          if (response === 1 && await productionHostIsOccupied()) {
-            await dialog.showMessageBox({ type: 'warning', message: 'Quit production Gian completely first', detail: 'Port 8990 is still in use, so Prod is unavailable.', buttons: ['Back'] });
-            continue;
-          }
-          const selected = environmentSettings(response === 1 ? 'prod' : 'dev', homedir());
-          process.env['GIAN_DATA_DIR'] = selected.dataDir;
-          displayName = selected.title;
-          productionDataSelected = response === 1;
-          environmentSelected = true;
-        }
-      }
+      // Packaged GianDev boots directly in dev mode without an environment picker,
+      // while preserving explicit isolated multi-instance overrides and never
+      // touching production ~/.gian.
+      const resolvedDev = resolveDevStartupEnvironment(process.env, homedir());
+      process.env['GIAN_DATA_DIR'] = resolvedDev.dataDir;
+      displayName = resolvedDev.title;
+      productionDataSelected = resolvedDev.productionDataSelected;
+      environmentSelected = true;
     }
     installDesktopRequestBoundary();
     initializeDesktopServices();
@@ -2176,6 +2201,7 @@ app.on('window-all-closed', () => {
 });
 
 app.on('before-quit', event => {
+  desktopQuitting = true;
   // An OS quit arriving while a restart/update preflight is draining must not
   // start a second shutdown path. Once armed, the Host is already confirmed
   // gone and the replacement-triggered quit may proceed normally.
@@ -2199,6 +2225,7 @@ app.on('before-quit', event => {
       app.quit();
     },
     onBlocked: () => {
+      desktopQuitting = false;
       console.error('[desktop] managed Host did not exit; cancelling unsafe quit');
       attentionClient?.start();
       menubarController?.resume();
