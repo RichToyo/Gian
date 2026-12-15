@@ -1284,13 +1284,21 @@ describe('InlineComposerEditor @ file mention', () => {
     const editor = renderedEditor();
     openPopover(editor, '');
 
-    await waitFor(() => expect(document.body.querySelectorAll('.cmp-file-row')).toHaveLength(2));
+    await waitFor(() => {
+      const rows = document.body.querySelectorAll('.cmp-file-row');
+      expect(rows).toHaveLength(2);
+      expect(rows[0]!.className).toContain('active');
+    });
     keydown(editor, KEY_ARROW_DOWN_COMMAND, 'ArrowDown');
-    const rows = document.body.querySelectorAll('.cmp-file-row');
-    expect(rows[1]!.className).toContain('active');
+    await waitFor(() => {
+      const rows = document.body.querySelectorAll('.cmp-file-row');
+      expect(rows[1]!.className).toContain('active');
+    });
 
     keydown(editor, KEY_ENTER_COMMAND, 'Enter');
-    expect(onFileReference).toHaveBeenCalledWith(expect.objectContaining({ name: 'app.ts' }));
+    await waitFor(() => {
+      expect(onFileReference).toHaveBeenCalledWith(expect.objectContaining({ name: 'app.ts' }));
+    });
   });
 
   it('dismisses on Escape without inserting a chip', async () => {

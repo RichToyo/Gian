@@ -179,7 +179,9 @@ export function timeZones(current?: string | null): string[] {
   } catch {
     zones = FALLBACK_ZONES;
   }
-  const extra = [systemTimeZone(), current].filter((zone): zone is string => !!zone && !zones.includes(zone));
+  const extra = Array.from(
+    new Set([current, systemTimeZone()].filter((zone): zone is string => !!zone && !zones.includes(zone))),
+  );
   return [...extra, ...zones];
 }
 

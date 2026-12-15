@@ -3,7 +3,7 @@
   "product": "Gian",
   "repository": "RichToyo/Gian",
   "sourceRepository": "RichToyo/Gian-Dev",
-  "sourceCommit": "75f14ce868cb34fe3a15de6a113add668422129e",
+  "sourceCommit": "7e7a4ce3425b71c75064f5325f9bf43215cafe31",
   "workingTree": false,
   "files": [
     {
@@ -11714,7 +11714,7 @@
     {
       "path": "packages/web/src/automations8/automations-adapter.ts",
       "mode": 420,
-      "sha256": "6f694640580e931506183564c26067220790c915e24401ed8a955b558cf486c8"
+      "sha256": "0041ea82ca232429f79d9a7a0b19b502d9adfba283ae3678ef2ae20c4f75633c"
     },
     {
       "path": "packages/web/src/automations8/AutomationsV8.tsx",
@@ -14779,7 +14779,7 @@
     {
       "path": "packages/web/test/inline-composer-editor.test.tsx",
       "mode": 420,
-      "sha256": "fd8ded487fa78129644e377f8f5667276b028d35f74c83f680e3cc3a9cd5d169"
+      "sha256": "48547c4b38402a16f718b18ac9c94b88cb9f4499ce6fd8a45a58bbe2386d1234"
     },
     {
       "path": "packages/web/test/inline-composer-test-utils.ts",
