@@ -3,7 +3,7 @@
   "product": "Gian",
   "repository": "RichToyo/Gian",
   "sourceRepository": "RichToyo/Gian-Dev",
-  "sourceCommit": "8daa0781440677fae3d5cedff7b37814f67d02a3",
+  "sourceCommit": "ae632be92ae953bff689b555eb310a1f4fdfd444",
   "workingTree": false,
   "files": [
     {
@@ -11699,7 +11699,7 @@
     {
       "path": "packages/web/src/api.ts",
       "mode": 420,
-      "sha256": "b0d931bea034265acdd52358af318580e74ed64c60c4746148e49184fdaf466e"
+      "sha256": "8901192132f7286a66d1626dfdf5a7acfd7306fa4132f002dbd2d402b7e58ece"
     },
     {
       "path": "packages/web/src/App.tsx",
@@ -12799,7 +12799,7 @@
     {
       "path": "packages/web/src/conversations/host-im-extras.ts",
       "mode": 420,
-      "sha256": "43260a161468fac0b12775c82fa7fe47c6e807a64bb098c2504b69d339742c65"
+      "sha256": "217894eadd924d5625157ca1e5cd269292228a53f6996e0c50e2c7c82e9baa73"
     },
     {
       "path": "packages/web/src/conversations/HostConversations.tsx",

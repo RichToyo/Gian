@@ -1,19 +1,9 @@
 import type { GianScreenshotCapture } from '@gian/shared';
+import { ImRequestError, imRequest } from '../api.js';
 import { desktopBridge } from '../desktop-bridge.js';
 import { unsupportedLocalImExtras, type LocalImExtras, type LocalOriginal, type LocalPhase } from './local-im-extras.js';
 
-export class ImRequestError extends Error {
-  constructor(readonly status: number) { super('IM request failed (' + status + ')'); }
-}
-
-export async function imRequest<T>(path: string, method = 'GET', body?: unknown, signal?: AbortSignal): Promise<T> {
-  const response = await fetch('/api/im/' + path, {
-    method, cache: 'no-store', ...(signal ? { signal } : {}),
-    ...(body === undefined ? {} : { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }),
-  });
-  if (!response.ok) throw new ImRequestError(response.status);
-  return response.json();
-}
+export { ImRequestError, imRequest };
 
 const translation = (channel: string) => encodeURIComponent(channel) + '/translation/';
 const cache = new Map<string, Map<string, LocalOriginal>>();

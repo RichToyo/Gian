@@ -2558,3 +2558,16 @@ export async function savePaBotMcpOptOuts(botId: string, optOuts: string[]): Pro
     throw new Error(`Failed to update MCP opt-outs (HTTP ${response.status})`);
   }
 }
+
+export class ImRequestError extends Error {
+  constructor(readonly status: number) { super('IM request failed (' + status + ')'); }
+}
+
+export async function imRequest<T>(path: string, method = 'GET', body?: unknown, signal?: AbortSignal): Promise<T> {
+  const response = await fetch('/api/im/' + path, {
+    method, cache: 'no-store', ...(signal ? { signal } : {}),
+    ...(body === undefined ? {} : { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }),
+  });
+  if (!response.ok) throw new ImRequestError(response.status);
+  return response.json();
+}
