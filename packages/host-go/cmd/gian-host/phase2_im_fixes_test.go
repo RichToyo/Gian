@@ -186,7 +186,7 @@ func TestP2BUG03_UnifiedIMAndPAChannelsSyncAndWSBroadcast(t *testing.T) {
 	ctx := context.Background()
 	h, _, _, rt := bootPhase2Runtime(t, false)
 
-	// 1. Create a PA bot and verify Phase 1 dm:<botId> remains present in GET /api/pa/channels.
+	// 1. Create a PA bot without implicitly creating a DM.
 	bot, err := rt.PA.CreateBot(ctx, pa.CreateBotRequest{Name: "UnifiedBot"})
 	if err != nil {
 		t.Fatalf("CreateBot: %v", err)
@@ -203,7 +203,7 @@ func TestP2BUG03_UnifiedIMAndPAChannelsSyncAndWSBroadcast(t *testing.T) {
 		t.Fatalf("IM.OpenDM: %v", err)
 	}
 
-	// Verify BOTH imChan and imDM + Phase 1 dm:<botId> appear in GET /api/pa/channels.
+	// Verify BOTH imChan and imDM appear in GET /api/pa/channels.
 	recDir := httptest.NewRecorder()
 	h.ServeHTTP(recDir, httptest.NewRequest(http.MethodGet, "/api/pa/channels", nil))
 	if recDir.Code != http.StatusOK {
@@ -227,8 +227,8 @@ func TestP2BUG03_UnifiedIMAndPAChannelsSyncAndWSBroadcast(t *testing.T) {
 			t.Fatalf("channel %q missing required non-empty epoch", it.ChannelID)
 		}
 	}
-	if found["dm:"+bot.ID] != "dm" {
-		t.Fatalf("expected legacy Phase 1 dm:%s in /api/pa/channels, got %+v", bot.ID, found)
+	if found["dm:"+bot.ID] != "" {
+		t.Fatalf("unexpected legacy Phase 1 dm:%s in /api/pa/channels, got %+v", bot.ID, found)
 	}
 	if found[imChan.ID] != "group" {
 		t.Fatalf("P2-BUG-03 VIOLATION: Unified IM channel %s missing from /api/pa/channels: %+v", imChan.ID, found)
@@ -343,7 +343,7 @@ func TestP2BUG03_UnifiedIMAndPAChannelsSyncAndWSBroadcast(t *testing.T) {
 
 func TestP2BUG04_IMBotWakeChannelAndDMWritebackAndReceiptFinalization(t *testing.T) {
 	ctx := context.Background()
-	_, db, _, rt := bootPhase2Runtime(t, true)
+	h, db, _, rt := bootPhase2Runtime(t, true)
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 
 	ag, err := db.Agents().Create(ctx, storage.Agent{
@@ -423,13 +423,41 @@ func TestP2BUG04_IMBotWakeChannelAndDMWritebackAndReceiptFinalization(t *testing
 	if err != nil {
 		t.Fatalf("OpenDM: %v", err)
 	}
-	sentDM, err := rt.IM.SendMessage(ctx, dm.ID, im.SendInput{
-		Body: "DM_PING_OK",
-	})
-	if err != nil {
-		t.Fatalf("SendMessage DM: %v", err)
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/pa/channels/"+dm.ID+"/messages", strings.NewReader(`{"action":"post","text":"DM_PING_OK","clientKey":"ping"}`)))
+	var sentDM struct {
+		EntryID string `json:"entryId"`
 	}
-	waitForBotReplyAndDoneReceipt(dm.ID, sentDM.Message.ID, "DM_PING_OK")
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &sentDM) != nil || sentDM.EntryID == "" {
+		t.Fatalf("DM post: %d %s", w.Code, w.Body.String())
+	}
+	waitForBotReplyAndDoneReceipt(dm.ID, sentDM.EntryID, "DM_PING_OK")
+
+	// Replay session projections against an isolated wake origin, then ensure
+	// late activity cannot revive the terminal receipt.
+	var tid string
+	var number int
+	if err := db.Reader().QueryRowContext(ctx, "SELECT id,turn_number FROM turns WHERE session_id=? ORDER BY turn_number DESC LIMIT 1", bot.SessionID).Scan(&tid, &number); err != nil {
+		t.Fatal(err)
+	}
+	tracker := newIMWakeTracker()
+	token := tracker.BeginWake(bot.ID, "bot_"+bot.ID, dm.ID, dm.Kind, "", []string{sentDM.EntryID})
+	tracker.BindDelivery(token, pa.DeliveryResult{TurnID: tid})
+	for _, step := range []struct {
+		kind  string
+		phase im.ReceiptPhase
+	}{
+		{"activity.reasoning", im.PhaseThinking}, {"agent", im.PhaseDelegating}, {"interaction.approval", im.PhaseNeedsYou}, {"interaction.resolved", im.PhaseWorking}, {"message", im.PhaseFailed},
+	} {
+		if step.phase == im.PhaseFailed {
+			completeIMWakeOnTurnFinished(ctx, db, nil, rt.IM, tracker, bot, tid, "failed", "test failure", logger)
+		}
+		tracker.onActivity(ctx, db, rt.IM, bot.SessionID, number, step.kind, logger)
+		r, err := rt.IM.Store().GetReceipt(ctx, sentDM.EntryID, "bot_"+bot.ID)
+		if err != nil || r == nil || r.Phase == nil || *r.Phase != step.phase {
+			t.Fatalf("%s: receipt=%+v err=%v", step.kind, r, err)
+		}
+	}
 
 	// 3. Explicit pa.channel.post deduplication: marking explicit post prevents duplicate auto-reply while still finalizing receipt.
 	tok := rt.imWakes.BeginWake(bot.ID, "bot_"+bot.ID, ch.ID, im.ConversationKindChannel, "", []string{sentCh.Message.ID})

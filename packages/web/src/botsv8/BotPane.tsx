@@ -11,7 +11,9 @@ import { useT } from '../i18n/index.js';
 import { frequencySummary, scheduleStatusLabelKey } from '../presentation/schedule.js';
 import { BotPaneHistory, BotPaneMemory } from './BotPaneMemory.js';
 
-export type BotPaneTab = 'now' | 'upcoming' | 'history' | 'memory';
+import type { BotViewTab } from './bot-side.js';
+
+export type BotPaneTab = BotViewTab;
 
 function clock(at: number | null | undefined): string {
   if (!at) return '';
@@ -61,14 +63,7 @@ interface CompactConnector {
   active: boolean;
 }
 
-/**
- * The `.botpane` body (0.8 unified right-hand sidebar): **Now** (current work
- * item, what waits on you, running Workers, plus compact Automations &
- * Connectors summaries), **Upcoming** (deadlines, automations, inbound
- * triggers), **History** and **Memory**. Its tabs (and the Bot settings
- * entry) live in the bot page's main title row (`BotPage`), and its title and
- * close button in the `PanelSideDrawer` card, so this renders the body only.
- */
+/** Body of the unified bot sidebar. */
 export function BotPane({
   bot,
   detail,
@@ -98,14 +93,16 @@ export function BotPane({
   const [schedules, setSchedules] = useState<Schedule[]>([]);
 
   useEffect(() => {
+    if (tab !== 'plugin') return;
     const controller = new AbortController();
     void loadBotConnectors(bot.id, controller.signal)
       .then(result => { if (!controller.signal.aborted) setBindings(result.bindings); })
       .catch(() => { if (!controller.signal.aborted) setBindings([]); });
     return () => controller.abort();
-  }, [bot.id, connectorsRevision]);
+  }, [bot.id, connectorsRevision, tab]);
 
   useEffect(() => {
+    if (tab !== 'plugin') return;
     if (!bot.sessionId) {
       setSchedules([]);
       return;
@@ -119,8 +116,9 @@ export function BotPane({
         if (!cancelled) setSchedules([]);
       });
     return () => { cancelled = true; };
-  }, [bot]);
+  }, [bot, tab]);
 
+  const done = activity?.done ?? [];
   const workers = detail?.workers ?? [];
   const running = workers.filter(worker => worker.status === 'active');
   const needs = activity?.needsYou ?? [];
@@ -188,8 +186,14 @@ export function BotPane({
   return (
     <div className="bp8" role="region" aria-label={t('bots8.pane.label').replace('{bot}', bot.name)} data-testid="botpane" data-tab={tab}>
       <div className="bp8-body">
-        {tab === 'now' && (
+        {tab === 'task' && (
           <>
+            {needs.length > 0 && (
+              <>
+                <h4 className="cap8"><Hand aria-hidden />{t('bots8.pane.waiting').replace('{n}', String(needs.length))}</h4>
+                {needs.map(item => <NeedsYouCard key={item.id} botId={bot.id} item={item} onOpenSession={onOpenSession} />)}
+              </>
+            )}
             <h4 className="cap8">{t('bots8.pane.current')}</h4>
             {current ? (
               <div className="bp8-card" data-testid="botpane-current">
@@ -205,17 +209,11 @@ export function BotPane({
                 )}
               </div>
             ) : <p className="bp8-empty">{t('bots8.pane.noWork')}</p>}
-            {needs.length > 0 && (
-              <>
-                <h4 className="cap8"><Hand aria-hidden />{t('bots8.pane.waiting').replace('{n}', String(needs.length))}</h4>
-                {needs.map(item => <NeedsYouCard key={item.id} botId={bot.id} item={item} onOpenSession={onOpenSession} />)}
-              </>
-            )}
             <h4 className="cap8 bp8-split">
               <span>{t('bots8.pane.workers').replace('{n}', String(running.length))}</span>
             </h4>
             {workers.length === 0 && <p className="bp8-empty">{t('bots8.pane.noWorkers')}</p>}
-            {workers.slice(0, 6).map(worker => (
+            {workers.map(worker => (
               <button key={worker.id} type="button" className={`bp8-card bp8-worker${openWorkerId === worker.sessionId ? ' on' : ''}`}
                       data-testid={`botpane-worker-${worker.sessionId}`} onClick={() => onOpenWorker(worker.sessionId)}>
                 <strong>{worker.title}</strong>
@@ -223,6 +221,44 @@ export function BotPane({
                 {worker.reason && <span className="bp8-dim bp8-wide">{worker.reason}</span>}
               </button>
             ))}
+            <h4 className="cap8">{t('bots8.pane.completed')}</h4>
+            <BotPaneHistory done={done} onOpenSession={onOpenSession} />
+
+          </>
+        )}
+        {tab === 'plugin' && (
+          <>
+            <section className="bp8-section" data-testid="botpane-automations" aria-label={t('bots8.pane.timers')}>
+              <h4 className="cap8 bp8-split">
+                <span>{t('bots8.pane.timers')}</span>
+                {onOpenAutomationsSettings && (
+                  <button type="button" className="link8 bp8-manage" data-testid="botpane-automations-settings" onClick={onOpenAutomationsSettings}>
+                    {t('bots8.pane.manage')}<ArrowUpRight aria-hidden />
+                  </button>
+                )}
+              </h4>
+              {(detail?.followups ?? []).map(timer => (
+                <div key={timer.id} className="bp8-line"><CalendarClock aria-hidden /><span>{timer.note}</span><span className="bp8-dim">{clock(timer.dueAt)}</span></div>
+              ))}
+              {compactAutomations.length === 0 ? (
+                <p className="bp8-empty">{t('bots8.pane.noAutomations')}</p>
+              ) : (
+                <ul className="bp8-compact-list">
+                  {compactAutomations.map(item => (
+                    <li key={item.id} className="bp8-compact-row" data-testid={`botpane-automation-${item.id}`}>
+                      <CalendarClock aria-hidden className="bp8-compact-ic" />
+                      <div className="bp8-compact-main">
+                        <span className="bp8-compact-name">{item.name}</span>
+                        {item.schedule && <span className="bp8-compact-sub">{item.schedule}</span>}
+                      </div>
+                      <span className="pill8 bp8-compact-pill" data-tone={item.status === 'active' ? 'running' : 'paused'}>
+                        {item.statusLabel}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </section>
             <section className="bp8-section" data-testid="botpane-connectors" aria-label={t('bots8.tab.connectors')}>
               <h4 className="cap8 bp8-split">
                 <span>{t('bots8.tab.connectors')}</span>
@@ -249,55 +285,8 @@ export function BotPane({
                   ))}
                 </ul>
               )}
-            </section>
-          </>
+            </section>          </>
         )}
-        {tab === 'upcoming' && (
-          <>
-            <h4 className="cap8">{t('bots8.pane.deadlines')}</h4>
-            {(detail?.followups ?? []).length === 0 && <p className="bp8-empty">{t('bots8.pane.none')}</p>}
-            {(detail?.followups ?? []).map(timer => (
-              <div key={timer.id} className="bp8-line"><CalendarClock aria-hidden /><span>{timer.note}</span><span className="bp8-dim">{clock(timer.dueAt)}</span></div>
-            ))}
-            <section className="bp8-section" data-testid="botpane-automations" aria-label={t('bots8.tab.automations')}>
-              <h4 className="cap8 bp8-split">
-                <span>{t('bots8.tab.automations')}</span>
-                {onOpenAutomationsSettings && (
-                  <button type="button" className="link8 bp8-manage" data-testid="botpane-automations-settings" onClick={onOpenAutomationsSettings}>
-                    {t('bots8.pane.manage')}<ArrowUpRight aria-hidden />
-                  </button>
-                )}
-              </h4>
-              {compactAutomations.length === 0 ? (
-                <p className="bp8-empty">{t('bots8.pane.noAutomations')}</p>
-              ) : (
-                <ul className="bp8-compact-list">
-                  {compactAutomations.map(item => (
-                    <li key={item.id} className="bp8-compact-row" data-testid={`botpane-automation-${item.id}`}>
-                      <CalendarClock aria-hidden className="bp8-compact-ic" />
-                      <div className="bp8-compact-main">
-                        <span className="bp8-compact-name">{item.name}</span>
-                        {item.schedule && <span className="bp8-compact-sub">{item.schedule}</span>}
-                      </div>
-                      <span className="pill8 bp8-compact-pill" data-tone={item.status === 'active' ? 'running' : 'paused'}>
-                        {item.statusLabel}
-                      </span>
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </section>
-            <h4 className="cap8 bp8-split"><span>{t('bots8.pane.inbound')}</span>
-              {onOpenConnectorsSettings && (
-                <button type="button" className="link8" onClick={onOpenConnectorsSettings}>{t('bots8.pane.manage')}<ArrowUpRight aria-hidden /></button>
-              )}</h4>
-            {compactConnectors.length === 0 && <p className="bp8-empty">{t('bots8.pane.none')}</p>}
-            {compactConnectors.map(item => (
-              <div key={item.id} className="bp8-line"><Plug aria-hidden /><span>{item.name}</span><span className="bp8-dim">{item.statusLabel}</span></div>
-            ))}
-          </>
-        )}
-        {tab === 'history' && <BotPaneHistory done={activity?.done ?? []} onOpenSession={onOpenSession} />}
         {tab === 'memory' && <BotPaneMemory botId={bot.id} updatedAt={bot.memoryUpdatedAt} onOpen={onOpenMemory} />}
       </div>
     </div>

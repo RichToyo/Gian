@@ -260,6 +260,9 @@ import {
   useStoreWorkspacesWithOverlays,
 } from './operations/use-operations.js';
 import type { PendingFirstMessageValue } from './pending-first-message.js';
+import { ErrorBoundary, ViewContent } from './conversations/ErrorBoundary.js';
+import { configureLocalImExtras } from './conversations/local-im-extras.js';
+import { hostImExtras, finishImCapture } from './conversations/host-im-extras.js';
 import { routeScreenshotCapture } from './screenshot-routing.js';
 
 // Lazy surfaces each get their OWN Suspense boundary at the usage site below.
@@ -370,7 +373,13 @@ function sessionWithCanonicalMembership(session: Session, taskId: string | null)
 }
 
 
+configureLocalImExtras(hostImExtras);
+
 export function App() {
+  return <ErrorBoundary><AppContent /></ErrorBoundary>;
+}
+
+function AppContent() {
   useAppZoom();
   // useAppAuth needs the operation dispatcher (auth.logout), which is created
   // below — bind it lazily through a ref. The dispatch is only ever invoked
@@ -1714,6 +1723,10 @@ export function App() {
     const screenshot = desktopBridge()?.screenshot;
     if (!screenshot) return;
     const offCaptured = screenshot.onCaptured(capture => {
+      if (capture.target.kind === 'im') {
+        finishImCapture(capture);
+        return;
+      }
       void routeScreenshotCapture(capture, {
         findSession: sessionId =>
           sessionsRef.current.find(session => session.id === sessionId) ?? null,
@@ -3699,7 +3712,13 @@ export function App() {
     return null;
   };
 
-  const renderTab = (tab: Tab, pane: Pane, focused: boolean) => {
+  const renderTab = (tab: Tab, pane: Pane, focused: boolean) => (
+    <ErrorBoundary key={tab.id}>
+      <ViewContent render={() => renderTabContent(tab, pane, focused)} />
+    </ErrorBoundary>
+  );
+
+  const renderTabContent = (tab: Tab, pane: Pane, focused: boolean) => {
     const ref = tab.ref;
     switch (ref.kind) {
       case 'chat': {

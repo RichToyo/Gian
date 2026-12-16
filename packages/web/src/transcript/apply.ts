@@ -180,8 +180,9 @@ export function applyEnvelope(
   env: EventEnvelope,
   executor: Executor,
 ): TranscriptItem[] {
-  const data = displayDataForEnvelope(env);
-  const ev = displayTypeForEnvelope(env);
+  const steer = env.event === 'user.steer' || String(env.display?.type) === 'user.steer';
+  const data = steer ? { ...env.data, ...env.display?.data } as Record<string, unknown> : displayDataForEnvelope(env);
+  const ev = steer ? undefined : displayTypeForEnvelope(env);
   const displayEnv = data === env.data ? env : { ...env, data };
 
   // ── assistant_text (unified) / output.text.delta (legacy codex streaming) ──
@@ -644,7 +645,7 @@ export function applyEnvelope(
   // ── user_message — host-side event (not a proxy event, so no normalizer);
   // SessionManager persists/broadcasts it directly when message:send arrives.
   // Reconciles with the client-side optimistic echo if present.
-  if (env.event === 'user_message' || env.event === 'user.message') {
+  if (env.event === 'user_message' || env.event === 'user.message' || steer) {
     // A new user turn means any question still pending from earlier was already
     // dealt with — dismiss orphans so they don't re-surface on reload.
     const base = dismissStalePendingQuestions(items);

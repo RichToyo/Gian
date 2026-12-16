@@ -168,7 +168,7 @@ describe('ConversationSidebar (local IM)', () => {
     members: [dm.directory.items[0]!.members[0]!, { kind: 'bot' as const, id: 'review-remote', name: 'Review', remote }] };
 
   function renderSidebar(actions: Partial<SidebarActions> = {}, extra: Partial<Parameters<typeof ConversationSidebar>[0]> = {}) {
-    const all: SidebarActions = { openChannel: vi.fn(), openBot: vi.fn(), addBot: vi.fn(), ...actions };
+    const all: SidebarActions = { openChannel: vi.fn(), openBot: vi.fn(), startDm: vi.fn(), ...actions };
     const model = buildImSidebar({ directory: [...directory, remoteDm], bots, drafts: new Set(['build']), mentions: new Map([['build', 1]]) });
     const view = render(<LocaleProvider><ConversationSidebar model={model} activeKey={null} actions={all} {...extra} /></LocaleProvider>);
     return { actions: all, view };
@@ -196,8 +196,8 @@ describe('ConversationSidebar (local IM)', () => {
     expect(actions.openChannel).toHaveBeenCalledWith('inbox-dm');
     fireEvent.click(screen.getByTestId('bot:review'));
     expect(actions.openBot).toHaveBeenCalledWith('review');
-    fireEvent.click(screen.getByTestId('bot-add'));
-    expect(actions.addBot).toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Start DM' }));
+    expect(actions.startDm).toHaveBeenCalled();
   });
 
   it('marks drafts, mentions, unread and presence; a remote bot carries its host badge', () => {

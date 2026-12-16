@@ -20,10 +20,9 @@
 import { readPane, writePane } from './scope-memory.js';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactElement, type RefObject } from 'react';
 import { Bookmark, FilePenLine, Hash, House, MessagesSquare } from 'lucide-react';
-import { NewAssistantDialog } from '../assistants/AssistantDialogs.js';
+import { StartDmDialog } from './StartDmDialog.js';
 import type { BotView } from '../bots/bots-client.js';
 import type { TranslationPreferences } from '@gian/shared';
-import { putBot, refreshBots } from '../bots/bots-store.js';
 import { BotAvatar } from '../components/AssistantAvatar.js';
 import { useT } from '../i18n/index.js';
 import type { BotLook } from './ConversationMessages.js';
@@ -270,7 +269,7 @@ export function HostConversationsSidebar({ runtime, bots, activeKey, actions }: 
   const later = useLater(extras);
   const laterCount = later.items.filter(item => !item.done).length;
   const { items } = useHomeItems(runtime.store, followed?.threads ?? NO_THREADS, extras);
-  const [newBot, setNewBot] = useState(false);
+  const [startDm, setStartDm] = useState(false);
   const model = useMemo(() => buildImSidebar({ directory: snapshot.directory, bots, activeKey,
     drafts: new Set(draftsKey ? draftsKey.split('\n') : []), mentions: mentionsByChannel(items) }),
   [snapshot.directory, bots, activeKey, draftsKey, items]);
@@ -286,18 +285,15 @@ export function HostConversationsSidebar({ runtime, bots, activeKey, actions }: 
         actions={{
           openChannel: actions.openChannel,
           openBot: botId => { if (actions.openBotDm) actions.openBotDm(botId); },
-          addBot: () => setNewBot(true),
+          startDm: () => setStartDm(true),
         }}
       />
-      {newBot && (
-        <NewAssistantDialog
-          onClose={() => setNewBot(false)}
-          onCreated={bot => {
-            putBot(bot);
-            void refreshBots();
-            void loadAll(runtime.store);
-          }}
-        />
+      {startDm && (
+        <StartDmDialog bots={bots} onClose={() => setStartDm(false)} onOpen={channelId => {
+          setStartDm(false);
+          void loadAll(runtime.store);
+          actions.openChannel(channelId);
+        }} />
       )}
     </aside>
   );
@@ -543,7 +539,7 @@ export function HostConversationTab({ runtime, channelId, active = true, bots, a
     <div className="cv-host-tab" ref={tabRef} data-testid={`host-conversation-${channelId}`}>
       {/* Links in the rows go to Panel 2 › Preview / Browser (M1.12, M9.3). */}
       <ImLinkScope>
-        <ConversationView store={runtime.store} channelId={channelId} bots={looks} mode={mode} pane={pane} onPane={setPane} focus={focus}
+        <ConversationView key={channelId} store={runtime.store} channelId={channelId} bots={looks} mode={mode} pane={pane} onPane={setPane} focus={focus}
                           onDecide={decide} decided={decided} onTarget={goTo} {...(followedStore ? { follow } : {})}
                           onOpenWorker={sessionId => onOpenWorker(sessionId)} agentOf={agentOf} upload={upload} im={im} translation={translation} />
       </ImLinkScope>

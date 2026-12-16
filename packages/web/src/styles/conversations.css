@@ -188,6 +188,10 @@
   font: var(--fz-14)/1.45 var(--font-sans); }
 .cv-composer-row { display: flex; align-items: center; gap: 10px; margin-top: 4px; min-width: 0; }
 .cv-composer-note { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-3); font-size: var(--fz-11); }
+.cv-dm-choice { display: flex; align-items: center; gap: 8px; width: 100%; padding: 8px; border: none; background: none; color: inherit; font: inherit; cursor: pointer; }
+.cv-dm-choice:hover { background: var(--row-hover); }
+.cv-dm-choice span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cv-dm-choice small { overflow-wrap: anywhere; margin-left: auto; color: var(--text-3); }
 .cv-also { display: inline-flex; align-items: center; gap: 6px; flex: 1 1 auto; min-width: 0; color: var(--text-2); font-size: var(--fz-12); cursor: pointer; }
 .cv-also input { accent-color: var(--accent); flex: none; }
 .cv-send { display: inline-grid; place-items: center; flex: none; flex-shrink: 0; width: 30px; height: 30px; min-width: 30px; min-height: 30px; aspect-ratio: 1; border: 0; border-radius: var(--r-2); background: var(--accent);

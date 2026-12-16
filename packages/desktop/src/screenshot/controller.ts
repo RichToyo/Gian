@@ -106,6 +106,7 @@ export interface ScreenshotControllerDependencies {
   now(): Date;
   /** Synchronously publish the exact final PNG to the operating system. */
   writePngToClipboard(bytes: Uint8Array): boolean;
+  onImCancelled?(): void;
   onCaptured(capture: GianScreenshotCapture): Promise<void> | void;
   onError(error: GianScreenshotErrorCode): Promise<void> | void;
 }
@@ -300,6 +301,7 @@ export function validatedPngBytes(value: unknown): Uint8Array | null {
 }
 
 function cloneTarget(target: GianScreenshotTarget): GianScreenshotTarget {
+  if (target.kind === 'im') return { ...target };
   return target.kind === 'session'
     ? { kind: 'session', sessionId: target.sessionId, label: target.label }
     : {
@@ -395,7 +397,7 @@ export class ScreenshotController {
     };
   }
 
-  async start(): Promise<GianScreenshotStartResult> {
+  async start(target = this.target): Promise<GianScreenshotStartResult> {
     if (this.disposed) return { ok: false, error: 'capture-failed' };
     if (this.active) {
       this.reportError('busy');
@@ -410,7 +412,7 @@ export class ScreenshotController {
 
     const capture: ActiveCapture = {
       id: this.dependencies.randomId(),
-      target: this.target ? cloneTarget(this.target) : null,
+      target: target ? cloneTarget(target) : null,
       bindings: new Map(),
       windows: [],
       painted: new Set(),
@@ -516,7 +518,7 @@ export class ScreenshotController {
     return {
       captureId: capture.id,
       imagePngBytes: binding.imagePngBytes,
-      targetLabel: capture.target?.label ?? '',
+      targetLabel: capture.target?.kind === 'im' ? 'IM' : capture.target?.label ?? '',
       clipboardOnly: capture.target === null,
     };
   }
@@ -666,6 +668,7 @@ export class ScreenshotController {
       await this.dependencies.restoreMainWindow(capture.restoreToken, outcome);
     } finally {
       if (this.active === capture) this.active = null;
+      if (outcome === 'cancel' && capture.target?.kind === 'im') this.dependencies.onImCancelled?.();
     }
   }
 

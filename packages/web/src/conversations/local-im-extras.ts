@@ -93,6 +93,8 @@ export interface LocalImExtras {
   edit(channelId: string, entryId: string, text: string): Promise<LocalEdit>;
   /** Starts a region capture for this composer; null when the owner cancels. */
   capture(target: { channelId: string; rootId: string | null }): Promise<File | null>;
+  translationState?(channelId: string, signal?: AbortSignal): Promise<{ enabled: boolean }>;
+  setTranslation?(channelId: string, enabled: boolean): Promise<{ enabled: boolean }>;
   /** Translates for reading (a message) or before sending (the composer's words). */
   translate(input: { channelId: string; entryId?: string; text: string; purpose: 'read' | 'send'; to: string }, signal?: AbortSignal): Promise<LocalTranslation>;
   /** The originals of the conversation's messages that were sent translated. */

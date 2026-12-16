@@ -370,11 +370,11 @@ func TestQAR1_Case7_PABotChannel200WhenIMUnenrolled(t *testing.T) {
 		t.Fatalf("expected items array in bot channel page: %+v", page)
 	}
 
-	// Verify /api/pa/channels includes this bot DM
+	// Verify /api/pa/channels does not synthesize this bot DM
 	recDir := httptest.NewRecorder()
 	handler.ServeHTTP(recDir, httptest.NewRequest(http.MethodGet, "/api/pa/channels", nil))
-	if recDir.Code != http.StatusOK || !strings.Contains(recDir.Body.String(), "dm:"+botResp.Bot.ID) {
-		t.Fatalf("expected bot DM in /api/pa/channels, got %d %s", recDir.Code, recDir.Body.String())
+	if recDir.Code != http.StatusOK || strings.Contains(recDir.Body.String(), "dm:"+botResp.Bot.ID) {
+		t.Fatalf("unexpected synthetic DM in /api/pa/channels, got %d %s", recDir.Code, recDir.Body.String())
 	}
 }
 

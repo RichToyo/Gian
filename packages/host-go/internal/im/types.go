@@ -756,6 +756,7 @@ type ForwardCard struct {
 }
 
 type Message struct {
+	PageSeq        int          `json:"-"` // Absolute position in conversation or thread, including its root.
 	ID             string       `json:"id"`
 	ConversationID string       `json:"conversation_id"`
 	SenderMemberID string       `json:"sender_member_id"`
@@ -839,6 +840,7 @@ type Page struct {
 }
 
 type SendInput struct {
+	LocalComposer     []byte   `json:"-"`
 	Body              string   `json:"body"`
 	RootID            *string  `json:"root_id,omitempty"`
 	Mentions          []string `json:"mentions,omitempty"`
@@ -1198,10 +1200,10 @@ func NormalizePage(p Page) (Page, error) {
 	if p.BeforeID != "" && p.AfterID != "" {
 		return Page{}, NewHostError(HostErrInvalidArgument, errors.New("before_id and after_id are mutually exclusive"))
 	}
-	if p.BeforeID != "" && !ValidateEntityID(p.BeforeID) {
+	if p.BeforeID != "" && !validReadID(p.BeforeID) {
 		return Page{}, NewHostError(HostErrInvalidArgument, errors.New("invalid before_id"))
 	}
-	if p.AfterID != "" && !ValidateEntityID(p.AfterID) {
+	if p.AfterID != "" && !validReadID(p.AfterID) {
 		return Page{}, NewHostError(HostErrInvalidArgument, errors.New("invalid after_id"))
 	}
 	if p.Limit == 0 {

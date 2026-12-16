@@ -330,7 +330,7 @@ describe('Panel 2 maximize hides only Panel 1 and preserves Left Sidebar', () =>
   });
 });
 
-describe('BotPage unified sidebar (4 tabs, Connectors in Now, Automations in Upcoming, zero bottom-split)', () => {
+describe('BotPage unified sidebar (4 tabs, Connectors and Automations in Plugin, zero bottom-split)', () => {
   it('mounts BotPane in PanelSideDrawer with drag handle and no legacy main tabs', async () => {
     const { BotPage } = await import('../src/botsv8/BotPage.js');
     const botsStore = await import('../src/bots/bots-store.js');
@@ -383,21 +383,27 @@ describe('BotPage unified sidebar (4 tabs, Connectors in Now, Automations in Upc
     // The tabs (and the Bot settings entry) sit in the bot's main title row.
     const tabs = screen.getByTestId('bot-side-tabs');
     expect(tabs.closest('.bot8-head')).not.toBeNull();
-    expect(within(tabs).getAllByRole('button').map(tab => tab.getAttribute('aria-label') ?? tab.textContent))
-      .toEqual(['Now', 'Upcoming', 'History', 'Memory', 'Bot settings']);
+    expect(within(tabs).getAllByRole('button').map(tab => tab.getAttribute('aria-label')))
+      .toEqual(['Task', 'Plugin', 'Memory', 'Settings']);
+    for (const tab of within(tabs).getAllByRole('button')) {
+      expect(tab).toHaveAttribute('data-tooltip', tab.title);
+      expect(tab).not.toHaveTextContent(tab.title);
+      expect(tab.querySelector('svg')).not.toBeNull();
+    }
     expect(within(side).queryByTestId('bot-side-tabs')).toBeNull();
     expect(within(side).queryAllByRole('tab')).toHaveLength(0);
-    expect(within(side).getByTestId('bot-side-title')).toHaveTextContent('Now');
+    expect(within(side).getByTestId('bot-side-title')).toHaveTextContent('Task');
 
     const pane = screen.getByTestId('botpane');
+    expect(within(pane).queryByTestId('botpane-connectors')).toBeNull();
+    await user.click(screen.getByTestId('bot-side-tab-plugin'));
     expect(within(pane).getByTestId('botpane-connectors')).toHaveTextContent('GitHub Webhook');
-    await user.click(screen.getByTestId('bot-side-tab-upcoming'));
     expect(within(screen.getByTestId('botpane')).getByTestId('botpane-automations')).toHaveTextContent('Daily Digest');
 
     // Bot settings opens in the SAME drawer card, switchable with the views.
     await user.click(screen.getByTestId('bot-side-tab-settings'));
     expect(screen.getByTestId('bot-side')).toContainElement(screen.getByTestId('gear-sheet'));
-    expect(screen.getByTestId('bot-side-title')).toHaveTextContent('Bot settings');
+    expect(screen.getByTestId('bot-side-title')).toHaveTextContent('Settings');
     expect(screen.queryByTestId('botpane')).toBeNull();
     expect(screen.getAllByTestId('pane-resize-bot-inspector')).toHaveLength(1);
     await user.click(screen.getByTestId('bot-side-tab-memory'));

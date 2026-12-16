@@ -63,6 +63,7 @@ type EventDisplay struct {
 
 // EventRecord is a hydrated transcript event returned by EventStore (P1-20: numeric ms timestamp).
 type EventRecord struct {
+	native     bool
 	ID         string         `json:"id"`
 	SessionID  string         `json:"session_id"`
 	TurnID     string         `json:"turn_id"`
@@ -70,6 +71,7 @@ type EventRecord struct {
 	CallID     string         `json:"call_id"`
 	Type       string         `json:"event"`
 	Data       map[string]any `json:"data"`
+	Provider   string         `json:"provider,omitempty"`
 	Display    *EventDisplay  `json:"display,omitempty"`
 	Sequence   int            `json:"sequence"`
 	Ts         int64          `json:"ts"`
@@ -121,9 +123,23 @@ func hydrateEventRecordForWire(rec EventRecord) EventRecord {
 	if rec.Data == nil {
 		rec.Data = map[string]any{}
 	}
-	if rec.Type == "user.message" {
+	if rec.Data["__gian_event"] == float64(2) || rec.Data["__gian_event"] == 2 {
+		rec.native = true
+		stored := rec.Data
+		rec.Provider, _ = stored["provider"].(string)
+		if raw, ok := stored["raw"].(map[string]any); ok {
+			rec.Data = raw
+		}
+		if display, ok := stored["display"].(map[string]any); ok {
+			kind, _ := display["type"].(string)
+			if data, ok := display["data"].(map[string]any); ok && kind != "" {
+				rec.Display = &EventDisplay{Type: kind, Data: data}
+			}
+		}
+	}
+	if rec.Type == "user.message" || rec.Type == "user.steer" || rec.Type == "user_message" {
 		rec.Type = "user_message"
-		if _, hasText := rec.Data["text"]; !hasText {
+		if t, _ := rec.Data["text"].(string); t == "" {
 			if txt := extractUserMessageTextFromData(rec.Data); txt != "" {
 				cloned := make(map[string]any, len(rec.Data)+1)
 				for k, v := range rec.Data {
@@ -161,10 +177,11 @@ type TraceRecord struct {
 }
 
 type ListEventsOptions struct {
-	Limit      int
-	BeforeTurn int // matches ?before=<turn> in packages/web/src/api.ts
-	AfterTurn  int
-	AfterSeq   int // used for lossless paginated fork cloning (P1-17)
+	Limit            int
+	BeforeTurn       int // matches ?before=<turn> in packages/web/src/api.ts
+	AfterTurn        int
+	preserveEnvelope bool
+	AfterSeq         int // used for lossless paginated fork cloning (P1-17)
 }
 
 type EventStore struct {
@@ -472,7 +489,7 @@ func (s *EventStore) ListEventsPage(ctx context.Context, sessionID string, befor
 
 	// Step 2: Buffer all raw event rows and CLOSE outer rows BEFORE hydrating artifacts (P1-19).
 	rows, err := s.db.Reader().QueryContext(ctx, `
-		SELECT e.id, e.session_id, e.turn_id, COALESCE(t.turn_number, 0), e.call_id, e.type, e.data, COALESCE(e.sequence, 0), e.created_at
+		SELECT e.id, e.session_id, e.turn_id, COALESCE(t.turn_number, 0), COALESCE(e.call_id,''), e.type, e.data, COALESCE(e.sequence, 0), e.created_at
 		FROM events e
 		INNER JOIN turns t ON t.id = e.turn_id
 		WHERE e.session_id = ? AND t.turn_number >= ? AND t.turn_number <= ?
@@ -496,9 +513,15 @@ func (s *EventStore) ListEventsPage(ctx context.Context, sessionID string, befor
 	}
 	_ = rows.Close()
 
-	events, err := s.hydrateRows(ctx, rawRows)
+	events, err := s.hydrateRows(ctx, rawRows, false)
 	if err != nil {
 		return EventHistoryPage{}, err
+	}
+	// Paged history consumes the display projection, not a second copy of native payloads.
+	for i := range events {
+		if events[i].Display != nil && events[i].native {
+			events[i].Data = map[string]any{}
+		}
 	}
 
 	var nextCursor *int
@@ -541,7 +564,7 @@ func (s *EventStore) ListEvents(ctx context.Context, sessionID string, opts List
 	args = append(args, limit+1)
 
 	q := fmt.Sprintf(`
-		SELECT e.id, e.session_id, e.turn_id, COALESCE(t.turn_number, 0), e.call_id, e.type, e.data, COALESCE(e.sequence, 0), e.created_at
+		SELECT e.id, e.session_id, e.turn_id, COALESCE(t.turn_number, 0), COALESCE(e.call_id,''), e.type, e.data, COALESCE(e.sequence, 0), e.created_at
 		FROM events e
 		LEFT JOIN turns t ON t.id = e.turn_id
 		WHERE %s
@@ -573,18 +596,18 @@ func (s *EventStore) ListEvents(ctx context.Context, sessionID string, opts List
 		hasMore = true
 		rawRows = rawRows[:limit]
 	}
-	events, err := s.hydrateRows(ctx, rawRows)
+	events, err := s.hydrateRows(ctx, rawRows, opts.preserveEnvelope)
 	return events, hasMore, err
 }
 
-func (s *EventStore) hydrateRows(ctx context.Context, rawRows []rawEventRow) ([]EventRecord, error) {
+func (s *EventStore) hydrateRows(ctx context.Context, rawRows []rawEventRow, preserve bool) ([]EventRecord, error) {
 	out := make([]EventRecord, 0, len(rawRows))
 	for _, rr := range rawRows {
 		hydrated, err := s.hydrateEventData(ctx, rr.id, rr.rawData)
 		if err != nil {
 			return nil, err
 		}
-		out = append(out, hydrateEventRecordForWire(EventRecord{
+		rec := EventRecord{
 			ID:         rr.id,
 			SessionID:  rr.sessionID,
 			TurnID:     rr.turnID,
@@ -595,9 +618,23 @@ func (s *EventStore) hydrateRows(ctx context.Context, rawRows []rawEventRow) ([]
 			Sequence:   rr.sequence,
 			Ts:         parseSQLiteTimestampMs(rr.createdAt),
 			CreatedAt:  rr.createdAt,
-		}))
+		}
+		if !preserve {
+			rec = hydrateEventRecordForWire(rec)
+		}
+		out = append(out, rec)
 	}
 	return out, nil
+}
+
+// DecodeStoredEvent shares verified artifact hydration and display normalization with PA projections.
+// Close the source rows before calling: artifact lookups need a reader connection.
+func (s *EventStore) DecodeStoredEvent(ctx context.Context, id, kind, raw string) (EventRecord, error) {
+	data, err := s.hydrateEventData(ctx, id, raw)
+	if err != nil {
+		return EventRecord{}, err
+	}
+	return hydrateEventRecordForWire(EventRecord{ID: id, Type: kind, Data: data}), nil
 }
 
 func (s *EventStore) hydrateEventData(ctx context.Context, eventID, rawJSON string) (map[string]any, error) {
@@ -608,6 +645,9 @@ func (s *EventStore) hydrateEventData(ctx context.Context, eventID, rawJSON stri
 	if v, ok := obj["__gian_event"]; ok {
 		if num, ok := v.(float64); ok && int(num) == 3 {
 			if payloadRef, ok := obj["payload"].(map[string]any); ok {
+				if payloadRef["__gian_event"] == float64(2) {
+					obj = payloadRef
+				}
 				if val, isRef, err := s.maybeHydrateArtifactRef(ctx, eventID, "$payload", "$payload", payloadRef, 0); err != nil {
 					return nil, err
 				} else if isRef {
@@ -690,6 +730,9 @@ func (s *EventStore) maybeHydrateArtifactRef(ctx context.Context, eventID, point
 	}
 	// Legacy 0.7.9 bottom-up externalization can nest artifact refs inside a JSON artifact.
 	if format == "json" {
+		if pointerPath == "$payload" {
+			pointerPath, legacyPath = "", ""
+		}
 		nested, err := s.hydrateValue(ctx, eventID, pointerPath, legacyPath, val, depth+1)
 		if err != nil {
 			return nil, true, err

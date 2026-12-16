@@ -20,6 +20,7 @@ export async function routeScreenshotCapture(
   capture: GianScreenshotCapture,
   deps: ScreenshotRouteDeps,
 ): Promise<ScreenshotRouteResult> {
+  if (capture.target.kind === 'im') return { ok: false, reason: 'missing-target' };
   if (capture.target.kind === 'new-session') {
     await (deps.storeNew ?? storeNewSessionScreenshot)(capture.target.scope, capture);
     return { ok: true, kind: 'new-session' };

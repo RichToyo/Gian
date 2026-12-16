@@ -28,19 +28,24 @@ export interface PendingBotMessage {
   error?: string;
 }
 
+function eventTime(value: unknown): number {
+  const time = typeof value === 'number' ? value : typeof value === 'string' ? Date.parse(value) : NaN;
+  return Number.isFinite(time) ? time : 0;
+}
+
 /** The owner's messages not yet in the transcript: Gian has them (sent),
  *  or delivering them failed. Ones still in flight from this window first. */
 export function pendingBotMessages(detail: BotDetail | null, local: PendingBotMessage[]): PendingBotMessage[] {
   const fromHost = (detail?.events ?? [])
     .filter(event => event.source === 'user' && event.kind === 'message' && event.delivery !== 'seen')
     .map<PendingBotMessage>(event => ({
-      key: event.key,
-      text: typeof event.payload.text === 'string' ? event.payload.text : '',
-      at: event.createdAt,
+      key: typeof event.key === 'string' && event.key.length > 0 ? event.key : event.id,
+      text: typeof event.payload?.text === 'string' ? event.payload.text : '',
+      at: eventTime(event.createdAt),
       state: event.delivery === 'failed' ? 'failed' : event.delivery === 'cancelled' ? 'cancelled' : 'sent',
       ...(event.error ? { error: event.error } : {}),
     }));
-  const known = new Set((detail?.events ?? []).map(event => event.key));
+  const known = new Set((detail?.events ?? []).filter(event => typeof event.key === 'string' && event.key.length > 0).map(event => event.key));
   const inFlight = local.filter(message => !known.has(message.key) && ![...known].some(key => key.endsWith(message.key)));
   return [...fromHost, ...inFlight].sort((a, b) => a.at - b.at);
 }
@@ -62,11 +67,11 @@ export function lastSeenAt(detail: BotDetail | null): number | null {
  *  Activity. */
 export function recordedBotEvents(detail: BotDetail | null, shownEventIds: ReadonlySet<string>): BotEvent[] {
   return (detail?.events ?? []).filter(event => {
-    if (shownEventIds.has(event.id)) return false;
+    if (!event.source || !event.delivery || shownEventIds.has(event.id)) return false;
     if (event.source === 'user') return false;
     if (BOT_QUIET_EVENT_KINDS.has(event.kind)) return false;
     return event.source === 'bot' || event.delivery !== 'seen';
-  });
+  }).map(event => ({ ...event, payload: event.payload ?? {}, createdAt: eventTime(event.createdAt) }));
 }
 
 function EventLine({ item }: { item: StatusItem & { targetSessionId?: string } }) {

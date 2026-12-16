@@ -1441,7 +1441,12 @@ func (m *Manager) attachLiveProxySessionLocked(ctx context.Context, sess *storag
 
 	var hostLease *HostServiceLease
 	var hostServices []proxy.HostServiceDescriptor
-	if issuer := m.getHostServices(); issuer != nil && shouldAttachHostServices(*sess, sessionCfg, client) {
+	attachServices := shouldAttachHostServices(*sess, sessionCfg, client)
+	// Migrated primary sessions may still have a generic session_type.
+	if !attachServices && clientSupportsStreamableHTTPMCP(client) && !isTextOnlySession(*sess, sessionCfg) {
+		attachServices = m.botCharter(ctx, sess.ID) != ""
+	}
+	if issuer := m.getHostServices(); issuer != nil && attachServices {
 		lease, lErr := issuer.Prepare(ctx, sess.ID, true)
 		if lErr != nil {
 			teardownAttach("")
@@ -3173,8 +3178,9 @@ func (m *Manager) cloneTurnsAndEventsForFork(ctx context.Context, srcSessionID s
 			return err
 		}
 		batch, hasMore, err := m.events.ListEvents(ctx, srcSessionID, ListEventsOptions{
-			Limit:    500,
-			AfterSeq: afterSeq,
+			preserveEnvelope: true,
+			Limit:            500,
+			AfterSeq:         afterSeq,
 		})
 		if err != nil {
 			return err
@@ -3398,7 +3404,7 @@ func (m *Manager) SendMessage(ctx context.Context, in SendMessageInput) (Deliver
 	if m.isSessionCreating(in.SessionID) {
 		return DeliveryReceipt{}, fmt.Errorf("%w: session %q creation is still in progress", ErrConflict, in.SessionID)
 	}
-	if strings.TrimSpace(in.Text) == "" && len(in.Items) == 0 {
+	if strings.TrimSpace(in.Text) == "" && len(in.Items) == 0 && len(in.ContextItems) == 0 && in.ComposerDocument == nil {
 		return DeliveryReceipt{}, fmt.Errorf("%w: text or items is required", ErrInvalidArgument)
 	}
 	busyPolicy := in.Busy
@@ -3475,7 +3481,7 @@ func (m *Manager) SendMessage(ctx context.Context, in SendMessageInput) (Deliver
 		boundAg = &ag
 	}
 	items := in.Items
-	if len(items) == 0 {
+	if len(items) == 0 && in.Text != "" {
 		items = []proxy.InputItem{{Type: "text", Text: in.Text}}
 	}
 
@@ -3526,6 +3532,9 @@ func (m *Manager) SendMessage(ctx context.Context, in SendMessageInput) (Deliver
 
 		case "steer":
 			// P1-15: Reject unsupported steer instead of faking "steered"!
+			if d := dispatchContext(ctx, in.SessionID); d.CanSteer != nil && !d.CanSteer(ctx, activeTurnID) {
+				return DeliveryReceipt{}, ErrSessionBusy
+			}
 			if !client.HasCapability(proxy.CapTurnSteer) {
 				return DeliveryReceipt{}, fmt.Errorf("%w: %s", ErrCapabilityUnsupported, proxy.CapTurnSteer)
 			}
@@ -3542,7 +3551,7 @@ func (m *Manager) SendMessage(ctx context.Context, in SendMessageInput) (Deliver
 				SessionID: in.SessionID,
 				StreamID:  streamID,
 				TurnID:    activeTurnID,
-				Input:     items,
+				Input:     m.providerInput(ctx, in, items),
 			}); err != nil {
 				nextState := "ambiguous"
 				if isDefinitePreAckError(err) {
@@ -3553,6 +3562,9 @@ func (m *Manager) SendMessage(ctx context.Context, in SendMessageInput) (Deliver
 					UPDATE tool_deliveries SET state = ?, updated_at = datetime('now') WHERE id = ?
 				`, nextState, steerDeliveryID)
 				m.writeMu.Unlock()
+				if errors.Is(err, proxy.ErrCapabilityNotSupported) {
+					return DeliveryReceipt{}, fmt.Errorf("%w: %w", ErrCapabilityUnsupported, err)
+				}
 				return DeliveryReceipt{}, err
 			}
 			m.writeMu.Lock()
@@ -3561,8 +3573,7 @@ func (m *Manager) SendMessage(ctx context.Context, in SendMessageInput) (Deliver
 			`, steerDeliveryID)
 			m.writeMu.Unlock()
 			ev, _ := m.events.AppendEvent(ctx, in.SessionID, activeTurnID, activeTurnID, "user.steer", map[string]any{
-				"text":  in.Text,
-				"input": items,
+				"text": in.Text, "input": items, "context_items": in.ContextItems, "composer_document": in.ComposerDocument,
 			})
 			m.emitEventRecord(ev, sess.Executor)
 			return DeliveryReceipt{
@@ -3594,7 +3605,7 @@ func (m *Manager) SendMessage(ctx context.Context, in SendMessageInput) (Deliver
 		}
 	}
 
-	return m.dispatchReservedTurn(ctx, sess, ls, client, streamID, turnID, items, in.TurnConfig, in.DeliveryID, in.QueueID)
+	return m.dispatchReservedTurn(ctx, sess, ls, client, streamID, turnID, items, in)
 }
 
 func isCapabilityNotSupportedErr(err error) bool {
@@ -3636,10 +3647,9 @@ func (m *Manager) dispatchReservedTurn(
 	streamID string,
 	turnID string,
 	items []proxy.InputItem,
-	turnCfg map[string]any,
-	inDeliveryID string,
-	inQueueID string,
+	in SendMessageInput,
 ) (DeliveryReceipt, error) {
+	turnCfg, inDeliveryID, inQueueID := in.TurnConfig, in.DeliveryID, in.QueueID
 	inputBytes, _ := json.Marshal(items)
 	m.liveMu.RLock()
 	advertisedOpts := append([]proxy.ConfigOption(nil), ls.turnConfigOptions...)
@@ -3696,7 +3706,14 @@ func (m *Manager) dispatchReservedTurn(
 		effectiveTurnCfg[k] = v
 	}
 	turnCfg = effectiveTurnCfg
-	cfgBytes, _ := json.Marshal(turnCfg)
+	storedCfg := make(map[string]any, len(turnCfg)+1)
+	for k, v := range turnCfg {
+		storedCfg[k] = v
+	}
+	if d := dispatchContext(ctx, sess.ID); d.Origin != nil {
+		storedCfg["turn_origin"] = d.Origin
+	}
+	cfgBytes, _ := json.Marshal(storedCfg)
 	deliveryID := inDeliveryID
 	if deliveryID == "" {
 		deliveryID = uuid.NewString()
@@ -3767,7 +3784,7 @@ func (m *Manager) dispatchReservedTurn(
 		}
 	}
 	ev, _ := m.events.AppendEvent(ctx, sess.ID, turnID, turnID, "user_message", map[string]any{
-		"text":  strings.Join(userTextParts, "\n"),
+		"text": strings.Join(userTextParts, "\n"), "context_items": in.ContextItems, "composer_document": in.ComposerDocument,
 		"input": items,
 	})
 	m.emitEventRecord(ev, sess.Executor)
@@ -3780,7 +3797,7 @@ func (m *Manager) dispatchReservedTurn(
 		SessionID: sess.ID,
 		StreamID:  streamID,
 		TurnID:    turnID,
-		Input:     items,
+		Input:     m.providerInput(ctx, in, items),
 		Config:    proxy.ConfigMap(turnCfg),
 	}); err != nil {
 		m.finishTurnTransaction(ctx, sess.ID, turnID, "failed", "other", proxy.RedactDiagnosticText(err.Error()))
@@ -7343,7 +7360,7 @@ func (m *Manager) emitQueueUpdated(sessionID string, rev int, queue []QueueEntry
 }
 
 func (m *Manager) emitEventRecord(rec EventRecord, provider string) {
-	m.emit("event", rec.SessionID, map[string]any{
+	frame := map[string]any{
 		"type":       "event",
 		"session_id": rec.SessionID,
 		"turn":       rec.TurnNumber,
@@ -7352,7 +7369,11 @@ func (m *Manager) emitEventRecord(rec EventRecord, provider string) {
 		"ts":         rec.Ts,
 		"data":       rec.Data,
 		"provider":   provider,
-	})
+	}
+	if rec.Display != nil {
+		frame["display"] = rec.Display
+	}
+	m.emit("event", rec.SessionID, frame)
 }
 
 func mapStorageErr(err error) error {

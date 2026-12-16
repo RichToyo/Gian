@@ -1,19 +1,19 @@
 /**
  * Which panel a bot page's unified sidebar shows (0.8 UI v2): one of the
- * bot's views (`now`, `upcoming`, `history`, `memory`) or its settings
+ * bot's views (`task`, `plugin`, `memory`) or its settings
  * (`settings`), or nothing (closed). One slot per bot, shared by every entry
  * point (the header tabs, the title menu's "Bot settings...", external
  * callers through `openBotSettings`), and kept while the bot's tab is
  * switched away and back.
  *
- * A bot nobody has touched shows `now` (the sidebar starts open).
+ * A bot nobody has touched shows `task` (the sidebar starts open).
  */
 import { useSyncExternalStore } from 'react';
 
-export type BotSideTab = 'now' | 'upcoming' | 'history' | 'memory' | 'settings';
+export type BotSideTab = 'task' | 'plugin' | 'memory' | 'settings';
 export type BotViewTab = Exclude<BotSideTab, 'settings'>;
 
-export const BOT_SIDE_DEFAULT: BotSideTab = 'now';
+export const BOT_SIDE_DEFAULT: BotSideTab = 'task';
 
 const sides = new Map<string, BotSideTab | null>();
 /** The last bot view (not settings) each bot showed: "Show bot sidebar"
@@ -25,21 +25,43 @@ let version = 0;
 function emit() { version += 1; for (const listener of listeners) listener(); }
 function subscribe(listener: () => void) { listeners.add(listener); return () => { listeners.delete(listener); }; }
 
+const storageKey = (botId: string) => `gian.bot-side:${botId}`;
+
+function storedSide(botId: string): BotSideTab | null {
+  try {
+    const value = localStorage.getItem(storageKey(botId));
+    switch (value) {
+      case 'closed': return null;
+      case 'now':
+      case 'history': return 'task';
+      case 'upcoming': return 'plugin';
+      case 'task':
+      case 'plugin':
+      case 'memory':
+      case 'settings': return value;
+    }
+  } catch { /* Storage is optional. */ }
+  return BOT_SIDE_DEFAULT;
+}
+
 export function botSide(botId: string): BotSideTab | null {
-  return sides.has(botId) ? sides.get(botId)! : BOT_SIDE_DEFAULT;
+  return sides.has(botId) ? sides.get(botId)! : storedSide(botId);
 }
 
 /** Opens the bot's sidebar on `tab` (null closes it). */
 export function setBotSide(botId: string, tab: BotSideTab | null): void {
   if (sides.has(botId) && sides.get(botId) === tab) return;
+  const previous = botSide(botId);
+  if (previous && previous !== 'settings') lastViews.set(botId, previous);
   sides.set(botId, tab);
+  try { localStorage.setItem(storageKey(botId), tab ?? 'closed'); } catch { /* In-memory only. */ }
   if (tab && tab !== 'settings') lastViews.set(botId, tab);
   emit();
 }
 
 /** The bot view "Show bot sidebar" reopens. */
 export function lastBotView(botId: string): BotViewTab {
-  return lastViews.get(botId) ?? 'now';
+  return lastViews.get(botId) ?? 'task';
 }
 
 /** Opens the bot's settings in its unified sidebar (any entry point). */

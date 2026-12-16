@@ -1,5 +1,5 @@
 import { createContext, useContext, useMemo, useRef, type ReactNode } from 'react';
-import { ArrowLeft, BookText, CalendarClock, ChevronDown, History as HistoryIcon, Settings2, Zap } from 'lucide-react';
+import { ArrowLeft, BookText, Blocks, ChevronDown, Settings2, Zap } from 'lucide-react';
 import type { BotDetail, BotView } from '../bots/bots-client.js';
 import { useBotActivity, useBotDetail } from '../bots/bots-store.js';
 import { BotAvatar } from '../components/AssistantAvatar.js';
@@ -48,8 +48,8 @@ export interface BotPageActions {
 
 /**
  * A local bot's page in Bots & Sessions (0.8): the header (**Name ▾** menu,
- * status, Local bot, and at its top right the unified sidebar tabs `Now |
- * Upcoming | History | Memory | Bot settings`), the bot's conversation
+ * status, Local bot, and at its top right the unified sidebar tabs `Task |
+ * Plugin | Memory | Settings`), the bot's conversation
  * directly in the main pane (or a Worker under a "← Bot / Worker" breadcrumb),
  * and ONE drag-resizable `PanelSideDrawer` showing the chosen tab: a bot view
  * (`.botpane`) or the bot's settings, in the same card.
@@ -95,15 +95,14 @@ export function BotPage({ bot, detail, workspaceName, activity, renderSession, a
 
   const sideTabs: PanelSideTabItem<BotSideTab>[] = [
     {
-      key: 'now', label: t('bots8.pane.now'), icon: Zap, testId: 'bot-side-tab-now',
+      key: 'task', label: t('bots8.pane.task'), icon: Zap, testId: 'bot-side-tab-task',
       ...(needs > 0 ? { badge: <span className="tab8-n warn8" data-testid="bot-side-needs">{needs}</span> } : {}),
     },
-    { key: 'upcoming', label: t('bots8.pane.upcoming'), icon: CalendarClock, testId: 'bot-side-tab-upcoming' },
-    { key: 'history', label: t('bots8.pane.history'), icon: HistoryIcon, testId: 'bot-side-tab-history' },
+    { key: 'plugin', label: t('bots8.pane.plugin'), icon: Blocks, testId: 'bot-side-tab-plugin' },
     { key: 'memory', label: t('bots8.pane.memory'), icon: BookText, testId: 'bot-side-tab-memory' },
-    { key: 'settings', label: t('bots8.gear'), icon: Settings2, iconOnly: true, testId: 'bot-side-tab-settings' },
+    { key: 'settings', label: t('bots8.pane.settings'), icon: Settings2, testId: 'bot-side-tab-settings' },
   ];
-  const sideTitle = side === 'settings' ? t('bots8.gear') : side ? t(`bots8.pane.${side}`) : '';
+  const sideTitle = side ? t(`bots8.pane.${side}`) : '';
 
   const events = detail?.events;
   const originOf = useMemo(() => turnOriginResolver(events ?? []), [events]);

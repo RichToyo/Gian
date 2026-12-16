@@ -154,8 +154,8 @@ func TestPillar3_HostWiringCoalesceSteerStaticPromptAndChannelRead(t *testing.T)
 	if err != nil {
 		t.Fatalf("coalesced WakeBot while busy: %v", err)
 	}
-	if wakeRes.Phase == nil || *wakeRes.Phase != im.PhasePickedUp {
-		t.Fatalf("expected picked_up phase, got %+v", wakeRes)
+	if wakeRes.Phase == nil || *wakeRes.Phase != im.PhaseWorking {
+		t.Fatalf("expected working phase, got %+v", wakeRes)
 	}
 
 	// Verify STILL only 1 turn (delivered via steer, NOT 10 turns or 10 queued entries!),

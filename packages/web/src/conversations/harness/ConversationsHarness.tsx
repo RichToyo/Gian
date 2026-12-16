@@ -120,7 +120,7 @@ export function ConversationsHarness() {
                              actions={{
                                openChannel: channelId => { setSelection({ kind: 'channel', channelId }); setPane(null); },
                                openBot: () => undefined,
-                               addBot: () => undefined,
+                               startDm: () => undefined,
                              }} />
       </aside>
       <main className="hx-main">

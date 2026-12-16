@@ -27,7 +27,7 @@ const (
 	defaultKillGrace       = 2 * time.Second
 	defaultWriteTimeout    = 5 * time.Second
 	defaultHostName        = "gian-host"
-	defaultHostVersion     = "0.8.0"
+	defaultHostVersion     = "0.8.1"
 )
 
 // StderrRingBuffer is a thread-safe bounded circular buffer for proxy stderr diagnostics.

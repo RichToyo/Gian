@@ -12,6 +12,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/session"
 	"github.com/google/uuid"
 
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/bus"
@@ -1165,7 +1166,7 @@ func (e *Engine) EnsureConversation(ctx context.Context, botID string) (storage.
 // session and records a pa_event (P0-1, P0-9).
 func (e *Engine) SendBotMessage(ctx context.Context, botID string, req BotMessageRequest) (DeliveryResult, error) {
 	text := strings.TrimSpace(req.Text)
-	if text == "" {
+	if text == "" && len(req.Items) == 0 && len(req.ContextItems) == 0 && req.ComposerDocument == nil {
 		return DeliveryResult{}, fmt.Errorf("%w: message text is required", ErrInvalidArgument)
 	}
 	rawTurnSource := strings.ToLower(strings.TrimSpace(req.TurnSource))
@@ -1195,11 +1196,9 @@ func (e *Engine) SendBotMessage(ctx context.Context, botID string, req BotMessag
 	busyPolicy := strings.TrimSpace(req.Busy)
 	steerWithFallback := false
 	switch busyPolicy {
-	case "", "queue":
-		busyPolicy = "queue"
-	case "steer", "fail":
+	case "queue", "steer", "fail":
 		// Use as requested.
-	case "steer_or_queue":
+	case "", "steer_or_queue":
 		busyPolicy = "steer"
 		steerWithFallback = true
 	default:
@@ -1220,8 +1219,22 @@ func (e *Engine) SendBotMessage(ctx context.Context, botID string, req BotMessag
 		sendReq.RequiredBotID = botID
 		sendReq.RequiredChannelOrigin = &origCopy
 	}
+	dispatch := session.PADispatch{SessionID: sess.ID, Origin: origin, CanSteer: func(ctx context.Context, turnID string) bool {
+		active, running, err := e.ActiveRunningTurnOrigin(ctx, botID)
+		if err != nil || !running || active.TurnID != turnID {
+			return false
+		}
+		active.TurnID = ""
+		return active == origin
+	}}
+	if origin.Scope == SearchScopeDM && turnSource == "dm" {
+		if mem, err := ReadMemory(e.dataDir, botID, "MEMORY.md", 1, 0, 8192); err == nil {
+			dispatch.Memory = mem.Text
+		}
+	}
+	ctx = session.WithPADispatch(ctx, dispatch)
 	deliv, err := e.sessions.SendMessage(ctx, sendReq)
-	if err != nil && steerWithFallback {
+	if steerWithFallback && (errors.Is(err, session.ErrCapabilityUnsupported) || errors.Is(err, session.ErrSessionBusy) || errors.Is(err, errSteerOrigin)) {
 		// Fall back cleanly to queue if steering is unsupported by the proxy or the active turn has a different origin.
 		sendReq.Busy = "queue"
 		deliv, err = e.sessions.SendMessage(ctx, sendReq)
@@ -1258,9 +1271,17 @@ func (e *Engine) SendBotMessage(ctx context.Context, botID string, req BotMessag
 		payload["composer_document"] = req.ComposerDocument
 	}
 	// P1-4 (R5): Check pa_events + origin persistence error; never return (deliv, nil) without lookup linkage!
-	if _, evErr := e.recordEventWithOrigin(ctx, botID, "", "", "bot.message", turnSource, payload, origin); evErr != nil {
+	payload["state"] = deliv.State
+	if req.Key != "" {
+		payload["client_key"] = req.Key
+	}
+	now := e.nowISO()
+	eventID, evErr := e.recordEventAt(ctx, botID, "", "", "bot.message", turnSource, payload, origin, now)
+	if evErr != nil {
 		return deliv, &PostDeliveryError{Delivery: deliv, Err: fmt.Errorf("record bot.message event linkage: %w", evErr)}
 	}
+	raw, _ := json.Marshal(payload)
+	deliv.Event = &PAEvent{ID: eventID, BotID: botID, Kind: "bot.message", TurnSource: turnSource, Payload: raw, CreatedAt: now}
 	// If a fast proxy turn already completed before event_origin was persisted, mirror its channel reply now (idempotent).
 	if deliv.TurnID != "" && origin.Scope == SearchScopeChannel {
 		var turnStatus string
@@ -3369,7 +3390,10 @@ func (e *Engine) recordEventWithOriginTx(ctx context.Context, tx *sql.Tx, botID,
 }
 
 func (e *Engine) recordEventWithOrigin(ctx context.Context, botID, jobID, assignmentID, kind, turnSource string, payload any, origin TurnOrigin) (string, error) {
-	now := e.nowISO()
+	return e.recordEventAt(ctx, botID, jobID, assignmentID, kind, turnSource, payload, origin, e.nowISO())
+}
+
+func (e *Engine) recordEventAt(ctx context.Context, botID, jobID, assignmentID, kind, turnSource string, payload any, origin TurnOrigin, now string) (string, error) {
 	e.writeMu.Lock()
 	tx, txErr := e.db.Writer().BeginTx(ctx, nil)
 	if txErr != nil {
@@ -3387,7 +3411,10 @@ func (e *Engine) recordEventWithOrigin(ctx context.Context, botID, jobID, assign
 }
 
 func (e *Engine) queryEventsPage(ctx context.Context, whereSQL string, args []any, offset, limit int) ([]PAEvent, bool, string, error) {
-	q := `SELECT id, bot_id, job_id, assignment_id, kind, turn_source, payload_json, created_at
+	// Resolve queue transitions without rewriting the immutable event payload.
+	q := `SELECT id, bot_id, job_id, assignment_id, kind, turn_source, payload_json, created_at,
+		COALESCE((SELECT d.state FROM tool_deliveries d JOIN pa_bots b ON b.session_id=d.session_id
+			WHERE b.id=pa_events.bot_id AND d.id=json_extract(CASE WHEN json_valid(payload_json) THEN payload_json END,'$.delivery_id')),'')
 		FROM pa_events ` + whereSQL + ` ORDER BY created_at DESC, rowid DESC LIMIT ? OFFSET ?`
 	queryArgs := append(append([]any{}, args...), limit+1, offset)
 	rows, err := e.db.Reader().QueryContext(ctx, q, queryArgs...)
@@ -3401,7 +3428,7 @@ func (e *Engine) queryEventsPage(ctx context.Context, whereSQL string, args []an
 		var ev PAEvent
 		var jobID, assignID sql.NullString
 		var payloadStr string
-		if err := rows.Scan(&ev.ID, &ev.BotID, &jobID, &assignID, &ev.Kind, &ev.TurnSource, &payloadStr, &ev.CreatedAt); err != nil {
+		if err := rows.Scan(&ev.ID, &ev.BotID, &jobID, &assignID, &ev.Kind, &ev.TurnSource, &payloadStr, &ev.CreatedAt, &ev.deliveryState); err != nil {
 			return nil, false, "", err
 		}
 		if jobID.Valid {

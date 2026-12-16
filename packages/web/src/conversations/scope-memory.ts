@@ -183,34 +183,31 @@ export function useScopeComposer(
   }, [scope]);
 
   const edit = useCallback((next: { text?: string; also?: boolean }) => {
-    setDraft(current => {
-      // Other words (or another box) are another send: drop the old key.
-      const updated = { ...current, text: next.text ?? current.text, also: next.also ?? current.also, key: null };
-      writeDraft(scope, updated);
-      return updated;
-    });
+    const current = readDraft(scope);
+    // Other words (or another box) are another send: drop the old key.
+    const updated = { ...current, text: next.text ?? current.text, also: next.also ?? current.also, key: null };
+    writeDraft(scope, updated);
+    setDraft(updated);
     setFailed(false);
   }, [scope]);
 
   const mention = useCallback((botId: string, name: string) => {
-    setDraft(current => {
-      const picks = current.mentionedBotIds.includes(botId) ? current.mentionedBotIds : [...current.mentionedBotIds, botId];
-      const tag = `@${name}`;
-      const text = current.text.includes(tag) ? current.text
-        : `${current.text}${current.text && !/\s$/.test(current.text) ? ' ' : ''}${tag} `;
-      const updated = { ...current, text, mentionedBotIds: picks, key: null };
-      writeDraft(scope, updated);
-      return updated;
-    });
+    const current = readDraft(scope);
+    const picks = current.mentionedBotIds.includes(botId) ? current.mentionedBotIds : [...current.mentionedBotIds, botId];
+    const tag = `@${name}`;
+    const text = current.text.includes(tag) ? current.text
+      : `${current.text}${current.text && !/\s$/.test(current.text) ? ' ' : ''}${tag} `;
+    const updated = { ...current, text, mentionedBotIds: picks, key: null };
+    writeDraft(scope, updated);
+    setDraft(updated);
     setFailed(false);
   }, [scope]);
 
   const unmention = useCallback((botId: string) => {
-    setDraft(current => {
-      const updated = { ...current, mentionedBotIds: current.mentionedBotIds.filter(id => id !== botId), key: null };
-      writeDraft(scope, updated);
-      return updated;
-    });
+    const current = readDraft(scope);
+    const updated = { ...current, mentionedBotIds: current.mentionedBotIds.filter(id => id !== botId), key: null };
+    writeDraft(scope, updated);
+    setDraft(updated);
     setFailed(false);
   }, [scope]);
 

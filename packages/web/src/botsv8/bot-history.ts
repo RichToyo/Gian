@@ -9,12 +9,12 @@ function dayKey(at: number): string {
   return `${date.getFullYear()}-${date.getMonth() + 1}-${date.getDate()}`;
 }
 
-export function historyDays(tasks: readonly PaTaskSummary[], now = Date.now()): HistoryDay[] {
+export function historyDays(tasks: readonly PaTaskSummary[], now = Date.now(), limit = tasks.length): HistoryDay[] {
   const today = dayKey(now);
   const yesterday = dayKey(now - 86_400_000);
   const days = new Map<string, HistoryDay>();
   const at = (task: PaTaskSummary) => task.finishedAt ?? task.updatedAt;
-  for (const task of [...tasks].sort((a, b) => at(b) - at(a))) {
+  for (const task of [...tasks].sort((a, b) => at(b) - at(a)).slice(0, limit)) {
     const key = dayKey(at(task));
     const day = days.get(key) ?? {
       key,

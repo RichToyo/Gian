@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/session"
 	"github.com/google/uuid"
 )
 
@@ -21,30 +22,19 @@ func (e *Engine) buildLocalBotChannelPage(ctx context.Context, bot Bot, limit in
 	if limit <= 0 || limit > 100 {
 		limit = 50
 	}
-	events, _, err := e.ListEvents(ctx, bot.ID, "", limit)
-	if err != nil {
-		events = nil
-	}
-
-	items := make([]map[string]any, 0, len(events))
+	entries := e.dmEntries(ctx, bot, bot.Name, limit)
+	items := make([]map[string]any, 0, len(entries))
 	seq := 0
-	for _, ev := range events {
-		text := extractEventMessageText(ev)
-		if text == "" {
-			continue
-		}
+	for _, entry := range entries {
 		seq++
-		author := "bot"
-		if ev.Kind == "dm_message" || ev.Kind == "owner_message" || ev.Kind == "user_message" {
-			author = "owner"
-		}
-		createdAtMs := parseISOToUnixMilli(ev.CreatedAt)
+		author := entry.author["kind"]
+		text, createdAtMs := entry.text, entry.createdAt
 		var receipt any
 		if author == "owner" {
 			receipt = "done"
 		}
 		items = append(items, map[string]any{
-			"id":            ev.ID,
+			"id":            entry.id,
 			"seq":           seq,
 			"revision":      seq,
 			"createdAt":     createdAtMs,
@@ -98,11 +88,14 @@ func extractEventMessageText(ev PAEvent) string {
 	if s, ok := m["body"].(string); ok && strings.TrimSpace(s) != "" {
 		return s
 	}
-	return ""
+	return session.MessagePreview(m)
 }
 
 func parseISOToUnixMilli(raw string) int64 {
 	raw = strings.TrimSpace(raw)
+	if n, err := strconv.ParseInt(raw, 10, 64); err == nil {
+		return n
+	}
 	if raw == "" {
 		return time.Now().UnixMilli()
 	}
@@ -121,6 +114,10 @@ func parseISOToUnixMilli(raw string) int64 {
 // UnifiedIMPostRequest carries owner post/reply fields forwarded from
 // POST /api/pa/channels/{channelId}/messages to the Unified IM service.
 type UnifiedIMPostRequest struct {
+	Items            []map[string]any `json:"items,omitempty"`
+	ContextItems     []map[string]any `json:"context_items,omitempty"`
+	ComposerDocument map[string]any   `json:"composer_document,omitempty"`
+
 	Action          string
 	Text            string
 	RootID          string
@@ -189,6 +186,10 @@ type localGroupChannel struct {
 }
 
 type localGroupMessage struct {
+	Items            []map[string]any `json:"items,omitempty"`
+	ContextItems     []map[string]any `json:"context_items,omitempty"`
+	ComposerDocument map[string]any   `json:"composer_document,omitempty"`
+
 	ID              string   `json:"id"`
 	Seq             int      `json:"seq"`
 	CreatedAt       int64    `json:"createdAt"`
@@ -547,30 +548,11 @@ func (e *Engine) handleListPAChannels(w http.ResponseWriter, r *http.Request) {
 		botByID[b.ID] = b
 	}
 	items := make([]map[string]any, 0, len(bots)+4)
-	for _, bot := range bots {
-		if len(items) >= limit {
-			break
-		}
-		title := strings.TrimSpace(bot.Name)
-		if title == "" {
-			title = bot.ID
-		}
-		items = append(items, map[string]any{
-			"channelId": "dm:" + bot.ID,
-			"epoch":     bot.ID,
-			"revision":  0,
-			"title":     title,
-			"kind":      "dm",
-			"members": []map[string]any{
-				{"kind": "owner", "id": "owner", "name": "Owner"},
-				{"kind": "bot", "id": bot.ID, "name": title},
-			},
-			"busy":     false,
-			"unread":   0,
-			"needsYou": 0,
-		})
-	}
 	for _, ch := range e.listLocalGroupChannels(r.Context()) {
+		// Prefer the cursor-backed IM projection over a matching legacy group.
+		if bridge := e.UnifiedIMBridge(); bridge != nil && bridge.HasConversation(r.Context(), ch.ChannelID) {
+			continue
+		}
 		if len(items) >= limit {
 			break
 		}
@@ -733,35 +715,7 @@ func (e *Engine) handleGetPAChannelHistory(w http.ResponseWriter, r *http.Reques
 		botTitle = bot.ID
 	}
 
-	var entries []projectedDMEntry
-	// Project full DM conversation from the bot's primary session events (both user prompts and bot replies).
-	if bot.SessionID != "" {
-		entries = e.projectBotSessionDMEntries(r.Context(), bot, botTitle)
-	}
-	if len(entries) == 0 {
-		events, _, err := e.ListEvents(r.Context(), bot.ID, "", limit)
-		if err == nil {
-			for _, ev := range events {
-				text := extractEventMessageText(ev)
-				if text == "" {
-					continue
-				}
-				author := map[string]any{"kind": "bot", "id": bot.ID, "name": botTitle}
-				if ev.Kind == "dm_message" || ev.Kind == "owner_message" || ev.Kind == "user_message" {
-					author = map[string]any{"kind": "owner", "id": "owner", "name": "Owner"}
-				}
-				entries = append(entries, projectedDMEntry{
-					id:        ev.ID,
-					createdAt: parseISOToUnixMilli(ev.CreatedAt),
-					author:    author,
-					text:      text,
-				})
-			}
-		}
-	}
-	if len(entries) > limit {
-		entries = entries[len(entries)-limit:]
-	}
+	entries := e.dmEntries(r.Context(), bot, botTitle, limit)
 
 	items := make([]map[string]any, 0, len(entries))
 	seq := 0
@@ -796,6 +750,51 @@ func (e *Engine) handleGetPAChannelHistory(w http.ResponseWriter, r *http.Reques
 	})
 }
 
+func (e *Engine) dmEntries(ctx context.Context, bot Bot, botTitle string, limit int) []projectedDMEntry {
+	var entries []projectedDMEntry
+	// Project full DM conversation from the bot's primary session events (both user prompts and bot replies).
+	if bot.SessionID != "" {
+		entries = e.projectBotSessionDMEntries(ctx, bot, botTitle)
+	}
+	if len(entries) == 0 {
+		if bot.SessionID != "" {
+			var exists bool
+			if err := e.db.Reader().QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM events WHERE session_id=?)`, bot.SessionID).Scan(&exists); err != nil || exists {
+				return entries
+			}
+		}
+		events, _, err := e.ListEvents(ctx, bot.ID, "", limit)
+		if err == nil {
+			// ListEvents is newest first; transcripts are chronological.
+			for i := len(events) - 1; i >= 0; i-- {
+				ev := events[i]
+				if ev.TurnSource == "channel" || ev.TurnSource == "thread" {
+					continue
+				}
+				text := extractEventMessageText(ev)
+				if text == "" {
+					continue
+				}
+				author := map[string]any{"kind": "bot", "id": bot.ID, "name": botTitle}
+				if ev.Kind == "bot.message" || ev.Kind == "dm_message" || ev.Kind == "owner_message" || ev.Kind == "user_message" {
+					author = map[string]any{"kind": "owner", "id": "owner", "name": "Owner"}
+				}
+				entries = append(entries, projectedDMEntry{
+					id:        ev.ID,
+					createdAt: parseISOToUnixMilli(ev.CreatedAt),
+					author:    author,
+					text:      text,
+				})
+			}
+		}
+	}
+	if len(entries) > limit {
+		entries = entries[len(entries)-limit:]
+	}
+
+	return entries
+}
+
 type projectedDMEntry struct {
 	id        string
 	createdAt int64
@@ -803,13 +802,47 @@ type projectedDMEntry struct {
 	text      string
 }
 
+type transcriptRow struct{ id, turnID, callID, kind, raw, created string }
+
+func (e *Engine) transcriptRows(ctx context.Context, rows *sql.Rows) []session.EventRecord {
+	var buffered []transcriptRow
+	for rows.Next() {
+		var r transcriptRow
+		if rows.Scan(&r.id, &r.turnID, &r.callID, &r.kind, &r.raw, &r.created) == nil {
+			buffered = append(buffered, r)
+		}
+	}
+	rows.Close()
+	store := session.NewEventStore(e.db, nil)
+	var out []session.EventRecord
+	for _, r := range buffered {
+		rec, err := store.DecodeStoredEvent(ctx, r.id, r.kind, r.raw)
+		if err != nil {
+			continue
+		}
+		if rec.Display != nil {
+			rec.Type, rec.Data = rec.Display.Type, rec.Display.Data
+			rec.Display = nil
+		}
+		switch rec.Type {
+		case "user_message", "message", "assistant_text", "output.text", "output.text.delta":
+			rec.TurnID, rec.CallID, rec.CreatedAt = r.turnID, r.callID, r.created
+			out = append(out, rec)
+		}
+	}
+	return out
+}
+
 func (e *Engine) projectBotSessionDMEntries(ctx context.Context, bot Bot, botTitle string) []projectedDMEntry {
 	channelTurns := e.listNonDMTurnIDs(ctx, bot.ID)
 
 	rows, err := e.db.Reader().QueryContext(ctx, `
-		SELECT id, turn_id, call_id, type, data, created_at
+		SELECT id, COALESCE(turn_id,''), COALESCE(call_id,''), type, data, created_at
 		FROM events
-		WHERE session_id = ?
+		WHERE session_id = ? AND NOT EXISTS (
+			SELECT 1 FROM turns t WHERE t.id=events.turn_id
+			AND json_extract(CASE WHEN json_valid(t.config_json) THEN t.config_json END, '$.turn_origin.scope')='channel'
+		)
 		ORDER BY COALESCE(sequence, rowid) ASC, rowid ASC
 	`, bot.SessionID)
 	if err != nil {
@@ -819,36 +852,15 @@ func (e *Engine) projectBotSessionDMEntries(ctx context.Context, bot Bot, botTit
 
 	var out []projectedDMEntry
 	assistantIdx := map[string]int{}
-	for rows.Next() {
-		var id, turnID, callID, evType, rawData, createdAt string
-		if err := rows.Scan(&id, &turnID, &callID, &evType, &rawData, &createdAt); err != nil {
-			continue
-		}
+	for _, rec := range e.transcriptRows(ctx, rows) {
+		id, turnID, callID, data := rec.ID, rec.TurnID, rec.CallID, rec.Data
 		if turnID != "" && channelTurns[turnID] {
 			continue
 		}
-		var data map[string]any
-		if json.Unmarshal([]byte(rawData), &data) != nil || data == nil {
-			continue
-		}
-		ts := parseISOToUnixMilli(createdAt)
-		switch evType {
-		case "user_message", "user.message":
-			txt, _ := data["text"].(string)
-			if txt == "" {
-				if arr, ok := data["input"].([]any); ok {
-					var parts []string
-					for _, raw := range arr {
-						if m, ok := raw.(map[string]any); ok {
-							if s, ok := m["text"].(string); ok && s != "" {
-								parts = append(parts, s)
-							}
-						}
-					}
-					txt = strings.Join(parts, "\n")
-				}
-			}
-			txt = strings.TrimSpace(txt)
+		ts := parseISOToUnixMilli(rec.CreatedAt)
+		switch rec.Type {
+		case "user_message":
+			txt := session.MessagePreview(data)
 			if txt == "" {
 				continue
 			}
@@ -1023,26 +1035,37 @@ func (e *Engine) handleGetPAChannelThread(w http.ResponseWriter, r *http.Request
 func (e *Engine) handlePostPAChannelMessage(w http.ResponseWriter, r *http.Request) {
 	channelID := r.PathValue("channelId")
 	var body struct {
-		Action          string   `json:"action"`
-		Text            string   `json:"text"`
-		RootID          string   `json:"rootId"`
-		AlsoSend        bool     `json:"alsoSend"`
-		ClientKey       string   `json:"clientKey"`
-		MentionedBotIDs []string `json:"mentionedBotIds"`
+		composerAliases
+		Items            []map[string]any `json:"items,omitempty"`
+		ContextItems     []map[string]any `json:"context_items,omitempty"`
+		ComposerDocument map[string]any   `json:"composer_document,omitempty"`
+		Action           string           `json:"action"`
+		Text             string           `json:"text"`
+		RootID           string           `json:"rootId"`
+		AlsoSend         bool             `json:"alsoSend"`
+		ClientKey        string           `json:"clientKey"`
+		MentionedBotIDs  []string         `json:"mentionedBotIds"`
 	}
 	if err := decodeJSONBody(r, &body); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}
 
+	req := BotMessageRequest{Text: body.Text, Items: body.Items, ContextItems: body.ContextItems, ComposerDocument: body.ComposerDocument, Key: body.ClientKey}
+	body.apply(&req)
+	if strings.TrimSpace(req.Text) == "" && len(req.Items) == 0 && len(req.ContextItems) == 0 && req.ComposerDocument == nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "message content is required"})
+		return
+	}
 	// Local group channel post/reply path.
 	e.localGroupMu.Lock()
 	if ch, ok := e.loadLocalGroupChannel(r.Context(), channelID); ok {
 		text := strings.TrimSpace(body.Text)
 		if text == "" {
-			e.localGroupMu.Unlock()
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "message text is required"})
-			return
+			raw, _ := json.Marshal(req)
+			var m map[string]any
+			_ = json.Unmarshal(raw, &m)
+			text = session.MessagePreview(m)
 		}
 		entryID := uuid.NewString()
 		kind := "post"
@@ -1057,6 +1080,7 @@ func (e *Engine) handlePostPAChannelMessage(w http.ResponseWriter, r *http.Reque
 		}
 		ch.Revision++
 		msg := localGroupMessage{
+			Items: req.Items, ContextItems: req.ContextItems, ComposerDocument: req.ComposerDocument,
 			ID:              entryID,
 			Seq:             len(ch.Messages) + 1,
 			CreatedAt:       time.Now().UnixMilli(),
@@ -1095,8 +1119,8 @@ func (e *Engine) handlePostPAChannelMessage(w http.ResponseWriter, r *http.Reque
 			}
 		}
 		// Fallback: if the user typed @BotName manually without clicking the picker, match member bot names.
-		if len(wakeTargets) == 0 && strings.Contains(text, "@") {
-			lowerText := strings.ToLower(text)
+		if len(wakeTargets) == 0 && strings.Contains(body.Text, "@") {
+			lowerText := strings.ToLower(body.Text)
 			for _, bid := range botIDsCopy {
 				if bot, bErr := e.GetBot(r.Context(), bid); bErr == nil && strings.TrimSpace(bot.Name) != "" {
 					if strings.Contains(lowerText, "@"+strings.ToLower(strings.TrimSpace(bot.Name))) {
@@ -1117,7 +1141,7 @@ func (e *Engine) handlePostPAChannelMessage(w http.ResponseWriter, r *http.Reque
 				turnSrc = "thread"
 			}
 			if _, wakeErr := e.SendBotMessage(r.Context(), bid, BotMessageRequest{
-				Text:                 text,
+				Text: req.Text, Key: req.Key, Items: req.Items, ContextItems: req.ContextItems, ComposerDocument: req.ComposerDocument,
 				TurnSource:           turnSrc,
 				ChannelID:            chID,
 				Epoch:                chEpoch,
@@ -1144,6 +1168,7 @@ func (e *Engine) handlePostPAChannelMessage(w http.ResponseWriter, r *http.Reque
 	if !ok {
 		if bridge := e.UnifiedIMBridge(); bridge != nil && bridge.HasConversation(r.Context(), channelID) {
 			receipt, err := bridge.PostMessage(r.Context(), channelID, UnifiedIMPostRequest{
+				Items: req.Items, ContextItems: req.ContextItems, ComposerDocument: req.ComposerDocument,
 				Action:          body.Action,
 				Text:            body.Text,
 				RootID:          body.RootID,
@@ -1161,10 +1186,9 @@ func (e *Engine) handlePostPAChannelMessage(w http.ResponseWriter, r *http.Reque
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "channel not found"})
 		return
 	}
-	deliv, err := e.SendBotMessage(r.Context(), bot.ID, BotMessageRequest{
-		Text:       body.Text,
-		TurnSource: "dm",
-	})
+	req.TurnSource = "dm"
+	req.Busy = "steer_or_queue"
+	deliv, err := e.SendBotMessage(r.Context(), bot.ID, req)
 	if err != nil {
 		writeError(w, err)
 		return
@@ -1405,13 +1429,13 @@ func (e *Engine) extractAssistantTurnReply(ctx context.Context, sessionID, turnI
 	var err error
 	if turnID != "" {
 		rows, err = e.db.Reader().QueryContext(ctx, `
-			SELECT call_id, type, data FROM events
+			SELECT id,COALESCE(turn_id,''),COALESCE(call_id,''),type,data,created_at FROM events
 			WHERE session_id = ? AND turn_id = ?
 			ORDER BY COALESCE(sequence, rowid) ASC, rowid ASC
 		`, sessionID, turnID)
 	} else {
 		rows, err = e.db.Reader().QueryContext(ctx, `
-			SELECT call_id, type, data FROM events
+			SELECT id,COALESCE(turn_id,''),COALESCE(call_id,''),type,data,created_at FROM events
 			WHERE session_id = ? AND turn_id = (
 				SELECT turn_id FROM events WHERE session_id = ? AND turn_id != ''
 				ORDER BY COALESCE(sequence, rowid) DESC, rowid DESC LIMIT 1
@@ -1426,20 +1450,13 @@ func (e *Engine) extractAssistantTurnReply(ctx context.Context, sessionID, turnI
 
 	var order []string
 	parts := map[string]string{}
-	for rows.Next() {
-		var callID, evType, rawData string
-		if rows.Scan(&callID, &evType, &rawData) != nil {
-			continue
-		}
-		switch evType {
+	for _, rec := range e.transcriptRows(ctx, rows) {
+		switch rec.Type {
 		case "message", "assistant_text", "output.text", "output.text.delta":
 		default:
 			continue
 		}
-		var data map[string]any
-		if json.Unmarshal([]byte(rawData), &data) != nil || data == nil {
-			continue
-		}
+		callID, data := rec.CallID, rec.Data
 		chunk, _ := data["text"].(string)
 		if chunk == "" {
 			if d, ok := data["delta"].(string); ok {

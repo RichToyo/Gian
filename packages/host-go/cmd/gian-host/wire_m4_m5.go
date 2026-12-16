@@ -178,28 +178,6 @@ func newM4M5Runtime(
 	}
 
 	wakeTracker := newIMWakeTracker()
-	if sessMgr != nil {
-		sessMgr.SetOnTurnReserved(func(rCtx context.Context, sessionID, turnID, queueID, deliveryID string) {
-			orig, ok := wakeTracker.BindQueuedTurn(rCtx, store, queueID, deliveryID, turnID)
-			if !ok || orig == nil || strings.TrimSpace(queueID) == "" {
-				return
-			}
-			activeOrigin := pa.TurnOrigin{
-				Scope:  pa.SearchScopeDM,
-				TurnID: turnID,
-			}
-			if orig.ConversationKind != im.ConversationKindDM && orig.ConversationID != "" {
-				activeOrigin = pa.TurnOrigin{
-					Scope:     pa.SearchScopeChannel,
-					ChannelID: orig.ConversationID,
-					Epoch:     "1",
-					RootID:    orig.RootID,
-					TurnID:    turnID,
-				}
-			}
-			_ = paEngine.SetActiveTurnOrigin(rCtx, orig.BotID, activeOrigin)
-		})
-	}
 	imKeyPath := filepath.Join(cfg.DataDir, "im", "device-key.sealed")
 	imSvc, err := im.NewService(ctx, im.ServiceOptions{
 		Store: imStore,
@@ -219,6 +197,34 @@ func newM4M5Runtime(
 	if err != nil {
 		_ = udsSrv.Close(ctx)
 		return nil, fmt.Errorf("init im service: %w", err)
+	}
+	if sessMgr != nil {
+		sessMgr.SetOnTurnReserved(func(rCtx context.Context, sessionID, turnID, queueID, deliveryID string) {
+			orig, ok := wakeTracker.BindQueuedTurn(rCtx, store, queueID, deliveryID, turnID)
+			if !ok || orig == nil || strings.TrimSpace(queueID) == "" {
+				return
+			}
+			phase := im.PhaseWorking
+			for _, mid := range orig.MessageIDs {
+				if _, err := imSvc.UpdateReceipt(rCtx, orig.ConversationID, im.Receipt{MessageID: mid, BotMemberID: orig.BotMemberID, Phase: &phase}, deliveryID); err != nil && logger != nil {
+					logger.Warn("queued IM receipt update failed", "error", err)
+				}
+			}
+			activeOrigin := pa.TurnOrigin{
+				Scope:  pa.SearchScopeDM,
+				TurnID: turnID,
+			}
+			if orig.ConversationKind != im.ConversationKindDM && orig.ConversationID != "" {
+				activeOrigin = pa.TurnOrigin{
+					Scope:     pa.SearchScopeChannel,
+					ChannelID: orig.ConversationID,
+					Epoch:     "1",
+					RootID:    orig.RootID,
+					TurnID:    turnID,
+				}
+			}
+			_ = paEngine.SetActiveTurnOrigin(rCtx, orig.BotID, activeOrigin)
+		})
 	}
 	imSvc.RegisterWSCommands(wsHub)
 	if wsHub != nil {
@@ -373,7 +379,8 @@ func newM4M5Runtime(
 		// Complete supervised PA worker assignments automatically when their real proxy turn finishes,
 		// refresh FTS5 search index for the completed turn, and broadcast pa:changed for bot DM sessions.
 		turnCh, unsubTurn := evBus.Subscribe("session:turn-finished", 64)
-		rt.unsubTurnFin = unsubTurn
+		activity, unsubActivity := evBus.Subscribe("event", 256)
+		rt.unsubTurnFin = func() { unsubTurn(); unsubActivity() }
 		rt.bgWG.Add(1)
 		go func() {
 			defer rt.bgWG.Done()
@@ -381,6 +388,14 @@ func newM4M5Runtime(
 				select {
 				case <-bgCtx.Done():
 					return
+				case ev, ok := <-activity:
+					if !ok {
+						return
+					}
+					payload, _ := ev.Payload.(map[string]any)
+					kind, _ := payload["event"].(string)
+					turn, _ := payload["turn"].(int)
+					wakeTracker.onActivity(bgCtx, store, imSvc, ev.SessionID, turn, kind, logger)
 				case ev, ok := <-turnCh:
 					if !ok {
 						return
@@ -841,12 +856,26 @@ func (a *imBotWakeAdapter) WakeBot(ctx context.Context, req im.BotWakeRequest) (
 	if req.Message.ID != "" {
 		msgIDs = append(msgIDs, req.Message.ID)
 	}
+	var fields pa.BotMessageRequest
+	if a.store != nil && req.Message.ID != "" && !req.IsRemote {
+		var payload string
+		err := a.store.Reader().QueryRowContext(ctx, "SELECT COALESCE((SELECT payload FROM im_local_composers WHERE message_id=?),'')", req.Message.ID).Scan(&payload)
+		if err != nil {
+			return im.BotWakeResult{}, err
+		}
+		if payload != "" {
+			if err := json.Unmarshal([]byte(payload), &fields); err != nil {
+				return im.BotWakeResult{}, err
+			}
+		}
+	}
 	deliveryID := uuid.NewString()
 	wakeTok, busyPolicy := a.tracker.BeginWakeWithPolicy(ctx, a.store, botID, botMemberID, req.Conversation.ID, req.Conversation.Kind, rootID, msgIDs, deliveryID)
 
 	msgReq := pa.BotMessageRequest{
-		Text:       text,
-		Busy:       busyPolicy,
+		Text:  text,
+		Busy:  busyPolicy,
+		Items: fields.Items, ContextItems: fields.ContextItems, ComposerDocument: fields.ComposerDocument,
 		DeliveryID: deliveryID,
 	}
 	if req.Conversation.Kind == im.ConversationKindDM {
@@ -871,9 +900,10 @@ func (a *imBotWakeAdapter) WakeBot(ctx context.Context, req im.BotWakeRequest) (
 	}
 	a.tracker.BindDelivery(wakeTok, deliv)
 
-	phase := im.PhasePickedUp
+	phase := im.PhaseWorking
 	var dispatch *im.DispatchState
 	if deliv.State == "queued" {
+		phase = im.PhasePickedUp
 		q := im.DispatchQueued
 		dispatch = &q
 	}

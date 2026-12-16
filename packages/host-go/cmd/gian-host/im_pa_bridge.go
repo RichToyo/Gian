@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"hash/fnv"
@@ -408,14 +409,32 @@ func (b *imUnifiedPABridge) ListDirectoryItems(ctx context.Context, limit int) (
 		for _, mid := range conv.MemberIDs {
 			members = append(members, b.memberToPAActor(ctx, mid, selfID, memberCache))
 		}
-		unread := 0
-		if summary.LastMessage != nil {
-			sender := summary.LastMessage.SenderMemberID
-			if !isSelfMemberID(sender, selfID) {
-				if summary.ReadCursor == nil || summary.ReadCursor.LastReadMessageID == nil || *summary.ReadCursor.LastReadMessageID != summary.LastMessage.ID {
-					unread = 1
+		if kind == "dm" {
+			scope, _, err := b.imSvc.Store().GetEntityScope(ctx, "conversation", conv.ID)
+			if err != nil {
+				return nil, err
+			}
+			if scope == im.ScopeLocal {
+				deleted := false
+				for _, mid := range conv.MemberIDs {
+					if m := memberCache[mid]; m != nil && m.IsLocal && m.Kind == im.MemberKindBot {
+						deleted, err = b.imSvc.Store().DeletedPABot(ctx, strings.TrimPrefix(m.ID, "bot_"))
+						if err != nil {
+							return nil, err
+						}
+						if deleted {
+							break
+						}
+					}
+				}
+				if deleted {
+					continue
 				}
 			}
+		}
+		a, err := b.imSvc.ChannelAttention(ctx, conv.ID, "")
+		if err != nil {
+			return nil, err
 		}
 		items = append(items, map[string]any{
 			"channelId": clampID(conv.ID, conv.ID),
@@ -424,8 +443,8 @@ func (b *imUnifiedPABridge) ListDirectoryItems(ctx context.Context, limit int) (
 			"title":     clampLabel(title, conv.ID),
 			"kind":      kind,
 			"members":   members,
-			"busy":      false,
-			"unread":    unread,
+			"busy":      a.Busy,
+			"unread":    a.Unread,
 			"needsYou":  0,
 		})
 	}
@@ -580,9 +599,16 @@ func (b *imUnifiedPABridge) GetHistory(ctx context.Context, channelID, cursor st
 	selfID := b.imSvc.ActiveSelfMemberID()
 	memberCache := map[string]*im.Member{}
 	items := make([]map[string]any, 0, len(res.Messages))
-	seq := 0
+	a, deliveries, err := b.pageState(ctx, channelID, "", res.Messages)
+	if err != nil {
+		return nil, err
+	}
+	seq, read := 0, 0
 	for _, m := range res.Messages {
-		seq++
+		seq = m.PageSeq
+		if m.ID == a.LastID {
+			read = seq
+		}
 		author := b.memberToPAActor(ctx, m.SenderMemberID, selfID, memberCache)
 		mentioned := b.projectMentionedBotIDs(ctx, m.Mentions, memberCache)
 		rawReactions, _ := b.imSvc.Store().GetReactions(ctx, channelID, m.ID)
@@ -590,10 +616,11 @@ func (b *imUnifiedPABridge) GetHistory(ctx context.Context, channelID, cursor st
 
 		var latestReply any
 		replyCount := m.ReplyCount
-		if replyCount > 0 {
+		if replyCount > 0 || a.UnreadThreads[m.ID] {
 			if tr, terr := b.imSvc.GetThread(ctx, channelID, m.ID, im.Page{Limit: 100}); terr == nil && len(tr.Messages) > 0 {
 				last := tr.Messages[len(tr.Messages)-1]
-				replyCount = len(tr.Messages)
+				replyCount = max(replyCount, last.PageSeq-1)
+
 				latestReply = map[string]any{
 					"id":     last.ID,
 					"author": b.memberToPAActor(ctx, last.SenderMemberID, selfID, memberCache),
@@ -614,8 +641,11 @@ func (b *imUnifiedPABridge) GetHistory(ctx context.Context, channelID, cursor st
 			"summary": map[string]any{
 				"replyCount":       replyCount,
 				"latestReply":      latestReply,
-				"hasUnreadReplies": false,
+				"hasUnreadReplies": a.UnreadThreads[m.ID],
 			},
+		}
+		if d := deliveries[m.ID]; len(d) > 0 && isSelfMemberID(m.SenderMemberID, selfID) {
+			item["deliveries"] = d
 		}
 		if len(reactions) > 0 {
 			item["reactions"] = reactions
@@ -628,14 +658,14 @@ func (b *imUnifiedPABridge) GetHistory(ctx context.Context, channelID, cursor st
 	}
 	var visibleFence any
 	if len(items) > 0 {
-		visibleFence = fmt.Sprintf("im:%s:%d", channelID, len(items))
+		visibleFence = fmt.Sprintf("im:%s:%d", channelID, seq)
 	}
 	return map[string]any{
 		"channelId":        channelID,
 		"epoch":            "1",
 		"revision":         int(b.imSvc.Revision()),
-		"readThrough":      len(items),
-		"deliveredThrough": len(items),
+		"readThrough":      read,
+		"deliveredThrough": seq,
 		"visibleFence":     visibleFence,
 		"nextCursor":       nextCursor,
 		"newerCursor":      nil,
@@ -662,13 +692,23 @@ func (b *imUnifiedPABridge) GetThread(ctx context.Context, channelID, rootID, cu
 	memberCache := map[string]*im.Member{}
 
 	replies := make([]map[string]any, 0, len(tr.Messages))
-	seq := 1
+	a, deliveries, err := b.pageState(ctx, channelID, rootID, tr.Messages)
+	if err != nil {
+		return nil, err
+	}
+	seq, read := 1, 0
+	if rootID == a.LastID {
+		read = 1
+	}
 	var latestReply any
 	for _, rep := range tr.Messages {
 		if rep.ID == rootID {
 			continue
 		}
-		seq++
+		seq = rep.PageSeq
+		if rep.ID == a.LastID {
+			read = seq
+		}
 		repAuthor := b.memberToPAActor(ctx, rep.SenderMemberID, selfID, memberCache)
 		repAt := parseIMTimestampMilli(rep.CreatedAt)
 		rawReactions, _ := b.imSvc.Store().GetReactions(ctx, channelID, rep.ID)
@@ -687,6 +727,9 @@ func (b *imUnifiedPABridge) GetThread(ctx context.Context, channelID, rootID, cu
 		}
 		if len(reactions) > 0 {
 			item["reactions"] = reactions
+		}
+		if d := deliveries[rep.ID]; len(d) > 0 && isSelfMemberID(rep.SenderMemberID, selfID) {
+			item["deliveries"] = d
 		}
 		replies = append(replies, item)
 		latestReply = map[string]any{
@@ -708,10 +751,13 @@ func (b *imUnifiedPABridge) GetThread(ctx context.Context, channelID, rootID, cu
 		"attachments":     []any{},
 		"kind":            "post",
 		"summary": map[string]any{
-			"replyCount":       len(replies),
+			"replyCount":       max(rootMsg.ReplyCount, seq-1),
 			"latestReply":      latestReply,
-			"hasUnreadReplies": false,
+			"hasUnreadReplies": a.UnreadThreads[rootID],
 		},
+	}
+	if d := deliveries[rootID]; len(d) > 0 && isSelfMemberID(rootMsg.SenderMemberID, selfID) {
+		rootItem["deliveries"] = d
 	}
 	if len(rootReactions) > 0 {
 		rootItem["reactions"] = rootReactions
@@ -725,7 +771,7 @@ func (b *imUnifiedPABridge) GetThread(ctx context.Context, channelID, rootID, cu
 		"channelId":        channelID,
 		"epoch":            "1",
 		"revision":         int(b.imSvc.Revision()),
-		"readThrough":      seq,
+		"readThrough":      read,
 		"deliveredThrough": seq,
 		"visibleFence":     fmt.Sprintf("im:%s:%s:%d", channelID, rootID, seq),
 		"nextCursor":       nextCursor,
@@ -903,8 +949,38 @@ func resolveChannelMentions(
 
 func (b *imUnifiedPABridge) PostMessage(ctx context.Context, channelID string, req pa.UnifiedIMPostRequest) (map[string]any, error) {
 	text := strings.TrimSpace(req.Text)
-	if text == "" {
+	hasComposer := len(req.Items) > 0 || len(req.ContextItems) > 0 || req.ComposerDocument != nil
+	if text == "" && !hasComposer {
 		return nil, fmt.Errorf("%w: message text is required", pa.ErrInvalidArgument)
+	}
+	if text == "" && hasComposer {
+		for _, m := range req.ContextItems {
+			for _, k := range []string{"text", "name", "path", "type"} {
+				if s, ok := m[k].(string); ok && strings.TrimSpace(s) != "" {
+					text = strings.TrimSpace(s)
+					break
+				}
+			}
+			if text != "" {
+				break
+			}
+		}
+		if text == "" {
+			for _, m := range req.Items {
+				for _, k := range []string{"text", "name", "path", "type"} {
+					if s, ok := m[k].(string); ok && strings.TrimSpace(s) != "" {
+						text = strings.TrimSpace(s)
+						break
+					}
+				}
+				if text != "" {
+					break
+				}
+			}
+		}
+		if text == "" {
+			text = "[Attachment]"
+		}
 	}
 	members, err := b.imSvc.ListChannelMembers(ctx, channelID)
 	if err != nil {
@@ -929,7 +1005,15 @@ func (b *imUnifiedPABridge) PostMessage(ctx context.Context, channelID string, r
 	if clientMsgID != "" && im.ValidateClientMsgID(clientMsgID) != nil {
 		clientMsgID = ""
 	}
+	var composer []byte
+	if hasComposer {
+		composer, err = json.Marshal(pa.BotMessageRequest{Items: req.Items, ContextItems: req.ContextItems, ComposerDocument: req.ComposerDocument})
+		if err != nil {
+			return nil, err
+		}
+	}
 	res, err := b.imSvc.SendMessage(ctx, channelID, im.SendInput{
+		LocalComposer:     composer,
 		Body:              text,
 		RootID:            rootPtr,
 		Mentions:          mentions,
@@ -953,9 +1037,12 @@ func (b *imUnifiedPABridge) PostMessage(ctx context.Context, channelID string, r
 }
 
 func (b *imUnifiedPABridge) AckRead(ctx context.Context, channelID, epoch string, rootID *string, throughSeq int) (map[string]any, error) {
-	if res, err := b.imSvc.ListMessages(ctx, channelID, im.Page{Limit: 100}); err == nil && len(res.Messages) > 0 {
-		lastID := res.Messages[len(res.Messages)-1].ID
-		_, _ = b.imSvc.MarkRead(ctx, channelID, lastID)
+	root := ""
+	if rootID != nil {
+		root = *rootID
+	}
+	if err := b.imSvc.AckChannel(ctx, channelID, root, throughSeq); err != nil {
+		return nil, mapIMErrorToPA(err)
 	}
 	if strings.TrimSpace(epoch) == "" {
 		epoch = "1"
@@ -990,11 +1077,11 @@ func (b *imUnifiedPABridge) SetReaction(ctx context.Context, channelID, entryID,
 func mapIMChangedToChannelsChanged(ev im.WSChangedEvent) (map[string]any, bool) {
 	var reason string
 	switch ev.Scope {
-	case "message", "reaction":
+	case "message", "reaction", "receipt":
 		reason = "messages"
 	case "conversation", "conversations", "member", "bots", "sync":
 		reason = "membership"
-	case "read", "receipt":
+	case "read":
 		reason = "attention"
 	default:
 		return nil, false
@@ -1028,6 +1115,7 @@ type imWakeOrigin struct {
 	DeliveryID       string
 	PendingQueue     bool
 	ExplicitPosted   bool
+	LastPhase        im.ReceiptPhase
 }
 
 type imWakeTracker struct {
@@ -1491,7 +1579,7 @@ func completeIMWakeOnTurnFinished(
 
 		finalPhase := im.PhaseDone
 		detail := ""
-		if !posted && (turnStatus == "failed" || turnStatus == "cancelled" || turnStatus == "stopped") {
+		if failedTargets[target] || turnStatus == "failed" || turnStatus == "cancelled" || turnStatus == "stopped" {
 			finalPhase = im.PhaseFailed
 			detail = strings.TrimSpace(errMsg)
 			if detail == "" {
@@ -1515,6 +1603,103 @@ func completeIMWakeOnTurnFinished(
 					"message_id", mid,
 					"bot_member_id", botMemberID,
 					"error", rErr)
+			}
+		}
+	}
+}
+
+func (b *imUnifiedPABridge) pageState(ctx context.Context, cid, root string, messages []im.Message) (im.ChannelAttention, map[string][]map[string]any, error) {
+	a, err := b.imSvc.ChannelAttention(ctx, cid, root)
+	if err != nil {
+		return a, nil, err
+	}
+	ids := make([]string, 0, len(messages)+1)
+	if root != "" {
+		ids = append(ids, root)
+	}
+	for _, m := range messages {
+		ids = append(ids, m.ID)
+	}
+	rows, err := b.imSvc.Store().ListPageReceipts(ctx, cid, ids)
+	if err != nil {
+		return a, nil, err
+	}
+	out := map[string][]map[string]any{}
+	bots := map[string]string{}
+	for _, r := range rows {
+		if len(out[r.MessageID]) >= 64 {
+			continue
+		}
+		id := bots[r.BotMemberID]
+		if id == "" {
+			id = b.imSvc.ReceiptBotID(ctx, r.BotMemberID)
+			bots[r.BotMemberID] = id
+		}
+		state := "accepted"
+		if r.Dispatch != nil {
+			state = string(*r.Dispatch)
+		} else if r.Phase != nil {
+			switch *r.Phase {
+			case im.PhaseDone, im.PhaseFailed:
+				state = string(*r.Phase)
+			case im.PhaseThinking, im.PhaseWorking, im.PhaseDelegating, im.PhaseNeedsYou:
+				state = "working"
+			}
+		}
+		d := map[string]any{"state": state, "botId": id}
+		if r.QueuePosition != nil && *r.QueuePosition > 0 {
+			d["queuePosition"] = *r.QueuePosition
+		}
+		out[r.MessageID] = append(out[r.MessageID], d)
+	}
+	return a, out, nil
+}
+
+// Process on the same consumer as turn-finished. Once completion removes an
+// origin, buffered activity can no longer resurrect its receipt.
+func (t *imWakeTracker) onActivity(ctx context.Context, db *sqlite.DB, svc *im.Service, sid string, turn int, kind string, logger *slog.Logger) {
+	var phase im.ReceiptPhase
+	switch kind {
+	case "activity.reasoning":
+		phase = im.PhaseThinking
+	case "agent":
+		phase = im.PhaseDelegating
+	case "interaction.question", "interaction.approval":
+		phase = im.PhaseNeedsYou
+	case "interaction.resolved", "message", "activity.tool", "activity.command", "activity.file-read", "activity.file-change", "activity.web-search", "activity.file-search":
+		phase = im.PhaseWorking
+	default:
+		return
+	}
+	t.mu.Lock()
+	needed := false
+	for _, o := range t.entries {
+		if o.TurnID != "" && o.LastPhase != phase {
+			needed = true
+			break
+		}
+	}
+	t.mu.Unlock()
+	if !needed {
+		return
+	}
+	var tid string
+	if err := db.Reader().QueryRowContext(ctx, "SELECT id FROM turns WHERE session_id=? AND turn_number=?", sid, turn).Scan(&tid); err != nil {
+		return
+	}
+	var origins []imWakeOrigin
+	t.mu.Lock()
+	for _, o := range t.entries {
+		if o.TurnID == tid && o.LastPhase != phase {
+			o.LastPhase = phase
+			origins = append(origins, *o)
+		}
+	}
+	t.mu.Unlock()
+	for _, o := range origins {
+		for _, mid := range o.MessageIDs {
+			if _, err := svc.UpdateReceipt(ctx, o.ConversationID, im.Receipt{MessageID: mid, BotMemberID: o.BotMemberID, Phase: &phase}, o.DeliveryID); err != nil && logger != nil {
+				logger.Warn("IM activity receipt failed", "error", err)
 			}
 		}
 	}

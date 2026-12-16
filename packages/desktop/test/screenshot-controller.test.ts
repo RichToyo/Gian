@@ -517,6 +517,26 @@ describe('screenshot controller lifecycle', () => {
     assert.deepEqual(harness.errors, []);
   });
 
+  it('captures or cancels a one-shot IM target without replacing the session target', async () => {
+    let cancelled = 0;
+    const { controller, captures } = createHarness({ onImCancelled: () => { cancelled++; } });
+    setSessionTarget(controller);
+    const target = { kind: 'im', channelId: 'dm', rootId: 'thread' } as const;
+    await controller.start(target);
+    assert.equal(await controller.cancelFromOverlay(100), true);
+    assert.equal(cancelled, 1);
+    await controller.start(target);
+    const { captureId } = controller.getOverlayCapture(100)!;
+    assert.equal(controller.claimFromOverlay(100, captureId), true);
+    assert.equal(await controller.completeFromOverlay(100, captureId, PNG_BYTES), true);
+    assert.deepEqual(captures[0]?.target, target);
+    assert.deepEqual(captures[0]?.bytes, PNG_BYTES);
+    await controller.start();
+    assert.equal(controller.getOverlayCapture(100)?.targetLabel, 'Session session-1');
+    await controller.cancelFromOverlay(100);
+    assert.equal(cancelled, 1);
+  });
+
   it('captures without a conversation target and only writes the final PNG to clipboard', async () => {
     const harness = createHarness();
 

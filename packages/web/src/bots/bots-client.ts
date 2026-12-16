@@ -244,7 +244,8 @@ export async function loadBotTask(botId: string, taskId: string, signal?: AbortS
 
 /** The owner's message, accepted at once (202) and delivered by the Host. */
 export async function sendBotMessage(botId: string, text: string, key: string, fields: ComposerSendFields = {}): Promise<BotEvent> {
-  return (await runSendBotMessage({ botId, text, key, ...(Object.keys(fields).length ? { fields } : {}) })).event;
+  const response: BotEvent | { event: BotEvent } = await runSendBotMessage({ botId, text, key, ...(Object.keys(fields).length ? { fields } : {}) });
+  return 'event' in response ? response.event : response;
 }
 
 export async function answerBotAsk(botId: string, askId: string, answer: string): Promise<BotAsk> {

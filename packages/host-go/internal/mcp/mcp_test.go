@@ -328,11 +328,11 @@ func TestCanonical62ToolsGrantsHashesAndSchemas(t *testing.T) {
 	if got := len(mcp.DefaultInternalSessionGrants()); got != 47 {
 		t.Fatalf("P2-1: expected 47 ordinary internal grants, got %d", got)
 	}
-	if got := len(mcp.PABotToolGrants(false)); got != 26 {
-		t.Fatalf("P2-1: expected 26 bot grants (epoch=false), got %d", got)
+	if got := len(mcp.PABotToolGrants(false)); got != 28 {
+		t.Fatalf("P2-1: expected 28 bot grants (epoch=false), got %d", got)
 	}
-	if got := len(mcp.PABotToolGrants(true)); got != 31 {
-		t.Fatalf("P2-1: expected 31 bot grants (epoch=true), got %d", got)
+	if got := len(mcp.PABotToolGrants(true)); got != 32 {
+		t.Fatalf("P2-1: expected 32 bot grants (epoch=true), got %d", got)
 	}
 	if got := len(mcp.PAWorkerToolGrants()); got != 1 || mcp.PAWorkerToolGrants()[0] != "pa.progress" {
 		t.Fatalf("P2-1: expected 1 worker grant [pa.progress], got %v", mcp.PAWorkerToolGrants())
@@ -1254,7 +1254,7 @@ func TestRBACBotWorkerIdempotencyAndBrowserScreenshot(t *testing.T) {
 	ctx := context.Background()
 	st := setupMCPStack(t)
 
-	// 1. Create PA Bot and issue PA Bot MCP credential (channelEpochReady=true -> 31 grants).
+	// 1. Create PA Bot and issue PA Bot MCP credential (channelEpochReady=true -> 32 grants).
 	bot, err := st.paEng.CreateBot(ctx, pa.CreateBotRequest{
 		Name:        "Lead Bot",
 		AgentID:     "agent-claude",
@@ -11229,5 +11229,55 @@ func TestR16_P2_1_OnDemandPanicRecoveryRejectsIgnoredUpdateAndRecreatedMarker(t 
 	_ = st.db.Reader().QueryRowContext(ctx, `SELECT COUNT(1) FROM config WHERE key = ?`, pKeyB).Scan(&cntB)
 	if stB != "in_progress" || cntB != 1 {
 		t.Fatalf("R16-P2-1(b): recreated marker MUST roll back (NO failed row + orphan marker!), got status=%q marker=%d", stB, cntB)
+	}
+}
+
+func TestReleaseBotLeaseRemint(t *testing.T) {
+	ctx := context.Background()
+	st := setupMCPStack(t)
+	bot, err := st.paEng.CreateBot(ctx, pa.CreateBotRequest{Name: "Primary", AgentID: "agent-claude", WorkspaceID: "ws-main"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := st.dispatcher.Credentials()
+	opts := mcp.InternalCredentialOptions{SessionID: bot.SessionID, Role: mcp.RoleAdmin, ChannelEpochReady: true}
+	old, err := store.IssueInternalSessionCredential(ctx, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if old.Credential.Role != string(mcp.RolePABot) {
+		t.Fatal(old.Credential.Role)
+	}
+	if _, err := st.db.Writer().ExecContext(ctx, `UPDATE tool_credentials SET actor_kind='external_controller' WHERE id=?`, old.Credential.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.db.Writer().ExecContext(ctx, `UPDATE sessions SET session_type='coding',created_by_actor_id=NULL WHERE id=?`, bot.SessionID); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := store.RevokeSessionCredentials(ctx, bot.SessionID); err != nil || n != 1 {
+		t.Fatalf("revoked %d: %v", n, err)
+	}
+	if _, err := store.AuthenticateBearer(ctx, "Bearer "+old.Token); err == nil {
+		t.Fatal("old credential still active")
+	}
+	fresh, err := store.IssueProvisionalInternalCredential(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.ActivateProvisionalInternalSession(ctx, fresh.Credential.ID); err != nil {
+		t.Fatal(err)
+	}
+	actor, err := store.AuthenticateBearer(ctx, "Bearer "+fresh.Token)
+	if err != nil || actor.Kind != mcp.ActorInternalSession || actor.Role != mcp.RolePABot || actor.BotID != bot.ID {
+		t.Fatalf("unexpected bot role %v: %v", actor.Role, err)
+	}
+	for _, grant := range []string{"pa.routes", "pa.delegate", "pa.work", "pa.finish", "pa.deadline", "pa.status", "pa.progress", "pa.ask", "pa.memory.read", "pa.search", "pa.channel.read", "pa.connectors.create", "schedule.create"} {
+		if !actor.HasGrant(grant) {
+			t.Errorf("missing %s", grant)
+		}
+	}
+	rec := postMCP(t, st.mux, fresh.Token, "127.0.0.1:8990", "", map[string]any{"jsonrpc": "2.0", "id": "routes", "method": "tools/call", "params": map[string]any{"name": "gian_call", "arguments": map[string]any{"method": "pa.routes", "params": map[string]any{"difficulty": "standard"}}}})
+	if rec.Code != 200 || strings.Contains(rec.Body.String(), `"isError":true`) || strings.Contains(rec.Body.String(), `"error":`) {
+		t.Fatal(rec.Body.String())
 	}
 }

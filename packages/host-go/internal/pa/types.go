@@ -272,14 +272,15 @@ type Ask struct {
 
 // PAEvent is a structured bot activity/timeline event in pa_events.
 type PAEvent struct {
-	ID           string          `json:"id"`
-	BotID        string          `json:"botId"`
-	JobID        string          `json:"jobId,omitempty"`
-	AssignmentID string          `json:"assignmentId,omitempty"`
-	Kind         string          `json:"kind"`
-	TurnSource   string          `json:"turnSource"`
-	Payload      json.RawMessage `json:"payload"`
-	CreatedAt    string          `json:"createdAt"`
+	deliveryState string
+	ID            string          `json:"id"`
+	BotID         string          `json:"botId"`
+	JobID         string          `json:"jobId,omitempty"`
+	AssignmentID  string          `json:"assignmentId,omitempty"`
+	Kind          string          `json:"kind"`
+	TurnSource    string          `json:"turnSource"`
+	Payload       json.RawMessage `json:"payload"`
+	CreatedAt     string          `json:"createdAt"`
 }
 
 // CreateBotRequest carries parameters for creating a new PA bot.
@@ -526,8 +527,9 @@ type WakeEvent struct {
 
 // BotMessageRequest carries structured owner or channel messages sent to a bot.
 type BotMessageRequest struct {
+	Key                  string           `json:"key,omitempty"`
 	Text                 string           `json:"text"`
-	Busy                 string           `json:"busy,omitempty"` // "queue" (default) | "steer" | "steer_or_queue" | "fail"
+	Busy                 string           `json:"busy,omitempty"` // "queue" | "steer" | "steer_or_queue" (default) | "fail"
 	TurnSource           string           `json:"turnSource,omitempty"`
 	ChannelID            string           `json:"channelId,omitempty"`
 	Epoch                string           `json:"epoch,omitempty"`

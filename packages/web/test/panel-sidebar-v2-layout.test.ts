@@ -189,13 +189,11 @@ describe('the sidebar tabs sit in the main title row', () => {
     expect(decl(on, 'box-shadow')).toBe('var(--shadow-1)');
   });
 
-  it('collapse to icons in a narrow main column while staying accessible', () => {
-    const narrow = rulesFor(drawer, '.psd-tab:has(svg) .psd-tab-label');
-    expect(narrow.length).toBeGreaterThan(0);
-    expect(decl(narrow[0]!, 'clip')).toBe('rect(0 0 0 0)');
-    expect(decl(narrow[0]!, 'display')).toBeNull();
-    for (const [rules, selector] of [[conversations, '.cv-col'], [bots, '.bot8-main'], [panels, '.s8-chat']] as const) {
-      expect(decl(ruleIn(rules, selector), 'container')).toBe('p1main / inline-size');
+  it('anchors hover and keyboard tooltips below the icons', () => {
+    for (const state of ['hover', 'focus-visible']) {
+      const tip = ruleIn(drawer, `.psd-tab:${state}::after`);
+      expect(decl(tip, 'content')).toBe('attr(data-tooltip)');
+      expect(decl(tip, 'right')).toBe('0');
     }
   });
 });

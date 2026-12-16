@@ -759,6 +759,10 @@ func (s *Service) SearchDMsForMachine(ctx context.Context, query, requesterMachi
 	if err != nil {
 		return nil, NewHostError(HostErrUnavailable, err)
 	}
+	members, err = s.dmMembers(ctx, members)
+	if err != nil {
+		return nil, NewHostError(HostErrUnavailable, err)
+	}
 	owners := s.ownerMemberIDs()
 	ownerSet := make(map[string]bool, len(owners))
 	for _, oid := range owners {

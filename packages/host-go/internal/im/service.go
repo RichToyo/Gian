@@ -3300,7 +3300,7 @@ func (s *Service) ListMessages(ctx context.Context, conversationID string, page 
 }
 
 func (s *Service) GetThread(ctx context.Context, conversationID, rootID string, page Page) (ThreadResponse, error) {
-	if !ValidateEntityID(conversationID) || !ValidateEntityID(rootID) {
+	if !ValidateEntityID(conversationID) || !validReadID(rootID) {
 		return ThreadResponse{}, NewHostError(HostErrInvalidArgument, nil)
 	}
 	if err := s.requireEnrolledIfStrict(false); err != nil {
@@ -3420,6 +3420,10 @@ func (s *Service) SendMessage(ctx context.Context, conversationID string, input 
 	// with the same original message succeed idempotently despite translation drift while distinct
 	// caller bodies that translate identically still fail with 409 IM_IDEMPOTENCY_CONFLICT.
 	requestHash := computeSendRequestHash(originalBody, resolvedRoot, mentions, input.AlsoSendToChannel, nil)
+	if len(input.LocalComposer) > 0 {
+		sum := sha256.Sum256(append([]byte(requestHash), input.LocalComposer...))
+		requestHash = fmt.Sprintf("%x", sum)
+	}
 
 	canSync, enrID, guardCtx, enterPostTx, syncErr := s.guardCompanyMutation(ctx, conv.ID)
 	if syncErr != nil {
@@ -3513,6 +3517,7 @@ func (s *Service) SendMessage(ctx context.Context, conversationID string, input 
 	// P1-2, R2-08, R2-13, P1-5, R6 P1-1: Atomically perform transactional idempotency check, message + mirror
 	// insert, draft clear, hop-cap accounting, wake-intent creation, and outbox enqueue in ONE tx!
 	batchRes, err := s.store.CommitMessageBatch(guardCtx, MessageBatchCommit{
+		LocalComposer:    input.LocalComposer,
 		Primary:          primaryMsg,
 		Mirror:           mirrorMsg,
 		OriginalBody:     originalBody,
@@ -3560,6 +3565,10 @@ func (s *Service) SendMessage(ctx context.Context, conversationID string, input 
 		s.broadcastMessage(*batchRes.Mirror, delivery)
 	}
 	s.broadcastChanged("message", conv.ID)
+	if len(batchRes.WakeIntents) > 0 {
+		// The message transaction has already persisted picked_up.
+		s.broadcastChanged("receipt", conv.ID)
+	}
 
 	// Drain durable FIFO per affected bot via atomic ClaimNextWakeIntent (R2-14).
 	s.drainWakeIntentsForBots(ctx, batchRes.WakeIntents)
@@ -4383,7 +4392,7 @@ func (s *Service) ListPinnedMessages(ctx context.Context, conversationID string)
 }
 
 func (s *Service) MarkRead(ctx context.Context, conversationID, lastReadMessageID string) (ReadResponse, error) {
-	if !ValidateEntityID(conversationID) || !ValidateEntityID(lastReadMessageID) {
+	if !ValidateEntityID(conversationID) || !validReadID(lastReadMessageID) {
 		return ReadResponse{}, NewHostError(HostErrInvalidArgument, nil)
 	}
 	if err := s.requireEnrolledIfStrict(false); err != nil {

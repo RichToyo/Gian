@@ -77,11 +77,13 @@ func DefaultInternalSessionGrants() []string {
 	return out
 }
 
-// PABotToolGrants returns the exact TS PA Bot grant set:
-// 26 base methods (NO session.update), or 31 when channelEpochReady is true (P2-1).
+// PABotToolGrants returns the PA Bot grant set:
+// 28 base methods (NO session.update), or 32 when channelEpochReady is true (P2-1).
 func PABotToolGrants(channelEpochReady bool) []string {
 	grants := []string{
 		"pa.routes",
+		"pa.progress",
+		"pa.memory.read",
 		"pa.delegate",
 		"pa.status",
 		"pa.connectors.list",
@@ -114,7 +116,6 @@ func PABotToolGrants(channelEpochReady bool) []string {
 			"pa.channel.react",
 			"pa.channel.reply",
 			"pa.channel.post",
-			"pa.memory.read",
 		)
 	}
 	return grants

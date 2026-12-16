@@ -1492,6 +1492,21 @@ func (s *Store) MarkReadWithOutbox(ctx context.Context, rc ReadCursor, outbox *O
 	}
 
 	err := s.withWriteTx(ctx, func(tx *sql.Tx) error {
+		// Ignore delayed visibility acknowledgements for older pages, including
+		// the outbox write, under the same writer lock as the cursor update.
+		var newer string
+		err := tx.QueryRowContext(ctx, `SELECT old.id FROM im_read_cursors c
+ JOIN im_messages old ON old.id=c.last_read_message_id
+ JOIN im_messages incoming ON incoming.id=? AND incoming.conversation_id=c.conversation_id
+ WHERE c.conversation_id=? AND c.member_id=? AND old.root_id IS NULL AND incoming.root_id IS NULL
+ AND (old.created_at,old.rowid)>(incoming.created_at,incoming.rowid)`, lastMsgID, rc.ConversationID, rc.MemberID).Scan(&newer)
+		if err == nil {
+			rc.LastReadMessageID = &newer
+			return nil
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
 		if err := upsertReadCursorTx(ctx, tx, rc, lastMsgID, lastReadAt); err != nil {
 			return err
 		}
@@ -1654,6 +1669,7 @@ func (s *Store) ListBrowseableChannels(ctx context.Context, ownerMemberIDs []str
 // --- Atomic Send + Transactional Idempotency + Transactional Hop Cap + Wake Intents (P1-2, R2-08, R2-13) ---
 
 type MessageBatchCommit struct {
+	LocalComposer    []byte
 	Primary          Message
 	Mirror           *Message
 	OriginalBody     string
@@ -1738,6 +1754,11 @@ func (s *Store) CommitMessageBatch(ctx context.Context, batch MessageBatchCommit
 
 		if err := insertMessageTx(ctx, tx, batch.Primary); err != nil {
 			return err
+		}
+		if len(batch.LocalComposer) > 0 {
+			if _, err := tx.ExecContext(ctx, "INSERT INTO im_local_composers(message_id,payload) VALUES(?,?)", batch.Primary.ID, string(batch.LocalComposer)); err != nil {
+				return err
+			}
 		}
 		if batch.Primary.ClientMsgID != "" {
 			if _, err := tx.ExecContext(ctx, `
@@ -2636,6 +2657,10 @@ func (s *Store) ListMessages(ctx context.Context, conversationID, rootID string,
 	}
 	out := make([]Message, 0, len(idxSlice))
 	for _, idx := range idxSlice {
+		all[idx].PageSeq = idx + 1
+		if rootID != "" {
+			all[idx].PageSeq++
+		}
 		out = append(out, all[idx])
 	}
 	return MessagesResponse{
@@ -3831,13 +3856,26 @@ func (s *Store) GetReceipt(ctx context.Context, messageID, botMemberID string) (
 }
 
 func (s *Store) ListReceiptsForConversation(ctx context.Context, conversationID string) ([]Receipt, error) {
-	rows, err := s.reader.QueryContext(ctx, `
+	return s.ListPageReceipts(ctx, conversationID, nil)
+}
+
+func (s *Store) ListPageReceipts(ctx context.Context, conversationID string, ids []string) ([]Receipt, error) {
+	query := `
 		SELECT r.message_id, r.bot_member_id, r.phase, r.dispatch, r.queue_position, r.updated_at
 		FROM im_receipts r
 		JOIN im_messages m ON m.id = r.message_id
-		WHERE m.conversation_id = ?
-		ORDER BY r.updated_at ASC
-	`, conversationID)
+		WHERE m.conversation_id = ?`
+	args := []any{conversationID}
+	if ids != nil {
+		if len(ids) == 0 {
+			return []Receipt{}, nil
+		}
+		query += " AND m.id IN (?" + strings.Repeat(",?", len(ids)-1) + ")"
+		for _, id := range ids {
+			args = append(args, id)
+		}
+	}
+	rows, err := s.reader.QueryContext(ctx, query+" ORDER BY r.updated_at ASC,r.bot_member_id", args...)
 	if err != nil {
 		return nil, err
 	}
@@ -4765,39 +4803,17 @@ func (s *Store) finalizeWakeIntentInternal(ctx context.Context, id string, expec
 		out.Receipt = r
 		out.ResolvedConvID = curConv
 
-		var phase, dispatch any
-		if r.Phase != nil {
-			phase = string(*r.Phase)
+		// Turn activity and completion may commit before dispatch returns.
+		// Preserve the newer receipt in both storage and the event payload.
+		var current Receipt
+		err = tx.QueryRowContext(ctx, `SELECT phase,dispatch,queue_position,updated_at FROM im_receipts WHERE message_id=? AND bot_member_id=?`, r.MessageID, r.BotMemberID).Scan(&current.Phase, &current.Dispatch, &current.QueuePosition, &current.UpdatedAt)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return err
 		}
-		if r.Dispatch != nil {
-			dispatch = string(*r.Dispatch)
-		}
-		var qPos any
-		if r.QueuePosition != nil {
-			qPos = *r.QueuePosition
-		}
-		if _, err := tx.ExecContext(ctx, `
-			INSERT INTO im_receipts (message_id, bot_member_id, phase, dispatch, queue_position, status_detail, updated_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?)
-			ON CONFLICT(message_id, bot_member_id) DO UPDATE SET
-				phase = CASE
-					WHEN im_receipts.phase = 'done' AND excluded.phase = 'picked_up' THEN im_receipts.phase
-					ELSE excluded.phase
-				END,
-				dispatch = CASE
-					WHEN im_receipts.phase = 'done' AND excluded.phase = 'picked_up' THEN im_receipts.dispatch
-					ELSE excluded.dispatch
-				END,
-				queue_position = CASE
-					WHEN im_receipts.phase = 'done' AND excluded.phase = 'picked_up' THEN im_receipts.queue_position
-					ELSE excluded.queue_position
-				END,
-				status_detail = CASE
-					WHEN im_receipts.phase = 'done' AND excluded.phase = 'picked_up' THEN im_receipts.status_detail
-					ELSE excluded.status_detail
-				END,
-				updated_at = excluded.updated_at
-		`, r.MessageID, r.BotMemberID, phase, dispatch, qPos, statusDetail, r.UpdatedAt); err != nil {
+		if current.Phase != nil && *current.Phase != PhasePickedUp && r.Phase != nil && *current.Phase != *r.Phase && (*r.Phase == PhasePickedUp || *r.Phase == PhaseWorking) {
+			current.MessageID, current.BotMemberID = r.MessageID, r.BotMemberID
+			out.Receipt = current
+		} else if err := upsertReceiptTx(ctx, tx, r, statusDetail); err != nil {
 			return err
 		}
 

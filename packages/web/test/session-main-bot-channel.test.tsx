@@ -1,5 +1,6 @@
 import userEvent from '@testing-library/user-event';
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { injectComposerAttachment, injectComposerContextItems, injectComposerDraft } from '../src/components/Composer.js';
+import { render, screen, waitFor, within } from '@testing-library/react';
 import type { Session } from '@gian/shared';
 import { backgroundScene, channelScene } from '@gian/shared/bot-channel-fixtures';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -60,13 +61,13 @@ vi.mock('../src/api.js', async importOriginal => {
 
 const items: TranscriptItem[] = [{ kind: 'assistant', id: 'flat-1', text: 'Flat transcript reply', ts: 1_000, turn: 1 } as TranscriptItem];
 
-function renderBotSession(session: Session, pending = false, transcript = items, onApprove = vi.fn()) {
+function renderBotSession(session: Session, pending = false, transcript = items, onApprove = vi.fn(), onStop = vi.fn()) {
   const noop = vi.fn();
   render(
     <LocaleProvider locale="en">
       <SessionMain
         session={session} workspace={null} items={transcript} hydrated pending={pending} queue={[]}
-        onSend={noop} onSendSkill={noop} onStop={noop} onApprove={onApprove} onQueueAdd={noop} onQueueRemove={noop}
+        onSend={noop} onSendSkill={noop} onStop={onStop} onApprove={onApprove} onQueueAdd={noop} onQueueRemove={noop}
         onQueueUpdate={noop} onQueueClear={noop} onQueueSendNow={noop} onSteer={noop} onSetMode={noop}
         onSetModel={noop} onSetEffort={noop} onSetServiceTier={noop} onSetNativeConfig={noop} onShowLastTurnChanges={noop}
       />
@@ -102,10 +103,12 @@ describe('bot channel capability', () => {
 
   it('sends a busy flat bot an owner message through its bot queue', async () => {
     const user = userEvent.setup();
-    renderBotSession(sessionContractFixture({ id: 'session-bot', status: 'running' }), true);
+    const stop = vi.fn();
+    renderBotSession(sessionContractFixture({ id: 'session-bot', status: 'running' }), true, items, vi.fn(), stop);
     await waitFor(() => expect(host.reads).toContain('/api/pa/bots/release-captain'));
-    // The IM composer (a plain box), not the Worker composer.
-    await user.type(within(screen.getByTestId('bot-dm-composer')).getByRole('textbox'), 'Include the earlier result{Enter}');
+    await user.click(screen.getByRole('button', { name: 'Stop' }));
+    expect(stop).toHaveBeenCalledOnce();
+    await user.type(screen.getByRole('textbox'), 'Include the earlier result{Enter}');
     const route = '/api/pa/bots/release-captain/messages';
     await waitFor(() => expect(host.reads).toContain(route));
     const sends = vi.mocked(fetch).mock.calls.filter(([url]) => String(url) === route);
@@ -117,25 +120,36 @@ describe('bot channel capability', () => {
     expect(host.reads.some(path => path.includes('/channel'))).toBe(false);
   });
 
-  it.each([['flat', undefined], ['channel', 1]] as const)('posts the full message with the composer’s client key (%s bot, U1)', async (_kind, version) => {
+  it.each([['flat', undefined, 'send'], ['channel', 1, 'send'], ['flat', undefined, 'queue'], ['channel', 1, 'steer']] as const)('posts the full message with the composer’s client key (%s bot v%s, %s)', async (_kind, version, mode) => {
     host.channelVersion = version;
+    vi.stubGlobal('URL', class extends URL { static revokeObjectURL = vi.fn(); });
+    const long = Array.from({ length: 10 }, (_, i) => `trace ${i}`).join('\n');
+    injectComposerDraft('session-bot', 'Look at these');
+    injectComposerAttachment('session-bot', { path: '/tmp/test.png', mime: 'image/png', size: 42, name: 'test.png' });
+    injectComposerContextItems('session-bot', [
+      { type: 'pastedText', id: 'paste', text: long, lineCount: 10, byteSize: long.length },
+      { type: 'folder', id: 'folder', path: '/Users/me/acme/logs', name: 'logs' },
+    ]);
     const user = userEvent.setup();
-    renderBotSession(sessionContractFixture({ id: 'session-bot', status: 'done' }));
+    const running = mode !== 'send';
+    renderBotSession(sessionContractFixture({ id: 'session-bot', executor: 'codex', status: running ? 'running' : 'done' }), running);
     if (version) await screen.findByTestId('bot-channel');
     else await waitFor(() => expect(host.reads).toContain('/api/pa/bots/release-captain'));
-    const box = within(screen.getByTestId('bot-dm-composer')).getByRole('textbox');
-    const long = Array.from({ length: 10 }, (_, i) => `trace ${i}`).join('\n');
-    fireEvent.paste(box, { clipboardData: { items: [], getData: () => long } });
-    fireEvent.paste(box, { clipboardData: { items: [], getData: () => '/Users/me/acme/logs/' } });
-    await user.type(box, 'Look at these{Enter}');
+    if (running) {
+      await user.click(screen.getByRole('textbox'));
+      await user.keyboard(mode === 'queue' ? '{Enter}' : '{Control>}{Enter}{/Control}');
+    } else {
+      await user.click(screen.getByRole('button', { name: 'Send' }));
+    }
     const route = '/api/pa/bots/release-captain/messages';
     await waitFor(() => expect(vi.mocked(fetch).mock.calls.some(([url, init]) => String(url) === route && init?.method === 'POST')).toBe(true));
     const [, init] = vi.mocked(fetch).mock.calls.find(([url, request]) => String(url) === route && request?.method === 'POST')!;
     const body = JSON.parse(String(init?.body));
     expect(body).toMatchObject({ text: 'Look at these',
+      items: [{ type: 'localImage', path: '/tmp/test.png', mime: 'image/png', size: 42, name: 'test.png' }],
       context_items: [{ type: 'pastedText', text: long }, { type: 'folder', path: '/Users/me/acme/logs', name: 'logs' }],
       composer_document: { version: 1 } });
-    // The composer's own client key (a retry is the same send), not a fresh one.
+    expect(URL.revokeObjectURL).toHaveBeenCalledOnce();
     expect(body.key).toMatch(/^web-/);
   });
 
@@ -153,7 +167,7 @@ describe('bot channel capability', () => {
     const user = userEvent.setup();
     renderBotSession(sessionContractFixture({ id: 'session-bot', status: 'done' }));
     await screen.findByTestId('bot-channel');
-    await user.type(within(screen.getByTestId('bot-dm-composer')).getByRole('textbox'), 'Check delivery{Enter}');
+    await user.type(screen.getByRole('textbox'), 'Check delivery{Enter}');
     await user.click(within(await screen.findByTestId('channel-pending')).getByRole('button', { name: 'Retry' }));
     expect(sends).toEqual([expect.any(String), sends[0]]);
   });

@@ -129,7 +129,7 @@
   gap: 5px;
   min-width: 0;
   height: 26px;
-  padding: 0 9px;
+  padding: 0 7px;
   border: 0;
   border-radius: 8px;
   background: none;
@@ -143,12 +143,6 @@
   width: 13px;
   height: 13px;
   flex: none;
-}
-
-.psd-tab-label {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
 
 .psd-tab:hover:not(:disabled):not(.on) {
@@ -167,10 +161,6 @@
   cursor: default;
 }
 
-.psd-tab.icon-only {
-  padding: 0 7px;
-}
-
 .psd-tab:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 1px;
@@ -184,22 +174,24 @@
   line-height: 16px;
 }
 
-/* Narrow main area: labels collapse to icons (still the accessible name
-   and tooltip), so the title on the left never collides with the tabs. */
-@container p1main (max-width: 420px) {
-  .psd-tab:not(.icon-only) {
-    padding: 0 7px;
-  }
-  .psd-tab:has(svg) .psd-tab-label {
-    position: absolute;
-    width: 1px;
-    height: 1px;
-    margin: -1px;
-    padding: 0;
-    overflow: hidden;
-    clip: rect(0 0 0 0);
-    white-space: nowrap;
-  }
+.psd-tab:hover::after,
+.psd-tab:focus-visible::after {
+  content: attr(data-tooltip);
+  position: absolute;
+  z-index: 20;
+  top: calc(100% + 6px);
+  right: 0;
+  width: max-content;
+  max-width: min(240px, 60vw);
+  white-space: normal;
+  overflow-wrap: anywhere;
+  padding: 5px 8px;
+  border-radius: 6px;
+  background: var(--text);
+  color: var(--surface);
+  font: 500 12px/1.4 var(--font-sans);
+  box-shadow: var(--shadow-1);
+  pointer-events: none;
 }
 
 .psd-subtabs {

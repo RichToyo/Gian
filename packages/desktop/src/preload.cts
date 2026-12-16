@@ -70,7 +70,13 @@ contextBridge.exposeInMainWorld(
     screenshot: Object.freeze({
       setTarget: (target: GianScreenshotTarget | null) =>
         ipcRenderer.invoke('desktop:screenshot:set-target', target),
-      start: () => ipcRenderer.invoke('desktop:screenshot:start'),
+      start: (target?: Extract<GianScreenshotTarget, { kind: 'im' }>) =>
+        ipcRenderer.invoke('desktop:screenshot:start', target),
+      onImCancelled: (listener: () => void) => {
+        const handler = () => listener();
+        ipcRenderer.on('desktop:screenshot:im-cancelled', handler);
+        return () => ipcRenderer.removeListener('desktop:screenshot:im-cancelled', handler);
+      },
       getState: () => ipcRenderer.invoke('desktop:screenshot:get-state'),
       getPreferences: () => ipcRenderer.invoke('desktop:screenshot:get-preferences'),
       setPreferences: (preferences: GianScreenshotPreferences) =>

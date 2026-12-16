@@ -7,6 +7,30 @@ not listed.
 Releases through 0.5.5 were unsigned macOS Apple Silicon beta builds. Version
 0.6.0 establishes the Developer ID signed and Apple-notarized stable channel.
 
+## [0.8.1] - 2026-12-16
+
+### Added
+
+- **IM Start DM bot picker and clean default list.** The IM directory no longer auto-synthesizes duplicate local `dm:<botId>` rows; clicking `+` next to DMs opens a searchable bot picker covering all active local bots and DM-allowed remote bots.
+- **IM live bot working indicators.** Connected live receipt phases (`picked_up`, `thinking`, `working`, `delegating`, `needs_you`, `done`, `failed`), delivery rows, and directory busy status so IM views display animated receipt chips and the ephemeral working bar above the composer.
+- **IM composer translation and screenshot capture.** Wired production `LocalImExtras` to the Go Host IM translation endpoints and added Electron region screenshot support for IM composers.
+
+### Changed
+
+- **Session composer on Bot pages.** Bot pages now use the full Session composer with a working Stop button and full attachment/context/folded-paste forwarding.
+- **Icon-only Panel 1 top-right tabs.** All views' top-right inspector tabs now render as compact icon-only controls with instant hover tooltips.
+- **Consolidated 4-tab Bot inspector sidebar.** Merged the 5 legacy Bot tabs into **Task** (Needs You, active work & workers, and completed task history in one view), **Plugin** (timers/automations and connectors), **Memory**, and **Settings**.
+- **Cleaner IM composer footer.** Removed the redundant thread-reply helper text under DM and channel composers.
+
+### Fixed
+
+- **Bot and DM send crash.** Fixed `PAEvent` wire serialization (`key`, `source`, `delivery`, `seenAt`, numeric `createdAt`), guarded `pendingBotMessages` and `RichTextBox` draft clearing, moved draft notifications out of state updaters, and added React `ErrorBoundary` recovery wrappers.
+- **Missing historical assistant replies in Bot and IM views.** Unwrapped legacy v0.7 `__gian_event: 2` envelopes and hydrated v3 externalized artifacts across session event reads, Bot channel history, DM projections, and IM reply writeback.
+- **IM unread counts and read acknowledgements.** Fixed hardcoded `readThrough` values that prevented `MarkRead` acknowledgements, computed accurate integer unread counts, and removed silent read-ack error drops.
+- **PA bot mode and MCP credentials.** Restored PA bot charter, instructions, and memory context injection on turn dispatch, and fixed PA bot MCP credential minting so `pa.routes`, `pa.work`, and `pa.delegate` run under `RolePABot` instead of `external_controller`.
+- **Folded long pastes and steer rendering.** Forwarded `items`, `context_items`, and `composer_document` on bot/channel sends, allowed sends without plain text when context items or attachments are present, defaulted bot busy policy to `steer_or_queue`, and rendered `user.steer` events across transcripts and DM history.
+- **Ordered list alignment in IM rich composer.** Added missing `.imc-ol`/`.imc-ul`/`.imc-li` list styling so numbered lists align cleanly.
+
 ## [0.8.0] - 2026-12-15
 
 ### Added

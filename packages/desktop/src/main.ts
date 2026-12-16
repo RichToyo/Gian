@@ -1075,6 +1075,9 @@ function createScreenshotController(): ScreenshotController {
       clipboard.writeImage(clipboardImage);
       return true;
     },
+    onImCancelled: () => {
+      if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('desktop:screenshot:im-cancelled');
+    },
     onCaptured: (capture: GianScreenshotCapture) => {
       const window = mainWindow;
       if (!window || window.isDestroyed() || window.webContents.isDestroyed()) return;
@@ -1649,11 +1652,18 @@ ipcMain.handle('desktop:screenshot:set-target', (event, value: unknown) => {
   return true;
 });
 
-ipcMain.handle('desktop:screenshot:start', event => {
+ipcMain.handle('desktop:screenshot:start', (event, value?: unknown) => {
   if (!isMainWindowSender(event.sender) || !screenshotController) {
     return { ok: false, error: 'capture-failed' };
   }
-  return screenshotController.start();
+  if (value === undefined) return screenshotController.start();
+  if (value && typeof value === 'object') {
+    const { kind, channelId, rootId } = value as Record<string, unknown>;
+    if (kind === 'im' && isScreenshotText(channelId, 512) && (rootId == null || isScreenshotText(rootId, 512))) {
+      return screenshotController.start({ kind, channelId, rootId: rootId ?? null });
+    }
+  }
+  return { ok: false, error: 'no-target' };
 });
 
 ipcMain.handle('desktop:screenshot:get-state', event => {

@@ -93,6 +93,18 @@ func TestStage3_KimiWebVsACPLaneHostServicesAndResumeHistoryNone(t *testing.T) {
 		t.Fatalf("CreateSession acp: %v", err)
 	}
 
+	// Older PA sessions can retain the default session type and no creator metadata.
+	migrated, err := db.Sessions().Create(ctx, storage.Session{ID: "legacy-kimi", WorkspaceID: &wsID, Executor: "kimi", Status: "done"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Writer().ExecContext(ctx, `INSERT INTO pa_bots(id,name,session_id,instructions) VALUES ('legacy','Migrated',?,'coordinate')`, migrated.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := mgr.attachLiveProxySession(ctx, &migrated, wsDir, nil, nil, false); err != nil {
+		t.Fatal(err)
+	}
+
 	raw, err := os.ReadFile(recPath)
 	if err != nil {
 		t.Fatalf("read record file: %v", err)
@@ -114,6 +126,9 @@ func TestStage3_KimiWebVsACPLaneHostServicesAndResumeHistoryNone(t *testing.T) {
 	}
 	if got := len(bySess[webSess.ID].HostServices); got != 0 {
 		t.Fatalf("regular kimi session must stay on Web lane with 0 hostServices, got %d", got)
+	}
+	if got := len(bySess[migrated.ID].HostServices); got != 1 {
+		t.Fatalf("migrated bot requires one session lease, got %d", got)
 	}
 	if got := len(bySess[acpSess.ID].HostServices); got != 1 {
 		t.Fatalf("pa_worker kimi session must attach 1 hostService (ACP lane), got %d", got)

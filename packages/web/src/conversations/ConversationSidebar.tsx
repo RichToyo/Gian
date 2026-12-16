@@ -24,7 +24,7 @@ export interface SidebarActions {
   /** A local bot's DM (made first when it has none). */
   openBot(botId: string): void;
   openHome?(): void;
-  addBot?(): void;
+  startDm?(): void;
 }
 
 /** A utility entry: whether it is open and its count. */
@@ -102,9 +102,9 @@ export function ConversationSidebar({ model, activeKey, actions, threads, home, 
       <section className="cv-sec" aria-labelledby="cv-sec-dms" data-testid="section-dms"
                data-collapsed={collapsed.has('dms') ? 'true' : undefined}>
         <SectionHeader id="dms" label={t('im.section.dms')} collapsed={collapsed.has('dms')} onCollapse={setCollapsed} attention={attention(model.dms)}>
-          {actions.addBot && (
-            <button type="button" className="cv-add" aria-label={t('conversations.bot.add')} title={t('conversations.bot.add')}
-                    data-testid="bot-add" onClick={actions.addBot}><Plus aria-hidden /></button>
+          {actions.startDm && (
+            <button type="button" className="cv-add" aria-label="Start DM" title="Start DM"
+                    data-testid="bot-add" onClick={actions.startDm}><Plus aria-hidden /></button>
           )}
         </SectionHeader>
         {!collapsed.has('dms') && model.dms.map(row => (

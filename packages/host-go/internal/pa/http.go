@@ -248,10 +248,19 @@ func (e *Engine) handleEnsureConversation(w http.ResponseWriter, r *http.Request
 }
 
 func (e *Engine) handleBotMessage(w http.ResponseWriter, r *http.Request) {
-	var req BotMessageRequest
-	if err := decodeJSONBody(r, &req); err != nil {
+	var body struct {
+		BotMessageRequest
+		composerAliases
+		ClientKey string `json:"clientKey"`
+	}
+	if err := decodeJSONBody(r, &body); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
+	}
+	req := body.BotMessageRequest
+	body.apply(&req)
+	if req.Key == "" {
+		req.Key = body.ClientKey
 	}
 	deliv, err := e.SendBotMessage(r.Context(), r.PathValue("id"), req)
 	if err != nil {
@@ -823,6 +832,7 @@ func (e *Engine) handleBotEntryRetry(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	retryReq := BotMessageRequest{
+		Busy:                 "queue",
 		Text:                 text,
 		TurnSource:           evSrc,
 		ChannelID:            orig.ChannelID,
@@ -1695,5 +1705,19 @@ func writeError(w http.ResponseWriter, err error) {
 		writeJSON(w, http.StatusNotImplemented, map[string]string{"error": err.Error()})
 	default:
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+	}
+}
+
+type composerAliases struct {
+	Context  []map[string]any `json:"contextItems"`
+	Document map[string]any   `json:"composerDocument"`
+}
+
+func (a composerAliases) apply(req *BotMessageRequest) {
+	if req.ContextItems == nil {
+		req.ContextItems = a.Context
+	}
+	if req.ComposerDocument == nil {
+		req.ComposerDocument = a.Document
 	}
 }

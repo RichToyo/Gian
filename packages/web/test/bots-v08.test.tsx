@@ -21,7 +21,9 @@ const activity: PaBotActivityView = {
     { kind: 'automation', id: 'a1', title: 'Nightly e2e', detail: 'Every day at 02:00', status: 'active', lastFiredAt: null, nextRunAt: null },
     { kind: 'connector', id: 'c1', title: 'CI webhooks', detail: 'Wakes the bot', status: 'active', lastFiredAt: null, nextRunAt: null },
   ],
-  done: [],
+  done: Array.from({ length: 6 }, (_, i) => ({
+    id: String(i), title: 'Finished ' + i, finishedAt: 1000 + i, startedBy: 'owner', workers: { total: 0 },
+  })),
   memoryUpdatedAt: null,
   context: null,
 } as unknown as PaBotActivityView;
@@ -45,7 +47,7 @@ const { BotPage } = await import('../src/botsv8/BotPage.js');
 const { buildSidebar } = await import('../src/conversations/sidebar-model.js');
 const { turnSource } = await import('../src/botsv8/bot-adapter.js');
 const { setBotWorker, botWorker, __resetBotWorkersForTest } = await import('../src/botsv8/bot-worker.js');
-const { openBotSettings } = await import('../src/botsv8/bot-side.js');
+const { openBotSettings, botSide, setBotSide, __resetBotSidesForTests } = await import('../src/botsv8/bot-side.js');
 
 function inApp(node: ReactNode) {
   return <LocaleProvider locale="en"><ContextMenuProvider>{node}</ContextMenuProvider></LocaleProvider>;
@@ -132,7 +134,16 @@ describe('bot page (0.8 M5, mock 4)', () => {
     workers: [{ id: 'wk1', jobId: 'j1', sessionId: 'w9', title: 'Fix flaky checkout test', agentId: null, modelId: null, effort: null, reason: 'Waiting for the iframe', status: 'active', createdAt: 1, updatedAt: 2 }],
   } as unknown as BotDetail;
 
+  it.each([['now', 'task'], ['history', 'task'], ['upcoming', 'plugin']])('migrates %s and persists new selections', (old, tab) => {
+    localStorage.setItem('gian.bot-side:legacy', old);
+    expect(botSide('legacy')).toBe(tab);
+    setBotSide('legacy', 'memory');
+    __resetBotSidesForTests();
+    expect(botSide('legacy')).toBe('memory');
+  });
+
   function page(extra: Partial<Parameters<typeof BotPage>[0]['actions']> = {}) {
+    localStorage.removeItem('gian.bot-side:b1');
     const actions = { openDm: vi.fn(), openMemory: vi.fn(), openSession: vi.fn(), editInstructions: vi.fn(), pause: vi.fn(), delete: vi.fn(), ...extra };
     render(inApp(
       <BotPage bot={bot} detail={detail} workspaceName="acme-web" activity={<div data-testid="stream">stream</div>}
@@ -151,12 +162,12 @@ describe('bot page (0.8 M5, mock 4)', () => {
     expect(screen.queryByTestId('bot-tab-connectors-button')).toBeNull();
     // No standalone sidebar toggle: the tabs at the head's top right open it.
     expect(screen.queryByTestId('bot-pane-toggle')).toBeNull();
-    expect(screen.getByTestId('bot-side-tab-now')).toHaveAttribute('aria-pressed', 'true');
-    // The needs-you count rides on the Now tab.
-    expect(screen.getByTestId('bot-side-tab-now')).toHaveTextContent('Now1');
-    // Connectors appear compactly in the default Now tab; Automations appear in Upcoming.
+    expect(screen.getByTestId('bot-side-tab-task')).toHaveAttribute('aria-pressed', 'true');
+    // The needs-you count rides on the Task tab.
+    expect(screen.getByTestId('bot-side-tab-task')).toHaveTextContent(/^1$/);
+    expect(within(screen.getByTestId('botpane')).queryByTestId('botpane-connectors')).toBeNull();
+    await user.click(screen.getByTestId('bot-side-tab-plugin'));
     expect(within(screen.getByTestId('botpane')).getByTestId('botpane-connectors')).toHaveTextContent('CI webhooks');
-    await user.click(screen.getByTestId('bot-side-tab-upcoming'));
     expect(within(screen.getByTestId('botpane')).getByTestId('botpane-automations')).toHaveTextContent('Nightly e2e');
     await user.click(screen.getByTestId('bot-title-menu'));
     const menu = screen.getByTestId('context-menu');
@@ -171,6 +182,11 @@ describe('bot page (0.8 M5, mock 4)', () => {
     const user = userEvent.setup();
     page();
     const pane = screen.getByTestId('botpane');
+    expect(within(pane).getByText('Finished 5')).toBeInTheDocument();
+    expect(within(pane).queryByText('Finished 0')).toBeNull();
+    await user.click(within(pane).getByRole('button', { name: 'Show more (1 more)' }));
+    expect(within(pane).getByText('Finished 0')).toBeInTheDocument();
+    expect(pane).toHaveTextContent(/Needs you.*In progress.*Completed tasks/);
     expect(within(pane).getByTestId('botpane-current')).toHaveTextContent('Ship acme-web 0.8.0-beta');
     expect(within(pane).getByTestId('botpane-ask-ask1')).toHaveTextContent('Close #1190 as superseded?');
     await user.click(within(pane).getByTestId('botpane-worker-w9'));
@@ -178,7 +194,7 @@ describe('bot page (0.8 M5, mock 4)', () => {
     expect(screen.getByTestId('bot-worker')).toHaveTextContent('Dev Bot/Fix flaky checkout test');
     await user.click(screen.getByTestId('bot-worker-back'));
     expect(screen.getByTestId('stream')).toBeInTheDocument();
-    await user.click(screen.getByTestId('bot-side-tab-upcoming'));
+    await user.click(screen.getByTestId('bot-side-tab-plugin'));
     expect(screen.getByTestId('botpane')).toHaveTextContent('Nightly e2e');
     expect(screen.getByTestId('botpane')).toHaveTextContent('CI webhooks');
   });
@@ -206,7 +222,7 @@ describe('bot page (0.8 M5, mock 4)', () => {
     // no sheet of its own.
     const side = screen.getByTestId('bot-side');
     expect(side).toContainElement(gear);
-    expect(screen.getByTestId('bot-side-title')).toHaveTextContent('Bot settings');
+    expect(screen.getByTestId('bot-side-title')).toHaveTextContent('Settings');
     expect(screen.getByTestId('bot-side-tab-settings')).toHaveAttribute('aria-pressed', 'true');
     expect(screen.queryByTestId('gear-close')).toBeNull();
     expect(within(gear).getByTestId('gear-instructions')).toHaveTextContent('Ship carefully.');
@@ -240,7 +256,7 @@ describe('bot page (0.8 M5, mock 4)', () => {
     await user.click(screen.getByTestId('bot-side-close'));
     await user.click(screen.getByTestId('bot-title-menu'));
     await user.click(within(screen.getByTestId('context-menu')).getByText('Show bot sidebar'));
-    expect(screen.getByTestId('bot-side-title')).toHaveTextContent('Now');
+    expect(screen.getByTestId('bot-side-title')).toHaveTextContent('Task');
   });
 
   it('reads turn sources from bot events (stub until the Host sends them)', () => {

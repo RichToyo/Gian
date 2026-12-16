@@ -134,14 +134,19 @@ export function ConversationView({ store, channelId, bots: botLooks, pane, onPan
     .map(member => [member.id, { name: member.name, host: member.remote?.environmentName ?? null }])), [entry]);
   const extras = useLocalImExtras();
   const [phaseList, setPhaseList] = useState<readonly LocalPhase[]>([]);
-  const phaseRevision = `${state.history?.revision ?? ''}:${[...state.threads.values()].map(thread => thread.revision).join(',')}`;
+  const phaseRevision = `${state.phaseVersion}:${state.history?.revision ?? ''}:${[...state.threads.values()].map(thread => thread.revision).join(',')}`;
   useEffect(() => {
-    if (!extras.supports('phases')) return;
+    if (!extras.supports('phases') || state.revoked) return;
     const controller = new AbortController();
     void extras.phases(channelId, controller.signal).then(list => { if (!controller.signal.aborted) setPhaseList(list); }, () => undefined);
     return () => controller.abort();
-  }, [extras, channelId, phaseRevision]);
-  const phases = useMemo(() => new Map(phaseList.map(item => [phaseKey(item.entryId, item.botId), item.phase])), [phaseList]);
+  }, [extras, channelId, phaseRevision, state.revoked]);
+  const phases = useMemo(() => new Map(phaseList.map(item => {
+    // IM receipts use member IDs, while PA projects local actors with bare bot IDs.
+    const bare = item.botId.replace(/^bot_/, '');
+    const id = !receiptMembers.has(item.botId) && receiptMembers.has(bare) ? bare : item.botId;
+    return [phaseKey(item.entryId, id), item.phase] as const;
+  })), [phaseList, receiptMembers]);
   // Edits of the owner's messages (M1.7; the Host's edit route is M1.H2): read, then kept as saved here.
   const canEdit = Boolean(im) && extras.supports('edit');
   const [edits, setEdits] = useState<ReadonlyMap<string, LocalEdit>>(() => new Map());
@@ -642,7 +647,6 @@ export function ConversationView({ store, channelId, bots: botLooks, pane, onPan
                       extra={<>
                         {kind === 'group' && <Slot component={slots.mentionPicker} channelId={channelId} rootId={null} picked={composer.mentions}
                                                        onPick={composer.mention} onUnpick={composer.unmention} />}
-                        <span className="cv-composer-note">{t(kind === 'dm' ? 'conversations.composer.dmNote' : 'conversations.composer.channelNote')}</span>
                       </>} />
           )}
         </div>

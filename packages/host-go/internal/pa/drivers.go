@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/session"
 	"github.com/google/uuid"
 
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/storage"
@@ -91,12 +92,13 @@ func DecodeQueueStructuredColumns(itemsNull, ctxNull, docNull sql.NullString) ([
 
 // DeliveryResult describes the delivery created for a sent prompt.
 type DeliveryResult struct {
-	DeliveryID string `json:"delivery_id"`
-	State      string `json:"state"`
-	SessionID  string `json:"session_id"`
-	TurnID     string `json:"turn_id,omitempty"`
-	TurnNumber int    `json:"turn_number,omitempty"`
-	QueueID    string `json:"queue_id,omitempty"`
+	Event      *PAEvent `json:"event,omitempty"`
+	DeliveryID string   `json:"delivery_id"`
+	State      string   `json:"state"`
+	SessionID  string   `json:"session_id"`
+	TurnID     string   `json:"turn_id,omitempty"`
+	TurnNumber int      `json:"turn_number,omitempty"`
+	QueueID    string   `json:"queue_id,omitempty"`
 }
 
 // SessionDriver decouples PA from M2 (Session/Proxy runtime) while allowing full
@@ -356,9 +358,23 @@ func readSessionTx(ctx context.Context, tx *sql.Tx, sessionID string) (storage.S
 	return persisted, nil
 }
 
+func (d *SQLiteSessionDriver) appendOwnerEvent(ctx context.Context, tx *sql.Tx, sid, tid, text string, items, contextItems []map[string]any, doc map[string]any, steer bool) error {
+	data := map[string]any{"text": text, "input": items, "context_items": contextItems, "composer_document": doc}
+	if steer {
+		data["steered"] = true
+	}
+	_, err := session.NewEventStore(d.db, nil).AppendEventTx(ctx, tx, "", sid, tid, uuid.NewString(), "user_message", data, "")
+	return err
+}
+
+var errSteerOrigin = fmt.Errorf("%w: cannot steer message with mismatched conversation origin", ErrConflict)
+
 func (d *SQLiteSessionDriver) SendMessage(ctx context.Context, req SendMessageRequest) (DeliveryResult, error) {
 	if d == nil || d.db == nil {
 		return DeliveryResult{}, fmt.Errorf("%w: storage unavailable", ErrConflict)
+	}
+	if strings.TrimSpace(req.Text) == "" && len(req.Items) == 0 && len(req.ContextItems) == 0 && req.ComposerDocument == nil {
+		return DeliveryResult{}, ErrInvalidArgument
 	}
 	busy := strings.TrimSpace(req.Busy)
 	if busy == "" {
@@ -586,7 +602,7 @@ func (d *SQLiteSessionDriver) SendMessage(ctx context.Context, req SendMessageRe
 						activeOrigin.Epoch != req.Origin.Epoch ||
 						activeOrigin.RootID != req.Origin.RootID ||
 						activeOrigin.MembershipGeneration != req.Origin.MembershipGeneration {
-						return DeliveryResult{}, fmt.Errorf("%w: cannot steer message with mismatched conversation origin", ErrConflict)
+						return DeliveryResult{}, errSteerOrigin
 					}
 				} else if (activeOrigin != nil) != (req.Origin != nil) {
 					// P0-5: Reject ALL asymmetric missing provenance (untagged -> channel, untagged -> DM, tagged -> untagged).
@@ -628,16 +644,8 @@ func (d *SQLiteSessionDriver) SendMessage(ctx context.Context, req SendMessageRe
 					return DeliveryResult{}, fmt.Errorf("failed to persist steered turn %q update (affected=%d)", activeTurnID, n)
 				}
 
-				evData, _ := json.Marshal(map[string]any{"text": req.Text, "steered": true})
-				evInsRes, err := tx.ExecContext(ctx, `
-					INSERT INTO events (id, session_id, turn_id, call_id, type, data)
-					VALUES (?, ?, ?, ?, 'user_message', ?)
-				`, uuid.NewString(), req.SessionID, activeTurnID, uuid.NewString(), string(evData))
-				if err != nil {
+				if err := d.appendOwnerEvent(ctx, tx, req.SessionID, activeTurnID, req.Text, req.Items, req.ContextItems, req.ComposerDocument, true); err != nil {
 					return DeliveryResult{}, err
-				}
-				if n, raErr := evInsRes.RowsAffected(); raErr != nil || n != 1 {
-					return DeliveryResult{}, fmt.Errorf("failed to persist steered user_message event (affected=%d)", n)
 				}
 
 				deliveryID := reqDeliveryID
@@ -716,6 +724,9 @@ func (d *SQLiteSessionDriver) SendMessage(ctx context.Context, req SendMessageRe
 	}
 	if n, raErr := tInsRes.RowsAffected(); raErr != nil || n != 1 {
 		return DeliveryResult{}, fmt.Errorf("failed to insert running turn %q (affected=%d)", turnID, n)
+	}
+	if err := d.appendOwnerEvent(ctx, tx, req.SessionID, turnID, req.Text, req.Items, req.ContextItems, req.ComposerDocument, false); err != nil {
+		return DeliveryResult{}, err
 	}
 	state := "started"
 	if status == "running" && busy == "steer" {
@@ -900,6 +911,9 @@ func (d *SQLiteSessionDriver) CompleteActiveTurn(ctx context.Context, sessionID 
 		return nil, fmt.Errorf("failed to insert drained turn %q (affected=%d)", turnID, n)
 	}
 
+	if err := d.appendOwnerEvent(ctx, tx, sessionID, turnID, qText, items, ctxItems, doc, false); err != nil {
+		return nil, err
+	}
 	var delivRes sql.Result
 	if delivID != "" {
 		delivRes, err = tx.ExecContext(ctx, `

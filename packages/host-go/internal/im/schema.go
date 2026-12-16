@@ -11,6 +11,18 @@ const supplementarySchemaSQL = `
 -- Supplementary IM tables built idempotently on top of M1's 0001_init.sql.
 -- Never mutates M1 migration files.
 
+CREATE TABLE IF NOT EXISTS im_local_composers (
+  message_id TEXT PRIMARY KEY REFERENCES im_messages(id) ON DELETE CASCADE,
+  payload TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS im_thread_reads (
+  root_id TEXT NOT NULL REFERENCES im_messages(id) ON DELETE CASCADE,
+  member_id TEXT NOT NULL REFERENCES im_members(id) ON DELETE CASCADE,
+  last_id TEXT NOT NULL REFERENCES im_messages(id) ON DELETE CASCADE,
+  PRIMARY KEY(root_id, member_id)
+);
+
 CREATE TABLE IF NOT EXISTS im_account_meta (
   account_id    TEXT PRIMARY KEY REFERENCES im_accounts(id) ON DELETE CASCADE,
   enrollment_id TEXT NOT NULL DEFAULT ''

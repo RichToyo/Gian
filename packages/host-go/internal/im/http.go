@@ -543,7 +543,16 @@ func (s *Service) handleSearchDMs(w http.ResponseWriter, r *http.Request) {
 		writeHostError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"dms": list})
+	items := make([]map[string]any, 0, len(list))
+	_, connected := s.IsCompanyConnected()
+	for _, d := range list {
+		m := d.Member
+		if m.Kind != MemberKindBot {
+			continue
+		}
+		items = append(items, map[string]any{"memberId": m.ID, "localBotId": m.LocalBotID, "displayName": m.DisplayName, "handle": m.Handle, "isLocal": m.IsLocal, "hostLabel": m.HostLabel, "connected": m.IsLocal || connected, "existingConversationId": d.ConversationID})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"dms": list, "items": items})
 }
 
 func (s *Service) handleSearchConversations(w http.ResponseWriter, r *http.Request) {
@@ -769,18 +778,27 @@ func (s *Service) handleRemoveMember(w http.ResponseWriter, r *http.Request) {
 
 func (s *Service) handleOpenDM(w http.ResponseWriter, r *http.Request) {
 	var body struct {
+		Peer     string `json:"peer_member_id"`
+		Bot      string `json:"bot_id"`
 		MemberID string `json:"member_id"`
 	}
 	if err := decodeStrictBody(r, defaultBodyCapBytes, &body); err != nil {
 		writeHostError(w, err)
 		return
 	}
-	conv, err := s.OpenDMForMachine(r.Context(), body.MemberID, s.requesterMachineFromHeader(r))
+	if body.Peer != "" && body.MemberID != "" || body.Bot != "" && (body.Peer != "" || body.MemberID != "") {
+		writeHostError(w, NewHostError(HostErrInvalidArgument, nil))
+		return
+	}
+	if body.Peer != "" {
+		body.MemberID = body.Peer
+	}
+	conv, err := s.openDMTarget(r.Context(), body.MemberID, body.Bot, s.requesterMachineFromHeader(r))
 	if err != nil {
 		writeHostError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"conversation": conv})
+	writeJSON(w, http.StatusOK, map[string]any{"conversation": conv, "id": conv.ID, "channelId": conv.ID})
 }
 
 func (s *Service) handleSendMessage(w http.ResponseWriter, r *http.Request) {
@@ -935,7 +953,18 @@ func (s *Service) handleListReceipts(w http.ResponseWriter, r *http.Request) {
 		writeHostError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"receipts": list})
+	items := make([]LocalPhase, 0, len(list))
+	bots := map[string]string{}
+	for _, rec := range list {
+		if rec.Phase == nil || rec.Dispatch != nil {
+			continue
+		}
+		if bots[rec.BotMemberID] == "" {
+			bots[rec.BotMemberID] = s.ReceiptBotID(r.Context(), rec.BotMemberID)
+		}
+		items = append(items, LocalPhase{rec.MessageID, bots[rec.BotMemberID], *rec.Phase})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"receipts": list, "items": items})
 }
 
 func (s *Service) handleRetryDispatch(w http.ResponseWriter, r *http.Request) {

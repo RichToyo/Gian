@@ -129,6 +129,18 @@ func TestEventStoreLegacyArtifactHydration(t *testing.T) {
 		}
 	}
 
+	// A native v2 envelope inside a v3 payload can itself contain a linked display artifact.
+	native, _ := json.Marshal(map[string]any{"__gian_event": 2, "provider": "claude", "raw": map[string]any{"private": "native"}, "display": map[string]any{"type": "message", "data": map[string]any{"text": map[string]any{"__gian_artifact": 1, "id": textArt.id}}}})
+	wrapper := prepareArtifact("$payload", "json", "application/json", native)
+	insertArt(wrapper)
+	if _, err := db.Writer().ExecContext(ctx, `INSERT INTO events(id,session_id,turn_id,call_id,type,data,sequence)
+VALUES ('ev-native',?,'t-a','c3','claude.assistant',json_object('__gian_event',3,'payload',json_object('__gian_artifact',1,'id',?)),2)`, sessA.ID, wrapper.id); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Writer().ExecContext(ctx, `INSERT INTO event_artifact_links(event_id,artifact_id,path) VALUES ('ev-native',?,'$payload'),('ev-native',?,'display.data.text')`, wrapper.id, textArt.id); err != nil {
+		t.Fatal(err)
+	}
+
 	// Event 2 in session B legitimately shares the exact same content-addressed textArt via its own link.
 	evBData, _ := json.Marshal(map[string]any{
 		"raw": map[string]any{
@@ -159,8 +171,16 @@ func TestEventStoreLegacyArtifactHydration(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ListEventsPage(sessA) failed: %v", err)
 	}
-	if len(pageA.Events) != 1 {
-		t.Fatalf("expected 1 event in sessA, got %d", len(pageA.Events))
+	if len(pageA.Events) != 2 {
+		t.Fatal(len(pageA.Events))
+	}
+	ev := pageA.Events[1]
+	if ev.Type != "claude.assistant" || ev.Provider != "claude" || ev.Display == nil || ev.Display.Type != "message" || ev.Display.Data["text"] != sharedText || len(ev.Data) != 0 {
+		t.Fatal("native display not projected")
+	}
+	internal, _, err := store.ListEvents(ctx, sessA.ID, ListEventsOptions{})
+	if err != nil || len(internal) != 2 || internal[1].Data["private"] != "native" {
+		t.Fatal("missing native data", err)
 	}
 	rawA := pageA.Events[0].Data["raw"].(map[string]any)
 	if got := rawA["summary"].(string); got != sharedText {

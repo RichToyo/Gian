@@ -31,9 +31,8 @@ import { httpChannelAdapter, withoutWorkerTraffic, type UploadedFile } from '../
 import { ChannelContext } from '../bots/channel/channel-context.js';
 import { useBotChannel } from '../bots/channel/use-bot-channel.js';
 import { BotChannel } from '../bots/channel/BotChannel.js';
-import { BotDmComposer } from '../im-composer/BotDmComposer.js';
+import { attachmentInputItem } from '../attachments.js';
 import type { ComposerSendFields } from '../im-composer/model.js';
-import { useSessionUploader } from '../im-composer/uploaders.js';
 import { BotThreadPane } from '../bots/channel/BotThreadPane.js';
 import { BotBackgroundSection } from '../bots/channel/BotBackground.js';
 import { dispatchAttachmentUpload } from '../operations/message.js';
@@ -447,6 +446,7 @@ export function SessionMain({
   const bot = bots?.find(candidate => candidate.sessionId === session.id) ?? null;
   const botDetail = useBotDetail(bot?.id ?? null);
   const isBot = bot !== null;
+  const turnRunning = isTurnRunning(session.status, pending);
   const embeddedInBotPage = useBotPageEmbedded();
   const embeddedInSessionFrame = useSessionSideEmbedded();
   const suppressLegacyStatus = embeddedInBotPage || embeddedInSessionFrame;
@@ -490,7 +490,6 @@ export function SessionMain({
 
   // The bot conversation's pictures that are not on the Host (clipboard,
   // plain browser) upload into its session; everything else goes by path.
-  const botUpload = useSessionUploader(isBot ? session.id : null);
   const channelAdapter = useMemo(() => {
     if (!channelOn || !bot) return null;
     const upload = dispatch ? async (file: File): Promise<UploadedFile> => {
@@ -568,6 +567,17 @@ export function SessionMain({
       setLocalSends(previous => previous.map(entry => (entry.key === key ? { ...entry, state: 'failed', error: message } : entry)));
     }
   }, [bot, t]);
+  // Busy sends also go through the owner endpoint: the bot decides whether to steer or queue.
+  function sendOwnerMessage(text: string, options?: Parameters<typeof onSteer>[1]) {
+    const key = 'web-' + crypto.randomUUID();
+    const fields: ComposerSendFields = {
+      ...(options?.attachments?.length ? { items: options.attachments.map(attachmentInputItem) } : {}),
+      ...(options?.contextItems?.length ? { context_items: options.contextItems } : {}),
+      ...(options?.composerDocument ? { composer_document: options.composerDocument } : {}),
+    };
+    void (channel.env ? channel.send(text, key, fields) : sendToBot(text, key, fields));
+  }
+
   // A Worker's conversation opens with the bot that started it.
   const workerExtras = useMemo(() => (parentBot ? [{
     id: `worker-origin:${parentBot.id}`,
@@ -894,12 +904,6 @@ export function SessionMain({
             <p className="worker-readonly-note" role="note" data-testid="worker-readonly">
               {t('conversations.worker.note').split('{bot}').join(parentBot.name)}
             </p>
-          ) : isBot && bot ? (
-            // A bot's conversation: the IM composer (Model, Thinking and
-            // Approval live in Bot Settings), not the Worker composer.
-            <BotDmComposer botId={bot.id} botName={bot.name} upload={botUpload}
-                           disabled={sessionCompleted || agentDeleted || agentDisabled || remoteUnavailable || archivedReadOnly}
-                           onSend={(text, key, fields) => (channel.env ? channel.send(text, key, fields) : sendToBot(text, key, fields))} />
           ) : (
             <Composer
               session={session}
@@ -907,7 +911,7 @@ export function SessionMain({
               // The control row (owner 2026-12-05): Agent · effort · fast · context
               // ring (no percentage, owner 2026-12-05) on the left; Translate, mode,
               // + and Send on the right; nothing under the composer.
-              trailing={(
+              trailing={!isBot && (
                 <AutoTranslationChip
                   on={translation.state.enabled}
                   title={t('translation.auto')}
@@ -919,12 +923,8 @@ export function SessionMain({
               )}
               onSend={(text, options) => {
                 if (isBot) {
-                  if ((options?.attachments?.length ?? 0) > 0 || (options?.contextItems?.length ?? 0) > 0) {
-                    toast({ kind: 'warning', message: t('assistant.textOnly') });
-                    return Promise.reject(new Error(t('assistant.textOnly')));
-                  }
-                  if (channel.env) void channel.send(text);
-                  else void sendToBot(text);
+                  sendOwnerMessage(text, options);
+                  for (const file of options?.attachments ?? []) URL.revokeObjectURL(file.previewUrl);
                   return;
                 }
                 if (!translation.state.enabled || !text.trim()) {
@@ -967,16 +967,17 @@ export function SessionMain({
               }}
               onSendSkill={onSendSkill}
               onStop={onStop}
-              onQueueAdd={isBot ? text => { void (channel.env ? channel.send(text) : sendToBot(text)); } : onQueueAdd}
-              onSteer={isBot ? text => { void (channel.env ? channel.send(text) : sendToBot(text)); } : onSteer}
+              onQueueAdd={isBot ? (text, attachments, contextItems, composerDocument) =>
+                sendOwnerMessage(text, { attachments, contextItems, composerDocument }) : onQueueAdd}
+              onSteer={isBot ? sendOwnerMessage : onSteer}
               onSetMode={onSetMode}
               onSetModel={onSetModel}
               onSetEffort={onSetEffort}
               onSetServiceTier={onSetServiceTier}
               onSetNativeConfig={onSetNativeConfig}
               onSetTurnConfig={onSetTurnConfig}
-              // A bot's chat feels like IM: it never locks while the bot works.
-              disabled={(pending && !isBot) || sessionCompleted || agentDeleted || agentDisabled || remoteUnavailable || archivedReadOnly}
+              // Queue mode routes Enter / Ctrl+Enter without locking the editor or Stop.
+              disabled={(isBot ? turnRunning : pending) || sessionCompleted || agentDeleted || agentDisabled || remoteUnavailable || archivedReadOnly}
               // Blocked for a reason other than a running turn: never say "queued".
               {...(archivedReadOnly
                 ? { busyPlaceholder: t('composer.placeholder.archived') }
@@ -985,8 +986,8 @@ export function SessionMain({
                 : agentDeleted || agentDisabled || remoteUnavailable
                   ? { busyPlaceholder: t('composer.placeholder.unavailable') }
                   : {})}
-              running={isTurnRunning(session.status, pending)}
-              disabledSubmitBehavior={sessionCompleted || remoteUnavailable || archivedReadOnly ? 'block' : 'queue'}
+              running={turnRunning}
+              disabledSubmitBehavior={sessionCompleted || (isBot && (agentDeleted || agentDisabled)) || remoteUnavailable || archivedReadOnly ? 'block' : 'queue'}
               executor={session.executor}
               agentId={session.agent_id ?? null}
               workspaceId={workspace?.id}

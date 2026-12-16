@@ -766,8 +766,12 @@ func (s *CredentialStore) RevokeSessionCredentials(ctx context.Context, sessionI
 	res, err := s.db.Writer().ExecContext(ctx, `
 		UPDATE tool_credentials
 		SET revoked_at = ?, updated_at = ?
-		WHERE session_id = ? AND actor_kind = ? AND revoked_at IS NULL
-	`, nowStr, nowStr, sessID, string(ActorInternalSession))
+		WHERE session_id = ? AND revoked_at IS NULL AND (
+			actor_kind = ? OR (actor_kind = ? AND EXISTS (
+				SELECT 1 FROM pa_bots WHERE session_id = ? AND deleted_at IS NULL
+			))
+		)
+	`, nowStr, nowStr, sessID, string(ActorInternalSession), string(ActorExternalController), sessID)
 	if err != nil {
 		return revoked, err
 	}

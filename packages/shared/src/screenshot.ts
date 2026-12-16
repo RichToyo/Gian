@@ -1,5 +1,6 @@
 /** The composer that owns a screenshot at the instant capture starts. */
 export type GianScreenshotTarget =
+  | { kind: 'im'; channelId: string; rootId?: string | null }
   | {
       kind: 'session';
       sessionId: string;
@@ -53,7 +54,8 @@ export interface GianScreenshotPreferences {
 /** Node-free screenshot surface exposed only to Gian's trusted web renderer. */
 export interface GianScreenshotApi {
   setTarget(target: GianScreenshotTarget | null): Promise<boolean>;
-  start(): Promise<GianScreenshotStartResult>;
+  onImCancelled?(listener: () => void): () => void;
+  start(target?: Extract<GianScreenshotTarget, { kind: 'im' }>): Promise<GianScreenshotStartResult>;
   getState(): Promise<GianScreenshotState>;
   getPreferences(): Promise<GianScreenshotPreferences>;
   setPreferences(preferences: GianScreenshotPreferences): Promise<GianScreenshotPreferences>;

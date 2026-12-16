@@ -39,6 +39,12 @@ import type {
 
 export interface PageQuery { cursor?: string; around?: string; limit?: number }
 
+// Older shared schemas only know attention. Keep strict validation of the rest of the frame.
+export function normalizeReceiptEvent(raw: unknown): unknown {
+  return raw && typeof raw === 'object' && 'reason' in raw && raw.reason === 'receipt'
+    ? { ...raw, reason: 'attention' } : raw;
+}
+
 /** The Host surface the store reads through. The fixture adapter
  *  (`fixture-conversations.ts`) and a Host adapter implement it. */
 export interface ConversationAdapter {
@@ -63,6 +69,7 @@ const MAX_ACTIVITY_PAGES = 20;
 
 export interface ChannelState {
   epoch: string | null;
+  phaseVersion?: number;
   revision: number;
   history: ConversationHistory | null;
   threads: ReadonlyMap<string, ConversationThread>;
@@ -282,7 +289,12 @@ export class ConversationStore {
   async send(input: ConversationOwnerSend): Promise<ConversationReceipt> {
     const receipt = conversationReceiptSchema.parse(await this.adapter.send(input));
     if (receipt.channelId !== input.channelId) throw new Error('Receipt for another channel');
+    this.invalidatePhases(input.channelId);
     return receipt;
+  }
+
+  private invalidatePhases(channelId: string): void {
+    this.patchChannel(channelId, state => ({ ...state, phaseVersion: (state.phaseVersion ?? 0) + 1 }));
   }
 
   /** Acknowledges a visible scope once per fence position. */
@@ -299,7 +311,7 @@ export class ConversationStore {
 
   /** Applies a Host invalidation; returns the reloads it started. */
   async handleEvent(raw: unknown): Promise<void> {
-    const parsed = conversationEventSchema.safeParse(raw);
+    const parsed = conversationEventSchema.safeParse(normalizeReceiptEvent(raw));
     if (!parsed.success) return;
     const event: ConversationEvent = parsed.data;
     const state = this.channel(event.channelId);
@@ -312,6 +324,7 @@ export class ConversationStore {
       return;
     }
     if (state.revoked) return;
+    this.invalidatePhases(event.channelId);
     if (state.epoch !== null && state.epoch !== event.epoch) {
       // A new epoch invalidates cursors, fences and cached pages.
       this.dropPending(event.channelId);

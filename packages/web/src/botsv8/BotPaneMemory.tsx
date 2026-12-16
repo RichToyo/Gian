@@ -92,10 +92,11 @@ export function BotPaneMemory({ botId, updatedAt, onOpen }: { botId: string; upd
 
 function at(task: PaTaskSummary): number { return task.finishedAt ?? task.updatedAt; }
 
-/** The `.botpane` History tab (PRD §5.5, M5.7): finished work by day. */
+/** Completed tasks, newest first across all days. */
 export function BotPaneHistory({ done, onOpenSession }: { done: readonly PaTaskSummary[]; onOpenSession: (sessionId: string) => void }) {
   const t = useT();
-  const days = historyDays(done);
+  const [limit, setLimit] = useState(5);
+  const days = historyDays(done, Date.now(), limit);
   if (days.length === 0) return <p className="bp8-empty">{t('bots8.pane.noHistory')}</p>;
   const origin = (task: PaTaskSummary) => t(`bots8.history.from.${task.startedBy}`);
   return (
@@ -125,6 +126,11 @@ export function BotPaneHistory({ done, onOpenSession }: { done: readonly PaTaskS
           })}
         </section>
       ))}
+      {done.length > limit && (
+        <button type="button" className="link8" onClick={() => setLimit(limit + 5)}>
+          {t('bots8.repo.more').replace('{n}', String(done.length - limit))}
+        </button>
+      )}
     </div>
   );
 }

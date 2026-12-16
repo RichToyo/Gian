@@ -150,7 +150,9 @@ function MessageRow({ message, bots, children, via, testId, channelId, hint, onR
           {message.author.remote && <span className="cv-remote" data-offline={message.author.remote.connected ? undefined : 'true'}
                                           data-testid={`remote-author-${message.id}`}>· {message.author.remote.environmentName}</span>}
           {bot && <span className="cv-tag">{t('channel.botTag')}</span>}
-          <time dateTime={new Date(message.createdAt).toISOString()}>{formatTime(message.createdAt)}</time>
+          {Number.isFinite(new Date(message.createdAt).getTime()) && (
+            <time dateTime={new Date(message.createdAt).toISOString()}>{formatTime(message.createdAt)}</time>
+          )}
           {edited && <span className="cv-edited" data-testid={`edited-${message.id}`}>{t('im.edit.edited')}</span>}
           {edited && acts?.remoteBots && <span className="cv-edit-hint" data-testid={`edit-hint-${message.id}`}>{t('im.edit.remoteHint')}</span>}
         </header>

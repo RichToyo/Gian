@@ -31,7 +31,7 @@ import {
   ITALIC_STAR, ITALIC_UNDERSCORE, LINK, ORDERED_LIST, QUOTE, STRIKETHROUGH, UNORDERED_LIST, type Transformer,
 } from '@lexical/markdown';
 import {
-  $getRoot, $getSelection, $isRangeSelection, COMMAND_PRIORITY_HIGH, DROP_COMMAND, FORMAT_TEXT_COMMAND, KEY_ENTER_COMMAND,
+  $createParagraphNode, $getRoot, $getSelection, $isRangeSelection, COMMAND_PRIORITY_HIGH, DROP_COMMAND, FORMAT_TEXT_COMMAND, KEY_ENTER_COMMAND,
   PASTE_COMMAND, type LexicalEditor, type TextFormatType,
 } from 'lexical';
 
@@ -75,8 +75,13 @@ function Bridge({ onReady, value, emitted }: { onReady: (editor: LexicalEditor) 
     if (value === emitted.current) return;
     emitted.current = value;
     editor.update(() => {
+      const root = $getRoot();
+      if (!value) {
+        root.clear().append($createParagraphNode());
+        return;
+      }
       $convertFromMarkdownString(value, RICH_TRANSFORMERS);
-      $getRoot().selectEnd();
+      root.selectEnd();
     });
   }, [editor, value, emitted]);
   return null;
@@ -139,7 +144,7 @@ export const RichTextBox = forwardRef<RichTextBoxHandle, RichTextBoxProps>(funct
     namespace: 'local-im-composer',
     editable: !disabled,
     nodes: [QuoteNode, ListNode, ListItemNode, LinkNode, CodeNode, CodeHighlightNode],
-    onError: (error: Error) => { throw error; },
+    onError: (error: Error) => { console.error('IM editor update failed', error); },
     editorState: value ? () => $convertFromMarkdownString(value, RICH_TRANSFORMERS) : undefined,
     theme: {
       text: { bold: 'imc-b', italic: 'imc-i', strikethrough: 'imc-s', code: 'imc-code' },

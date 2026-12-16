@@ -16,7 +16,7 @@
  * session IDs): everything here goes through local IM extras `translation`.
  * Without it Translate is absent and the toggle is disabled with why.
  */
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ChevronUp, Languages, RotateCw } from 'lucide-react';
 import { DEFAULT_TRANSLATION_PREFERENCES, isTranslationConfigured, type TranslationPreferences } from '@gian/shared';
 import { languageName } from '@gian/chat-ui';
@@ -80,13 +80,25 @@ export function useImTranslation({ extras, channelId, preferences, enabled }: {
   const reason = !enabled ? null : !served ? t('im.translate.gated') : !configured ? t('im.translate.setup') : null;
   const [readings, setReadings] = useState<ReadonlyMap<string, Reading>>(() => new Map());
   const [originals, setOriginals] = useState<ReadonlyMap<string, LocalOriginal>>(() => new Map());
-  const [sendOn, setSendOn] = useState(false);
+  const [sendOn, showSendOn] = useState(false);
   const [sendFailure, setSendFailure] = useState<ReadonlyMap<string, SendFailure>>(() => new Map());
+  const toggleVersion = useRef(0);
+  const setSendOn = useCallback((enabled: boolean) => {
+    ++toggleVersion.current;
+    showSendOn(enabled);
+    void extras.setTranslation?.(channelId, enabled).catch(error => console.warn('Could not persist IM translation', error));
+  }, [extras, channelId]);
+
   const [skips] = useState(() => new Set<string>());
 
   useEffect(() => {
     if (!served) return;
     const controller = new AbortController();
+    const version = ++toggleVersion.current;
+    showSendOn(false);
+    void extras.translationState?.(channelId, controller.signal).then(state => {
+      if (!controller.signal.aborted && version === toggleVersion.current) showSendOn(state.enabled === true);
+    }, () => undefined);
     void extras.originals(channelId, controller.signal).then(list => {
       if (!controller.signal.aborted) setOriginals(new Map(list.map(item => [item.entryId, item])));
     }, () => undefined);
@@ -141,7 +153,7 @@ export function useImTranslation({ extras, channelId, preferences, enabled }: {
     }),
     sendOn: available && sendOn, setSendOn, prepare, record, sendFailure,
     skipOnce: (scope: string) => { skips.add(scope); },
-  }), [available, reason, prefs, readings, originals, toggleRead, runRead, sendOn, prepare, record, sendFailure, skips]);
+  }), [available, reason, prefs, readings, originals, toggleRead, runRead, sendOn, setSendOn, prepare, record, sendFailure, skips]);
 }
 
 /** The inline block under a message: a reading translation, or a translated send's Original. */

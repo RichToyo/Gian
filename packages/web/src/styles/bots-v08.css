@@ -94,16 +94,11 @@
 .bot8-title svg { width: 14px; height: 14px; flex: none; color: var(--text-3); }
 .bot8-title:hover { background: oklch(from var(--text) l c h / 0.05); }
 .bot8-status { display: inline-flex; align-items: center; gap: 6px; flex: none; color: var(--text-3); font-size: var(--fz-12); }
-/* The unified sidebar tabs (Now | Upcoming | History | Memory | Bot
-   settings) at the right end of the title row; the title truncates first. */
+/* The title truncates before the sidebar tabs. */
 .bot8-head-fill { flex: 1 1 0; min-width: 8px; }
 .bot8-side-tabs { flex: none; }
 @container p1main (max-width: 600px) {
   .bot8-head .pill8[data-tone="kind"] { display: none; }
-  .bot8-head .psd-tab:not(.icon-only) { padding: 0 7px; }
-  .bot8-head .psd-tab:has(svg) .psd-tab-label {
-    position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap;
-  }
 }
 @container p1main (max-width: 400px) {
   .bot8-head .bot8-status { display: none; }
@@ -178,7 +173,7 @@
 button.bp8-line { cursor: pointer; }
 button.bp8-line:hover { background: oklch(from var(--text) l c h / 0.05); }
 .bp8-empty { margin: 2px 0; color: var(--text-3); font-size: 13px; }
-/* Compact Automations & Connectors summaries inside Now tab. */
+/* Compact Automations & Connectors summaries inside Plugin. */
 .bp8-section { display: flex; flex-direction: column; gap: 6px; margin-top: 4px; }
 .bp8-manage { font-size: 12px; font-weight: 550; }
 .bp8-manage svg { width: 13px; height: 13px; }

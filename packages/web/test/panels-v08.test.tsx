@@ -154,7 +154,8 @@ describe('Session File · Git sidebar', () => {
     expect(screen.queryByTestId('session-side-toggle')).toBeNull();
     const tabs = screen.getByTestId('session-side-tabs');
     expect(within(screen.getAllByTestId('head')[0]!).getByTestId('session-side-tabs')).toBe(tabs);
-    expect(within(tabs).getAllByRole('button').map(tab => tab.textContent)).toEqual(['Status', 'Files', 'Git']);
+    expect(within(tabs).getAllByRole('button').map(tab => tab.getAttribute('aria-label'))).toEqual(['Status', 'Files', 'Git']);
+    expect(within(tabs).getAllByRole('button').map(tab => tab.getAttribute('data-tooltip'))).toEqual(['Status', 'Files', 'Git']);
     expect(screen.getByTestId('session-side-tab-file')).toHaveAttribute('aria-pressed', 'false');
 
     await user.click(screen.getByTestId('session-side-tab-file'));

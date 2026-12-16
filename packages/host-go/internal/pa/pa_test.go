@@ -2064,7 +2064,7 @@ func TestR10_P1_1_QueuedTransitionIgnoredWritesRollBack(t *testing.T) {
 		t.Fatalf("SendBotMessage 1: %v", err)
 	}
 	if _, err := engine.SendBotMessage(ctx, bot.ID, pa.BotMessageRequest{
-		Text: "turn-2-queued", TurnSource: "dm",
+		Text: "turn-2-queued", TurnSource: "dm", Busy: "queue",
 	}); err != nil {
 		t.Fatalf("SendBotMessage 2 (queued): %v", err)
 	}

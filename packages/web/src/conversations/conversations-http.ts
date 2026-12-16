@@ -36,7 +36,7 @@ import { conversationLocalMethods, conversationRoutes, conversationSocketSchemas
 import { loadPaResource } from '../api.js';
 import { runAnswerDecision, runMarkChannelRead, runSendChannelMessage } from '../operations/conversations.js';
 import { loadBots } from '../bots/bots-client.js';
-import type { ConversationAdapter, PageQuery } from './conversation-store.js';
+import { normalizeReceiptEvent, type ConversationAdapter, type PageQuery } from './conversation-store.js';
 import type { FollowedThreadsSocket } from './followed-threads-http.js';
 import type { ConversationDirectory, ConversationOwnerSend, ConversationReadAck, DecisionAnswerEnvelope, DecisionAnswerReceipt, TaskActivityPage, TaskProjection } from './shared-types.js';
 
@@ -186,7 +186,7 @@ export function httpConversations(options: { socket?: ConversationSocket | null 
       const socket = options.socket;
       if (!socket) return () => {};
       return socket.onMessage(raw => {
-        const frame = conversationSocketSchemas['channels.changed'].safeParse(raw);
+        const frame = conversationSocketSchemas['channels.changed'].safeParse(normalizeReceiptEvent(raw));
         if (!frame.success) return;
         // The store reads the invalidation itself (conversationEventSchema).
         const { type: _type, version: _version, ...event } = frame.data;
