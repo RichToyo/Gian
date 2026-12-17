@@ -14,44 +14,23 @@ const INTERNAL_RENEWAL_WINDOW_MS = 7 * 24 * 60 * 60 * 1_000;
 const DUMMY_HASH = createHash('sha256').update('gian-tool-invalid-credential').digest();
 const KNOWN_METHODS = new Set<string>(GIAN_TOOL_METHODS);
 const ADMIN_ONLY_METHODS = new Set<GianToolMethod>(['task.create', 'task.update']);
-// schedule.* is conversation-bound: only internal Gian Sessions may hold the
-// grants; external controllers manage Schedules via the Desktop REST API.
-const INTERNAL_ONLY_METHODS = new Set<GianToolMethod>([
-  'pa.routes', 'pa.status', 'pa.delegate', 'pa.progress', 'pa.deadline', 'pa.finish', 'pa.work', 'pa.ask', 'pa.search',
-  'pa.channel.read', 'pa.channel.react', 'pa.channel.post', 'pa.channel.reply', 'pa.memory.read',
-  'pa.connectors.list',
-  'pa.connectors.create',
-  'pa.connectors.rotate',
-  'pa.connectors.revoke',
-  'browser.tabs',
-  'browser.open',
-  'browser.snapshot',
-  'browser.click',
-  'browser.fill',
-  'browser.press',
-  'browser.wait',
-  'browser.evaluate',
-  'browser.screenshot',
-  'browser.go_back',
-  'browser.reload',
-  'browser.close',
-  'schedule.preview',
-  'schedule.create',
-  'schedule.list',
-  'schedule.get',
-  'schedule.update',
-  'schedule.pause',
-  'schedule.resume',
-  'schedule.run_now',
-  'schedule.archive',
-]);
+// Keep internal-only prefixes aligned with packages/host-go/internal/mcp/rbac.go
+// so external controllers cannot obtain pa.*, im.*, browser.*, computer.*, or schedule.*.
+function isInternalOnlyMethod(method: GianToolMethod): boolean {
+  return method.startsWith('pa.')
+    || method.startsWith('im.')
+    || method.startsWith('browser.')
+    || method.startsWith('computer.')
+    || method.startsWith('schedule.');
+}
 
 export type GianToolRole = 'standard' | 'admin';
 
 export function defaultGianToolGrants(role: GianToolRole): GianToolMethod[] {
   return GIAN_TOOL_METHODS.filter(method =>
     !method.startsWith('pa.connectors.') && !method.startsWith('pa.channel.')
-    && method !== 'pa.memory.read' && (role === 'admin' || !ADMIN_ONLY_METHODS.has(method)));
+    && !method.startsWith('im.') && method !== 'pa.memory.read'
+    && (role === 'admin' || !ADMIN_ONLY_METHODS.has(method)));
 }
 
 /** The user-facing Task tools. Gian no longer shows Tasks (owner
@@ -305,8 +284,8 @@ export class GianToolCredentialManager {
     }
     const role = input.role ?? 'standard';
     const requested = input.grants
-      ?? defaultGianToolGrants(role).filter(method => !INTERNAL_ONLY_METHODS.has(method));
-    if (requested.some(method => INTERNAL_ONLY_METHODS.has(method))) {
+      ?? defaultGianToolGrants(role).filter(method => !isInternalOnlyMethod(method));
+    if (requested.some(method => isInternalOnlyMethod(method))) {
       throw new Error('requested Gian Tool method requires an internal Session credential');
     }
     return this.issue({

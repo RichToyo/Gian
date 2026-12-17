@@ -3,7 +3,7 @@
   "product": "Gian",
   "repository": "RichToyo/Gian",
   "sourceRepository": "RichToyo/Gian-Dev",
-  "sourceCommit": "8acbe83cef551c8212df24543407e92ee26b92e5",
+  "sourceCommit": "5ff4192beaf226d6f163f56cc35a1baaee883b8c",
   "workingTree": false,
   "files": [
     {
@@ -5004,7 +5004,7 @@
     {
       "path": "packages/host/src/tool/access.ts",
       "mode": 420,
-      "sha256": "8ae53d48db10efdec4a876943eb5ccf0559a9806de9b689899a3d79f0df72996"
+      "sha256": "5537f73acb32e763366ab02cfee59a363c156e4e52b6e207ddd46880f4bda69e"
     },
     {
       "path": "packages/host/src/tool/browser-broker.ts",
@@ -5014,7 +5014,7 @@
     {
       "path": "packages/host/src/tool/credentials.ts",
       "mode": 420,
-      "sha256": "0e93b49c59a69d6be625039c95dfc1afa731c8461f6249030b80542c148d7773"
+      "sha256": "72c5d029ffd7870d7a6f3c90cacaa3e5fd53420b65c87450c509efaeeb354061"
     },
     {
       "path": "packages/host/src/tool/errors.ts",
@@ -5894,7 +5894,7 @@
     {
       "path": "packages/host/test/gian-tool-credentials.test.ts",
       "mode": 420,
-      "sha256": "27ab347019aea12dd09eeb47a3ff804318ed4b8e708ad8f7226f24de1b8253af"
+      "sha256": "1638bc323d7c069f139d084537c36ee32f52fa839bbaffa2b2b7ef8546e6d325"
     },
     {
       "path": "packages/host/test/gian-tool-environment.test.ts",

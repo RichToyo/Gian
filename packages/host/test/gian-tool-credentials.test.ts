@@ -7,6 +7,7 @@ import { openDatabase, type Db } from '../src/storage/db.js';
 import { GianToolAccessController } from '../src/tool/access.js';
 import {
   defaultGianToolGrants,
+  defaultInternalSessionGrants,
   GianToolCredentialManager,
 } from '../src/tool/credentials.js';
 import type { GianToolService } from '../src/tool/service.js';
@@ -84,9 +85,12 @@ test('credential roles have closed default Tool catalogs', () => {
   assert.equal(standard.includes('browser.snapshot'), true);
   assert.equal(standard.includes('task.create'), false);
   assert.equal(standard.includes('task.update'), false);
-  for (const role of ['admin', 'standard'] as const)
+  for (const role of ['admin', 'standard'] as const) {
     assert.equal(defaultGianToolGrants(role).some(method => method.startsWith('pa.connectors.')), false);
-  assert.equal(defaultGianToolGrants('admin').length, 53);
+    assert.equal(defaultGianToolGrants(role).some(method => method.startsWith('im.')), false);
+  }
+  assert.equal(defaultGianToolGrants('admin').length, 69);
+  assert.equal(defaultInternalSessionGrants('admin').length, 63);
 });
 
 test('provisional internal identity permits discovery but denies calls until atomic activation', async () => {
@@ -226,13 +230,17 @@ test('Gian Tool credentials distinguish external callers and revoke without expo
       role: 'admin',
       ttlMs: 60_000,
     });
-    assert.equal(externalDefaults.actor.grants.includes('browser.snapshot'), false);
-    assert.throws(() => manager.issueExternalController({
-      clientId: 'external-browser',
-      role: 'admin',
-      grants: ['browser.snapshot'],
-      ttlMs: 60_000,
-    }), /requires an internal Session credential/);
+    for (const prefix of ['pa.', 'im.', 'browser.', 'computer.', 'schedule.']) {
+      assert.equal(externalDefaults.actor.grants.some(method => method.startsWith(prefix)), false, prefix);
+    }
+    for (const method of ['browser.snapshot', 'browser.scroll', 'computer.status', 'im.messages.send', 'pa.memory.write'] as const) {
+      assert.throws(() => manager.issueExternalController({
+        clientId: `external-${method}`,
+        role: 'admin',
+        grants: [method],
+        ttlMs: 60_000,
+      }), /requires an internal Session credential/, method);
+    }
   } finally {
     db.close();
     rmSync(dir, { recursive: true, force: true });
