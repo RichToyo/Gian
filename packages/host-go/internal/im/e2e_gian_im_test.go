@@ -23,7 +23,7 @@ import (
 
 // mockGianIMServer is an in-process Gian-IM v0.1 protocol server implementing real
 // Ed25519 signature verification, nonce replay protection, Idempotency-Key replay,
-// all 17 REST endpoints, and /v1/ws push + inline replay + forced disconnects.
+// the REST endpoints, and /v1/ws push + inline replay + forced disconnects.
 type mockGianIMServer struct {
 	mu             sync.Mutex
 	server         *httptest.Server
@@ -38,6 +38,7 @@ type mockGianIMServer struct {
 	messages       map[string][]im.WireMessage
 	msgByClientID  map[string]im.WireMessage
 	readCursors    map[string]im.WireReadCursor
+	reactions      map[string][]im.Reaction
 	events         []im.WireEvent
 	nonces         map[string]bool
 	idempStore     map[string]mockIdempRecord
@@ -65,6 +66,7 @@ func newMockGianIMServer(t *testing.T, enrollCode string) *mockGianIMServer {
 		messages:       make(map[string][]im.WireMessage),
 		msgByClientID:  make(map[string]im.WireMessage),
 		readCursors:    make(map[string]im.WireReadCursor),
+		reactions:      make(map[string][]im.Reaction),
 		nonces:         make(map[string]bool),
 		idempStore:     make(map[string]mockIdempRecord),
 		wsConns:        make(map[*websocket.Conn]*sync.Mutex),
@@ -87,6 +89,7 @@ func newMockGianIMServer(t *testing.T, enrollCode string) *mockGianIMServer {
 	mux.HandleFunc("GET /v1/me", m.authed(m.handleMe))
 	mux.HandleFunc("GET /v1/members", m.authed(m.handleMembers))
 	mux.HandleFunc("POST /v1/bots", m.authed(m.handleOnboardBot))
+	mux.HandleFunc("PATCH /v1/bots/{botId}", m.authed(m.handleUpdateBot))
 	mux.HandleFunc("DELETE /v1/bots/{botId}", m.authed(m.handleOffboardBot))
 	mux.HandleFunc("GET /v1/conversations", m.authed(m.handleListConvs))
 	mux.HandleFunc("POST /v1/conversations", m.authed(m.handleCreateChannel))
@@ -97,6 +100,7 @@ func newMockGianIMServer(t *testing.T, enrollCode string) *mockGianIMServer {
 	mux.HandleFunc("DELETE /v1/conversations/{id}/members/{memberId}", m.authed(m.handleRemoveMember))
 	mux.HandleFunc("GET /v1/conversations/{id}/messages", m.authed(m.handleListMessages))
 	mux.HandleFunc("POST /v1/conversations/{id}/messages", m.authed(m.handleSendMessage))
+	mux.HandleFunc("PUT /v1/conversations/{id}/messages/{messageId}/reactions", m.authed(m.handleToggleReaction))
 	mux.HandleFunc("POST /v1/conversations/{id}/read", m.authed(m.handleMarkRead))
 	mux.HandleFunc("GET /v1/events", m.authed(m.handleListEvents))
 	mux.HandleFunc("GET /v1/ws", m.authed(m.handleWS))
@@ -439,6 +443,7 @@ func (m *mockGianIMServer) handleOnboardBot(w http.ResponseWriter, r *http.Reque
 		OwnerMemberID: &ownerID,
 		HostDeviceID:  &devID,
 		HostLabel:     req.HostLabel,
+		Metadata:      req.Metadata,
 		CreatedAt:     now,
 		UpdatedAt:     now,
 	}
@@ -449,6 +454,62 @@ func (m *mockGianIMServer) handleOnboardBot(w http.ResponseWriter, r *http.Reque
 	resp := im.WireBotResponse{Bot: bot}
 	m.storeIdemp(idempKey, raw, http.StatusCreated, resp)
 	m.writeJSON(w, http.StatusCreated, resp)
+}
+
+func (m *mockGianIMServer) handleUpdateBot(w http.ResponseWriter, r *http.Request) {
+	botID := r.PathValue("botId")
+	var req struct {
+		DisplayName *string         `json:"display_name"`
+		AvatarURL   *string         `json:"avatar_url"`
+		HostLabel   *string         `json:"host_label"`
+		Metadata    json.RawMessage `json:"metadata"`
+	}
+	dec := json.NewDecoder(r.Body)
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&req); err != nil {
+		m.writeErr(w, im.CodeInvalidArgument, "bad json: "+err.Error())
+		return
+	}
+	if req.DisplayName == nil && req.AvatarURL == nil && req.HostLabel == nil && len(req.Metadata) == 0 {
+		m.writeErr(w, im.CodeInvalidArgument, "at least one field required")
+		return
+	}
+	m.mu.Lock()
+	bot, ok := m.members[botID]
+	if !ok || bot.Kind != im.MemberKindBot {
+		m.mu.Unlock()
+		m.writeErr(w, im.CodeBotNotFound, "bot not found")
+		return
+	}
+	if req.DisplayName != nil {
+		bot.DisplayName = *req.DisplayName
+	}
+	if req.AvatarURL != nil {
+		bot.AvatarURL = req.AvatarURL
+	}
+	if req.HostLabel != nil {
+		bot.HostLabel = req.HostLabel
+	}
+	if len(req.Metadata) > 0 {
+		merged := map[string]json.RawMessage{}
+		if len(bot.Metadata) > 0 {
+			_ = json.Unmarshal(bot.Metadata, &merged)
+		}
+		patch := map[string]json.RawMessage{}
+		if err := json.Unmarshal(req.Metadata, &patch); err == nil {
+			for k, v := range patch {
+				merged[k] = v
+			}
+		}
+		rawMeta, _ := json.Marshal(merged)
+		bot.Metadata = rawMeta
+	}
+	bot.UpdatedAt = im.NowTimestamp()
+	m.members[botID] = bot
+	ev := m.appendEventLocked(im.WireEventMemberUpdated, im.WireMemberUpdatedPayload{Member: bot, Reason: "profile_updated"})
+	m.mu.Unlock()
+	m.broadcastWS(ev)
+	m.writeJSON(w, http.StatusOK, im.WireBotResponse{Bot: bot})
 }
 
 func (m *mockGianIMServer) handleOffboardBot(w http.ResponseWriter, r *http.Request) {
@@ -741,6 +802,41 @@ func (m *mockGianIMServer) handleSendMessage(w http.ResponseWriter, r *http.Requ
 	m.mu.Unlock()
 	m.broadcastWS(ev)
 	m.writeJSON(w, http.StatusCreated, im.WireSendMessageResponse{Message: msg})
+}
+
+func (m *mockGianIMServer) handleToggleReaction(w http.ResponseWriter, r *http.Request) {
+	var req im.WireToggleReactionRequest
+	dec := json.NewDecoder(r.Body)
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&req); err != nil {
+		m.writeErr(w, im.CodeInvalidArgument, "bad json")
+		return
+	}
+	key := r.PathValue("id") + "|" + r.PathValue("messageId")
+	m.mu.Lock()
+	list := m.reactions[key]
+	next := []im.Reaction{}
+	for _, reaction := range list {
+		if reaction.Emoji != req.Emoji {
+			next = append(next, reaction)
+			continue
+		}
+		members := []string{}
+		for _, memberID := range reaction.MemberIDs {
+			if memberID != m.memberID {
+				members = append(members, memberID)
+			}
+		}
+		if len(members) > 0 {
+			next = append(next, im.Reaction{Emoji: reaction.Emoji, MemberIDs: members})
+		}
+	}
+	if req.On {
+		next = append(next, im.Reaction{Emoji: req.Emoji, MemberIDs: []string{m.memberID}})
+	}
+	m.reactions[key] = next
+	m.mu.Unlock()
+	m.writeJSON(w, http.StatusOK, im.WireToggleReactionResponse{Reactions: next})
 }
 
 func (m *mockGianIMServer) handleMarkRead(w http.ResponseWriter, r *http.Request) {

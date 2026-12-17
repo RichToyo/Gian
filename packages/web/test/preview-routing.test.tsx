@@ -1,7 +1,7 @@
 /**
  * 0.8 S13 (M9.3, M9.7–8, M1.12): conversation clicks reach Panel 2 ›
- * Preview — paths, sent pictures — and web URLs reach Browser; a relative
- * IM path whose sender workspace is unknown stays unresolved (M1.H3);
+ * Preview — paths — sent pictures open the image lightbox, and web URLs
+ * reach Browser; a relative IM path whose sender workspace is unknown stays unresolved (M1.H3);
  * closing the last Preview tab closes Panel 2.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -62,7 +62,7 @@ describe('sent pictures (Q20, M9.7)', () => {
     attachments: [{ ref: 'img-1', name: 'chart.png', kind: 'image' as const }],
   };
 
-  it('open in Preview where the App routes them, not the lightbox', async () => {
+  it('opens in the lightbox instead of Preview even when a Preview route exists', async () => {
     const user = userEvent.setup();
     const zoom = vi.fn();
     const r = route();
@@ -74,8 +74,8 @@ describe('sent pictures (Q20, M9.7)', () => {
       </LocaleProvider>,
     );
     await user.click(within(screen.getByTestId('sent-image-img-1')).getByRole('button', { name: 'Open chart.png' }));
-    expect(r.openAttachment).toHaveBeenCalledWith({ key: 'e1:img-1', name: 'chart.png', url: '/api/pa/channels/build/entries/e1/attachments/img-1' });
-    expect(zoom).not.toHaveBeenCalled();
+    expect(zoom).toHaveBeenCalledWith('/api/pa/channels/build/entries/e1/attachments/img-1', 'chart.png');
+    expect(r.openAttachment).not.toHaveBeenCalled();
   });
 
   it('keep the lightbox where there is no Preview route', async () => {

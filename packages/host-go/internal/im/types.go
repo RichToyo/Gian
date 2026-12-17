@@ -449,6 +449,11 @@ const (
 	WireEventConversationUpdated WireEventType = "conversation.updated"
 	WireEventMemberUpdated       WireEventType = "member.updated"
 	WireEventReadUpdated         WireEventType = "read.updated"
+	WireEventReactionUpdated     WireEventType = "reaction.updated"
+	WireEventAskCreated          WireEventType = "ask.created"
+	WireEventAskUpdated          WireEventType = "ask.updated"
+	WireEventAskAnswered         WireEventType = "ask.answered"
+	WireEventAskCancelled        WireEventType = "ask.cancelled"
 )
 
 type WireMember struct {
@@ -484,7 +489,9 @@ type WireConversation struct {
 	Kind              ConversationKind `json:"kind"`
 	Name              *string          `json:"name"`
 	Topic             *string          `json:"topic"`
+	DMKey             *string          `json:"dm_key,omitempty"`
 	CreatedByMemberID string           `json:"created_by_member_id"`
+	Discoverable      bool             `json:"discoverable,omitempty"`
 	MemberIDs         []string         `json:"member_ids"`
 	LastMessageID     *string          `json:"last_message_id"`
 	LastMessageAt     *Timestamp       `json:"last_message_at"`
@@ -641,9 +648,21 @@ const (
 	BotSyncPendingOffboard BotSyncState = "pending_offboard"
 )
 
+// BotPublishFailure describes a per-bot definitive refusal from POST /v1/bots.
+type BotPublishFailure struct {
+	Code    string `json:"code"`
+	Handle  string `json:"handle,omitempty"`
+	Message string `json:"message,omitempty"`
+}
+
 type BotSync struct {
-	LocalBotID string       `json:"local_bot_id"`
-	SyncState  BotSyncState `json:"sync_state"`
+	LocalBotID       string             `json:"local_bot_id"`
+	SyncState        BotSyncState       `json:"sync_state"`
+	Handle           string             `json:"handle,omitempty"`
+	DisplayName      string             `json:"display_name,omitempty"`
+	DMSyncEnabled    bool               `json:"dm_sync_enabled,omitempty"`
+	DMConversationID string             `json:"dm_conversation_id,omitempty"`
+	Failure          *BotPublishFailure `json:"failure,omitempty"`
 }
 
 type BotsResponse struct {
@@ -695,6 +714,7 @@ type BotDMPolicy struct {
 type ChannelSearchResult struct {
 	Conversation Conversation `json:"conversation"`
 	Joined       bool         `json:"joined"`
+	MemberCount  int          `json:"member_count,omitempty"`
 }
 
 // DMSearchCandidate represents a DM peer or existing DM returned by unified DM discovery.
@@ -703,6 +723,7 @@ type DMSearchCandidate struct {
 	ConversationID string `json:"conversation_id,omitempty"`
 	Joined         bool   `json:"joined"`
 	CanDM          bool   `json:"can_dm"`
+	Connected      bool   `json:"connected"`
 }
 
 // ConversationSearchResponse aggregates channel and DM search-and-join results.
@@ -718,8 +739,9 @@ type Member struct {
 	Handle      string       `json:"handle"`
 	DisplayName string       `json:"display_name"`
 	HostLabel   *string      `json:"host_label"`
-	IsLocal     bool         `json:"is_local"`
-	Access      string       `json:"access,omitempty"`
+	IsLocal     bool            `json:"is_local"`
+	Access      string          `json:"access,omitempty"`
+	Metadata    json.RawMessage `json:"metadata,omitempty"`
 	// Internal fields not exposed unless needed by store/service.
 	Locality   string    `json:"-"`
 	RemoteID   string    `json:"-"`
@@ -847,6 +869,7 @@ type SendInput struct {
 	AlsoSendToChannel bool     `json:"also_send_to_channel,omitempty"`
 	AsBotID           *string  `json:"as_bot_id,omitempty"`
 	ClientMsgID       string   `json:"client_msg_id,omitempty"`
+	AsyncWakes        bool     `json:"-"`
 }
 
 type DeliveryStatus string
@@ -867,22 +890,67 @@ type Reaction struct {
 	MemberIDs []string `json:"member_ids"`
 }
 
+// WireReactionAggregate decodes reaction aggregate entries from both snake_case
+// HTTP/event payloads ("member_ids") and PascalCase Go event payloads ("MemberIDs").
+type WireReactionAggregate struct {
+	Emoji     string   `json:"emoji"`
+	Count     int      `json:"count"`
+	Mine      bool     `json:"mine"`
+	MemberIDs []string `json:"member_ids"`
+}
+
+func (a *WireReactionAggregate) UnmarshalJSON(data []byte) error {
+	var raw struct {
+		Emoji          string   `json:"emoji"`
+		Count          int      `json:"count"`
+		Mine           bool     `json:"mine"`
+		MemberIDs      []string `json:"member_ids"`
+		MemberIDsCamel []string `json:"MemberIDs"`
+	}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	a.Emoji = raw.Emoji
+	a.Count = raw.Count
+	a.Mine = raw.Mine
+	if raw.MemberIDs != nil {
+		a.MemberIDs = raw.MemberIDs
+	} else if raw.MemberIDsCamel != nil {
+		a.MemberIDs = raw.MemberIDsCamel
+	} else {
+		a.MemberIDs = []string{}
+	}
+	return nil
+}
+
+type WireReactionUpdatedPayload struct {
+	Type           string          `json:"type"`
+	ConversationID string          `json:"conversation_id"`
+	MessageID      string          `json:"message_id"`
+	MemberID       string          `json:"member_id"`
+	Emoji          string          `json:"emoji"`
+	On             bool            `json:"on"`
+	Reactions      json.RawMessage `json:"reactions"`
+}
+
 type MentionCandidate struct {
 	Member             Member `json:"member"`
 	ConversationMember bool   `json:"conversation_member"`
 }
 
 type CreateChannelInput struct {
-	Name      string   `json:"name"`
-	Topic     *string  `json:"topic,omitempty"`
-	MemberIDs []string `json:"member_ids"`
-	AsBotID   *string  `json:"as_bot_id,omitempty"`
+	Name         string   `json:"name"`
+	Topic        *string  `json:"topic,omitempty"`
+	MemberIDs    []string `json:"member_ids"`
+	AsBotID      *string  `json:"as_bot_id,omitempty"`
+	Discoverable bool     `json:"discoverable,omitempty"`
 }
 
 type UpdateConversationInput struct {
-	Name    *string `json:"name,omitempty"`
-	Topic   *string `json:"topic,omitempty"`
-	AsBotID *string `json:"as_bot_id,omitempty"`
+	Name         *string `json:"name,omitempty"`
+	Topic        *string `json:"topic,omitempty"`
+	AsBotID      *string `json:"as_bot_id,omitempty"`
+	Discoverable *bool   `json:"discoverable,omitempty"`
 }
 
 type HomeKind string
@@ -971,6 +1039,7 @@ type ForwardInput struct {
 	MessageIDs                []string `json:"message_ids"`
 	DestinationConversationID string   `json:"destination_conversation_id"`
 	Note                      *string  `json:"note,omitempty"`
+	AsBotID                   *string  `json:"as_bot_id,omitempty"`
 }
 
 // PinRecord represents a pinned message in a conversation.

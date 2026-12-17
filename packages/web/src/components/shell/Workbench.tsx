@@ -12,6 +12,7 @@ import {
   moveTab,
   moveTabToNewPane,
   pinTab,
+  isPinnedImUtility,
   activateTab,
   setSplit,
   type Pane,
@@ -68,7 +69,7 @@ export function Workbench(props: WorkbenchProps) {
   const suppressClickRef = useRef(false);
 
   const startDrag = useCallback((event: ReactPointerEvent<HTMLElement>, tab: Tab, pane: Pane) => {
-    if (event.button !== 0) return;
+    if (event.button !== 0 || isPinnedImUtility(tab)) return;
     const element = event.currentTarget;
     const rect = element.getBoundingClientRect();
     const startX = event.clientX;
@@ -311,6 +312,7 @@ function PaneView({
                     face={describe(tab)}
                     on={tab.id === pane.activeTabId}
                     preview={tab.preview}
+                    closable
                     dragSource={dragging}
                     shift={shift}
                     testId={`tab-${tab.id}`}

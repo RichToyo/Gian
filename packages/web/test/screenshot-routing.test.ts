@@ -106,13 +106,14 @@ describe('screenshot result routing', () => {
     expect(onSelectSession).not.toHaveBeenCalled();
   });
 
-  it('persists one independent screenshot Blob per new-session scope', async () => {
+  it.each([
+    ['image/png', 'screenshot.png'],
+    ['image/jpeg', 'screenshot.jpg'],
+  ] as const)('persists one independent %s screenshot Blob per new-session scope', async (mime, filename) => {
     const scope = { kind: 'task' as const, id: 'task-1' };
-    const result = await routeScreenshotCapture(capture({
-      kind: 'new-session',
-      scope,
-      label: 'Task one',
-    }), {
+    const result = await routeScreenshotCapture({
+      ...capture({ kind: 'new-session', scope, label: 'Task one' }), mime, filename,
+    }, {
       findSession: () => null,
       upload: vi.fn(),
       onSelectSession: vi.fn(),
@@ -121,9 +122,9 @@ describe('screenshot result routing', () => {
     expect(result).toEqual({ ok: true, kind: 'new-session' });
     const metadata = readNewSessionScreenshotAttachments(scope);
     expect(metadata).toHaveLength(1);
-    expect(metadata[0]).toMatchObject({ name: 'screenshot.png', mime: 'image/png', size: 4 });
+    expect(metadata[0]).toMatchObject({ name: filename, mime, size: 4 });
     await expect(loadNewSessionScreenshotBlob(scope, metadata[0]!.id))
-      .resolves.toMatchObject({ type: 'image/png', size: 4 });
+      .resolves.toMatchObject({ type: mime, size: 4 });
     expect(readNewSessionScreenshotAttachments({ kind: 'task', id: 'task-2' })).toEqual([]);
   });
 });

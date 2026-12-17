@@ -27,6 +27,7 @@ import (
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/httpapi"
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/importer"
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/lifecycle"
+	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/mcp"
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/search"
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/storage"
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/storage/sqlite"
@@ -262,10 +263,11 @@ func run(parentCtx context.Context, opts runtimeOptions) error {
 		return fmt.Errorf("configure auth: %w", err)
 	}
 
-	// Wire Desktop 3-UDS broker clients (return ErrBrokerUnavailable when socket path is empty).
+	// Wire Desktop UDS broker clients (return ErrBrokerUnavailable when socket path is empty).
 	ghBroker := desktop.NewGitHubBrokerClient(effectiveCfg.GitHubBrokerSocket)
 	remoteBroker := desktop.NewRemoteBrokerClient(effectiveCfg.RemoteBrokerSocket)
 	browserBroker := desktop.NewBrowserBrokerClient(effectiveCfg.BrowserBrokerSocket)
+	computerBroker := desktop.NewComputerBrokerClient(effectiveCfg.ComputerBrokerSocket)
 	logger.Info("host subsystems initialized",
 		"version", effectiveCfg.ReleaseVersion,
 		"data_dir", effectiveCfg.DataDir,
@@ -273,6 +275,7 @@ func run(parentCtx context.Context, opts runtimeOptions) error {
 		"github_broker", ghBroker.Available(),
 		"remote_broker", remoteBroker.Available(),
 		"browser_broker", browserBroker.Available(),
+		"computer_broker", computerBroker.Available(),
 	)
 
 	// Bind listener first so ephemeral port 0 resolves its actual port for Origin/Host guards.
@@ -360,6 +363,18 @@ func run(parentCtx context.Context, opts runtimeOptions) error {
 	}()
 
 	m45, err := newM4M5Runtime(ctx, effectiveCfg, expectedOrigin, store, evBus, wsHub, m2.Sessions, browserBroker, logger)
+	if err == nil {
+		m45.Computer = computerBroker
+		m45.Dispatcher.SetComputerClient(computerBroker)
+		if enabled, enabledErr := mcp.ComputerUseEnabled(ctx, m45.Dispatcher); enabledErr == nil && enabled {
+			if _, configureErr := computerBroker.Call(ctx, "computer.configure", map[string]any{"enabled": true}, desktop.ComputerActor{
+				CallerID: "internal-session:settings-computer-use", SessionID: "settings-computer-use",
+			}); configureErr != nil {
+				logger.Warn("failed to restore Computer Use enablement; disabling it", "error", configureErr)
+				_ = mcp.SetComputerUseEnabled(ctx, m45.Dispatcher, false)
+			}
+		}
+	}
 	if err != nil {
 		_ = m2.Close(ctx)
 		_ = ln.Close()

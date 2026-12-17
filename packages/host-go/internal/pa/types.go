@@ -50,6 +50,8 @@ type Bot struct {
 	Name                  string   `json:"name"`
 	AgentID               string   `json:"agentId,omitempty"`
 	SessionID             string   `json:"sessionId,omitempty"`
+	WorkspaceID           *string  `json:"workspaceId"`
+	HomeWorkspaceID       *string  `json:"homeWorkspaceId"`
 	IMMemberID            string   `json:"imMemberId,omitempty"`
 	Look                  *BotLook `json:"look,omitempty"`
 	Instructions          string   `json:"instructions"`
@@ -69,6 +71,8 @@ type BotWorkItem struct {
 	Title     string  `json:"title"`
 	Goal      string  `json:"goal"`
 	Status    string  `json:"status"`
+	Outcome   string  `json:"outcome,omitempty"`
+	Summary   string  `json:"summary,omitempty"`
 	SessionID *string `json:"sessionId"`
 	CreatedAt int64   `json:"createdAt"`
 	UpdatedAt int64   `json:"updatedAt"`
@@ -299,6 +303,7 @@ type CreateBotRequest struct {
 type UpdateBotRequest struct {
 	Name                  *string   `json:"name,omitempty"`
 	AgentID               *string   `json:"agentId,omitempty"`
+	WorkspaceID           *string   `json:"workspaceId,omitempty"`
 	Look                  *BotLook  `json:"look,omitempty"`
 	Instructions          *string   `json:"instructions,omitempty"`
 	Paused                *bool     `json:"paused,omitempty"`
@@ -319,23 +324,51 @@ type RouteRequest struct {
 
 // RouteCandidate is a ranked routing option returned by pa.routes.
 type RouteCandidate struct {
-	AgentID   string   `json:"agentId"`
-	AgentName string   `json:"agentName"`
-	Model     string   `json:"model"`
-	Effort    string   `json:"effort"`
-	Reasons   []string `json:"reasons"`
+	AgentID               string     `json:"agentId"`
+	AgentName             string     `json:"agentName"`
+	Model                 string     `json:"model"`
+	Effort                string     `json:"effort"`
+	Capabilities          []string   `json:"capabilities"`
+	ActiveSessions        int        `json:"activeSessions"`
+	ActiveAccountSessions int        `json:"activeAccountSessions"`
+	QuotaStatus           string     `json:"quotaStatus"`
+	Quota                 RouteQuota `json:"quota"`
+	Reasons               []string   `json:"reasons"`
 }
 
 // DelegateRequest mirrors pa.delegate parameters.
 type DelegateRequest struct {
 	RouteRequest
-	Title        string      `json:"title"`
-	Spec         string      `json:"spec"`
-	Reason       string      `json:"reason"`
-	JobID        string      `json:"job_id,omitempty"`
-	RootID       string      `json:"root_id,omitempty"`
-	Step         string      `json:"step,omitempty"`
-	CallerOrigin *TurnOrigin `json:"-"`
+	Title         string      `json:"title"`
+	Spec          string      `json:"spec"`
+	Reason        string      `json:"reason"`
+	JobID         string      `json:"job_id,omitempty"`
+	RootID        string      `json:"root_id,omitempty"`
+	Step          string      `json:"step,omitempty"`
+	CallerOrigin  *TurnOrigin `json:"-"`
+	ExternalGroup bool        `json:"-"`
+}
+
+// WorkerInteractionOption describes one native choice on a Worker approval or question.
+type WorkerInteractionOption struct {
+	OptionID string `json:"optionId"`
+	Label    string `json:"label"`
+	Kind     string `json:"kind,omitempty"`
+}
+
+// WorkerInteractionRequest carries a pending approval/question from a PA Worker session
+// routed to its supervising bot.
+type WorkerInteractionRequest struct {
+	InteractionID string                    `json:"interaction_id"`
+	SessionID     string                    `json:"session_id"`
+	TurnID        string                    `json:"turn_id,omitempty"`
+	TurnNumber    int                       `json:"turn_number,omitempty"`
+	Kind          string                    `json:"kind,omitempty"`
+	Category      string                    `json:"category,omitempty"`
+	Title         string                    `json:"title,omitempty"`
+	Description   string                    `json:"description,omitempty"`
+	Subject       map[string]any            `json:"subject,omitempty"`
+	NativeOptions []WorkerInteractionOption `json:"native_options,omitempty"`
 }
 
 // DelegateResult is the wire result returned by pa.delegate.
@@ -489,12 +522,19 @@ type SearchRequest struct {
 
 // SearchHit represents a single memory or history search match.
 type SearchHit struct {
-	Source  string `json:"source"`
-	ID      string `json:"id,omitempty"`
-	Path    string `json:"path,omitempty"`
-	Line    int    `json:"line,omitempty"`
-	Kind    string `json:"kind,omitempty"`
-	Snippet string `json:"snippet"`
+	Source    string `json:"source"`
+	ID        string `json:"id,omitempty"`
+	Path      string `json:"path,omitempty"`
+	Line      int    `json:"line,omitempty"`
+	Kind      string `json:"kind,omitempty"`
+	Snippet   string `json:"snippet"`
+	SessionID string `json:"session_id,omitempty"`
+	Scope     string `json:"scope,omitempty"`
+	Title     string `json:"title,omitempty"`
+	Turn      *int   `json:"turn,omitempty"`
+	Role      string `json:"role,omitempty"`
+	Excerpt   string `json:"excerpt,omitempty"`
+	At        string `json:"at,omitempty"`
 }
 
 // SearchResult is returned by pa.search.
@@ -527,11 +567,15 @@ type WakeEvent struct {
 
 // BotMessageRequest carries structured owner or channel messages sent to a bot.
 type BotMessageRequest struct {
+	// IM DMs and direct owner messages share the same search scope.
+	IMWake               bool             `json:"-"`
 	Key                  string           `json:"key,omitempty"`
 	Text                 string           `json:"text"`
 	Busy                 string           `json:"busy,omitempty"` // "queue" | "steer" | "steer_or_queue" (default) | "fail"
 	TurnSource           string           `json:"turnSource,omitempty"`
 	ChannelID            string           `json:"channelId,omitempty"`
+	ChannelName          string           `json:"channelName,omitempty"`
+	SourceLabel          string           `json:"sourceLabel,omitempty"`
 	Epoch                string           `json:"epoch,omitempty"`
 	RootID               string           `json:"rootId,omitempty"`
 	MembershipGeneration int              `json:"membershipGeneration,omitempty"`
@@ -541,6 +585,8 @@ type BotMessageRequest struct {
 	// VerifyActiveChannelOrigin enforces transactional active channel epoch/generation
 	// revalidation inside the delivery claim transaction (M4 P0-1).
 	VerifyActiveChannelOrigin bool `json:"-"`
+	// AllowOwnerDMWorkerSteer is set only by trusted owner DM entry points.
+	AllowOwnerDMWorkerSteer bool `json:"-"`
 	// DeliveryID optionally specifies a caller-reserved stable delivery ID (e.g. sched-deliv-<runID>)
 	// for idempotent dispatch linkage across schedule/internal callers.
 	DeliveryID string `json:"-"`

@@ -120,6 +120,18 @@ describe('pending approvals store', () => {
     expect(peekPendingApproval('a', 'bc')).toBeDefined();
     expect(peekPendingApproval('ab', 'c')).toBeUndefined();
   });
+
+  it('suppresses quiet worker approvals from owner-facing pending state', () => {
+    syncPendingApprovals([
+      makeApproval({ id: 'owner-approval', session_id: 'owner-session' }),
+      makeApproval({ id: 'worker-approval', session_id: 'quiet-worker' }),
+    ], new Set(['quiet-worker']));
+    expect(peekPendingApproval('owner-session', 'owner-approval')).toBeDefined();
+    expect(peekPendingApproval('quiet-worker', 'worker-approval')).toBeUndefined();
+
+    upsertPendingApproval(makeApproval({ id: 'live-worker-approval', session_id: 'quiet-worker' }), true);
+    expect(peekPendingApproval('quiet-worker', 'live-worker-approval')).toBeUndefined();
+  });
 });
 
 class FakeWs {

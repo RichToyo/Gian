@@ -9,11 +9,12 @@ import type { ComposerSendFields } from '../im-composer/model.js';
 import type { BotAgentSupport, PaBotActivityView, PaTaskDetail, Schedule } from '@gian/shared';
 import type { BotChannelCapabilities } from '@gian/shared/bot-channel';
 import type { PaAssignment, PaInteraction, PaJobStatus, PaTimer } from '../assistants/pa-client.js';
+import type { IdentityLook } from '../identity/looks.js';
 import { loadPaResource } from '../api.js';
 import {
   runAnswerBotAsk, runCreateBot, runCreateBotConnector, runDeleteBot, runEnsureBotConversation, runOpenBotWork,
   runPauseBot, runRotateBotConnector, runRevokeBotConnector, runSaveBotMemoryFile, runSaveBotSettings, runSendBotMessage,
-  runUpdateBotInstructions, runUpdateBotLook,
+  runUpdateBotInstructions, runUpdateBotLook, runUpdateBotWorkspace,
 } from '../operations/bots.js';
 
 export type BotActivity = 'idle' | 'working' | 'needs_you' | 'paused';
@@ -48,6 +49,7 @@ export interface BotView {
   /** May join channels on the owner's other Gians (0.7.7; default off;
    *  `/api/pa/bots` sends it). An older Host omits it: the toggle stays hidden. */
   allowExternalChannels?: boolean;
+  mcpOptOuts?: string[];
   openAsks: number;
   openWorkItems: number;
   /** Why the bot's native session will be started fresh next. */
@@ -60,6 +62,7 @@ export interface BotView {
   /** The owner's pick for its tile (`@gian/shared` bot-appearance sets). */
   icon?: string;
   color?: string;
+  look?: IdentityLook | null;
 }
 
 export interface BotEvent {
@@ -100,6 +103,8 @@ export interface BotWorkItem {
   title: string;
   goal: string;
   status: PaJobStatus;
+  outcome?: string;
+  summary?: string;
   sessionId: string | null;
   createdAt: number;
   updatedAt: number;
@@ -187,7 +192,7 @@ export async function loadBotHistory(signal?: AbortSignal): Promise<BotHistoryCh
 
 /** A new bot; the Host gives it its one conversation right away (or says
  *  why it could not yet). */
-export async function createBot(input: { name: string; agentId: string; instructions: string; icon?: string; color?: string }): Promise<{ bot: BotView; conversationError?: string }> {
+export async function createBot(input: { name: string; agentId: string; instructions: string; workspaceId?: string; icon?: string; color?: string }): Promise<{ bot: BotView; conversationError?: string }> {
   return await runCreateBot(input);
 }
 
@@ -259,6 +264,28 @@ export async function updateBotInstructions(botId: string, instructions: string)
 /** The bot's icon and colour. */
 export async function updateBotLook(botId: string, look: { icon: string; color: string }): Promise<BotView> {
   return (await runUpdateBotLook({ botId, icon: look.icon, color: look.color })).bot;
+}
+
+/** Moves the bot (and its conversation on the next turn) to a workspace, or null for Bot home. */
+export async function updateBotWorkspace(botId: string, workspaceId: string | null): Promise<BotView> {
+  return (await runUpdateBotWorkspace({ botId, workspaceId })).bot;
+}
+
+/** Updates a bot's workspace, instructions, or look via PATCH /api/pa/bots/:id. */
+export async function updateBot(
+  botId: string,
+  change: { workspaceId?: string | null; instructions?: string; icon?: string; color?: string },
+): Promise<BotView> {
+  if ('workspaceId' in change) {
+    return updateBotWorkspace(botId, change.workspaceId ?? null);
+  }
+  if (typeof change.instructions === 'string') {
+    return updateBotInstructions(botId, change.instructions);
+  }
+  if (typeof change.icon === 'string' && typeof change.color === 'string') {
+    return updateBotLook(botId, { icon: change.icon, color: change.color });
+  }
+  throw new Error('No supported bot fields to update');
 }
 
 export async function pauseBot(botId: string, paused: boolean): Promise<BotView> {

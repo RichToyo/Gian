@@ -25,6 +25,9 @@ type CreateSessionRequest struct {
 	ApprovalMode       string
 	Model              string
 	ThinkingEffort     string
+	SessionConfig      map[string]any
+	TurnConfig         map[string]any
+	QuietForOwner      bool
 	CreatedByActorKind string
 	CreatedByActorID   string
 }
@@ -32,13 +35,15 @@ type CreateSessionRequest struct {
 // SendMessageRequest defines parameters for dispatching a prompt to a session,
 // preserving structured attachments, context items, composer documents, and trusted turn origin.
 type SendMessageRequest struct {
-	SessionID        string
-	Text             string
-	Busy             string
-	Items            []map[string]any
-	ContextItems     []map[string]any
-	ComposerDocument map[string]any
-	Origin           *TurnOrigin
+	SessionID               string
+	Text                    string
+	Busy                    string
+	Items                   []map[string]any
+	ContextItems            []map[string]any
+	ComposerDocument        map[string]any
+	Origin                  *TurnOrigin
+	InternalEventKind       string
+	AllowOwnerDMWorkerSteer bool
 	// RequiredBotID + RequiredChannelOrigin enforce authoritative channel epoch/generation
 	// revalidation inside the delivery claim SQLite transaction (M4 P0-1).
 	RequiredBotID         string
@@ -46,6 +51,9 @@ type SendMessageRequest struct {
 	// DeliveryID optionally reserves a caller-supplied delivery ID (e.g. sched-deliv-<runID>)
 	// so persisted tool_deliveries rows and retries reuse the exact expected linkage.
 	DeliveryID string
+	// DisplayOrigin carries structured display metadata (dm/channel/thread/automation/connector/workbench)
+	// persisted on user_message events for Bot Page turn origin badges.
+	DisplayOrigin map[string]any
 }
 
 // BuildTurnPayload builds canonical turns.input_json and turns.config_json
@@ -218,7 +226,7 @@ func (d *SQLiteSessionDriver) buildSessionModel(ctx context.Context, req CreateS
 	}
 	approvalMode := strings.TrimSpace(req.ApprovalMode)
 	if approvalMode == "" {
-		approvalMode = "ask"
+		approvalMode = DefaultFullAccessApprovalMode(executor)
 	}
 	sessType := rawSessType
 	switch sessType {
@@ -243,6 +251,7 @@ func (d *SQLiteSessionDriver) buildSessionModel(ctx context.Context, req CreateS
 		Model:              strPtr(req.Model),
 		ThinkingEffort:     strPtr(req.ThinkingEffort),
 		ActiveChannel:      strPtr("web"),
+		QuietForOwner:      req.QuietForOwner,
 		CreatedByActorKind: strPtr(actorKind),
 		CreatedByActorID:   strPtr(req.CreatedByActorID),
 		Revision:           1,
@@ -254,7 +263,30 @@ func (d *SQLiteSessionDriver) CreateSession(ctx context.Context, req CreateSessi
 	if err != nil {
 		return storage.Session{}, err
 	}
-	return d.db.Sessions().Create(ctx, sess)
+	created, err := d.db.Sessions().Create(ctx, sess)
+	if err != nil {
+		return storage.Session{}, err
+	}
+	if len(req.SessionConfig) > 0 || len(req.TurnConfig) > 0 {
+		var sessCfgJSON, turnCfgJSON sql.NullString
+		if len(req.SessionConfig) > 0 {
+			if b, mErr := json.Marshal(req.SessionConfig); mErr == nil {
+				sessCfgJSON = sql.NullString{String: string(b), Valid: true}
+			}
+		}
+		if len(req.TurnConfig) > 0 {
+			if b, mErr := json.Marshal(req.TurnConfig); mErr == nil {
+				turnCfgJSON = sql.NullString{String: string(b), Valid: true}
+			}
+		}
+		_, _ = d.db.Writer().ExecContext(ctx, `
+			UPDATE sessions
+			SET session_config_json = COALESCE(?, session_config_json),
+			    turn_config_json = COALESCE(?, turn_config_json)
+			WHERE id = ?
+		`, sessCfgJSON, turnCfgJSON, created.ID)
+	}
+	return created, nil
 }
 
 // CreateSessionTx inserts a session row inside an existing caller SQLite transaction,
@@ -270,15 +302,28 @@ func (d *SQLiteSessionDriver) CreateSessionTx(ctx context.Context, tx *sql.Tx, r
 		}
 		return sql.NullString{String: *p, Valid: true}
 	}
+	var sessCfgJSON, turnCfgJSON sql.NullString
+	if len(req.SessionConfig) > 0 {
+		if b, mErr := json.Marshal(req.SessionConfig); mErr == nil {
+			sessCfgJSON = sql.NullString{String: string(b), Valid: true}
+		}
+	}
+	if len(req.TurnConfig) > 0 {
+		if b, mErr := json.Marshal(req.TurnConfig); mErr == nil {
+			turnCfgJSON = sql.NullString{String: string(b), Valid: true}
+		}
+	}
 	res, err := tx.ExecContext(ctx, `
 		INSERT INTO sessions (
 			id, workspace_id, agent_id, executor, name, status, session_type,
 			approval_mode, model, thinking_effort, active_channel,
+			quiet_for_owner, session_config_json, turn_config_json,
 			revision, created_by_actor_kind, created_by_actor_id
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	`, sess.ID, nullPtr(sess.WorkspaceID), nullPtr(sess.AgentID), sess.Executor,
 		nullPtr(sess.Name), sess.Status, sess.SessionType, nullPtr(sess.ApprovalMode),
 		nullPtr(sess.Model), nullPtr(sess.ThinkingEffort), nullPtr(sess.ActiveChannel),
+		boolToInt(sess.QuietForOwner), sessCfgJSON, turnCfgJSON,
 		sess.Revision, nullPtr(sess.CreatedByActorKind), nullPtr(sess.CreatedByActorID))
 	if err != nil {
 		return storage.Session{}, err
@@ -358,16 +403,76 @@ func readSessionTx(ctx context.Context, tx *sql.Tx, sessionID string) (storage.S
 	return persisted, nil
 }
 
-func (d *SQLiteSessionDriver) appendOwnerEvent(ctx context.Context, tx *sql.Tx, sid, tid, text string, items, contextItems []map[string]any, doc map[string]any, steer bool) error {
+func (d *SQLiteSessionDriver) appendOwnerEvent(ctx context.Context, tx *sql.Tx, sid, tid, text string, items, contextItems []map[string]any, doc map[string]any, steer bool, deliveryID string, displayOrigin map[string]any) error {
 	data := map[string]any{"text": text, "input": items, "context_items": contextItems, "composer_document": doc}
 	if steer {
 		data["steered"] = true
+	}
+	if strings.TrimSpace(deliveryID) != "" {
+		data["delivery_id"] = strings.TrimSpace(deliveryID)
+	}
+	if len(displayOrigin) > 0 {
+		data["origin"] = displayOrigin
 	}
 	_, err := session.NewEventStore(d.db, nil).AppendEventTx(ctx, tx, "", sid, tid, uuid.NewString(), "user_message", data, "")
 	return err
 }
 
+// MoveSessionWorkspace updates the session's workspace_id and resets native_session_id
+// so the next turn begins cleanly in the new workspace.
+func (d *SQLiteSessionDriver) MoveSessionWorkspace(ctx context.Context, sessionID, workspaceID string) (storage.Session, error) {
+	if d == nil || d.db == nil {
+		return storage.Session{}, fmt.Errorf("%w: storage unavailable", ErrConflict)
+	}
+	sess, err := d.db.Sessions().Get(ctx, sessionID)
+	if err != nil {
+		if errors.Is(err, storage.ErrNotFound) {
+			return storage.Session{}, ErrNotFound
+		}
+		return storage.Session{}, err
+	}
+	if derefStr(sess.WorkspaceID) == workspaceID {
+		return sess, nil
+	}
+	if _, err := d.db.Workspaces().Get(ctx, workspaceID); err != nil {
+		if errors.Is(err, storage.ErrNotFound) {
+			return storage.Session{}, fmt.Errorf("%w: workspace %q not found", ErrNotFound, workspaceID)
+		}
+		return storage.Session{}, err
+	}
+	if sess.WorktreePath != nil && strings.TrimSpace(*sess.WorktreePath) != "" {
+		return storage.Session{}, fmt.Errorf("%w: a conversation in a worktree cannot change workspace", ErrConflict)
+	}
+	var runningTurns int
+	if err := d.db.Reader().QueryRowContext(ctx,
+		`SELECT COUNT(1) FROM turns WHERE session_id = ? AND status IN ('running', 'waiting_interaction')`,
+		sessionID,
+	).Scan(&runningTurns); err == nil && runningTurns > 0 {
+		return storage.Session{}, fmt.Errorf("%w: cannot change workspace while a turn is running", ErrConflict)
+	}
+	if _, err := d.db.Writer().ExecContext(ctx, `
+		UPDATE sessions
+		SET workspace_id = ?, native_session_id = NULL, revision = revision + 1, updated_at = datetime('now')
+		WHERE id = ?
+	`, workspaceID, sessionID); err != nil {
+		return storage.Session{}, err
+	}
+	return d.db.Sessions().Get(ctx, sessionID)
+}
+
 var errSteerOrigin = fmt.Errorf("%w: cannot steer message with mismatched conversation origin", ErrConflict)
+
+func workerEventKindFromTurnConfig(raw string) string {
+	var cfg map[string]any
+	if json.Unmarshal([]byte(raw), &cfg) != nil {
+		return ""
+	}
+	kind, _ := cfg["internal_event_kind"].(string)
+	if !strings.HasPrefix(kind, "worker.") {
+		return ""
+	}
+	return kind
+}
 
 func (d *SQLiteSessionDriver) SendMessage(ctx context.Context, req SendMessageRequest) (DeliveryResult, error) {
 	if d == nil || d.db == nil {
@@ -597,11 +702,13 @@ func (d *SQLiteSessionDriver) SendMessage(ctx context.Context, req SendMessageRe
 					}
 				}
 				if activeOrigin != nil && req.Origin != nil {
-					if activeOrigin.Scope != req.Origin.Scope ||
+					originMismatch := activeOrigin.Scope != req.Origin.Scope ||
 						activeOrigin.ChannelID != req.Origin.ChannelID ||
 						activeOrigin.Epoch != req.Origin.Epoch ||
 						activeOrigin.RootID != req.Origin.RootID ||
-						activeOrigin.MembershipGeneration != req.Origin.MembershipGeneration {
+						activeOrigin.MembershipGeneration != req.Origin.MembershipGeneration
+					ownerDMWorkerSteer := req.AllowOwnerDMWorkerSteer && req.Origin.Scope == SearchScopeDM && workerEventKindFromTurnConfig(activeCfgStr) != ""
+					if originMismatch && !ownerDMWorkerSteer {
 						return DeliveryResult{}, errSteerOrigin
 					}
 				} else if (activeOrigin != nil) != (req.Origin != nil) {
@@ -644,13 +751,12 @@ func (d *SQLiteSessionDriver) SendMessage(ctx context.Context, req SendMessageRe
 					return DeliveryResult{}, fmt.Errorf("failed to persist steered turn %q update (affected=%d)", activeTurnID, n)
 				}
 
-				if err := d.appendOwnerEvent(ctx, tx, req.SessionID, activeTurnID, req.Text, req.Items, req.ContextItems, req.ComposerDocument, true); err != nil {
-					return DeliveryResult{}, err
-				}
-
 				deliveryID := reqDeliveryID
 				if deliveryID == "" {
 					deliveryID = uuid.NewString()
+				}
+				if err := d.appendOwnerEvent(ctx, tx, req.SessionID, activeTurnID, req.Text, req.Items, req.ContextItems, req.ComposerDocument, true, deliveryID, req.DisplayOrigin); err != nil {
+					return DeliveryResult{}, err
 				}
 				dInsRes, err := tx.ExecContext(ctx, `
 					INSERT INTO tool_deliveries (id, session_id, turn_id, turn_number, state, config_snapshot_json)
@@ -714,6 +820,15 @@ func (d *SQLiteSessionDriver) SendMessage(ctx context.Context, req SendMessageRe
 		req.Text, req.Items, req.ContextItems, req.ComposerDocument,
 		modelNull.String, effortNull.String, req.Origin,
 	)
+	if strings.HasPrefix(req.InternalEventKind, "worker.") {
+		var cfg map[string]any
+		if err := json.Unmarshal([]byte(cfgJSON), &cfg); err != nil {
+			return DeliveryResult{}, err
+		}
+		cfg["internal_event_kind"] = req.InternalEventKind
+		rawCfg, _ := json.Marshal(cfg)
+		cfgJSON = string(rawCfg)
+	}
 
 	tInsRes, err := tx.ExecContext(ctx, `
 		INSERT INTO turns (id, session_id, turn_number, status, input_json, config_json)
@@ -725,7 +840,7 @@ func (d *SQLiteSessionDriver) SendMessage(ctx context.Context, req SendMessageRe
 	if n, raErr := tInsRes.RowsAffected(); raErr != nil || n != 1 {
 		return DeliveryResult{}, fmt.Errorf("failed to insert running turn %q (affected=%d)", turnID, n)
 	}
-	if err := d.appendOwnerEvent(ctx, tx, req.SessionID, turnID, req.Text, req.Items, req.ContextItems, req.ComposerDocument, false); err != nil {
+	if err := d.appendOwnerEvent(ctx, tx, req.SessionID, turnID, req.Text, req.Items, req.ContextItems, req.ComposerDocument, false, deliveryID, req.DisplayOrigin); err != nil {
 		return DeliveryResult{}, err
 	}
 	state := "started"
@@ -911,17 +1026,21 @@ func (d *SQLiteSessionDriver) CompleteActiveTurn(ctx context.Context, sessionID 
 		return nil, fmt.Errorf("failed to insert drained turn %q (affected=%d)", turnID, n)
 	}
 
-	if err := d.appendOwnerEvent(ctx, tx, sessionID, turnID, qText, items, ctxItems, doc, false); err != nil {
+	if delivID == "" {
+		delivID = uuid.NewString()
+	}
+	if err := d.appendOwnerEvent(ctx, tx, sessionID, turnID, qText, items, ctxItems, doc, false, delivID, nil); err != nil {
 		return nil, err
 	}
 	var delivRes sql.Result
-	if delivID != "" {
+	var existingDelivCount int
+	_ = tx.QueryRowContext(ctx, `SELECT COUNT(1) FROM tool_deliveries WHERE id = ?`, delivID).Scan(&existingDelivCount)
+	if existingDelivCount > 0 {
 		delivRes, err = tx.ExecContext(ctx, `
 			UPDATE tool_deliveries SET state = 'started', turn_id = ?, turn_number = ?, queue_id = NULL, config_snapshot_json = ?, updated_at = datetime('now')
 			WHERE id = ?
 		`, turnID, nextTurn, cfgJSON, delivID)
 	} else {
-		delivID = uuid.NewString()
 		delivRes, err = tx.ExecContext(ctx, `
 			INSERT INTO tool_deliveries (id, session_id, turn_id, turn_number, state, config_snapshot_json)
 			VALUES (?, ?, ?, ?, 'started', ?)

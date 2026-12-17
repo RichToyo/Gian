@@ -63,19 +63,20 @@ function keyOf(sessionId: string, approvalId: string): string {
 }
 
 /** Rebuild from the state_sync approval list (reconnect authority). */
-export function syncPendingApprovals(approvals: Approval[]): void {
+export function syncPendingApprovals(approvals: Approval[], quietSessionIds: ReadonlySet<string> = new Set()): void {
   records = new Map(
     approvals
-      .filter(approval => approval.status === 'pending')
+      .filter(approval => approval.status === 'pending' && !quietSessionIds.has(approval.session_id))
       .map(approval => [keyOf(approval.session_id, approval.id), recordOf(approval)]),
   );
   changed();
 }
 
 /** One approval frame: pending upserts, anything else drops the record. */
-export function upsertPendingApproval(approval: ApprovalFrame): void {
+export function upsertPendingApproval(approval: ApprovalFrame, quietForOwner = false): void {
   const sessionId = approval.session_id;
   if (!sessionId) return;
+  if (quietForOwner && approval.status === 'pending') return;
   const key = keyOf(sessionId, approval.id);
   if (approval.status === 'pending') {
     records.set(key, recordOf({ ...approval, session_id: sessionId }));

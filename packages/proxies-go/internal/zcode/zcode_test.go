@@ -856,6 +856,31 @@ func TestResolveNodeBinary(t *testing.T) {
 	}
 }
 
+func TestOperationTraceIsOptInAndMetadataOnly(t *testing.T) {
+	for _, enabled := range []bool{false, true} {
+		var events []OuterNotification
+		p := NewSessionProjector(ProjectorServices{
+			TraceEvents: enabled,
+			Emit:        func(n OuterNotification) { events = append(events, n) },
+		})
+		p.HandleNotification("computer-use/operation-event", map[string]any{
+			"kind": "diagnostic", "eventId": "example", "payload": "private-input",
+		})
+		if !enabled && len(events) != 0 {
+			t.Fatal("unexpected trace")
+		}
+		if enabled {
+			if len(events) != 1 || events[0].Method != "debug" {
+				t.Fatalf("unexpected events: %v", events)
+			}
+			msg := events[0].Params["message"].(string)
+			if !strings.Contains(msg, "eventId=example") || strings.Contains(msg, "private-input") {
+				t.Fatalf("unexpected trace: %s", msg)
+			}
+		}
+	}
+}
+
 func TestBuildAppServerEnvironment(t *testing.T) {
 	src := []string{
 		"PATH=/custom/bin",

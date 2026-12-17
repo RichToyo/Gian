@@ -4,7 +4,7 @@
  * sidebar-navigation tests, F2) onto `BotsSidebar`: 20 px bot rows with
  * Paused / Needs you / Running / Failed / unread Done, folded bots and repos
  * whose fold state is kept, 5 then +10 inside a fold and 50 then +50 at the
- * top, the flat Unread · Later · Needs you lists with the 0.7.2 quick actions,
+ * top, the flat Needs you, Unread and Running lists with quick actions,
  * Workers only under their bot (opening through it, M5.10), and the reveal of
  * the open row or an explicit navigation that never fires on a refresh.
  * The bots store is mocked: nothing reaches the network.
@@ -27,7 +27,7 @@ vi.mock('../src/bots/bots-store.js', () => ({
 }));
 
 const { LocaleProvider } = await import('../src/i18n/index.js');
-const { BotsSidebar, BOT_AVATAR } = await import('../src/botsv8/BotsSidebar.js');
+const { BotsSidebar, BOT_AVATAR, botsNeedsYouCount } = await import('../src/botsv8/BotsSidebar.js');
 const { buildSidebar } = await import('../src/conversations/sidebar-model.js');
 const { ChatRowActionsContext } = await import('../src/components/chat-row-menu.js');
 const { ContextMenuProvider } = await import('../src/components/ContextMenu.js');
@@ -117,7 +117,7 @@ function rowOrder(): string[] {
   )].map(node => node.getAttribute('data-testid')!);
 }
 
-const pick = (filter: 'all' | 'unread' | 'later' | 'needs') => fireEvent.click(screen.getByTestId(`bots8-filter-${filter}`));
+const pick = (filter: SidebarFilter) => fireEvent.click(screen.getByTestId(`bots8-filter-${filter}`));
 const unfold = (...keys: string[]) => localStorage.setItem('gian.v08.botsOpen', JSON.stringify(keys));
 const repoToggle = (id: string) => within(screen.getByTestId(`bots8-repo:${id}`)).getAllByRole('button')[0]!;
 
@@ -323,12 +323,13 @@ describe('All (PRD §5.2)', () => {
   });
 });
 
-describe('Unread · Later · Needs you: flat lists (M5.3)', () => {
+describe('Needs you, Unread and Running: flat lists', () => {
   it('shows the chips with a count only above 0', () => {
     renderList({ sessions: [session({ id: 'u', unread: 1 }), session({ id: 'n', status: 'pending' })] });
     expect(screen.getByTestId('bots8-filter-all')).toHaveTextContent(/^All$/);
     expect(screen.getByTestId('bots8-filter-unread')).toHaveTextContent('Unread1');
-    expect(screen.getByTestId('bots8-filter-later')).toHaveTextContent(/^Later$/);
+    expect(screen.queryByTestId('bots8-filter-later')).toBeNull();
+    expect(screen.getByTestId('bots8-filter-running')).toHaveTextContent(/^Running$/);
     expect(screen.getByTestId('bots8-filter-needs')).toHaveTextContent('Needs you1');
   });
 
@@ -350,26 +351,36 @@ describe('Unread · Later · Needs you: flat lists (M5.3)', () => {
     expect(rowOrder()).toEqual(['session-row-fresher']);
   });
 
-  it('lists Later by when it was set aside, with its reminder, and ✓ Done with it takes it out', () => {
-    const inAnHour = new Date(Date.now() + 3_600_000);
-    const { transport } = renderList({ sessions: [
-      session({ id: 'first', name: 'First', later_at: '2026-12-01T08:00:00.000Z' }),
-      session({ id: 'second', name: 'Second', later_at: '2026-12-02T08:00:00.000Z', later_remind_at: inAnHour.toISOString() }),
-      session({ id: 'plain', name: 'Plain' }),
-    ] });
-    pick('later');
-    expect(rowOrder()).toEqual(['session-row-second', 'session-row-first']);
-    const pad = (value: number) => String(value).padStart(2, '0');
-    expect(screen.getByTestId('session-sub-second')).toHaveTextContent(`${pad(inAnHour.getHours())}:${pad(inAnHour.getMinutes())} · Codex · Gian-Dev`);
-    fireEvent.click(screen.getByTestId('session-later-done-first'));
-    expect(transport.sent).toContainEqual(expect.objectContaining({ type: 'session:set_later', session_id: 'first', later: false }));
+  it('shows busy bots and running owner sessions, never their worker rows', () => {
+    const running = (id: string, fields = {}) => session({ id, status: 'running', ...fields });
+    renderList({
+      bots: [bot({ id: 'a', name: 'Primary' }), bot({ id: 'b', name: 'Busy', activity: 'working' })],
+      sessions: [
+        running('a-chat'), running('mine'), running('quiet', { quiet_for_owner: true }),
+        running('child', { type: 'subtask' }),
+        running('delegated', { created_by_actor_kind: 'internal_session', quiet_for_owner: false }),
+        running('worker', { created_by_session_id: 'b-chat' }), session({ id: 'idle' }),
+      ],
+    });
+    expect(screen.getByTestId('bots8-filter-running')).toHaveTextContent('Running3');
+    pick('running');
+    expect(rowOrder()).toEqual(['bots8-flat-bot:a', 'bots8-flat-bot:b', 'session-row-mine']);
   });
 
-  it('offers Remove from Later on a row in Later', async () => {
+  it('ignores IM activity and quiet workers but keeps real approvals in the toolbar', () => {
+    const bots = [bot({ id: 'b', name: 'Bot', unseenMessages: 5 })];
+    const sessions = [session({ id: 'b-chat', unread: 0 }), session({ id: 'quiet', unread: 1, quiet_for_owner: true })];
+    renderList({ bots, sessions });
+    expect(screen.getByTestId('bots8-filter-unread')).toHaveTextContent(/^Unread$/);
+    expect(botsNeedsYouCount(bots, sessions)).toBe(0);
+    expect(botsNeedsYouCount(bots, [session({ id: 'b-chat', status: 'pending' })])).toBe(1);
+  });
+
+  it('still offers Remove from Later on a saved row in All', async () => {
+    unfold('repo:ws-1');
     const setLater = vi.fn();
     renderList({ sessions: [session({ id: 'aside', later_at: '2026-12-01T08:00:00.000Z' })],
       rowActions: { open: vi.fn(), splitSide: () => 'right', rename: vi.fn(), markUnread: vi.fn(), setLater } });
-    pick('later');
     fireEvent.contextMenu(screen.getByTestId('session-row-aside'));
     fireEvent.click(await screen.findByTestId('ctx-later-remove'));
     expect(setLater).toHaveBeenCalledWith('aside', { later: false });
@@ -396,8 +407,8 @@ describe('Unread · Later · Needs you: flat lists (M5.3)', () => {
 
   it('says so when a filter has nothing', () => {
     renderList({ sessions: [session({ id: 'a' })] });
-    pick('later');
-    expect(screen.getByTestId('bots8-empty')).toHaveTextContent('Nothing set aside for later.');
+    pick('running');
+    expect(screen.getByTestId('bots8-empty')).toHaveTextContent('No bot or session is working right now.');
   });
 
   it('picks a reminder time in the future only', () => {

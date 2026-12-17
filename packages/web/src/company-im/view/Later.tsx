@@ -61,7 +61,7 @@ export function LaterPane({ members }: { members: Map<string, ImMember> }) {
     );
   };
   return (
-    <div className="ima-pane" data-testid="im-later">
+    <div className="ima-pane ima-utility-pane" data-testid="im-later">
       <header className="ima-head"><Bookmark aria-hidden /><h1>Later</h1><span className="ima-head-sub">Messages you saved</span></header>
       <div className="ima-scroll"><div className="ima-home">
         {later.error ? <p className="ima-muted">{later.error.code === 'UNSUPPORTED' ? 'Later isn’t available for company rooms yet.' : failureMessage(later.error)}</p>
@@ -88,7 +88,7 @@ export function DraftsPane({ members, onResume }: { members: Map<string, ImMembe
   const byId = new Map((rooms.data?.conversations ?? []).map(r => [r.conversation.id, r.conversation]));
   const list = drafts.data ?? [];
   return (
-    <div className="ima-pane" data-testid="im-drafts">
+    <div className="ima-pane ima-utility-pane" data-testid="im-drafts">
       <header className="ima-head"><PenLine aria-hidden /><h1>Drafts</h1><span className="ima-head-sub">Saved on this Mac’s Host as you type</span></header>
       <div className="ima-scroll"><div className="ima-home">
         {drafts.error ? <p className="ima-muted">{drafts.error.code === 'UNSUPPORTED' ? 'Drafts aren’t available for company rooms yet.' : failureMessage(drafts.error)}</p>

@@ -12,6 +12,8 @@ import {
   initialWorkbench,
   moveTab,
   moveTabToNewPane,
+  normalizeImUtilityTabs,
+  openImUtility,
   openTab,
   otherPaneId,
   otherPaneSide,
@@ -85,6 +87,86 @@ describe('workbench model: open, preview, pin', () => {
     expect(tabKey({ kind: 'new-chat' })).toBe('new-chat:');
     expect(tabKey({ kind: 'automations', scheduleId: 'x' })).toBe('automation:x');
     expect(tabKey({ kind: 'doc', docId: 'd1', path: '/a' })).toBe('doc:d1');
+  });
+});
+
+describe('workbench model: shared IM utility tab', () => {
+  it('switches one pinned tab between all utility views and keeps conversations to its right', () => {
+    let state = normalizeImUtilityTabs(initialWorkbench(), true);
+    expect(ids(state)).toEqual(['im:utility']);
+    expect(state.panes[0]!.tabs[0]!.ref).toEqual({ kind: 'im', view: 'threads' });
+    state = openImUtility(state, 'threads');
+    state = openImUtility(state, 'later');
+    state = openImUtility(state, 'drafts');
+    expect(ids(state)).toEqual(['im:utility']);
+    expect(state.panes[0]!.tabs[0]!.ref).toEqual({ kind: 'im', view: 'drafts' });
+    state = openTab(state, { kind: 'conversation', channelId: 'build' });
+    expect(ids(state)).toEqual(['im:utility', 'conversation:build']);
+  });
+
+  it('is closable, stays at index 0 while open, and re-inserts at index 0 without auto-opening', () => {
+    let state = openImUtility(initialWorkbench(), 'threads');
+    state = openTab(state, chat('a'));
+    const utility = state.panes[0]!.tabs[0]!;
+    expect(moveTab(state, utility.id, 'pane-1', 1)).toBe(state);
+    // Closing the utility tab removes it and activates the remaining tab.
+    state = closeTab(state, utility.id);
+    expect(ids(state)).toEqual(['chat:a']);
+    expect(state.panes[0]!.activeTabId).toBe('chat:a');
+    // Opening regular tabs or normalizing without ensure does not auto-recreate it.
+    state = openTab(state, { kind: 'conversation', channelId: 'build' });
+    state = normalizeImUtilityTabs(state, false);
+    expect(ids(state)).toEqual(['chat:a', 'conversation:build']);
+    // Re-opening Threads/Later/Drafts inserts it back at index 0 and activates it.
+    state = openImUtility(state, 'later');
+    expect(ids(state)).toEqual(['im:utility', 'chat:a', 'conversation:build']);
+    expect(state.panes[0]!.tabs[0]!.ref).toEqual({ kind: 'im', view: 'later' });
+    expect(state.panes[0]!.activeTabId).toBe('im:utility');
+    // Closing all tabs leaves the pane empty just like regular tabs.
+    const empty = closeAllTabs(state, 'pane-1');
+    expect(ids(empty)).toEqual([]);
+    expect(empty.panes[0]!.activeTabId).toBeNull();
+    // Restoring a persisted workbench without the utility tab keeps it closed.
+    const restored = deserializeWorkbench({
+      v: 1,
+      panes: [{ id: 'pane-1', tabs: [{ ref: { kind: 'chat', sessionId: 'a' }, preview: false }], active: 'chat:a' }],
+      focused: 'pane-1',
+      split: 0.5,
+    });
+    expect(ids(restored)).toEqual(['chat:a']);
+  });
+
+  it('migrates a persisted Home view to Threads', () => {
+    const restored = deserializeWorkbench({
+      v: 1,
+      panes: [{ id: 'pane-1', tabs: [{ ref: { kind: 'im', view: 'home' }, preview: false }], active: 'im:home' }],
+      focused: 'pane-1',
+      split: 0.5,
+    });
+    expect(ids(restored)).toEqual(['im:utility']);
+    expect(restored.panes[0]!.tabs[0]!.ref).toEqual({ kind: 'im', view: 'threads' });
+    expect(restored.panes[0]!.activeTabId).toBe('im:utility');
+  });
+
+  it('normalizes legacy utility tabs on restore and keeps the previously active view', () => {
+    const restored = deserializeWorkbench({
+      v: 1,
+      panes: [{
+        id: 'pane-1',
+        tabs: [
+          { ref: { kind: 'threads' }, preview: false },
+          { ref: { kind: 'chat', sessionId: 'a' }, preview: false },
+          { ref: { kind: 'im', view: 'later' }, preview: false },
+          { ref: { kind: 'im', view: 'drafts' }, preview: false },
+        ],
+        active: 'im:later',
+      }],
+      focused: 'pane-1',
+      split: 0.5,
+    });
+    expect(ids(restored)).toEqual(['im:utility', 'chat:a']);
+    expect(restored.panes[0]!.tabs[0]!.ref).toEqual({ kind: 'im', view: 'later' });
+    expect(restored.panes[0]!.activeTabId).toBe('im:utility');
   });
 });
 

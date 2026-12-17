@@ -6,7 +6,7 @@ import type { BotAgent } from '../bots/bots-client.js';
 import { runCancelPaJob, runUpdateBotInstructions } from '../operations/bots.js';
 
 export type PaJobStatus = 'open' | 'working' | 'waiting' | 'needs_user' | 'done' | 'cancelled';
-export type PaAssignmentStatus = 'active' | 'completed' | 'failed' | 'stopped' | 'unknown';
+export type PaAssignmentStatus = 'active' | 'pending' | 'completed' | 'failed' | 'stopped' | 'unknown';
 
 export interface PaJobSummary {
   id: string;
@@ -15,6 +15,8 @@ export interface PaJobSummary {
   goal: string;
   sessionId: string;
   status: PaJobStatus;
+  outcome?: string;
+  summary?: string;
   createdAt: number;
   updatedAt: number;
 }
@@ -26,9 +28,13 @@ export interface PaAssignment {
   title: string;
   agentId: string | null;
   modelId: string | null;
+  /** Current Host field; older projections used modelId. */
+  model?: string | null;
   effort: string | null;
   reason: string | null;
   status: PaAssignmentStatus;
+  outcome?: string | null;
+  report?: string | null;
   createdAt: number;
   updatedAt: number;
 }

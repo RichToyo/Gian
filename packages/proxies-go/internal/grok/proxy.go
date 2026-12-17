@@ -3,14 +3,12 @@ package grok
 import (
 	"context"
 	"crypto/sha256"
-	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
 	"os"
-	"path/filepath"
 	"regexp"
 	"slices"
 	"sort"
@@ -1662,7 +1660,7 @@ func (p *Proxy) handleTurnStart(ctx context.Context, raw json.RawMessage) (proxy
 	if err != nil {
 		return proxysdk.AcceptedTurnResult{}, err
 	}
-	blocks, err := buildGrokPromptBlocks(params.Input)
+	blocks, err := buildGrokPromptBlocks(params.Input, s.cwd, false)
 	if err != nil {
 		return proxysdk.AcceptedTurnResult{}, err
 	}
@@ -1981,7 +1979,7 @@ func (p *Proxy) handleTurnSteer(ctx context.Context, raw json.RawMessage) (proxy
 	if err != nil {
 		return proxysdk.AcceptedTurnResult{}, err
 	}
-	blocks, err := buildGrokPromptBlocks(params.Input)
+	blocks, err := buildGrokPromptBlocks(params.Input, s.cwd, true)
 	if err != nil {
 		return proxysdk.AcceptedTurnResult{}, err
 	}
@@ -4398,44 +4396,6 @@ func (p *Proxy) serializeSidechatLocked(s *grokSession) proxysdk.SideChatSnapsho
 		CreatedAt:       s.createdAt,
 		UpdatedAt:       s.updatedAt,
 	}
-}
-
-func buildGrokPromptBlocks(input []proxysdk.InputItem) ([]map[string]any, error) {
-	if len(input) == 0 {
-		return nil, &proxysdk.WireRequestError{Code: proxysdk.CodeInvalidParams, Message: "input must be a non-empty array."}
-	}
-	blocks := make([]map[string]any, 0, len(input))
-	for _, item := range input {
-		switch item.Type {
-		case "text":
-			blocks = append(blocks, map[string]any{"type": "text", "text": item.Text})
-		case "localImage":
-			if item.Path == "" {
-				return nil, &proxysdk.WireRequestError{Code: proxysdk.CodeInvalidParams, Message: "localImage requires path."}
-			}
-			mimeType := item.Mime
-			if mimeType == "" {
-				mimeType = "image/png"
-			}
-			if data, err := os.ReadFile(item.Path); err == nil && len(data) <= 20*1024*1024 {
-				blocks = append(blocks, map[string]any{"type": "image", "mimeType": mimeType, "data": base64.StdEncoding.EncodeToString(data)})
-			} else {
-				blocks = append(blocks, map[string]any{"type": "resource_link", "uri": "file://" + item.Path, "name": filepath.Base(item.Path)})
-			}
-		case "localFile":
-			if item.Path == "" {
-				return nil, &proxysdk.WireRequestError{Code: proxysdk.CodeInvalidParams, Message: "localFile requires path."}
-			}
-			name := item.Name
-			if name == "" {
-				name = filepath.Base(item.Path)
-			}
-			blocks = append(blocks, map[string]any{"type": "resource_link", "uri": "file://" + item.Path, "name": name})
-		default:
-			return nil, &proxysdk.WireRequestError{Code: proxysdk.CodeInvalidParams, Message: fmt.Sprintf("Unsupported input type %q.", item.Type)}
-		}
-	}
-	return blocks, nil
 }
 
 func extractDiffFromToolUpdate(upd map[string]any) string {

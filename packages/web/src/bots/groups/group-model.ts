@@ -2,6 +2,7 @@
  * Pure helpers for the 0.7.7 channel controls (bots/groups/).
  */
 import type { ConversationActor, ConversationDirectoryEntry, ConversationMessage } from '../../conversations/shared-types.js';
+import type { IdentityLook } from '../../identity/looks.js';
 
 /** A bot a channel can hold: one of this Gian's, or an opted-in bot on
  *  another of the owner's Gians (`host` names that Gian). */
@@ -10,6 +11,8 @@ export interface MemberCandidate {
   name: string;
   icon?: string | null;
   color?: string | null;
+  look?: IdentityLook | null;
+  avatarUrl?: string | null;
   /** Local bot ID, or the remote bot's member ID once linked. */
   memberId: string | null;
   remote: { environmentId: string; environmentName: string; remoteBotId: string; connected: boolean } | null;

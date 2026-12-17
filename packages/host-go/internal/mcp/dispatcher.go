@@ -49,15 +49,19 @@ type DispatcherOptions struct {
 	Credentials          *CredentialStore
 	Browser              BrowserRuntime
 	BrowserClient        *desktop.BrowserBrokerClient
+	Computer             ComputerRuntime
+	ComputerClient       *desktop.ComputerBrokerClient
 	Channel              ChannelRuntime
+	IM                   IMRuntime
 	InteractionRuntime   InteractionRuntime
+	SessionFork          SessionForkRuntime
 	Clock                func() time.Time
 	HostInstanceID       string
 	LeaseRenewalInterval time.Duration
 	BlockOnSchedCard     bool
 }
 
-// Dispatcher validates, authorizes, deduplicates, and executes all 62 canonical
+// Dispatcher validates, authorizes, deduplicates, and executes all 84 canonical
 // Gian Tool methods plus the `gian_call` unified compatibility dispatcher.
 type Dispatcher struct {
 	db                   *sqlite.DB
@@ -68,8 +72,11 @@ type Dispatcher struct {
 	creds                *CredentialStore
 	ledger               *Ledger
 	browser              BrowserRuntime
+	computer             ComputerRuntime
 	channel              ChannelRuntime
+	im                   IMRuntime
 	interactionRt        InteractionRuntime
+	sessionFork          SessionForkRuntime
 	clock                func() time.Time
 	leaseRenewalInterval time.Duration
 	blockOnSchedCard     bool
@@ -1002,7 +1009,18 @@ func (a desktopBrowserAdapter) CallBrowser(ctx context.Context, method string, p
 	})
 }
 
-// NewDispatcher constructs a Dispatcher binding all 62 canonical methods.
+type desktopComputerAdapter struct {
+	client *desktop.ComputerBrokerClient
+}
+
+func (a desktopComputerAdapter) CallComputer(ctx context.Context, method string, params map[string]any, callerID, sessionID string) (json.RawMessage, error) {
+	if a.client == nil || !a.client.Available() {
+		return nil, desktop.ErrBrokerUnavailable
+	}
+	return a.client.Call(ctx, method, params, desktop.ComputerActor{CallerID: callerID, SessionID: sessionID})
+}
+
+// NewDispatcher constructs a Dispatcher binding all 84 canonical methods.
 func NewDispatcher(opts DispatcherOptions) (*Dispatcher, error) {
 	if opts.DB == nil {
 		return nil, errors.New("mcp: sqlite db is required")
@@ -1022,6 +1040,10 @@ func NewDispatcher(opts DispatcherOptions) (*Dispatcher, error) {
 	browser := opts.Browser
 	if browser == nil && opts.BrowserClient != nil {
 		browser = desktopBrowserAdapter{client: opts.BrowserClient}
+	}
+	computer := opts.Computer
+	if computer == nil && opts.ComputerClient != nil {
+		computer = desktopComputerAdapter{client: opts.ComputerClient}
 	}
 	dbKey, err := resolveDBCoordinationKey(context.Background(), opts.DB)
 	if err != nil {
@@ -1051,8 +1073,11 @@ func NewDispatcher(opts DispatcherOptions) (*Dispatcher, error) {
 		creds:                creds,
 		ledger:               ledger,
 		browser:              browser,
+		computer:             computer,
 		channel:              opts.Channel,
+		im:                   opts.IM,
 		interactionRt:        opts.InteractionRuntime,
+		sessionFork:          opts.SessionFork,
 		clock:                clk,
 		leaseRenewalInterval: renewInt,
 		blockOnSchedCard:     true, // P1-18: Owner confirmation blocking is mandatory for MCP schedule.create
@@ -1287,7 +1312,7 @@ func (d *Dispatcher) dispatchInternal(ctx context.Context, actor Actor, reqID, m
 		return errResult(reqID, ErrCodeInvalidArgument, err.Error())
 	}
 
-	// 3. Idempotency enforcement for all 40 KindWrite methods (P1-6, P2-3 Unicode rune count).
+	// 3. Idempotency enforcement for all 50 KindWrite methods (P1-6, P2-3 Unicode rune count).
 	if def.Kind == KindWrite {
 		if keyRunes := utf8.RuneCountInString(idempotencyKey); keyRunes < 1 || keyRunes > 256 {
 			return errResult(reqID, ErrCodeInvalidArgument, fmt.Sprintf("write method %q requires idempotency_key (1..256 chars)", method))
@@ -1417,10 +1442,16 @@ func (d *Dispatcher) execute(ctx context.Context, actor Actor, reqID, method str
 		return d.execQueue(ctx, actor, reqID, method, params)
 	case strings.HasPrefix(method, "browser."):
 		return d.execBrowser(ctx, actor, reqID, method, params)
+	case strings.HasPrefix(method, "computer."):
+		return d.execComputer(ctx, actor, reqID, method, params)
 	case strings.HasPrefix(method, "interaction."):
 		return d.execInteraction(ctx, actor, reqID, method, params)
+	case strings.HasPrefix(method, "im."):
+		return d.execIM(ctx, actor, reqID, method, params)
 	case strings.HasPrefix(method, "pa."):
 		return d.execPA(ctx, actor, reqID, method, params)
+	case method == "workspace.list":
+		return d.execWorkspaceList(ctx, reqID)
 	case strings.HasPrefix(method, "schedule."):
 		return d.execSchedule(ctx, actor, reqID, method, params)
 	default:
@@ -1656,8 +1687,22 @@ func (d *Dispatcher) execSession(ctx context.Context, actor Actor, reqID, method
 		if CanManageSession(ctx, actor, sess, d.pa) {
 			interactions = d.listPendingInteractions(ctx, sessID)
 		}
+		sessionWire := sess.ToWire()
+		var sessionConfigJSON, turnConfigJSON sql.NullString
+		if cfgErr := d.db.Reader().QueryRowContext(ctx, `SELECT session_config_json, turn_config_json FROM sessions WHERE id = ?`, sessID).Scan(&sessionConfigJSON, &turnConfigJSON); cfgErr != nil {
+			return errResult(reqID, ErrCodeInternalError, cfgErr.Error())
+		}
+		values := storage.NormalizeExecutorConfigValues(sessionConfigJSON.String)
+		var turnValues map[string]any
+		if turnConfigJSON.Valid {
+			_ = json.Unmarshal([]byte(turnConfigJSON.String), &turnValues)
+		}
+		for key, value := range turnValues {
+			values[key] = value
+		}
+		sessionWire.ExecutorConfig.Values = values
 		return okResult(reqID, map[string]any{
-			"session":          sess.ToWire(),
+			"session":          sessionWire,
 			"session_revision": strconv.Itoa(sess.Revision),
 			"queue_revision":   d.computeQueueRevision(ctx, sessID),
 			"agent":            agentWire,
@@ -1744,6 +1789,9 @@ func (d *Dispatcher) execSession(ctx context.Context, actor Actor, reqID, method
 			"turns":      turns,
 			"has_more":   hasMore,
 		})
+
+	case "session.fork":
+		return d.execSessionFork(ctx, actor, reqID, params)
 
 	case "session.create":
 		wsID := strParam(params, "workspace_id")
@@ -2052,6 +2100,9 @@ func (d *Dispatcher) execSession(ctx context.Context, actor Actor, reqID, method
 		if !CanManageSession(ctx, actor, sess, d.pa) {
 			return errResult(reqID, ErrCodePermissionDenied, "caller cannot manage target session")
 		}
+		if actor.Role == RolePABot && (sess.Status == "running" || sess.Status == "pending") {
+			return errResult(reqID, ErrCodeConflict, "PA bots may archive only completed or stale sessions")
+		}
 		updated, err := d.db.Sessions().SetArchived(ctx, sessID, boolParam(params, "archived"), sess.Revision)
 		if errors.Is(err, storage.ErrConflict) {
 			return errResult(reqID, ErrCodeConflict, "concurrent session modification")
@@ -2084,14 +2135,20 @@ func (d *Dispatcher) execSession(ctx context.Context, actor Actor, reqID, method
 
 		// Preserve structured items, context_items, composer_document (P1-4).
 		drv := d.sessionDriver()
-		deliv, err := drv.SendMessage(ctx, pa.SendMessageRequest{
+		sendReq := pa.SendMessageRequest{
 			SessionID:        sessID,
 			Text:             text,
 			Busy:             busy,
 			Items:            mapSliceParam(params, "items"),
 			ContextItems:     mapSliceParam(params, "context_items"),
 			ComposerDocument: mapParam(params, "composer_document"),
-		})
+		}
+		var deliv pa.DeliveryResult
+		if actor.Kind == ActorInternalSession && actor.Role == RolePABot {
+			deliv, err = d.pa.SendWorkerFollowup(ctx, actor.SessionID, sess, sendReq)
+		} else {
+			deliv, err = drv.SendMessage(ctx, sendReq)
+		}
 		if err != nil {
 			errLower := strings.ToLower(err.Error())
 			if errors.Is(err, pa.ErrConflict) || strings.Contains(errLower, "session busy") || strings.Contains(errLower, "session is busy") {
@@ -2894,45 +2951,6 @@ func (d *Dispatcher) execQueue(ctx context.Context, actor Actor, reqID, method s
 	}
 	d.writeMu.Unlock()
 	return errResult(reqID, ErrCodeInvalidArgument, "unsupported queue method")
-}
-
-// --- 5. Browser (12 methods) ---
-
-func (d *Dispatcher) execBrowser(ctx context.Context, actor Actor, reqID, method string, params map[string]any) ToolResult {
-	if actor.Kind != ActorInternalSession || actor.SessionID == "" {
-		return errResult(reqID, ErrCodePermissionDenied, "browser.* tools require an internal session caller")
-	}
-	if d.browser == nil {
-		return errResult(reqID, ErrCodeExecutorNotReady, "desktop browser broker is not available")
-	}
-	raw, err := d.browser.CallBrowser(ctx, method, params, "internal-session:"+actor.SessionID, actor.SessionID)
-	if err != nil {
-		if errors.Is(err, desktop.ErrBrokerUnavailable) {
-			return errResult(reqID, ErrCodeExecutorNotReady, "desktop browser broker is not available")
-		}
-		var bErr *desktop.BrokerError
-		if errors.As(err, &bErr) {
-			return ToolResult{
-				OK:        false,
-				RequestID: reqID,
-				Error: &ToolError{
-					Code:      bErr.Code,
-					Message:   bErr.Message,
-					Retryable: bErr.Retryable,
-					Details:   bErr.Details,
-				},
-			}
-		}
-		return errResult(reqID, ErrCodeInternalError, err.Error())
-	}
-	if method == "browser.evaluate" && len(raw) > MaxBrowserEvalRespSize {
-		return errResult(reqID, ErrCodeInvalidArgument, "browser.evaluate response exceeds 256 KiB")
-	}
-	var parsed any
-	if err := json.Unmarshal(raw, &parsed); err != nil {
-		return errResult(reqID, ErrCodeInternalError, "invalid browser broker JSON response")
-	}
-	return okResult(reqID, parsed)
 }
 
 // --- 6. Interaction (P0-4 strict category/option validation + driver dispatch + CAS) ---
@@ -3967,11 +3985,29 @@ func (d *Dispatcher) execInteraction(ctx context.Context, actor Actor, reqID, me
 		execRaw := makeDispRec("executed", finNow)
 		var finErr error
 		var curResAt sql.NullString
+		providerResolved := false
 		if qErr := ftx.QueryRowContext(finCtx, `
 			SELECT resolved_at FROM proxy_interactions
 			WHERE id = ? AND session_id = ? AND status = 'resolving' AND revision = ? AND resolved_by = ?
 		`, interID, sessID, rev, execFence).Scan(&curResAt); qErr != nil {
-			finErr = fmt.Errorf("interaction reservation missing or closed before finalization: %w", qErr)
+			if errors.Is(qErr, sql.ErrNoRows) {
+				var status, resolvedBy string
+				var resolvedDecision sql.NullString
+				resolutionErr := ftx.QueryRowContext(finCtx, `
+					SELECT status, decision, resolved_by FROM proxy_interactions WHERE id = ? AND session_id = ?
+				`, interID, sessID).Scan(&status, &resolvedDecision, &resolvedBy)
+				if resolutionErr == nil && status == "resolved" && resolvedDecision.Valid &&
+					interactionResolvedDecisionMatches(storedDecision, nativeOptID, nativeOptsNull.String, resolvedDecision.String) &&
+					(resolvedBy == "auto" || resolvedBy == actor.CallerID) {
+					providerResolved = true
+				} else if resolutionErr != nil {
+					finErr = fmt.Errorf("interaction reservation missing or closed before finalization: %w", resolutionErr)
+				} else {
+					finErr = errors.New("interaction was closed by a different decision or actor before finalization")
+				}
+			} else {
+				finErr = fmt.Errorf("interaction reservation lookup before finalization failed: %w", qErr)
+			}
 		} else {
 			curExp, validExp := parseStrictCanonicalUTC(curResAt.String)
 			if !curResAt.Valid || !validExp || !curExp.After(finNowTime) {
@@ -3981,7 +4017,7 @@ func (d *Dispatcher) execInteraction(ctx context.Context, actor Actor, reqID, me
 		if finErr == nil && ledState != nil {
 			finErr = d.ledger.CompleteWithTokenTx(finCtx, ftx, ledState.callerID, ledState.idempotencyKey, ledState.leaseToken, okToolRes)
 		}
-		if finErr == nil {
+		if finErr == nil && !providerResolved {
 			res, uErr := ftx.ExecContext(finCtx, `
 				UPDATE proxy_interactions
 				SET status = 'resolved', decision = ?, answers_json = ?, resolved_by = ?, resolved_at = ?, revision = revision + 1
@@ -4009,8 +4045,8 @@ func (d *Dispatcher) execInteraction(ctx context.Context, actor Actor, reqID, me
 		d.writeMu.Unlock()
 
 		if finErr != nil {
-			// R14-P1-6 & R15-P1-3: Transaction rolled back cleanly: proxy_interactions is STILL 'resolving'
-			// and tool_requests is STILL 'in_progress'! ALWAYS suppress separate ledger completion after
+			// R14-P1-6 & R15-P1-3: Finalization rolled back without a ledger commit.
+			// ALWAYS suppress separate ledger completion after
 			// confirmed runtime execution, try upgrading dispatchKey -> "executed", and if that fails/is
 			// ignored persist checked secondary marker (retaining globalExecutedProvenance on double fault)!
 			if ledState != nil {
@@ -4042,6 +4078,54 @@ func (d *Dispatcher) execInteraction(ctx context.Context, actor Actor, reqID, me
 		return okToolRes
 	}
 	return errResult(reqID, ErrCodeInvalidArgument, "unsupported interaction method")
+}
+
+func interactionResolvedDecisionMatches(storedDecision, nativeOptionID, rawOptions, actual string) bool {
+	if actual == storedDecision {
+		return true
+	}
+	if nativeOptionID == "" {
+		return false
+	}
+	var options []struct {
+		ID       string `json:"id"`
+		OptionID string `json:"optionId"`
+		Kind     string `json:"kind"`
+	}
+	if json.Unmarshal([]byte(rawOptions), &options) != nil {
+		return false
+	}
+	kind := ""
+	for _, option := range options {
+		id := option.OptionID
+		if id == "" {
+			id = option.ID
+		}
+		if id == nativeOptionID {
+			kind = option.Kind
+			break
+		}
+	}
+	if kind == "" {
+		switch nativeOptionID {
+		case "acceptForSession", "grantForSession", "allow_always":
+			kind = "allow_always"
+		case "accept", "grantForTurn", "allow_once":
+			kind = "allow_once"
+		case "decline", "deny", "reject_once", "reject_always", "cancel":
+			kind = "reject_once"
+		}
+	}
+	switch kind {
+	case "allow_once":
+		return actual == "allow_once"
+	case "allow_always":
+		return actual == "allow_session"
+	case "reject_once", "reject_always":
+		return actual == "decline"
+	default:
+		return false
+	}
 }
 
 // extractUniqueStringList parses an array of non-empty strings from a metadata field.
@@ -4818,6 +4902,10 @@ func (d *Dispatcher) execPA(ctx context.Context, actor Actor, reqID, method stri
 		}
 	}
 
+	if result, handled := d.execPAExpansion(ctx, actor, reqID, method, params, botID, effectiveOrigin); handled {
+		return result
+	}
+
 	switch method {
 	case "pa.routes":
 		cands, err := d.pa.SelectRoutes(ctx, botID, pa.RouteRequest{
@@ -5013,35 +5101,36 @@ func (d *Dispatcher) execPA(ctx context.Context, actor Actor, reqID, method stri
 		return okResult(reqID, res)
 
 	case "pa.channel.read", "pa.channel.react", "pa.channel.reply", "pa.channel.post":
-		// P1-16->P0: Strictly require authoritative DB channel epoch readiness, a LIVE running
-		// channel turn (never drained), verified epoch/root match, and positive destination verification!
-		if !d.pa.IsChannelEpochReady(ctx, botID) {
-			return errResult(reqID, ErrCodePermissionDenied, "bot channel epoch is not ready")
+		liveOrigin, running, liveErr := d.pa.ActiveRunningTurnOrigin(ctx, botID)
+		if liveErr != nil || !running {
+			return errResult(reqID, ErrCodePermissionDenied, fmt.Sprintf("%s requires a live running PA turn", method))
 		}
-		liveOrigin, _, liveErr := d.pa.ActiveRunningTurnOrigin(ctx, botID)
-		if liveErr != nil {
-			return errResult(reqID, ErrCodePermissionDenied, fmt.Sprintf("%s requires a live running channel turn: %v", method, liveErr))
+		if actor.SearchScope != liveOrigin.Scope {
+			return errResult(reqID, ErrCodePermissionDenied, "credential scope does not match the active PA turn")
 		}
-		if liveOrigin.Scope != pa.SearchScopeChannel || liveOrigin.ChannelID == "" || liveOrigin.Epoch == "" {
-			return errResult(reqID, ErrCodePermissionDenied, fmt.Sprintf("%s requires a live channel turn with valid channel_id and epoch", method))
-		}
-		// Verify channel membership if im_conversations has this conversation registered.
-		if memErr := d.verifyBotChannelMembership(ctx, botID, liveOrigin.ChannelID); memErr != nil {
-			return errResult(reqID, ErrCodePermissionDenied, memErr.Error())
+		if liveOrigin.Scope == pa.SearchScopeChannel {
+			if !d.pa.IsChannelEpochReady(ctx, botID) || liveOrigin.ChannelID == "" || liveOrigin.Epoch == "" {
+				return errResult(reqID, ErrCodePermissionDenied, "active channel turn is not ready")
+			}
+			if memErr := d.verifyBotChannelMembership(ctx, botID, liveOrigin.ChannelID); memErr != nil {
+				return errResult(reqID, ErrCodePermissionDenied, memErr.Error())
+			}
+		} else if liveOrigin.Scope != pa.SearchScopeDM {
+			return errResult(reqID, ErrCodePermissionDenied, "active PA turn has an invalid IM scope")
 		}
 
 		switch method {
 		case "pa.channel.read":
 			targetChannelID := strParam(params, "channel_id")
-			if targetChannelID != "" && targetChannelID != liveOrigin.ChannelID {
+			if liveOrigin.Scope == pa.SearchScopeChannel && targetChannelID != "" && targetChannelID != liveOrigin.ChannelID {
 				return errResult(reqID, ErrCodePermissionDenied, "pa.channel.read cannot target a different channel during an active channel turn")
 			}
 			reqEpoch := strParam(params, "epoch")
-			if reqEpoch != "" && reqEpoch != liveOrigin.Epoch {
+			if liveOrigin.Scope == pa.SearchScopeChannel && reqEpoch != "" && reqEpoch != liveOrigin.Epoch {
 				return errResult(reqID, ErrCodePermissionDenied, "pa.channel.read epoch does not match active channel turn epoch")
 			}
 			reqRoot := strParam(params, "root_id")
-			if reqRoot != "" {
+			if liveOrigin.Scope == pa.SearchScopeChannel && reqRoot != "" {
 				if liveOrigin.RootID != "" && reqRoot != liveOrigin.RootID {
 					return errResult(reqID, ErrCodePermissionDenied, "pa.channel.read root_id does not match active channel turn root")
 				}
@@ -5057,7 +5146,7 @@ func (d *Dispatcher) execPA(ctx context.Context, actor Actor, reqID, method stri
 				}
 			}
 			reqAround := strParam(params, "around")
-			if reqAround != "" {
+			if liveOrigin.Scope == pa.SearchScopeChannel && reqAround != "" {
 				found, owns, vErr := d.checkChannelEntryOwnership(ctx, botID, reqAround, liveOrigin)
 				if vErr != nil {
 					return errResult(reqID, ErrCodeInternalError, vErr.Error())
@@ -5075,21 +5164,25 @@ func (d *Dispatcher) execPA(ctx context.Context, actor Actor, reqID, method stri
 			if targetChannelID == "" {
 				return errResult(reqID, ErrCodeInvalidArgument, "channel_id is required for pa.channel.post")
 			}
-			if targetChannelID != liveOrigin.ChannelID {
+			if liveOrigin.Scope == pa.SearchScopeChannel && targetChannelID != liveOrigin.ChannelID {
 				return errResult(reqID, ErrCodePermissionDenied, "pa.channel.post cannot target a different channel during an active channel turn")
 			}
 
 		case "pa.channel.react":
 			entryID := strParam(params, "entry_id")
-			found, owns, vErr := d.checkChannelEntryOwnership(ctx, botID, entryID, liveOrigin)
-			if vErr != nil {
-				return errResult(reqID, ErrCodeInternalError, vErr.Error())
-			}
-			if !found {
-				return errResult(reqID, ErrCodeNotFound, fmt.Sprintf("entry_id %q not found in active channel", entryID))
-			}
-			if !owns {
-				return errResult(reqID, ErrCodePermissionDenied, "cannot react to an entry belonging to a different channel or DM")
+			if liveOrigin.Scope == pa.SearchScopeChannel {
+				found, owns, vErr := d.checkChannelEntryOwnership(ctx, botID, entryID, liveOrigin)
+				if vErr != nil {
+					return errResult(reqID, ErrCodeInternalError, vErr.Error())
+				}
+				if !found {
+					return errResult(reqID, ErrCodeNotFound, fmt.Sprintf("entry_id %q not found in active channel", entryID))
+				}
+				if !owns {
+					return errResult(reqID, ErrCodePermissionDenied, "cannot react to an entry belonging to a different channel or DM")
+				}
+			} else if memErr := d.verifyBotMessageMembership(ctx, botID, entryID); memErr != nil {
+				return errResult(reqID, ErrCodePermissionDenied, memErr.Error())
 			}
 
 		case "pa.channel.reply":
@@ -5102,18 +5195,24 @@ func (d *Dispatcher) execPA(ctx context.Context, actor Actor, reqID, method stri
 			if effectiveRoot == "" {
 				effectiveRoot = liveOrigin.RootID
 			}
-			if effectiveRoot == "" {
+			if liveOrigin.Scope == pa.SearchScopeChannel && effectiveRoot == "" {
 				return errResult(reqID, ErrCodeInvalidArgument, "pa.channel.reply requires an existing root_id")
 			}
-			found, owns, vErr := d.checkChannelEntryOwnership(ctx, botID, effectiveRoot, liveOrigin)
-			if vErr != nil {
-				return errResult(reqID, ErrCodeInternalError, vErr.Error())
-			}
-			if !found {
-				return errResult(reqID, ErrCodeNotFound, fmt.Sprintf("root_id %q not found in active channel", effectiveRoot))
-			}
-			if !owns {
-				return errResult(reqID, ErrCodePermissionDenied, "cannot reply to a root_id belonging to a different channel or DM")
+			if effectiveRoot != "" {
+				if liveOrigin.Scope == pa.SearchScopeChannel {
+					found, owns, vErr := d.checkChannelEntryOwnership(ctx, botID, effectiveRoot, liveOrigin)
+					if vErr != nil {
+						return errResult(reqID, ErrCodeInternalError, vErr.Error())
+					}
+					if !found {
+						return errResult(reqID, ErrCodeNotFound, fmt.Sprintf("root_id %q not found in active channel", effectiveRoot))
+					}
+					if !owns {
+						return errResult(reqID, ErrCodePermissionDenied, "cannot reply to a root_id belonging to a different channel or DM")
+					}
+				} else if memErr := d.verifyBotMessageMembership(ctx, botID, effectiveRoot); memErr != nil {
+					return errResult(reqID, ErrCodePermissionDenied, memErr.Error())
+				}
 			}
 		}
 		ch := d.channel
@@ -5156,13 +5255,21 @@ func (d *Dispatcher) execPA(ctx context.Context, actor Actor, reqID, method stri
 			if replyRoot == "" {
 				replyRoot = liveOrigin.RootID
 			}
-			out, err = ch.ReplyChannel(ctx, pa.ChannelReplyRequest{
-				BotID:           botID,
-				Text:            strParam(params, "text"),
-				RootID:          replyRoot,
-				MentionedBotIDs: strSliceParam(params, "mentioned_bot_ids"),
-				AlsoSend:        boolParam(params, "also_send"),
-			})
+			if replyRoot == "" {
+				out, err = ch.PostChannel(ctx, pa.ChannelPostRequest{
+					BotID:           botID,
+					Text:            strParam(params, "text"),
+					MentionedBotIDs: strSliceParam(params, "mentioned_bot_ids"),
+				})
+			} else {
+				out, err = ch.ReplyChannel(ctx, pa.ChannelReplyRequest{
+					BotID:           botID,
+					Text:            strParam(params, "text"),
+					RootID:          replyRoot,
+					MentionedBotIDs: strSliceParam(params, "mentioned_bot_ids"),
+					AlsoSend:        boolParam(params, "also_send"),
+				})
+			}
 		case "pa.channel.post":
 			out, err = ch.PostChannel(ctx, pa.ChannelPostRequest{
 				BotID:           botID,

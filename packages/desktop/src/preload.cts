@@ -55,6 +55,10 @@ contextBridge.exposeInMainWorld(
     resources: Object.freeze({
       pick: () => ipcRenderer.invoke('desktop:resources:pick') as Promise<PickComposerResourcesResult | null>,
     }),
+    computerUse: Object.freeze({
+      requestPermissions: () => ipcRenderer.invoke('desktop:computer-use:request-permissions'),
+      openPermissionSettings: () => ipcRenderer.invoke('desktop:computer-use:open-permission-settings'),
+    }),
     // Local files by path (the IM composer never copies them): a dropped or
     // picked File's absolute path ('' when it has none), and a native dialog
     // for files and folders that answers with paths only.

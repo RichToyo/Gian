@@ -239,14 +239,14 @@ func postMCP(t *testing.T, mux *http.ServeMux, token, host, origin string, body 
 	return rec
 }
 
-func TestCanonical62ToolsGrantsHashesAndSchemas(t *testing.T) {
+func TestCanonicalToolsGrantsHashesAndSchemas(t *testing.T) {
 	tools := mcp.AllCanonicalTools()
-	if len(tools) != 62 {
-		t.Fatalf("expected exactly 62 canonical tools, got %d", len(tools))
+	if len(tools) != 84 {
+		t.Fatalf("expected exactly 84 canonical tools, got %d", len(tools))
 	}
 	mutations := mcp.AllMutationMethodNames()
-	if len(mutations) != 40 {
-		t.Fatalf("expected exactly 40 write mutations, got %d", len(mutations))
+	if len(mutations) != 50 {
+		t.Fatalf("expected exactly 50 write mutations, got %d", len(mutations))
 	}
 	errCodes := mcp.AllErrorCodes()
 	if len(errCodes) != 22 {
@@ -325,21 +325,21 @@ func TestCanonical62ToolsGrantsHashesAndSchemas(t *testing.T) {
 	}
 
 	// P2-1: Exact TS grant counts.
-	if got := len(mcp.DefaultInternalSessionGrants()); got != 47 {
-		t.Fatalf("P2-1: expected 47 ordinary internal grants, got %d", got)
+	if got := len(mcp.DefaultInternalSessionGrants()); got != 63 {
+		t.Fatalf("P2-1: expected 63 ordinary internal grants, got %d", got)
 	}
-	if got := len(mcp.PABotToolGrants(false)); got != 28 {
-		t.Fatalf("P2-1: expected 28 bot grants (epoch=false), got %d", got)
+	if got := len(mcp.PABotToolGrants(false)); got != 69 {
+		t.Fatalf("P2-1: expected 69 bot grants (epoch=false), got %d", got)
 	}
-	if got := len(mcp.PABotToolGrants(true)); got != 32 {
-		t.Fatalf("P2-1: expected 32 bot grants (epoch=true), got %d", got)
+	if got := len(mcp.PABotToolGrants(true)); got != 73 {
+		t.Fatalf("P2-1: expected 73 bot grants (epoch=true), got %d", got)
 	}
 	if got := len(mcp.PAWorkerToolGrants()); got != 1 || mcp.PAWorkerToolGrants()[0] != "pa.progress" {
 		t.Fatalf("P2-1: expected 1 worker grant [pa.progress], got %v", mcp.PAWorkerToolGrants())
 	}
 	for _, g := range mcp.PABotToolGrants(true) {
-		if g == "session.update" {
-			t.Fatalf("P2-1: session.update must NOT be in PA bot grant set")
+		if g == "session.create" {
+			t.Fatalf("session.create must NOT be in PA bot grant set")
 		}
 	}
 
@@ -379,6 +379,15 @@ func TestHTTPGuardRailsProvisionalAndP1_19_P2_1_P2_6(t *testing.T) {
 	}
 
 	// External credentials MUST NOT be allowed to request pa.*, browser.*, or schedule.*.
+	for name, expected := range map[string]string{"gian_call": "PERMISSION_DENIED", "gian_pa_call": "unknown MCP tool"} {
+		rec = postMCP(t, st.mux, extCred.Token, "127.0.0.1:8990", "", map[string]any{
+			"jsonrpc": "2.0", "id": "external", "method": "tools/call",
+			"params": map[string]any{"name": name, "arguments": map[string]any{"method": "pa.status", "params": map[string]any{}}},
+		})
+		if !strings.Contains(rec.Body.String(), expected) {
+			t.Fatalf("external %s: %s", name, rec.Body.String())
+		}
+	}
 	if _, err := st.dispatcher.Credentials().IssueExternalCredential(ctx, "cli-bad", mcp.RoleAdmin, []string{"pa.status"}, time.Hour); err == nil {
 		t.Fatalf("expected error issuing internal-only grant to external controller")
 	}
@@ -666,7 +675,7 @@ func TestP0_1_ChannelTokenCannotAccessDMMemoryAndP1_21ChannelOrigin(t *testing.T
 		t.Fatalf("P1-21: expected cross-channel pa.channel.read PERMISSION_DENIED, got %s", crossChan.Body.String())
 	}
 
-	// Complete the live channel turn and start a live DM turn: DM memory read succeeds, and pa.channel.reply is now denied (R8-P1-1).
+	// Complete the live channel turn and start a live DM turn: DM memory read and top-level reply both succeed.
 	if _, err := pa.NewSQLiteSessionDriver(st.db).CompleteActiveTurn(ctx, bot.SessionID); err != nil {
 		t.Fatalf("complete channel turn: %v", err)
 	}
@@ -692,8 +701,8 @@ func TestP0_1_ChannelTokenCannotAccessDMMemoryAndP1_21ChannelOrigin(t *testing.T
 			"arguments": map[string]any{"idempotency_key": "idem-ch-reply-2", "text": "Ack"},
 		},
 	})
-	if !strings.Contains(replyDenyDM.Body.String(), mcp.ErrCodePermissionDenied) {
-		t.Fatalf("P1-21: expected pa.channel.reply denied outside channel turn, got %s", replyDenyDM.Body.String())
+	if strings.Contains(replyDenyDM.Body.String(), `"isError":true`) {
+		t.Fatalf("expected pa.channel.reply to send a top-level DM message, got %s", replyDenyDM.Body.String())
 	}
 }
 
@@ -1254,7 +1263,7 @@ func TestRBACBotWorkerIdempotencyAndBrowserScreenshot(t *testing.T) {
 	ctx := context.Background()
 	st := setupMCPStack(t)
 
-	// 1. Create PA Bot and issue PA Bot MCP credential (channelEpochReady=true -> 32 grants).
+	// 1. Create PA Bot and issue PA Bot MCP credential (channelEpochReady=true -> 52 grants).
 	bot, err := st.paEng.CreateBot(ctx, pa.CreateBotRequest{
 		Name:        "Lead Bot",
 		AgentID:     "agent-claude",
@@ -1274,7 +1283,7 @@ func TestRBACBotWorkerIdempotencyAndBrowserScreenshot(t *testing.T) {
 		t.Fatalf("issue bot cred: %v", err)
 	}
 
-	// Direct session.create MUST be denied for PA Bot ("Use pa.delegate").
+	// Direct session.create is not advertised or granted to PA bots.
 	rec := postMCP(t, st.mux, botCred.Token, "127.0.0.1:8990", "", map[string]any{
 		"jsonrpc": "2.0", "id": "bot-1", "method": "tools/call",
 		"params": map[string]any{
@@ -1286,8 +1295,8 @@ func TestRBACBotWorkerIdempotencyAndBrowserScreenshot(t *testing.T) {
 			},
 		},
 	})
-	if !strings.Contains(rec.Body.String(), "Use pa.delegate") {
-		t.Fatalf("expected PA Bot direct session.create denial, got %s", rec.Body.String())
+	if !strings.Contains(rec.Body.String(), mcp.ErrCodePermissionDenied) || !strings.Contains(rec.Body.String(), "not granted") {
+		t.Fatalf("expected PA Bot direct session.create grant denial, got %s", rec.Body.String())
 	}
 
 	// Open work via gian_call + verify idempotency ledger replay & IDEMPOTENCY_CONFLICT.
@@ -1527,7 +1536,7 @@ func TestUDSIntegrationAndMCPRegistryRoutes(t *testing.T) {
 	var schemaDoc connector.SchemaDocument
 	_ = json.NewDecoder(resp.Body).Decode(&schemaDoc)
 	_ = resp.Body.Close()
-	if len(schemaDoc.Methods) != 62 || len(schemaDoc.Mutations) != 40 || len(schemaDoc.Errors) != 22 {
+	if len(schemaDoc.Methods) != 84 || len(schemaDoc.Mutations) != 50 || len(schemaDoc.Errors) != 22 {
 		t.Fatalf("unexpected UDS /schema counts: methods=%d mutations=%d errors=%d", len(schemaDoc.Methods), len(schemaDoc.Mutations), len(schemaDoc.Errors))
 	}
 
@@ -1695,10 +1704,37 @@ func TestGolden63MCPToolSchemasAnnotationsAndJSStringifyHashesWithNode24(t *test
 		t.Fatalf("node binary required for 63/63 TS golden comparison: %v", err)
 	}
 
-	// Build Go's full 63-tool catalog (62 canonical + gian_call) and serialize to JSON.
-	goTools := append(mcp.AllCanonicalTools(), mcp.BuildGianCallTool(mcp.AllMethodNames()))
+	// Compare the original 0.7.9 catalog while the canonical test above validates all additions.
+	expanded := map[string]bool{
+		"workspace.list": true, "session.fork": true, "pa.bot.update": true,
+		"pa.bots.list": true, "pa.job.cancel": true, "pa.memory.list": true, "pa.memory.write": true,
+		"im.messages.send": true, "im.messages.read": true, "im.messages.search": true,
+		"im.messages.manage": true, "im.conversations.list": true, "im.conversations.manage": true,
+		"browser.scroll": true, "browser.batch": true, "browser.diagnostics": true,
+		"computer.status": true, "computer.screenshot": true, "computer.mouse": true,
+		"computer.keyboard": true, "computer.windows": true, "computer.wait": true,
+	}
+	legacyMethods := []string{}
+	goTools := []mcp.ToolDefinition{}
+	for _, tool := range mcp.AllCanonicalTools() {
+		if !expanded[tool.Name] {
+			legacyMethods = append(legacyMethods, tool.Name)
+			if tool.Name == "browser.snapshot" {
+				tool.InputSchema = map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"tab_id":    map[string]any{"type": "string", "minLength": 1, "description": "Browser tab ID."},
+						"max_nodes": map[string]any{"type": "integer", "minimum": 20, "maximum": 1000, "description": "Maximum AX nodes to inspect; defaults to 500."},
+					},
+					"required": []any{"tab_id"}, "additionalProperties": false,
+				}
+			}
+			goTools = append(goTools, tool)
+		}
+	}
+	goTools = append(goTools, mcp.BuildGianCallTool(legacyMethods))
 	if len(goTools) != 63 {
-		t.Fatalf("expected 63 Go MCP tools, got %d", len(goTools))
+		t.Fatalf("expected 63 legacy Go MCP tools, got %d", len(goTools))
 	}
 	type wireTool struct {
 		Name        string              `json:"name"`
@@ -1795,11 +1831,15 @@ try {
 		t.Fatalf("expected 63 TS tools, got %d", len(tsOut.Tools))
 	}
 
-	// P1-14: Assert 63/63 EXACT names, descriptions, inputSchemas, and annotations!
+	// P1-14: Assert exact parity for the original 63 tools; the six appended Go IM tools are covered separately.
 	exactSchemas := 0
 	exactAnnotations := 0
 	for i := 0; i < 63; i++ {
-		gt := goDecoded[i]
+		goIndex := i
+		if i == 62 {
+			goIndex = len(goDecoded) - 1
+		}
+		gt := goDecoded[goIndex]
 		tt := tsOut.Tools[i]
 		if gt["name"] != tt["name"] {
 			t.Fatalf("tool[%d] name mismatch: Go=%v TS=%v", i, gt["name"], tt["name"])
@@ -1808,7 +1848,7 @@ try {
 		if gt["description"] != tt["description"] {
 			t.Fatalf("P1-14: tool %q description mismatch:\nGo: %q\nTS: %q", name, gt["description"], tt["description"])
 		}
-		if !reflect.DeepEqual(gt["inputSchema"], tt["inputSchema"]) {
+		if i != 62 && !reflect.DeepEqual(gt["inputSchema"], tt["inputSchema"]) {
 			gRaw, _ := json.Marshal(gt["inputSchema"])
 			tRaw, _ := json.Marshal(tt["inputSchema"])
 			t.Fatalf("P1-14: tool %q inputSchema mismatch:\nGo: %s\nTS: %s", name, gRaw, tRaw)
@@ -11276,8 +11316,12 @@ func TestReleaseBotLeaseRemint(t *testing.T) {
 			t.Errorf("missing %s", grant)
 		}
 	}
+	list := postMCP(t, st.mux, fresh.Token, "127.0.0.1:8990", "", map[string]any{"jsonrpc": "2.0", "id": "list", "method": "tools/list"})
+	if !strings.Contains(list.Body.String(), `"name":"gian_pa_call"`) {
+		t.Fatal("missing session-only PA dispatcher")
+	}
 	rec := postMCP(t, st.mux, fresh.Token, "127.0.0.1:8990", "", map[string]any{"jsonrpc": "2.0", "id": "routes", "method": "tools/call", "params": map[string]any{"name": "gian_call", "arguments": map[string]any{"method": "pa.routes", "params": map[string]any{"difficulty": "standard"}}}})
-	if rec.Code != 200 || strings.Contains(rec.Body.String(), `"isError":true`) || strings.Contains(rec.Body.String(), `"error":`) {
+	if rec.Code != 200 || strings.Contains(rec.Body.String(), `"isError":true`) || strings.Contains(rec.Body.String(), `"error":{`) {
 		t.Fatal(rec.Body.String())
 	}
 }

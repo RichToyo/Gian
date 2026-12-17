@@ -59,6 +59,27 @@ describe('sidebar filters stay on one row', () => {
   });
 });
 
+describe('DM presence dots', () => {
+  const css = rules(read('conversations.css'));
+  const rule = (selector: string) => css.find(item => item.selector.split(',').map(part => part.trim()).includes(selector))!.body;
+
+  it('shows active idle and working bots as solid green', () => {
+    for (const state of ['idle', 'working']) {
+      const body = rule(`.cv-presence[data-presence="${state}"]`);
+      expect(body).toMatch(/background:\s*var\(--ok\)/);
+      expect(body).not.toMatch(/inset/);
+    }
+  });
+
+  it('shows paused and offline bots as hollow grey', () => {
+    for (const state of ['paused', 'offline']) {
+      const body = rule(`.cv-presence[data-presence="${state}"]`);
+      expect(body).toMatch(/background:\s*var\(--surface-3\)/);
+      expect(body).toMatch(/inset 0 0 0 1\.6px var\(--hairline-2\)/);
+    }
+  });
+});
+
 describe('hovering a conversation row never moves the layout', () => {
   it('changes no display, size, spacing or position on :hover / :focus-within', () => {
     const layout = /(^|;|\s)(display|width|height|min-width|min-height|max-width|margin[\w-]*|padding[\w-]*|position|font-size|font-weight|gap|border(-width)?|flex[\w-]*)\s*:/;

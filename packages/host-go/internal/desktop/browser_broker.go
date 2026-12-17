@@ -20,18 +20,21 @@ const (
 )
 
 var allowedBrowserMethods = map[string]bool{
-	"browser.tabs":       true,
-	"browser.open":       true,
-	"browser.snapshot":   true,
-	"browser.click":      true,
-	"browser.fill":       true,
-	"browser.press":      true,
-	"browser.wait":       true,
-	"browser.evaluate":   true,
-	"browser.screenshot": true,
-	"browser.go_back":    true,
-	"browser.reload":     true,
-	"browser.close":      true,
+	"browser.tabs":        true,
+	"browser.open":        true,
+	"browser.snapshot":    true,
+	"browser.scroll":      true,
+	"browser.batch":       true,
+	"browser.diagnostics": true,
+	"browser.click":       true,
+	"browser.fill":        true,
+	"browser.press":       true,
+	"browser.wait":        true,
+	"browser.evaluate":    true,
+	"browser.screenshot":  true,
+	"browser.go_back":     true,
+	"browser.reload":      true,
+	"browser.close":       true,
 }
 
 // BrowserActor carries the exact 2-key actor identity enforced by Desktop's BrowserUseBroker.

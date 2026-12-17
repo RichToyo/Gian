@@ -173,7 +173,7 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font: 500 11.5px/1.25 var(--font-sans);
+  font: 500 11.5px/1.3 var(--font-sans);
   color: var(--text-2);
 }
 .as-q-win-bar {

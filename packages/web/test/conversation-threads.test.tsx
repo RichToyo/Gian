@@ -12,7 +12,7 @@ import { LocaleProvider } from '../src/i18n/index.js';
 import { ConversationStore } from '../src/conversations/conversation-store.js';
 import { ConversationView, type RightPane } from '../src/conversations/ConversationView.js';
 import { clearThreadDrafts } from '../src/conversations/ConversationThreadPane.js';
-import { fixtureConversations, type FixtureConversations } from '../src/conversations/fixture-conversations.js';
+import { fixtureConversations, fixtureRooms, type FixtureConversations } from '../src/conversations/fixture-conversations.js';
 import {
   alsoSendLabelKey, ownerReply, replyAttention, rootSummary, threadItems, timelineItems, visibleInTimeline, visibleReadAck,
 } from '../src/conversations/thread-model.js';
@@ -81,20 +81,21 @@ describe('thread model', () => {
   });
 });
 
-function View({ store, channelId, initial = null }: { store: ConversationStore; channelId: string; initial?: RightPane }) {
+function View({ store, channelId, initial = null, actions = false }: { store: ConversationStore; channelId: string; initial?: RightPane; actions?: boolean }) {
   const [pane, setPane] = useState<RightPane>(initial);
   return (
     <LocaleProvider>
-      <ConversationView store={store} channelId={channelId} bots={new Map()} pane={pane} onPane={setPane} onOpenWorker={() => undefined} />
+      <ConversationView store={store} channelId={channelId} bots={new Map()} pane={pane} onPane={setPane} onOpenWorker={() => undefined}
+                        im={actions ? { profileOf: () => null } : null} />
     </LocaleProvider>
   );
 }
 
-async function setup(channelId: string, initial: RightPane = null) {
+async function setup(channelId: string, initial: RightPane = null, actions = false) {
   const adapter = fixtureConversations();
   const store = new ConversationStore(adapter);
   await act(async () => { await store.loadDirectory(); });
-  render(<View store={store} channelId={channelId} initial={initial} />);
+  render(<View store={store} channelId={channelId} initial={initial} actions={actions} />);
   await screen.findByTestId('timeline');
   return { adapter, store, user: userEvent.setup() };
 }
@@ -118,6 +119,33 @@ describe('ConversationView threads', () => {
     expect(within(pane).getByText('Reviewed.')).toBeInTheDocument();
   });
 
+  it('renders a broadcast cue and routes every thread action to the parent root', async () => {
+    const { user } = await setup('build', null, true);
+    const timeline = screen.getByTestId('timeline');
+    const cue = within(timeline).getByTestId('broadcast-public');
+    expect(cue).toHaveTextContent('replied to a thread:Check the build');
+    expect(within(cue).getByText('Check the build')).toHaveClass('cv-broadcast-excerpt');
+    expect(within(timeline).queryByTestId('broadcast-question')).toBeNull();
+    expect(within(timeline).getByTestId('view-thread-public')).toHaveTextContent('View thread · 2 replies');
+
+    await user.click(cue);
+    let pane = await screen.findByTestId('thread-pane');
+    expect(within(pane).getByTestId('thread-root-question')).toBeInTheDocument();
+    expect(within(pane).queryByTestId('broadcast-public')).toBeNull();
+    expect(within(pane).queryByTestId('view-thread-public')).toBeNull();
+    fireEvent.keyDown(window, { key: 'Escape' });
+
+    await user.click(within(timeline).getByTestId('view-thread-public'));
+    pane = await screen.findByTestId('thread-pane');
+    expect(within(pane).getByTestId('thread-root-question')).toBeInTheDocument();
+    fireEvent.keyDown(window, { key: 'Escape' });
+
+    await user.click(within(timeline).getByTestId('act-reply-public'));
+    pane = await screen.findByTestId('thread-pane');
+    expect(within(pane).getByTestId('thread-root-question')).toBeInTheDocument();
+    expect(within(pane).queryByTestId('thread-root-public')).toBeNull();
+  });
+
   it('sends a thread reply to the thread only by default, and to the channel when checked', async () => {
     const { adapter, user } = await setup('build', { kind: 'thread', rootId: 'question' });
     const pane = await screen.findByTestId('thread-pane');
@@ -131,6 +159,7 @@ describe('ConversationView threads', () => {
     await within(pane).findByText('Thanks, thread only');
     expect(within(screen.getByTestId('timeline')).queryByText('Thanks, thread only')).toBeNull();
     expect(within(screen.getByTestId('timeline')).getByTestId('thread-link-question')).toHaveTextContent('3 replies');
+    expect(within(screen.getByTestId('timeline')).getByTestId('view-thread-public')).toHaveTextContent('View thread · 3 replies');
 
     await user.type(within(pane).getByRole('textbox'), 'Shipping it');
     await user.click(within(pane).getByRole('checkbox', { name: 'Also send to channel' }));
@@ -140,6 +169,32 @@ describe('ConversationView threads', () => {
     await within(screen.getByTestId('timeline')).findByText('Shipping it');
     // The box starts unchecked again for the next reply.
     expect(within(pane).getByRole('checkbox', { name: 'Also send to channel' })).not.toBeChecked();
+  });
+
+  it('shows the parent reply count on broadcast view-thread links and prefers the live root', async () => {
+    const rooms = fixtureRooms();
+    const build = rooms[0]!;
+    const base = { ...sharedReply, alsoSend: true as const };
+    const items = build.history.items as unknown as Array<ConversationRoot | ConversationReply>;
+    items.push(
+      { ...base, id: 'offpage-one', seq: 10, createdAt: 1010, rootId: 'missing-1', rootExcerpt: 'Single', rootReplyCount: 1 },
+      { ...base, id: 'offpage-five', seq: 11, createdAt: 1011, rootId: 'missing-5', rootExcerpt: 'Many', rootReplyCount: 5 },
+      { ...base, id: 'offpage-zero', seq: 12, createdAt: 1012, rootId: 'missing-0', rootExcerpt: 'Zero', rootReplyCount: 0 },
+      { ...base, id: 'offpage-unknown', seq: 13, createdAt: 1013, rootId: 'missing-u', rootExcerpt: 'Unknown' },
+      { ...base, id: 'live-override', seq: 14, createdAt: 1014, rootId: 'question', rootReplyCount: 1 },
+    );
+    const liveRoot = items.find((item): item is ConversationRoot => item.kind === 'post' && item.id === 'question')!;
+    liveRoot.summary = { ...liveRoot.summary, replyCount: 5 };
+    const adapter = fixtureConversations(rooms);
+    const store = new ConversationStore(adapter);
+    await act(async () => { await store.loadDirectory(); });
+    render(<View store={store} channelId="build" />);
+    const timeline = await screen.findByTestId('timeline');
+    expect(within(timeline).getByTestId('view-thread-offpage-one')).toHaveTextContent(/^View thread · 1 reply$/);
+    expect(within(timeline).getByTestId('view-thread-offpage-five')).toHaveTextContent(/^View thread · 5 replies$/);
+    expect(within(timeline).getByTestId('view-thread-offpage-zero')).toHaveTextContent(/^View thread$/);
+    expect(within(timeline).getByTestId('view-thread-offpage-unknown')).toHaveTextContent(/^View thread$/);
+    expect(within(timeline).getByTestId('view-thread-live-override')).toHaveTextContent(/^View thread · 5 replies$/);
   });
 
   it('offers "Also send to DM" in a DM thread', async () => {

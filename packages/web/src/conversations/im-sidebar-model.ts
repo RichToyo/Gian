@@ -16,6 +16,12 @@ import type { ConversationActor, ConversationDirectoryEntry } from './shared-typ
 
 export type Presence = 'working' | 'waiting' | 'idle' | 'paused' | 'offline';
 
+export const GIAN_SECURITY_ACTOR_ID = 'system:gian-security';
+
+export function isSecurityConversation(entry: Pick<ConversationDirectoryEntry, 'kind' | 'members'> | null | undefined): boolean {
+  return entry?.kind === 'dm' && entry.members.some(member => member.id === GIAN_SECURITY_ACTOR_ID);
+}
+
 export interface ImChannelRow {
   kind: 'channel';
   key: string;
@@ -43,6 +49,8 @@ export interface ImDmRow {
   needsYou: number;
   mentions: number;
   draft: boolean;
+  /** True for the system Gian Security notice DM (no bot peer or presence dot). */
+  security?: boolean;
 }
 
 export interface ImSidebarModel {
@@ -93,8 +101,9 @@ export function buildImSidebar(input: ImSidebarInput): ImSidebarModel {
   const byId = new Map(live.map(bot => [bot.id, bot]));
   const withDm = new Set<string>();
   const dms: ImDmRow[] = input.directory.filter(entry => entry.kind === 'dm').map(entry => {
+    const security = isSecurityConversation(entry);
     const member = entry.members.find(item => item.kind === 'bot') ?? null;
-    const bot = member && !member.remote ? byId.get(member.id) ?? null : null;
+    const bot = member && !member.remote ? byId.get(member.id) ?? byId.get(member.id.replace(/^bot_/, '')) ?? null : null;
     if (bot) withDm.add(bot.id);
     const remote = member?.remote ?? null;
     return {
@@ -110,6 +119,7 @@ export function buildImSidebar(input: ImSidebarInput): ImSidebarModel {
       needsYou: entry.needsYou,
       mentions: mentions.get(entry.channelId) ?? 0,
       draft: drafts.has(entry.channelId),
+      ...(security ? { security: true } : {}),
     };
   });
   const without = live.filter(bot => !withDm.has(bot.id)).sort((a, b) => a.name.localeCompare(b.name)).map(bot => ({

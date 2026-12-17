@@ -1,7 +1,7 @@
 // 0.8 local rich composer and message actions (lane B, S05; PRD §4.6, §4.9;
 // M1.5, M1.7, M1.10–11, M3.2): the IM conversation's composer is the
 // Lexical WYSIWYG box bound to the scope draft (Enter sends, Shift+Enter
-// and lists keep a new line), with Aa formatting, emoji, @, and region
+// adds a line or list item), with Aa formatting, emoji, @, and region
 // capture after Attach (gated on M1.H3, mocked); the hover bar has quick
 // reactions, the picker, Reply in thread, Copy and the owner's Edit (gated
 // on M1.H2, mocked) with "(edited)" and the remote-bots hint (I5).
@@ -44,7 +44,7 @@ async function mount(extras: LocalImExtras, options: { remoteReview?: boolean; i
     </LocaleProvider>,
   );
   const root = await screen.findByTestId('conversation-build');
-  await within(root).findByText('Check the build');
+  await within(within(root).getByTestId('post-question')).findByText('Check the build');
   return { root, adapter, onPane, user: userEvent.setup() };
 }
 
@@ -71,6 +71,8 @@ describe('local rich composer (M1.10)', () => {
     await user.click(within(form).getByTestId('main-composer-format'));
     expect(within(form).getByTestId('main-composer-toolbar')).toBeInTheDocument();
     expect(within(form).getByRole('button', { name: 'Code block' })).toBeInTheDocument();
+    expect(within(form).getByTestId('main-composer-toolbar').querySelectorAll('button')).toHaveLength(10);
+    expect(within(form).getByTestId('main-composer-format-clear')).toHaveAccessibleName('Clear formatting');
     await user.click(within(form).getByTestId('main-composer-emoji'));
     expect(within(form).getByRole('menuitem', { name: '🎉' })).toBeInTheDocument();
     fireEvent.keyDown(input, { key: 'Enter', shiftKey: true });

@@ -10,7 +10,11 @@ import type {
   GianScreenshotTarget,
 } from '@gian/shared';
 
-export const MAX_SCREENSHOT_BYTES = 20 * 1024 * 1024;
+import { captureMacScreen, MAX_SCREENSHOT_BYTES, ScreenPermissionError } from './native.js';
+
+export { MAX_SCREENSHOT_BYTES };
+// Go accepts 25 MiB, but the IM relay and Remote protocol both stop at 20.
+export const MAX_SCREENSHOT_ATTACHMENT_BYTES = 20 * 1024 * 1024;
 export const MAX_CAPTURE_TOTAL_PIXELS = 160_000_000;
 export const MAX_CAPTURE_PNG_BYTES = 192 * 1024 * 1024;
 /** Longest we wait for an overlay to draw its frozen desktop before showing
@@ -84,6 +88,7 @@ export interface ScreenshotOverlayCapture {
 
 export interface ScreenshotControllerDependencies {
   platform: NodeJS.Platform;
+  captureMacScreen?: (signal: AbortSignal) => Promise<Uint8Array | null>;
   /** User-remapped accelerator from the persisted preferences; falls back
    *  to the platform default when absent. */
   initialShortcut?: string | null;
@@ -105,7 +110,7 @@ export interface ScreenshotControllerDependencies {
   randomId(): string;
   now(): Date;
   /** Synchronously publish the exact final PNG to the operating system. */
-  writePngToClipboard(bytes: Uint8Array): boolean;
+  writePngToClipboard(bytes: Uint8Array): { toJPEG(quality: number): Uint8Array } | null;
   onImCancelled?(): void;
   onCaptured(capture: GianScreenshotCapture): Promise<void> | void;
   onError(error: GianScreenshotErrorCode): Promise<void> | void;
@@ -127,6 +132,7 @@ interface ReusableOverlay {
 
 interface ActiveCapture {
   id: string;
+  nativeAbort?: AbortController;
   target: GianScreenshotTarget | null;
   restoreToken?: unknown;
   stopWatchingDisplays?: () => void;
@@ -158,44 +164,22 @@ function validDisplay(display: ScreenshotDisplay): boolean {
     && display.scaleFactor > 0;
 }
 
-/** Upper bound for the requested capture thumbnail long edge. A 5K Retina
- * desktop is 5120×2880 physical pixels; encoding, transferring and decoding
- * that as a PNG froze the main process for seconds, so captures are capped at
- * 2560 — still at or above the CSS pixel size of any supported display, which
- * keeps the interactive overlay sharp while shrinking the bitmap ~4×. */
-export const MAX_CAPTURE_THUMBNAIL_EDGE = 2560;
-
 /** `desktopCapturer` accepts one thumbnail size for every source. Asking for
  * the largest physical width and height avoids downscaling any display in the
- * ordinary mixed-DPI case, capped at MAX_CAPTURE_THUMBNAIL_EDGE on the long
- * edge so oversized desktops do not stall the main process. The actual
- * NativeImage size remains authoritative. */
+ * ordinary mixed-DPI case. The actual NativeImage size remains authoritative. */
 export function thumbnailSizeForDisplays(
   displays: readonly ScreenshotDisplay[],
 ): { width: number; height: number } {
   if (displays.length === 0 || displays.some(display => !validDisplay(display))) {
     throw new Error('invalid screenshot display topology');
   }
-  const size = displays.reduce(
+  return displays.reduce(
     (largest, display) => ({
       width: Math.max(largest.width, Math.ceil(display.bounds.width * display.scaleFactor)),
       height: Math.max(largest.height, Math.ceil(display.bounds.height * display.scaleFactor)),
     }),
     { width: 1, height: 1 },
   );
-  if (size.width >= size.height && size.width > MAX_CAPTURE_THUMBNAIL_EDGE) {
-    return {
-      width: MAX_CAPTURE_THUMBNAIL_EDGE,
-      height: Math.max(1, Math.round(size.height * MAX_CAPTURE_THUMBNAIL_EDGE / size.width)),
-    };
-  }
-  if (size.height > MAX_CAPTURE_THUMBNAIL_EDGE) {
-    return {
-      width: Math.max(1, Math.round(size.width * MAX_CAPTURE_THUMBNAIL_EDGE / size.height)),
-      height: MAX_CAPTURE_THUMBNAIL_EDGE,
-    };
-  }
-  return size;
 }
 
 /** Match exclusively by the documented display identifier. Source names and
@@ -311,9 +295,9 @@ function cloneTarget(target: GianScreenshotTarget): GianScreenshotTarget {
       };
 }
 
-function screenshotFilename(now: Date): string {
+function screenshotFilename(now: Date, mime: GianScreenshotCapture['mime']): string {
   const stamp = now.toISOString().replace(/[-:]/g, '').replace(/\.\d{3}Z$/, 'Z');
-  return `screenshot-${stamp}.png`;
+  return `screenshot-${stamp}.${mime === 'image/jpeg' ? 'jpg' : 'png'}`;
 }
 
 export class ScreenshotController {
@@ -375,7 +359,7 @@ export class ScreenshotController {
   /** Keep the hidden overlay renderer processes ready so a shortcut does not
    * pay BrowserWindow startup cost on every capture. */
   warmUp(): Promise<void> {
-    if (this.disposed) return Promise.resolve();
+    if (this.disposed || this.dependencies.platform === 'darwin') return Promise.resolve();
     if (this.warmUpPromise) return this.warmUpPromise;
     const displays = this.dependencies.listDisplays();
     const windows = this.overlayWindowsFor(displays);
@@ -403,13 +387,6 @@ export class ScreenshotController {
       this.reportError('busy');
       return { ok: false, error: 'busy' };
     }
-    const permission = this.dependencies.getScreenPermissionStatus();
-    if (permission === 'denied' || permission === 'restricted') {
-      await this.dependencies.showScreenPermissionHelp();
-      this.reportError('permission-denied');
-      return { ok: false, error: 'permission-denied' };
-    }
-
     const capture: ActiveCapture = {
       id: this.dependencies.randomId(),
       target: target ? cloneTarget(target) : null,
@@ -427,6 +404,23 @@ export class ScreenshotController {
       if (capture.cleaned) return { ok: false, error: capture.abortCode ?? 'capture-failed' };
       await this.dependencies.waitForDesktopToSettle(capture.restoreToken);
       if (capture.cleaned) return { ok: false, error: capture.abortCode ?? 'capture-failed' };
+
+      if (this.dependencies.platform === 'darwin') {
+        capture.nativeAbort = new AbortController();
+        const png = await (this.dependencies.captureMacScreen ?? captureMacScreen)(capture.nativeAbort.signal);
+        if (capture.cleaned) return { ok: false, error: 'capture-failed' };
+        if (!png) {
+          const status = this.dependencies.getScreenPermissionStatus();
+          if (status === 'denied' || status === 'restricted') throw new ScreenPermissionError();
+          await this.cleanupCapture(capture, 'cancel');
+          return { ok: true };
+        }
+        if (!hasPngSignature(png) || png.byteLength > MAX_SCREENSHOT_BYTES) {
+          throw new Error('Invalid screenshot');
+        }
+        if (!await this.finishCapture(capture, png)) throw new Error('Could not publish screenshot');
+        return { ok: true };
+      }
 
       const displays = this.dependencies.listDisplays();
       const thumbnailSize = thumbnailSizeForDisplays(displays);
@@ -496,11 +490,12 @@ export class ScreenshotController {
       focused?.show();
       focused?.focus();
       return { ok: true };
-    } catch {
+    } catch (cause) {
+      if (this.disposed) return { ok: false, error: 'capture-failed' };
       const currentPermission = this.dependencies.getScreenPermissionStatus();
       const error: GianScreenshotErrorCode =
         this.dependencies.platform === 'darwin'
-          && (currentPermission === 'denied' || currentPermission === 'restricted')
+          && (cause instanceof ScreenPermissionError || currentPermission === 'denied' || currentPermission === 'restricted')
           ? 'permission-denied'
           : 'capture-failed';
       await this.cleanupCapture(capture, 'cancel');
@@ -586,8 +581,23 @@ export class ScreenshotController {
     ) return false;
     const bytes = validatedPngBytes(value);
     if (!bytes) return false;
+    return this.finishCapture(capture, bytes);
+  }
+
+  private async finishCapture(capture: ActiveCapture, bytes: Uint8Array): Promise<boolean> {
+    let mime: GianScreenshotCapture['mime'] = 'image/png';
     try {
-      if (!this.dependencies.writePngToClipboard(bytes)) return false;
+      const image = this.dependencies.writePngToClipboard(bytes);
+      if (!image) return false;
+      if (capture.target && bytes.byteLength > MAX_SCREENSHOT_ATTACHMENT_BYTES) {
+        bytes = image.toJPEG(92);
+        mime = 'image/jpeg';
+        if (!bytes.byteLength || bytes.byteLength > MAX_SCREENSHOT_ATTACHMENT_BYTES) {
+          await this.cleanupCapture(capture, 'cancel');
+          this.reportError('attachment-too-large');
+          return true;
+        }
+      }
     } catch {
       return false;
     }
@@ -599,8 +609,8 @@ export class ScreenshotController {
       await this.dependencies.onCaptured({
         id: capture.id,
         target,
-        filename: screenshotFilename(this.dependencies.now()),
-        mime: 'image/png',
+        filename: screenshotFilename(this.dependencies.now(), mime),
+        mime,
         bytes,
       });
     }
@@ -618,6 +628,7 @@ export class ScreenshotController {
     this.active = null;
     if (capture) {
       capture.cleaned = true;
+      capture.nativeAbort?.abort();
       capture.stopWatchingDisplays?.();
       capture.bindings.clear();
       capture.windows.length = 0;

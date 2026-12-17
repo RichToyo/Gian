@@ -168,6 +168,18 @@ describe('one look everywhere (M0.6)', () => {
     expect(defaultBotLook({ id: 'x' })).toEqual({ kind: 'letter', color: seedColor('x') });
     expect(botLookOf({ id: 'x', color: 'green' }).color).toBe('moss');
   });
+
+  it('prefers the Host look over a stale cached look and retains both fallbacks', () => {
+    const cached = { kind: 'letter', color: 'rose' } as const;
+    const authoritative = { kind: 'image', dataUrl: IMAGE, color: 'azure' } as const;
+    storeBotLook('x', cached);
+    expect(botLookOf({ id: 'x', look: authoritative })).toEqual(authoritative);
+    expect(botLookOf({ id: 'x' })).toEqual(cached);
+    expect(botLookOf({ id: 'bot_x' })).toEqual(cached);
+    expect(botLookOf({ id: 'bot_x', look: authoritative })).toEqual(authoritative);
+    expect(botLookOf({ id: 'x', look: null })).toEqual(cached);
+    expect(botLookOf({ id: 'other', color: 'green' })).toEqual(defaultBotLook({ id: 'other', color: 'green' }));
+  });
 });
 
 describe('remote identities are read-only (0.7.7 seam)', () => {

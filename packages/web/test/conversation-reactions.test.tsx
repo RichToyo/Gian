@@ -24,9 +24,16 @@ beforeAll(() => {
 beforeEach(() => localStorage.clear());
 afterEach(() => clearScopeMemory());
 
-async function open(channelId: string, mode?: 'float') {
+async function open(channelId: string, mode?: 'float', live = false, withoutReactionFields = false) {
   const host = fixtureHost({ reactions: fixtureReactions() });
-  mockFetch(host.fn);
+  const fetch = (withoutReactionFields ? async (input: RequestInfo | URL, init?: RequestInit) => {
+    const response = await host.fn(input, init);
+    if (!String(input).includes('/history') && !String(input).includes('/threads/')) return response;
+    const page = await response.json() as { items: Array<Record<string, unknown>>; root?: Record<string, unknown> };
+    const strip = ({ reactions: _reactions, ...message }: Record<string, unknown>) => message;
+    return Response.json({ ...page, items: page.items.map(strip), ...(page.root ? { root: strip(page.root) } : {}) }, { status: response.status });
+  } : host.fn) as typeof fetch;
+  mockFetch(fetch);
   // Through the Host routes, as the app reads them (the pages carry reactions).
   const store = new ConversationStore(httpConversations());
   store.start();
@@ -35,7 +42,7 @@ async function open(channelId: string, mode?: 'float') {
   render(
     <LocaleProvider>
       <HostConversationTab runtime={runtime} channelId={channelId} bots={[]} agentOf={() => null} onOpenWorker={() => {}}
-                           {...(mode ? { mode } : {})} />
+                           {...(live ? { onOpenInBots: () => {} } : {})} {...(mode ? { mode } : {})} />
     </LocaleProvider>,
   );
   const conversation = await screen.findByTestId(`conversation-${channelId}`);
@@ -177,6 +184,32 @@ describe('reactions in a thread (right sidebar)', () => {
     const pane = await within(conversation).findByTestId('thread-pane');
     expect(await within(pane).findByTestId('chip-done-🎉')).toBeInTheDocument();
     expect(within(pane).getByTestId('react-publish')).toBeInTheDocument();
+  });
+});
+
+describe('reactions in the live IM surface', () => {
+  it('shows and uses Add reaction on DM messages even when pages omit reaction arrays', async () => {
+    const { host, conversation, user } = await open('inbox-dm', undefined, true, true);
+    const action = await within(conversation).findByTestId('react-update');
+    await user.click(action);
+    const picker = within(conversation).getByTestId('reaction-picker-update');
+    expect(within(picker).getAllByRole('button')).toHaveLength(7);
+    await user.click(within(picker).getByTestId('pick-update-🎉'));
+    await waitFor(() => expect(reactionWrites(host)).toEqual(['PUT /api/pa/bots/inbox/entries/update/reactions/🎉']));
+  });
+
+  it('shows Add reaction on channel roots and thread replies when reaction arrays are omitted', async () => {
+    const { conversation, user } = await open('build', undefined, true, true);
+    expect(await within(conversation).findByTestId('react-question')).toBeInTheDocument();
+    await user.click(await within(conversation).findByTestId('thread-link-question'));
+    const pane = await within(conversation).findByTestId('thread-pane');
+    expect(within(pane).getByTestId('react-question')).toBeInTheDocument();
+    const replies = within(pane).getAllByTestId(/^reply-/);
+    expect(replies.length).toBeGreaterThan(0);
+    for (const reply of replies) {
+      const id = reply.getAttribute('data-entry-id')!;
+      expect(within(reply).getByTestId(`react-${id}`)).toBeInTheDocument();
+    }
   });
 });
 

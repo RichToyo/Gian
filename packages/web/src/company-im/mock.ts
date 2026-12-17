@@ -16,7 +16,7 @@ import {
 } from './fixtures.js';
 import { checkServerAddress } from './server-address.js';
 import type {
-  ImBotFailure, ImBotSync, ImBotSyncState, ImBots, ImConnectionState, ImConversation, ImConversationDetails, ImDelivery, ImEnrolledStatus,
+  ImBackfillResult, ImBotDmSyncResult, ImBotFailure, ImBotSync, ImBotSyncState, ImBots, ImConnectionState, ImConversation, ImConversationDetails, ImDelivery, ImEnrolledStatus,
   ImDraft, ImHomeItem, ImLaterItem, ImMember, ImMessage, ImPage, ImReaction, ImReadCursor, ImReceipt, ImReceiptPhase, ImStatus,
 } from './types.js';
 
@@ -28,7 +28,7 @@ export interface MockCompanyImOptions {
   /** Local bot ids on this Mac with their sync state (default: Dev Bot active, the rest local). */
   bots?: Record<string, ImBotSyncState>;
   /** UI-only bot fields (R6.H): handle, a deleted bot's name, a standing publish failure. */
-  botDetails?: Record<string, Pick<ImBotSync, 'handle' | 'display_name' | 'failure'>>;
+  botDetails?: Record<string, Pick<ImBotSync, 'handle' | 'display_name' | 'failure' | 'dm_sync_enabled' | 'dm_conversation_id'>>;
   /** The next publish of these bots fails definitively, once each (a taken handle or a refusal); a retry succeeds. */
   publishFailures?: Record<string, ImBotFailure>;
   /** Empty company: enrolled, no conversations yet. */
@@ -277,6 +277,24 @@ export function createMockCompanyImApi(options: MockCompanyImOptions = {}): Comp
       }
       emit();
       return ok(botList());
+    }),
+    setBotDmSync: (localBotId, enabled) => run('setBotDmSync', () => {
+      const gate = requireEnrolled<ImBotDmSyncResult>();
+      if (gate) return gate;
+      if (!isEntityId(localBotId) || !bots.has(localBotId)) return failWith('INVALID_ARGUMENT');
+      if (enabled && bots.get(localBotId) !== 'active') return failWith('INVALID_ARGUMENT');
+      const prev = botExtra.get(localBotId) ?? {};
+      const convId = enabled ? (prev.dm_conversation_id ?? `d-${localBotId}`) : prev.dm_conversation_id;
+      botExtra.set(localBotId, { ...prev, dm_sync_enabled: enabled, ...(convId ? { dm_conversation_id: convId } : {}) });
+      emit();
+      return ok({ local_bot_id: localBotId, enabled, ...(enabled && convId ? { conversation_id: convId, remote_id: `rem_${convId}` } : {}) });
+    }),
+    backfillConversation: conversationId => run('backfillConversation', () => {
+      const gate = requireEnrolled<ImBackfillResult>();
+      if (gate) return gate;
+      if (!isEntityId(conversationId)) return failWith('INVALID_ARGUMENT');
+      const count = messages.filter(m => m.conversation_id === conversationId).length;
+      return ok({ imported: count, existing: 0, skipped: 0, unsupported: false, total: count });
     }),
     disconnect: () => run('disconnect', () => {
       const gate = requireEnrolled<{ state: 'disconnected' }>();

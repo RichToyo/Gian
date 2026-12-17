@@ -215,6 +215,16 @@ function write(
   };
 }
 
+function computerWrite(
+  name: GianToolMethod,
+  description: string,
+  inputSchema: GianMcpInputSchema,
+): GianMcpToolDefinition {
+  const tool = write(name, description, inputSchema, false, true);
+  tool.inputSchema.properties['idempotency_key'] = { type: 'string', minLength: 1, maxLength: 256 };
+  return tool;
+}
+
 function action(
   name: GianToolMethod,
   description: string,
@@ -253,6 +263,7 @@ export const stagedChannelToolInputs = {
 const METHOD_TOOL_DEFINITIONS: GianMcpToolDefinition[] = [
   read('catalog.get_create_options', 'List Gian Workspaces and ready Agents, models, modes, and config options.',
     input({ refresh: { type: 'boolean', description: 'Refresh Provider catalogs before returning.' } })),
+  read('workspace.list', 'List local workspaces available for PA bot binding.', input({})),
   read('task.list', 'List canonical Gian Tasks.', input({
     statuses: enumArray(['open', 'done', 'archived'], 'Task statuses to include.'),
     include_sessions: { type: 'boolean', description: 'Include Sessions attached to each Task.' },
@@ -285,6 +296,11 @@ const METHOD_TOOL_DEFINITIONS: GianMcpToolDefinition[] = [
     before_turn: orNull({ type: 'integer', minimum: 1 }, 'Read Turns before this Turn number; null or omitted reads the latest.'),
     turns: { type: 'integer', minimum: 1, maximum: 10, description: 'Number of Turns.' },
     view: enumValue(['messages', 'events'], 'Projection to return.'),
+  }, ['session_id'])),
+  write('session.fork', 'Fork an authorized session at its head or at a specified turn.', input({
+    session_id: { type: 'string', minLength: 1 },
+    name: { type: 'string', maxLength: 120 },
+    turn_id: { type: 'string', minLength: 1, description: 'Optional turn at which to fork; omit to fork at head' },
   }, ['session_id'])),
   write('session.create', 'Create a Session from explicit Workspace and saved Agent IDs.', input({
     workspace_id: id('Workspace ID from catalog.get_create_options.'),
@@ -382,6 +398,38 @@ const METHOD_TOOL_DEFINITIONS: GianMcpToolDefinition[] = [
   read('browser.snapshot', 'Read the page accessibility tree. Interactive nodes receive @e refs that can be used only with this snapshot_id and page generation.', input({
     tab_id: id('Browser tab ID.'),
     max_nodes: { type: 'integer', minimum: 20, maximum: 1000, description: 'Maximum AX nodes to inspect; defaults to 500.' },
+    interactive_only: { type: 'boolean', description: 'Return interactive elements only.' },
+    max_depth: { type: 'integer', minimum: 1, maximum: 100, description: 'Maximum accessibility tree depth.' },
+    subtree: { type: 'string', minLength: 1, description: 'CSS selector selecting the snapshot subtree.' },
+    diff: { type: 'boolean', description: 'Return only line changes from the previous snapshot.' },
+  }, ['tab_id']), true),
+  action('browser.scroll', 'Scroll a Gian Browser page or snapshot element by horizontal and vertical deltas.', input({
+    tab_id: { type: 'string', minLength: 1 },
+    delta_x: { type: 'integer', minimum: -100000, maximum: 100000 },
+    delta_y: { type: 'integer', minimum: -100000, maximum: 100000 },
+    ref: { type: 'string', minLength: 1, description: 'Optional element ref to scroll.' },
+  }, ['tab_id']), true),
+  action('browser.batch', 'Run up to 32 ordered Browser operations in one turn and return a structured result for each operation.', input({
+    tab_id: { type: 'string', minLength: 1 },
+    operations: {
+      type: 'array', minItems: 1, maxItems: 32,
+      items: {
+        type: 'object',
+        properties: {
+          method: { type: 'string', enum: ['browser.snapshot', 'browser.click', 'browser.fill', 'browser.press', 'browser.wait', 'browser.evaluate', 'browser.screenshot', 'browser.scroll', 'browser.diagnostics'] },
+          params: { type: 'object' },
+        },
+        required: ['method'],
+        additionalProperties: false,
+      },
+    },
+    stop_on_error: { type: 'boolean', description: 'Stop after the first failed operation.' },
+  }, ['tab_id', 'operations']), true),
+  read('browser.diagnostics', 'Read bounded console, network, or page-error diagnostics from a Gian Browser tab.', input({
+    tab_id: { type: 'string', minLength: 1 },
+    kind: { type: 'string', enum: ['console', 'network', 'errors'] },
+    clear: { type: 'boolean' },
+    limit: { type: 'integer', minimum: 1, maximum: 500 },
   }, ['tab_id']), true),
   write('browser.click', 'Click an element from the latest Browser accessibility snapshot using its @e ref.', input({
     tab_id: id('Browser tab ID.'),
@@ -424,6 +472,38 @@ const METHOD_TOOL_DEFINITIONS: GianMcpToolDefinition[] = [
   write('browser.close', 'Close a Gian Browser tab.', input({
     tab_id: id('Browser tab ID.'),
   }, ['tab_id']), true, true),
+  read('computer.status', 'Read Computer Use enablement, emergency-stop state, macOS permissions, and displays.', input({}), true),
+  read('computer.screenshot', 'Capture a macOS display or display region to a managed PNG artifact path. Private DM sessions only.', input({
+    display_id: { type: 'integer', description: 'Optional display ID from computer.status.' },
+    region: {
+      type: 'object',
+      properties: {
+        x: { type: 'number', minimum: 0 }, y: { type: 'number', minimum: 0 },
+        width: { type: 'number', minimum: 0, description: 'Must be greater than zero.' },
+        height: { type: 'number', minimum: 0, description: 'Must be greater than zero.' },
+      },
+      required: ['x', 'y', 'width', 'height'],
+      additionalProperties: false,
+    },
+  }), true),
+  computerWrite('computer.mouse', 'Move, click, drag, or scroll the macOS pointer at validated display coordinates. Private DM sessions only.', input({
+    action: { type: 'string', enum: ['move', 'click', 'double_click', 'right_click', 'drag', 'scroll'] },
+    x: { type: 'number' }, y: { type: 'number' }, to_x: { type: 'number' }, to_y: { type: 'number' },
+    delta_x: { type: 'number' }, delta_y: { type: 'number' }, display_id: { type: 'integer' },
+  }, ['action', 'x', 'y'])),
+  computerWrite('computer.keyboard', 'Type Unicode text or press a key combination through native macOS events. Private DM sessions only.', input({
+    action: { type: 'string', enum: ['type', 'key_combo'] },
+    text: { type: 'string', maxLength: 100000 },
+    keys: { type: 'array', minItems: 1, maxItems: 8, items: { type: 'string', minLength: 1 } },
+  }, ['action'])),
+  computerWrite('computer.windows', 'List visible macOS windows or focus a matching application window. Private DM sessions only.', input({
+    action: { type: 'string', enum: ['list', 'focus'] },
+    app_name: { type: 'string', minLength: 1, maxLength: 512 },
+    window_title: { type: 'string', minLength: 1, maxLength: 512 },
+  }, ['action'])),
+  read('computer.wait', 'Wait between Computer Use actions, up to 10 seconds.', input({
+    ms: { type: 'integer', minimum: 0, maximum: 10000 },
+  }, ['ms']), true),
   read('interaction.list', 'List pending approvals, questions, and native choices.',
     input({ session_id: id('Optional Session ID filter.') })),
   write('interaction.respond', 'Resolve one pending interaction using only its advertised choices. Besides session_id and interaction_id, supply decision, answers or native_option_id.', input({
@@ -472,6 +552,35 @@ const METHOD_TOOL_DEFINITIONS: GianMcpToolDefinition[] = [
   write('pa.channel.reply', 'Reply to the current dispatch thread. In a background DM turn (connector or reminder), pass an existing DM root_id (from pa.channel.read) to bind this turn and reply into that thread instead of starting a new post. Also show in its timeline only when requested.', stagedChannelToolInputs['pa.channel.reply']),
   write('pa.channel.post', 'Start a new top-level post in an authorized channel.', stagedChannelToolInputs['pa.channel.post']),
   read('pa.search', 'Bot conversation only: search your own history, your conversation, your Workers\' transcripts and your earlier job chats, for a word or phrase. Set scope to memory to search private MEMORY.md, journals and notes by relative path and line range.', input({scope:enumValue(['memory'], 'Search private bot memory files'),query:id('Word or phrase (2-200 characters)'),limit:{type:'integer',minimum:1,maximum:50,description:'Results (default 10).'}},['query'])),
+  write('pa.bot.update', 'Update bot settings in a verified private DM. Use workspace_id empty string for bot home. Set either structured look or a local avatar image path.', input({
+    bot_id: { type: 'string', minLength: 1 },
+    name: { type: 'string', minLength: 1, maxLength: 120 },
+    instructions: { type: 'string', maxLength: 262144 },
+    workspace_id: { type: 'string', maxLength: 256 },
+    dm_visibility: { type: 'string', enum: ['private', 'public'] },
+    allow_external_channels: { type: 'boolean' },
+    paused: { type: 'boolean' },
+    look: {
+      type: 'object',
+      properties: {
+        kind: { type: 'string', maxLength: 32 }, letter: { type: 'string', maxLength: 16 },
+        color: { type: 'string', maxLength: 64 }, image: { type: 'string', maxLength: 7340032 },
+        dataUrl: { type: 'string', maxLength: 7340032 },
+      },
+      additionalProperties: false,
+    },
+    avatar_path: { type: 'string', minLength: 1, maxLength: 4096 },
+  })),
+  read('pa.bots.list', 'List visible local bots and known company bots for coordination and mentions.', input({})),
+  write('pa.job.cancel', 'Cancel an open or waiting job owned by the calling bot and stop its active workers.', input({
+    job_id: { type: 'string', minLength: 1 },
+  }, ['job_id']), true),
+  read('pa.memory.list', 'List Markdown files in the calling bot\'s jailed memory. Private DM dispatch only.', input({})),
+  write('pa.memory.write', 'Overwrite or append a Markdown file in the calling bot\'s jailed memory. Private DM dispatch only.', input({
+    path: { type: 'string', minLength: 1, maxLength: 1024 },
+    content: { type: 'string', maxLength: 102400 },
+    mode: { type: 'string', enum: ['overwrite', 'append'] },
+  }, ['path', 'content'])),
   read('pa.memory.read', 'Read private bot memory from a pa.search memory locator. Use start_line as line, then follow next. DM dispatch only.', input({
     path: { ...id('Relative MEMORY.md, journal or notes Markdown path'), maxLength: 1024 },
     line: { type: 'integer', minimum: 1, description: 'One-based start line' },
@@ -531,6 +640,41 @@ const METHOD_TOOL_DEFINITIONS: GianMcpToolDefinition[] = [
     schedule_id: id('Schedule ID.'),
     expected_revision: { type: 'integer', minimum: 1, description: 'Optional revision CAS.' },
   }, ['schedule_id']), true),
+  write('im.messages.send', 'Send a top-level message or thread reply as this PA bot. DM and background turns default to the owner DM.', input({
+    conversation_id: { type: 'string', maxLength: 128 },
+    text: { type: 'string', minLength: 1, maxLength: 65536 },
+    root_id: { type: 'string', minLength: 1, maxLength: 128 },
+    also_send: { type: 'boolean' },
+    mentioned_bot_ids: { type: 'array', items: { type: 'string' }, maxItems: 100 },
+    attachment_paths: { type: 'array', items: { type: 'string', minLength: 1 }, maxItems: 20 },
+  }, ['text'])),
+  read('im.messages.read', 'Read messages from a conversation or thread available to this PA bot.', input({
+    conversation_id: { type: 'string', maxLength: 128 }, root_id: { type: 'string', maxLength: 128 },
+    cursor: { type: 'string', maxLength: 128 }, limit: { type: 'integer', minimum: 1, maximum: 100 },
+  })),
+  read('im.messages.search', 'Search message text in conversations available to this PA bot.', input({
+    conversation_id: { type: 'string', maxLength: 128 },
+    query: { type: 'string', minLength: 1, maxLength: 1000 },
+    limit: { type: 'integer', minimum: 1, maximum: 100 },
+  }, ['query'])),
+  write('im.messages.manage', 'Edit, delete, react to, pin, save, complete, or forward a message with bot ownership and membership checks.', input({
+    conversation_id: { type: 'string', maxLength: 128 },
+    message_id: { type: 'string', minLength: 1, maxLength: 128 },
+    action: { type: 'string', enum: ['edit', 'delete', 'react', 'pin', 'unpin', 'later', 'done', 'forward'] },
+    text: { type: 'string', maxLength: 65536 }, emoji: { type: 'string', maxLength: 32 },
+    present: { type: 'boolean' }, target_conversation_id: { type: 'string', maxLength: 128 },
+  }, ['message_id', 'action'])),
+  read('im.conversations.list', 'List conversations available to this PA bot, optionally including discoverable channels.', input({
+    query: { type: 'string', maxLength: 1000 }, kind: { type: 'string', enum: ['all', 'dm', 'channel'] },
+    include_discoverable: { type: 'boolean' },
+  })),
+  write('im.conversations.manage', 'Create, update, join, leave, or manage members of IM conversations as this PA bot.', input({
+    action: { type: 'string', enum: ['create_channel', 'update_channel', 'join', 'leave', 'add_members', 'remove_member', 'open_dm'] },
+    conversation_id: { type: 'string', maxLength: 128 }, name: { type: 'string', maxLength: 128 },
+    topic: { type: 'string', maxLength: 1000 }, discoverable: { type: 'boolean' },
+    member_ids: { type: 'array', items: { type: 'string' }, maxItems: 100 },
+    target_bot_id: { type: 'string', maxLength: 128 }, target_member_id: { type: 'string', maxLength: 128 },
+  }, ['action'])),
 ];
 
 const SIGNATURE_DEPTH = 2;

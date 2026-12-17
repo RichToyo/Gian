@@ -92,6 +92,7 @@ export class ConversationStore {
   private snapshot: ConversationSnapshot = { directory: [], directoryLoaded: false, channels: new Map(), version: 0 };
   private readonly listeners = new Set<() => void>();
   private readonly pending = new Map<string, AbortController>();
+  private readonly inFlightHistory = new Map<string, { revision: number; promise: Promise<ConversationHistory | null> }>();
   private readonly acked = new Map<string, number>();
   private unsubscribe: (() => void) | null = null;
 
@@ -107,6 +108,7 @@ export class ConversationStore {
     this.unsubscribe = null;
     for (const controller of this.pending.values()) controller.abort();
     this.pending.clear();
+    this.inFlightHistory.clear();
   }
 
   subscribe = (listener: () => void): (() => void) => {
@@ -152,6 +154,7 @@ export class ConversationStore {
   }
 
   private dropPending(channelId: string): void {
+    this.inFlightHistory.delete(channelId);
     for (const [key, controller] of this.pending) {
       if (key.startsWith(`${channelId}\u0000`)) {
         controller.abort();
@@ -173,31 +176,55 @@ export class ConversationStore {
     }
   }
 
-  async loadHistory(channelId: string, query: PageQuery = {}): Promise<ConversationHistory | null> {
-    const key = `${channelId}\u0000history`;
-    const load = this.begin(key);
-    try {
-      const page = conversationHistorySchema.parse(await this.adapter.history(channelId, query, load.signal));
-      const state = this.channel(channelId);
-      if (!load.current() || state.revoked || page.channelId !== channelId) return null;
-      if (state.epoch !== null && page.epoch !== state.epoch && page.revision <= state.revision) return null;
-      const older = query.cursor && state.history && state.history.epoch === page.epoch;
-      this.patchChannel(channelId, current => ({
-        ...current,
-        epoch: page.epoch,
-        revision: Math.max(page.revision, current.epoch === page.epoch ? current.revision : 0),
-        // Paging back keeps what is shown and appends the older rows.
-        history: older ? { ...current.history!, items: [...page.items, ...current.history!.items], nextCursor: page.nextCursor } : page,
-        threads: current.epoch === page.epoch ? current.threads : new Map(),
-        error: null,
-      }));
-      return page;
-    } catch (error) {
-      if (load.current()) this.patchChannel(channelId, current => ({ ...current, error }));
-      throw error;
-    } finally {
-      if (load.current()) this.finish(key);
+  /** Reuses an in-flight reload (or already-loaded page) that already covers `minRevision`,
+   *  avoiding an abort-and-restart storm right after sending a message. */
+  ensureHistoryRevision(channelId: string, minRevision: number, entryId?: string): Promise<ConversationHistory | null> {
+    const state = this.channel(channelId);
+    if (state.history && state.revision >= minRevision && (!entryId || state.history.items.some(item => item.id === entryId))) {
+      return Promise.resolve(state.history);
     }
+    const inFlight = this.inFlightHistory.get(channelId);
+    if (inFlight && inFlight.revision >= minRevision) {
+      return inFlight.promise;
+    }
+    return this.loadHistory(channelId, {}, minRevision);
+  }
+
+  async loadHistory(channelId: string, query: PageQuery = {}, targetRevision = 0): Promise<ConversationHistory | null> {
+    const key = `${channelId}\u0000history`;
+    const isLatest = !query.cursor && !query.around;
+    const load = this.begin(key);
+    const run = (async (): Promise<ConversationHistory | null> => {
+      try {
+        const page = conversationHistorySchema.parse(await this.adapter.history(channelId, query, load.signal));
+        const state = this.channel(channelId);
+        if (!load.current() || state.revoked || page.channelId !== channelId) return null;
+        if (state.epoch !== null && page.epoch !== state.epoch && page.revision <= state.revision) return null;
+        const older = query.cursor && state.history && state.history.epoch === page.epoch;
+        this.patchChannel(channelId, current => ({
+          ...current,
+          epoch: page.epoch,
+          revision: Math.max(page.revision, current.epoch === page.epoch ? current.revision : 0),
+          // Paging back keeps what is shown and appends the older rows.
+          history: older ? { ...current.history!, items: [...page.items, ...current.history!.items], nextCursor: page.nextCursor } : page,
+          threads: current.epoch === page.epoch ? current.threads : new Map(),
+          error: null,
+        }));
+        return page;
+      } catch (error) {
+        if (load.current()) this.patchChannel(channelId, current => ({ ...current, error }));
+        throw error;
+      } finally {
+        if (load.current()) {
+          this.finish(key);
+          if (isLatest) this.inFlightHistory.delete(channelId);
+        }
+      }
+    })();
+    if (isLatest) {
+      this.inFlightHistory.set(channelId, { revision: Math.max(targetRevision, this.channel(channelId).revision), promise: run });
+    }
+    return run;
   }
 
   async loadThread(channelId: string, rootId: string, query: PageQuery = {}): Promise<ConversationThread | null> {
@@ -337,7 +364,7 @@ export class ConversationStore {
     if (event.revision <= state.revision && state.history) return;
     const reloads: Array<Promise<unknown>> = [];
     if (event.reason === 'messages') {
-      if (state.history) reloads.push(this.loadHistory(event.channelId));
+      if (state.history) reloads.push(this.loadHistory(event.channelId, {}, event.revision));
       for (const rootId of state.threads.keys()) if (!event.rootId || event.rootId === rootId) reloads.push(this.loadThread(event.channelId, rootId));
     }
     if (event.reason === 'tasks') reloads.push(this.loadTasks(event.channelId));

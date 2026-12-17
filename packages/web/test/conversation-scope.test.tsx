@@ -195,7 +195,7 @@ describe('thread focus and return', () => {
   it('opens a thread at the reply an also-sent row came from, and focuses it', async () => {
     const { user } = await setup();
     const shared = within(screen.getByTestId('timeline')).getByTestId('also-sent-public');
-    await user.click(shared.querySelector<HTMLButtonElement>('.cv-via')!);
+    await user.click(shared.querySelector<HTMLButtonElement>('.cv-broadcast')!);
     const pane = await screen.findByTestId('thread-pane');
     const row = await waitFor(() => {
       const found = pane.querySelector<HTMLElement>('[data-entry-id="public"]');

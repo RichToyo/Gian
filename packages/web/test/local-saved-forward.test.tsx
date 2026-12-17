@@ -6,6 +6,7 @@
 // threads, a preview, a note with @ for the target's bots, and Select
 // messages (up to 50) for one merged forward. Persistence and delivery are
 // the Host's (M4.H): local IM extras `later` / `forward`, mocked here.
+import { readFileSync } from 'node:fs';
 import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -148,6 +149,29 @@ describe('Drafts (M4.3, M1.3)', () => {
 });
 
 describe('Forward and merged forward (M4.1)', () => {
+  it('portals above the file preview and closes with Escape or the backdrop', async () => {
+    const { root, user } = await conversation(createMockLocalImExtras());
+    await user.click(within(root).getByTestId('act-forward-question'));
+    const dialog = await screen.findByTestId('forward-dialog');
+    const backdrop = dialog.parentElement;
+    expect(backdrop).toHaveClass('cv-modal-back');
+    expect(backdrop?.parentElement).toBe(document.body);
+    expect(root).not.toContainElement(dialog);
+
+    const conversationCss = readFileSync('src/styles/conversations.css', 'utf8');
+    const shellCss = readFileSync('src/styles/ide-shell.css', 'utf8');
+    const modalZ = Number(/\.cv-modal-back\s*\{[^}]*z-index:\s*(\d+)/.exec(conversationCss)?.[1]);
+    const previewZ = Number(/\.rpanel\s*\{[^}]*z-index:\s*(\d+)/.exec(shellCss)?.[1]);
+    expect(modalZ).toBeGreaterThan(previewZ);
+
+    await user.keyboard('{Escape}');
+    expect(screen.queryByTestId('forward-dialog')).toBeNull();
+    await user.click(within(root).getByTestId('act-forward-question'));
+    const reopened = await screen.findByTestId('forward-dialog');
+    await user.click(reopened.parentElement!);
+    expect(screen.queryByTestId('forward-dialog')).toBeNull();
+  });
+
   it('forwards one message into a thread with a note that @mentions a bot there', async () => {
     const extras = createMockLocalImExtras();
     const forward = vi.spyOn(extras, 'forward');
@@ -198,7 +222,8 @@ describe('Forward and merged forward (M4.1)', () => {
     const { root } = await conversation(extras, 'inbox-dm');
     const card = await within(root).findByTestId('forwarded-f1');
     expect(card).toHaveTextContent('@Inbox please use these');
-    expect(card).toHaveTextContent('#Build2 messages');
+    expect(card).toHaveTextContent('Forwarded fromBuild· 2 messages');
+    expect(card).not.toHaveTextContent('#Build');
     expect(card).toHaveTextContent('Reviewed.');
   });
 

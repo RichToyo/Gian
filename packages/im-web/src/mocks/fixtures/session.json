@@ -1,0 +1,63 @@
+{
+  "auth_config": {
+    "mode": "multi",
+    "company": null,
+    "bootstrap_required": false,
+    "allow_registration": true,
+    "member_login": true
+  },
+  "owner_login_request": {
+    "company": "richlogic",
+    "password": "example-only-not-a-real-password",
+    "totp_code": "012345"
+  },
+  "member_login_request": {
+    "company": "richlogic",
+    "identifier": "lin",
+    "password": "example-only-not-a-real-password",
+    "totp_code": "012345"
+  },
+  "recovery_login_response": {
+    "authenticated": true,
+    "must_rebind_totp": true,
+    "restricted": "totp_rebind"
+  },
+  "session": {
+    "session_id": "ws_01",
+    "company": {
+      "id": "co_richlogic",
+      "name": "Richlogic Co.",
+      "logo_url": "/v1/web/company/logo"
+    },
+    "member": {
+      "id": "mem_rich",
+      "kind": "human",
+      "handle": "rich",
+      "display_name": "Richlogic",
+      "avatar_url": null,
+      "role": "owner",
+      "status": "active",
+      "presence": "online",
+      "last_active_at": "2026-12-17T05:42:00Z"
+    },
+    "role": "owner",
+    "expires_at": "2026-12-17T06:12:00Z",
+    "absolute_expires_at": "2026-12-17T17:42:00Z",
+    "server_time": "2026-12-17T05:42:00Z",
+    "csrf_token": "fixture-csrf-token",
+    "capabilities": [
+      "reactions",
+      "attachments",
+      "unread",
+      "also_send",
+      "asks",
+      "home",
+      "threads",
+      "search",
+      "edit",
+      "receipts"
+    ],
+    "must_rebind_totp": false,
+    "latest_seq": 42
+  }
+}

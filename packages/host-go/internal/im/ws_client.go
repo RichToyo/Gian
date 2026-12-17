@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"math/rand/v2"
 	"net/http"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -33,6 +34,8 @@ type WSClientCallbacks struct {
 	OnWakeHint func(ctx context.Context, observedSeq uint64) (uint64, error)
 	// OnStateChange notifies when the remote connection state transitions.
 	OnStateChange func(state ConnectionState, err error)
+	// OnAskEvent notifies when an ask.* WS event frame (such as ask.answered) arrives.
+	OnAskEvent func(eventType string)
 }
 
 // WSClientOptions configures the resilient Gian-IM /v1/ws client.
@@ -251,7 +254,12 @@ func (w *WSClient) runLoop(ctx context.Context, done chan struct{}) {
 		}
 		delay := w.backoffDelay(attempt)
 		attempt++
-		w.logger.Debug("im ws disconnected, scheduling reconnect", "delay", delay, "error", err)
+		w.logger.Warn("im ws disconnected, scheduling reconnect",
+			"attempt", attempt,
+			"delay", delay,
+			"had_connected", resetBackoff,
+			"error", err,
+		)
 
 		timer := time.NewTimer(delay)
 		select {
@@ -387,7 +395,9 @@ func (w *WSClient) runSingleSession(ctx context.Context) (fatalAuth bool, hadCon
 				return
 			case <-ticker.C:
 				if w.State() == ConnConnected {
-					_, _ = w.triggerSyncHint(ctx, 0)
+					if _, pollErr := w.triggerSyncHint(ctx, 0); pollErr != nil && ctx.Err() == nil && !errors.Is(pollErr, ErrStaleEnrollment) {
+						w.logger.Warn("im ws poll fallback sync failed", "error", pollErr)
+					}
 				}
 			}
 		}
@@ -482,7 +492,6 @@ func (w *WSClient) runSingleSession(ctx context.Context) (fatalAuth bool, hadCon
 				idleTimeout = 3*pingPeriod + pongWait
 			}
 			startPinger(pingPeriod)
-			hadConnected = true
 
 		case "replay.complete":
 			var rc WSReplayCompleteFrame
@@ -493,6 +502,7 @@ func (w *WSClient) runSingleSession(ctx context.Context) (fatalAuth bool, hadCon
 			if authFatal, syncErr := w.triggerSyncHint(ctx, rc.ThroughSeq); syncErr != nil {
 				return authFatal, hadConnected, fmt.Errorf("im ws replay REST catch-up failed: %w", syncErr)
 			}
+			hadConnected = true
 			w.setState(ConnConnected, nil)
 
 		case "pong":
@@ -524,12 +534,27 @@ func (w *WSClient) runSingleSession(ctx context.Context) (fatalAuth bool, hadCon
 			string(WireEventConversationCreated),
 			string(WireEventConversationUpdated),
 			string(WireEventMemberUpdated),
-			string(WireEventReadUpdated):
+			string(WireEventReadUpdated),
+			string(WireEventReactionUpdated):
 			// P1-1: Never commit WS event payloads directly! Treat strictly as a low-latency
 			// wake hint triggering serialized REST GET /v1/events?after_seq=... catch-up.
+			// Note: reaction.updated persistence is handled in Track D; we advance the cursor
+			// without failing or dropping events.
 			if envelope.Seq > w.lastSeq.Load() {
 				if authFatal, syncErr := w.triggerSyncHint(ctx, envelope.Seq); syncErr != nil {
 					return authFatal, hadConnected, fmt.Errorf("im ws hint REST sync failed: %w", syncErr)
+				}
+			}
+
+		default:
+			if strings.HasPrefix(envelope.Type, "ask.") {
+				if (envelope.Type == string(WireEventAskAnswered) || envelope.Type == string(WireEventAskUpdated)) && w.cb.OnAskEvent != nil {
+					w.cb.OnAskEvent(envelope.Type)
+				}
+				if envelope.Seq > w.lastSeq.Load() {
+					if authFatal, syncErr := w.triggerSyncHint(ctx, envelope.Seq); syncErr != nil {
+						return authFatal, hadConnected, fmt.Errorf("im ws hint REST sync failed: %w", syncErr)
+					}
 				}
 			}
 		}

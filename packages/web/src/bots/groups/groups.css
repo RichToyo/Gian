@@ -10,6 +10,10 @@
 .grp-name { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .grp-note { margin: 2px 0 6px; color: var(--text-3); font-size: var(--fz-12); }
 
+.im-channel-browser { display: flex; flex-direction: column; min-height: min(420px, 60vh); }
+.im-channel-browser .cv-forward-targets { overflow-y: auto; }
+.im-channel-browser .im-browse-actions { margin-top: auto; padding-top: 12px; }
+
 /* Create channel dialog: the bot list. */
 .grp-pick { display: flex; flex-direction: column; gap: 2px; min-width: 0; margin: 0; padding: 0; border: 0; }
 .grp-pick-row { display: flex; align-items: center; gap: 8px; min-height: 30px; padding: 2px 6px; border-radius: var(--r-1); cursor: pointer; }
@@ -28,6 +32,7 @@
 .grp-pop h4 { margin: 6px 4px 4px; color: var(--text-3); font-size: var(--fz-11); font-weight: 650; letter-spacing: .08em; text-transform: uppercase; }
 .grp-pop h4:first-child { margin-top: 0; }
 .grp-pop .grp-note { margin: 0 4px 6px; }
+.grp-error { position: sticky; top: 0; z-index: 1; margin: 0 0 6px; padding: 6px 8px; border-radius: var(--r-1); background: var(--surface); box-shadow: inset 0 0 0 1px var(--danger-soft, var(--danger)); }
 .grp-list { display: flex; flex-direction: column; gap: 1px; margin: 0; padding: 0; list-style: none; }
 .grp-list li { display: flex; align-items: center; gap: 8px; min-height: 30px; padding: 2px 6px; border-radius: var(--r-1); }
 .grp-list li[role="option"] { cursor: pointer; }

@@ -11,13 +11,10 @@
  * - Sessions: the sessions the owner runs, by repository. Bot conversations,
  *   Workers and a bot's earlier job chats are never listed here.
  *
- * Filters: All, Active (busy bots and busy sessions; channels hidden),
- * Unread (conversations with unread messages), Needs you (questions and
- * decisions, even while nobody runs) and Later (kept from 0.7.3: the owner's
- * set-aside Done sessions).
+ * Bots & Sessions reads owner attention from sessions and bot asks only.
+ * DM and channel unread belong to im-sidebar-model.
  */
 import {
-  isInLater,
   isListed,
   isNeedsYou,
   isQuietSession,
@@ -28,10 +25,9 @@ import {
 import type { ConversationDirectoryEntry } from './shared-types.js';
 import type { BotView } from '../bots/bots-client.js';
 
-export type SidebarFilter = 'all' | 'active' | 'unread' | 'needs' | 'later';
-/** Later keeps its 0.7.3 place and is always offered (owner, 2026-12-08). */
-export const SIDEBAR_FILTERS: readonly SidebarFilter[] = ['all', 'unread', 'later', 'needs', 'active'];
-export const SIDEBAR_FILTER_KEY = 'gian.conversations.filter';
+export const SIDEBAR_FILTERS = ['needs', 'unread', 'running', 'all'] as const;
+export type SidebarFilter = typeof SIDEBAR_FILTERS[number];
+export const SIDEBAR_FILTER_KEY = 'gian.v08.botsFilter';
 
 export function loadSidebarFilter(): SidebarFilter {
   try {
@@ -171,6 +167,12 @@ export function botBusy(bot: Pick<BotView, 'activity' | 'activeWorkers' | 'pause
   return { busy, replying };
 }
 
+function runningSession(row: SessionRow): boolean {
+  const { session } = row;
+  return row.busy && !session.quiet_for_owner && session.type !== 'subtask'
+    && session.created_by_actor_kind !== 'internal_session';
+}
+
 export function buildSidebar(input: SidebarInput): SidebarModel {
   const directory = input.directory ?? [];
   const bots = input.bots ?? [];
@@ -210,8 +212,8 @@ export function buildSidebar(input: SidebarInput): SidebarModel {
     const working = workers.filter(worker => worker.state === 'working').length;
     const { busy, replying } = botBusy(bot, working);
     const key = `bot:${bot.id}`;
-    const open = key === input.activeKey || (dm && `channel:${dm.channelId}` === input.activeKey);
-    const legacyUnread = chat && chat.unread === 1 && !isQuietSession(chat) ? 1 : 0;
+    const paused = !!bot.pausedAt || bot.activity === 'paused';
+    const primaryRunning = !paused && chat?.status === 'running';
     return {
       kind: 'bot' as const,
       key,
@@ -219,12 +221,12 @@ export function buildSidebar(input: SidebarInput): SidebarModel {
       dm,
       chat,
       workers,
-      unread: open ? 0 : dm ? dm.unread : legacyUnread,
-      needsYou: dm ? dm.needsYou : (bot.openAsks > 0 && !bot.pausedAt ? bot.openAsks : 0),
-      busy,
-      replying,
+      unread: key !== input.activeKey && chat && isUnreadDone(chat) ? 1 : 0,
+      needsYou: Math.max(paused ? 0 : bot.openAsks, chat && isNeedsYou(chat) ? 1 : 0),
+      busy: busy || primaryRunning,
+      replying: replying || primaryRunning,
       workingWorkers: working,
-      paused: !!bot.pausedAt || bot.activity === 'paused',
+      paused,
     };
   });
 
@@ -251,35 +253,27 @@ export function buildSidebar(input: SidebarInput): SidebarModel {
     bots: botRows,
     sessions,
     counts: {
-      active: botRows.filter(row => row.busy).length + flat.filter(row => row.busy).length,
-      unread: channels.filter(row => row.unread > 0).length + botRows.filter(row => row.unread > 0).length + flat.filter(row => row.unread).length,
-      needs: channels.filter(row => row.needsYou > 0).length + botRows.filter(row => row.needsYou > 0).length + flat.filter(row => row.needsYou).length,
-      later: flat.filter(row => isInLater(row.session)).length,
+      running: botRows.filter(row => row.busy).length + flat.filter(runningSession).length,
+      unread: botRows.filter(row => row.unread > 0).length + flat.filter(row => row.unread).length,
+      needs: botRows.filter(row => row.needsYou > 0).length + flat.filter(row => row.needsYou).length,
     },
   };
 }
 
-/** The rows one filter keeps. All shows everything; Active hides channels
- *  and keeps busy bots (with their Workers) and busy sessions; Unread and
- *  Needs you keep the conversations that match; Later keeps set-aside
- *  sessions. `keep` holds rows a filter keeps showing after they stopped
- *  matching (Unread: just read). */
+/** Filtered lists are flat. Unread keeps just-read rows until the filter changes. */
 export function applySidebarFilter(model: SidebarModel, filter: SidebarFilter, keep: ReadonlySet<string> = new Set()): SidebarModel {
   if (filter === 'all') return model;
   const kept = (key: string) => keep.has(key);
-  const channel = (row: ChannelRow) => filter === 'unread' ? row.unread > 0 || kept(row.key)
-    : filter === 'needs' ? row.needsYou > 0 : false;
-  const bot = (row: BotRow) => filter === 'active' ? row.busy
+  const bot = (row: BotRow) => filter === 'running' ? row.busy
     : filter === 'unread' ? row.unread > 0 || kept(row.key)
-      : filter === 'needs' ? row.needsYou > 0 : false;
-  const session = (row: SessionRow) => filter === 'active' ? row.busy
+      : row.needsYou > 0;
+  const session = (row: SessionRow) => filter === 'running' ? runningSession(row)
     : filter === 'unread' ? row.unread || kept(row.key)
-      : filter === 'needs' ? row.needsYou
-        : isInLater(row.session);
+      : row.needsYou;
   return {
     ...model,
-    channels: model.channels.filter(channel),
-    bots: model.bots.filter(bot).map(row => filter === 'active' ? { ...row, workers: row.workers.filter(worker => worker.state === 'working') } : row),
+    channels: [],
+    bots: model.bots.filter(bot),
     sessions: model.sessions.map(group => ({ ...group, sessions: group.sessions.filter(session) })).filter(group => group.sessions.length > 0),
   };
 }

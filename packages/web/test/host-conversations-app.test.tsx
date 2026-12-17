@@ -5,14 +5,15 @@
 // still listed in Bots & Sessions. A Host serving the contract routes gets
 // the channel sidebar, channel and Threads tabs, and a followed thread opens
 // in its conversation with the thread pane. 0.8 (lane B): the IM sidebar is
-// Home · Threads · Channels · DMs, Home answers in place, IM has no Status
-// pane, and a local bot's DM jumps to Bots & Sessions and back.
+// Threads · Later · Drafts · Channels · DMs, IM has no Status pane, and bot
+// profiles can jump to Bots & Sessions and back.
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import type { UserAgentStatus, Workspace } from '@gian/shared';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from '../src/App.js';
 import type { HostConversations } from '../src/conversations/host-conversations.js';
+import type { IdentityLook } from '../src/identity/looks.js';
 import { fixtureHost } from './fixtures/conversation-host.js';
 import { sessionContractFixture, stateSyncFixture } from './fixtures/ws-contract.js';
 import { getMockWebSockets, mockFetch } from './setup.js';
@@ -48,7 +49,7 @@ const json = (body: unknown, status = 200) => new Response(JSON.stringify(body),
 const botView = (id: string, name: string) => ({
   id, name, instructions: '', agentId: 'claude', modelId: null, effort: null, createdAt: 1, sessionId: null, workspaceId: null, taskId: null,
   conversationError: null, homeWorkspaceId: null, pausedAt: null, deletedAt: null, activity: 'idle', unseenMessages: 0, activeWorkers: 0,
-  openAsks: 0, openWorkItems: 0, color: 'green', icon: null,
+  openAsks: 0, openWorkItems: 0, color: 'green', icon: null, look: null as IdentityLook | null,
 });
 
 async function boot(host: ReturnType<typeof fixtureHost> | null, { bots }: { bots?: ReturnType<typeof botView>[] } = {}) {
@@ -144,8 +145,8 @@ describe('App behind the conversations probe', () => {
     const sidebar = await screen.findByTestId('host-conversations-sidebar');
     expect(screen.queryByTestId('messages-filters')).toBeNull();
     const build = await within(sidebar).findByTestId('channel:build');
-    // 0.8 IM (PRD §4.2): Home, Channels and DMs; sessions live in Bots & Sessions only.
-    expect(within(sidebar).getByTestId('im-home-entry')).toBeInTheDocument();
+    // 0.8 IM (PRD §4.2): utility views, Channels and DMs; sessions live in Bots & Sessions only.
+    expect(within(sidebar).queryByTestId('im-home-entry')).toBeNull();
     expect(within(sidebar).getByTestId('section-dms')).toBeInTheDocument();
     expect(within(sidebar).queryByTestId('section-sessions')).toBeNull();
     // The Threads entry carries the Host's unread thread count.
@@ -153,7 +154,7 @@ describe('App behind the conversations probe', () => {
 
     await user.click(build);
     const conversation = await screen.findByTestId('conversation-build');
-    expect(await within(conversation).findByText('Check the build')).toBeInTheDocument();
+    expect(await within(within(conversation).getByTestId('post-question')).findByText('Check the build')).toBeInTheDocument();
     expect(host.calls.map(call => call.url)).toContain('/api/pa/channels/build/history');
 
     await user.click(within(sidebar).getByTestId('threads-entry'));
@@ -162,6 +163,53 @@ describe('App behind the conversations probe', () => {
     await user.click(row.querySelector<HTMLButtonElement>('.cv-followed-open')!);
     expect(await screen.findByTestId('thread-pane')).toBeInTheDocument();
     expect(host.calls.map(call => call.url)).toContain('/api/pa/channels/build/threads/question');
+  });
+
+  it('shares one closable utility tab at index 0 across Threads, Later, and Drafts without Home', async () => {
+    const user = userEvent.setup();
+    await boot(fixtureHost({ followed: true }));
+    const sidebar = await screen.findByTestId('host-conversations-sidebar');
+    expect(within(sidebar).queryByTestId('im-home-entry')).toBeNull();
+    expect(screen.queryByTestId('im-home')).toBeNull();
+    expect(screen.queryByTestId('tab-im:utility')).toBeNull();
+
+    // Open a channel first; utility tab must not auto-open.
+    await user.click(await within(sidebar).findByTestId('channel:build'));
+    expect(await screen.findByTestId('conversation-build')).toBeInTheDocument();
+    expect(screen.getAllByRole('tab').map(tab => tab.getAttribute('data-tab-id'))).toEqual(['conversation:build']);
+
+    // Clicking Threads inserts the shared utility tab at index 0 and activates it.
+    await user.click(within(sidebar).getByTestId('threads-entry'));
+    expect(await screen.findByTestId('threads-view')).toBeInTheDocument();
+    expect(screen.getAllByRole('tab').map(tab => tab.getAttribute('data-tab-id'))).toEqual(['im:utility', 'conversation:build']);
+    const utility = screen.getByTestId('tab-im:utility');
+    expect(utility).toHaveAttribute('aria-selected', 'true');
+    expect(utility).toHaveTextContent('Threads');
+
+    // Switching to Later and Drafts reuses the same index-0 tab.
+    await user.click(within(sidebar).getByTestId('im-later-entry'));
+    expect(await screen.findByTestId('im-later')).toBeInTheDocument();
+    expect(screen.getAllByRole('tab').map(tab => tab.getAttribute('data-tab-id'))).toEqual(['im:utility', 'conversation:build']);
+    await user.click(within(sidebar).getByTestId('im-drafts-entry'));
+    expect(await screen.findByTestId('im-drafts')).toBeInTheDocument();
+    expect(screen.getAllByRole('tab').map(tab => tab.getAttribute('data-tab-id'))).toEqual(['im:utility', 'conversation:build']);
+
+    // Closable via the close button, and stays closed.
+    await user.click(within(screen.getByTestId('tab-im:utility')).getByRole('button'));
+    expect(screen.queryByTestId('tab-im:utility')).toBeNull();
+    expect(screen.getAllByRole('tab').map(tab => tab.getAttribute('data-tab-id'))).toEqual(['conversation:build']);
+
+    // Re-open via Later -> back at index 0; closable via middle-click.
+    await user.click(within(sidebar).getByTestId('im-later-entry'));
+    expect(screen.getAllByRole('tab').map(tab => tab.getAttribute('data-tab-id'))).toEqual(['im:utility', 'conversation:build']);
+    fireEvent(screen.getByTestId('tab-im:utility'), new MouseEvent('auxclick', { bubbles: true, button: 1 }));
+    expect(screen.queryByTestId('tab-im:utility')).toBeNull();
+
+    // Re-open via Threads -> back at index 0; closable via Cmd+W.
+    await user.click(within(sidebar).getByTestId('threads-entry'));
+    expect(screen.getAllByRole('tab').map(tab => tab.getAttribute('data-tab-id'))).toEqual(['im:utility', 'conversation:build']);
+    await user.keyboard('{Meta>}w{/Meta}');
+    expect(screen.queryByTestId('tab-im:utility')).toBeNull();
   });
 
   it('opens a thread from a channel in the right sidebar beside the conversation (no thread tab)', async () => {
@@ -251,34 +299,44 @@ describe('App behind the conversations probe', () => {
     expect(host.calls.some(call => call.url.includes('/activity'))).toBe(false);
   });
 
-  it('opens Home from the sidebar and answers a waiting decision there', async () => {
+  it('renders the current bot look on persisted bot_ messages and swaps it after pa:changed without reloading', async () => {
     const user = userEvent.setup();
-    const host = fixtureHost({ followed: true });
-    await boot(host);
+    const oldAvatar = 'data:image/png;base64,b2xk';
+    const newAvatar = 'data:image/png;base64,bmV3';
+    const bots = [{ ...botView('inbox', 'Inbox'), look: { kind: 'image', dataUrl: oldAvatar, color: 'moss' } as IdentityLook }];
+    const host = fixtureHost({ followed: true, tamper: (url, body) => {
+      if (url !== '/api/pa/channels/inbox-dm/history') return body;
+      const page = body as { items: Array<{ author: { kind: string; id: string } }> };
+      return { ...page, items: page.items.map(message => (message.author.kind === 'bot'
+        ? { ...message, author: { ...message.author, id: 'bot_inbox' } }
+        : message)) };
+    } });
+    await boot(host, { bots });
     const sidebar = await screen.findByTestId('host-conversations-sidebar');
-    await waitFor(() => expect(within(sidebar).getByTestId('im-home-count')).toHaveTextContent(/\d/));
-    await user.click(within(sidebar).getByTestId('im-home-entry'));
-    const home = await screen.findByTestId('im-home');
-    const item = await within(home).findByTestId('im-home-item-needs:occurrence');
-    await user.click(within(item).getByRole('button', { name: 'Allow once' }));
-    await waitFor(() => expect(host.calls.some(call => call.url === '/api/pa/decisions/occurrence/answer')).toBe(true));
-    // The card shows the answer; it leaves Home once the Host's task projection drops it.
-    expect(await within(item).findByTestId('decision-answered-occurrence')).toBeInTheDocument();
+    await user.click(await within(sidebar).findByTestId('channel:inbox-dm'));
+    const dm = await screen.findByTestId('conversation-inbox-dm');
+    const messageAvatar = () => dm.querySelector('[data-author="bot"] .assistant-avatar');
+    await waitFor(() => expect(messageAvatar()).toHaveAttribute('data-look', 'image'));
+    expect(messageAvatar()?.querySelector('img')).toHaveAttribute('src', oldAvatar);
+    const historyReads = host.calls.filter(call => call.url === '/api/pa/channels/inbox-dm/history').length;
+
+    bots[0] = { ...bots[0]!, look: { kind: 'image', dataUrl: newAvatar, color: 'moss' } };
+    act(() => getMockWebSockets()[0]!.fakeMessage({ type: 'pa:changed', bot_id: 'inbox' }));
+
+    await waitFor(() => expect(messageAvatar()?.querySelector('img')).toHaveAttribute('src', newAvatar));
+    expect(host.calls.filter(call => call.url === '/api/pa/channels/inbox-dm/history')).toHaveLength(historyReads);
   });
 
-  it('jumps from a local bot DM to Bots & Sessions and ‹ comes back to the same DM (M1.6)', async () => {
+  it('keeps a local bot DM title non-interactive without an Open in Bots & Sessions action', async () => {
     const user = userEvent.setup();
     await boot(fixtureHost({ followed: true }), { bots: [botView('inbox', 'Inbox')] });
     const sidebar = await screen.findByTestId('host-conversations-sidebar');
     await user.click(await within(sidebar).findByTestId('channel:inbox-dm'));
     const dm = await screen.findByTestId('conversation-inbox-dm');
-    await user.click(await within(dm).findByTestId('conversation-title-menu'));
-    await user.click(within(dm).getByTestId('conversation-open-in-bots'));
-    expect(await screen.findByTestId('bots8-sidebar')).toBeInTheDocument();
-    expect(screen.queryByTestId('conversation-inbox-dm')).toBeNull();
-    await user.click(screen.getByTestId('topbar-back'));
-    expect(await screen.findByTestId('host-conversations-sidebar')).toBeInTheDocument();
-    expect(await screen.findByTestId('conversation-inbox-dm')).toBeInTheDocument();
+    expect(within(dm).getByRole('heading', { name: 'Inbox' })).toBeInTheDocument();
+    expect(within(dm).queryByTestId('conversation-title-menu')).toBeNull();
+    expect(within(dm).queryByTestId('conversation-open-in-bots')).toBeNull();
+    expect(within(dm).queryByText('Open in Bots & Sessions')).toBeNull();
   });
 
   it('watches every listed channel on the one socket and keeps an unfocused channel’s unread count live', async () => {

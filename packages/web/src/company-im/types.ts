@@ -9,6 +9,8 @@
  * Types marked "UI-only" have no Host route yet; see README.md.
  */
 
+import type { IdentityLook } from '../identity/looks.js';
+
 export type ImConnectionState = 'disconnected' | 'connecting' | 'syncing' | 'connected' | 'reconnecting' | 'auth_failed';
 
 export interface ImIdentity { id: string; handle: string; display_name: string }
@@ -32,12 +34,29 @@ export type ImBotSyncState = 'unpublished' | 'publishing' | 'unsynced' | 'ambigu
 export interface ImBotSync {
   local_bot_id: string;
   sync_state: ImBotSyncState;
+  /** Opt-in flag: when true, the owner's private DM with this bot syncs to Remote Web. */
+  dm_sync_enabled?: boolean;
+  /** Local DM conversation ID for this bot when known/synced (used to trigger backfill). */
+  dm_conversation_id?: string | null;
   /** UI-only (R6.H): the handle the server holds or proposed; S5 returns id and state only. */
   handle?: string | null;
   /** UI-only (R6.H): the bot's name, kept for a deleted bot whose removal is pending. */
   display_name?: string | null;
   /** UI-only (R6.H): a definitive publish failure. The bot stays local (`unpublished`); not the same as `ambiguous`. */
   failure?: ImBotFailure | null;
+}
+export interface ImBotDmSyncResult {
+  local_bot_id: string;
+  enabled: boolean;
+  conversation_id?: string;
+  remote_id?: string;
+}
+export interface ImBackfillResult {
+  imported: number;
+  existing: number;
+  skipped: number;
+  unsupported: boolean;
+  total: number;
 }
 /** A publish the server refused outright, per bot (R6-X1). */
 export type ImBotFailure =
@@ -56,6 +75,8 @@ export interface ImMember {
   is_local: boolean;
   /** UI-only: a member who can read but not post. Not in S6 (mock only). */
   access?: 'read_only';
+  /** Optional metadata returned by the Host (e.g. uploaded look or avatar URL). */
+  metadata?: { look?: IdentityLook | null; avatar_url?: string | null } | null;
 }
 export interface ImMembers { members: ImMember[] }
 
@@ -77,6 +98,8 @@ export interface ImMessage {
 export interface ImForwardCard {
   source_conversation_id: string;
   source_title: string;
+  /** Optional: the source conversation's kind (else a `#` title means a channel). */
+  source_kind?: 'channel' | 'dm' | 'group';
   messages: Array<{ sender_member_id: string; body: string; created_at: string }>;
 }
 export interface ImMessages { messages: ImMessage[]; has_more: boolean }

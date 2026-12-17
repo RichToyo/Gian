@@ -1,5 +1,6 @@
 packages:
   - 'packages/*'
+  - '!packages/im-web'
   - 'packages/proxies/*'
 
 ignoredBuiltDependencies:

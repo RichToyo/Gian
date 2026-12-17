@@ -155,10 +155,16 @@ jobs:
           security find-identity -v -p codesigning | grep -F 'Developer ID Application:'
           echo "CSC_KEYCHAIN=${KEYCHAIN_PATH}" >> "${GITHUB_ENV}"
 
+      - name: Install agent-browser runtime
+        run: |
+          npm install --global @agent-browser/cli-darwin-arm64@0.45.1
+          echo "GIAN_AGENT_BROWSER_BIN=$(npm root --global)/@agent-browser/cli-darwin-arm64/bin/agent-browser" >> "$GITHUB_ENV"
+
       - name: Build signed and notarized Gian
         run: pnpm --filter @gian/desktop make:mac:release
         env:
           CGO_ENABLED: '1'
+          GIAN_BUNDLE_AGENT_BROWSER: '1'
           GIAN_GITHUB_CLIENT_ID: ${{ vars.GIAN_GITHUB_CLIENT_ID }}
           APPLE_API_KEY: ${{ runner.temp }}/gian-notary/AuthKey.p8
           APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}

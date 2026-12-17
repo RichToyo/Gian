@@ -60,7 +60,7 @@ export function PublishBotsDialog({ host, bots, local, initial = [], onClose }: 
                   <span className="av-mono coim-av" aria-hidden>{row.name.charAt(0).toUpperCase()}</span>
                   <b>{row.name}</b>
                   <span className={`coim-handle${row.failure?.code === 'HANDLE_ALREADY_TAKEN' ? ' taken' : ''}`}>
-                    @{row.failure?.code === 'HANDLE_ALREADY_TAKEN' ? row.failure.handle : row.handle || proposedHandle(row.name)}
+                    @{row.failure?.code === 'HANDLE_ALREADY_TAKEN' ? row.failure.handle : row.handle || proposedHandle(row.name, row.id)}
                   </span>
                 </button>
                 {row.failure && (

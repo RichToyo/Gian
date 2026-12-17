@@ -858,8 +858,7 @@ export function useWorkbench({
    *  preview tab replaced in place; double-click/permanent promotes or
    *  stacks). */
   function insertFileTab(tabContent: Omit<SheetTab, 'id' | 'group' | 'preview'>, permanent: boolean, line?: number): void {
-    if (!activeSessionId) return;
-    const ownerSessionId = activeSessionId;
+    const ownerSessionId = activeSessionId ?? undefined;
     setWbTabs(prev => {
       const existingPrev = prev.find(t =>
         t.group === 'files'
@@ -891,7 +890,7 @@ export function useWorkbench({
         // Permanent open of a different file: drop preview tab.
         tabs = tabs.filter(t => t.id !== existingPrev.id);
       }
-      const id = `tab-${ownerSessionId}-${Date.now()}`;
+      const id = `tab-${ownerSessionId ?? 'local'}-${Date.now()}`;
       const tab: SheetTab = {
         id,
         group: 'files',
@@ -936,7 +935,7 @@ export function useWorkbench({
     line?: number;
     icoKind: SheetTab['icoKind'];
     fullPath: string;
-    sessionId: string;
+    sessionId?: string;
   }
 
   /** Async fill of a file tab created in the loading state: lines on
@@ -979,7 +978,6 @@ export function useWorkbench({
   async function openFileInSheet(absPath: string, permanent: boolean = false, line?: number): Promise<void> {
     setChatPanelState(null);
     const ownerSessionId = activeSessionId;
-    if (!ownerSessionId) return;
     // Spreadsheets, documents, slides and media open in Quick Look on the
     // Mac; a source tab could only show their bytes.
     const ownerRemote = sessions.find(s => s.id === ownerSessionId)?.remote_execution;
@@ -1129,7 +1127,7 @@ export function useWorkbench({
       line,
       icoKind,
       fullPath,
-      sessionId: ownerSessionId,
+      ...(ownerSessionId ? { sessionId: ownerSessionId } : {}),
     });
   }
 

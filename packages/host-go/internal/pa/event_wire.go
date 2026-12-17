@@ -12,10 +12,40 @@ type storedEvent PAEvent
 func (ev PAEvent) MarshalJSON() ([]byte, error) {
 	var payload map[string]any
 	if json.Unmarshal(ev.Payload, &payload) != nil || payload == nil {
+		payload = map[string]any{}
 		ev.Payload = json.RawMessage("{}")
+	} else {
+		mutated := false
+		for _, pair := range [][2]string{
+			{"delivery_id", "deliveryId"},
+			{"channel_kind", "channelKind"},
+			{"channel_name", "channelName"},
+			{"channel_id", "channelId"},
+			{"thread_root_id", "threadRootId"},
+		} {
+			if _, exists := payload[pair[1]]; !exists {
+				if v, ok := payload[pair[0]].(string); ok && strings.TrimSpace(v) != "" {
+					payload[pair[1]] = v
+					mutated = true
+				}
+			}
+		}
+		if ev.TurnSource == "dm" {
+			_, hasKind := payload["channelKind"]
+			_, hasName := payload["channelName"]
+			if !hasKind && !hasName {
+				payload["channelKind"] = "dm"
+				mutated = true
+			}
+		}
+		if mutated {
+			if b, err := json.Marshal(payload); err == nil {
+				ev.Payload = b
+			}
+		}
 	}
 	key := ev.ID
-	for _, field := range []string{"client_key", "clientKey", "key", "delivery_id"} {
+	for _, field := range []string{"client_key", "clientKey", "key", "delivery_id", "deliveryId"} {
 		if s, ok := payload[field].(string); ok && strings.TrimSpace(s) != "" {
 			key = s
 			break

@@ -96,11 +96,13 @@ export const ReactionSourceContext = createContext<ReactionSource>(httpReactions
  * on top until a newer page read (`revision`) shows the Host's own; a toggle
  * still on its way keeps its value through that read.
  */
-export function useReactionsState({ botId, channelId = null, viewerId, messages, revision, nameOf }: {
+export function useReactionsState({ botId, channelId = null, reactable = false, viewerId, messages, revision, nameOf }: {
   /** A DM: its bot's reaction route. */
   botId: string | null;
   /** A group channel: its own reaction route (0.7.7). */
   channelId?: string | null;
+  /** The current IM surface supports reactions even when a page omits its optional reaction list. */
+  reactable?: boolean;
   viewerId: string;
   messages: readonly ConversationMessage[];
   revision: string;
@@ -110,10 +112,10 @@ export function useReactionsState({ botId, channelId = null, viewerId, messages,
   const fromPages = useMemo(() => {
     const found = new Map<string, EntryReactions>();
     for (const message of messages) {
-      found.set(message.id, message.reactions ? { reactable: true, reactions: message.reactions } : { reactable: false, reactions: [] });
+      found.set(message.id, message.reactions ? { reactable: true, reactions: message.reactions } : { reactable, reactions: [] });
     }
     return found;
-  }, [messages]);
+  }, [messages, reactable]);
   const [local, setLocal] = useState<ReadonlyMap<string, ChannelReaction[]>>(new Map());
   const pending = useRef(new Map<string, number>());
   useEffect(() => {

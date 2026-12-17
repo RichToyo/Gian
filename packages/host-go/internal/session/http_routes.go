@@ -1157,37 +1157,168 @@ var canonicalBundledProxyCatalog = []bundledProxyMetadata{
 	{PluginID: "com.zhipu.zcode", LegacyID: "zcode", DisplayName: "ZCode", Tagline: "Zhipu ZCode CLI integration", RuntimeDisplayName: "ZCode CLI", OfficialInstallURL: "https://zhipuai.cn"},
 }
 
-func (m *Manager) buildProxyCatalogItem(meta bundledProxyMetadata, installed bool, version string, runtimePath string) map[string]any {
+func currentHostReleaseVersion() string {
+	if v := strings.TrimSpace(os.Getenv("GIAN_RELEASE_VERSION")); v != "" {
+		return v
+	}
+	return "0.8.1"
+}
+
+func (m *Manager) buildProxyCatalogItem(
+	ctx context.Context,
+	meta bundledProxyMetadata,
+	catalogEntry *catalog.CompiledCatalogEntryV1,
+	catalogIdx *catalog.CatalogIndexV1,
+) map[string]any {
+	canonID := proxy.CanonicalProviderID(meta.PluginID)
+	var bundledEntry string
+	if m.localProxies != nil {
+		bundledEntry = m.localProxies[canonID]
+	}
+
+	var active *catalog.PluginInstallState
+	if m.catalogMgr != nil {
+		if st, err := m.catalogMgr.ActivePlugin(canonID); err == nil && st != nil && st.EntryPath != "" {
+			active = st
+		}
+	}
+
+	installed := false
+	installedVer := ""
+	hasCatalogOverride := false
+	canRollback := false
+	var installedReleasedAt any = nil
+
+	if active != nil {
+		if preferBundled, _ := catalog.ShouldPreferBundledProxy(active, bundledEntry, canonID); !preferBundled {
+			installed = true
+			installedVer = active.Version
+			hasCatalogOverride = true
+			canRollback = len(active.Previous) > 0
+			if strings.TrimSpace(active.ActivatedAt) != "" {
+				installedReleasedAt = active.ActivatedAt
+			}
+		}
+	}
+	if !installed && bundledEntry != "" {
+		installed = true
+		installedVer = catalog.BundledProxyVersion(canonID)
+		if installedVer == "" {
+			installedVer = currentHostReleaseVersion()
+		}
+	}
+
+	displayName := meta.DisplayName
+	tagline := meta.Tagline
+	protocolRange := ">=2.2 <3.0"
+	rtDisplayName := meta.RuntimeDisplayName
+	var latestVersion any = nil
+	var latestReleasedAt any = nil
+	var latestRuntimeVersion any = nil
+	updateAvailable := false
+	hasManagedCombination := false
+	runtimeNotRequired := false
+
+	if catalogEntry != nil {
+		if strings.TrimSpace(catalogEntry.DisplayName) != "" {
+			displayName = catalogEntry.DisplayName
+		}
+		if strings.TrimSpace(catalogEntry.Tagline) != "" {
+			tagline = catalogEntry.Tagline
+		}
+		if strings.TrimSpace(catalogEntry.Stable.ProtocolRange) != "" {
+			protocolRange = catalogEntry.Stable.ProtocolRange
+		}
+		if catalogEntry.Stable.Runtime != nil {
+			if strings.TrimSpace(catalogEntry.Stable.Runtime.DisplayName) != "" {
+				rtDisplayName = catalogEntry.Stable.Runtime.DisplayName
+			}
+			if catalogEntry.Stable.Runtime.Kind == "none" {
+				runtimeNotRequired = true
+			}
+		}
+		if lv := strings.TrimSpace(catalogEntry.Stable.PluginVersion); lv != "" {
+			latestVersion = lv
+			if catalogIdx != nil && strings.TrimSpace(catalogIdx.IssuedAt) != "" {
+				latestReleasedAt = catalogIdx.IssuedAt
+			}
+			if installed && installedVer != "" {
+				if cmp, ok := catalog.CompareSemver(lv, installedVer); ok && cmp > 0 {
+					updateAvailable = true
+				}
+			}
+		}
+		if comb := catalogEntry.Stable.Combination; comb != nil && comb.Runtime != nil {
+			if strings.TrimSpace(comb.Runtime.Version) != "" {
+				latestRuntimeVersion = comb.Runtime.Version
+			}
+			if comb.Runtime.Kind == "native-binary" {
+				hasManagedCombination = true
+			}
+		}
+	}
+	if latestVersion == nil && installed && installedVer != "" {
+		latestVersion = installedVer
+	}
+
+	runtimePath, _ := m.resolvePluginRuntimeBin(ctx, canonID)
+	runtimeState := "setup_required"
+	var rtPath any = nil
+	var rtVersion any = nil
+	if runtimeNotRequired {
+		runtimeState = "not_required"
+	} else if runtimePath != "" {
+		runtimeState = "ready"
+		rtPath = runtimePath
+	}
+	if m.catalogMgr != nil {
+		if gen, err := m.catalogMgr.ActiveRuntimeForPlugin(canonID); err == nil && gen != nil && gen.Runtime != nil && strings.TrimSpace(gen.Runtime.Version) != "" {
+			rtVersion = gen.Runtime.Version
+		}
+	}
+
 	installState := "not_installed"
-	var installedVersion any = nil
+	var installedVersionVal any = nil
 	var source any = nil
-	actions := []string{"install_proxy"}
+	actions := make([]string, 0, 6)
 	if installed {
 		installState = "installed"
-		if version == "" {
-			version = "0.8.0"
-		}
-		installedVersion = version
-		if runtimePath != "" {
-			source = "gian-official"
+		installedVersionVal = installedVer
+		if hasCatalogOverride || runtimeState == "ready" || runtimeState == "not_required" {
+			source = catalog.OfficialSourceID
 		} else {
 			// Bundled Go proxy installed locally without a discovered CLI yet:
 			// marking source as "giandev" lets 0.8 UI surface it under Installed
 			// integrations with a "Setup required" badge instead of "Not installed".
 			source = "giandev"
 		}
-		actions = []string{"select_runtime", "create_agent"}
+		if updateAvailable {
+			actions = append(actions, "update_proxy")
+		}
+		if hasManagedCombination && runtimeState != "ready" && runtimeState != "not_required" {
+			actions = append(actions, "install_runtime")
+		}
+		if canRollback {
+			actions = append(actions, "rollback_proxy")
+		}
+		if hasCatalogOverride {
+			actions = append(actions, "uninstall_proxy")
+		}
+		if runtimeState != "not_required" {
+			actions = append(actions, "select_runtime")
+		}
+		actions = append(actions, "create_agent")
+	} else {
+		if hasManagedCombination {
+			actions = append(actions, "install_runtime")
+		}
+		actions = append(actions, "install_proxy")
 	}
-	runtimeState := "setup_required"
-	var rtPath any = nil
-	if runtimePath != "" {
-		runtimeState = "ready"
-		rtPath = runtimePath
-	}
+
 	return map[string]any{
 		"pluginId":    meta.PluginID,
-		"displayName": meta.DisplayName,
-		"tagline":     meta.Tagline,
+		"displayName": displayName,
+		"tagline":     tagline,
 		"logo": map[string]string{
 			"light": fmt.Sprintf("/api/proxies/%s/logo?variant=light", meta.PluginID),
 			"dark":  fmt.Sprintf("/api/proxies/%s/logo?variant=dark", meta.PluginID),
@@ -1200,32 +1331,36 @@ func (m *Manager) buildProxyCatalogItem(meta bundledProxyMetadata, installed boo
 		},
 		"compatibility": map[string]any{
 			"state":         "compatible",
-			"hostVersions":  []string{"0.8.0"},
-			"protocolRange": ">=2.2 <3.0",
+			"hostVersions":  []string{currentHostReleaseVersion()},
+			"protocolRange": protocolRange,
 			"reason":        nil,
 		},
 		"installation": map[string]any{
-			"state":            installState,
-			"installedVersion": installedVersion,
-			"latestVersion":    "0.8.0",
-			"updateAvailable":  false,
-			"source":           source,
+			"state":                installState,
+			"installedVersion":     installedVersionVal,
+			"latestVersion":        latestVersion,
+			"updateAvailable":      updateAvailable,
+			"source":               source,
+			"installedReleasedAt":  installedReleasedAt,
+			"latestReleasedAt":     latestReleasedAt,
+			"latestRuntimeVersion": latestRuntimeVersion,
 		},
 		"runtime": map[string]any{
 			"state":       runtimeState,
-			"displayName": meta.RuntimeDisplayName,
+			"displayName": rtDisplayName,
 			"path":        rtPath,
+			"version":     rtVersion,
 		},
 		"availableActions": actions,
 	}
 }
 
-func (m *Manager) handleListProxies(w http.ResponseWriter, r *http.Request) {
+func (m *Manager) buildProxyCatalogResponse(ctx context.Context) (sourceObj map[string]any, catalogItems []map[string]any, proxiesList []map[string]any, plugins []catalog.CompiledCatalogEntryV1) {
 	var idx *catalog.CatalogIndexV1
 	if m.catalogMgr != nil {
 		idx = m.catalogMgr.CurrentIndex()
 	}
-	plugins := []catalog.CompiledCatalogEntryV1{}
+	plugins = []catalog.CompiledCatalogEntryV1{}
 	catalogByID := map[string]catalog.CompiledCatalogEntryV1{}
 	if idx != nil {
 		plugins = append(plugins, idx.Plugins...)
@@ -1234,19 +1369,24 @@ func (m *Manager) handleListProxies(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	proxiesList := make([]map[string]any, 0, len(canonicalBundledProxyCatalog))
-	catalogItems := make([]map[string]any, 0, len(canonicalBundledProxyCatalog))
-	for _, meta := range canonicalBundledProxyCatalog {
+	proxiesList = make([]map[string]any, 0, len(canonicalBundledProxyCatalog)+len(catalogByID))
+	catalogItems = make([]map[string]any, 0, len(canonicalBundledProxyCatalog)+len(catalogByID))
+	seenCanon := make(map[string]bool, len(canonicalBundledProxyCatalog)+len(catalogByID))
+
+	appendEntry := func(meta bundledProxyMetadata, catEntry *catalog.CompiledCatalogEntryV1) {
 		canonID := proxy.CanonicalProviderID(meta.PluginID)
+		seenCanon[canonID] = true
 		installed, _, version, _ := m.resolvePluginInstallState(canonID)
-		_, inCatalog := catalogByID[canonID]
-		if !installed && !inCatalog {
-			continue
+		if !installed && catEntry == nil {
+			return
 		}
-		if installed && !inCatalog {
+		if installed && catEntry == nil {
 			ver := version
 			if ver == "" {
-				ver = "0.8.0-bundled"
+				ver = catalog.BundledProxyVersion(canonID)
+			}
+			if ver == "" {
+				ver = currentHostReleaseVersion()
 			}
 			plugins = append(plugins, catalog.CompiledCatalogEntryV1{
 				PluginID:    meta.PluginID,
@@ -1258,40 +1398,92 @@ func (m *Manager) handleListProxies(w http.ResponseWriter, r *http.Request) {
 				},
 			})
 		}
-		runtimePath, _ := m.resolvePluginRuntimeBin(r.Context(), canonID)
+		displayName := meta.DisplayName
+		tagline := meta.Tagline
+		if catEntry != nil {
+			if strings.TrimSpace(catEntry.DisplayName) != "" {
+				displayName = catEntry.DisplayName
+			}
+			if strings.TrimSpace(catEntry.Tagline) != "" {
+				tagline = catEntry.Tagline
+			}
+		}
 		proxiesList = append(proxiesList, map[string]any{
 			"id":   meta.LegacyID,
-			"name": meta.DisplayName,
+			"name": displayName,
 			"logo": map[string]string{
 				"light": fmt.Sprintf("/api/proxies/%s/logo?variant=light", meta.PluginID),
 				"dark":  fmt.Sprintf("/api/proxies/%s/logo?variant=dark", meta.PluginID),
 			},
-			"tagline":            meta.Tagline,
+			"tagline":            tagline,
 			"officialInstallUrl": meta.OfficialInstallURL,
 		})
-		catalogItems = append(catalogItems, m.buildProxyCatalogItem(meta, installed, version, runtimePath))
+		catalogItems = append(catalogItems, m.buildProxyCatalogItem(ctx, meta, catEntry, idx))
 	}
 
+	for _, meta := range canonicalBundledProxyCatalog {
+		canonID := proxy.CanonicalProviderID(meta.PluginID)
+		var catPtr *catalog.CompiledCatalogEntryV1
+		if ce, ok := catalogByID[canonID]; ok {
+			ceCopy := ce
+			catPtr = &ceCopy
+		}
+		appendEntry(meta, catPtr)
+	}
+
+	// Include any additional plugins published in the verified catalog index beyond
+	// the canonical bundled list so new official/marketplace proxies appear seamlessly.
+	if idx != nil {
+		for _, p := range idx.Plugins {
+			canonID := proxy.CanonicalProviderID(p.PluginID)
+			if seenCanon[canonID] {
+				continue
+			}
+			rtName := p.DisplayName
+			if p.Stable.Runtime != nil && strings.TrimSpace(p.Stable.Runtime.DisplayName) != "" {
+				rtName = p.Stable.Runtime.DisplayName
+			}
+			pCopy := p
+			appendEntry(bundledProxyMetadata{
+				PluginID:           p.PluginID,
+				LegacyID:           p.PluginID,
+				DisplayName:        p.DisplayName,
+				Tagline:            p.Tagline,
+				RuntimeDisplayName: rtName,
+			}, &pCopy)
+		}
+	}
+
+	sourceID := catalog.OfficialSourceID
 	sourceState := "empty"
 	var seq any = nil
 	if idx != nil {
+		if strings.TrimSpace(idx.SourceID) != "" {
+			sourceID = idx.SourceID
+		}
 		sourceState = "ready"
 		seq = idx.Sequence
 	} else if len(catalogItems) > 0 {
 		sourceState = "ready"
 	}
 
+	sourceObj = map[string]any{
+		"id":       sourceID,
+		"sequence": seq,
+		"state":    sourceState,
+		"error":    nil,
+	}
+	return sourceObj, catalogItems, proxiesList, plugins
+}
+
+func (m *Manager) handleListProxies(w http.ResponseWriter, r *http.Request) {
+	sourceObj, catalogItems, proxiesList, plugins := m.buildProxyCatalogResponse(r.Context())
 	writeJSON(w, http.StatusOK, map[string]any{
-		"source":  catalog.OfficialSourceID,
+		"source":  sourceObj["id"],
 		"proxies": proxiesList,
 		"catalog": map[string]any{
-			"source": map[string]any{
-				"id":       catalog.OfficialSourceID,
-				"sequence": seq,
-				"state":    sourceState,
-				"error":    nil,
-			},
-			"items": catalogItems,
+			"source": sourceObj,
+			"items":  catalogItems,
 		},
 		"plugins": plugins,
 	})
@@ -1302,24 +1494,35 @@ func (m *Manager) handleSyncProxies(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "catalog manager unavailable"})
 		return
 	}
-	idx, err := m.catalogMgr.SyncFromGitHubBroker(r.Context())
+	_, err := m.catalogMgr.SyncFromGitHubBroker(r.Context())
 	if err != nil {
-		// If broker is not configured in headless/test mode, return current verified catalog.
-		if cur := m.catalogMgr.CurrentIndex(); cur != nil && strings.Contains(err.Error(), "broker client not configured") {
-			writeJSON(w, http.StatusOK, map[string]any{"catalog": cur})
+		// If broker is not configured in headless/test mode, return current verified catalog projection.
+		brokerUnavailable := strings.Contains(err.Error(), "broker socket unavailable") || strings.Contains(err.Error(), "broker client not configured")
+		if !(m.catalogMgr.CurrentIndex() != nil && brokerUnavailable) {
+			writeDomainError(w, err)
 			return
 		}
-		writeDomainError(w, err)
-		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"catalog": idx})
+	sourceObj, catalogItems, proxiesList, plugins := m.buildProxyCatalogResponse(r.Context())
+	writeJSON(w, http.StatusOK, map[string]any{
+		"source":  sourceObj,
+		"items":   catalogItems,
+		"proxies": proxiesList,
+		"catalog": map[string]any{
+			"source": sourceObj,
+			"items":  catalogItems,
+		},
+		"plugins": plugins,
+	})
 }
 
 func (m *Manager) handleGetProxy(w http.ResponseWriter, r *http.Request) {
 	pluginID := r.PathValue("pluginId")
 	canonID := proxy.CanonicalProviderID(pluginID)
+	var idx *catalog.CatalogIndexV1
 	if m.catalogMgr != nil {
-		if idx := m.catalogMgr.CurrentIndex(); idx != nil {
+		idx = m.catalogMgr.CurrentIndex()
+		if idx != nil {
 			for _, p := range idx.Plugins {
 				if p.PluginID == pluginID || proxy.CanonicalProviderID(p.PluginID) == canonID {
 					writeJSON(w, http.StatusOK, p)
@@ -1332,7 +1535,7 @@ func (m *Manager) handleGetProxy(w http.ResponseWriter, r *http.Request) {
 		if entryPath, ok := m.localProxies[canonID]; ok && entryPath != "" {
 			for _, meta := range canonicalBundledProxyCatalog {
 				if proxy.CanonicalProviderID(meta.PluginID) == canonID {
-					item := m.buildProxyCatalogItem(meta, true, "0.8.0-bundled", "")
+					item := m.buildProxyCatalogItem(r.Context(), meta, nil, idx)
 					writeJSON(w, http.StatusOK, map[string]any{
 						"pluginId": meta.PluginID,
 						"proxy":    item,
@@ -1400,7 +1603,11 @@ func (m *Manager) handleInstallProxyPlugin(w http.ResponseWriter, r *http.Reques
 		writeDomainError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"installed": true, "plugin": st})
+	if err := m.StopPluginClients(r.Context(), pluginID); err != nil {
+		writeDomainError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"installed": true, "plugin": st, "receipt": st.Receipt})
 }
 
 func (m *Manager) handleUpdateProxyPlugin(w http.ResponseWriter, r *http.Request) {
@@ -1425,7 +1632,11 @@ func (m *Manager) handleRollbackProxyPlugin(w http.ResponseWriter, r *http.Reque
 		writeDomainError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"rolled_back": true, "plugin": st})
+	if err := m.StopPluginClients(r.Context(), pluginID); err != nil {
+		writeDomainError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"rolled_back": true, "plugin": st, "receipt": st.Receipt})
 }
 
 func (m *Manager) handleUninstallProxyPlugin(w http.ResponseWriter, r *http.Request) {

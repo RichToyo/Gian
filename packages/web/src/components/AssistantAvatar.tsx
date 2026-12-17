@@ -1,7 +1,7 @@
 import type { CSSProperties } from 'react';
 import { AgentLogo } from './AgentLogo.js';
 import { IdentityFace } from '../identity/IdentityFace.js';
-import { remoteLook, useBotLook } from '../identity/looks.js';
+import { remoteLook, useBotLook, type IdentityLook } from '../identity/looks.js';
 import '../styles/assistant-avatar.css';
 
 /**
@@ -17,6 +17,7 @@ export function AssistantAvatar({
   name,
   seed,
   color,
+  look: hostLook,
   agentProxy = null,
   agentName,
   size = 28,
@@ -29,6 +30,7 @@ export function AssistantAvatar({
   /** @deprecated 0.7.6 icon: ignored (Rev 4 has no icons). */
   icon?: string | null;
   color?: string | null;
+  look?: IdentityLook | null;
   /** The main Agent's proxy, shown as the corner badge. */
   agentProxy?: string | null;
   agentName?: string;
@@ -38,7 +40,7 @@ export function AssistantAvatar({
   remote?: { avatarUrl?: string | null };
 }) {
   const id = seed ?? name;
-  const local = useBotLook({ id, color });
+  const local = useBotLook({ id, color, look: hostLook });
   const look = remote ? remoteLook({ id, name, avatarUrl: remote.avatarUrl }) : local;
   const badge = Math.max(10, Math.round(size * 0.4));
   const style = { '--aa-size': `${size}px`, '--aa-badge': `${badge}px` } as CSSProperties;
@@ -64,10 +66,10 @@ export function AssistantAvatar({
 
 /** A bot's avatar from its view (id, name, 0.7.6 colour). */
 export function BotAvatar({ bot, size = 20, className, remote }: {
-  bot: { id: string; name: string; icon?: string | null; color?: string | null };
+  bot: { id: string; name: string; icon?: string | null; color?: string | null; look?: IdentityLook | null };
   size?: number;
   className?: string;
   remote?: { avatarUrl?: string | null };
 }) {
-  return <AssistantAvatar name={bot.name} seed={bot.id} color={bot.color} size={size} className={className} remote={remote} />;
+  return <AssistantAvatar name={bot.name} seed={bot.id} color={bot.color} look={bot.look} size={size} className={className} remote={remote} />;
 }

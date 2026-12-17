@@ -10,8 +10,8 @@ import { getV08Prefs, useV08Prefs, type OwnerProfile } from '../settings/prefs-a
  * avatar menu and every message row read the same values from here, so a
  * change shows everywhere at once.
  *
- * Local bot looks live on this device (`gian.v08.botLooks`) until the Host
- * stores them (M0.H, see identity-api.ts). A bot nobody picked a look for
+ * Bot looks are persisted by the Host and cached on this device
+ * (`gian.v08.botLooks`) for fast rendering. A bot nobody picked a look for
  * shows its initial on the colour nearest its 0.7.6 colour, else one chosen
  * by its id. Remote bots never read or write local looks: they show the
  * image their home host supplies, else a deterministic monogram (read-only).
@@ -60,9 +60,17 @@ export function defaultBotLook(bot: { id: string; color?: string | null }): Iden
   return { kind: 'letter', color: (bot.color && LEGACY_COLOR[bot.color]) || seedColor(bot.id) };
 }
 
-/** A local bot's look (stored, else its default). */
-export function botLookOf(bot: { id: string; color?: string | null }): IdentityLook {
-  return looks[bot.id] ?? defaultBotLook(bot);
+function normalizeBotLookId(id: string): string {
+  return id.startsWith('bot_') ? id.slice(4) : id;
+}
+
+function storedBotLookOf(id: string): IdentityLook | undefined {
+  return looks[id] ?? looks[normalizeBotLookId(id)];
+}
+
+/** A local bot's look (Host, else stored, else its default). */
+export function botLookOf(bot: { id: string; color?: string | null; look?: IdentityLook | null }): IdentityLook {
+  return bot.look ?? storedBotLookOf(bot.id) ?? defaultBotLook(bot);
 }
 
 /** Whether this device stores a look for the bot. */
@@ -87,9 +95,9 @@ export function forgetBotLook(botId: string): void {
 }
 
 /** A local bot's look, kept current. */
-export function useBotLook(bot: { id: string; color?: string | null }): IdentityLook {
-  const stored = useSyncExternalStore(subscribe, () => looks[bot.id], () => looks[bot.id]);
-  return stored ?? defaultBotLook(bot);
+export function useBotLook(bot: { id: string; color?: string | null; look?: IdentityLook | null }): IdentityLook {
+  const stored = useSyncExternalStore(subscribe, () => storedBotLookOf(bot.id), () => storedBotLookOf(bot.id));
+  return bot.look ?? stored ?? defaultBotLook(bot);
 }
 
 /** A bot that lives on another host (0.7.7 seam): its own image if its home

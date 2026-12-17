@@ -5,11 +5,11 @@
  * states, and the composer with the @ picker. Operations the adapter
  * can't run are hidden (`api.supports`).
  */
-import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { Bookmark, BookmarkCheck, ChevronDown, CircleAlert, Copy, Forward, Hash, LoaderCircle, Link2, MessagesSquare, Pencil, SmilePlus, Users } from 'lucide-react';
 import {
   failureMessage, invalidateCompanyIm, useCompanyImApi, useImAction, useImConversation, useImMessages, useImReactions, useImReceipts, useImDrafts, useImLater,
-  type ImDelivery, type ImMember, type ImMessage, type ImReceipt,
+  type ImDelivery, type ImMember, type ImMessage, type ImReaction, type ImReceipt,
 } from '../index.js';
 import { useImView } from './context.js';
 import { ImRichComposer } from './ImRichComposer.js';
@@ -22,6 +22,7 @@ import { DispatchLines, ReceiptChips, WorkingBar } from './Receipts.js';
 import { ForwardCardView, ForwardDialog, SelectionBar } from './Later.js';
 
 const QUICK = ['👍', '✅', '👀'];
+const PICKER = ['👍', '❤️', '😂', '🎉', '👀', '✅', '🙏'];
 
 /** Why you can't post here, or null. */
 export function sendBlock({ canSend, disconnected, me, peer }: { canSend: boolean; disconnected: boolean; me?: ImMember; peer?: ImMember }) {
@@ -191,6 +192,32 @@ export function DeliveryLine({ state, onSendAgain, onDismiss }: { state: ImDeliv
   );
 }
 
+function ReactionPicker({ reactions, me, returnTo, onPick, onClose }: {
+  reactions: ImReaction[]; me: string; returnTo: RefObject<HTMLButtonElement | null>;
+  onPick: (emoji: string) => void; onClose: () => void;
+}) {
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    ref.current?.querySelector<HTMLButtonElement>('button')?.focus();
+    const onDown = (event: PointerEvent) => {
+      if (ref.current?.contains(event.target as Node) || returnTo.current?.contains(event.target as Node)) return;
+      onClose();
+    };
+    document.addEventListener('pointerdown', onDown);
+    return () => document.removeEventListener('pointerdown', onDown);
+  }, [onClose, returnTo]);
+  return (
+    <div ref={ref} className="ima-reaction-picker" role="dialog" aria-label="Pick a reaction" data-testid="im-reaction-picker"
+         onKeyDown={event => { if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); onClose(); } }}>
+      {PICKER.map(emoji => (
+        <button key={emoji} type="button" aria-label={`React ${emoji}`}
+                aria-pressed={Boolean(reactions.find(r => r.emoji === emoji)?.member_ids.includes(me))}
+                onClick={() => { onPick(emoji); onClose(); }}>{emoji}</button>
+      ))}
+    </div>
+  );
+}
+
 export function MessageRow({ message, grouped, sender, mine, members, links, editing, selected, onEdit, onCancelEdit, onSaveEdit, footer, inThread, receipts: receiptSlot,
   saved, selectable, onToggleSelect, onForward, memberMap: byId }: {
   message: ImMessage; grouped: boolean; sender: ImMember | undefined; mine: boolean; members: ImMember[]; links: LinkHandlers;
@@ -210,9 +237,30 @@ export function MessageRow({ message, grouped, sender, mine, members, links, edi
   const canEdit = mine && api.supports('edit');
   const react = useImAction((a, emoji: string, on: boolean) => a.react(message.conversation_id, message.id, emoji, on));
   const reactions = useImReactions(canReact ? message.conversation_id : null, canReact ? message.id : null);
+  const [optimisticReactions, setOptimisticReactions] = useState<ImReaction[] | null>(null);
+  const [pickerOpen, setPickerOpen] = useState(false);
+  const pickerButton = useRef<HTMLButtonElement>(null);
+  const reactionRequest = useRef(0);
+  const currentReactions = optimisticReactions ?? reactions.data ?? [];
+  const closePicker = useCallback(() => { setPickerOpen(false); pickerButton.current?.focus(); }, []);
+  useEffect(() => setOptimisticReactions(null), [reactions.data]);
   const toggle = (emoji: string) => {
-    const on = !(reactions.data ?? []).find(r => r.emoji === emoji)?.member_ids.includes(view.me);
-    void react.call(emoji, on).then(result => { if (!result.ok) imToast(failureMessage(result.error)); });
+    const before = currentReactions;
+    const on = !before.find(r => r.emoji === emoji)?.member_ids.includes(view.me);
+    const next = before
+      .map(r => ({ ...r, member_ids: r.member_ids.filter(id => id !== view.me) }))
+      .filter(r => r.member_ids.length > 0);
+    if (on) {
+      const entry = next.find(r => r.emoji === emoji);
+      if (entry) entry.member_ids.push(view.me); else next.push({ emoji, member_ids: [view.me] });
+    }
+    setOptimisticReactions(next);
+    const request = ++reactionRequest.current;
+    void react.call(emoji, on).then(result => {
+      if (request !== reactionRequest.current) return;
+      if (result.ok) setOptimisticReactions(result.value);
+      else { setOptimisticReactions(before); imToast(failureMessage(result.error)); }
+    });
   };
   const openSender = (event: React.MouseEvent) => { if (sender) view.openProfile(sender, event); };
   return (
@@ -242,10 +290,11 @@ export function MessageRow({ message, grouped, sender, mine, members, links, edi
           </>
         )}
         {receiptSlot}
-        {(reactions.data?.length ?? 0) > 0 && (
+        {currentReactions.length > 0 && (
           <div className="ima-reactions">
-            {reactions.data!.map(r => (
-              <button key={r.emoji} type="button" className={`ima-reaction${r.member_ids.includes(view.me) ? ' mine' : ''}`} onClick={() => toggle(r.emoji)}>
+            {currentReactions.map(r => (
+              <button key={r.emoji} type="button" className={`ima-reaction${r.member_ids.includes(view.me) ? ' mine' : ''}`}
+                      aria-label={`React ${r.emoji}`} aria-pressed={r.member_ids.includes(view.me)} onClick={() => toggle(r.emoji)}>
                 {r.emoji}<span>{r.member_ids.length}</span>
               </button>
             ))}
@@ -263,7 +312,12 @@ export function MessageRow({ message, grouped, sender, mine, members, links, edi
       {!editing && !selectable && (
         <div className="ima-hover" role="toolbar" aria-label="Message actions" data-testid="im-hover-bar">
           {canReact && QUICK.map(emoji => <button key={emoji} type="button" aria-label={`React ${emoji}`} onClick={() => toggle(emoji)}>{emoji}</button>)}
-          {canReact && <button type="button" aria-label="Add reaction" title="Add reaction" onClick={() => toggle('🎉')}><SmilePlus /></button>}
+          {canReact && <>
+            <button ref={pickerButton} type="button" aria-label="Add reaction" title="Add reaction" aria-expanded={pickerOpen}
+                    aria-haspopup="dialog" data-testid="im-hover-react" onClick={() => setPickerOpen(open => !open)}><SmilePlus /></button>
+            {pickerOpen && <ReactionPicker reactions={currentReactions} me={view.me} returnTo={pickerButton}
+                                           onPick={toggle} onClose={closePicker} />}
+          </>}
           {!inThread && (
             <button type="button" aria-label="Reply in thread" title="Reply in thread" data-testid="im-hover-thread"
                     onClick={() => view.openThread(message.conversation_id, message.id)}><MessagesSquare /></button>

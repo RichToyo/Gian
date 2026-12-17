@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Check, ChevronDown, ChevronUp, Info } from 'lucide-react';
-import type { BotView } from '../bots/bots-client.js';
-import { useBotAgents } from '../bots/bots-store.js';
+import { updateBot, type BotView } from '../bots/bots-client.js';
+import { putBot, refreshBot, useBotAgents } from '../bots/bots-store.js';
 import { AgentLogo } from '../components/AgentLogo.js';
 import { useT } from '../i18n/index.js';
 import { useOperationDispatchOptional } from '../operations/use-operations.js';
@@ -57,6 +57,79 @@ export function BotRuntimeSettings({ sessionId, disabled = false }: { sessionId:
       <p className="foot8 gear8-note" data-testid="bot-settings-note">
         {session ? t('bot.settings.appliesNow') : t('bot.settings.noSession')}
       </p>
+    </div>
+  );
+}
+
+export function BotWorkspaceSelect({
+  bot,
+  workspaceName,
+  workspaces = [],
+  disabled = false,
+}: {
+  bot: Pick<BotView, 'id' | 'workspaceId' | 'homeWorkspaceId'>;
+  workspaceName: string | null;
+  workspaces?: ReadonlyArray<{ id: string; name: string }>;
+  disabled?: boolean;
+}) {
+  const t = useT();
+  const [selected, setSelected] = useState<string>(bot.workspaceId ?? '');
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    setSelected(bot.workspaceId ?? '');
+  }, [bot.id, bot.workspaceId]);
+
+  const hasSelectedInList = selected !== '' && workspaces.some(ws => ws.id === selected);
+  const showFallbackName = !hasSelectedInList && (selected !== '' || (workspaces.length === 0 && Boolean(workspaceName)));
+  const fallbackValue = selected || (workspaceName ?? '');
+  const fallbackLabel = workspaceName ?? selected;
+
+  const change = async (next: string) => {
+    const previous = selected;
+    if (next === previous) return;
+    setSelected(next);
+    setBusy(true);
+    try {
+      const updated = await updateBot(bot.id, { workspaceId: next || null });
+      putBot(updated);
+      void refreshBot(updated.id);
+      const label = next
+        ? (workspaces.find(ws => ws.id === next)?.name ?? next)
+        : t('bots8.gear.workspace.home');
+      toast({ kind: 'success', message: t('bots8.gear.workspace.saved').replace('{workspace}', label) });
+    } catch (error) {
+      setSelected(previous);
+      toast({ kind: 'error', message: error instanceof Error ? error.message : String(error) });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="row8 inset8">
+      <div className="row8-text">
+        <strong>{t('bots8.gear.workspace')}</strong>
+        <span>{t('bots8.gear.homeGated')}</span>
+      </div>
+      <div className="row8-ctl" data-testid="gear-workspace">
+        <select
+          className="select8"
+          aria-label={t('bots8.gear.workspace')}
+          data-testid="gear-workspace-select"
+          value={showFallbackName && !selected ? fallbackValue : selected}
+          disabled={disabled || busy}
+          onChange={event => { void change(event.target.value); }}
+        >
+          <option value="">{t('bots8.gear.workspace.home')}</option>
+          {workspaces.map(ws => (
+            <option key={ws.id} value={ws.id}>{ws.name}</option>
+          ))}
+          {showFallbackName && fallbackValue && (
+            <option value={fallbackValue}>{fallbackLabel}</option>
+          )}
+        </select>
+      </div>
     </div>
   );
 }

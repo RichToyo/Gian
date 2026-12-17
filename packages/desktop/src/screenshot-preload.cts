@@ -17,7 +17,7 @@ contextBridge.exposeInMainWorld(
       return () => ipcRenderer.removeListener('desktop:screenshot-overlay:refresh', handler);
     },
     complete: (captureId: string, bytes: Uint8Array) => {
-      if (typeof captureId !== 'string' || !(bytes instanceof Uint8Array)) {
+      if (typeof captureId !== 'string' || !ArrayBuffer.isView(bytes)) {
         return Promise.resolve(false);
       }
       return ipcRenderer.invoke('desktop:screenshot-overlay:complete', captureId, bytes);

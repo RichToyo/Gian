@@ -2,7 +2,7 @@
  * A sent message's chips: the same tiles and cards the composer showed.
  * Images and files come from the row's `attachments` — a picture from the
  * entry's attachment route (`attachmentUrl`), so it survives a reload, and
- * opens in Panel 2 › Preview (the lightbox where there is no Preview); folded pastes and paths from its `context_items`
+ * opens in the app-level image lightbox (Panel 2 › Preview as fallback); folded pastes and paths from its `context_items`
  * (else from what this window just sent, `sent.ts`). A path card copies its
  * path.
  */
@@ -33,10 +33,14 @@ export function SentAttachments({ entryId, attachments, context, testId, attachm
   const route = usePreviewRoute();
   const local = sentParts(entryId);
   const items = context ?? local?.context ?? [];
-  const images = attachments.filter(file => file.kind === 'image');
+  const optimistic = attachments.length === 0 && (local?.uploads.length ?? 0) > 0;
+  const effectiveAttachments: readonly RowAttachment[] = optimistic
+    ? local!.uploads.map(upload => ({ ref: upload.ref, name: upload.name, kind: upload.kind }))
+    : attachments;
+  const images = effectiveAttachments.filter(file => file.kind === 'image');
   // A paste over the cap went as a text attachment: it shows as a paste.
-  const storedPastes = attachments.filter(file => file.kind === 'file' && isStoredPasteName(file.name));
-  const files = attachments.filter(file => file.kind === 'file' && !isStoredPasteName(file.name));
+  const storedPastes = effectiveAttachments.filter(file => file.kind === 'file' && isStoredPasteName(file.name));
+  const files = effectiveAttachments.filter(file => file.kind === 'file' && !isStoredPasteName(file.name));
   const pastes = items.filter(item => item.type === 'pastedText');
   const paths = items.filter(item => item.type === 'file' || item.type === 'folder');
   if (images.length + files.length + storedPastes.length + pastes.length + paths.length === 0) return null;
@@ -45,13 +49,16 @@ export function SentAttachments({ entryId, attachments, context, testId, attachm
       {images.length > 0 && (
         <div className="imc-tiles">
           {images.map(file => {
-            const url = attachmentUrl?.(file.ref) ?? null;
-            const src = local?.previews.get(file.name) ?? url;
+            const url = optimistic ? null : (attachmentUrl?.(file.ref) ?? null);
+            const preview = local?.previews.get(file.name) ?? null;
+            const src = preview ?? url;
+            const fallbackSrc = preview && url && preview !== url ? url : null;
+            const openUrl = url ?? src;
             return (
-              <ImageTile key={file.ref} name={file.name} src={src} screenshot={file.name.startsWith('Screenshot ')}
+              <ImageTile key={file.ref} name={file.name} src={src} fallbackSrc={fallbackSrc} screenshot={file.name.startsWith('Screenshot ')}
                          testId={`sent-image-${file.ref}`}
-                         {...(src && route ? { onOpen: () => route.openAttachment({ key: `${entryId}:${file.ref}`, name: file.name, url: url ?? src }) }
-                           : src && zoom ? { onOpen: () => zoom(url ?? src, file.name) } : {})} />
+                         {...(openUrl && zoom ? { onOpen: () => zoom(openUrl, file.name) }
+                           : openUrl && route ? { onOpen: () => route.openAttachment({ key: `${entryId}:${file.ref}`, name: file.name, url: openUrl }) } : {})} />
             );
           })}
         </div>

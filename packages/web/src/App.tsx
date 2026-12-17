@@ -99,11 +99,11 @@ import {
   HostConversationsSidebar,
   HostConversationTab,
   HostDraftsTab,
-  HostHomeTab,
   HostLaterTab,
   HostThreadsTab,
   openConversationAt,
   useHostConversations,
+  useHostTabUnreadSignature,
 } from './conversations/HostConversations.js';
 import { ImUnavailable } from './conversations/ImUnavailable.js';
 import { WhereThingsMovedSheet } from './onboarding/WhereThingsMoved.js';
@@ -142,6 +142,8 @@ import {
   focusPane,
   focusedPane,
   openTab,
+  openImUtility,
+  normalizeImUtilityTabs,
   otherPaneSide,
   paneOfTab,
   pinTab,
@@ -264,6 +266,7 @@ import { ErrorBoundary, ViewContent } from './conversations/ErrorBoundary.js';
 import { configureLocalImExtras } from './conversations/local-im-extras.js';
 import { hostImExtras, finishImCapture } from './conversations/host-im-extras.js';
 import { routeScreenshotCapture } from './screenshot-routing.js';
+import { applyHostProfileUpdated, configureIdentityApi, hostIdentityApi, hydrateHostIdentity } from './identity/identity-api.js';
 
 // Lazy surfaces each get their OWN Suspense boundary at the usage site below.
 // A single root boundary used to wrap the whole shell: the first render of
@@ -772,11 +775,25 @@ function AppContent() {
   // 0.7.4 conversations: null until this Host answers the channel reads
   // (conversations/HostConversations.tsx); IM waits for them.
   const conversationSocket = useMemo(() => ws.conversationSocket(), [ws]);
+  useEffect(() => {
+    configureIdentityApi(hostIdentityApi);
+    const controller = new AbortController();
+    void hydrateHostIdentity(controller.signal).catch(() => undefined);
+    const off = conversationSocket.onMessage(raw => {
+      if (raw && typeof raw === 'object' && (raw as { type?: unknown }).type === 'profile:updated') applyHostProfileUpdated(raw);
+    });
+    return () => {
+      controller.abort();
+      off();
+      configureIdentityApi(null);
+    };
+  }, [conversationSocket]);
   // M8: IM shows its own wait / unavailable state until (or unless) the
   // probe finds the reads; the 0.7 Messages list no longer stands in.
   const [imProbe, setImProbe] = useState<'pending' | 'available' | 'unavailable'>('pending');
   const onImProbe = useCallback((available: boolean) => setImProbe(available ? 'available' : 'unavailable'), []);
   const hostConversations = useHostConversations({ ready: wsState === 'open' && authed, socket: conversationSocket, onProbe: onImProbe });
+  useHostTabUnreadSignature(hostConversations);
   // 0.7.7 channels: the group controls in the conversation views (inert on a
   // Host without groups).
   const groupRuntime = useMemo<GroupRuntime | null>(() => (hostConversations ? {
@@ -815,7 +832,7 @@ function AppContent() {
   }), [ide.layout.workbench, paneMemory]); // paneMemory: a sidebar changed
   const displayWorkspaces = useMemo(() => {
     const homes = new Set((bots ?? []).flatMap(bot => (bot.homeWorkspaceId ? [bot.homeWorkspaceId] : [])));
-    return homes.size > 0 ? storeWorkspaces.filter(workspace => !homes.has(workspace.id)) : storeWorkspaces;
+    return storeWorkspaces.filter(workspace => !workspace.hidden && !homes.has(workspace.id));
   }, [bots, storeWorkspaces]);
   // A Session's File folder switcher (Q19): served trees list for real;
   // Default Workspace is Settings › General's override of workspace_root.
@@ -1748,6 +1765,10 @@ function AppContent() {
       });
     });
     const offError = screenshot.onError(error => {
+      if (error === 'attachment-too-large') {
+        toast({ kind: 'error', message: appT('screenshot.tooLarge') });
+        return;
+      }
       const key = error === 'permission-denied'
         ? 'screenshot.permissionDenied'
         : error === 'shortcut-unavailable'
@@ -2294,6 +2315,9 @@ function AppContent() {
   const wb = ide.layout.workbench;
   const focusedPaneState = focusedPane(wb);
   const focusedTab = activeTab(focusedPaneState);
+  useEffect(() => {
+    if (hostConversations) ide.updateWorkbench(state => normalizeImUtilityTabs(state, false));
+  }, [hostConversations, ide]);
   // The Worker its bot's page shows (M5.10); read here, before any early return.
   const focusedBotWorker = useBotWorker(focusedTab?.ref.kind === 'bot' ? focusedTab.ref.botId : null);
   const sessionById = useMemo(() => new Map(displaySessions.map(session => [session.id, session])), [displaySessions]);
@@ -2904,7 +2928,7 @@ function AppContent() {
   }, [openInPreview]);
   const splitFocusedTab = useCallback(() => {
     const tab = activeTab(focusedPane(ide.layoutRef.current.workbench));
-    if (!tab) return;
+    if (!tab || tab.ref.kind === 'im' || tab.ref.kind === 'threads') return;
     if (ide.layoutRef.current.workbench.panes.length === 2) ide.updateWorkbench(state => splitTab(state, tab.id));
     else splitRightTab(tab);
   }, [ide, splitRightTab]);
@@ -3370,7 +3394,8 @@ function AppContent() {
   const tabMenu = (tab: Tab, pane: Pane): ContextMenuEntry[] => {
     const index = pane.tabs.findIndex(candidate => candidate.id === tab.id);
     const side = otherPaneSide(wb, pane.id);
-    const canSplit = wb.panes.length === 2 || pane.tabs.length > 1;
+    const pinnedUtility = tab.ref.kind === 'im' || tab.ref.kind === 'threads';
+    const canSplit = !pinnedUtility && (wb.panes.length === 2 || pane.tabs.length > 1);
     const entries: ContextMenuEntry[] = [
       { id: 'close', label: appT('tabs.close'), shortcut: '⌘W', onSelect: () => closeTabWithEffects(tab) },
       { id: 'close-others', label: appT('tabs.closeOthers'), disabled: pane.tabs.length < 2, onSelect: () => closeTabsWithEffects(pane.tabs.filter(candidate => candidate.id !== tab.id)) },
@@ -3391,6 +3416,7 @@ function AppContent() {
       label: appT('tabs.splitRight'),
       icon: Columns2,
       shortcut: '⌘\\',
+      disabled: pinnedUtility,
       onSelect: () => splitRightTab(tab),
     });
     if (tab.ref.kind === 'file') {
@@ -3854,7 +3880,14 @@ function AppContent() {
           <div className="pane-note" data-testid="conversation-unavailable"><p>{appT('ide.chat.unavailable')}</p></div>
         );
       case 'im':
-        if (hostConversations && ref.view !== 'home') {
+        if (!hostConversations) return <div className="pane-note" data-testid="conversation-unavailable"><p>{appT('ide.chat.unavailable')}</p></div>;
+        if (ref.view === 'threads') {
+          return <HostThreadsTab runtime={hostConversations} bots={bots ?? []} onOpen={thread => {
+            hostConversations.requestThread(thread.channelId, thread.root.id);
+            ide.updateWorkbench(state => openTab(state, { kind: 'conversation', channelId: thread.channelId }, { target: { paneId: pane.id }, preview: false }));
+          }} />;
+        }
+        {
           const openAt = (channelId: string, at: { rootId: string | null; entryId: string | null }) => {
             openConversationAt(hostConversations, channelId, at);
             ide.updateWorkbench(state => openTab(state, { kind: 'conversation', channelId }, { target: { paneId: pane.id }, preview: false }));
@@ -3863,21 +3896,6 @@ function AppContent() {
             ? <HostLaterTab runtime={hostConversations} bots={bots ?? []} onOpenAt={openAt} />
             : <HostDraftsTab runtime={hostConversations} bots={bots ?? []} onOpenAt={openAt} />;
         }
-        return hostConversations ? (
-          <HostHomeTab
-            runtime={hostConversations}
-            bots={bots ?? []}
-            onOpenAt={(channelId, at) => {
-              openConversationAt(hostConversations, channelId, at);
-              ide.updateWorkbench(state => openTab(state, { kind: 'conversation', channelId }, { target: { paneId: pane.id }, preview: false }));
-            }}
-            onOpenWorker={sessionId => openChatTab(sessionId, { target: 'other', relativeTo: pane.id, preview: false })}
-            onResolve={action => sessionMainHandlers.onApprove(action.sessionId, action.approvalId, action.decision, undefined,
-              action.nativeOptionId ? { nativeOptionId: action.nativeOptionId } : undefined)}
-          />
-        ) : (
-          <div className="pane-note" data-testid="conversation-unavailable"><p>{appT('ide.chat.unavailable')}</p></div>
-        );
       case 'threads':
         return hostConversations ? (
           <HostThreadsTab
@@ -3902,7 +3920,8 @@ function AppContent() {
         return (
           <BotPageTab
             bot={bot}
-            workspaceName={displayWorkspaces.find(candidate => candidate.id === (bot.homeWorkspaceId ?? bot.workspaceId))?.name ?? null}
+            workspaceName={displayWorkspaces.find(candidate => candidate.id === bot.workspaceId)?.name ?? null}
+            workspaces={displayWorkspaces}
             activity={botSession ? renderChatTab(botSession, pane, focused) : sessionNote}
             renderSession={sessionId => {
               const worker = findSession(sessionId);
@@ -4125,7 +4144,7 @@ function AppContent() {
   const sidebarView = ide.layout.sidebar.view;
   const hostActiveKey = focusedTab?.ref.kind === 'conversation' ? `channel:${focusedTab.ref.channelId}`
     : focusedTab?.ref.kind === 'threads' ? 'threads'
-    : focusedTab?.ref.kind === 'im' ? `im-${focusedTab.ref.view}` : null;
+    : focusedTab?.ref.kind === 'im' ? (focusedTab.ref.view === 'threads' ? 'threads' : `im-${focusedTab.ref.view}`) : null;
   const messagesList = hostConversations ? (
     <HostConversationsSidebar
       runtime={hostConversations}
@@ -4133,10 +4152,9 @@ function AppContent() {
       activeKey={hostActiveKey}
       actions={{
         openChannel: channelId => ide.updateWorkbench(state => openTab(state, { kind: 'conversation', channelId }, { preview: false })),
-        openThreads: () => ide.updateWorkbench(state => openTab(state, { kind: 'threads' }, { preview: false })),
-        openHome: () => ide.updateWorkbench(state => openTab(state, { kind: 'im', view: 'home' }, { preview: false })),
-        openLater: () => ide.updateWorkbench(state => openTab(state, { kind: 'im', view: 'later' }, { preview: false })),
-        openDrafts: () => ide.updateWorkbench(state => openTab(state, { kind: 'im', view: 'drafts' }, { preview: false })),
+        openThreads: () => ide.updateWorkbench(state => openImUtility(state, 'threads')),
+        openLater: () => ide.updateWorkbench(state => openImUtility(state, 'later')),
+        openDrafts: () => ide.updateWorkbench(state => openImUtility(state, 'drafts')),
         openBotDm,
       }}
     />

@@ -26,9 +26,13 @@ function useAssistantDirectory() {
 /** New bot: a name, the Agent it runs on, standing instructions. The Host
  *  gives it its one conversation right away. */
 export function NewAssistantDialog({
+  workspaces = [],
+  defaultWorkspaceId = '',
   onClose,
   onCreated,
 }: {
+  workspaces?: ReadonlyArray<{ id: string; name: string }>;
+  defaultWorkspaceId?: string;
   onClose: () => void;
   onCreated: (bot: BotView) => void;
 }) {
@@ -38,7 +42,9 @@ export function NewAssistantDialog({
   const [error, setError] = useState('');
   const [name, setName] = useState('');
   const [chosenAgent, setChosenAgent] = useState('');
+  const [chosenWorkspace, setChosenWorkspace] = useState(defaultWorkspaceId);
   const agentField = useId();
+  const workspaceField = useId();
   // PRD §8 / R5-D4: Upload image or the initial on a colour (no 0.7.6 icon).
   const [look, setLook] = useState<IdentityLook>({ kind: 'letter', color: 'teal' });
   const lookNote = useSavedLookNote();
@@ -48,10 +54,12 @@ export function NewAssistantDialog({
     setBusy(true);
     setError('');
     try {
+      const workspaceId = String(form.get('workspaceId') ?? '').trim();
       const { bot } = await createBot({
         name: String(form.get('name') ?? '').trim(),
         agentId: String(form.get('agentId') ?? ''),
         instructions: String(form.get('instructions') ?? ''),
+        ...(workspaceId ? { workspaceId } : {}),
       });
       // The look is the owner's pick from the start (identity-api: this device
       // until the Host stores avatars, M0.H).
@@ -106,6 +114,22 @@ export function NewAssistantDialog({
               {agentNote}
             </span>
           )}
+        </div>
+        <div className="field">
+          <label className="field-lbl" htmlFor={workspaceField}>{t('assistants.field.workspace')}</label>
+          <select
+            className="select"
+            id={workspaceField}
+            name="workspaceId"
+            data-testid="new-assistant-workspace"
+            value={chosenWorkspace}
+            onChange={event => setChosenWorkspace(event.target.value)}
+          >
+            <option value="">{t('assistants.field.workspaceHome')}</option>
+            {workspaces.map(ws => (
+              <option key={ws.id} value={ws.id}>{ws.name}</option>
+            ))}
+          </select>
         </div>
         <label className="field">
           <span className="field-lbl">{t('assistants.field.instructions')}</span>

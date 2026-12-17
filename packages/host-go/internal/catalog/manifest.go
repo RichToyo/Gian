@@ -30,7 +30,8 @@ var (
 	semverPattern        = regexp.MustCompile(`^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*)(?:\.(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*))*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$`)
 	protocolRangePattern = regexp.MustCompile(`^[0-9.<>=|^~xX* ]+$`)
 	runtimeIDPattern     = regexp.MustCompile(`^[a-z][a-z0-9-]{0,63}$`)
-	dangerousPathPattern = regexp.MustCompile(`(?i)(?:^|/)(?:\.git|node_modules)(?:/|$)|[.](?:node|dylib|so|dll|exe)$`)
+	dangerousPathPattern  = regexp.MustCompile(`(?i)(?:^|/)(?:\.git|node_modules)(?:/|$)|[.](?:node|dylib|so|dll|exe)$`)
+	dangerousEntryPattern = regexp.MustCompile(`(?i)(?:^|/)(?:\.git|node_modules)(?:/|$)|[.](?:node|dylib|so|dll)$`)
 )
 
 type ManifestProtocol struct {
@@ -120,7 +121,10 @@ func ParseAndValidateManifestV4(raw []byte, catalogEntry *CompiledCatalogEntryV1
 	if !semverPattern.MatchString(m.PluginVersion) {
 		return nil, fmt.Errorf("%w: invalid SemVer pluginVersion %q", ErrInvalidManifest, m.PluginVersion)
 	}
-	if m.Entry == "" || m.Entry == "." || m.Entry == ".." || strings.ContainsAny(m.Entry, `/\`) || dangerousPathPattern.MatchString(m.Entry) {
+	if m.Entry == "" || m.Entry == "." || m.Entry == ".." || strings.ContainsAny(m.Entry, `/\`) || dangerousEntryPattern.MatchString(m.Entry) {
+		return nil, fmt.Errorf("%w: invalid entry filename %q", ErrInvalidManifest, m.Entry)
+	}
+	if _, err := ValidateCanonicalRelPath(m.Entry); err != nil {
 		return nil, fmt.Errorf("%w: invalid entry filename %q", ErrInvalidManifest, m.Entry)
 	}
 	if m.Protocol.Name != proxy.ProtocolName {
@@ -224,6 +228,32 @@ func VerifyManifestAssetsOnDisk(dir string, m *ManifestV4) error {
 		if err := VerifySHA256(data, sk.SHA256); err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+// VerifyPluginFilesAgainstManifest verifies that manifest.Entry is present in the
+// extracted/receipted file list and that no stray dangerous files (including any
+// .exe other than a declared Windows Go binary manifest.Entry) exist.
+func VerifyPluginFilesAgainstManifest(files []ReceiptFileEntry, m *ManifestV4) error {
+	if m == nil {
+		return fmt.Errorf("%w: manifest required", ErrInvalidManifest)
+	}
+	entryFound := false
+	for _, f := range files {
+		if f.Path == m.Entry {
+			entryFound = true
+			if dangerousEntryPattern.MatchString(f.Path) {
+				return fmt.Errorf("%w: dangerous entry path %q rejected", ErrPathTraversal, f.Path)
+			}
+			continue
+		}
+		if dangerousPathPattern.MatchString(f.Path) {
+			return fmt.Errorf("%w: dangerous plugin file %q rejected", ErrPathTraversal, f.Path)
+		}
+	}
+	if !entryFound {
+		return fmt.Errorf("%w: manifest entry %q missing from plugin files", ErrInvalidManifest, m.Entry)
 	}
 	return nil
 }

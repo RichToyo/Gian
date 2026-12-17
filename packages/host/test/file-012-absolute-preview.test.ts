@@ -6,7 +6,7 @@
 import { test } from 'node:test';
 import { strict as assert } from 'node:assert';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { makeTestApp, type TestAppCtx } from './fixtures/test-app.js';
 import { resolveAbsolutePreviewPath } from '../src/web/routes/absolute-files.js';
@@ -34,10 +34,12 @@ function errorBody(body: unknown): string {
   return (body as { error: string }).error;
 }
 
-test('resolveAbsolutePreviewPath accepts only absolute paths and resolves . / ..', () => {
+test('resolveAbsolutePreviewPath expands home paths and resolves absolute paths', () => {
   assert.equal(resolveAbsolutePreviewPath(''), null);
   assert.equal(resolveAbsolutePreviewPath('notes.md'), null);
-  assert.equal(resolveAbsolutePreviewPath('~/notes.md'), null);
+  assert.equal(resolveAbsolutePreviewPath('~other/notes.md'), null);
+  assert.equal(resolveAbsolutePreviewPath('~'), homedir());
+  assert.equal(resolveAbsolutePreviewPath('~/notes.md'), join(homedir(), 'notes.md'));
   assert.equal(resolveAbsolutePreviewPath('/tmp/attachments/plan.md'), '/tmp/attachments/plan.md');
   assert.equal(resolveAbsolutePreviewPath('/tmp/attachments/../plan.md'), '/tmp/plan.md');
 });

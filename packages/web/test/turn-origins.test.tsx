@@ -131,5 +131,42 @@ describe('reserved fields reach the transcript (web projection, M5.H1)', () => {
     expect(item).not.toHaveProperty('deliveryId');
     expect(turnOriginResolver([])(item!).origin).toEqual({ kind: 'unknown' });
   });
+
+  it('handles snake_case pa_events, source=schedule, data.origin aliases, and historical envelope fallbacks', () => {
+    const snakeEvents: BotEvent[] = [
+      event('s-dm', 'user', { delivery_id: 'd-snake-dm', channel_kind: 'dm' }),
+      event('s-ch', 'user', { delivery_id: 'd-snake-ch', channel_name: 'infra' }),
+      event('s-th', 'user', { delivery_id: 'd-snake-th', channel_name: 'infra', thread_root_id: 'r-42' }),
+      event('s-sched', 'schedule', { delivery_id: 'd-snake-sched', name: 'Morning Digest' }),
+    ];
+    const resolve = turnOriginResolver(snakeEvents);
+
+    expect(resolve(user('sdm', { deliveryId: 'd-snake-dm' }))).toEqual({ origin: { kind: 'dm' }, via: 'delivery', ref: 'd-snake-dm' });
+    expect(resolve(user('sch', { deliveryId: 'd-snake-ch' }))).toEqual({ origin: { kind: 'channel', name: 'infra' }, via: 'delivery', ref: 'd-snake-ch' });
+    expect(resolve(user('sth', { deliveryId: 'd-snake-th' }))).toEqual({ origin: { kind: 'thread', channel: 'infra' }, via: 'delivery', ref: 'd-snake-th' });
+    expect(resolve(user('ssched', { deliveryId: 'd-snake-sched' }))).toEqual({ origin: { kind: 'automation', name: 'Morning Digest' }, via: 'delivery', ref: 'd-snake-sched' });
+
+    // data.origin with timer/schedule and snake_case keys
+    const [timerItem] = applyEnvelope([], envelope({ text: 'tick', origin: { kind: 'timer', label: 'Standup', run_id: 'run-5' }, deliveryId: 'd-camel' }), 'claude') as MsgItem[];
+    expect(timerItem?.deliveryId).toBe('d-camel');
+    expect(resolve(timerItem!)).toEqual({ origin: { kind: 'automation', name: 'Standup' }, via: 'origin', ref: 'run-5' });
+
+    // Historical turns stored in SQLite prior to structured origin metadata
+    expect(resolve(user('hist-dm', { text: '[IM DM (conv_abc123) | epoch 1 | delivered 2026-12-14 08:50 +08:00]\n- hi' }))).toEqual({
+      origin: { kind: 'dm' }, via: 'envelope', ref: null,
+    });
+    expect(resolve(user('hist-ch', { text: '[IM #release (conv_xyz) | epoch 1 | delivered 2026-12-14 08:50 +08:00]\n- ship' }))).toEqual({
+      origin: { kind: 'channel', name: 'release' }, via: 'envelope', ref: null,
+    });
+    expect(resolve(user('hist-ch2', { text: '[IM Channel ops] deploy now' }))).toEqual({
+      origin: { kind: 'channel', name: 'ops' }, via: 'envelope', ref: null,
+    });
+    expect(resolve(user('hist-timer1', { text: '[Gian follow-up] check PR #42' }))).toEqual({
+      origin: { kind: 'automation', name: null }, via: 'envelope', ref: null,
+    });
+    expect(resolve(user('hist-timer2', { text: '[Scheduled] nightly run' }))).toEqual({
+      origin: { kind: 'automation', name: null }, via: 'envelope', ref: null,
+    });
+  });
 });
 

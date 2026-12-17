@@ -69,6 +69,15 @@ func (e *Engine) RegisterRoutes(mux *http.ServeMux) {
 		mux.HandleFunc("GET "+prefix+"/{id}/entries/{entryId}/attachments/{ref}", e.handleBotEntryAttachment)
 	}
 
+	mux.HandleFunc("POST /api/pa/jobs/{id}/cancel", func(w http.ResponseWriter, r *http.Request) {
+		job, stopErrors, err := e.CancelJob(r.Context(), r.PathValue("id"))
+		if err != nil {
+			writeError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"job": job, "stopErrors": stopErrors})
+	})
+
 	// Legacy read compatibility for /api/pa/jobs (01-ui-desktop-contract.md Section 2.4)
 	mux.HandleFunc("GET /api/pa/jobs", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"jobs": []any{}})
@@ -160,10 +169,20 @@ func (e *Engine) handleGetBot(w http.ResponseWriter, r *http.Request) {
 }
 
 func (e *Engine) handleUpdateBot(w http.ResponseWriter, r *http.Request) {
-	var req UpdateBotRequest
-	if err := decodeJSONBody(r, &req); err != nil {
+	var rawMap map[string]json.RawMessage
+	if err := decodeJSONBody(r, &rawMap); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
+	}
+	rawBytes, _ := json.Marshal(rawMap)
+	var req UpdateBotRequest
+	if err := json.Unmarshal(rawBytes, &req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON body"})
+		return
+	}
+	if rawWS, present := rawMap["workspaceId"]; present && strings.TrimSpace(string(rawWS)) == "null" {
+		empty := ""
+		req.WorkspaceID = &empty
 	}
 	bot, err := e.UpdateBot(r.Context(), r.PathValue("id"), req)
 	if err != nil {
@@ -211,7 +230,6 @@ func (e *Engine) handleExternalChannels(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"botId":                 bot.ID,
 		"allowExternalChannels": bot.AllowExternalChannels,
 	})
 }
@@ -832,6 +850,7 @@ func (e *Engine) handleBotEntryRetry(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	retryReq := BotMessageRequest{
+		IMWake:               origPayload["im_wake"] == true,
 		Busy:                 "queue",
 		Text:                 text,
 		TurnSource:           evSrc,
@@ -1573,8 +1592,13 @@ func (e *Engine) handleBotEntryAttachment(w http.ResponseWriter, r *http.Request
 	botID := r.PathValue("id")
 	entryID := r.PathValue("entryId")
 	ref := strings.TrimSpace(r.PathValue("ref"))
-	if _, err := e.GetBot(r.Context(), botID); err != nil {
+	bot, err := e.GetBot(r.Context(), botID)
+	if err != nil {
 		writeError(w, err)
+		return
+	}
+	if ref == "" || strings.Contains(ref, "/") || strings.Contains(ref, `\`) || ref == "." || ref == ".." {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid attachment ref"})
 		return
 	}
 	items, _, _, err := e.queryEventsPage(r.Context(), `WHERE bot_id = ? AND id = ?`, []any{botID, entryID}, 0, 1)
@@ -1582,78 +1606,116 @@ func (e *Engine) handleBotEntryAttachment(w http.ResponseWriter, r *http.Request
 		writeError(w, err)
 		return
 	}
-	if len(items) == 0 {
-		writeJSON(w, http.StatusNotFound, map[string]string{"error": "entry not found"})
-		return
+	if len(items) > 0 {
+		// P1-15 & P2-1 (R6): Reject malformed attachment metadata with HTTP 400; missing ownership with HTTP 404!
+		owns, malformed := entryOwnsAttachmentRef(items[0].Payload, ref)
+		if malformed {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "malformed attachment metadata on entry"})
+			return
+		}
+		if !owns {
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": "attachment not associated with entry"})
+			return
+		}
+	} else {
+		composer, found := e.lookupBotDMEntryComposer(r.Context(), bot, entryID)
+		if !found || composer == nil {
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": "entry not found"})
+			return
+		}
+		owns := false
+		for _, att := range projectComposerAttachmentEntries(e.dataDir, composer.Items) {
+			if att.ref == ref {
+				owns = true
+				break
+			}
+		}
+		if !owns {
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": "attachment not associated with entry"})
+			return
+		}
 	}
-	if ref == "" || strings.Contains(ref, "/") || strings.Contains(ref, `\`) || ref == "." || ref == ".." {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid attachment ref"})
-		return
-	}
-	// P1-15 & P2-1 (R6): Reject malformed attachment metadata with HTTP 400; missing ownership with HTTP 404!
-	owns, malformed := entryOwnsAttachmentRef(items[0].Payload, ref)
-	if malformed {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "malformed attachment metadata on entry"})
-		return
-	}
-	if !owns {
-		writeJSON(w, http.StatusNotFound, map[string]string{"error": "attachment not associated with entry"})
-		return
-	}
-	dataRoot, err := os.OpenRoot(e.dataDir)
-	if err != nil {
-		writeJSON(w, http.StatusNotFound, map[string]string{"error": "attachment not found"})
-		return
-	}
-	defer func() { _ = dataRoot.Close() }()
 
-	cur := dataRoot
-	for _, seg := range []string{"bots", botID, "attachments"} {
-		info, lErr := cur.Lstat(seg)
-		if lErr != nil || info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+	chains := [][]string{{"bots", botID, "attachments"}}
+	if sid := strings.TrimSpace(bot.SessionID); sid != "" && validChannelPathSegment(sid) {
+		chains = append(chains, []string{"attachments", sid})
+	}
+	for _, chain := range chains {
+		dataRoot, rErr := os.OpenRoot(e.dataDir)
+		if rErr != nil {
+			continue
+		}
+		cur := dataRoot
+		okChain := true
+		for _, seg := range chain {
+			info, lErr := cur.Lstat(seg)
+			if lErr != nil || info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+				okChain = false
+				break
+			}
+			next, oErr := cur.OpenRoot(seg)
 			if cur != dataRoot {
 				_ = cur.Close()
 			}
-			writeJSON(w, http.StatusNotFound, map[string]string{"error": "attachment not found"})
-			return
+			if oErr != nil {
+				okChain = false
+				cur = nil
+				break
+			}
+			cur = next
 		}
-		next, oErr := cur.OpenRoot(seg)
+		if !okChain || cur == nil {
+			if cur != nil && cur != dataRoot {
+				_ = cur.Close()
+			}
+			_ = dataRoot.Close()
+			continue
+		}
+		linfo, lErr := cur.Lstat(ref)
+		if lErr != nil || linfo.Mode()&os.ModeSymlink != 0 || !linfo.Mode().IsRegular() {
+			if cur != dataRoot {
+				_ = cur.Close()
+			}
+			_ = dataRoot.Close()
+			continue
+		}
+		f, oErr := cur.OpenFile(ref, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 		if cur != dataRoot {
 			_ = cur.Close()
 		}
+		_ = dataRoot.Close()
 		if oErr != nil {
-			writeJSON(w, http.StatusNotFound, map[string]string{"error": "attachment not found"})
-			return
+			continue
 		}
-		cur = next
-	}
-	defer func() { _ = cur.Close() }()
-
-	linfo, err := cur.Lstat(ref)
-	if err != nil || linfo.Mode()&os.ModeSymlink != 0 || !linfo.Mode().IsRegular() {
-		writeJSON(w, http.StatusNotFound, map[string]string{"error": "attachment not found"})
+		fi, sErr := f.Stat()
+		if sErr != nil || !fi.Mode().IsRegular() || fi.Size() > maxChannelAttachmentBytes {
+			_ = f.Close()
+			continue
+		}
+		var head [512]byte
+		n, _ := io.ReadFull(f, head[:])
+		ct := stripMIMEParams(mime.TypeByExtension(filepath.Ext(ref)))
+		if ct == "" {
+			ct = detectSafeAttachmentMIME("", ref, head[:n])
+		}
+		w.Header().Set("Content-Type", ct)
+		w.Header().Set("Cache-Control", "private, max-age=31536000, immutable")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		if !isSafeInlineImageMIME(ct) {
+			w.Header().Set("Content-Disposition", "attachment")
+		}
+		w.WriteHeader(http.StatusOK)
+		if n > 0 {
+			_, _ = w.Write(head[:n])
+		}
+		remaining := int64(maxChannelAttachmentBytes) - int64(n)
+		if remaining > 0 {
+			_, _ = io.Copy(w, io.LimitReader(f, remaining))
+		}
+		_ = f.Close()
 		return
 	}
-	f, err := cur.OpenFile(ref, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
-	if err != nil {
-		writeJSON(w, http.StatusNotFound, map[string]string{"error": "attachment not found"})
-		return
-	}
-	defer func() { _ = f.Close() }()
-
-	fi, err := f.Stat()
-	if err != nil || !fi.Mode().IsRegular() || fi.Size() > 10<<20 {
-		writeJSON(w, http.StatusNotFound, map[string]string{"error": "attachment not found"})
-		return
-	}
-	ct := mime.TypeByExtension(filepath.Ext(ref))
-	if ct == "" {
-		ct = "application/octet-stream"
-	}
-	w.Header().Set("Content-Type", ct)
-	w.Header().Set("X-Content-Type-Options", "nosniff")
-	w.WriteHeader(http.StatusOK)
-	_, _ = io.Copy(w, io.LimitReader(f, 10<<20))
+	writeJSON(w, http.StatusNotFound, map[string]string{"error": "attachment not found"})
 }
 
 func decodeJSONBody(r *http.Request, dst any) error {

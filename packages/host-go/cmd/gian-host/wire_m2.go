@@ -303,17 +303,30 @@ func makeProductionProxySpawnerWithLocal(cfg config.Config, store *sqlite.DB, ca
 		// 1. Resolve verified installed Proxy plugin (P0-01: never fallback to runtime-as-Proxy!).
 		// In non-managed dev mode (!cfg.ManagedPlugins), validated GIAN_DEV_PROXY_ENTRIES /
 		// GIAN_DEV_PROXY_PACKAGES_DIR entries are allowed when no signed plugin is installed.
+		// Guard against stale 0.7 TS (.mjs/.js) catalog installs or lower-version catalog
+		// plugins silently downgrading a newer bundled native Go proxy.
+		bundledEntry := bundledEntries[pluginID]
 		if pl, err := catMgr.ActivePlugin(pluginID); err == nil && pl != nil && pl.EntryPath != "" {
-			entryPath = pl.EntryPath
+			if preferBundled, reason := catalog.ShouldPreferBundledProxy(pl, bundledEntry, pluginID); preferBundled {
+				slog.Warn("preferring bundled Go proxy over active catalog plugin",
+					"pluginId", pluginID,
+					"catalogVersion", pl.Version,
+					"catalogEntry", pl.EntryPath,
+					"bundledVersion", catalog.BundledProxyVersion(pluginID),
+					"bundledEntry", bundledEntry,
+					"reason", reason,
+				)
+				entryPath = bundledEntry
+			} else {
+				entryPath = pl.EntryPath
+			}
 		} else if !cfg.ManagedPlugins {
 			if devEntry, ok := devEntries[pluginID]; ok && devEntry != "" {
 				entryPath = devEntry
 			}
 		}
-		if entryPath == "" {
-			if bundledEntry, ok := bundledEntries[pluginID]; ok && bundledEntry != "" {
-				entryPath = bundledEntry
-			}
+		if entryPath == "" && bundledEntry != "" {
+			entryPath = bundledEntry
 		}
 		if entryPath == "" {
 			return proxy.SpawnSpec{}, fmt.Errorf("%w: no verified proxy plugin installed for %q", session.ErrProxyNotReady, pluginID)

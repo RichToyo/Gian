@@ -1,6 +1,7 @@
 package im
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -60,6 +61,7 @@ type BotSyncRecord struct {
 	Handle         string
 	DisplayName    string
 	SyncState      BotSyncState
+	DMSyncEnabled  bool
 	UpdatedAt      string
 }
 
@@ -579,6 +581,10 @@ func (s *Store) PurgeCompanyData(ctx context.Context) error {
 		return checkWriteCancelCause(ctx, err)
 	}
 	return s.withWriteTx(ctx, func(tx *sql.Tx) error {
+		now := FormatTimestamp(time.Now())
+		var selfMemberID string
+		_ = tx.QueryRowContext(ctx, `SELECT member_id FROM im_accounts WHERE id = ? LIMIT 1`, defaultAccountRowID).Scan(&selfMemberID)
+
 		if _, err := tx.ExecContext(ctx, `
 			DELETE FROM im_home_done
 			WHERE item_id IN (
@@ -586,11 +592,13 @@ func (s *Store) PurgeCompanyData(ctx context.Context) error {
 				FROM im_messages m
 				JOIN im_entity_scope es ON es.entity_kind = 'conversation' AND es.entity_id = m.conversation_id
 				WHERE es.scope = 'company'
+				  AND m.conversation_id NOT IN (SELECT conversation_id FROM im_conversation_meta WHERE preserve_on_unenroll = 1)
 				UNION
 				SELECT 'home-' || m.remote_id
 				FROM im_messages m
 				JOIN im_entity_scope es ON es.entity_kind = 'conversation' AND es.entity_id = m.conversation_id
 				WHERE es.scope = 'company' AND m.remote_id IS NOT NULL AND m.remote_id <> ''
+				  AND m.conversation_id NOT IN (SELECT conversation_id FROM im_conversation_meta WHERE preserve_on_unenroll = 1)
 			)
 		`); err != nil {
 			return err
@@ -598,13 +606,82 @@ func (s *Store) PurgeCompanyData(ctx context.Context) error {
 
 		if _, err := tx.ExecContext(ctx, `
 			DELETE FROM im_conversations
-			WHERE id IN (
-				SELECT entity_id FROM im_entity_scope WHERE entity_kind = 'conversation' AND scope = 'company'
+			WHERE (
+				id IN (
+					SELECT entity_id FROM im_entity_scope WHERE entity_kind = 'conversation' AND scope = 'company'
+				)
+				OR remote_id IS NOT NULL
+				OR sync_state IN ('synced', 'pending_sync', 'failed')
 			)
-			   OR remote_id IS NOT NULL
-			   OR sync_state IN ('synced', 'pending_sync', 'failed')
+			  AND id NOT IN (
+				SELECT conversation_id FROM im_conversation_meta WHERE preserve_on_unenroll = 1
+			  )
 		`); err != nil {
 			return err
+		}
+
+		type preservedConv struct {
+			id   string
+			kind string
+		}
+		prows, err := tx.QueryContext(ctx, `
+			SELECT c.id, c.kind
+			FROM im_conversations c
+			JOIN im_conversation_meta m ON m.conversation_id = c.id
+			WHERE m.preserve_on_unenroll = 1
+		`)
+		if err != nil {
+			return err
+		}
+		var preserved []preservedConv
+		for prows.Next() {
+			var pc preservedConv
+			if serr := prows.Scan(&pc.id, &pc.kind); serr != nil {
+				_ = prows.Close()
+				return serr
+			}
+			preserved = append(preserved, pc)
+		}
+		if rerr := prows.Err(); rerr != nil {
+			_ = prows.Close()
+			return rerr
+		}
+		_ = prows.Close()
+
+		if len(preserved) > 0 {
+			if _, err := tx.ExecContext(ctx, `
+				DELETE FROM im_id_map
+				WHERE (entity_kind = 'conversation' AND local_id IN (SELECT conversation_id FROM im_conversation_meta WHERE preserve_on_unenroll = 1))
+				   OR (entity_kind = 'message' AND local_id IN (
+				       SELECT id FROM im_messages WHERE conversation_id IN (SELECT conversation_id FROM im_conversation_meta WHERE preserve_on_unenroll = 1)
+				   ))
+			`); err != nil {
+				return err
+			}
+			if _, err := tx.ExecContext(ctx, `
+				UPDATE im_conversations
+				SET remote_id = NULL, sync_state = 'local_only'
+				WHERE id IN (SELECT conversation_id FROM im_conversation_meta WHERE preserve_on_unenroll = 1)
+			`); err != nil {
+				return err
+			}
+			if _, err := tx.ExecContext(ctx, `
+				UPDATE im_messages
+				SET remote_id = NULL, sync_state = 'local_only'
+				WHERE conversation_id IN (SELECT conversation_id FROM im_conversation_meta WHERE preserve_on_unenroll = 1)
+			`); err != nil {
+				return err
+			}
+			if _, err := tx.ExecContext(ctx, `
+				INSERT INTO im_entity_scope (entity_kind, entity_id, scope, enrollment_id)
+				SELECT 'conversation', c.id, 'local', ''
+				FROM im_conversations c
+				JOIN im_conversation_meta m ON m.conversation_id = c.id
+				WHERE m.preserve_on_unenroll = 1
+				ON CONFLICT(entity_kind, entity_id) DO UPDATE SET scope = 'local', enrollment_id = ''
+			`); err != nil {
+				return err
+			}
 		}
 
 		// Clear remote_id on local bots/members so stale company IDs cannot linger.
@@ -625,6 +702,106 @@ func (s *Store) PurgeCompanyData(ctx context.Context) error {
 		`); err != nil {
 			return err
 		}
+		if selfMemberID != "" && selfMemberID != defaultLocalOwnerID {
+			if _, err := tx.ExecContext(ctx, `
+				DELETE FROM im_conversation_members WHERE member_id = ?
+			`, selfMemberID); err != nil {
+				return err
+			}
+		}
+		if len(preserved) > 0 || (selfMemberID != "" && selfMemberID != defaultLocalOwnerID) {
+			if err := ensureLocalOwnerMemberTx(ctx, tx, now); err != nil {
+				return err
+			}
+		}
+		if selfMemberID != "" && selfMemberID != defaultLocalOwnerID {
+			// Preserve owner read progress on surviving (local and preserve_on_unenroll = 1)
+			// conversations before DELETE FROM im_members cascades selfMemberID's cursor rows.
+			if _, err := tx.ExecContext(ctx, `
+				INSERT INTO im_read_cursors (conversation_id, member_id, last_read_message_id, last_read_at, updated_at)
+				SELECT c.conversation_id, ?, c.last_read_message_id, c.last_read_at, c.updated_at
+				FROM im_read_cursors c
+				WHERE c.member_id = ?
+				  AND c.conversation_id IN (SELECT id FROM im_conversations)
+				ON CONFLICT(conversation_id, member_id) DO UPDATE SET
+					last_read_message_id = excluded.last_read_message_id,
+					last_read_at = excluded.last_read_at,
+					updated_at = excluded.updated_at
+				WHERE (SELECT created_at, rowid FROM im_messages WHERE id = excluded.last_read_message_id AND conversation_id = im_read_cursors.conversation_id)
+				    > (SELECT created_at, rowid FROM im_messages WHERE id = im_read_cursors.last_read_message_id AND conversation_id = im_read_cursors.conversation_id)
+				   OR (
+					(SELECT id FROM im_messages WHERE id = im_read_cursors.last_read_message_id AND conversation_id = im_read_cursors.conversation_id) IS NULL
+					AND (SELECT id FROM im_messages WHERE id = excluded.last_read_message_id AND conversation_id = im_read_cursors.conversation_id) IS NOT NULL
+				   )
+			`, defaultLocalOwnerID, selfMemberID); err != nil {
+				return err
+			}
+			if _, err := tx.ExecContext(ctx, `
+				INSERT INTO im_thread_reads (root_id, member_id, last_id)
+				SELECT t.root_id, ?, t.last_id
+				FROM im_thread_reads t
+				WHERE t.member_id = ?
+				ON CONFLICT(root_id, member_id) DO UPDATE SET last_id = excluded.last_id
+				WHERE im_thread_reads.last_id = excluded.root_id
+				   OR (excluded.last_id <> excluded.root_id AND
+					(SELECT created_at, rowid FROM im_messages WHERE id = excluded.last_id)
+				      > (SELECT created_at, rowid FROM im_messages WHERE id = im_thread_reads.last_id))
+			`, defaultLocalOwnerID, selfMemberID); err != nil {
+				return err
+			}
+			// Reassign owner-authored messages in surviving conversations back to
+			// mem_local_owner so they are never counted as unread after unenroll.
+			if _, err := tx.ExecContext(ctx, `
+				UPDATE im_messages
+				SET sender_member_id = ?
+				WHERE sender_member_id = ?
+				  AND NOT EXISTS (
+					SELECT 1 FROM im_messages dup
+					WHERE dup.conversation_id = im_messages.conversation_id
+					  AND dup.sender_member_id = ?
+					  AND dup.client_msg_id = im_messages.client_msg_id
+				  )
+			`, defaultLocalOwnerID, selfMemberID, defaultLocalOwnerID); err != nil {
+				return err
+			}
+			if _, err := tx.ExecContext(ctx, `DELETE FROM im_read_cursors WHERE member_id = ?`, selfMemberID); err != nil {
+				return err
+			}
+			if _, err := tx.ExecContext(ctx, `DELETE FROM im_thread_reads WHERE member_id = ?`, selfMemberID); err != nil {
+				return err
+			}
+		}
+		if len(preserved) > 0 {
+			for _, pc := range preserved {
+				if _, err := tx.ExecContext(ctx, `
+					INSERT OR IGNORE INTO im_conversation_members (conversation_id, member_id, role, joined_at)
+					VALUES (?, ?, 'member', ?)
+				`, pc.id, defaultLocalOwnerID, now); err != nil {
+					return err
+				}
+				if ConversationKind(pc.kind) == ConversationKindDM {
+					var peerID string
+					if err := tx.QueryRowContext(ctx, `
+						SELECT member_id FROM im_conversation_members
+						WHERE conversation_id = ? AND member_id <> ?
+						ORDER BY member_id ASC LIMIT 1
+					`, pc.id, defaultLocalOwnerID).Scan(&peerID); err == nil && peerID != "" {
+						localDMKey := CanonicalDMKey(defaultLocalOwnerID, peerID)
+						var conflict int
+						_ = tx.QueryRowContext(ctx, `
+							SELECT COUNT(1) FROM im_conversations WHERE dm_key = ? AND id <> ?
+						`, localDMKey, pc.id).Scan(&conflict)
+						if conflict == 0 {
+							if _, err := tx.ExecContext(ctx, `
+								UPDATE im_conversations SET dm_key = ? WHERE id = ?
+							`, localDMKey, pc.id); err != nil {
+								return err
+							}
+						}
+					}
+				}
+			}
+		}
 		if _, err := tx.ExecContext(ctx, `
 			DELETE FROM im_members
 			WHERE id IN (
@@ -636,6 +813,9 @@ func (s *Store) PurgeCompanyData(ctx context.Context) error {
 		}
 
 		cleanupStmts := []string{
+			`UPDATE im_bot_sync SET dm_sync_enabled = 0,
+				remote_member_id = CASE WHEN sync_state IN ('unsynced', 'publishing', 'active') THEN '' ELSE remote_member_id END,
+				sync_state = CASE WHEN sync_state IN ('unsynced', 'publishing', 'active') THEN 'unpublished' ELSE sync_state END`,
 			`DELETE FROM im_entity_scope WHERE scope = 'company'`,
 			`DELETE FROM im_wake_intents WHERE enrollment_id <> ''`,
 			`DELETE FROM im_sync_receipts`,
@@ -754,12 +934,16 @@ func upsertMemberTx(ctx context.Context, tx *sql.Tx, m Member, scope, enrollment
 			localBotID = m.LocalBotID
 		}
 	}
+	var metadataJSON any
+	if trimmedMeta := compactJSON(m.Metadata); len(trimmedMeta) > 0 {
+		metadataJSON = string(trimmedMeta)
+	}
 
 	_, err := tx.ExecContext(ctx, `
 		INSERT INTO im_members (
 			id, locality, remote_id, kind, status, handle, display_name,
-			host_label, is_local, local_bot_id, sync_state, created_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			host_label, is_local, local_bot_id, sync_state, metadata_json, created_at, updated_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(id) DO UPDATE SET
 			locality = excluded.locality,
 			remote_id = COALESCE(excluded.remote_id, im_members.remote_id),
@@ -771,10 +955,11 @@ func upsertMemberTx(ctx context.Context, tx *sql.Tx, m Member, scope, enrollment
 			is_local = excluded.is_local,
 			local_bot_id = COALESCE(excluded.local_bot_id, im_members.local_bot_id),
 			sync_state = excluded.sync_state,
+			metadata_json = COALESCE(excluded.metadata_json, im_members.metadata_json),
 			updated_at = excluded.updated_at
 	`, targetID, m.Locality, remoteID, string(m.Kind), string(m.Status),
 		m.Handle, m.DisplayName, hostLabel, isLocalInt, localBotID,
-		string(m.SyncState), now, now)
+		string(m.SyncState), metadataJSON, now, now)
 	if err != nil {
 		return "", err
 	}
@@ -795,7 +980,15 @@ func upsertMemberTx(ctx context.Context, tx *sql.Tx, m Member, scope, enrollment
 // ReconcileBotMemberRemote links a local bot member row (`bot_<localBotID>`) to its
 // canonical remote Company IM member ID inside a single enrollment-checked transaction (P1-11, R2-02).
 func (s *Store) ReconcileBotMemberRemote(ctx context.Context, expectedEnrollmentID, localBotID, localMemberID, remoteMemberID string) error {
+	return s.ReconcileBotMemberRemoteWithHandle(ctx, expectedEnrollmentID, localBotID, localMemberID, remoteMemberID, "")
+}
+
+// ReconcileBotMemberRemoteWithHandle links a local bot member row to its canonical remote
+// Company IM member ID and, when resolvedHandle is non-empty, updates the persisted handle
+// in both im_members and im_bot_sync.
+func (s *Store) ReconcileBotMemberRemoteWithHandle(ctx context.Context, expectedEnrollmentID, localBotID, localMemberID, remoteMemberID, resolvedHandle string) error {
 	now := FormatTimestamp(time.Now())
+	resolvedHandle = strings.TrimSpace(resolvedHandle)
 	return s.withWriteTx(ctx, func(tx *sql.Tx) error {
 		if err := assertActiveEnrollmentTx(ctx, tx, expectedEnrollmentID); err != nil {
 			return err
@@ -814,9 +1007,11 @@ func (s *Store) ReconcileBotMemberRemote(ctx context.Context, expectedEnrollment
 		}
 		if _, err := tx.ExecContext(ctx, `
 			UPDATE im_members
-			SET remote_id = ?, sync_state = 'synced', updated_at = ?
+			SET remote_id = ?, sync_state = 'synced',
+			    handle = CASE WHEN ? <> '' THEN ? ELSE handle END,
+			    updated_at = ?
 			WHERE id = ?
-		`, remoteMemberID, now, localMemberID); err != nil {
+		`, remoteMemberID, resolvedHandle, resolvedHandle, now, localMemberID); err != nil {
 			return err
 		}
 		if remoteMemberID != "" && remoteMemberID != localMemberID {
@@ -828,19 +1023,47 @@ func (s *Store) ReconcileBotMemberRemote(ctx context.Context, expectedEnrollment
 			}
 		}
 		if _, err := tx.ExecContext(ctx, `
-			UPDATE im_bot_sync SET remote_member_id = ?, sync_state = 'active', updated_at = ?
+			UPDATE im_bot_sync
+			SET remote_member_id = ?, sync_state = 'active',
+			    handle = CASE WHEN ? <> '' THEN ? ELSE handle END,
+			    updated_at = ?
 			WHERE local_bot_id = ?
-		`, remoteMemberID, now, localBotID); err != nil {
+		`, remoteMemberID, resolvedHandle, resolvedHandle, now, localBotID); err != nil {
 			return err
 		}
 		return nil
 	})
 }
 
+// ListTakenRemoteHandles returns all lowercase handles occupied by remote/company members
+// (including offboarded rows, matching Gian-IM's global unique handle index).
+func (s *Store) ListTakenRemoteHandles(ctx context.Context) (map[string]bool, error) {
+	rows, err := s.reader.QueryContext(ctx, `
+		SELECT LOWER(handle) FROM im_members
+		WHERE is_local = 0 AND handle <> ''
+	`)
+	if err != nil {
+		return nil, fmt.Errorf("im store: list taken remote handles: %w", err)
+	}
+	defer rows.Close()
+	taken := make(map[string]bool)
+	for rows.Next() {
+		var h string
+		if err := rows.Scan(&h); err != nil {
+			return nil, fmt.Errorf("im store: scan remote handle: %w", err)
+		}
+		taken[h] = true
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("im store: iterate remote handles: %w", err)
+	}
+	return taken, nil
+}
+
 func (s *Store) GetMember(ctx context.Context, id string) (*Member, error) {
 	row := s.reader.QueryRowContext(ctx, `
 		SELECT id, locality, remote_id, kind, status, handle, display_name,
-		       host_label, is_local, local_bot_id, sync_state
+		       host_label, is_local, local_bot_id, sync_state, metadata_json
 		FROM im_members
 		WHERE id = ? OR remote_id = ?
 		LIMIT 1
@@ -855,7 +1078,28 @@ func (s *Store) GetMember(ctx context.Context, id string) (*Member, error) {
 	return &m, nil
 }
 
+// GetMemberLite loads a member without reading metadata_json (which can hold
+// large base64 avatar blobs) for hot-path lookups that only need identity fields.
+func (s *Store) GetMemberLite(ctx context.Context, id string) (*Member, error) {
+	row := s.reader.QueryRowContext(ctx, `
+		SELECT id, locality, remote_id, kind, status, handle, display_name,
+		       host_label, is_local, local_bot_id, sync_state
+		FROM im_members
+		WHERE id = ? OR remote_id = ?
+		LIMIT 1
+	`, id, id)
+	m, err := scanMemberLite(row)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("im store: get member lite: %w", err)
+	}
+	return &m, nil
+}
+
 // GetMemberByLocalBotID resolves a bot member by its local PA bot UUID.
+// Omits metadata_json to avoid reading large base64 look blobs on hot lookups.
 func (s *Store) GetMemberByLocalBotID(ctx context.Context, localBotID string) (*Member, error) {
 	row := s.reader.QueryRowContext(ctx, `
 		SELECT id, locality, remote_id, kind, status, handle, display_name,
@@ -864,7 +1108,7 @@ func (s *Store) GetMemberByLocalBotID(ctx context.Context, localBotID string) (*
 		WHERE local_bot_id = ? AND kind = 'bot'
 		LIMIT 1
 	`, localBotID)
-	m, err := scanMember(row)
+	m, err := scanMemberLite(row)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -892,6 +1136,8 @@ func (s *Store) LookupActiveLocalPABot(ctx context.Context, botID string) (strin
 
 // ListMembersScoped returns members strictly within active scopes: local members always,
 // plus company members strictly matching activeEnrollmentID (R2-02).
+// Omits metadata_json (large base64 avatar blobs) so directory queries and HTTP responses
+// stay fast and compact; callers needing metadata.look use GetMember directly.
 func (s *Store) ListMembersScoped(ctx context.Context, activeEnrollmentID string) ([]Member, error) {
 	var (
 		rows *sql.Rows
@@ -924,7 +1170,7 @@ func (s *Store) ListMembersScoped(ctx context.Context, activeEnrollmentID string
 
 	out := []Member{}
 	for rows.Next() {
-		m, err := scanMember(rows)
+		m, err := scanMemberLite(rows)
 		if err != nil {
 			return nil, err
 		}
@@ -946,7 +1192,7 @@ type rowScanner interface {
 	Scan(dest ...any) error
 }
 
-func scanMember(sc rowScanner) (Member, error) {
+func scanMemberLite(sc rowScanner) (Member, error) {
 	var m Member
 	var remoteID, hostLabel, localBotID sql.NullString
 	var kindStr, statusStr, syncStr string
@@ -970,6 +1216,42 @@ func scanMember(sc rowScanner) (Member, error) {
 	}
 	if localBotID.Valid {
 		m.LocalBotID = localBotID.String
+	}
+	return m, nil
+}
+
+func scanMember(sc rowScanner) (Member, error) {
+	var m Member
+	var remoteID, hostLabel, localBotID, metadataJSON sql.NullString
+	var kindStr, statusStr, syncStr string
+	var isLocalInt int
+	if err := sc.Scan(
+		&m.ID, &m.Locality, &remoteID, &kindStr, &statusStr,
+		&m.Handle, &m.DisplayName, &hostLabel, &isLocalInt, &localBotID, &syncStr, &metadataJSON,
+	); err != nil {
+		return Member{}, err
+	}
+	m.Kind = MemberKind(kindStr)
+	m.Status = MemberStatus(statusStr)
+	m.SyncState = SyncState(syncStr)
+	m.IsLocal = isLocalInt != 0
+	if remoteID.Valid {
+		m.RemoteID = remoteID.String
+	}
+	if hostLabel.Valid {
+		v := hostLabel.String
+		m.HostLabel = &v
+	}
+	if localBotID.Valid {
+		m.LocalBotID = localBotID.String
+	}
+	if metadataJSON.Valid {
+		// upsertMemberTx compacts metadata_json on write; avoid re-running
+		// json.Compact over multi-hundred-KB base64 blobs on every read.
+		trimmed := bytes.TrimSpace([]byte(metadataJSON.String))
+		if len(trimmed) > 0 && !bytes.Equal(trimmed, []byte("null")) {
+			m.Metadata = json.RawMessage(trimmed)
+		}
 	}
 	return m, nil
 }
@@ -1018,10 +1300,11 @@ func (s *Store) UpsertLocalBotWithSync(ctx context.Context, m Member, rec BotSyn
 func (s *Store) GetBotSync(ctx context.Context, localBotID string) (*BotSyncRecord, error) {
 	var rec BotSyncRecord
 	var stateStr string
+	var dmSyncInt int
 	err := s.reader.QueryRowContext(ctx, `
-		SELECT local_bot_id, remote_member_id, handle, display_name, sync_state, updated_at
+		SELECT local_bot_id, remote_member_id, handle, display_name, sync_state, dm_sync_enabled, updated_at
 		FROM im_bot_sync WHERE local_bot_id = ?
-	`, localBotID).Scan(&rec.LocalBotID, &rec.RemoteMemberID, &rec.Handle, &rec.DisplayName, &stateStr, &rec.UpdatedAt)
+	`, localBotID).Scan(&rec.LocalBotID, &rec.RemoteMemberID, &rec.Handle, &rec.DisplayName, &stateStr, &dmSyncInt, &rec.UpdatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -1029,12 +1312,13 @@ func (s *Store) GetBotSync(ctx context.Context, localBotID string) (*BotSyncReco
 		return nil, err
 	}
 	rec.SyncState = BotSyncState(stateStr)
+	rec.DMSyncEnabled = dmSyncInt != 0
 	return &rec, nil
 }
 
 func (s *Store) ListBotSync(ctx context.Context) ([]BotSyncRecord, error) {
 	rows, err := s.reader.QueryContext(ctx, `
-		SELECT local_bot_id, remote_member_id, handle, display_name, sync_state, updated_at
+		SELECT local_bot_id, remote_member_id, handle, display_name, sync_state, dm_sync_enabled, updated_at
 		FROM im_bot_sync
 		ORDER BY local_bot_id ASC
 	`)
@@ -1047,13 +1331,55 @@ func (s *Store) ListBotSync(ctx context.Context) ([]BotSyncRecord, error) {
 	for rows.Next() {
 		var rec BotSyncRecord
 		var stateStr string
-		if err := rows.Scan(&rec.LocalBotID, &rec.RemoteMemberID, &rec.Handle, &rec.DisplayName, &stateStr, &rec.UpdatedAt); err != nil {
+		var dmSyncInt int
+		if err := rows.Scan(&rec.LocalBotID, &rec.RemoteMemberID, &rec.Handle, &rec.DisplayName, &stateStr, &dmSyncInt, &rec.UpdatedAt); err != nil {
 			return nil, err
 		}
 		rec.SyncState = BotSyncState(stateStr)
+		rec.DMSyncEnabled = dmSyncInt != 0
 		out = append(out, rec)
 	}
 	return out, rows.Err()
+}
+
+// SetBotDMSyncEnabled persists the opt-in DM sync flag for a local bot.
+func (s *Store) SetBotDMSyncEnabled(ctx context.Context, localBotID string, enabled bool) error {
+	now := FormatTimestamp(time.Now())
+	val := 0
+	if enabled {
+		val = 1
+	}
+	return s.withWriteTx(ctx, func(tx *sql.Tx) error {
+		res, err := tx.ExecContext(ctx, `
+			UPDATE im_bot_sync SET dm_sync_enabled = ?, updated_at = ? WHERE local_bot_id = ?
+		`, val, now, localBotID)
+		if err != nil {
+			return err
+		}
+		if n, _ := res.RowsAffected(); n > 0 {
+			return nil
+		}
+		_, err = tx.ExecContext(ctx, `
+			INSERT INTO im_bot_sync (local_bot_id, remote_member_id, handle, display_name, sync_state, dm_sync_enabled, updated_at)
+			VALUES (?, '', '', '', 'unpublished', ?, ?)
+		`, localBotID, val, now)
+		return err
+	})
+}
+
+// IsBotDMSyncEnabled reports whether opt-in DM sync is enabled for a local bot.
+func (s *Store) IsBotDMSyncEnabled(ctx context.Context, localBotID string) (bool, error) {
+	var val int
+	err := s.reader.QueryRowContext(ctx, `
+		SELECT dm_sync_enabled FROM im_bot_sync WHERE local_bot_id = ?
+	`, localBotID).Scan(&val)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return val != 0, nil
 }
 
 // --- Conversations & Membership ---
@@ -1103,6 +1429,11 @@ func upsertConversationTx(ctx context.Context, tx *sql.Tx, conv Conversation, cr
 		conv.DMKey = CanonicalDMKey(resolvedMembers[0], resolvedMembers[1])
 	}
 
+	preserveOnUnenroll := 0
+	if conv.Kind == ConversationKindDM && conv.SyncState == SyncStateLocalOnly && conv.RemoteID == "" {
+		preserveOnUnenroll = 1
+	}
+
 	targetID := conv.ID
 	if conv.RemoteID != "" {
 		if mapped := resolveLocalIDTx(ctx, tx, "conversation", conv.RemoteID); mapped != conv.RemoteID {
@@ -1122,6 +1453,35 @@ func upsertConversationTx(ctx context.Context, tx *sql.Tx, conv Conversation, cr
 		var existingByDM string
 		if err := tx.QueryRowContext(ctx, `SELECT id FROM im_conversations WHERE dm_key = ? LIMIT 1`, conv.DMKey).Scan(&existingByDM); err == nil && existingByDM != "" {
 			targetID = existingByDM
+		}
+	}
+	if conv.Kind == ConversationKindDM && len(resolvedMembers) == 2 {
+		var selfMemberID string
+		_ = tx.QueryRowContext(ctx, `SELECT member_id FROM im_accounts WHERE id = ? LIMIT 1`, defaultAccountRowID).Scan(&selfMemberID)
+		var peerBotID string
+		if selfMemberID != "" && selfMemberID != defaultLocalOwnerID {
+			if resolvedMembers[0] == selfMemberID {
+				peerBotID = resolvedMembers[1]
+			} else if resolvedMembers[1] == selfMemberID {
+				peerBotID = resolvedMembers[0]
+			}
+		}
+		if peerBotID != "" && isLocalBotDMSyncEnabledTx(ctx, tx, peerBotID) {
+			localDMKey := CanonicalDMKey(defaultLocalOwnerID, peerBotID)
+			var localDMID string
+			if err := tx.QueryRowContext(ctx, `SELECT id FROM im_conversations WHERE dm_key = ? LIMIT 1`, localDMKey).Scan(&localDMID); err == nil && localDMID != "" {
+				preserveOnUnenroll = 1
+				if targetID != localDMID {
+					var targetExists int
+					_ = tx.QueryRowContext(ctx, `SELECT COUNT(1) FROM im_conversations WHERE id = ?`, targetID).Scan(&targetExists)
+					if targetExists > 0 {
+						if err := mergeCompetingConversationTx(ctx, tx, localDMID, targetID); err != nil {
+							return "", err
+						}
+					}
+					targetID = localDMID
+				}
+			}
 		}
 	}
 
@@ -1168,12 +1528,13 @@ func upsertConversationTx(ctx context.Context, tx *sql.Tx, conv Conversation, cr
 		archivedAt = *conv.ArchivedAt
 	}
 	_, err = tx.ExecContext(ctx, `
-		INSERT INTO im_conversation_meta (conversation_id, created_by_member_id, last_message_at, archived_at)
-		VALUES (?, ?, ?, ?)
+		INSERT INTO im_conversation_meta (conversation_id, created_by_member_id, last_message_at, archived_at, preserve_on_unenroll)
+		VALUES (?, ?, ?, ?, ?)
 		ON CONFLICT(conversation_id) DO UPDATE SET
 			last_message_at = COALESCE(excluded.last_message_at, im_conversation_meta.last_message_at),
-			archived_at = excluded.archived_at
-	`, targetID, resolveLocalIDTx(ctx, tx, "member", createdBy), lastMsgAt, archivedAt)
+			archived_at = excluded.archived_at,
+			preserve_on_unenroll = MAX(im_conversation_meta.preserve_on_unenroll, excluded.preserve_on_unenroll)
+	`, targetID, resolveLocalIDTx(ctx, tx, "member", createdBy), lastMsgAt, archivedAt, preserveOnUnenroll)
 	if err != nil {
 		return "", err
 	}
@@ -1322,6 +1683,8 @@ func (s *Store) listConversationMemberIDs(ctx context.Context, conversationID st
 	return out, rows.Err()
 }
 
+// ListConversationMembers returns members of a conversation without metadata_json
+// so hot-path sends, history loads, and conversation reads avoid reading large blobs.
 func (s *Store) ListConversationMembers(ctx context.Context, conversationID string) ([]Member, error) {
 	rows, err := s.reader.QueryContext(ctx, `
 		SELECT m.id, m.locality, m.remote_id, m.kind, m.status, m.handle, m.display_name,
@@ -1337,7 +1700,7 @@ func (s *Store) ListConversationMembers(ctx context.Context, conversationID stri
 	defer rows.Close()
 	out := []Member{}
 	for rows.Next() {
-		m, err := scanMember(rows)
+		m, err := scanMemberLite(rows)
 		if err != nil {
 			return nil, err
 		}
@@ -1377,16 +1740,20 @@ func (s *Store) IsAnyMemberInConversation(ctx context.Context, conversationID st
 // Atomic entity + outbox write methods (P1-2).
 
 func (s *Store) CreateChannelWithOutbox(ctx context.Context, conv Conversation, createdBy, scope, enrollmentID string, outbox *OutboxItem) (Conversation, error) {
+	targetID := conv.ID
 	err := s.withWriteTx(ctx, func(tx *sql.Tx) error {
 		if scope == ScopeCompany && enrollmentID != "" {
 			if err := assertActiveEnrollmentTx(ctx, tx, enrollmentID); err != nil {
 				return err
 			}
 		}
-		if _, err := upsertConversationTx(ctx, tx, conv, createdBy, scope, enrollmentID); err != nil {
-			return err
+		var uerr error
+		targetID, uerr = upsertConversationTx(ctx, tx, conv, createdBy, scope, enrollmentID)
+		if uerr != nil {
+			return uerr
 		}
 		if outbox != nil {
+			outbox.ConversationID = targetID
 			if err := enqueueOutboxTx(ctx, tx, *outbox); err != nil {
 				return err
 			}
@@ -1396,8 +1763,9 @@ func (s *Store) CreateChannelWithOutbox(ctx context.Context, conv Conversation, 
 	if err != nil {
 		return Conversation{}, err
 	}
-	stored, gerr := s.GetConversation(ctx, conv.ID)
+	stored, gerr := s.GetConversation(ctx, targetID)
 	if gerr != nil || stored == nil {
+		conv.ID = targetID
 		return conv, gerr
 	}
 	return *stored, nil
@@ -1405,6 +1773,289 @@ func (s *Store) CreateChannelWithOutbox(ctx context.Context, conv Conversation, 
 
 func (s *Store) OpenDMWithOutbox(ctx context.Context, conv Conversation, createdBy, scope, enrollmentID string, outbox *OutboxItem) (Conversation, error) {
 	return s.CreateChannelWithOutbox(ctx, conv, createdBy, scope, enrollmentID, outbox)
+}
+
+func ensureLocalOwnerMemberTx(ctx context.Context, tx *sql.Tx, now string) error {
+	var exists int
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(1) FROM im_members WHERE id = ?`, defaultLocalOwnerID).Scan(&exists); err != nil {
+		return err
+	}
+	if exists > 0 {
+		return nil
+	}
+	if _, err := tx.ExecContext(ctx, `
+		INSERT INTO im_members (id, locality, kind, status, handle, display_name, is_local, sync_state, created_at, updated_at)
+		VALUES (?, 'local', 'human', 'active', 'owner', 'Owner', 1, 'local_only', ?, ?)
+	`, defaultLocalOwnerID, now, now); err != nil {
+		return err
+	}
+	return setEntityScopeTx(ctx, tx, "member", defaultLocalOwnerID, ScopeLocal, "")
+}
+
+func isLocalBotDMSyncEnabledTx(ctx context.Context, tx *sql.Tx, botMemberID string) bool {
+	var isLocal int
+	var kind string
+	var localBotID sql.NullString
+	if err := tx.QueryRowContext(ctx, `
+		SELECT is_local, kind, local_bot_id FROM im_members WHERE id = ?
+	`, botMemberID).Scan(&isLocal, &kind, &localBotID); err != nil || isLocal == 0 || kind != string(MemberKindBot) {
+		return false
+	}
+	lbid := strings.TrimSpace(localBotID.String)
+	if lbid == "" && strings.HasPrefix(botMemberID, "bot_") {
+		lbid = strings.TrimPrefix(botMemberID, "bot_")
+	}
+	if lbid == "" {
+		return false
+	}
+	var enabled int
+	if err := tx.QueryRowContext(ctx, `
+		SELECT dm_sync_enabled FROM im_bot_sync WHERE local_bot_id = ?
+	`, lbid).Scan(&enabled); err != nil {
+		return false
+	}
+	return enabled != 0
+}
+
+// SetConversationPreserveOnUnenroll sets the preserve_on_unenroll flag on a conversation.
+func (s *Store) SetConversationPreserveOnUnenroll(ctx context.Context, conversationID string, preserve bool) error {
+	val := 0
+	if preserve {
+		val = 1
+	}
+	return s.withWriteTx(ctx, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `
+			INSERT INTO im_conversation_meta (conversation_id, preserve_on_unenroll)
+			VALUES (?, ?)
+			ON CONFLICT(conversation_id) DO UPDATE SET preserve_on_unenroll = excluded.preserve_on_unenroll
+		`, conversationID, val)
+		return err
+	})
+}
+
+// UpgradeLocalDMForSync upgrades or merges an existing local DM for localBotMemberID
+// in place into a company-scoped DM with preserve_on_unenroll = 1. Returns nil, nil
+// if neither a local nor a company DM exists for the bot yet.
+// FindBotDMConversationID returns the local conversation ID of the owner's DM with
+// a local bot (preferring the company DM key when selfMemberID is set, then falling
+// back to the local owner DM key).
+func (s *Store) FindBotDMConversationID(ctx context.Context, localBotMemberID, selfMemberID string) string {
+	var id string
+	if selfMemberID != "" && selfMemberID != defaultLocalOwnerID {
+		companyKey := CanonicalDMKey(selfMemberID, localBotMemberID)
+		if err := s.reader.QueryRowContext(ctx, `SELECT id FROM im_conversations WHERE dm_key = ? AND kind = 'dm' LIMIT 1`, companyKey).Scan(&id); err == nil && id != "" {
+			return id
+		}
+	}
+	localKey := CanonicalDMKey(defaultLocalOwnerID, localBotMemberID)
+	_ = s.reader.QueryRowContext(ctx, `SELECT id FROM im_conversations WHERE dm_key = ? AND kind = 'dm' LIMIT 1`, localKey).Scan(&id)
+	return id
+}
+
+func (s *Store) UpgradeLocalDMForSync(ctx context.Context, localBotMemberID, selfMemberID, enrollmentID, remoteConvID string, outbox *OutboxItem) (*Conversation, error) {
+	now := FormatTimestamp(time.Now())
+	var targetID string
+	err := s.withWriteTx(ctx, func(tx *sql.Tx) error {
+		if enrollmentID != "" {
+			if err := assertActiveEnrollmentTx(ctx, tx, enrollmentID); err != nil {
+				return err
+			}
+		}
+		localDMKey := CanonicalDMKey(defaultLocalOwnerID, localBotMemberID)
+		companyDMKey := CanonicalDMKey(selfMemberID, localBotMemberID)
+
+		var localID string
+		_ = tx.QueryRowContext(ctx, `SELECT id FROM im_conversations WHERE dm_key = ? LIMIT 1`, localDMKey).Scan(&localID)
+
+		var companyID string
+		if remoteConvID != "" {
+			_ = tx.QueryRowContext(ctx, `SELECT id FROM im_conversations WHERE id = ? OR remote_id = ? LIMIT 1`, remoteConvID, remoteConvID).Scan(&companyID)
+			if companyID == "" {
+				if mapped := resolveLocalIDTx(ctx, tx, "conversation", remoteConvID); mapped != remoteConvID {
+					var exists int
+					_ = tx.QueryRowContext(ctx, `SELECT COUNT(1) FROM im_conversations WHERE id = ?`, mapped).Scan(&exists)
+					if exists > 0 {
+						companyID = mapped
+					}
+				}
+			}
+		}
+		if companyID == "" {
+			_ = tx.QueryRowContext(ctx, `SELECT id FROM im_conversations WHERE dm_key = ? LIMIT 1`, companyDMKey).Scan(&companyID)
+		}
+
+		if localID == "" && companyID == "" {
+			return nil
+		}
+
+		if localID != "" {
+			targetID = localID
+			if companyID != "" && companyID != localID {
+				if err := mergeCompetingConversationTx(ctx, tx, localID, companyID); err != nil {
+					return err
+				}
+			}
+		} else {
+			targetID = companyID
+		}
+
+		syncState := string(SyncStatePendingSync)
+		var remoteArg any
+		if remoteConvID != "" {
+			syncState = string(SyncStateSynced)
+			remoteArg = remoteConvID
+		} else {
+			var existingRemote sql.NullString
+			_ = tx.QueryRowContext(ctx, `SELECT remote_id FROM im_conversations WHERE id = ?`, targetID).Scan(&existingRemote)
+			if existingRemote.Valid && existingRemote.String != "" {
+				syncState = string(SyncStateSynced)
+				remoteArg = existingRemote.String
+			}
+		}
+
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE im_conversations
+			SET dm_key = ?, remote_id = COALESCE(?, remote_id), sync_state = ?, updated_at = ?
+			WHERE id = ?
+		`, companyDMKey, remoteArg, syncState, now, targetID); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `
+			INSERT INTO im_conversation_meta (conversation_id, preserve_on_unenroll)
+			VALUES (?, 1)
+			ON CONFLICT(conversation_id) DO UPDATE SET preserve_on_unenroll = 1
+		`, targetID); err != nil {
+			return err
+		}
+		if remoteConvID != "" && remoteConvID != targetID {
+			if _, err := tx.ExecContext(ctx, `
+				INSERT INTO im_id_map (entity_kind, local_id, remote_id) VALUES ('conversation', ?, ?)
+				ON CONFLICT(entity_kind, local_id) DO UPDATE SET remote_id = excluded.remote_id
+			`, targetID, remoteConvID); err != nil {
+				return err
+			}
+		}
+		if selfMemberID != "" {
+			if err := ensureMemberStubTx(ctx, tx, selfMemberID, ScopeCompany, enrollmentID); err != nil {
+				return err
+			}
+			if _, err := tx.ExecContext(ctx, `
+				INSERT OR IGNORE INTO im_conversation_members (conversation_id, member_id, role, joined_at)
+				VALUES (?, ?, 'member', ?)
+			`, targetID, selfMemberID, now); err != nil {
+				return err
+			}
+		}
+		if err := setEntityScopeTx(ctx, tx, "conversation", targetID, ScopeCompany, enrollmentID); err != nil {
+			return err
+		}
+		if outbox != nil && remoteArg == nil {
+			outbox.ConversationID = targetID
+			if err := enqueueOutboxTx(ctx, tx, *outbox); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	if targetID == "" {
+		return nil, nil
+	}
+	return s.GetConversation(ctx, targetID)
+}
+
+// BackfillMessageRow holds the minimal im_messages fields required for history backfill.
+type BackfillMessageRow struct {
+	ID             string
+	SenderMemberID string
+	RootID         string
+	ClientMsgID    string
+	Body           string
+	MentionsJSON   string
+	CreatedAt      string
+}
+
+// ListUnsyncedMessagesForBackfill returns all messages in conversationID lacking a
+// remote_id, ordered with root messages strictly before replies, then chronologically.
+func (s *Store) ListUnsyncedMessagesForBackfill(ctx context.Context, conversationID string) ([]BackfillMessageRow, error) {
+	rows, err := s.reader.QueryContext(ctx, `
+		SELECT id, sender_member_id, COALESCE(root_id, ''), client_msg_id, body, mentions_json, created_at
+		FROM im_messages
+		WHERE conversation_id = ? AND (remote_id IS NULL OR remote_id = '')
+		ORDER BY (root_id IS NOT NULL AND root_id <> '') ASC, created_at ASC, rowid ASC
+	`, conversationID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []BackfillMessageRow{}
+	for rows.Next() {
+		var r BackfillMessageRow
+		if err := rows.Scan(&r.ID, &r.SenderMemberID, &r.RootID, &r.ClientMsgID, &r.Body, &r.MentionsJSON, &r.CreatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+// ResolveMessageRemoteID looks up the remote_id for a local message via im_messages or im_id_map.
+func (s *Store) ResolveMessageRemoteID(ctx context.Context, localMsgID string) string {
+	var remoteID sql.NullString
+	if err := s.reader.QueryRowContext(ctx, `SELECT remote_id FROM im_messages WHERE id = ? LIMIT 1`, localMsgID).Scan(&remoteID); err == nil && remoteID.Valid && remoteID.String != "" {
+		return remoteID.String
+	}
+	if err := s.reader.QueryRowContext(ctx, `SELECT remote_id FROM im_id_map WHERE entity_kind = 'message' AND local_id = ? LIMIT 1`, localMsgID).Scan(&remoteID); err == nil && remoteID.Valid && remoteID.String != "" {
+		return remoteID.String
+	}
+	return ""
+}
+
+// ImportedMessageMapping pairs a local message ID with its server-assigned remote ID.
+type ImportedMessageMapping struct {
+	LocalID  string
+	RemoteID string
+}
+
+// ReconcileImportedMessages atomically reconciles a batch of imported messages into
+// remote_id, im_id_map, and sync_state = 'synced' without altering created_at.
+func (s *Store) ReconcileImportedMessages(ctx context.Context, expectedEnrollmentID string, mappings []ImportedMessageMapping) error {
+	if len(mappings) == 0 {
+		return nil
+	}
+	return s.withWriteTx(ctx, func(tx *sql.Tx) error {
+		if expectedEnrollmentID != "" {
+			if err := assertActiveEnrollmentTx(ctx, tx, expectedEnrollmentID); err != nil {
+				return err
+			}
+		}
+		for _, m := range mappings {
+			if err := reconcileMessageRemoteTx(ctx, tx, m.LocalID, WireMessage{ID: m.RemoteID}, 0); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+// LatestRemoteMessageID returns the remote_id of the latest synced message in conversationID.
+func (s *Store) LatestRemoteMessageID(ctx context.Context, conversationID string) (string, error) {
+	var remoteID string
+	err := s.reader.QueryRowContext(ctx, `
+		SELECT remote_id FROM im_messages
+		WHERE conversation_id = ? AND remote_id IS NOT NULL AND remote_id <> ''
+		ORDER BY created_at DESC, rowid DESC
+		LIMIT 1
+	`, conversationID).Scan(&remoteID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	return remoteID, nil
 }
 
 func (s *Store) UpdateConversationWithOutbox(ctx context.Context, conv Conversation, createdBy, scope, enrollmentID string, outbox *OutboxItem) (Conversation, error) {
@@ -1476,6 +2127,10 @@ func (s *Store) RemoveMemberWithOutbox(ctx context.Context, conversationID, memb
 }
 
 func (s *Store) MarkReadWithOutbox(ctx context.Context, rc ReadCursor, outbox *OutboxItem) (ReadCursor, error) {
+	return s.markReadWithOutbox(ctx, rc, outbox, []string{rc.MemberID}, nil)
+}
+
+func (s *Store) markReadWithOutbox(ctx context.Context, rc ReadCursor, outbox *OutboxItem, checkMemberIDs, mirrorMemberIDs []string) (ReadCursor, error) {
 	now := FormatTimestamp(time.Now())
 	if rc.UpdatedAt == "" {
 		rc.UpdatedAt = now
@@ -1490,16 +2145,24 @@ func (s *Store) MarkReadWithOutbox(ctx context.Context, rc ReadCursor, outbox *O
 	if rc.LastReadMessageID != nil {
 		lastMsgID = *rc.LastReadMessageID
 	}
+	checkIDs := DedupStrings(append([]string{rc.MemberID}, checkMemberIDs...))
+	mirrorIDs := DedupStrings(mirrorMemberIDs)
 
 	err := s.withWriteTx(ctx, func(tx *sql.Tx) error {
 		// Ignore delayed visibility acknowledgements for older pages, including
 		// the outbox write, under the same writer lock as the cursor update.
 		var newer string
+		args := make([]any, 0, len(checkIDs)+2)
+		args = append(args, lastMsgID, rc.ConversationID)
+		for _, id := range checkIDs {
+			args = append(args, id)
+		}
 		err := tx.QueryRowContext(ctx, `SELECT old.id FROM im_read_cursors c
- JOIN im_messages old ON old.id=c.last_read_message_id
+ JOIN im_messages old ON old.id=c.last_read_message_id AND old.conversation_id=c.conversation_id
  JOIN im_messages incoming ON incoming.id=? AND incoming.conversation_id=c.conversation_id
- WHERE c.conversation_id=? AND c.member_id=? AND old.root_id IS NULL AND incoming.root_id IS NULL
- AND (old.created_at,old.rowid)>(incoming.created_at,incoming.rowid)`, lastMsgID, rc.ConversationID, rc.MemberID).Scan(&newer)
+ WHERE c.conversation_id=? AND c.member_id IN (`+sqlPlaceholders(len(checkIDs))+`) AND old.root_id IS NULL AND incoming.root_id IS NULL
+ AND (old.created_at,old.rowid)>(incoming.created_at,incoming.rowid)
+ ORDER BY old.created_at DESC, old.rowid DESC LIMIT 1`, args...).Scan(&newer)
 		if err == nil {
 			rc.LastReadMessageID = &newer
 			return nil
@@ -1509,6 +2172,16 @@ func (s *Store) MarkReadWithOutbox(ctx context.Context, rc ReadCursor, outbox *O
 		}
 		if err := upsertReadCursorTx(ctx, tx, rc, lastMsgID, lastReadAt); err != nil {
 			return err
+		}
+		for _, mid := range mirrorIDs {
+			if mid == "" || mid == rc.MemberID {
+				continue
+			}
+			mirrored := rc
+			mirrored.MemberID = mid
+			if err := upsertReadCursorTx(ctx, tx, mirrored, lastMsgID, lastReadAt); err != nil {
+				return err
+			}
 		}
 		if outbox != nil {
 			if err := enqueueOutboxTx(ctx, tx, *outbox); err != nil {
@@ -1584,18 +2257,7 @@ func (s *Store) ListConversationsForMembers(ctx context.Context, ownerMemberIDs 
 			continue
 		}
 		lastMsg, _ := s.GetLastTopLevelMessage(ctx, cid)
-		cursor, _ := s.GetReadCursor(ctx, cid, primaryMemberID)
-		if cursor == nil {
-			for _, oid := range ids {
-				if oid == primaryMemberID {
-					continue
-				}
-				if c2, _ := s.GetReadCursor(ctx, cid, oid); c2 != nil {
-					cursor = c2
-					break
-				}
-			}
-		}
+		cursor, _ := s.getLatestReadCursor(ctx, cid, append([]string{primaryMemberID}, ids...))
 		summaries = append(summaries, ConversationSummary{
 			Conversation: *conv,
 			LastMessage:  lastMsg,
@@ -1772,6 +2434,11 @@ func (s *Store) CommitMessageBatch(ctx context.Context, batch MessageBatchCommit
 			if err := insertMessageTx(ctx, tx, *batch.Mirror); err != nil {
 				return err
 			}
+			if len(batch.LocalComposer) > 0 {
+				if _, err := tx.ExecContext(ctx, "INSERT INTO im_local_composers(message_id,payload) VALUES(?,?)", batch.Mirror.ID, string(batch.LocalComposer)); err != nil {
+					return err
+				}
+			}
 		}
 		if batch.ClearDraftConv != "" {
 			rootKey := ""
@@ -1821,7 +2488,7 @@ func (s *Store) CommitMessageBatch(ctx context.Context, batch MessageBatchCommit
 				}
 				var msgRowID int64
 				_ = tx.QueryRowContext(ctx, `SELECT rowid FROM im_messages WHERE id = ?`, batch.Primary.ID).Scan(&msgRowID)
-				intents, werr := enqueueWakeIntentsTx(ctx, tx, batch.EnrollmentID, batch.Primary.ConversationID, batch.Primary, msgRowID, false, hopCount, exp, nowRef, lookback, batch.SenderDeviceID, batch.LocalMachines)
+				intents, werr := enqueueWakeIntentsTx(ctx, tx, batch.EnrollmentID, batch.Primary.ConversationID, batch.Primary, msgRowID, false, hopCount, exp, nowRef, lookback, batch.SenderDeviceID, batch.LocalMachines, false)
 				if werr != nil {
 					return werr
 				}
@@ -2002,15 +2669,22 @@ type CommitRemoteEventParams struct {
 	FetchedMembers   []WireMember
 }
 
+type ReactionUpdate struct {
+	ConversationID string
+	MessageID      string
+	Reactions      []Reaction
+}
+
 type CommitRemoteEventOutcome struct {
-	Inserted     bool
-	Conversation *Conversation
-	Message      *Message
-	Deduplicated bool
-	Member       *Member
-	MemberReason string
-	ReadCursor   *ReadCursor
-	WakeIntents  []WakeIntent
+	Inserted       bool
+	Conversation   *Conversation
+	Message        *Message
+	Deduplicated   bool
+	Member         *Member
+	MemberReason   string
+	ReadCursor     *ReadCursor
+	ReactionUpdate *ReactionUpdate
+	WakeIntents    []WakeIntent
 }
 
 func (s *Store) CommitRemoteEventTx(ctx context.Context, p CommitRemoteEventParams) (CommitRemoteEventOutcome, error) {
@@ -2134,6 +2808,93 @@ func (s *Store) CommitRemoteEventTx(ctx context.Context, p CommitRemoteEventPara
 			convIDForReceipt = rc.ConversationID
 			out.ReadCursor = &rc
 
+		case WireEventReactionUpdated:
+			var payload WireReactionUpdatedPayload
+			if err := json.Unmarshal(p.Event.Payload, &payload); err != nil {
+				return err
+			}
+			localConvID := ""
+			if strings.TrimSpace(payload.ConversationID) != "" {
+				localConvID = resolveLocalIDTx(ctx, tx, "conversation", payload.ConversationID)
+			}
+			localMsgID := ""
+			if strings.TrimSpace(payload.MessageID) != "" {
+				localMsgID = resolveLocalIDTx(ctx, tx, "message", payload.MessageID)
+			}
+			if localMsgID != "" || payload.MessageID != "" {
+				var dbMsgID, dbConvID, existingRaw string
+				lookupID := localMsgID
+				if lookupID == "" {
+					lookupID = payload.MessageID
+				}
+				qerr := tx.QueryRowContext(ctx, `
+					SELECT id, conversation_id, reactions_json
+					FROM im_messages
+					WHERE id = ? OR remote_id = ?
+					LIMIT 1
+				`, lookupID, payload.MessageID).Scan(&dbMsgID, &dbConvID, &existingRaw)
+				if qerr == nil && dbMsgID != "" {
+					var list []Reaction
+					trimmedReactions := bytes.TrimSpace(payload.Reactions)
+					if len(trimmedReactions) > 0 && trimmedReactions[0] == '[' {
+						var aggs []WireReactionAggregate
+						if uerr := json.Unmarshal(trimmedReactions, &aggs); uerr != nil {
+							return uerr
+						}
+						list = make([]Reaction, 0, len(aggs))
+						for _, agg := range aggs {
+							emoji := strings.TrimSpace(agg.Emoji)
+							if emoji == "" {
+								continue
+							}
+							mapped := make([]string, 0, len(agg.MemberIDs))
+							seen := map[string]bool{}
+							for _, rid := range agg.MemberIDs {
+								if strings.TrimSpace(rid) == "" {
+									continue
+								}
+								lid := resolveLocalIDTx(ctx, tx, "member", rid)
+								if !seen[lid] {
+									seen[lid] = true
+									mapped = append(mapped, lid)
+								}
+							}
+							if len(mapped) > 0 {
+								list = append(list, Reaction{Emoji: emoji, MemberIDs: mapped})
+							}
+						}
+					} else if strings.TrimSpace(payload.Emoji) != "" && strings.TrimSpace(payload.MemberID) != "" {
+						_ = json.Unmarshal([]byte(existingRaw), &list)
+						list = applyReactionDelta(list, resolveLocalIDTx(ctx, tx, "member", payload.MemberID), strings.TrimSpace(payload.Emoji), payload.On)
+					} else {
+						_ = json.Unmarshal([]byte(existingRaw), &list)
+					}
+					if list == nil {
+						list = []Reaction{}
+					}
+					encoded, merr := json.Marshal(list)
+					if merr != nil {
+						return merr
+					}
+					if _, uerr := tx.ExecContext(ctx, `
+						UPDATE im_messages SET reactions_json = ? WHERE id = ? AND conversation_id = ?
+					`, string(encoded), dbMsgID, dbConvID); uerr != nil {
+						return uerr
+					}
+					convIDForReceipt = dbConvID
+					msgIDForReceipt = dbMsgID
+					out.ReactionUpdate = &ReactionUpdate{
+						ConversationID: dbConvID,
+						MessageID:      dbMsgID,
+						Reactions:      list,
+					}
+				} else if qerr != nil && !errors.Is(qerr, sql.ErrNoRows) {
+					return qerr
+				} else if localConvID != "" {
+					convIDForReceipt = localConvID
+				}
+			}
+
 		case WireEventMessageCreated:
 			var payload WireMessageCreatedPayload
 			if err := json.Unmarshal(p.Event.Payload, &payload); err != nil {
@@ -2217,11 +2978,19 @@ func (s *Store) CommitRemoteEventTx(ctx context.Context, p CommitRemoteEventPara
 				SELECT id FROM im_messages WHERE id = ? OR remote_id = ? LIMIT 1
 			`, wm.ID, wm.ID).Scan(&existingLocalMsgID)
 			if existingLocalMsgID == "" && wm.ClientMsgID != "" {
-				_ = tx.QueryRowContext(ctx, `
-					SELECT id FROM im_messages
-					WHERE conversation_id = ? AND sender_member_id = ? AND client_msg_id = ?
-					LIMIT 1
-				`, localConvID, localSenderID, wm.ClientMsgID).Scan(&existingLocalMsgID)
+				if p.SelfMemberID != "" && localSenderID == p.SelfMemberID {
+					_ = tx.QueryRowContext(ctx, `
+						SELECT id FROM im_messages
+						WHERE conversation_id = ? AND sender_member_id IN (?, ?) AND client_msg_id = ?
+						LIMIT 1
+					`, localConvID, localSenderID, defaultLocalOwnerID, wm.ClientMsgID).Scan(&existingLocalMsgID)
+				} else {
+					_ = tx.QueryRowContext(ctx, `
+						SELECT id FROM im_messages
+						WHERE conversation_id = ? AND sender_member_id = ? AND client_msg_id = ?
+						LIMIT 1
+					`, localConvID, localSenderID, wm.ClientMsgID).Scan(&existingLocalMsgID)
+				}
 			}
 
 			var storedMsg Message
@@ -2274,7 +3043,7 @@ func (s *Store) CommitRemoteEventTx(ctx context.Context, p CommitRemoteEventPara
 			convIDForReceipt = localConvID
 			out.Message = &storedMsg
 
-			if !out.Deduplicated {
+			if !out.Deduplicated && (p.SelfDeviceID == "" || wm.SenderDeviceID != p.SelfDeviceID) {
 				var senderKind string
 				_ = tx.QueryRowContext(ctx, `SELECT kind FROM im_members WHERE id = ?`, localSenderID).Scan(&senderKind)
 				if senderKind == string(MemberKindBot) {
@@ -2307,7 +3076,8 @@ func (s *Store) CommitRemoteEventTx(ctx context.Context, p CommitRemoteEventPara
 				var msgRowID int64
 				_ = tx.QueryRowContext(ctx, `SELECT rowid FROM im_messages WHERE id = ?`, storedMsg.ID).Scan(&msgRowID)
 				if now.Sub(msgTime) <= lookback && hopCountForReceipt <= hopCap {
-					intents, werr := enqueueWakeIntentsTx(ctx, tx, p.EnrollmentID, localConvID, storedMsg, msgRowID, true, hopCountForReceipt, now.Add(lookback), now, lookback, wm.SenderDeviceID, p.LocalMachines)
+					isOwnerSelf := p.SelfMemberID != "" && wm.SenderMemberID == p.SelfMemberID
+					intents, werr := enqueueWakeIntentsTx(ctx, tx, p.EnrollmentID, localConvID, storedMsg, msgRowID, true, hopCountForReceipt, now.Add(lookback), now, lookback, wm.SenderDeviceID, p.LocalMachines, isOwnerSelf)
 					if werr != nil {
 						return werr
 					}
@@ -2375,6 +3145,7 @@ func enqueueWakeIntentsTx(
 	wakeMaxLookback time.Duration,
 	senderDeviceID string,
 	localMachines map[string]bool,
+	isOwnerSelf bool,
 ) ([]WakeIntent, error) {
 	var convKind string
 	if err := tx.QueryRowContext(ctx, `SELECT kind FROM im_conversations WHERE id = ?`, convID).Scan(&convKind); err != nil {
@@ -2442,7 +3213,7 @@ func enqueueWakeIntentsTx(
 		}
 		// Pillar 2: Private Bot DM machine ACL — deny remote DM wake from unauthorized machine/device.
 		if convKind == string(ConversationKindDM) && isRemote && senderDeviceID != "" {
-			if !canMachineDMBotTx(ctx, tx, mid, senderDeviceID, isLocalInt != 0, localMachines) {
+			if !canMachineDMBotTx(ctx, tx, mid, senderDeviceID, isLocalInt != 0, isOwnerSelf, localMachines) {
 				continue
 			}
 		}
@@ -2545,6 +3316,66 @@ func (s *Store) GetMessage(ctx context.Context, id string) (*Message, error) {
 		return nil, fmt.Errorf("im store: get message: %w", err)
 	}
 	return &msg, nil
+}
+
+// GetLocalComposers batch-fetches stored composer payloads (items, context_items,
+// composer_document) for the given message IDs from im_local_composers.
+func (s *Store) GetLocalComposers(ctx context.Context, messageIDs []string) (map[string][]byte, error) {
+	out := make(map[string][]byte)
+	if len(messageIDs) == 0 {
+		return out, nil
+	}
+	seen := make(map[string]struct{}, len(messageIDs))
+	unique := make([]string, 0, len(messageIDs))
+	for _, id := range messageIDs {
+		id = strings.TrimSpace(id)
+		if id == "" {
+			continue
+		}
+		if _, ok := seen[id]; ok {
+			continue
+		}
+		seen[id] = struct{}{}
+		unique = append(unique, id)
+	}
+	if len(unique) == 0 {
+		return out, nil
+	}
+	const chunkSize = 500
+	for start := 0; start < len(unique); start += chunkSize {
+		end := start + chunkSize
+		if end > len(unique) {
+			end = len(unique)
+		}
+		chunk := unique[start:end]
+		placeholders := make([]string, len(chunk))
+		args := make([]any, len(chunk))
+		for i, id := range chunk {
+			placeholders[i] = "?"
+			args[i] = id
+		}
+		query := "SELECT message_id, payload FROM im_local_composers WHERE message_id IN (" + strings.Join(placeholders, ",") + ")"
+		rows, err := s.reader.QueryContext(ctx, query, args...)
+		if err != nil {
+			return nil, fmt.Errorf("im store: get local composers: %w", err)
+		}
+		for rows.Next() {
+			var mid, payload string
+			if err := rows.Scan(&mid, &payload); err != nil {
+				_ = rows.Close()
+				return nil, fmt.Errorf("im store: scan local composer: %w", err)
+			}
+			if payload != "" {
+				out[mid] = []byte(payload)
+			}
+		}
+		if err := rows.Err(); err != nil {
+			_ = rows.Close()
+			return nil, fmt.Errorf("im store: iterate local composers: %w", err)
+		}
+		_ = rows.Close()
+	}
+	return out, nil
 }
 
 func (s *Store) FindMessageByClientMsgID(ctx context.Context, conversationID, senderMemberID, clientMsgID string) (*Message, error) {
@@ -3095,10 +3926,11 @@ func mergeCompetingConversationTx(ctx context.Context, tx *sql.Tx, targetID, com
 	}
 	var compCreatedBy string
 	var compLastMsgID, compLastMsgAt, compArchivedAt sql.NullString
+	var compPreserve int
 	if err := tx.QueryRowContext(ctx, `
-		SELECT created_by_member_id, last_message_id, last_message_at, archived_at
+		SELECT created_by_member_id, last_message_id, last_message_at, archived_at, preserve_on_unenroll
 		FROM im_conversation_meta WHERE conversation_id = ?
-	`, compID).Scan(&compCreatedBy, &compLastMsgID, &compLastMsgAt, &compArchivedAt); err != nil && !errors.Is(err, sql.ErrNoRows) {
+	`, compID).Scan(&compCreatedBy, &compLastMsgID, &compLastMsgAt, &compArchivedAt, &compPreserve); err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
 	if compLastMsgID.Valid {
@@ -3172,6 +4004,16 @@ func mergeCompetingConversationTx(ctx context.Context, tx *sql.Tx, targetID, com
 		}
 	}
 
+	if compPreserve != 0 {
+		if _, err := tx.ExecContext(ctx, `
+			INSERT INTO im_conversation_meta (conversation_id, preserve_on_unenroll)
+			VALUES (?, 1)
+			ON CONFLICT(conversation_id) DO UPDATE SET preserve_on_unenroll = 1
+		`, targetID); err != nil {
+			return err
+		}
+	}
+
 	// 5. Outbox, later, pins, read cursors, thread hops, wake intents, scope, and delete compID.
 	moveStmts := []struct {
 		sql  string
@@ -3181,7 +4023,14 @@ func mergeCompetingConversationTx(ctx context.Context, tx *sql.Tx, targetID, com
 		{`UPDATE im_later_items SET conversation_id = ? WHERE conversation_id = ?`, []any{targetID, compID}},
 		{`INSERT OR IGNORE INTO im_pins (conversation_id, message_id, pinned_by, pinned_at) SELECT ?, message_id, pinned_by, pinned_at FROM im_pins WHERE conversation_id = ?`, []any{targetID, compID}},
 		{`DELETE FROM im_pins WHERE conversation_id = ?`, []any{compID}},
-		{`INSERT OR IGNORE INTO im_read_cursors (conversation_id, member_id, last_read_message_id, last_read_at, updated_at) SELECT ?, member_id, last_read_message_id, last_read_at, updated_at FROM im_read_cursors WHERE conversation_id = ?`, []any{targetID, compID}},
+		{`INSERT INTO im_read_cursors (conversation_id, member_id, last_read_message_id, last_read_at, updated_at)
+		  SELECT ?, member_id, last_read_message_id, last_read_at, updated_at FROM im_read_cursors WHERE conversation_id = ?
+		  ON CONFLICT(conversation_id, member_id) DO UPDATE SET
+		    last_read_message_id = excluded.last_read_message_id,
+		    last_read_at = excluded.last_read_at,
+		    updated_at = excluded.updated_at
+		  WHERE (SELECT created_at, rowid FROM im_messages WHERE id = excluded.last_read_message_id AND conversation_id = im_read_cursors.conversation_id)
+		      > (SELECT created_at, rowid FROM im_messages WHERE id = im_read_cursors.last_read_message_id AND conversation_id = im_read_cursors.conversation_id)`, []any{targetID, compID}},
 		{`DELETE FROM im_read_cursors WHERE conversation_id = ?`, []any{compID}},
 		{`INSERT INTO im_thread_hops (conversation_id, root_id, bot_hop_count, updated_at)
 		  SELECT ?, root_id, bot_hop_count, updated_at FROM im_thread_hops WHERE conversation_id = ?
@@ -3485,6 +4334,10 @@ func (s *Store) GetReactions(ctx context.Context, conversationID, messageID stri
 }
 
 func (s *Store) ToggleReaction(ctx context.Context, conversationID, messageID, memberID, emoji string, on bool) ([]Reaction, error) {
+	return s.ToggleReactionWithOutbox(ctx, conversationID, messageID, memberID, emoji, on, nil)
+}
+
+func (s *Store) ToggleReactionWithOutbox(ctx context.Context, conversationID, messageID, memberID, emoji string, on bool, outbox *OutboxItem) ([]Reaction, error) {
 	var updated []Reaction
 	err := s.withWriteTx(ctx, func(tx *sql.Tx) error {
 		var raw string
@@ -3499,45 +4352,7 @@ func (s *Store) ToggleReaction(ctx context.Context, conversationID, messageID, m
 		}
 		var list []Reaction
 		_ = json.Unmarshal([]byte(raw), &list)
-
-		idx := -1
-		for i, r := range list {
-			if r.Emoji == emoji {
-				idx = i
-				break
-			}
-		}
-		if on {
-			if idx < 0 {
-				list = append(list, Reaction{Emoji: emoji, MemberIDs: []string{memberID}})
-			} else {
-				found := false
-				for _, m := range list[idx].MemberIDs {
-					if m == memberID {
-						found = true
-						break
-					}
-				}
-				if !found {
-					list[idx].MemberIDs = append(list[idx].MemberIDs, memberID)
-				}
-			}
-		} else if idx >= 0 {
-			next := make([]string, 0, len(list[idx].MemberIDs))
-			for _, m := range list[idx].MemberIDs {
-				if m != memberID {
-					next = append(next, m)
-				}
-			}
-			if len(next) == 0 {
-				list = append(list[:idx], list[idx+1:]...)
-			} else {
-				list[idx].MemberIDs = next
-			}
-		}
-		if list == nil {
-			list = []Reaction{}
-		}
+		list = applyReactionDelta(list, memberID, emoji, on)
 		encoded, err := json.Marshal(list)
 		if err != nil {
 			return err
@@ -3547,10 +4362,57 @@ func (s *Store) ToggleReaction(ctx context.Context, conversationID, messageID, m
 		`, string(encoded), messageID, conversationID); err != nil {
 			return err
 		}
+		if outbox != nil {
+			if err := enqueueOutboxTx(ctx, tx, *outbox); err != nil {
+				return err
+			}
+		}
 		updated = list
 		return nil
 	})
 	return updated, err
+}
+
+func applyReactionDelta(list []Reaction, memberID, emoji string, on bool) []Reaction {
+	idx := -1
+	for i, r := range list {
+		if r.Emoji == emoji {
+			idx = i
+			break
+		}
+	}
+	if on {
+		if idx < 0 {
+			list = append(list, Reaction{Emoji: emoji, MemberIDs: []string{memberID}})
+		} else {
+			found := false
+			for _, m := range list[idx].MemberIDs {
+				if m == memberID {
+					found = true
+					break
+				}
+			}
+			if !found {
+				list[idx].MemberIDs = append(list[idx].MemberIDs, memberID)
+			}
+		}
+	} else if idx >= 0 {
+		next := make([]string, 0, len(list[idx].MemberIDs))
+		for _, m := range list[idx].MemberIDs {
+			if m != memberID {
+				next = append(next, m)
+			}
+		}
+		if len(next) == 0 {
+			list = append(list[:idx], list[idx+1:]...)
+		} else {
+			list[idx].MemberIDs = next
+		}
+	}
+	if list == nil {
+		return []Reaction{}
+	}
+	return list
 }
 
 // --- Pins ---
@@ -3670,6 +4532,41 @@ func upsertReadCursorTx(ctx context.Context, tx *sql.Tx, rc ReadCursor, lastMsgI
 
 func (s *Store) UpsertReadCursor(ctx context.Context, rc ReadCursor) (ReadCursor, error) {
 	return s.MarkReadWithOutbox(ctx, rc, nil)
+}
+
+func (s *Store) getLatestReadCursor(ctx context.Context, conversationID string, memberIDs []string) (*ReadCursor, error) {
+	ids := DedupStrings(memberIDs)
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	args := make([]any, 0, len(ids)+1)
+	args = append(args, conversationID)
+	for _, id := range ids {
+		args = append(args, id)
+	}
+	var rc ReadCursor
+	var msgID, readAt string
+	err := s.reader.QueryRowContext(ctx, `
+		SELECT rc.conversation_id, rc.member_id, rc.last_read_message_id, rc.last_read_at, rc.updated_at
+		FROM im_read_cursors rc
+		LEFT JOIN im_messages m ON m.id = rc.last_read_message_id AND m.conversation_id = rc.conversation_id
+		WHERE rc.conversation_id = ? AND rc.member_id IN (`+sqlPlaceholders(len(ids))+`)
+		ORDER BY (m.id IS NOT NULL) DESC, COALESCE(m.created_at, '') DESC, COALESCE(m.rowid, 0) DESC, rc.updated_at DESC
+		LIMIT 1
+	`, args...).Scan(&rc.ConversationID, &rc.MemberID, &msgID, &readAt, &rc.UpdatedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if msgID != "" {
+		rc.LastReadMessageID = &msgID
+	}
+	if readAt != "" {
+		rc.LastReadAt = &readAt
+	}
+	return &rc, nil
 }
 
 func (s *Store) GetReadCursor(ctx context.Context, conversationID, memberID string) (*ReadCursor, error) {
@@ -5015,6 +5912,12 @@ func (s *Store) ListHomeItems(ctx context.Context, ownerMemberIDs []string) ([]H
 	}
 	_ = rows.Close()
 
+	ownerThreads := map[string]bool{}
+	for _, m := range msgs {
+		if m.RootID != nil && ownerSet[m.SenderMemberID] {
+			ownerThreads[*m.RootID] = true
+		}
+	}
 	items := []HomeItem{}
 	for _, m := range msgs {
 		if !vis[m.ConversationID] {
@@ -5034,7 +5937,7 @@ func (s *Store) ListHomeItems(ctx context.Context, ownerMemberIDs []string) ([]H
 			if mentioned {
 				kind = HomeKindMention
 			} else if m.RootID != nil {
-				if root, ok := byID[*m.RootID]; ok && ownerSet[root.SenderMemberID] {
+				if root, ok := byID[*m.RootID]; ok && (ownerSet[root.SenderMemberID] || ownerThreads[*m.RootID]) {
 					kind = HomeKindThreadReply
 				}
 			}

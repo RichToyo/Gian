@@ -1,5 +1,6 @@
 import { useEffect, useState, useSyncExternalStore } from 'react';
 import type { Session } from '@gian/shared';
+import { hostFetch } from '../api.js';
 import { loadBotConnectors, type BotConnector, type BotView } from '../bots/bots-client.js';
 import { useConnectorsRevision } from '../bots/connector-tokens.js';
 import {
@@ -11,9 +12,9 @@ import {
 /**
  * Connectors & MCP for the 0.8 UI (M7): one registry that serves many bots
  * (Q10). Inbound bindings are real (`GET /api/pa/bots/:id/connectors`). The
- * Gian-level MCP registry is local configuration until the Host owns it;
+ * The Gian-level MCP registry and per-bot opt-outs are persisted by the Go Host;
  * mounts, health and Test go through `ConnectorsApi` and are gated on its
- * capabilities. The per-bot opt-out is UI only. See README.md.
+ * capabilities. See README.md.
  */
 
 export type HealthState = 'alive' | 'unreachable' | 'checking' | 'disabled' | 'unchecked' | 'reserved';
@@ -57,7 +58,7 @@ export interface ConnectorEntry {
   icon: ConnectorIcon;
   /** Gian Built-in MCP: on for every agent, no opt-out. */
   alwaysOn?: boolean;
-  /** Browser Use / Computer Use: slots shown as Coming soon. */
+  /** Reserved built-in slots shown as Coming soon. */
   reserved?: boolean;
   enabled: boolean;
   health: ConnectorHealth;
@@ -65,14 +66,52 @@ export interface ConnectorEntry {
   toolCount?: number;
   inbound: InboundLink[];
   /**
-   * I3: whether agents really get this MCP. Gian Built-in MCP is always
-   * mounted; a registered MCP only once the adapter can mount (M7.H1).
-   * Until then it is *configured* here and nothing more.
+   * Whether agents really get this MCP. Gian Built-in MCP is always mounted;
+   * enabled registered MCPs are additive Host services on new proxy sessions.
    */
   mounted: boolean;
 }
 
 export const BUILTIN_ID = 'gian-builtin';
+export const BROWSER_USE_ID = 'browser-use';
+
+export interface BrowserUseStatus {
+  enabled: boolean;
+  driver: 'agent-browser' | 'legacy-cdp' | 'unavailable';
+  driver_note?: string;
+  tools: string[];
+}
+
+let browserUseStatus: BrowserUseStatus | null = null;
+const browserUseListeners = new Set<() => void>();
+
+function writeBrowserUseStatus(status: BrowserUseStatus): void {
+  browserUseStatus = status;
+  for (const listener of browserUseListeners) listener();
+}
+
+export function useBrowserUseStatus(): BrowserUseStatus | null {
+  useEffect(() => {
+    void hostRequest<BrowserUseStatus>('/api/browser-use/status').then(writeBrowserUseStatus).catch(() => {});
+  }, []);
+  return useSyncExternalStore(
+    listener => { browserUseListeners.add(listener); return () => browserUseListeners.delete(listener); },
+    () => browserUseStatus,
+    () => browserUseStatus,
+  );
+}
+
+export async function setBrowserUseEnabled(enabled: boolean): Promise<void> {
+  await hostRequest('/api/browser-use/status', 'PUT', { enabled });
+  const status = await hostRequest<BrowserUseStatus>('/api/browser-use/status');
+  writeBrowserUseStatus(status);
+}
+
+const BROWSER_USE_TOOLS = [
+  'browser.tabs', 'browser.open', 'browser.snapshot', 'browser.scroll', 'browser.batch', 'browser.diagnostics',
+  'browser.click', 'browser.fill', 'browser.press', 'browser.wait', 'browser.evaluate', 'browser.screenshot',
+  'browser.go_back', 'browser.reload', 'browser.close',
+];
 
 const BUILTIN_TOOLS = [
   'pa_progress', 'pa_ask', 'pa_send', 'schedule_create', 'schedule_list', 'schedule_update', 'memory_read', 'memory_write',
@@ -86,17 +125,26 @@ function builtinEntries(): ConnectorEntry[] {
       mcp: { transport: 'stdio', command: 'gian mcp', envKeys: [], tools: BUILTIN_TOOLS }, inbound: [], mounted: true,
     },
     {
-      id: 'browser-use', name: 'Browser Use', description: '', group: 'builtin', caps: { inbound: false, mcp: false }, icon: 'browser',
-      reserved: true, enabled: false, health: { state: 'reserved', checkedAt: null }, inbound: [], mounted: false,
+      id: BROWSER_USE_ID, name: 'Browser Use',
+      description: browserUseStatus?.driver_note ?? 'Built-in browser automation using agent-browser with a legacy CDP fallback.',
+      group: 'builtin', caps: { inbound: false, mcp: true }, icon: 'browser',
+      enabled: browserUseStatus?.enabled ?? true,
+      health: browserUseStatus
+        ? { state: !browserUseStatus.enabled ? 'disabled' : browserUseStatus.driver === 'unavailable' ? 'unreachable' : 'alive', checkedAt: Date.now() }
+        : { state: 'unchecked', checkedAt: null },
+      mcp: { transport: 'stdio', command: 'gian mcp', envKeys: [], tools: browserUseStatus?.tools ?? BROWSER_USE_TOOLS },
+      inbound: [], mounted: browserUseStatus?.enabled ?? true,
     },
     {
-      id: 'computer-use', name: 'Computer Use', description: '', group: 'builtin', caps: { inbound: false, mcp: false }, icon: 'computer',
-      reserved: true, enabled: false, health: { state: 'reserved', checkedAt: null }, inbound: [], mounted: false,
+      id: 'computer-use', name: 'Computer Use', description: 'Control macOS apps with native Computer Use primitives.', group: 'builtin', caps: { inbound: false, mcp: true }, icon: 'computer',
+      enabled: false, health: { state: 'unchecked', checkedAt: null },
+      mcp: { transport: 'stdio', command: 'gian computer-use', envKeys: [], tools: ['computer.status', 'computer.screenshot', 'computer.mouse', 'computer.keyboard', 'computer.windows', 'computer.wait'] },
+      inbound: [], mounted: true,
     },
   ];
 }
 
-// ── STUB: the Gian-level MCP registry (`GET/POST/PATCH/DELETE /api/connectors`) ──
+// ── Host-backed Gian-level MCP registry ──
 
 export interface RegistryRecord {
   id: string;
@@ -109,68 +157,109 @@ export interface RegistryRecord {
   health?: ConnectorHealth;
 }
 
-const REGISTRY_KEY = 'gian.v08.mcpRegistry';
 const registryListeners = new Set<() => void>();
-let registryCache: RegistryRecord[] | null = null;
+let registryCache: RegistryRecord[] = [];
 
-function readRegistry(): RegistryRecord[] {
-  if (registryCache) return registryCache;
-  try {
-    const raw = JSON.parse(localStorage.getItem(REGISTRY_KEY) ?? '[]') as unknown;
-    registryCache = Array.isArray(raw) ? raw.filter((entry): entry is RegistryRecord =>
-      !!entry && typeof entry === 'object' && typeof (entry as RegistryRecord).id === 'string' && typeof (entry as RegistryRecord).name === 'string') : [];
-  } catch {
-    registryCache = [];
+interface HostConnector {
+  id: string; name: string; description?: string; transport: 'stdio' | 'streamable-http' | 'sse';
+  command?: string; args?: string[]; url?: string; env_keys?: string[]; enabled: boolean;
+}
+
+function fromHostConnector(record: HostConnector): RegistryRecord {
+  return {
+    id: record.id, name: record.name, description: record.description, enabled: record.enabled,
+    mcp: {
+      transport: record.transport === 'stdio' ? 'stdio' : 'http', command: record.command, url: record.url,
+      envKeys: record.env_keys ?? [], tools: [],
+    },
+  };
+}
+
+function toHostConnector(record: RegistryRecord): Record<string, unknown> {
+  return {
+    id: record.id, name: record.name, description: record.description, enabled: record.enabled,
+    transport: record.mcp.transport === 'stdio' ? 'stdio' : 'streamable-http',
+    command: record.mcp.command ?? '', args: [], url: record.mcp.url ?? '', env_keys: record.mcp.envKeys.filter(Boolean),
+  };
+}
+
+async function hostRequest<T>(path: string, method = 'GET', body?: unknown): Promise<T> {
+  const response = await hostFetch(path, {
+    method,
+    ...(body === undefined ? {} : { headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }),
+  });
+  if (!response.ok) {
+    const detail = await response.json().catch(() => null) as { error?: string } | null;
+    throw new Error(detail?.error ?? `${method} ${path} failed (HTTP ${response.status})`);
   }
-  return registryCache;
+  return await response.json() as T;
 }
 
 function writeRegistry(next: RegistryRecord[]): void {
   registryCache = next;
-  try { localStorage.setItem(REGISTRY_KEY, JSON.stringify(next)); } catch { /* private mode */ }
   for (const listener of registryListeners) listener();
 }
 
+async function refreshRegistry(): Promise<RegistryRecord[]> {
+  const body = await hostRequest<{ connectors: HostConnector[] }>('/api/connectors');
+  const previous = new Map(registryCache.map(record => [record.id, record]));
+  const records = body.connectors.map(record => {
+    const next = fromHostConnector(record);
+    const current = previous.get(next.id);
+    if (current) {
+      next.icon = current.icon;
+      next.health = current.health;
+      next.mcp.tools = current.mcp.tools;
+    }
+    return next;
+  });
+  writeRegistry(records);
+  return records;
+}
+
+function mutateRegistry(request: () => Promise<unknown>): void {
+  void request().then(refreshRegistry).catch(() => refreshRegistry().catch(() => {}));
+}
+
 export function useMcpRegistry(): RegistryRecord[] {
+  useEffect(() => { if (configured === null) void refreshRegistry().catch(() => {}); }, []);
   return useSyncExternalStore(
     listener => { registryListeners.add(listener); return () => registryListeners.delete(listener); },
-    readRegistry,
-    readRegistry,
+    () => registryCache,
+    () => registryCache,
   );
 }
 
-/** STUB (`POST /api/connectors`): registers an MCP server for every active agent. */
 export function addMcpEntry(input: Omit<RegistryRecord, 'id' | 'enabled'>): RegistryRecord {
   const base = input.name.trim().toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'mcp';
-  const taken = new Set(readRegistry().map(entry => entry.id));
+  const taken = new Set(registryCache.map(entry => entry.id));
   let id = base;
   for (let n = 2; taken.has(id) || id === BUILTIN_ID; n += 1) id = `${base}-${n}`;
   const record: RegistryRecord = { ...input, id, enabled: true, mcp: { ...input.mcp, envKeys: input.mcp.envKeys.filter(Boolean) } };
-  writeRegistry([...readRegistry(), record]);
+  writeRegistry([...registryCache, record]);
+  mutateRegistry(() => hostRequest('/api/connectors', 'POST', toHostConnector(record)));
   return record;
 }
 
-/** Edit… (C10): the record's configuration. The id stays put, so per-bot
- *  opt-outs and selection survive; only env variable names are kept. */
 export function updateMcpEntry(id: string, patch: Partial<Pick<RegistryRecord, 'name' | 'description' | 'mcp'>>): void {
-  writeRegistry(readRegistry().map(entry => (entry.id === id ? {
-    ...entry,
-    ...(patch.name !== undefined ? { name: patch.name.trim() || entry.name } : {}),
-    ...(patch.description !== undefined ? { description: patch.description } : {}),
-    ...(patch.mcp ? { mcp: { ...patch.mcp, envKeys: patch.mcp.envKeys.filter(Boolean) } } : {}),
-  } : entry)));
+  const current = registryCache.find(entry => entry.id === id);
+  if (!current) return;
+  const record = { ...current, ...patch, mcp: patch.mcp ?? current.mcp };
+  writeRegistry(registryCache.map(entry => entry.id === id ? record : entry));
+  mutateRegistry(() => hostRequest(`/api/connectors/${encodeURIComponent(id)}`, 'PATCH', toHostConnector(record)));
 }
 
-/** STUB (`PATCH /api/connectors/:id`): enable / disable for all. */
 export function setMcpEnabled(id: string, enabled: boolean): void {
-  writeRegistry(readRegistry().map(entry => (entry.id === id
-    ? { ...entry, enabled, health: { ...(entry.health ?? { checkedAt: null }), state: enabled ? 'unchecked' : 'disabled' } }
-    : entry)));
+  const current = registryCache.find(entry => entry.id === id);
+  if (!current) return;
+  const record = { ...current, enabled };
+  writeRegistry(registryCache.map(entry => entry.id === id ? record : entry));
+  mutateRegistry(() => hostRequest(`/api/connectors/${encodeURIComponent(id)}`, 'PATCH', { enabled }));
 }
 
-/** STUB (`DELETE /api/connectors/:id`). */
 export function removeMcpEntry(id: string): void {
-  writeRegistry(readRegistry().filter(entry => entry.id !== id));
+  writeRegistry(registryCache.filter(entry => entry.id !== id));
+  mutateRegistry(() => hostRequest(`/api/connectors/${encodeURIComponent(id)}`, 'DELETE'));
 }
 
 export class ConnectorEndpointMissingError extends Error {
@@ -213,57 +302,32 @@ export function createHostConnectorsApi(): ConnectorsApi {
   return {
     capabilities: { mount: true, health: true, test: true, optOuts: true, permissions: true },
     async checkHealth(id) {
-      const record = readRegistry().find(entry => entry.id === id);
-      try {
-        const body = await runCheckConnectorHealth({ connectorId: id });
-        if (body) {
-          const state: ConnectorHealth['state'] = body.state === 'alive' || body.state === 'unreachable' || body.state === 'disabled'
-            ? body.state
-            : (body.ok || body.status === 'alive' || body.status === 'ok' ? 'alive' : 'unreachable');
-          const health: ConnectorHealth = {
-            state,
-            checkedAt: typeof body.checkedAt === 'number' ? body.checkedAt : Date.now(),
-            ...(typeof body.latencyMs === 'number' ? { latencyMs: body.latencyMs } : {}),
-            ...(typeof body.error === 'string' ? { error: body.error } : {}),
-          };
-          if (record) {
-            writeRegistry(readRegistry().map(entry => (entry.id === id ? { ...entry, health } : entry)));
-          }
-          return health;
-        }
-      } catch {
-        // Fall through to local registry status if connector is local-only.
-      }
-      const fallback: ConnectorHealth = record && !record.enabled
-        ? { state: 'disabled', checkedAt: Date.now() }
-        : { state: 'alive', checkedAt: Date.now() };
-      if (record) {
-        writeRegistry(readRegistry().map(entry => (entry.id === id ? { ...entry, health: fallback } : entry)));
-      }
-      return fallback;
+      const body = await runCheckConnectorHealth({ connectorId: id });
+      if (!body) throw new Error(`Health check for ${id} returned no result`);
+      const state: ConnectorHealth['state'] = body.state === 'alive' || body.state === 'unreachable' || body.state === 'disabled'
+        ? body.state
+        : (body.ok || body.status === 'alive' || body.status === 'ok' || body.status === 'healthy' ? 'alive' : 'unreachable');
+      const health: ConnectorHealth = {
+        state,
+        checkedAt: typeof body.checkedAt === 'number' ? body.checkedAt : Date.now(),
+        ...(typeof body.latencyMs === 'number' ? { latencyMs: body.latencyMs } : {}),
+        ...(typeof body.error === 'string' ? { error: body.error } : {}),
+      };
+      writeRegistry(registryCache.map(entry => (entry.id === id ? { ...entry, health } : entry)));
+      return health;
     },
     async test(id) {
       if (id === BUILTIN_ID) return { ok: true, message: 'Gian Built-in MCP is ready' };
-      try {
-        const body = await runTestConnector({ connectorId: id });
-        if (body) {
-          return {
-            ok: body.ok !== false,
-            message: body.message ?? body.error ?? (body.ok === false ? 'Test failed' : 'Connection OK'),
-          };
-        }
-      } catch {
-        // Fall through to local record check.
-      }
-      const record = readRegistry().find(entry => entry.id === id);
-      if (!record) return { ok: false, message: 'Connector not found' };
-      return record.enabled
-        ? { ok: true, message: `${record.name} configuration valid` }
-        : { ok: false, message: `${record.name} is disabled` };
+      const body = await runTestConnector({ connectorId: id });
+      if (!body) throw new Error(`Test for ${id} returned no result`);
+      return {
+        ok: body.ok === true,
+        message: body.message ?? body.error ?? (body.ok === false ? 'Test failed' : 'Connection OK'),
+      };
     },
     async setOptOut(entryId, botId, on) {
       setMcpOn(entryId, botId, on);
-      const optOuts = readRegistry()
+      const optOuts = registryCache
         .filter(entry => !isMcpOn(entry.id, botId))
         .map(entry => entry.id);
       await runSetConnectorOptOut({ botId, optOuts });
@@ -271,7 +335,9 @@ export function createHostConnectorsApi(): ConnectorsApi {
     async permissions(entryId) {
       const tools = entryId === BUILTIN_ID
         ? BUILTIN_TOOLS
-        : readRegistry().find(entry => entry.id === entryId)?.mcp.tools ?? [];
+        : entryId === BROWSER_USE_ID
+          ? browserUseStatus?.tools ?? BROWSER_USE_TOOLS
+          : registryCache.find(entry => entry.id === entryId)?.mcp.tools ?? [];
       return tools.map(tool => ({
         tool,
         permission: /^(send|post|write|delete|create|update)_/.test(tool) && entryId !== BUILTIN_ID ? 'asks' : 'allowed',
@@ -298,15 +364,15 @@ export function createMockConnectorsApi(options: {
     capabilities,
     async checkHealth(id) {
       if (!capabilities.health) throw new ConnectorEndpointMissingError('POST /api/connectors/:id/health');
-      const record = readRegistry().find(entry => entry.id === id);
+      const record = registryCache.find(entry => entry.id === id);
       if (!record) throw new Error('Unknown connector');
       const health = record.enabled ? probe(record) : { state: 'disabled' as const, checkedAt: record.health?.checkedAt ?? null };
-      writeRegistry(readRegistry().map(entry => (entry.id === id ? { ...entry, health } : entry)));
+      writeRegistry(registryCache.map(entry => (entry.id === id ? { ...entry, health } : entry)));
       return health;
     },
     async test(id) {
       if (!capabilities.test) throw new ConnectorEndpointMissingError('POST /api/connectors/:id/test');
-      const record = readRegistry().find(entry => entry.id === id);
+      const record = registryCache.find(entry => entry.id === id);
       if (!record) throw new Error('Unknown connector');
       const health = probe(record);
       if (health.state !== 'alive') return { ok: false, message: health.error ?? 'No answer' };
@@ -319,7 +385,7 @@ export function createMockConnectorsApi(options: {
     },
     async permissions(entryId) {
       if (!capabilities.permissions) throw new ConnectorEndpointMissingError('GET /api/connectors/:id/tools');
-      const tools = entryId === BUILTIN_ID ? BUILTIN_TOOLS : readRegistry().find(entry => entry.id === entryId)?.mcp.tools ?? [];
+      const tools = entryId === BUILTIN_ID ? BUILTIN_TOOLS : entryId === BROWSER_USE_ID ? browserUseStatus?.tools ?? BROWSER_USE_TOOLS : registryCache.find(entry => entry.id === entryId)?.mcp.tools ?? [];
       // Fixture rule: tools that change things outside Gian ask first.
       return tools.map(tool => ({ tool, permission: /^(send|post|write|delete|create|update)_/.test(tool) && entryId !== BUILTIN_ID ? 'asks' : 'allowed' }));
     },
@@ -339,14 +405,28 @@ export function connectorsApi(): ConnectorsApi {
 /** Check health: Gian Built-in MCP answers locally; the rest go through the adapter. */
 export async function checkConnectorHealth(id: string): Promise<ConnectorHealth> {
   if (id === BUILTIN_ID) return { state: 'alive', checkedAt: Date.now() };
+  if (id === BROWSER_USE_ID) {
+    const status = await hostRequest<BrowserUseStatus>('/api/browser-use/status');
+    writeBrowserUseStatus(status);
+    return {
+      state: !status.enabled ? 'disabled' : status.driver === 'unavailable' ? 'unreachable' : 'alive',
+      checkedAt: Date.now(),
+      ...(status.driver_note ? { error: status.driver_note } : {}),
+    };
+  }
   return connectorsApi().checkHealth(id);
 }
 
 export async function testConnector(id: string): Promise<ConnectorTestResult> {
+  if (id === BROWSER_USE_ID) {
+    const status = await hostRequest<BrowserUseStatus>('/api/browser-use/status');
+    writeBrowserUseStatus(status);
+    return { ok: status.enabled && status.driver !== 'unavailable', message: status.driver_note ?? `${status.driver} is active` };
+  }
   return connectorsApi().test(id);
 }
 
-// ── STUB: per-bot MCP opt-out (P2). UI only: on by default, not stored. ──
+// ── Per-bot MCP opt-outs, hydrated from the Host ──
 
 const optOuts = new Map<string, ReadonlySet<string>>();
 const optOutListeners = new Set<() => void>();
@@ -364,6 +444,23 @@ export function setMcpOn(entryId: string, botId: string, on: boolean): void {
   for (const listener of optOutListeners) listener();
 }
 
+export function useBotMcpOptOuts(bots: readonly BotView[]): void {
+  const key = bots.map(bot => `${bot.id}:${(bot.mcpOptOuts ?? []).join(',')}`).join('|');
+  useEffect(() => {
+    optOuts.clear();
+    for (const bot of bots) {
+      for (const entryId of bot.mcpOptOuts ?? []) {
+        const ids = new Set(optOuts.get(entryId) ?? []);
+        ids.add(bot.id);
+        optOuts.set(entryId, ids);
+      }
+    }
+    optOutRevision += 1;
+    for (const listener of optOutListeners) listener();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [key]);
+}
+
 export function useMcpOptOutRevision(): number {
   return useSyncExternalStore(
     listener => { optOutListeners.add(listener); return () => optOutListeners.delete(listener); },
@@ -373,11 +470,11 @@ export function useMcpOptOutRevision(): number {
 }
 
 export function __resetConnectorsAdapterForTests(): void {
-  registryCache = null;
+  registryCache = [];
+  browserUseStatus = null;
   configured = null;
   optOuts.clear();
   optOutRevision += 1;
-  try { localStorage.removeItem(REGISTRY_KEY); } catch { /* ignore */ }
 }
 
 // ── Real: inbound bindings, grouped into entries by name (C7) ──

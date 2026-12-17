@@ -60,7 +60,27 @@ const BASE_SCHEDULES = [
 let SCHEDULES = [...BASE_SCHEDULES];
 
 function scheduleRoutes() {
+  const registry: Array<Record<string, unknown>> = [];
   return createFetchRouter([
+    { match: (url, method) => method === 'GET' && url === '/api/connectors', respond: () => jsonResponse({ connectors: registry }) },
+    { match: (url, method) => method === 'POST' && url === '/api/connectors', respond: call => {
+      const record = call.body as Record<string, unknown>;
+      registry.push(record);
+      return jsonResponse(record, 201);
+    } },
+    { match: (url, method) => method === 'PATCH' && /^\/api\/connectors\/[^/]+$/.test(url), respond: call => {
+      const id = decodeURIComponent(call.url.slice('/api/connectors/'.length));
+      const record = registry.find(entry => entry.id === id);
+      if (!record) return jsonResponse({ error: 'not found' }, 404);
+      Object.assign(record, call.body);
+      return jsonResponse(record);
+    } },
+    { match: (url, method) => method === 'DELETE' && /^\/api\/connectors\/[^/]+$/.test(url), respond: call => {
+      const id = decodeURIComponent(call.url.slice('/api/connectors/'.length));
+      const index = registry.findIndex(entry => entry.id === id);
+      if (index >= 0) registry.splice(index, 1);
+      return jsonResponse({ ok: true });
+    } },
     { match: (url, method) => method === 'GET' && url.startsWith('/api/schedules?'), respond: () => jsonResponse({ schedules: SCHEDULES, next_cursor: null }) },
     {
       match: (url, method) => method === 'GET' && /^\/api\/schedules\/[^/?]+\/runs/.test(url),
@@ -282,20 +302,21 @@ function seedRegistry() {
 
 describe('Settings › Connectors & MCP (0.8 M7, mock 6)', () => {
   it('lists built-ins and the registry, merges inbound bindings by name and counts per-bot opt-outs (P2)', async () => {
+    mockFetch(scheduleRoutes().handler);
     seedRegistry();
     connectors.configureConnectorsApi(connectors.createMockConnectorsApi());
-    mockFetch(scheduleRoutes().handler);
     const links = { openBinding: vi.fn(), newInbound: vi.fn() };
     const user = userEvent.setup();
     render(inApp(<ConnectorsSettingsPage bots={BOTS} sessions={SESSIONS} links={links} />));
     const builtin = screen.getByTestId('conn8-group-builtin');
     expect(builtin).toHaveTextContent('Gian Built-in MCP');
-    expect(builtin).toHaveTextContent('Browser UseBuilt-inReserved');
+    expect(builtin).toHaveTextContent('Browser UseBuilt-inMCP');
+    expect(builtin).not.toHaveTextContent('Browser UseBuilt-inReserved');
     const bridge = await screen.findByTestId('conn8-row-team-chat-bridge');
     await waitFor(() => expect(bridge).toHaveTextContent('InboundMCP· 2 bots'));
     expect(screen.getByTestId('conn8-row-linear')).toHaveTextContent('Unreachable');
     expect(screen.getByTestId('conn8-row-inbound:ci webhooks')).toHaveTextContent('Inbound· 1 bot');
-    expect(screen.getByTestId('conn8-coverage')).toHaveTextContent('2 local bots · 1 coding sessions · 3 MCPs');
+    expect(screen.getByTestId('conn8-coverage')).toHaveTextContent('2 local bots · 1 coding sessions · 4 MCPs');
 
     // The first registered entry opens; its MCP coverage has a switch per bot.
     const detail = screen.getByTestId('conn8-detail');
@@ -322,11 +343,11 @@ describe('Settings › Connectors & MCP (0.8 M7, mock 6)', () => {
   });
 
   it('I3 when mounting/health/test are gated: registered MCPs read Configured, not mounted; Check and Test disabled', async () => {
+    mockFetch(scheduleRoutes().handler);
     seedRegistry();
     connectors.configureConnectorsApi(connectors.createMockConnectorsApi({
       capabilities: { mount: false, health: false, test: false, optOuts: false, permissions: false },
     }));
-    mockFetch(scheduleRoutes().handler);
     const user = userEvent.setup();
     render(inApp(<ConnectorsSettingsPage bots={BOTS} sessions={SESSIONS} links={{ openBinding: vi.fn(), newInbound: vi.fn() }} />));
     const coverage = screen.getByTestId('conn8-coverage');
@@ -358,7 +379,8 @@ describe('Settings › Connectors & MCP (0.8 M7, mock 6)', () => {
     connectors.configureConnectorsApi(connectors.createMockConnectorsApi({
       capabilities: { mount: false, health: false, test: false, optOuts: false, permissions: false },
     }));
-    mockFetch(scheduleRoutes().handler);
+    const router = scheduleRoutes();
+    mockFetch(router.handler);
     const links = { openBinding: vi.fn(), newInbound: vi.fn() };
     const user = userEvent.setup();
     render(inApp(<ConnectorsSettingsPage bots={BOTS} sessions={SESSIONS} links={links} />));
@@ -374,8 +396,11 @@ describe('Settings › Connectors & MCP (0.8 M7, mock 6)', () => {
     const row = await screen.findByTestId('conn8-row-sentry');
     // Today's Host: saved as configured, no health claimed.
     expect(row).toHaveTextContent('Configured');
-    expect(localStorage.getItem('gian.v08.mcpRegistry')).toContain('SENTRY_TOKEN');
-    expect(localStorage.getItem('gian.v08.mcpRegistry')).not.toContain('abc123');
+    await waitFor(() => expect(router.calls.some(call => call.method === 'POST' && call.url === '/api/connectors')).toBe(true));
+    const registration = router.calls.find(call => call.method === 'POST' && call.url === '/api/connectors')!.body as { env_keys: string[] };
+    expect(registration.env_keys).toContain('SENTRY_TOKEN');
+    expect(JSON.stringify(registration)).not.toContain('abc123');
+    expect(localStorage.getItem('gian.v08.mcpRegistry')).toBeNull();
 
     await user.click(screen.getByTestId('conn8-add-button'));
     const second = screen.getByTestId('conn8-add');
@@ -394,7 +419,7 @@ describe('Connectors with a mounting adapter (mock, M7.H1–2)', () => {
     const user = userEvent.setup();
     render(inApp(<ConnectorsSettingsPage bots={BOTS} sessions={SESSIONS} links={{ openBinding: vi.fn(), newInbound: vi.fn() }} />));
     expect(screen.getByTestId('conn8-coverage')).toHaveAttribute('data-mounts', 'all');
-    expect(screen.getByTestId('conn8-coverage')).toHaveTextContent('2 local bots · 1 coding sessions · 1 MCPs');
+    expect(screen.getByTestId('conn8-coverage')).toHaveTextContent('2 local bots · 1 coding sessions · 2 MCPs');
     await user.click(screen.getByTestId('conn8-add-button'));
     const dialog = screen.getByTestId('conn8-add');
     expect(dialog).toHaveTextContent('Health is checked right away.');
@@ -402,17 +427,17 @@ describe('Connectors with a mounting adapter (mock, M7.H1–2)', () => {
     await user.type(within(dialog).getByTestId('conn8-add-target'), 'sentry-mcp --stdio');
     await user.click(within(dialog).getByTestId('conn8-add-save'));
     await waitFor(() => expect(screen.getByTestId('conn8-row-sentry')).toHaveTextContent('Alive'));
-    expect(screen.getByTestId('conn8-coverage')).toHaveTextContent('2 MCPs');
+    expect(screen.getByTestId('conn8-coverage')).toHaveTextContent('3 MCPs');
     expect(screen.getByTestId('conn8-detail')).toHaveTextContent('Enabled');
   });
 });
 
 describe('Bot page › Connectors (0.8 M7, mock 4 --connectors)', () => {
   it('shows mounted MCPs with the opt-out on by default, inbound that wakes the bot, and Connect…', async () => {
+    mockFetch(scheduleRoutes().handler);
     seedRegistry();
     connectors.configureConnectorsApi(connectors.createMockConnectorsApi());
     connectors.setMcpEnabled('linear', false);
-    mockFetch(scheduleRoutes().handler);
     const links = { openBinding: vi.fn(), newInbound: vi.fn() };
     const onOpenSettings = vi.fn();
     const user = userEvent.setup();
@@ -422,7 +447,7 @@ describe('Bot page › Connectors (0.8 M7, mock 4 --connectors)', () => {
     const optOut = within(mounted).getByTestId('conn8-bot-optout-team-chat-bridge');
     expect(optOut).toHaveAttribute('aria-checked', 'true');
     await user.click(optOut);
-    expect(optOut).toHaveAttribute('aria-checked', 'false');
+    await waitFor(() => expect(optOut).toHaveAttribute('aria-checked', 'false'));
     expect(connectors.isMcpOn('team-chat-bridge', 'b-dev')).toBe(false);
     expect(connectors.isMcpOn('team-chat-bridge', 'b-triage')).toBe(true);
     expect(within(mounted).getByTestId('conn8-mount-linear')).toHaveTextContent('Disabled for all');
@@ -440,11 +465,11 @@ describe('Bot page › Connectors (0.8 M7, mock 4 --connectors)', () => {
   });
 
   it('when opt-outs are gated the per-bot opt-out is read-only with the reason', async () => {
+    mockFetch(scheduleRoutes().handler);
     seedRegistry();
     connectors.configureConnectorsApi(connectors.createMockConnectorsApi({
       capabilities: { mount: false, health: false, test: false, optOuts: false, permissions: false },
     }));
-    mockFetch(scheduleRoutes().handler);
     render(inApp(<BotConnectorsTab bot={dev} bots={BOTS} links={{ openBinding: vi.fn(), newInbound: vi.fn() }} onOpenSettings={vi.fn()} />));
     const optOut = screen.getByTestId('conn8-bot-optout-team-chat-bridge');
     expect(optOut).toBeDisabled();
@@ -453,8 +478,8 @@ describe('Bot page › Connectors (0.8 M7, mock 4 --connectors)', () => {
   });
 
   it('Connect… › Attach carries the connector into the issue flow (C7)', async () => {
-    seedRegistry();
     mockFetch(scheduleRoutes().handler);
+    seedRegistry();
     const links = { openBinding: vi.fn(), newInbound: vi.fn() };
     const user = userEvent.setup();
     render(inApp(<BotConnectorsTab bot={triage} bots={BOTS} links={links} onOpenSettings={vi.fn()} />));
@@ -467,8 +492,8 @@ describe('Bot page › Connectors (0.8 M7, mock 4 --connectors)', () => {
 
 describe('Connector detail: Edit, Unbind, tools and permissions (0.8 S16, M7.6–8)', () => {
   it('Edit… changes the configuration in place; a name with inbound bindings stays locked', async () => {
-    seedRegistry();
     mockFetch(scheduleRoutes().handler);
+    seedRegistry();
     const user = userEvent.setup();
     render(inApp(<ConnectorsSettingsPage bots={BOTS} sessions={SESSIONS} links={{ openBinding: vi.fn(), newInbound: vi.fn() }} />));
     await user.click(screen.getByTestId('conn8-row-linear'));
@@ -515,11 +540,11 @@ describe('Connector detail: Edit, Unbind, tools and permissions (0.8 S16, M7.6�
   });
 
   it('tools and permissions: configured names when gated, per-tool permissions when enabled', async () => {
+    mockFetch(scheduleRoutes().handler);
     seedRegistry();
     connectors.configureConnectorsApi(connectors.createMockConnectorsApi({
       capabilities: { mount: false, health: false, test: false, optOuts: false, permissions: false },
     }));
-    mockFetch(scheduleRoutes().handler);
     const { unmount } = render(inApp(<ConnectorsSettingsPage bots={BOTS} sessions={SESSIONS} links={{ openBinding: vi.fn(), newInbound: vi.fn() }} />));
     expect(screen.getByTestId('conn8-perm-summary')).toHaveTextContent('1 tool named in its configuration');
     expect(screen.getByTestId('conn8-perm-gated')).toHaveTextContent('Per-tool permissions need a newer Gian Host');

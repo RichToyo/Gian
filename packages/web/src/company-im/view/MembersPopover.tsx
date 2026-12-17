@@ -30,6 +30,7 @@ export function MembersPopover({ conversationId, members, directory, onClose }: 
     <div className="ima-members" role="dialog" aria-label="Members" data-testid="im-members">
       <div className="ima-members-head"><b>Members · {members.length}</b><span className="fill" />
         <button type="button" className="ima-ibtn" aria-label="Close" onClick={onClose}><X /></button></div>
+      {error && <p className="coim-error" role="alert">{failureMessage(error)}</p>}
       <ul className="ima-members-list">
         {members.map(member => (
           <li key={member.id} className="ima-members-row" data-testid="im-member-row">
@@ -58,7 +59,6 @@ export function MembersPopover({ conversationId, members, directory, onClose }: 
           ))}
         </div>
       )}
-      {error && <p className="coim-error" role="alert">{failureMessage(error)}</p>}
     </div>
   );
 }

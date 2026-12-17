@@ -69,7 +69,7 @@ export function useBotCompanyIm(bot: { id: string; name: string }): BotCompanyIm
     host: hostOf(enrolled.server_url),
     sync,
     state: botCompanyState(sync),
-    handle: sync.handle || proposedHandle(bot.name),
+    handle: sync.handle || proposedHandle(bot.name, bot.id),
     revoked: enrolled.connectionState === 'auth_failed',
   };
 }

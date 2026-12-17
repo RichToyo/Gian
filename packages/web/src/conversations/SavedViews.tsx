@@ -16,7 +16,7 @@ import { ArrowUpRight, Bookmark, BookmarkX, Check, ChevronDown, ChevronRight, Co
 import { formatTime } from '@gian/chat-ui';
 import { BotAvatar } from '../components/AssistantAvatar.js';
 import { useT } from '../i18n/index.js';
-import { AuthorAvatar, type BotLook } from './ConversationMessages.js';
+import { AuthorAvatar, botLookFor, type BotLook } from './ConversationMessages.js';
 import type { LaterState } from './later-model.js';
 import type { LaterItem } from './local-im-extras.js';
 import { discardDraft, draftsVersion, listDrafts, subscribeDrafts, type DraftEntry } from './scope-memory.js';
@@ -42,7 +42,7 @@ function Where({ entry, channelId, rootId, rootText, bots }: {
   }
   if (entry?.kind === 'group') return <span className="cv-li-src"><Hash aria-hidden />{title}</span>;
   const bot = entry?.members.find(member => member.kind === 'bot');
-  const look = bot ? bots.get(bot.id) ?? { id: bot.id, name: bot.name } : null;
+  const look = bot ? botLookFor(bots, bot.id) ?? { id: bot.id, name: bot.name } : null;
   return <span className="cv-li-src">{look ? <BotAvatar bot={look} size={14} /> : <MessagesSquare aria-hidden />}{fill(t('im.home.dm'), { where: title })}</span>;
 }
 
@@ -84,12 +84,13 @@ export function LaterView({ later, directory, bots, onOpenAt, rootText }: {
   );
   return (
     <section className="cv-list-view" data-testid="im-later" aria-labelledby="im-later-title">
-      <header className="cv-head">
+      <header className="cv-head cv-list-head">
         <Bookmark className="cv-head-hash" aria-hidden />
         <h2 id="im-later-title">{t('im.saved.later')}</h2>
         <span className="cv-head-sub">{fill(t(open.length === 1 ? 'im.saved.countOne' : 'im.saved.countMany'), { n: open.length })}</span>
       </header>
       <div className="cv-scroll cv-list-scroll">
+        <div className="cv-list-content">
         {!later.served && <p className="cv-list-empty" data-testid="im-later-gated">{t('im.saved.gated')}</p>}
         {later.served && later.error && <p className="cv-list-empty" role="alert">{later.error}</p>}
         {later.served && later.loaded && !later.error && open.length === 0 && <p className="cv-list-empty" data-testid="im-later-empty">{t('im.saved.empty')}</p>}
@@ -102,6 +103,7 @@ export function LaterView({ later, directory, bots, onOpenAt, rootText }: {
             {completedOpen && done.map(row)}
           </div>
         )}
+        </div>
       </div>
     </section>
   );
@@ -146,14 +148,16 @@ export function DraftsView({ directory, bots, onOpenAt, rootText }: {
   };
   return (
     <section className="cv-list-view" data-testid="im-drafts" aria-labelledby="im-drafts-title">
-      <header className="cv-head">
+      <header className="cv-head cv-list-head">
         <FilePenLine className="cv-head-hash" aria-hidden />
         <h2 id="im-drafts-title">{t('im.drafts.title')}</h2>
         <span className="cv-head-sub">{t('im.drafts.sub')}</span>
       </header>
       <div className="cv-scroll cv-list-scroll">
+        <div className="cv-list-content">
         {drafts.length === 0 && <p className="cv-list-empty" data-testid="im-drafts-empty">{t('im.drafts.empty')}</p>}
         {drafts.map(row)}
+        </div>
       </div>
     </section>
   );

@@ -7,7 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -20,13 +20,20 @@ const (
 	PluginVersion      = "0.5.6"
 	RuntimeID          = "kimi"
 	ManagedKimiVersion = "2.10.0"
+	MinKimiVersion     = "2.7.1"
+	MaxKimiMajor       = 3
 	SetupURL           = "https://code.kimi.com/kimi-code/install.sh"
 )
 
-// SupportedKimiVersions is the strict allowlist of reviewed Kimi Code 2.7-2.10 protocols.
-var SupportedKimiVersions = []string{"2.7.1", "2.7.2", "2.8.1", "2.9.1", "2.10.0"}
+// SupportedKimiVersions lists the compatibility baselines, not a runtime allowlist.
+// AssertSupportedVersion accepts any Kimi Code SemVer in [2.7.1, 3.0.0) so minor/patch
+// CLI updates (2.10.1+, 2.11.x) do not break proxy startup.
+var SupportedKimiVersions = []string{"2.7.1", "2.7.2", "2.8.1", "2.9.1", "2.10.0", "2.10.1"}
 
-var semverRe = regexp.MustCompile(`\b\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?\b`)
+var (
+	semverRe       = regexp.MustCompile(`\b\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?\b`)
+	strictSemverRe = regexp.MustCompile(`^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$`)
+)
 
 func userHomeDir(getenv func(string) string) string {
 	if getenv == nil {
@@ -93,19 +100,59 @@ func ParseKimiVersion(text string) string {
 	return semverRe.FindString(text)
 }
 
-// AssertSupportedVersion verifies version is in SupportedKimiVersions.
+// IsSupportedKimiVersion reports whether version is a valid SemVer in [2.7.1, 3.0.0).
+func IsSupportedKimiVersion(version string) bool {
+	core, pre, ok := parseKimiSemver(version)
+	if !ok {
+		return false
+	}
+	if core[0] >= MaxKimiMajor {
+		return false
+	}
+	floor, floorPre, okFloor := parseKimiSemver(MinKimiVersion)
+	if !okFloor {
+		return false
+	}
+	for i := 0; i < 3; i++ {
+		if core[i] != floor[i] {
+			return core[i] > floor[i]
+		}
+	}
+	return !pre || floorPre
+}
+
+func parseKimiSemver(v string) ([3]int, bool, bool) {
+	var out [3]int
+	m := strictSemverRe.FindStringSubmatch(strings.TrimSpace(v))
+	if len(m) < 4 {
+		return out, false, false
+	}
+	for i := 0; i < 3; i++ {
+		n, err := strconv.Atoi(m[i+1])
+		if err != nil {
+			return out, false, false
+		}
+		out[i] = n
+	}
+	pre := strings.Contains(strings.SplitN(v, "+", 2)[0], "-")
+	return out, pre, true
+}
+
+// AssertSupportedVersion verifies version is within the supported Kimi Code SemVer range [2.7.1, 3.0.0).
 func AssertSupportedVersion(version string) error {
-	if slices.Contains(SupportedKimiVersions, version) {
+	if IsSupportedKimiVersion(version) {
 		return nil
 	}
 	msg := fmt.Sprintf(
-		"Kimi Code %s is not supported by this Proxy. Use Kimi Code %s (the managed Runtime is %s); other versions speak a different local server protocol.",
+		"Kimi Code %s is not supported by this Proxy. Use Kimi Code >= %s and < %d.0.0 (the managed Runtime is %s); other major versions speak a different local server protocol.",
 		version,
-		strings.Join(SupportedKimiVersions, " or "),
+		MinKimiVersion,
+		MaxKimiMajor,
 		ManagedKimiVersion,
 	)
 	return proxysdk.NewDomainError(proxysdk.DomainRuntimeUnavailable, msg, false, map[string]any{
 		"version":           version,
+		"supportedRange":    fmt.Sprintf(">=%s <%d.0.0", MinKimiVersion, MaxKimiMajor),
 		"supportedVersions": SupportedKimiVersions,
 	})
 }

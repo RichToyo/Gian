@@ -47,7 +47,8 @@ CREATE TABLE IF NOT EXISTS im_conversation_meta (
   created_by_member_id TEXT NOT NULL DEFAULT '',
   last_message_id      TEXT,
   last_message_at      TEXT,
-  archived_at          TEXT
+  archived_at          TEXT,
+  preserve_on_unenroll INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS im_message_meta (
@@ -152,6 +153,7 @@ CREATE TABLE IF NOT EXISTS im_bot_sync (
   handle           TEXT NOT NULL DEFAULT '',
   display_name     TEXT NOT NULL DEFAULT '',
   sync_state       TEXT NOT NULL DEFAULT 'unpublished',
+  dm_sync_enabled  INTEGER NOT NULL DEFAULT 0,
   updated_at       TEXT NOT NULL
 );
 
@@ -225,6 +227,12 @@ func EnsureSchema(ctx context.Context, db *sql.DB) error {
 	if err := migrateWakeIntentStateColumns(ctx, db); err != nil {
 		return err
 	}
+	if err := migrateSyncColumns(ctx, db); err != nil {
+		return err
+	}
+	if err := ensureOwnerProfileSchema(ctx, db); err != nil {
+		return fmt.Errorf("im: ensure owner profile schema: %w", err)
+	}
 	return nil
 }
 
@@ -264,6 +272,69 @@ func migrateWakeIntentStateColumns(ctx context.Context, db *sql.DB) error {
 		}
 	}
 	return nil
+}
+
+// migrateSyncColumns idempotently adds preserve_on_unenroll to im_conversation_meta
+// (backfilling existing local_only DMs) and dm_sync_enabled to im_bot_sync.
+func migrateSyncColumns(ctx context.Context, db *sql.DB) error {
+	metaCols, err := tableColumnSet(ctx, db, "im_conversation_meta")
+	if err != nil {
+		return fmt.Errorf("im: inspect im_conversation_meta: %w", err)
+	}
+	if !metaCols["preserve_on_unenroll"] {
+		if _, err := db.ExecContext(ctx, `ALTER TABLE im_conversation_meta ADD COLUMN preserve_on_unenroll INTEGER NOT NULL DEFAULT 0`); err != nil {
+			return fmt.Errorf("im: add preserve_on_unenroll column: %w", err)
+		}
+	}
+	if _, err := db.ExecContext(ctx, `
+		INSERT INTO im_conversation_meta (conversation_id, preserve_on_unenroll)
+		SELECT id, 1 FROM im_conversations
+		WHERE kind = 'dm' AND sync_state = 'local_only' AND (remote_id IS NULL OR remote_id = '')
+		ON CONFLICT(conversation_id) DO UPDATE SET preserve_on_unenroll = 1
+	`); err != nil {
+		return fmt.Errorf("im: backfill preserve_on_unenroll for local_only DMs: %w", err)
+	}
+
+	botCols, err := tableColumnSet(ctx, db, "im_bot_sync")
+	if err != nil {
+		return fmt.Errorf("im: inspect im_bot_sync: %w", err)
+	}
+	if !botCols["dm_sync_enabled"] {
+		if _, err := db.ExecContext(ctx, `ALTER TABLE im_bot_sync ADD COLUMN dm_sync_enabled INTEGER NOT NULL DEFAULT 0`); err != nil {
+			return fmt.Errorf("im: add dm_sync_enabled column: %w", err)
+		}
+	}
+
+	memberCols, err := tableColumnSet(ctx, db, "im_members")
+	if err != nil {
+		return fmt.Errorf("im: inspect im_members: %w", err)
+	}
+	if !memberCols["metadata_json"] {
+		if _, err := db.ExecContext(ctx, `ALTER TABLE im_members ADD COLUMN metadata_json TEXT`); err != nil {
+			return fmt.Errorf("im: add metadata_json column: %w", err)
+		}
+	}
+	return nil
+}
+
+func tableColumnSet(ctx context.Context, db *sql.DB, table string) (map[string]bool, error) {
+	rows, err := db.QueryContext(ctx, `PRAGMA table_info(`+table+`)`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	cols := map[string]bool{}
+	for rows.Next() {
+		var cid int
+		var name, ctype string
+		var notnull, pk int
+		var dflt sql.NullString
+		if err := rows.Scan(&cid, &name, &ctype, &notnull, &dflt, &pk); err != nil {
+			return nil, err
+		}
+		cols[strings.ToLower(name)] = true
+	}
+	return cols, rows.Err()
 }
 
 // migrateMessagesClientMsgIDScope updates M1's im_messages table (which defines a

@@ -93,6 +93,7 @@ func (s *Server) RegisterInternalMCP(mux *http.ServeMux) {
 
 // RegisterAPIRoutes mounts `/api/mcp/*` management routes on mux (inside Desktop/Web auth).
 func (s *Server) RegisterAPIRoutes(mux *http.ServeMux) {
+	s.dispatcher.registerBrowserUseRoutes(mux)
 	mux.HandleFunc("GET /api/mcp/tools", s.handleListBuiltinTools)
 	mux.HandleFunc("GET /api/mcp/servers", s.handleListServers)
 	mux.HandleFunc("POST /api/mcp/servers", s.handleCreateServer)
@@ -206,9 +207,16 @@ func (s *Server) handleInternalMCP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Global stdio controllers also advertise gian_call. Give the session
+	// dispatcher an unambiguous name even when a client flattens namespaces.
+	bot := actor.Kind == ActorInternalSession && actor.Role == RolePABot
+	const botCall = "gian_pa_call"
 	switch rpcReq.Method {
 	case "initialize":
 		instructions := "Gian Tool MCP Server. Use canonical Gian tools or gian_call to interact with Gian Host."
+		if bot {
+			instructions = "Use gian_pa_call on this session for Gian tools. Do not use external controllers."
+		}
 		if actor.HasGrant("schedule.create") {
 			instructions += " When proposing a recurring or one-shot automation via schedule.create, provide an explicit IANA timezone and wait for owner confirmation."
 		}
@@ -235,6 +243,13 @@ func (s *Server) handleInternalMCP(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		tools = append(tools, BuildGianCallTool(actor.Grants))
+		if bot {
+			alias := BuildGianCallTool(actor.Grants)
+			alias.Name = botCall
+			alias.Signature = strings.Replace(alias.Signature, "gian_call", botCall, 1)
+			alias.Description = "Session-bound PA bot dispatcher. " + alias.Description
+			tools = append(tools, alias)
+		}
 		writeJSONRPCResult(w, trimmedID, map[string]any{
 			"tools": tools,
 		})
@@ -251,7 +266,7 @@ func (s *Server) handleInternalMCP(w http.ResponseWriter, r *http.Request) {
 
 		var targetMethod string
 		var toolRes ToolResult
-		if callParams.Name == "gian_call" {
+		if callParams.Name == "gian_call" || (bot && callParams.Name == botCall) {
 			if m, ok := callParams.Arguments["method"].(string); ok {
 				targetMethod = m
 			}

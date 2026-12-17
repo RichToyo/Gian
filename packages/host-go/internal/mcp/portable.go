@@ -136,7 +136,7 @@ func init() {
 	}
 }
 
-// AllCanonicalTools returns a copy of all 62 canonical Gian Tool definitions.
+// AllCanonicalTools returns a copy of all 84 canonical Gian Tool definitions.
 func AllCanonicalTools() []ToolDefinition {
 	out := make([]ToolDefinition, len(canonicalTools))
 	copy(out, canonicalTools)
@@ -149,7 +149,7 @@ func LookupTool(name string) (ToolDefinition, bool) {
 	return t, ok
 }
 
-// AllMethodNames returns all 62 canonical method names in canonical order.
+// AllMethodNames returns all 84 canonical method names in canonical order.
 func AllMethodNames() []string {
 	out := make([]string, len(canonicalTools))
 	for i, t := range canonicalTools {
@@ -158,7 +158,7 @@ func AllMethodNames() []string {
 	return out
 }
 
-// AllMutationMethodNames returns the 40 write mutation method names requiring idempotency_key.
+// AllMutationMethodNames returns the 50 write mutation method names requiring idempotency_key.
 func AllMutationMethodNames() []string {
 	out := make([]string, 0, 40)
 	for _, t := range canonicalTools {

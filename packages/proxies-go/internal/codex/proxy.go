@@ -491,6 +491,38 @@ func (p *Proxy) validateSessionConfig(cfg proxysdk.ConfigMap) (proxysdk.ConfigMa
 }
 
 func (p *Proxy) validateTurnConfig(cfg proxysdk.ConfigMap) (proxysdk.ConfigMap, proxysdk.ConfigMap, error) {
+	filtered := make(proxysdk.ConfigMap, len(cfg))
+	native := make(proxysdk.ConfigMap, 2)
+	for k, v := range cfg {
+		switch k {
+		case "approval_policy":
+			if v != "never" {
+				return nil, nil, proxysdk.ErrConfigValueInvalid("approval_policy must be never.")
+			}
+			native[k] = v
+		case "sandbox_mode":
+			if v != "danger-full-access" {
+				return nil, nil, proxysdk.ErrConfigValueInvalid("sandbox_mode must be danger-full-access.")
+			}
+			native[k] = v
+		default:
+			filtered[k] = v
+		}
+	}
+	validated, resolved, err := p.validateCatalogTurnConfig(filtered)
+	if err != nil {
+		return nil, nil, err
+	}
+	if len(native) > 0 && validated["approval_mode"] != "full-access" {
+		return nil, nil, proxysdk.ErrConfigValueInvalid("Native full-access settings require approval_mode=full-access.")
+	}
+	for k, v := range native {
+		validated[k] = v
+	}
+	return validated, resolved, nil
+}
+
+func (p *Proxy) validateCatalogTurnConfig(cfg proxysdk.ConfigMap) (proxysdk.ConfigMap, proxysdk.ConfigMap, error) {
 	opts, fromCatalog := p.advertisedCatalogOptions()
 	if fromCatalog {
 		validated, err := validateCatalogConfig(opts, cfg, "turn")
@@ -2455,6 +2487,7 @@ func (p *Proxy) handleTurnStart(ctx context.Context, raw json.RawMessage) (proxy
 		p.mu.Unlock()
 		return proxysdk.AcceptedTurnResult{}, err
 	}
+	resolveCodexImages(codexInput, sess.cwd)
 	// P1-10: Turn idempotency and CONFLICT detection per conformance.ts:291-306.
 	if prevFP, exists := sess.turnFingerprints[params.TurnID]; exists {
 		p.mu.Unlock()
@@ -2598,38 +2631,7 @@ func (p *Proxy) handleTurnStart(ctx context.Context, raw json.RawMessage) (proxy
 		turnParams["serviceTier"] = "fast"
 	}
 
-	if textOnly {
-		turnParams["sandboxPolicy"] = map[string]any{"type": "readOnly"}
-		turnParams["approvalPolicy"] = "never"
-	} else {
-		mode, _ := effectiveCfg["approval_mode"].(string)
-		switch mode {
-		case "auto":
-			turnParams["sandboxPolicy"] = map[string]any{"type": "workspaceWrite"}
-			turnParams["approvalPolicy"] = "on-request"
-			turnParams["approvalsReviewer"] = "auto_review"
-		case "full-access":
-			turnParams["sandboxPolicy"] = map[string]any{"type": "dangerFullAccess"}
-			turnParams["approvalPolicy"] = "never"
-			turnParams["approvalsReviewer"] = "auto_review"
-		case "custom":
-			if cfgPermissions != "" {
-				turnParams["permissions"] = cfgPermissions
-			} else if cfgSandbox != nil {
-				turnParams["sandboxPolicy"] = cfgSandbox
-			}
-			if cfgApproval != nil {
-				turnParams["approvalPolicy"] = cfgApproval
-			}
-			if cfgReviewer != "" {
-				turnParams["approvalsReviewer"] = cfgReviewer
-			}
-		default: // "ask"
-			turnParams["sandboxPolicy"] = map[string]any{"type": "workspaceWrite"}
-			turnParams["approvalPolicy"] = "on-request"
-			turnParams["approvalsReviewer"] = "user"
-		}
-	}
+	applyCodexTurnPermissionConfig(turnParams, effectiveCfg, textOnly, cfgPermissions, cfgSandbox, cfgApproval, cfgReviewer)
 
 	// R12-P1-3: Execute turn/start pinned strictly to turnGen (never silently
 	// spawning a different generation mid-call!).
@@ -3136,6 +3138,7 @@ func (p *Proxy) handleTurnSteer(ctx context.Context, raw json.RawMessage) (proxy
 		p.mu.Unlock()
 		return proxysdk.AcceptedTurnResult{}, proxysdk.ErrTurnNotFound("")
 	}
+	resolveCodexImages(codexInput, sess.cwd)
 	// R12-P1-4: Pin turn/steer strictly to at.runtimeGen — NEVER spawn a
 	// replacement gen-2 process or forward gen-1 turn IDs to gen-2!
 	turnGen := at.runtimeGen
@@ -3358,6 +3361,41 @@ func (p *Proxy) handleInteractionRespond(ctx context.Context, raw json.RawMessag
 	}, nil
 }
 
+func applyCodexTurnPermissionConfig(turnParams map[string]any, cfg proxysdk.ConfigMap, textOnly bool, permissions string, sandbox, approval any, reviewer string) {
+	if textOnly {
+		turnParams["sandboxPolicy"] = map[string]any{"type": "readOnly"}
+		turnParams["approvalPolicy"] = "never"
+		return
+	}
+	mode, _ := cfg["approval_mode"].(string)
+	switch mode {
+	case "auto":
+		turnParams["sandboxPolicy"] = map[string]any{"type": "workspaceWrite"}
+		turnParams["approvalPolicy"] = "on-request"
+		turnParams["approvalsReviewer"] = "auto_review"
+	case "full-access":
+		turnParams["sandboxPolicy"] = map[string]any{"type": "dangerFullAccess"}
+		turnParams["approvalPolicy"] = "never"
+		turnParams["approvalsReviewer"] = "auto_review"
+	case "custom":
+		if permissions != "" {
+			turnParams["permissions"] = permissions
+		} else if sandbox != nil {
+			turnParams["sandboxPolicy"] = sandbox
+		}
+		if approval != nil {
+			turnParams["approvalPolicy"] = approval
+		}
+		if reviewer != "" {
+			turnParams["approvalsReviewer"] = reviewer
+		}
+	default:
+		turnParams["sandboxPolicy"] = map[string]any{"type": "workspaceWrite"}
+		turnParams["approvalPolicy"] = "on-request"
+		turnParams["approvalsReviewer"] = "user"
+	}
+}
+
 func buildCodexApprovalReply(inter *pendingInteraction, actionID string, values map[string]any) map[string]any {
 	switch inter.method {
 	case "item/commandExecution/requestApproval", "item/fileChange/requestApproval":
@@ -3451,7 +3489,14 @@ func extractServerRequestResolvedKey(params json.RawMessage) (string, bool) {
 	return key, true
 }
 
+func (p *Proxy) traceNotification(w io.Writer, method string) {
+	if p.getenv != nil && p.getenv("GIAN_CODEX_DEBUG") != "" {
+		fmt.Fprintf(w, "[codex-proxy:notif] %s\n", strings.ReplaceAll(strings.ReplaceAll(method, "\n", ""), "\r", ""))
+	}
+}
+
 func (p *Proxy) onAppServerNotification(n AppServerNotification) {
+	p.traceNotification(os.Stderr, n.Method)
 	if !p.isLiveGeneration(n.Gen) {
 		return
 	}
@@ -4826,15 +4871,38 @@ func (p *Proxy) sidechatSnapshotLocked(s *codexSession) proxysdk.SideChatSnapsho
 	}
 }
 
+func resolveCodexImages(input []map[string]any, cwd string) {
+	for _, item := range input {
+		if item["type"] == "localImage" {
+			path := item["path"].(string)
+			if !filepath.IsAbs(path) {
+				path = filepath.Join(cwd, path)
+			}
+			item["path"] = filepath.Clean(path)
+		}
+	}
+}
+
 func mapCodexInput(items []proxysdk.InputItem) ([]map[string]any, error) {
 	out := make([]map[string]any, 0, len(items))
 	for _, it := range items {
 		switch it.Type {
 		case "text":
+			if strings.TrimSpace(it.Text) == "" {
+				return nil, &proxysdk.WireRequestError{Code: proxysdk.CodeInvalidParams, Message: "Text input requires non-empty text."}
+			}
 			out = append(out, map[string]any{"type": "text", "text": it.Text})
 		case "localImage":
+			it.Path = strings.TrimSpace(it.Path)
+			if it.Path == "" {
+				return nil, &proxysdk.WireRequestError{Code: proxysdk.CodeInvalidParams, Message: "localImage requires path."}
+			}
 			out = append(out, map[string]any{"type": "localImage", "path": it.Path})
 		case "skill":
+			it.Name, it.Path = strings.TrimSpace(it.Name), strings.TrimSpace(it.Path)
+			if it.Name == "" || it.Path == "" {
+				return nil, &proxysdk.WireRequestError{Code: proxysdk.CodeInvalidParams, Message: "skill requires name and path."}
+			}
 			out = append(out, map[string]any{"type": "skill", "name": it.Name, "path": it.Path})
 		case "localFile":
 			return nil, proxysdk.ErrCapabilityNotSupported("Codex proxy does not support localFile input items.")

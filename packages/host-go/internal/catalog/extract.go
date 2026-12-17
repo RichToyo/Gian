@@ -18,7 +18,7 @@ import (
 const (
 	MaxPluginArchiveBytes  = 64 * 1024 * 1024 // 64 MiB
 	MaxPluginUnpackedBytes = 64 * 1024 * 1024 // 64 MiB
-	MaxPluginSingleFile    = 16 * 1024 * 1024 // 16 MiB
+	MaxPluginSingleFile    = 48 * 1024 * 1024 // 48 MiB (accommodates native Go proxy binaries)
 	MaxPluginEntries       = 256
 	MaxRuntimeArchiveBytes = 512 * 1024 * 1024 // 512 MiB
 	MaxRuntimeUnpacked     = 768 * 1024 * 1024 // 768 MiB
@@ -362,7 +362,7 @@ func extractTarGzIntoRoot(archiveBytes []byte, root *os.Root, pol extractPolicy)
 		if pol.forbidFiles[canonPath] {
 			return nil, fmt.Errorf("%w: forbidden file %q", ErrPathTraversal, canonPath)
 		}
-		if pol.rejectDangerous && dangerousPathPattern.MatchString(canonPath) {
+		if pol.rejectDangerous && isDangerousPluginArchivePath(canonPath) {
 			return nil, fmt.Errorf("%w: dangerous path %q rejected", ErrPathTraversal, canonPath)
 		}
 		if seenPaths[canonPath] {
@@ -427,6 +427,18 @@ func extractTarGzIntoRoot(archiveBytes []byte, root *os.Root, pol extractPolicy)
 
 	SortReceiptFiles(files)
 	return files, nil
+}
+
+func isDangerousPluginArchivePath(canonPath string) bool {
+	if dangerousEntryPattern.MatchString(canonPath) {
+		return true
+	}
+	// Only a top-level .exe file (matched strictly against manifest.Entry after extraction)
+	// is allowed for Windows Go proxy packages; nested .exe files are always rejected.
+	if strings.HasSuffix(strings.ToLower(canonPath), ".exe") && strings.Contains(canonPath, "/") {
+		return true
+	}
+	return false
 }
 
 func isPathInside(root, target string) bool {

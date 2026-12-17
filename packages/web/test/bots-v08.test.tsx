@@ -28,6 +28,10 @@ const activity: PaBotActivityView = {
   context: null,
 } as unknown as PaBotActivityView;
 
+vi.mock('../src/operations/use-operations.js', async importOriginal => ({
+  ...await importOriginal<typeof import('../src/operations/use-operations.js')>(),
+  useOperationDispatch: () => vi.fn(),
+}));
 vi.mock('../src/bots/bots-store.js', () => ({
   useBotActivity: () => activity,
   useBotDetail: () => null,
@@ -101,7 +105,7 @@ describe('Bots sidebar (0.8 M5)', () => {
       <BotsSidebar model={model} filter="all" onFilter={vi.fn()} activeKey={null} history={[]}
                    actions={{ openBot, openWorker, openSession: vi.fn() }} />,
     ));
-    expect(within(screen.getByRole('tablist')).getAllByRole('tab').map(tab => tab.textContent?.replace(/\d+$/, ''))).toEqual(['All', 'Unread', 'Later', 'Needs you']);
+    expect(within(screen.getByRole('tablist')).getAllByRole('tab').map(tab => tab.textContent?.replace(/\d+$/, ''))).toEqual(['Needs you', 'Unread', 'Running', 'All']);
     const row = screen.getByTestId('bots8-bot:b1:open');
     expect(row).toHaveTextContent('Dev Bot');
     expect(row).toHaveTextContent('Claude Code · 1 Worker');
@@ -182,14 +186,16 @@ describe('bot page (0.8 M5, mock 4)', () => {
     const user = userEvent.setup();
     page();
     const pane = screen.getByTestId('botpane');
+    expect(within(pane).queryByText('Finished 5')).toBeNull();
+    await user.click(within(pane).getByRole('button', { name: 'Completed · 6' }));
     expect(within(pane).getByText('Finished 5')).toBeInTheDocument();
     expect(within(pane).queryByText('Finished 0')).toBeNull();
-    await user.click(within(pane).getByRole('button', { name: 'Show more (1 more)' }));
+    await user.click(within(pane).getByRole('button', { name: 'Show all (6)' }));
     expect(within(pane).getByText('Finished 0')).toBeInTheDocument();
-    expect(pane).toHaveTextContent(/Needs you.*In progress.*Completed tasks/);
+    expect(pane).toHaveTextContent(/Needs attention.*In progress.*Completed/);
     expect(within(pane).getByTestId('botpane-current')).toHaveTextContent('Ship acme-web 0.8.0-beta');
     expect(within(pane).getByTestId('botpane-ask-ask1')).toHaveTextContent('Close #1190 as superseded?');
-    await user.click(within(pane).getByTestId('botpane-worker-w9'));
+    await user.click(within(within(pane).getByTestId('botpane-worker-w9')).getByRole('button', { name: /Fix flaky checkout test/ }));
     expect(screen.getByTestId('session-w9')).toBeInTheDocument();
     expect(screen.getByTestId('bot-worker')).toHaveTextContent('Dev Bot/Fix flaky checkout test');
     await user.click(screen.getByTestId('bot-worker-back'));

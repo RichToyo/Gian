@@ -20,7 +20,7 @@ func FormatMinuteTimestamp(t time.Time) string {
 // FormatWakeEnvelope formats a prompt-cache-friendly IM delivery envelope for an agent turn
 // or steer input. It attaches immutable minute-level absolute timestamps for both delivery
 // time and each message's send time, coalesces backlogged messages cleanly, and explicitly
-// instructs the agent to use `pa.channel.read` if it needs older/full history so the agent
+// includes stable message/thread IDs and points the agent to unified history reads so the agent
 // can decide for itself whether to reply or stay silent.
 func FormatWakeEnvelope(conv Conversation, msgs []Message, totalCount, truncatedCount int, deliveredAt time.Time) string {
 	if deliveredAt.IsZero() {
@@ -52,10 +52,33 @@ func FormatWakeEnvelope(conv Conversation, msgs []Message, totalCount, truncated
 		if parsed, err := ParseTimestamp(m.CreatedAt); err == nil {
 			tsStr = FormatMinuteTimestamp(parsed.In(deliveredAt.Location()))
 		}
-		b.WriteString(fmt.Sprintf("- [%s] %s: %s\n", tsStr, m.SenderMemberID, m.Body))
+		meta := fmt.Sprintf("%s | msg:%s", tsStr, m.ID)
+		if m.RootID != nil && strings.TrimSpace(*m.RootID) != "" {
+			meta += " | root:" + strings.TrimSpace(*m.RootID)
+		}
+		b.WriteString(fmt.Sprintf("- [%s] %s: %s\n", meta, m.SenderMemberID, m.Body))
+		if m.Forward != nil && len(m.Forward.Messages) > 0 {
+			sourceTitle := strings.TrimSpace(m.Forward.SourceTitle)
+			if sourceTitle == "" {
+				sourceTitle = m.Forward.SourceConversationID
+			}
+			b.WriteString(fmt.Sprintf("  [Forwarded from %s]\n", sourceTitle))
+			for _, forwarded := range m.Forward.Messages {
+				body := forwarded.Body
+				if strings.TrimSpace(body) == "" {
+					body = "[Attachment]"
+				}
+				b.WriteString(fmt.Sprintf("  - [%s] %s: %s\n", forwarded.CreatedAt, forwarded.SenderMemberID, body))
+			}
+		}
 	}
 
-	b.WriteString(fmt.Sprintf("Note: Use `pa.channel.read` (channel_id=%q, epoch=%q) to inspect older or full conversation history if needed, and decide whether to reply or stay silent if the topic is stale or already resolved.", conv.ID, "1"))
+	b.WriteString(fmt.Sprintf("Note: Use `im.messages.read` (conversation_id=%q) or the compatibility method `pa.channel.read` (channel_id=%q, epoch=%q) to inspect older or full conversation history if needed, and decide whether to reply or stay silent if the topic is stale or already resolved.", conv.ID, conv.ID, "1"))
+	if conv.Kind == ConversationKindChannel {
+		b.WriteString(" When replying with `im.messages.send`, ALWAYS default to threading: pass `root_id` from `root:...` if already in a thread, or from `msg:...` if top-level, unless explicitly starting a brand-new standalone announcement.")
+	} else {
+		b.WriteString(" When replying with `im.messages.send`, ALWAYS keep replies inside `root:...` if already in a thread, and proactively pass `root_id` from `msg:...` for specific tasks, bug reports/investigations, multi-step explanations, follow-up discussions, or Worker progress updates; reserve top-level replies (omitting `root_id`) or `also_send: true` for brief direct answers, brand-new unrelated topics, major milestones, or blocking questions.")
+	}
 	return b.String()
 }
 

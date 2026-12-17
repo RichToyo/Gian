@@ -6,13 +6,15 @@
  * timeline says which thread it came from. Worker traffic never reaches
  * these rows: the models drop it before rendering.
  */
-import { createContext, useContext, useState, type MouseEvent, type ReactNode } from 'react';
-import { Check, ChevronRight, Copy, CornerDownRight, MessageSquareReply, Pencil } from 'lucide-react';
+import { createContext, Fragment, useContext, useState, type MouseEvent, type ReactNode } from 'react';
+import { Check, ChevronRight, Copy, MessageSquareReply, Pencil, Shield } from 'lucide-react';
 import { formatTime, MarkdownText } from '@gian/chat-ui';
 import { BotAvatar } from '../components/AssistantAvatar.js';
 import { OwnerAvatar, PeerAvatar } from '../bots/channel/avatars.js';
+import { GIAN_SECURITY_ACTOR_ID } from './im-sidebar-model.js';
 import { useT } from '../i18n/index.js';
 import { SentAttachments } from '../im-composer/SentAttachments.js';
+import { sentParts } from '../im-composer/sent.js';
 import { paChannelAttachmentUrl } from '../api.js';
 import { Slot, useGroupSlots } from './group-slots.js';
 import { ReactionAction, ReactionChips, type PickerFrom } from './MessageReactions.js';
@@ -22,10 +24,12 @@ import { deriveScopePendingStatus } from './delivery-status.js';
 import { messageReceipts, scopeActivity, type DeliveryLineView, type PhaseMap } from './receipts-model.js';
 import { ReceiptChip } from '../company-im/view/Receipts.js';
 import '../company-im/view/company-im-view.css';
-import { messageTitle, rootSummary, type ThreadItem, type TimelineItem } from './thread-model.js';
+import { rootSummary, type ThreadItem, type TimelineItem } from './thread-model.js';
 import '../styles/bot-channel.css';
 import '../bots/groups/groups.css';
 import type { ConversationActor, ConversationDecision, ConversationMessage, ConversationRoot, DecisionAnswerInputs, DecisionChoice, DecisionInput } from './shared-types.js';
+import type { IdentityLook } from '../identity/looks.js';
+import type { ForwardCard } from './local-im-extras.js';
 
 const fill = (template: string, values: Record<string, string | number>) =>
   Object.entries(values).reduce((text, [key, value]) => text.split(`{${key}}`).join(String(value)), template);
@@ -46,7 +50,11 @@ export const DecideContext = createContext<DecisionHandlers | null>(null);
 export interface DecisionCardState { status: 'sending' | 'failed' | 'answered'; optionId: string; error: string | null }
 export const DecidedContext = createContext<ReadonlyMap<string, DecisionCardState>>(new Map());
 
-export interface BotLook { id: string; name: string; icon?: string | null; color?: string | null }
+export interface BotLook { id: string; name: string; icon?: string | null; color?: string | null; look?: IdentityLook | null }
+
+export function botLookFor(bots: ReadonlyMap<string, BotLook>, id: string): BotLook | undefined {
+  return bots.get(id) ?? bots.get(id.replace(/^bot_/, ''));
+}
 
 /** The 0.8 IM message action bar (PRD §4.6; M1.5, M1.7): quick reactions,
  *  the picker, Reply in thread, Copy and (the owner's own, when the Host
@@ -77,11 +85,24 @@ export const MessageSelectionContext = createContext<MessageSelection | null>(nu
  *  buttons. Absent: plain text, as before. */
 export const AuthorProfileContext = createContext<((author: ConversationActor, anchor: HTMLElement) => void) | null>(null);
 
+/** Merged forwards by the ID of the message that carries them (M4.1): that
+ *  message's row shows the note (never a bare "Forwarded") and the card, in
+ *  its own place in the timeline. */
+export interface ForwardCards { cards: ReadonlyMap<string, ForwardCard>; note(text: string): string; render(card: ForwardCard): ReactNode }
+export const ForwardCardsContext = createContext<ForwardCards | null>(null);
+
 /** How an author looks: the owner's tile, a colleague's monogram, or the bot's existing avatar. */
 export function AuthorAvatar({ author, bots, size }: { author: ConversationActor; bots: ReadonlyMap<string, BotLook>; size: number }) {
+  if (author.id === GIAN_SECURITY_ACTOR_ID) {
+    return (
+      <span className="cv-sec-av" style={{ width: size, height: size, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', borderRadius: 6 }} aria-hidden>
+        <Shield size={Math.max(12, Math.round(size * 0.56))} />
+      </span>
+    );
+  }
   if (author.kind === 'owner') return <OwnerAvatar size={size} />;
   if (author.kind === 'human') return <PeerAvatar id={author.id} name={author.name} size={size} />;
-  return <BotAvatar bot={bots.get(author.id) ?? { id: author.id, name: author.name }} size={size} />;
+  return <BotAvatar bot={(!author.remote && botLookFor(bots, author.id)) || { id: author.id, name: author.name }} size={size} />;
 }
 
 function authorName(author: ConversationActor, t: (key: string) => string): string {
@@ -119,7 +140,9 @@ function MessageRow({ message, bots, children, via, testId, channelId, hint, onR
   const [picker, setPicker] = useState<PickerFrom>(null);
   const acts = useContext(MessageActionsContext);
   const edited = acts?.edits.get(message.id) ?? null;
-  const text = edited?.text ?? message.text;
+  const forwards = useContext(ForwardCardsContext);
+  const forward = forwards?.cards.get(message.id) ?? null;
+  const text = forward ? forwards!.note(edited?.text ?? message.text) : edited?.text ?? message.text;
   const [editing, setEditing] = useState(false);
   const [editError, setEditError] = useState<string | null>(null);
   const canEdit = Boolean(acts?.edit) && message.author.kind === 'owner';
@@ -174,10 +197,11 @@ function MessageRow({ message, bots, children, via, testId, channelId, hint, onR
                             }} />
             {editError && <p className="cv-fail" role="alert" data-testid={`edit-error-${message.id}`}>{editError}</p>}
           </div>
-        ) : (
+        ) : (text.trim() !== '' || (!forward && message.attachments.length === 0 && (message.context_items?.length ?? 0) === 0 && !sentParts(message.id))) ? (
           /* The session transcript's Markdown classes: same typography as a Worker session (t076-md). */
-          <div className="cv-bd msg-text md"><MarkdownText>{text}</MarkdownText></div>
-        )}
+          <div className="cv-bd msg-text md"><MarkdownText softBreaks>{text}</MarkdownText></div>
+        ) : null}
+        {forward && forwards!.render(forward)}
         {!editing && acts?.below?.(message, text)}
         <SentAttachments entryId={message.id} attachments={message.attachments} testId={`attachments-${message.id}`}
                          context={message.context_items ?? null}
@@ -270,7 +294,7 @@ function useReceiptName(bots: ReadonlyMap<string, BotLook>) {
   const members = useContext(ReceiptMembersContext);
   return (botId: string) => {
     const member = members.get(botId);
-    const name = bots.get(botId)?.name ?? member?.name ?? botId;
+    const name = botLookFor(bots, botId)?.name ?? member?.name ?? botId;
     return { name, host: member?.host ?? null };
   };
 }
@@ -290,7 +314,7 @@ function ReceiptChipsRow({ message, bots }: { message: ConversationMessage; bots
         return (
           <ReceiptChip key={chip.botId} testId={`receipt-${message.id}-${chip.botId}`} phase={chip.phase} name={name} label={label}
                        title={`${name}${host ? ` @ ${host}` : ''} · ${label}`}
-                       avatar={<BotAvatar bot={bots.get(chip.botId) ?? { id: chip.botId, name }} size={14} />} />
+                       avatar={<BotAvatar bot={botLookFor(bots, chip.botId) ?? { id: chip.botId, name }} size={14} />} />
         );
       })}
     </span>
@@ -449,7 +473,7 @@ export function LiveDeliveryIndicator({ messages, bots, testId = 'live-delivery-
   }
   return (
     <div className="cv-live-status" role="status" aria-live="polite" data-state={state} data-testid={testId}>
-      {lead && <BotAvatar bot={bots.get(lead) ?? { id: lead, name: who(lead).name }} size={16} />}
+      {lead && <BotAvatar bot={botLookFor(bots, lead) ?? { id: lead, name: who(lead).name }} size={16} />}
       <span>{text}</span>
       {state === 'working' && <span className="cv-typing" aria-hidden><i /><i /><i /></span>}
     </div>
@@ -484,8 +508,17 @@ function ThreadLine({ root, bots, onOpen, active }: { root: ConversationRoot; bo
   );
 }
 
-export function TimelineRows({ items, roots, bots, channelId, activeRootId, onOpenThread }: {
+/** When a timeline item happened (a day line: its start). */
+function itemAt(item: TimelineItem): number | null {
+  if (item.type === 'day') return item.at;
+  if (item.type === 'new') return null;
+  return item.message.createdAt;
+}
+
+export function TimelineRows({ items, roots, bots, channelId, activeRootId, onOpenThread, extra = [] }: {
   items: readonly TimelineItem[];
+  /** Rows the timeline does not hold (a merged forward just sent), merged in by time. */
+  extra?: readonly { key: string; at: number; node: ReactNode }[];
   /** Roots by ID, for an also-sent reply's backlink. */
   roots: ReadonlyMap<string, ConversationRoot>;
   bots: ReadonlyMap<string, BotLook>;
@@ -494,9 +527,20 @@ export function TimelineRows({ items, roots, bots, channelId, activeRootId, onOp
   onOpenThread: (rootId: string, focusEntryId?: string) => void;
 }) {
   const t = useT();
+  const pending = [...extra].sort((a, b) => a.at - b.at);
+  const before = (at: number | null) => {
+    if (at === null) return null;
+    let n = 0;
+    while (n < pending.length && pending[n]!.at < at) n += 1;
+    return pending.splice(0, n).map(row => <Fragment key={`extra-${row.key}`}>{row.node}</Fragment>);
+  };
   return (
     <div className="cv-rows" data-testid="timeline">
-      {items.map(item => {
+      {items.flatMap(item => [...(before(itemAt(item)) ?? []), timelineRow(item)])}
+      {pending.map(row => <Fragment key={`extra-${row.key}`}>{row.node}</Fragment>)}
+    </div>
+  );
+  function timelineRow(item: TimelineItem) {
         if (item.type === 'day') return <DayLine key={item.key} at={item.at} />;
         if (item.type === 'new') return <NewLine key={item.key} />;
         if (item.type === 'post') {
@@ -509,18 +553,31 @@ export function TimelineRows({ items, roots, bots, channelId, activeRootId, onOp
           );
         }
         const root = roots.get(item.message.rootId);
-        const title = root ? messageTitle(root, t('channel.thread.title')) : t('channel.thread.title');
+        const excerpt = (item.message.rootExcerpt ?? root?.text ?? '').replace(/\s+/g, ' ').trim().slice(0, 120);
+        const replyCount = root?.summary.replyCount ?? item.message.rootReplyCount ?? 0;
+        const viewThreadLabel = replyCount > 0
+          ? `${t('conversations.alsoSent.viewThread')} · ${fill(t(replyCount === 1 ? 'channel.replies.one' : 'channel.replies.many'), { n: replyCount })}`
+          : t('conversations.alsoSent.viewThread');
+        const openParent = () => onOpenThread(item.message.rootId, item.message.id);
         return (
           <MessageRow key={item.key} message={item.message} bots={bots} testId={`also-sent-${item.message.id}`} channelId={channelId} hint={false}
+                      onReply={openParent}
                       via={(
-                        <button type="button" className="cv-via" onClick={() => onOpenThread(item.message.rootId, item.message.id)}>
-                          <CornerDownRight aria-hidden />{fill(t('conversations.alsoSent.from'), { title })}
+                        <button type="button" className="cv-broadcast" data-testid={`broadcast-${item.message.id}`}
+                                title={excerpt || undefined} onClick={openParent}>
+                          <MessageSquareReply aria-hidden />
+                          <span>{t(excerpt ? 'conversations.alsoSent.cue' : 'conversations.alsoSent.cueEmpty')}</span>
+                          {excerpt && <span className="cv-broadcast-excerpt">{excerpt}</span>}
                         </button>
-                      )} />
+                      )}>
+            <div className="cv-tl">
+              <button type="button" className="cv-reply" data-testid={`view-thread-${item.message.id}`} onClick={openParent}>
+                <MessageSquareReply aria-hidden />{viewThreadLabel}
+              </button>
+            </div>
+          </MessageRow>
         );
-      })}
-    </div>
-  );
+  }
 }
 
 export function ThreadRows({ items, bots, channelId }: { items: readonly ThreadItem[]; bots: ReadonlyMap<string, BotLook>; channelId: string }) {

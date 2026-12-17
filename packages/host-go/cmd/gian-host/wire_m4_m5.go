@@ -33,7 +33,7 @@ import (
 )
 
 // m4m5Runtime encapsulates all production M4 (PA Bot Orchestration, /internal/mcp
-// 63-tool dispatcher, Connector UDS gian-tool-v1.sock, Schedule Engine) and M5-A
+// 70-tool dispatcher, Connector UDS gian-tool-v1.sock, Schedule Engine) and M5-A
 // (Unified Local + Company IM Engine) subsystems cleanly wired into cmd/gian-host.
 type m4m5Runtime struct {
 	PA         *pa.Engine
@@ -42,6 +42,7 @@ type m4m5Runtime struct {
 	UDS        *connector.UDSServer
 	Creds      *mcp.CredentialStore
 	Dispatcher *mcp.Dispatcher
+	Computer   *desktop.ComputerBrokerClient
 	MCPServer  *mcp.Server
 	IMStore    *im.Store
 	IM         *im.Service
@@ -79,33 +80,61 @@ func newM4M5Runtime(
 
 	var paSessions pa.SessionDriver
 	var agentLister func(ctx context.Context) ([]storage.UserAgentStatusWire, error)
+	var catalogOptsProvider func(ctx context.Context, agentID, executor string) ([]proxy.ConfigOption, error)
 	if sessMgr != nil {
 		paSessions = &sessionManagerPADriver{
 			sessMgr:  sessMgr,
 			fallback: pa.NewSQLiteSessionDriver(store),
 		}
 		agentLister = sessMgr.ListHydratedAgents
+		catalogOptsProvider = sessMgr.CatalogConfigOptionsForAgent
 	}
 	paEngine, err := pa.NewEngine(pa.EngineOptions{
-		DB:          store,
-		DataDir:     cfg.DataDir,
-		Bus:         evBus,
-		Sessions:    paSessions,
-		AgentLister: agentLister,
+		DB:                     store,
+		DataDir:                cfg.DataDir,
+		Bus:                    evBus,
+		Sessions:               paSessions,
+		AgentLister:            agentLister,
+		CatalogOptionsProvider: catalogOptsProvider,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("init pa engine: %w", err)
+	}
+	if sessMgr != nil {
+		sessMgr.SetInteractionRouter(&paInteractionRouterAdapter{pa: paEngine})
+		sessMgr.SetPANativeContextProvider(func(pCtx context.Context, sessionID, nativeID string) (session.PANativeContext, error) {
+			native, err := paEngine.NativeContext(pCtx, sessionID, nativeID)
+			return session.PANativeContext{Primer: native.Primer, MemoryHash: native.MemoryHash, MemoryChanged: native.MemoryChanged, FirstTurn: native.FirstTurn}, err
+		})
+		paEngine.SetRouteAdvisor(&sessionRouteAdvisor{sessMgr: sessMgr})
+		sessMgr.SetPAOpenWorkItemsProvider(func(pCtx context.Context, botID string, origin any) ([]session.PAWorkItemSummary, error) {
+			jobs, jErr := paEngine.ListVisibleOpenJobs(pCtx, botID, origin)
+			if jErr != nil {
+				return nil, jErr
+			}
+			out := make([]session.PAWorkItemSummary, 0, len(jobs))
+			for _, j := range jobs {
+				out = append(out, session.PAWorkItemSummary{
+					ID:     j.ID,
+					Status: j.Status,
+					Title:  j.Title,
+					Goal:   j.Goal,
+				})
+			}
+			return out, nil
+		})
 	}
 
 	schedEngine, err := schedule.NewEngine(schedule.EngineOptions{
 		DB:         store,
 		Bus:        evBus,
-		Dispatcher: &scheduleTriggerAdapter{pa: paEngine, store: store},
+		Dispatcher: &scheduleTriggerAdapter{pa: paEngine, sessMgr: sessMgr, store: store},
 	})
 	if err != nil {
 		return nil, fmt.Errorf("init schedule engine: %w", err)
 	}
 	paEngine.SetDeadlineScheduler(schedEngine)
+	paEngine.SetMemoryReviewScheduler(&memoryReviewScheduler{schedules: schedEngine})
 
 	sockPath := filepath.Join(cfg.DataDir, "run", "gian-tool-v1.sock")
 	if len(sockPath) >= 100 {
@@ -128,14 +157,16 @@ func newM4M5Runtime(
 
 	credStore := mcp.NewCredentialStore(store, paEngine, nil)
 	dispatcher, err := mcp.NewDispatcher(mcp.DispatcherOptions{
-		DB:             store,
-		Bus:            evBus,
-		PA:             paEngine,
-		Schedule:       schedEngine,
-		Connector:      connSvc,
-		Credentials:    credStore,
-		BrowserClient:  browserBroker,
-		HostInstanceID: cfg.InstanceID,
+		DB:                 store,
+		Bus:                evBus,
+		PA:                 paEngine,
+		Schedule:           schedEngine,
+		Connector:          connSvc,
+		Credentials:        credStore,
+		BrowserClient:      browserBroker,
+		InteractionRuntime: &sessionInteractionRuntimeAdapter{sessMgr: sessMgr},
+		SessionFork:        &sessionForkRuntimeAdapter{sessMgr: sessMgr},
+		HostInstanceID:     cfg.InstanceID,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("init mcp dispatcher: %w", err)
@@ -238,6 +269,7 @@ func newM4M5Runtime(
 	// Wire PA + MCP pa.channel.* tools directly to Unified IM so agents can read full
 	// conversation history (including pre-join/pre-cutoff messages) via pa.channel.read.
 	chanDriver := &imPAChannelDriver{imSvc: imSvc, tracker: wakeTracker}
+	dispatcher.SetIMRuntime(chanDriver)
 	paEngine.SetChannelDriver(chanDriver)
 	paEngine.SetUnifiedIMBridge(&imUnifiedPABridge{imSvc: imSvc, paEng: paEngine, logger: logger})
 	// Note: mcp.Dispatcher falls back to d.pa.Channel() when opts.Channel is nil, so
@@ -247,6 +279,9 @@ func newM4M5Runtime(
 	if bots, listErr := paEngine.ListBots(ctx); listErr == nil {
 		for _, bot := range bots {
 			syncBotToLocalIM(ctx, imSvc, paEngine, bot, logger)
+			if _, err := paEngine.EnsureMemoryReviewSchedule(ctx, bot.ID); err != nil {
+				logger.Warn("memory review schedule setup failed", "bot_id", bot.ID, "error", err)
+			}
 		}
 	}
 
@@ -267,6 +302,12 @@ func newM4M5Runtime(
 		expectedOr: expectedOrigin,
 		bindHost:   cfg.Host,
 	}
+
+	remoteAsks := newRemoteAskRuntime(paEngine, imSvc, store, logger)
+	paEngine.SetAskLifecycleHook(func(hookCtx context.Context, event pa.AskLifecycleEvent) {
+		remoteAsks.handleLifecycle(hookCtx, event)
+		remoteAsks.trigger(bgCtx, &rt.bgWG)
+	})
 
 	// Keep Local IM bot members synchronized whenever a PA bot is created/updated, and broadcast pa:changed to WS.
 	if evBus != nil {
@@ -299,6 +340,9 @@ func newM4M5Runtime(
 					}
 					if bot, gErr := paEngine.GetBot(bgCtx, botID); gErr == nil {
 						syncBotToLocalIM(bgCtx, imSvc, paEngine, bot, logger)
+						if _, err := paEngine.EnsureMemoryReviewSchedule(bgCtx, bot.ID); err != nil && logger != nil {
+							logger.Warn("memory review schedule setup failed", "bot_id", bot.ID, "error", err)
+						}
 					}
 				}
 			}
@@ -461,12 +505,17 @@ func newM4M5Runtime(
 					}
 					outcome := "completed"
 					switch turnStatus {
-					case "failed":
+					case "failed", "error":
 						outcome = "failed"
-					case "stopped", "cancelled":
+					case "stopped":
+						outcome = "stopped"
+					case "cancelled":
 						outcome = "cancelled"
 					}
 					evidence := errMsg
+					if evidence == "" && outcome == "completed" {
+						evidence = paEngine.ExtractAssistantTurnReply(bgCtx, sessID, turnID)
+					}
 					if evidence == "" {
 						evidence = latestAssistantEvidence(bgCtx, store, sessID)
 					}
@@ -495,11 +544,14 @@ func newM4M5Runtime(
 					if !ok {
 						return
 					}
-					if wsHub == nil {
-						continue
-					}
 					changed, ok := ev.Payload.(im.WSChangedEvent)
 					if !ok {
+						continue
+					}
+					if changed.Scope == "ask" || changed.Scope == "sync" {
+						remoteAsks.trigger(bgCtx, &rt.bgWG)
+					}
+					if wsHub == nil {
 						continue
 					}
 					if payload, emit := mapIMChangedToChannelsChanged(changed); emit {
@@ -508,11 +560,23 @@ func newM4M5Runtime(
 							Payload: payload,
 						})
 					}
+					switch changed.Scope {
+					case "message", "read", "conversation", "conversations", "sync":
+						wsHub.Broadcast(ws.OutboundMessage{
+							Type: "threads.followed.changed",
+							Payload: map[string]any{
+								"type":     "threads.followed.changed",
+								"version":  1,
+								"revision": changed.Revision,
+							},
+						})
+					}
 				}
 			}
 		}()
 	}
 
+	remoteAsks.start(bgCtx, &rt.bgWG)
 	imSvc.Start(bgCtx)
 	rt.bgWG.Add(1)
 	go func() {
@@ -543,6 +607,8 @@ func (r *m4m5Runtime) RegisterExtraRoutes(mux *http.ServeMux) {
 	r.PA.RegisterRoutes(mux)
 	r.MCPServer.RegisterAPIRoutes(mux)
 	r.Connector.RegisterRoutes(mux)
+	mux.HandleFunc("GET /api/connectors/computer-use", r.handleComputerUse)
+	mux.HandleFunc("PUT /api/connectors/computer-use", r.handleComputerUse)
 	r.Schedule.RegisterRoutes(mux)
 }
 
@@ -713,29 +779,7 @@ func (i *mcpHostServiceIssuer) RevokeSession(ctx context.Context, sessionID stri
 }
 
 func sanitizeLocalBotHandle(name, id string) string {
-	var b strings.Builder
-	for _, r := range strings.ToLower(strings.TrimSpace(name)) {
-		switch {
-		case (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '-' || r == '_':
-			b.WriteRune(r)
-		case r == ' ':
-			b.WriteByte('-')
-		}
-	}
-	h := strings.Trim(b.String(), "-_")
-	if len(h) < 2 {
-		h = "bot-" + strings.ToLower(strings.ReplaceAll(id, "_", "-"))
-	}
-	if len(h) > 32 {
-		h = h[:32]
-	}
-	if im.ValidateHandle(h) != nil {
-		h = "bot-" + strings.ToLower(id)
-		if len(h) > 32 {
-			h = h[:32]
-		}
-	}
-	return h
+	return im.SanitizeBotHandle(name, id)
 }
 
 func syncBotToLocalIM(ctx context.Context, imSvc *im.Service, paEng *pa.Engine, bot pa.Bot, logger *slog.Logger) {
@@ -750,7 +794,13 @@ func syncBotToLocalIM(ctx context.Context, imSvc *im.Service, paEng *pa.Engine, 
 	if display == "" {
 		display = bot.ID
 	}
-	if _, err := imSvc.RegisterLocalBot(ctx, bot.ID, handle, display); err != nil && logger != nil {
+	var lookJSON string
+	if bot.Look != nil {
+		if raw, merr := json.Marshal(bot.Look); merr == nil {
+			lookJSON = string(raw)
+		}
+	}
+	if _, err := imSvc.RegisterLocalBot(ctx, bot.ID, handle, display, lookJSON); err != nil && logger != nil {
 		logger.Debug("sync pa bot to local im skipped", "bot_id", bot.ID, "error", err)
 	}
 }
@@ -770,25 +820,28 @@ func (a *connectorBotWakerAdapter) HandleConnectorEvent(ctx context.Context, ev 
 	payloadBytes, _ := json.Marshal(ev.Data)
 	text := fmt.Sprintf("[connector:%s event:%s] %s", ev.Kind, ev.EventID, string(payloadBytes))
 	_, err := a.pa.SendBotMessage(ctx, ev.BotID, pa.BotMessageRequest{
-		Text:       text,
-		TurnSource: "dm",
+		Text:        text,
+		TurnSource:  "connector",
+		SourceLabel: ev.Kind,
 	})
 	return err
 }
 
-// scheduleTriggerAdapter bridges schedule.Engine -> pa.Engine for fired schedules.
+// scheduleTriggerAdapter bridges schedule.Engine -> pa.Engine (for PA bots) and
+// session.Manager (for ordinary coding sessions) when schedules fire (P0-6, P0-7).
 type scheduleTriggerAdapter struct {
-	pa    *pa.Engine
-	store *sqlite.DB
+	pa      *pa.Engine
+	sessMgr *session.Manager
+	store   *sqlite.DB
 }
 
 func (a *scheduleTriggerAdapter) DispatchSchedule(ctx context.Context, sched schedule.Schedule, run schedule.ScheduleRun) (string, error) {
-	if a == nil || a.pa == nil {
-		return "", fmt.Errorf("pa engine unavailable")
+	if a == nil {
+		return "", fmt.Errorf("schedule dispatcher unavailable")
 	}
 	botID := ""
 	if sched.TargetKind == "pa_bot" || sched.TargetKind == "bot" {
-		botID = sched.TargetID
+		botID = strings.TrimSpace(sched.TargetID)
 	}
 	if botID == "" && sched.ControlSessionID != "" && a.store != nil {
 		_ = a.store.Reader().QueryRowContext(ctx,
@@ -796,18 +849,112 @@ func (a *scheduleTriggerAdapter) DispatchSchedule(ctx context.Context, sched sch
 			sched.ControlSessionID,
 		).Scan(&botID)
 	}
-	if botID == "" {
-		return "", fmt.Errorf("schedule %q has no target bot", sched.ID)
+	if botID != "" {
+		if a.pa == nil {
+			return "", fmt.Errorf("pa engine unavailable")
+		}
+		deliv, err := a.pa.SendBotMessage(ctx, botID, pa.BotMessageRequest{
+			Text:       sched.Prompt,
+			TurnSource: "dm",
+			DeliveryID: run.DeliveryID,
+		})
+		if err != nil {
+			return "", err
+		}
+		return deliv.DeliveryID, nil
 	}
-	deliv, err := a.pa.SendBotMessage(ctx, botID, pa.BotMessageRequest{
-		Text:       sched.Prompt,
-		TurnSource: "dm",
-		DeliveryID: run.DeliveryID,
+
+	// P0-6: Ordinary (non-bot) coding session schedule dispatch.
+	targetSessionID := strings.TrimSpace(sched.ControlSessionID)
+	if targetSessionID == "" && sched.TargetKind == "session" {
+		targetSessionID = strings.TrimSpace(sched.TargetID)
+	}
+	if targetSessionID == "" {
+		return "", fmt.Errorf("schedule %q has no target bot or session", sched.ID)
+	}
+	if a.store != nil {
+		sess, sErr := a.store.Sessions().Get(ctx, targetSessionID)
+		if sErr != nil {
+			return "", fmt.Errorf("schedule %q target session %q not found: %w", sched.ID, targetSessionID, sErr)
+		}
+		if sess.Archived {
+			return "", fmt.Errorf("schedule %q target session %q is archived", sched.ID, targetSessionID)
+		}
+		if sess.Status == "closed" {
+			return "", fmt.Errorf("schedule %q target session %q is closed", sched.ID, targetSessionID)
+		}
+	}
+	if a.sessMgr != nil {
+		sendIn := session.SendMessageInput{
+			SessionID:  targetSessionID,
+			Text:       sched.Prompt,
+			Busy:       "queue",
+			DeliveryID: strings.TrimSpace(run.DeliveryID),
+		}
+		receipt, err := a.sessMgr.SendMessage(ctx, sendIn)
+		if errors.Is(err, session.ErrProxyNotReady) {
+			if _, recErr := a.sessMgr.RecoverSession(ctx, targetSessionID); recErr == nil || errors.Is(recErr, session.ErrSessionBusy) {
+				receipt, err = a.sessMgr.SendMessage(ctx, sendIn)
+			} else {
+				return "", recErr
+			}
+		}
+		if err != nil {
+			return "", err
+		}
+		return receipt.DeliveryID, nil
+	}
+	if a.store != nil {
+		deliv, err := pa.NewSQLiteSessionDriver(a.store).SendMessage(ctx, pa.SendMessageRequest{
+			SessionID:  targetSessionID,
+			Text:       sched.Prompt,
+			Busy:       "queue",
+			DeliveryID: strings.TrimSpace(run.DeliveryID),
+		})
+		if err != nil {
+			return "", err
+		}
+		return deliv.DeliveryID, nil
+	}
+	return "", fmt.Errorf("schedule %q has no session dispatcher configured", sched.ID)
+}
+
+// paInteractionRouterAdapter bridges session.InteractionRouter -> pa.Engine (P0-1).
+type paInteractionRouterAdapter struct {
+	pa *pa.Engine
+}
+
+func (a *paInteractionRouterAdapter) ShouldRouteWorkerInteraction(ctx context.Context, sessionID string) bool {
+	if a == nil || a.pa == nil {
+		return false
+	}
+	return a.pa.ShouldRouteWorkerInteraction(ctx, sessionID)
+}
+
+func (a *paInteractionRouterAdapter) RouteWorkerInteraction(ctx context.Context, ev session.WorkerInteractionEvent) (bool, error) {
+	if a == nil || a.pa == nil {
+		return false, nil
+	}
+	opts := make([]pa.WorkerInteractionOption, 0, len(ev.NativeOptions))
+	for _, o := range ev.NativeOptions {
+		opts = append(opts, pa.WorkerInteractionOption{
+			OptionID: o.OptionID,
+			Label:    o.Label,
+			Kind:     o.Kind,
+		})
+	}
+	return a.pa.RouteWorkerInteraction(ctx, pa.WorkerInteractionRequest{
+		InteractionID: ev.InteractionID,
+		SessionID:     ev.SessionID,
+		TurnID:        ev.TurnID,
+		TurnNumber:    ev.TurnNumber,
+		Kind:          ev.Kind,
+		Category:      ev.Category,
+		Title:         ev.Title,
+		Description:   ev.Description,
+		Subject:       ev.Subject,
+		NativeOptions: opts,
 	})
-	if err != nil {
-		return "", err
-	}
-	return deliv.DeliveryID, nil
 }
 
 // imBotWakeAdapter bridges Local/Company IM bot wakes -> pa.Engine.
@@ -870,19 +1017,30 @@ func (a *imBotWakeAdapter) WakeBot(ctx context.Context, req im.BotWakeRequest) (
 		}
 	}
 	deliveryID := uuid.NewString()
-	wakeTok, busyPolicy := a.tracker.BeginWakeWithPolicy(ctx, a.store, botID, botMemberID, req.Conversation.ID, req.Conversation.Kind, rootID, msgIDs, deliveryID)
+	ownerMainDM := req.Conversation.Kind == im.ConversationKindDM && !req.IsRemote && isSelfMemberID(req.Message.SenderMemberID, "")
+	wakeTok, busyPolicy := a.tracker.BeginWakeWithPolicy(ctx, a.store, botID, botMemberID, req.Conversation.ID, req.Conversation.Kind, rootID, msgIDs, deliveryID, ownerMainDM)
 
 	msgReq := pa.BotMessageRequest{
-		Text:  text,
-		Busy:  busyPolicy,
-		Items: fields.Items, ContextItems: fields.ContextItems, ComposerDocument: fields.ComposerDocument,
-		DeliveryID: deliveryID,
+		IMWake:                  true,
+		Text:                    text,
+		Busy:                    busyPolicy,
+		Items:                   fields.Items,
+		ContextItems:            fields.ContextItems,
+		ComposerDocument:        fields.ComposerDocument,
+		DeliveryID:              deliveryID,
+		AllowOwnerDMWorkerSteer: ownerMainDM,
 	}
 	if req.Conversation.Kind == im.ConversationKindDM {
 		msgReq.TurnSource = "dm"
+		if !ownerMainDM {
+			msgReq.Busy = "queue"
+		}
 	} else {
 		msgReq.TurnSource = "channel"
 		msgReq.ChannelID = req.Conversation.ID
+		if req.Conversation.Name != nil && strings.TrimSpace(*req.Conversation.Name) != "" {
+			msgReq.ChannelName = strings.TrimSpace(*req.Conversation.Name)
+		}
 		msgReq.Epoch = "1"
 		if rootID != "" {
 			msgReq.TurnSource = "thread"
@@ -902,7 +1060,7 @@ func (a *imBotWakeAdapter) WakeBot(ctx context.Context, req im.BotWakeRequest) (
 
 	phase := im.PhaseWorking
 	var dispatch *im.DispatchState
-	if deliv.State == "queued" {
+	if deliv.State == "queued" || deliv.State == "pending" {
 		phase = im.PhasePickedUp
 		q := im.DispatchQueued
 		dispatch = &q
@@ -986,6 +1144,13 @@ func (d *imPAChannelDriver) PostChannel(ctx context.Context, req pa.ChannelPostR
 	if d == nil || d.imSvc == nil {
 		return nil, fmt.Errorf("im service unavailable")
 	}
+	if strings.TrimSpace(req.ChannelID) == "" {
+		dm, err := d.imSvc.OpenDM(ctx, "bot_"+req.BotID)
+		if err != nil {
+			return nil, err
+		}
+		req.ChannelID = dm.ID
+	}
 	asBot := "bot_" + req.BotID
 	mentions := make([]string, 0, len(req.MentionedBotIDs))
 	for _, bid := range req.MentionedBotIDs {
@@ -1038,6 +1203,9 @@ func (d *sessionManagerPADriver) CreateSession(ctx context.Context, req pa.Creat
 		ApprovalMode:       optStrPtr(req.ApprovalMode),
 		Model:              optStrPtr(req.Model),
 		ThinkingEffort:     optStrPtr(req.ThinkingEffort),
+		SessionConfig:      req.SessionConfig,
+		TurnConfig:         req.TurnConfig,
+		QuietForOwner:      req.QuietForOwner,
 		Origin:             "pa-driver",
 		CreatedByActorKind: optStrPtr(actorKind),
 		CreatedByActorID:   optStrPtr(req.CreatedByActorID),
@@ -1090,6 +1258,7 @@ func (d *sessionManagerPADriver) SendMessage(ctx context.Context, req pa.SendMes
 		ContextItems:     ctxItems,
 		ComposerDocument: req.ComposerDocument,
 		DeliveryID:       strings.TrimSpace(req.DeliveryID),
+		DisplayOrigin:    req.DisplayOrigin,
 	}
 	receipt, err := d.sessMgr.SendMessage(ctx, sendIn)
 	if errors.Is(err, session.ErrProxyNotReady) {
@@ -1126,6 +1295,48 @@ func (d *sessionManagerPADriver) GetSession(ctx context.Context, sessionID strin
 		return d.fallback.GetSession(ctx, sessionID)
 	}
 	return d.sessMgr.GetSession(ctx, sessionID)
+}
+
+func (d *sessionManagerPADriver) MoveSessionWorkspace(ctx context.Context, sessionID, workspaceID string) (storage.Session, error) {
+	if d.sessMgr == nil {
+		return d.fallback.MoveSessionWorkspace(ctx, sessionID, workspaceID)
+	}
+	return d.sessMgr.MoveSessionWorkspace(ctx, sessionID, workspaceID)
+}
+
+type sessionForkRuntimeAdapter struct {
+	sessMgr *session.Manager
+}
+
+func (a *sessionForkRuntimeAdapter) ForkSession(ctx context.Context, req mcp.SessionForkRequest) (mcp.SessionForkResult, error) {
+	anchor := session.ForkAnchorInput{Type: "head"}
+	if req.TurnID != "" {
+		anchor = session.ForkAnchorInput{Type: "turn", TurnID: req.TurnID}
+	}
+	sess, origin, err := a.sessMgr.ForkSession(ctx, session.ForkSessionInput{
+		SourceSessionID: req.SessionID,
+		Name:            req.Name,
+		Anchor:          anchor,
+	})
+	return mcp.SessionForkResult{Session: sess, Origin: origin}, err
+}
+
+type sessionInteractionRuntimeAdapter struct {
+	sessMgr *session.Manager
+}
+
+func (a *sessionInteractionRuntimeAdapter) RespondInteraction(ctx context.Context, req mcp.InteractionRespondRequest) error {
+	if a.sessMgr == nil {
+		return &mcp.PreDispatchError{Err: session.ErrProxyNotReady}
+	}
+	err := a.sessMgr.DispatchInteractionResponse(ctx, session.DispatchInteractionResponseInput{
+		SessionID: req.SessionID, InteractionID: req.InteractionID, Decision: req.Decision,
+		NativeOptionID: req.NativeOptionID, Answers: req.Answers,
+	})
+	if errors.Is(err, session.ErrProxyNotReady) || errors.Is(err, session.ErrCapabilityUnsupported) || errors.Is(err, session.ErrInvalidArgument) || errors.Is(err, session.ErrNotFound) {
+		return &mcp.PreDispatchError{Err: err}
+	}
+	return err
 }
 
 func latestAssistantEvidence(ctx context.Context, store *sqlite.DB, sessionID string) string {

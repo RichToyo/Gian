@@ -1260,6 +1260,7 @@ func (a *ZcodeAdapter) adoptNativeSession(ctx context.Context, rec *SessionRecor
 
 func (a *ZcodeAdapter) attachProjector(ctx context.Context, rec *SessionRecord) error {
 	proj := NewSessionProjector(ProjectorServices{
+		TraceEvents:       a.opts.Getenv("GIAN_ZCODE_TRACE_EVENTS") == "1",
 		GianSessionID:     rec.SessionID,
 		NativeSessionID:   rec.NativeSessionID,
 		NextSequence:      func() int { return a.nextSequence(rec.SessionID) },

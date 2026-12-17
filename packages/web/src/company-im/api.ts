@@ -6,7 +6,7 @@
  */
 import { fail, type ImResult } from './errors.js';
 import type {
-  ImBots, ImConversationDetails, ImConversations, ImCreateChannelInput, ImEnrollInput, ImEnrolledStatus,
+  ImBackfillResult, ImBotDmSyncResult, ImBots, ImConversationDetails, ImConversations, ImCreateChannelInput, ImEnrollInput, ImEnrolledStatus,
   ImHomeItem, ImMembers, ImMentionCandidate, ImMessage, ImMessages, ImPage, ImRead, ImReaction, ImRemoval,
   ImSendInput, ImSendResult, ImStatus, ImThread, ImConversation, ImReceipt, ImLaterItem, ImDraft, ImForwardInput,
 } from './types.js';
@@ -22,6 +22,8 @@ export interface CompanyImApi {
   bots(signal?: AbortSignal): Promise<ImResult<ImBots>>;
   publishBots(localBotIds: string[]): Promise<ImResult<ImBots>>;
   reconcileBots(localBotIds: string[]): Promise<ImResult<ImBots>>;
+  setBotDmSync(localBotId: string, enabled: boolean): Promise<ImResult<ImBotDmSyncResult>>;
+  backfillConversation(conversationId: string): Promise<ImResult<ImBackfillResult>>;
   disconnect(): Promise<ImResult<ImRemoval>>;
   unenroll(): Promise<ImResult<ImRemoval>>;
 
@@ -33,7 +35,7 @@ export interface CompanyImApi {
   thread(id: string, rootId: string, page?: ImPage, signal?: AbortSignal): Promise<ImResult<ImThread>>;
   markRead(id: string, lastReadMessageId: string): Promise<ImResult<ImRead>>;
 
-  // No Host route yet: the HTTP implementation answers UNSUPPORTED (README.md)
+  // Operations not wired in the HTTP implementation answer UNSUPPORTED (README.md).
   send(conversationId: string, input: ImSendInput): Promise<ImResult<ImSendResult>>;
   edit(conversationId: string, messageId: string, body: string): Promise<ImResult<ImMessage>>;
   reactions(conversationId: string, messageId: string, signal?: AbortSignal): Promise<ImResult<ImReaction[]>>;
@@ -71,7 +73,7 @@ export type ImOperation = Exclude<keyof CompanyImApi, 'kind' | 'supports' | 'sub
 
 /** Operations with no Host route; the README lists the same set. */
 export const UNSUPPORTED_OPERATIONS = [
-  'send', 'edit', 'reactions', 'react', 'searchMentions', 'createChannel', 'browseChannels', 'joinChannel',
+  'send', 'edit', 'searchMentions', 'createChannel', 'browseChannels', 'joinChannel',
   'addMembers', 'removeMember', 'openDm', 'home', 'setHomeDone', 'receipts', 'retryDispatch',
   'later', 'setLater', 'setLaterDone', 'drafts', 'saveDraft', 'forward',
 ] as const satisfies ReadonlyArray<keyof CompanyImApi>;

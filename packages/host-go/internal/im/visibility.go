@@ -299,10 +299,7 @@ func (s *Service) resolveBotMember(ctx context.Context, rawID string) (*Member, 
 				if display == "" {
 					display = bareID
 				}
-				handle := "bot-" + strings.ToLower(strings.ReplaceAll(bareID, "_", "-"))
-				if len(handle) > 32 {
-					handle = handle[:32]
-				}
+				handle := SanitizeBotHandle(display, bareID)
 				if reg, rerr := s.RegisterLocalBot(ctx, bareID, handle, display); rerr == nil {
 					m = &reg
 				}
@@ -391,7 +388,7 @@ func (s *Service) CanMachineDMBot(ctx context.Context, member Member, requesterM
 
 // canMachineDMBotTx evaluates Private Bot DM machine ACL inside an active SQLite transaction
 // (used for incoming remote DM wake filtering).
-func canMachineDMBotTx(ctx context.Context, tx *sql.Tx, botMemberID, senderDeviceID string, isLocalBot bool, localMachines map[string]bool) bool {
+func canMachineDMBotTx(ctx context.Context, tx *sql.Tx, botMemberID, senderDeviceID string, isLocalBot, isOwnerSelf bool, localMachines map[string]bool) bool {
 	var visStr, allowedJSON, hostMachine string
 	err := tx.QueryRowContext(ctx, `
 		SELECT dm_visibility, allowed_machines_json, host_machine_id
@@ -413,6 +410,9 @@ func canMachineDMBotTx(ctx context.Context, tx *sql.Tx, botMemberID, senderDevic
 	}
 	reqID := strings.TrimSpace(senderDeviceID)
 	if reqID == "" {
+		return true
+	}
+	if isOwnerSelf && strings.HasPrefix(reqID, "webdev_") {
 		return true
 	}
 	if hostMachine != "" && reqID == hostMachine {
@@ -687,6 +687,10 @@ func (s *Service) SearchChannels(ctx context.Context, query string) ([]ChannelSe
 	if err := s.requireEnrolledIfStrict(false); err != nil {
 		return nil, err
 	}
+	remote, remoteErr := s.syncRemotePublicChannels(ctx, query)
+	if remoteErr != nil && !isRemoteEndpointUnsupported(remoteErr) {
+		s.logger.Debug("remote channel search unavailable; using local cache", "error", remoteErr)
+	}
 	channels, err := s.store.ListAllScopedChannels(ctx, s.activeEnrollmentForReads())
 	if err != nil {
 		return nil, NewHostError(HostErrUnavailable, err)
@@ -697,6 +701,10 @@ func (s *Service) SearchChannels(ctx context.Context, query string) ([]ChannelSe
 		ownerSet[oid] = true
 	}
 	q := strings.ToLower(strings.TrimSpace(query))
+	remoteCounts := make(map[string]int, len(remote))
+	for _, item := range remote {
+		remoteCounts[s.store.ResolveLocalID(ctx, "conversation", item.Conversation.ID)] = item.MemberCount
+	}
 	out := make([]ChannelSearchResult, 0, len(channels))
 	for _, ch := range channels {
 		name := ""
@@ -723,6 +731,7 @@ func (s *Service) SearchChannels(ctx context.Context, query string) ([]ChannelSe
 		out = append(out, ChannelSearchResult{
 			Conversation: ch,
 			Joined:       joined,
+			MemberCount:  remoteCounts[ch.ID],
 		})
 	}
 	sort.SliceStable(out, func(i, j int) bool {
@@ -753,6 +762,9 @@ func (s *Service) SearchDMs(ctx context.Context, query string) ([]DMSearchCandid
 func (s *Service) SearchDMsForMachine(ctx context.Context, query, requesterMachineID string) ([]DMSearchCandidate, error) {
 	if err := s.requireEnrolledIfStrict(false); err != nil {
 		return nil, err
+	}
+	if err := s.PullRemoteState(ctx); err != nil {
+		s.logger.Debug("remote member directory unavailable; using local cache", "error", err)
 	}
 	enrID := s.activeEnrollmentForReads()
 	members, err := s.store.ListMembersScoped(ctx, enrID)
@@ -797,11 +809,13 @@ func (s *Service) SearchDMsForMachine(ctx context.Context, query, requesterMachi
 			(existingConvID == "" || !strings.Contains(strings.ToLower(existingConvID), q)) {
 			continue
 		}
+		_, connected := s.IsCompanyConnected()
 		out = append(out, DMSearchCandidate{
 			Member:         m,
 			ConversationID: existingConvID,
 			Joined:         existingConvID != "",
 			CanDM:          true,
+			Connected:      m.IsLocal || connected,
 		})
 	}
 	sort.SliceStable(out, func(i, j int) bool {
@@ -1157,9 +1171,10 @@ func (s *Store) PromoteLocalConversationToCloud(ctx context.Context, enrollmentI
 		// Queue latest owner read cursor if present.
 		var lastReadMsgID string
 		if err := tx.QueryRowContext(ctx, `
-			SELECT last_read_message_id FROM im_read_cursors
-			WHERE conversation_id = ? AND member_id IN (?, ?)
-			ORDER BY updated_at DESC LIMIT 1
+			SELECT rc.last_read_message_id FROM im_read_cursors rc
+			LEFT JOIN im_messages m ON m.id = rc.last_read_message_id AND m.conversation_id = rc.conversation_id
+			WHERE rc.conversation_id = ? AND rc.member_id IN (?, ?)
+			ORDER BY (m.id IS NOT NULL) DESC, COALESCE(m.created_at, '') DESC, COALESCE(m.rowid, 0) DESC, rc.updated_at DESC LIMIT 1
 		`, conversationID, selfMemberID, localOwnerID).Scan(&lastReadMsgID); err == nil && lastReadMsgID != "" {
 			payload, _ := json.Marshal(outboxMarkReadPayload{
 				ConversationID:    conversationID,

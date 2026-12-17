@@ -509,19 +509,29 @@ func (c *ACPClient) startOnce(ctx context.Context) (*ACPInitializeResponse, erro
 		home, _ = os.UserHomeDir()
 	}
 
+	overrides := map[string]*string{"GEMINI_HOME": nil, "ANTIGRAVITY_HARNESS_PATH": nil}
+	if IsCLIBinary(c.opts.BinaryPath) {
+		overrides[DisableAutoUpdateEnv] = proxysdk.StrPtr("true")
+	} else {
+		harness, err := pairedHarness(c.opts.BinaryPath)
+		if err != nil {
+			return nil, proxysdk.ErrRuntimeUnavailable(err.Error(), false)
+		}
+		gemini, err := legacyGeminiHome(home, envMap[proxysdk.AgentHomeEnv], envMap["GEMINI_HOME"])
+		if err != nil {
+			return nil, proxysdk.ErrConfigValueInvalid(err.Error())
+		}
+		overrides["ANTIGRAVITY_HARNESS_PATH"] = &harness
+		if gemini != "" {
+			overrides["GEMINI_HOME"] = &gemini
+		}
+	}
 	prepared, err := PrepareLaunch(c.opts.BinaryPath, c.opts.Launch, home, c.opts.LaneRoot, envMap, c.opts.Qualification)
 	if err != nil {
 		return nil, proxysdk.ErrRuntimeError(err.Error(), false)
 	}
 	args := append(append([]string(nil), prepared.Args...), c.opts.ExtraArgs...)
 
-	overrides := map[string]*string{
-		DisableAutoUpdateEnv:       proxysdk.StrPtr("true"),
-		"ANTIGRAVITY_HARNESS_PATH": nil,
-	}
-	if IsCLIBinary(c.opts.BinaryPath) {
-		overrides["GEMINI_HOME"] = nil
-	}
 	env := proxysdk.EnvSlice(baseEnv, overrides)
 
 	prepared.SnapshotLogs()
@@ -612,8 +622,15 @@ func (c *ACPClient) Notify(ctx context.Context, method string, params any) error
 	if _, err := c.EnsureStarted(ctx); err != nil {
 		return err
 	}
+	return c.notifyOnGeneration(ctx, 0, method, params)
+}
+
+func (c *ACPClient) notifyOnGeneration(ctx context.Context, gen int64, method string, params any) error {
 	c.mu.Lock()
 	aw := c.writer
+	if gen != 0 && c.generation != gen {
+		aw = nil
+	}
 	c.mu.Unlock()
 	if aw == nil {
 		return proxysdk.ErrRuntimeUnavailable("Antigravity ACP is not running.", true)
@@ -715,6 +732,10 @@ func (c *ACPClient) Prompt(ctx context.Context, params map[string]any) (json.Raw
 // prompt is NEVER sent to a different ACP generation that never opened/resumed
 // the native session (R6-P1-6).
 func (c *ACPClient) PromptOnGeneration(ctx context.Context, expectedGen int64, params map[string]any) (json.RawMessage, error) {
+	return c.promptOnGeneration(ctx, expectedGen, params, nil)
+}
+
+func (c *ACPClient) promptOnGeneration(ctx context.Context, expectedGen int64, params map[string]any, sent chan struct{}) (json.RawMessage, error) {
 	c.mu.Lock()
 	sp := c.proc
 	aw := c.writer
@@ -722,9 +743,13 @@ func (c *ACPClient) PromptOnGeneration(ctx context.Context, expectedGen int64, p
 	ready := c.initResp != nil
 	c.mu.Unlock()
 	if sp == nil || aw == nil || !ready || gen != expectedGen {
+		if sent != nil {
+			close(sent)
+		}
 		return nil, proxysdk.ErrRuntimeUnavailable("Antigravity ACP generation changed before prompt.", true)
 	}
-	return c.callOnProc(ctx, sp, aw, expectedGen, "session/prompt", params, 0)
+	raw, _, _, err := c.callTracked(ctx, sp, aw, expectedGen, "session/prompt", params, 0, nil, sent)
+	return raw, err
 }
 
 func (c *ACPClient) callOnProc(
@@ -750,6 +775,22 @@ func (c *ACPClient) callOnProcWithLate(
 	timeout time.Duration,
 	onLateResult func(int64, json.RawMessage, error),
 ) (json.RawMessage, bool, int64, error) {
+	return c.callTracked(ctx, sp, aw, gen, method, params, timeout, onLateResult, nil)
+}
+
+func (c *ACPClient) callTracked(
+	ctx context.Context, sp *proxysdk.SupervisedProcess, aw *acpWriter, gen int64,
+	method string, params any, timeout time.Duration,
+	onLateResult func(int64, json.RawMessage, error), sent chan struct{},
+) (json.RawMessage, bool, int64, error) {
+	// Release successors on early errors too, never waiting for a prompt reply.
+	if sent != nil {
+		defer func() {
+			if sent != nil {
+				close(sent)
+			}
+		}()
+	}
 	if err := ctx.Err(); err != nil {
 		if errors.Is(err, context.DeadlineExceeded) {
 			return nil, false, gen, &ACPTimeoutError{Method: method, Timeout: timeout}
@@ -786,6 +827,10 @@ func (c *ACPClient) callOnProcWithLate(
 		p.settleSync(acpOutcome{err: proxysdk.ErrRuntimeUnavailable(fmt.Sprintf("write %s failed: %v", method, werr), true)})
 	}
 	wroteToWire, err := c.writeJSONTracked(ctx, aw, req, onIncompleteWrite)
+	if sent != nil {
+		close(sent)
+		sent = nil
+	}
 	if err != nil {
 		if wroteToWire && onLateResult != nil {
 			p.mu.Lock()

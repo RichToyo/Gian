@@ -41,7 +41,7 @@ func TestHelperProcess(t *testing.T) {
 
 	for _, a := range cliArgs {
 		if a == "--version" {
-			fmt.Println("codex-cli 0.177.1")
+			fmt.Println("codex-cli 0.178.0")
 			return
 		}
 	}
@@ -130,7 +130,7 @@ func TestHelperProcess(t *testing.T) {
 			writeJSON(map[string]any{
 				"id": parsedID,
 				"result": map[string]any{
-					"serverInfo": map[string]any{"name": "codex-app-server", "version": "0.177.1"},
+					"serverInfo": map[string]any{"name": "codex-app-server", "version": "0.178.0"},
 				},
 			})
 		case "initialized":
@@ -1128,8 +1128,8 @@ func TestCodexProxyEndToEnd(t *testing.T) {
 		t.Fatal("expected discovered codex candidate")
 	}
 	probeRes := callRPC("3", proxysdk.MethodRuntimeProbe, map[string]any{"path": fakeBin})
-	if probeRes["version"] != "0.177.1" {
-		t.Fatalf("expected version 0.177.1, got %v", probeRes["version"])
+	if probeRes["version"] != "0.178.0" {
+		t.Fatalf("expected version 0.178.0, got %v", probeRes["version"])
 	}
 
 	// 3. catalog.list

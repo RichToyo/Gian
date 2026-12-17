@@ -12,6 +12,7 @@
 .imc-s { text-decoration: line-through; }
 .imc-input { overflow: auto; outline: none; }
 .imc-placeholder { position: absolute; color: var(--text-3); pointer-events: none; }
+.imc-format-separator { margin: 0 3px; color: var(--hairline-2); user-select: none; }
 .imc-p { margin: 0; }
 ol.imc-ol, ul.imc-ul { margin: 0.15em 0; padding-left: max(24px, 3.5ch); line-height: 1.5; list-style-position: outside; }
 ol.imc-ol { list-style-type: decimal; }

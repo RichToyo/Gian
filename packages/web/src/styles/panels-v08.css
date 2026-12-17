@@ -33,7 +33,7 @@
 .p8-tab.on { background: var(--surface-2); color: var(--text); box-shadow: inset 0 0 0 1px oklch(from var(--text) l c h / 0.08); }
 .p8-tab-main {
   display: inline-flex; align-items: center; gap: 7px; min-width: 0; height: 100%; padding: 0 4px 0 10px; border: 0; background: none;
-  color: inherit; cursor: pointer; font: 550 13.5px/1 var(--font-sans);
+  color: inherit; cursor: pointer; font: 550 13.5px/1.3 var(--font-sans);
 }
 .p8-tab-main span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .p8-tab-main svg { width: 14px; height: 14px; flex: none; color: var(--text-3); }
@@ -82,7 +82,7 @@
 .s8-crumb {
   display: flex; align-items: center; gap: 8px; margin: 4px 12px 6px; padding: 7px 10px; border-radius: 9px;
   background: var(--surface); box-shadow: inset 0 0 0 1px oklch(from var(--text) l c h / 0.07);
-  font: 13px/1.2 var(--font-sans); color: var(--text-2); min-width: 0;
+  font: 13px/1.3 var(--font-sans); color: var(--text-2); min-width: 0;
 }
 .s8-crumb svg { width: 14px; height: 14px; flex: none; color: var(--text-3); }
 .s8-crumb span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -109,7 +109,7 @@
 .s8-crumbs {
   flex: 1; min-width: 0; height: 28px; display: flex; align-items: center; gap: 1px; padding: 0 4px 0 6px; overflow: hidden;
   border-radius: 8px; background: var(--surface); box-shadow: inset 0 0 0 1px oklch(from var(--text) l c h / 0.08);
-  font: 12.5px/1 var(--font-sans); white-space: nowrap;
+  font: 12.5px/1.3 var(--font-sans); white-space: nowrap;
 }
 .s8-crumbs.editing { box-shadow: 0 0 0 2px var(--accent-ring, oklch(from var(--accent) l c h / 0.3)), inset 0 0 0 1px var(--accent); }
 .s8-cr-wrap { display: inline-flex; align-items: center; flex: none; }

@@ -28,6 +28,15 @@ import (
 // deterministically without flaky sleeps.
 func buildSteerableGatedProxyDir(t *testing.T, gateDir string) string {
 	t.Helper()
+	return buildGatedProxyDir(t, gateDir, true)
+}
+
+func buildGatedProxyDir(t *testing.T, gateDir string, steerable bool) string {
+	t.Helper()
+	steerCapability := ""
+	if steerable {
+		steerCapability = `"turn.steer": 1,`
+	}
 	bundledDir := filepath.Join(t.TempDir(), "proxies")
 	if err := os.MkdirAll(bundledDir, 0o755); err != nil {
 		t.Fatalf("mkdir bundledDir: %v", err)
@@ -102,7 +111,7 @@ for raw in sys.stdin:
             "capabilities": {
                 "event.usage": 1,
                 "integration.mcp.streamableHttp": 1,
-                "turn.steer": 1,
+                %s
             },
         }})
     elif m == "catalog.list":
@@ -153,7 +162,7 @@ for raw in sys.stdin:
             break
     else:
         emit({"jsonrpc": "2.0", "id": rid, "result": {"ok": True}})
-`, gateDir)
+`, gateDir, steerCapability)
 	if err := os.WriteFile(proxyScript, []byte(scriptBody), 0o755); err != nil {
 		t.Fatalf("write gated mock proxy: %v", err)
 	}
@@ -161,6 +170,11 @@ for raw in sys.stdin:
 }
 
 func bootGatedPhase2Runtime(t *testing.T, gateDir string) (*sqlite.DB, *m2Runtime, *m4m5Runtime) {
+	t.Helper()
+	return bootGatedPhase2RuntimeWithSteer(t, gateDir, true)
+}
+
+func bootGatedPhase2RuntimeWithSteer(t *testing.T, gateDir string, steerable bool) (*sqlite.DB, *m2Runtime, *m4m5Runtime) {
 	t.Helper()
 	ctx := context.Background()
 	dataDir := t.TempDir()
@@ -186,7 +200,7 @@ func bootGatedPhase2Runtime(t *testing.T, gateDir string) (*sqlite.DB, *m2Runtim
 		DataDir:           dataDir,
 		ReleaseVersion:    "0.8.0",
 		InstanceID:        "phase2-r2-fixes-test",
-		BundledProxiesDir: buildSteerableGatedProxyDir(t, gateDir),
+		BundledProxiesDir: buildGatedProxyDir(t, gateDir, steerable),
 	}
 	m2, err := newM2Runtime(ctx, cfg, db, evBus, wsHub, nil, logger)
 	if err != nil {
@@ -880,4 +894,162 @@ func TestP2BUG10_RemoteHumanPeerActorProjection(t *testing.T) {
 	assertActor("legacy_local_owner", bridge.memberToPAActor(ctx, "mem_local_owner", enrolledSelfID, cache), "owner", "owner", "Owner", "")
 	assertActor("remote_peer_when_enrolled", bridge.memberToPAActor(ctx, remoteAlice.ID, enrolledSelfID, cache), "human", remoteAlice.ID, "Alice R2", "")
 	assertActor("local_bot_member", bridge.memberToPAActor(ctx, localBotMemberID, enrolledSelfID, cache), "bot", localBot.ID, "LocalHelperBot", "")
+}
+
+func markGatedTurnAsWorker(t *testing.T, ctx context.Context, db *sqlite.DB, turnID, kind string) {
+	t.Helper()
+	var raw string
+	if err := db.Reader().QueryRowContext(ctx, `SELECT config_json FROM turns WHERE id = ?`, turnID).Scan(&raw); err != nil {
+		t.Fatal(err)
+	}
+	var cfg map[string]any
+	if err := json.Unmarshal([]byte(raw), &cfg); err != nil {
+		t.Fatal(err)
+	}
+	cfg["internal_event_kind"] = kind
+	updated, _ := json.Marshal(cfg)
+	if _, err := db.Writer().ExecContext(ctx, `UPDATE turns SET config_json = ? WHERE id = ?`, string(updated), turnID); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func waitForGatedDeliveryState(t *testing.T, ctx context.Context, db *sqlite.DB, sessionID, state string) {
+	t.Helper()
+	deadline := time.Now().Add(8 * time.Second)
+	for time.Now().Before(deadline) {
+		var count int
+		if err := db.Reader().QueryRowContext(ctx, `SELECT COUNT(1) FROM tool_deliveries WHERE session_id = ? AND state = ?`, sessionID, state).Scan(&count); err == nil && count > 0 {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatalf("timed out waiting for delivery state %q", state)
+}
+
+func TestOwnerDMCanSteerWorkerEventTurn(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		origin    string
+		steerable bool
+		wantState string
+	}{
+		{name: "dm_worker_steers", origin: "dm", steerable: true, wantState: "steered"},
+		{name: "channel_worker_steers_without_rebinding_origin", origin: "channel", steerable: true, wantState: "steered"},
+		{name: "without_steer_capability_queues", origin: "dm", steerable: false, wantState: "queued"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			gateDir := t.TempDir()
+			db, _, rt := bootGatedPhase2RuntimeWithSteer(t, gateDir, tc.steerable)
+			bot := createGatedTestBot(t, ctx, db, rt, "WorkerSteerBot")
+			botMemberID := "bot_" + bot.ID
+			dm, err := rt.IM.OpenDM(ctx, botMemberID)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			startConv := dm
+			if tc.origin == "channel" {
+				startConv, err = rt.IM.CreateChannel(ctx, im.CreateChannelInput{Name: "worker-steer-origin", MemberIDs: []string{botMemberID}})
+				if err != nil {
+					t.Fatal(err)
+				}
+				_, err = rt.IM.SendMessage(ctx, startConv.ID, im.SendInput{Body: "@workersteerbot start", Mentions: []string{botMemberID}})
+			} else {
+				_, err = rt.IM.SendMessage(ctx, startConv.ID, im.SendInput{Body: "start"})
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			turnID := waitForGateFile(t, filepath.Join(gateDir, "turn-1.started"), 8*time.Second)
+			markGatedTurnAsWorker(t, ctx, db, turnID, "worker.completed")
+
+			if _, err := rt.IM.SendMessage(ctx, dm.ID, im.SendInput{Body: "OWNER_FORCE_STEER"}); err != nil {
+				t.Fatal(err)
+			}
+			if tc.wantState == "steered" {
+				waitForGateFile(t, filepath.Join(gateDir, "turn-1.steered-2"), 8*time.Second)
+			}
+			waitForGatedDeliveryState(t, ctx, db, bot.SessionID, tc.wantState)
+
+			active, running, err := rt.PA.ActiveRunningTurnOrigin(ctx, bot.ID)
+			if err != nil || !running || active.TurnID != turnID {
+				t.Fatalf("active origin: %+v running=%v err=%v", active, running, err)
+			}
+			if tc.origin == "channel" && (active.Scope != pa.SearchScopeChannel || active.ChannelID != startConv.ID) {
+				t.Fatalf("worker origin was rebound after owner DM steer: %+v", active)
+			}
+			if tc.origin == "dm" && active.Scope != pa.SearchScopeDM {
+				t.Fatalf("worker DM origin was rebound: %+v", active)
+			}
+			releaseGateTurn(t, gateDir, 1)
+		})
+	}
+}
+
+func TestWorkerEventTurnSteerIsolation(t *testing.T) {
+	t.Run("different_channel_queues", func(t *testing.T) {
+		ctx := context.Background()
+		gateDir := t.TempDir()
+		db, _, rt := bootGatedPhase2Runtime(t, gateDir)
+		bot := createGatedTestBot(t, ctx, db, rt, "WorkerIsolationBot")
+		botMemberID := "bot_" + bot.ID
+		first, err := rt.IM.CreateChannel(ctx, im.CreateChannelInput{Name: "worker-isolation-first", MemberIDs: []string{botMemberID}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		second, err := rt.IM.CreateChannel(ctx, im.CreateChannelInput{Name: "worker-isolation-second", MemberIDs: []string{botMemberID}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := rt.IM.SendMessage(ctx, first.ID, im.SendInput{Body: "@workerisolationbot start", Mentions: []string{botMemberID}}); err != nil {
+			t.Fatal(err)
+		}
+		turnID := waitForGateFile(t, filepath.Join(gateDir, "turn-1.started"), 8*time.Second)
+		markGatedTurnAsWorker(t, ctx, db, turnID, "worker.approval")
+		if _, err := rt.IM.SendMessage(ctx, second.ID, im.SendInput{Body: "@workerisolationbot do not steer", Mentions: []string{botMemberID}}); err != nil {
+			t.Fatal(err)
+		}
+		waitForGatedDeliveryState(t, ctx, db, bot.SessionID, "queued")
+		releaseGateTurn(t, gateDir, 1)
+	})
+
+	t.Run("remote_non_owner_dm_queues", func(t *testing.T) {
+		ctx := context.Background()
+		gateDir := t.TempDir()
+		db, _, rt := bootGatedPhase2Runtime(t, gateDir)
+		bot := createGatedTestBot(t, ctx, db, rt, "WorkerOwnerOnlyBot")
+		botMemberID := "bot_" + bot.ID
+		dm, err := rt.IM.OpenDM(ctx, botMemberID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := rt.IM.SendMessage(ctx, dm.ID, im.SendInput{Body: "start"}); err != nil {
+			t.Fatal(err)
+		}
+		turnID := waitForGateFile(t, filepath.Join(gateDir, "turn-1.started"), 8*time.Second)
+		markGatedTurnAsWorker(t, ctx, db, turnID, "worker.failed")
+
+		adapter := &imBotWakeAdapter{pa: rt.PA, store: db, tracker: rt.imWakes}
+		result, err := adapter.WakeBot(ctx, im.BotWakeRequest{
+			IntentID:     "remote-non-owner-worker-steer",
+			Conversation: dm,
+			Message: im.Message{
+				ID:             "remote-non-owner-message",
+				ConversationID: dm.ID,
+				SenderMemberID: "mem_teammate",
+				Body:           "do not steer",
+			},
+			BotMember:  im.Member{ID: botMemberID, LocalBotID: bot.ID},
+			LocalBotID: bot.ID,
+			IsRemote:   true,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if result.Dispatch == nil || *result.Dispatch != im.DispatchQueued {
+			t.Fatalf("remote non-owner DM was not queued: %+v", result)
+		}
+		releaseGateTurn(t, gateDir, 1)
+	})
 }

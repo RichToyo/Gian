@@ -87,9 +87,9 @@ describe('PanelSideDrawer (unified 0.8 panel inner sidebar)', () => {
     expect(resolvePanelSideMode(640, 320)).toBe('overlay');
   });
 
-  it('renders docked with drag-resize (260-520px) persisted in localStorage when Panel 1 is wide', () => {
-    mockHostWidth(1100);
-    render(<Harness hostWidth={1100} />);
+  it('renders docked with drag-resize (260-720px) persisted in localStorage when Panel 1 is wide', () => {
+    mockHostWidth(1400);
+    render(<Harness hostWidth={1400} />);
     const drawer = screen.getByTestId('test-drawer');
     expect(drawer).toHaveAttribute('data-chrome', 'v08');
     expect(drawer).toHaveAttribute('data-mode', 'docked');
@@ -113,6 +113,16 @@ describe('PanelSideDrawer (unified 0.8 panel inner sidebar)', () => {
     expect(grip).toHaveAttribute('aria-valuenow', '420');
     expect(localStorage.getItem(paneWidthKey('test-drawer'))).toBe('420');
     expect(screen.getByTestId('host').style.getPropertyValue('--psd-width')).toBe('420px');
+  });
+
+  it('preserves the main pane minimum when a narrow host limits the drawer', () => {
+    mockHostWidth(1100);
+    render(<Harness hostWidth={1100} />);
+    act(() => { window.dispatchEvent(new Event('resize')); });
+    const grip = screen.getByTestId('pane-resize-test-drawer');
+    expect(grip).toHaveAttribute('aria-valuemax', '640');
+    fireEvent.keyDown(grip, { key: 'End' });
+    expect(grip).toHaveAttribute('aria-valuenow', '640');
   });
 
   it('switches to floating overlay with dismiss backdrop and Escape close when Panel 1 narrows', async () => {

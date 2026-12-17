@@ -18,6 +18,7 @@ export type GianScreenshotTarget =
 
 export type GianScreenshotErrorCode =
   | 'busy'
+  | 'attachment-too-large'
   | 'capture-failed'
   | 'no-target'
   | 'permission-denied'
@@ -38,7 +39,7 @@ export interface GianScreenshotCapture {
   id: string;
   target: GianScreenshotTarget;
   filename: string;
-  mime: 'image/png';
+  mime: 'image/png' | 'image/jpeg';
   bytes: Uint8Array;
 }
 

@@ -14,6 +14,7 @@ import { useT } from '../i18n/index.js';
 import { ago, sessionLogo } from '../botsv8/BotsSidebar.js';
 import {
   BUILTIN_ID,
+  BROWSER_USE_ID,
   addMcpEntry,
   buildRegistry,
   checkConnectorHealth,
@@ -22,11 +23,14 @@ import {
   isMcpOn,
   lastEventAt,
   removeMcpEntry,
+  setBrowserUseEnabled,
   setMcpEnabled,
   testConnector,
   updateMcpEntry,
   useInboundBindings,
   useMcpOptOutRevision,
+  useBotMcpOptOuts,
+  useBrowserUseStatus,
   useMcpRegistry,
   type ConnectorEntry,
   type ConnectorHealth,
@@ -34,6 +38,7 @@ import {
   type RegistryRecord,
   type ToolPermissionRow,
 } from './connectors-adapter.js';
+import { ComputerUseCard } from './computer-use-card.js';
 import '../styles/connectors-v08.css';
 
 /** Where the connector pages send the owner (wired by the App). */
@@ -125,6 +130,8 @@ function useSetOptOut() {
 }
 
 function useRegistry(bots: readonly BotView[] | null) {
+  useBotMcpOptOuts(bots ?? []);
+  useBrowserUseStatus();
   const records = useMcpRegistry();
   const bindings = useInboundBindings(bots);
   useMcpOptOutRevision();
@@ -436,6 +443,7 @@ function EntryDetail({ entry, bots, sessions, links, onChanged, onEdit }: {
 }) {
   const t = useT();
   const openMenu = useContextMenu();
+  const browserStatus = useBrowserUseStatus();
   const registered = entry.group === 'registered' && entry.caps.mcp;
   const caps = connectorsApi().capabilities;
   const menu = (): ContextMenuEntry[] => [
@@ -451,6 +459,11 @@ function EntryDetail({ entry, bots, sessions, links, onChanged, onEdit }: {
       ...(onEdit ? [{ id: 'edit', label: t('conn8.edit'), onSelect: () => onEdit(entry.id) }] : []),
       { id: 'toggle', label: t(entry.enabled ? 'conn8.disable' : 'conn8.enable'), onSelect: () => setMcpEnabled(entry.id, !entry.enabled) },
     ] : []),
+    ...(entry.id === BROWSER_USE_ID ? [{
+      id: 'toggle-browser-use',
+      label: t(entry.enabled ? 'conn8.disable' : 'conn8.enable'),
+      onSelect: () => { void setBrowserUseEnabled(!entry.enabled).catch(() => undefined); },
+    }] : []),
     { id: 'copy', label: t('bots8.menu.copyName'), onSelect: () => { void navigator.clipboard?.writeText(entry.name); } },
     ...(registered ? [
       { kind: 'separator' as const, id: 'sep' },
@@ -467,7 +480,9 @@ function EntryDetail({ entry, bots, sessions, links, onChanged, onEdit }: {
     ] : []),
   ];
   const status = entry.alwaysOn ? t('conn8.alwaysOn') : entry.reserved ? t('conn8.comingSoon')
-    : isConfiguredOnly(entry) ? t('conn8.configuredNotMounted') : t(entry.enabled ? 'conn8.enabled' : 'conn8.disabled');
+    : entry.id === BROWSER_USE_ID && browserStatus
+      ? `${browserStatus.driver} · ${t(entry.enabled ? 'conn8.enabled' : 'conn8.disabled')}`
+      : isConfiguredOnly(entry) ? t('conn8.configuredNotMounted') : t(entry.enabled ? 'conn8.enabled' : 'conn8.disabled');
   return (
     <div className="c8-detail" data-testid="conn8-detail" data-entry={entry.id}>
       <header className="a8-detail-head">
@@ -481,15 +496,15 @@ function EntryDetail({ entry, bots, sessions, links, onChanged, onEdit }: {
       </header>
       <div className="a8-detail-body">
         <p className="c8-desc">{entry.description || t(entry.id === BUILTIN_ID ? 'conn8.builtin.desc' : entry.reserved ? 'conn8.reserved.desc' : 'conn8.desc.default')}</p>
-        {entry.reserved ? null : (
+        {entry.id === 'computer-use' ? <ComputerUseCard /> : entry.reserved ? null : (
           <div className="a8-cards">
             {entry.caps.mcp && <HealthCard entry={entry} onChanged={onChanged} />}
             {entry.caps.mcp && <McpCoverageCard entry={entry} bots={bots} sessions={sessions} />}
           </div>
         )}
-        {entry.caps.inbound && <InboundCard entry={entry} bots={bots} links={links} />}
-        {entry.caps.mcp && !entry.reserved && <PermissionsCard entry={entry} />}
-        {!entry.reserved && <ConfigTabs entry={entry} />}
+        {entry.id !== 'computer-use' && entry.caps.inbound && <InboundCard entry={entry} bots={bots} links={links} />}
+        {entry.id !== 'computer-use' && entry.caps.mcp && !entry.reserved && <PermissionsCard entry={entry} />}
+        {entry.id !== 'computer-use' && !entry.reserved && <ConfigTabs entry={entry} />}
       </div>
     </div>
   );
@@ -804,6 +819,7 @@ export function BotConnectorsTab({ bot, bots, links, onOpenSettings }: {
  *  Reads the registry only, no inbound fetches. */
 export function BotMcpSummary({ bot }: { bot: BotView }) {
   const t = useT();
+  useBotMcpOptOuts([bot]);
   const records = useMcpRegistry();
   useMcpOptOutRevision();
   const mcps = buildRegistry(records, [], null).filter(entry => entry.caps.mcp && !entry.reserved);

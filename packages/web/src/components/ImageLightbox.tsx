@@ -1,4 +1,5 @@
 import { useEffect } from 'react';
+import { createPortal } from 'react-dom';
 import { useT } from '../i18n/index.js';
 
 export interface ZoomImage {
@@ -33,7 +34,7 @@ export function ImageLightbox({
 
   if (!image) return null;
 
-  return (
+  return createPortal(
     <div
       className="img-lightbox"
       role="dialog"
@@ -57,6 +58,7 @@ export function ImageLightbox({
         alt={image.alt ?? ''}
         onClick={(e) => e.stopPropagation()}
       />
-    </div>
+    </div>,
+    document.body,
   );
 }

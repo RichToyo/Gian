@@ -2400,7 +2400,7 @@ async function paWrite<T>(path: string, method: 'POST' | 'PATCH' | 'PUT' | 'DELE
 
 const paBotPath = (botId: string) => `/api/pa/bots/${encodeURIComponent(botId)}`;
 
-export function createPaBot(input: { name: string; agentId: string; instructions: string; icon?: string; color?: string }): Promise<{ bot: BotView; conversationError?: string }> {
+export function createPaBot(input: { name: string; agentId: string; instructions: string; workspaceId?: string; icon?: string; color?: string }): Promise<{ bot: BotView; conversationError?: string }> {
   return paWrite('/api/pa/bots', 'POST', input);
 }
 
@@ -2432,8 +2432,12 @@ export function answerPaBotAsk(botId: string, askId: string, answer: PaBotAskAns
   return paWrite(`${paBotPath(botId)}/asks/${encodeURIComponent(askId)}/answer`, 'POST', typeof answer === 'string' ? { answer } : answer);
 }
 
-/** The bot's instructions, or its icon and colour. */
-export function updatePaBot(botId: string, change: { instructions: string } | { icon: string; color: string }): Promise<{ bot: BotView }> {
+/** The bot's instructions, workspace, or icon and colour. */
+export function updatePaBot(
+  botId: string,
+  change: { instructions: string } | { icon: string; color: string } | { workspaceId: string | null }
+    | { look: { kind: 'letter'; color: string } | { kind: 'image'; color: string; dataUrl: string } },
+): Promise<{ bot: BotView }> {
   return paWrite(paBotPath(botId), 'PATCH', change);
 }
 
@@ -2570,4 +2574,8 @@ export async function imRequest<T>(path: string, method = 'GET', body?: unknown,
   });
   if (!response.ok) throw new ImRequestError(response.status);
   return response.json();
+}
+
+export async function hostFetch(path: string, init?: RequestInit): Promise<Response> {
+  return fetch(path, { credentials: 'same-origin', cache: 'no-store', ...init });
 }

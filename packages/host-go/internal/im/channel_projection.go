@@ -17,24 +17,70 @@ type ChannelAttention struct {
 	LastID        string
 }
 
+func (s *Service) attentionOwnerIDs() []string {
+	return DedupStrings(append(s.ownerMemberIDs(), defaultLocalOwnerID, "local_owner"))
+}
+
+func sqlPlaceholders(n int) string {
+	if n <= 0 {
+		return ""
+	}
+	return strings.Repeat("?,", n-1) + "?"
+}
+
 // Use the same (created_at,rowid) ordering as ListMessages, including timestamp ties.
 func (s *Service) ChannelAttention(ctx context.Context, cid, root string) (ChannelAttention, error) {
 	a := ChannelAttention{UnreadThreads: map[string]bool{}}
-	self := s.ActiveSelfMemberID()
+	owners := s.attentionOwnerIDs()
+	ownerIn := sqlPlaceholders(len(owners))
+	ownerArgs := make([]any, len(owners))
+	for i, id := range owners {
+		ownerArgs[i] = id
+	}
+
+	headArgs := make([]any, 0, len(ownerArgs)+2)
+	headArgs = append(headArgs, cid)
+	headArgs = append(headArgs, ownerArgs...)
+	headArgs = append(headArgs, cid)
 	err := s.store.reader.QueryRowContext(ctx, `
- SELECT COALESCE((SELECT last_read_message_id FROM im_read_cursors WHERE conversation_id=? AND member_id=?),''),
+ SELECT COALESCE((
+   SELECT rc.last_read_message_id
+   FROM im_read_cursors rc
+   JOIN im_messages rm ON rm.id=rc.last_read_message_id AND rm.conversation_id=rc.conversation_id
+   WHERE rc.conversation_id=? AND rc.member_id IN (`+ownerIn+`)
+   ORDER BY rm.created_at DESC, rm.rowid DESC
+   LIMIT 1
+ ), ''),
  EXISTS(SELECT 1 FROM im_receipts r JOIN im_messages m ON r.message_id=m.id
- WHERE m.conversation_id=? AND r.phase IN ('picked_up','thinking','working','delegating') AND r.dispatch IS NULL)`, cid, self, cid).Scan(&a.LastID, &a.Busy)
+ WHERE m.conversation_id=? AND r.phase IN ('picked_up','thinking','working','delegating') AND r.dispatch IS NULL)`, headArgs...).Scan(&a.LastID, &a.Busy)
 	if err != nil {
 		return a, err
 	}
+
+	countArgs := make([]any, 0, len(ownerArgs)*2+3)
+	countArgs = append(countArgs, cid)
+	countArgs = append(countArgs, ownerArgs...)
+	countArgs = append(countArgs, a.LastID, cid)
+	countArgs = append(countArgs, ownerArgs...)
 	rows, err := s.store.reader.QueryContext(ctx, `
+ WITH owner_tr AS (
+   SELECT root_id, last_id FROM (
+     SELECT t.root_id, t.last_id,
+            ROW_NUMBER() OVER (
+              PARTITION BY t.root_id
+              ORDER BY CASE WHEN t.last_id=t.root_id THEN 0 ELSE 1 END DESC, tm.created_at DESC, tm.rowid DESC
+            ) AS rn
+     FROM im_thread_reads t
+     JOIN im_messages tm ON tm.id=t.last_id AND tm.conversation_id=?
+     WHERE t.member_id IN (`+ownerIn+`)
+   ) WHERE rn=1
+ )
  SELECT COALESCE(m.root_id,''),count(*) FROM im_messages m
- LEFT JOIN im_thread_reads t ON t.root_id=m.root_id AND t.member_id=?
+ LEFT JOIN owner_tr t ON t.root_id=m.root_id
  LEFT JOIN im_messages c ON c.id=CASE WHEN m.root_id IS NULL THEN ? ELSE t.last_id END AND c.conversation_id=m.conversation_id
- WHERE m.conversation_id=? AND m.sender_member_id NOT IN (?, 'local_owner','mem_local_owner')
- AND (c.id IS NULL OR (m.created_at,m.rowid)>(c.created_at,c.rowid))
- GROUP BY m.root_id`, self, a.LastID, cid, self)
+ WHERE m.conversation_id=? AND m.sender_member_id NOT IN (`+ownerIn+`)
+ AND (c.id IS NULL OR (m.root_id IS NOT NULL AND c.id=m.root_id) OR (m.created_at,m.rowid)>(c.created_at,c.rowid))
+ GROUP BY m.root_id`, countArgs...)
 	if err != nil {
 		return a, err
 	}
@@ -55,7 +101,18 @@ func (s *Service) ChannelAttention(ctx context.Context, cid, root string) (Chann
 		return a, err
 	}
 	if root != "" {
-		err = s.store.reader.QueryRowContext(ctx, `SELECT COALESCE((SELECT last_id FROM im_thread_reads WHERE root_id=? AND member_id=?),'')`, root, self).Scan(&a.LastID)
+		threadArgs := make([]any, 0, len(ownerArgs)+1)
+		threadArgs = append(threadArgs, root)
+		threadArgs = append(threadArgs, ownerArgs...)
+		err = s.store.reader.QueryRowContext(ctx, `
+ SELECT COALESCE((
+   SELECT t.last_id
+   FROM im_thread_reads t
+   JOIN im_messages tm ON tm.id=t.last_id
+   WHERE t.root_id=? AND t.member_id IN (`+ownerIn+`)
+   ORDER BY CASE WHEN t.last_id=t.root_id THEN 0 ELSE 1 END DESC, tm.created_at DESC, tm.rowid DESC
+   LIMIT 1
+ ), '')`, threadArgs...).Scan(&a.LastID)
 	}
 	return a, err
 }
@@ -94,7 +151,7 @@ func (s *Service) AckChannel(ctx context.Context, cid, root string, seq int) err
 	if err != nil {
 		return err
 	}
-	self := s.ActiveSelfMemberID()
+	owners := s.ownerMemberIDs()
 	err = s.store.withWriteTx(guard, func(tx *sql.Tx) error {
 		var exists bool
 		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM im_messages WHERE id=? AND conversation_id=? AND root_id IS NULL)`, root, cid).Scan(&exists); err != nil {
@@ -103,12 +160,16 @@ func (s *Service) AckChannel(ctx context.Context, cid, root string, seq int) err
 		if !exists {
 			return NewHostError(HostErrNotFound, nil)
 		}
-		_, err := tx.ExecContext(ctx, `INSERT INTO im_thread_reads(root_id,member_id,last_id) VALUES(?,?,?)
+		for _, memberID := range owners {
+			if _, err := tx.ExecContext(ctx, `INSERT INTO im_thread_reads(root_id,member_id,last_id) VALUES(?,?,?)
  ON CONFLICT(root_id,member_id) DO UPDATE SET last_id=excluded.last_id
  WHERE im_thread_reads.last_id=excluded.root_id OR (excluded.last_id<>excluded.root_id AND
  (SELECT created_at,rowid FROM im_messages WHERE id=excluded.last_id) >
- (SELECT created_at,rowid FROM im_messages WHERE id=im_thread_reads.last_id))`, root, self, id)
-		return err
+ (SELECT created_at,rowid FROM im_messages WHERE id=im_thread_reads.last_id))`, root, memberID, id); err != nil {
+				return err
+			}
+		}
+		return nil
 	})
 	if err != nil {
 		return err
@@ -140,7 +201,7 @@ type LocalPhase struct {
 }
 
 func (s *Service) ReceiptBotID(ctx context.Context, member string) string {
-	m, err := s.store.GetMember(ctx, member)
+	m, err := s.store.GetMemberLite(ctx, member)
 	if err == nil && m != nil && m.IsLocal {
 		if m.LocalBotID != "" {
 			return m.LocalBotID

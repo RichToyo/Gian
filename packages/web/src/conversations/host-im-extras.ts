@@ -1,7 +1,10 @@
 import type { GianScreenshotCapture } from '@gian/shared';
 import { ImRequestError, imRequest } from '../api.js';
 import { desktopBridge } from '../desktop-bridge.js';
-import { unsupportedLocalImExtras, type LocalImExtras, type LocalOriginal, type LocalPhase } from './local-im-extras.js';
+import { unsupportedLocalImExtras, type ForwardCard, type ForwardInput, type LaterItem,
+  type LocalEdit, type LocalImExtras, type LocalMention, type LocalOriginal, type LocalPhase } from './local-im-extras.js';
+import type { ConversationActor } from './shared-types.js';
+import type { ImForwardCard, ImHomeItem, ImLaterItem, ImMember, ImMessage } from '../company-im/types.js';
 
 export { ImRequestError, imRequest };
 
@@ -34,11 +37,129 @@ export function finishImCapture({ target, filename, bytes, mime }: GianScreensho
 }
 
 const phases = new Set(['picked_up', 'thinking', 'working', 'delegating', 'needs_you', 'done', 'failed']);
+const millis = (value: string) => Date.parse(value) || 0;
+const memberActor = (id: string, members: ReadonlyMap<string, ImMember>): ConversationActor => {
+  const member = members.get(id);
+  const owner = member ? member.kind === 'human' : id === 'mem_local_owner';
+  return { kind: owner ? 'owner' : 'bot', id, name: member?.display_name ?? id };
+};
+/** A forward's source: the Host names a channel `#name` and a DM by its peer. */
+const forwardSource = (card: ImForwardCard): ForwardCard['source'] => {
+  const kind = card.source_kind === 'channel' || card.source_kind === 'group' || (!card.source_kind && /^\s*#/.test(card.source_title)) ? 'group' : 'dm';
+  return { channelId: card.source_conversation_id, title: card.source_title.replace(/^[\s#]+/, '').trim(), kind };
+};
+
+async function conversationMembers(channelId: string, signal?: AbortSignal) {
+  const data = await imRequest<{ members?: ImMember[] }>('conversations/' + encodeURIComponent(channelId), 'GET', undefined, signal);
+  return new Map((data.members ?? []).map(member => [member.id, member]));
+}
+
+function laterItem(row: ImLaterItem, members: ReadonlyMap<string, ImMember>): LaterItem {
+  return { id: row.id, channelId: row.conversation_id, rootId: row.message.root_id, entryId: row.message.id,
+    author: memberActor(row.message.sender_member_id, members), text: row.message.body,
+    at: millis(row.message.created_at), savedAt: millis(row.saved_at), done: row.done };
+}
+
+async function loadLater(signal?: AbortSignal) {
+  const data = await imRequest<{ items?: ImLaterItem[] }>('later', 'GET', undefined, signal);
+  const rows = data.items ?? [];
+  const members = new Map<string, ImMember>();
+  await Promise.all([...new Set(rows.map(row => row.conversation_id))].map(async id => {
+    for (const [memberId, member] of await conversationMembers(id, signal)) members.set(memberId, member);
+  }));
+  return rows.map(row => laterItem(row, members)).sort((a, b) => b.savedAt - a.savedAt);
+}
+
+function forwardCard(input: ForwardInput, message: ImMessage, members: ReadonlyMap<string, ImMember>): ForwardCard {
+  return { ...input, id: message.id, at: millis(message.created_at), messages: message.forward?.messages.map((row, index) => ({
+    entryId: input.messages[index]?.entryId ?? `${message.id}:${index}`,
+    author: memberActor(row.sender_member_id, members), at: millis(row.created_at), text: row.body,
+  })) ?? input.messages };
+}
 
 export const hostImExtras: LocalImExtras = {
   ...unsupportedLocalImExtras,
-  supports: capability => capability === 'translation' || capability === 'phases'
-    || (capability === 'capture' && Boolean(desktopBridge()?.screenshot)),
+  supports: capability => capability !== 'capture' || Boolean(desktopBridge()?.screenshot),
+
+  async mentions(signal) {
+    const data = await imRequest<{ items?: ImHomeItem[] }>('home', 'GET', undefined, signal);
+    const rows = (data.items ?? []).filter(row => row.kind === 'mention' && !row.done);
+    const members = new Map<string, ImMember>();
+    await Promise.all([...new Set(rows.map(row => row.conversation_id))].map(async id => {
+      for (const [memberId, member] of await conversationMembers(id, signal)) members.set(memberId, member);
+    }));
+    return rows.map((row): LocalMention => ({ id: row.id, channelId: row.conversation_id, rootId: row.message.root_id,
+      entryId: row.message.id, author: memberActor(row.message.sender_member_id, members), text: row.message.body,
+      at: millis(row.message.created_at) })).sort((a, b) => b.at - a.at);
+  },
+
+  async edits(channelId, signal) {
+    const data = await imRequest<{ messages?: ImMessage[] }>('conversations/' + encodeURIComponent(channelId) + '/messages', 'GET', undefined, signal);
+    return (data.messages ?? []).filter(message => message.edited_at).map((message): LocalEdit => ({
+      entryId: message.id, text: message.body, editedAt: millis(message.edited_at!),
+    }));
+  },
+
+  async edit(channelId, entryId, text) {
+    const data = await imRequest<{ message: ImMessage }>('conversations/' + encodeURIComponent(channelId)
+      + '/messages/' + encodeURIComponent(entryId), 'PATCH', { body: text });
+    return { entryId, text: data.message.body, editedAt: millis(data.message.edited_at ?? data.message.created_at) };
+  },
+
+  laterItems: signal => loadLater(signal),
+
+  async saveLater(item) {
+    const data = await imRequest<{ items?: ImLaterItem[] }>('later', 'POST', {
+      conversation_id: item.channelId, message_id: item.entryId, saved: true,
+    });
+    const row = data.items?.find(candidate => candidate.conversation_id === item.channelId && candidate.message.id === item.entryId);
+    if (!row) throw new Error('The Host did not return the saved item');
+    return laterItem(row, new Map([[item.author.id, { id: item.author.id, kind: item.author.kind === 'owner' ? 'human' : 'bot',
+      status: 'active', handle: item.author.name, display_name: item.author.name, host_label: null, is_local: true }]]));
+  },
+
+  async setLaterDone(id, done) {
+    await imRequest('later/' + encodeURIComponent(id) + '/done', 'POST', { done });
+  },
+
+  async removeLater(id) {
+    const rows = await loadLater();
+    const item = rows.find(candidate => candidate.id === id);
+    if (!item) return;
+    await imRequest('later', 'POST', { conversation_id: item.channelId, message_id: item.entryId, saved: false });
+  },
+
+  async forward(input) {
+    const data = await imRequest<{ message: ImMessage }>('forward', 'POST', {
+      source_conversation_id: input.source.channelId, message_ids: input.messages.map(message => message.entryId),
+      destination_conversation_id: input.target.channelId, note: input.note,
+    });
+    const sourceAuthors = new Map(input.messages.map(message => [message.author.id, message.author]));
+    const members = new Map<string, ImMember>([...sourceAuthors].map(([id, actor]) => [id, {
+      id, kind: actor.kind === 'owner' ? 'human' : 'bot', status: 'active', handle: actor.name,
+      display_name: actor.name, host_label: null, is_local: true,
+    }]));
+    return forwardCard(input, data.message, members);
+  },
+
+  async forwards(channelId, signal) {
+    const [data, members] = await Promise.all([
+      imRequest<{ messages?: ImMessage[] }>('conversations/' + encodeURIComponent(channelId) + '/messages', 'GET', undefined, signal),
+      conversationMembers(channelId, signal),
+    ]);
+    const forwarded = (data.messages ?? []).filter(message => message.forward);
+    // Forwarded authors are members of the source conversation, not this one.
+    const sources = [...new Set(forwarded.map(message => message.forward!.source_conversation_id))].filter(id => id !== channelId);
+    for (const found of await Promise.all(sources.map(id => conversationMembers(id, signal).catch(() => new Map<string, ImMember>())))) {
+      for (const [id, member] of found) if (!members.has(id)) members.set(id, member);
+    }
+    return forwarded.map((message): ForwardCard => ({
+      id: message.id, at: millis(message.created_at), target: { channelId, rootId: message.root_id }, note: message.body,
+      mentionedBotIds: [], source: forwardSource(message.forward!),
+      messages: message.forward!.messages.map((row, index) => ({ entryId: `${message.id}:${index}`,
+        author: memberActor(row.sender_member_id, members), at: millis(row.created_at), text: row.body })),
+    }));
+  },
 
   async capture(target) {
     const api = desktopBridge()?.screenshot;

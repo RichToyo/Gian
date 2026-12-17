@@ -47,10 +47,10 @@ export type TabRef =
   /** A channel or DM (0.7.4, only on a Host that serves the channel reads;
    *  conversations/HostConversations.tsx). Not restored after a restart. */
   | { kind: 'conversation'; channelId: string }
-  /** The followed Threads (0.7.4, same condition). Not restored. */
+  /** Legacy followed Threads, normalized into the shared IM utility tab. */
   | { kind: 'threads' }
-  /** A local IM list (0.8 M1/M4): Home, Later, Drafts. Same condition; not restored. */
-  | { kind: 'im'; view: 'home' | 'later' | 'drafts' };
+  /** The shared IM utility tab (always placed at index 0 when open): Threads, Later, or Drafts. */
+  | { kind: 'im'; view: 'threads' | 'later' | 'drafts' };
 
 export interface Tab {
   /** Equal to `tabKey(ref)`. */
@@ -113,13 +113,58 @@ export function tabKey(ref: TabRef): string {
     case 'file': return `file:${ref.workingTreeId}:${ref.path}`;
     case 'sidechat': return `sidechat:${ref.sideChatId}`;
     case 'conversation': return `conversation:${ref.channelId}`;
-    case 'threads': return 'threads';
-    case 'im': return `im:${ref.view}`;
+    case 'threads': return 'im:utility';
+    case 'im': return 'im:utility';
   }
 }
 
 export function makeTab(ref: TabRef, preview = false): Tab {
   return { id: tabKey(ref), ref, preview };
+}
+
+export function isPinnedImUtility(tab: Tab): tab is Tab & { ref: Extract<TabRef, { kind: 'im' | 'threads' }> } {
+  return tab.ref.kind === 'im' || tab.ref.kind === 'threads';
+}
+
+export function normalizeImUtilityTabs(state: WorkbenchState, ensure = false): WorkbenchState {
+  let selected: Extract<TabRef, { kind: 'im' }> = { kind: 'im', view: 'threads' };
+  let found = false;
+  for (const pane of state.panes) {
+    for (const tab of pane.tabs) {
+      if (!isPinnedImUtility(tab)) continue;
+      if (!found || pane.activeTabId === tab.id) {
+        selected = { kind: 'im', view: tab.ref.kind === 'im' && (tab.ref.view === 'later' || tab.ref.view === 'drafts') ? tab.ref.view : 'threads' };
+      }
+      found = true;
+    }
+  }
+  if (!found && !ensure) return state;
+  const existing = state.panes.flatMap(pane => pane.tabs).filter(isPinnedImUtility);
+  if (found && existing.length === 1 && state.panes[0]?.tabs[0] === existing[0] && existing[0]!.ref.kind === 'im'
+      && (existing[0]!.ref.view === 'threads' || existing[0]!.ref.view === 'later' || existing[0]!.ref.view === 'drafts')
+      && existing[0]!.id === 'im:utility' && !existing[0]!.preview) return state;
+  const id = tabKey(selected);
+  const panes = state.panes.map((pane, index) => {
+    const hadUtility = pane.tabs.some(isPinnedImUtility);
+    const utilityActive = pane.activeTabId === 'threads' || pane.activeTabId === 'im:utility'
+      || pane.activeTabId?.startsWith('im:') === true;
+    const tabs = pane.tabs.filter(tab => !isPinnedImUtility(tab));
+    if (index === 0) tabs.unshift(makeTab(selected));
+    const activeTabId = index === 0 && (!pane.activeTabId || utilityActive || (!found && tabs.length === 1))
+      ? id
+      : hadUtility && utilityActive ? tabs[0]?.id ?? null : pane.activeTabId;
+    const recent = pane.recent.filter(candidate => candidate !== 'threads' && !candidate.startsWith('im:'));
+    if (index === 0 && activeTabId === id) recent.push(id);
+    return { ...pane, tabs, activeTabId, recent };
+  });
+  return collapseEmptyPanes({ ...state, panes });
+}
+
+export function openImUtility(state: WorkbenchState, view: Extract<TabRef, { kind: 'im' }>['view']): WorkbenchState {
+  const normalized = normalizeImUtilityTabs(state, true);
+  return openTab(normalized, { kind: 'im', view }, {
+    target: { paneId: normalized.panes[0]!.id }, index: 0, preview: false,
+  });
 }
 
 export function emptyPane(id: string): Pane {
@@ -234,6 +279,7 @@ function resolveTarget(state: WorkbenchState, options: OpenOptions): { state: Wo
 }
 
 function insertTab(pane: Pane, tab: Tab, index?: number): Pane {
+  const firstNormalIndex = pane.tabs.some(isPinnedImUtility) ? 1 : 0;
   // A preview replaces the pane's preview tab in place.
   if (tab.preview) {
     const previewIndex = pane.tabs.findIndex(candidate => candidate.preview);
@@ -251,10 +297,10 @@ function insertTab(pane: Pane, tab: Tab, index?: number): Pane {
   }
   const tabs = pane.tabs.slice();
   let at: number;
-  if (index !== undefined) at = Math.max(0, Math.min(index, tabs.length));
+  if (index !== undefined) at = Math.max(firstNormalIndex, Math.min(index, tabs.length));
   else {
     const activeIndex = pane.activeTabId ? tabs.findIndex(candidate => candidate.id === pane.activeTabId) : -1;
-    at = activeIndex >= 0 ? activeIndex + 1 : tabs.length;
+    at = Math.max(firstNormalIndex, activeIndex >= 0 ? activeIndex + 1 : tabs.length);
   }
   tabs.splice(at, 0, tab);
   return { ...pane, tabs };
@@ -431,11 +477,12 @@ export function moveTab(
 ): WorkbenchState {
   const found = findTab(state, id);
   const target = paneById(state, toPaneId);
-  if (!found || !target) return state;
+  if (!found || !target || isPinnedImUtility(found.tab)) return state;
   const tab = { ...found.tab, preview: false };
+  const targetMinimum = target.tabs.some(isPinnedImUtility) ? 1 : 0;
   if (found.pane.id === toPaneId) {
     const tabs = found.pane.tabs.filter(candidate => candidate.id !== id);
-    const at = index === undefined ? tabs.length : Math.max(0, Math.min(index, tabs.length));
+    const at = index === undefined ? tabs.length : Math.max(targetMinimum, Math.min(index, tabs.length));
     tabs.splice(at, 0, tab);
     const pane = activateInPane({ ...found.pane, tabs }, id);
     const next = replacePane(state, pane);
@@ -443,7 +490,7 @@ export function moveTab(
   }
   const source = removeFromPane(found.pane, new Set([id]));
   const targetTabs = target.tabs.slice();
-  const at = index === undefined ? targetTabs.length : Math.max(0, Math.min(index, targetTabs.length));
+  const at = index === undefined ? targetTabs.length : Math.max(targetMinimum, Math.min(index, targetTabs.length));
   // A preview tab already in the target stays: the moved tab is pinned.
   targetTabs.splice(at, 0, tab);
   const moved = activateInPane({ ...target, tabs: targetTabs }, id);
@@ -457,7 +504,7 @@ export function moveTab(
  *  stays where it is (there would be nothing left beside it). */
 export function splitTab(state: WorkbenchState, id: string): WorkbenchState {
   const found = findTab(state, id);
-  if (!found) return state;
+  if (!found || isPinnedImUtility(found.tab)) return state;
   if (state.panes.length === 1 && found.pane.tabs.length === 1) return state;
   const { state: withPane, paneId } = ensureOtherPane(state, found.pane.id);
   return moveTab(withPane, id, paneId);
@@ -466,6 +513,7 @@ export function splitTab(state: WorkbenchState, id: string): WorkbenchState {
 /** Drop a tab on the right part of a single pane: a new pane on the right. */
 export function moveTabToNewPane(state: WorkbenchState, id: string, side: 'left' | 'right' = 'right'): WorkbenchState {
   const found = findTab(state, id);
+  if (found && isPinnedImUtility(found.tab)) return state;
   if (!found || state.panes.length >= 2) return found ? splitTab(state, id) : state;
   if (found.pane.tabs.length === 1) return state;
   const paneIdNew = nextPaneId(state);
@@ -491,8 +539,8 @@ const PERSISTED_PANEL_KINDS = new Set(['summary', 'activity']);
 /** Tabs that can come back after a restart: their content can be found
  *  again from the ref alone. */
 export function isPersistable(ref: TabRef): boolean {
-  // The Host may not serve them after a restart; the sidebar opens them again.
-  if (ref.kind === 'conversation' || ref.kind === 'threads' || ref.kind === 'im') return false;
+  // Conversations depend on a live Host; the utility view restores and waits for it.
+  if (ref.kind === 'conversation') return false;
   if (ref.kind === 'panel') return PERSISTED_PANEL_KINDS.has(ref.panel.kind);
   if (ref.kind === 'doc') return typeof ref.path === 'string' && ref.path.length > 0;
   return true;
@@ -538,13 +586,20 @@ function restoredRef(value: unknown): TabRef | null {
   if (!value || typeof value !== 'object') return null;
   const ref = value as Record<string, unknown>;
   if (ref.kind === 'new-chat') return { kind: 'new-chat' };
+  if (ref.kind === 'threads') return { kind: 'im', view: 'threads' };
+  if (ref.kind === 'im' && ref.view === 'home') return { kind: 'im', view: 'threads' };
+  if (ref.kind === 'im' && (ref.view === 'threads' || ref.view === 'later' || ref.view === 'drafts')) {
+    return { kind: 'im', view: ref.view };
+  }
   return validRef(ref) ? ref : null;
 }
 
 /** The key a stored tab id had before `restoredRef` (a Task's new-chat
  *  page was `new-chat:<taskId>`), mapped to the restored tab's key. */
 function restoredKey(id: string): string {
-  return id.startsWith('new-chat:') ? 'new-chat:' : id;
+  if (id.startsWith('new-chat:')) return 'new-chat:';
+  if (id === 'threads' || id.startsWith('im:')) return 'im:utility';
+  return id;
 }
 
 function validRef(value: unknown): value is TabRef {
@@ -586,11 +641,19 @@ export function deserializeWorkbench(raw: unknown): WorkbenchState {
     if (!entry || typeof entry !== 'object' || typeof entry.id !== 'string') continue;
     if (panes.some(pane => pane.id === entry.id)) continue;
     const tabs: Tab[] = [];
+    const activeOriginal = typeof entry.active === 'string' ? entry.active : null;
     for (const persisted of Array.isArray(entry.tabs) ? entry.tabs : []) {
       const ref = persisted ? restoredRef(persisted.ref) : null;
       if (!ref) continue;
       const tab = makeTab(ref, persisted.preview === true);
-      if (seen.has(tab.id)) continue;
+      if (isPinnedImUtility(tab) && tabs.some(isPinnedImUtility)) {
+        if (activeOriginal === (ref.kind === 'im' ? `im:${ref.view}` : 'threads')) {
+          const index = tabs.findIndex(isPinnedImUtility);
+          tabs[index] = tab;
+        }
+        continue;
+      }
+      if (seen.has(tab.id) && !isPinnedImUtility(tab)) continue;
       seen.add(tab.id);
       tabs.push(tab);
     }
@@ -615,5 +678,5 @@ export function deserializeWorkbench(raw: unknown): WorkbenchState {
       : panes[0]!.id,
     split: clampSplit(typeof data.split === 'number' ? data.split : 0.5),
   };
-  return collapseEmptyPanes(state);
+  return normalizeImUtilityTabs(collapseEmptyPanes(state));
 }

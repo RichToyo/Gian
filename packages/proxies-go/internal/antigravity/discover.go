@@ -55,6 +55,42 @@ func ResolveCLIGeminiHome(getenv func(string) string) string {
 	return filepath.Join(home, ".gemini")
 }
 
+func pairedHarness(server string) (string, error) {
+	dir, err := filepath.EvalSymlinks(filepath.Dir(server))
+	if err != nil || !filepath.IsAbs(dir) {
+		return "", fmt.Errorf("invalid Antigravity server directory")
+	}
+	for _, name := range []string{"localharness_external", "localharness"} {
+		if runtime.GOOS == "windows" {
+			name += ".exe"
+		}
+		path, err := filepath.EvalSymlinks(filepath.Join(dir, name))
+		if err != nil || filepath.Dir(path) != dir {
+			continue
+		}
+		if info, err := os.Stat(path); err == nil && info.Mode().IsRegular() {
+			if !proxysdk.IsExecutableFile(path) {
+				return "", fmt.Errorf("Antigravity harness is not executable")
+			}
+			return path, nil
+		}
+	}
+	return "", fmt.Errorf("Antigravity server requires a sibling localharness")
+}
+
+func legacyGeminiHome(home, agent, gemini string) (string, error) {
+	if agent != "" {
+		gemini = agent
+	}
+	if gemini == "~" || strings.HasPrefix(gemini, "~/") {
+		gemini = filepath.Join(home, gemini[1:])
+	}
+	if gemini != "" && (!filepath.IsAbs(gemini) || strings.ContainsRune(gemini, 0)) {
+		return "", fmt.Errorf("Gemini home must be absolute or start with ~/")
+	}
+	return gemini, nil
+}
+
 // ResolveBinary selects the antigravity binary path from CLI flags, env, or
 // auto-discovered local installs.
 func ResolveBinary(args map[string]string, getenv func(string) string) string {
@@ -103,39 +139,47 @@ func Discover(_ context.Context, getenv func(string) string) (proxysdk.RuntimeDi
 	}
 	dirs = append(dirs, "/opt/homebrew/bin", "/usr/local/bin")
 
-	cliName := "agy"
+	names := []string{"agy", "agy_acp_server.par"}
 	if runtime.GOOS == "windows" {
-		cliName = "agy.exe"
+		names = []string{"agy.exe", "agy_acp_server.exe", "agy_acp_server.par"}
 	}
 
 	seen := make(map[string]struct{})
 	candidates := []proxysdk.RuntimeCandidate{}
-	for _, dir := range dirs {
-		absDir, err := filepath.Abs(dir)
-		if err != nil {
-			continue
-		}
-		full := filepath.Join(absDir, cliName)
-		if _, dup := seen[full]; dup {
-			continue
-		}
-		if !proxysdk.IsExecutableFile(full) {
-			continue
-		}
-		seen[full] = struct{}{}
-		src := "path"
-		if home != "" && absDir == filepath.Join(home, ".local", "bin") {
-			src = "official-user"
-		} else if absDir == "/opt/homebrew/bin" || absDir == "/usr/local/bin" {
-			src = "official-system"
-		}
-		candidates = append(candidates, proxysdk.RuntimeCandidate{
-			Path:   full,
-			Source: src,
-			Label:  RuntimeDisplayName,
-		})
-		if len(candidates) >= proxysdk.MaxRuntimeCandidates {
-			break
+search:
+	for _, name := range names {
+		for _, dir := range dirs {
+			absDir, err := filepath.Abs(dir)
+			if err != nil {
+				continue
+			}
+			full := filepath.Join(absDir, name)
+			if _, dup := seen[full]; dup {
+				continue
+			}
+			if !proxysdk.IsExecutableFile(full) {
+				continue
+			}
+			if !IsCLIBinary(full) {
+				if _, err := pairedHarness(full); err != nil {
+					continue
+				}
+			}
+			seen[full] = struct{}{}
+			src := "path"
+			if home != "" && absDir == filepath.Join(home, ".local", "bin") {
+				src = "official-user"
+			} else if absDir == "/opt/homebrew/bin" || absDir == "/usr/local/bin" {
+				src = "official-system"
+			}
+			candidates = append(candidates, proxysdk.RuntimeCandidate{
+				Path:   full,
+				Source: src,
+				Label:  RuntimeDisplayName,
+			})
+			if len(candidates) >= proxysdk.MaxRuntimeCandidates {
+				break search
+			}
 		}
 	}
 
@@ -167,7 +211,32 @@ func Probe(ctx context.Context, path string, getenv func(string) string) (proxys
 		return proxysdk.RuntimeProbeResult{}, proxysdk.ErrRuntimeUnavailable("Antigravity runtime binary is not executable.", false)
 	}
 	cli := IsCLIBinary(path)
+	if getenv == nil {
+		getenv = os.Getenv
+	}
+	roots := []proxysdk.RuntimeContentRoot{{Path: path, Mode: "file"}}
+	cfgHome := ResolveCLIGeminiHome(getenv)
+	var env []string
+	if !cli {
+		harness, err := pairedHarness(path)
+		if err != nil {
+			return proxysdk.RuntimeProbeResult{}, err
+		}
+		roots = append(roots, proxysdk.RuntimeContentRoot{Path: harness, Mode: "file"})
+		override, err := legacyGeminiHome(filepath.Dir(cfgHome), getenv(proxysdk.AgentHomeEnv), getenv("GEMINI_HOME"))
+		if err != nil {
+			return proxysdk.RuntimeProbeResult{}, err
+		}
+		if override != "" {
+			cfgHome = override
+		}
+		env = proxysdk.EnvSlice(os.Environ(), map[string]*string{
+			proxysdk.AgentHomeEnv: nil,
+			"GEMINI_HOME":         proxysdk.StrPtr(override),
+		})
+	}
 	client := NewACPClient(ACPClientOptions{
+		Env:            env,
 		BinaryPath:     path,
 		CWD:            filepath.Dir(path),
 		StartupTimeout: probeStartupTimeout,
@@ -197,17 +266,13 @@ func Probe(ctx context.Context, path string, getenv func(string) string) (proxys
 	if cli && !atLeastSemver(ver, CLIMinVersion) {
 		return proxysdk.RuntimeProbeResult{}, fmt.Errorf("agy %s is too old for Gian: agy acp needs agy %s or later", ver, CLIMinVersion)
 	}
-	var cfgHome *string
-	if h := ResolveCLIGeminiHome(getenv); h != "" && filepath.IsAbs(h) {
-		cfgHome = proxysdk.StrPtr(h)
-	}
 	return proxysdk.RuntimeProbeResult{
 		RuntimeID:    RuntimeID,
 		DisplayName:  RuntimeDisplayName,
 		Path:         path,
 		Version:      ver,
-		ConfigHome:   cfgHome,
-		ContentRoots: []proxysdk.RuntimeContentRoot{{Path: path, Mode: "file"}},
+		ConfigHome:   proxysdk.StrPtr(cfgHome),
+		ContentRoots: roots,
 	}, nil
 }
 

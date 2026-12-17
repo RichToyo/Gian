@@ -370,6 +370,9 @@ export class GianToolService {
       case 'browser.tabs':
       case 'browser.open':
       case 'browser.snapshot':
+      case 'browser.scroll':
+      case 'browser.batch':
+      case 'browser.diagnostics':
       case 'browser.click':
       case 'browser.fill':
       case 'browser.press':
@@ -390,6 +393,26 @@ export class GianToolService {
       case 'schedule.resume': return this.scheduleState(params, 'resume');
       case 'schedule.run_now': return this.scheduleRunNow(params, request!);
       case 'schedule.archive': return this.scheduleState(params, 'archive');
+      case 'workspace.list':
+      case 'session.fork':
+      case 'computer.status':
+      case 'computer.screenshot':
+      case 'computer.mouse':
+      case 'computer.keyboard':
+      case 'computer.windows':
+      case 'computer.wait':
+      case 'pa.bot.update':
+      case 'pa.bots.list':
+      case 'pa.job.cancel':
+      case 'pa.memory.list':
+      case 'pa.memory.write':
+      case 'im.messages.send':
+      case 'im.messages.read':
+      case 'im.messages.search':
+      case 'im.messages.manage':
+      case 'im.conversations.list':
+      case 'im.conversations.manage':
+        return fail('CAPABILITY_NOT_SUPPORTED', `${call.method} requires the Go Gian Host`);
     }
   }
 

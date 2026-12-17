@@ -38,6 +38,8 @@ endpoints means changing `http.ts` only.
 | `messages` | `GET /api/im/conversations/:id/messages?…` | S6 |
 | `thread` | `GET /api/im/conversations/:id/threads/:rootId?…` | S6 |
 | `markRead` | `POST /api/im/conversations/:id/read` `{last_read_message_id}` | S6 |
+| `reactions` | `GET /api/im/conversations/:id/messages/:messageId/reactions` | Current Go Host |
+| `react` | `POST /api/im/conversations/:id/messages/:messageId/reactions` `{emoji, on}` | Current Go Host |
 
 Paging: at most one of `before_id` / `after_id`, `limit` an integer 1–100,
 default 50 (always sent). A bad page or id fails with `INVALID_ARGUMENT` before
@@ -52,7 +54,6 @@ and makes no request. The mock implements them in memory.
 |---|---|
 | `send` | Human send in a room or thread (+ "Also send to channel"), with `sent` / `pending` / `unknown` delivery |
 | `edit` | Edit your own message |
-| `reactions`, `react` | Read and toggle reactions |
 | `searchMentions` | @ mention picker candidates (room members first) |
 | `createChannel` | New channel with name, topic and members |
 | `browseChannels`, `joinChannel` | Channels you can see but aren't in, and opting in to one |

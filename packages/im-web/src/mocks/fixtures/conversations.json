@@ -1,0 +1,139 @@
+{
+  "conversations": [
+    {
+      "id": "conv_general",
+      "kind": "channel",
+      "name": "general",
+      "topic": "Company-wide updates",
+      "discoverable": true,
+      "archived_at": null,
+      "members": [
+        {
+          "id": "mem_rich",
+          "kind": "human",
+          "handle": "rich",
+          "display_name": "Richlogic",
+          "avatar_url": null,
+          "role": "owner",
+          "status": "active",
+          "presence": "online"
+        },
+        {
+          "id": "mem_lin",
+          "kind": "human",
+          "handle": "lin",
+          "display_name": "Lin",
+          "avatar_url": null,
+          "role": "member",
+          "status": "active",
+          "presence": "offline"
+        },
+        {
+          "id": "mem_pa",
+          "kind": "bot",
+          "handle": "pa",
+          "display_name": "Pa",
+          "avatar_url": null,
+          "status": "active",
+          "presence": "online",
+          "host_device_id": "dev_mac_mini",
+          "host_label": "Mac mini"
+        }
+      ],
+      "last_message": null,
+      "read_cursor": {
+        "conversation_id": "conv_general",
+        "member_id": "mem_rich",
+        "last_read_message_id": "msg_002",
+        "updated_at": "2026-12-17T05:40:00Z"
+      },
+      "unread_count": 3,
+      "mention_count": 1,
+      "thread_unread_count": 1,
+      "pending_ask_count": 0
+    },
+    {
+      "id": "conv_design",
+      "kind": "channel",
+      "name": "design",
+      "topic": "Remote Web design review",
+      "discoverable": true,
+      "archived_at": null,
+      "members": [],
+      "last_message": null,
+      "read_cursor": null,
+      "unread_count": 0,
+      "mention_count": 0,
+      "thread_unread_count": 0,
+      "pending_ask_count": 0
+    },
+    {
+      "id": "conv_pa_dm",
+      "kind": "dm",
+      "name": null,
+      "topic": null,
+      "discoverable": false,
+      "archived_at": null,
+      "members": [
+        {
+          "id": "mem_rich",
+          "kind": "human",
+          "handle": "rich",
+          "display_name": "Richlogic",
+          "avatar_url": null,
+          "role": "owner",
+          "status": "active",
+          "presence": "online"
+        },
+        {
+          "id": "mem_pa",
+          "kind": "bot",
+          "handle": "pa",
+          "display_name": "Pa",
+          "avatar_url": null,
+          "status": "active",
+          "presence": "offline",
+          "host_device_id": "dev_mac_mini",
+          "host_label": "Mac mini",
+          "last_active_at": "2026-12-17T04:00:00Z"
+        }
+      ],
+      "last_message": null,
+      "read_cursor": {
+        "conversation_id": "conv_pa_dm",
+        "member_id": "mem_rich",
+        "last_read_message_id": "msg_ask",
+        "updated_at": "2026-12-17T05:41:00Z"
+      },
+      "unread_count": 1,
+      "mention_count": 0,
+      "thread_unread_count": 0,
+      "pending_ask_count": 1
+    },
+    {
+      "id": "conv_security",
+      "kind": "dm",
+      "name": null,
+      "topic": null,
+      "discoverable": false,
+      "archived_at": null,
+      "members": [
+        {
+          "id": "mem_system",
+          "kind": "system",
+          "handle": "security",
+          "display_name": "Gian Security",
+          "avatar_url": null,
+          "status": "active",
+          "presence": "unknown"
+        }
+      ],
+      "last_message": null,
+      "read_cursor": null,
+      "unread_count": 1,
+      "mention_count": 0,
+      "thread_unread_count": 0,
+      "pending_ask_count": 0
+    }
+  ]
+}

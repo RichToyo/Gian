@@ -209,6 +209,9 @@ func extractSessionToken(r *http.Request) string {
 // isOwnedIMHTTPPath returns true for /api/im/* paths owned by internal/im while
 // explicitly excluding M3's /api/im/{channelId}/translation/* subtree (P2-5).
 func isOwnedIMHTTPPath(p string) bool {
+	if p == "/api/profile" {
+		return true
+	}
 	if !strings.HasPrefix(p, "/api/im/") {
 		return false
 	}
@@ -308,6 +311,10 @@ func (s *Service) RegisterRoutesWithOptions(mux *http.ServeMux, opts HTTPOptions
 		}
 	}
 
+	// --- Owner profile ---
+	mux.HandleFunc("GET /api/profile", guard(queryDisallowAll, s.handleGetProfile))
+	mux.HandleFunc("PUT /api/profile", guard(queryDisallowAll, s.handlePutProfile))
+
 	// --- S3 / S5 Company IM Status, Enrollment & Bot Lifecycle (PRs #18, #20) ---
 	mux.HandleFunc("GET /api/im/status", guard(queryDisallowAll, s.handleStatus))
 	mux.HandleFunc("POST /api/im/enroll", guard(queryDisallowAll, s.handleEnroll))
@@ -316,6 +323,7 @@ func (s *Service) RegisterRoutesWithOptions(mux *http.ServeMux, opts HTTPOptions
 	mux.HandleFunc("POST /api/im/bots/reconcile", guard(queryDisallowAll, s.handleReconcileBots))
 	mux.HandleFunc("GET /api/im/bots/{id}/dm-policy", guard(queryDisallowAll, s.handleGetBotDMPolicy))
 	mux.HandleFunc("PUT /api/im/bots/{id}/dm-policy", guard(queryDisallowAll, s.handlePutBotDMPolicy))
+	mux.HandleFunc("POST /api/im/bots/{id}/dm-sync", guard(queryDisallowAll, s.handleSetBotDMSync))
 	mux.HandleFunc("POST /api/im/disconnect", guard(queryDisallowAll, s.handleDisconnect))
 	mux.HandleFunc("POST /api/im/unenroll", guard(queryDisallowAll, s.handleUnenroll))
 
@@ -326,14 +334,17 @@ func (s *Service) RegisterRoutesWithOptions(mux *http.ServeMux, opts HTTPOptions
 	mux.HandleFunc("GET /api/im/conversations/{id}", guard(queryDisallowAll, s.handleGetConversation))
 	mux.HandleFunc("GET /api/im/conversations/{id}/members", guard(queryDisallowAll, s.handleListConversationMembers))
 	mux.HandleFunc("GET /api/im/conversations/{id}/messages", guard(queryPagedOnly, s.handleListMessages))
+	mux.HandleFunc("GET /api/im/conversations/{id}/search", guard(querySearchQ, s.handleSearchMessages))
 	mux.HandleFunc("GET /api/im/conversations/{id}/threads/{rootId}", guard(queryPagedOnly, s.handleGetThread))
 	mux.HandleFunc("POST /api/im/conversations/{id}/read", guard(queryDisallowAll, s.handleMarkRead))
+	mux.HandleFunc("POST /api/im/conversations/{id}/backfill", guard(queryDisallowAll, s.handleBackfillConversation))
 
 	// --- PR #22 / #23 Channels, DMs, Messages, Edits, Reactions, Pins, Mentions, Home ---
 	mux.HandleFunc("POST /api/im/conversations", guard(queryDisallowAll, s.handleCreateChannel))
 	mux.HandleFunc("GET /api/im/channels/browse", guard(queryDisallowAll, s.handleBrowseChannels))
 	mux.HandleFunc("GET /api/im/channels/search", guard(querySearchQ, s.handleSearchChannels))
 	mux.HandleFunc("POST /api/im/conversations/{id}/join", guard(queryDisallowAll, s.handleJoinChannel))
+	mux.HandleFunc("POST /api/im/conversations/{id}/archive", guard(queryDisallowAll, s.handleArchiveConversation))
 	mux.HandleFunc("PATCH /api/im/conversations/{id}", guard(queryDisallowAll, s.handleUpdateConversation))
 	mux.HandleFunc("POST /api/im/conversations/{id}/members", guard(queryDisallowAll, s.handleAddMembers))
 	mux.HandleFunc("DELETE /api/im/conversations/{id}/members/{memberId}", guard(queryDisallowAll, s.handleRemoveMember))
@@ -519,6 +530,31 @@ func (s *Service) handlePutBotDMPolicy(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"policy": saved})
 }
 
+func (s *Service) handleSetBotDMSync(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Enabled bool `json:"enabled"`
+	}
+	if err := decodeStrictBody(r, defaultBodyCapBytes, &body); err != nil {
+		writeHostError(w, err)
+		return
+	}
+	res, err := s.EnableBotDMSync(r.Context(), r.PathValue("id"), body.Enabled)
+	if err != nil {
+		writeHostError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Service) handleBackfillConversation(w http.ResponseWriter, r *http.Request) {
+	res, err := s.BackfillConversation(r.Context(), r.PathValue("id"))
+	if err != nil {
+		writeHostError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
 func (s *Service) handleListConversationMembers(w http.ResponseWriter, r *http.Request) {
 	members, err := s.ListChannelMembers(r.Context(), r.PathValue("id"))
 	if err != nil {
@@ -547,10 +583,7 @@ func (s *Service) handleSearchDMs(w http.ResponseWriter, r *http.Request) {
 	_, connected := s.IsCompanyConnected()
 	for _, d := range list {
 		m := d.Member
-		if m.Kind != MemberKindBot {
-			continue
-		}
-		items = append(items, map[string]any{"memberId": m.ID, "localBotId": m.LocalBotID, "displayName": m.DisplayName, "handle": m.Handle, "isLocal": m.IsLocal, "hostLabel": m.HostLabel, "connected": m.IsLocal || connected, "existingConversationId": d.ConversationID})
+		items = append(items, map[string]any{"memberId": m.ID, "localBotId": m.LocalBotID, "displayName": m.DisplayName, "handle": m.Handle, "kind": m.Kind, "isLocal": m.IsLocal, "hostLabel": m.HostLabel, "connected": m.IsLocal || connected, "existingConversationId": d.ConversationID})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"dms": list, "items": items})
 }
@@ -663,6 +696,25 @@ func (s *Service) handleGetThread(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, res)
 }
 
+func (s *Service) handleSearchMessages(w http.ResponseWriter, r *http.Request) {
+	query := strings.TrimSpace(r.URL.Query().Get("q"))
+	if query == "" {
+		writeJSON(w, http.StatusOK, map[string]any{"items": []MessageSearchResult{}})
+		return
+	}
+	conversationID := r.PathValue("id")
+	if _, err := s.GetConversation(r.Context(), conversationID); err != nil {
+		writeHostError(w, err)
+		return
+	}
+	items, err := s.store.SearchMessages(r.Context(), conversationID, query)
+	if err != nil {
+		writeHostError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": items})
+}
+
 func (s *Service) handleMarkRead(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		LastReadMessageID string `json:"last_read_message_id"`
@@ -728,6 +780,19 @@ func (s *Service) handleJoinChannel(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Service) handleArchiveConversation(w http.ResponseWriter, r *http.Request) {
+	conversationID := r.PathValue("id")
+	if _, err := s.GetConversation(r.Context(), conversationID); err != nil {
+		writeHostError(w, err)
+		return
+	}
+	if err := s.store.ArchiveConversation(r.Context(), conversationID); err != nil {
+		writeHostError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
 func (s *Service) handleUpdateConversation(w http.ResponseWriter, r *http.Request) {

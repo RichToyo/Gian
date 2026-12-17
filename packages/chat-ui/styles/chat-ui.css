@@ -266,19 +266,46 @@ body[data-theme="dark"] .code-block .hljs-meta { color: oklch(0.78 0.13 65); }
 /* The table scrolls inside its own wrapper on narrow viewports instead of
    widening the transcript (and the whole page) — same pattern as <pre>. */
 .md-table-scroll {
+  width: 100%;
   max-width: 100%;
   overflow-x: auto;
+  border: 1px solid var(--hairline);
+  border-radius: var(--r-2);
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior-x: contain;
+}
+.md-table-scroll > table {
+  width: max-content;
+  min-width: 100%;
 }
 .msg-text.md th,
 .msg-text.md td,
 .translation-bubble.md th,
 .translation-bubble.md td {
+  min-width: 8ch;
+  max-width: 40ch;
   border: 1px solid var(--surface-3);
-  padding: 4px 8px;
+  padding: 6px 10px;
   text-align: left;
+  vertical-align: top;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 .msg-text.md th,
 .translation-bubble.md th { background: var(--surface-2); font-weight: 600; }
+
+/* A measured wide table may use the otherwise empty space around the reading
+   column. cqi is the named scroll viewport's content width; the 48px reserve
+   covers its gutters and the IM avatar offset. Other panes never match this
+   query and retain the 100% clamp above. */
+@container chat-pane (min-width: 840px) {
+  .main-scroll .transcript > .msg:not(.user) > .msg-body > .msg-text > .md-table-scroll[data-wide="true"],
+  .cv-scroll .cv-rows > .cv-msg > .cv-main > .cv-bd > .md-table-scroll[data-wide="true"] {
+    width: min(calc(100cqi - 48px), 1120px);
+    max-width: min(calc(100cqi - 48px), 1120px);
+    margin-inline: calc((100% - min(calc(100cqi - 48px), 1120px)) / 2);
+  }
+}
 
 .msg.user .msg-text {
   max-width: 88%;

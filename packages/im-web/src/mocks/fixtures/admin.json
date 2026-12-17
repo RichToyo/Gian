@@ -1,0 +1,219 @@
+{
+  "members": {
+    "members": [
+      {
+        "member": {
+          "id": "mem_rich",
+          "kind": "human",
+          "handle": "rich",
+          "display_name": "Richlogic",
+          "avatar_url": null,
+          "role": "owner",
+          "status": "active",
+          "presence": "online",
+          "last_active_at": "2026-12-17T05:42:00Z"
+        },
+        "device_count": 1,
+        "session_count": 2,
+        "current": true
+      },
+      {
+        "member": {
+          "id": "mem_lin",
+          "kind": "human",
+          "handle": "lin",
+          "display_name": "Lin",
+          "avatar_url": null,
+          "role": "member",
+          "status": "active",
+          "presence": "offline",
+          "last_active_at": "2026-12-17T03:42:00Z"
+        },
+        "device_count": 1,
+        "session_count": 1,
+        "current": false
+      }
+    ],
+    "next_cursor": null
+  },
+  "devices": {
+    "devices": [
+      {
+        "id": "dev_mac_mini",
+        "member_id": "mem_rich",
+        "label": "Mac mini",
+        "platform": "macos",
+        "enrolled_at": "2026-12-01T02:00:00Z",
+        "last_active_at": "2026-12-17T05:40:00Z",
+        "bot_count": 1,
+        "revoked_at": null
+      }
+    ]
+  },
+  "sessions": {
+    "sessions": [
+      {
+        "id": "ws_01",
+        "member_id": "mem_rich",
+        "device_label": "Safari on iOS",
+        "ip": "203.0.113.7",
+        "user_agent": "Safari 19",
+        "created_at": "2026-12-17T05:42:00Z",
+        "last_active_at": "2026-12-17T05:42:00Z",
+        "expires_at": "2026-12-17T06:12:00Z",
+        "current": true
+      },
+      {
+        "id": "ws_02",
+        "member_id": "mem_rich",
+        "device_label": "Chrome on macOS",
+        "ip": "198.51.100.24",
+        "user_agent": "Chrome 141",
+        "created_at": "2026-12-16T05:42:00Z",
+        "last_active_at": "2026-12-16T06:00:00Z",
+        "expires_at": "2026-12-17T06:00:00Z",
+        "current": false
+      }
+    ]
+  },
+  "invites": {
+    "invites": [
+      {
+        "id": "inv_001",
+        "purpose": "web_register",
+        "target_name": "New Member",
+        "target_handle": "new-member",
+        "target_member_id": null,
+        "code_suffix": "7KQ2",
+        "issued_by": "mem_rich",
+        "created_at": "2026-12-17T01:00:00Z",
+        "expires_at": "2026-12-18T01:00:00Z",
+        "status": "unused"
+      },
+      {
+        "id": "inv_002",
+        "purpose": "desktop_enrollment",
+        "target_name": "Lin Laptop",
+        "target_handle": null,
+        "target_member_id": "mem_lin",
+        "code_suffix": "9PL4",
+        "issued_by": "mem_rich",
+        "created_at": "2026-12-16T01:00:00Z",
+        "expires_at": "2026-12-17T01:00:00Z",
+        "status": "used"
+      }
+    ],
+    "next_cursor": null
+  },
+  "channels": {
+    "channels": [
+      {
+        "id": "conv_general",
+        "kind": "channel",
+        "name": "general",
+        "topic": "Company-wide updates",
+        "discoverable": true,
+        "archived_at": null,
+        "members": [],
+        "last_message": null,
+        "read_cursor": null,
+        "unread_count": 0,
+        "mention_count": 0,
+        "thread_unread_count": 0,
+        "pending_ask_count": 0
+      },
+      {
+        "id": "conv_archive",
+        "kind": "channel",
+        "name": "archive",
+        "topic": "Completed projects",
+        "discoverable": false,
+        "archived_at": "2026-12-15T00:00:00Z",
+        "members": [],
+        "last_message": null,
+        "read_cursor": null,
+        "unread_count": 0,
+        "mention_count": 0,
+        "thread_unread_count": 0,
+        "pending_ask_count": 0
+      }
+    ],
+    "next_cursor": null
+  },
+  "bots": {
+    "bots": [
+      {
+        "member": {
+          "id": "mem_pa",
+          "kind": "bot",
+          "handle": "pa",
+          "display_name": "Pa",
+          "avatar_url": null,
+          "status": "active",
+          "presence": "online",
+          "host_device_id": "dev_mac_mini",
+          "host_label": "Mac mini"
+        },
+        "owner_member_id": "mem_rich",
+        "host_device_id": "dev_mac_mini",
+        "host_label": "Mac mini",
+        "presence": "online",
+        "last_active_at": "2026-12-17T05:40:00Z",
+        "external_channels_allowed": true,
+        "external_channels_pending": false
+      }
+    ]
+  },
+  "audit": {
+    "events": [
+      {
+        "id": "audit_001",
+        "actor_id": "mem_rich",
+        "action": "invite.created",
+        "target_type": "invite",
+        "target_id": "inv_001",
+        "result": "success",
+        "ip": "203.0.113.7",
+        "user_agent": "Safari 19",
+        "changes": {},
+        "created_at": "2026-12-17T01:00:00Z"
+      },
+      {
+        "id": "audit_002",
+        "actor_id": null,
+        "action": "auth.login_failed",
+        "target_type": "company",
+        "target_id": "co_richlogic",
+        "result": "failure",
+        "ip": "198.51.100.24",
+        "user_agent": "Chrome 141",
+        "changes": {},
+        "created_at": "2026-12-17T02:00:00Z"
+      },
+      {
+        "id": "audit_003",
+        "actor_id": "mem_rich",
+        "action": "settings.updated",
+        "target_type": "company",
+        "target_id": "co_richlogic",
+        "result": "success",
+        "ip": "203.0.113.7",
+        "user_agent": "Safari 19",
+        "changes": {
+          "max_attachment_bytes": {"before": 10485760, "after": 26214400}
+        },
+        "created_at": "2026-12-17T03:00:00Z"
+      }
+    ],
+    "next_cursor": null
+  },
+  "settings": {
+    "settings": {
+      "name": "Richlogic Co.",
+      "logo_url": "/v1/web/company/logo",
+      "allow_registration": true,
+      "allow_new_devices": true,
+      "max_attachment_bytes": 26214400
+    }
+  }
+}

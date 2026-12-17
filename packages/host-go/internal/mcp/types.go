@@ -197,12 +197,22 @@ type BrowserRuntime interface {
 	CallBrowser(ctx context.Context, method string, params map[string]any, callerID, sessionID string) (json.RawMessage, error)
 }
 
+// ComputerRuntime decouples computer.* MCP tools from Desktop's ComputerBrokerClient.
+type ComputerRuntime interface {
+	CallComputer(ctx context.Context, method string, params map[string]any, callerID, sessionID string) (json.RawMessage, error)
+}
+
 // ChannelRuntime decouples pa.channel.* MCP tools from M5 Unified IM.
 type ChannelRuntime interface {
 	ReadChannel(ctx context.Context, req pa.ChannelReadRequest) (any, error)
 	ReactEntry(ctx context.Context, req pa.ChannelReactRequest) (any, error)
 	ReplyChannel(ctx context.Context, req pa.ChannelReplyRequest) (any, error)
 	PostChannel(ctx context.Context, req pa.ChannelPostRequest) (any, error)
+}
+
+// IMRuntime decouples unified im.* MCP methods from the host's IM service.
+type IMRuntime interface {
+	CallIM(ctx context.Context, botID, method string, params map[string]any) (any, error)
 }
 
 // InteractionRespondRequest carries validated interaction resolution parameters

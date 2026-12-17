@@ -35,6 +35,7 @@ const (
 )
 
 var (
+	unsupportedStdio      = regexp.MustCompile(`(?i)(unexpected|unrecognized|unknown) (argument|option)[^\n]*--listen|(invalid|unsupported)[^\n]*stdio://`)
 	threadStartedMethodRe = regexp.MustCompile(`"method"\s*:\s*"thread/started"`)
 	threadStartedFieldRe  = regexp.MustCompile(`"thread"\s*:`)
 )
@@ -1182,6 +1183,9 @@ func (c *AppServerClient) enrichError(err error) error {
 	c.mu.Unlock()
 	if tail == "" {
 		return err
+	}
+	if unsupportedStdio.MatchString(tail) {
+		return fmt.Errorf("installed Codex CLI does not support app-server stdio transport; upgrade to Codex CLI 0.100.0 or newer: %w", err)
 	}
 	if len(tail) > 2048 {
 		tail = proxysdk.TruncateUTF8TailBytes(tail, 2048)

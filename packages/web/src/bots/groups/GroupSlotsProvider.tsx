@@ -23,6 +23,8 @@ import {
   type PairedDevice,
 } from '../../operations/groups.js';
 import type { RemoteBotSummary } from '@gian/shared';
+import { ChannelBrowserDialog } from './ChannelBrowserDialog.js';
+import { imRequest } from '../../conversations/host-im-extras.js';
 import { ChannelCreateButton, ChannelCreateDialog, ExchangePauseBanner, HintChips, MembersPopover, MentionPicker, type DeviceRow, type MemberRow } from './GroupControls.js';
 import { exchangePause, hintMessageIds, memberBots, type MemberCandidate } from './group-model.js';
 import { useGroupHints } from './useGroupHints.js';
@@ -66,13 +68,25 @@ function useEntry(channelId: string) {
   return useSyncExternalStore(store.subscribe, () => store.entry(channelId));
 }
 
+const INACTIVE_REMOTE_STATUSES = new Set<string>(['offboarded', 'deleted', 'inactive', 'missing']);
+
 /** The member rows of a channel (bots only). */
 function useMembers(channelId: string): MemberRow[] {
+  const { bots } = useEnv();
   const entry = useEntry(channelId);
-  return useMemo(() => memberBots(entry).map(member => ({
-    id: member.id, name: member.name,
-    remote: member.remote ? { environmentName: member.remote.environmentName, connected: member.remote.connected } : null,
-  })), [entry]);
+  return useMemo(() => {
+    const byId = new Map(bots.map(bot => [bot.id, bot]));
+    return memberBots(entry).map(member => {
+      const local = member.remote ? undefined : (byId.get(member.id) ?? byId.get(member.id.replace(/^bot_/, '')));
+      return {
+        id: member.id,
+        name: member.name,
+        color: local?.color ?? null,
+        look: local?.look ?? null,
+        remote: member.remote ? { environmentName: member.remote.environmentName, connected: member.remote.connected } : null,
+      };
+    });
+  }, [entry, bots]);
 }
 
 /** Bots a channel may take: this Gian's, then opted-in remote ones, deduplicated cleanly. */
@@ -83,23 +97,27 @@ export function candidates(bots: readonly BotView[], remote: readonly RemoteBotS
   const result: MemberCandidate[] = [];
 
   for (const bot of bots) {
+    if (bot.deletedAt != null) continue;
+    const prefixedId = `bot_${bot.id}`;
     localIds.add(bot.id);
-    localIds.add(`bot_${bot.id}`);
-    if (seenMemberIds.has(bot.id) || seenKeys.has(bot.id)) continue;
+    localIds.add(prefixedId);
+    if (seenMemberIds.has(bot.id) || seenMemberIds.has(prefixedId) || seenKeys.has(bot.id)) continue;
     seenKeys.add(bot.id);
     seenMemberIds.add(bot.id);
+    seenMemberIds.add(prefixedId);
     result.push({
       key: bot.id,
       name: bot.name,
       icon: bot.icon ?? null,
       color: bot.color ?? null,
+      look: bot.look ?? null,
       memberId: bot.id,
       remote: null,
     });
   }
 
   for (const bot of remote) {
-    if (!bot.allowExternalChannels) continue;
+    if (!bot.allowExternalChannels || INACTIVE_REMOTE_STATUSES.has(bot.status)) continue;
     const memberId = bot.memberId ?? null;
     const bareMemberId = memberId?.startsWith('bot_') ? memberId.slice(4) : memberId;
     if (memberId && (seenMemberIds.has(memberId) || localIds.has(memberId) || (bareMemberId && localIds.has(bareMemberId)))) {
@@ -115,6 +133,7 @@ export function candidates(bots: readonly BotView[], remote: readonly RemoteBotS
       name: bot.name,
       icon: bot.icon,
       color: bot.color,
+      avatarUrl: bot.avatarUrl ?? null,
       memberId,
       remote: {
         environmentId: bot.environmentId,
@@ -221,11 +240,13 @@ function CreateSlot() {
 function CreateChannelHost({ open, onClose }: { open: boolean; onClose: () => void }) {
   const env = useEnv();
   const [busy, setBusy] = useState(false);
+  const [mode, setMode] = useState<'create' | 'browse'>('browse');
   const [error, setError] = useState<string | null>(null);
   const { remote, error: remoteError } = useRemoteBots(open);
   const choices = useMemo(() => candidates(env.bots, remote, new Set()), [env.bots, remote]);
   useEffect(() => {
     if (!open) return;
+    setMode('browse');
     setError(null);
   }, [open]);
   if (!open) return null;
@@ -259,12 +280,31 @@ function CreateChannelHost({ open, onClose }: { open: boolean; onClose: () => vo
       setBusy(false);
     }
   };
+  const join = async (channelId: string) => {
+    setBusy(true);
+    setError(null);
+    try {
+      await imRequest('conversations/' + encodeURIComponent(channelId) + '/join', 'POST', {});
+      await env.store.loadDirectory();
+      onClose();
+      env.openChannel(channelId);
+    } catch (err) {
+      setError(message(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+  if (mode === 'browse') {
+    return <ChannelBrowserDialog busy={busy} joinError={error} onClose={onClose} onCreate={() => setMode('create')}
+      onJoin={channelId => { void join(channelId); }} />;
+  }
   return (
     <ChannelCreateDialog
       candidates={choices}
       busy={busy}
       error={error ?? remoteError}
       onClose={onClose}
+      onBrowse={() => setMode('browse')}
       onCreate={(title, keys) => { void create(title, keys); }}
     />
   );
@@ -282,6 +322,18 @@ function MembershipSlot({ channelId }: { channelId: string }) {
   const [error, setError] = useState<string | null>(null);
   const memberIds = useMemo(() => new Set(members.map(member => member.id)), [members]);
   const choices = useMemo(() => candidates(env.bots, remote, memberIds), [env.bots, remote, memberIds]);
+  const memberRows = useMemo(() => {
+    const remoteAvatars = new Map<string, string>();
+    for (const bot of remote) {
+      if (!bot.avatarUrl) continue;
+      if (bot.memberId) remoteAvatars.set(bot.memberId, bot.avatarUrl);
+      remoteAvatars.set(bot.remoteBotId, bot.avatarUrl);
+    }
+    if (remoteAvatars.size === 0) return members;
+    return members.map(member => (member.remote
+      ? { ...member, avatarUrl: remoteAvatars.get(member.id) ?? member.avatarUrl ?? null }
+      : member));
+  }, [members, remote]);
   const epoch = entry?.epoch ?? null;
   const refresh = () => {
     setError(null);
@@ -305,7 +357,7 @@ function MembershipSlot({ channelId }: { channelId: string }) {
   const devices: DeviceRow[] = paired.map(device => ({ id: device.id, name: device.name, visible: visible.get(device.id) ?? null }));
   if (!entry || !epoch) return null;
   return (
-    <MembersPopover members={members} candidates={choices} devices={devices} busy={busy} error={error ?? remoteError} onOpen={refresh} onOpenChange={setPopoverOpen}
+    <MembersPopover members={memberRows} candidates={choices} devices={devices} busy={busy} error={error ?? remoteError} onOpen={refresh} onOpenChange={setPopoverOpen}
       onAdd={candidate => { void run(async () => {
         const botId = await memberIdOf(candidate);
         await runSetGroupMembership({ channelId, epoch, botId, action: 'add', clientKey: nextClientKey() });

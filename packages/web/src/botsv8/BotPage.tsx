@@ -54,10 +54,11 @@ export interface BotPageActions {
  * and ONE drag-resizable `PanelSideDrawer` showing the chosen tab: a bot view
  * (`.botpane`) or the bot's settings, in the same card.
  */
-export function BotPage({ bot, detail, workspaceName, activity, renderSession, actions }: {
+export function BotPage({ bot, detail, workspaceName, workspaces, activity, renderSession, actions }: {
   bot: BotView;
   detail: BotDetail | null;
   workspaceName: string | null;
+  workspaces?: ReadonlyArray<{ id: string; name: string }>;
   /** The bot's conversation (the mixed stream). */
   activity: ReactNode;
   /** A Worker's conversation, opened in the main pane. */
@@ -171,6 +172,7 @@ export function BotPage({ bot, detail, workspaceName, activity, renderSession, a
               <GearSheet
                 bot={bot}
                 workspaceName={workspaceName}
+                workspaces={workspaces}
                 onEditInstructions={actions.editInstructions}
                 onOpenConnectors={() => { setSide(lastBotView(bot.id)); actions.openConnectorsSettings?.(); }}
                 onDelete={actions.delete}

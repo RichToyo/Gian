@@ -468,6 +468,17 @@ func TestPAHTTPRoutesWireDTOsAndChannelParity(t *testing.T) {
 	_ = json.Unmarshal(rec.Body.Bytes(), &createdEnv)
 	created := createdEnv.Bot
 
+	// Web validates the response with the same strict schema as the request.
+	for _, allow := range []bool{true, false} {
+		body, _ := json.Marshal(map[string]bool{"allowExternalChannels": allow})
+		rec = httptest.NewRecorder()
+		mux.ServeHTTP(rec, httptest.NewRequest(http.MethodPut, "/api/pa/bots/"+created.ID+"/external-channels", bytes.NewReader(body)))
+		var got map[string]any
+		if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &got) != nil || len(got) != 1 || got["allowExternalChannels"] != allow {
+			t.Fatalf("PUT external-channels want %s, got status=%d body=%s", body, rec.Code, rec.Body.String())
+		}
+	}
+
 	// P1-3: GET /api/pa/bots MUST emit UserAgentStatusWire (proxyName, officialInstallUrl), NOT raw config_json!
 	rec = httptest.NewRecorder()
 	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/pa/bots", nil))
@@ -541,6 +552,10 @@ func TestRound2PAProbesP01P02P09P13P17P18P115P22(t *testing.T) {
 	if err != nil {
 		t.Fatalf("OpenWork DM: %v", err)
 	}
+	// Complete the DM wake turn started by OpenWork before testing an idle channel turn start.
+	if _, err := pa.NewSQLiteSessionDriver(db).CompleteActiveTurn(ctx, bot.SessionID); err != nil {
+		t.Fatalf("CompleteActiveTurn after OpenWork: %v", err)
+	}
 	// P0-1: Running channel message automatically binds active turn origin to channel and denies DM memory!
 	chanDeliv, err := engine.SendBotMessage(ctx, bot.ID, pa.BotMessageRequest{
 		Text:       "Channel ping",
@@ -586,10 +601,16 @@ func TestRound2PAProbesP01P02P09P13P17P18P115P22(t *testing.T) {
 	}); !errors.Is(err, pa.ErrPermissionDenied) {
 		t.Fatalf("P0-3: conflicting active chan-alpha vs caller chan-beta MUST fail with ErrPermissionDenied, got %v", err)
 	}
-	// Finish chan-alpha running turn (which clears stale turn origin), then set chan-beta as active origin.
+	// Finish chan-alpha running turn (and any queued wake turn), then set chan-beta as active origin.
 	drv := pa.NewSQLiteSessionDriver(db)
-	if _, err := drv.CompleteActiveTurn(ctx, bot.SessionID); err != nil {
-		t.Fatalf("CompleteActiveTurn: %v", err)
+	for {
+		next, err := drv.CompleteActiveTurn(ctx, bot.SessionID)
+		if err != nil {
+			t.Fatalf("CompleteActiveTurn: %v", err)
+		}
+		if next == nil {
+			break
+		}
 	}
 	if err := engine.SetActiveTurnOrigin(ctx, bot.ID, pa.TurnOrigin{Scope: pa.SearchScopeChannel, ChannelID: "chan-beta", Epoch: "e1"}); err != nil {
 		t.Fatalf("set chan-beta origin: %v", err)
@@ -913,22 +934,37 @@ func TestRound3PAProbes(t *testing.T) {
 		t.Fatalf("Add-P0-2: DM job was mutated! status=%q err=%v", dmJobStatus, err)
 	}
 
-	// 3. P1-7: Unfiled bot (no workspace_id) MUST NOT silently delegate into ws-main.
-	unfiledBot, err := engine.CreateBot(ctx, pa.CreateBotRequest{
+	// 3. P0-3 (0.7 parity): A bot created without WorkspaceID auto-binds its dedicated home workspace
+	// (NOT ws-main), and delegated workers inherit that bot home workspace instead of falling back to ws-main.
+	homeOnlyBot, err := engine.CreateBot(ctx, pa.CreateBotRequest{
 		ID:      "bot-unfiled",
 		Name:    "Unfiled Bot",
 		AgentID: "agent-claude",
 	})
 	if err != nil {
-		t.Fatalf("CreateBot unfiled: %v", err)
+		t.Fatalf("CreateBot home-only: %v", err)
 	}
-	if _, err := engine.Delegate(ctx, unfiledBot.ID, pa.DelegateRequest{
+	if homeOnlyBot.HomeWorkspaceID == nil || *homeOnlyBot.HomeWorkspaceID == "" {
+		t.Fatalf("P0-3: expected bot created without workspace to auto-bind homeWorkspaceId, got %+v", homeOnlyBot)
+	}
+	if homeOnlyBot.WorkspaceID != nil {
+		t.Fatalf("P0-3: expected project workspaceId to remain nil for home-only bot, got %v", *homeOnlyBot.WorkspaceID)
+	}
+	delHome, err := engine.Delegate(ctx, homeOnlyBot.ID, pa.DelegateRequest{
 		RouteRequest: pa.RouteRequest{Difficulty: "standard"},
-		Title:        "Should Fail",
+		Title:        "Home Workspace Worker",
 		Spec:         "Spec",
 		Reason:       "Probe",
-	}); !errors.Is(err, pa.ErrConflict) {
-		t.Fatalf("P1-7: unfiled bot delegation MUST fail with ErrConflict instead of falling back to ws-main, got %v", err)
+	})
+	if err != nil {
+		t.Fatalf("P0-3: home-only bot delegation should succeed in bot home workspace, got %v", err)
+	}
+	homeWorkerSess, err := db.Sessions().Get(ctx, delHome.SessionID)
+	if err != nil {
+		t.Fatalf("get home worker session: %v", err)
+	}
+	if homeWorkerSess.WorkspaceID == nil || *homeWorkerSess.WorkspaceID != *homeOnlyBot.HomeWorkspaceID || *homeWorkerSess.WorkspaceID == "ws-main" || *homeWorkerSess.WorkspaceID == "ws-1" {
+		t.Fatalf("P0-3: expected worker to inherit bot home workspace %q (not ws-main/ws-1), got %v", *homeOnlyBot.HomeWorkspaceID, homeWorkerSess.WorkspaceID)
 	}
 
 	// 4. P1-8: Atomic AskOwner rejects non-pending interaction cleanly inside transaction.
@@ -2813,7 +2849,7 @@ func TestR14_P1_3_CreateSessionTxReadsBackPersistedRowEnforcesLocks(t *testing.T
 	}
 	if _, err := db.Writer().ExecContext(ctx, `
 		CREATE TRIGGER mutate_worker_model_r14 AFTER INSERT ON sessions
-		WHEN NEW.session_type = 'pa_worker'
+		WHEN NEW.session_type IN ('pa_worker', 'subtask')
 		BEGIN
 			UPDATE sessions SET model = 'rogue-mutated-model' WHERE id = NEW.id;
 		END;
@@ -2837,7 +2873,7 @@ func TestR14_P1_3_CreateSessionTxReadsBackPersistedRowEnforcesLocks(t *testing.T
 		t.Fatalf("R14-P1-3: Delegate MUST detect trigger-mutated model via persisted readback and fail with ErrConflict, got %v", delErr)
 	}
 	var workerSessCount, assignCount int
-	_ = db.Reader().QueryRowContext(ctx, `SELECT COUNT(1) FROM sessions WHERE session_type = 'pa_worker'`).Scan(&workerSessCount)
+	_ = db.Reader().QueryRowContext(ctx, `SELECT COUNT(1) FROM sessions WHERE session_type IN ('pa_worker', 'subtask')`).Scan(&workerSessCount)
 	_ = db.Reader().QueryRowContext(ctx, `SELECT COUNT(1) FROM pa_assignments WHERE bot_id = ?`, bot.ID).Scan(&assignCount)
 	if workerSessCount != 0 || assignCount != 0 {
 		t.Fatalf("R14-P1-3: failed lock check MUST roll back worker session and assignment (got sessions=%d assignments=%d)", workerSessCount, assignCount)
@@ -3056,7 +3092,7 @@ func TestR15_P1_7_PostDependentInsertWorkerLockVerification(t *testing.T) {
 		t.Fatalf("R15-P1-7: Delegate MUST catch AFTER INSERT pa_assignments model mutation and fail ErrConflict, got %v", delErr)
 	}
 	var workerSessCount, assignCount int
-	_ = db.Reader().QueryRowContext(ctx, `SELECT COUNT(1) FROM sessions WHERE session_type = 'pa_worker'`).Scan(&workerSessCount)
+	_ = db.Reader().QueryRowContext(ctx, `SELECT COUNT(1) FROM sessions WHERE session_type IN ('pa_worker', 'subtask')`).Scan(&workerSessCount)
 	_ = db.Reader().QueryRowContext(ctx, `SELECT COUNT(1) FROM pa_assignments WHERE bot_id = ?`, bot.ID).Scan(&assignCount)
 	if workerSessCount != 0 || assignCount != 0 {
 		t.Fatalf("R15-P1-7: rollback MUST leave 0 worker sessions and 0 assignments, got sessions=%d assignments=%d", workerSessCount, assignCount)

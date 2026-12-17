@@ -168,7 +168,7 @@ async function sidebar(actions: Partial<HostSidebarActions> = {}, extras = creat
   const store = new ConversationStore(fixtureConversations());
   await act(async () => { await store.loadDirectory(); await store.loadTasks('build'); });
   const runtime = createRuntime(store, null);
-  const all: HostSidebarActions = { openChannel: vi.fn(), openThreads: vi.fn(), openHome: vi.fn(), openBotDm: vi.fn(), ...actions };
+  const all: HostSidebarActions = { openChannel: vi.fn(), openThreads: vi.fn(), openBotDm: vi.fn(), ...actions };
   render(
     <LocaleProvider>
       <LocalImExtrasContext.Provider value={extras}>
@@ -180,18 +180,15 @@ async function sidebar(actions: Partial<HostSidebarActions> = {}, extras = creat
 }
 
 describe('mounted IM sidebar (0.8 PRD §4.2)', () => {
-  it('has Home first with its count, then Channels and DMs; no filters, Workers or repositories', async () => {
+  it('has utility entries without Home, then Channels and DMs; no filters, Workers or repositories', async () => {
     const { actions, user } = await sidebar();
     const nav = await screen.findByTestId('conversation-sidebar');
-    // The Build decision and the fixture mention.
-    await waitFor(() => expect(within(nav).getByTestId('im-home-count')).toHaveTextContent('2'));
-    expect(nav.querySelector('[data-testid="im-utilities"]')!.firstElementChild).toBe(within(nav).getByTestId('im-home-entry'));
+    expect(within(nav).queryByTestId('im-home-entry')).toBeNull();
+    expect(within(nav).queryByTestId('im-home-count')).toBeNull();
     expect(within(nav).queryByTestId('sidebar-filters')).toBeNull();
     expect(within(nav).queryByTestId('section-sessions')).toBeNull();
     expect(within(nav).queryByTestId('section-bots')).toBeNull();
-    expect(within(nav).getByTestId('channel:build:mentions')).toHaveTextContent('1');
-    await user.click(within(nav).getByTestId('im-home-entry'));
-    expect(actions.openHome).toHaveBeenCalled();
+    await waitFor(() => expect(within(nav).getByTestId('channel:build:mentions')).toHaveTextContent('1'));
     await user.click(within(nav).getByTestId('channel:build'));
     expect(actions.openChannel).toHaveBeenCalledWith('build');
     await user.click(within(nav).getByTestId('channel:inbox-dm'));
@@ -202,7 +199,6 @@ describe('mounted IM sidebar (0.8 PRD §4.2)', () => {
     const extras = createMockLocalImExtras({ without: ['mentions'], mentions: fixtureMentions() });
     await sidebar({}, extras);
     const nav = await screen.findByTestId('conversation-sidebar');
-    await waitFor(() => expect(within(nav).getByTestId('im-home-count')).toHaveTextContent('1'));
     expect(within(nav).queryByTestId('channel:build:mentions')).toBeNull();
     expect(extras.calls).not.toContain('mentions');
   });
@@ -253,6 +249,15 @@ describe('Home (M1.1, screen 3d)', () => {
     expect(JSON.parse(localStorage.getItem('gian.im.home.done')!)).toEqual(['mention:mention-build']);
   });
 
+  it('refreshes mentions when the conversation store receives an IM change', async () => {
+    const extras = createMockLocalImExtras({ mentions: fixtureMentions(Date.now()) });
+    const { view, runtime } = await home(extras);
+    expect(await within(view).findByTestId('im-home-item-mention:mention-build')).toBeInTheDocument();
+    vi.spyOn(extras, 'mentions').mockResolvedValue([]);
+    await act(async () => { await runtime.store.loadDirectory(); });
+    await waitFor(() => expect(within(view).queryByTestId('im-home-item-mention:mention-build')).toBeNull());
+  });
+
   it('says mentions are not reported yet when the Host has no mentions route', async () => {
     const { view } = await home(createMockLocalImExtras({ without: ['mentions'] }));
     expect(await within(view).findByTestId('im-home-mentions-gated')).toBeInTheDocument();
@@ -260,7 +265,7 @@ describe('Home (M1.1, screen 3d)', () => {
   });
 });
 
-describe('entity jump and bot profile (M1.6, PRD §4.3)', () => {
+describe('bot profile and DM header (M1.6, PRD §4.3)', () => {
   async function conversation(channelId: string, bots: BotView[] = [inbox]) {
     const store = new ConversationStore(fixtureConversations());
     await act(async () => { await store.loadDirectory(); });
@@ -276,12 +281,14 @@ describe('entity jump and bot profile (M1.6, PRD §4.3)', () => {
     return { onOpenInBots, onMessageBot, user: userEvent.setup(), view: await screen.findByTestId(`conversation-${channelId}`) };
   }
 
-  it('offers Open in Bots & Sessions from a local bot DM’s title menu, and no Status pane', async () => {
-    const { view, onOpenInBots, user } = await conversation('inbox-dm');
+  it('renders a plain local bot DM title without the Bots & Sessions menu or Status pane', async () => {
+    const { view, onOpenInBots } = await conversation('inbox-dm');
     expect(within(view).queryByTestId('status-toggle')).toBeNull();
-    await user.click(within(view).getByTestId('conversation-title-menu'));
-    await user.click(within(view).getByTestId('conversation-open-in-bots'));
-    expect(onOpenInBots).toHaveBeenCalledWith('inbox');
+    expect(within(view).getByRole('heading', { name: 'Inbox' })).toBeInTheDocument();
+    expect(within(view).queryByTestId('conversation-title-menu')).toBeNull();
+    expect(within(view).queryByTestId('conversation-open-in-bots')).toBeNull();
+    expect(within(view).queryByText('Open in Bots & Sessions')).toBeNull();
+    expect(onOpenInBots).not.toHaveBeenCalled();
   });
 
   it('opens a local bot’s profile from its name in a channel, with Open in Bots and Message', async () => {

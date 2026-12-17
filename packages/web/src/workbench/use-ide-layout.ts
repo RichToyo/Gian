@@ -33,8 +33,8 @@ export interface IdeLayout {
 }
 
 export const IDE_LAYOUT_STORAGE_KEY = 'gian.ide.layout.v1';
-export const SIDEBAR_WIDTH = { min: 220, max: 480, initial: 280 };
-export const RIGHT_PANEL_WIDTH = { min: 300, max: 760, initial: 380 };
+export const SIDEBAR_WIDTH = { min: 220, max: 560, initial: 280 };
+export const RIGHT_PANEL_WIDTH = { min: 300, max: 1200, initial: 380 };
 
 const SIDEBAR_VIEWS: readonly SidebarView[] = ['messages', 'automations', 'connectors', 'files', 'changes', 'history'];
 

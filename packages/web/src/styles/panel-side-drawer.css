@@ -36,7 +36,7 @@
   align-self: stretch;
   width: calc(var(--psd-width, 320px) - var(--psd-inset, 8px));
   min-width: calc(260px - var(--psd-inset, 8px));
-  max-width: calc(520px - var(--psd-inset, 8px));
+  max-width: calc(720px - var(--psd-inset, 8px));
   min-height: 0;
   margin: var(--psd-inset, 8px) var(--psd-inset, 8px) var(--psd-inset, 8px) 0;
   box-sizing: border-box;
@@ -95,7 +95,7 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font: 650 var(--fz-13, 13px)/1.2 var(--font-sans);
+  font: 650 var(--fz-13, 13px)/1.3 var(--font-sans);
   color: var(--text);
 }
 

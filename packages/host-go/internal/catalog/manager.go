@@ -188,6 +188,7 @@ type PluginInstallState struct {
 	EntryPath     string             `json:"entryPath"`
 	Receipt       InstallReceiptV1   `json:"receipt"`
 	ActivatedAt   string             `json:"activatedAt"`
+	RolledBack    bool               `json:"rolledBack,omitempty"`
 	Previous      []PluginGeneration `json:"previous,omitempty"`
 }
 
@@ -1976,6 +1977,9 @@ func (m *Manager) InstallPluginFromCatalog(ctx context.Context, pluginID string,
 	if err != nil {
 		return nil, err
 	}
+	if err := VerifyPluginFilesAgainstManifest(files, manifest); err != nil {
+		return nil, err
+	}
 	if err := VerifyManifestAssetsOnDisk(stageDir, manifest); err != nil {
 		return nil, err
 	}
@@ -2131,6 +2135,9 @@ func verifyPluginGenerationOnDisk(pluginRoot, pluginID, version string, platform
 	if err != nil {
 		return "", nil, err
 	}
+	if err := VerifyPluginFilesAgainstManifest(receipt.Files, manifest); err != nil {
+		return "", nil, err
+	}
 	entryRel, err := ValidateCanonicalRelPath(manifest.Entry)
 	if err != nil {
 		return "", nil, fmt.Errorf("%w: invalid manifest entry %q", ErrPathTraversal, manifest.Entry)
@@ -2219,6 +2226,7 @@ func (m *Manager) RollbackPlugin(ctx context.Context, pluginID string) (*PluginI
 		EntryPath:     derivedEntry,
 		Receipt:       *receipt,
 		ActivatedAt:   time.Now().UTC().Format(time.RFC3339),
+		RolledBack:    true,
 		Previous:      cur.Previous[1:],
 	}
 	stateBytes, err := json.MarshalIndent(restored, "", "  ")

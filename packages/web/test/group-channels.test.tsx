@@ -116,6 +116,12 @@ describe('Create channel', () => {
     });
     const { user, openChannel } = await setup();
     await user.click(screen.getByTestId('channel-create'));
+    expect(await screen.findByTestId('channel-browser-results')).toBeInTheDocument();
+    expect(screen.queryByTestId('channel-create-form')).toBeNull();
+    const createButton = screen.getByTestId('channel-browse-create');
+    expect(createButton).toHaveTextContent('Create channel');
+    expect(createButton.parentElement).toHaveClass('wsn-actions', 'im-browse-actions');
+    await user.click(createButton);
     const form = await screen.findByTestId('channel-create-form');
     await user.type(within(form).getByRole('textbox', { name: 'Name' }), '#launch');
     await waitFor(() => expect(within(form).getByText('Scout')).toBeInTheDocument());

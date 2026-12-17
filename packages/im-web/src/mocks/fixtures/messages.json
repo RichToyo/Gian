@@ -1,0 +1,140 @@
+{
+  "messages": [
+    {
+      "id": "msg_001",
+      "conversation_id": "conv_general",
+      "sender_member_id": "mem_rich",
+      "client_msg_id": "018f0000-0000-7000-8000-000000000001",
+      "kind": "text",
+      "body": "Can we ship the PWA on Friday?",
+      "root_id": null,
+      "mentions": [],
+      "reply_count": 2,
+      "last_reply_at": "2026-12-17T05:43:00Z",
+      "also_send": false,
+      "created_at": "2026-12-17T05:40:00Z",
+      "edited_at": null,
+      "reactions": [
+        {
+          "emoji": "\ud83d\udc4d",
+          "count": 2,
+          "mine": true,
+          "member_ids": ["mem_rich", "mem_lin"]
+        },
+        {
+          "emoji": "\u2705",
+          "count": 1,
+          "mine": false,
+          "member_ids": ["mem_pa"]
+        }
+      ],
+      "attachments": []
+    },
+    {
+      "id": "msg_002",
+      "conversation_id": "conv_general",
+      "sender_member_id": "mem_pa",
+      "client_msg_id": "018f0000-0000-7000-8000-000000000002",
+      "kind": "text",
+      "body": "Yes. The checklist is ready.",
+      "root_id": "msg_001",
+      "mentions": ["mem_rich"],
+      "reply_count": 0,
+      "last_reply_at": null,
+      "also_send": false,
+      "created_at": "2026-12-17T05:42:00Z",
+      "edited_at": null,
+      "reactions": [],
+      "attachments": []
+    },
+    {
+      "id": "msg_003",
+      "conversation_id": "conv_general",
+      "sender_member_id": "mem_lin",
+      "client_msg_id": "018f0000-0000-7000-8000-000000000003",
+      "kind": "text",
+      "body": "Design review is complete.",
+      "root_id": "msg_001",
+      "mentions": [],
+      "reply_count": 0,
+      "last_reply_at": null,
+      "also_send": true,
+      "created_at": "2026-12-17T05:43:00Z",
+      "edited_at": "2026-12-17T05:44:00Z",
+      "reactions": [],
+      "attachments": [
+        {
+          "id": "att_001",
+          "conversation_id": "conv_general",
+          "uploader_id": "mem_lin",
+          "message_id": "msg_003",
+          "name": "remote-web-review.png",
+          "mime": "image/png",
+          "size": 248320,
+          "url": "/v1/web/conversations/conv_general/attachments/att_001",
+          "thumbnail_url": "/v1/web/conversations/conv_general/attachments/att_001?variant=thumbnail",
+          "created_at": "2026-12-17T05:42:30Z",
+          "expires_at": null
+        }
+      ]
+    },
+    {
+      "id": "msg_ask",
+      "conversation_id": "conv_pa_dm",
+      "sender_member_id": "mem_pa",
+      "client_msg_id": "018f0000-0000-7000-8000-000000000004",
+      "kind": "ask",
+      "body": "",
+      "root_id": null,
+      "mentions": [],
+      "reply_count": 0,
+      "last_reply_at": null,
+      "also_send": false,
+      "created_at": "2026-12-17T05:45:00Z",
+      "edited_at": null,
+      "reactions": [],
+      "attachments": [],
+      "ask": {
+        "id": "ask_001",
+        "conversation_id": "conv_pa_dm",
+        "message_id": "msg_ask",
+        "recipient_id": "mem_rich",
+        "source_member_id": "mem_pa",
+        "source_host_label": "Mac mini",
+        "question": "Deploy im-web to the remote host now?",
+        "description": "Build 0.9.0-rc2 passed. Three files changed.",
+        "options": [
+          {"id": "deploy", "label": "Deploy now", "style": "primary"},
+          {"id": "wait", "label": "Wait for QA"},
+          {"id": "cancel", "label": "Cancel", "style": "danger"}
+        ],
+        "allow_text": true,
+        "required_text": false,
+        "status": "pending",
+        "selected_option_id": null,
+        "answer_text": null,
+        "answered_by": null,
+        "answered_at": null,
+        "expires_at": "2026-12-17T06:00:00Z"
+      }
+    },
+    {
+      "id": "msg_security",
+      "conversation_id": "conv_security",
+      "sender_member_id": "mem_system",
+      "client_msg_id": "018f0000-0000-7000-8000-000000000005",
+      "kind": "security_notice",
+      "body": "New Web login from Safari on iOS at 203.0.113.7. Revoke all Web sessions if this was not you.",
+      "root_id": null,
+      "mentions": [],
+      "reply_count": 0,
+      "last_reply_at": null,
+      "also_send": false,
+      "created_at": "2026-12-17T05:42:00Z",
+      "edited_at": null,
+      "reactions": [],
+      "attachments": []
+    }
+  ],
+  "has_more": false
+}

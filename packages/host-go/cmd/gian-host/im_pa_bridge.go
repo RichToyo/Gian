@@ -7,12 +7,10 @@ import (
 	"fmt"
 	"hash/fnv"
 	"log/slog"
-	"sort"
 	"strings"
 	"sync"
 	"time"
-	"unicode"
-	"unicode/utf8"
+	"unicode/utf16"
 
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/im"
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/pa"
@@ -137,6 +135,34 @@ func mapIMErrorToPA(err error) error {
 	}
 }
 
+func remoteMemberAvatarURL(raw json.RawMessage) string {
+	if len(raw) == 0 {
+		return ""
+	}
+	var meta struct {
+		AvatarURL string `json:"avatar_url"`
+		Look      *struct {
+			Kind    string `json:"kind"`
+			DataURL string `json:"dataUrl"`
+		} `json:"look"`
+	}
+	if err := json.Unmarshal(raw, &meta); err != nil {
+		return ""
+	}
+	candidate := ""
+	if meta.Look != nil && meta.Look.Kind == "image" {
+		candidate = strings.TrimSpace(meta.Look.DataURL)
+	}
+	if candidate == "" {
+		candidate = strings.TrimSpace(meta.AvatarURL)
+	}
+	// Match @gian/shared remoteBotSummarySchema.avatarUrl max length (2048).
+	if candidate == "" || len(candidate) > 2048 {
+		return ""
+	}
+	return candidate
+}
+
 func remoteBotSummaryFromEntry(entry im.RemoteBotDirectoryEntry) map[string]any {
 	m := entry.Member
 	envName := "Company IM"
@@ -173,6 +199,9 @@ func remoteBotSummaryFromEntry(entry im.RemoteBotDirectoryEntry) map[string]any 
 	if entry.HostDeviceID != "" {
 		out["hostDeviceId"] = clampID(entry.HostDeviceID, entry.HostDeviceID)
 	}
+	if avatarURL := remoteMemberAvatarURL(m.Metadata); avatarURL != "" {
+		out["avatarUrl"] = avatarURL
+	}
 	return out
 }
 
@@ -186,6 +215,9 @@ func (b *imUnifiedPABridge) ListRemoteBots(ctx context.Context) ([]map[string]an
 	}
 	items := make([]map[string]any, 0, len(entries))
 	for _, entry := range entries {
+		if entry.Member.Status != "" && entry.Member.Status != im.MemberStatusActive {
+			continue
+		}
 		items = append(items, remoteBotSummaryFromEntry(entry))
 	}
 	return items, nil
@@ -200,6 +232,9 @@ func (b *imUnifiedPABridge) ResolveRemoteBot(ctx context.Context, environmentID,
 		return nil, false, mapIMErrorToPA(err)
 	}
 	for _, entry := range entries {
+		if entry.Member.Status != "" && entry.Member.Status != im.MemberStatusActive {
+			continue
+		}
 		summary := remoteBotSummaryFromEntry(entry)
 		mid, _ := summary["memberId"].(string)
 		rbid, _ := summary["remoteBotId"].(string)
@@ -219,8 +254,40 @@ func (b *imUnifiedPABridge) HasRemoteBot(ctx context.Context, botID string) bool
 	if b == nil || b.imSvc == nil || strings.TrimSpace(botID) == "" {
 		return false
 	}
-	m, err := b.imSvc.Store().GetMember(ctx, strings.TrimSpace(botID))
+	m, err := b.imSvc.Store().GetMemberLite(ctx, strings.TrimSpace(botID))
 	return err == nil && m != nil && m.Kind == im.MemberKindBot && !m.IsLocal
+}
+
+const (
+	gianSecurityTitle   = "Gian Security"
+	gianSecurityActorID = "system:gian-security"
+)
+
+func isSecurityDMConversation(conv im.Conversation, selfID string) bool {
+	if conv.Kind != im.ConversationKindDM {
+		return false
+	}
+	if strings.HasPrefix(strings.TrimSpace(conv.DMKey), "security:") {
+		return true
+	}
+	// Gian-IM /v1/conversations omits dm_key on the wire, so an already-synced
+	// security notice DM is stored as an unnamed, synced, single-member (self-only)
+	// DM with an empty dm_key. Normal DMs always require two distinct members.
+	return conv.SyncState == im.SyncStateSynced &&
+		strings.TrimSpace(conv.DMKey) == "" &&
+		(conv.Name == nil || strings.TrimSpace(*conv.Name) == "") &&
+		len(conv.MemberIDs) == 1 &&
+		isSelfMemberID(conv.MemberIDs[0], selfID)
+}
+
+func gianSecurityActor() map[string]any {
+	// Keep kind within @gian/shared's strict actor enum ('owner' | 'bot' | 'human')
+	// so Desktop never labels or styles security notices as 'You' / owner.
+	return map[string]any{
+		"kind": "human",
+		"id":   gianSecurityActorID,
+		"name": gianSecurityTitle,
+	}
 }
 
 func isSelfMemberID(memberID, selfID string) bool {
@@ -236,7 +303,7 @@ func isSelfMemberID(memberID, selfID string) bool {
 func (b *imUnifiedPABridge) memberToPAActor(ctx context.Context, memberID, selfID string, memberCache map[string]*im.Member) map[string]any {
 	m, ok := memberCache[memberID]
 	if !ok {
-		loaded, _ := b.imSvc.Store().GetMember(ctx, memberID)
+		loaded, _ := b.imSvc.Store().GetMemberLite(ctx, memberID)
 		memberCache[memberID] = loaded
 		m = loaded
 	}
@@ -316,7 +383,7 @@ func (b *imUnifiedPABridge) reactionActorID(ctx context.Context, memberID, selfI
 	}
 	m, ok := memberCache[memberID]
 	if !ok {
-		loaded, _ := b.imSvc.Store().GetMember(ctx, memberID)
+		loaded, _ := b.imSvc.Store().GetMemberLite(ctx, memberID)
 		memberCache[memberID] = loaded
 		m = loaded
 	}
@@ -350,7 +417,7 @@ func (b *imUnifiedPABridge) projectMentionedBotIDs(ctx context.Context, mentions
 	for _, mid := range mentions {
 		m, ok := memberCache[mid]
 		if !ok {
-			loaded, _ := b.imSvc.Store().GetMember(ctx, mid)
+			loaded, _ := b.imSvc.Store().GetMemberLite(ctx, mid)
 			memberCache[mid] = loaded
 			m = loaded
 		}
@@ -390,8 +457,11 @@ func (b *imUnifiedPABridge) ListDirectoryItems(ctx context.Context, limit int) (
 		if conv.Kind == im.ConversationKindDM {
 			kind = "dm"
 		}
+		securityDM := isSecurityDMConversation(conv, selfID)
 		title := conv.ID
-		if conv.Kind == im.ConversationKindChannel && conv.Name != nil && strings.TrimSpace(*conv.Name) != "" {
+		if securityDM {
+			title = gianSecurityTitle
+		} else if conv.Kind == im.ConversationKindChannel && conv.Name != nil && strings.TrimSpace(*conv.Name) != "" {
 			title = strings.TrimSpace(*conv.Name)
 		} else if conv.Kind == im.ConversationKindDM {
 			for _, mid := range conv.MemberIDs {
@@ -405,9 +475,12 @@ func (b *imUnifiedPABridge) ListDirectoryItems(ctx context.Context, limit int) (
 				}
 			}
 		}
-		members := make([]map[string]any, 0, len(conv.MemberIDs))
+		members := make([]map[string]any, 0, len(conv.MemberIDs)+1)
 		for _, mid := range conv.MemberIDs {
 			members = append(members, b.memberToPAActor(ctx, mid, selfID, memberCache))
+		}
+		if securityDM {
+			members = append(members, gianSecurityActor())
 		}
 		if kind == "dm" {
 			scope, _, err := b.imSvc.Store().GetEntityScope(ctx, "conversation", conv.ID)
@@ -451,6 +524,117 @@ func (b *imUnifiedPABridge) ListDirectoryItems(ctx context.Context, limit int) (
 	return items, nil
 }
 
+func imExcerpt(text string) string {
+	runes := []rune(text)
+	if len(runes) > 512 {
+		return string(runes[:512])
+	}
+	return text
+}
+
+func (b *imUnifiedPABridge) projectFollowedThread(ctx context.Context, record im.FollowedThreadRecord, selfID string, memberCache map[string]*im.Member) (map[string]any, error) {
+	conv := record.Conversation
+	securityDM := isSecurityDMConversation(conv, selfID)
+	channelKind := "group"
+	title := conv.ID
+	if conv.Kind == im.ConversationKindDM {
+		channelKind = "dm"
+		if securityDM {
+			title = gianSecurityTitle
+		} else {
+			for _, mid := range conv.MemberIDs {
+				if isSelfMemberID(mid, selfID) {
+					continue
+				}
+				actor := b.memberToPAActor(ctx, mid, selfID, memberCache)
+				if name, _ := actor["name"].(string); strings.TrimSpace(name) != "" {
+					title = name
+					break
+				}
+			}
+		}
+	} else if conv.Name != nil && strings.TrimSpace(*conv.Name) != "" {
+		title = strings.TrimSpace(*conv.Name)
+	}
+	attention, err := b.imSvc.ChannelAttention(ctx, conv.ID, "")
+	if err != nil {
+		return nil, err
+	}
+	unread := attention.UnreadThreads[record.Root.ID]
+	unreadCount := 0
+	if unread {
+		unreadCount = 1
+	}
+	var latest any
+	lastActivityAt := parseIMTimestampMilli(record.Root.CreatedAt)
+	actorFor := func(memberID string) map[string]any {
+		if securityDM {
+			return gianSecurityActor()
+		}
+		return b.memberToPAActor(ctx, memberID, selfID, memberCache)
+	}
+	if record.LatestReply != nil {
+		lastActivityAt = parseIMTimestampMilli(record.LatestReply.CreatedAt)
+		latest = map[string]any{
+			"id":      record.LatestReply.ID,
+			"author":  actorFor(record.LatestReply.SenderMemberID),
+			"at":      lastActivityAt,
+			"excerpt": imExcerpt(record.LatestReply.Body),
+		}
+	}
+	return map[string]any{
+		"channelId":      conv.ID,
+		"epoch":          "1",
+		"channelKind":    channelKind,
+		"channelTitle":   clampLabel(title, conv.ID),
+		"lastActivityAt": lastActivityAt,
+		"followedReason": record.Reason,
+		"root": map[string]any{
+			"kind":      "post",
+			"id":        record.Root.ID,
+			"seq":       1,
+			"createdAt": parseIMTimestampMilli(record.Root.CreatedAt),
+			"author":    actorFor(record.Root.SenderMemberID),
+			"text":      imExcerpt(record.Root.Body),
+			"summary": map[string]any{
+				"replyCount":       record.ReplyCount,
+				"unreadReplyCount": unreadCount,
+				"hasUnreadReplies": unread,
+				"latestReply":      latest,
+			},
+		},
+	}, nil
+}
+
+func (b *imUnifiedPABridge) ListFollowedThreads(ctx context.Context) (map[string]any, error) {
+	records, err := b.imSvc.ListFollowedThreads(ctx)
+	if err != nil {
+		return nil, mapIMErrorToPA(err)
+	}
+	selfID := b.imSvc.ActiveSelfMemberID()
+	memberCache := map[string]*im.Member{}
+	items := make([]map[string]any, 0, len(records))
+	for _, record := range records {
+		item, err := b.projectFollowedThread(ctx, record, selfID, memberCache)
+		if err != nil {
+			return nil, err
+		}
+		items = append(items, item)
+	}
+	return map[string]any{"revision": int(b.imSvc.Revision()), "items": items}, nil
+}
+
+func (b *imUnifiedPABridge) GetFollowedThread(ctx context.Context, rootID string) (map[string]any, error) {
+	record, err := b.imSvc.GetFollowedThread(ctx, rootID)
+	if err != nil {
+		return nil, mapIMErrorToPA(err)
+	}
+	if record == nil {
+		return nil, fmt.Errorf("%w: followed thread unavailable", pa.ErrNotFound)
+	}
+	return b.projectFollowedThread(ctx, *record, b.imSvc.ActiveSelfMemberID(), map[string]*im.Member{})
+}
+
 func (b *imUnifiedPABridge) CreateChannel(ctx context.Context, title string, initialMemberIDs []string) (map[string]any, error) {
 	enrolled, _ := b.imSvc.IsCompanyConnected()
 	resolvedMembers := make([]string, 0, len(initialMemberIDs))
@@ -466,7 +650,8 @@ func (b *imUnifiedPABridge) CreateChannel(ctx context.Context, title string, ini
 				return nil, mapIMErrorToPA(perr)
 			}
 			if !published {
-				return nil, fmt.Errorf("%w: bot %q must be published to Company IM before joining a company channel", pa.ErrConflict, rawID)
+				name := clampLabel(member.DisplayName, rawID)
+				return nil, fmt.Errorf("%w: bot %q must be published to Company IM before joining a company channel. Publish it in Settings > Company IM first.", pa.ErrConflict, name)
 			}
 		}
 		if member.ID != "" && !seen[member.ID] {
@@ -513,11 +698,11 @@ func (b *imUnifiedPABridge) resolveIMBotMember(ctx context.Context, botID string
 	if raw == "" || !im.ValidateEntityID(raw) {
 		return nil, fmt.Errorf("%w: invalid bot id %q", pa.ErrInvalidArgument, botID)
 	}
-	if m, err := b.imSvc.Store().GetMember(ctx, raw); err == nil && m != nil {
+	if m, err := b.imSvc.Store().GetMemberLite(ctx, raw); err == nil && m != nil {
 		return b.validateResolvedBotMember(ctx, raw, m, requireActive)
 	}
 	if !strings.HasPrefix(raw, "bot_") {
-		if m, err := b.imSvc.Store().GetMember(ctx, "bot_"+raw); err == nil && m != nil {
+		if m, err := b.imSvc.Store().GetMemberLite(ctx, "bot_"+raw); err == nil && m != nil {
 			return b.validateResolvedBotMember(ctx, raw, m, requireActive)
 		}
 	}
@@ -564,7 +749,8 @@ func (b *imUnifiedPABridge) UpdateMembership(ctx context.Context, channelID, bot
 				return nil, mapIMErrorToPA(perr)
 			}
 			if !published {
-				return nil, fmt.Errorf("%w: bot %q must be published to Company IM before joining a company channel", pa.ErrConflict, botID)
+				name := clampLabel(member.DisplayName, botID)
+				return nil, fmt.Errorf("%w: bot %q must be published to Company IM before joining a company channel. Publish it in Settings > Company IM first.", pa.ErrConflict, name)
 			}
 		}
 		_, err = b.imSvc.AddMembers(ctx, channelID, []string{member.ID})
@@ -585,6 +771,167 @@ func (b *imUnifiedPABridge) UpdateMembership(ctx context.Context, channelID, bot
 	}, nil
 }
 
+type storedIMLocalComposer struct {
+	Items            []map[string]any `json:"items,omitempty"`
+	ContextItems     []map[string]any `json:"context_items,omitempty"`
+	ComposerDocument map[string]any   `json:"composer_document,omitempty"`
+	EmptyText        bool             `json:"empty_text,omitempty"`
+}
+
+func (b *imUnifiedPABridge) dataDir() string {
+	if b != nil && b.paEng != nil {
+		return b.paEng.DataDir()
+	}
+	return ""
+}
+
+func ensureIMContextItemIDs(scope string, items []map[string]any) {
+	for index, item := range items {
+		if id, ok := item["id"].(string); ok && id != "" {
+			continue
+		}
+		item["id"] = fmt.Sprintf("%s:context:%d", scope, index)
+	}
+}
+
+func hydrateIMMessageComposer(item map[string]any, dataDir, channelID string, m im.Message, raw []byte) {
+	if len(raw) == 0 {
+		if _, exists := item["attachments"]; !exists {
+			item["attachments"] = []map[string]any{}
+		}
+		return
+	}
+	var sc storedIMLocalComposer
+	if err := json.Unmarshal(raw, &sc); err != nil {
+		item["attachments"] = []map[string]any{}
+		return
+	}
+	ensureIMContextItemIDs(m.ID, sc.ContextItems)
+	pa.AttachComposerFields(item, dataDir, channelID, &pa.BotMessageRequest{
+		Items:            sc.Items,
+		ContextItems:     sc.ContextItems,
+		ComposerDocument: sc.ComposerDocument,
+	})
+	hasAttachments := false
+	if atts, ok := item["attachments"].([]map[string]any); ok && len(atts) > 0 {
+		hasAttachments = true
+	}
+	unedited := m.EditedAt == nil || strings.TrimSpace(*m.EditedAt) == ""
+	if unedited && hasAttachments && len(sc.ContextItems) == 0 && (sc.EmptyText || (pa.ValidComposerDocument(sc.ComposerDocument) && !pa.ComposerDocHasText(sc.ComposerDocument))) {
+		item["text"] = ""
+	}
+}
+
+func (b *imUnifiedPABridge) GetEntryComposer(ctx context.Context, channelID, entryID string) (*pa.BotMessageRequest, bool, error) {
+	if b == nil || b.imSvc == nil {
+		return nil, false, nil
+	}
+	msg, err := b.imSvc.Store().GetMessage(ctx, entryID)
+	if err != nil {
+		return nil, false, err
+	}
+	if msg == nil || msg.ConversationID != channelID {
+		return nil, false, nil
+	}
+	composers, err := b.imSvc.Store().GetLocalComposers(ctx, []string{msg.ID})
+	if err != nil {
+		return nil, false, err
+	}
+	raw := composers[msg.ID]
+	if len(raw) == 0 {
+		return nil, true, nil
+	}
+	var sc storedIMLocalComposer
+	if err := json.Unmarshal(raw, &sc); err != nil {
+		return nil, true, nil
+	}
+	return &pa.BotMessageRequest{
+		Items:            sc.Items,
+		ContextItems:     sc.ContextItems,
+		ComposerDocument: sc.ComposerDocument,
+	}, true, nil
+}
+
+func (b *imUnifiedPABridge) ChannelMemberBotIDs(ctx context.Context, channelID string) ([]string, error) {
+	if b == nil || b.imSvc == nil {
+		return nil, nil
+	}
+	members, err := b.imSvc.ListChannelMembers(ctx, channelID)
+	if err != nil {
+		return nil, err
+	}
+	seen := make(map[string]bool, len(members))
+	out := make([]string, 0, len(members))
+	add := func(id string) {
+		id = strings.TrimSpace(id)
+		if id == "" || seen[id] {
+			return
+		}
+		seen[id] = true
+		out = append(out, id)
+	}
+	for _, m := range members {
+		if m.Kind != im.MemberKindBot {
+			continue
+		}
+		if strings.TrimSpace(m.LocalBotID) != "" {
+			add(m.LocalBotID)
+		}
+		add(strings.TrimPrefix(m.ID, "bot_"))
+		add(m.ID)
+	}
+	return out, nil
+}
+
+func conversationRootExcerpt(text string) string {
+	excerpt := strings.Join(strings.Fields(text), " ")
+	runes := []rune(excerpt)
+	units := 0
+	end := len(runes)
+	for i, r := range runes {
+		size := utf16.RuneLen(r)
+		if units+size > 120 {
+			end = i
+			break
+		}
+		units += size
+	}
+	return string(runes[:end])
+}
+
+func (b *imUnifiedPABridge) broadcastMirrorRoot(ctx context.Context, channelID string, mirror im.Message, candidates []im.Message) (*im.Message, int) {
+	mirrorAt, err := im.ParseTimestamp(mirror.CreatedAt)
+	if err != nil {
+		return nil, 0
+	}
+	for i := range candidates {
+		root := &candidates[i]
+		if root.LastReplyAt == nil {
+			continue
+		}
+		latestAt, parseErr := im.ParseTimestamp(*root.LastReplyAt)
+		if parseErr != nil || !latestAt.Add(time.Millisecond).Equal(mirrorAt) {
+			continue
+		}
+		thread, threadErr := b.imSvc.GetThread(ctx, channelID, root.ID, im.Page{Limit: 100})
+		if threadErr != nil {
+			continue
+		}
+		for _, reply := range thread.Messages {
+			replyAt, replyErr := im.ParseTimestamp(reply.CreatedAt)
+			if replyErr == nil && replyAt.Add(time.Millisecond).Equal(mirrorAt) &&
+				reply.SenderMemberID == mirror.SenderMemberID && reply.Body == mirror.Body {
+				replyCount := root.ReplyCount
+				if last := thread.Messages[len(thread.Messages)-1]; last.PageSeq > 1 {
+					replyCount = max(replyCount, last.PageSeq-1)
+				}
+				return root, replyCount
+			}
+		}
+	}
+	return nil, 0
+}
+
 func (b *imUnifiedPABridge) GetHistory(ctx context.Context, channelID, cursor string, limit int) (map[string]any, error) {
 	if limit <= 0 || limit > 100 {
 		limit = 50
@@ -597,19 +944,40 @@ func (b *imUnifiedPABridge) GetHistory(ctx context.Context, channelID, cursor st
 		return nil, err
 	}
 	selfID := b.imSvc.ActiveSelfMemberID()
+	conv, _ := b.imSvc.Store().GetConversation(ctx, channelID)
+	securityDM := conv != nil && isSecurityDMConversation(*conv, selfID)
 	memberCache := map[string]*im.Member{}
 	items := make([]map[string]any, 0, len(res.Messages))
 	a, deliveries, err := b.pageState(ctx, channelID, "", res.Messages)
 	if err != nil {
 		return nil, err
 	}
+	msgIDs := make([]string, 0, len(res.Messages))
+	for _, m := range res.Messages {
+		msgIDs = append(msgIDs, m.ID)
+	}
+	composers, _ := b.imSvc.Store().GetLocalComposers(ctx, msgIDs)
+	candidates := res.Messages
+	if res.HasMore && len(res.Messages) > 0 {
+		preceding, precedingErr := b.imSvc.ListMessages(ctx, channelID, im.Page{Limit: 100, BeforeID: res.Messages[0].ID})
+		if precedingErr == nil {
+			candidates = append(preceding.Messages, res.Messages...)
+		}
+	}
+	actorFor := func(memberID string) map[string]any {
+		if securityDM {
+			return gianSecurityActor()
+		}
+		return b.memberToPAActor(ctx, memberID, selfID, memberCache)
+	}
+	dataDir := b.dataDir()
 	seq, read := 0, 0
 	for _, m := range res.Messages {
 		seq = m.PageSeq
 		if m.ID == a.LastID {
 			read = seq
 		}
-		author := b.memberToPAActor(ctx, m.SenderMemberID, selfID, memberCache)
+		author := actorFor(m.SenderMemberID)
 		mentioned := b.projectMentionedBotIDs(ctx, m.Mentions, memberCache)
 		rawReactions, _ := b.imSvc.Store().GetReactions(ctx, channelID, m.ID)
 		reactions := b.projectReactions(ctx, rawReactions, selfID, memberCache)
@@ -623,7 +991,7 @@ func (b *imUnifiedPABridge) GetHistory(ctx context.Context, channelID, cursor st
 
 				latestReply = map[string]any{
 					"id":     last.ID,
-					"author": b.memberToPAActor(ctx, last.SenderMemberID, selfID, memberCache),
+					"author": actorFor(last.SenderMemberID),
 					"at":     parseIMTimestampMilli(last.CreatedAt),
 				}
 			}
@@ -636,7 +1004,7 @@ func (b *imUnifiedPABridge) GetHistory(ctx context.Context, channelID, cursor st
 			"author":          author,
 			"text":            m.Body,
 			"mentionedBotIds": mentioned,
-			"attachments":     []any{},
+			"attachments":     []map[string]any{},
 			"kind":            "post",
 			"summary": map[string]any{
 				"replyCount":       replyCount,
@@ -644,7 +1012,20 @@ func (b *imUnifiedPABridge) GetHistory(ctx context.Context, channelID, cursor st
 				"hasUnreadReplies": a.UnreadThreads[m.ID],
 			},
 		}
-		if d := deliveries[m.ID]; len(d) > 0 && isSelfMemberID(m.SenderMemberID, selfID) {
+		if root, rootReplyCount := b.broadcastMirrorRoot(ctx, channelID, m, candidates); root != nil {
+			delete(item, "summary")
+			item["kind"] = "reply"
+			item["rootId"] = root.ID
+			item["alsoSend"] = true
+			if excerpt := conversationRootExcerpt(root.Body); excerpt != "" {
+				item["rootExcerpt"] = excerpt
+			}
+			if rootReplyCount > 0 {
+				item["rootReplyCount"] = rootReplyCount
+			}
+		}
+		hydrateIMMessageComposer(item, dataDir, channelID, m, composers[m.ID])
+		if d := deliveries[m.ID]; len(d) > 0 && !securityDM && isSelfMemberID(m.SenderMemberID, selfID) {
 			item["deliveries"] = d
 		}
 		if len(reactions) > 0 {
@@ -689,6 +1070,8 @@ func (b *imUnifiedPABridge) GetThread(ctx context.Context, channelID, rootID, cu
 		return nil, err
 	}
 	selfID := b.imSvc.ActiveSelfMemberID()
+	conv, _ := b.imSvc.Store().GetConversation(ctx, channelID)
+	securityDM := conv != nil && isSecurityDMConversation(*conv, selfID)
 	memberCache := map[string]*im.Member{}
 
 	replies := make([]map[string]any, 0, len(tr.Messages))
@@ -696,6 +1079,13 @@ func (b *imUnifiedPABridge) GetThread(ctx context.Context, channelID, rootID, cu
 	if err != nil {
 		return nil, err
 	}
+	msgIDs := make([]string, 0, len(tr.Messages)+1)
+	msgIDs = append(msgIDs, rootMsg.ID)
+	for _, rep := range tr.Messages {
+		msgIDs = append(msgIDs, rep.ID)
+	}
+	composers, _ := b.imSvc.Store().GetLocalComposers(ctx, msgIDs)
+	dataDir := b.dataDir()
 	seq, read := 1, 0
 	if rootID == a.LastID {
 		read = 1
@@ -710,6 +1100,9 @@ func (b *imUnifiedPABridge) GetThread(ctx context.Context, channelID, rootID, cu
 			read = seq
 		}
 		repAuthor := b.memberToPAActor(ctx, rep.SenderMemberID, selfID, memberCache)
+		if securityDM {
+			repAuthor = gianSecurityActor()
+		}
 		repAt := parseIMTimestampMilli(rep.CreatedAt)
 		rawReactions, _ := b.imSvc.Store().GetReactions(ctx, channelID, rep.ID)
 		reactions := b.projectReactions(ctx, rawReactions, selfID, memberCache)
@@ -720,15 +1113,16 @@ func (b *imUnifiedPABridge) GetThread(ctx context.Context, channelID, rootID, cu
 			"author":          repAuthor,
 			"text":            rep.Body,
 			"mentionedBotIds": b.projectMentionedBotIDs(ctx, rep.Mentions, memberCache),
-			"attachments":     []any{},
+			"attachments":     []map[string]any{},
 			"kind":            "reply",
 			"rootId":          rootID,
 			"alsoSend":        false,
 		}
+		hydrateIMMessageComposer(item, dataDir, channelID, rep, composers[rep.ID])
 		if len(reactions) > 0 {
 			item["reactions"] = reactions
 		}
-		if d := deliveries[rep.ID]; len(d) > 0 && isSelfMemberID(rep.SenderMemberID, selfID) {
+		if d := deliveries[rep.ID]; len(d) > 0 && !securityDM && isSelfMemberID(rep.SenderMemberID, selfID) {
 			item["deliveries"] = d
 		}
 		replies = append(replies, item)
@@ -741,14 +1135,18 @@ func (b *imUnifiedPABridge) GetThread(ctx context.Context, channelID, rootID, cu
 
 	rootReactionsRaw, _ := b.imSvc.Store().GetReactions(ctx, channelID, rootMsg.ID)
 	rootReactions := b.projectReactions(ctx, rootReactionsRaw, selfID, memberCache)
+	rootAuthor := b.memberToPAActor(ctx, rootMsg.SenderMemberID, selfID, memberCache)
+	if securityDM {
+		rootAuthor = gianSecurityActor()
+	}
 	rootItem := map[string]any{
 		"id":              clampID(rootMsg.ID, rootMsg.ID),
 		"seq":             1,
 		"createdAt":       parseIMTimestampMilli(rootMsg.CreatedAt),
-		"author":          b.memberToPAActor(ctx, rootMsg.SenderMemberID, selfID, memberCache),
+		"author":          rootAuthor,
 		"text":            rootMsg.Body,
 		"mentionedBotIds": b.projectMentionedBotIDs(ctx, rootMsg.Mentions, memberCache),
-		"attachments":     []any{},
+		"attachments":     []map[string]any{},
 		"kind":            "post",
 		"summary": map[string]any{
 			"replyCount":       max(rootMsg.ReplyCount, seq-1),
@@ -756,7 +1154,8 @@ func (b *imUnifiedPABridge) GetThread(ctx context.Context, channelID, rootID, cu
 			"hasUnreadReplies": a.UnreadThreads[rootID],
 		},
 	}
-	if d := deliveries[rootID]; len(d) > 0 && isSelfMemberID(rootMsg.SenderMemberID, selfID) {
+	hydrateIMMessageComposer(rootItem, dataDir, channelID, *rootMsg, composers[rootMsg.ID])
+	if d := deliveries[rootID]; len(d) > 0 && !securityDM && isSelfMemberID(rootMsg.SenderMemberID, selfID) {
 		rootItem["deliveries"] = d
 	}
 	if len(rootReactions) > 0 {
@@ -781,174 +1180,17 @@ func (b *imUnifiedPABridge) GetThread(ctx context.Context, channelID, rootID, cu
 	}, nil
 }
 
-func isMentionPrefixDisallowed(r rune) bool {
-	return unicode.IsLetter(r) || unicode.IsDigit(r) || r == '_' || r == '.' || r == '-' || r == '+' || r == '%'
-}
-
-func isMentionTrailingBoundary(rest string, matchLen int) bool {
-	if matchLen >= len(rest) {
-		return true
-	}
-	after, size := utf8.DecodeRuneInString(rest[matchLen:])
-	if unicode.IsLetter(after) || unicode.IsDigit(after) || after == '_' || after == '-' {
-		return false
-	}
-	if after == '.' && matchLen+size < len(rest) {
-		next, _ := utf8.DecodeRuneInString(rest[matchLen+size:])
-		if unicode.IsLetter(next) || unicode.IsDigit(next) {
-			return false
-		}
-	}
-	return true
-}
-
-type mentionPatternGroup struct {
-	pattern   string
-	memberIDs []string
-}
-
 func resolveChannelMentions(
 	text string,
 	explicitResolvedIDs []string,
 	channelMembers []im.Member,
 ) []string {
-	eligible := make(map[string]im.Member, len(channelMembers))
-	for _, m := range channelMembers {
-		if m.Kind == im.MemberKindBot && m.Status == im.MemberStatusActive {
-			eligible[m.ID] = m
-		}
-	}
-
-	mentionSet := make(map[string]bool, len(explicitResolvedIDs))
-	mentions := make([]string, 0, len(explicitResolvedIDs))
-	for _, mid := range explicitResolvedIDs {
-		if mid == "" || mentionSet[mid] {
-			continue
-		}
-		if _, ok := eligible[mid]; !ok {
-			continue
-		}
-		mentionSet[mid] = true
-		mentions = append(mentions, mid)
-	}
-
-	if !strings.Contains(text, "@") || len(eligible) == 0 {
-		return mentions
-	}
-
-	// Build separate normalized @handle and @DisplayName candidate tables, each sorted
-	// longest-first so prefix collisions (scout vs scout_b, Scout vs Scout B) resolve to
-	// the longest exact boundary match, handle matches take precedence over same-length
-	// display names, and ambiguous display names are skipped unless explicitly picked.
-	handleMap := make(map[string][]string, len(eligible))
-	displayMap := make(map[string][]string, len(eligible))
-	addPattern := func(dst map[string][]string, pat, memberID string) {
-		pat = strings.ToLower(strings.TrimSpace(pat))
-		if pat == "" {
-			return
-		}
-		for _, existing := range dst[pat] {
-			if existing == memberID {
-				return
-			}
-		}
-		dst[pat] = append(dst[pat], memberID)
-	}
-	for _, m := range channelMembers {
-		if _, ok := eligible[m.ID]; !ok {
-			continue
-		}
-		if h := strings.TrimPrefix(strings.TrimSpace(m.Handle), "@"); h != "" {
-			addPattern(handleMap, h, m.ID)
-		}
-		if dn := strings.TrimSpace(m.DisplayName); dn != "" {
-			addPattern(displayMap, dn, m.ID)
-		}
-	}
-	buildSortedGroups := func(src map[string][]string) []mentionPatternGroup {
-		out := make([]mentionPatternGroup, 0, len(src))
-		for pat, ids := range src {
-			out = append(out, mentionPatternGroup{pattern: pat, memberIDs: ids})
-		}
-		sort.Slice(out, func(i, j int) bool {
-			if len(out[i].pattern) != len(out[j].pattern) {
-				return len(out[i].pattern) > len(out[j].pattern)
-			}
-			return out[i].pattern < out[j].pattern
-		})
-		return out
-	}
-	handleGroups := buildSortedGroups(handleMap)
-	displayGroups := buildSortedGroups(displayMap)
-
-	findLongestMatch := func(rest string, groups []mentionPatternGroup) (mentionPatternGroup, bool) {
-		for _, g := range groups {
-			if len(rest) < len(g.pattern) || !strings.HasPrefix(rest, g.pattern) {
-				continue
-			}
-			if !isMentionTrailingBoundary(rest, len(g.pattern)) {
-				continue
-			}
-			return g, true
-		}
-		return mentionPatternGroup{}, false
-	}
-
-	lower := strings.ToLower(text)
-	for i := 0; i < len(lower); {
-		if lower[i] != '@' {
-			_, size := utf8.DecodeRuneInString(lower[i:])
-			i += size
-			continue
-		}
-		if i > 0 {
-			prev, _ := utf8.DecodeLastRuneInString(lower[:i])
-			if isMentionPrefixDisallowed(prev) {
-				i++
-				continue
-			}
-		}
-		rest := lower[i+1:]
-		hMatch, hasH := findLongestMatch(rest, handleGroups)
-		dMatch, hasD := findLongestMatch(rest, displayGroups)
-
-		var chosen mentionPatternGroup
-		matched := false
-		if hasH && (!hasD || len(hMatch.pattern) >= len(dMatch.pattern)) {
-			chosen = hMatch
-			matched = true
-		} else if hasD {
-			chosen = dMatch
-			matched = true
-		}
-
-		if !matched {
-			i++
-			continue
-		}
-
-		// If an explicit mention already selected a member for this token, consume
-		// without waking any other member. Otherwise only wake unambiguous single-owner
-		// matches; skip ambiguous collisions (e.g. two bots sharing a display name).
-		alreadyCovered := false
-		for _, id := range chosen.memberIDs {
-			if mentionSet[id] {
-				alreadyCovered = true
-				break
-			}
-		}
-		if !alreadyCovered && len(chosen.memberIDs) == 1 {
-			id := chosen.memberIDs[0]
-			mentionSet[id] = true
-			mentions = append(mentions, id)
-		}
-		i += 1 + len(chosen.pattern)
-	}
-	return mentions
+	return im.ResolveChannelMentions(text, explicitResolvedIDs, channelMembers)
 }
 
 func (b *imUnifiedPABridge) PostMessage(ctx context.Context, channelID string, req pa.UnifiedIMPostRequest) (map[string]any, error) {
-	text := strings.TrimSpace(req.Text)
+	originalText := strings.TrimSpace(req.Text)
+	text := originalText
 	hasComposer := len(req.Items) > 0 || len(req.ContextItems) > 0 || req.ComposerDocument != nil
 	if text == "" && !hasComposer {
 		return nil, fmt.Errorf("%w: message text is required", pa.ErrInvalidArgument)
@@ -992,7 +1234,7 @@ func (b *imUnifiedPABridge) PostMessage(ctx context.Context, channelID string, r
 			explicitResolved = append(explicitResolved, mid)
 		}
 	}
-	mentions := resolveChannelMentions(text, explicitResolved, members)
+	mentions := resolveChannelMentions(originalText, explicitResolved, members)
 
 	var rootPtr *string
 	if req.Action == "reply" || strings.TrimSpace(req.RootID) != "" {
@@ -1007,7 +1249,12 @@ func (b *imUnifiedPABridge) PostMessage(ctx context.Context, channelID string, r
 	}
 	var composer []byte
 	if hasComposer {
-		composer, err = json.Marshal(pa.BotMessageRequest{Items: req.Items, ContextItems: req.ContextItems, ComposerDocument: req.ComposerDocument})
+		composer, err = json.Marshal(storedIMLocalComposer{
+			Items:            req.Items,
+			ContextItems:     req.ContextItems,
+			ComposerDocument: req.ComposerDocument,
+			EmptyText:        originalText == "",
+		})
 		if err != nil {
 			return nil, err
 		}
@@ -1019,6 +1266,7 @@ func (b *imUnifiedPABridge) PostMessage(ctx context.Context, channelID string, r
 		Mentions:          mentions,
 		AlsoSendToChannel: req.AlsoSend,
 		ClientMsgID:       clientMsgID,
+		AsyncWakes:        true,
 	})
 	if err != nil {
 		return nil, mapIMErrorToPA(err)
@@ -1192,6 +1440,29 @@ func queryBotRunningTurn(ctx context.Context, store *sqlite.DB, botID string) st
 	return strings.TrimSpace(turnID)
 }
 
+func queryBotRunningWorkerTurn(ctx context.Context, store *sqlite.DB, botID string) bool {
+	if store == nil || strings.TrimSpace(botID) == "" {
+		return false
+	}
+	var rawConfig string
+	if err := store.Reader().QueryRowContext(ctx, `
+		SELECT COALESCE(t.config_json, '')
+		FROM turns t
+		JOIN pa_bots b ON b.session_id = t.session_id
+		WHERE b.id = ? AND b.deleted_at IS NULL AND t.status = 'running'
+		ORDER BY t.turn_number DESC
+		LIMIT 1
+	`, botID).Scan(&rawConfig); err != nil {
+		return false
+	}
+	var cfg map[string]any
+	if json.Unmarshal([]byte(rawConfig), &cfg) != nil {
+		return false
+	}
+	kind, _ := cfg["internal_event_kind"].(string)
+	return strings.HasPrefix(kind, "worker.")
+}
+
 func dedupWakeMessageIDs(msgIDs []string) []string {
 	cpIDs := make([]string, 0, len(msgIDs))
 	seen := map[string]bool{}
@@ -1206,14 +1477,15 @@ func dedupWakeMessageIDs(msgIDs []string) []string {
 }
 
 func (t *imWakeTracker) BeginWake(botID, botMemberID, convID string, convKind im.ConversationKind, rootID string, msgIDs []string) uint64 {
-	tok, _ := t.BeginWakeWithPolicy(context.Background(), nil, botID, botMemberID, convID, convKind, rootID, msgIDs, "")
+	tok, _ := t.BeginWakeWithPolicy(context.Background(), nil, botID, botMemberID, convID, convKind, rootID, msgIDs, "", false)
 	return tok
 }
 
 // BeginWakeWithPolicy atomically inspects active in-flight IM origins for botID,
 // chooses "queue" when another conversation currently owns the active turn (preventing
 // cross-conversation steering/reply leakage) or "steer_or_queue" for idle/same-conversation
-// wakes, and registers the new wake origin with its pre-generated deliveryID.
+// wakes, except for a verified owner main-DM wake to a worker event turn, and registers
+// the new wake origin with its pre-generated deliveryID.
 func (t *imWakeTracker) BeginWakeWithPolicy(
 	ctx context.Context,
 	store *sqlite.DB,
@@ -1222,6 +1494,7 @@ func (t *imWakeTracker) BeginWakeWithPolicy(
 	rootID string,
 	msgIDs []string,
 	deliveryID string,
+	allowOwnerDMWorkerSteer bool,
 ) (uint64, string) {
 	if t == nil {
 		return 0, "steer_or_queue"
@@ -1255,6 +1528,7 @@ func (t *imWakeTracker) BeginWakeWithPolicy(
 		}
 	}
 
+	ownerDMWorkerSteer := allowOwnerDMWorkerSteer && runningTurnID != "" && queryBotRunningWorkerTurn(ctx, store, botID)
 	hasActiveOtherConv := false
 	hasActiveSameConv := false
 	for _, e := range t.entries {
@@ -1271,7 +1545,9 @@ func (t *imWakeTracker) BeginWakeWithPolicy(
 			continue
 		}
 		if e.ConversationID != convID {
-			hasActiveOtherConv = true
+			if !ownerDMWorkerSteer || e.TurnID != runningTurnID {
+				hasActiveOtherConv = true
+			}
 		} else {
 			hasActiveSameConv = true
 		}
@@ -1280,7 +1556,7 @@ func (t *imWakeTracker) BeginWakeWithPolicy(
 	if !hasActiveOtherConv && !hasActiveSameConv && runningTurnID != "" && hasActivePAOrigin {
 		switch convKind {
 		case im.ConversationKindDM:
-			if activePAOrigin.Scope == pa.SearchScopeChannel {
+			if activePAOrigin.Scope == pa.SearchScopeChannel && !ownerDMWorkerSteer {
 				hasActiveOtherConv = true
 			}
 		default:
@@ -1403,7 +1679,7 @@ func (t *imWakeTracker) CancelWake(tok uint64) {
 }
 
 // MarkExplicitPosted records that the bot already explicitly sent a reply via
-// pa.channel.post or pa.channel.reply during its active turn so turn-finished
+// pa.channel.post/reply or im.messages.send during its active turn so turn-finished
 // will finalize receipts without double-posting.
 func (t *imWakeTracker) MarkExplicitPosted(botID, convID string) {
 	t.MarkExplicitPostedForRoot(botID, convID, "")

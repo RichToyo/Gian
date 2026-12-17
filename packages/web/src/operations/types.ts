@@ -76,6 +76,7 @@ export type OperationName =
   | 'bot.answerAsk'
   | 'bot.updateInstructions'
   | 'bot.updateLook'
+  | 'bot.updateWorkspace'
   | 'bot.pause'
   | 'bot.delete'
   | 'bot.openWork'
@@ -241,6 +242,7 @@ export const OPERATION_POLICIES = {
   'bot.answerAsk': 'pending',
   'bot.updateInstructions': 'pending',
   'bot.updateLook': 'pending',
+  'bot.updateWorkspace': 'pending',
   'bot.pause': 'pending',
   'bot.delete': 'pending',
   'bot.openWork': 'pending',

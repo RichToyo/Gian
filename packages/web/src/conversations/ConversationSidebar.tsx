@@ -1,6 +1,6 @@
 /**
- * The 0.8 local IM sidebar (PRD §4.2; im-sidebar-model.ts): Home first, then
- * Threads, then the collapsible Channels and one DMs section for local and
+ * The 0.8 local IM sidebar (PRD §4.2; im-sidebar-model.ts): Threads, Later and
+ * Drafts, then the collapsible Channels and one DMs section for local and
  * remote bots. No session filters, repositories or Worker trees (those live
  * in Bots & Sessions). Rows carry unread counts, a Needs-you dot, owner
  * @mention pills and a pencil for an unsent draft; a DM row has its bot's
@@ -9,7 +9,7 @@
  * (section-collapse.ts).
  */
 import type { ReactNode } from 'react';
-import { AtSign, Bookmark, ChevronDown, ChevronRight, FilePenLine, Hash, House, MessagesSquare, Monitor, Pencil, Plus, WifiOff } from 'lucide-react';
+import { AtSign, Bookmark, ChevronDown, ChevronRight, FilePenLine, Hash, MessagesSquare, Monitor, Pencil, Plus, Shield, WifiOff } from 'lucide-react';
 import { BotAvatar } from '../components/AssistantAvatar.js';
 import { useT } from '../i18n/index.js';
 import { Slot, useGroupSlots } from './group-slots.js';
@@ -23,7 +23,6 @@ export interface SidebarActions {
   openChannel(channelId: string): void;
   /** A local bot's DM (made first when it has none). */
   openBot(botId: string): void;
-  openHome?(): void;
   startDm?(): void;
 }
 
@@ -32,12 +31,11 @@ export interface UtilityEntry { count: number; active: boolean; onOpen: () => vo
 /** The Threads entry: followed threads with unread replies. Absent until a followed-threads source exists. */
 export interface ThreadsEntry { unread: number; active: boolean; onOpen: () => void }
 
-export function ConversationSidebar({ model, activeKey, actions, threads, home, later, drafts }: {
+export function ConversationSidebar({ model, activeKey, actions, threads, later, drafts }: {
   model: ImSidebarModel;
   activeKey: string | null;
   actions: SidebarActions;
   threads?: ThreadsEntry;
-  home?: UtilityEntry;
   /** Saved messages (M4.2), when the Host serves them. */
   later?: UtilityEntry;
   /** Unsent drafts (M4.3). */
@@ -51,19 +49,6 @@ export function ConversationSidebar({ model, activeKey, actions, threads, home, 
   return (
     <nav className="cv-side" aria-label={t('conversations.sidebar.label')} data-testid="conversation-sidebar">
       <div className="cv-utils" data-testid="im-utilities">
-        {home && (
-          <button type="button" className="cv-row cv-util" aria-current={home.active ? 'page' : undefined}
-                  data-testid="im-home-entry" data-hot={home.count > 0 ? 'true' : undefined} onClick={home.onOpen}>
-            <House className="cv-ch-hash" aria-hidden />
-            <span className="cv-row-main"><span className="cv-row-title">{t('im.home.title')}</span></span>
-            {home.count > 0 && (
-              <span className="cv-badges">
-                <span className="cv-count" data-tone="home" data-testid="im-home-count"
-                      aria-label={fill(t('im.home.countN'), { n: home.count })}>{home.count}</span>
-              </span>
-            )}
-          </button>
-        )}
         {threads && (
           <button type="button" className="cv-row cv-util cv-threads-entry" aria-current={threads.active ? 'page' : undefined}
                   data-testid="threads-entry" data-unread={threads.unread > 0 ? 'true' : undefined} onClick={threads.onOpen}>
@@ -103,7 +88,7 @@ export function ConversationSidebar({ model, activeKey, actions, threads, home, 
                data-collapsed={collapsed.has('dms') ? 'true' : undefined}>
         <SectionHeader id="dms" label={t('im.section.dms')} collapsed={collapsed.has('dms')} onCollapse={setCollapsed} attention={attention(model.dms)}>
           {actions.startDm && (
-            <button type="button" className="cv-add" aria-label="Start DM" title="Start DM"
+            <button type="button" className="cv-add" aria-label={t('im.startDm.title')} title={t('im.startDm.title')}
                     data-testid="bot-add" onClick={actions.startDm}><Plus aria-hidden /></button>
           )}
         </SectionHeader>
@@ -178,9 +163,11 @@ function DmEntry({ row, active, onOpen }: { row: ImDmRow; active: boolean; onOpe
     <button type="button" className="cv-row cv-dm" aria-current={active ? 'page' : undefined} data-testid={row.key}
             data-presence={row.presence} data-unread={row.unread > 0 ? 'true' : undefined} onClick={onOpen}>
       <span className="cv-dm-av">
-        <BotAvatar bot={look} size={20} />
-        <i className="cv-presence" data-presence={row.presence} role="img" aria-label={t(`im.presence.${row.presence}`)}
-           data-testid={`${row.key}:presence`} />
+        {row.security ? <Shield size={16} aria-hidden /> : <BotAvatar bot={look} size={20} />}
+        {!row.security && (
+          <i className="cv-presence" data-presence={row.presence} role="img" aria-label={t(`im.presence.${row.presence}`)}
+             data-testid={`${row.key}:presence`} />
+        )}
       </span>
       <span className="cv-row-main">
         <span className="cv-row-title">{row.title}</span>

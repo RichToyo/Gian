@@ -14,15 +14,16 @@ import (
 
 // Outbox operation constants.
 const (
-	OutboxOpSendMessage   = "send_message"
-	OutboxOpCreateChannel = "create_channel"
-	OutboxOpGetOrCreateDM = "get_or_create_dm"
-	OutboxOpUpdateConv    = "update_conversation"
-	OutboxOpAddMembers    = "add_conversation_members"
-	OutboxOpRemoveMember  = "remove_conversation_member"
-	OutboxOpMarkRead      = "mark_read"
-	OutboxOpOnboardBot    = "onboard_bot"
-	OutboxOpOffboardBot   = "offboard_bot"
+	OutboxOpSendMessage    = "send_message"
+	OutboxOpCreateChannel  = "create_channel"
+	OutboxOpGetOrCreateDM  = "get_or_create_dm"
+	OutboxOpUpdateConv     = "update_conversation"
+	OutboxOpAddMembers     = "add_conversation_members"
+	OutboxOpRemoveMember   = "remove_conversation_member"
+	OutboxOpMarkRead       = "mark_read"
+	OutboxOpToggleReaction = "toggle_reaction"
+	OutboxOpOnboardBot     = "onboard_bot"
+	OutboxOpOffboardBot    = "offboard_bot"
 )
 
 type outboxSendMessagePayload struct {
@@ -41,6 +42,7 @@ type outboxCreateChannelPayload struct {
 	Topic               *string  `json:"topic,omitempty"`
 	MemberIDs           []string `json:"member_ids"`
 	AsBotID             *string  `json:"as_bot_id,omitempty"`
+	Discoverable        bool     `json:"discoverable"`
 }
 
 type outboxGetOrCreateDMPayload struct {
@@ -54,6 +56,7 @@ type outboxUpdateConvPayload struct {
 	Name           *string `json:"name,omitempty"`
 	Topic          *string `json:"topic,omitempty"`
 	AsBotID        *string `json:"as_bot_id,omitempty"`
+	Discoverable   *bool   `json:"discoverable,omitempty"`
 }
 
 type outboxAddMembersPayload struct {
@@ -72,6 +75,14 @@ type outboxMarkReadPayload struct {
 	ConversationID    string  `json:"conversation_id"`
 	LastReadMessageID string  `json:"last_read_message_id"`
 	AsBotID           *string `json:"as_bot_id,omitempty"`
+}
+
+type outboxToggleReactionPayload struct {
+	ConversationID string  `json:"conversation_id"`
+	MessageID      string  `json:"message_id"`
+	Emoji          string  `json:"emoji"`
+	On             bool    `json:"on"`
+	AsBotID        *string `json:"as_bot_id,omitempty"`
 }
 
 // OutboxFlushResult summarizes one FIFO outbox flush pass.
@@ -769,10 +780,11 @@ func (w *OutboxWorker) executeItem(ctx context.Context, enrID string, item Outbo
 			asBot = &r
 		}
 		conv, _, err := w.client.CreateChannel(ctx, WireCreateChannelRequest{
-			Name:      p.Name,
-			Topic:     p.Topic,
-			MemberIDs: mids,
-			AsBotID:   asBot,
+			Name:         p.Name,
+			Topic:        p.Topic,
+			MemberIDs:    mids,
+			AsBotID:      asBot,
+			Discoverable: true,
 		}, item.IdempotencyKey)
 		if err != nil {
 			return false, nil, err
@@ -851,9 +863,10 @@ func (w *OutboxWorker) executeItem(ctx context.Context, enrID string, item Outbo
 			asBot = &r
 		}
 		_, err = w.client.UpdateConversation(ctx, convID, WireUpdateConversationRequest{
-			Name:    p.Name,
-			Topic:   p.Topic,
-			AsBotID: asBot,
+			Name:         p.Name,
+			Topic:        p.Topic,
+			AsBotID:      asBot,
+			Discoverable: p.Discoverable,
 		})
 		return false, nil, err
 
@@ -928,6 +941,22 @@ func (w *OutboxWorker) executeItem(ctx context.Context, enrID string, item Outbo
 		_, err = w.client.MarkRead(ctx, convID, WireMarkReadRequest{
 			LastReadMessageID: msgID,
 		})
+		return false, nil, err
+
+	case OutboxOpToggleReaction:
+		var p outboxToggleReactionPayload
+		if err := json.Unmarshal([]byte(item.PayloadJSON), &p); err != nil {
+			return false, nil, &ServerError{Status: 400, Code: CodeInvalidArgument, Message: err.Error()}
+		}
+		convID, err := w.store.ResolveRemoteIDStrict(ctx, "conversation", p.ConversationID)
+		if err != nil {
+			return false, nil, err
+		}
+		msgID, err := w.store.ResolveRemoteIDStrict(ctx, "message", p.MessageID)
+		if err != nil {
+			return false, nil, err
+		}
+		_, err = w.client.ToggleReaction(ctx, convID, msgID, WireToggleReactionRequest{Emoji: p.Emoji, On: p.On, AsBotID: p.AsBotID})
 		return false, nil, err
 
 	default:

@@ -7,7 +7,7 @@
  */
 import { UNSUPPORTED_OPERATIONS, isEntityId, normalizePage, validBotSelection, type CompanyImApi } from './api.js';
 import { fail, isHostErrorCode, ok, unsupported, type ImResult } from './errors.js';
-import type { ImPage } from './types.js';
+import type { ImPage, ImReaction } from './types.js';
 
 type Fetch = typeof fetch;
 
@@ -74,6 +74,12 @@ export function createHttpCompanyImApi(options: HttpCompanyImOptions = {}): Comp
     reconcileBots: async ids => validBotSelection(ids)
       ? call('POST', '/api/im/bots/reconcile', { local_bot_ids: ids }, undefined, has('bots'))
       : fail('INVALID_ARGUMENT'),
+    setBotDmSync: async (localBotId, enabled) => badId(localBotId) ??
+      call('POST', `/api/im/bots/${id(localBotId)}/dm-sync`, { enabled }, undefined,
+        v => typeof (v as { enabled?: unknown }).enabled === 'boolean'),
+    backfillConversation: async conversationId => badId(conversationId) ??
+      call('POST', `/api/im/conversations/${id(conversationId)}/backfill`, {}, undefined,
+        v => typeof (v as { imported?: unknown }).imported === 'number'),
     disconnect: () => call('POST', '/api/im/disconnect', {}),
     unenroll: () => call('POST', '/api/im/unenroll', { confirmed: true }),
     members: signal => call('GET', '/api/im/members', undefined, signal, has('members')),
@@ -102,8 +108,20 @@ export function createHttpCompanyImApi(options: HttpCompanyImOptions = {}): Comp
 
     send: async () => unsupported('send'),
     edit: async () => unsupported('edit'),
-    reactions: async () => unsupported('reactions'),
-    react: async () => unsupported('react'),
+    reactions: async (cid, messageId, signal) => {
+      const invalid = badId<ImReaction[]>(cid, messageId);
+      if (invalid) return invalid;
+      const result = await call<{ reactions: ImReaction[] }>('GET',
+        `/api/im/conversations/${id(cid)}/messages/${id(messageId)}/reactions`, undefined, signal, has('reactions'));
+      return result.ok ? ok(result.value.reactions) : result;
+    },
+    react: async (cid, messageId, emoji, on) => {
+      const invalid = badId<ImReaction[]>(cid, messageId);
+      if (invalid) return invalid;
+      const result = await call<{ reactions: ImReaction[] }>('POST',
+        `/api/im/conversations/${id(cid)}/messages/${id(messageId)}/reactions`, { emoji, on }, undefined, has('reactions'));
+      return result.ok ? ok(result.value.reactions) : result;
+    },
     searchMentions: async () => unsupported('searchMentions'),
     createChannel: async () => unsupported('createChannel'),
     browseChannels: async () => unsupported('browseChannels'),

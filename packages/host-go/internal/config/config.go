@@ -47,6 +47,7 @@ const (
 	EnvGitHubBrokerSocket      = "GIAN_DESKTOP_GITHUB_BROKER_SOCKET"
 	EnvRemoteBrokerSocket      = "GIAN_DESKTOP_REMOTE_BROKER_SOCKET"
 	EnvBrowserBrokerSocket     = "GIAN_DESKTOP_BROWSER_BROKER_SOCKET"
+	EnvComputerBrokerSocket    = "GIAN_DESKTOP_COMPUTER_BROKER_SOCKET"
 	EnvMCPBrokerSocketAlias    = "GIAN_DESKTOP_MCP_BROKER_SOCKET"
 	EnvIMWakeMaxLookback       = "GIAN_IM_WAKE_MAX_LOOKBACK"
 )
@@ -89,6 +90,7 @@ type Config struct {
 	GitHubBrokerSocket      string
 	RemoteBrokerSocket      string
 	BrowserBrokerSocket     string
+	ComputerBrokerSocket    string
 	IMWakeMaxLookback       time.Duration
 }
 
@@ -200,6 +202,7 @@ func LoadFromEnv(lookup func(string) (string, bool)) (Config, error) {
 		GitHubBrokerSocket:      getVal(EnvGitHubBrokerSocket),
 		RemoteBrokerSocket:      getVal(EnvRemoteBrokerSocket),
 		BrowserBrokerSocket:     getVal(EnvBrowserBrokerSocket),
+		ComputerBrokerSocket:    getVal(EnvComputerBrokerSocket),
 		IMWakeMaxLookback:       imWakeMaxLookback,
 	}, nil
 }
@@ -240,6 +243,7 @@ func UnsetDesktopBrokerEnv() {
 		EnvGitHubBrokerSocket,
 		EnvRemoteBrokerSocket,
 		EnvBrowserBrokerSocket,
+		EnvComputerBrokerSocket,
 		EnvMCPBrokerSocketAlias,
 		EnvAuthPassword,
 		EnvHostBindingKey,
@@ -252,6 +256,7 @@ var strippedChildEnvExact = map[string]bool{
 	EnvGitHubBrokerSocket:   true,
 	EnvRemoteBrokerSocket:   true,
 	EnvBrowserBrokerSocket:  true,
+	EnvComputerBrokerSocket: true,
 	EnvMCPBrokerSocketAlias: true,
 	EnvDesktopToken:         true,
 	EnvHostDrainedMarker:    true,

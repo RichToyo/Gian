@@ -1,6 +1,7 @@
 /**
- * What a conversation keeps per scope while the app runs (SPEC B3 local
- * web: "scope drafts/scroll/focus to channel and root"). A scope is a
+ * What a conversation keeps per scope (SPEC B3 local web: "scope
+ * drafts/scroll/focus to channel and root"). Draft text is restored from and
+ * debounced to the Host; the other state is in memory. A scope is a
  * channel's top level or one thread (channel + root). For each scope:
  *
  * - the composer draft, and in a thread the "Also send" box;
@@ -13,6 +14,8 @@
 import type { RightPane } from './ConversationView.js';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { hasParts, NO_PARTS, releasePreviews, uploadsPending, type ImParts } from '../im-composer/model.js';
+import { imRequest } from '../api.js';
+import type { ImDraft } from '../company-im/types.js';
 
 export interface ScopeDraft {
   text: string;
@@ -30,6 +33,9 @@ export interface ScopeDraft {
 
 const EMPTY: ScopeDraft = { text: '', also: false, parts: NO_PARTS, key: null, mentionedBotIds: [] };
 const drafts = new Map<string, ScopeDraft>();
+const draftSyncTimers = new Map<string, ReturnType<typeof setTimeout>>();
+const draftRevisions = new Map<string, number>();
+let scopeMemoryGeneration = 0;
 const scrolls = new Map<string, number>();
 /** What each conversation's right sidebar shows (a thread or Status), kept
  *  while the app runs: the conversation tab remounts when another tab comes
@@ -64,12 +70,45 @@ export function readDraft(scope: string): ScopeDraft {
   return draft ? { ...draft, parts: draft.parts ?? NO_PARTS } : EMPTY;
 }
 
+function syncDraft(scope: string, draft: ScopeDraft): void {
+  const previous = draftSyncTimers.get(scope);
+  if (previous) clearTimeout(previous);
+  const revision = (draftRevisions.get(scope) ?? 0) + 1;
+  draftRevisions.set(scope, revision);
+  const generation = scopeMemoryGeneration;
+  const timer = setTimeout(() => {
+    draftSyncTimers.delete(scope);
+    if (generation !== scopeMemoryGeneration || draftRevisions.get(scope) !== revision) return;
+    const [channelId, rootId = null] = scope.split('\u0000');
+    void imRequest('drafts', 'PUT', { conversation_id: channelId, root_id: rootId, body: draft.text }).catch(() => undefined);
+  }, 300);
+  draftSyncTimers.set(scope, timer);
+}
+
 export function writeDraft(scope: string, draft: ScopeDraft): void {
   if (draft.text || draft.also || draft.key || hasParts(draft.parts ?? NO_PARTS)) drafts.set(scope, { ...draft, editedAt: Date.now() });
   else drafts.delete(scope);
+  syncDraft(scope, draft);
   draftVersion += 1;
   for (const listener of [...draftListeners]) listener();
 }
+
+export async function loadHostDrafts(): Promise<void> {
+  const generation = scopeMemoryGeneration;
+  try {
+    const data = await imRequest<{ drafts?: ImDraft[] }>('drafts');
+    if (generation !== scopeMemoryGeneration) return;
+    for (const row of data.drafts ?? []) {
+      const scope = scopeKey(row.conversation_id, row.root_id);
+      if (draftRevisions.has(scope)) continue;
+      drafts.set(scope, { ...EMPTY, text: row.body, editedAt: Date.parse(row.updated_at) || Date.now() });
+    }
+    draftVersion += 1;
+    for (const listener of [...draftListeners]) listener();
+  } catch { /* Keep the fast in-memory drafts when the Host is unavailable. */ }
+}
+
+export const hostDraftsReady = loadHostDrafts();
 
 /** Unsent drafts change (the IM sidebar's pencil marker, M1.3 / M4.3). */
 const draftListeners = new Set<() => void>();
@@ -119,6 +158,10 @@ export function writeScroll(scope: string, top: number): void {
 
 /** Forget every draft, key and position (tests, sign-out). */
 export function clearScopeMemory(): void {
+  scopeMemoryGeneration += 1;
+  for (const timer of draftSyncTimers.values()) clearTimeout(timer);
+  draftSyncTimers.clear();
+  draftRevisions.clear();
   for (const draft of drafts.values()) releasePreviews(draft.parts?.uploads ?? []);
   drafts.clear();
   draftVersion += 1;
@@ -225,18 +268,23 @@ export function useScopeComposer(
     if ((!draft.text.trim() && !hasParts(draft.parts)) || uploadsPending(draft.parts) || sending) return false;
     const sent = scope;
     const attempt = { ...draft, key: draft.key ?? nextClientKey() };
-    writeDraft(sent, attempt);
-    setDraft(attempt);
+    writeDraft(sent, EMPTY);
+    if (shown.current === sent) setDraft(EMPTY);
     setSending(true);
     setFailed(false);
     try {
       await deliver({ text: attempt.text, also: attempt.also, clientKey: attempt.key, parts: attempt.parts,
         mentionedBotIds: [...(attempt.mentionedBotIds ?? [])] });
-      // Clear only the draft this send came from (not one edited since).
-      if (readDraft(sent).key === attempt.key) writeDraft(sent, EMPTY);
       if (shown.current === sent) setDraft(readDraft(sent));
       return true;
     } catch {
+      const current = readDraft(sent);
+      if (!current.text && !current.also && !current.key && !hasParts(current.parts)) {
+        writeDraft(sent, attempt);
+        if (shown.current === sent) setDraft(attempt);
+      } else if (shown.current === sent) {
+        setDraft(current);
+      }
       if (shown.current === sent) setFailed(true);
       return false;
     } finally {

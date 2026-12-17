@@ -58,7 +58,36 @@ describe('company IM view (M1)', () => {
     expect(await screen.findByTestId('im-edit')).toBeInTheDocument();
   });
 
-  it('hides edit and reactions, and disables send, when the adapter cannot run them (HTTP today)', async () => {
+  it('adds and toggles a reaction from the picker on another member’s DM message', async () => {
+    const mock = mount({}, { initialSelection: { kind: 'conversation', id: 'd-priya' } });
+    const react = vi.spyOn(mock, 'react');
+    const message = (await screen.findAllByTestId('im-message')).find(row => row.dataset.message === 'p1')!;
+    fireEvent.click(within(message).getByTestId('im-hover-react'));
+    const picker = within(message).getByTestId('im-reaction-picker');
+    fireEvent.click(within(picker).getByRole('button', { name: 'React 🎉' }));
+    const pill = within(message).getByRole('button', { name: 'React 🎉' });
+    expect(pill).toHaveTextContent('🎉1');
+    expect(pill).toHaveAttribute('aria-pressed', 'true');
+    await waitFor(() => expect(react).toHaveBeenLastCalledWith('d-priya', 'p1', '🎉', true));
+    fireEvent.click(pill);
+    await waitFor(() => expect(react).toHaveBeenLastCalledWith('d-priya', 'p1', '🎉', false));
+    expect(within(message).queryByRole('button', { name: 'React 🎉' })).toBeNull();
+  });
+
+  it('offers the same reaction picker and pills on channel thread replies', async () => {
+    const mock = mount({}, { initialSelection: { kind: 'conversation', id: 'c-release' } });
+    const react = vi.spyOn(mock, 'react');
+    const root = (await screen.findAllByTestId('im-message')).find(row => row.dataset.message === 'r3')!;
+    fireEvent.click(within(root).getByTestId('im-replies'));
+    const thread = await screen.findByTestId('im-thread');
+    const reply = within(thread).getAllByTestId('im-message').find(row => row.dataset.message === 'r3a')!;
+    fireEvent.click(within(reply).getByTestId('im-hover-react'));
+    fireEvent.click(within(within(reply).getByTestId('im-reaction-picker')).getByRole('button', { name: 'React ❤️' }));
+    expect(within(reply).getByRole('button', { name: 'React ❤️' })).toHaveTextContent('❤️1');
+    await waitFor(() => expect(react).toHaveBeenCalledWith('c-release', 'r3a', '❤️', true));
+  });
+
+  it('hides edit and reactions, and disables send, when the adapter cannot run them', async () => {
     mount({}, { initialSelection: { kind: 'conversation', id: 'd-priya' } },
       api => ({ ...api, supports: op => !['send', 'edit', 'react', 'reactions'].includes(op) }));
     await screen.findAllByTestId('im-message');

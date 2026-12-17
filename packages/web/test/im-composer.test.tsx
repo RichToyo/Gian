@@ -8,6 +8,8 @@ import userEvent from '@testing-library/user-event';
 import { useState } from 'react';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { LocaleProvider } from '../src/i18n/index.js';
+import { ImageZoomContext } from '@gian/chat-ui';
+import { ImageLightbox, type ZoomImage } from '../src/components/ImageLightbox.js';
 import { ConversationStore } from '../src/conversations/conversation-store.js';
 import { ConversationView, type RightPane } from '../src/conversations/ConversationView.js';
 import { fixtureConversations, type FixtureConversations } from '../src/conversations/fixture-conversations.js';
@@ -51,6 +53,7 @@ describe('the draft model', () => {
   it('names screenshots, previews pastes and shortens parent folders', () => {
     const at = new Date(2026, 11, 9, 14, 5, 7);
     expect(screenshotName(at, new Set())).toBe('Screenshot 2026-12-09 at 14.05.07.png');
+    expect(screenshotName(at, new Set(['Screenshot 2026-12-09 at 14.05.07.jpg']), 'image/jpeg')).toBe('Screenshot 2026-12-09 at 14.05.07 (2).jpg');
     expect(screenshotName(at, new Set(['Screenshot 2026-12-09 at 14.05.07.png']))).toBe('Screenshot 2026-12-09 at 14.05.07 (2).png');
     const fold = classifyPaste(`\n\n  ${longText}`, NO_PARTS);
     expect(fold.kind === 'fold' && pastePreview(fold.item)).toBe('line 1: const value0 = compute(0);');
@@ -94,9 +97,13 @@ const sends = (adapter: FixtureConversations) =>
 
 function View({ store, channelId, upload, initialPane = null }: { store: ConversationStore; channelId: string; upload: ImUploader | null; initialPane?: RightPane }) {
   const [pane, setPane] = useState<RightPane>(initialPane);
+  const [zoomImage, setZoomImage] = useState<ZoomImage | null>(null);
   return (
     <LocaleProvider>
-      <ConversationView store={store} channelId={channelId} bots={new Map()} pane={pane} onPane={setPane} onOpenWorker={() => undefined} upload={upload} />
+      <ImageZoomContext.Provider value={(src, alt) => setZoomImage({ src, alt })}>
+        <ConversationView store={store} channelId={channelId} bots={new Map()} pane={pane} onPane={setPane} onOpenWorker={() => undefined} upload={upload} />
+        <ImageLightbox image={zoomImage} onClose={() => setZoomImage(null)} />
+      </ImageZoomContext.Provider>
     </LocaleProvider>
   );
 }
@@ -136,6 +143,43 @@ describe('the channel composer', () => {
     expect(within(form).getAllByRole('textbox')).toHaveLength(1);
     expect(within(form).getAllByRole('button').map(button => button.getAttribute('aria-label'))).toEqual(['Add an image', 'Attach files or folders', 'Send']);
     expect(within(form).queryByText(/model|thinking|approval/i)).toBeNull();
+  });
+
+  it('previews a pasted image, closes by Escape, close button, and backdrop, and removes without previewing', async () => {
+    const { user } = await setup();
+    const form = screen.getByTestId('main-composer');
+    paste(within(form).getByRole('textbox'), { files: [png('image.png')] });
+    const open = await within(form).findByRole('button', { name: /^Open Screenshot / });
+    const name = open.getAttribute('aria-label')!.replace(/^Open /, '');
+
+    await user.click(open);
+    const dialog = screen.getByRole('dialog', { name });
+    expect(dialog.parentElement).toBe(document.body);
+    expect(within(dialog).getByRole('img', { name })).toHaveAttribute('src', 'blob:preview');
+    await user.keyboard('{Escape}');
+    expect(screen.queryByRole('dialog')).toBeNull();
+
+    await user.click(open);
+    await user.click(screen.getByRole('button', { name: 'Close' }));
+    expect(screen.queryByRole('dialog')).toBeNull();
+
+    await user.click(open);
+    await user.click(screen.getByRole('dialog', { name }));
+    expect(screen.queryByRole('dialog')).toBeNull();
+
+    await user.click(within(form).getByRole('button', { name: `Remove ${name}` }));
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(within(form).queryByRole('button', { name: /^Open Screenshot / })).toBeNull();
+    expect(within(form).queryByTestId('main-composer-chips')).toBeNull();
+  });
+
+  it('does not open the image lightbox for a non-image attachment', async () => {
+    const { user } = await setup();
+    const form = screen.getByTestId('main-composer');
+    paste(within(form).getByRole('textbox'), { text: '/Users/me/notes.pdf' });
+    await user.click(within(form).getByText('notes.pdf'));
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(within(form).queryByRole('button', { name: 'Open notes.pdf' })).toBeNull();
   });
 
   it('pastes a screenshot and an image, folds a long paste, adds pasted paths, and sends them in the Worker shape', async () => {
@@ -246,6 +290,44 @@ describe('the channel composer', () => {
     } finally {
       vi.unstubAllGlobals();
     }
+  });
+
+  it('clears text and attachments immediately without clearing newer typing', async () => {
+    const { adapter, user } = await setup();
+    let finish!: () => void;
+    const send = adapter.send.bind(adapter);
+    adapter.send = async input => {
+      await new Promise<void>(resolve => { finish = resolve; });
+      return send(input);
+    };
+    const form = screen.getByTestId('main-composer');
+    const box = within(form).getByRole('textbox');
+    await user.type(box, 'first message');
+    paste(box, { text: longText });
+    await user.click(within(form).getByRole('button', { name: 'Send' }));
+    expect(box).toHaveValue('');
+    expect(within(form).queryByTestId('main-composer-chips')).toBeNull();
+    await user.type(box, 'next draft');
+    finish();
+    await waitFor(() => expect(sends(adapter)).toHaveLength(1));
+    expect(box).toHaveValue('next draft');
+  });
+
+  it('restores the exact submitted snapshot when an optimistic send fails', async () => {
+    const { adapter, user } = await setup();
+    let fail!: (error: Error) => void;
+    adapter.send = () => new Promise((_, reject) => { fail = reject; });
+    const form = screen.getByTestId('main-composer');
+    const box = within(form).getByRole('textbox');
+    await user.type(box, 'restore me');
+    paste(box, { text: longText });
+    await user.click(within(form).getByRole('button', { name: 'Send' }));
+    expect(box).toHaveValue('');
+    expect(within(form).queryByTestId('main-composer-chips')).toBeNull();
+    fail(new Error('offline'));
+    await screen.findByTestId('main-retry');
+    expect(box).toHaveValue('restore me');
+    expect(within(form).getByText('12 lines · 426 B')).toBeInTheDocument();
   });
 
   it('a retry after a failed send reuses the client key; a new chip is a new send', async () => {

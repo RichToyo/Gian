@@ -2,6 +2,7 @@ import type { Hono } from 'hono';
 import { execFileSync } from 'node:child_process';
 import { isAbsolute, relative, resolve } from 'node:path';
 import { statSync } from 'node:fs';
+import { homedir } from 'node:os';
 import type { Db } from '../../storage/db.js';
 import { resolveDataDir } from '../../storage/paths.js';
 import {
@@ -31,8 +32,9 @@ export interface AbsoluteFileRouteOptions extends ApplicationRouteOptions {
  * registered root.
  */
 export function resolveAbsolutePreviewPath(raw: string): string | null {
-  if (!raw || !isAbsolute(raw)) return null;
-  return resolve(raw);
+  const path = raw === '~' ? homedir() : raw.startsWith('~/') ? `${homedir()}${raw.slice(1)}` : raw;
+  if (!path || !isAbsolute(path)) return null;
+  return resolve(path);
 }
 
 export function attachmentsRoot(dataDir: string): string {

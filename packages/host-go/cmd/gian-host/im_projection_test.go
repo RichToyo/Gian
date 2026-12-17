@@ -165,3 +165,158 @@ func TestIMChannelProjection(t *testing.T) {
 		t.Fatal(rows)
 	}
 }
+
+func TestIMChannelProjectionHydratesBotAttachmentContextIDs(t *testing.T) {
+	ctx := context.Background()
+	h, db, _, rt := bootPhase2Runtime(t, false)
+	bot := pa.Bot{ID: "attachment_bot", Name: "AttachmentBot"}
+	if _, err := db.Writer().ExecContext(ctx, "INSERT INTO pa_bots(id,name) VALUES(?,?)", bot.ID, bot.Name); err != nil {
+		t.Fatal(err)
+	}
+	opened := httptest.NewRecorder()
+	openRequest := httptest.NewRequest("POST", "/api/im/dm", strings.NewReader(`{"bot_id":"attachment_bot"}`))
+	openRequest.Host = "127.0.0.1:48191"
+	openRequest.Header.Set("Content-Type", "application/json")
+	h.ServeHTTP(opened, openRequest)
+	if opened.Code != 200 {
+		t.Fatalf("open DM: %d %s", opened.Code, opened.Body.String())
+	}
+	var dm struct {
+		ChannelID string `json:"channelId"`
+	}
+	if err := json.Unmarshal(opened.Body.Bytes(), &dm); err != nil {
+		t.Fatal(err)
+	}
+	root, err := rt.IM.SendMessage(ctx, dm.ChannelID, im.SendInput{Body: "synthetic root"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	asBot := "bot_" + bot.ID
+	legacyComposer := []byte(`{"context_items":[{"type":"file","name":"notes.md","path":"/tmp/notes.md"}]}`)
+	if _, err := rt.IM.SendMessage(ctx, dm.ChannelID, im.SendInput{
+		Body: "synthetic reply", RootID: &root.Message.ID, AlsoSendToChannel: true,
+		LocalComposer: legacyComposer, AsBotID: &asBot,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	assertContextIDs := func(item map[string]any) {
+		t.Helper()
+		items, ok := item["context_items"].([]map[string]any)
+		if !ok || len(items) != 1 {
+			t.Fatalf("missing projected context items: %#v", item["context_items"])
+		}
+		if id, ok := items[0]["id"].(string); !ok || id == "" {
+			t.Fatalf("context item has no contract-required ID: %#v", items[0])
+		}
+	}
+	bridge := rt.PA.UnifiedIMBridge()
+	history, err := bridge.GetHistory(ctx, dm.ChannelID, "", 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var mirrored bool
+	for _, item := range history["items"].([]map[string]any) {
+		if item["text"] == "synthetic reply" {
+			mirrored = true
+			assertContextIDs(item)
+		}
+	}
+	if !mirrored {
+		t.Fatal("also-sent bot reply missing from history")
+	}
+	thread, err := bridge.GetThread(ctx, dm.ChannelID, root.Message.ID, "", 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	replies := thread["items"].([]map[string]any)
+	if len(replies) != 1 {
+		t.Fatalf("got %d thread replies, want 1", len(replies))
+	}
+	assertContextIDs(replies[0])
+
+	driver := &imPAChannelDriver{imSvc: rt.IM}
+	if _, err := driver.sendIM(ctx, bot.ID, map[string]any{
+		"conversation_id": dm.ChannelID, "text": "synthetic attachment",
+		"attachment_paths": []any{"/tmp/new-notes.md"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	history, err = bridge.GetHistory(ctx, dm.ChannelID, "", 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, item := range history["items"].([]map[string]any) {
+		if item["text"] == "synthetic attachment" {
+			assertContextIDs(item)
+			return
+		}
+	}
+	t.Fatal("new bot attachment message missing from history")
+}
+
+func TestIMChannelProjectionBroadcastMirror(t *testing.T) {
+	ctx := context.Background()
+	_, _, _, rt := bootPhase2Runtime(t, false)
+	channel, err := rt.IM.CreateChannel(ctx, im.CreateChannelInput{Name: "broadcast-projection"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rootBody := "  Parent root\nwith details  " + strings.Repeat("x", 140)
+	root, err := rt.IM.SendMessage(ctx, channel.ID, im.SendInput{Body: rootBody})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = rt.IM.SendMessage(ctx, channel.ID, im.SendInput{Body: "Thread only", RootID: &root.Message.ID}); err != nil {
+		t.Fatal(err)
+	}
+	shared, err := rt.IM.SendMessage(ctx, channel.ID, im.SendInput{Body: "Shared reply", RootID: &root.Message.ID, AlsoSendToChannel: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	history, err := rt.PA.UnifiedIMBridge().GetHistory(ctx, channel.ID, "", 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	items := history["items"].([]map[string]any)
+	if len(items) != 2 {
+		t.Fatalf("main history contains %d items, want root and broadcast only: %#v", len(items), items)
+	}
+	if items[0]["kind"] != "post" || items[0]["id"] != root.Message.ID {
+		t.Fatalf("unexpected root projection: %#v", items[0])
+	}
+	if _, ok := items[0]["rootReplyCount"]; ok {
+		t.Fatalf("unexpected rootReplyCount on root post: %#v", items[0]["rootReplyCount"])
+	}
+	broadcast := items[1]
+	if broadcast["id"] == shared.Message.ID || broadcast["kind"] != "reply" || broadcast["rootId"] != root.Message.ID || broadcast["alsoSend"] != true {
+		t.Fatalf("unexpected broadcast projection: %#v", broadcast)
+	}
+	expectedExcerpt := strings.Join(strings.Fields(rootBody), " ")[:120]
+	if broadcast["rootExcerpt"] != expectedExcerpt || len(broadcast["rootExcerpt"].(string)) != 120 {
+		t.Fatalf("unexpected root excerpt: %#v", broadcast["rootExcerpt"])
+	}
+	if broadcast["rootReplyCount"] != 2 {
+		t.Fatalf("unexpected rootReplyCount: %#v", broadcast["rootReplyCount"])
+	}
+	latestOnly, err := rt.PA.UnifiedIMBridge().GetHistory(ctx, channel.ID, "", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	latestItems := latestOnly["items"].([]map[string]any)
+	if len(latestItems) != 1 || latestItems[0]["kind"] != "reply" || latestItems[0]["rootId"] != root.Message.ID {
+		t.Fatalf("broadcast lost its root at a page boundary: %#v", latestItems)
+	}
+	if latestItems[0]["rootReplyCount"] != 2 {
+		t.Fatalf("broadcast lost rootReplyCount at a page boundary: %#v", latestItems[0]["rootReplyCount"])
+	}
+
+	thread, err := rt.PA.UnifiedIMBridge().GetThread(ctx, channel.ID, root.Message.ID, "", 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if replies := thread["items"].([]map[string]any); len(replies) != 2 {
+		t.Fatalf("thread contains %d replies, want 2", len(replies))
+	}
+}

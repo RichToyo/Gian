@@ -10,8 +10,8 @@ import {
 } from '../dist/tool.js';
 
 test('Gian Tool contract exposes a closed method and error surface', () => {
-  assert.equal(new Set(GIAN_TOOL_METHODS).size, 62);
-  assert.equal(new Set(GIAN_TOOL_MUTATION_METHODS).size, 40);
+  assert.equal(new Set(GIAN_TOOL_METHODS).size, 84);
+  assert.equal(new Set(GIAN_TOOL_MUTATION_METHODS).size, 50);
   assert.ok(GIAN_TOOL_ERROR_CODES.includes('IDEMPOTENCY_CONFLICT'));
   assert.ok(GIAN_TOOL_ERROR_CODES.includes('AGENT_DELETED'));
   assert.ok(GIAN_TOOL_ERROR_CODES.includes('PERMISSION_DENIED'));
@@ -25,6 +25,7 @@ test('every mutation requires a stable idempotency key', () => {
   const params = {
     'task.create': { name: 'Ship Tool' },
     'task.update': { task_id: 'task-1', pinned: true },
+    'session.fork': { session_id: 'session-1' },
     'session.create': { workspace_id: 'workspace-1', agent_id: 'agent-1' },
     'session.update': { session_id: 'session-1', name: 'Renamed' },
     'session.assign_task': { session_id: 'session-1', task_id: 'task-1' },
@@ -44,6 +45,9 @@ test('every mutation requires a stable idempotency key', () => {
     'browser.go_back': { tab_id: 'tab-1' },
     'browser.reload': { tab_id: 'tab-1' },
     'browser.close': { tab_id: 'tab-1' },
+    'computer.mouse': { action: 'click', x: 10, y: 10 },
+    'computer.keyboard': { action: 'type', text: 'hello' },
+    'computer.windows': { action: 'list' },
     'interaction.respond': { session_id: 'session-1', interaction_id: 'interaction-1', decision: 'decline' },
     'pa.delegate': {title:'Investigate',spec:'Read logs',reason:'Query only',difficulty:'simple'},
     'pa.progress': {note:'Found the failing check'},
@@ -57,12 +61,18 @@ test('every mutation requires a stable idempotency key', () => {
     'pa.channel.react': {entry_id:'entry',emoji:'👍',present:true},
     'pa.channel.reply': {text:'Ready'},
     'pa.channel.post': {channel_id:'room',text:'Start'},
+    'pa.bot.update': { name: 'Release Bot' },
+    'pa.job.cancel': { job_id: 'job-1' },
+    'pa.memory.write': { path: 'notes/release.md', content: 'Ready' },
     'schedule.create': { name: 'Nightly', prompt: 'Run checks', trigger: { kind: 'cron', expression: '30 9 * * *' }, timezone: 'UTC' },
     'schedule.update': { schedule_id: 'schedule-1', expected_revision: 1, name: 'Renamed' },
     'schedule.pause': { schedule_id: 'schedule-1' },
     'schedule.resume': { schedule_id: 'schedule-1' },
     'schedule.run_now': { schedule_id: 'schedule-1' },
     'schedule.archive': { schedule_id: 'schedule-1' },
+    'im.messages.send': { text: 'Ready' },
+    'im.messages.manage': { message_id: 'message-1', action: 'pin' },
+    'im.conversations.manage': { action: 'create_channel', name: 'release' },
   };
   assert.deepEqual(Object.keys(params), [...GIAN_TOOL_MUTATION_METHODS]);
   for (const [method, methodParams] of Object.entries(params)) {

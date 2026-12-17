@@ -22,4 +22,13 @@ func TestBuildProxyQualificationSubscriptionOnly(t *testing.T) {
 	if len(q.RelayBuilds) != 1 || q.RelayBuilds[0].SHA256 != antigravity.DefaultSubscriptionOnlyBuild.SHA256 {
 		t.Fatalf("expected RelayBuilds restricted strictly to DefaultSubscriptionOnlyBuild, got %+v", q.RelayBuilds)
 	}
+	qStrict := buildProxyQualification(func(k string) string {
+		if k == antigravity.StrictSHA256Env {
+			return "1"
+		}
+		return ""
+	})
+	if qStrict == nil || !qStrict.StrictSHA256 {
+		t.Fatalf("expected StrictSHA256=true when %s=1, got %+v", antigravity.StrictSHA256Env, qStrict)
+	}
 }

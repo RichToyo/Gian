@@ -115,6 +115,7 @@ test('MCP validates and dispatches all methods through the local RPC client', as
   const calls = [];
   const paramsByMethod = {
     'catalog.get_create_options': {},
+    'workspace.list': {},
     'task.list': {},
     'task.get': { task_id: 'task-1' },
     'task.create': { name: 'MCP test' },
@@ -122,6 +123,7 @@ test('MCP validates and dispatches all methods through the local RPC client', as
     'session.list': {},
     'session.get': { session_id: 'session-1' },
     'session.read': { session_id: 'session-1' },
+    'session.fork': { session_id: 'session-1' },
     'session.create': { workspace_id: 'workspace-1', agent_id: 'agent-1' },
     'session.update': { session_id: 'session-1', name: 'MCP session' },
     'session.assign_task': { session_id: 'session-1', task_id: 'task-1' },
@@ -138,6 +140,9 @@ test('MCP validates and dispatches all methods through the local RPC client', as
     'browser.tabs': {},
     'browser.open': { url: 'https://example.com' },
     'browser.snapshot': { tab_id: 'tab-1' },
+    'browser.scroll': { tab_id: 'tab-1', delta_y: 100 },
+    'browser.batch': { tab_id: 'tab-1', operations: [{ method: 'browser.snapshot', params: {} }] },
+    'browser.diagnostics': { tab_id: 'tab-1' },
     'browser.click': { tab_id: 'tab-1', snapshot_id: 'snapshot-1', ref: '@e1' },
     'browser.fill': { tab_id: 'tab-1', snapshot_id: 'snapshot-1', ref: '@e1', text: 'hello' },
     'browser.press': { tab_id: 'tab-1', key: 'Enter' },
@@ -147,6 +152,12 @@ test('MCP validates and dispatches all methods through the local RPC client', as
     'browser.go_back': { tab_id: 'tab-1' },
     'browser.reload': { tab_id: 'tab-1' },
     'browser.close': { tab_id: 'tab-1' },
+    'computer.status': {},
+    'computer.screenshot': {},
+    'computer.mouse': { action: 'click', x: 10, y: 10 },
+    'computer.keyboard': { action: 'type', text: 'hello' },
+    'computer.windows': { action: 'list' },
+    'computer.wait': { ms: 0 },
     'interaction.list': {},
     'interaction.respond': {
       session_id: 'session-1',
@@ -161,6 +172,11 @@ test('MCP validates and dispatches all methods through the local RPC client', as
     'pa.channel.post': {channel_id:'room',text:'Start'},
     'pa.channel.react': {entry_id:'owner-entry',emoji:'👍',present:true},
     'pa.memory.read': { path: 'MEMORY.md', line: 1 },
+    'pa.bot.update': { name: 'Release Bot' },
+    'pa.bots.list': {},
+    'pa.job.cancel': { job_id: 'job-1' },
+    'pa.memory.list': {},
+    'pa.memory.write': { path: 'notes/release.md', content: 'Ready' },
     'pa.search': { query: 'release' },
     'pa.delegate': {title:'Investigate',spec:'Read logs',reason:'Query only',difficulty:'simple'},
     'pa.progress': {note:'Found the failing check'},
@@ -180,6 +196,12 @@ test('MCP validates and dispatches all methods through the local RPC client', as
     'schedule.resume': { schedule_id: 'schedule-1' },
     'schedule.run_now': { schedule_id: 'schedule-1' },
     'schedule.archive': { schedule_id: 'schedule-1' },
+    'im.messages.send': { text: 'Ready' },
+    'im.messages.read': {},
+    'im.messages.search': { query: 'release' },
+    'im.messages.manage': { message_id: 'message-1', action: 'pin' },
+    'im.conversations.list': {},
+    'im.conversations.manage': { action: 'create_channel', name: 'release' },
   };
 
   for (const [index, method] of GIAN_TOOL_METHODS.entries()) {
@@ -199,7 +221,7 @@ test('MCP validates and dispatches all methods through the local RPC client', as
         return { ok: true, request_id: options.requestId, data: { method } };
       },
     });
-    assert.equal(result.isError, undefined);
+    assert.equal(result.isError, undefined, method);
     assert.deepEqual(result.structuredContent, {
       ok: true,
       request_id: `request-${index}`,

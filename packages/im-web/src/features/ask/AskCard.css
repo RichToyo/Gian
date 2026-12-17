@@ -1,0 +1,106 @@
+.ask-card {
+  position: relative;
+  max-width: 620px;
+  margin: 8px 0;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--warn);
+  border-radius: var(--r-2);
+  background: var(--surface);
+  color: var(--text);
+  font-family: var(--font-sans);
+}
+
+.ask-card-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 12px 0;
+  color: var(--warn-text);
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.ask-status-pill {
+  flex: none;
+  padding: 2px 7px;
+  border-radius: var(--r-pill);
+  background: var(--warn-soft);
+  color: var(--warn-text);
+  font-size: 11px;
+  font-weight: 650;
+}
+
+.ask-card-body { padding: 8px 12px 12px; }
+.ask-question { margin: 0; font-size: 15px; font-weight: 600; line-height: 1.5; }
+.ask-description { margin: 4px 0 0; color: var(--text-2); font-size: 14px; line-height: 1.45; }
+.ask-live-status { min-height: 18px; margin-top: 5px; color: var(--text-2); font-size: 12px; line-height: 1.5; }
+.ask-expiry-urgent { color: var(--danger); }
+.ask-options { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+
+.ask-option,
+.ask-retry {
+  min-height: 36px;
+  padding: 7px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-2);
+  background: var(--surface-2);
+  color: var(--text);
+  font: 600 13px/1.4 var(--font-sans);
+  cursor: pointer;
+}
+
+.ask-option { display: inline-flex; align-items: center; justify-content: center; gap: 7px; }
+.ask-option-primary { border-color: var(--accent); background: var(--accent); color: var(--text-inv); }
+.ask-option-danger { border-color: var(--danger); background: transparent; color: var(--danger); }
+.ask-option-selected:not(.ask-option-primary) { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent-ring); }
+.ask-option:hover:not(:disabled), .ask-retry:hover { background: var(--surface-3); }
+.ask-option-primary:hover:not(:disabled) { background: var(--accent); filter: brightness(.94); }
+.ask-option:disabled { cursor: default; opacity: .58; }
+.ask-option:focus-visible, .ask-retry:focus-visible, .ask-text-label textarea:focus-visible { outline: 2px solid var(--accent-ring); outline-offset: 2px; }
+
+.ask-text-label { display: grid; gap: 5px; margin-top: 10px; color: var(--text-2); font-size: 12px; }
+.ask-text-label textarea {
+  width: 100%;
+  box-sizing: border-box;
+  min-height: 44px;
+  resize: vertical;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-2);
+  background: var(--surface-2);
+  color: var(--text);
+  font: 14px/1.45 var(--font-sans);
+}
+
+.ask-answer-summary { display: flex; align-items: flex-start; flex-wrap: wrap; gap: 8px; margin-top: 9px; color: var(--text-2); font-size: 13px; }
+.ask-selected-chip { padding: 4px 8px; border-radius: var(--r-pill); background: var(--surface-3); color: var(--text); font-weight: 600; }
+.ask-error { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 10px; padding: 8px 10px; border-radius: var(--r-2); background: var(--danger-soft); color: var(--danger); font-size: 13px; }
+.ask-retry { flex: none; min-height: 32px; padding: 4px 10px; border-color: var(--danger); background: transparent; color: var(--danger); }
+.ask-source { padding: 0 12px 10px; color: var(--text-3); font-size: 11px; }
+
+.ask-spinner { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-dasharray: 28 10; animation: ask-spin .8s linear infinite; }
+@keyframes ask-spin { to { transform: rotate(360deg); } }
+
+.ask-status-awaiting_device { border-left-color: var(--accent); }
+.ask-status-awaiting_device .ask-card-header { color: var(--accent-text); }
+.ask-pill-awaiting_device { background: var(--accent-soft); color: var(--accent-text); }
+.ask-status-answered, .ask-status-answered_elsewhere { border-left-color: var(--ok); }
+.ask-status-answered .ask-card-header, .ask-status-answered_elsewhere .ask-card-header { color: var(--ok); }
+.ask-pill-answered, .ask-pill-answered_elsewhere { background: var(--surface-3); color: var(--ok); }
+.ask-status-expired, .ask-status-cancelled { border-left-color: var(--text-3); color: var(--text-3); }
+.ask-status-expired .ask-card-header, .ask-status-cancelled .ask-card-header { color: var(--text-3); }
+.ask-pill-expired, .ask-pill-cancelled { background: var(--surface-3); color: var(--text-3); }
+
+@media (max-width: 767px) {
+  .ask-card-header { align-items: flex-start; }
+  .ask-options { flex-direction: column; }
+  .ask-option { width: 100%; min-height: 44px; font-size: 14px; }
+  .ask-retry { min-height: 44px; }
+  .ask-text-label textarea { font-size: 16px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ask-spinner { animation-duration: 1.6s; }
+}

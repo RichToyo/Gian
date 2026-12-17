@@ -36,6 +36,7 @@ export interface StartManagedHostOptions {
   githubBrokerSocket: string;
   remoteBrokerSocket: string;
   browserBrokerSocket: string;
+  computerBrokerSocket: string;
   sourceFirstDev?: boolean;
   env?: NodeJS.ProcessEnv;
   spawnProcess?: typeof spawn;
@@ -118,6 +119,7 @@ export function buildManagedHostEnv({
   githubBrokerSocket,
   remoteBrokerSocket,
   browserBrokerSocket,
+  computerBrokerSocket,
   sourceFirstDev = false,
   env = process.env,
 }: Omit<StartManagedHostOptions, 'electronExecutable' | 'spawnProcess'>): NodeJS.ProcessEnv {
@@ -138,6 +140,7 @@ export function buildManagedHostEnv({
     GIAN_DESKTOP_GITHUB_BROKER_SOCKET: githubBrokerSocket,
     GIAN_DESKTOP_REMOTE_BROKER_SOCKET: remoteBrokerSocket,
     GIAN_DESKTOP_BROWSER_BROKER_SOCKET: browserBrokerSocket,
+    ...(computerBrokerSocket ? { GIAN_DESKTOP_COMPUTER_BROKER_SOCKET: computerBrokerSocket } : {}),
     GIAN_PARENT_MANAGED: '1',
     GIAN_MANAGED_PLUGINS: sourceFirstDev ? '0' : '1',
     ...(paths.bundledProxiesDir ? { GIAN_BUNDLED_PROXIES_DIR: paths.bundledProxiesDir } : {}),
@@ -159,6 +162,7 @@ export function startManagedHost({
   githubBrokerSocket,
   remoteBrokerSocket,
   browserBrokerSocket,
+  computerBrokerSocket,
   sourceFirstDev = false,
   env = process.env,
   spawnProcess = spawn,
@@ -180,6 +184,7 @@ export function startManagedHost({
         githubBrokerSocket,
         remoteBrokerSocket,
         browserBrokerSocket,
+        computerBrokerSocket,
         sourceFirstDev,
         env,
       }),

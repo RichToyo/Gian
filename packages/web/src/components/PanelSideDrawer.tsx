@@ -8,7 +8,7 @@
  *   floating inside Panel 1's single `.pane-card` with white breathing room.
  * - Its tabs never live here: they sit at the top right of the main area's
  *   title row (`PanelSideTabs`), so they are never covered.
- * - Drag-resizable left edge (260px-520px, default 320px, persisted) through
+ * - Drag-resizable left edge (260px-720px, default 320px, persisted) through
  *   an invisible `col-resize` hit zone (no visible line, ever).
  * - Container-width responsive via ResizeObserver on the Panel 1 host:
  *   - Docked side-by-side when hostWidth >= PANEL_MAIN_MIN_WIDTH + width: a
@@ -27,7 +27,7 @@ import '../styles/panel-side-drawer.css';
 
 export const PANEL_SIDE_MIN_WIDTH = 260;
 export const PANEL_SIDE_DEFAULT_WIDTH = 320;
-export const PANEL_SIDE_MAX_WIDTH = 520;
+export const PANEL_SIDE_MAX_WIDTH = 720;
 export const PANEL_MAIN_MIN_WIDTH = 460;
 
 export type PanelSideMode = 'docked' | 'overlay';
@@ -122,7 +122,7 @@ export function PanelSideDrawer({
     min: PANEL_SIDE_MIN_WIDTH,
     defaultWidth,
     max: () => {
-      const currentHost = hostRef.current?.clientWidth ?? hostWidth;
+      const currentHost = hostRef.current?.clientWidth || hostWidth;
       if (currentHost <= 0) return PANEL_SIDE_MAX_WIDTH;
       // When wide enough to dock, cap at the docked ceiling so dragging stays docked;
       // when already narrow (overlay), leave at least 48px of Panel 1 visible.

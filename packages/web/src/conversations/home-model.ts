@@ -156,7 +156,10 @@ export function useHomeItems(store: ConversationStore, followed: readonly Follow
   const home = homeState(store, extras);
   const snapshot = useSyncExternalStore(store.subscribe, store.getSnapshot);
   const version = useSyncExternalStore(home.subscribe, home.getVersion);
-  useEffect(() => { void home.load(); }, [home]);
+  useEffect(() => {
+    void home.load();
+    return store.subscribe(() => { void home.load(); });
+  }, [home, store]);
   const items = useMemo(() => homeItems({ snapshot, followed, ...home.snapshot }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [snapshot, followed, home, version]);

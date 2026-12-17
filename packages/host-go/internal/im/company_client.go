@@ -20,6 +20,13 @@ import (
 // enrollment changed or was cleared before dispatch/completion (P0-1).
 var ErrStaleEnrollment = errors.New("im: stale company enrollment generation")
 
+// ErrImportUnsupported indicates the remote Gian-IM server does not implement
+// POST /v1/conversations/{id}/messages/import (HTTP 404).
+var ErrImportUnsupported = errors.New("im: server does not support message import")
+
+// MaxImportMessagesBatch is the maximum number of items per ImportMessages call.
+const MaxImportMessagesBatch = 100
+
 // credentialSnapshot is an immutable credentials record. Once constructed, its
 // fields and privKey slice are NEVER mutated in place, eliminating data races
 // between ClearCredentials and concurrent HTTP/WS signing (P1-5).
@@ -52,7 +59,7 @@ type CompanyClientOptions struct {
 	Now        func() time.Time
 }
 
-// CompanyClient implements all 17 REST endpoints of the Gian-IM v0.1 protocol
+// CompanyClient implements the Gian-IM v0.1 REST protocol.
 // with Ed25519 request signing, strict Idempotency-Key support, no-redirect
 // enforcement, bounded 32 MiB responses, enrollment generation binding (P0-1),
 // race-free immutable credential snapshots (P1-5), and strict PR #14 send-ack
@@ -491,6 +498,21 @@ func (c *CompanyClient) OnboardBot(ctx context.Context, req WireOnboardBotReques
 	return out.Bot, replayed, err
 }
 
+// 5b. PATCH /v1/bots/{botId}
+type WireUpdateBotRequest struct {
+	DisplayName *string         `json:"display_name,omitempty"`
+	AvatarURL   *string         `json:"avatar_url,omitempty"`
+	HostLabel   *string         `json:"host_label,omitempty"`
+	Metadata    json.RawMessage `json:"metadata,omitempty"`
+}
+
+func (c *CompanyClient) UpdateBot(ctx context.Context, botID string, req WireUpdateBotRequest) (WireMember, error) {
+	var out WireBotResponse
+	path := "/v1/bots/" + url.PathEscape(botID)
+	_, _, _, err := c.doJSON(ctx, http.MethodPatch, path, nil, req, true, "", &out)
+	return out.Bot, err
+}
+
 // 6. DELETE /v1/bots/{botId}
 func (c *CompanyClient) OffboardBot(ctx context.Context, botID string) (WireMember, error) {
 	var out WireBotResponse
@@ -513,12 +535,34 @@ func (c *CompanyClient) ListConversations(ctx context.Context) ([]WireConversati
 	return out.Conversations, err
 }
 
+type WirePublicChannel struct {
+	Conversation WireConversation `json:"conversation"`
+	MemberCount  int              `json:"member_count"`
+	Joined       bool             `json:"joined"`
+}
+
+func (c *CompanyClient) ListDiscoverableChannels(ctx context.Context, query string) ([]WirePublicChannel, error) {
+	q := url.Values{}
+	if strings.TrimSpace(query) != "" {
+		q.Set("q", strings.TrimSpace(query))
+	}
+	var out struct {
+		Channels []WirePublicChannel `json:"channels"`
+	}
+	_, _, _, err := c.doJSON(ctx, http.MethodGet, "/v1/channels/discoverable", q, nil, true, "", &out)
+	if out.Channels == nil {
+		out.Channels = []WirePublicChannel{}
+	}
+	return out.Channels, err
+}
+
 // 8. POST /v1/conversations
 type WireCreateChannelRequest struct {
-	Name      string   `json:"name"`
-	Topic     *string  `json:"topic,omitempty"`
-	MemberIDs []string `json:"member_ids"`
-	AsBotID   *string  `json:"as_bot_id,omitempty"`
+	Name         string   `json:"name"`
+	Topic        *string  `json:"topic,omitempty"`
+	MemberIDs    []string `json:"member_ids"`
+	AsBotID      *string  `json:"as_bot_id,omitempty"`
+	Discoverable bool     `json:"discoverable"`
 }
 
 type WireConversationResponse struct {
@@ -578,9 +622,10 @@ func (c *CompanyClient) GetConversation(ctx context.Context, conversationID stri
 
 // 11. PATCH /v1/conversations/{id}
 type WireUpdateConversationRequest struct {
-	Name    *string `json:"name,omitempty"`
-	Topic   *string `json:"topic,omitempty"`
-	AsBotID *string `json:"as_bot_id,omitempty"`
+	Name         *string `json:"name,omitempty"`
+	Topic        *string `json:"topic,omitempty"`
+	AsBotID      *string `json:"as_bot_id,omitempty"`
+	Discoverable *bool   `json:"discoverable,omitempty"`
 }
 
 func (c *CompanyClient) UpdateConversation(ctx context.Context, conversationID string, req WireUpdateConversationRequest) (WireConversation, error) {
@@ -715,6 +760,57 @@ func (c *CompanyClient) SendMessage(ctx context.Context, conversationID string, 
 	return out.Message, created, nil
 }
 
+// POST /v1/conversations/{id}/messages/import
+type WireImportMessageItem struct {
+	ClientMsgID string   `json:"client_msg_id"`
+	Body        string   `json:"body"`
+	RootID      *string  `json:"root_id,omitempty"`
+	Mentions    []string `json:"mentions,omitempty"`
+	AsBotID     *string  `json:"as_bot_id,omitempty"`
+	CreatedAt   string   `json:"created_at"`
+}
+
+type WireImportMessagesRequest struct {
+	Items []WireImportMessageItem `json:"items"`
+}
+
+type WireImportMessageResult struct {
+	ClientMsgID string `json:"client_msg_id"`
+	MessageID   string `json:"message_id"`
+	Status      string `json:"status"`
+}
+
+type WireImportMessagesResponse struct {
+	Results []WireImportMessageResult `json:"results"`
+}
+
+// ImportMessages idempotently imports up to 100 historical messages preserving created_at.
+// Returns ErrImportUnsupported when the server responds with HTTP 404.
+func (c *CompanyClient) ImportMessages(ctx context.Context, remoteConvID string, items []WireImportMessageItem) ([]WireImportMessageResult, error) {
+	if len(items) == 0 {
+		return []WireImportMessageResult{}, nil
+	}
+	if len(items) > MaxImportMessagesBatch {
+		return nil, fmt.Errorf("im: import batch size %d exceeds max %d", len(items), MaxImportMessagesBatch)
+	}
+	var out WireImportMessagesResponse
+	path := "/v1/conversations/" + url.PathEscape(remoteConvID) + "/messages/import"
+	status, _, _, err := c.doJSON(ctx, http.MethodPost, path, nil, WireImportMessagesRequest{Items: items}, true, "", &out)
+	if err != nil {
+		if status == http.StatusNotFound {
+			return nil, fmt.Errorf("%w: %v", ErrImportUnsupported, err)
+		}
+		if se, ok := AsServerError(err); ok && se.Status == http.StatusNotFound {
+			return nil, fmt.Errorf("%w: %v", ErrImportUnsupported, err)
+		}
+		return nil, err
+	}
+	if out.Results == nil {
+		out.Results = []WireImportMessageResult{}
+	}
+	return out.Results, nil
+}
+
 // 16. POST /v1/conversations/{id}/read
 type WireMarkReadRequest struct {
 	LastReadMessageID string  `json:"last_read_message_id"`
@@ -732,7 +828,27 @@ func (c *CompanyClient) MarkRead(ctx context.Context, conversationID string, req
 	return out.ReadCursor, err
 }
 
-// 17. GET /v1/events
+type WireToggleReactionRequest struct {
+	Emoji   string  `json:"emoji"`
+	On      bool    `json:"on"`
+	AsBotID *string `json:"as_bot_id,omitempty"`
+}
+
+type WireToggleReactionResponse struct {
+	Reactions []Reaction `json:"reactions"`
+}
+
+func (c *CompanyClient) ToggleReaction(ctx context.Context, conversationID, messageID string, req WireToggleReactionRequest) ([]Reaction, error) {
+	var out WireToggleReactionResponse
+	path := "/v1/conversations/" + url.PathEscape(conversationID) + "/messages/" + url.PathEscape(messageID) + "/reactions"
+	_, _, _, err := c.doJSON(ctx, http.MethodPut, path, nil, req, true, "", &out)
+	if out.Reactions == nil {
+		out.Reactions = []Reaction{}
+	}
+	return out.Reactions, err
+}
+
+// GET /v1/events
 type WireListEventsResponse struct {
 	Events    []WireEvent `json:"events"`
 	NextSeq   uint64      `json:"next_seq"`

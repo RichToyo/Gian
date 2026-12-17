@@ -2,24 +2,28 @@ import { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { MessageSquarePlus, Search, X } from 'lucide-react';
 import type { BotView } from '../bots/bots-client.js';
+import { useT } from '../i18n/index.js';
 import { readRemoteBots } from '../operations/groups.js';
 import { imRequest, ImRequestError } from './host-im-extras.js';
 
 interface Candidate {
   can_dm: boolean;
-  member: { kind: string; is_local: boolean; id: string; display_name: string; handle: string; host_label?: string };
+  connected: boolean;
+  conversation_id?: string;
+  member: { kind: string; is_local: boolean; id: string; display_name: string; handle: string; host_label?: string; status?: string };
 }
-type Peer = { id: string; name: string; handle: string; host?: string; connected?: boolean; localMember?: string };
+type Peer = { id: string; name: string; handle: string; host?: string; connected?: boolean; localMember?: string; existingConversationId?: string };
 type OpenResult = { channelId?: string; conversation?: { id: string } };
 
 export function StartDmDialog({ bots, onClose, onOpen }: {
   bots: readonly BotView[]; onClose(): void; onOpen(id: string): void;
 }) {
+  const t = useT();
   const [query, search] = useState('');
   const [members, setMembers] = useState<Peer[]>([]);
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState(false);
-  const [discovery, setDiscovery] = useState('Loading remote bots...');
+  const [discovery, setDiscovery] = useState<'loading' | 'unavailable' | ''>('loading');
 
   useEffect(() => {
     const controller = new AbortController();
@@ -31,18 +35,21 @@ export function StartDmDialog({ bots, onClose, onOpen }: {
     ]).then(([result, remote]) => {
       if (signal.aborted) return;
       const presence = new Map(remote.map(bot => [bot.memberId, bot]));
-      setMembers(result.dms.filter(row => row.can_dm && row.member.kind === 'bot').map(({ member }) => {
+      const inactiveStatuses = new Set(['offboarded', 'deleted', 'inactive', 'missing']);
+      setMembers(result.dms.filter(row => row.can_dm && (!row.member.status || !inactiveStatuses.has(row.member.status))).map(row => {
+        const { member } = row;
         const bot = presence.get(member.id);
         return { id: member.id, name: member.display_name, handle: member.handle,
+          ...(row.conversation_id ? { existingConversationId: row.conversation_id } : {}),
           ...(member.is_local ? { localMember: member.id } : {
-            host: member.host_label || bot?.environmentName || 'Remote',
-            ...(bot ? { connected: bot.connected } : {}),
+            host: member.host_label || bot?.environmentName || t('im.startDm.remoteFallback'),
+            connected: bot?.connected ?? row.connected,
           }) };
       }));
       setDiscovery('');
-    }).catch(() => { if (!signal.aborted) setDiscovery('Remote bots unavailable'); });
+    }).catch(() => { if (!signal.aborted) setDiscovery('unavailable'); });
     return () => controller.abort();
-  }, []);
+  }, [t]);
 
   const locals = new Map(members.filter(peer => peer.localMember).map(peer => [peer.id, peer]));
   const peers: Peer[] = bots.filter(bot => bot.deletedAt == null).map(bot => {
@@ -60,7 +67,9 @@ export function StartDmDialog({ bots, onClose, onOpen }: {
     try {
       let result: OpenResult;
       try {
-        result = await imRequest('dm', 'POST', peer.host ? { member_id: peer.id } : { bot_id: peer.id });
+        result = peer.existingConversationId
+          ? { channelId: peer.existingConversationId }
+          : await imRequest('dm', 'POST', peer.host ? { member_id: peer.id } : { bot_id: peer.id });
       } catch (error) {
         // Legacy strict Hosts reject bot_id. Only use a confirmed local DM search match.
         if (!(error instanceof ImRequestError && error.status === 400 && peer.localMember)) throw error;
@@ -75,28 +84,35 @@ export function StartDmDialog({ bots, onClose, onOpen }: {
     }
   }
 
+  const discoveryText = discovery === 'loading'
+    ? t('im.startDm.loadingRemote')
+    : discovery === 'unavailable'
+      ? t('im.startDm.remoteUnavailable')
+      : '';
+
   return createPortal(
     <div className="cv-modal-back" onMouseDown={event => { if (!busy && event.target === event.currentTarget) onClose(); }}>
-      <div className="cv-modal" role="dialog" aria-modal="true" aria-label="Start DM"
+      <div className="cv-modal" role="dialog" aria-modal="true" aria-label={t('im.startDm.title')}
            onKeyDown={event => { if (event.key === 'Escape' && !busy) { event.stopPropagation(); onClose(); } }}>
         <header className="cv-modal-hd">
-          <MessageSquarePlus aria-hidden /><h2>Start DM</h2><span className="cv-tr-fill" />
-          <button className="cv-tr-btn" aria-label="Close" disabled={busy} onClick={onClose}><X aria-hidden /></button>
+          <MessageSquarePlus aria-hidden /><h2>{t('im.startDm.title')}</h2><span className="cv-tr-fill" />
+          <button className="cv-tr-btn" aria-label={t('im.startDm.close')} disabled={busy} onClick={onClose}><X aria-hidden /></button>
         </header>
         <label className="cv-forward-search"><Search aria-hidden />
-          <input autoFocus placeholder="Search bots" value={query} onChange={event => search(event.target.value)} />
+          <input autoFocus placeholder={t('im.startDm.searchPlaceholder')} value={query} onChange={event => search(event.target.value)} />
         </label>
         <ul className="cv-forward-targets">
           {shown.map(peer => <li key={(peer.host ? 'remote:' : 'local:') + peer.id}>
             <button className="cv-dm-choice" disabled={busy} onClick={() => void open(peer)}>
               <span>{peer.name}</span><span>@{peer.handle}</span>
-              <small>{peer.host ? '@ ' + peer.host : 'Local'}
-                {peer.host && (peer.connected == null ? ' · Unknown' : peer.connected ? ' · Online' : ' · Offline')}</small>
+              <small>{peer.host ? '@ ' + peer.host : t('im.startDm.local')}
+                {peer.host && (peer.connected == null ? ` · ${t('im.startDm.statusUnknown')}` : peer.connected ? ` · ${t('im.startDm.statusOnline')}` : ` · ${t('im.startDm.statusOffline')}`)}
+                {peer.existingConversationId ? ` · ${t('im.startDm.openExisting')}` : ''}</small>
             </button>
           </li>)}
         </ul>
-        {discovery || (!shown.length && 'No matching bots')}
-        {failed && <span role="alert">Could not open DM. Try again.</span>}
+        {discoveryText || (!shown.length && t('im.startDm.noMatch'))}
+        {failed && <span role="alert">{t('im.startDm.openFailed')}</span>}
       </div>
     </div>, document.body);
 }

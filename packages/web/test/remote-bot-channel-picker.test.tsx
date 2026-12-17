@@ -19,6 +19,9 @@ import type { ConversationOwnerSend } from '../src/conversations/shared-types.js
 import { candidates, GroupSlotsProvider, type GroupRuntime } from '../src/bots/groups/GroupSlotsProvider.js';
 import type { BotView } from '../src/bots/bots-client.js';
 import { invalidateCompanyIm, invalidateCompanyImDirectory } from '../src/company-im/provider.js';
+import { __resetBotLooksForTest, storeBotLook } from '../src/identity/looks.js';
+import { MemberAvatar } from '../src/company-im/view/parts.js';
+import type { ImMember } from '../src/company-im/types.js';
 
 type Call = { method: string; path: string; body: unknown };
 type Handler = (call: Call) => unknown;
@@ -88,7 +91,7 @@ async function setupView({ scenes = fixtureRooms(), openChannel = vi.fn() }: { s
 const sends = (adapter: FixtureConversations) =>
   adapter.writes.filter(write => write.op === 'send').map(write => write.input as ConversationOwnerSend);
 
-beforeEach(() => { clearScopeMemory(); });
+beforeEach(() => { clearScopeMemory(); __resetBotLooksForTest(); });
 afterEach(() => { vi.unstubAllGlobals(); });
 
 describe('Company IM remote bot candidate deduplication', () => {
@@ -130,6 +133,7 @@ describe('Company IM remote bots in Create Channel & Add/Manage Members pickers'
 
     const { user, openChannel } = await setupView();
     await user.click(screen.getByTestId('channel-create'));
+    await user.click(await screen.findByTestId('channel-browse-create'));
     const form = await screen.findByTestId('channel-create-form');
     await user.type(within(form).getByRole('textbox', { name: 'Name' }), 'release-ops');
 
@@ -171,6 +175,7 @@ describe('Company IM remote bots in Create Channel & Add/Manage Members pickers'
 
     const { user, openChannel } = await setupView();
     await user.click(screen.getByTestId('channel-create'));
+    await user.click(await screen.findByTestId('channel-browse-create'));
     const form = await screen.findByTestId('channel-create-form');
     await user.type(within(form).getByRole('textbox', { name: 'Name' }), 'failing-room');
     const remoteRow = await within(form).findByTestId('channel-create-bot-remote:dev_mac_studio_b:mem_remote_scout');
@@ -380,6 +385,7 @@ describe('Company IM remote bots in Create Channel & Add/Manage Members pickers'
 
     const { user } = await setupView();
     await user.click(screen.getByTestId('channel-create'));
+    await user.click(await screen.findByTestId('channel-browse-create'));
     const form = await screen.findByTestId('channel-create-form');
     expect(await within(form).findByTestId('channel-create-bot-remote:dev_mac_studio_b:mem_remote_scout')).toBeInTheDocument();
 
@@ -431,6 +437,7 @@ describe('Company IM remote bots in Create Channel & Add/Manage Members pickers'
 
     const { user } = await setupView();
     await user.click(screen.getByTestId('channel-create'));
+    await user.click(await screen.findByTestId('channel-browse-create'));
     const form = await screen.findByTestId('channel-create-form');
     await waitFor(() => expect(remoteFetchCount).toBe(1));
 
@@ -459,5 +466,148 @@ describe('Company IM remote bots in Create Channel & Add/Manage Members pickers'
     });
     await new Promise(resolve => setTimeout(resolve, 30));
     expect(remoteFetchCount).toBe(2);
+  });
+});
+
+describe('Members popover avatars, inactive filtering, and inline error visibility', () => {
+  const CUSTOM_IMG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+  const STALE_IMG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+
+  it('excludes deleted local bots, bot_-prefixed joined bots, and offboarded/inactive/missing remote bots', () => {
+    const active = { ...localBot('active-1', 'Active Local'), look: { kind: 'image' as const, color: 'azure' as const, dataUrl: CUSTOM_IMG } };
+    const joined = localBot('joined-1', 'Already Joined');
+    const deleted = { ...localBot('deleted-1', 'Deleted Local'), deletedAt: '2026-12-01T00:00:00Z' } as unknown as BotView;
+
+    const list = candidates(
+      [active, joined, deleted],
+      [
+        companyRemoteBot({ memberId: 'mem_offboarded', remoteBotId: 'mem_offboarded', name: 'Offboarded', status: 'offboarded' as RemoteBotSummary['status'] }),
+        companyRemoteBot({ memberId: 'mem_deleted', remoteBotId: 'mem_deleted', name: 'Deleted', status: 'deleted' as RemoteBotSummary['status'] }),
+        companyRemoteBot({ memberId: 'mem_inactive', remoteBotId: 'mem_inactive', name: 'Inactive', status: 'inactive' as RemoteBotSummary['status'] }),
+        companyRemoteBot({ memberId: 'mem_missing', remoteBotId: 'mem_missing', name: 'Missing', status: 'missing' }),
+        companyRemoteBot({ memberId: 'mem_offline', remoteBotId: 'mem_offline', name: 'Offline Active', status: 'offline', connected: false }),
+        companyRemoteBot({ memberId: 'mem_online', remoteBotId: 'mem_online', name: 'Online Active', status: 'online', avatarUrl: 'https://cdn.example/remote.png' }),
+      ],
+      new Set(['bot_joined-1']),
+    );
+
+    expect(list.map(item => item.memberId)).toEqual(['active-1', 'mem_offline', 'mem_online']);
+    expect(list[0]!.look).toEqual({ kind: 'image', color: 'azure', dataUrl: CUSTOM_IMG });
+    expect(list[2]!.avatarUrl).toBe('https://cdn.example/remote.png');
+  });
+
+  it('renders custom bot.look avatars for IN THIS CHANNEL (including bot_ prefix) and ADD A BOT, preferring bot.look over cache', async () => {
+    storeBotLook('cand-1', { kind: 'image', color: 'rose', dataUrl: STALE_IMG });
+    const botsWithLooks: BotView[] = [
+      { ...localBot('member-1', 'Joined Bot'), look: { kind: 'image', color: 'azure', dataUrl: CUSTOM_IMG } } as BotView,
+      { ...localBot('cand-1', 'Candidate Bot'), look: { kind: 'image', color: 'teal', dataUrl: CUSTOM_IMG } } as BotView,
+    ];
+    const scenes = fixtureRooms();
+    scenes[0]!.directory.items[0]!.members = [
+      { kind: 'owner', id: 'owner', name: 'You' },
+      { kind: 'bot', id: 'bot_member-1', name: 'Joined Bot' },
+    ];
+    stubHost(({ method, path }) => {
+      if (method === 'GET' && path === '/api/remote/settings') return { devices: [] };
+      if (method === 'GET' && path === '/api/pa/remote-bots') {
+        return { items: [companyRemoteBot({ memberId: 'mem_r1', remoteBotId: 'mem_r1', name: 'Remote R1', avatarUrl: 'https://cdn.example/r1.png' })] };
+      }
+      if (method === 'POST' && path.endsWith('/hints/query')) {
+        return { channelId: 'build', epoch: 'epoch-1', revision: 4, rootId: null, hints: [] };
+      }
+      return undefined;
+    });
+
+    const adapter = fixtureConversations(scenes);
+    const store = new ConversationStore(adapter);
+    await act(async () => { await store.loadDirectory(); });
+    const runtime: GroupRuntime = { store, bots: botsWithLooks, openChannel: vi.fn() };
+    function View() {
+      const [pane, setPane] = useState<RightPane>(null);
+      return <ConversationView store={store} channelId="build" bots={new Map()} pane={pane} onPane={setPane} onOpenWorker={() => undefined} />;
+    }
+    render(
+      <LocaleProvider>
+        <GroupSlotsProvider runtime={runtime} probe={async () => ({ botExchangeCap: 3 })}>
+          <View />
+        </GroupSlotsProvider>
+      </LocaleProvider>,
+    );
+    await screen.findByTestId('timeline');
+    const user = userEvent.setup();
+    await user.click(screen.getByTestId('members-toggle'));
+    const pop = screen.getByTestId('members-popover');
+
+    const joinedRow = within(pop).getByTestId('member-bot_member-1');
+    const joinedImg = joinedRow.querySelector('img');
+    expect(joinedImg).not.toBeNull();
+    expect(joinedImg?.getAttribute('src')).toBe(CUSTOM_IMG);
+
+    const candRow = within(pop).getByTestId('member-candidate-cand-1');
+    const candImg = candRow.querySelector('img');
+    expect(candImg).not.toBeNull();
+    expect(candImg?.getAttribute('src')).toBe(CUSTOM_IMG);
+
+    const remoteRow = await within(pop).findByTestId('member-candidate-remote:dev_mac_studio_b:mem_r1');
+    const remoteImg = remoteRow.querySelector('img');
+    expect(remoteImg).not.toBeNull();
+    expect(remoteImg?.getAttribute('src')).toBe('https://cdn.example/r1.png');
+  });
+
+  it('surfaces inline error at the top of Members popover when adding a bot returns 409', async () => {
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init: RequestInit = {}) => {
+      const rawUrl = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      const path = new URL(rawUrl, 'http://localhost').pathname;
+      const method = init.method ?? 'GET';
+      if (method === 'GET' && path === '/api/remote/settings') return Response.json({ devices: [] });
+      if (method === 'GET' && path === '/api/pa/remote-bots') return Response.json({ items: [] });
+      if (method === 'PUT' && path.startsWith('/api/pa/channels/build/members/')) {
+        return new Response(
+          JSON.stringify({ error: 'conflict: bot "Inbox" must be published to Company IM before joining a company channel. Publish it in Settings > Company IM first.' }),
+          { status: 409, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (method === 'POST' && path.endsWith('/hints/query')) {
+        return Response.json({ channelId: 'build', epoch: 'epoch-1', revision: 4, rootId: null, hints: [] });
+      }
+      return new Response(JSON.stringify({ error: 'Not found' }), { status: 404 });
+    }));
+
+    const scenes = fixtureRooms();
+    scenes[0]!.directory.items[0]!.members = [{ kind: 'owner', id: 'owner', name: 'You' }];
+    const { user } = await setupView({ scenes });
+    await user.click(screen.getByTestId('members-toggle'));
+    const pop = screen.getByTestId('members-popover');
+    await user.click(within(pop).getByTestId('member-add-inbox'));
+
+    const alert = await within(pop).findByTestId('members-error');
+    expect(alert).toHaveRole('alert');
+    expect(alert.textContent).toContain('must be published to Company IM');
+    // Placed before the first heading so it stays visible without scrolling down a long list.
+    expect(pop.firstElementChild).toBe(alert);
+  });
+
+  it('renders custom metadata.look image in company-im MemberAvatar and prefers metadata over stale cache', () => {
+    storeBotLook('local-meta', { kind: 'image', color: 'rose', dataUrl: STALE_IMG });
+    const withImage: ImMember = {
+      id: 'bot_local-meta',
+      kind: 'bot',
+      status: 'active',
+      handle: 'local-meta',
+      display_name: 'Local Meta',
+      host_label: 'This Mac',
+      is_local: true,
+      metadata: { look: { kind: 'image', color: 'azure', dataUrl: CUSTOM_IMG } },
+    };
+    const { container, rerender } = render(<MemberAvatar member={withImage} size={24} />);
+    expect(container.querySelector('img')?.getAttribute('src')).toBe(CUSTOM_IMG);
+
+    const resetToLetter: ImMember = {
+      ...withImage,
+      metadata: { look: { kind: 'letter', color: 'moss' } },
+    };
+    rerender(<MemberAvatar member={resetToLetter} size={24} />);
+    expect(container.querySelector('img')).toBeNull();
+    expect(container.textContent).toBe('L');
   });
 });

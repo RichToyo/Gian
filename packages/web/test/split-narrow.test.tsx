@@ -11,7 +11,7 @@ import { ContextMenuProvider } from '../src/components/ContextMenu.js';
 import type { TabDescription } from '../src/components/shell/Workbench.js';
 import { LocaleProvider } from '../src/i18n/index.js';
 import { initialWorkbench, openTab, type TabRef } from '../src/workbench/model.js';
-import { IdeShell, PANEL1_MIN_WIDTH } from '../src/workbench/IdeShell.js';
+import { IdeShell, PANEL1_MIN_WIDTH, panel2MaxWidth, sidebarMaxWidth } from '../src/workbench/IdeShell.js';
 import {
   IDE_LAYOUT_STORAGE_KEY, keepPanel1Tabs, parseIdeLayout, serializeIdeLayout, initialIdeLayout, snapSidebarWidth, useIdeLayout,
 } from '../src/workbench/use-ide-layout.js';
@@ -50,6 +50,17 @@ describe('Left sidebar magnetic snap (M0.2)', () => {
   });
 });
 
+describe('Outer pane maximum widths', () => {
+  it('raises the wide-screen limits while reserving the Panel 1 minimum', () => {
+    expect(sidebarMaxWidth(1800, 380)).toBe(560);
+    expect(sidebarMaxWidth(1400, 380)).toBe(500);
+    expect(sidebarMaxWidth(900, 380)).toBe(220);
+    expect(panel2MaxWidth(2400, 280)).toBe(1200);
+    expect(panel2MaxWidth(1400, 280)).toBe(600);
+    expect(panel2MaxWidth(1000, 560)).toBe(300);
+  });
+});
+
 describe('Panel 2 folds last (Q24, M9.9)', () => {
   function Shell({ collapsed }: { collapsed: boolean }) {
     const ide = useIdeLayout();
@@ -70,6 +81,30 @@ describe('Panel 2 folds last (Q24, M9.9)', () => {
   const width = (px: number) => act(() => {
     Object.defineProperty(window, 'innerWidth', { configurable: true, value: px });
     window.dispatchEvent(new Event('resize'));
+  });
+  const pointer = (target: EventTarget, type: string, clientX: number) => act(() => {
+    target.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true, clientX, button: 0 }));
+  });
+
+  it('applies the viewport cap while dragging Panel 2', () => {
+    width(1400);
+    const { container } = render(inApp(<Shell collapsed={false} />));
+    act(() => { screen.getByTestId('open-p2').click(); });
+    const grip = container.querySelector('.rp-sash')!;
+    pointer(grip, 'pointerdown', 1000);
+    pointer(window, 'pointermove', -5000);
+    pointer(window, 'pointerup', -5000);
+    expect(screen.getByTestId('ide-shell').style.getPropertyValue('--rp-w')).toBe('600px');
+  });
+
+  it('allows the main sidebar to reach its new maximum without opening Panel 2', () => {
+    width(1400);
+    const { container } = render(inApp(<Shell collapsed={false} />));
+    const grip = container.querySelector('.side-sash')!;
+    pointer(grip, 'pointerdown', 0);
+    pointer(window, 'pointermove', 5000);
+    pointer(window, 'pointerup', 5000);
+    expect(screen.getByTestId('ide-shell').style.getPropertyValue('--side-w')).toBe('560px');
   });
 
   it('folds Panel 2 to its tabs only when Panel 1 would drop under its minimum', () => {

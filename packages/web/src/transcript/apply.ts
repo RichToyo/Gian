@@ -723,7 +723,11 @@ export function applyEnvelope(
       // delivery identity, kept for the bot stream's per-turn labels. They
       // never take part in echo reconciliation.
       ...(typeof data.origin === 'object' && data.origin !== null && !Array.isArray(data.origin) ? { origin: data.origin as Record<string, unknown> } : {}),
-      ...(typeof data.delivery_id === 'string' && data.delivery_id ? { deliveryId: data.delivery_id } : {}),
+      ...(typeof data.delivery_id === 'string' && data.delivery_id
+        ? { deliveryId: data.delivery_id }
+        : typeof data.deliveryId === 'string' && data.deliveryId
+          ? { deliveryId: data.deliveryId }
+          : {}),
     };
     // The host prepends a sentinel-wrapped meta block to the user text: the
     // Manager system prompt / a `create_subtask` note (<<gian:manager-system>>),

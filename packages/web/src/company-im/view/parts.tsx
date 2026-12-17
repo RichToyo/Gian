@@ -1,6 +1,7 @@
 /** Small shared pieces for the company IM view: avatars, host badges, a toast. */
 import { useEffect, useState } from 'react';
 import { Laptop, WifiOff } from 'lucide-react';
+import { useBotLook } from '../../identity/looks.js';
 import type { ImMember } from '../types.js';
 
 function lane(id: string): number {
@@ -9,13 +10,21 @@ function lane(id: string): number {
   return (h % 8) + 1;
 }
 
-/** The Default avatar: initial letter on one of the 8 colours (Rev 4 #1). */
+/** Member avatar: uploaded image from metadata/look, else initial letter on one of 8 colours. */
 export function MemberAvatar({ member, size = 32, fallback = '?' }: { member: ImMember | undefined; size?: number; fallback?: string }) {
   const name = member?.display_name ?? fallback;
+  const isLocalBot = member?.kind === 'bot' && member.is_local;
+  const metaLook = member?.metadata?.look ?? null;
+  const localLook = useBotLook({ id: member?.id ?? '', look: isLocalBot ? metaLook : null });
+  const imageUrl = (metaLook?.kind === 'image' && metaLook.dataUrl)
+    || (member?.metadata?.avatar_url || null)
+    || (isLocalBot && localLook.kind === 'image' ? localLook.dataUrl : null);
+  const [broken, setBroken] = useState<string | null>(null);
+  const src = imageUrl && broken !== imageUrl ? imageUrl : null;
   return (
-    <span className={`ima-av${member?.kind === 'bot' ? ' bot' : ''}${member?.status === 'offboarded' ? ' gone' : ''}`} aria-hidden
+    <span className={`ima-av${member?.kind === 'bot' ? ' bot' : ''}${member?.status === 'offboarded' ? ' gone' : ''}${src ? ' pic' : ''}`} aria-hidden
           style={{ width: size, height: size, fontSize: Math.round(size * 0.42), ['--ima-lane' as string]: `var(--lane-${lane(member?.id ?? name)})` }}>
-      {name.trim().charAt(0).toUpperCase() || '?'}
+      {src ? <img src={src} alt="" draggable={false} onError={() => setBroken(src)} /> : (name.trim().charAt(0).toUpperCase() || '?')}
     </span>
   );
 }

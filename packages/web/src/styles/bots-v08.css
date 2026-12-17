@@ -29,6 +29,8 @@
   background: none; color: var(--text-2); box-shadow: inset 0 0 0 1px oklch(from var(--text) l c h / 0.1);
   display: inline-flex; align-items: center; gap: 6px;
 }
+.b8-side > .b8-chips { flex: none; }
+.b8-side > .b8-chips button { min-height: 28px; height: auto; line-height: 1.4; white-space: nowrap; }
 .b8-chips button.on { background: var(--text); color: var(--surface); box-shadow: none; }
 .b8-chip-n { font-weight: 650; opacity: 0.75; }
 .b8-scroll { flex: 1; min-height: 0; overflow-y: auto; padding: 0 8px 14px; }
@@ -283,3 +285,48 @@ button.bp8-line:hover { background: oklch(from var(--text) l c h / 0.05); }
 .gear8-agent-act { display: flex; justify-content: flex-end; gap: 8px; margin-top: 6px; }
 .gear8-runtime .select8 { min-width: 0; width: min(220px, 100%); }
 .gear8-note { margin: 2px 0 8px; }
+
+/* Job-grouped Task drawer. */
+.bp8-job { margin-bottom: 8px; padding: 9px; border-radius: 12px; background: var(--surface); box-shadow: inset 0 0 0 1px oklch(from var(--text) l c h / 0.07); }
+.bp8-job-head { display: flex; align-items: flex-start; gap: 5px; min-width: 0; }
+.bp8-job-head > svg { flex: none; width: 14px; height: 14px; margin-top: 3px; color: var(--text-3); }
+.bp8-job-toggle { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; padding: 0; border: 0; background: transparent; color: var(--text); text-align: left; cursor: pointer; }
+.bp8-job-title { display: flex; align-items: flex-start; gap: 7px; min-width: 0; }
+.bp8-job-title .b8-dot { flex: none; margin-top: 6px; }
+.bp8-job-title strong { min-width: 0; font: 650 14px/1.4 var(--font-sans); overflow-wrap: anywhere; }
+.bp8-job-toggle > .bp8-dim { display: block; padding-left: 15px; font-size: 12px; }
+.bp8-job-cancel { flex: none; padding: 1px 3px; border: 0; background: transparent; color: var(--text-3); font-size: 11px; cursor: pointer; }
+.bp8-job-cancel:hover { color: var(--danger); }
+.bp8-job-goal { margin: 7px 2px 8px 15px; color: var(--text-2); font: 12.5px/1.45 var(--font-sans); white-space: pre-wrap; overflow-wrap: anywhere; }
+.bp8-job-workers { display: flex; flex-direction: column; gap: 4px; margin: 7px 0 0 15px; }
+.bp8-worker-row { position: relative; min-width: 0; border-radius: 8px; background: oklch(from var(--text) l c h / 0.035); }
+.bp8-worker-row.on { box-shadow: inset 0 0 0 1.5px var(--accent-ring); }
+.bp8-worker-open { width: 100%; min-width: 0; display: flex; flex-direction: column; gap: 3px; padding: 7px 8px; border: 0; border-radius: inherit; background: transparent; color: var(--text); text-align: left; cursor: pointer; }
+.bp8-worker-open:hover { background: oklch(from var(--text) l c h / 0.035); }
+.bp8-worker-top { display: flex; align-items: flex-start; gap: 7px; min-width: 0; }
+.bp8-worker-top > strong { flex: 1; min-width: 0; display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; font: 600 12.5px/1.35 var(--font-sans); overflow-wrap: anywhere; }
+.bp8-worker-status { flex-shrink: 0; white-space: nowrap; margin: 0; height: 19px; padding: 0 6px; font-size: 10.5px; }
+.bp8-worker-meta { display: block; min-width: 0; padding-right: 30px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-3); font: 11.5px/1.4 var(--font-sans); }
+.bp8-worker-stop { position: absolute; right: 7px; bottom: 5px; padding: 0; border: 0; background: transparent; color: var(--text-3); font-size: 10.5px; cursor: pointer; }
+.bp8-worker-stop:hover { color: var(--danger); }
+.bp8-worker-report { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; color: var(--text-2); font: 11.5px/1.4 var(--font-sans); }
+.bp8-standalone > h5 { margin: 9px 0 4px; color: var(--text-3); font: 600 11px/1.4 var(--font-sans); }
+.bp8-section-toggle { width: 100%; padding: 0; border: 0; background: transparent; text-align: left; cursor: pointer; }
+.bp8-section-toggle > svg:last-child { margin-left: auto; }
+.bp8-schedule-list, .bp8-completed-list { display: flex; flex-direction: column; gap: 4px; margin-top: 5px; }
+.bp8-schedule-list .bp8-line > span:first-of-type { display: flex; flex-direction: column; }
+.bp8-schedule-list small { color: var(--text-3); font-size: 11px; }
+.bp8-completed-job { border-radius: 9px; background: oklch(from var(--text) l c h / 0.025); }
+.bp8-completed-toggle { width: 100%; min-width: 0; display: flex; align-items: flex-start; gap: 7px; padding: 7px 6px; border: 0; border-radius: inherit; background: transparent; color: var(--text); text-align: left; cursor: pointer; }
+.bp8-completed-toggle:hover { background: oklch(from var(--text) l c h / 0.04); }
+.bp8-completed-icon { flex: none; color: var(--ok); }
+.bp8-completed-icon[data-failed] { color: var(--danger); }
+.bp8-completed-icon svg { width: 14px; height: 14px; }
+.bp8-completed-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.bp8-completed-main strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 600 12.5px/1.4 var(--font-sans); }
+.bp8-completed-main .bp8-dim { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11.5px; }
+.bp8-completed-time { flex: none; font-size: 11px; white-space: nowrap; }
+.bp8-completed-toggle > svg { flex: none; width: 13px; height: 13px; color: var(--text-3); }
+.bp8-completed-detail { padding: 0 6px 7px 27px; }
+.bp8-completed-detail .bp8-job-goal { margin-left: 0; }
+.bp8-attention-failed { width: 100%; border: 0; color: var(--text); text-align: left; cursor: pointer; }

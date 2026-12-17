@@ -23,11 +23,12 @@
  *
  * The draft lives with the caller (`ScopeComposer`): this box edits it.
  */
-import { useRef, useState, type DragEvent, type FormEvent, type ReactNode, type Ref } from 'react';
+import { useContext, useRef, useState, type DragEvent, type FormEvent, type ReactNode, type Ref } from 'react';
 import {
-  AtSign, Bold, Code, Italic, Link2, List, ListOrdered, Quote, Scissors, SendHorizontal, Smile, SquareCode, Strikethrough, Type, ImagePlus, Paperclip,
+  AtSign, Bold, Code, Italic, Link2, List, ListOrdered, Quote, RemoveFormatting, Scissors, SendHorizontal, Smile, SquareCode, Strikethrough, Type, ImagePlus, Paperclip,
 } from 'lucide-react';
 import { RichTextBox, type RichFormat, type RichTextBoxHandle } from './RichTextBox.js';
+import { ImageZoomContext } from '@gian/chat-ui';
 import { MAX_MESSAGE_CONTEXT_ITEMS } from '@gian/shared';
 import { MAX_FILE_BYTES, dedupeAttachmentName, isNativeImageMime } from '../attachments.js';
 import { desktopBridge, type GianDesktopFilesApi } from '../desktop-bridge.js';
@@ -137,6 +138,7 @@ export function ImComposer({
   const [emoji, setEmoji] = useState(false);
   const [capturing, setCapturing] = useState(false);
   const t = useT();
+  const zoomImage = useContext(ImageZoomContext);
   const imageInput = useRef<HTMLInputElement>(null);
   const fileInput = useRef<HTMLInputElement>(null);
   const [dragging, setDragging] = useState(false);
@@ -189,7 +191,7 @@ export function ImComposer({
       // A picture not on the Host can only be uploaded; another file needs its path.
       if (!file.type.startsWith('image/')) { setNotice(t('imComposer.needsPath')); continue; }
       const screenshot = source === 'paste' && isScreenshotPaste(file);
-      const name = screenshot ? screenshotName(new Date(), taken) : dedupeAttachmentName(file.name || 'image.png', taken);
+      const name = screenshot ? screenshotName(new Date(), taken, file.type) : dedupeAttachmentName(file.name || 'image.png', taken);
       taken.add(name);
       startUpload(file, screenshot ? 'screenshot' : source, name);
     }
@@ -236,7 +238,7 @@ export function ImComposer({
       const file = await capture();
       if (!file) return;
       const taken = new Set(parts.uploads.map(item => item.name));
-      startUpload(file, 'screenshot', screenshotName(new Date(), taken));
+      startUpload(file, 'screenshot', screenshotName(new Date(), taken, file.type));
     } catch {
       setNotice(t('imComposer.captureFailed'));
     } finally {
@@ -300,7 +302,8 @@ export function ImComposer({
             <div className="imc-tiles">
               {images.map(item => (
                 <ImageTile key={item.id} name={item.name} src={item.previewUrl} screenshot={item.source === 'screenshot'} state={item.state}
-                           error={item.error} onRemove={() => remove(item.id)} testId={`imc-image-${item.id}`} />
+                           error={item.error} onOpen={() => { if (item.previewUrl) zoomImage?.(item.previewUrl, item.name); }}
+                           onRemove={() => remove(item.id)} testId={`imc-image-${item.id}`} />
               ))}
             </div>
           )}
@@ -326,6 +329,11 @@ export function ImComposer({
             <button key={item.kind} type="button" aria-label={t(item.label)} title={t(item.label)} data-testid={`${testId}-format-${item.kind}`}
                     onMouseDown={event => event.preventDefault()} onClick={() => box.current?.format(item.kind)}>{item.icon}</button>
           ))}
+          <span className="imc-format-separator" aria-hidden>|</span>
+          <button type="button" aria-label={t('imComposer.format.clear')} title={t('imComposer.format.clear')} data-testid={`${testId}-format-clear`}
+                  onMouseDown={event => event.preventDefault()} onClick={() => box.current?.format('clear')}>
+            <RemoveFormatting aria-hidden />
+          </button>
         </div>
       )}
       {rich ? (

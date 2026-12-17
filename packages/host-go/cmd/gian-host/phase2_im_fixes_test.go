@@ -383,6 +383,10 @@ func TestP2BUG04_IMBotWakeChannelAndDMWritebackAndReceiptFinalization(t *testing
 				}
 			}
 			if hasBotReply && doneReceipt {
+				s, err := db.Sessions().Get(ctx, bot.SessionID)
+				if err != nil || s.Unread {
+					t.Fatalf("IM wake duplicated into bot unread: unread=%v err=%v", s.Unread, err)
+				}
 				return
 			}
 			time.Sleep(50 * time.Millisecond)
@@ -571,6 +575,24 @@ func TestP2BUG04_IMBotWakeChannelAndDMWritebackAndReceiptFinalization(t *testing
 			t.Fatalf("expected enrolled company bot reply to be enqueued/synced via im_outbox (msg=%s)", coSent.Message.ID)
 		}
 	}
+
+	// The workbench sends to the same bot and also resolves to DM scope.
+	// Its completion must still mark the session unread after IM activity.
+	owner := httptest.NewRecorder()
+	h.ServeHTTP(owner, httptest.NewRequest(http.MethodPost, "/api/pa/bots/"+bot.ID+"/messages",
+		strings.NewReader(`{"text":"OWNER_PING_OK","key":"owner"}`)))
+	if owner.Code != http.StatusCreated {
+		t.Fatalf("owner composer send: %d", owner.Code)
+	}
+	deadline = time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		s, err := db.Sessions().Get(ctx, bot.SessionID)
+		if err == nil && s.Status == "done" && s.Unread {
+			return
+		}
+		time.Sleep(30 * time.Millisecond)
+	}
+	t.Fatal("direct owner bot completion did not set unread")
 }
 
 func TestP2BUG05_PABotPrimarySessionRoleGrantsAndChannelRead(t *testing.T) {

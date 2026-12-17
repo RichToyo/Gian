@@ -520,7 +520,9 @@ export function useAppSocket(input: UseAppSocketInput): void {
           });
           for (const approval of message.approvals) projectLocalBrowserApproval(approval);
           // Canonical native-option store for Inbox decisions (issue #1).
-          syncPendingApprovals(message.approvals);
+          syncPendingApprovals(message.approvals, new Set(
+            message.sessions.filter(session => session.quiet_for_owner).map(session => session.id),
+          ));
           // Complete replacement of the Side Chat read-model set (proposal
           // §10.5.2/§10.5.3); Hosts predating the amendment omit the field.
           const syncSideChats = message.sidechats ?? [];
@@ -917,7 +919,8 @@ export function useAppSocket(input: UseAppSocketInput): void {
           }));
           return;
         case 'approval:created':
-          upsertPendingApproval(message.approval);
+          upsertPendingApproval(message.approval, current.sessionsRef.current
+            .find(session => session.id === message.approval.session_id)?.quiet_for_owner === true);
           projectLocalBrowserApproval(message.approval);
           return;
         case 'approval:updated':

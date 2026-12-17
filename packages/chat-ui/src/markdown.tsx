@@ -1,5 +1,5 @@
-import { isValidElement, useContext, useMemo } from 'react';
-import ReactMarkdown from 'react-markdown';
+import { isValidElement, useContext, useEffect, useMemo, useRef } from 'react';
+import ReactMarkdown, { defaultUrlTransform } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import remarkMath from 'remark-math';
 import remarkCjkFriendly from 'remark-cjk-friendly/parseOnly';
@@ -10,6 +10,7 @@ import { normalizeGfmTables } from './markdown-tables.js';
 import { MermaidDiagram, looksLikeMermaid } from './markdown-mermaid.js';
 import { CopyButton } from './copy-button.js';
 import { LinkAnchor } from './links/LinkAnchor.js';
+import { rehypeLinkifyTargets } from './links/rehype-linkify.js';
 import { FileRefRehypeContext } from './contexts.js';
 
 // FileLink moved to links/file-link.tsx; re-exported here so existing
@@ -95,8 +96,24 @@ function MarkdownPre({ children }: { node?: unknown; children?: React.ReactNode 
  *  scrolling container so a wide table scrolls on its own (touch-friendly on
  *  narrow viewports) instead of widening the whole transcript. */
 function MarkdownTable({ children }: { node?: unknown; children?: React.ReactNode }) {
+  const wrapRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const wrap = wrapRef.current;
+    const table = wrap?.querySelector('table');
+    const prose = wrap?.parentElement;
+    if (!wrap || !table || !prose) return;
+    const measure = () => {
+      wrap.dataset.wide = String(table.scrollWidth > prose.clientWidth + 1);
+    };
+    measure();
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(prose);
+    observer.observe(table);
+    return () => observer.disconnect();
+  }, []);
   return (
-    <div className="md-table-scroll">
+    <div ref={wrapRef} className="md-table-scroll md-table-wrap" data-wide="false">
       <table>{children}</table>
     </div>
   );
@@ -214,9 +231,28 @@ function rehypeInlineSlots() {
   return (tree: SlotTreeNode) => visit(tree, false);
 }
 
-export function MarkdownText({ children, preserveBoundarySpaces = false, linksOnly = false, renderSlot }: {
+const SOFT_BREAK_SKIP = new Set(['code', 'inlineCode', 'table', 'tableCell', 'math', 'inlineMath', 'html', 'break']);
+
+function remarkSoftBreaks() {
+  const visit = (node: MarkdownBoundaryNode) => {
+    if (!node.children || SOFT_BREAK_SKIP.has(node.type)) return;
+    node.children = node.children.flatMap(child => {
+      if (child.type !== 'text' || !child.value?.includes('\n')) return [child];
+      const parts = child.value.split(/\r?\n/);
+      return parts.flatMap((value, index) => [
+        ...(index > 0 ? [{ type: 'break' }] : []),
+        ...(value ? [{ type: 'text', value }] : []),
+      ]);
+    });
+    for (const child of node.children) visit(child);
+  };
+  return (tree: MarkdownBoundaryNode) => visit(tree);
+}
+
+export function MarkdownText({ children, preserveBoundarySpaces = false, softBreaks = false, linksOnly = false, renderSlot }: {
   children: string;
   preserveBoundarySpaces?: boolean;
+  softBreaks?: boolean;
   /** Keep only inline links in compact cards and event details. */
   linksOnly?: boolean;
   /** Renders inline slot tokens (see inlineSlotToken) as widgets spliced into
@@ -232,6 +268,7 @@ export function MarkdownText({ children, preserveBoundarySpaces = false, linksOn
       // so the `code` override sees the raw diagram source.
       [rehypeHighlight, { detect: false, plainText: ['mermaid'] }],
       ...(makeRehype ? [makeRehype] : []),
+      rehypeLinkifyTargets,
       ...(renderSlot ? [rehypeInlineSlots] : []),
     ],
     [makeRehype, renderSlot],
@@ -258,11 +295,12 @@ export function MarkdownText({ children, preserveBoundarySpaces = false, linksOn
   return (
     <ReactMarkdown
       remarkPlugins={preserveBoundarySpaces
-        ? [remarkGfm, remarkMath, remarkCjkFriendly, [remarkBoundarySpaces, { source }]]
-        : [remarkGfm, remarkMath, remarkCjkFriendly]}
+        ? [remarkGfm, remarkMath, remarkCjkFriendly, ...(softBreaks ? [remarkSoftBreaks] : []), [remarkBoundarySpaces, { source }]]
+        : [remarkGfm, remarkMath, remarkCjkFriendly, ...(softBreaks ? [remarkSoftBreaks] : [])]}
       rehypePlugins={rehypePlugins as never}
       {...(linksOnly ? { allowedElements: ['a'], unwrapDisallowed: true } : {})}
       components={components}
+      urlTransform={url => /^file:\/\//i.test(url) ? url : defaultUrlTransform(url)}
     >
       {source}
     </ReactMarkdown>

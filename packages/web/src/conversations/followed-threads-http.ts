@@ -9,12 +9,6 @@
  * - `threads.followed.subscribe` / `threads.followed.changed`
  *   (`conversationSocketSchemas`) over a `FollowedThreadsSocket`.
  *
- * WAITS ON CORE: the two routes (OWNERSHIP "Followed Threads handoff",
- * Core rows) and the two socket envelopes in the local WebSocket protocol
- * (`ClientToServerMessage` / `ServerToClientMessage` in shared/web.ts do not
- * carry them yet). Until then `probeFollowedThreads` reports unavailable and
- * the app shows no Threads entry.
- *
  * Transport (UI Operation Layer): the list is read through api.ts
  * `loadPaResource`; a follow change is the registered `conversation.follow`
  * operation (operations/conversations.ts). Nothing here calls `fetch`.

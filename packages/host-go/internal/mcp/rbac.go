@@ -32,7 +32,9 @@ func IsAdminOnlyMethod(method string) bool {
 // InternalOnlyMethod reports whether method is forbidden to external_controller actors.
 func InternalOnlyMethod(method string) bool {
 	return strings.HasPrefix(method, "pa.") ||
+		strings.HasPrefix(method, "im.") ||
 		strings.HasPrefix(method, "browser.") ||
+		strings.HasPrefix(method, "computer.") ||
 		strings.HasPrefix(method, "schedule.")
 }
 
@@ -59,14 +61,13 @@ func DefaultExternalStandardGrants() []string {
 	return out
 }
 
-// DefaultInternalSessionGrants returns the exact 47 TS default grants for ordinary
-// internal sessions (packages/host/src/tool/credentials.ts defaultInternalSessionGrants) (P2-1):
-// all 62 methods minus pa.connectors.* (4), pa.channel.* (4), pa.memory.read (1), and USER_TASK_METHODS (6) = 47.
+// DefaultInternalSessionGrants returns the default grants for ordinary internal
+// sessions. PA connectors/channel methods, IM, private memory, and user-task methods are excluded.
 func DefaultInternalSessionGrants() []string {
 	var out []string
 	for _, t := range AllCanonicalTools() {
 		m := t.Name
-		if strings.HasPrefix(m, "pa.connectors.") || strings.HasPrefix(m, "pa.channel.") || m == "pa.memory.read" {
+		if strings.HasPrefix(m, "pa.connectors.") || strings.HasPrefix(m, "pa.channel.") || strings.HasPrefix(m, "im.") || m == "pa.memory.read" {
 			continue
 		}
 		if userTaskMethods[m] {
@@ -77,13 +78,19 @@ func DefaultInternalSessionGrants() []string {
 	return out
 }
 
-// PABotToolGrants returns the PA Bot grant set:
-// 28 base methods (NO session.update), or 32 when channelEpochReady is true (P2-1).
+// PABotToolGrants returns PA orchestration, IM, scoped session, workspace,
+// bot coordination, job cancellation, and private memory grants, plus legacy
+// channel methods when channelEpochReady is true.
 func PABotToolGrants(channelEpochReady bool) []string {
 	grants := []string{
 		"pa.routes",
 		"pa.progress",
 		"pa.memory.read",
+		"pa.memory.list",
+		"pa.memory.write",
+		"pa.bot.update",
+		"pa.bots.list",
+		"pa.job.cancel",
 		"pa.delegate",
 		"pa.status",
 		"pa.connectors.list",
@@ -95,9 +102,18 @@ func PABotToolGrants(channelEpochReady bool) []string {
 		"pa.work",
 		"pa.ask",
 		"pa.search",
-		"session.create",
+		"session.list",
+		"session.get",
+		"session.read",
+		"session.update",
+		"session.archive",
+		"session.fork",
 		"session.send",
 		"session.stop",
+		"queue.remove",
+		"queue.clear",
+		"queue.send_now",
+		"workspace.list",
 		"interaction.list",
 		"interaction.respond",
 		"schedule.preview",
@@ -109,6 +125,23 @@ func PABotToolGrants(channelEpochReady bool) []string {
 		"schedule.resume",
 		"schedule.run_now",
 		"schedule.archive",
+		"im.messages.send",
+		"im.messages.read",
+		"im.messages.search",
+		"im.messages.manage",
+		"im.conversations.list",
+		"im.conversations.manage",
+		"computer.status",
+		"computer.screenshot",
+		"computer.mouse",
+		"computer.keyboard",
+		"computer.windows",
+		"computer.wait",
+	}
+	for _, tool := range AllCanonicalTools() {
+		if strings.HasPrefix(tool.Name, "browser.") {
+			grants = append(grants, tool.Name)
+		}
 	}
 	if channelEpochReady {
 		grants = append(grants,

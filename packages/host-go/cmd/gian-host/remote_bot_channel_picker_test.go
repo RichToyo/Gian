@@ -1213,6 +1213,15 @@ func TestRemoteBotPicker_P1_2_RejectUnpublishedLocalBotInCompanyChannel(t *testi
 	if recBadCreate.Code != http.StatusConflict {
 		t.Fatalf("expected 409 Conflict creating company channel with unpublished local bot, got %d body=%s", recBadCreate.Code, recBadCreate.Body.String())
 	}
+	var badCreateErr struct {
+		Error string `json:"error"`
+	}
+	if err := json.Unmarshal(recBadCreate.Body.Bytes(), &badCreateErr); err != nil {
+		t.Fatalf("decode create error: %v body=%s", err, recBadCreate.Body.String())
+	}
+	if !strings.Contains(badCreateErr.Error, "Unpublished Local") || !strings.Contains(badCreateErr.Error, "Settings > Company IM") {
+		t.Fatalf("expected create error to name bot and explain publish step, got %q", badCreateErr.Error)
+	}
 	for _, rq := range srv.recorded() {
 		if rq.Method == http.MethodPost && rq.Path == "/v1/conversations" {
 			t.Fatalf("expected ZERO POST /v1/conversations for rejected unpublished local bot, got %+v", rq)
@@ -1248,6 +1257,15 @@ func TestRemoteBotPicker_P1_2_RejectUnpublishedLocalBotInCompanyChannel(t *testi
 		strings.NewReader(`{"action":"add"}`)))
 	if recBadAdd.Code != http.StatusConflict {
 		t.Fatalf("expected 409 Conflict adding unpublished local bot to company channel, got %d body=%s", recBadAdd.Code, recBadAdd.Body.String())
+	}
+	var badAddErr struct {
+		Error string `json:"error"`
+	}
+	if err := json.Unmarshal(recBadAdd.Body.Bytes(), &badAddErr); err != nil {
+		t.Fatalf("decode add error: %v body=%s", err, recBadAdd.Body.String())
+	}
+	if !strings.Contains(badAddErr.Error, "Unpublished Local") || !strings.Contains(badAddErr.Error, "Settings > Company IM") {
+		t.Fatalf("expected add error to name bot and explain publish step, got %q", badAddErr.Error)
 	}
 
 	// 5. Publish localBot -> now atomic create with [localBot.ID, mem_remote_bot_b] succeeds end-to-end
@@ -1300,5 +1318,49 @@ func TestRemoteBotPicker_P1_2_RejectUnpublishedLocalBotInCompanyChannel(t *testi
 	}
 	if !verifiedServerMembers {
 		t.Fatalf("did not observe flushed POST /v1/conversations for published-mixed-ok")
+	}
+}
+
+func TestRemoteBotSummary_AvatarURLFromMetadata(t *testing.T) {
+	host := "US Gian"
+	base := func(meta string) im.RemoteBotDirectoryEntry {
+		return im.RemoteBotDirectoryEntry{
+			Member: im.Member{
+				ID:          "mem_remote_av",
+				Kind:        im.MemberKindBot,
+				Status:      im.MemberStatusActive,
+				Handle:      "remote-av",
+				DisplayName: "Remote AV",
+				HostLabel:   &host,
+				Metadata:    json.RawMessage(meta),
+			},
+			HostDeviceID: "dev_us",
+			Connected:    true,
+		}
+	}
+
+	// Short image look dataUrl / URL -> included.
+	gotLook := remoteBotSummaryFromEntry(base(`{"look":{"kind":"image","color":"azure","dataUrl":"https://cdn.example/bot.png"}}`))
+	if gotLook["avatarUrl"] != "https://cdn.example/bot.png" {
+		t.Fatalf("expected avatarUrl from metadata.look.dataUrl, got %v", gotLook["avatarUrl"])
+	}
+
+	// Oversized dataUrl (> 2048 bytes) -> omitted to satisfy strict remoteBotSummarySchema.avatarUrl.
+	huge := "data:image/png;base64," + strings.Repeat("A", 2100)
+	gotHuge := remoteBotSummaryFromEntry(base(`{"look":{"kind":"image","color":"azure","dataUrl":"` + huge + `"}}`))
+	if _, exists := gotHuge["avatarUrl"]; exists {
+		t.Fatalf("expected oversized dataUrl to be omitted from avatarUrl")
+	}
+
+	// Fallback to metadata.avatar_url when look is absent.
+	gotFallback := remoteBotSummaryFromEntry(base(`{"avatar_url":"https://cdn.example/fallback.png"}`))
+	if gotFallback["avatarUrl"] != "https://cdn.example/fallback.png" {
+		t.Fatalf("expected avatarUrl from metadata.avatar_url, got %v", gotFallback["avatarUrl"])
+	}
+
+	// Letter look -> no avatarUrl.
+	gotLetter := remoteBotSummaryFromEntry(base(`{"look":{"kind":"letter","color":"rose"}}`))
+	if _, exists := gotLetter["avatarUrl"]; exists {
+		t.Fatalf("expected no avatarUrl for letter look, got %v", gotLetter["avatarUrl"])
 	}
 }

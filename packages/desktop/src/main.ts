@@ -96,11 +96,23 @@ import { ManagedHostProcessTree } from './process-tree.js';
 import { retireLegacyHostLaunchAgent } from './legacy-host-retirement.js';
 import { BrowserController, registerBrowserScheme } from './browser-controller.js';
 import { BrowserAutomationService } from './browser-automation.js';
+import { AgentBrowserDriver } from './agent-browser-driver.js';
+import { BrowserCdpEndpoint } from './browser-cdp-endpoint.js';
 import {
   BROWSER_USE_BROKER_SOCKET_ENV,
   BrowserUseBroker,
   resolveBrowserUseBrokerSocketPath,
 } from './browser-use-broker.js';
+import { ComputerUseController } from './computer-use.js';
+import {
+  openComputerUsePermissionSettings,
+  requestComputerUsePermissions,
+} from './computer-use-permissions.js';
+import {
+  COMPUTER_USE_BROKER_SOCKET_ENV,
+  ComputerUseBroker,
+  resolveComputerUseBrokerSocketPath,
+} from './computer-use-broker.js';
 import { FileBrowserStateStore } from './browser-state.js';
 import { resolveBrowserSmokeDownloadDirectory } from './browser-download.js';
 import {
@@ -209,7 +221,10 @@ let mainWindow: BrowserWindow | null = null;
 let menubarController: MenubarController | null = null;
 let browserController: BrowserController | null = null;
 let browserAutomationService: BrowserAutomationService | null = null;
+let browserCdpEndpoint: BrowserCdpEndpoint | null = null;
 let browserUseBroker: BrowserUseBroker | null = null;
+let computerUseBroker: ComputerUseBroker | null = null;
+let computerUseController: ComputerUseController | null = null;
 let screenshotController: ScreenshotController | null = null;
 let screenshotPreferencesStore: FileScreenshotPreferenceStore | null = null;
 let screenshotPreferences: ScreenshotPreferences = { ...DEFAULT_SCREENSHOT_PREFERENCES };
@@ -456,6 +471,34 @@ async function ensureBrowserUseBroker(): Promise<void> {
   }
 }
 
+function computerUseBrokerSocketPath(): string {
+  const developmentSocket = !app.isPackaged
+    ? process.env[COMPUTER_USE_BROKER_SOCKET_ENV]?.trim()
+    : undefined;
+  return developmentSocket || resolveComputerUseBrokerSocketPath(
+    desktopInstanceId ?? applicationIdentity.userDataPath ?? app.getPath('userData'),
+  );
+}
+
+async function ensureComputerUseBroker(): Promise<void> {
+  if (computerUseBroker) return;
+  try {
+    computerUseController ??= new ComputerUseController({
+      artifactDirectory: join(app.getPath('userData'), 'computer-use-artifacts'),
+      electron: { desktopCapturer, screen, systemPreferences },
+    });
+    globalShortcut.register('CommandOrControl+Shift+Escape', () => computerUseController?.emergencyStop());
+    const broker = new ComputerUseBroker({
+      socketPath: computerUseBrokerSocketPath(),
+      handler: () => computerUseController,
+    });
+    await broker.start();
+    computerUseBroker = broker;
+  } catch (error) {
+    console.error('[desktop] Computer Use broker failed to start', error);
+  }
+}
+
 function isMainWindowSender(sender: WebContents): boolean {
   return !!mainWindow && !mainWindow.isDestroyed() && sender === mainWindow.webContents;
 }
@@ -546,6 +589,7 @@ function startProductionHost(): void {
     githubBrokerSocket: githubReleaseBrokerSocketPath(),
     remoteBrokerSocket: remoteIdentityBrokerSocketPath(),
     browserBrokerSocket: browserUseBrokerSocketPath(),
+    computerBrokerSocket: computerUseBrokerSocketPath(),
     sourceFirstDev,
     env: {
       ...process.env,
@@ -1070,10 +1114,10 @@ function createScreenshotController(): ScreenshotController {
     randomId: randomUUID,
     now: () => new Date(),
     writePngToClipboard: bytes => {
-      const clipboardImage = nativeImage.createFromBuffer(Buffer.from(bytes));
-      if (clipboardImage.isEmpty()) return false;
+      const clipboardImage = nativeImage.createFromBuffer(Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength));
+      if (clipboardImage.isEmpty()) return null;
       clipboard.writeImage(clipboardImage);
-      return true;
+      return clipboardImage;
     },
     onImCancelled: () => {
       if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('desktop:screenshot:im-cancelled');
@@ -1190,6 +1234,7 @@ async function loadGianSurface(window: BrowserWindow): Promise<boolean> {
     await ensureGitHubReleaseBroker();
     await ensureRemoteIdentityBroker();
     await ensureBrowserUseBroker();
+    await ensureComputerUseBroker();
     if (!isWindowUsable(window, desktopQuitting)) return false;
     if (productionDataSelected && await productionHostIsOccupied()) {
       dialog.showErrorBox('GianDev', 'Quit production Gian completely first (port 8990 is still in use).');
@@ -1487,7 +1532,17 @@ async function createMainWindow(): Promise<BrowserWindow> {
     },
   });
   browserController = controller;
-  browserAutomationService = new BrowserAutomationService(controller);
+  const cdpEndpoint = new BrowserCdpEndpoint(controller);
+  const agentBrowser = new AgentBrowserDriver({
+    cdpEndpoint: tabId => cdpEndpoint.websocketForTab(tabId),
+    artifactDirectory: join(app.getPath('userData'), 'browser-artifacts'),
+    resourcesDirectory: process.resourcesPath,
+  });
+  if (await agentBrowser.available()) {
+    await cdpEndpoint.start();
+    browserCdpEndpoint = cdpEndpoint;
+  }
+  browserAutomationService = new BrowserAutomationService(controller, agentBrowser);
 
   hardenWebContents(window.webContents);
   installDesktopTitlebar(window.webContents);
@@ -1529,6 +1584,8 @@ async function createMainWindow(): Promise<BrowserWindow> {
     screenshotController?.invalidateTarget();
     remoteTransport?.close();
     remoteTransport = null;
+    if (browserCdpEndpoint) void browserCdpEndpoint.close().catch(() => {});
+    browserCdpEndpoint = null;
     controller.destroy();
     if (browserAutomationService) browserAutomationService = null;
     if (browserController === controller) browserController = null;
@@ -1614,6 +1671,23 @@ ipcMain.handle('desktop:zoom:get', event => {
 ipcMain.handle('desktop:zoom:set', (event, percent: unknown) => {
   if (!isMainWindowSender(event.sender)) return null;
   return setMainWindowZoom(percent);
+});
+
+const computerUsePermissionDependencies = {
+  desktopCapturer,
+  systemPreferences,
+  openSettings: (pane: 'Privacy_ScreenCapture' | 'Privacy_Accessibility') =>
+    shell.openExternal(`x-apple.systempreferences:com.apple.preference.security?${pane}`),
+};
+
+ipcMain.handle('desktop:computer-use:request-permissions', event => {
+  if (!isMainWindowSender(event.sender)) return { supported: false };
+  return requestComputerUsePermissions(computerUsePermissionDependencies);
+});
+
+ipcMain.handle('desktop:computer-use:open-permission-settings', event => {
+  if (!isMainWindowSender(event.sender)) return { supported: false };
+  return openComputerUsePermissionSettings(computerUsePermissionDependencies);
 });
 
 ipcMain.handle('desktop:resources:pick', async event => {
@@ -2228,6 +2302,11 @@ app.on('before-quit', event => {
     const browserBroker = browserUseBroker;
     browserUseBroker = null;
     if (browserBroker) void browserBroker.close();
+    computerUseController?.emergencyStop();
+    computerUseController = null;
+    const computerBroker = computerUseBroker;
+    computerUseBroker = null;
+    if (computerBroker) void computerBroker.close();
   };
   const preventQuit = managedHostQuitGate.intercept(managedHost, {
     onReleased: () => {

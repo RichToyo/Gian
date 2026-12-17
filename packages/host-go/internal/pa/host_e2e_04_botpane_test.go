@@ -225,6 +225,9 @@ func TestHostE2E04_BotPaneActivityAndBotDetailContracts(t *testing.T) {
 	if _, err := paEng.AnswerAsk(ctx, bot.ID, ask.AskID, "Approve", ""); err != nil {
 		t.Fatalf("answer ask: %v", err)
 	}
+	if _, err := db.Writer().ExecContext(ctx, `UPDATE pa_assignments SET status = 'completed', updated_at = datetime('now') WHERE id = ?`, delegated.AssignmentID); err != nil {
+		t.Fatalf("settle worker: %v", err)
+	}
 	if _, err := paEng.FinishWork(ctx, bot.ID, job.ID, "All verification steps succeeded", "succeeded"); err != nil {
 		t.Fatalf("finish work: %v", err)
 	}
@@ -249,5 +252,15 @@ func TestHostE2E04_BotPaneActivityAndBotDetailContracts(t *testing.T) {
 	}
 	if actDone.Done[0].Outcome == nil || actDone.Done[0].Outcome.Summary != "All verification steps succeeded" {
 		t.Fatalf("expected closing summary in activity.done[0].outcome, got %+v", actDone.Done[0].Outcome)
+	}
+
+	recDetDone := httptest.NewRecorder()
+	mux.ServeHTTP(recDetDone, httptest.NewRequest(http.MethodGet, "/api/pa/bots/"+bot.ID, nil))
+	var detailDone pa.BotDetail
+	if err := json.Unmarshal(recDetDone.Body.Bytes(), &detailDone); err != nil {
+		t.Fatalf("unmarshal post-finish BotDetail: %v", err)
+	}
+	if len(detailDone.WorkItems) != 1 || detailDone.WorkItems[0].Outcome != "succeeded" || detailDone.WorkItems[0].Summary != "All verification steps succeeded" {
+		t.Fatalf("expected outcome and summary in BotDetail.workItems, got %+v", detailDone.WorkItems)
 	}
 }

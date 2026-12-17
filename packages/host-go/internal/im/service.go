@@ -1,6 +1,7 @@
 package im
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -85,6 +86,7 @@ type Service struct {
 	closing                bool
 	enrolling              bool
 	unenrolling            bool
+	publishing             bool
 	clearingPending        bool
 	companyGen             uint64
 	client                 *CompanyClient
@@ -840,17 +842,21 @@ func (s *Service) identitySnapshot() (enrolled bool, held bool, enrID string, se
 
 // RegisterLocalBot registers a local PA bot in the unified IM directory and S5 bot sync table,
 // preserving any previously published remote mapping and lifecycle state across re-registration (P1-11).
-func (s *Service) RegisterLocalBot(ctx context.Context, localBotID, handle, displayName string) (Member, error) {
+// An optional lookJSON JSON object may be supplied to persist metadata.look and sync profile changes
+// (display_name or look) asynchronously to already-published bots.
+func (s *Service) RegisterLocalBot(ctx context.Context, localBotID, handle, displayName string, lookJSON ...string) (Member, error) {
 	if s.isClosing() {
 		return Member{}, NewHostError(HostErrBusy, errors.New("service is closing"))
 	}
 	if !ValidateLocalBotID(localBotID) {
 		return Member{}, NewHostError(HostErrInvalidArgument, errors.New("invalid local_bot_id"))
 	}
-	if err := ValidateHandle(handle); err != nil {
+	if err := ValidateDisplayName(displayName); err != nil {
 		return Member{}, err
 	}
-	if err := ValidateDisplayName(displayName); err != nil {
+	if strings.TrimSpace(handle) == "" {
+		handle = SanitizeBotHandle(displayName, localBotID)
+	} else if err := ValidateHandle(handle); err != nil {
 		return Member{}, err
 	}
 
@@ -861,6 +867,17 @@ func (s *Service) RegisterLocalBot(ctx context.Context, localBotID, handle, disp
 
 	hostLabel := "This Mac"
 	memberID := "bot_" + localBotID
+	existingMember, _ := s.store.GetMember(ctx, memberID)
+	var prevMeta json.RawMessage
+	if existingMember != nil {
+		prevMeta = existingMember.Metadata
+	}
+	var nextLook json.RawMessage
+	if len(lookJSON) > 0 {
+		nextLook = parseLookObjectJSON(lookJSON[0])
+	}
+	mergedMeta := mergeLookIntoMetadata(prevMeta, nextLook)
+
 	syncState := SyncStateLocalOnly
 	remoteID := ""
 	botSyncState := BotSyncUnpublished
@@ -871,6 +888,29 @@ func (s *Service) RegisterLocalBot(ctx context.Context, localBotID, handle, disp
 			syncState = SyncStateSynced
 		}
 	}
+	if botSyncState == BotSyncActive && remoteID != "" && strings.TrimSpace(existingSync.Handle) != "" {
+		handle = existingSync.Handle
+	} else {
+		taken := make(map[string]bool)
+		if recs, lerr := s.store.ListBotSync(ctx); lerr == nil {
+			for _, r := range recs {
+				if r.LocalBotID != localBotID && r.Handle != "" {
+					taken[strings.ToLower(strings.TrimSpace(r.Handle))] = true
+				}
+			}
+		}
+		handle = nextUniqueBotHandle(handle, localBotID, taken)
+	}
+
+	trimmedDisplay := strings.TrimSpace(displayName)
+	prevDisplay := ""
+	if existingMember != nil && existingMember.DisplayName != "" {
+		prevDisplay = existingMember.DisplayName
+	} else if existingSync != nil {
+		prevDisplay = existingSync.DisplayName
+	}
+	displayChanged := existingSync != nil && prevDisplay != trimmedDisplay
+	lookChanged := len(nextLook) > 0 && !bytes.Equal(extractLookFromMetadata(prevMeta), nextLook)
 
 	m := Member{
 		ID:          memberID,
@@ -879,11 +919,12 @@ func (s *Service) RegisterLocalBot(ctx context.Context, localBotID, handle, disp
 		Kind:        MemberKindBot,
 		Status:      MemberStatusActive,
 		Handle:      handle,
-		DisplayName: strings.TrimSpace(displayName),
+		DisplayName: trimmedDisplay,
 		HostLabel:   &hostLabel,
 		IsLocal:     true,
 		LocalBotID:  localBotID,
 		SyncState:   syncState,
+		Metadata:    mergedMeta,
 	}
 	// R9-P1-1: Enforce closingWriteGuard inside a single atomic SQLite write transaction so
 	// a queued RegisterLocalBot blocked behind SQLite's writer NEVER commits after Close() begins!
@@ -892,16 +933,59 @@ func (s *Service) RegisterLocalBot(ctx context.Context, localBotID, handle, disp
 		LocalBotID:     localBotID,
 		RemoteMemberID: remoteID,
 		Handle:         handle,
-		DisplayName:    strings.TrimSpace(displayName),
+		DisplayName:    trimmedDisplay,
 		SyncState:      botSyncState,
 	}); err != nil {
 		return Member{}, preserveHostError(err, HostErrUnavailable)
 	}
 	_ = s.store.EnsureDefaultBotDMPolicy(writeCtx, m.ID, s.LocalMachineID())
 	if !s.isClosing() {
-		s.broadcastMember(m, "onboarded")
+		reason := "onboarded"
+		if existingMember != nil && (displayChanged || lookChanged) {
+			reason = "profile_updated"
+		}
+		s.broadcastMember(m, reason)
+	}
+	if botSyncState == BotSyncActive && remoteID != "" && (displayChanged || lookChanged) {
+		s.syncPublishedBotProfileAsync(remoteID, localBotID, trimmedDisplay, displayChanged, nextLook, lookChanged)
 	}
 	return m, nil
+}
+
+func (s *Service) syncPublishedBotProfileAsync(remoteBotID, localBotID, displayName string, displayChanged bool, look json.RawMessage, lookChanged bool) {
+	var req WireUpdateBotRequest
+	if displayChanged {
+		dn := displayName
+		req.DisplayName = &dn
+	}
+	if lookChanged && len(look) > 0 {
+		if raw, err := json.Marshal(map[string]json.RawMessage{"look": look}); err == nil {
+			req.Metadata = json.RawMessage(raw)
+		}
+	}
+	if req.DisplayName == nil && len(req.Metadata) == 0 {
+		return
+	}
+	s.mu.RLock()
+	parentCtx := s.baseCtx
+	s.mu.RUnlock()
+	if parentCtx == nil {
+		parentCtx = context.Background()
+	}
+	opCtx, _, _, _, done, err := s.trackRemoteOp(parentCtx)
+	if err != nil {
+		return
+	}
+	go func() {
+		defer done()
+		callCtx, cancel := context.WithTimeout(opCtx, 15*time.Second)
+		defer cancel()
+		if _, uerr := s.client.UpdateBot(callCtx, remoteBotID, req); uerr != nil && !isRemoteEndpointUnsupported(uerr) {
+			if s.logger != nil {
+				s.logger.Warn("im remote bot profile update failed", "local_bot_id", localBotID, "remote_bot_id", remoteBotID, "error", uerr)
+			}
+		}
+	}()
 }
 
 // --- S3 / S5 Company IM Status, Enrollment & Bot Lifecycle ---
@@ -1539,6 +1623,43 @@ func (s *Service) Unenroll(ctx context.Context, confirmed bool) (RemovalResponse
 	return RemovalResponse{State: "unenrolled"}, nil
 }
 
+// resolveBotHandles returns deterministic, deduplicated handles for all local bots in recs
+// (ordered by local_bot_id ASC) together with the full occupied handle set (lowercase).
+func (s *Service) resolveBotHandles(ctx context.Context, recs []BotSyncRecord) (map[string]string, map[string]bool) {
+	taken := make(map[string]bool, len(recs)*2)
+	s.mu.RLock()
+	enrolled := s.enrolled
+	s.mu.RUnlock()
+	if enrolled {
+		if remoteTaken, err := s.store.ListTakenRemoteHandles(ctx); err == nil {
+			for h := range remoteTaken {
+				taken[h] = true
+			}
+		}
+	}
+	resolved := make(map[string]string, len(recs))
+	for _, r := range recs {
+		if r.SyncState == BotSyncActive && r.RemoteMemberID != "" && strings.TrimSpace(r.Handle) != "" {
+			h := strings.ToLower(strings.TrimSpace(r.Handle))
+			resolved[r.LocalBotID] = h
+			taken[h] = true
+		}
+	}
+	for _, r := range recs {
+		if _, done := resolved[r.LocalBotID]; done {
+			continue
+		}
+		base := strings.ToLower(strings.TrimSpace(r.Handle))
+		if base == "" || ValidateHandle(base) != nil || base == "bot" {
+			base = SanitizeBotHandle(r.DisplayName, r.LocalBotID)
+		}
+		h := nextUniqueBotHandle(base, r.LocalBotID, taken)
+		resolved[r.LocalBotID] = h
+		taken[h] = true
+	}
+	return resolved, taken
+}
+
 // ListBots returns S5 local bot publication states.
 func (s *Service) ListBots(ctx context.Context) (BotsResponse, error) {
 	if err := s.requireEnrolledIfStrict(false); err != nil {
@@ -1548,12 +1669,21 @@ func (s *Service) ListBots(ctx context.Context) (BotsResponse, error) {
 	if err != nil {
 		return BotsResponse{}, NewHostError(HostErrUnavailable, err)
 	}
+	resolvedHandles, _ := s.resolveBotHandles(ctx, recs)
+	_, _, _, selfMember, _, _ := s.identitySnapshot()
 	out := make([]BotSync, 0, len(recs))
 	for _, r := range recs {
-		out = append(out, BotSync{
-			LocalBotID: r.LocalBotID,
-			SyncState:  r.SyncState,
-		})
+		entry := BotSync{
+			LocalBotID:    r.LocalBotID,
+			SyncState:     r.SyncState,
+			Handle:        resolvedHandles[r.LocalBotID],
+			DisplayName:   r.DisplayName,
+			DMSyncEnabled: r.DMSyncEnabled,
+		}
+		if r.DMSyncEnabled {
+			entry.DMConversationID = s.store.FindBotDMConversationID(ctx, "bot_"+r.LocalBotID, selfMember)
+		}
+		out = append(out, entry)
 	}
 	return BotsResponse{Bots: out}, nil
 }
@@ -1570,6 +1700,27 @@ func (s *Service) PublishBots(ctx context.Context, localBotIDs []string, confirm
 	}
 	defer done()
 
+	s.mu.Lock()
+	if s.publishing {
+		s.mu.Unlock()
+		return BotsResponse{}, NewHostError(HostErrBusy, errors.New("bot publish already in progress"))
+	}
+	s.publishing = true
+	s.mu.Unlock()
+	defer func() {
+		s.mu.Lock()
+		s.publishing = false
+		s.mu.Unlock()
+	}()
+
+	allRecs, err := s.store.ListBotSync(opCtx)
+	if err != nil {
+		return BotsResponse{}, preserveHostError(s.normalizeClosingCancel(ctx, opCtx, err), HostErrUnavailable)
+	}
+	resolvedHandles, takenHandles := s.resolveBotHandles(opCtx, allRecs)
+	failures := make(map[string]*BotPublishFailure)
+	const maxHandleAttempts = 6
+
 	for _, id := range localBotIDs {
 		rec, err := s.store.GetBotSync(opCtx, id)
 		if err != nil || rec == nil {
@@ -1581,9 +1732,13 @@ func (s *Service) PublishBots(ctx context.Context, localBotIDs []string, confirm
 		rec.SyncState = BotSyncPublishing
 		_ = s.store.UpsertBotSync(opCtx, *rec)
 
-		handle := rec.Handle
-		if handle == "" {
-			handle = strings.ToLower(rec.LocalBotID)
+		baseHandle := strings.ToLower(strings.TrimSpace(rec.Handle))
+		if baseHandle == "" || ValidateHandle(baseHandle) != nil || baseHandle == "bot" {
+			baseHandle = SanitizeBotHandle(rec.DisplayName, rec.LocalBotID)
+		}
+		chosenHandle := resolvedHandles[id]
+		if chosenHandle == "" {
+			chosenHandle = nextUniqueBotHandle(baseHandle, id, takenHandles)
 		}
 		display := rec.DisplayName
 		if display == "" {
@@ -1603,27 +1758,68 @@ func (s *Service) PublishBots(ctx context.Context, localBotIDs []string, confirm
 		if allowedMachines == nil {
 			allowedMachines = []string{}
 		}
-		metaBytes, _ := json.Marshal(map[string]any{
+		metaMap := map[string]any{
 			"dm_visibility":       string(vis),
 			"allowed_machine_ids": allowedMachines,
 			"host_machine_id":     hostMachineID,
-		})
-		bot, _, err := s.client.OnboardBot(opCtx, WireOnboardBotRequest{
-			Handle:      handle,
-			DisplayName: display,
-			Metadata:    json.RawMessage(metaBytes),
-		}, fmt.Sprintf("publish-bot-%s-%s", enrID, id))
-		if err != nil {
-			if nerr := s.normalizeClosingCancel(ctx, opCtx, err); nerr != err {
+		}
+		if localMember, merr := s.store.GetMember(opCtx, localMemberID); merr == nil && localMember != nil {
+			if look := extractLookFromMetadata(localMember.Metadata); len(look) > 0 {
+				metaMap["look"] = look
+			}
+		}
+		metaBytes, _ := json.Marshal(metaMap)
+
+		var bot WireMember
+		var onboardErr error
+		for attempt := 0; attempt < maxHandleAttempts; attempt++ {
+			if attempt > 0 {
+				takenHandles[chosenHandle] = true
+				chosenHandle = nextUniqueBotHandle(baseHandle, id, takenHandles)
+			}
+			idempKey := fmt.Sprintf("publish-bot-%s-%s", enrID, id)
+			if attempt > 0 {
+				idempKey = fmt.Sprintf("publish-bot-%s-%s-%d", enrID, id, attempt)
+			}
+			bot, _, onboardErr = s.client.OnboardBot(opCtx, WireOnboardBotRequest{
+				Handle:      chosenHandle,
+				DisplayName: display,
+				Metadata:    json.RawMessage(metaBytes),
+			}, idempKey)
+			if onboardErr == nil {
+				break
+			}
+			if nerr := s.normalizeClosingCancel(ctx, opCtx, onboardErr); nerr != onboardErr {
 				return BotsResponse{}, nerr
+			}
+			if se, ok := AsServerError(onboardErr); ok && se.Code == CodeHandleAlreadyTaken {
+				continue
+			}
+			break
+		}
+		if onboardErr != nil {
+			if se, ok := AsServerError(onboardErr); ok && se.Code == CodeHandleAlreadyTaken {
+				rec.SyncState = BotSyncUnpublished
+				_ = s.store.UpsertBotSync(withCompanyWriteGuard(ctx, s.companyEnrollmentGenWriteGuard(enrID, 0)), *rec)
+				failures[id] = &BotPublishFailure{
+					Code:   string(CodeHandleAlreadyTaken),
+					Handle: chosenHandle,
+				}
+				continue
 			}
 			rec.SyncState = BotSyncUnsynced
 			_ = s.store.UpsertBotSync(withCompanyWriteGuard(ctx, s.companyEnrollmentGenWriteGuard(enrID, 0)), *rec)
-			return BotsResponse{}, MapServerErrorToHostError(err)
+			return BotsResponse{}, MapServerErrorToHostError(onboardErr)
 		}
 
+		finalHandle := chosenHandle
+		if strings.TrimSpace(bot.Handle) != "" {
+			finalHandle = strings.TrimSpace(bot.Handle)
+		}
+		takenHandles[strings.ToLower(finalHandle)] = true
+
 		// P1-11 & R2-02: Reconcile local bot member ("bot_"+id) <-> canonical remote member ID with enrollment check!
-		if err := s.store.ReconcileBotMemberRemote(opCtx, enrID, id, localMemberID, bot.ID); err != nil {
+		if err := s.store.ReconcileBotMemberRemoteWithHandle(opCtx, enrID, id, localMemberID, bot.ID, finalHandle); err != nil {
 			return BotsResponse{}, preserveHostError(s.normalizeClosingCancel(ctx, opCtx, err), HostErrUnavailable)
 		}
 	}
@@ -1631,7 +1827,358 @@ func (s *Service) PublishBots(ctx context.Context, localBotIDs []string, confirm
 		defer donePostTx()
 		s.broadcastChanged("bots", "")
 	}
-	return s.ListBots(ctx)
+	res, err := s.ListBots(ctx)
+	if err != nil {
+		return BotsResponse{}, err
+	}
+	for i := range res.Bots {
+		if f, ok := failures[res.Bots[i].LocalBotID]; ok {
+			res.Bots[i].Failure = f
+		}
+	}
+	return res, nil
+}
+
+// BotDMSyncResult describes the updated opt-in DM sync state for a local bot.
+type BotDMSyncResult struct {
+	LocalBotID     string `json:"local_bot_id"`
+	Enabled        bool   `json:"enabled"`
+	ConversationID string `json:"conversation_id,omitempty"`
+	RemoteID       string `json:"remote_id,omitempty"`
+}
+
+// BackfillResult reports the outcome of a BackfillConversation run.
+type BackfillResult struct {
+	Imported    int  `json:"imported"`
+	Existing    int  `json:"existing"`
+	Skipped     int  `json:"skipped"`
+	Unsupported bool `json:"unsupported"`
+	Total       int  `json:"total"`
+}
+
+// EnableBotDMSync toggles opt-in DM sync for a local bot. When enabling, the bot
+// must already be published with a remote_member_id; the local DM is bound/upgraded
+// in place via POST /v1/conversations/dm with preserve_on_unenroll = 1.
+func (s *Service) EnableBotDMSync(ctx context.Context, botID string, enabled bool) (BotDMSyncResult, error) {
+	if s.isClosing() {
+		return BotDMSyncResult{}, NewHostError(HostErrBusy, errors.New("service is closing"))
+	}
+	m, err := s.resolveBotMember(ctx, botID)
+	if err != nil {
+		return BotDMSyncResult{}, err
+	}
+	if !m.IsLocal {
+		return BotDMSyncResult{}, NewHostError(HostErrInvalidArgument, errors.New("dm sync can only be configured for local bots"))
+	}
+	localBotID := m.LocalBotID
+	if localBotID == "" && strings.HasPrefix(m.ID, "bot_") {
+		localBotID = strings.TrimPrefix(m.ID, "bot_")
+	}
+	if localBotID == "" {
+		return BotDMSyncResult{}, NewHostError(HostErrInvalidArgument, errors.New("invalid local bot id"))
+	}
+	if !enabled {
+		if err := s.store.SetBotDMSyncEnabled(withCompanyWriteGuard(ctx, s.closingWriteGuard()), localBotID, false); err != nil {
+			return BotDMSyncResult{}, preserveHostError(err, HostErrUnavailable)
+		}
+		if donePostTx, gerr := s.tryEnterCloseGuardedPostTx(); gerr == nil {
+			s.broadcastChanged("bots", "")
+			donePostTx()
+		}
+		return BotDMSyncResult{LocalBotID: localBotID, Enabled: false}, nil
+	}
+
+	opCtx, enrID, selfMember, _, done, err := s.trackRemoteOp(ctx)
+	if err != nil {
+		return BotDMSyncResult{}, err
+	}
+	defer done()
+
+	rec, err := s.store.GetBotSync(opCtx, localBotID)
+	if err != nil {
+		return BotDMSyncResult{}, NewHostError(HostErrUnavailable, err)
+	}
+	remoteBotID := ""
+	if rec != nil {
+		remoteBotID = strings.TrimSpace(rec.RemoteMemberID)
+	}
+	if rec == nil || rec.SyncState != BotSyncActive || remoteBotID == "" {
+		return BotDMSyncResult{}, NewHostError(HostErrInvalidArgument, errors.New("bot must be published before enabling DM sync"))
+	}
+
+	dmKey := CanonicalDMKey(selfMember, m.ID)
+	dmRes, _, err := s.client.GetOrCreateDM(opCtx, WireGetOrCreateDMRequest{
+		PeerMemberID: remoteBotID,
+	}, fmt.Sprintf("dm:%s:%s", enrID, dmKey))
+	if err != nil {
+		if nerr := s.normalizeClosingCancel(ctx, opCtx, err); nerr != err {
+			return BotDMSyncResult{}, nerr
+		}
+		return BotDMSyncResult{}, MapServerErrorToHostError(err)
+	}
+	if !ValidateEntityID(dmRes.Conversation.ID) {
+		return BotDMSyncResult{}, NewHostError(HostErrUnavailable, errors.New("server returned invalid remote conversation id"))
+	}
+
+	if err := s.store.SetBotDMSyncEnabled(opCtx, localBotID, true); err != nil {
+		return BotDMSyncResult{}, preserveHostError(s.normalizeClosingCancel(ctx, opCtx, err), HostErrUnavailable)
+	}
+
+	upgraded, err := s.store.UpgradeLocalDMForSync(opCtx, m.ID, selfMember, enrID, dmRes.Conversation.ID, nil)
+	if err != nil {
+		return BotDMSyncResult{}, preserveHostError(s.normalizeClosingCancel(ctx, opCtx, err), HostErrUnavailable)
+	}
+	var convID string
+	if upgraded != nil {
+		convID = upgraded.ID
+	} else {
+		conv := wireConvToDomain(dmRes.Conversation)
+		if err := s.store.UpsertConversationScoped(opCtx, conv, dmRes.Conversation.CreatedByMemberID, ScopeCompany, enrID); err != nil {
+			return BotDMSyncResult{}, preserveHostError(s.normalizeClosingCancel(ctx, opCtx, err), HostErrUnavailable)
+		}
+		localConv, gerr := s.store.GetConversation(opCtx, dmRes.Conversation.ID)
+		if gerr != nil || localConv == nil {
+			convID = dmRes.Conversation.ID
+		} else {
+			convID = localConv.ID
+		}
+		if err := s.store.SetConversationPreserveOnUnenroll(opCtx, convID, true); err != nil {
+			return BotDMSyncResult{}, preserveHostError(s.normalizeClosingCancel(ctx, opCtx, err), HostErrUnavailable)
+		}
+	}
+
+	if donePostTx, gerr := s.tryEnterCompanyPostTx(enrID, 0); gerr == nil {
+		defer donePostTx()
+		if stored, gerr := s.store.GetConversation(opCtx, convID); gerr == nil && stored != nil {
+			s.broadcastConversation(*stored)
+		}
+		s.broadcastChanged("conversation", convID)
+		s.broadcastChanged("bots", "")
+	}
+	return BotDMSyncResult{
+		LocalBotID:     localBotID,
+		Enabled:        true,
+		ConversationID: convID,
+		RemoteID:       dmRes.Conversation.ID,
+	}, nil
+}
+
+func formatBackfillTimestamp(raw string) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", errors.New("empty created_at")
+	}
+	if t, err := time.Parse(time.RFC3339Nano, trimmed); err == nil {
+		return t.UTC().Format(time.RFC3339Nano), nil
+	}
+	if t, err := time.Parse("2006-01-02 15:04:05", trimmed); err == nil {
+		return t.UTC().Format(time.RFC3339Nano), nil
+	}
+	return "", fmt.Errorf("invalid created_at %q", raw)
+}
+
+// BackfillConversation idempotently uploads local unsynced im_messages for convID
+// (roots strictly before replies, batches of <= 100) via POST /v1/conversations/{id}/messages/import.
+// Only im_messages body, root_id, mentions, client_msg_id, sender role, and created_at are sent.
+func (s *Service) BackfillConversation(ctx context.Context, convID string) (BackfillResult, error) {
+	if !ValidateEntityID(convID) {
+		return BackfillResult{}, NewHostError(HostErrInvalidArgument, errors.New("invalid conversation id"))
+	}
+	opCtx, enrID, selfMember, _, done, err := s.trackRemoteOp(ctx)
+	if err != nil {
+		return BackfillResult{}, err
+	}
+	defer done()
+
+	conv, err := s.store.GetConversation(opCtx, convID)
+	if err != nil {
+		return BackfillResult{}, NewHostError(HostErrUnavailable, err)
+	}
+	if conv == nil {
+		return BackfillResult{}, NewHostError(HostErrNotFound, errors.New("conversation not found"))
+	}
+	if err := s.checkConversationAccess(opCtx, conv.ID); err != nil {
+		return BackfillResult{}, err
+	}
+	if strings.TrimSpace(conv.RemoteID) == "" {
+		return BackfillResult{}, NewHostError(HostErrInvalidArgument, errors.New("conversation has no remote_id"))
+	}
+
+	botRemoteByMember := make(map[string]string)
+	for _, mid := range conv.MemberIDs {
+		mem, merr := s.store.GetMember(opCtx, mid)
+		if merr != nil || mem == nil || mem.Kind != MemberKindBot || !mem.IsLocal {
+			continue
+		}
+		lbid := mem.LocalBotID
+		if lbid == "" && strings.HasPrefix(mem.ID, "bot_") {
+			lbid = strings.TrimPrefix(mem.ID, "bot_")
+		}
+		remoteBotID := strings.TrimSpace(mem.RemoteID)
+		if remoteBotID == "" && lbid != "" {
+			if rec, rerr := s.store.GetBotSync(opCtx, lbid); rerr == nil && rec != nil {
+				remoteBotID = strings.TrimSpace(rec.RemoteMemberID)
+			}
+		}
+		if remoteBotID == "" {
+			if conv.Kind == ConversationKindDM {
+				return BackfillResult{}, NewHostError(HostErrInvalidArgument, errors.New("bot must be published before backfilling DM"))
+			}
+			continue
+		}
+		botRemoteByMember[mem.ID] = remoteBotID
+	}
+
+	rows, err := s.store.ListUnsyncedMessagesForBackfill(opCtx, conv.ID)
+	if err != nil {
+		return BackfillResult{}, NewHostError(HostErrUnavailable, err)
+	}
+	res := BackfillResult{Total: len(rows)}
+	if len(rows) == 0 {
+		return res, nil
+	}
+
+	remoteMsgIDByLocal := make(map[string]string)
+	var batch []WireImportMessageItem
+	pendingByClientID := make(map[string]string)
+
+	flush := func() (bool, error) {
+		if len(batch) == 0 {
+			return false, nil
+		}
+		results, ierr := s.client.ImportMessages(opCtx, conv.RemoteID, batch)
+		if ierr != nil {
+			if errors.Is(ierr, ErrImportUnsupported) {
+				res.Unsupported = true
+				return true, nil
+			}
+			if nerr := s.normalizeClosingCancel(ctx, opCtx, ierr); nerr != ierr {
+				return true, nerr
+			}
+			return true, MapServerErrorToHostError(ierr)
+		}
+		mappings := make([]ImportedMessageMapping, 0, len(results))
+		for _, item := range results {
+			localID, ok := pendingByClientID[item.ClientMsgID]
+			if !ok || !ValidateEntityID(item.MessageID) {
+				continue
+			}
+			mappings = append(mappings, ImportedMessageMapping{
+				LocalID:  localID,
+				RemoteID: item.MessageID,
+			})
+			switch item.Status {
+			case "existing":
+				res.Existing++
+			default:
+				res.Imported++
+			}
+		}
+		if rerr := s.store.ReconcileImportedMessages(opCtx, enrID, mappings); rerr != nil {
+			return true, preserveHostError(s.normalizeClosingCancel(ctx, opCtx, rerr), HostErrUnavailable)
+		}
+		for _, mp := range mappings {
+			remoteMsgIDByLocal[mp.LocalID] = mp.RemoteID
+		}
+		batch = batch[:0]
+		clear(pendingByClientID)
+		return false, nil
+	}
+
+	inReplies := false
+	for _, row := range rows {
+		isReply := row.RootID != ""
+		if isReply && !inReplies {
+			// Flush all root messages first so every parent has a reconciled remote_id.
+			if stop, ferr := flush(); stop || ferr != nil {
+				return res, ferr
+			}
+			inReplies = true
+		}
+		if strings.TrimSpace(row.Body) == "" || len(row.Body) > MaxMessageBodyBytes {
+			res.Skipped++
+			continue
+		}
+		createdAt, terr := formatBackfillTimestamp(row.CreatedAt)
+		if terr != nil {
+			res.Skipped++
+			continue
+		}
+		var asBotID *string
+		if row.SenderMemberID != defaultLocalOwnerID && row.SenderMemberID != selfMember {
+			rbot, ok := botRemoteByMember[row.SenderMemberID]
+			if !ok || rbot == "" {
+				res.Skipped++
+				continue
+			}
+			asBotID = &rbot
+		}
+		var rootPtr *string
+		if isReply {
+			remoteRoot := remoteMsgIDByLocal[row.RootID]
+			if remoteRoot == "" {
+				remoteRoot = s.store.ResolveMessageRemoteID(opCtx, row.RootID)
+			}
+			if remoteRoot == "" {
+				res.Skipped++
+				continue
+			}
+			remoteMsgIDByLocal[row.RootID] = remoteRoot
+			rootPtr = &remoteRoot
+		}
+		var mentions []string
+		if trimmed := strings.TrimSpace(row.MentionsJSON); trimmed != "" && trimmed != "[]" {
+			var rawMentions []string
+			if json.Unmarshal([]byte(trimmed), &rawMentions) == nil {
+				for _, mid := range DedupStrings(rawMentions) {
+					if mid == defaultLocalOwnerID {
+						mentions = append(mentions, selfMember)
+						continue
+					}
+					if rmid := s.store.ResolveRemoteID(opCtx, "member", mid); rmid != "" {
+						mentions = append(mentions, rmid)
+					}
+				}
+			}
+		}
+		clientMsgID := row.ClientMsgID
+		if clientMsgID == "" {
+			clientMsgID = row.ID
+		}
+		if _, dup := pendingByClientID[clientMsgID]; dup {
+			if stop, ferr := flush(); stop || ferr != nil {
+				return res, ferr
+			}
+		}
+		batch = append(batch, WireImportMessageItem{
+			ClientMsgID: clientMsgID,
+			Body:        row.Body,
+			RootID:      rootPtr,
+			Mentions:    mentions,
+			AsBotID:     asBotID,
+			CreatedAt:   createdAt,
+		})
+		pendingByClientID[clientMsgID] = row.ID
+		if len(batch) >= MaxImportMessagesBatch {
+			if stop, ferr := flush(); stop || ferr != nil {
+				return res, ferr
+			}
+		}
+	}
+	if stop, ferr := flush(); stop || ferr != nil {
+		return res, ferr
+	}
+
+	if res.Imported > 0 || res.Existing > 0 {
+		if latestRemoteID, lerr := s.store.LatestRemoteMessageID(opCtx, conv.ID); lerr == nil && latestRemoteID != "" {
+			if _, merr := s.client.MarkRead(opCtx, conv.RemoteID, WireMarkReadRequest{
+				LastReadMessageID: latestRemoteID,
+			}); merr != nil && s.logger != nil {
+				s.logger.Warn("im backfill advance read cursor failed", "conversation_id", conv.ID, "error", merr)
+			}
+		}
+	}
+	return res, nil
 }
 
 // ReconcileBots retries pending_offboard / unsynced / ambiguous bot states against the Company IM server (R2-11).
@@ -2761,6 +3308,7 @@ func (s *Service) CreateChannel(ctx context.Context, input CreateChannelInput) (
 			Topic:               input.Topic,
 			MemberIDs:           memberIDs,
 			AsBotID:             input.AsBotID,
+			Discoverable:        input.Discoverable,
 		})
 		outbox = &OutboxItem{
 			ID:             newPrefixedID("obx"),
@@ -2814,6 +3362,9 @@ func (s *Service) CreateChannel(ctx context.Context, input CreateChannelInput) (
 func (s *Service) BrowseChannels(ctx context.Context) ([]Conversation, error) {
 	if err := s.requireEnrolledIfStrict(false); err != nil {
 		return nil, err
+	}
+	if _, err := s.syncRemotePublicChannels(ctx, ""); err != nil && !isRemoteEndpointUnsupported(err) {
+		s.logger.Debug("remote channel directory unavailable; using local cache", "error", err)
 	}
 	enrolled, _, enrID, _, _, _ := s.identitySnapshot()
 	activeEnr := ""
@@ -2920,8 +3471,8 @@ func (s *Service) UpdateConversation(ctx context.Context, conversationID string,
 	if !ValidateEntityID(conversationID) {
 		return Conversation{}, NewHostError(HostErrInvalidArgument, nil)
 	}
-	if input.Name == nil && input.Topic == nil {
-		return Conversation{}, NewHostError(HostErrInvalidArgument, errors.New("name or topic required"))
+	if input.Name == nil && input.Topic == nil && input.Discoverable == nil {
+		return Conversation{}, NewHostError(HostErrInvalidArgument, errors.New("name, topic, or discoverable required"))
 	}
 	if err := s.requireEnrolledIfStrict(false); err != nil {
 		return Conversation{}, err
@@ -2965,6 +3516,7 @@ func (s *Service) UpdateConversation(ctx context.Context, conversationID string,
 			Name:           input.Name,
 			Topic:          input.Topic,
 			AsBotID:        input.AsBotID,
+			Discoverable:   input.Discoverable,
 		})
 		outbox = &OutboxItem{
 			ID:             newPrefixedID("obx"),
@@ -3167,7 +3719,7 @@ func (s *Service) OpenDMForMachine(ctx context.Context, peerMemberID, requesterM
 	if peerMemberID == selfID || peerMemberID == s.localOwner.ID {
 		return Conversation{}, NewHostError(HostErrInvalidArgument, errors.New("cannot open DM with self"))
 	}
-	peer, err := s.store.GetMember(ctx, peerMemberID)
+	peer, err := s.store.GetMemberLite(ctx, peerMemberID)
 	if err != nil {
 		return Conversation{}, NewHostError(HostErrUnavailable, err)
 	}
@@ -3220,6 +3772,54 @@ func (s *Service) OpenDMForMachine(ctx context.Context, peerMemberID, requesterM
 	dmKey := CanonicalDMKey(ownerID, peer.ID)
 	if existing, err := s.store.GetConversationByDMKey(ctx, dmKey); err == nil && existing != nil {
 		return *existing, nil
+	}
+	// C1: If a local_only DM already exists for a published local bot, never split it
+	// into two conversations. Upgrade in place only when DM sync is explicitly enabled;
+	// otherwise return the existing local DM untouched (opt-in by default).
+	if syncRemote && peer.IsLocal && peer.Kind == MemberKindBot && ownerID != s.localOwner.ID {
+		localDMKey := CanonicalDMKey(s.localOwner.ID, peer.ID)
+		if existingLocal, err := s.store.GetConversationByDMKey(ctx, localDMKey); err == nil && existingLocal != nil {
+			localBotID := peer.LocalBotID
+			if localBotID == "" && strings.HasPrefix(peer.ID, "bot_") {
+				localBotID = strings.TrimPrefix(peer.ID, "bot_")
+			}
+			dmSyncEnabled := false
+			if localBotID != "" {
+				dmSyncEnabled, _ = s.store.IsBotDMSyncEnabled(ctx, localBotID)
+			}
+			if !dmSyncEnabled {
+				return *existingLocal, nil
+			}
+			payload, _ := json.Marshal(outboxGetOrCreateDMPayload{
+				LocalConversationID: existingLocal.ID,
+				PeerMemberID:        peer.ID,
+			})
+			upgradeOutbox := &OutboxItem{
+				ID:             newPrefixedID("obx"),
+				EnrollmentID:   enrID,
+				IdempotencyKey: fmt.Sprintf("dm:%s:%s", enrID, dmKey),
+				Operation:      OutboxOpGetOrCreateDM,
+				ConversationID: existingLocal.ID,
+				PayloadJSON:    string(payload),
+				Status:         "pending",
+			}
+			writeCtx := withCompanyWriteGuard(ctx, s.companyEnrollmentGenWriteGuard(enrID, enrGen))
+			upgraded, uerr := s.store.UpgradeLocalDMForSync(writeCtx, peer.ID, ownerID, enrID, "", upgradeOutbox)
+			if uerr != nil {
+				return Conversation{}, preserveHostError(uerr, HostErrUnavailable)
+			}
+			if upgraded != nil {
+				donePostTx, gerr := s.tryEnterCompanyPostTx(enrID, enrGen)
+				if gerr != nil {
+					return Conversation{}, gerr
+				}
+				defer donePostTx()
+				s.outbox.Trigger()
+				s.broadcastConversation(*upgraded)
+				s.broadcastChanged("conversation", upgraded.ID)
+				return *upgraded, nil
+			}
+		}
 	}
 
 	now := FormatTimestamp(time.Now())
@@ -3366,7 +3966,7 @@ func (s *Service) SendMessage(ctx context.Context, conversationID string, input 
 	}
 	isHumanSender := true
 	if input.AsBotID != nil && strings.TrimSpace(*input.AsBotID) != "" {
-		botMember, err := s.store.GetMember(ctx, strings.TrimSpace(*input.AsBotID))
+		botMember, err := s.store.GetMemberLite(ctx, strings.TrimSpace(*input.AsBotID))
 		if err != nil || botMember == nil || botMember.Kind != MemberKindBot || !botMember.IsLocal || botMember.Status != MemberStatusActive {
 			return SendResult{}, NewHostError(HostErrInvalidArgument, errors.New("invalid local as_bot_id"))
 		}
@@ -3571,7 +4171,11 @@ func (s *Service) SendMessage(ctx context.Context, conversationID string, input 
 	}
 
 	// Drain durable FIFO per affected bot via atomic ClaimNextWakeIntent (R2-14).
-	s.drainWakeIntentsForBots(ctx, batchRes.WakeIntents)
+	if input.AsyncWakes {
+		s.drainWakeIntentsForBotsAsync(batchRes.WakeIntents)
+	} else {
+		s.drainWakeIntentsForBots(ctx, batchRes.WakeIntents)
+	}
 
 	return SendResult{Message: batchRes.Primary, Delivery: delivery}, nil
 }
@@ -3613,8 +4217,9 @@ func (s *Service) lockForBot(botMemberID string) *sync.Mutex {
 	return mu
 }
 
-func (s *Service) drainWakeIntentsForBots(ctx context.Context, intents []WakeIntent) {
+func wakeBotMemberIDs(intents []WakeIntent) []string {
 	seen := make(map[string]struct{}, len(intents))
+	ids := make([]string, 0, len(intents))
 	for _, wi := range intents {
 		if wi.BotMemberID == "" {
 			continue
@@ -3623,7 +4228,26 @@ func (s *Service) drainWakeIntentsForBots(ctx context.Context, intents []WakeInt
 			continue
 		}
 		seen[wi.BotMemberID] = struct{}{}
-		s.drainBotFIFO(ctx, wi.BotMemberID)
+		ids = append(ids, wi.BotMemberID)
+	}
+	return ids
+}
+
+func (s *Service) drainWakeIntentsForBots(ctx context.Context, intents []WakeIntent) {
+	for _, botMemberID := range wakeBotMemberIDs(intents) {
+		s.drainBotFIFO(ctx, botMemberID)
+	}
+}
+
+func (s *Service) drainWakeIntentsForBotsAsync(intents []WakeIntent) {
+	for _, botMemberID := range wakeBotMemberIDs(intents) {
+		if !s.tryBeginWakeProducer() {
+			return
+		}
+		go func() {
+			defer s.wakeProdWG.Done()
+			s.drainBotFIFO(s.wakePersistCtx, botMemberID)
+		}()
 	}
 }
 
@@ -4305,11 +4929,25 @@ func (s *Service) ToggleReaction(ctx context.Context, conversationID, messageID,
 	if err := s.checkConversationAccess(ctx, conversationID); err != nil {
 		return nil, err
 	}
-	_, _, guardCtx, enterPostTx, err := s.guardCompanyMutation(ctx, conversationID)
+	canSync, enrollmentID, guardCtx, enterPostTx, err := s.guardCompanyMutation(ctx, conversationID)
 	if err != nil {
 		return nil, err
 	}
-	list, err := s.store.ToggleReaction(guardCtx, conversationID, messageID, s.ActiveSelfMemberID(), strings.TrimSpace(emoji), on)
+	var outbox *OutboxItem
+	if canSync {
+		emoji = strings.TrimSpace(emoji)
+		payload, _ := json.Marshal(outboxToggleReactionPayload{ConversationID: conversationID, MessageID: messageID, Emoji: emoji, On: on})
+		outbox = &OutboxItem{
+			ID:             newPrefixedID("obx"),
+			EnrollmentID:   enrollmentID,
+			IdempotencyKey: fmt.Sprintf("reaction:%s:%s:%s:%s:%t", enrollmentID, conversationID, messageID, emoji, on),
+			Operation:      OutboxOpToggleReaction,
+			ConversationID: conversationID,
+			PayloadJSON:    string(payload),
+			Status:         "pending",
+		}
+	}
+	list, err := s.store.ToggleReactionWithOutbox(guardCtx, conversationID, messageID, s.ActiveSelfMemberID(), strings.TrimSpace(emoji), on, outbox)
 	if err != nil {
 		return nil, preserveHostError(err, HostErrUnavailable)
 	}
@@ -4319,6 +4957,9 @@ func (s *Service) ToggleReaction(ctx context.Context, conversationID, messageID,
 			return nil, gerr
 		}
 		defer donePostTx()
+	}
+	if outbox != nil {
+		s.outbox.Trigger()
 	}
 	s.broadcastReaction(conversationID, messageID, list)
 	s.broadcastChanged("reaction", conversationID)
@@ -4435,13 +5076,17 @@ func (s *Service) MarkRead(ctx context.Context, conversationID, lastReadMessageI
 		}
 	}
 
-	rc, err := s.store.MarkReadWithOutbox(guardCtx, ReadCursor{
+	var mirrorIDs []string
+	if !canSync && s.localOwner.ID != "" && s.localOwner.ID != selfID {
+		mirrorIDs = []string{s.localOwner.ID}
+	}
+	rc, err := s.store.markReadWithOutbox(guardCtx, ReadCursor{
 		ConversationID:    conv.ID,
 		MemberID:          selfID,
 		LastReadMessageID: &mid,
 		LastReadAt:        &now,
 		UpdatedAt:         now,
-	}, outbox)
+	}, outbox, s.attentionOwnerIDs(), mirrorIDs)
 	if err != nil {
 		return ReadResponse{}, preserveHostError(err, HostErrUnavailable)
 	}
@@ -4651,6 +5296,20 @@ func (s *Service) ListHome(ctx context.Context) ([]HomeItem, error) {
 		return nil, err
 	}
 	return s.store.ListHomeItems(ctx, s.ownerMemberIDs())
+}
+
+func (s *Service) ListFollowedThreads(ctx context.Context) ([]FollowedThreadRecord, error) {
+	if err := s.requireEnrolledIfStrict(false); err != nil {
+		return nil, err
+	}
+	return s.store.listFollowedThreadRecords(ctx, s.ownerMemberIDs(), s.activeEnrollmentForReads())
+}
+
+func (s *Service) GetFollowedThread(ctx context.Context, rootID string) (*FollowedThreadRecord, error) {
+	if err := s.requireEnrolledIfStrict(false); err != nil {
+		return nil, err
+	}
+	return s.store.followedThreadRecord(ctx, rootID, s.ownerMemberIDs())
 }
 
 func (s *Service) SetHomeDone(ctx context.Context, itemID string, done bool) ([]HomeItem, error) {
@@ -4921,13 +5580,29 @@ func (s *Service) ForwardMessages(ctx context.Context, input ForwardInput) (Send
 	}
 
 	senderID := selfID
-	if dstScope, _, _ := s.store.GetConversationScope(ctx, dst.ID); dstScope == ScopeLocal {
-		if ok, _ := s.store.IsConversationMember(ctx, dst.ID, s.localOwner.ID); ok {
-			if okSelf, _ := s.store.IsConversationMember(ctx, dst.ID, senderID); !okSelf {
-				senderID = s.localOwner.ID
+	isHumanSender := true
+	if input.AsBotID != nil && strings.TrimSpace(*input.AsBotID) != "" {
+		senderID = strings.TrimSpace(*input.AsBotID)
+		isHumanSender = false
+		if joined, memberErr := s.store.IsConversationMember(ctx, dst.ID, senderID); memberErr != nil || !joined {
+			return SendResult{}, NewHostError(HostErrNotFound, errors.New("bot sender is not a destination conversation member"))
+		}
+	}
+	if input.AsBotID == nil {
+		if dstScope, _, _ := s.store.GetConversationScope(ctx, dst.ID); dstScope == ScopeLocal {
+			if ok, _ := s.store.IsConversationMember(ctx, dst.ID, s.localOwner.ID); ok {
+				if okSelf, _ := s.store.IsConversationMember(ctx, dst.ID, senderID); !okSelf {
+					senderID = s.localOwner.ID
+				}
 			}
 		}
 	}
+
+	members, err := s.ListChannelMembers(ctx, dst.ID)
+	if err != nil {
+		return SendResult{}, err
+	}
+	mentions := ResolveChannelMentions(note, nil, members)
 
 	clientMsgID := newPrefixedID("cmsg")
 	syncState := SyncStateLocalOnly
@@ -4942,6 +5617,8 @@ func (s *Service) ForwardMessages(ctx context.Context, input ForwardInput) (Send
 			ConversationID: dst.ID,
 			ClientMsgID:    clientMsgID,
 			Body:           wireBody,
+			Mentions:       mentions,
+			AsBotID:        input.AsBotID,
 		})
 		outboxItems = append(outboxItems, OutboxItem{
 			ID:             newPrefixedID("obx"),
@@ -4959,6 +5636,7 @@ func (s *Service) ForwardMessages(ctx context.Context, input ForwardInput) (Send
 		SourceTitle:          sourceTitle,
 		Messages:             picked,
 	}
+	now := s.now()
 	batchRes, err := s.store.CommitMessageBatch(guardCtx, MessageBatchCommit{
 		Primary: Message{
 			ID:             msgID,
@@ -4966,14 +5644,23 @@ func (s *Service) ForwardMessages(ctx context.Context, input ForwardInput) (Send
 			SenderMemberID: senderID,
 			ClientMsgID:    clientMsgID,
 			Body:           wireBody,
-			Mentions:       []string{},
-			CreatedAt:      FormatTimestamp(time.Now()),
+			Mentions:       mentions,
+			CreatedAt:      FormatTimestamp(now),
 			SyncState:      syncState,
 			Forward:        fwdCard,
 		},
-		RequestHash:  computeSendRequestHash(wireBody, nil, nil, false, fwdCard),
-		EnrollmentID: enrID,
-		OutboxItems:  outboxItems,
+		RequestHash:      computeSendRequestHash(wireBody, nil, mentions, false, fwdCard),
+		EnrollmentID:     enrID,
+		OutboxItems:      outboxItems,
+		IsHumanSender:    isHumanSender,
+		BotHopCap:        s.botHopCap,
+		EvaluateBotWakes: true,
+		WakeExpiresAt:    now.Add(s.wakeMaxLookback),
+		WakeMaxLookback:  s.wakeMaxLookback,
+		Now:              now,
+		SenderDeviceID:   s.LocalMachineID(),
+		LocalMachines:    s.localMachineIDSet(),
+		HopConvID:        dst.ID,
 	})
 	if err != nil {
 		return SendResult{}, preserveHostError(err, HostErrUnavailable)
@@ -4992,6 +5679,10 @@ func (s *Service) ForwardMessages(ctx context.Context, input ForwardInput) (Send
 
 	s.broadcastMessage(stored, delivery)
 	s.broadcastChanged("message", dst.ID)
+	if len(batchRes.WakeIntents) > 0 {
+		s.broadcastChanged("receipt", dst.ID)
+		s.drainWakeIntentsForBots(ctx, batchRes.WakeIntents)
+	}
 	return SendResult{Message: stored, Delivery: delivery}, nil
 }
 
@@ -5040,6 +5731,11 @@ func (s *Service) PullRemoteState(ctx context.Context) error {
 		return err
 	}
 	for _, wm := range members {
+		if wm.ID == selfMember && wm.Kind == MemberKindHuman {
+			if profileErr := s.applyRemoteProfile(opCtx, wm); profileErr != nil && !isRemoteEndpointUnsupported(profileErr) {
+				s.logger.Warn("im profile sync failed", "error", profileErr)
+			}
+		}
 		if opCtx.Err() != nil {
 			if nerr := s.normalizeClosingCancel(ctx, opCtx, opCtx.Err()); nerr != opCtx.Err() {
 				return nerr
@@ -5259,7 +5955,7 @@ func (s *Service) SyncEvents(parentCtx context.Context) (uint64, error) {
 						missingAny := false
 						for remoteMID := range needed {
 							localMID := s.store.ResolveLocalID(ctx, "member", remoteMID)
-							if existingMem, _ := s.store.GetMember(ctx, localMID); existingMem == nil {
+							if existingMem, _ := s.store.GetMemberLite(ctx, localMID); existingMem == nil {
 								missingAny = true
 								break
 							}
@@ -5280,6 +5976,14 @@ func (s *Service) SyncEvents(parentCtx context.Context) (uint64, error) {
 			// R2-05: Fail closed if sync receipt encryption fails — NEVER commit empty ciphertext!
 			sealedPayload, serr := s.sealSyncPayload(enrID, ev.Payload)
 			if serr != nil {
+				if parentCtx.Err() == nil && !s.isClosing() && !errors.Is(serr, ErrStaleEnrollment) {
+					s.logger.Warn("im sync: seal remote event payload failed",
+						"seq", ev.Seq,
+						"event_id", ev.EventID,
+						"event_type", ev.Type,
+						"error", serr,
+					)
+				}
 				return cursor, serr
 			}
 			outcome, err := s.store.CommitRemoteEventTx(ctx, CommitRemoteEventParams{
@@ -5298,7 +6002,16 @@ func (s *Service) SyncEvents(parentCtx context.Context) (uint64, error) {
 			})
 			if err != nil {
 				// P1-1 & R12-P2-2: Transaction rolled back; checkpoint did NOT advance!
-				return cursor, s.normalizeClosingCancel(parentCtx, ctx, err)
+				nerr := s.normalizeClosingCancel(parentCtx, ctx, err)
+				if parentCtx.Err() == nil && !s.isClosing() && !errors.Is(nerr, ErrStaleEnrollment) {
+					s.logger.Warn("im sync: commit remote event failed",
+						"seq", ev.Seq,
+						"event_id", ev.EventID,
+						"event_type", ev.Type,
+						"error", nerr,
+					)
+				}
+				return cursor, nerr
 			}
 			cursor = ev.Seq
 
@@ -5306,6 +6019,20 @@ func (s *Service) SyncEvents(parentCtx context.Context) (uint64, error) {
 			// so multi-event reconnect catch-up coalesces into a single bounded bot wake (Pillar 3)!
 			if outcome.Inserted {
 				s.postCommitBroadcast(enrID, outcome)
+				if ev.Type == WireEventAskAnswered || ev.Type == WireEventAskUpdated {
+					if donePostTx, gerr := s.tryEnterCompanyPostTx(enrID, 0); gerr == nil {
+						s.broadcastChanged("ask", "")
+						donePostTx()
+					}
+				}
+				if ev.Type == WireEventMemberUpdated {
+					var memberPayload WireMemberUpdatedPayload
+					if json.Unmarshal(ev.Payload, &memberPayload) == nil && memberPayload.Member.ID == selfMember {
+						if profileErr := s.applyRemoteProfile(ctx, memberPayload.Member); profileErr != nil && !isRemoteEndpointUnsupported(profileErr) {
+							s.logger.Warn("im profile event sync failed", "error", profileErr)
+						}
+					}
+				}
 				if len(outcome.WakeIntents) > 0 {
 					pendingWakes = append(pendingWakes, outcome.WakeIntents...)
 				}
@@ -5349,6 +6076,10 @@ func (s *Service) postCommitBroadcast(enrID string, out CommitRemoteEventOutcome
 	if out.Message != nil && !out.Deduplicated {
 		s.broadcastMessage(*out.Message, DeliverySent)
 		s.broadcastChanged("message", out.Message.ConversationID)
+	}
+	if out.ReactionUpdate != nil {
+		s.broadcastReaction(out.ReactionUpdate.ConversationID, out.ReactionUpdate.MessageID, out.ReactionUpdate.Reactions)
+		s.broadcastChanged("reaction", out.ReactionUpdate.ConversationID)
 	}
 }
 
@@ -5443,6 +6174,14 @@ func (s *Service) startWSForEnrollment(enrID string) {
 			// P1-1: WS frames strictly drive serialized REST SyncEvents!
 			OnWakeHint: func(ctx context.Context, _ uint64) (uint64, error) {
 				return s.SyncEvents(ctx)
+			},
+			OnAskEvent: func(eventType string) {
+				if (eventType == string(WireEventAskAnswered) || eventType == string(WireEventAskUpdated)) && s.currentEnrollmentID() == enrID {
+					if donePostTx, gerr := s.tryEnterCloseGuardedPostTx(); gerr == nil {
+						s.broadcastChanged("ask", "")
+						donePostTx()
+					}
+				}
 			},
 			OnStateChange: func(state ConnectionState, err error) {
 				if s.currentEnrollmentID() != enrID {
@@ -5617,6 +6356,7 @@ func wireMemberToDomain(wm WireMember, selfDeviceID, selfMemberID string) Member
 		HostLabel:   wm.HostLabel,
 		IsLocal:     isLocal,
 		Access:      access,
+		Metadata:    compactJSON(wm.Metadata),
 		SyncState:   SyncStateSynced,
 	}
 }
@@ -5633,12 +6373,18 @@ func wireConvToDomain(wc WireConversation) Conversation {
 	}
 	// R2-07: Do NOT precompute dmKey from raw remote IDs; upsertConversationTx computes
 	// canonical dm_key strictly AFTER resolving remote member IDs to local canonical IDs.
+	// Preserve an explicit server dm_key (e.g. "security:<member_id>") when provided.
+	dmKey := ""
+	if wc.DMKey != nil {
+		dmKey = strings.TrimSpace(*wc.DMKey)
+	}
 	return Conversation{
 		ID:            wc.ID,
 		RemoteID:      wc.ID,
 		Kind:          wc.Kind,
 		Name:          wc.Name,
 		Topic:         wc.Topic,
+		DMKey:         dmKey,
 		MemberIDs:     DedupStrings(wc.MemberIDs),
 		CreatedAt:     FormatTimestamp(wc.CreatedAt.Time),
 		LastMessageAt: lastAt,
@@ -5788,6 +6534,8 @@ func (s *Service) broadcastConversation(conv Conversation) {
 }
 
 func (s *Service) broadcastMember(m Member, reason string) {
+	// Omit large metadata blobs (e.g. base64 avatar PNGs) from WS broadcasts.
+	m.Metadata = nil
 	s.emit("im:member", WSMemberEvent{
 		Type:   "im:member",
 		Member: m,

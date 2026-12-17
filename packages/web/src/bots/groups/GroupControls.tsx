@@ -1,10 +1,10 @@
 /**
  * The 0.7.7 channel controls, styled in the 0.7.6 conversation layout
- * (`.cv-*` tokens): the Channels "+" and its Create channel dialog, the
+ * (`.cv-*` tokens): the Channels "+" and its channel dialogs, the
  * channel header's Members popover, the composer's @ picker, the no-@ hint
  * chips and the exchange-cap pause banner. Presentational only: the group
  * bindings (GroupSlotsProvider.tsx) give them data and run the writes.
- * Names only (no bot avatars); a bot on another Gian carries a host pill.
+ * Each bot shows its avatar; a bot on another Gian carries a host pill.
  */
 import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
@@ -13,6 +13,7 @@ import { useT } from '../../i18n/index.js';
 import { DialogShell } from '../../views/workspace-dialog.js';
 import type { MemberCandidate } from './group-model.js';
 import { BotAvatar } from '../../components/AssistantAvatar.js';
+import type { IdentityLook } from '../../identity/looks.js';
 import './groups.css';
 
 const fill = (template: string, values: Record<string, string | number>) =>
@@ -42,11 +43,12 @@ export function HostPill({ name, connected = true }: { name: string; connected?:
 
 // ── Create channel ─────────────────────────────────────────────────────────
 
-export function ChannelCreateDialog({ candidates, busy, error, onCreate, onClose }: {
+export function ChannelCreateDialog({ candidates, busy, error, onCreate, onBrowse, onClose }: {
   candidates: readonly MemberCandidate[];
   busy: boolean;
   error: string | null;
   onCreate: (title: string, keys: string[]) => void;
+  onBrowse?: () => void;
   onClose: () => void;
 }) {
   const t = useT();
@@ -85,6 +87,7 @@ export function ChannelCreateDialog({ candidates, busy, error, onCreate, onClose
         </fieldset>
         {error && <p className="assistant-form-error" role="alert">{error}</p>}
         <div className="wsn-actions">
+          {onBrowse && <button type="button" className="btn sm ghost" onClick={onBrowse} disabled={busy}>{t('im.browse.browseInstead')}</button>}
           <button type="button" className="btn sm ghost" onClick={onClose} disabled={busy}>{t('common.cancel')}</button>
           <button type="submit" className="btn sm primary" disabled={busy || !title.trim()} data-testid="channel-create-submit">
             {busy ? t('groups.create.creating') : t('groups.create.submit')}
@@ -109,7 +112,14 @@ export function ChannelCreateButton({ onOpen }: { onOpen: () => void }) {
 
 // ── Members ────────────────────────────────────────────────────────────────
 
-export interface MemberRow { id: string; name: string; remote: { environmentName: string; connected: boolean } | null }
+export interface MemberRow {
+  id: string;
+  name: string;
+  color?: string | null;
+  look?: IdentityLook | null;
+  avatarUrl?: string | null;
+  remote: { environmentName: string; connected: boolean } | null;
+}
 export interface DeviceRow { id: string; name: string; visible: boolean | null }
 
 export function MembersPopover({ members, candidates, devices, busy, error, onAdd, onRemove, onVisibility, onOpen, onOpenChange }: {
@@ -142,11 +152,17 @@ export function MembersPopover({ members, candidates, devices, busy, error, onAd
       </button>
       {open && (
         <div className="grp-pop" id={id} role="dialog" aria-label={t('groups.members.title')} data-testid="members-popover">
+          {error && <p className="cv-fail grp-error" role="alert" data-testid="members-error">{error}</p>}
           <h4>{t('groups.members.in')}</h4>
           {members.length === 0 && <p className="grp-note">{t('groups.members.none')}</p>}
           <ul className="grp-list">
             {members.map(member => (
               <li key={member.id} data-testid={`member-${member.id}`}>
+                <BotAvatar
+                  bot={{ id: member.id, name: member.name, color: member.color, look: member.look }}
+                  size={16}
+                  remote={member.remote ? { avatarUrl: member.avatarUrl } : undefined}
+                />
                 <span className="grp-name">{member.name}</span>
                 {member.remote && <HostPill name={member.remote.environmentName} connected={member.remote.connected} />}
                 <button type="button" className="grp-act" disabled={busy} data-testid={`member-remove-${member.id}`}
@@ -188,7 +204,6 @@ export function MembersPopover({ members, candidates, devices, busy, error, onAd
               </ul>
             </>
           )}
-          {error && <p className="cv-fail" role="alert">{error}</p>}
         </div>
       )}
     </div>
@@ -308,5 +323,11 @@ export function ExchangePauseBanner({ cap, children }: { cap: number; children?:
 /** A candidate's face (PRD §8): a local bot's look, or a remote bot's
  *  read-only monogram (its home host manages its avatar). */
 function CandidateAvatar({ candidate }: { candidate: MemberCandidate }) {
-  return <BotAvatar bot={{ id: candidate.key, name: candidate.name, color: candidate.color }} size={16} remote={candidate.remote ? {} : undefined} />;
+  return (
+    <BotAvatar
+      bot={{ id: candidate.key, name: candidate.name, color: candidate.color, look: candidate.look }}
+      size={16}
+      remote={candidate.remote ? { avatarUrl: candidate.avatarUrl } : undefined}
+    />
+  );
 }

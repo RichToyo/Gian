@@ -73,7 +73,7 @@ async function view(edit: (deliveries: Delivery[][]) => void, extras = createMoc
 describe('receipts on a local conversation', () => {
   it('shows nothing under a just-sent message (no “Sending to…”), and no working bar', async () => {
     const root = await view(lists => { lists[0] = [{ botId: 'inbox', state: 'pending' }]; });
-    await within(root).findByText('Check the build');
+    await within(within(root).getByTestId('post-question')).findByText('Check the build');
     expect(within(root).queryByTestId('receipts-question')).toBeNull();
     expect(within(root).queryByTestId('deliveries-question')).toBeNull();
     expect(root).not.toHaveTextContent('Sending to');

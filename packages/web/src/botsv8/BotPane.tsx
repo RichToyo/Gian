@@ -1,15 +1,15 @@
 import { useEffect, useMemo, useState } from 'react';
-import { ArrowUpRight, CalendarClock, Hand, Plug } from 'lucide-react';
-import type { PaNeedsYouItem, Schedule } from '@gian/shared';
+import { ArrowUpRight, CalendarClock, Plug } from 'lucide-react';
+import type { Schedule } from '@gian/shared';
 import { loadSchedules } from '../api.js';
 import { botAutomations } from '../automations8/automations-adapter.js';
-import { answerBotAsk, loadBotConnectors, type BotConnector, type BotDetail, type BotView } from '../bots/bots-client.js';
-import { refreshBotActivity, useBotActivity } from '../bots/bots-store.js';
+import { loadBotConnectors, type BotConnector, type BotDetail, type BotView } from '../bots/bots-client.js';
+import { useBotActivity } from '../bots/bots-store.js';
 import { useConnectorsRevision } from '../bots/connector-tokens.js';
-import { toast } from '../feedback.js';
 import { useT } from '../i18n/index.js';
 import { frequencySummary, scheduleStatusLabelKey } from '../presentation/schedule.js';
-import { BotPaneHistory, BotPaneMemory } from './BotPaneMemory.js';
+import { BotPaneMemory } from './BotPaneMemory.js';
+import { BotTaskDrawer } from './BotTaskDrawer.js';
 
 import type { BotViewTab } from './bot-side.js';
 
@@ -18,34 +18,6 @@ export type BotPaneTab = BotViewTab;
 function clock(at: number | null | undefined): string {
   if (!at) return '';
   return new Date(at).toLocaleString([], { weekday: 'short', hour: 'numeric', minute: '2-digit' });
-}
-
-function NeedsYouCard({ botId, item, onOpenSession }: { botId: string; item: PaNeedsYouItem; onOpenSession: (sessionId: string) => void }) {
-  const t = useT();
-  const [busy, setBusy] = useState(false);
-  const answer = async (choice: string) => {
-    setBusy(true);
-    try {
-      await answerBotAsk(botId, item.id, choice);
-      await refreshBotActivity(botId);
-    } catch (error) {
-      toast({ kind: 'error', message: error instanceof Error ? error.message : String(error) });
-    } finally { setBusy(false); }
-  };
-  return (
-    <div className="bp8-ask" data-testid={`botpane-ask-${item.id}`}>
-      <strong>{item.title}</strong>
-      {item.detail && <span className="bp8-dim">{item.detail}</span>}
-      <div className="bp8-ask-actions">
-        {item.kind === 'ask' && item.options.map((option, index) => (
-          <button key={option} type="button" className={index === 0 ? 'btn8 primary8' : 'btn8'} disabled={busy} onClick={() => void answer(option)}>{option}</button>
-        ))}
-        {(item.kind === 'approval' || item.options.length === 0) && item.sessionId && (
-          <button type="button" className="btn8" onClick={() => onOpenSession(item.sessionId!)}>{t('bots8.pane.open')}</button>
-        )}
-      </div>
-    </div>
-  );
 }
 
 interface CompactAutomation {
@@ -118,11 +90,6 @@ export function BotPane({
     return () => { cancelled = true; };
   }, [bot, tab]);
 
-  const done = activity?.done ?? [];
-  const workers = detail?.workers ?? [];
-  const running = workers.filter(worker => worker.status === 'active');
-  const needs = activity?.needsYou ?? [];
-  const current = activity?.working[0] ?? null;
   const watchingAutomations = useMemo(
     () => (activity?.watching ?? []).filter(item => item.kind === 'automation'),
     [activity],
@@ -187,44 +154,8 @@ export function BotPane({
     <div className="bp8" role="region" aria-label={t('bots8.pane.label').replace('{bot}', bot.name)} data-testid="botpane" data-tab={tab}>
       <div className="bp8-body">
         {tab === 'task' && (
-          <>
-            {needs.length > 0 && (
-              <>
-                <h4 className="cap8"><Hand aria-hidden />{t('bots8.pane.waiting').replace('{n}', String(needs.length))}</h4>
-                {needs.map(item => <NeedsYouCard key={item.id} botId={bot.id} item={item} onOpenSession={onOpenSession} />)}
-              </>
-            )}
-            <h4 className="cap8">{t('bots8.pane.current')}</h4>
-            {current ? (
-              <div className="bp8-card" data-testid="botpane-current">
-                <strong><i className="b8-dot" data-tone="running" aria-hidden />{current.title}</strong>
-                <span className="bp8-dim">
-                  {[clock(current.startedAt), current.workers.total ? t('bots8.workerMany').replace('{n}', String(current.workers.total)) : null].filter(Boolean).join(' · ')}
-                </span>
-                {current.currentStep && (
-                  <>
-                    <span className="bp8-bar" aria-hidden><i style={{ width: `${Math.round(((current.currentStep.index - 1) / current.currentStep.total) * 100)}%` }} /></span>
-                    <span className="bp8-dim">{current.currentStep.title}</span>
-                  </>
-                )}
-              </div>
-            ) : <p className="bp8-empty">{t('bots8.pane.noWork')}</p>}
-            <h4 className="cap8 bp8-split">
-              <span>{t('bots8.pane.workers').replace('{n}', String(running.length))}</span>
-            </h4>
-            {workers.length === 0 && <p className="bp8-empty">{t('bots8.pane.noWorkers')}</p>}
-            {workers.map(worker => (
-              <button key={worker.id} type="button" className={`bp8-card bp8-worker${openWorkerId === worker.sessionId ? ' on' : ''}`}
-                      data-testid={`botpane-worker-${worker.sessionId}`} onClick={() => onOpenWorker(worker.sessionId)}>
-                <strong>{worker.title}</strong>
-                <span className="pill8" data-tone={worker.status === 'active' ? 'running' : 'done'}>{t(worker.status === 'active' ? 'bots8.status.running' : 'bots8.status.done')}</span>
-                {worker.reason && <span className="bp8-dim bp8-wide">{worker.reason}</span>}
-              </button>
-            ))}
-            <h4 className="cap8">{t('bots8.pane.completed')}</h4>
-            <BotPaneHistory done={done} onOpenSession={onOpenSession} />
-
-          </>
+          <BotTaskDrawer botId={bot.id} detail={detail} activity={activity} openWorkerId={openWorkerId}
+                         onOpenWorker={onOpenWorker} onOpenSession={onOpenSession} />
         )}
         {tab === 'plugin' && (
           <>

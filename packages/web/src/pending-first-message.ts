@@ -3,7 +3,7 @@ import type { ComposerDocument, MessageContextItem, Session } from '@gian/shared
 export interface PendingFirstAttachment {
   id: string;
   name: string;
-  /** image/png for screenshots; pasted/picked files carry their own mime. */
+  /** Screenshots keep their PNG or JPEG type through the first upload. */
   mime: string;
   size: number;
   blob: Blob;

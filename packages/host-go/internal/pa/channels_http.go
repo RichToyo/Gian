@@ -2,17 +2,31 @@ package pa
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"mime"
 	"net/http"
+	"os"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/session"
 	"github.com/google/uuid"
 )
+
+// DataDir returns the engine's configured data directory root.
+func (e *Engine) DataDir() string {
+	return e.dataDir
+}
 
 // buildLocalBotChannelPage projects a bot's local conversation entries into the
 // strict @gian/shared ChannelPage v1 contract (bot-channel.ts channelPageSchema)
@@ -33,7 +47,7 @@ func (e *Engine) buildLocalBotChannelPage(ctx context.Context, bot Bot, limit in
 		if author == "owner" {
 			receipt = "done"
 		}
-		items = append(items, map[string]any{
+		item := map[string]any{
 			"id":            entry.id,
 			"seq":           seq,
 			"revision":      seq,
@@ -42,7 +56,7 @@ func (e *Engine) buildLocalBotChannelPage(ctx context.Context, bot Bot, limit in
 			"destination":   map[string]any{"scope": "channel", "botId": bot.ID},
 			"author":        author,
 			"text":          text,
-			"attachments":   []any{},
+			"attachments":   []map[string]any{},
 			"reactions":     []any{},
 			"receiptDetail": nil,
 			"receipt":       receipt,
@@ -55,7 +69,9 @@ func (e *Engine) buildLocalBotChannelPage(ctx context.Context, bot Bot, limit in
 				"questionEntryId": nil,
 			},
 			"attention": "none",
-		})
+		}
+		AttachComposerFields(item, e.dataDir, "dm:"+bot.ID, entry.composer)
+		items = append(items, item)
 	}
 
 	return map[string]any{
@@ -141,6 +157,10 @@ type UnifiedIMBridge interface {
 	PostMessage(ctx context.Context, channelID string, req UnifiedIMPostRequest) (map[string]any, error)
 	AckRead(ctx context.Context, channelID, epoch string, rootID *string, throughSeq int) (map[string]any, error)
 	SetReaction(ctx context.Context, channelID, entryID, emoji string, present bool) (map[string]any, error)
+	GetEntryComposer(ctx context.Context, channelID, entryID string) (*BotMessageRequest, bool, error)
+	ChannelMemberBotIDs(ctx context.Context, channelID string) ([]string, error)
+	ListFollowedThreads(ctx context.Context) (map[string]any, error)
+	GetFollowedThread(ctx context.Context, rootID string) (map[string]any, error)
 }
 
 // registerConversationDirectoryRoutes mounts the @gian/shared conversationRoutes,
@@ -153,12 +173,16 @@ func (e *Engine) registerConversationDirectoryRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/pa/remote-bots/link", e.handleLinkRemoteBot)
 	mux.HandleFunc("GET /api/pa/channels", e.handleListPAChannels)
 	mux.HandleFunc("POST /api/pa/channels", e.handleCreatePAChannel)
+	mux.HandleFunc("PATCH /api/pa/channels/{channelId}", e.handleUpdatePAChannel)
 	mux.HandleFunc("PUT /api/pa/channels/{channelId}/members/{botId}", e.handlePAChannelMembership)
 	mux.HandleFunc("DELETE /api/pa/channels/{channelId}/members/{botId}", e.handleDeletePAChannelMembership)
 	mux.HandleFunc("POST /api/pa/channels/{channelId}/hints/query", e.handleQueryPAChannelHints)
 	mux.HandleFunc("GET /api/pa/channels/{channelId}/history", e.handleGetPAChannelHistory)
+	mux.HandleFunc("GET /api/pa/channels/{channelId}/search", e.handleSearchPAChannelMessages)
 	mux.HandleFunc("GET /api/pa/channels/{channelId}/threads/{rootId}", e.handleGetPAChannelThread)
 	mux.HandleFunc("POST /api/pa/channels/{channelId}/messages", e.handlePostPAChannelMessage)
+	mux.HandleFunc("POST /api/pa/channels/{channelId}/attachments", e.handleUploadPAChannelAttachment)
+	mux.HandleFunc("GET /api/pa/channels/{channelId}/entries/{entryId}/attachments/{ref}", e.handleGetPAChannelEntryAttachment)
 	mux.HandleFunc("PUT /api/pa/channels/{channelId}/reads", e.handleAckPAChannelReads)
 	mux.HandleFunc("PUT /api/pa/channels/{channelId}/entries/{entryId}/reactions/{emoji}", e.handlePAChannelReaction(true))
 	mux.HandleFunc("DELETE /api/pa/channels/{channelId}/entries/{entryId}/reactions/{emoji}", e.handlePAChannelReaction(false))
@@ -631,18 +655,24 @@ func (e *Engine) handleGetPAChannelHistory(w http.ResponseWriter, r *http.Reques
 				mentioned = []string{}
 			}
 			if m.Kind == "reply" {
-				items = append(items, map[string]any{
+				item := map[string]any{
 					"id":              m.ID,
 					"seq":             m.Seq,
 					"createdAt":       m.CreatedAt,
 					"author":          author,
 					"text":            m.Text,
 					"mentionedBotIds": mentioned,
-					"attachments":     []any{},
+					"attachments":     []map[string]any{},
 					"kind":            "reply",
 					"rootId":          m.RootID,
 					"alsoSend":        true,
+				}
+				AttachComposerFields(item, e.dataDir, ch.ChannelID, &BotMessageRequest{
+					Items:            m.Items,
+					ContextItems:     m.ContextItems,
+					ComposerDocument: m.ComposerDocument,
 				})
+				items = append(items, item)
 				continue
 			}
 			replyCount := 0
@@ -657,21 +687,27 @@ func (e *Engine) handleGetPAChannelHistory(w http.ResponseWriter, r *http.Reques
 					}
 				}
 			}
-			items = append(items, map[string]any{
+			item := map[string]any{
 				"id":              m.ID,
 				"seq":             m.Seq,
 				"createdAt":       m.CreatedAt,
 				"author":          author,
 				"text":            m.Text,
 				"mentionedBotIds": mentioned,
-				"attachments":     []any{},
+				"attachments":     []map[string]any{},
 				"kind":            "post",
 				"summary": map[string]any{
 					"replyCount":       replyCount,
 					"latestReply":      latestReply,
 					"hasUnreadReplies": false,
 				},
+			}
+			AttachComposerFields(item, e.dataDir, ch.ChannelID, &BotMessageRequest{
+				Items:            m.Items,
+				ContextItems:     m.ContextItems,
+				ComposerDocument: m.ComposerDocument,
 			})
+			items = append(items, item)
 		}
 		writeJSON(w, http.StatusOK, map[string]any{
 			"channelId":        ch.ChannelID,
@@ -721,21 +757,23 @@ func (e *Engine) handleGetPAChannelHistory(w http.ResponseWriter, r *http.Reques
 	seq := 0
 	for _, entry := range entries {
 		seq++
-		items = append(items, map[string]any{
+		item := map[string]any{
 			"id":              entry.id,
 			"seq":             seq,
 			"createdAt":       entry.createdAt,
 			"author":          entry.author,
 			"text":            entry.text,
 			"mentionedBotIds": []string{},
-			"attachments":     []any{},
+			"attachments":     []map[string]any{},
 			"kind":            "post",
 			"summary": map[string]any{
 				"replyCount":       0,
 				"latestReply":      nil,
 				"hasUnreadReplies": false,
 			},
-		})
+		}
+		AttachComposerFields(item, e.dataDir, channelID, entry.composer)
+		items = append(items, item)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"channelId":        channelID,
@@ -772,8 +810,12 @@ func (e *Engine) dmEntries(ctx context.Context, bot Bot, botTitle string, limit 
 					continue
 				}
 				text := extractEventMessageText(ev)
-				if text == "" {
+				composer := extractComposerFromRawPayload(ev.Payload)
+				if text == "" && composer == nil {
 					continue
+				}
+				if composer != nil && len(composer.Items) > 0 && len(composer.ContextItems) == 0 && strings.TrimSpace(extractDirectTextFromRawPayload(ev.Payload)) == "" {
+					text = ""
 				}
 				author := map[string]any{"kind": "bot", "id": bot.ID, "name": botTitle}
 				if ev.Kind == "bot.message" || ev.Kind == "dm_message" || ev.Kind == "owner_message" || ev.Kind == "user_message" {
@@ -784,6 +826,7 @@ func (e *Engine) dmEntries(ctx context.Context, bot Bot, botTitle string, limit 
 					createdAt: parseISOToUnixMilli(ev.CreatedAt),
 					author:    author,
 					text:      text,
+					composer:  composer,
 				})
 			}
 		}
@@ -800,6 +843,7 @@ type projectedDMEntry struct {
 	createdAt int64
 	author    map[string]any
 	text      string
+	composer  *BotMessageRequest
 }
 
 type transcriptRow struct{ id, turnID, callID, kind, raw, created string }
@@ -860,8 +904,13 @@ func (e *Engine) projectBotSessionDMEntries(ctx context.Context, bot Bot, botTit
 		ts := parseISOToUnixMilli(rec.CreatedAt)
 		switch rec.Type {
 		case "user_message":
-			txt := session.MessagePreview(data)
-			if txt == "" {
+			composer := extractComposerFromMap(data)
+			directText := extractDirectTextFromMap(data)
+			txt := directText
+			if txt == "" && (composer == nil || len(composer.Items) == 0 || len(composer.ContextItems) > 0) {
+				txt = session.MessagePreview(data)
+			}
+			if txt == "" && composer == nil {
 				continue
 			}
 			out = append(out, projectedDMEntry{
@@ -869,6 +918,7 @@ func (e *Engine) projectBotSessionDMEntries(ctx context.Context, bot Bot, botTit
 				createdAt: ts,
 				author:    map[string]any{"kind": "owner", "id": "owner", "name": "Owner"},
 				text:      txt,
+				composer:  composer,
 			})
 		case "message", "assistant_text", "output.text", "output.text.delta":
 			chunk, _ := data["text"].(string)
@@ -921,18 +971,24 @@ func (e *Engine) handleGetPAChannelThread(w http.ResponseWriter, r *http.Request
 				if mentioned == nil {
 					mentioned = []string{}
 				}
-				replies = append(replies, map[string]any{
+				repItem := map[string]any{
 					"id":              m.ID,
 					"seq":             m.Seq,
 					"createdAt":       m.CreatedAt,
 					"author":          map[string]any{"kind": m.AuthorKind, "id": m.AuthorID, "name": m.AuthorName},
 					"text":            m.Text,
 					"mentionedBotIds": mentioned,
-					"attachments":     []any{},
+					"attachments":     []map[string]any{},
 					"kind":            "reply",
 					"rootId":          rootID,
 					"alsoSend":        m.AlsoSend,
+				}
+				AttachComposerFields(repItem, e.dataDir, ch.ChannelID, &BotMessageRequest{
+					Items:            m.Items,
+					ContextItems:     m.ContextItems,
+					ComposerDocument: m.ComposerDocument,
 				})
+				replies = append(replies, repItem)
 			}
 		}
 		if rootMsg == nil {
@@ -952,6 +1008,26 @@ func (e *Engine) handleGetPAChannelThread(w http.ResponseWriter, r *http.Request
 				"at":     last["createdAt"],
 			}
 		}
+		rootObj := map[string]any{
+			"id":              rootMsg.ID,
+			"seq":             rootMsg.Seq,
+			"createdAt":       rootMsg.CreatedAt,
+			"author":          map[string]any{"kind": rootMsg.AuthorKind, "id": rootMsg.AuthorID, "name": rootMsg.AuthorName},
+			"text":            rootMsg.Text,
+			"mentionedBotIds": mentioned,
+			"attachments":     []map[string]any{},
+			"kind":            "post",
+			"summary": map[string]any{
+				"replyCount":       len(replies),
+				"latestReply":      latestReply,
+				"hasUnreadReplies": false,
+			},
+		}
+		AttachComposerFields(rootObj, e.dataDir, ch.ChannelID, &BotMessageRequest{
+			Items:            rootMsg.Items,
+			ContextItems:     rootMsg.ContextItems,
+			ComposerDocument: rootMsg.ComposerDocument,
+		})
 		writeJSON(w, http.StatusOK, map[string]any{
 			"channelId":        ch.ChannelID,
 			"epoch":            ch.Epoch,
@@ -961,22 +1037,8 @@ func (e *Engine) handleGetPAChannelThread(w http.ResponseWriter, r *http.Request
 			"visibleFence":     nil,
 			"nextCursor":       nil,
 			"newerCursor":      nil,
-			"root": map[string]any{
-				"id":              rootMsg.ID,
-				"seq":             rootMsg.Seq,
-				"createdAt":       rootMsg.CreatedAt,
-				"author":          map[string]any{"kind": rootMsg.AuthorKind, "id": rootMsg.AuthorID, "name": rootMsg.AuthorName},
-				"text":            rootMsg.Text,
-				"mentionedBotIds": mentioned,
-				"attachments":     []any{},
-				"kind":            "post",
-				"summary": map[string]any{
-					"replyCount":       len(replies),
-					"latestReply":      latestReply,
-					"hasUnreadReplies": false,
-				},
-			},
-			"items": replies,
+			"root":             rootObj,
+			"items":            replies,
 		})
 		return
 	}
@@ -1032,6 +1094,75 @@ func (e *Engine) handleGetPAChannelThread(w http.ResponseWriter, r *http.Request
 	})
 }
 
+func (e *Engine) handleUpdatePAChannel(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Name  *string `json:"name"`
+		Topic *string `json:"topic"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid request"})
+		return
+	}
+	if body.Name != nil && strings.TrimSpace(*body.Name) == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "name is required"})
+		return
+	}
+	if body.Name != nil {
+		if ch, ok := e.loadLocalGroupChannel(r.Context(), r.PathValue("channelId")); ok {
+			ch.Title = strings.TrimSpace(*body.Name)
+			if err := e.saveLocalGroupChannel(r.Context(), ch); err != nil {
+				writeError(w, err)
+				return
+			}
+		}
+	}
+	_, err := e.db.Writer().ExecContext(r.Context(), `
+		UPDATE im_conversations SET
+			name = COALESCE(?, name), topic = COALESCE(?, topic), updated_at = datetime('now')
+		WHERE id = ? AND kind = 'channel'
+	`, body.Name, body.Topic, r.PathValue("channelId"))
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (e *Engine) handleSearchPAChannelMessages(w http.ResponseWriter, r *http.Request) {
+	query := strings.TrimSpace(r.URL.Query().Get("q"))
+	if query == "" {
+		writeJSON(w, http.StatusOK, map[string]any{"items": []any{}})
+		return
+	}
+	rows, err := e.db.Reader().QueryContext(r.Context(), `
+		SELECT m.id, COALESCE(sender.display_name, m.sender_member_id), m.created_at, m.body, m.root_id
+		FROM im_messages AS m
+		LEFT JOIN im_members AS sender ON sender.id = m.sender_member_id
+		WHERE m.conversation_id = ? AND instr(lower(m.body), lower(?)) > 0
+		ORDER BY m.created_at DESC, m.rowid DESC LIMIT 100
+	`, r.PathValue("channelId"), query)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	defer rows.Close()
+	items := make([]map[string]any, 0)
+	for rows.Next() {
+		var entryID, sender, timestamp, snippet string
+		var rootID sql.NullString
+		if err := rows.Scan(&entryID, &sender, &timestamp, &snippet, &rootID); err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			return
+		}
+		item := map[string]any{"entryId": entryID, "sender": sender, "timestamp": timestamp, "snippet": snippet, "rootId": nil}
+		if rootID.Valid {
+			item["rootId"] = rootID.String
+		}
+		items = append(items, item)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": items})
+}
+
 func (e *Engine) handlePostPAChannelMessage(w http.ResponseWriter, r *http.Request) {
 	channelID := r.PathValue("channelId")
 	var body struct {
@@ -1061,7 +1192,7 @@ func (e *Engine) handlePostPAChannelMessage(w http.ResponseWriter, r *http.Reque
 	e.localGroupMu.Lock()
 	if ch, ok := e.loadLocalGroupChannel(r.Context(), channelID); ok {
 		text := strings.TrimSpace(body.Text)
-		if text == "" {
+		if text == "" && (len(req.Items) == 0 || len(req.ContextItems) > 0) {
 			raw, _ := json.Marshal(req)
 			var m map[string]any
 			_ = json.Unmarshal(raw, &m)
@@ -1187,7 +1318,9 @@ func (e *Engine) handlePostPAChannelMessage(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	req.TurnSource = "dm"
+	req.IMWake = true
 	req.Busy = "steer_or_queue"
+	req.AllowOwnerDMWorkerSteer = true
 	deliv, err := e.SendBotMessage(r.Context(), bot.ID, req)
 	if err != nil {
 		writeError(w, err)
@@ -1257,52 +1390,205 @@ func (e *Engine) handlePAChannelReaction(present bool) http.HandlerFunc {
 	}
 }
 
+type followedThreadMutation struct {
+	ChannelID string `json:"channelId"`
+	Epoch     string `json:"epoch"`
+	RootID    string `json:"rootId"`
+	Following bool   `json:"following"`
+}
+
+func followedThreadRevision(page map[string]any) int {
+	revision, _ := page["revision"].(int)
+	return revision
+}
+
 func (e *Engine) handleListFollowedThreads(w http.ResponseWriter, r *http.Request) {
-	_ = parseIntQuery(r, "limit", 50)
+	bridge := e.UnifiedIMBridge()
+	if bridge == nil {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "followed threads unavailable"})
+		return
+	}
+	page, err := bridge.ListFollowedThreads(r.Context())
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	rows, _ := page["items"].([]map[string]any)
+	markers := map[string]followedThreadMutation{}
+	configRows, err := e.db.Reader().QueryContext(r.Context(), `SELECT key, value FROM config WHERE key LIKE 'pa_followed:%'`)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	for configRows.Next() {
+		var key, raw string
+		var marker followedThreadMutation
+		if configRows.Scan(&key, &raw) == nil && json.Unmarshal([]byte(raw), &marker) == nil {
+			markers[marker.ChannelID+"\x00"+marker.RootID] = marker
+		}
+	}
+	_ = configRows.Close()
+	byID := map[string]map[string]any{}
+	for _, row := range rows {
+		channelID, _ := row["channelId"].(string)
+		root, _ := row["root"].(map[string]any)
+		rootID, _ := root["id"].(string)
+		byID[channelID+"\x00"+rootID] = row
+	}
+	for id, marker := range markers {
+		if !marker.Following {
+			delete(byID, id)
+			continue
+		}
+		if row, ok := byID[id]; ok {
+			row["followedReason"] = "manual"
+			continue
+		}
+		row, err := bridge.GetFollowedThread(r.Context(), marker.RootID)
+		if err != nil {
+			continue
+		}
+		channelID, _ := row["channelId"].(string)
+		if channelID == marker.ChannelID {
+			row["followedReason"] = "manual"
+			byID[id] = row
+		}
+	}
+	items := make([]map[string]any, 0, len(byID))
+	unreadThreadCount := 0
+	for _, row := range byID {
+		items = append(items, row)
+		root, _ := row["root"].(map[string]any)
+		summary, _ := root["summary"].(map[string]any)
+		if unread, _ := summary["hasUnreadReplies"].(bool); unread {
+			unreadThreadCount++
+		}
+	}
+	sort.Slice(items, func(i, j int) bool {
+		leftAt, _ := items[i]["lastActivityAt"].(int64)
+		rightAt, _ := items[j]["lastActivityAt"].(int64)
+		if leftAt != rightAt {
+			return leftAt > rightAt
+		}
+		leftChannel, _ := items[i]["channelId"].(string)
+		rightChannel, _ := items[j]["channelId"].(string)
+		if leftChannel != rightChannel {
+			return leftChannel < rightChannel
+		}
+		leftRoot, _ := items[i]["root"].(map[string]any)
+		rightRoot, _ := items[j]["root"].(map[string]any)
+		leftID, _ := leftRoot["id"].(string)
+		rightID, _ := rightRoot["id"].(string)
+		return leftID < rightID
+	})
+	limit := parseIntQuery(r, "limit", 50)
+	if limit < 1 || limit > 100 {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid limit"})
+		return
+	}
+	offset := 0
+	if raw := strings.TrimSpace(r.URL.Query().Get("cursor")); raw != "" {
+		offset, err = strconv.Atoi(raw)
+		if err != nil || offset < 0 || offset > len(items) {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid cursor"})
+			return
+		}
+	}
+	end := min(offset+limit, len(items))
+	var nextCursor any
+	if end < len(items) {
+		nextCursor = strconv.Itoa(end)
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"revision":          0,
-		"unreadThreadCount": 0,
-		"items":             []any{},
-		"nextCursor":        nil,
+		"revision":          followedThreadRevision(page),
+		"unreadThreadCount": unreadThreadCount,
+		"items":             items[offset:end],
+		"nextCursor":        nextCursor,
 	})
 }
 
 func (e *Engine) handlePutFollowedThreads(w http.ResponseWriter, r *http.Request) {
 	var env struct {
-		IdempotencyKey string `json:"idempotency_key"`
-		Params         struct {
-			ChannelID string `json:"channelId"`
-			Epoch     string `json:"epoch"`
-			RootID    string `json:"rootId"`
-			Following bool   `json:"following"`
-		} `json:"params"`
+		IdempotencyKey string                 `json:"idempotency_key"`
+		Params         followedThreadMutation `json:"params"`
 	}
 	if err := decodeJSONBody(r, &env); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}
-	if strings.TrimSpace(env.Params.ChannelID) == "" || strings.TrimSpace(env.Params.RootID) == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "channelId and rootId are required"})
+	if strings.TrimSpace(env.IdempotencyKey) == "" || strings.TrimSpace(env.Params.ChannelID) == "" || strings.TrimSpace(env.Params.RootID) == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "idempotency_key, channelId and rootId are required"})
 		return
 	}
-	epoch := strings.TrimSpace(env.Params.Epoch)
-	if epoch == "" {
-		epoch = env.Params.ChannelID
+	bridge := e.UnifiedIMBridge()
+	if bridge == nil {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "followed threads unavailable"})
+		return
 	}
-	// Persist optional marker best-effort without failing when table absent.
-	if b, err := json.Marshal(env.Params); err == nil {
-		_, _ = e.db.Writer().ExecContext(r.Context(), `
-			INSERT INTO config (key, value, updated_at) VALUES (?, ?, datetime('now'))
-			ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = datetime('now')
-		`, "pa_followed:"+env.Params.ChannelID+":"+env.Params.RootID, string(b))
+	paramsJSON, _ := json.Marshal(env.Params)
+	receiptKey := "pa_followed_receipt:" + env.IdempotencyKey
+	var oldStored string
+	err := e.db.Reader().QueryRowContext(r.Context(), `SELECT value FROM config WHERE key = ?`, receiptKey).Scan(&oldStored)
+	if err == nil {
+		var old struct {
+			Params  followedThreadMutation `json:"params"`
+			Receipt map[string]any         `json:"receipt"`
+		}
+		if json.Unmarshal([]byte(oldStored), &old) == nil {
+			current, _ := json.Marshal(old.Params)
+			if string(current) != string(paramsJSON) {
+				writeJSON(w, http.StatusConflict, map[string]string{"error": "conflicting follow key"})
+				return
+			}
+			writeJSON(w, http.StatusOK, old.Receipt)
+			return
+		}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
+	if _, err := bridge.GetFollowedThread(r.Context(), env.Params.RootID); err != nil {
+		writeError(w, err)
+		return
+	}
+	page, err := bridge.ListFollowedThreads(r.Context())
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	revision := followedThreadRevision(page) + 1
+	if env.Params.Epoch == "" {
+		env.Params.Epoch = "1"
+	}
+	paramsJSON, _ = json.Marshal(env.Params)
+	receipt := map[string]any{
 		"channelId": env.Params.ChannelID,
-		"epoch":     epoch,
+		"epoch":     env.Params.Epoch,
 		"rootId":    env.Params.RootID,
 		"following": env.Params.Following,
-		"revision":  1,
-	})
+		"revision":  revision,
+	}
+	stored, _ := json.Marshal(map[string]any{"params": env.Params, "receipt": receipt})
+	tx, err := e.db.Writer().BeginTx(r.Context(), nil)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	defer func() { _ = tx.Rollback() }()
+	for key, value := range map[string]string{
+		"pa_followed:" + env.Params.ChannelID + ":" + env.Params.RootID: string(paramsJSON),
+		receiptKey: string(stored),
+	} {
+		if _, err := tx.ExecContext(r.Context(), `
+			INSERT INTO config (key, value, updated_at) VALUES (?, ?, datetime('now'))
+			ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = datetime('now')
+		`, key, value); err != nil {
+			writeError(w, err)
+			return
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, receipt)
 }
 
 // listNonDMTurnIDs returns the set of turn_ids recorded in pa_events for botID whose
@@ -1568,4 +1854,887 @@ func (e *Engine) HandleBotTurnFinished(ctx context.Context, botID, turnID string
 		Revision:  len(entries),
 		Reason:    "messages",
 	}, nil
+}
+
+const (
+	maxChannelAttachmentBytes = 25 * 1024 * 1024
+	maxAttachmentRefLen       = 128
+	maxAttachmentNameLen      = 512
+)
+
+func validAttachmentRef(ref string) bool {
+	if ref == "" || len(ref) > maxAttachmentRefLen {
+		return false
+	}
+	if ref == "." || ref == ".." {
+		return false
+	}
+	return !strings.ContainsAny(ref, "/\\\x00")
+}
+
+func validChannelPathSegment(channelID string) bool {
+	if channelID == "" || len(channelID) > maxAttachmentRefLen {
+		return false
+	}
+	if channelID == "." || channelID == ".." {
+		return false
+	}
+	return !strings.ContainsAny(channelID, "/\\\x00")
+}
+
+func sanitizeChannelAttachmentFilename(raw string) (string, error) {
+	raw = strings.TrimSpace(raw)
+	raw = strings.ReplaceAll(raw, "\\", "/")
+	base := filepath.Base(raw)
+	base = strings.TrimSpace(base)
+	if base == "" || base == "." || base == ".." {
+		base = "attachment.bin"
+	}
+	var b strings.Builder
+	b.Grow(len(base))
+	for _, r := range base {
+		switch {
+		case r < 0x20 || r == 0x7f:
+			continue
+		case r == ' ' || r == '\t' || r == '/' || r == '\\' || r == ':' || r == '*' || r == '?' || r == '"' || r == '<' || r == '>' || r == '|':
+			b.WriteByte('_')
+		default:
+			b.WriteRune(r)
+		}
+	}
+	clean := strings.TrimSpace(b.String())
+	if clean == "" || clean == "." || clean == ".." {
+		clean = "attachment.bin"
+	}
+	// Leave room for "<uuid8>-" prefix within 128-byte ref limit.
+	const maxBaseBytes = 110
+	if len(clean) > maxBaseBytes {
+		ext := filepath.Ext(clean)
+		if len(ext) > 16 {
+			ext = ""
+		}
+		stemMax := maxBaseBytes - len(ext)
+		if stemMax < 1 {
+			stemMax = 1
+		}
+		stem := clean[:len(clean)-len(ext)]
+		if len(stem) > stemMax {
+			stem = stem[:stemMax]
+		}
+		clean = stem + ext
+	}
+	if !validAttachmentRef(clean) {
+		return "", fmt.Errorf("%w: invalid attachment filename", ErrInvalidArgument)
+	}
+	return clean, nil
+}
+
+func stripMIMEParams(ct string) string {
+	ct = strings.TrimSpace(ct)
+	if idx := strings.IndexByte(ct, ';'); idx >= 0 {
+		ct = ct[:idx]
+	}
+	return strings.ToLower(strings.TrimSpace(ct))
+}
+
+func isSafeInlineImageMIME(ct string) bool {
+	switch stripMIMEParams(ct) {
+	case "image/png", "image/jpeg", "image/gif", "image/webp", "image/bmp", "image/tiff", "image/avif":
+		return true
+	default:
+		return false
+	}
+}
+
+func nativeImageMIMEByExt(path string) string {
+	switch strings.ToLower(filepath.Ext(path)) {
+	case ".png":
+		return "image/png"
+	case ".jpg", ".jpeg":
+		return "image/jpeg"
+	case ".gif":
+		return "image/gif"
+	case ".webp":
+		return "image/webp"
+	case ".bmp":
+		return "image/bmp"
+	case ".tif", ".tiff":
+		return "image/tiff"
+	case ".avif":
+		return "image/avif"
+	default:
+		return ""
+	}
+}
+
+func detectSafeAttachmentMIME(headerCT, filename string, sample []byte) string {
+	if clean := stripMIMEParams(headerCT); clean != "" && clean != "application/octet-stream" {
+		return clean
+	}
+	if extMIME := stripMIMEParams(mime.TypeByExtension(filepath.Ext(filename))); extMIME != "" {
+		return extMIME
+	}
+	if len(sample) > 0 {
+		if sniff := stripMIMEParams(http.DetectContentType(sample)); sniff != "" {
+			return sniff
+		}
+	}
+	return "application/octet-stream"
+}
+
+func ownerPathItemRef(index int, path string) string {
+	h := sha256.Sum256([]byte(fmt.Sprintf("%d\x00%s", index, path)))
+	return "path-" + hex.EncodeToString(h[:])[:24]
+}
+
+func isManagedAttachmentPath(dataDir, rawPath string) (storeKind, ownerID, base string, ok bool) {
+	if strings.TrimSpace(dataDir) == "" || strings.TrimSpace(rawPath) == "" {
+		return "", "", "", false
+	}
+	cleanTarget := filepath.Clean(rawPath)
+	roots := []string{filepath.Clean(dataDir)}
+	if evalRoot, err := filepath.EvalSymlinks(dataDir); err == nil {
+		evalRoot = filepath.Clean(evalRoot)
+		if evalRoot != roots[0] {
+			roots = append(roots, evalRoot)
+		}
+	}
+	targets := []string{cleanTarget}
+	if evalParent, err := filepath.EvalSymlinks(filepath.Dir(cleanTarget)); err == nil {
+		evalTarget := filepath.Join(evalParent, filepath.Base(cleanTarget))
+		if evalTarget != cleanTarget {
+			targets = append(targets, evalTarget)
+		}
+	}
+	for _, root := range roots {
+		for _, target := range targets {
+			rel, err := filepath.Rel(root, target)
+			if err != nil || rel == "." || strings.HasPrefix(rel, "..") {
+				continue
+			}
+			segs := strings.Split(filepath.ToSlash(rel), "/")
+			switch {
+			case len(segs) == 4 && segs[0] == "channels" && segs[2] == "attachments":
+				if validChannelPathSegment(segs[1]) && validAttachmentRef(segs[3]) {
+					return "channel", segs[1], segs[3], true
+				}
+			case len(segs) == 4 && segs[0] == "attachments" && segs[1] == "channels":
+				if validChannelPathSegment(segs[2]) && validAttachmentRef(segs[3]) {
+					return "legacy_channel", segs[2], segs[3], true
+				}
+			case len(segs) == 3 && segs[0] == "attachments":
+				if validChannelPathSegment(segs[1]) && validAttachmentRef(segs[2]) {
+					return "session", segs[1], segs[2], true
+				}
+			case len(segs) == 4 && segs[0] == "bots" && segs[2] == "attachments":
+				if validChannelPathSegment(segs[1]) && validAttachmentRef(segs[3]) {
+					return "bot", segs[1], segs[3], true
+				}
+			}
+		}
+	}
+	return "", "", "", false
+}
+
+func isInsideAnyAttachmentStore(dataDir, realPath string) bool {
+	if strings.TrimSpace(dataDir) == "" || strings.TrimSpace(realPath) == "" {
+		return false
+	}
+	cleanTarget := filepath.Clean(realPath)
+	roots := []string{filepath.Clean(dataDir)}
+	if evalRoot, err := filepath.EvalSymlinks(dataDir); err == nil {
+		evalRoot = filepath.Clean(evalRoot)
+		if evalRoot != roots[0] {
+			roots = append(roots, evalRoot)
+		}
+	}
+	for _, root := range roots {
+		rel, err := filepath.Rel(root, cleanTarget)
+		if err != nil || rel == "." || strings.HasPrefix(rel, "..") {
+			continue
+		}
+		sl := filepath.ToSlash(rel)
+		if sl == "attachments" || strings.HasPrefix(sl, "attachments/") ||
+			sl == "channels" || strings.HasPrefix(sl, "channels/") ||
+			sl == "bots" || strings.HasPrefix(sl, "bots/") {
+			return true
+		}
+	}
+	return false
+}
+
+type projectedComposerAttachment struct {
+	ref  string
+	name string
+	kind string
+	path string
+	mime string
+}
+
+func projectComposerAttachmentEntries(dataDir string, items []map[string]any) []projectedComposerAttachment {
+	if len(items) == 0 {
+		return nil
+	}
+	out := make([]projectedComposerAttachment, 0, len(items))
+	seen := make(map[string]bool, len(items))
+	for i, item := range items {
+		if item == nil {
+			continue
+		}
+		typ, _ := item["type"].(string)
+		kind := ""
+		switch typ {
+		case "localImage":
+			kind = "image"
+		case "localFile":
+			kind = "file"
+		default:
+			if k, ok := item["kind"].(string); ok && (k == "image" || k == "file") {
+				kind = k
+			} else {
+				continue
+			}
+		}
+		pathVal, _ := item["path"].(string)
+		pathVal = strings.TrimSpace(pathVal)
+		nameVal, _ := item["name"].(string)
+		nameVal = strings.TrimSpace(nameVal)
+		mimeVal, _ := item["mime"].(string)
+		mimeVal = strings.TrimSpace(mimeVal)
+		explicitRef, _ := item["ref"].(string)
+		explicitRef = strings.TrimSpace(explicitRef)
+
+		ref := ""
+		if validAttachmentRef(explicitRef) {
+			ref = explicitRef
+		} else if pathVal != "" {
+			if _, _, base, ok := isManagedAttachmentPath(dataDir, pathVal); ok && validAttachmentRef(base) {
+				ref = base
+			} else {
+				ref = ownerPathItemRef(i, pathVal)
+			}
+		}
+		if ref == "" || seen[ref] {
+			continue
+		}
+		seen[ref] = true
+		if nameVal == "" && pathVal != "" {
+			nameVal = filepath.Base(pathVal)
+		}
+		if nameVal == "" {
+			nameVal = ref
+		}
+		if len(nameVal) > maxAttachmentNameLen {
+			nameVal = nameVal[:maxAttachmentNameLen]
+		}
+		out = append(out, projectedComposerAttachment{
+			ref:  ref,
+			name: nameVal,
+			kind: kind,
+			path: pathVal,
+			mime: mimeVal,
+		})
+	}
+	return out
+}
+
+// ProjectComposerAttachments maps stored composer InputItems into the strict
+// @gian/shared attachment reference shape: { ref, name, kind }.
+func ProjectComposerAttachments(dataDir, _ string, items []map[string]any) []map[string]any {
+	entries := projectComposerAttachmentEntries(dataDir, items)
+	if len(entries) == 0 {
+		return []map[string]any{}
+	}
+	out := make([]map[string]any, 0, len(entries))
+	for _, entry := range entries {
+		out = append(out, map[string]any{
+			"ref":  entry.ref,
+			"name": entry.name,
+			"kind": entry.kind,
+		})
+	}
+	return out
+}
+
+// ValidComposerDocument reports whether doc satisfies @gian/shared normalizeComposerDocument's
+// top-level version=1 and segments-array requirements.
+func ValidComposerDocument(doc map[string]any) bool {
+	if len(doc) == 0 {
+		return false
+	}
+	switch v := doc["version"].(type) {
+	case float64:
+		if v != 1 {
+			return false
+		}
+	case int:
+		if v != 1 {
+			return false
+		}
+	case int64:
+		if v != 1 {
+			return false
+		}
+	default:
+		return false
+	}
+	_, ok := doc["segments"].([]any)
+	return ok
+}
+
+// ComposerDocHasText reports whether a composer_document carries any non-empty text segment.
+func ComposerDocHasText(doc map[string]any) bool {
+	if !ValidComposerDocument(doc) {
+		return false
+	}
+	segs, _ := doc["segments"].([]any)
+	for _, raw := range segs {
+		seg, ok := raw.(map[string]any)
+		if !ok {
+			continue
+		}
+		if t, _ := seg["type"].(string); t == "text" {
+			if txt, _ := seg["text"].(string); strings.TrimSpace(txt) != "" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// AttachComposerFields hydrates strict attachments, context_items, and composer_document
+// onto a projected PA conversation message map.
+func AttachComposerFields(item map[string]any, dataDir, channelID string, req *BotMessageRequest) {
+	if req == nil {
+		if _, exists := item["attachments"]; !exists {
+			item["attachments"] = []map[string]any{}
+		}
+		return
+	}
+	item["attachments"] = ProjectComposerAttachments(dataDir, channelID, req.Items)
+	if len(req.ContextItems) > 0 {
+		item["context_items"] = req.ContextItems
+	}
+	if ValidComposerDocument(req.ComposerDocument) {
+		item["composer_document"] = req.ComposerDocument
+	}
+}
+
+func extractDirectTextFromMap(m map[string]any) string {
+	if m == nil {
+		return ""
+	}
+	for _, k := range []string{"text", "message", "body"} {
+		if s, ok := m[k].(string); ok && strings.TrimSpace(s) != "" {
+			return s
+		}
+	}
+	return ""
+}
+
+func extractDirectTextFromRawPayload(raw json.RawMessage) string {
+	if len(raw) == 0 {
+		return ""
+	}
+	var m map[string]any
+	if json.Unmarshal(raw, &m) != nil || m == nil {
+		return ""
+	}
+	return extractDirectTextFromMap(m)
+}
+
+func toMapSlice(raw any) []map[string]any {
+	switch list := raw.(type) {
+	case []map[string]any:
+		return list
+	case []any:
+		out := make([]map[string]any, 0, len(list))
+		for _, el := range list {
+			if m, ok := el.(map[string]any); ok {
+				out = append(out, m)
+			}
+		}
+		return out
+	default:
+		return nil
+	}
+}
+
+func extractComposerFromMap(m map[string]any) *BotMessageRequest {
+	if m == nil {
+		return nil
+	}
+	items := toMapSlice(m["items"])
+	if len(items) == 0 {
+		items = toMapSlice(m["attachments"])
+	}
+	ctxItems := toMapSlice(m["context_items"])
+	if len(ctxItems) == 0 {
+		ctxItems = toMapSlice(m["contextItems"])
+	}
+	doc, _ := m["composer_document"].(map[string]any)
+	if doc == nil {
+		doc, _ = m["composerDocument"].(map[string]any)
+	}
+	if len(items) == 0 && len(ctxItems) == 0 && !ValidComposerDocument(doc) {
+		return nil
+	}
+	return &BotMessageRequest{
+		Items:            items,
+		ContextItems:     ctxItems,
+		ComposerDocument: doc,
+	}
+}
+
+func extractComposerFromRawPayload(raw json.RawMessage) *BotMessageRequest {
+	if len(raw) == 0 {
+		return nil
+	}
+	var m map[string]any
+	if json.Unmarshal(raw, &m) != nil || m == nil {
+		return nil
+	}
+	return extractComposerFromMap(m)
+}
+
+func openRootChain(baseDir string, segments ...string) (*os.Root, error) {
+	root, err := os.OpenRoot(baseDir)
+	if err != nil {
+		return nil, err
+	}
+	cur := root
+	for _, seg := range segments {
+		if !validChannelPathSegment(seg) {
+			_ = cur.Close()
+			return nil, fmt.Errorf("%w: invalid path segment", ErrInvalidArgument)
+		}
+		info, lErr := cur.Lstat(seg)
+		if lErr != nil {
+			_ = cur.Close()
+			return nil, lErr
+		}
+		if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+			_ = cur.Close()
+			return nil, os.ErrNotExist
+		}
+		next, oErr := cur.OpenRoot(seg)
+		_ = cur.Close()
+		if oErr != nil {
+			return nil, oErr
+		}
+		cur = next
+	}
+	return cur, nil
+}
+
+func ensureRootChain(baseDir string, segments ...string) (*os.Root, error) {
+	if err := os.MkdirAll(baseDir, 0o700); err != nil {
+		return nil, err
+	}
+	root, err := os.OpenRoot(baseDir)
+	if err != nil {
+		return nil, err
+	}
+	cur := root
+	for _, seg := range segments {
+		if !validChannelPathSegment(seg) {
+			_ = cur.Close()
+			return nil, fmt.Errorf("%w: invalid path segment", ErrInvalidArgument)
+		}
+		if info, lErr := cur.Lstat(seg); lErr != nil {
+			if !os.IsNotExist(lErr) {
+				_ = cur.Close()
+				return nil, lErr
+			}
+			if mkErr := cur.Mkdir(seg, 0o700); mkErr != nil && !os.IsExist(mkErr) {
+				_ = cur.Close()
+				return nil, mkErr
+			}
+		} else if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+			_ = cur.Close()
+			return nil, fmt.Errorf("%w: attachment directory is not a regular directory", ErrPermissionDenied)
+		}
+		next, oErr := cur.OpenRoot(seg)
+		_ = cur.Close()
+		if oErr != nil {
+			return nil, oErr
+		}
+		cur = next
+	}
+	return cur, nil
+}
+
+func serveRootAttachmentFile(w http.ResponseWriter, root *os.Root, filename, preferredMIME, cacheControl string) (bool, int) {
+	if !validAttachmentRef(filename) {
+		return false, http.StatusBadRequest
+	}
+	linfo, err := root.Lstat(filename)
+	if err != nil || linfo.Mode()&os.ModeSymlink != 0 || !linfo.Mode().IsRegular() {
+		return false, http.StatusNotFound
+	}
+	f, err := root.OpenFile(filename, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return false, http.StatusNotFound
+	}
+	defer func() { _ = f.Close() }()
+
+	fi, err := f.Stat()
+	if err != nil || !fi.Mode().IsRegular() {
+		return false, http.StatusNotFound
+	}
+	if fi.Size() > maxChannelAttachmentBytes {
+		return false, http.StatusRequestEntityTooLarge
+	}
+	var head [512]byte
+	n, _ := io.ReadFull(f, head[:])
+	ct := detectSafeAttachmentMIME(preferredMIME, filename, head[:n])
+	w.Header().Set("Content-Type", ct)
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	if cacheControl != "" {
+		w.Header().Set("Cache-Control", cacheControl)
+	}
+	if !isSafeInlineImageMIME(ct) {
+		w.Header().Set("Content-Disposition", "attachment")
+	}
+	w.WriteHeader(http.StatusOK)
+	if n > 0 {
+		_, _ = w.Write(head[:n])
+	}
+	remaining := int64(maxChannelAttachmentBytes) - int64(n)
+	if remaining > 0 {
+		_, _ = io.Copy(w, io.LimitReader(f, remaining))
+	}
+	return true, http.StatusOK
+}
+
+func (e *Engine) handleUploadPAChannelAttachment(w http.ResponseWriter, r *http.Request) {
+	channelID := strings.TrimSpace(r.PathValue("channelId"))
+	if !validChannelPathSegment(channelID) {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid channelId"})
+		return
+	}
+	// Verify channel exists across local group channels, bot DMs, or Unified IM conversations.
+	_, isLocalGroup := e.loadLocalGroupChannel(r.Context(), channelID)
+	_, isLocalDM := e.resolveBotForChannelID(r.Context(), channelID)
+	bridge := e.UnifiedIMBridge()
+	isIMConv := bridge != nil && bridge.HasConversation(r.Context(), channelID)
+	if !isLocalGroup && !isLocalDM && !isIMConv {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "channel not found"})
+		return
+	}
+
+	r.Body = http.MaxBytesReader(w, r.Body, maxChannelAttachmentBytes+64*1024)
+	var data []byte
+	var rawName string
+	var headerMIME string
+
+	ct := r.Header.Get("Content-Type")
+	if strings.HasPrefix(ct, "multipart/form-data") {
+		if err := r.ParseMultipartForm(maxChannelAttachmentBytes); err != nil {
+			var maxErr *http.MaxBytesError
+			if errors.As(err, &maxErr) || strings.Contains(err.Error(), "request body too large") || strings.Contains(err.Error(), "too large") {
+				writeJSON(w, http.StatusRequestEntityTooLarge, map[string]string{"error": "file too large"})
+				return
+			}
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid multipart upload"})
+			return
+		}
+		file, hdr, err := r.FormFile("file")
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "file field required"})
+			return
+		}
+		defer func() { _ = file.Close() }()
+		rawName = hdr.Filename
+		headerMIME = hdr.Header.Get("Content-Type")
+		data, err = io.ReadAll(io.LimitReader(file, maxChannelAttachmentBytes+1))
+		if err != nil || len(data) > maxChannelAttachmentBytes {
+			writeJSON(w, http.StatusRequestEntityTooLarge, map[string]string{"error": "file too large"})
+			return
+		}
+	} else {
+		rawName = r.URL.Query().Get("filename")
+		if rawName == "" {
+			rawName = "attachment-" + uuid.NewString()[:8] + ".bin"
+		}
+		headerMIME = ct
+		var err error
+		data, err = io.ReadAll(io.LimitReader(r.Body, maxChannelAttachmentBytes+1))
+		if err != nil || len(data) > maxChannelAttachmentBytes {
+			writeJSON(w, http.StatusRequestEntityTooLarge, map[string]string{"error": "file too large"})
+			return
+		}
+	}
+
+	safeName, err := sanitizeChannelAttachmentFilename(rawName)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	displayName := strings.TrimSpace(filepath.Base(strings.ReplaceAll(rawName, "\\", "/")))
+	if displayName == "" || displayName == "." || displayName == ".." {
+		displayName = safeName
+	}
+	if len(displayName) > maxAttachmentNameLen {
+		displayName = displayName[:maxAttachmentNameLen]
+	}
+
+	storedName := uuid.NewString()[:8] + "-" + safeName
+	root, err := ensureRootChain(e.dataDir, "channels", channelID, "attachments")
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	defer func() { _ = root.Close() }()
+
+	f, err := root.OpenFile(storedName, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	if _, err := f.Write(data); err != nil {
+		_ = f.Close()
+		_ = root.Remove(storedName)
+		writeError(w, err)
+		return
+	}
+	if err := f.Close(); err != nil {
+		writeError(w, err)
+		return
+	}
+
+	mimeType := detectSafeAttachmentMIME(headerMIME, storedName, data)
+	storagePath := filepath.Join(e.dataDir, "channels", channelID, "attachments", storedName)
+	writeJSON(w, http.StatusCreated, map[string]any{
+		"id":   storedName,
+		"ref":  storedName,
+		"path": storagePath,
+		"name": displayName,
+		"size": len(data),
+		"mime": mimeType,
+	})
+}
+
+func (e *Engine) lookupBotDMEntryComposer(ctx context.Context, bot Bot, entryID string) (*BotMessageRequest, bool) {
+	if bot.SessionID != "" {
+		var kind, raw string
+		err := e.db.Reader().QueryRowContext(ctx,
+			`SELECT type, data FROM events WHERE session_id = ? AND id = ? LIMIT 1`,
+			bot.SessionID, entryID,
+		).Scan(&kind, &raw)
+		if err == nil && raw != "" {
+			store := session.NewEventStore(e.db, nil)
+			if rec, dErr := store.DecodeStoredEvent(ctx, entryID, kind, raw); dErr == nil {
+				data := rec.Data
+				if rec.Display != nil {
+					data = rec.Display.Data
+				}
+				return extractComposerFromMap(data), true
+			}
+			var m map[string]any
+			if json.Unmarshal([]byte(raw), &m) == nil {
+				return extractComposerFromMap(m), true
+			}
+			return nil, true
+		}
+	}
+	items, _, _, err := e.queryEventsPage(ctx, `WHERE bot_id = ? AND id = ?`, []any{bot.ID, entryID}, 0, 1)
+	if err == nil && len(items) > 0 {
+		return extractComposerFromRawPayload(items[0].Payload), true
+	}
+	return nil, false
+}
+
+func (e *Engine) handleGetPAChannelEntryAttachment(w http.ResponseWriter, r *http.Request) {
+	channelID := strings.TrimSpace(r.PathValue("channelId"))
+	entryID := strings.TrimSpace(r.PathValue("entryId"))
+	ref := strings.TrimSpace(r.PathValue("ref"))
+	if !validChannelPathSegment(channelID) || entryID == "" || !validAttachmentRef(ref) {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid attachment reference"})
+		return
+	}
+
+	var (
+		composer     *BotMessageRequest
+		foundEntry   bool
+		memberBotIDs []string
+	)
+	if ch, ok := e.loadLocalGroupChannel(r.Context(), channelID); ok {
+		memberBotIDs = append(memberBotIDs, ch.BotIDs...)
+		for i := range ch.Messages {
+			if ch.Messages[i].ID == entryID {
+				foundEntry = true
+				composer = &BotMessageRequest{
+					Items:            ch.Messages[i].Items,
+					ContextItems:     ch.Messages[i].ContextItems,
+					ComposerDocument: ch.Messages[i].ComposerDocument,
+				}
+				break
+			}
+		}
+	} else if bridge := e.UnifiedIMBridge(); bridge != nil && bridge.HasConversation(r.Context(), channelID) {
+		var err error
+		composer, foundEntry, err = bridge.GetEntryComposer(r.Context(), channelID, entryID)
+		if err != nil {
+			writeError(w, err)
+			return
+		}
+		if ids, mErr := bridge.ChannelMemberBotIDs(r.Context(), channelID); mErr == nil {
+			memberBotIDs = append(memberBotIDs, ids...)
+		}
+	} else if bot, ok := e.resolveBotForChannelID(r.Context(), channelID); ok {
+		memberBotIDs = append(memberBotIDs, bot.ID)
+		composer, foundEntry = e.lookupBotDMEntryComposer(r.Context(), bot, entryID)
+	} else {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "channel not found"})
+		return
+	}
+
+	if !foundEntry || composer == nil {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "attachment not found"})
+		return
+	}
+
+	projected := projectComposerAttachmentEntries(e.dataDir, composer.Items)
+	var matched *projectedComposerAttachment
+	for i := range projected {
+		if projected[i].ref == ref {
+			matched = &projected[i]
+			break
+		}
+	}
+	if matched == nil {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "attachment not associated with entry"})
+		return
+	}
+
+	allowedBots := make(map[string]bool, len(memberBotIDs))
+	allowedSessions := make(map[string]bool, len(memberBotIDs))
+	for _, bid := range memberBotIDs {
+		bid = strings.TrimSpace(bid)
+		if bid == "" {
+			continue
+		}
+		allowedBots[bid] = true
+		if bot, err := e.GetBot(r.Context(), bid); err == nil && strings.TrimSpace(bot.SessionID) != "" {
+			allowedSessions[strings.TrimSpace(bot.SessionID)] = true
+		}
+	}
+
+	const immutableCache = "private, max-age=31536000, immutable"
+
+	// 1. Managed Host attachment store path (strictly verified against channel/session/bot ownership).
+	if matched.path != "" {
+		if storeKind, ownerID, base, ok := isManagedAttachmentPath(e.dataDir, matched.path); ok {
+			var root *os.Root
+			var err error
+			switch storeKind {
+			case "channel":
+				if ownerID != channelID {
+					writeJSON(w, http.StatusNotFound, map[string]string{"error": "attachment not found"})
+					return
+				}
+				root, err = openRootChain(e.dataDir, "channels", channelID, "attachments")
+			case "legacy_channel":
+				if ownerID != channelID {
+					writeJSON(w, http.StatusNotFound, map[string]string{"error": "attachment not found"})
+					return
+				}
+				root, err = openRootChain(e.dataDir, "attachments", "channels", channelID)
+			case "session":
+				if !allowedSessions[ownerID] {
+					writeJSON(w, http.StatusNotFound, map[string]string{"error": "attachment not found"})
+					return
+				}
+				root, err = openRootChain(e.dataDir, "attachments", ownerID)
+			case "bot":
+				if !allowedBots[ownerID] {
+					writeJSON(w, http.StatusNotFound, map[string]string{"error": "attachment not found"})
+					return
+				}
+				root, err = openRootChain(e.dataDir, "bots", ownerID, "attachments")
+			}
+			if err != nil {
+				writeJSON(w, http.StatusNotFound, map[string]string{"error": "attachment not found"})
+				return
+			}
+			defer func() { _ = root.Close() }()
+			if served, status := serveRootAttachmentFile(w, root, base, matched.mime, immutableCache); !served {
+				writeJSON(w, status, map[string]string{"error": "attachment not found"})
+			}
+			return
+		}
+	}
+
+	// 2. Explicit ref without path: search ONLY this channel's owned stores in priority order.
+	if matched.path == "" {
+		tryChain := func(segs ...string) bool {
+			root, err := openRootChain(e.dataDir, segs...)
+			if err != nil {
+				return false
+			}
+			defer func() { _ = root.Close() }()
+			served, _ := serveRootAttachmentFile(w, root, ref, matched.mime, immutableCache)
+			return served
+		}
+		if tryChain("channels", channelID, "attachments") || tryChain("attachments", "channels", channelID) {
+			return
+		}
+		for sid := range allowedSessions {
+			if tryChain("attachments", sid) {
+				return
+			}
+		}
+		for bid := range allowedBots {
+			if tryChain("bots", bid, "attachments") {
+				return
+			}
+		}
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "attachment not found"})
+		return
+	}
+
+	// 3. Path-forwarded local disk image (0.7 parity: images only, never foreign attachment stores).
+	if !strings.HasPrefix(ref, "path-") {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "attachment not found"})
+		return
+	}
+	if matched.kind != "image" || nativeImageMIMEByExt(matched.path) == "" {
+		writeJSON(w, http.StatusUnsupportedMediaType, map[string]string{"error": "only image attachments can be read from disk paths"})
+		return
+	}
+	realPath, err := filepath.EvalSymlinks(matched.path)
+	if err != nil {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "attachment not found"})
+		return
+	}
+	imgMIME := nativeImageMIMEByExt(realPath)
+	if imgMIME == "" {
+		writeJSON(w, http.StatusUnsupportedMediaType, map[string]string{"error": "only image attachments can be read from disk paths"})
+		return
+	}
+	if isInsideAnyAttachmentStore(e.dataDir, realPath) {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "attachment not found"})
+		return
+	}
+	fi, err := os.Stat(realPath)
+	if err != nil || !fi.Mode().IsRegular() {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "attachment not found"})
+		return
+	}
+	if fi.Size() > maxChannelAttachmentBytes {
+		writeJSON(w, http.StatusRequestEntityTooLarge, map[string]string{"error": "file too large"})
+		return
+	}
+	f, err := os.Open(realPath)
+	if err != nil {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "attachment not found"})
+		return
+	}
+	defer func() { _ = f.Close() }()
+	w.Header().Set("Content-Type", imgMIME)
+	w.Header().Set("Cache-Control", "private, no-store")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.WriteHeader(http.StatusOK)
+	_, _ = io.Copy(w, io.LimitReader(f, maxChannelAttachmentBytes))
 }

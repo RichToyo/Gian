@@ -20,7 +20,13 @@ func buildProxyQualification(getenv func(string) string) *antigravity.Qualificat
 		// subscription-only launch mode; restrict relay builds to the
 		// audited subscription-only build (matching TS spawn.ts).
 		return &antigravity.QualificationConfig{
-			RelayBuilds: []antigravity.QualifiedBuild{antigravity.DefaultSubscriptionOnlyBuild},
+			RelayBuilds:  []antigravity.QualifiedBuild{antigravity.DefaultSubscriptionOnlyBuild},
+			StrictSHA256: true,
+		}
+	}
+	if getenv(antigravity.StrictSHA256Env) == "1" {
+		return &antigravity.QualificationConfig{
+			StrictSHA256: true,
 		}
 	}
 	return nil

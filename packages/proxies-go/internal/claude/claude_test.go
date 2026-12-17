@@ -46,7 +46,7 @@ func TestHelperProcess(t *testing.T) {
 	}
 
 	if slices.Contains(cliArgs, "--version") {
-		fmt.Println("2.1.346 (Claude Code)")
+		fmt.Println("2.1.348 (Claude Code)")
 		return
 	}
 	if slices.Contains(cliArgs, "--help") {
@@ -964,13 +964,13 @@ func TestClaudeProxyEndToEnd(t *testing.T) {
 
 	// 11. Runtime probe, install plan, self-test
 	probeRes, err := Probe(context.Background(), fakeBin, getenv)
-	if err != nil || probeRes.Version != "2.1.346" || probeRes.RuntimeID != "claude" {
+	if err != nil || probeRes.Version != "2.1.348" || probeRes.RuntimeID != "claude" {
 		t.Fatalf("unexpected probe: %v %+v", err, probeRes)
 	}
 	planRes, err := PlanInstall(context.Background(), proxysdk.RuntimeInstallPlanParams{
 		InstallerVersion: 1,
 		RuntimeID:        "claude",
-		Version:          "2.1.346",
+		Version:          "2.1.348",
 		ArtifactSHA256:   strings.Repeat("0", 64),
 		Platform:         "darwin-arm64",
 		Distribution:     proxysdk.RuntimeDistribution{Kind: "managed", Format: "raw", EntryRelativePath: "bin/claude"},

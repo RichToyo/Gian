@@ -6,7 +6,7 @@
  *   Until the Host answers the channel reads (and on every Host that does
  *   not), it returns null and App renders exactly today's Messages list and
  *   tabs. When it answers, App shows the channel sidebar, opens channels and
- *   Threads as workbench tabs (`conversation`, `threads`) and reads through
+ *   the shared utility tab (`conversation`, `im`) and reads through
  *   one `ConversationStore` (and a `FollowedThreadsStore` when the Host
  *   serves followed threads).
  * - A decision chip answers through `approval.resolve` or opens the Worker
@@ -19,11 +19,12 @@
  */
 import { readPane, writePane } from './scope-memory.js';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactElement, type RefObject } from 'react';
-import { Bookmark, FilePenLine, Hash, House, MessagesSquare } from 'lucide-react';
+import { Bookmark, FilePenLine, Hash, MessagesSquare, Shield } from 'lucide-react';
 import { StartDmDialog } from './StartDmDialog.js';
 import type { BotView } from '../bots/bots-client.js';
 import type { TranslationPreferences } from '@gian/shared';
 import { BotAvatar } from '../components/AssistantAvatar.js';
+import { PeerAvatar } from '../bots/channel/avatars.js';
 import { useT } from '../i18n/index.js';
 import type { BotLook } from './ConversationMessages.js';
 import { ConversationSidebar } from './ConversationSidebar.js';
@@ -35,7 +36,7 @@ import type { DecisionAction } from './decision-actions.js';
 import { charterOf, type BotProfileData } from './BotProfile.js';
 import { HomeView } from './HomeView.js';
 import { mentionsByChannel, useHomeItems } from './home-model.js';
-import { buildImSidebar, localPresence, remotePresence } from './im-sidebar-model.js';
+import { buildImSidebar, isSecurityConversation, localPresence, remotePresence } from './im-sidebar-model.js';
 import { useLocalImExtras } from './local-im-extras.js';
 import { draftChannelsKey, draftsVersion, listDrafts, subscribeDrafts } from './scope-memory.js';
 import { useLater } from './later-model.js';
@@ -43,7 +44,7 @@ import { DraftsView, LaterView } from './SavedViews.js';
 import type { ForwardTarget } from './ForwardDialog.js';
 import { useChannelDecisions } from './use-channel-decisions.js';
 import { FollowedThreadsStore, followedKey, loadThreadsUnreadOnly, saveThreadsUnreadOnly, type FollowedThread } from './followed-threads.js';
-import { FollowedThreadsView } from './FollowedThreadsView.js';
+import { FollowedThreadsView, sendFollowedReply } from './FollowedThreadsView.js';
 import type { ConversationSocket } from './conversations-http.js';
 import { connectHostConversations } from './host-conversations.js';
 import { dmUploadSession, useSessionUploader } from '../im-composer/uploaders.js';
@@ -227,13 +228,11 @@ export function useHostConversations({ ready, socket = null, connect = connectHo
 }
 
 export const botLooks = (bots: readonly BotView[]): ReadonlyMap<string, BotLook> =>
-  new Map(bots.map(bot => [bot.id, { id: bot.id, name: bot.name, icon: bot.icon ?? null, color: bot.color ?? null }]));
+  new Map(bots.map(bot => [bot.id, { id: bot.id, name: bot.name, icon: bot.icon ?? null, color: bot.color ?? null, look: bot.look ?? null }]));
 
 export interface HostSidebarActions {
   openChannel(channelId: string): void;
   openThreads(): void;
-  /** Home (0.8 M1.1): one list of what needs the owner. */
-  openHome?(): void;
   /** Later (saved messages) and Drafts (0.8 M4.2–M4.3). */
   openLater?(): void;
   openDrafts?(): void;
@@ -252,7 +251,7 @@ function useFollowed(runtime: HostConversationsRuntime) {
 
 const NO_THREADS: readonly FollowedThread[] = [];
 
-/** Local IM (0.8 PRD §4.2): Home, Threads, Channels and one DMs section. */
+/** Local IM (0.8 PRD §4.2): Threads, Later, Drafts, Channels and one DMs section. */
 export function HostConversationsSidebar({ runtime, bots, activeKey, actions }: {
   runtime: HostConversationsRuntime;
   bots: readonly BotView[];
@@ -278,7 +277,6 @@ export function HostConversationsSidebar({ runtime, bots, activeKey, actions }: 
       <ConversationSidebar
         model={model}
         activeKey={activeKey}
-        {...(actions.openHome ? { home: { count: items.length, active: activeKey === 'im-home', onOpen: actions.openHome } } : {})}
         {...(followed ? { threads: { unread: followed.unreadThreadCount, active: activeKey === 'threads', onOpen: actions.openThreads } } : {})}
         {...(actions.openLater && later.served ? { later: { count: laterCount, active: activeKey === 'im-later', onOpen: actions.openLater } } : {})}
         {...(actions.openDrafts ? { drafts: { count: draftCount, active: activeKey === 'im-drafts', onOpen: actions.openDrafts } } : {})}
@@ -366,7 +364,7 @@ export function forwardTargets(runtime: HostConversationsRuntime, bots: readonly
     .map(member => ({ id: member.id, name: member.name, ...(member.remote ? { remote: member.remote } : {}) }));
   const nameOf = (entry: ConversationDirectoryEntry) => {
     const bot = entry.kind === 'dm' ? entry.members.find(member => member.kind === 'bot') : undefined;
-    return (bot && !bot.remote ? bots.find(item => item.id === bot.id)?.name : undefined) ?? entry.title;
+    return (bot && !bot.remote ? bots.find(item => item.id === bot.id.replace(/^bot_/, ''))?.name : undefined) ?? entry.title;
   };
   const conversations: ForwardTarget[] = [...directory].sort((a, b) => (a.kind === b.kind ? 0 : a.kind === 'dm' ? -1 : 1)).map(entry => ({
     key: entry.channelId, kind: entry.kind, channelId: entry.channelId, rootId: null, title: nameOf(entry), bots: botsOf(entry.channelId),
@@ -388,13 +386,13 @@ export function openConversationAt(runtime: HostConversationsRuntime, channelId:
 /** A bot's profile as local IM shows it (this Gian's bot, or a member from another Gian). */
 export function botProfile(runtime: HostConversationsRuntime, bots: readonly BotView[], author: { id: string; name: string; remote?: { environmentName: string; connected: boolean } | undefined }): BotProfileData {
   const directory = runtime.store.getSnapshot().directory;
-  const bot = author.remote ? null : bots.find(item => item.id === author.id) ?? null;
+  const bot = author.remote ? null : bots.find(item => item.id === author.id.replace(/^bot_/, '')) ?? null;
   const dm = directory.find(entry => entry.kind === 'dm' && entry.members.some(member => member.kind === 'bot' && member.id === author.id)) ?? null;
   const activeIn = directory.filter(entry => entry.kind === 'group' && entry.members.some(member => member.kind === 'bot' && member.id === author.id)).map(entry => entry.title);
   const remote = author.remote ? { environmentId: '', remoteBotId: author.id, ...author.remote } : null;
   return {
     id: author.id,
-    look: bot ? { id: bot.id, name: bot.name, icon: bot.icon ?? null, color: bot.color ?? null } : { id: author.id, name: author.name },
+    look: bot ? { id: bot.id, name: bot.name, icon: bot.icon ?? null, color: bot.color ?? null, look: bot.look ?? null } : { id: author.id, name: author.name },
     local: bot !== null,
     host: remote ? { name: remote.environmentName, connected: remote.connected } : null,
     presence: bot ? localPresence(bot, dm) : remote ? remotePresence(remote, dm) : 'idle',
@@ -465,7 +463,7 @@ export function HostConversationTab({ runtime, channelId, active = true, bots, a
   onResolve?: (action: Extract<DecisionAction, { kind: 'resolve' }>) => void;
   /** Opens another channel's tab (a decision whose card lives there). */
   onOpenChannel?: (channelId: string) => void;
-  /** The 0.8 IM surface: shows a local bot in Bots & Sessions (title menu, profile). */
+  /** The 0.8 IM surface: shows a local bot in Bots & Sessions from its profile. */
   onOpenInBots?: (botId: string) => void;
   /** Opens a DM with a bot (a profile's Message). */
   onMessageBot?: (botId: string) => void;
@@ -568,28 +566,70 @@ export function HostThreadsTab({ runtime, bots, onOpen }: {
       <FollowedThreadsView threads={followed.threads} loaded={followed.loaded} error={followed.error}
                            unreadOnly={unreadOnly} onUnreadOnly={next => { setUnreadOnly(next); saveThreadsUnreadOnly(next); }}
                            unreadThreadCount={followed.unreadThreadCount} pending={followed.pending} bots={looks}
-                           onOpen={onOpen}
+                           onOpen={onOpen} runtime={runtime}
+                           onSendReply={(thread, input) => sendFollowedReply(runtime.store, thread, input)}
                            onUnfollow={thread => { void followedStore.unfollow(thread); }}
                            onRetry={thread => { void followedStore.retry(thread); }} />
     </div>
   );
 }
 
-/** Tab title and icon for a conversation or Threads tab. */
+/** Compact signature of IM unread counts (and followed thread unread count)
+ *  so workbench tab badges stay live without re-rendering on other store ticks. */
+export function useHostTabUnreadSignature(runtime: HostConversationsRuntime | null): string {
+  const store = runtime?.store ?? null;
+  const followed = runtime?.followed ?? null;
+  return useSyncExternalStore(
+    useCallback((listener: () => void) => {
+      const unsubStore = store?.subscribe(listener);
+      const unsubFollowed = followed?.subscribe(listener);
+      return () => { unsubStore?.(); unsubFollowed?.(); };
+    }, [store, followed]),
+    () => {
+      if (!store) return '';
+      const dir = store.getSnapshot().directory;
+      let sig = '';
+      for (const entry of dir) {
+        if (entry.unread > 0) sig += `${entry.channelId}:${entry.unread},`;
+      }
+      const tUnread = followed?.getSnapshot().unreadThreadCount ?? 0;
+      return tUnread > 0 ? `${sig}|t:${tUnread}` : sig;
+    },
+  );
+}
+
+/** Tab title, icon, and unread count for a conversation or the shared utility tab. */
 export function describeHostTab(runtime: HostConversationsRuntime | null,
-  ref: { kind: 'conversation'; channelId: string } | { kind: 'threads' } | { kind: 'im'; view: 'home' | 'later' | 'drafts' },
-  bots: readonly BotView[], t: (key: string) => string): { title: string; icon: ReactElement } {
-  if (ref.kind === 'threads') return { title: t('conversations.threads.title'), icon: <MessagesSquare size={16} aria-hidden /> };
+  ref: { kind: 'conversation'; channelId: string } | { kind: 'threads' } | { kind: 'im'; view: 'threads' | 'later' | 'drafts' },
+  bots: readonly BotView[], t: (key: string) => string): { title: string; icon: ReactElement; badge?: number; badgeLabel?: string } {
+  const threadsFace = () => {
+    const unread = runtime?.followed?.getSnapshot().unreadThreadCount ?? 0;
+    return {
+      title: t('conversations.threads.title'),
+      icon: <MessagesSquare size={16} aria-hidden />,
+      ...(unread > 0 ? { badge: unread, badgeLabel: t('conversations.threads.unreadN').replace('{n}', String(unread)) } : {}),
+    };
+  };
+  if (ref.kind === 'threads') return threadsFace();
   if (ref.kind === 'im') {
+    if (ref.view === 'threads') return threadsFace();
     if (ref.view === 'later') return { title: t('im.saved.later'), icon: <Bookmark size={16} aria-hidden /> };
     if (ref.view === 'drafts') return { title: t('im.drafts.title'), icon: <FilePenLine size={16} aria-hidden /> };
-    return { title: t('im.home.title'), icon: <House size={16} aria-hidden /> };
+    return threadsFace();
   }
 
   const entry = runtime?.store.entry(ref.channelId) ?? null;
-  const bot = entry?.kind === 'dm' ? bots.find(item => entry.members.some(member => member.kind === 'bot' && member.id === item.id)) : undefined;
+  const security = isSecurityConversation(entry);
+  const bot = entry?.kind === 'dm' ? bots.find(item => entry.members.some(member => member.kind === 'bot' && member.id.replace(/^bot_/, '') === item.id)) : undefined;
+  const peer = entry?.kind === 'dm' && !bot && !security ? entry.members.find(member => member.kind !== 'owner') : undefined;
+  const title = bot?.name ?? entry?.title ?? t('ide.chat.unavailable');
+  const unread = entry?.unread ?? 0;
   return {
-    title: bot?.name ?? entry?.title ?? t('ide.chat.unavailable'),
-    icon: bot ? <BotAvatar bot={bot} size={16} /> : <Hash size={16} aria-hidden />,
+    title,
+    icon: security ? <Shield size={16} aria-hidden />
+      : bot ? <BotAvatar bot={bot} size={16} />
+      : entry?.kind === 'dm' ? <PeerAvatar id={peer?.id ?? entry.channelId} name={peer?.name ?? entry.title} size={16} />
+      : <Hash size={16} aria-hidden />,
+    ...(unread > 0 ? { badge: unread, badgeLabel: t('conversations.badge.unreadN').replace('{n}', String(unread)) } : {}),
   };
 }

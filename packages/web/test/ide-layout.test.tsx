@@ -33,8 +33,9 @@ describe('IDE layout persistence', () => {
     expect(parseIdeLayout({ sidebar: { view: 'files', collapsed: false, width: 276 } }).sidebar.view).toBe('files');
   });
 
-  it('starts on IM at 280 px; the IM | Bots scope persists and falls back to IM', () => {
+  it('keeps the default widths and starts on IM; the IM | Bots scope persists and falls back to IM', () => {
     expect(initialIdeLayout().sidebar).toEqual({ view: 'messages', scope: 'im', collapsed: false, width: 280 });
+    expect(initialIdeLayout().right).toEqual({ view: null, width: 380 });
     expect(parseIdeLayout({ sidebar: { scope: 'bots' } }).sidebar.scope).toBe('bots');
     expect(parseIdeLayout({ sidebar: { scope: 'nope' } }).sidebar.scope).toBe('im');
   });
@@ -47,8 +48,9 @@ describe('IDE layout persistence', () => {
 
   it('keeps the valid parts of a damaged record and clamps sizes', () => {
     const restored = parseIdeLayout({ sidebar: { view: 'nope', width: 9999 }, right: { view: 'browser', width: 10 }, workbench: 7 });
-    expect(restored.sidebar).toEqual({ view: 'messages', scope: 'im', collapsed: false, width: 480 });
+    expect(restored.sidebar).toEqual({ view: 'messages', scope: 'im', collapsed: false, width: 560 });
     expect(restored.right).toEqual({ view: 'browser', width: 300 });
+    expect(parseIdeLayout({ right: { width: 9999 } }).right.width).toBe(1200);
     expect(restored.workbench).toEqual(initialIdeLayout().workbench);
     expect(parseIdeLayout('garbage')).toEqual(initialIdeLayout());
   });

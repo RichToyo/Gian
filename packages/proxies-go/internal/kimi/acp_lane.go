@@ -1949,54 +1949,41 @@ func buildACPPromptBlocks(input []proxysdk.InputItem) ([]map[string]any, error) 
 	for _, item := range input {
 		switch item.Type {
 		case "text":
+			if item.Text == "" {
+				return nil, &proxysdk.WireRequestError{Code: proxysdk.CodeInvalidParams, Message: "text input requires a non-empty text field."}
+			}
 			blocks = append(blocks, map[string]any{"type": "text", "text": item.Text})
-		case "localImage":
-			if item.Path == "" {
-				return nil, &proxysdk.WireRequestError{Code: proxysdk.CodeInvalidParams, Message: "localImage requires path."}
+		case "localImage", "localFile":
+			path, err := requireKimiLocalPath(kimiInputItem{Type: item.Type, Path: item.Path})
+			if err != nil {
+				return nil, err
 			}
-			mimeType := item.Mime
-			if !strings.HasPrefix(mimeType, "image/") {
-				switch strings.ToLower(filepath.Ext(item.Path)) {
-				case ".png":
-					mimeType = "image/png"
-				case ".jpg", ".jpeg":
-					mimeType = "image/jpeg"
-				case ".gif":
-					mimeType = "image/gif"
-				case ".webp":
-					mimeType = "image/webp"
+			if item.Type == "localImage" {
+				mt := item.Mime
+				if !strings.HasPrefix(mt, "image/") {
+					mt = map[string]string{".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif", ".webp": "image/webp"}[strings.ToLower(filepath.Ext(path))]
 				}
-			}
-			if mimeType != "" {
-				if info, err := os.Stat(item.Path); err == nil && info.Size() <= maxInlineImageSize {
-					if data, rerr := os.ReadFile(item.Path); rerr == nil {
-						blocks = append(blocks, map[string]any{
-							"type":     "image",
-							"mimeType": mimeType,
-							"data":     base64.StdEncoding.EncodeToString(data),
-						})
+				if mt != "" {
+					info, err := os.Stat(path)
+					if err != nil {
+						return nil, err
+					}
+					if info.Size() <= maxInlineImageSize {
+						data, err := os.ReadFile(path)
+						if err != nil {
+							return nil, err
+						}
+						blocks = append(blocks, map[string]any{"type": "image", "mimeType": mt, "data": base64.StdEncoding.EncodeToString(data)})
 						continue
 					}
 				}
 			}
-			blocks = append(blocks, map[string]any{
-				"type": "resource_link",
-				"uri":  "file://" + item.Path,
-				"name": filepath.Base(item.Path),
-			})
-		case "localFile":
-			if item.Path == "" {
-				return nil, &proxysdk.WireRequestError{Code: proxysdk.CodeInvalidParams, Message: "localFile requires path."}
-			}
 			name := item.Name
 			if name == "" {
-				name = filepath.Base(item.Path)
+				name = filepath.Base(path)
 			}
-			blocks = append(blocks, map[string]any{
-				"type": "resource_link",
-				"uri":  "file://" + item.Path,
-				"name": name,
-			})
+			uri := (&url.URL{Scheme: "file", Path: filepath.ToSlash(path)}).String()
+			blocks = append(blocks, map[string]any{"type": "resource_link", "uri": uri, "name": name})
 		case "skill":
 			return nil, proxysdk.ErrCapabilityNotSupported("Skills cannot be activated in a Kimi conversation that uses Gian tools.")
 		default:

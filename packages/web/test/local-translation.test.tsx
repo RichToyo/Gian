@@ -41,7 +41,7 @@ async function mount(extras: LocalImExtras, translation: TranslationPreferences 
     </LocaleProvider>,
   );
   const root = await screen.findByTestId('conversation-build');
-  await within(root).findByText('Check the build');
+  await within(within(root).getByTestId('post-question')).findByText('Check the build');
   return { root, adapter, user: userEvent.setup() };
 }
 
@@ -71,6 +71,27 @@ describe('read translation (M1.8)', () => {
     expect(within(root).queryByTestId('reading-question')).toBeNull();
     await user.click(within(root).getByTestId('act-translate-question'));
     expect(within(root).getByTestId('reading-question')).toHaveTextContent('Vérifier le build');
+  });
+
+  it('renders translated Markdown with the message body renderer', async () => {
+    const base = createMockLocalImExtras();
+    const extras: LocalImExtras = {
+      ...base,
+      translate: async () => ({
+        text: '**Deployment complete**\n\n- API `v2` ready\n- [Release notes](https://example.com/releases)',
+        from: 'en', to: 'fr',
+      }),
+    };
+    const { root, user } = await mount(extras);
+    await user.click(within(root).getByTestId('act-translate-question'));
+    const block = await within(root).findByTestId('reading-question');
+    await waitFor(() => expect(block).toHaveAttribute('data-status', 'done'));
+    expect(block.querySelector('strong')).toHaveTextContent('Deployment complete');
+    expect(block.querySelector('code')).toHaveTextContent('v2');
+    expect(block.querySelectorAll('ul > li')).toHaveLength(2);
+    expect(block.querySelector('a')).toHaveAttribute('href', 'https://example.com/releases');
+    expect(block).not.toHaveTextContent('**Deployment complete**');
+    expect(block).not.toHaveTextContent('`v2`');
   });
 
   it('offers Retry after a failure, and a timeout fails the same way', async () => {

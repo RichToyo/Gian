@@ -519,11 +519,17 @@ func splitLinesPreserveNewline(s string) []string {
 	return out
 }
 
-// WriteMemory writes UTF-8 content to a jailed memory file strictly using
-// descriptor-rooted os.Root operations (openParentRoot + O_CREATE|O_EXCL|O_NOFOLLOW
-// temp file + Sync + root-relative Rename), eliminating ancestor replacement and
-// .tmp symlink attacks (P0-2).
+// WriteMemory overwrites a jailed bot memory file.
 func WriteMemory(dataDir, botID, relPath, content string) (string, error) {
+	return WriteMemoryMode(dataDir, botID, relPath, content, "overwrite")
+}
+
+// WriteMemoryMode writes UTF-8 content strictly through descriptor-rooted os.Root
+// operations, using an exclusive no-follow temporary file and root-relative rename.
+func WriteMemoryMode(dataDir, botID, relPath, content, mode string) (string, error) {
+	if mode != "overwrite" && mode != "append" {
+		return "", fmt.Errorf("%w: memory write mode must be overwrite or append", ErrInvalidArgument)
+	}
 	if len(content) > PAMemoryWriteMaxBytes {
 		return "", fmt.Errorf("%w: content exceeds %d bytes", ErrInvalidArgument, PAMemoryWriteMaxBytes)
 	}
@@ -547,10 +553,19 @@ func WriteMemory(dataDir, botID, relPath, content string) (string, error) {
 	}
 	defer func() { _ = parentRoot.Close() }()
 
-	// Reject overwriting a symlink or directory.
 	if info, lErr := parentRoot.Lstat(baseName); lErr == nil {
 		if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
 			return "", fmt.Errorf("%w: destination cannot be a symlink or non-regular file", ErrPathOutsideJail)
+		}
+		if mode == "append" {
+			existing, rErr := readRootRegularFileBounded(parentRoot, baseName, PAMemoryWriteMaxBytes)
+			if rErr != nil {
+				return "", rErr
+			}
+			if len(existing)+len(content) > PAMemoryWriteMaxBytes {
+				return "", fmt.Errorf("%w: resulting content exceeds %d bytes", ErrInvalidArgument, PAMemoryWriteMaxBytes)
+			}
+			content = string(existing) + content
 		}
 	} else if !os.IsNotExist(lErr) {
 		return "", lErr

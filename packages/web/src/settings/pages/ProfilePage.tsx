@@ -1,7 +1,8 @@
 import { useT } from '../../i18n/index.js';
 import { AvatarPicker } from '../AvatarPicker.js';
 import { updateV08Prefs, useV08Prefs } from '../prefs-adapter.js';
-import { useSavedLookNote, saveOwnerAvatar } from '../../identity/save-look.js';
+import { useSavedLookNote, saveOwnerAvatar, saveOwnerProfile } from '../../identity/save-look.js';
+import { identityApi } from '../../identity/identity-api.js';
 
 /** The owner's display name: the saved one, else the default "You". */
 export function useOwnerName(): string {
@@ -15,7 +16,8 @@ export function OwnerProfileFields() {
   const t = useT();
   const prefs = useV08Prefs();
   const name = useOwnerName();
-  const note = useSavedLookNote();
+  const localNote = useSavedLookNote();
+  const note = identityApi().hostPersistence ? t('profileSync.savedHost') : localNote;
   return (
     <div className="owner8">
       <AvatarPicker
@@ -32,6 +34,7 @@ export function OwnerProfileFields() {
           value={prefs.owner.name}
           placeholder={t('shell.owner.name')}
           maxLength={64}
+          onBlur={() => { void saveOwnerProfile(); }}
           onChange={event => {
             const value = event.target.value;
             updateV08Prefs(p => ({ ...p, owner: { ...p.owner, name: value } }));

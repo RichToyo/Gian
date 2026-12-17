@@ -44,6 +44,19 @@ await copyFile(process.execPath, join(runtimeDir, 'node'));
 await chmod(join(runtimeDir, 'node'), 0o755);
 await copyFile(nodeLicense, join(runtimeDir, 'NODE-LICENSE'));
 
+if (process.env.GIAN_BUNDLE_AGENT_BROWSER !== '0') {
+  const agentBrowserSource = process.env.GIAN_AGENT_BROWSER_BIN?.trim();
+  if (!agentBrowserSource) {
+    throw new Error('Set GIAN_AGENT_BROWSER_BIN to an agent-browser 0.45.1 binary when bundling.');
+  }
+  const version = execFileSync(agentBrowserSource, ['--version'], { encoding: 'utf8' });
+  if (!/\b0\.45\.1\b/.test(version)) {
+    throw new Error(`Expected agent-browser 0.45.1, received: ${version.trim()}`);
+  }
+  await copyFile(agentBrowserSource, join(runtimeDir, 'agent-browser'));
+  await chmod(join(runtimeDir, 'agent-browser'), 0o755);
+}
+
 const goEnv = {
   ...process.env,
   CGO_ENABLED: '1',

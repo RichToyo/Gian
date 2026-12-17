@@ -1,7 +1,7 @@
 // The 0.7.4 sidebar model (SPEC §A, B2 "Busy semantics", amendment 4) that
 // Bots & Sessions still reads (filters, Workers under their bot, Sessions
-// by repository), and the 0.8 local IM sidebar (PRD §4.2): Home, Threads,
-// Channels and one DMs section with presence, host badges, drafts and
+// by repository), and the 0.8 local IM sidebar (PRD §4.2): Threads, Later,
+// Drafts, Channels and one DMs section with presence, host badges, drafts and
 // mentions; no filters, Workers or repositories; collapsible sections that
 // stay collapsed; the inert group slots.
 import { fireEvent, render, screen, within } from '@testing-library/react';
@@ -13,9 +13,8 @@ import { LocaleProvider } from '../src/i18n/index.js';
 import { ConversationSidebar, type SidebarActions } from '../src/conversations/ConversationSidebar.js';
 import { buildImSidebar, localPresence } from '../src/conversations/im-sidebar-model.js';
 import { GroupSlotsContext, INERT_GROUP_SLOTS } from '../src/conversations/group-slots.js';
-import { SIDEBAR_FILTERS, applySidebarFilter, botBusy, buildSidebar, type SidebarFilter } from '../src/conversations/sidebar-model.js';
+import { SIDEBAR_FILTERS, applySidebarFilter, botBusy, buildSidebar, loadSidebarFilter, saveSidebarFilter, type SidebarFilter } from '../src/conversations/sidebar-model.js';
 import { SECTIONS_COLLAPSED_KEY } from '../src/conversations/section-collapse.js';
-import { MESSAGES_FILTERS } from '../src/presentation/messages-inbox.js';
 import { activeRows, filterRows, isBotBusy } from '../src/presentation/messages-inbox.js';
 
 function bot(id: string, extra: Partial<BotView> = {}): BotView {
@@ -74,26 +73,27 @@ describe('sidebar model', () => {
     expect(model().bots.find(row => row.bot.id === 'inbox')!.busy).toBe(false);
   });
 
-  it('filters: Active hides channels; Unread and Needs you keep the matching conversations', () => {
+  it('keeps directory unread in IM and counts only owner session unread in Bots & Sessions', () => {
     const m = model();
     const keys = (filter: SidebarFilter) => {
       const shown = applySidebarFilter(m, filter);
       return [...shown.channels.map(row => row.key), ...shown.bots.map(row => row.key),
         ...shown.sessions.flatMap(group => group.sessions.map(row => row.key))];
     };
-    expect(keys('active')).toEqual(['bot:review', 'bot:idle-bot', 'session:cart']);
-    expect(keys('unread')).toEqual(['channel:build', 'bot:inbox', 'session:notes']);
-    // A waiting approval needs the owner even while nobody runs; Inbox's DM waits on nothing.
-    expect(keys('needs')).toEqual(['channel:build', 'session:deploy']);
-    expect(m.counts).toEqual({ active: 3, unread: 3, needs: 2, later: 0 });
-    // Active keeps only working Workers under a busy bot.
-    expect(applySidebarFilter(m, 'active').bots.find(row => row.bot.id === 'idle-bot')!.workers.map(w => w.sessionId)).toEqual(['spawned']);
+    expect(keys('running')).toEqual(['bot:review', 'bot:idle-bot', 'session:cart']);
+    expect(keys('unread')).toEqual(['session:notes']);
+    expect(keys('needs')).toEqual(['session:deploy']);
+    expect(m.counts).toEqual({ running: 3, unread: 1, needs: 1 });
+    const im = buildImSidebar({ directory, bots });
+    expect(im.channels[0]!.unread).toBe(2);
+    expect(im.dms.find(row => row.key === 'channel:inbox-dm')!.unread).toBeGreaterThan(0);
   });
 
   it('does not count the conversation open now as unread', () => {
-    const m = buildSidebar({ directory, bots, sessions, workspaces, workers, activeKey: 'channel:inbox-dm' });
-    expect(m.bots.find(row => row.bot.id === 'inbox')!.unread).toBe(0);
-    expect(m.channels[0]!.unread).toBe(2);
+    const owner = session('chat-inbox', { status: 'done', unread: 1 });
+    const input = { directory, bots, sessions: [owner] };
+    expect(buildSidebar(input).counts.unread).toBe(1);
+    expect(buildSidebar({ ...input, activeKey: 'bot:inbox' }).counts.unread).toBe(0);
   });
 
   it('keeps the production Messages list on the same busy rule (Active filter)', () => {
@@ -110,15 +110,14 @@ describe('sidebar model', () => {
 });
 
 describe('session filters (Bots & Sessions keeps them; IM has none)', () => {
-  it('keeps Later in its 0.7.3 place in the Bots & Sessions filters and lists set-aside sessions under it', () => {
-    expect(SIDEBAR_FILTERS).toEqual(['all', 'unread', 'later', 'needs', 'active']);
-    expect(MESSAGES_FILTERS).toEqual(SIDEBAR_FILTERS);
-    const later = session('shipped', { status: 'done', later_at: '2026-12-08T10:00:00.000Z', workspace_id: 'acme' } as Partial<Session>);
-    const m = buildSidebar({ directory, bots, sessions: [...sessions, later], workspaces, workers });
-    expect(m.counts.later).toBe(1);
-    const shown = applySidebarFilter(m, 'later');
-    expect(shown.sessions.flatMap(group => group.sessions.map(row => row.key))).toEqual(['session:shipped']);
-    expect(applySidebarFilter(m, 'all' as SidebarFilter)).toBe(m);
+  it('falls back to All for a stored Later and remembers Running', () => {
+    expect(SIDEBAR_FILTERS).toEqual(['needs', 'unread', 'running', 'all']);
+    localStorage.setItem('gian.v08.botsFilter', 'later');
+    expect(loadSidebarFilter()).toBe('all');
+    saveSidebarFilter('running');
+    expect(loadSidebarFilter()).toBe('running');
+    localStorage.removeItem('gian.v08.botsFilter');
+    expect(loadSidebarFilter()).toBe('all');
   });
 });
 
@@ -152,6 +151,18 @@ describe('IM sidebar model (0.8 PRD §4.2)', () => {
     expect(localPresence(bot('a'), null)).toBe('idle');
   });
 
+  it('matches a bot_ member ID to its local bot and updates paused presence without a duplicate row', () => {
+    const prefixed = { ...dm.directory.items[0]!, members: dm.directory.items[0]!.members.map(member =>
+      member.kind === 'bot' ? { ...member, id: 'bot_inbox' } : member) };
+    const active = buildImSidebar({ directory: [prefixed], bots: [bot('inbox')] });
+    expect(active.dms).toHaveLength(1);
+    expect(active.dms[0]!.bot?.id).toBe('inbox');
+    expect(active.dms[0]!.presence).toBe('idle');
+    const paused = buildImSidebar({ directory: [prefixed], bots: [bot('inbox', { pausedAt: 1, activity: 'paused' })] });
+    expect(paused.dms).toHaveLength(1);
+    expect(paused.dms[0]!.presence).toBe('paused');
+  });
+
   it('marks drafts and mentions per channel and does not count the open one as unread', () => {
     const m = imModel({ drafts: new Set(['inbox-dm']), mentions: new Map([['build', 2]]), activeKey: 'channel:inbox-dm' });
     expect(m.channels[0]!.mentions).toBe(2);
@@ -174,15 +185,15 @@ describe('ConversationSidebar (local IM)', () => {
     return { actions: all, view };
   }
 
-  it('shows Home, Threads, Channels and DMs; no filters, Bots, Workers or Sessions', () => {
-    const onHome = vi.fn();
-    renderSidebar({}, { home: { count: 3, active: false, onOpen: onHome }, threads: { unread: 2, active: false, onOpen: vi.fn() } });
+  it('shows Threads, Later, Drafts, Channels and DMs without Home, filters, Bots, Workers or Sessions', () => {
+    renderSidebar({}, {
+      threads: { unread: 2, active: false, onOpen: vi.fn() },
+      later: { count: 3, active: false, onOpen: vi.fn() },
+      drafts: { count: 1, active: false, onOpen: vi.fn() },
+    });
     const utilities = screen.getByTestId('im-utilities');
-    expect([...utilities.children].map(item => item.getAttribute('data-testid'))).toEqual(['im-home-entry', 'threads-entry']);
-    expect(screen.getByTestId('im-home-count')).toHaveTextContent('3');
-    expect(screen.getByTestId('im-home-entry')).toHaveAttribute('data-hot', 'true');
-    fireEvent.click(screen.getByTestId('im-home-entry'));
-    expect(onHome).toHaveBeenCalled();
+    expect([...utilities.children].map(item => item.getAttribute('data-testid'))).toEqual(['threads-entry', 'im-later-entry', 'im-drafts-entry']);
+    expect(screen.queryByTestId('im-home-entry')).toBeNull();
     expect(screen.getByTestId('section-channels')).toHaveTextContent('Channels');
     expect(screen.getByTestId('section-dms')).toHaveTextContent('DMs');
     for (const gone of ['sidebar-filters', 'section-bots', 'section-sessions', 'worker:worker', 'session:cart']) expect(screen.queryByTestId(gone)).toBeNull();
@@ -231,10 +242,12 @@ describe('ConversationSidebar (local IM)', () => {
     expect(screen.getByTestId('bot-add')).toBeInTheDocument();
   });
 
-  it('has no Home or Threads entry until their sources are wired', () => {
+  it('has no utility entries until their sources are wired', () => {
     renderSidebar();
     expect(screen.queryByTestId('im-home-entry')).toBeNull();
     expect(screen.queryByTestId('threads-entry')).toBeNull();
+    expect(screen.queryByTestId('im-later-entry')).toBeNull();
+    expect(screen.queryByTestId('im-drafts-entry')).toBeNull();
   });
 
   it('keeps group-only controls inert until the group track installs them', () => {

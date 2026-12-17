@@ -4,8 +4,10 @@
  * bound to the scope draft's markdown so drafts, client keys, @ picks and
  * the existing paste / upload rules keep working.
  *
- * - Enter sends; Shift+Enter is a new line; inside a list or a code block
- *   Enter stays in the block (⌘/Ctrl+Enter sends from anywhere).
+ * - Enter sends from prose, quotes and lists; Shift+Enter inserts a line break
+ *   in prose and quotes, or the next list item in a list (exiting an empty
+ *   item). Enter stays in a code block. Cmd/Ctrl+Enter sends from anywhere,
+ *   and IME composition never sends.
  * - A paste goes to `onPaste` first (images, files, paths, large text fold
  *   into chips); plain text the composer leaves inline goes to Lexical.
  * - Dropped files bubble to the composer form (its drop rules).
@@ -22,7 +24,7 @@ import { MarkdownShortcutPlugin } from '@lexical/react/LexicalMarkdownShortcutPl
 import { OnChangePlugin } from '@lexical/react/LexicalOnChangePlugin';
 import { QuoteNode } from '@lexical/rich-text';
 import { $isListNode, INSERT_ORDERED_LIST_COMMAND, INSERT_UNORDERED_LIST_COMMAND, ListItemNode, ListNode } from '@lexical/list';
-import { LinkNode, TOGGLE_LINK_COMMAND } from '@lexical/link';
+import { $isLinkNode, LinkNode, TOGGLE_LINK_COMMAND } from '@lexical/link';
 import { $createCodeNode, $isCodeNode, CodeHighlightNode, CodeNode } from '@lexical/code-core';
 import { $createQuoteNode } from '@lexical/rich-text';
 import { $setBlocksType } from '@lexical/selection';
@@ -31,8 +33,8 @@ import {
   ITALIC_STAR, ITALIC_UNDERSCORE, LINK, ORDERED_LIST, QUOTE, STRIKETHROUGH, UNORDERED_LIST, type Transformer,
 } from '@lexical/markdown';
 import {
-  $createParagraphNode, $getRoot, $getSelection, $isRangeSelection, COMMAND_PRIORITY_HIGH, DROP_COMMAND, FORMAT_TEXT_COMMAND, KEY_ENTER_COMMAND,
-  PASTE_COMMAND, type LexicalEditor, type TextFormatType,
+  $createParagraphNode, $getRoot, $getSelection, $isRangeSelection, $isTextNode, $selectAll, COMMAND_PRIORITY_HIGH, DROP_COMMAND, FORMAT_TEXT_COMMAND,
+  INSERT_PARAGRAPH_COMMAND, KEY_ENTER_COMMAND, PASTE_COMMAND, type LexicalEditor, type TextFormatType,
 } from 'lexical';
 
 export const RICH_TRANSFORMERS: Transformer[] = [
@@ -40,7 +42,7 @@ export const RICH_TRANSFORMERS: Transformer[] = [
   ITALIC_STAR, ITALIC_UNDERSCORE, STRIKETHROUGH, LINK,
 ];
 
-export type RichFormat = TextFormatType | 'link' | 'ul' | 'ol' | 'quote' | 'codeblock';
+export type RichFormat = TextFormatType | 'link' | 'ul' | 'ol' | 'quote' | 'codeblock' | 'clear';
 
 export interface RichTextBoxHandle {
   focus(): void;
@@ -59,12 +61,16 @@ export interface RichTextBoxProps {
   testId: string;
 }
 
-/** Whether the caret is inside a list or a code block (Enter stays there). */
-function inBlock(): boolean {
+function inList(): boolean {
   const selection = $getSelection();
   if (!$isRangeSelection(selection)) return false;
-  const top = selection.anchor.getNode().getTopLevelElement();
-  return $isListNode(top) || $isCodeNode(top);
+  return $isListNode(selection.anchor.getNode().getTopLevelElement());
+}
+
+function inCode(): boolean {
+  const selection = $getSelection();
+  if (!$isRangeSelection(selection)) return false;
+  return $isCodeNode(selection.anchor.getNode().getTopLevelElement());
 }
 
 function Bridge({ onReady, value, emitted }: { onReady: (editor: LexicalEditor) => void; value: string; emitted: { current: string } }) {
@@ -80,7 +86,7 @@ function Bridge({ onReady, value, emitted }: { onReady: (editor: LexicalEditor) 
         root.clear().append($createParagraphNode());
         return;
       }
-      $convertFromMarkdownString(value, RICH_TRANSFORMERS);
+      $convertFromMarkdownString(value, RICH_TRANSFORMERS, undefined, true);
       root.selectEnd();
     });
   }, [editor, value, emitted]);
@@ -93,7 +99,11 @@ function KeysPlugin({ submit, paste }: { submit: () => void; paste: (event: Clip
     const offEnter = editor.registerCommand(KEY_ENTER_COMMAND, event => {
       if (!event || event.isComposing) return false;
       if (event.metaKey || event.ctrlKey) { event.preventDefault(); submit(); return true; }
-      if (event.shiftKey || inBlock()) return false;
+      if (event.shiftKey && inList()) {
+        event.preventDefault();
+        return editor.dispatchCommand(INSERT_PARAGRAPH_COMMAND, undefined);
+      }
+      if (event.shiftKey || inCode()) return false;
       event.preventDefault();
       submit();
       return true;
@@ -126,7 +136,30 @@ export const RichTextBox = forwardRef<RichTextBoxHandle, RichTextBoxProps>(funct
     format: kind => {
       const editor = editorRef.current;
       if (!editor) return;
-      if (kind === 'ul') editor.dispatchCommand(INSERT_UNORDERED_LIST_COMMAND, undefined);
+      if (kind === 'clear') {
+        editor.update(() => {
+          const current = $getSelection();
+          if (!$isRangeSelection(current)) return;
+          const selection = current.isCollapsed() ? $selectAll() : current;
+          const selectedNodes = selection.getNodes();
+          const textNodes = selectedNodes.filter($isTextNode);
+          const links = new Set<LinkNode>();
+          for (const node of selectedNodes) {
+            if ($isLinkNode(node)) links.add(node);
+            const parent = node.getParent();
+            if ($isLinkNode(parent)) links.add(parent);
+          }
+          editor.dispatchCommand(TOGGLE_LINK_COMMAND, null);
+          for (const link of links) {
+            if (!link.isAttached()) continue;
+            for (const child of link.getChildren()) link.insertBefore(child);
+            link.remove();
+          }
+          $setBlocksType(selection, () => $createParagraphNode());
+          for (const node of textNodes) node.setFormat(0);
+          if (current.isCollapsed()) $getRoot().selectEnd();
+        });
+      } else if (kind === 'ul') editor.dispatchCommand(INSERT_UNORDERED_LIST_COMMAND, undefined);
       else if (kind === 'ol') editor.dispatchCommand(INSERT_ORDERED_LIST_COMMAND, undefined);
       else if (kind === 'link') {
         const url = globalThis.prompt?.('Link');
@@ -145,7 +178,7 @@ export const RichTextBox = forwardRef<RichTextBoxHandle, RichTextBoxProps>(funct
     editable: !disabled,
     nodes: [QuoteNode, ListNode, ListItemNode, LinkNode, CodeNode, CodeHighlightNode],
     onError: (error: Error) => { console.error('IM editor update failed', error); },
-    editorState: value ? () => $convertFromMarkdownString(value, RICH_TRANSFORMERS) : undefined,
+    editorState: value ? () => $convertFromMarkdownString(value, RICH_TRANSFORMERS, undefined, true) : undefined,
     theme: {
       text: { bold: 'imc-b', italic: 'imc-i', strikethrough: 'imc-s', code: 'imc-code' },
       list: { ul: 'imc-ul', ol: 'imc-ol', listitem: 'imc-li' },
@@ -167,7 +200,7 @@ export const RichTextBox = forwardRef<RichTextBoxHandle, RichTextBoxProps>(funct
       <MarkdownShortcutPlugin transformers={RICH_TRANSFORMERS} />
       <OnChangePlugin ignoreSelectionChange onChange={state => {
         state.read(() => {
-          const markdown = $convertToMarkdownString(RICH_TRANSFORMERS);
+          const markdown = $convertToMarkdownString(RICH_TRANSFORMERS, undefined, true);
           if (markdown === emitted.current) return;
           emitted.current = markdown;
           onChange(markdown);

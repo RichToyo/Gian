@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -1770,9 +1769,14 @@ func writeTempMCPConfig(servers []MCPServer) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	p := filepath.Join(os.TempDir(), fmt.Sprintf("cc-proxy-mcp-%d-%s.json", os.Getpid(), proxysdk.NewUUID()))
-	if err := os.WriteFile(p, raw, 0o600); err != nil {
+	f, err := os.CreateTemp("", "cc-proxy-mcp-*.json")
+	if err != nil {
 		return "", err
 	}
-	return p, nil
+	_, writeErr := f.Write(raw)
+	if err := errors.Join(writeErr, f.Close()); err != nil {
+		_ = os.Remove(f.Name())
+		return "", err
+	}
+	return f.Name(), nil
 }

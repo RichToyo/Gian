@@ -6,6 +6,17 @@ import (
 	"io"
 	"os"
 	"runtime"
+
+	"github.com/RichToyo/gian-proxies-go/pkg/proxysdk"
+)
+
+const (
+	// StrictSHA256Env opts into hash-only relay qualification (disabling capability/SemVer fallback).
+	StrictSHA256Env = "GIAN_AGY_STRICT_SHA256"
+	// RelayMinVersion is the minimum agy ACP SemVer qualified for stdio MCP relay.
+	RelayMinVersion = "1.5.20"
+	// RelayMaxMajorExclusive caps capability-based qualification below major version 2.
+	RelayMaxMajorExclusive = 2
 )
 
 // QualifiedBuild represents a SHA-256-pinned agy CLI build certified for
@@ -23,9 +34,11 @@ const (
 	Agy1528Digest = "c3d7830aea80434d3be632b5a8a11e47bb3f765856c2aa010bc4f9f775eebac2"
 	Agy1529Digest = "73515a20ad4c9902aabf1bb2198099eaf1d9b5d96b700c96d16dbc166a1093a4"
 	Agy1530Digest = "7cd27f5a70f4ac8987f71f63bd46cea9be4eb02eb7782495dce665c7b37adc11"
+	Agy1531Digest = "e130e3cffb6889ae5ecde7e156f88d1cad228d453c9ee1992970f64865998dd8"
+	Agy1532Digest = "1eb7aa7b5e2129b4a4996fef0f45466c6e371a3745833c6e1a222c8116b4c2c5"
 )
 
-// DefaultRelayQualifiedBuilds matches 0a10c09d:packages/proxies/antigravity-proxy/src/runtime/qualified-agy.json.
+// DefaultRelayQualifiedBuilds extends qualified-agy.json with ACP-probed CLI binaries.
 var DefaultRelayQualifiedBuilds = []QualifiedBuild{
 	{ArchiveVersion: "1.5.20", ACPVersion: "1.5.21", Platform: "darwin-arm64", SHA256: "fcfb9a1f8858539d5614be91dd7466becaeeb7df48ef046c6bfa13594478c905", QualifiedOn: "2026-12-01"},
 	{ArchiveVersion: "1.5.24", ACPVersion: "1.5.24", Platform: "darwin-arm64", SHA256: "2a55687111c4328a8bcc21357c89f830f4af594a7e69925024f2b0fe7538c0f9", QualifiedOn: "2026-12-06"},
@@ -33,6 +46,8 @@ var DefaultRelayQualifiedBuilds = []QualifiedBuild{
 	{ArchiveVersion: "1.5.28", ACPVersion: "1.5.28", Platform: "darwin-arm64", SHA256: Agy1528Digest, QualifiedOn: "2026-12-11"},
 	{ArchiveVersion: "1.5.29", ACPVersion: "1.5.29", Platform: "darwin-arm64", SHA256: Agy1529Digest, QualifiedOn: "2026-12-11"},
 	{ArchiveVersion: "1.5.30", ACPVersion: "1.5.30", Platform: "darwin-arm64", SHA256: Agy1530Digest, QualifiedOn: "2026-12-13"},
+	{ArchiveVersion: "1.5.31", ACPVersion: "1.5.31", Platform: "darwin-arm64", SHA256: Agy1531Digest, QualifiedOn: "2026-12-17"},
+	{ArchiveVersion: "1.5.32", ACPVersion: "1.5.32", Platform: "darwin-arm64", SHA256: Agy1532Digest, QualifiedOn: "2026-12-17"},
 }
 
 // DefaultSubscriptionOnlyBuild is the baseline audited subscription-only build.
@@ -50,6 +65,8 @@ var DefaultIsolatedWorkerDigests = map[string]bool{
 	Agy1528Digest: true,
 	Agy1529Digest: true,
 	Agy1530Digest: true,
+	Agy1531Digest: true,
+	Agy1532Digest: true,
 }
 
 // SubscriptionOnlyArgs are the exact launch args when GIAN_AGY_SUBSCRIPTION_ONLY=1.
@@ -79,6 +96,7 @@ type QualificationConfig struct {
 	IsolatedDigests      map[string]bool
 	SubscriptionDigests  map[string]bool
 	AllowAnyPlatformTest bool
+	StrictSHA256         bool
 }
 
 // BinarySHA256 computes the lowercase hex SHA-256 of an agy binary file.
@@ -129,6 +147,74 @@ func MatchQualifiedRelayBuild(path, acpVersion string, cfg *QualificationConfig)
 		}
 	}
 	return nil, false
+}
+
+// IsRelayVersionInRange reports whether version is a strict SemVer in [1.5.20, 2.0.0).
+func IsRelayVersionInRange(version string) bool {
+	core, _, ok := parseSemverCore(version)
+	if !ok {
+		return false
+	}
+	if core[0] >= RelayMaxMajorExclusive {
+		return false
+	}
+	return atLeastSemver(version, RelayMinVersion)
+}
+
+// HasExpectedRelayCapabilities verifies that an ACP initialize response came from
+// the agy CLI speaking ACP v1 with expected session/MCP capabilities.
+func HasExpectedRelayCapabilities(initResp *ACPInitializeResponse) bool {
+	if initResp == nil || initResp.AgentInfo == nil || initResp.AgentCapabilities == nil {
+		return false
+	}
+	if initResp.ProtocolVersion != ACPProtocolVersion {
+		return false
+	}
+	if initResp.AgentInfo.Name != CLIAgentName {
+		return false
+	}
+	ac := initResp.AgentCapabilities
+	return ac.LoadSession || ac.MCPCapabilities != nil || ac.SessionCapabilities != nil
+}
+
+// QualifyRelayBuild qualifies an agy CLI binary for stdio MCP relay using:
+//  1. Fast-path SHA-256 + ACPVersion match against known-good builds.
+//  2. Capability + SemVer range qualification (>= 1.5.20 and < 2.0.0) so minor
+//     agy auto-updates (1.5.31+, 1.6.x) keep MCP relay working, unless
+//     GIAN_AGY_STRICT_SHA256=1, cfg.StrictSHA256, or an explicit cfg.RelayBuilds
+//     allowlist (e.g. subscription-only mode) is configured.
+func QualifyRelayBuild(path string, initResp *ACPInitializeResponse, cfg *QualificationConfig, getenv func(string) string) (*QualifiedBuild, bool) {
+	if initResp == nil || initResp.AgentInfo == nil || initResp.AgentInfo.Name != CLIAgentName {
+		return nil, false
+	}
+	if b, ok := MatchQualifiedRelayBuild(path, initResp.AgentInfo.Version, cfg); ok {
+		return b, true
+	}
+	if getenv != nil && getenv(StrictSHA256Env) == "1" {
+		return nil, false
+	}
+	if cfg != nil && (cfg.StrictSHA256 || cfg.RelayBuilds != nil) {
+		return nil, false
+	}
+	if !IsCLIBinary(path) || !proxysdk.IsExecutableFile(path) {
+		return nil, false
+	}
+	if !HasExpectedRelayCapabilities(initResp) {
+		return nil, false
+	}
+	if !IsRelayVersionInRange(initResp.AgentInfo.Version) {
+		return nil, false
+	}
+	digest, err := BinarySHA256(path)
+	if err != nil {
+		return nil, false
+	}
+	return &QualifiedBuild{
+		ArchiveVersion: initResp.AgentInfo.Version,
+		ACPVersion:     initResp.AgentInfo.Version,
+		Platform:       currentPlatform(),
+		SHA256:         digest,
+	}, true
 }
 
 // IsIsolatedWorkerBinary reports whether path's SHA-256 is qualified for

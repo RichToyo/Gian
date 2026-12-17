@@ -1,0 +1,69 @@
+{
+  "pending": {
+    "id": "ask_001",
+    "conversation_id": "conv_pa_dm",
+    "message_id": "msg_ask",
+    "recipient_id": "mem_rich",
+    "source_member_id": "mem_pa",
+    "source_host_label": "Mac mini",
+    "question": "Deploy im-web to the remote host now?",
+    "description": "Build 0.9.0-rc2 passed. Three files changed.",
+    "options": [
+      {"id": "deploy", "label": "Deploy now", "style": "primary"},
+      {"id": "wait", "label": "Wait for QA"},
+      {"id": "cancel", "label": "Cancel", "style": "danger"}
+    ],
+    "allow_text": true,
+    "required_text": false,
+    "status": "pending",
+    "selected_option_id": null,
+    "answer_text": null,
+    "answered_by": null,
+    "answered_at": null,
+    "expires_at": "2026-12-17T06:00:00Z"
+  },
+  "awaiting_device": {
+    "id": "ask_002",
+    "conversation_id": "conv_pa_dm",
+    "message_id": "msg_ask_002",
+    "recipient_id": "mem_rich",
+    "source_member_id": "mem_pa",
+    "source_host_label": "Mac mini",
+    "question": "Run the release checklist?",
+    "description": null,
+    "options": [
+      {"id": "run", "label": "Run checklist", "style": "primary"},
+      {"id": "skip", "label": "Skip"}
+    ],
+    "allow_text": false,
+    "required_text": false,
+    "status": "awaiting_device",
+    "selected_option_id": "run",
+    "answer_text": null,
+    "answered_by": "mem_rich",
+    "answered_at": null,
+    "expires_at": "2026-12-17T07:00:00Z"
+  },
+  "answered_elsewhere": {
+    "id": "ask_003",
+    "conversation_id": "conv_pa_dm",
+    "message_id": "msg_ask_003",
+    "recipient_id": "mem_rich",
+    "source_member_id": "mem_pa",
+    "source_host_label": "Mac mini",
+    "question": "Publish the release notes?",
+    "description": null,
+    "options": [
+      {"id": "publish", "label": "Publish", "style": "primary"},
+      {"id": "later", "label": "Wait"}
+    ],
+    "allow_text": false,
+    "required_text": false,
+    "status": "answered_elsewhere",
+    "selected_option_id": "later",
+    "answer_text": null,
+    "answered_by": "mem_rich",
+    "answered_at": "2026-12-17T05:30:00Z",
+    "expires_at": "2026-12-17T06:30:00Z"
+  }
+}

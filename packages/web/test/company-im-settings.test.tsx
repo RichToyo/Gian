@@ -3,6 +3,7 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import { CompanyImProvider, createMockCompanyImApi, type MockCompanyImOptions } from '../src/company-im/index.js';
 import { CompanyImSettingsPage } from '../src/company-im/settings/CompanyImSettingsPage.js';
 import { CompanyImIdentityLine, CompanyImPublishNote } from '../src/company-im/settings/CompanyImLines.js';
+import { proposedHandle } from '../src/company-im/settings/copy.js';
 
 function mount(options: MockCompanyImOptions, ui = <CompanyImSettingsPage defaultDeviceLabel="Studio MacBook Pro" />) {
   const api = createMockCompanyImApi(options);
@@ -117,6 +118,31 @@ describe('Settings › Company IM', () => {
     await waitFor(() => expect(page().dataset.state).toBe('unenrolled'));
     expect(unenroll).toHaveBeenCalledTimes(1);
   });
+
+  it('keeps private bot DM sync opt-in, toggles it, and runs backfill with inline feedback', async () => {
+    const api = mount({
+      bots: { inbox: 'active', review: 'unpublished' },
+      botDetails: { inbox: { display_name: 'Inbox Bot' } },
+    });
+    const setDmSync = vi.spyOn(api, 'setBotDmSync');
+    const backfill = vi.spyOn(api, 'backfillConversation');
+
+    const toggle = await screen.findByTestId('coim-dmsync-toggle-inbox') as HTMLInputElement;
+    expect(toggle.checked).toBe(false);
+    expect(screen.queryByTestId('coim-backfill-inbox')).toBeNull();
+    expect(screen.queryByTestId('coim-published-bot-review')).toBeNull();
+
+    fireEvent.click(toggle);
+    await waitFor(() => expect(setDmSync).toHaveBeenCalledWith('inbox', true));
+    const backfillBtn = await screen.findByTestId('coim-backfill-inbox');
+    expect(backfillBtn).toBeEnabled();
+
+    fireEvent.click(backfillBtn);
+    await waitFor(() => expect(backfill).toHaveBeenCalledWith('d-inbox'));
+    expect(await screen.findByTestId('coim-backfill-result-inbox')).toHaveTextContent('Imported 0, existing 0, skipped 0.');
+
+    expect(screen.getByTestId('coim-visibility')).toHaveTextContent('Private bot DMs stay local until enabled.');
+  });
 });
 
 describe('company IM lines outside Settings', () => {
@@ -139,5 +165,25 @@ describe('company IM lines outside Settings', () => {
   it('notes the auto-publish handle in New local bot (R6-D6)', async () => {
     mount({}, <CompanyImPublishNote name="Release Notes" />);
     expect(await screen.findByTestId('new-bot-company-im-note')).toHaveTextContent('Will be published as @release-notes on im.acme.example.');
+  });
+
+  it('derives distinct handles when bot names have no ASCII alphanumerics', async () => {
+    expect(proposedHandle('---', '173f29f7-5a2c-435b')).toBe('bot-173f29f7');
+    expect(proposedHandle('!!!', 'd956165c-61e5-424a')).toBe('bot-d956165c');
+    expect(proposedHandle('αβγ', 'a1b2c3d4-1111')).toBe('bot-a1b2c3d4');
+    expect(proposedHandle('Bot', '9999aaaa-2222')).toBe('bot-9999aaaa');
+    expect(proposedHandle('---')).toBe('bot');
+
+    mount({
+      bots: { '173f29f7-5a2c': 'unpublished', 'd956165c-61e5': 'unpublished' },
+      botDetails: {
+        '173f29f7-5a2c': { handle: 'bot-173f29f7' },
+        'd956165c-61e5': { handle: 'bot-d956165c' },
+      },
+    });
+    fireEvent.click(await screen.findByTestId('coim-publish'));
+    const dialog = screen.getByTestId('coim-publish-dialog');
+    expect(within(dialog).getByTestId('coim-pick-173f29f7-5a2c')).toHaveTextContent('@bot-173f29f7');
+    expect(within(dialog).getByTestId('coim-pick-d956165c-61e5')).toHaveTextContent('@bot-d956165c');
   });
 });

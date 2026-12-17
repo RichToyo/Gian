@@ -144,10 +144,11 @@ export function isScreenshotPaste(file: File): boolean {
 }
 
 const pad = (n: number) => String(n).padStart(2, '0');
-export function screenshotName(at: Date, taken: ReadonlySet<string>): string {
+export function screenshotName(at: Date, taken: ReadonlySet<string>, mime = 'image/png'): string {
   const stem = `Screenshot ${at.getFullYear()}-${pad(at.getMonth() + 1)}-${pad(at.getDate())} at ${pad(at.getHours())}.${pad(at.getMinutes())}.${pad(at.getSeconds())}`;
-  let name = `${stem}.png`;
-  for (let n = 2; taken.has(name); n += 1) name = `${stem} (${n}).png`;
+  const ext = mime === 'image/jpeg' ? 'jpg' : 'png';
+  let name = `${stem}.${ext}`;
+  for (let n = 2; taken.has(name); n += 1) name = `${stem} (${n}).${ext}`;
   return name;
 }
 

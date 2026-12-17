@@ -136,6 +136,11 @@ export interface GianDesktopFilesApi {
   } | null>;
 }
 
+export interface GianDesktopComputerUseApi {
+  requestPermissions(): Promise<{ supported: boolean }>;
+  openPermissionSettings(): Promise<{ supported: boolean }>;
+}
+
 export interface GianDesktopBridge {
   appVariant?: 'production' | 'development';
   appVersion?: string;
@@ -153,6 +158,7 @@ export interface GianDesktopBridge {
   browser?: GianBrowserApi;
   screenshot?: GianScreenshotApi;
   resources?: GianResourcePickerApi;
+  computerUse?: GianDesktopComputerUseApi;
   files?: GianDesktopFilesApi;
   zoom?: GianDesktopZoomApi;
   remoteTransport?: GianDesktopRemoteTransportApi;

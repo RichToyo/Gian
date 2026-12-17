@@ -19,7 +19,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ChevronUp, Languages, RotateCw } from 'lucide-react';
 import { DEFAULT_TRANSLATION_PREFERENCES, isTranslationConfigured, type TranslationPreferences } from '@gian/shared';
-import { languageName } from '@gian/chat-ui';
+import { languageName, MarkdownText } from '@gian/chat-ui';
 import { SEND_TRANSLATE_TIMEOUT_MS } from '../translation/send-timeout.js';
 import { useT } from '../i18n/index.js';
 import type { LocalImExtras, LocalOriginal, LocalTranslation } from './local-im-extras.js';
@@ -176,7 +176,7 @@ export function TranslationBlock({ kind, from, to, text, status = 'done', error,
         )}
       </div>
       {status === 'loading' && <div className="cv-tr-shimmer" aria-label={t('im.translate.loading')} role="status"><i /><i /></div>}
-      {status === 'done' && text !== undefined && <div className="cv-tr-text">{text}</div>}
+      {status === 'done' && text !== undefined && <div className="cv-tr-text msg-text md"><MarkdownText>{text}</MarkdownText></div>}
       {status === 'failed' && (
         <div className="cv-tr-fail">
           {error}

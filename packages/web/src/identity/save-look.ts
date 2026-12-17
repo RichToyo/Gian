@@ -4,7 +4,6 @@ import { getV08Prefs } from '../settings/prefs-adapter.js';
 import { identityApi } from './identity-api.js';
 import type { IdentityLook } from './looks.js';
 
-/** "Saved on this device" while the Host keeps no avatars (M0.H); nothing once it does. */
 export function useSavedLookNote(): string | null {
   const t = useT();
   return identityApi().hostPersistence ? null : t('identity.savedLocal');
@@ -12,6 +11,16 @@ export function useSavedLookNote(): string | null {
 
 function fail(error: unknown): void {
   toast({ kind: 'error', message: error instanceof Error ? error.message : String(error) });
+}
+
+export async function saveOwnerProfile(): Promise<boolean> {
+  try {
+    await identityApi().saveOwner(getV08Prefs().owner);
+    return true;
+  } catch (error) {
+    fail(error);
+    return false;
+  }
 }
 
 /** The owner's avatar, everywhere at once (avatar menu, Settings › Profile, messages). */

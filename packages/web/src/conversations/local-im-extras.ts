@@ -1,10 +1,9 @@
 /**
  * Local IM (0.8 M1–M4) pieces the Host does not serve yet, as one typed
  * seam beside the conversation adapter. Every method is gated by
- * `supports(capability)`: the production adapter supports none of them, so
- * the UI hides or disables what needs one (with honest copy) and never
- * pretends a write reached the Host. The harness and tests install the
- * in-memory fixture (local-im-extras-mock.ts).
+ * `supports(capability)`, so the UI hides or disables what the configured
+ * adapter cannot serve and never pretends a write reached the Host. The
+ * harness and tests install the in-memory fixture (local-im-extras-mock.ts).
  *
  * Capability → the backend row it waits on (work/reports/ui-080-coverage.md):
  * - `mentions`: owner @mentions across local IM for Home (M1.H1).
@@ -21,8 +20,8 @@
  * - `later`: message-level saved items (Save for later, Done, Completed) — M4.H.
  * - `forward`: a merged forward (note + structured transcript) into a DM,
  *   channel or thread, local and remote bots alike (P4) — M4.H.
- * Drafts need no capability: they are this window's per-root scope drafts
- * (scope-memory.ts); keeping them across restarts is M4.H.
+ * Drafts need no capability: per-root scope drafts (scope-memory.ts) stay
+ * responsive in memory and synchronize their text with the Host.
  */
 import { createContext, useContext } from 'react';
 import type { ConversationActor } from './shared-types.js';

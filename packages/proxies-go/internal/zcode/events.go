@@ -40,6 +40,7 @@ type TerminalOutcome struct {
 
 // ProjectorServices wires a SessionProjector to its owning adapter.
 type ProjectorServices struct {
+	TraceEvents       bool
 	GianSessionID     string
 	NativeSessionID   string
 	NextSequence      func() int
@@ -1585,9 +1586,19 @@ func (p *SessionProjector) handleOperationEvent(params map[string]any) {
 	kind := strField(params, "kind")
 	nativeEventID := strField(params, "eventId")
 	turnID := strField(params, "turnId")
+	var out []OuterNotification
+	if p.services.TraceEvents {
+		active := "null"
+		if turn := p.activeTurn; turn != nil {
+			active = turn.gianTurnID + ":" + turn.nativeTurnID
+		}
+		// Never include the operation payload, tool arguments or headers.
+		msg := fmt.Sprintf("[zcode] op-event kind=%.128s eventId=%.128s turnId=%.128s activeTurn=%.256s", kind, nativeEventID, turnID, active)
+		out = append(out, OuterNotification{Method: "debug", Params: map[string]any{"message": proxysdk.RedactSensitiveText(msg)}})
+	}
 
 	if turnID != "" && p.finishedNativeTurns[turnID] {
-		p.mu.Unlock()
+		p.enqueueAndFlushLocked(out, nil)
 		return
 	}
 	if p.providerFailureTimer != nil {
@@ -1629,20 +1640,19 @@ func (p *SessionProjector) handleOperationEvent(params map[string]any) {
 				p.enqueueAndFlushLocked(notifs, outcome)
 			})
 		}
-		p.mu.Unlock()
+		p.enqueueAndFlushLocked(out, nil)
 		return
 	}
 
 	if nativeEventID != "" {
 		if p.seenNativeEvents[nativeEventID] {
-			p.mu.Unlock()
+			p.enqueueAndFlushLocked(out, nil)
 			return
 		}
 		p.seenNativeEvents[nativeEventID] = true
 		p.seenOrder = append(p.seenOrder, nativeEventID)
 	}
 
-	var out []OuterNotification
 	switch kind {
 	case "turn-started":
 		if p.activeTurn != nil && turnID != "" {

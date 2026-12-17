@@ -33,12 +33,12 @@ can do them, to exercise the intended behaviour.
 | `ConnectorsApi.checkHealth` | `POST /api/connectors/:id/health` (M7.H2) | Check health disabled for registered MCPs; no recorded health is shown (it would be stale or invented). Gian Built-in MCP answers locally. | Probes the record (an http server on 127.0.0.1:7801 is down, everything else alive). | `connectors8/connectors-adapter.ts` |
 | `ConnectorsApi.test` | `POST /api/connectors/:id/test` (M7.H2) | Test disabled, with the reason. | Calls the first tool (or lists tools). | `connectors8/connectors-adapter.ts` |
 
-## Local-only (not gated yet)
+## Host-backed registry
 
-| What | Expected endpoint | Behaviour today | File |
+| What | Endpoint | Behaviour | File |
 |---|---|---|---|
-| MCP registry: `useMcpRegistry`, `addMcpEntry`, `setMcpEnabled`, `removeMcpEntry` | `GET/POST/PATCH/DELETE /api/connectors` | localStorage `gian.v08.mcpRegistry`: the configuration only. Only env variable **names** are kept, never values. | `connectors8/connectors-adapter.ts` |
-| Per-bot MCP opt-out (P2): `isMcpOn`, `setMcpOn` | `PUT /api/pa/bots/:id/mcp-opt-outs` (or a field on the bot) | UI only. On by default, held in memory, **not stored**. | `connectors8/connectors-adapter.ts` |
+| MCP registry: `useMcpRegistry`, `addMcpEntry`, `setMcpEnabled`, `removeMcpEntry` | `GET/POST/PATCH/DELETE /api/connectors` | Persisted by Go Host. Only env variable **names** are kept, never values. | `connectors8/connectors-adapter.ts` |
+| Per-bot MCP opt-out: `isMcpOn`, `setMcpOn` | `PUT /api/pa/bots/:id/mcp-opt-outs` and `bot.mcpOptOuts` | Stored by Go Host and hydrated on load. | `connectors8/connectors-adapter.ts` |
 | Gian Built-in MCP tool list | the Host's built-in MCP manifest | A fixed sample list for the config tab. | `connectors8/connectors-adapter.ts` |
 
 I3 also removed the per-agent MCP inventory (the old Settings › MCP servers
@@ -47,6 +47,6 @@ skills, hooks and rules only.
 
 ## How entries combine
 
-- **Official · Built-in:** Gian Built-in MCP (always on, no opt-out), then the reserved Browser Use and Computer Use slots ("Coming soon").
+- **Official · Built-in:** Gian Built-in MCP (always on, no opt-out), Browser Use (live driver status, enable/disable, tools, and per-bot opt-outs), then the reserved Computer Use slot ("Coming soon").
 - **Registered to Gian:** registry MCPs, plus inbound bindings grouped by name across bots (C7: one connector, many bots). An inbound binding with the same name as a registry MCP becomes one entry with both capabilities (`[Inbound][MCP]`).
 - **R6-D11:** the "Company IM" connector sample from the mock is renamed **Team chat bridge** in the harness fixtures and placeholders, so it isn't mistaken for native Company IM enrollment.

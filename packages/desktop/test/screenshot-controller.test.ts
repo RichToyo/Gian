@@ -1,12 +1,17 @@
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
+import { access, stat, writeFile } from 'node:fs/promises';
+import { dirname } from 'node:path';
 import { describe, it } from 'node:test';
+import { crc32, deflateSync } from 'node:zlib';
 import type { BrowserWindowConstructorOptions } from 'electron';
 import type { GianScreenshotCapture } from '@gian/shared';
 import { AppUpdateController } from '../src/app-updater.js';
+import { captureMacScreen } from '../src/screenshot/native.js';
 import {
   MAC_SCREENSHOT_SHORTCUT,
   MAX_SCREENSHOT_BYTES,
+  MAX_SCREENSHOT_ATTACHMENT_BYTES,
   OTHER_SCREENSHOT_SHORTCUT,
   ScreenshotController,
   displayContainingPoint,
@@ -176,7 +181,8 @@ function createHarness(
   let controller: ScreenshotController;
 
   const dependencies: ScreenshotControllerDependencies = {
-    platform: 'darwin',
+    platform: 'win32',
+    captureMacScreen: async () => { throw new Error('Unexpected native capture'); },
     overlayHtmlPath: '/app/renderer/screenshot.html',
     overlayPreloadPath: '/app/dist/screenshot-preload.cjs',
     listDisplays: () => DISPLAYS,
@@ -188,13 +194,7 @@ function createHarness(
     createOverlayWindow: options => {
       const window = new FakeOverlayWindow(100 + windows.length, options);
       if (autoPaint) {
-        // Simulate the real renderer: after the page loads, and again after a
-        // refresh signal, it draws its frame and notifies the controller.
-        const originalLoad = window.loadFile.bind(window);
-        window.loadFile = async path => {
-          await originalLoad(path);
-          controller.markOverlayPainted(window.webContents.id);
-        };
+        // The renderer draws only after the controller signals a bound source.
         const originalSend = window.webContents.send.bind(window.webContents);
         window.webContents.send = channel => {
           originalSend(channel);
@@ -224,7 +224,7 @@ function createHarness(
     now: () => new Date('2026-08-12T12:34:56.789Z'),
     writePngToClipboard: bytes => {
       clipboardWrites.push(new Uint8Array(bytes));
-      return true;
+      return { toJPEG: () => assert.fail('Unexpected JPEG conversion') };
     },
     onCaptured: capture => { captures.push(capture); },
     onError: error => { errors.push(error); },
@@ -261,20 +261,20 @@ describe('screenshot geometry and validation', () => {
     assert.equal(screenshotShortcutForPlatform('linux'), OTHER_SCREENSHOT_SHORTCUT);
   });
 
-  it('requests enough pixels for mixed-DPI displays, capped on the long edge, and finds negative-origin displays', () => {
-    assert.deepEqual(thumbnailSizeForDisplays(DISPLAYS), { width: 2560, height: 1663 });
+  it('requests physical pixels for mixed-DPI displays and finds negative-origin displays', () => {
+    assert.deepEqual(thumbnailSizeForDisplays(DISPLAYS), { width: 3024, height: 1964 });
     assert.equal(displayContainingPoint(DISPLAYS, { x: -1, y: 1 })?.id, 11);
     assert.equal(displayContainingPoint(DISPLAYS, { x: 0, y: 1 })?.id, 22);
     assert.equal(displayContainingPoint(DISPLAYS, { x: 9999, y: 1 }), null);
   });
 
-  it('caps a 5K desktop at the thumbnail edge and leaves small displays untouched', () => {
+  it('keeps full resolution on 5K landscape and portrait desktops', () => {
     assert.deepEqual(thumbnailSizeForDisplays([
       { id: 1, bounds: { x: 0, y: 0, width: 2560, height: 1440 }, scaleFactor: 2 },
-    ]), { width: 2560, height: 1440 });
+    ]), { width: 5120, height: 2880 });
     assert.deepEqual(thumbnailSizeForDisplays([
       { id: 1, bounds: { x: 0, y: 0, width: 1440, height: 2560 }, scaleFactor: 2 },
-    ]), { width: 1440, height: 2560 });
+    ]), { width: 2880, height: 5120 });
     assert.deepEqual(thumbnailSizeForDisplays([
       { id: 1, bounds: { x: 0, y: 0, width: 1920, height: 1080 }, scaleFactor: 1 },
     ]), { width: 1920, height: 1080 });
@@ -317,8 +317,8 @@ describe('screenshot geometry and validation', () => {
       ),
       { x: 0, y: 0, width: 30, height: 20 },
     );
-    // A capture capped below the display's physical pixels downscales the
-    // same way: DIP coordinates map onto the actual (smaller) image.
+    // DIP coordinates map onto the actual image even if the OS returns
+    // fewer pixels than requested.
     assert.deepEqual(
       mapDipRectToImagePixels(
         { x: 128, y: 72, width: 256, height: 144 },
@@ -337,7 +337,7 @@ describe('screenshot geometry and validation', () => {
     );
   });
 
-  it('accepts only an owned PNG byte array within the attachment budget', () => {
+  it('accepts only an owned PNG byte array within the raw capture budget', () => {
     const accepted = validatedPngBytes(PNG_BYTES);
     assert.deepEqual(accepted, PNG_BYTES);
     assert.notEqual(accepted, PNG_BYTES);
@@ -345,6 +345,157 @@ describe('screenshot geometry and validation', () => {
     const oversized = new Uint8Array(MAX_SCREENSHOT_BYTES + 1);
     oversized.set(PNG_BYTES);
     assert.equal(validatedPngBytes(oversized), null);
+  });
+});
+
+// A real 1-bit grayscale 5K PNG, without checking in a desktop snapshot.
+function retinaPng(): Buffer {
+  function chunk(type: string, data: Buffer) {
+    const buf = Buffer.alloc(data.length + 12);
+    buf.writeUInt32BE(data.length);
+    buf.write(type, 4);
+    data.copy(buf, 8);
+    buf.writeUInt32BE(crc32(buf.subarray(4, -4)), buf.length - 4);
+    return buf;
+  }
+  const header = Buffer.alloc(13);
+  header.writeUInt32BE(5120);
+  header.writeUInt32BE(2880, 4);
+  header[8] = 1;
+  return Buffer.concat([
+    PNG_BYTES, chunk('IHDR', header),
+    chunk('IDAT', deflateSync(Buffer.alloc((5120 / 8 + 1) * 2880))),
+    chunk('IEND', Buffer.alloc(0)),
+  ]);
+}
+
+describe('native macOS capture', () => {
+  it('bypasses overlays, hands off the exact 5K PNG and removes its private directory', async () => {
+    const png = retinaPng();
+    let output = '';
+    const harness = createHarness({
+      platform: 'darwin',
+      listDisplays: () => assert.fail('Native capture needs no desktop thumbnail'),
+      captureMacScreen: signal => captureMacScreen(signal, async (file, args, options) => {
+        assert.equal(file, '/usr/sbin/screencapture');
+        output = args[4]!;
+        assert.deepEqual(args, ['-i', '-x', '-t', 'png', output]);
+        assert.equal(options.signal, signal);
+        if (process.platform !== 'win32') assert.equal((await stat(dirname(output))).mode & 0o077, 0);
+        await writeFile(output, png);
+      }),
+    });
+    await harness.controller.warmUp();
+    setSessionTarget(harness.controller);
+    assert.deepEqual(await harness.controller.start(), { ok: true });
+    assert.equal(harness.windows.length, 0);
+    const result = harness.captures[0]!;
+    assert.equal(result.mime, 'image/png');
+    assert.equal(result.filename, 'screenshot-20260812T123456Z.png');
+    assert.deepEqual(Buffer.from(result.bytes), png);
+    assert.equal(Buffer.from(result.bytes).readUInt32BE(16), 5120);
+    assert.equal(Buffer.from(result.bytes).readUInt32BE(20), 2880);
+    assert.deepEqual(harness.clipboardWrites, [new Uint8Array(png)]);
+    assert.deepEqual(harness.restores, ['success']);
+    await assert.rejects(access(dirname(output)), { code: 'ENOENT' });
+  });
+
+  for (const code of [0, 1]) {
+    it(`silently releases an IM capture on Esc (exit ${code})`, async () => {
+      let cancelled = 0;
+      let output = '';
+      const harness = createHarness({
+        platform: 'darwin',
+        onImCancelled: () => { cancelled++; },
+        captureMacScreen: signal => captureMacScreen(signal, async (_, args) => {
+          output = args[4]!;
+          if (code) throw Object.assign(new Error('cancel'), { code });
+        }),
+      });
+      assert.deepEqual(await harness.controller.start({ kind: 'im', channelId: 'dm' }), { ok: true });
+      assert.equal(cancelled, 1);
+      assert.equal(harness.controller.getState().capturing, false);
+      assert.deepEqual(harness.restores, ['cancel']);
+      assert.deepEqual(harness.errors, []);
+      assert.deepEqual(harness.clipboardWrites, []);
+      assert.deepEqual(harness.captures, []);
+      await assert.rejects(access(dirname(output)), { code: 'ENOENT' });
+    });
+  }
+
+  it('surfaces permission refusal even on exit 1 and cleans partial output', async () => {
+    let output = '';
+    const harness = createHarness({
+      platform: 'darwin',
+      captureMacScreen: signal => captureMacScreen(signal, async (_, args) => {
+        output = args[4]!;
+        await writeFile(output, PNG_BYTES);
+        throw Object.assign(new Error(), { code: 1, stderr: 'Permission denied' });
+      }),
+    });
+    assert.deepEqual(await harness.controller.start(), { ok: false, error: 'permission-denied' });
+    assert.equal(harness.permissionHelp.count, 1);
+    assert.deepEqual(harness.restores, ['cancel']);
+    await assert.rejects(access(dirname(output)), { code: 'ENOENT' });
+  });
+
+  it('rejects overlapping starts and releases the guard after cancellation', async () => {
+    let finish!: () => void;
+    const pending = new Promise<null>(resolve => { finish = () => resolve(null); });
+    let calls = 0;
+    const harness = createHarness({
+      platform: 'darwin',
+      captureMacScreen: () => { calls++; return pending; },
+    });
+    const first = harness.controller.start();
+    await nextTurn();
+    assert.deepEqual(await harness.controller.start(), { ok: false, error: 'busy' });
+    assert.equal(calls, 1);
+    finish();
+    await first;
+    assert.deepEqual(await harness.controller.start(), { ok: true });
+    assert.equal(calls, 2);
+  });
+
+  it('preserves an 18 MiB PNG and converts only oversize attachments, not the clipboard', async () => {
+    let png = new Uint8Array(18 * 1024 * 1024);
+    png.set(PNG_BYTES);
+    const jpeg = new Uint8Array([255, 216, 255, 217]);
+    const qualities: number[] = [];
+    const harness = createHarness({
+      platform: 'darwin',
+      captureMacScreen: async () => png,
+      writePngToClipboard: original => {
+        assert.equal(original, png);
+        return { toJPEG: quality => { qualities.push(quality); return jpeg; } };
+      },
+    });
+    setSessionTarget(harness.controller);
+    await harness.controller.start();
+    assert.equal(harness.captures[0]?.bytes, png);
+    png = new Uint8Array(30 * 1024 * 1024);
+    png.set(PNG_BYTES);
+    const target = { kind: 'im', channelId: 'dm' } as const;
+    await harness.controller.start(target);
+    assert.deepEqual(qualities, [92]);
+    assert.deepEqual(harness.captures[1], {
+      id: 'capture-1', target, filename: 'screenshot-20260812T123456Z.jpg', mime: 'image/jpeg', bytes: jpeg,
+    });
+  });
+
+  it('reports an attachment error only after compression fails to fit', async () => {
+    const huge = new Uint8Array(MAX_SCREENSHOT_ATTACHMENT_BYTES + 1);
+    huge.set(PNG_BYTES);
+    const harness = createHarness({
+      platform: 'darwin',
+      captureMacScreen: async () => huge,
+      writePngToClipboard: () => ({ toJPEG: () => huge }),
+    });
+    setSessionTarget(harness.controller);
+    await harness.controller.start();
+    assert.deepEqual(harness.errors, ['attachment-too-large']);
+    assert.deepEqual(harness.captures, []);
+    assert.equal(harness.controller.getState().capturing, false);
   });
 });
 
@@ -356,7 +507,7 @@ describe('screenshot controller lifecycle', () => {
     conflicted.controller.dispose();
     assert.deepEqual(conflicted.unregistered, []);
 
-    const registered = createHarness();
+    const registered = createHarness({ platform: 'darwin' });
     assert.equal(registered.controller.registerShortcut(), true);
     assert.deepEqual(registered.shortcuts, [MAC_SCREENSHOT_SHORTCUT]);
     registered.controller.dispose();
@@ -364,7 +515,7 @@ describe('screenshot controller lifecycle', () => {
   });
 
   it('rebinds the global shortcut at runtime and reflects it in getState()', () => {
-    const harness = createHarness();
+    const harness = createHarness({ platform: 'darwin' });
     assert.equal(harness.controller.registerShortcut(), true);
 
     assert.equal(harness.controller.setShortcut('Command+Shift+S'), true);
@@ -386,6 +537,7 @@ describe('screenshot controller lifecycle', () => {
 
   it('surfaces a failed rebind as shortcutRegistered=false', () => {
     const harness = createHarness({
+      platform: 'darwin',
       registerGlobalShortcut: accelerator => accelerator === MAC_SCREENSHOT_SHORTCUT,
     });
     assert.equal(harness.controller.registerShortcut(), true);
@@ -402,13 +554,14 @@ describe('screenshot controller lifecycle', () => {
     assert.equal(harness.controller.getState().shortcut, 'Control+Command+Shift+4');
   });
 
-  it('blocks capture when screen permission is denied', async () => {
+  it('lets native capture resolve permission when cached TCC status is denied', async () => {
     let captureCalls = 0;
     const harness = createHarness({
+      platform: 'darwin',
       getScreenPermissionStatus: () => 'denied',
-      captureScreens: async () => {
+      captureMacScreen: async () => {
         captureCalls += 1;
-        return [];
+        return null;
       },
     });
     setSessionTarget(harness.controller);
@@ -417,15 +570,16 @@ describe('screenshot controller lifecycle', () => {
       ok: false,
       error: 'permission-denied',
     });
-    assert.equal(captureCalls, 0);
+    assert.equal(captureCalls, 1);
     assert.equal(harness.permissionHelp.count, 1);
     assert.deepEqual(harness.errors, ['permission-denied']);
   });
 
   it('does not blame screen permission for an unrelated capture failure when status is unknown', async () => {
     const harness = createHarness({
+      platform: 'darwin',
       getScreenPermissionStatus: () => 'unknown',
-      captureScreens: async () => { throw new Error('capture service unavailable'); },
+      captureMacScreen: async () => { throw new Error('capture service unavailable'); },
     });
     setSessionTarget(harness.controller);
 
@@ -640,7 +794,7 @@ describe('screenshot controller lifecycle', () => {
   });
 
   it('keeps the overlay open when the final PNG cannot reach the system clipboard', async () => {
-    const harness = createHarness({ writePngToClipboard: () => false });
+    const harness = createHarness({ writePngToClipboard: () => null });
     setSessionTarget(harness.controller);
     assert.deepEqual(await harness.controller.start(), { ok: true });
     const capture = harness.controller.getOverlayCapture(100)!;

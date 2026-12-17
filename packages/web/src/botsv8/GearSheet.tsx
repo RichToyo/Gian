@@ -9,7 +9,7 @@ import { useBotLook } from '../identity/looks.js';
 import { saveBotAvatar, useSavedLookNote } from '../identity/save-look.js';
 import { BotMcpSummary } from '../connectors8/ConnectorsV8.js';
 import { GearCompanyIm } from './BotCompanyIm.js';
-import { AgentSwitch, BotDmVisibilityControl, BotRuntimeSettings, ExternalChannelsToggle } from './GearRuntime.js';
+import { AgentSwitch, BotDmVisibilityControl, BotRuntimeSettings, BotWorkspaceSelect, ExternalChannelsToggle } from './GearRuntime.js';
 
 /**
  * The bot's settings (I2, mock 4 `--gear`), rendered as a panel of the bot
@@ -23,9 +23,10 @@ import { AgentSwitch, BotDmVisibilityControl, BotRuntimeSettings, ExternalChanne
  * enrolled in company IM, a Company IM section follows the Name (Rev 6).
  * The title and close button belong to the drawer, so this is the body only.
  */
-export function GearSheet({ bot, workspaceName, onEditInstructions, onOpenConnectors, onDelete, onOpenCompanyIm }: {
+export function GearSheet({ bot, workspaceName, workspaces, onEditInstructions, onOpenConnectors, onDelete, onOpenCompanyIm }: {
   bot: BotView;
   workspaceName: string | null;
+  workspaces?: ReadonlyArray<{ id: string; name: string }>;
   onEditInstructions: () => void;
   onOpenConnectors: () => void;
   onDelete: () => void;
@@ -75,10 +76,7 @@ export function GearSheet({ bot, workspaceName, onEditInstructions, onOpenConnec
           <h4 className="cap8">{t('bots8.gear.howItRuns')}</h4>
           <AgentSwitch bot={bot} />
           <BotRuntimeSettings sessionId={bot.sessionId ?? null} />
-          <div className="row8 inset8">
-            <div className="row8-text"><strong>{t('bots8.gear.workspace')}</strong><span>{t('bots8.gear.homeGated')}</span></div>
-            <div className="row8-ctl"><span className="chip8" data-testid="gear-workspace">{workspaceName ?? '—'}</span></div>
-          </div>
+          <BotWorkspaceSelect bot={bot} workspaceName={workspaceName} workspaces={workspaces} />
           <BotDmVisibilityControl botId={bot.id} />
           {typeof bot.allowExternalChannels === 'boolean' && <ExternalChannelsToggle botId={bot.id} initial={bot.allowExternalChannels} />}
         </section>

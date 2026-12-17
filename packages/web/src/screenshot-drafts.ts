@@ -11,7 +11,7 @@ export type NewSessionScreenshotScope = Extract<
 export interface NewSessionScreenshotDraftAttachment {
   id: string;
   name: string;
-  /** Screenshots are always image/png; pasted/picked files carry their own
+  /** Screenshots are PNG or JPEG; pasted/picked files carry their own
    *  type (falls back to application/octet-stream for typeless Blobs). */
   mime: string;
   size: number;

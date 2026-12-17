@@ -1,0 +1,36 @@
+:root {
+  --font-sans: "Instrument Sans", ui-sans-serif, system-ui, sans-serif;
+  --font-serif: "Instrument Serif", ui-serif, Georgia, serif;
+  --font-mono: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace;
+  --accent-h: 230; --accent-c: .13;
+  --r-1: 4px; --r-2: 7px; --r-3: 10px; --r-4: 14px; --r-pill: 999px;
+  --sat: env(safe-area-inset-top, 0px); --sab: env(safe-area-inset-bottom, 0px);
+  --sal: env(safe-area-inset-left, 0px); --sar: env(safe-area-inset-right, 0px); --kb: 0px;
+}
+:root, :root[data-theme="light"] {
+  --bg: oklch(.955 .004 280); --surface: oklch(1 0 0); --surface-2: oklch(.970 .003 280);
+  --surface-3: oklch(.935 .005 280); --surface-inset: oklch(.945 .004 280);
+  --text: oklch(.22 .02 280); --text-2: oklch(.45 .015 280); --text-3: oklch(.52 .012 280); --text-inv: oklch(.98 0 0);
+  --hairline: oklch(.22 .02 280 / .08); --hairline-2: oklch(.22 .02 280 / .04); --border: oklch(.22 .02 280 / .12);
+  --row-hover: oklch(1 0 0 / .45); --row-active: oklch(1 0 0 / .7);
+  --accent: oklch(.53 var(--accent-c) var(--accent-h)); --accent-text: oklch(.42 var(--accent-c) var(--accent-h));
+  --accent-soft: oklch(.53 var(--accent-c) var(--accent-h) / .12); --accent-ring: oklch(.53 var(--accent-c) var(--accent-h) / .30);
+  --ok: oklch(.58 .13 150); --warn: oklch(.70 .14 75); --warn-text: oklch(.50 .14 60); --warn-soft: oklch(.70 .14 75 / .15);
+  --danger: oklch(.58 .18 25); --danger-soft: oklch(.58 .18 25 / .13);
+  --shadow-1: 0 0 0 1px oklch(.22 .02 280 / .06), 0 1px 2px oklch(.22 .02 280 / .04);
+  --shadow-2: 0 0 0 1px oklch(.22 .02 280 / .06), 0 6px 24px -8px oklch(.22 .02 280 / .18);
+  color-scheme: light;
+}
+:root[data-theme="dark"] {
+  --bg: oklch(.140 .004 265); --surface: oklch(.213 .004 265); --surface-2: oklch(.269 .006 271);
+  --surface-3: oklch(.325 .008 265); --surface-inset: oklch(.175 .004 265);
+  --text: oklch(.910 .004 271); --text-2: oklch(.730 .005 268); --text-3: oklch(.650 .005 268); --text-inv: oklch(.180 .005 265);
+  --hairline: oklch(.910 .004 271 / .13); --hairline-2: oklch(.910 .004 271 / .07); --border: oklch(.910 .004 271 / .14);
+  --row-hover: oklch(1 0 0 / .06); --row-active: oklch(1 0 0 / .11);
+  --accent: oklch(.72 var(--accent-c) var(--accent-h)); --accent-text: oklch(.80 var(--accent-c) var(--accent-h));
+  --accent-soft: oklch(.72 var(--accent-c) var(--accent-h) / .18); --accent-ring: oklch(.72 var(--accent-c) var(--accent-h) / .40);
+  --ok: oklch(.75 .14 150); --warn: oklch(.80 .14 80); --warn-text: oklch(.80 .14 80); --warn-soft: oklch(.80 .14 80 / .18);
+  --danger: oklch(.72 .17 25); --danger-soft: oklch(.72 .17 25 / .18);
+  --shadow-1: 0 0 0 1px oklch(.910 .004 271 / .13); --shadow-2: 0 0 0 1px oklch(.910 .004 271 / .10), 0 10px 32px -8px oklch(0 0 0 / .55);
+  color-scheme: dark;
+}

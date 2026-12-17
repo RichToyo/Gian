@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/catalog"
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/proxy"
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/storage"
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/storage/sqlite"
@@ -87,15 +88,23 @@ func (m *Manager) savePersistedRuntimeSelection(ctx context.Context, pluginID, b
 
 func (m *Manager) resolvePluginInstallState(pluginID string) (installed bool, entryPath, version, source string) {
 	canon := proxy.CanonicalProviderID(pluginID)
+	var bundledEntry string
+	if m.localProxies != nil {
+		bundledEntry = m.localProxies[canon]
+	}
 	if m.catalogMgr != nil {
 		if active, err := m.catalogMgr.ActivePlugin(canon); err == nil && active != nil && active.EntryPath != "" {
-			return true, active.EntryPath, active.Version, "github-release"
+			if preferBundled, _ := catalog.ShouldPreferBundledProxy(active, bundledEntry, canon); !preferBundled {
+				return true, active.EntryPath, active.Version, "github-release"
+			}
 		}
 	}
-	if m.localProxies != nil {
-		if p, ok := m.localProxies[canon]; ok && p != "" {
-			return true, p, "0.8.0-bundled", "development"
+	if bundledEntry != "" {
+		ver := catalog.BundledProxyVersion(canon)
+		if ver == "" {
+			ver = currentHostReleaseVersion()
 		}
+		return true, bundledEntry, ver, "development"
 	}
 	return false, "", "", ""
 }

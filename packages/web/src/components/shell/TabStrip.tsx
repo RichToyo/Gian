@@ -19,6 +19,10 @@ export interface TabFace {
   title: string;
   icon: ReactNode;
   dot?: TabDot | 'dirty' | null;
+  /** Compact numeric unread pill (shown when > 0, capped at 99+). */
+  badge?: number | null;
+  /** Accessible label for the unread pill. */
+  badgeLabel?: string;
   tooltip?: string;
 }
 
@@ -114,6 +118,11 @@ export function TabItem({
         <span className="tt" title={face.tooltip ?? face.title}>{face.title}</span>
       )}
       {children}
+      {typeof face.badge === 'number' && face.badge > 0 && (
+        <span className="tab-badge" data-testid={`tab-badge-${id}`} aria-label={face.badgeLabel}>
+          {face.badge > 99 ? '99+' : face.badge}
+        </span>
+      )}
       {face.dot && <span className="visually-hidden">{t(`tabs.dot.${face.dot}`)}</span>}
       {closable && onClose && (
         <button

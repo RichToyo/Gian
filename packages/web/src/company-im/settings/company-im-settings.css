@@ -133,3 +133,6 @@
 .coim-handle.taken { color: var(--danger); text-decoration: line-through; text-decoration-thickness: 1px; }
 .coim-pick-err { display: flex; gap: 6px; align-items: flex-start; margin: 2px 10px 6px 36px; color: var(--danger); font-size: var(--fz-12); line-height: 1.45; }
 .coim-pick-err svg { width: 13px; height: 13px; flex: none; margin-top: 2px; }
+.coim-dmsync-controls { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; justify-content: flex-end; }
+.coim-dmsync-toggle { display: inline-flex; align-items: center; gap: 8px; font-size: var(--fz-12); color: var(--text-2); cursor: pointer; }
+.coim-dmsync-status { color: var(--text-2); font-size: var(--fz-12); margin-top: 4px; }

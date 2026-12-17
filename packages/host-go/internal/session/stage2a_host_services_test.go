@@ -23,6 +23,7 @@ type stubHostServiceIssuer struct {
 	activated   map[string]bool
 	revoked     map[string]int
 	revokeCalls map[string]int
+	activateErr error
 }
 
 func newStubHostServiceIssuer(endpoint string) *stubHostServiceIssuer {
@@ -59,7 +60,7 @@ func (s *stubHostServiceIssuer) Prepare(_ context.Context, sessionID string, pro
 			s.mu.Lock()
 			defer s.mu.Unlock()
 			s.activated[sessionID] = true
-			return nil
+			return s.activateErr
 		},
 		Revoke: func(_ context.Context) error {
 			s.mu.Lock()
@@ -82,6 +83,14 @@ func (s *stubHostServiceIssuer) RevokeSession(_ context.Context, sessionID strin
 // advertises integration.mcp.streamableHttp, activate the provisional lease on publish,
 // revoke credentials on delete, and omit HostServices when the capability is absent.
 func TestHostP01_SessionCreateAndForkPopulateHostServices(t *testing.T) {
+	testLeaseLifecycle(t, "codex")
+}
+
+func TestClaudeSessionMCPAndApproval(t *testing.T) {
+	testLeaseLifecycle(t, "claude")
+}
+
+func testLeaseLifecycle(t *testing.T, executor string) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 
@@ -120,11 +129,12 @@ func TestHostP01_SessionCreateAndForkPopulateHostServices(t *testing.T) {
 				Command: exe,
 				Args:    []string{"-test.run=^TestSessionProxyHelperProcess$"},
 				EnvOptions: proxy.ProxyEnvOptions{
-					PluginID:      "codex",
+					PluginID:      executor,
 					PluginDataDir: dir,
 					UserHome:      dir,
 					ExtraOverrides: map[string]string{
 						"GIAN_TEST_SESSION_PROXY":              "1",
+						"GIAN_TEST_PROXY_PLUGIN_ID":            executor,
 						"GIAN_TEST_PROXY_RECORD_HOST_SERVICES": recPath,
 					},
 				},
@@ -140,7 +150,7 @@ func TestHostP01_SessionCreateAndForkPopulateHostServices(t *testing.T) {
 	parentName := "Parent MCP Session"
 	created, err := mgr.CreateSession(ctx, CreateSessionInput{
 		WorkspaceID: &wsID,
-		Executor:    "codex",
+		Executor:    executor,
 		Name:        &parentName,
 	})
 	if err != nil {
@@ -217,5 +227,58 @@ func TestHostP01_SessionCreateAndForkPopulateHostServices(t *testing.T) {
 	issuer.mu.Unlock()
 	if revCount == 0 {
 		t.Fatalf("expected DeleteSession to revoke host services for forked session")
+	}
+
+	if executor == "claude" {
+		ls := mgr.getLiveSession(created.ID)
+		if ls == nil || shouldAttachHostServices(created, map[string]any{"gian.translation": true}, ls.client) {
+			t.Fatal("text-only sessions cannot receive Gian MCP")
+		}
+		check := func(explicit map[string]any, want string) {
+			t.Helper()
+			s, err := mgr.GetSession(ctx, created.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			cfg, err := mgr.claudeTurnConfig(ctx, s, explicit)
+			if err != nil || cfg["permission_mode"] != want || cfg["approval_mode"] != nil {
+				t.Fatalf("want %s, got %v, %v", want, cfg, err)
+			}
+		}
+		if err := mgr.mergeSessionJSONFields(ctx, created.ID, map[string]any{"permission_mode": "acceptEdits"}, nil, nil, nil); err != nil {
+			t.Fatal(err)
+		}
+		check(nil, "acceptEdits")
+		var sessionJSON string
+		if err := db.Reader().QueryRowContext(ctx, "SELECT session_config_json FROM sessions WHERE id = ?", created.ID).Scan(&sessionJSON); err != nil || sessionJSON != "{}" {
+			t.Fatalf("turn-only mode leaked to session.create: %v", err)
+		}
+		for _, native := range []string{"auto", "dontAsk", "acceptEdits", "plan", "bypassPermissions"} {
+			if err := mgr.mergeSessionJSONFields(ctx, created.ID, nil, map[string]any{"permission_mode": native}, nil, nil); err != nil {
+				t.Fatal(err)
+			}
+			check(nil, native)
+		}
+		for _, tc := range [][2]string{{"ask", "default"}, {"plan", "plan"}, {"auto", "acceptEdits"}, {"full-access", "bypassPermissions"}, {"custom", "default"}} {
+			if _, err := mgr.PatchSession(ctx, created.ID, SessionPatch{ApprovalMode: &tc[0]}); err != nil {
+				t.Fatal(err)
+			}
+			check(nil, tc[1])
+			check(map[string]any{"approval_mode": "ask"}, "default")
+			check(map[string]any{"permission_mode": "dontAsk"}, "dontAsk")
+		}
+		return
+	}
+	actor := "bot:test"
+	bot := CreateSessionInput{WorkspaceID: &wsID, Executor: "codex", SessionType: "manager", CreatedByActorID: &actor}
+	issuer.mu.Lock()
+	issuer.activateErr = context.DeadlineExceeded
+	issuer.mu.Unlock()
+	if _, err := mgr.CreateSession(ctx, bot); err == nil || !strings.Contains(err.Error(), "activate host services") {
+		t.Fatalf("expected failed activation to abort bot attachment, got %v", err)
+	}
+	mgr.SetHostServices(nil)
+	if _, err := mgr.CreateSession(ctx, bot); err == nil || !strings.Contains(err.Error(), "PA bot requires") {
+		t.Fatalf("expected missing issuer to abort bot attachment, got %v", err)
 	}
 }

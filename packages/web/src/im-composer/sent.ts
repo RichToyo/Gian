@@ -8,9 +8,18 @@
 import type { MessageContextItem } from '@gian/shared';
 import type { ImParts, ImUpload } from './model.js';
 
+export interface SentUpload {
+  ref: string;
+  name: string;
+  kind: 'image' | 'file';
+  previewUrl: string | null;
+}
+
 export interface SentParts {
   /** Image previews by attachment name. */
   previews: ReadonlyMap<string, string>;
+  /** Optimistic upload chips before/while history refetches server attachments. */
+  uploads: readonly SentUpload[];
   context: readonly MessageContextItem[];
   /** Pastes stored as text attachments, by attachment name. */
   pastes: ReadonlyMap<string, NonNullable<ImUpload['paste']>>;
@@ -23,7 +32,13 @@ export function rememberSent(entryId: string, parts: ImParts): void {
   if (parts.uploads.length + parts.pastes.length + parts.paths.length === 0) return;
   const previews = new Map(parts.uploads.flatMap(upload => (upload.previewUrl ? [[upload.name, upload.previewUrl] as const] : [])));
   const pastes = new Map(parts.uploads.flatMap(upload => (upload.paste ? [[upload.name, upload.paste] as const] : [])));
-  sent.set(entryId, { previews, context: [...parts.pastes, ...parts.paths], pastes });
+  const uploads: SentUpload[] = parts.uploads.map(upload => ({
+    ref: upload.id,
+    name: upload.name,
+    kind: upload.kind,
+    previewUrl: upload.previewUrl,
+  }));
+  sent.set(entryId, { previews, uploads, context: [...parts.pastes, ...parts.paths], pastes });
   if (sent.size > MAX) {
     const oldest = sent.keys().next().value;
     if (oldest !== undefined) {

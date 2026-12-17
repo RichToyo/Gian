@@ -16,6 +16,7 @@ import (
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/bus"
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/config"
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/httpapi"
+	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/mcp"
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/session"
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/storage"
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/storage/sqlite"
@@ -48,12 +49,16 @@ for raw in sys.stdin:
             "protocol":{"name":"gian.proxy","version":"2.3"},
             "plugin":{"id":"io.gian.antigravity","name":"Antigravity","version":"0.8.0"},
             "process":{"scope":"shared"},
-            "capabilities":{"event.usage":1,"sidechat":1}
+            "capabilities":{"event.usage":1,"sidechat":1,"integration.mcp.streamableHttp":1}
         }}), flush=True)
     elif m == "catalog.list":
         print(json.dumps({"jsonrpc":"2.0","id":rid,"result":{"catalogRevision":"r1","configOptions":[],"slashCommands":[]}}), flush=True)
     elif m == "session.create":
         sid = p.get("sessionId")
+        if p.get("hostServices"):
+            import os
+            with os.fdopen(os.open(__file__ + ".auth", os.O_CREAT | os.O_TRUNC | os.O_WRONLY, 0o600), "w") as f:
+                f.write(p["hostServices"][0]["transport"]["headers"]["Authorization"])
         print(json.dumps({"jsonrpc":"2.0","id":rid,"result":{
             "session":{
                 "id":sid,"streamId":"st-"+sid,"nativeSessionId":"nat-"+sid,"state":"idle",
@@ -174,7 +179,7 @@ for raw in sys.stdin:
 	}
 
 	// Boot #1: seed agent, create PA bot, and create a regular session with an open sidechat.
-	h1, db1, m2_1, _, cleanup1 := bootRuntime()
+	h1, db1, m2_1, rt1, cleanup1 := bootRuntime()
 	ag, err := db1.Agents().Create(ctx, storage.Agent{
 		Name:     "Antigravity",
 		PluginID: "io.gian.antigravity",
@@ -205,6 +210,51 @@ for raw in sys.stdin:
 		t.Fatalf("missing bot id in response: %s", recBot.Body.String())
 	}
 
+	checkBot := func(rt *m4m5Runtime) string {
+		t.Helper()
+		raw, err := os.ReadFile(proxyScript + ".auth")
+		if err != nil {
+			t.Fatal(err)
+		}
+		auth := string(raw)
+		actor, err := rt.Creds.AuthenticateBearer(ctx, auth)
+		if err != nil || actor.Kind != mcp.ActorInternalSession || actor.Role != mcp.RolePABot || actor.BotID != botID {
+			t.Fatalf("expected activated bot credential: %v", err)
+		}
+		mux := http.NewServeMux()
+		rt.MCPServer.RegisterInternalMCP(mux)
+		for _, name := range []string{"gian_call", "gian_pa_call"} {
+			for _, method := range []string{"pa.status", "pa.routes"} {
+				params := `{}`
+				if method == "pa.routes" {
+					params = `{"difficulty":"standard"}`
+				}
+				body := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"` + name + `","arguments":{"method":"` + method + `","params":` + params + `}}}`
+				req := httptest.NewRequest(http.MethodPost, rt.MCPServer.EndpointURL(), strings.NewReader(body))
+				req.Header.Set("Content-Type", "application/json")
+				req.Header.Set("Authorization", auth)
+				w := httptest.NewRecorder()
+				mux.ServeHTTP(w, req)
+				var reply struct {
+					Result struct {
+						Content mcp.ToolResult `json:"structuredContent"`
+					} `json:"result"`
+				}
+				if json.Unmarshal(w.Body.Bytes(), &reply) != nil || !reply.Result.Content.OK {
+					t.Fatalf("%s %s: %s", name, method, w.Body.String())
+				}
+			}
+		}
+		return auth
+	}
+	first := checkBot(rt1)
+	// Legacy primaries can be identified solely by pa_bots.session_id.
+	if _, err := db1.Writer().ExecContext(ctx, `UPDATE sessions SET session_type='coding', created_by_actor_id=NULL
+		WHERE id=(SELECT session_id FROM pa_bots WHERE id=?)`, botID); err != nil {
+		cleanup1()
+		t.Fatal(err)
+	}
+
 	// Create a normal session + sidechat so Boot #2 can test cold-boot sidechat resume.
 	parentSess, err := m2_1.Sessions.CreateSession(ctx, session.CreateSessionInput{
 		AgentID:  &ag.ID,
@@ -223,7 +273,7 @@ for raw in sys.stdin:
 	cleanup1()
 
 	// Boot #2 (cold restart): all live proxy handles are absent.
-	h2, _, m2_2, _, cleanup2 := bootRuntime()
+	h2, _, m2_2, rt2, cleanup2 := bootRuntime()
 	defer cleanup2()
 
 	// 1. PA Bot DM MUST lazily attach proxy and succeed with 200 (never 500 proxy client not ready).
@@ -232,6 +282,13 @@ for raw in sys.stdin:
 		strings.NewReader(`{"action":"post","text":"IM_DM_OK","clientKey":"ck-dm-1"}`)))
 	if recDM.Code != http.StatusOK {
 		t.Fatalf("POST DM expected 200 after restart, got %d: %s", recDM.Code, recDM.Body.String())
+	}
+
+	if checkBot(rt2) == first {
+		t.Fatal("cold attach reused the previous bearer")
+	}
+	if _, err := rt2.Creds.AuthenticateBearer(ctx, first); err == nil {
+		t.Fatal("previous bearer still accepted")
 	}
 
 	// Wait for DM reply to appear in DM history.

@@ -5,7 +5,7 @@
  * folder shortened, the full path on hover). In the composer each chip has a
  * remove button; in a sent message none does.
  */
-import { useId, useState } from 'react';
+import { useEffect, useId, useState } from 'react';
 import { AlertCircle, Check, ChevronDown, ChevronRight, ClipboardPaste, Copy, File, FileCode, FileImage, FileText, Folder, Image as ImageIcon, Loader2, X } from 'lucide-react';
 import type { PastedTextContextItem } from '@gian/shared';
 import { fmtBytes } from '../attachments.js';
@@ -28,16 +28,22 @@ export function TypeIcon({ name, folder = false }: { name: string; folder?: bool
 
 function Remove({ label, onRemove, testId }: { label: string; onRemove: () => void; testId: string }) {
   return (
-    <button type="button" className="imc-remove" aria-label={label} title={label} data-testid={testId} onClick={onRemove}>
+    <button type="button" className="imc-remove" aria-label={label} title={label} data-testid={testId} onClick={event => {
+      event.preventDefault();
+      event.stopPropagation();
+      onRemove();
+    }}>
       <X aria-hidden />
     </button>
   );
 }
 
 /** An image tile: the picture, or an image icon when there is no preview. */
-export function ImageTile({ name, src, screenshot = false, state = 'ready', error = null, onRemove, onOpen, testId }: {
+export function ImageTile({ name, src, fallbackSrc = null, screenshot = false, state = 'ready', error = null, onRemove, onOpen, testId }: {
   name: string;
   src: string | null;
+  /** Durable server URL to try if an optimistic local preview URL fails. */
+  fallbackSrc?: string | null;
   screenshot?: boolean;
   state?: ImUpload['state'];
   error?: string | null;
@@ -47,11 +53,23 @@ export function ImageTile({ name, src, screenshot = false, state = 'ready', erro
   testId: string;
 }) {
   const t = useT();
+  const [activeSrc, setActiveSrc] = useState<string | null>(src);
   const [broken, setBroken] = useState(false);
-  const picture = src && !broken ? <img src={src} alt={name} draggable={false} onError={() => setBroken(true)} /> : <span className="imc-tile-ph"><ImageIcon aria-hidden /></span>;
+  useEffect(() => {
+    setActiveSrc(src);
+    setBroken(false);
+  }, [src, fallbackSrc]);
+  const handleImageError = () => {
+    if (fallbackSrc && activeSrc !== fallbackSrc) {
+      setActiveSrc(fallbackSrc);
+      return;
+    }
+    setBroken(true);
+  };
+  const picture = activeSrc && !broken ? <img src={activeSrc} alt={name} draggable={false} onError={handleImageError} /> : <span className="imc-tile-ph"><ImageIcon aria-hidden /></span>;
   return (
     <figure className="imc-tile" data-state={state} data-testid={testId} title={error ?? name}>
-      {onOpen && src && !broken
+      {onOpen && activeSrc && !broken
         ? <button type="button" className="imc-tile-open" aria-label={t('imComposer.openImage').replace('{name}', name)} onClick={onOpen}>{picture}</button>
         : picture}
       {screenshot && <span className="imc-badge">{t('imComposer.screenshot')}</span>}

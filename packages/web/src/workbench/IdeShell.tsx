@@ -2,10 +2,18 @@ import { useCallback, useEffect, useState, type CSSProperties, type PointerEvent
 import { ArrowLeft, Maximize2, Minimize2, PanelRightClose } from 'lucide-react';
 import { useT } from '../i18n/index.js';
 import { Workbench } from '../components/shell/Workbench.js';
-import type { IdeLayoutController } from './use-ide-layout.js';
+import { RIGHT_PANEL_WIDTH, SIDEBAR_WIDTH, type IdeLayoutController } from './use-ide-layout.js';
 
 /** Panel 1's conversation minimum (mock 8, Q24). */
 export const PANEL1_MIN_WIDTH = 520;
+
+export function sidebarMaxWidth(windowWidth: number, panel2Width = 0): number {
+  return Math.max(SIDEBAR_WIDTH.min, Math.min(SIDEBAR_WIDTH.max, windowWidth - panel2Width - PANEL1_MIN_WIDTH));
+}
+
+export function panel2MaxWidth(windowWidth: number, sidebarWidth = 0): number {
+  return Math.max(RIGHT_PANEL_WIDTH.min, Math.min(RIGHT_PANEL_WIDTH.max, windowWidth - sidebarWidth - PANEL1_MIN_WIDTH));
+}
 
 type WorkbenchViewProps = Omit<React.ComponentProps<typeof Workbench>, 'state' | 'update'>;
 
@@ -82,6 +90,7 @@ export function IdeShell({
     start: number,
     direction: 1 | -1,
     apply: (width: number) => void,
+    maxWidth: () => number,
   ) => {
     if (event.button !== 0) return;
     event.preventDefault();
@@ -89,7 +98,7 @@ export function IdeShell({
     const handle = event.currentTarget;
     handle.classList.add('drag');
     document.body.classList.add('pane-resizing');
-    const onMove = (move: PointerEvent) => apply(start + direction * (move.clientX - origin));
+    const onMove = (move: PointerEvent) => apply(Math.min(maxWidth(), start + direction * (move.clientX - origin)));
     const onUp = () => {
       handle.classList.remove('drag');
       document.body.classList.remove('pane-resizing');
@@ -129,7 +138,10 @@ export function IdeShell({
             className="side-sash"
             role="separator"
             aria-orientation="vertical"
-            onPointerDown={event => resize(event, layout.sidebar.width, 1, ide.setSidebarWidth)}
+            onPointerDown={event => resize(event, layout.sidebar.width, 1, ide.setSidebarWidth, () => {
+              const current = ide.layoutRef.current;
+              return sidebarMaxWidth(window.innerWidth, current.right.view ? current.right.width : 0);
+            })}
           />
         </aside>
       )}
@@ -154,7 +166,10 @@ export function IdeShell({
           className="rp-sash"
           role="separator"
           aria-orientation="vertical"
-          onPointerDown={event => resize(event, layout.right.width, -1, ide.setRightWidth)}
+          onPointerDown={event => resize(event, layout.right.width, -1, ide.setRightWidth, () => {
+            const current = ide.layoutRef.current;
+            return panel2MaxWidth(window.innerWidth, current.sidebar.collapsed ? 0 : current.sidebar.width);
+          })}
         />
         <div className="pane-card">
           {rightPanel}

@@ -111,6 +111,7 @@ type agyActiveTurn struct {
 	toolKinds        map[string]string
 	perms            map[string]*agyPendingPerm
 	cancelled        bool
+	promptSent       chan struct{} // Closed after the latest prompt write succeeds or fails.
 	steered          bool
 	promptSeq        int64
 	promptOwner      int64
@@ -799,7 +800,10 @@ func (p *Proxy) nativeHttpAllowedLocked() bool {
 	return p.negotiated.AgentCapabilities.MCPCapabilities.HTTP
 }
 
-// canRelayLocked verifies P0-1 exact binary qualification (SHA-256 + acpVersion).
+// canRelayLocked verifies P0-1 binary qualification: fast-path SHA-256 match
+// against known-good builds, or capability/SemVer qualification for newer agy
+// builds (>= 1.5.20 and < 2.0.0) unless GIAN_AGY_STRICT_SHA256=1 or an explicit
+// RelayBuilds allowlist (such as subscription-only mode) is active.
 func (p *Proxy) canRelayLocked() bool {
 	if p.negotiated == nil || p.negotiated.AgentInfo == nil {
 		return false
@@ -813,7 +817,7 @@ func (p *Proxy) canRelayLocked() bool {
 			RelayBuilds: []QualifiedBuild{DefaultSubscriptionOnlyBuild},
 		}
 	}
-	_, ok := MatchQualifiedRelayBuild(p.opts.BinaryPath, p.negotiated.AgentInfo.Version, qual)
+	_, ok := QualifyRelayBuild(p.opts.BinaryPath, p.negotiated, qual, p.getenv)
 	return ok
 }
 
@@ -3008,8 +3012,10 @@ func (p *Proxy) interruptActiveTurnForClose(ctx context.Context, sess *agySessio
 		}
 	}
 
+	ctx, cancel := p.cancelContext(ctx)
+	defer cancel()
 	if client != nil && nativeID != "" {
-		if err := client.Notify(ctx, "session/cancel", map[string]any{"sessionId": nativeID}); err != nil {
+		if err := cancelPrompt(ctx, client, at, nativeID); err != nil {
 			select {
 			case <-doneCh:
 				return nil
@@ -3022,20 +3028,9 @@ func (p *Proxy) interruptActiveTurnForClose(ctx context.Context, sess *agySessio
 		}
 	}
 
-	wait := p.cancelTimeout
-	if wait <= 0 {
-		wait = defaultCancelTimeout
-	}
-	timer := time.NewTimer(wait)
-	defer timer.Stop()
 	select {
 	case <-doneCh:
 		return nil
-	case <-timer.C:
-		if client != nil && client.RunningGeneration() != turnGen {
-			return nil
-		}
-		return proxysdk.ErrRuntimeError("Antigravity session/cancel was not confirmed in time.", true)
 	case <-ctx.Done():
 		select {
 		case <-doneCh:
@@ -4748,7 +4743,9 @@ func (p *Proxy) handleTurnStart(ctx context.Context, raw json.RawMessage) (proxy
 		}
 	}
 
+	sent := make(chan struct{})
 	at := &agyActiveTurn{
+		promptSent:       sent,
 		turnID:           params.TurnID,
 		sourceTurnID:     params.TurnID,
 		contentOpen:      make(map[string]string),
@@ -4792,7 +4789,13 @@ func (p *Proxy) handleTurnStart(ctx context.Context, raw json.RawMessage) (proxy
 
 	p.notifier.TurnStarted(scope)
 	p.notifier.SessionUpdated(sScope, updData)
-	go p.runPrompt(sess, at, client, attachedGen, nativeID, blocks, 1)
+	go func() {
+		raw, err := client.promptOnGeneration(context.Background(), attachedGen, map[string]any{
+			"sessionId": nativeID,
+			"prompt":    blocks,
+		}, sent)
+		p.settlePromptResult(sess, at, 1, raw, err)
+	}()
 
 	return proxysdk.AcceptedTurnResult{Accepted: true, TurnID: params.TurnID}, nil
 }
@@ -4808,14 +4811,6 @@ func (p *Proxy) appendReplayLocked(sess *agySession, srcTurnID, method string, d
 		EmittedAt:      time.Now().UTC().Format(time.RFC3339Nano),
 		Data:           data,
 	})
-}
-
-func (p *Proxy) runPrompt(sess *agySession, at *agyActiveTurn, client *ACPClient, expectedGen int64, nativeID string, blocks []map[string]any, seq int64) {
-	raw, err := client.PromptOnGeneration(context.Background(), expectedGen, map[string]any{
-		"sessionId": nativeID,
-		"prompt":    blocks,
-	})
-	p.settlePromptResult(sess, at, seq, raw, err)
 }
 
 func (p *Proxy) settlePromptResult(sess *agySession, at *agyActiveTurn, seq int64, raw json.RawMessage, err error) {
@@ -4928,6 +4923,8 @@ func (p *Proxy) handleTurnSteer(ctx context.Context, raw json.RawMessage) (proxy
 	at.supersedeWaiters[previous] = supCh
 	at.promptOwner = seq
 	at.steered = true
+	previousSent, sent := at.promptSent, make(chan struct{})
+	at.promptSent = sent
 	turnGen := at.gen
 	nativeID := sess.nativeSessionID
 	client := sess.client
@@ -4936,10 +4933,13 @@ func (p *Proxy) handleTurnSteer(ctx context.Context, raw json.RawMessage) (proxy
 	steerResCh := make(chan promptOutcome, 1)
 	steerErrClaimed := make(chan bool, 1)
 	go func() {
-		respRaw, callErr := client.PromptOnGeneration(context.Background(), turnGen, map[string]any{
+		if previousSent != nil {
+			<-previousSent
+		}
+		respRaw, callErr := client.promptOnGeneration(context.Background(), turnGen, map[string]any{
 			"sessionId": nativeID,
 			"prompt":    blocks,
-		})
+		}, sent)
 		steerResCh <- promptOutcome{seq: seq, raw: respRaw, err: callErr, hasErr: callErr != nil}
 		if callErr != nil {
 			if <-steerErrClaimed {
@@ -4979,6 +4979,34 @@ func (p *Proxy) handleTurnSteer(ctx context.Context, raw json.RawMessage) (proxy
 	return proxysdk.AcceptedTurnResult{Accepted: true, TurnID: params.TurnID}, nil
 }
 
+func (p *Proxy) cancelContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	wait := p.cancelTimeout
+	if wait <= 0 {
+		wait = defaultCancelTimeout
+	}
+	return context.WithTimeout(ctx, wait)
+}
+
+// Once cancelled is set under p.mu, no more steers can replace promptSent.
+// ACP ignores a cancel preceding its prompt, even on a serialized writer.
+func cancelPrompt(ctx context.Context, client *ACPClient, at *agyActiveTurn, nativeID string) error {
+	if at.promptSent != nil {
+		select {
+		case <-at.promptSent:
+		case <-at.done:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	select {
+	case <-at.done:
+		return nil
+	default:
+		return client.notifyOnGeneration(ctx, at.gen, "session/cancel", map[string]any{"sessionId": nativeID})
+	}
+}
+
 // handleTurnInterrupt sends ACP `session/cancel` as a JSON-RPC NOTIFICATION
 // (no `id`, no reply awaited) per P1-2 and waits up to 10s for the active prompt to finish.
 func (p *Proxy) handleTurnInterrupt(ctx context.Context, raw json.RawMessage) (proxysdk.AcceptedTurnResult, error) {
@@ -5002,12 +5030,14 @@ func (p *Proxy) handleTurnInterrupt(ctx context.Context, raw json.RawMessage) (p
 	client := sess.client
 	p.mu.Unlock()
 
-	if err := client.Notify(ctx, "session/cancel", map[string]any{"sessionId": nativeID}); err != nil {
+	ctx, cancel := p.cancelContext(ctx)
+	defer cancel()
+	if err := cancelPrompt(ctx, client, at, nativeID); err != nil {
 		return proxysdk.AcceptedTurnResult{}, mapACPErr(err)
 	}
 	select {
 	case <-at.done:
-	case <-time.After(10 * time.Second):
+	case <-ctx.Done():
 		return proxysdk.AcceptedTurnResult{}, proxysdk.ErrRuntimeError("Antigravity session/cancel was not confirmed in time.", true)
 	}
 	return proxysdk.AcceptedTurnResult{Accepted: true, TurnID: params.TurnID}, nil

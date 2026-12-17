@@ -96,6 +96,29 @@ describe('Bot avatar: creation and the conversation menu (R5-D4)', () => {
     await waitFor(() => expect(botLookOf({ id: 'bot-2' })).toEqual({ kind: 'letter', color: 'azure' }));
   });
 
+  it('sends an optional workspaceId when a user picks a project workspace in NewAssistantDialog', async () => {
+    const calls: Call[] = [];
+    installPa(calls);
+    const user = userEvent.setup();
+    renderWithOperations(
+      <LocaleProvider locale="en">
+        <NewAssistantDialog
+          workspaces={[{ id: 'ws-alpha', name: 'Alpha Repo' }]}
+          onClose={vi.fn()}
+          onCreated={vi.fn()}
+        />
+      </LocaleProvider>,
+    );
+    const form = await screen.findByTestId('new-assistant-form');
+    await user.type(within(form).getByRole('textbox', { name: 'Name' }), 'Alpha Bot');
+    await waitFor(() => expect(within(form).getByRole('combobox', { name: 'Runs on' })).toBeEnabled());
+    await user.selectOptions(within(form).getByTestId('new-assistant-workspace'), 'ws-alpha');
+    await user.click(within(form).getByRole('button', { name: 'Create assistant' }));
+    await waitFor(() => expect(calls.some(call => call.url === '/api/pa/bots' && call.method === 'POST')).toBe(true));
+    const body = calls.find(call => call.url === '/api/pa/bots')!.body as Record<string, unknown>;
+    expect(body).toMatchObject({ name: 'Alpha Bot', workspaceId: 'ws-alpha' });
+  });
+
   it("changes a bot's avatar from its menu through the identity adapter, never a 0.7.6 PATCH", async () => {
     const calls: Call[] = [];
     installPa(calls);

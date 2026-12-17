@@ -439,6 +439,7 @@
         "packages/desktop/test/browser-project.test.ts",
         "packages/desktop/test/browser-state.test.ts",
         "packages/desktop/test/browser-element.test.ts",
+        "packages/desktop/test/computer-use-permissions.test.ts",
         "packages/desktop/test/config.test.ts",
         "packages/desktop/test/legacy-host-retirement.test.ts",
         "packages/desktop/test/managed-host-shutdown.test.ts",
@@ -470,7 +471,9 @@
       "id": "desktop-integration",
       "patterns": [
         "packages/desktop/test/github-auth.test.ts",
+        "packages/desktop/test/agent-browser-driver.test.ts",
         "packages/desktop/test/browser-use-broker.test.ts",
+        "packages/desktop/test/computer-use.test.ts",
         "packages/desktop/test/github-request-broker.test.ts",
         "packages/desktop/test/host-service.test.ts",
         "packages/desktop/test/host-startup-progress.test.ts",

@@ -22,6 +22,23 @@
     }
   },
   {
+    "name": "workspace.list",
+    "kind": "read",
+    "signature": "workspace.list {}",
+    "description": "List local workspaces available for PA bot binding.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
     "name": "task.list",
     "kind": "read",
     "signature": "task.list {statuses:array of open|done|archived, include_sessions:boolean}",
@@ -349,6 +366,47 @@
     },
     "annotations": {
       "readOnlyHint": true,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "session.fork",
+    "kind": "write",
+    "signature": "session.fork (write) {session_id*, name, turn_id}",
+    "description": "Fork an authorized session at its head or at a specified turn.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "session_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "name": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "turn_id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Optional turn at which to fork; omit to fork at head"
+        },
+        "idempotency_key": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "description": "Stable unique key for this intended write. Reuse it only to retry the exact same call."
+        }
+      },
+      "required": [
+        "session_id",
+        "idempotency_key"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": false,
       "destructiveHint": false,
       "idempotentHint": true,
       "openWorldHint": false
@@ -1342,7 +1400,7 @@
   {
     "name": "browser.snapshot",
     "kind": "read",
-    "signature": "browser.snapshot {tab_id*, max_nodes:integer}",
+    "signature": "browser.snapshot {tab_id*, max_nodes:integer, interactive_only:boolean, max_depth:integer, subtree, diff:boolean}",
     "description": "Read the page accessibility tree. Interactive nodes receive @e refs that can be used only with this snapshot_id and page generation.",
     "inputSchema": {
       "type": "object",
@@ -1357,6 +1415,167 @@
           "minimum": 20,
           "maximum": 1000,
           "description": "Maximum AX nodes to inspect; defaults to 500."
+        },
+        "interactive_only": {
+          "type": "boolean",
+          "description": "Return interactive elements only."
+        },
+        "max_depth": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100,
+          "description": "Maximum accessibility tree depth."
+        },
+        "subtree": {
+          "type": "string",
+          "minLength": 1,
+          "description": "CSS selector selecting the snapshot subtree."
+        },
+        "diff": {
+          "type": "boolean",
+          "description": "Return only line changes from the previous snapshot."
+        }
+      },
+      "required": [
+        "tab_id"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": true
+    }
+  },
+  {
+    "name": "browser.scroll",
+    "kind": "action",
+    "signature": "browser.scroll {tab_id*, delta_x:integer, delta_y:integer, ref}",
+    "description": "Scroll a Gian Browser page or snapshot element by horizontal and vertical deltas.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "tab_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "delta_x": {
+          "type": "integer",
+          "minimum": -100000,
+          "maximum": 100000
+        },
+        "delta_y": {
+          "type": "integer",
+          "minimum": -100000,
+          "maximum": 100000
+        },
+        "ref": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Optional element ref to scroll."
+        }
+      },
+      "required": [
+        "tab_id"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": true
+    }
+  },
+  {
+    "name": "browser.batch",
+    "kind": "action",
+    "signature": "browser.batch {tab_id*, operations*:object[], stop_on_error:boolean}",
+    "description": "Run up to 32 ordered Browser operations in one turn and return a structured result for each operation.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "tab_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "operations": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 32,
+          "items": {
+            "type": "object",
+            "properties": {
+              "method": {
+                "type": "string",
+                "enum": [
+                  "browser.snapshot",
+                  "browser.click",
+                  "browser.fill",
+                  "browser.press",
+                  "browser.wait",
+                  "browser.evaluate",
+                  "browser.screenshot",
+                  "browser.scroll",
+                  "browser.diagnostics"
+                ]
+              },
+              "params": {
+                "type": "object"
+              }
+            },
+            "required": [
+              "method"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "stop_on_error": {
+          "type": "boolean",
+          "description": "Stop after the first failed operation."
+        }
+      },
+      "required": [
+        "tab_id",
+        "operations"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": true
+    }
+  },
+  {
+    "name": "browser.diagnostics",
+    "kind": "read",
+    "signature": "browser.diagnostics {tab_id*, kind=console|network|errors, clear:boolean, limit:integer}",
+    "description": "Read bounded console, network, or page-error diagnostics from a Gian Browser tab.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "tab_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "kind": {
+          "type": "string",
+          "enum": [
+            "console",
+            "network",
+            "errors"
+          ]
+        },
+        "clear": {
+          "type": "boolean"
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 500
         }
       },
       "required": [
@@ -1726,6 +1945,253 @@
     "annotations": {
       "readOnlyHint": false,
       "destructiveHint": true,
+      "idempotentHint": true,
+      "openWorldHint": true
+    }
+  },
+  {
+    "name": "computer.status",
+    "kind": "read",
+    "signature": "computer.status {}",
+    "description": "Read Computer Use enablement, emergency-stop state, macOS permissions, and displays.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": true
+    }
+  },
+  {
+    "name": "computer.screenshot",
+    "kind": "read",
+    "signature": "computer.screenshot {display_id:integer, region:{x*:number, y*:number, width*:number, height*:number}}",
+    "description": "Capture a macOS display or display region to a managed PNG artifact path. Private DM sessions only.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "display_id": {
+          "type": "integer",
+          "description": "Optional display ID from computer.status."
+        },
+        "region": {
+          "type": "object",
+          "properties": {
+            "x": {
+              "type": "number",
+              "minimum": 0
+            },
+            "y": {
+              "type": "number",
+              "minimum": 0
+            },
+            "width": {
+              "type": "number",
+              "minimum": 0,
+              "description": "Must be greater than zero."
+            },
+            "height": {
+              "type": "number",
+              "minimum": 0,
+              "description": "Must be greater than zero."
+            }
+          },
+          "required": [
+            "x",
+            "y",
+            "width",
+            "height"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": true
+    }
+  },
+  {
+    "name": "computer.mouse",
+    "kind": "write",
+    "signature": "computer.mouse (write) {action*=move|click|double_click|right_click|drag|scroll, x*:number, y*:number, to_x:number, to_y:number, delta_x:number, delta_y:number, display_id:integer}",
+    "description": "Move, click, drag, or scroll the macOS pointer at validated display coordinates. Private DM sessions only.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "action": {
+          "type": "string",
+          "enum": [
+            "move",
+            "click",
+            "double_click",
+            "right_click",
+            "drag",
+            "scroll"
+          ]
+        },
+        "x": {
+          "type": "number"
+        },
+        "y": {
+          "type": "number"
+        },
+        "to_x": {
+          "type": "number"
+        },
+        "to_y": {
+          "type": "number"
+        },
+        "delta_x": {
+          "type": "number"
+        },
+        "delta_y": {
+          "type": "number"
+        },
+        "display_id": {
+          "type": "integer"
+        },
+        "idempotency_key": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        }
+      },
+      "required": [
+        "action",
+        "x",
+        "y",
+        "idempotency_key"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": true
+    }
+  },
+  {
+    "name": "computer.keyboard",
+    "kind": "write",
+    "signature": "computer.keyboard (write) {action*=type|key_combo, text, keys:string[]}",
+    "description": "Type Unicode text or press a key combination through native macOS events. Private DM sessions only.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "action": {
+          "type": "string",
+          "enum": [
+            "type",
+            "key_combo"
+          ]
+        },
+        "text": {
+          "type": "string",
+          "maxLength": 100000
+        },
+        "keys": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 8,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "idempotency_key": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        }
+      },
+      "required": [
+        "action",
+        "idempotency_key"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": true
+    }
+  },
+  {
+    "name": "computer.windows",
+    "kind": "write",
+    "signature": "computer.windows (write) {action*=list|focus, app_name, window_title}",
+    "description": "List visible macOS windows or focus a matching application window. Private DM sessions only.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "action": {
+          "type": "string",
+          "enum": [
+            "list",
+            "focus"
+          ]
+        },
+        "app_name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512
+        },
+        "window_title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512
+        },
+        "idempotency_key": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        }
+      },
+      "required": [
+        "action",
+        "idempotency_key"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": true
+    }
+  },
+  {
+    "name": "computer.wait",
+    "kind": "read",
+    "signature": "computer.wait {ms*:integer}",
+    "description": "Wait between Computer Use actions, up to 10 seconds.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "ms": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 10000
+        }
+      },
+      "required": [
+        "ms"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
       "idempotentHint": true,
       "openWorldHint": true
     }
@@ -2625,6 +3091,205 @@
     }
   },
   {
+    "name": "pa.bot.update",
+    "kind": "write",
+    "signature": "pa.bot.update (write) {bot_id, name, instructions, workspace_id, dm_visibility=private|public, allow_external_channels:boolean, paused:boolean, look:{kind, letter, color, image, dataUrl}, avatar_path}",
+    "description": "Update bot settings in a verified private DM. Use workspace_id empty string for bot home. Set either structured look or a local avatar image path.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "bot_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "instructions": {
+          "type": "string",
+          "maxLength": 262144
+        },
+        "workspace_id": {
+          "type": "string",
+          "maxLength": 256
+        },
+        "dm_visibility": {
+          "type": "string",
+          "enum": [
+            "private",
+            "public"
+          ]
+        },
+        "allow_external_channels": {
+          "type": "boolean"
+        },
+        "paused": {
+          "type": "boolean"
+        },
+        "look": {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "maxLength": 32
+            },
+            "letter": {
+              "type": "string",
+              "maxLength": 16
+            },
+            "color": {
+              "type": "string",
+              "maxLength": 64
+            },
+            "image": {
+              "type": "string",
+              "maxLength": 7340032
+            },
+            "dataUrl": {
+              "type": "string",
+              "maxLength": 7340032
+            }
+          },
+          "additionalProperties": false
+        },
+        "avatar_path": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096
+        },
+        "idempotency_key": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "description": "Stable unique key for this intended write. Reuse it only to retry the exact same call."
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "idempotency_key"
+      ]
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "pa.bots.list",
+    "kind": "read",
+    "signature": "pa.bots.list {}",
+    "description": "List visible local bots and known company bots for coordination and mentions.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "pa.job.cancel",
+    "kind": "write",
+    "signature": "pa.job.cancel (write) {job_id*}",
+    "description": "Cancel an open or waiting job owned by the calling bot and stop its active workers.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "job_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "idempotency_key": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "description": "Stable unique key for this intended write. Reuse it only to retry the exact same call."
+        }
+      },
+      "required": [
+        "job_id",
+        "idempotency_key"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "idempotentHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "pa.memory.list",
+    "kind": "read",
+    "signature": "pa.memory.list {}",
+    "description": "List Markdown files in the calling bot's jailed memory. Private DM dispatch only.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "pa.memory.write",
+    "kind": "write",
+    "signature": "pa.memory.write (write) {path*, content*, mode=overwrite|append}",
+    "description": "Overwrite or append a Markdown file in the calling bot's jailed memory. Private DM dispatch only.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1024
+        },
+        "content": {
+          "type": "string",
+          "maxLength": 102400
+        },
+        "mode": {
+          "type": "string",
+          "enum": [
+            "overwrite",
+            "append"
+          ]
+        },
+        "idempotency_key": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "description": "Stable unique key for this intended write. Reuse it only to retry the exact same call."
+        }
+      },
+      "required": [
+        "path",
+        "content",
+        "idempotency_key"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
     "name": "pa.memory.read",
     "kind": "read",
     "signature": "pa.memory.read {path*, line*:integer, column:integer, max_chars:integer}",
@@ -3155,6 +3820,305 @@
     "annotations": {
       "readOnlyHint": false,
       "destructiveHint": true,
+      "idempotentHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "im.messages.send",
+    "kind": "write",
+    "signature": "im.messages.send (write) {conversation_id, text*, root_id, also_send:boolean, mentioned_bot_ids:string[], attachment_paths:string[]}",
+    "description": "Send a top-level message or thread reply as this PA bot. DM and background turns default to the owner DM.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "conversation_id": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "text": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 65536
+        },
+        "root_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "also_send": {
+          "type": "boolean"
+        },
+        "mentioned_bot_ids": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 100
+        },
+        "attachment_paths": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "maxItems": 20
+        },
+        "idempotency_key": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "description": "Stable unique key for this intended write. Reuse it only to retry the exact same call."
+        }
+      },
+      "required": [
+        "text",
+        "idempotency_key"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "im.messages.read",
+    "kind": "read",
+    "signature": "im.messages.read {conversation_id, root_id, cursor, limit:integer}",
+    "description": "Read messages from a conversation or thread available to this PA bot.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "conversation_id": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "root_id": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "cursor": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100
+        }
+      },
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "im.messages.search",
+    "kind": "read",
+    "signature": "im.messages.search {conversation_id, query*, limit:integer}",
+    "description": "Search message text in conversations available to this PA bot.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "conversation_id": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "query": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1000
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100
+        }
+      },
+      "required": [
+        "query"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "im.messages.manage",
+    "kind": "write",
+    "signature": "im.messages.manage (write) {conversation_id, message_id*, action*=edit|delete|react|pin|unpin|later|done|forward, text, emoji, present:boolean, target_conversation_id}",
+    "description": "Edit, delete, react to, pin, save, complete, or forward a message with bot ownership and membership checks.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "conversation_id": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "message_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "action": {
+          "type": "string",
+          "enum": [
+            "edit",
+            "delete",
+            "react",
+            "pin",
+            "unpin",
+            "later",
+            "done",
+            "forward"
+          ]
+        },
+        "text": {
+          "type": "string",
+          "maxLength": 65536
+        },
+        "emoji": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "present": {
+          "type": "boolean"
+        },
+        "target_conversation_id": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "idempotency_key": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "description": "Stable unique key for this intended write. Reuse it only to retry the exact same call."
+        }
+      },
+      "required": [
+        "message_id",
+        "action",
+        "idempotency_key"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "im.conversations.list",
+    "kind": "read",
+    "signature": "im.conversations.list {query, kind=all|dm|channel, include_discoverable:boolean}",
+    "description": "List conversations available to this PA bot, optionally including discoverable channels.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "query": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "kind": {
+          "type": "string",
+          "enum": [
+            "all",
+            "dm",
+            "channel"
+          ]
+        },
+        "include_discoverable": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "im.conversations.manage",
+    "kind": "write",
+    "signature": "im.conversations.manage (write) {action*=create_channel|update_channel|join|leave|add_members|remove_member|open_dm, conversation_id, name, topic, discoverable:boolean, member_ids:string[], target_bot_id, target_member_id}",
+    "description": "Create, update, join, leave, or manage members of IM conversations as this PA bot.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "action": {
+          "type": "string",
+          "enum": [
+            "create_channel",
+            "update_channel",
+            "join",
+            "leave",
+            "add_members",
+            "remove_member",
+            "open_dm"
+          ]
+        },
+        "conversation_id": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "name": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "topic": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "discoverable": {
+          "type": "boolean"
+        },
+        "member_ids": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 100
+        },
+        "target_bot_id": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "target_member_id": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "idempotency_key": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "description": "Stable unique key for this intended write. Reuse it only to retry the exact same call."
+        }
+      },
+      "required": [
+        "action",
+        "idempotency_key"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
       "idempotentHint": true,
       "openWorldHint": false
     }

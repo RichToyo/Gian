@@ -94,6 +94,31 @@ export function useImResource<T>(key: string | null, load: (api: CompanyImApi, s
   return { data: same ? state.data : undefined, error: same ? state.error : undefined, loading: same ? state.loading : key !== null, reload };
 }
 
+/** Load a directory-scoped resource; refetches only on directory/status/sync invalidations, never chat traffic. */
+function useImDirectoryResource<T>(key: string | null, load: (api: CompanyImApi, signal: AbortSignal) => Promise<ImResult<T>>): ImResource<T> {
+  const api = useCompanyImApi();
+  useEffect(() => api.subscribe?.(invalidateCompanyImDirectory), [api]);
+  const v = useCompanyImDirectoryVersion();
+  const [local, setLocal] = useState(0);
+  const [state, setState] = useState<{ key: string | null; data?: T; error?: ImFailure; loading: boolean }>({ key, loading: key !== null });
+  const loadRef = useRef(load);
+  loadRef.current = load;
+  useEffect(() => {
+    if (key === null) { setState({ key, loading: false }); return; }
+    const controller = new AbortController();
+    setState(prev => ({ key, data: prev.key === key ? prev.data : undefined, error: prev.key === key ? prev.error : undefined, loading: true }));
+    loadRef.current(api, controller.signal).then(result => {
+      if (controller.signal.aborted) return;
+      setState(result.ok ? { key, data: result.value, loading: false } : { key, error: result.error, loading: false,
+        data: undefined });
+    }, () => undefined);
+    return () => controller.abort();
+  }, [api, key, v, local]);
+  const reload = useCallback(() => setLocal(n => n + 1), []);
+  const same = state.key === key;
+  return { data: same ? state.data : undefined, error: same ? state.error : undefined, loading: same ? state.loading : key !== null, reload };
+}
+
 /** Run a mutation; on success every resource refetches. */
 export function useImAction<A extends unknown[], T>(run: (api: CompanyImApi, ...args: A) => Promise<ImResult<T>>) {
   const api = useCompanyImApi();
@@ -141,7 +166,7 @@ export function useImStatus(): ImResource<ImStatus> {
   return resource;
 }
 export const useImBots = (enabled = true) => useImResource(enabled ? 'bots' : null, (api, s) => api.bots(s));
-export const useImMembers = (enabled = true) => useImResource(enabled ? 'members' : null, (api, s) => api.members(s));
+export const useImMembers = (enabled = true) => useImDirectoryResource(enabled ? 'members' : null, (api, s) => api.members(s));
 export const useImConversations = (enabled = true) =>
   useImResource(enabled ? 'conversations' : null, (api, s) => api.conversations({ limit: 100 }, s));
 export const useImConversation = (id: string | null) =>

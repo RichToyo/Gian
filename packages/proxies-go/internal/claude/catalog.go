@@ -61,9 +61,10 @@ var (
 	builtinFallbackSet = map[string]bool{"opus": true, "sonnet": true, "haiku": true}
 )
 
-var fallbackPermissionModes = []string{"manual", "acceptEdits", "bypassPermissions"}
+var fallbackPermissionModes = []string{"manual", "acceptEdits", "bypassPermissions", "plan", "dontAsk", "auto"}
 
 var permissionModeCopy = map[string][2]string{
+	"plan":              {"Plan", "Plan changes before applying them."},
 	"manual":            {"Ask (manual)", "Ask before actions that require permission."},
 	"default":           {"Ask (default)", "Ask before risky actions."},
 	"acceptEdits":       {"Accept edits", "Auto-accept file edits; ask for other tools."},
@@ -110,7 +111,7 @@ func ParsePermissionModesFromHelp(helpText string) []string {
 	return modes
 }
 
-// DiscoverCapabilities runs billing-safe capability discovery (`claude --help`,
+// DiscoverCapabilities defaults to billing-safe discovery (`claude --help`,
 // local settings, gateway discovery cache, wrapper resolution, and metadata-only
 // `initialize` control handshake) matching legacy claude-discovery.ts priority:
 //  1. settings.availableModels (+ settings.model if absent)
@@ -173,6 +174,11 @@ func DiscoverCapabilities(ctx context.Context, binaryPath string, env []string, 
 		Description:      "Uses Claude Code's configured default model.",
 		IsDefault:        true,
 		SupportedEfforts: append([]string(nil), helpEfforts...),
+	}
+	if getenv("GIAN_ALLOW_CLAUDE_PRINT_PROBE") == "1" {
+		if model := probePrintModel(ctx, binaryPath, LaunchEnv(env, getenv)); model != "" {
+			defaultEntry.DisplayName = "Default · " + model
+		}
 	}
 	for _, nm := range nativeModels {
 		if nm.Value == "default" {
@@ -829,7 +835,7 @@ func filterPermissionModes(discovered []string) []string {
 	seen := make(map[string]bool)
 	out := make([]string, 0, len(src))
 	for _, m := range src {
-		if m == "" || m == "plan" || seen[m] {
+		if m == "" || seen[m] {
 			continue
 		}
 		seen[m] = true
@@ -971,7 +977,7 @@ func BuildCatalog(
 				Description: desc,
 			})
 		}
-		defPerm := permModes[0]
+		defPerm := "default"
 		if slices.Contains(permModes, "manual") {
 			defPerm = "manual"
 		} else if slices.Contains(permModes, "default") {

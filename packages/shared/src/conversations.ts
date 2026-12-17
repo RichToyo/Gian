@@ -33,7 +33,7 @@ const summary = z.strictObject({ replyCount: count, latestReply: z.strictObject(
   id, author: actor, at: count,
 }).nullable(), hasUnreadReplies: z.boolean() });
 export const conversationRootSchema = z.strictObject({ ...message, kind: z.literal('post'), summary });
-export const conversationReplySchema = z.strictObject({ ...message, kind: z.literal('reply'), rootId: id, alsoSend: z.boolean() });
+export const conversationReplySchema = z.strictObject({ ...message, kind: z.literal('reply'), rootId: id, alsoSend: z.boolean(), rootExcerpt: z.string().max(120).optional(), rootReplyCount: count.optional() });
 const sharedReply = conversationReplySchema.extend({ alsoSend: z.literal(true) });
 const cursor = z.string().min(1).max(2048);
 const page = { ...position, readThrough: count, deliveredThrough: count, visibleFence: z.string().max(8192).nullable(), nextCursor: cursor.nullable(), newerCursor: cursor.nullable(), historyTruncated: z.boolean().optional() };

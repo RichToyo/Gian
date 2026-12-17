@@ -44,31 +44,18 @@
     return (scaleX() + scaleY()) / 2;
   }
 
-  /** Source-image pixels per canvas pixel. Annotations and the selection
-   * live in canvas space; the export maps them back onto the captured image. */
-  function exportScale() {
-    return image.naturalWidth / Math.max(1, canvas.width);
-  }
-
-  // The interactive canvas is sized for the display (capped at the captured
-  // image size) instead of the image's natural size, so every drag frame
-  // blits display-sized pixels rather than a multi-thousand-pixel bitmap.
+  // Use physical source pixels throughout. scaleX/Y map CSS coordinates to
+  // the actual per-display DPR, including fractional Windows display scales.
   function sizeCanvasToDisplay() {
-    const dpr = Math.max(1, window.devicePixelRatio || 1);
-    const fit = Math.min(
-      1,
-      image.naturalWidth / Math.max(1, window.innerWidth * dpr),
-      image.naturalHeight / Math.max(1, window.innerHeight * dpr),
-    );
-    canvas.width = Math.max(1, Math.round(window.innerWidth * dpr * fit));
-    canvas.height = Math.max(1, Math.round(window.innerHeight * dpr * fit));
+    canvas.width = image.naturalWidth;
+    canvas.height = image.naturalHeight;
   }
 
   function imagePoint(event) {
     const bounds = canvas.getBoundingClientRect();
     return {
-      x: clamp((event.clientX - bounds.left) * canvas.width / bounds.width, 0, canvas.width),
-      y: clamp((event.clientY - bounds.top) * canvas.height / bounds.height, 0, canvas.height),
+      x: clamp(Math.round((event.clientX - bounds.left) * canvas.width / bounds.width), 0, canvas.width),
+      y: clamp(Math.round((event.clientY - bounds.top) * canvas.height / bounds.height), 0, canvas.height),
     };
   }
 
@@ -109,6 +96,14 @@
   }
 
   function releaseCaptureMemory() {
+    // The renderer survives cancellation and completion. Ownership does not.
+    claimed = false;
+    claimPending = false;
+    completing = false;
+    completeButton.disabled = false;
+    pointersDown.clear();
+    cancelText();
+    displayStatus('');
     capture = null;
     selection = null;
     drag = null;
@@ -118,6 +113,8 @@
     image.src = '';
     canvas.width = 1;
     canvas.height = 1;
+    setTool('cursor');
+    updateFloatingUi();
   }
 
   function setTool(nextTool) {
@@ -333,7 +330,7 @@
     toolbar.hidden = false;
     selectionSize.hidden = false;
     selectionSize.textContent =
-      `${Math.round(selection.width * exportScale())} × ${Math.round(selection.height * exportScale())}`;
+      `${selection.width} × ${selection.height}`;
 
     const topLeft = cssPoint({ x: selection.x, y: selection.y });
     const bottomRight = cssPoint({
@@ -542,22 +539,9 @@
   }
 
   function drawExport(outputContext) {
-    const scale = exportScale();
-    outputContext.imageSmoothingEnabled = true;
-    outputContext.drawImage(
-      image,
-      selection.x * scale,
-      selection.y * scale,
-      selection.width * scale,
-      selection.height * scale,
-      0,
-      0,
-      outputContext.canvas.width,
-      outputContext.canvas.height,
-    );
     outputContext.save();
-    outputContext.scale(scale, scale);
     outputContext.translate(-selection.x, -selection.y);
+    outputContext.drawImage(image, 0, 0);
     outputContext.beginPath();
     outputContext.rect(selection.x, selection.y, selection.width, selection.height);
     outputContext.clip();
@@ -568,36 +552,41 @@
   async function completeCapture() {
     commitText();
     if (!capture || !selection || completing) return;
+    const current = capture;
     completing = true;
     completeButton.disabled = true;
     displayStatus('Generating the screenshot…');
     try {
       const output = document.createElement('canvas');
-      const scale = exportScale();
-      output.width = Math.max(1, Math.round(selection.width * scale));
-      output.height = Math.max(1, Math.round(selection.height * scale));
+      output.width = selection.width;
+      output.height = selection.height;
       const outputContext = output.getContext('2d', { alpha: false });
       drawExport(outputContext);
       const blob = await new Promise((resolve, reject) => {
         output.toBlob(value => value ? resolve(value) : reject(new Error('PNG encode failed')), 'image/png');
       });
       const bytes = new Uint8Array(await blob.arrayBuffer());
-      const accepted = await api.complete(capture.captureId, bytes);
+      // A topology change can invalidate this selection during PNG encoding.
+      if (capture !== current) return;
+      const accepted = await api.complete(current.captureId, bytes);
+      if (capture !== current) return;
       if (!accepted) throw new Error('Screenshot was not accepted');
       releaseCaptureMemory();
     } catch {
+      if (capture !== current) return;
       completing = false;
       completeButton.disabled = false;
-      displayStatus('Could not generate the screenshot. Try a smaller selection.');
+      displayStatus('Could not finish the screenshot. Retry or press Esc to cancel.');
       window.setTimeout(() => displayStatus(''), 2600);
     }
   }
 
   async function cancelCapture() {
     if (completing) return;
+    const current = capture;
     try {
       await api.cancel();
-      releaseCaptureMemory();
+      if (capture === current) releaseCaptureMemory();
     } catch {
       displayStatus('Could not leave the screenshot. Press Esc and try again.');
     }
@@ -611,10 +600,12 @@
       if (claimPending) return;
       claimPending = true;
       let accepted = false;
+      const current = capture;
       try {
-        accepted = await api.claim(capture.captureId);
+        accepted = await api.claim(current.captureId);
+        if (capture !== current) return;
       } finally {
-        claimPending = false;
+        if (capture === current) claimPending = false;
       }
       if (!accepted) {
         displayStatus('Continue on the screen where the selection started');
@@ -769,8 +760,7 @@
     }
   }
 
-  // The page stays loaded across captures (warm-up reuses the renderer);
-  // a refresh signal re-fetches the frozen desktop without a reload.
+  // Wait for the controller to bind the source, even on the first load.
+  // Warm-up occurs before there is any capture to fetch.
   api?.onRefresh?.(() => { void loadCapture(); });
-  void loadCapture();
 })();

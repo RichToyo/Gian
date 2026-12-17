@@ -8,11 +8,13 @@ import { AgentLogo } from '../components/AgentLogo.js';
 import { BotAvatar } from '../components/AssistantAvatar.js';
 import { useAnchoredMenu } from '../components/ContextMenu.js';
 import type { HostConversationsRuntime } from '../conversations/HostConversations.js';
-import { isInLater } from '../conversations/shared-types.js';
 import { useCollapsedSections } from '../conversations/section-collapse.js';
 import {
   applySidebarFilter,
   buildSidebar,
+  loadSidebarFilter,
+  saveSidebarFilter,
+  SIDEBAR_FILTERS,
   type BotRow,
   type RepoGroup,
   type SidebarFilter,
@@ -31,9 +33,6 @@ import { SessionRow } from './SessionRow.js';
 import { delegatedCallerIds } from '../session-routing.js';
 import '../styles/bots-v08.css';
 
-/** The chips (0.7.2 SessionsSidebar): Later here is session-level. */
-const BOTS_FILTERS: readonly SidebarFilter[] = ['all', 'unread', 'later', 'needs'];
-const FILTER_KEY = 'gian.v08.botsFilter';
 /** Unfolded bots and repos (`bot:<id>`, `repo:<id>`); everything is folded by default (PRD §5.2). */
 const OPEN_KEY = 'gian.v08.botsOpen';
 /** A fold shows 5 rows, then Show more adds 10 (PRD §5.2). */
@@ -43,13 +42,6 @@ export const FOLD_STEP = 10;
 export const TOP_BATCH = 50;
 /** Bot row avatars (PRD §5.2: `BotAvatar(20px)`). */
 export const BOT_AVATAR = 20;
-
-function loadFilter(): SidebarFilter {
-  try {
-    const value = localStorage.getItem(FILTER_KEY);
-    return value && (BOTS_FILTERS as readonly string[]).includes(value) ? value as SidebarFilter : 'all';
-  } catch { return 'all'; }
-}
 
 function loadOpen(): Set<string> {
   try {
@@ -350,9 +342,9 @@ function FlatBot({ row, activeKey, actions }: { row: BotRow; activeKey: string |
  * you, Paused, Failed or unread Done; each folded by default, unfolding to
  * its Workers and Earlier chats), then one folder per repo ("Repo · N
  * chats", folded by default, fold state kept on this device), 5 chats then
- * Show more (+10), and 50 top-level rows then 50 more. **Unread · Later ·
- * Needs you**: one flat list with the parent repo in each subtitle and the
- * 0.7.2 quick actions (Allow / Deny, Done with it). An explicit navigation
+ * Show more (+10), and 50 top-level rows then 50 more. **Needs you · Unread ·
+ * Running**: one flat list with the parent repo in each subtitle and
+ * quick actions (Allow / Deny). An explicit navigation
  * or a change of the open row reveals it: its group opens, its fold unfolds,
  * the cap rises and the list scrolls to it. A refresh never does.
  */
@@ -404,9 +396,7 @@ export function BotsSidebar({ model, filter, onFilter, activeKey, history, actio
   const flat = useMemo(() => {
     if (filter === 'all') return [];
     const sessions = shown.sessions.flatMap(group => group.sessions.map(row => ({ row, repo: group.repo })));
-    sessions.sort((a, b) => filter === 'later'
-      ? (b.row.session.later_at ?? '').localeCompare(a.row.session.later_at ?? '')
-      : b.row.session.updated_at.localeCompare(a.row.session.updated_at));
+    sessions.sort((a, b) => b.row.session.updated_at.localeCompare(a.row.session.updated_at));
     return sessions;
   }, [filter, shown]);
 
@@ -490,7 +480,7 @@ export function BotsSidebar({ model, filter, onFilter, activeKey, history, actio
   return (
     <nav className="b8-side" aria-label={t('shell.scope.botsTitle')} data-testid="bots8-sidebar" data-filter={filter}>
       <div className="b8-chips" role="tablist" aria-label={t('bots8.filters')}>
-        {BOTS_FILTERS.map(key => {
+        {SIDEBAR_FILTERS.map(key => {
           const count = key === 'all' ? 0 : model.counts[key];
           return (
             <button key={key} type="button" role="tab" aria-selected={filter === key} className={filter === key ? 'on' : ''}
@@ -567,7 +557,6 @@ export function BotsSidebar({ model, filter, onFilter, activeKey, history, actio
                   delegatedCaller={delegatedCallers.has(row.session.id)}
                   place={repo?.name ?? t('conversations.session.noRepo')}
                   needsYou={filter === 'needs'}
-                  later={filter === 'later' && isInLater(row.session)}
                   onSelect={() => actions.openSession(row.session.id)}
                   onPin={pinned => actions.pinSession?.(row.session.id, pinned)}
                   onArchive={() => actions.archiveSession?.(row.session.id)}
@@ -621,7 +610,7 @@ export function BotsSidebarHost({ runtime, bots, sessions, workspaces, activeKey
     () => store?.getSnapshot() ?? null,
   );
   const history = useBotHistory();
-  const [filter, setFilter] = useState<SidebarFilter>(loadFilter);
+  const [filter, setFilter] = useState<SidebarFilter>(loadSidebarFilter);
   const [newBot, setNewBot] = useState(false);
   const openBot = actions.openBot;
   useEffect(() => { const open = () => setNewBot(true); newBotListeners.add(open); return () => { newBotListeners.delete(open); }; }, []);
@@ -644,7 +633,7 @@ export function BotsSidebarHost({ runtime, bots, sessions, workspaces, activeKey
     <BotsSidebar
       model={model}
       filter={filter}
-      onFilter={next => { setFilter(next); try { localStorage.setItem(FILTER_KEY, next); } catch { /* ignore */ } }}
+      onFilter={next => { setFilter(next); saveSidebarFilter(next); }}
       activeKey={activeKey}
       history={historyRows}
       delegatedCallers={delegatedCallers}
@@ -653,6 +642,7 @@ export function BotsSidebarHost({ runtime, bots, sessions, workspaces, activeKey
     />
     {newBot && (
       <NewAssistantDialog
+        workspaces={workspaces}
         onClose={() => setNewBot(false)}
         onCreated={bot => { putBot(bot); void refreshBots(); openBot(bot.id); }}
       />

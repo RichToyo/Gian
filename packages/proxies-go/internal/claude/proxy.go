@@ -438,6 +438,7 @@ func (p *Proxy) handleCatalogResolve(ctx context.Context, raw json.RawMessage) (
 	}
 	caps := p.ensureCapabilities(ctx)
 	baseCat := BuildCatalog(caps, params.TurnConfig, p.scanner.SlashCommands(cwd))
+	normalizePermissionMode(params.TurnConfig, caps.PermissionModes)
 	if err := validateConfig(baseCat.ConfigOptions, params.SessionConfig, "session"); err != nil {
 		return proxysdk.CatalogResolveResult{}, err
 	}
@@ -469,6 +470,33 @@ func (p *Proxy) handleCatalogResolve(ctx context.Context, raw json.RawMessage) (
 			TurnConfig:    resolvedTurn,
 		},
 	}, nil
+}
+
+// Only normalize turn-bound values. Keep native auto separate from Gian auto,
+// and validate the result against the CLI's actual advertised choices.
+func normalizePermissionMode(cfg proxysdk.ConfigMap, discovered []string) {
+	v, native := cfg["permission_mode"]
+	if canonical, ok := cfg["approval_mode"]; ok {
+		if !native || v == nil {
+			v = canonical
+			if v == "auto" {
+				v = "acceptEdits"
+			}
+		}
+		delete(cfg, "approval_mode")
+	} else if !native {
+		return
+	}
+	switch v {
+	case "ask", "custom", "manual", "default":
+		v = "default"
+		if len(discovered) == 0 || slices.Contains(discovered, "manual") {
+			v = "manual"
+		}
+	case "full-access":
+		v = "bypassPermissions"
+	}
+	cfg["permission_mode"] = v
 }
 
 func isValidScalarConfigValue(v any) bool {
@@ -1157,6 +1185,7 @@ func (p *Proxy) handleTurnStart(ctx context.Context, raw json.RawMessage) (proxy
 	// Validate turn config against current catalog (including enabledWhen).
 	caps := p.ensureCapabilities(ctx)
 	cat := BuildCatalog(caps, params.Config, nil)
+	normalizePermissionMode(params.Config, caps.PermissionModes)
 	if err := validateConfig(cat.ConfigOptions, params.Config, "turn"); err != nil {
 		return proxysdk.AcceptedTurnResult{}, err
 	}

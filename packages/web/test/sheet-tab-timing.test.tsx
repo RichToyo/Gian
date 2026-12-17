@@ -338,6 +338,33 @@ describe('Sheet tab query timing (§4.5)', () => {
     });
   });
 
+  it('previews an absolute file when IM has no active Session', async () => {
+    vi.mocked(api.loadAbsoluteFile).mockResolvedValue({ content: '# Notes', size: 7 });
+    const { result } = renderHook(() => useWorkbench({
+      authStatus: 'authenticated',
+      dispatch: vi.fn(),
+      sessions: [],
+      activeSessionId: null,
+      activeSession: null,
+      activeWorkspace: null,
+      workspaces: [],
+      workingTrees: [],
+      mode: 'sessions',
+      activeSubtaskId: null,
+      t: key => key,
+    }));
+    const abs = '/Users/me/.gian/bots/bot-1/memory/notes/b9-integration.md';
+
+    await act(async () => { await result.current.openFileInSheet(abs); });
+
+    const tab = result.current.allWbTabs.find(candidate => candidate.kind === 'file');
+    expect(tab).toBeDefined();
+    expect(tab?.fullPath).toBe(abs);
+    expect(tab?.sessionId).toBeUndefined();
+    expect(tab?.lines).toEqual([['1', '# Notes']]);
+    expect(api.loadAbsoluteFile).toHaveBeenCalledWith(abs);
+  });
+
   it('opens an unregistered attachment without falling back to vscode://', async () => {
     const openSpy = vi.spyOn(window, 'open').mockReturnValue(null);
     const { result, dispatch } = renderWorkbench();

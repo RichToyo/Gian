@@ -62,6 +62,7 @@ describe('conversation Markdown uses the session transcript classes', () => {
         expect(body.classList.contains('md')).toBe(true);
         // The Markdown renders as elements those rules style.
         for (const tag of ['h1', 'strong', 'code', 'ul ul', 'blockquote', 'pre', 'table']) expect(body.querySelector(tag)).not.toBeNull();
+        expect(body.querySelector(':scope > .md-table-scroll.md-table-wrap > table')).not.toBeNull();
       }
     });
   }

@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"math"
 	"net/http"
 	"net/url"
@@ -2195,9 +2196,18 @@ func (p *Proxy) handleSidechatClose(ctx context.Context, raw json.RawMessage) (p
 	return proxysdk.SidechatCloseResult{OK: true, SidechatID: params.SidechatID, ProviderDataDeleted: false}, nil
 }
 
+// Trace routing metadata only. Web frames can contain prompts and tool credentials.
+func (p *Proxy) traceWebFrame(w io.Writer, frame map[string]any) {
+	if p.getenv != nil && p.getenv("GIAN_KIMI_TRACE_FRAMES") == "1" {
+		kind, _ := frame["type"].(string)
+		fmt.Fprintf(w, "[kimi-frame] {\"type\":%q}\n", kind)
+	}
+}
+
 // onWebFrame receives `/api/v1/ws` frames, buffering any pre-admission events
 // until REST `/prompts` has confirmed admission and emitted `turn.started`.
 func (p *Proxy) onWebFrame(frame map[string]any) {
+	p.traceWebFrame(os.Stderr, frame)
 	nativeID, _ := frame["session_id"].(string)
 	if nativeID == "" {
 		return

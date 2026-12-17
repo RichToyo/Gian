@@ -10,7 +10,7 @@ import { ArrowUpRight, AtSign, Check, Hand, Hash, House, MessageSquareReply, Mes
 import { formatTime, MarkdownText } from '@gian/chat-ui';
 import { BotAvatar } from '../components/AssistantAvatar.js';
 import { useT } from '../i18n/index.js';
-import { AuthorAvatar, DecideContext, DecidedContext, DecisionCard, type BotLook } from './ConversationMessages.js';
+import { AuthorAvatar, botLookFor, DecideContext, DecidedContext, DecisionCard, type BotLook } from './ConversationMessages.js';
 import type { DecisionAction } from './decision-actions.js';
 import type { DecisionTarget } from './decision-answers.js';
 import { HOME_GROUPS, type HomeItem, type HomeWhere } from './home-model.js';
@@ -42,12 +42,13 @@ export function HomeView({ runtime, items, bots, actions, mentionsServed }: {
   const t = useT();
   return (
     <section className="cv-list-view cv-home" data-testid="im-home" aria-labelledby="im-home-title">
-      <header className="cv-head">
+      <header className="cv-head cv-list-head">
         <House className="cv-head-hash" aria-hidden />
         <h2 id="im-home-title">{t('im.home.title')}</h2>
         <span className="cv-head-sub">{t('im.home.sub')}</span>
       </header>
       <div className="cv-scroll cv-list-scroll">
+        <div className="cv-list-content">
         {items.length === 0 && <p className="cv-list-empty" data-testid="im-home-empty">{t('im.home.empty')}</p>}
         {HOME_GROUPS.map(kind => {
           const list = items.filter(item => item.kind === kind);
@@ -60,6 +61,7 @@ export function HomeView({ runtime, items, bots, actions, mentionsServed }: {
           );
         })}
         {!mentionsServed && <p className="cv-list-note" data-testid="im-home-mentions-gated">{t('im.home.mentionsGated')}</p>}
+        </div>
       </div>
     </section>
   );
@@ -76,7 +78,7 @@ function Source({ where, rootId, bots }: { where: HomeWhere; rootId: string | nu
 
 function HomeRow({ item, runtime, bots, actions }: { item: HomeItem; runtime: HostConversationsRuntime; bots: ReadonlyMap<string, BotLook>; actions: HomeActions }) {
   const t = useT();
-  const author = item.kind === 'needs' ? (item.botId ? { kind: 'bot' as const, id: item.botId, name: bots.get(item.botId)?.name ?? item.where.title } : null)
+  const author = item.kind === 'needs' ? (item.botId ? { kind: 'bot' as const, id: item.botId, name: botLookFor(bots, item.botId)?.name ?? item.where.title } : null)
     : item.kind === 'mention' ? item.mention.author : item.thread.root.summary.latestReply?.author ?? item.thread.root.author;
   const rootId = item.kind === 'needs' ? item.rootId : item.kind === 'mention' ? item.mention.rootId : item.thread.root.id;
   const text = item.kind === 'needs' ? item.text || item.task.title

@@ -175,6 +175,45 @@ describe('Gear is the one place for run settings (M5.8)', () => {
     expect(screen.queryByTestId('bot-external-channels')).toBeNull();
   });
 
+  it('renders an interactive Workspace selector that dispatches PATCH /api/pa/bots/:id and shows toast feedback', async () => {
+    const patches: Array<{ url: string; method: string; body: unknown }> = [];
+    mockFetch(async (input, init) => {
+      const url = String(input);
+      const method = init?.method ?? 'GET';
+      if (url === '/api/pa/bots/b1' && method === 'PATCH') {
+        const body = init?.body ? JSON.parse(String(init.body)) : null;
+        patches.push({ url, method, body });
+        return new Response(JSON.stringify({ bot: { ...bot, workspaceId: body.workspaceId } }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return new Response('{}', { status: 404 });
+    });
+    render(inApp(
+      <GearSheet
+        bot={bot}
+        workspaceName={null}
+        workspaces={[{ id: 'ws-1', name: 'acme-web' }, { id: 'ws-2', name: 'api-core' }]}
+        onEditInstructions={vi.fn()}
+        onOpenConnectors={vi.fn()}
+        onDelete={vi.fn()}
+      />,
+    ));
+    const select = screen.getByTestId('gear-workspace-select') as HTMLSelectElement;
+    expect(select.value).toBe('');
+    expect(Array.from(select.options).map(o => o.textContent)).toEqual(['Bot home', 'acme-web', 'api-core']);
+    fireEvent.change(select, { target: { value: 'ws-2' } });
+    await waitFor(() => expect(patches).toEqual([{ url: '/api/pa/bots/b1', method: 'PATCH', body: { workspaceId: 'ws-2' } }]));
+    await waitFor(() => expect(getSnapshot().toasts.at(-1)).toMatchObject({ kind: 'success' }));
+    expect(select.value).toBe('ws-2');
+
+    // Clearing back to Bot home sends workspaceId: null
+    fireEvent.change(select, { target: { value: '' } });
+    await waitFor(() => expect(patches).toHaveLength(2));
+    expect(patches[1]).toEqual({ url: '/api/pa/bots/b1', method: 'PATCH', body: { workspaceId: null } });
+  });
+
   it('leaves only the instructions in Edit instructions, pointing at Gear', () => {
     render(inApp(<EditBotInstructionsDialog bot={{ id: 'b1', name: 'Dev Bot', instructions: 'x', sessionId: 's1' }} onClose={vi.fn()} onSaved={vi.fn()} />));
     expect(screen.getByRole('dialog', { name: 'Instructions for Dev Bot' })).toBeInTheDocument();

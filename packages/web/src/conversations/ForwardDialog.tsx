@@ -9,10 +9,11 @@
  * `forward`, M4.H).
  */
 import { useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { Forward, Hash, ListChecks, MessagesSquare, Search, X } from 'lucide-react';
 import { BotAvatar } from '../components/AssistantAvatar.js';
 import { useT } from '../i18n/index.js';
-import type { BotLook } from './ConversationMessages.js';
+import { botLookFor, type BotLook } from './ConversationMessages.js';
 import type { ForwardCard, ForwardInput, ForwardedMessage, LocalImExtras } from './local-im-extras.js';
 import type { ConversationActor } from './shared-types.js';
 
@@ -86,9 +87,9 @@ export function ForwardDialog({ extras, source, messages, targets, bots, onClose
     if (target.kind === 'group') return <Hash aria-hidden />;
     if (target.kind === 'thread') return <MessagesSquare aria-hidden />;
     const bot = target.bots[0];
-    return bot ? <BotAvatar bot={bots.get(bot.id) ?? { id: bot.id, name: bot.name }} size={18} /> : <MessagesSquare aria-hidden />;
+    return bot ? <BotAvatar bot={botLookFor(bots, bot.id) ?? { id: bot.id, name: bot.name }} size={18} /> : <MessagesSquare aria-hidden />;
   };
-  return (
+  return createPortal(
     <div className="cv-modal-back" onMouseDown={event => { if (event.target === event.currentTarget) onClose(); }}>
       <div className="cv-modal cv-forward" role="dialog" aria-modal="true" aria-labelledby="cv-forward-title" data-testid="forward-dialog"
            onKeyDown={event => { if (event.key === 'Escape') { event.stopPropagation(); onClose(); } }}>
@@ -136,7 +137,7 @@ export function ForwardDialog({ extras, source, messages, targets, bots, onClose
               {suggestions.map(bot => (
                 <li key={bot.id}>
                   <button type="button" onMouseDown={event => event.preventDefault()} onClick={() => mention(bot)} data-testid={`forward-mention-${bot.id}`}>
-                    <BotAvatar bot={bots.get(bot.id) ?? { id: bot.id, name: bot.name }} size={16} />{bot.name}
+                    <BotAvatar bot={botLookFor(bots, bot.id) ?? { id: bot.id, name: bot.name }} size={16} />{bot.name}
                     {bot.remote && <span className="cv-host"><span>@ {bot.remote.environmentName}</span></span>}
                   </button>
                 </li>
@@ -153,7 +154,8 @@ export function ForwardDialog({ extras, source, messages, targets, bots, onClose
           </button>
         </footer>
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }
 
@@ -177,7 +179,7 @@ export function ForwardedCardView({ card, bots }: { card: ForwardCard; bots: Rea
           </div>
           {shown.map(message => (
             <div key={message.entryId} className="cv-fcard-row">
-              {message.author.kind === 'bot' && <BotAvatar bot={bots.get(message.author.id) ?? { id: message.author.id, name: message.author.name }} size={16} />}
+              {message.author.kind === 'bot' && <BotAvatar bot={botLookFor(bots, message.author.id) ?? { id: message.author.id, name: message.author.name }} size={16} />}
               <b>{message.author.kind === 'owner' ? t('channel.you') : message.author.name}</b>
               {message.author.remote && <span className="cv-host"><span>@ {message.author.remote.environmentName}</span></span>}
               <span className="cv-fcard-text">{message.text}</span>

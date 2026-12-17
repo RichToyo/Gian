@@ -69,6 +69,8 @@ func (e *Engine) listBotWorkItems(ctx context.Context, bot Bot) []BotWorkItem {
 			Title:     j.Title,
 			Goal:      j.Goal,
 			Status:    status,
+			Outcome:   j.Outcome,
+			Summary:   j.Summary,
 			SessionID: sessPtr,
 			CreatedAt: parseTimestampMs(j.CreatedAt),
 			UpdatedAt: parseTimestampMs(j.UpdatedAt),

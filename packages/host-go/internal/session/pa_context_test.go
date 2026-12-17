@@ -51,4 +51,15 @@ func TestBotProviderContextAndSteer(t *testing.T) {
 	if ev.Type != "user_message" || ev.Data["text"] != "visible" {
 		t.Fatal(ev)
 	}
+	for _, want := range []string{
+		"Use im.messages.send proactively with threads (root_id)",
+		"ALWAYS reply inside that thread",
+		"In channels (group chats), ALWAYS default to replying in a thread",
+		"In DMs, proactively start or continue a thread",
+		"also_send: true",
+	} {
+		if !strings.Contains(items[0].Text, want) {
+			t.Errorf("bot context missing proactive threading guidance %q", want)
+		}
+	}
 }

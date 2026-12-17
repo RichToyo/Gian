@@ -30,7 +30,7 @@ import (
 )
 
 // TestHelperProcess emulates the real `kimi` CLI across all 3 modes:
-//   - `kimi --version` -> `kimi 2.10.0`
+//   - `kimi --version` -> `kimi 2.10.1`
 //   - `kimi web --json ...` -> loopback HTTP REST + real RFC 6455 WebSocket `/api/v1/ws`
 //   - `kimi acp` -> ACP v1 stdio JSON-RPC server with `/mcp`, permissions, and `session/cancel`
 func TestHelperProcess(t *testing.T) {
@@ -59,7 +59,7 @@ func TestHelperProcess(t *testing.T) {
 			_ = os.WriteFile(pidFile, []byte(fmt.Sprintf("%d\n", os.Getpid())), 0o600)
 			time.Sleep(10 * time.Second)
 		}
-		fmt.Println("kimi 2.10.0")
+		fmt.Println("kimi 2.10.1")
 		return
 	}
 	if cliArgs[0] == "acp" {
@@ -665,7 +665,7 @@ func runFakeKimiACP() {
 				"jsonrpc": "2.0", "id": parsedID,
 				"result": map[string]any{
 					"protocolVersion": 1,
-					"agentInfo":       map[string]any{"name": "kimi-acp", "version": "2.10.0"},
+					"agentInfo":       map[string]any{"name": "kimi-acp", "version": "2.10.1"},
 					"agentCapabilities": map[string]any{
 						"mcpCapabilities":     mcpCaps,
 						"sessionCapabilities": sessCaps,
@@ -1286,7 +1286,7 @@ func TestKimiProxyDualLaneEndToEnd(t *testing.T) {
 	}
 
 	probeRes, err := Probe(context.Background(), fakeBin, getenv)
-	if err != nil || probeRes.Version != "2.10.0" {
+	if err != nil || probeRes.Version != "2.10.1" {
 		t.Fatalf("unexpected probe: %v %+v", err, probeRes)
 	}
 	var selfBuf bytes.Buffer
@@ -1299,7 +1299,7 @@ func TestKimiProxyDualLaneEndToEnd(t *testing.T) {
 	planRes, err := PlanInstall(context.Background(), proxysdk.RuntimeInstallPlanParams{
 		InstallerVersion: 1,
 		RuntimeID:        "kimi",
-		Version:          "2.10.0",
+		Version:          "2.10.1",
 		ArtifactSHA256:   strings.Repeat("0", 64),
 		Platform:         "darwin-arm64",
 		Distribution:     proxysdk.RuntimeDistribution{Kind: "managed", Format: "tar.gz", EntryRelativePath: "kimi"},

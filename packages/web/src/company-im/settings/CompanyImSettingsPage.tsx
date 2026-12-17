@@ -15,7 +15,7 @@ import {
 import { useBots } from '../../bots/bots-store.js';
 import {
   ACCESS_ENDED_TITLE, CONNECTION_LABEL, IM_UNAVAILABLE_MESSAGE, checkServerAddress, failureMessage,
-  useImAction, useImBots, useImStatus, type ImBotSync, type ImEnrolledStatus, type ImFailure,
+  useImAction, useImBots, useImStatus, type ImBackfillResult, type ImBotSync, type ImEnrolledStatus, type ImFailure,
 } from '../index.js';
 import { CODE_ERRORS, WHO_CAN_SEE_WHAT, hostOf } from './copy.js';
 import { PublishBotsDialog, RemoveMacDialog, publishFailureText, type LocalBotRef } from './CompanyImDialogs.js';
@@ -250,6 +250,9 @@ function EnrolledView({ status, onRetry }: { status: ImEnrolledStatus; onRetry: 
             <button type="button" className="btn sm secondary" disabled={!bots.data || localOnly.length === 0}
                     onClick={() => setPublishing(true)} data-testid="coim-publish">Publish bots…</button>
           </Row>
+          {published.map(bot => (
+            <PublishedBotRow key={bot.local_bot_id} bot={bot} name={labelOf(bot)} />
+          ))}
           {refused.map(bot => (
             <BotStateRow key={bot.local_bot_id} bot={bot} name={labelOf(bot)} host={host} pending={retryPublish.pending}
                          onRun={() => void retryPublish.call([bot.local_bot_id])} />
@@ -286,6 +289,93 @@ function EnrolledView({ status, onRetry }: { status: ImEnrolledStatus; onRetry: 
       {removing && <RemoveMacDialog host={host} published={[...published, ...unsure].map(labelOf)}
                                     onClose={() => setRemoving(false)} />}
     </div>
+  );
+}
+
+function PublishedBotRow({ bot, name }: { bot: ImBotSync; name: string }) {
+  const [conversationId, setConversationId] = useState<string | null>(bot.dm_conversation_id ?? null);
+  const [syncError, setSyncError] = useState<ImFailure | null>(null);
+  const [backfillResult, setBackfillResult] = useState<ImBackfillResult | null>(null);
+  const [backfillError, setBackfillError] = useState<ImFailure | null>(null);
+  const toggleDmSync = useImAction((api, enabled: boolean) => api.setBotDmSync(bot.local_bot_id, enabled));
+  const backfill = useImAction((api, cid: string) => api.backfillConversation(cid));
+
+  useEffect(() => {
+    if (bot.dm_conversation_id) setConversationId(bot.dm_conversation_id);
+  }, [bot.dm_conversation_id]);
+
+  const enabled = Boolean(bot.dm_sync_enabled);
+  const effectiveConvId = bot.dm_conversation_id ?? conversationId;
+
+  async function onToggle(next: boolean) {
+    setSyncError(null);
+    setBackfillError(null);
+    setBackfillResult(null);
+    const result = await toggleDmSync.call(next);
+    if (!result.ok) {
+      setSyncError(result.error);
+      return;
+    }
+    if (result.value.conversation_id) setConversationId(result.value.conversation_id);
+  }
+
+  async function onBackfill() {
+    if (!effectiveConvId) return;
+    setBackfillError(null);
+    setBackfillResult(null);
+    const result = await backfill.call(effectiveConvId);
+    if (!result.ok) {
+      setBackfillError(result.error);
+      return;
+    }
+    setBackfillResult(result.value);
+  }
+
+  return (
+    <Row
+      testId={`coim-published-bot-${bot.local_bot_id}`}
+      title={<span className="coim-botname">{name}<Pill tone="ok">Published</Pill></span>}
+      hint={
+        <>
+          <span>{enabled ? 'Private DM sync to Remote Web is on.' : 'Private DM stays local on this Mac.'}</span>
+          {syncError && <div className="coim-error" role="alert" data-testid={`coim-dmsync-error-${bot.local_bot_id}`}>{failureMessage(syncError)}</div>}
+          {backfillError && <div className="coim-error" role="alert" data-testid={`coim-backfill-error-${bot.local_bot_id}`}>{failureMessage(backfillError)}</div>}
+          {backfillResult && (
+            <div className="coim-dmsync-status" data-testid={`coim-backfill-result-${bot.local_bot_id}`}>
+              {backfillResult.unsupported
+                ? 'This server does not support history backfill yet.'
+                : `Imported ${backfillResult.imported}, existing ${backfillResult.existing}, skipped ${backfillResult.skipped}.`}
+            </div>
+          )}
+        </>
+      }
+    >
+      <div className="coim-dmsync-controls">
+        <label className="switch coim-dmsync-toggle">
+          <input
+            type="checkbox"
+            role="switch"
+            checked={enabled}
+            disabled={toggleDmSync.pending}
+            aria-label={`Sync private DM to Remote Web for ${name}`}
+            data-testid={`coim-dmsync-toggle-${bot.local_bot_id}`}
+            onChange={event => { void onToggle(event.target.checked); }}
+          />
+          <span>Sync private DM to Remote Web</span>
+        </label>
+        {enabled && (
+          <button
+            type="button"
+            className="btn sm secondary"
+            disabled={backfill.pending || toggleDmSync.pending || !effectiveConvId}
+            data-testid={`coim-backfill-${bot.local_bot_id}`}
+            onClick={() => { void onBackfill(); }}
+          >
+            {backfill.pending ? <><LoaderCircle className="spin" aria-hidden />Backfilling...</> : <><History aria-hidden />Backfill history</>}
+          </button>
+        )}
+      </div>
+    </Row>
   );
 }
 

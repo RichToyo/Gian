@@ -240,6 +240,39 @@ func makeRelaySvc(url, bearer string) []proxysdk.HostServiceDescriptor {
 	}}
 }
 
+func TestPABotScopedDispatcherRelay(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/internal/mcp" || r.Header.Get("Authorization") != testValidMCPBearer {
+			t.Error("missing session MCP transport")
+		}
+		var req struct {
+			Params struct {
+				Name      string
+				Arguments struct{ Method string }
+			}
+		}
+		if json.NewDecoder(r.Body).Decode(&req) != nil || req.Params.Name != "gian_pa_call" || req.Params.Arguments.Method != "pa.status" {
+			t.Error("wrong session dispatcher or method")
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":1,"result":{}}`))
+	}))
+	defer upstream.Close()
+	relay, err := NewStdioMCPRelay("gian", makeRelaySvc(upstream.URL+"/internal/mcp", testValidMCPBearer),
+		func(_ context.Context, conversation, tool string, _ any) bool {
+			return conversation == "bot" && tool == "gian_pa_call"
+		})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer relay.Close()
+	relay.rememberListedTools([]byte(`{"result":{"tools":[{"name":"gian_pa_call"}]}}`), true)
+	params := json.RawMessage(`{"name":"mcp_gian_gian_pa_call","arguments":{"method":"pa.status","params":{}},"_meta":{"antigravity.google/conversation_id":"bot"}}`)
+	if _, err := relay.dispatchRPC(nil, "tools/call", json.RawMessage("1"), true, params); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestAntigravityP1_1_StdioRelayHardening(t *testing.T) {
 	// 1. Reject non-loopback URL.
 	if _, err := NewStdioMCPRelay("gian", makeRelaySvc("http://example.com/internal/mcp", testValidMCPBearer), nil); err == nil {

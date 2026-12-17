@@ -145,6 +145,12 @@ export const runUpdateBotLook = define(
   input => updatePaBot(input.botId, { icon: input.icon, color: input.color }),
 );
 
+export const runUpdateBotWorkspace = define(
+  'bot.updateWorkspace',
+  (input: { botId: string; workspaceId: string | null }) => `bot:${input.botId}:workspace:${input.workspaceId ?? 'home'}`,
+  input => updatePaBot(input.botId, { workspaceId: input.workspaceId }),
+);
+
 export const runPauseBot = define(
   'bot.pause',
   (input: { botId: string; paused: boolean }) => `bot:${input.botId}:pause:${input.paused}`,

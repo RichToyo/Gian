@@ -1,0 +1,67 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { hostImExtras } from '../src/conversations/host-im-extras.js';
+
+const message = {
+  id: 'm1', conversation_id: 'c1', sender_member_id: 'member1', root_id: null,
+  body: 'original', mentions: [], reply_count: 0, last_reply_at: null,
+  created_at: '2026-01-01T00:00:00.000Z', edited_at: '2026-01-01T00:01:00.000Z',
+};
+const member = { id: 'member1', kind: 'bot', status: 'active', handle: 'helper', display_name: 'Helper', host_label: null, is_local: true };
+
+afterEach(() => vi.unstubAllGlobals());
+
+describe('Host IM extras', () => {
+  it('loads owner mentions from Home rather than the mention autocomplete route', async () => {
+    const mention = { ...message, edited_at: null };
+    const fetchMock = vi.fn((url: string) => {
+      const body = url.endsWith('/conversations/c1') ? { members: [member] } : {
+        items: [
+          { id: 'home-m1', kind: 'mention', conversation_id: 'c1', message: mention, done: false },
+          { id: 'home-m2', kind: 'thread_reply', conversation_id: 'c1', message: { ...mention, id: 'm2' }, done: false },
+          { id: 'home-m3', kind: 'mention', conversation_id: 'c1', message: { ...mention, id: 'm3' }, done: true },
+        ],
+      };
+      return Promise.resolve(new Response(JSON.stringify(body), { status: 200 }));
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    await expect(hostImExtras.mentions()).resolves.toEqual([{
+      id: 'home-m1', channelId: 'c1', rootId: null, entryId: 'm1',
+      author: { kind: 'bot', id: 'member1', name: 'Helper' }, text: 'original', at: Date.parse(message.created_at),
+    }]);
+    expect(fetchMock).toHaveBeenCalledWith('/api/im/home', expect.objectContaining({ method: 'GET' }));
+    expect(fetchMock).not.toHaveBeenCalledWith('/api/im/mentions', expect.anything());
+  });
+
+  it('edits messages through the Host endpoint', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({ message: { ...message, body: 'revised' } }), { status: 200 }));
+    vi.stubGlobal('fetch', fetchMock);
+    await expect(hostImExtras.edit('c1', 'm1', 'revised')).resolves.toEqual({ entryId: 'm1', text: 'revised', editedAt: Date.parse(message.edited_at) });
+    expect(fetchMock).toHaveBeenCalledWith('/api/im/conversations/c1/messages/m1', expect.objectContaining({ method: 'PATCH', body: JSON.stringify({ body: 'revised' }) }));
+  });
+
+  it('loads and saves Later items with Host wire conversion', async () => {
+    const later = { id: 'l1', conversation_id: 'c1', message, saved_at: '2026-01-01T00:02:00.000Z', done: false };
+    const fetchMock = vi.fn((url: string) => {
+      const body = url.endsWith('/conversations/c1') ? { members: [member] } : { items: [later] };
+      return Promise.resolve(new Response(JSON.stringify(body), { status: 200 }));
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    const items = await hostImExtras.laterItems();
+    expect(items[0]).toMatchObject({ id: 'l1', channelId: 'c1', entryId: 'm1', text: 'original', author: { kind: 'bot', name: 'Helper' } });
+    await hostImExtras.saveLater(items[0]!);
+    expect(fetchMock).toHaveBeenCalledWith('/api/im/later', expect.objectContaining({ method: 'POST', body: JSON.stringify({ conversation_id: 'c1', message_id: 'm1', saved: true }) }));
+  });
+
+  it('sends merged forwards using source message IDs', async () => {
+    const input = {
+      target: { channelId: 'c2', rootId: null }, note: 'FYI', mentionedBotIds: [],
+      source: { channelId: 'c1', title: 'Build', kind: 'group' as const },
+      messages: [{ entryId: 'm1', author: { kind: 'bot' as const, id: 'member1', name: 'Helper' }, at: 1, text: 'original' }],
+    };
+    const forwarded = { ...message, edited_at: null, forward: { source_conversation_id: 'c1', source_title: 'Build', messages: [{ sender_member_id: 'member1', body: 'original', created_at: message.created_at }] } };
+    const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({ message: forwarded }), { status: 201 }));
+    vi.stubGlobal('fetch', fetchMock);
+    await expect(hostImExtras.forward(input)).resolves.toMatchObject({ id: 'm1', note: 'FYI', messages: [{ entryId: 'm1', text: 'original' }] });
+    expect(fetchMock).toHaveBeenCalledWith('/api/im/forward', expect.objectContaining({ method: 'POST', body: JSON.stringify({ source_conversation_id: 'c1', message_ids: ['m1'], destination_conversation_id: 'c2', note: 'FYI' }) }));
+  });
+});

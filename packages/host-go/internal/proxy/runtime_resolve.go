@@ -176,7 +176,8 @@ func ResolveLocalRuntimeBinary(pluginID string, getenv func(string) string) stri
 		}
 	}
 	addBinOnPath := func(binName string) {
-		for _, dir := range filepath.SplitList(getenv("PATH")) {
+		pathEnv := getenv("PATH")
+		for _, dir := range filepath.SplitList(pathEnv) {
 			dir = strings.TrimSpace(dir)
 			if dir == "" {
 				continue
@@ -185,8 +186,10 @@ func ResolveLocalRuntimeBinary(pluginID string, getenv func(string) string) stri
 				candidates = append(candidates, abs)
 			}
 		}
-		if p, err := exec.LookPath(binName); err == nil && filepath.IsAbs(p) {
-			candidates = append(candidates, p)
+		if pathEnv == os.Getenv("PATH") {
+			if p, err := exec.LookPath(binName); err == nil && filepath.IsAbs(p) {
+				candidates = append(candidates, p)
+			}
 		}
 	}
 	addStandardDirs := func(binName string) {

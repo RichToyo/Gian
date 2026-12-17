@@ -804,8 +804,11 @@ type ForkBoundary struct {
 }
 
 type HostServiceTransport struct {
-	Type    string            `json:"type"` // "streamable-http"
-	URL     string            `json:"url"`
+	Type    string            `json:"type"` // "stdio" | "streamable-http" | "sse"
+	URL     string            `json:"url,omitempty"`
+	Command string            `json:"command,omitempty"`
+	Args    []string          `json:"args,omitempty"`
+	Env     map[string]string `json:"env,omitempty"`
 	Headers map[string]string `json:"headers,omitempty"`
 }
 

@@ -32,6 +32,10 @@ describe('company IM HTTP adapter: route mapping', () => {
     ['publish', api => api.publishBots(['dev-bot', 'ops']), 'POST', '/api/im/bots/publish',
       { local_bot_ids: ['dev-bot', 'ops'], confirmed: true }, { bots: [] }],
     ['reconcile', api => api.reconcileBots(['dev-bot']), 'POST', '/api/im/bots/reconcile', { local_bot_ids: ['dev-bot'] }, { bots: [] }],
+    ['setBotDmSync', api => api.setBotDmSync('dev-bot', true), 'POST', '/api/im/bots/dev-bot/dm-sync',
+      { enabled: true }, { local_bot_id: 'dev-bot', enabled: true, conversation_id: 'dm-1' }],
+    ['backfillConversation', api => api.backfillConversation('dm-1'), 'POST', '/api/im/conversations/dm-1/backfill',
+      {}, { imported: 2, existing: 1, skipped: 0, unsupported: false, total: 3 }],
     ['disconnect', api => api.disconnect(), 'POST', '/api/im/disconnect', {}, { state: 'disconnected' }],
     ['unenroll', api => api.unenroll(), 'POST', '/api/im/unenroll', { confirmed: true }, { state: 'unenrolled' }],
     ['members', api => api.members(), 'GET', '/api/im/members', undefined, { members: [] }],
@@ -62,6 +66,20 @@ describe('company IM HTTP adapter: route mapping', () => {
       }
     });
   }
+
+  it('reads and toggles reactions through the Host routes', async () => {
+    const { fetch, calls } = stubFetch(() => ({ body: { reactions: [{ emoji: '🎉', member_ids: ['m1'] }] } }));
+    const api = createHttpCompanyImApi({ fetch });
+    expect(await api.reactions('c-1', 'm-1')).toEqual({ ok: true, value: [{ emoji: '🎉', member_ids: ['m1'] }] });
+    expect(await api.react('c-1', 'm-1', '🎉', false)).toEqual({ ok: true, value: [{ emoji: '🎉', member_ids: ['m1'] }] });
+    expect(calls.map(call => [call.init.method, call.url])).toEqual([
+      ['GET', '/api/im/conversations/c-1/messages/m-1/reactions'],
+      ['POST', '/api/im/conversations/c-1/messages/m-1/reactions'],
+    ]);
+    expect(JSON.parse(String(calls[1]!.init.body))).toEqual({ emoji: '🎉', on: false });
+    expect(api.supports('reactions')).toBe(true);
+    expect(api.supports('react')).toBe(true);
+  });
 
   it('answers UNSUPPORTED for every operation without a Host route, with no request', async () => {
     const { fetch, calls } = stubFetch(() => ({ body: {} }));
