@@ -3,7 +3,7 @@
   "product": "Gian",
   "repository": "RichToyo/Gian",
   "sourceRepository": "RichToyo/Gian-Dev",
-  "sourceCommit": "5ff4192beaf226d6f163f56cc35a1baaee883b8c",
+  "sourceCommit": "43b32f72b883026aade2c005dc0f004b0cd62671",
   "workingTree": false,
   "files": [
     {
@@ -16664,12 +16664,12 @@
     {
       "path": "pnpm-lock.yaml",
       "mode": 420,
-      "sha256": "9e1989214d7be613d09be92ca80092f91be5dc30dcb9b4c8d268b223d07bd362"
+      "sha256": "96a12144ebf8cce972b0d77dc4c4f050706953ce3b115e354e6b7e60c70e5a8d"
     },
     {
       "path": "pnpm-workspace.yaml",
       "mode": 420,
-      "sha256": "8454e4539e522526e0183cf566e662823fb2723f4c02366c89872291dd40c346"
+      "sha256": "5ffbfb6998ff4e075f74022dc71e8fbf37619c14ad23d0f143591ba296f2940b"
     },
     {
       "path": "README.md",

@@ -10,6 +10,8 @@ overrides:
   cross-spawn: 7.1.2
   ajv@8>fast-uri: 3.1.8
   '@deepseek-ai/dsh-mcp-client>@modelcontextprotocol/client': 2.3.1
+  '@deepseek-ai/dsh-cua-mcp>@modelcontextprotocol/server': 2.3.1
+  '@deepseek-ai/dsh-upstream-skills>tar': 8.1.9
   cacheable-request>http-cache-semantics: 4.3.0
   express-rate-limit@8>ip-address: 10.7.1
   express@5>body-parser: 2.4.0
@@ -5166,8 +5168,8 @@ packages:
       '@cfworker/json-schema':
         optional: true
 
-  '@modelcontextprotocol/server@2.2.0':
-    resolution: {integrity: sha512-qFnltjus6Gk8Lx6J1w2RXmr3YPN22MNT6qD6zjAkaiWIlFIFxWClz0rXHNuJF/KSUyn5YGhkSvXkWDbQHVLFEQ==}
+  '@modelcontextprotocol/server@2.3.1':
+    resolution: {integrity: sha512-e59MfWuSssj6DoQ96JCTqdW1AXT5/XtnTl0WWd6MU1Ka434fFUGGosCLJbGNySDhHGvxQWoRWK137FXYFkYNWw==}
     engines: {node: '>=20'}
 
   '@noble/hashes@1.4.0':
@@ -8361,6 +8363,10 @@ packages:
     resolution: {integrity: sha512-MFO/QzvtAOmJbkhOaCTvbGcFN9L9b+JunIsDwaKljSOdcLMea3NJ1k9Usz/rjdfSXTq4dfzfeS7W4p4YOAAHeA==}
     engines: {node: '>=18'}
 
+  tar@8.1.9:
+    resolution: {integrity: sha512-Plyss5boVYRxjz6MJKWsEvXdCsIHqIheY/E/ZqbNIbsPhh0IBIvfumnSHzjeZT3tNV3k5+37+YR5sGoFi9ZIBg==}
+    engines: {node: '>=22'}
+
   temp-file@3.4.0:
     resolution: {integrity: sha512-C5tjlC/HCtVUOi3KWVokd4vHVViOmGjtLwIh4MuzPo/nMYTV/p1urt3RnMz2IWXDdKEGJH3k5+KPxtqRsUYGtg==}
 
@@ -10493,7 +10499,7 @@ snapshots:
       '@deepseek-ai/dsh-user-questions': 0.3.0-rc.3(0a14546b51ac0111bb7590131e26a114)
       '@deepseek-ai/dsh-working-directory': 0.3.0-rc.3(31111995e7b61c050e9d20bd861b1f06)
       '@deepseek-ai/schemastery': 3.20.1
-      '@modelcontextprotocol/server': 2.2.0
+      '@modelcontextprotocol/server': 2.3.1
       commander: 15.0.0
     optionalDependencies:
       '@deepseek-ai/dsh-cua-macos': 0.3.0-rc.3(1f4c1448d8a1788a25e355bd3c62bf61)
@@ -13210,7 +13216,7 @@ snapshots:
       '@deepseek-ai/dsh-skill': 0.3.0-rc.3(@deepseek-ai/cordis@4.2.1)(@deepseek-ai/dsh-error@0.3.0-rc.3(@deepseek-ai/cordis@4.2.1))(@deepseek-ai/dsh-llm@0.3.0-rc.3(@deepseek-ai/cordis@4.2.1)(@deepseek-ai/dsh-error@0.3.0-rc.3(@deepseek-ai/cordis@4.2.1)))(@deepseek-ai/dsh-scope@0.3.0-rc.3(@deepseek-ai/cordis@4.2.1))
       '@deepseek-ai/dsh-timeout': 0.3.0-rc.3(@deepseek-ai/cordis@4.2.1)
       '@deepseek-ai/schemastery': 3.20.1
-      tar: 7.5.22
+      tar: 8.1.9
       yaml: 2.9.1
 
   '@deepseek-ai/dsh-user-approval@0.3.0-rc.3(31ccd4febc64502aaf320da82ec9e5fd)':
@@ -14784,9 +14790,9 @@ snapshots:
     transitivePeerDependencies:
       - supports-color
 
-  '@modelcontextprotocol/server@2.2.0':
+  '@modelcontextprotocol/server@2.3.1':
     dependencies:
-      '@modelcontextprotocol/core': 2.2.0
+      '@modelcontextprotocol/core': 2.3.1
       zod: 4.6.6
 
   '@noble/hashes@1.4.0': {}
@@ -18479,6 +18485,8 @@ snapshots:
       minipass: 7.1.3
       minizlib: 3.1.0
       yallist: 5.0.0
+
+  tar@8.1.9: {}
 
   temp-file@3.4.0:
     dependencies:
