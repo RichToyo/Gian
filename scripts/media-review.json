@@ -66,14 +66,6 @@
       "sha256": "434e4bf19f8dcb0358f4ec8ccc3fcd9f25b1967dfc7cd3eb885f6e51722dc5a0"
     },
     {
-      "path": "catalog/official-source/plugins/com.zhipu.zcode/assets/logo-dark.png",
-      "sha256": "5725ded891aa51f9f44d25b8fdab9cdbe4a04f4358821764bbb034600c2477a3"
-    },
-    {
-      "path": "catalog/official-source/plugins/com.zhipu.zcode/assets/logo-light.png",
-      "sha256": "5725ded891aa51f9f44d25b8fdab9cdbe4a04f4358821764bbb034600c2477a3"
-    },
-    {
       "path": "catalog/official-source/plugins/grok/assets/logo-dark.png",
       "sha256": "2c645c9b9ab3a2d0669f8ac5cb41edd6e8917093d0f611ebfe99e50b4f2d233e"
     },

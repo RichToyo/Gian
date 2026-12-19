@@ -100,9 +100,9 @@ test('the Proxy mock profile is derived for every shipping package with an owned
 test('Proxy mock Agent seed uses open pluginId and no legacy kind', async (t) => {
   const dataDir = await mkdtemp(join(tmpdir(), 'gian-e2e-agent-seed-'));
   t.after(() => rm(dataDir, { recursive: true, force: true }));
-  await seedProxyMockAgent(dataDir, 'zcode');
+  await seedProxyMockAgent(dataDir, 'antigravity');
   const config = JSON.parse(await readFile(join(dataDir, 'agents.json'), 'utf8'));
-  assert.equal(config.agents[0].pluginId, 'com.zhipu.zcode');
+  assert.equal(config.agents[0].pluginId, 'io.gian.antigravity');
   assert.equal(config.agents[0].proxy, null);
   assert.equal(config.agents[0].cliPath, '/usr/bin/git');
 });

@@ -247,7 +247,9 @@ describe('attachments', () => {
     expect(tile).toHaveTextContent('failure.png');
     // The picture comes from the entry's attachment route (it survives a reload).
     expect(tile.querySelector('img')).toHaveAttribute('src', '/api/pa/channels/build/entries/question/attachments/shot');
-    expect(within(files).queryByRole('link')).toBeNull();
+    const download = within(files).getByTestId('sent-file-log-download');
+    expect(download).toHaveAttribute('href', '/api/pa/channels/build/entries/question/attachments/log');
+    expect(download).toHaveAttribute('download', 'build.log');
     expect(within(screen.getByTestId('timeline')).queryByTestId(`attachments-${'public'}`)).toBeNull();
   });
 });

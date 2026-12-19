@@ -70,10 +70,11 @@ describe('tab bar unread badges', () => {
       title: 'Dev Bot', badge: 120, badgeLabel: '120 unread',
     });
     expect(describeHostTab(runtime, { kind: 'im', view: 'threads' }, [], t)).toMatchObject({
-      title: 'Threads', badge: 7, badgeLabel: '7 unread threads',
+      title: 'Threads', unreadLabel: '7 unread threads',
     });
+    expect(describeHostTab(runtime, { kind: 'im', view: 'threads' }, [], t).badge).toBeUndefined();
     expect(describeHostTab(runtime, { kind: 'im', view: 'later' }, [], t).badge).toBeUndefined();
     expect(describeHostTab(runtime, { kind: 'im', view: 'drafts' }, [], t).badge).toBeUndefined();
-    expect(describeHostTab(fakeRuntime({}, 0), { kind: 'im', view: 'threads' }, [], t).badge).toBeUndefined();
+    expect(describeHostTab(fakeRuntime({}, 0), { kind: 'im', view: 'threads' }, [], t).unreadLabel).toBeUndefined();
   });
 });

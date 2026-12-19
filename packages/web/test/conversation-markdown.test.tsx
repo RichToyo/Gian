@@ -76,10 +76,12 @@ const rules = (css: string) => [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)]
 describe('conversation Markdown CSS guard', () => {
   it('conversations.css never restyles the Markdown under .cv-bd (the session rules own it)', () => {
     const cv = rules(read('src/styles/conversations.css')).filter(rule => /\.cv-bd\b/.test(rule.selector));
-    // Only the body's own gap under the author line; no element rules
-    // (`.cv-bd p`, `.cv-bd ul`…) and no type on the body itself.
-    expect(cv.map(rule => rule.selector)).toEqual(['.cv-bd']);
-    expect(cv[0]!.body).not.toMatch(/(^|;|\s)(font[\w-]*|line-height|letter-spacing|word-spacing|color)\s*:/);
+    // Only the body's own gap under the author line and compact card line-clamping;
+    // no element rules (`.cv-bd p`, `.cv-bd ul`…) and no type on the body itself.
+    expect(cv.map(rule => rule.selector)).toEqual(['.cv-bd', '.cv-followed[data-compact] .cv-bd']);
+    for (const rule of cv) {
+      expect(rule.body).not.toMatch(/(^|;|\s)(font[\w-]*|line-height|letter-spacing|word-spacing|color)\s*:/);
+    }
   });
 
   it('the session rules the conversation relies on exist in @gian/chat-ui', () => {

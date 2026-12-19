@@ -3,7 +3,7 @@
   "product": "Gian",
   "repository": "RichToyo/Gian",
   "sourceRepository": "RichToyo/Gian-Dev",
-  "sourceCommit": "9b2107aca6d5af2efb8823fdc96773be2550b7b3",
+  "sourceCommit": "eeab6a72ab247aac3e3ddbc10b28abe6dc6db751",
   "workingTree": false,
   "files": [
     {
@@ -15554,7 +15554,7 @@
     {
       "path": "packages/web/test/conversation-markdown.test.tsx",
       "mode": 420,
-      "sha256": "a7258f6f4e9ae8c3fa6772a872755f0c5eaadc4d25e655fd006dbae6d208dc1b"
+      "sha256": "7032ee26a4ff9b64e910e3713171f4339d376eaa3ab337ff0e3a79d6d5067fd2"
     },
     {
       "path": "packages/web/test/conversation-reactions.test.tsx",
@@ -15564,7 +15564,7 @@
     {
       "path": "packages/web/test/conversation-scope.test.tsx",
       "mode": 420,
-      "sha256": "e2be911f4ca5ac1ef63cd3e0c9c69bb6bfde84373c65af1ebeb882c4b0d97f14"
+      "sha256": "c3773c32942aacda7d66ee9075b9261590e91e24a0e7b24753d63b65145d89ab"
     },
     {
       "path": "packages/web/test/conversation-sidebar.test.tsx",
@@ -16544,7 +16544,7 @@
     {
       "path": "packages/web/test/tab-unread-badge.test.tsx",
       "mode": 420,
-      "sha256": "b69138ed4f605da8f1f8039706db00de510923288485b552f918c75fb41631e6"
+      "sha256": "831a6ec55527c1e9d46a5aa6b90146f931d6f69ab855554833c334a8448bac08"
     },
     {
       "path": "packages/web/test/terminal-launch-profile.test.ts",
@@ -17144,7 +17144,7 @@
     {
       "path": "scripts/media-review.json",
       "mode": 420,
-      "sha256": "860a1fd0bafd47b25777ba753eeeec3c224607525950aa3cd0dbec6529ef26db"
+      "sha256": "e3b4c6e304fe3e6c2e7be91a64c34795b60afa97bdd4dc711fed10e9b8d9eb2e"
     },
     {
       "path": "scripts/node-entitlements.test.mjs",
@@ -17289,7 +17289,7 @@
     {
       "path": "scripts/public-english.test.mjs",
       "mode": 420,
-      "sha256": "37d62fa93f9a8045272988883d6b844689a2012b9363488021974f405ec92766"
+      "sha256": "e2115c282842c2fe7180c92116c354a18c7d686d6c5bd542ab04b0197d191d66"
     },
     {
       "path": "scripts/quality-lock.mjs",
@@ -17389,7 +17389,7 @@
     {
       "path": "scripts/run-e2e.test.mjs",
       "mode": 420,
-      "sha256": "c03e0167a7f773fd924b0d2593038932f136ab5bce28babeae21b414c231f065"
+      "sha256": "70bb2cb92a1057cc2e02a9c10ea70f165489ec08c76648442a1056a548826c6d"
     },
     {
       "path": "scripts/run-giandev-acceptance.mjs",
@@ -17689,7 +17689,7 @@
     {
       "path": "test/proxy-real-acceptance.json",
       "mode": 420,
-      "sha256": "19ac66d6fd5bb3ca01a66cf201eac4e085d62709ffcb5273b4eb17f43e0fe124"
+      "sha256": "960bbb26144dfa39cb23d016254c41108fe28c00d260a36cc674646014727406"
     },
     {
       "path": "test/selection-map.json",
