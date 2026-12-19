@@ -6,8 +6,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
+	"maps"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -152,6 +155,7 @@ type Manager struct {
 	hostServicesMu          sync.RWMutex
 	hostServices            HostServiceIssuer
 	onTurnReserved          func(ctx context.Context, sessionID, turnID, queueID, deliveryID string)
+	bindPAOrigin            PAOriginBinder
 	interactionRouter       InteractionRouter
 	paOpenWorkProvider      PAOpenWorkItemsProvider
 	paNativeContextProvider PANativeContextProvider
@@ -578,6 +582,10 @@ func (m *Manager) reconcileOrphanedStateOnBoot(ctx context.Context) error {
 		return err
 	}
 
+	if err := reconcileClaim(ctx, tx, ""); err != nil {
+		_ = tx.Rollback()
+		return err
+	}
 	// P1-04 (Round 5 & Round 6): Distinguish already-dispatched/ambiguous queue claims from definite
 	// pre-dispatch failures.
 	// 1. If a claimed queue entry has a linked tool_deliveries row with state <> 'pre_dispatch_failed'
@@ -607,6 +615,7 @@ func (m *Manager) reconcileOrphanedStateOnBoot(ctx context.Context) error {
 	return tx.Commit()
 }
 
+
 func (m *Manager) Events() *EventStore { return m.events }
 func (m *Manager) Usage() *UsageStore  { return m.usage }
 
@@ -621,6 +630,17 @@ func (m *Manager) getHostServices() HostServiceIssuer {
 	m.hostServicesMu.RLock()
 	defer m.hostServicesMu.RUnlock()
 	return m.hostServices
+}
+
+var errPAOriginReservation = errors.New("bind PA turn origin")
+
+// PAOriginBinder persists trusted dispatch metadata inside the turn reservation.
+type PAOriginBinder func(context.Context, *sql.Tx, string, string, any) error
+
+func (m *Manager) SetPAOriginBinder(fn PAOriginBinder) {
+	m.hostServicesMu.Lock()
+	m.bindPAOrigin = fn
+	m.hostServicesMu.Unlock()
 }
 
 // SetOnTurnReserved registers an optional synchronous hook invoked right after a turn
@@ -1030,8 +1050,26 @@ func convertProxyConfigOptionToShared(o proxy.ConfigOption, turnValues map[strin
 // strictly typed @gian/shared NativeConfigOption DTOs, and available_actions (M1 Rebase Item 4, P1-11, P2-03).
 func (m *Manager) sessionToWire(ctx context.Context, s storage.Session) storage.SessionWire {
 	w := s.ToWire()
-	var sessCfgStr, turnCfgStr sql.NullString
-	_ = m.db.Reader().QueryRowContext(ctx, `SELECT session_config_json, turn_config_json FROM sessions WHERE id = ?`, s.ID).Scan(&sessCfgStr, &turnCfgStr)
+	var sessCfgStr, turnCfgStr, assignBotID, assignBotSessID sql.NullString
+	_ = m.db.Reader().QueryRowContext(ctx, `
+		SELECT s.session_config_json, s.turn_config_json,
+			(SELECT a.bot_id FROM pa_assignments a WHERE a.session_id = s.id ORDER BY a.updated_at DESC, a.rowid DESC LIMIT 1),
+			(SELECT b.session_id FROM pa_assignments a JOIN pa_bots b ON b.id = a.bot_id WHERE a.session_id = s.id ORDER BY a.updated_at DESC, a.rowid DESC LIMIT 1)
+		FROM sessions s WHERE s.id = ?
+	`, s.ID).Scan(&sessCfgStr, &turnCfgStr, &assignBotID, &assignBotSessID)
+	if assignBotSessID.Valid {
+		if v := strings.TrimSpace(assignBotSessID.String); v != "" {
+			w.CreatedBySessionID = &v
+		}
+	}
+	if assignBotID.Valid && w.CreatedByActorID == nil {
+		if bid := strings.TrimSpace(assignBotID.String); bid != "" {
+			kind := "internal_session"
+			actor := "bot:" + bid
+			w.CreatedByActorKind = &kind
+			w.CreatedByActorID = &actor
+		}
+	}
 	if sessCfgStr.Valid && sessCfgStr.String != "" {
 		w.ExecutorConfig.Values = storage.NormalizeExecutorConfigValues(sessCfgStr.String)
 		if s.Executor == "claude" {
@@ -1043,9 +1081,22 @@ func (m *Manager) sessionToWire(ctx context.Context, s storage.Session) storage.
 	if turnCfgStr.Valid && turnCfgStr.String != "" {
 		_ = json.Unmarshal([]byte(turnCfgStr.String), &turnVals)
 	}
+	if len(turnVals) > 0 {
+		w.TurnConfig = maps.Clone(turnVals)
+	}
 	var caps map[string]int
 	if ls := m.getLiveSession(s.ID); ls != nil {
 		m.liveMu.RLock()
+		if len(ls.turnConfigOptions) > 0 {
+			cfgOpts := make([]any, 0, len(ls.turnConfigOptions))
+			for _, o := range ls.turnConfigOptions {
+				cfgOpts = append(cfgOpts, o)
+			}
+			w.TurnConfigOptions = cfgOpts
+		}
+		if rev := strings.TrimSpace(ls.turnConfigRevision); rev != "" {
+			w.TurnConfigRevision = &rev
+		}
 		opts := make([]any, 0, len(ls.turnConfigOptions))
 		for _, o := range ls.turnConfigOptions {
 			if o.ID == "permission_mode" && s.Executor == "claude" && s.ApprovalMode != nil {
@@ -1576,9 +1627,10 @@ func (m *Manager) attachLiveProxySessionLocked(ctx context.Context, sess *storag
 	}
 	var nativeRef *proxy.NativeSessionRef
 	isNewSource := true
+	hasPersistedHistory := m.sessionHasPersistedHistory(ctx, sess.ID)
 	if sess.NativeSessionID != nil && *sess.NativeSessionID != "" {
 		historyMode := "replay"
-		if m.sessionHasPersistedHistory(ctx, sess.ID) ||
+		if hasPersistedHistory ||
 			(proxy.CanonicalProviderID(sess.Executor) == "kimi" && len(hostServices) > 0) ||
 			!client.HasCapability(proxy.CapSessionReplay) {
 			historyMode = "none"
@@ -1594,6 +1646,7 @@ func (m *Manager) attachLiveProxySessionLocked(ctx context.Context, sess *storag
 			hostLease = nil
 		}
 	}
+	clearedStaleNative := false
 	createRes, err := client.SessionCreate(ctx, proxy.SessionCreateParams{
 		SessionID:      sess.ID,
 		Workspace:      proxy.WorkspaceSpec{CWD: workspacePath, Roots: []string{workspacePath}},
@@ -1602,6 +1655,22 @@ func (m *Manager) attachLiveProxySessionLocked(ctx context.Context, sess *storag
 		Config:         proxy.ConfigMap(sessionCfg),
 		HostServices:   hostServices,
 	})
+	if err != nil && nativeRef != nil && isNativeSessionNotFoundErr(err) && !hasPersistedHistory {
+		// Unused native sessions (e.g., Codex thread/start before any turn was ever sent)
+		// have no rollout persisted on disk across host/proxy restarts. Fall back cleanly
+		// to creating a fresh native session when zero turns/events have ever been recorded.
+		nativeRef = nil
+		isNewSource = true
+		clearedStaleNative = true
+		createRes, err = client.SessionCreate(ctx, proxy.SessionCreateParams{
+			SessionID:      sess.ID,
+			Workspace:      proxy.WorkspaceSpec{CWD: workspacePath, Roots: []string{workspacePath}},
+			NativeSession:  nil,
+			ForkBoundaries: forkBoundaries,
+			Config:         proxy.ConfigMap(sessionCfg),
+			HostServices:   hostServices,
+		})
+	}
 	if err != nil {
 		revokeUnpublishedLease()
 		teardownAttach("")
@@ -1702,12 +1771,16 @@ func (m *Manager) attachLiveProxySessionLocked(ctx context.Context, sess *storag
 		return fmt.Errorf("%w: session %q already attached concurrently", ErrConflict, sess.ID)
 	}
 
-	if pendingNativeID != "" {
+	if pendingNativeID != "" || clearedStaleNative {
+		var dbNative any
+		if pendingNativeID != "" {
+			dbNative = pendingNativeID
+		}
 		m.writeMu.Lock()
 		res, nErr := m.db.Writer().ExecContext(ctx, `
 			UPDATE sessions SET native_session_id = ?, updated_at = datetime('now')
 			WHERE id = ? AND revision = ?
-		`, pendingNativeID, sess.ID, startSessRev)
+		`, dbNative, sess.ID, startSessRev)
 		m.writeMu.Unlock()
 		var rowsAff int64
 		if nErr == nil {
@@ -1723,8 +1796,12 @@ func (m *Manager) attachLiveProxySessionLocked(ctx context.Context, sess *storag
 			}
 			return fmt.Errorf("%w: session %q changed while persisting native_session_id (rows=%d)", ErrConflict, sess.ID, rowsAff)
 		}
-		nid := pendingNativeID
-		sess.NativeSessionID = &nid
+		if pendingNativeID != "" {
+			nid := pendingNativeID
+			sess.NativeSessionID = &nid
+		} else {
+			sess.NativeSessionID = nil
+		}
 	}
 
 	// Never publish a live proxy with a provisional or failed credential.
@@ -2167,10 +2244,10 @@ func (m *Manager) mergeSessionJSONFieldsInternal(ctx context.Context, sessionID 
 	if err != nil {
 		return err
 	}
-	var curSessJSON, curTurnJSON sql.NullString
+	var curSessJSON, curTurnJSON, curModel sql.NullString
 	var curRev int
 	var executor string
-	if err := tx.QueryRowContext(ctx, `SELECT session_config_json, turn_config_json, revision, executor FROM sessions WHERE id = ?`, sessionID).Scan(&curSessJSON, &curTurnJSON, &curRev, &executor); err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT session_config_json, turn_config_json, revision, executor, model FROM sessions WHERE id = ?`, sessionID).Scan(&curSessJSON, &curTurnJSON, &curRev, &executor, &curModel); err != nil {
 		_ = tx.Rollback()
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrNotFound
@@ -2179,7 +2256,7 @@ func (m *Manager) mergeSessionJSONFieldsInternal(ctx context.Context, sessionID 
 	}
 	if expectedRev != nil && curRev != *expectedRev {
 		_ = tx.Rollback()
-		return fmt.Errorf("%w: expected revision %d, actual %d", ErrRevisionMismatch, *expectedRev, curRev)
+		return revisionMismatch("mergeSessionJSONFields", *expectedRev, curRev)
 	}
 
 	if executor == "claude" {
@@ -2205,14 +2282,31 @@ func (m *Manager) mergeSessionJSONFieldsInternal(ctx context.Context, sessionID 
 		}
 		nextSessJSON = sql.NullString{String: string(raw), Valid: true}
 	}
+	syncCols := extractTurnConfigLegacyColumns(executor, turnCfgPatch)
 	nextTurnJSON := curTurnJSON
 	if turnCfgPatch != nil {
 		merged := map[string]any{}
 		if curTurnJSON.Valid && curTurnJSON.String != "" {
 			_ = json.Unmarshal([]byte(curTurnJSON.String), &merged)
 		}
+		prevModel := ""
+		if curModel.Valid {
+			prevModel = strings.TrimSpace(curModel.String)
+		} else if oldM, ok := merged["model"]; ok && oldM != nil {
+			prevModel = strings.TrimSpace(fmt.Sprint(oldM))
+		}
 		for k, v := range turnCfgPatch {
 			merged[k] = v
+		}
+		if syncCols.modelSet && !syncCols.effortSet && syncCols.model.String != prevModel {
+			advertisedOpts := m.snapshotAdvertisedTurnOptions(sessionID)
+			if len(collectExistingThinkingKeys(turnCfgPatch, advertisedOpts)) == 0 {
+				for _, key := range collectExistingThinkingKeys(merged, advertisedOpts) {
+					delete(merged, key)
+				}
+				syncCols.effortSet = true
+				syncCols.effort = sql.NullString{}
+			}
 		}
 		raw, err := json.Marshal(merged)
 		if err != nil {
@@ -2223,16 +2317,23 @@ func (m *Manager) mergeSessionJSONFieldsInternal(ctx context.Context, sessionID 
 	}
 
 	if sessionCfgPatch != nil || turnCfgPatch != nil {
-		// Keep native Claude selections and session:set_mode on one revision.
-		// A subsequent explicit Ask must override any saved bypass.
-		mode, modeChanged := claudeApprovalSelection(turnCfgPatch)
+		// Keep legacy columns in sync with turn_config_json on the same revision
+		// so subsequent turn dispatch respects whichever control was updated last.
 		res, err := tx.ExecContext(ctx, `
 			UPDATE sessions
 			SET session_config_json = ?, turn_config_json = ?,
-			    approval_mode = CASE WHEN executor = 'claude' AND ? THEN ? ELSE approval_mode END,
+			    model = CASE WHEN ? THEN ? ELSE model END,
+			    thinking_effort = CASE WHEN ? THEN ? ELSE thinking_effort END,
+			    approval_mode = CASE WHEN ? THEN ? ELSE approval_mode END,
+			    service_tier = CASE WHEN ? THEN ? ELSE service_tier END,
 			    revision = revision + 1, updated_at = datetime('now')
 			WHERE id = ? AND revision = ?
-		`, nextSessJSON, nextTurnJSON, modeChanged, mode, sessionID, curRev)
+		`, nextSessJSON, nextTurnJSON,
+			syncCols.modelSet, syncCols.model,
+			syncCols.effortSet, syncCols.effort,
+			syncCols.modeSet, syncCols.mode,
+			syncCols.tierSet, syncCols.tier,
+			sessionID, curRev)
 		if err != nil {
 			_ = tx.Rollback()
 			return err
@@ -2254,6 +2355,239 @@ func (m *Manager) mergeSessionJSONFieldsInternal(ctx context.Context, sessionID 
 		}
 	}
 	return tx.Commit()
+}
+
+type legacyTurnColumnSync struct {
+	modelSet, effortSet, modeSet, tierSet bool
+	model, effort, mode, tier             sql.NullString
+}
+
+func optionalTrimmedNullString(v any) (sql.NullString, bool) {
+	if v == nil {
+		return sql.NullString{}, true
+	}
+	s, ok := v.(string)
+	if !ok {
+		return sql.NullString{}, false
+	}
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return sql.NullString{}, true
+	}
+	return sql.NullString{String: s, Valid: true}, true
+}
+
+func extractTurnConfigLegacyColumns(executor string, patch map[string]any) legacyTurnColumnSync {
+	var out legacyTurnColumnSync
+	if patch == nil {
+		return out
+	}
+	if v, ok := patch["model"]; ok {
+		if ns, valid := optionalTrimmedNullString(v); valid {
+			out.modelSet, out.model = true, ns
+		}
+	}
+	for _, key := range knownThinkingOptionIDs {
+		if v, ok := patch[key]; ok {
+			if ns, valid := optionalTrimmedNullString(v); valid {
+				out.effortSet, out.effort = true, ns
+				break
+			}
+		}
+	}
+	if proxy.CanonicalProviderID(executor) == "claude" {
+		if mode, changed := claudeApprovalSelection(patch); changed {
+			out.modeSet = true
+			if s := strings.TrimSpace(mode); s != "" {
+				out.mode = sql.NullString{String: s, Valid: true}
+			}
+		}
+	} else if v, ok := patch["approval_mode"]; ok {
+		if ns, valid := optionalTrimmedNullString(v); valid {
+			out.modeSet, out.mode = true, ns
+		}
+	}
+	if v, ok := patch["service_tier"]; ok {
+		if ns, valid := optionalTrimmedNullString(v); valid {
+			out.tierSet, out.tier = true, ns
+		}
+	} else if v, ok := patch["fast"]; ok {
+		if v == nil {
+			out.tierSet = true
+		} else if b, isBool := v.(bool); isBool {
+			out.tierSet = true
+			if b {
+				out.tier = sql.NullString{String: "fast", Valid: true}
+			}
+		}
+	}
+	return out
+}
+
+func (m *Manager) snapshotAdvertisedTurnOptions(sessionID string) []proxy.ConfigOption {
+	m.liveMu.RLock()
+	defer m.liveMu.RUnlock()
+	if ls := m.live[sessionID]; ls != nil && len(ls.turnConfigOptions) > 0 {
+		return append([]proxy.ConfigOption(nil), ls.turnConfigOptions...)
+	}
+	return nil
+}
+
+func collectExistingThinkingKeys(merged map[string]any, advertisedOpts []proxy.ConfigOption) []string {
+	var existingKeys []string
+	for _, key := range knownThinkingOptionIDs {
+		if _, exists := merged[key]; exists {
+			existingKeys = append(existingKeys, key)
+		}
+	}
+	for _, opt := range advertisedOpts {
+		if isThinkingOptionRole(opt.Role) && opt.ID != "" {
+			if _, exists := merged[opt.ID]; exists && !slices.Contains(existingKeys, opt.ID) {
+				existingKeys = append(existingKeys, opt.ID)
+			}
+		}
+	}
+	return existingKeys
+}
+
+// syncLegacyTurnConfig keeps existing matching keys in sessions.turn_config_json aligned
+// with a legacy WS setter (session:set_model/set_effort/set_mode/set_service_tier) without
+// mutating PatchSession or bumping the session revision a second time.
+func (m *Manager) syncLegacyTurnConfig(ctx context.Context, updated storage.Session, field, rawVal string) {
+	val := strings.TrimSpace(rawVal)
+	emitNeeded := false
+
+	func() {
+		unlock := m.lockSessionOp(updated.ID)
+		defer unlock()
+		m.writeMu.Lock()
+		defer m.writeMu.Unlock()
+
+		var curTurnJSON sql.NullString
+		if err := m.db.Writer().QueryRowContext(
+			ctx,
+			`SELECT turn_config_json FROM sessions WHERE id = ? AND revision = ?`,
+			updated.ID, updated.Revision,
+		).Scan(&curTurnJSON); err != nil || !curTurnJSON.Valid || strings.TrimSpace(curTurnJSON.String) == "" {
+			return
+		}
+		var merged map[string]any
+		if err := json.Unmarshal([]byte(curTurnJSON.String), &merged); err != nil || len(merged) == 0 {
+			return
+		}
+		changed := false
+		switch field {
+		case "model":
+			cur, exists := merged["model"]
+			modelChanged := false
+			if exists {
+				if val == "" {
+					delete(merged, "model")
+					changed = true
+					modelChanged = strings.TrimSpace(fmt.Sprint(cur)) != ""
+				} else if cur != val {
+					merged["model"] = val
+					changed = true
+					modelChanged = true
+				}
+			} else if updated.ThinkingEffort == nil {
+				modelChanged = true
+			}
+			if modelChanged {
+				for _, key := range collectExistingThinkingKeys(merged, m.snapshotAdvertisedTurnOptions(updated.ID)) {
+					delete(merged, key)
+					changed = true
+				}
+			}
+		case "thinking_effort":
+			advertisedOpts := m.snapshotAdvertisedTurnOptions(updated.ID)
+			existingKeys := collectExistingThinkingKeys(merged, advertisedOpts)
+			if len(existingKeys) > 0 {
+				if val == "" {
+					for _, key := range existingKeys {
+						delete(merged, key)
+					}
+					changed = true
+				} else {
+					targetID := existingKeys[0]
+					if len(advertisedOpts) > 0 {
+						if resolved, ok := resolveLegacyThinkingOptionID(advertisedOpts, val); ok {
+							targetID = resolved
+						}
+					}
+					for _, key := range existingKeys {
+						if key != targetID {
+							delete(merged, key)
+							changed = true
+						}
+					}
+					if merged[targetID] != val {
+						merged[targetID] = val
+						changed = true
+					}
+				}
+			}
+		case "approval_mode":
+			if proxy.CanonicalProviderID(updated.Executor) == "claude" {
+				if cur, exists := merged["permission_mode"]; exists {
+					nextMode := claudePermissionMode(val, merged)
+					if cur != nextMode {
+						merged["permission_mode"] = nextMode
+						changed = true
+					}
+				}
+				if _, exists := merged["approval_mode"]; exists {
+					delete(merged, "approval_mode")
+					changed = true
+				}
+			} else if cur, exists := merged["approval_mode"]; exists {
+				if val == "" {
+					delete(merged, "approval_mode")
+					changed = true
+				} else if cur != val {
+					merged["approval_mode"] = val
+					changed = true
+				}
+			}
+		case "service_tier":
+			if cur, exists := merged["service_tier"]; exists {
+				if val == "" {
+					delete(merged, "service_tier")
+					changed = true
+				} else if cur != val {
+					merged["service_tier"] = val
+					changed = true
+				}
+			}
+			if cur, exists := merged["fast"]; exists {
+				nextFast := val == "fast"
+				if cur != nextFast {
+					merged["fast"] = nextFast
+					changed = true
+				}
+			}
+		}
+		if !changed {
+			return
+		}
+		raw, err := json.Marshal(merged)
+		if err != nil {
+			return
+		}
+		if res, err := m.db.Writer().ExecContext(
+			ctx,
+			`UPDATE sessions SET turn_config_json = ? WHERE id = ? AND revision = ?`,
+			string(raw), updated.ID, updated.Revision,
+		); err == nil {
+			if n, _ := res.RowsAffected(); n > 0 {
+				emitNeeded = true
+			}
+		}
+	}()
+
+	if emitNeeded {
+		m.emitSessionUpdated(ctx, updated)
+	}
 }
 
 func (m *Manager) ListSessions(ctx context.Context, filter storage.SessionArchiveFilter) ([]storage.Session, error) {
@@ -2281,7 +2615,7 @@ func (m *Manager) RenameSession(ctx context.Context, id, name string, expectedRe
 		return storage.Session{}, err
 	}
 	if expectedRev != nil && s.Revision != *expectedRev {
-		return storage.Session{}, fmt.Errorf("%w: expected revision %d, actual %d", ErrRevisionMismatch, *expectedRev, s.Revision)
+		return storage.Session{}, revisionMismatch("RenameSession", *expectedRev, s.Revision)
 	}
 	n := name
 	s.Name = &n
@@ -2341,13 +2675,61 @@ func (m *Manager) PatchSession(ctx context.Context, id string, patch SessionPatc
 	return m.patchSessionLocked(ctx, id, patch)
 }
 
+func revisionMismatch(caller string, expected, actual int) error {
+	slog.Warn("session: revision mismatch", "caller", caller, "expected", expected, "actual", actual)
+	return fmt.Errorf("%w: expected revision %d, actual %d", ErrRevisionMismatch, expected, actual)
+}
+
+// Compare and update only the requested field in one statement. Proxy notifications
+// may arrive while a session operation is in progress, outside lockSessionOp.
+func (m *Manager) updateSessionFlag(ctx context.Context, id string, patch SessionPatch) (storage.Session, error) {
+	s, _, err := m.updateSessionFlagChanged(ctx, id, patch)
+	return s, err
+}
+
+func (m *Manager) updateSessionFlagChanged(ctx context.Context, id string, patch SessionPatch) (storage.Session, bool, error) {
+	query := `UPDATE sessions SET unread = ?1, revision = revision + 1, updated_at = datetime('now')
+		WHERE id = ?2 AND unread <> ?1`
+	var value any
+	if patch.Status != nil {
+		query = `UPDATE sessions SET status = ?1, revision = revision + 1, updated_at = datetime('now')
+			WHERE id = ?2 AND status <> ?1`
+		value = normalizeSessionStatus(*patch.Status)
+	} else {
+		value = *patch.Unread
+	}
+	m.writeMu.Lock()
+	res, err := m.db.Writer().ExecContext(ctx, query, value, id)
+	m.writeMu.Unlock()
+	if err != nil {
+		return storage.Session{}, false, mapStorageErr(err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return storage.Session{}, false, err
+	}
+	s, err := m.GetSession(ctx, id)
+	changed := n != 0
+	if err == nil && changed {
+		m.emitSessionUpdated(ctx, s)
+		if patch.Unread != nil {
+			m.emitAttentionBadge(ctx)
+		}
+	}
+	return s, changed, err
+}
+
 func (m *Manager) patchSessionLocked(ctx context.Context, id string, patch SessionPatch) (storage.Session, error) {
+	if (patch.Unread != nil && patch == (SessionPatch{Unread: patch.Unread})) ||
+		(patch.Status != nil && patch == (SessionPatch{Status: patch.Status})) {
+		return m.updateSessionFlag(ctx, id, patch)
+	}
 	s, err := m.GetSession(ctx, id)
 	if err != nil {
 		return storage.Session{}, err
 	}
 	if patch.ExpectedRevision != nil && s.Revision != *patch.ExpectedRevision {
-		return storage.Session{}, fmt.Errorf("%w: expected revision %d, actual %d", ErrRevisionMismatch, *patch.ExpectedRevision, s.Revision)
+		return storage.Session{}, revisionMismatch("PatchSession", *patch.ExpectedRevision, s.Revision)
 	}
 	if patch.Later != nil && *patch.Later && s.Status != "done" {
 		return storage.Session{}, ErrNotDone
@@ -2374,8 +2756,15 @@ func (m *Manager) patchSessionLocked(ctx context.Context, id string, patch Sessi
 		s.ApprovalMode = &v
 	}
 	if patch.Model != nil {
+		prev := ""
+		if s.Model != nil {
+			prev = strings.TrimSpace(*s.Model)
+		}
 		v := *patch.Model
 		s.Model = &v
+		if patch.ThinkingEffort == nil && strings.TrimSpace(v) != prev {
+			s.ThinkingEffort = nil
+		}
 	}
 	if patch.ThinkingEffort != nil {
 		v := *patch.ThinkingEffort
@@ -2561,7 +2950,12 @@ func (m *Manager) patchSessionLocked(ctx context.Context, id string, patch Sessi
 			return err
 		}
 		if n, _ := res.RowsAffected(); n == 0 {
+			var actual int
+			readErr := tx.QueryRowContext(ctx, "SELECT revision FROM sessions WHERE id = ?", id).Scan(&actual)
 			_ = tx.Rollback()
+			if readErr == nil {
+				return revisionMismatch("PatchSession", s.Revision, actual)
+			}
 			return ErrRevisionMismatch
 		}
 		return tx.Commit()
@@ -3772,15 +4166,14 @@ func (m *Manager) SendMessage(ctx context.Context, in SendMessageInput) (Deliver
 			if !client.HasCapability(proxy.CapTurnSteer) {
 				return DeliveryReceipt{}, fmt.Errorf("%w: %s", ErrCapabilityUnsupported, proxy.CapTurnSteer)
 			}
-			// DM scope alone cannot distinguish the owner composer from IM.
-			// Let steer_or_queue queue instead of mixing two attention policies.
+			// Only verified owner IM can interrupt across attention policies.
 			var activeQuiet bool
 			if err := m.db.Reader().QueryRowContext(ctx, `
 				SELECT `+quietCompletionSQL+` FROM turns WHERE id = ? AND session_id = ?
 			`, activeTurnID, in.SessionID).Scan(&activeQuiet); err != nil {
 				return DeliveryReceipt{}, err
 			}
-			if activeQuiet != dispatchContext(ctx, in.SessionID).QuietCompletion {
+			if d := dispatchContext(ctx, in.SessionID); activeQuiet != d.QuietCompletion && !d.OwnerIM {
 				return DeliveryReceipt{}, ErrSessionBusy
 			}
 			steerDeliveryID := in.DeliveryID
@@ -3868,6 +4261,14 @@ func isCapabilityNotSupportedErr(err error) bool {
 	return false
 }
 
+func isNativeSessionNotFoundErr(err error) bool {
+	var rpcErr *proxy.RPCError
+	if errors.As(err, &rpcErr) && rpcErr.DomainCodeValue() == proxy.DomainNativeSessionNotFound {
+		return true
+	}
+	return false
+}
+
 // isDefinitePreAckError distinguishes definite pre-execution rejections (safe to release queue claim
 // and preserve unsent queue item) from ambiguous transport/timeout failures where the proxy may have
 // already accepted the turn/steer (P1-04, P1-05).
@@ -3884,6 +4285,88 @@ func isDefinitePreAckError(err error) bool {
 	}
 	var rpcErr *proxy.RPCError
 	return errors.As(err, &rpcErr)
+}
+
+var knownThinkingOptionIDs = []string{
+	"effort",
+	"thinking",
+	"reasoning_effort",
+	"thought_level",
+	"thinking_level",
+}
+
+func isThinkingOptionRole(role string) bool {
+	switch role {
+	case "effort", "thinking", "reasoning_effort", "thought_level", "thinking_level":
+		return true
+	default:
+		return false
+	}
+}
+
+func configOptionSupportsValue(opt proxy.ConfigOption, val string) bool {
+	if len(opt.Choices) == 0 {
+		return true
+	}
+	for _, ch := range opt.Choices {
+		if fmt.Sprint(ch.Value) == val {
+			return true
+		}
+	}
+	return false
+}
+
+// resolveLegacyThinkingOptionID maps a legacy session.ThinkingEffort value to
+// the provider's advertised turn config option ID, preferring explicit role
+// metadata before falling back to known canonical thinking option IDs. When
+// advertisedOpts is empty, it returns "effort" to preserve legacy fallback
+// behavior for unhydrated sessions.
+func resolveLegacyThinkingOptionID(advertisedOpts []proxy.ConfigOption, val string) (string, bool) {
+	if len(advertisedOpts) == 0 {
+		return "effort", true
+	}
+	for _, opt := range advertisedOpts {
+		if isThinkingOptionRole(opt.Role) {
+			if opt.ID != "" && configOptionSupportsValue(opt, val) {
+				return opt.ID, true
+			}
+			return "", false
+		}
+	}
+	for _, candidateID := range knownThinkingOptionIDs {
+		for _, opt := range advertisedOpts {
+			if opt.ID == candidateID {
+				if configOptionSupportsValue(opt, val) {
+					return opt.ID, true
+				}
+				return "", false
+			}
+		}
+	}
+	return "", false
+}
+
+func hasExplicitTurnConfigValue(turnCfg map[string]any, key string) bool {
+	v, ok := turnCfg[key]
+	if !ok || v == nil {
+		return false
+	}
+	if s, ok := v.(string); ok && strings.TrimSpace(s) == "" {
+		return false
+	}
+	return true
+}
+
+func hasExplicitThinkingConfig(turnCfg map[string]any, targetID string) bool {
+	if targetID != "" && hasExplicitTurnConfigValue(turnCfg, targetID) {
+		return true
+	}
+	for _, key := range knownThinkingOptionIDs {
+		if hasExplicitTurnConfigValue(turnCfg, key) {
+			return true
+		}
+	}
+	return false
 }
 
 // dispatchReservedTurn persists turn, session='running', and tool_deliveries BEFORE calling
@@ -3908,31 +4391,66 @@ func (m *Manager) dispatchReservedTurn(
 			return true
 		}
 		for _, opt := range advertisedOpts {
-			if opt.ID != id {
-				continue
+			if opt.ID == id {
+				return configOptionSupportsValue(opt, val)
 			}
-			if len(opt.Choices) == 0 {
-				return true
-			}
-			for _, ch := range opt.Choices {
-				if fmt.Sprint(ch.Value) == val {
-					return true
-				}
-			}
-			return false
 		}
 		return false
 	}
 
-	effectiveTurnCfg := make(map[string]any, len(turnCfg)+4)
+	hasAdvertisedTurnOption := func(id string) bool {
+		if len(advertisedOpts) == 0 {
+			return true
+		}
+		for _, opt := range advertisedOpts {
+			if opt.ID == id {
+				return true
+			}
+		}
+		return false
+	}
+
+	var persistedTurnJSON sql.NullString
+	_ = m.db.Reader().QueryRowContext(ctx, `SELECT turn_config_json FROM sessions WHERE id = ?`, sess.ID).Scan(&persistedTurnJSON)
+	var persistedTurnCfg map[string]any
+	if persistedTurnJSON.Valid && strings.TrimSpace(persistedTurnJSON.String) != "" {
+		_ = json.Unmarshal([]byte(persistedTurnJSON.String), &persistedTurnCfg)
+	}
+
+	effectiveTurnCfg := make(map[string]any, len(persistedTurnCfg)+len(turnCfg)+4)
+	for k, v := range persistedTurnCfg {
+		if v == nil || !hasAdvertisedTurnOption(k) {
+			continue
+		}
+		if s, ok := v.(string); ok && strings.TrimSpace(s) == "" {
+			continue
+		}
+		effectiveTurnCfg[k] = v
+	}
 	if sess.Model != nil {
 		if v := strings.TrimSpace(*sess.Model); v != "" && supportsLegacyTurnOption("model", v) {
 			effectiveTurnCfg["model"] = v
 		}
 	}
 	if sess.ThinkingEffort != nil {
-		if v := strings.TrimSpace(*sess.ThinkingEffort); v != "" && supportsLegacyTurnOption("effort", v) {
-			effectiveTurnCfg["effort"] = v
+		if v := strings.TrimSpace(*sess.ThinkingEffort); v != "" {
+			if optID, ok := resolveLegacyThinkingOptionID(advertisedOpts, v); ok && !hasExplicitThinkingConfig(turnCfg, optID) {
+				if len(advertisedOpts) == 0 {
+					for _, key := range knownThinkingOptionIDs {
+						if hasExplicitTurnConfigValue(effectiveTurnCfg, key) {
+							optID = key
+							break
+						}
+					}
+				} else {
+					for _, key := range knownThinkingOptionIDs {
+						if key != optID {
+							delete(effectiveTurnCfg, key)
+						}
+					}
+				}
+				effectiveTurnCfg[optID] = v
+			}
 		}
 	}
 	if sess.ApprovalMode != nil && proxy.CanonicalProviderID(sess.Executor) != "claude" {
@@ -3971,7 +4489,11 @@ func (m *Manager) dispatchReservedTurn(
 			storedCfg["internal_event_kind"] = d.InternalEventKind
 		}
 	}
-	cfgBytes, _ := json.Marshal(storedCfg)
+	cfgBytes, cfgErr := json.Marshal(storedCfg)
+	m.hostServicesMu.RLock()
+	bind := m.bindPAOrigin
+	m.hostServicesMu.RUnlock()
+	bindOrigin := bind != nil && (d.Origin != nil || inQueueID != "" || d.OwnerIM || d.InternalEventKind != "")
 	deliveryID := inDeliveryID
 	if deliveryID == "" {
 		deliveryID = uuid.NewString()
@@ -3989,6 +4511,9 @@ func (m *Manager) dispatchReservedTurn(
 	var turnNumber int
 	m.writeMu.Lock()
 	err := func() error {
+		if cfgErr != nil {
+			return cfgErr
+		}
 		tx, err := m.db.Writer().BeginTx(ctx, nil)
 		if err != nil {
 			return err
@@ -4016,6 +4541,12 @@ func (m *Manager) dispatchReservedTurn(
 		`, deliveryID, sess.ID, turnID, turnNumber, nullStr(inQueueID)); err != nil {
 			_ = tx.Rollback()
 			return err
+		}
+		if bindOrigin {
+			if err := bind(ctx, tx, sess.ID, turnID, d.Origin); err != nil {
+				_ = tx.Rollback()
+				return fmt.Errorf("%w: %w", errPAOriginReservation, err)
+			}
 		}
 		return tx.Commit()
 	}()
@@ -4077,11 +4608,12 @@ func (m *Manager) dispatchReservedTurn(
 	}
 
 	return DeliveryReceipt{
-		DeliveryID: deliveryID,
-		State:      "started",
-		SessionID:  sess.ID,
-		TurnID:     turnID,
-		TurnNumber: turnNumber,
+		OriginBound: bindOrigin && d.Origin != nil,
+		DeliveryID:  deliveryID,
+		State:       "started",
+		SessionID:   sess.ID,
+		TurnID:      turnID,
+		TurnNumber:  turnNumber,
 	}, nil
 }
 
@@ -4113,7 +4645,7 @@ func (m *Manager) StopSession(ctx context.Context, sessionID string, expectedRev
 		return false, err
 	}
 	if expectedRev != nil && sess.Revision != *expectedRev {
-		return false, fmt.Errorf("%w: expected revision %d, actual %d", ErrRevisionMismatch, *expectedRev, sess.Revision)
+		return false, revisionMismatch("StopSession", *expectedRev, sess.Revision)
 	}
 
 	var waitCh chan error
@@ -4212,7 +4744,7 @@ func (m *Manager) ListQueue(ctx context.Context, sessionID string) ([]QueueEntry
 		SELECT id, session_id, position, text, items_json, context_items_json, composer_document_json, translation_id, created_at, updated_at
 		FROM queue_entries
 		WHERE session_id = ?
-		ORDER BY position ASC, created_at ASC
+		ORDER BY `+QueueOrderSQL+`, created_at ASC
 	`, sessionID)
 	if err != nil {
 		return nil, 0, err
@@ -4295,10 +4827,13 @@ func (m *Manager) addQueueLocked(ctx context.Context, sessionID, text string, it
 		}
 		// Persist the delivery policy before the queue becomes visible to a fast drain.
 		if deliveryID != "" {
-			var snapshot any
-			if dispatchContext(ctx, sessionID).QuietCompletion {
-				snapshot = `{"quiet_completion":true}`
+			d := dispatchContext(ctx, sessionID)
+			raw, err := json.Marshal(queueSnapshot{Quiet: d.QuietCompletion, Owner: d.OwnerIM, Kind: d.InternalEventKind, Origin: d.Origin, Display: d.DisplayOrigin})
+			if err != nil {
+				_ = tx.Rollback()
+				return err
 			}
+			snapshot := string(raw)
 			if _, err := tx.ExecContext(ctx, `
 				INSERT INTO tool_deliveries (id, session_id, queue_id, state, config_snapshot_json)
 				VALUES (?, ?, ?, 'queued', ?)
@@ -4426,6 +4961,10 @@ func (m *Manager) RemoveQueue(ctx context.Context, sessionID, queueID string, ex
 			_ = tx.Rollback()
 			return err
 		}
+		if _, err := tx.ExecContext(ctx, `UPDATE tool_deliveries SET state='stopped',updated_at=datetime('now') WHERE queue_id=? AND session_id=? AND state='queued'`, queueID, sessionID); err != nil {
+			_ = tx.Rollback()
+			return err
+		}
 		res, err := tx.ExecContext(ctx, `DELETE FROM queue_entries WHERE id = ? AND session_id = ?`, queueID, sessionID)
 		if err != nil {
 			_ = tx.Rollback()
@@ -4481,6 +5020,10 @@ func (m *Manager) ClearQueue(ctx context.Context, sessionID string, expectedRev 
 			_ = tx.Rollback()
 			return err
 		}
+		if _, err := tx.ExecContext(ctx, `UPDATE tool_deliveries SET state='stopped',updated_at=datetime('now') WHERE session_id=? AND state='queued' AND queue_id IN (SELECT id FROM queue_entries WHERE session_id=?)`, sessionID, sessionID); err != nil {
+			_ = tx.Rollback()
+			return err
+		}
 		if _, err := tx.ExecContext(ctx, `DELETE FROM queue_entries WHERE session_id = ?`, sessionID); err != nil {
 			_ = tx.Rollback()
 			return err
@@ -4495,6 +5038,19 @@ func (m *Manager) ClearQueue(ctx context.Context, sessionID string, expectedRev 
 	return prev, rev, nil
 }
 
+// Mirror the exact claimed attempt, including a terminal state if completion
+// beat the ACK. An empty ID reconciles all retained claims during recovery.
+func reconcileClaim(ctx context.Context, tx interface {
+	ExecContext(context.Context, string, ...any) (sql.Result, error)
+}, id string) error {
+	_, err := tx.ExecContext(ctx, `UPDATE tool_deliveries AS original
+		SET state=attempt.state, turn_id=attempt.turn_id, turn_number=attempt.turn_number, updated_at=datetime('now')
+		FROM queue_entry_claims c JOIN tool_deliveries attempt ON attempt.id=c.delivery_id
+		WHERE original.state='queued' AND original.queue_id=c.queue_id AND original.session_id=c.session_id
+		  AND attempt.state NOT IN ('queued','pre_dispatch_failed') AND (?='' OR c.queue_id=?)`, id, id)
+	return err
+}
+
 // claimAndDispatchQueueHead is the SINGLE unified queue-head claim + dispatch + finalization
 // implementation shared by both manual SendQueueNow and automatic drainNextQueuedTurn (P1-02, P1-13, P1-15).
 func (m *Manager) claimAndDispatchQueueHead(ctx context.Context, sessionID string, expectedRev *int, busyPolicy string) (string, []QueueEntry, int, error) {
@@ -4503,7 +5059,7 @@ func (m *Manager) claimAndDispatchQueueHead(ctx context.Context, sessionID strin
 	}
 	deliveryID := uuid.NewString()
 	var head QueueEntry
-	var quietCompletion bool
+	var snapshot queueSnapshot
 	var entries []QueueEntry
 	var claimedRev int
 
@@ -4521,7 +5077,7 @@ func (m *Manager) claimAndDispatchQueueHead(ctx context.Context, sessionID strin
 		}
 		rows, err := tx.QueryContext(ctx, `
 			SELECT id, session_id, position, text, items_json, context_items_json, composer_document_json, translation_id, created_at, updated_at
-			FROM queue_entries WHERE session_id = ? ORDER BY position ASC
+			FROM queue_entries WHERE session_id = ? ORDER BY `+QueueOrderSQL+`
 		`, sessionID)
 		if err != nil {
 			_ = tx.Rollback()
@@ -4556,10 +5112,12 @@ func (m *Manager) claimAndDispatchQueueHead(ctx context.Context, sessionID strin
 			return nil
 		}
 		head = entries[0]
-		if err := tx.QueryRowContext(ctx, `
-			SELECT EXISTS(SELECT 1 FROM tool_deliveries WHERE session_id = ? AND queue_id = ?
-				AND state = 'queued' AND json_extract(config_snapshot_json, '$.quiet_completion') = 1)
-		`, sessionID, head.ID).Scan(&quietCompletion); err != nil {
+		var raw string
+		err = tx.QueryRowContext(ctx, `SELECT COALESCE((SELECT config_snapshot_json FROM tool_deliveries WHERE session_id=? AND queue_id=? AND state='queued'),'{}')`, sessionID, head.ID).Scan(&raw)
+		if err == nil {
+			err = json.Unmarshal([]byte(raw), &snapshot)
+		}
+		if err != nil {
 			_ = tx.Rollback()
 			return err
 		}
@@ -4601,7 +5159,7 @@ func (m *Manager) claimAndDispatchQueueHead(ctx context.Context, sessionID strin
 		m.writeMu.Unlock()
 	}
 
-	ctx = WithPADispatch(ctx, PADispatch{SessionID: sessionID, QuietCompletion: quietCompletion})
+	ctx = WithPADispatch(ctx, PADispatch{SessionID: sessionID, QuietCompletion: snapshot.Quiet, OwnerIM: snapshot.Owner, Origin: snapshot.Origin, InternalEventKind: snapshot.Kind, DisplayOrigin: snapshot.Display})
 	receipt, err := m.SendMessage(ctx, SendMessageInput{
 		SessionID:        sessionID,
 		Text:             head.Text,
@@ -4616,8 +5174,15 @@ func (m *Manager) claimAndDispatchQueueHead(ctx context.Context, sessionID strin
 	if err != nil {
 		// P1-04 (Round 5): Release claim ONLY on definite pre-ACK rejection; retain claim on
 		// ambiguous transport/timeout errors so an already-accepted turn cannot be duplicated!
-		if isDefinitePreAckError(err) {
+		if errors.Is(err, errPAOriginReservation) || isDefinitePreAckError(err) {
 			releaseClaim()
+		} else {
+			m.writeMu.Lock()
+			syncErr := reconcileClaim(context.WithoutCancel(ctx), m.db.Writer(), head.ID)
+			m.writeMu.Unlock()
+			if syncErr != nil {
+				err = errors.Join(err, syncErr)
+			}
 		}
 		return "", entries, claimedRev, err
 	}
@@ -4636,6 +5201,10 @@ func (m *Manager) claimAndDispatchQueueHead(ctx context.Context, sessionID strin
 		`, head.ID, deliveryID).Scan(&owned); err != nil || owned == 0 {
 			_ = tx.Rollback()
 			return ErrConflict
+		}
+		if err := reconcileClaim(context.WithoutCancel(ctx), tx, head.ID); err != nil {
+			_ = tx.Rollback()
+			return err
 		}
 		if _, err := tx.ExecContext(context.WithoutCancel(ctx), `DELETE FROM queue_entries WHERE id = ? AND session_id = ?`, head.ID, sessionID); err != nil {
 			_ = tx.Rollback()
@@ -5507,7 +6076,21 @@ func (m *Manager) handleProxyNotification(n *proxy.Notification) {
 	}
 
 	if n.FrameType == proxy.FrameCatalogChanged {
-		m.emit("catalog:changed", "", map[string]any{"type": "catalog:changed", "data": n.Data})
+		payload := map[string]any{"type": "catalog:changed", "data": n.Data}
+		if n.Client != nil {
+			m.liveMu.RLock()
+			meta, ok := m.clientMeta[n.Client]
+			m.liveMu.RUnlock()
+			if ok {
+				if meta.executor != "" {
+					payload["executor"] = meta.executor
+				}
+				if meta.agentID != "" {
+					payload["agentId"] = meta.agentID
+				}
+			}
+		}
+		m.emit("catalog:changed", "", payload)
 		return
 	}
 	if n.FrameType == proxy.FrameProcessRuntimeError {
@@ -5572,20 +6155,35 @@ func (m *Manager) handleProxyNotification(n *proxy.Notification) {
 
 	switch d := n.Data.(type) {
 	case proxy.SessionUpdatedData:
-		if d.State != "" {
-			sess.Status = normalizeSessionStatus(d.State)
-			if updated, err := m.db.Sessions().Update(ctx, sess); err == nil {
-				m.emitSessionUpdated(ctx, updated)
-			}
-		}
 		// P1-11: Honor explicit empty replacement slice `[]` (clearing stale options!) as well as non-empty slices.
-		if d.TurnConfigOptions != nil {
+		// Update live turnConfigOptions/turnConfigRevision before emitSessionUpdated so listeners see the new snapshot.
+		turnCfgChanged := false
+		if d.TurnConfigOptions != nil || d.TurnConfigRevision != "" {
 			m.liveMu.Lock()
 			if cur := m.live[sessID]; cur == ls {
-				ls.turnConfigOptions = append([]proxy.ConfigOption(nil), d.TurnConfigOptions...)
-				ls.turnConfigRevision = d.TurnConfigRevision
+				if d.TurnConfigOptions != nil {
+					if !(len(ls.turnConfigOptions) == 0 && len(d.TurnConfigOptions) == 0) &&
+						!reflect.DeepEqual(ls.turnConfigOptions, d.TurnConfigOptions) {
+						turnCfgChanged = true
+					}
+					ls.turnConfigOptions = append([]proxy.ConfigOption(nil), d.TurnConfigOptions...)
+				}
+				if d.TurnConfigRevision != "" && ls.turnConfigRevision != d.TurnConfigRevision {
+					ls.turnConfigRevision = d.TurnConfigRevision
+					turnCfgChanged = true
+				}
 			}
 			m.liveMu.Unlock()
+		}
+		emitted := false
+		if d.State != "" {
+			if updated, changed, err := m.updateSessionFlagChanged(ctx, sessID, SessionPatch{Status: &d.State}); err == nil {
+				sess = updated
+				emitted = changed
+			}
+		}
+		if turnCfgChanged && !emitted {
+			m.emitSessionUpdated(ctx, sess)
 		}
 		return
 
@@ -5637,7 +6235,7 @@ func (m *Manager) handleProxyNotification(n *proxy.Notification) {
 			VALUES (?, ?, (SELECT COALESCE(MAX(turn_number), 0) + 1 FROM turns WHERE session_id = ?), ?, 'failed', '{}', '{}')
 		`, turnID, sessID, sessID, turnID)
 		_, _ = m.db.Writer().ExecContext(ctx, `
-			UPDATE sessions SET status = 'error', unread = CASE WHEN quiet_for_owner != 0 THEN 0
+			UPDATE sessions SET status = 'error', unread = CASE WHEN quiet_for_owner != 0 OR archived != 0 THEN 0
 				WHEN (SELECT `+quietCompletionSQL+` FROM turns WHERE id = ? AND session_id = sessions.id) THEN unread ELSE 1 END,
 				revision = revision + 1, updated_at = datetime('now')
 			WHERE id = ?
@@ -6291,7 +6889,7 @@ func (m *Manager) finishTurnTransactionInternal(ctx context.Context, sessionID, 
 		// completed_at (which is reserved strictly for explicit session/subtask completion).
 		// A quiet completion neither creates nor clears an older owner unread.
 		res, err = tx.ExecContext(txCtx, `
-			UPDATE sessions SET status = ?, unread = CASE WHEN quiet_for_owner != 0 THEN 0 WHEN ? THEN unread ELSE 1 END, revision = revision + 1, updated_at = ?
+			UPDATE sessions SET status = ?, unread = CASE WHEN quiet_for_owner != 0 OR archived != 0 THEN 0 WHEN ? THEN unread ELSE 1 END, revision = revision + 1, updated_at = ?
 			WHERE id = ? AND status IN ('new', 'running', 'pending')
 		`, sessStatus, quietCompletion, nowStr, sessionID)
 		if err != nil {
@@ -7631,6 +8229,7 @@ func (m *Manager) ReorderTasks(ctx context.Context, ids []string) error {
 	}
 	return tx.Commit()
 }
+
 
 func (m *Manager) DeleteTask(ctx context.Context, id string) error {
 	m.writeMu.Lock()

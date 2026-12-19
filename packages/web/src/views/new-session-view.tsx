@@ -40,6 +40,7 @@ import { desktopBridge } from '../desktop-bridge.js';
 import { useT } from '../i18n/index.js';
 import {
   applyResolvedDefaults,
+  applySpecialCatalogRoles,
   claudeModelFamily,
   composerModeLabel,
   composerModeOptions,
@@ -171,6 +172,22 @@ export function buildSessionCreatePayload(
   const nativeCatalogMode = form.catalogOptions?.some(option => (
     catalogOptionUsesProviderNativeMode(form.executor, option)
   )) ?? false;
+  const catalogValues = form.catalogValues ?? {};
+  const effortOption = form.catalogOptions?.find(option => option.role === 'effort');
+  const fallbackThinkingEffort = form.thinkingEffort
+    && (!effortOption || (
+      optionVisible(effortOption, catalogValues)
+      && optionEnabled(effortOption, catalogValues)
+      && (!effortOption.choices?.length
+        || effortOption.choices.some(choice => Object.is(choice.value, form.thinkingEffort)))
+    ))
+    ? form.thinkingEffort
+    : undefined;
+  const thinkingEffort = catalog?.thinkingEffort === null
+    ? null
+    : (catalog?.thinkingEffort && catalog.thinkingEffort !== ''
+      ? catalog.thinkingEffort
+      : fallbackThinkingEffort);
   return {
     workspaceId: form.workspaceId,
     name: form.sessionName.trim(),
@@ -180,9 +197,7 @@ export function buildSessionCreatePayload(
     ...(!usesNativeExecutorConfig(form.executor) && !nativeCatalogMode && (catalog?.approvalMode ?? form.approvalMode)
       ? { approvalMode: catalog?.approvalMode ?? form.approvalMode }
       : {}),
-    ...((catalog ? catalog.thinkingEffort : form.thinkingEffort)
-      ? { thinkingEffort: catalog ? catalog.thinkingEffort : form.thinkingEffort }
-      : {}),
+    ...(thinkingEffort !== undefined ? { thinkingEffort } : {}),
     ...(form.executor === 'codex' && (catalog?.serviceTier ?? form.serviceTier) === 'fast'
       ? { serviceTier: 'fast' as const }
       : {}),
@@ -802,7 +817,12 @@ function SessionCreateForm({
       turnConfig: configs.turn_config,
     }, agentId).then((resolved) => {
       if (!alive) return;
-      const nextOptions = resolved.configOptions;
+      const nextSpecialCatalogs = resolved.specialCatalogs ?? catalog.specialCatalogs;
+      const nextOptions = applySpecialCatalogRoles(
+        resolved.configOptions,
+        nextSpecialCatalogs,
+        catalog.configOptions,
+      );
       const nextDefaults = {
         ...resolved.resolvedDefaults.sessionConfig,
         ...resolved.resolvedDefaults.turnConfig,
@@ -810,6 +830,7 @@ function SessionCreateForm({
       setCatalog({
         catalogRevision: resolved.catalogRevision,
         configOptions: nextOptions,
+        ...(nextSpecialCatalogs ? { specialCatalogs: nextSpecialCatalogs } : {}),
         input: resolved.input,
         slashCommands: resolved.slashCommands,
         resolveAdvertised: true,

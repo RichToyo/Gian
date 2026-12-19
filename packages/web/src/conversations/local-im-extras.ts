@@ -26,7 +26,7 @@
 import { createContext, useContext } from 'react';
 import type { ConversationActor } from './shared-types.js';
 
-export type LocalImCapability = 'mentions' | 'phases' | 'edit' | 'capture' | 'translation' | 'later' | 'forward';
+export type LocalImCapability = 'mentions' | 'phases' | 'edit' | 'delete' | 'capture' | 'translation' | 'later' | 'forward';
 
 /** A message saved for later (PRD §4.2 Later). */
 export interface LaterItem {
@@ -62,6 +62,9 @@ export interface LocalOriginal { entryId: string; original: string; from: string
 /** A saved edit of an owner message (shown with "(edited)"). */
 export interface LocalEdit { entryId: string; text: string; editedAt: number }
 
+/** A soft-deleted owner message (rendered as a tombstone). */
+export interface LocalDelete { entryId: string; deletedAt: number }
+
 /** A bot's turn on one message (PRD §4.5 A). */
 export type ReceiptPhase = 'picked_up' | 'thinking' | 'working' | 'delegating' | 'needs_you' | 'done' | 'failed';
 
@@ -90,6 +93,8 @@ export interface LocalImExtras {
   edits(channelId: string, signal?: AbortSignal): Promise<LocalEdit[]>;
   /** Saves an edit: the Host updates the message and the local bots' context, never waking them (Option A). */
   edit(channelId: string, entryId: string, text: string): Promise<LocalEdit>;
+  /** Soft-deletes the owner's own message, leaving a tombstone placeholder. */
+  delete(channelId: string, entryId: string): Promise<LocalDelete>;
   /** Starts a region capture for this composer; null when the owner cancels. */
   capture(target: { channelId: string; rootId: string | null }): Promise<File | null>;
   translationState?(channelId: string, signal?: AbortSignal): Promise<{ enabled: boolean }>;
@@ -124,6 +129,7 @@ export const unsupportedLocalImExtras: LocalImExtras = {
   phases: () => Promise.reject(new LocalImUnsupported('phases')),
   edits: () => Promise.reject(new LocalImUnsupported('edit')),
   edit: () => Promise.reject(new LocalImUnsupported('edit')),
+  delete: () => Promise.reject(new LocalImUnsupported('delete')),
   capture: () => Promise.reject(new LocalImUnsupported('capture')),
   translate: () => Promise.reject(new LocalImUnsupported('translation')),
   originals: () => Promise.reject(new LocalImUnsupported('translation')),

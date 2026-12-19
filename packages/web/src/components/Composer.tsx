@@ -61,6 +61,7 @@ import {
 import { SlashCommandMenu } from './composer/slash-menu.js';
 import {
   applyResolvedDefaults,
+  applySpecialCatalogRoles,
   claudeModelFamily,
   composerConfigValues,
   composerModeLabel,
@@ -1414,8 +1415,17 @@ export function Composer({
     clearEditor();
   }
 
+  function isCatalogRevisionConflict(error: unknown): boolean {
+    if (error && typeof error === 'object' && 'code' in error && (error as { code?: unknown }).code === 'CONFLICT') {
+      return true;
+    }
+    const message = error instanceof Error ? error.message : String(error);
+    return /\bCONFLICT\b|catalog revision/i.test(message);
+  }
+
   function maybeResolve(nextTurn: Record<string, ConfigValue>): void {
-    if (!catalog.resolveAdvertised || !catalog.catalogRevision) return;
+    const initialRevision = (session.turn_config_revision || undefined) ?? catalog.catalogRevision;
+    if (!catalog.resolveAdvertised || !initialRevision) return;
     const generation = ++resolveGenerationRef.current;
     const sessionConfig: Record<string, ConfigValue> = {};
     for (const option of mergedOptions) {
@@ -1423,30 +1433,80 @@ export function Composer({
       const value = configValues[option.id];
       if (value !== undefined) sessionConfig[option.id] = value;
     }
-    void loadResolvedProxyCatalog(executor, {
-      catalogRevision: catalog.catalogRevision,
-      sessionConfig,
-      turnConfig: nextTurn,
-      sessionId: session.id,
-    }, agentId).then((resolved) => {
-      if (resolveGenerationRef.current !== generation) return;
-      setResolvedOverlay({
-        options: mergeTurnCatalog(resolved.configOptions, undefined),
-        defaults: {
-          ...resolved.resolvedDefaults.sessionConfig,
-          ...resolved.resolvedDefaults.turnConfig,
-        },
-        error: null,
+    const runResolve = (
+      revision: string,
+      allowRetry: boolean,
+      activeSpecialCatalogs: typeof catalog.specialCatalogs,
+    ): void => {
+      void loadResolvedProxyCatalog(executor, {
+        catalogRevision: revision,
+        sessionConfig,
+        turnConfig: nextTurn,
+        sessionId: session.id,
+      }, agentId).then((resolved) => {
+        if (resolveGenerationRef.current !== generation) return;
+        const nextSpecialCatalogs = resolved.specialCatalogs ?? activeSpecialCatalogs;
+        if (resolved.catalogRevision) {
+          setCatalog((previous) => (
+            previous.catalogRevision === resolved.catalogRevision
+              && (resolved.specialCatalogs === undefined || previous.specialCatalogs === resolved.specialCatalogs)
+              ? previous
+              : {
+                  ...previous,
+                  catalogRevision: resolved.catalogRevision,
+                  ...(resolved.specialCatalogs ? { specialCatalogs: resolved.specialCatalogs } : {}),
+                }
+          ));
+        }
+        setResolvedOverlay((previous) => ({
+          options: mergeTurnCatalog(
+            applySpecialCatalogRoles(
+              resolved.configOptions,
+              nextSpecialCatalogs,
+              previous?.options ?? mergedOptions,
+            ),
+            undefined,
+          ),
+          defaults: {
+            ...resolved.resolvedDefaults.sessionConfig,
+            ...resolved.resolvedDefaults.turnConfig,
+          },
+          error: null,
+        }));
+      }).catch((error: unknown) => {
+        // A failed resolve must keep the previous overlay's menu; only the
+        // error surfaces (and only if this request is still the latest one).
+        if (resolveGenerationRef.current !== generation) return;
+        if (allowRetry && isCatalogRevisionConflict(error)) {
+          void fetchCatalogCached(executor, agentId, { refresh: true })
+            .then((refreshed) => {
+              if (resolveGenerationRef.current !== generation) return;
+              setCatalog(refreshed);
+              if (!refreshed.catalogRevision) {
+                setResolvedOverlay((previous) => ({
+                  ...(previous ?? {}),
+                  error: error instanceof Error ? error.message : String(error),
+                }));
+                return;
+              }
+              runResolve(refreshed.catalogRevision, false, refreshed.specialCatalogs ?? activeSpecialCatalogs);
+            })
+            .catch((refreshError: unknown) => {
+              if (resolveGenerationRef.current !== generation) return;
+              setResolvedOverlay((previous) => ({
+                ...(previous ?? {}),
+                error: refreshError instanceof Error ? refreshError.message : String(refreshError),
+              }));
+            });
+          return;
+        }
+        setResolvedOverlay((previous) => ({
+          ...(previous ?? {}),
+          error: error instanceof Error ? error.message : String(error),
+        }));
       });
-    }).catch((error: unknown) => {
-      // A failed resolve must keep the previous overlay's menu; only the
-      // error surfaces (and only if this request is still the latest one).
-      if (resolveGenerationRef.current !== generation) return;
-      setResolvedOverlay((previous) => ({
-        ...(previous ?? {}),
-        error: error instanceof Error ? error.message : String(error),
-      }));
-    });
+    };
+    runResolve(initialRevision, true, catalog.specialCatalogs);
   }
 
   function setMode(mode: ApprovalMode | string) {

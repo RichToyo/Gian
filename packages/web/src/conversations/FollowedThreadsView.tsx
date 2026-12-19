@@ -1,7 +1,7 @@
 /**
  * Threads (owner feedback 2026-12-08): every thread the owner follows,
- * across DMs and shared channels, in the contract order (newest activity
- * first). Unread ones are marked with their count of new replies; the
+ * across DMs and shared channels, unread first, then newest activity
+ * first. Unread ones are marked with their count of new replies; the
  * "Unread" toggle narrows the list locally (default: all). A thread with no
  * replies yet is listed too. "Unfollow" takes it off the list, and a failed
  * unfollow offers Retry (same mutation key). Data: `FollowedThreadsStore`
@@ -17,8 +17,9 @@
  * acknowledges the visible replies, as the thread pane does.
  */
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type RefObject } from 'react';
-import { ArrowUpRight, BellOff, Hash, MessagesSquare, RotateCw } from 'lucide-react';
-import { formatTime, MarkdownText } from '@gian/chat-ui';
+import { ArrowUpRight, BellOff, CheckCheck, Hash, MessagesSquare, RotateCw } from 'lucide-react';
+import { formatTime } from '@gian/chat-ui';
+import { observeRead, readFollowed } from './thread-reads.js';
 import { useT } from '../i18n/index.js';
 import { AuthorAvatar, botLookFor, RootRow, ThreadRows, type BotLook } from './ConversationMessages.js';
 import { followedKey, isUnreadThread, visibleFollowed, type FollowedThread, type PendingFollowing } from './followed-threads.js';
@@ -37,7 +38,7 @@ const fill = (template: string, values: Record<string, string | number>) =>
   Object.entries(values).reduce((text, [key, value]) => text.split(`{${key}}`).join(String(value)), template);
 
 /** Replies a collapsed card shows (the latest ones), as Slack's Threads view. */
-export const INLINE_REPLIES = 3;
+export const INLINE_REPLIES = 2;
 
 /** What the view reads replies through (the Host runtime has it). */
 export interface FollowedThreadsRuntime { store: ConversationStore }
@@ -60,7 +61,8 @@ export async function sendFollowedReply(store: ConversationStore, thread: Follow
 }
 
 export function FollowedThreadsView({ threads, loaded, error, unreadOnly, onUnreadOnly, unreadThreadCount, pending = new Map(), bots,
-  onOpen, onUnfollow, onRetry, runtime = null, onSendReply }: {
+  onOpen, onUnfollow, onRetry, runtime = null, onSendReply, complete = true }: {
+  complete?: boolean;
   threads: readonly FollowedThread[];
   loaded: boolean;
   error: string | null;
@@ -80,25 +82,49 @@ export function FollowedThreadsView({ threads, loaded, error, unreadOnly, onUnre
 }) {
   const t = useT();
   const shown = visibleFollowed(threads, unreadOnly);
+  const [marking, setMarking] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const canMark = !!runtime && complete && !marking && unreadThreadCount > 0;
+  const markAll = async () => {
+    if (!runtime || !canMark) return;
+    setMarking(true);
+    setFailed(false);
+    const results = await Promise.allSettled(threads.filter(isUnreadThread).map(row => readFollowed(runtime.store, row)));
+    setFailed(results.some(result => result.status === 'rejected'));
+    setMarking(false);
+  };
   return (
-    <section className="cv-threads" aria-labelledby="cv-threads-title" data-testid="threads-view">
+    <section className="cv-threads" aria-labelledby="cv-threads-title" data-testid="threads-view" tabIndex={0}
+             onKeyDown={event => {
+               if (!canMark || event.defaultPrevented || event.key !== 'Escape' || !event.shiftKey || event.repeat
+                 || event.altKey || event.metaKey || event.ctrlKey || event.nativeEvent.isComposing
+                 || event.target instanceof Element && event.target.closest('input,textarea,select,[contenteditable],[role="textbox"]')) return;
+               event.preventDefault();
+               event.stopPropagation();
+               void markAll();
+             }}>
       <header className="cv-head cv-list-head cv-threads-hd">
         <MessagesSquare className="cv-head-hash" aria-hidden />
-        <h2 id="cv-threads-title">{t('conversations.threads.title')}</h2>
-        <span className="cv-head-sub">{t('conversations.threads.sub')}</span>
+        <h2 id="cv-threads-title">{t('conversations.threads.title')}
+          {unreadThreadCount > 0 && <span role="img" className="cv-dot" data-tone="unread"
+            aria-label={fill(t('conversations.threads.unreadN'), { n: unreadThreadCount })} />}
+        </h2>
         <span className="cv-head-fill" />
+        <button type="button" className="cv-followed-jump" disabled={!canMark} onClick={markAll}>
+          <CheckCheck aria-hidden />Mark all read
+        </button>
         <div className="cv-seg" role="group" aria-label={t('conversations.threads.show')}>
           <button type="button" aria-pressed={!unreadOnly} data-testid="threads-all" onClick={() => onUnreadOnly(false)}>
             {t('conversations.threads.all')}
           </button>
           <button type="button" aria-pressed={unreadOnly} data-testid="threads-unread" onClick={() => onUnreadOnly(true)}>
             {t('conversations.threads.unread')}
-            {unreadThreadCount > 0 && <span className="cv-filter-n">{unreadThreadCount}</span>}
           </button>
         </div>
       </header>
       <div className="cv-threads-list" data-testid="threads-list">
         <div className="cv-list-content">
+        {failed && <p className="cv-empty" role="alert">Some threads could not be marked read. Try again.</p>}
         {error && <p className="cv-empty" role="alert">{t('conversations.threads.error')}</p>}
         {loaded && shown.length === 0 && (
           <p className="cv-empty" data-testid="threads-empty">
@@ -194,6 +220,12 @@ function FollowedCard({ thread: followed, bots, failed, store, onOpen, onUnfollo
   const { root } = followed;
   const { unreadReplyCount, latestReply } = root.summary;
   const unread = isUnreadThread(followed);
+  const rowRef = useRef(followed);
+  rowRef.current = followed;
+  useEffect(() => {
+    if (!store || !unread || !cardRef.current || !thread || expanded) return;
+    return observeRead(cardRef.current, () => void readFollowed(store, rowRef.current).catch(() => undefined));
+  }, [store, unread, latestReply?.id, thread?.root.id, expanded]);
   const dmBot = followed.channelKind === 'dm'
     ? [root.author, latestReply?.author].find(actor => actor?.kind === 'bot')
     : undefined;
@@ -214,7 +246,7 @@ function FollowedCard({ thread: followed, bots, failed, store, onOpen, onUnfollo
   };
 
   return (
-    <article ref={cardRef} className="cv-followed" data-unread={unread ? 'true' : undefined} data-testid={testId}>
+    <article ref={cardRef} className="cv-followed" data-compact={!expanded || undefined} data-unread={unread ? 'true' : undefined} data-testid={testId}>
       <header className="cv-followed-ctx">
         <button type="button" className="cv-followed-open" onClick={onOpen}
                 aria-label={fill(t('conversations.threads.open'), { title, where: followed.channelTitle })}>
@@ -254,7 +286,7 @@ function FollowedCard({ thread: followed, bots, failed, store, onOpen, onUnfollo
         )}
       </header>
       <div className="cv-followed-body">
-        {thread
+        {thread && expanded
           ? <RootRow root={thread.root} bots={bots} channelId={followed.channelId} />
           : (
             <div className="cv-msg cv-followed-root" data-testid={`${testId}-root`}>
@@ -267,7 +299,7 @@ function FollowedCard({ thread: followed, bots, failed, store, onOpen, onUnfollo
                     <time dateTime={new Date(root.createdAt).toISOString()}>{formatTime(root.createdAt)}</time>
                   )}
                 </header>
-                {root.text.trim() !== '' && <div className="cv-bd msg-text md"><MarkdownText>{root.text}</MarkdownText></div>}
+                {root.text.trim() !== '' && <div className="cv-bd">{root.text.replace(/\s+/g, ' ').trim()}</div>}
               </div>
             </div>
           )}

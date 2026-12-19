@@ -29,5 +29,10 @@ export function useBotWorker(botId: string | null): string | null {
   return botId ? botWorker(botId) : null;
 }
 
+/** Re-renders when any bot's open Worker slot changes. */
+export function useBotWorkersVersion(): number {
+  return useSyncExternalStore(subscribe, () => version, () => version);
+}
+
 /** Test helper. */
 export function __resetBotWorkersForTest(): void { open.clear(); emit(); }

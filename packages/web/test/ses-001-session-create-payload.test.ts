@@ -215,4 +215,69 @@ describe('SES-001: minimal session payload from form state', () => {
     expect(overlayExplicitCatalogChoices(options, {}, { mode: 'full-access' })).toEqual({});
     expect(overlayExplicitCatalogChoices(options, values, { mode: null })).toEqual(values);
   });
+
+  it('preserves thinkingEffort and model when catalog omits thinkingEffort, and honors explicit null clearing', () => {
+    const modelOnly: ConfigOption[] = [{
+      id: 'model',
+      displayName: 'Model',
+      binding: 'turn',
+      role: 'model',
+      control: 'select',
+      required: true,
+      defaultValue: 'm1',
+      choices: [{ value: 'm1', displayName: 'M1' }],
+    }];
+    const kept = buildSessionCreatePayload(formState({
+      executor: 'antigravity',
+      model: 'm1',
+      thinkingEffort: 'high',
+      catalogOptions: modelOnly,
+      catalogValues: {},
+    }));
+    expect(kept.model).toBe('m1');
+    expect(kept.thinkingEffort).toBe('high');
+
+    const withEffort: ConfigOption[] = [
+      ...modelOnly,
+      {
+        id: 'thinking',
+        displayName: 'Thinking',
+        binding: 'turn',
+        role: 'effort',
+        control: 'select',
+        required: false,
+        defaultValue: 'medium',
+        choices: [
+          { value: 'low', displayName: 'Low' },
+          { value: 'medium', displayName: 'Medium' },
+          { value: 'high', displayName: 'High' },
+        ],
+      },
+    ];
+    const allowedFallback = buildSessionCreatePayload(formState({
+      executor: 'antigravity',
+      model: 'm1',
+      thinkingEffort: 'high',
+      catalogOptions: withEffort,
+      catalogValues: { thinking: '' },
+    }));
+    expect(allowedFallback.thinkingEffort).toBe('high');
+
+    const nullableEffort: ConfigOption[] = [{
+      id: 'thinking',
+      displayName: 'Thinking',
+      binding: 'turn',
+      role: 'effort',
+      control: 'select',
+      required: false,
+      defaultValue: null,
+    }];
+    const cleared = buildSessionCreatePayload(formState({
+      executor: 'antigravity',
+      thinkingEffort: 'high',
+      catalogOptions: nullableEffort,
+      catalogValues: { thinking: null },
+    }));
+    expect(cleared.thinkingEffort).toBeNull();
+  });
 });

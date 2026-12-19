@@ -39,6 +39,33 @@ describe('Host IM extras', () => {
     expect(fetchMock).toHaveBeenCalledWith('/api/im/conversations/c1/messages/m1', expect.objectContaining({ method: 'PATCH', body: JSON.stringify({ body: 'revised' }) }));
   });
 
+  it('deletes messages through the Host DELETE endpoint via hostFetch (JSON and 204)', async () => {
+    const deletedAt = '2026-01-01T00:05:00.000Z';
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(new Response(JSON.stringify({ message: { ...message, deleted_at: deletedAt } }), { status: 200 }))
+      .mockResolvedValueOnce(new Response(null, { status: 204 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ error: 'forbidden' }), { status: 403 }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    await expect(hostImExtras.delete('c1', 'm1')).resolves.toEqual({ entryId: 'm1', deletedAt: Date.parse(deletedAt) });
+    expect(fetchMock).toHaveBeenNthCalledWith(
+      1,
+      '/api/im/conversations/c1/messages/m1',
+      expect.objectContaining({ method: 'DELETE', credentials: 'same-origin', cache: 'no-store' }),
+    );
+
+    const noContent = await hostImExtras.delete('c1', 'm2');
+    expect(noContent.entryId).toBe('m2');
+    expect(noContent.deletedAt).toBeGreaterThan(0);
+    expect(fetchMock).toHaveBeenNthCalledWith(
+      2,
+      '/api/im/conversations/c1/messages/m2',
+      expect.objectContaining({ method: 'DELETE', credentials: 'same-origin', cache: 'no-store' }),
+    );
+
+    await expect(hostImExtras.delete('c1', 'm3')).rejects.toThrow('IM request failed (403)');
+  });
+
   it('loads and saves Later items with Host wire conversion', async () => {
     const later = { id: 'l1', conversation_id: 'c1', message, saved_at: '2026-01-01T00:02:00.000Z', done: false };
     const fetchMock = vi.fn((url: string) => {

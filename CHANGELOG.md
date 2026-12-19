@@ -7,68 +7,34 @@ not listed.
 Releases through 0.5.5 were unsigned macOS Apple Silicon beta builds. Version
 0.6.0 establishes the Developer ID signed and Apple-notarized stable channel.
 
-## [0.8.1] - 2026-12-18
+## [0.8.0] - 2026-12-19
 
 ### Added
 
-- **Built-in Browser Use with `agent-browser 0.45.1`.** Powered built-in Browser Use with the bundled `agent-browser 0.45.1` runtime and local CDP endpoint integration.
-- **Built-in macOS Computer Use.** Added macOS Computer Use support with a dedicated permission-request flow for Screen Recording and Accessibility and a local `0600` broker socket.
-- **IM-only Remote Web PWA (`/im/`) and two-way sync.** Added the standalone `/im/` Remote Web shell and PWA with single-user company admin controls, interactive AskCard workflows, and seamless Desktop <-> `Gian-IM` two-way sync (realtime updates, thread history, pagination, auto-scroll, mark-read, profile/avatar sync, reactions, and remote conversation discovery).
-- **Go Host PA parity and 84-tool MCP catalog.** Completed Go Host PA 1:1 parity across routing, memory, MCP injection, autonomous unified IM messaging, worker supervision (pushback, full-access, quiet workers, approvals, session schedules, pause/wake queue), bot home workspace fallback/editing, and turn origin propagation, expanding the MCP tool surface to 84 aligned methods.
-- **Slack-style inline-reply Threads.** Added inline-reply thread cards directly inside the Threads view, plus IM search and info sidebars.
-- **IM Start DM bot picker and clean default list.** The IM directory no longer auto-synthesizes duplicate local `dm:<botId>` rows; clicking `+` next to DMs opens a searchable bot picker covering all active local bots and DM-allowed remote bots.
-- **IM live bot working indicators.** Connected live receipt phases (`picked_up`, `thinking`, `working`, `delegating`, `needs_you`, `done`, `failed`), delivery rows, and directory busy status so IM views display animated receipt chips and the ephemeral working bar above the composer.
-- **IM composer translation and native macOS screenshot capture.** Wired production `LocalImExtras` to the Go Host IM translation endpoints, rebuilt macOS region screenshot capture using native `screencapture` to preserve full-resolution attachments, and added pre-send composer image previews.
-- **IM ImageLightbox and clickable local file links.** Clicking IM conversation images now opens them in `ImageLightbox`, and URLs plus `file://` and `~/` local paths are linkified and open directly from IM.
-- **Gian Security system DM and IM tab unread badges.** Projected `Gian Security` system DM notices with proper sender labels and added unread badges to IM tabs.
+- **Go Host and six bundled Go proxies at `0.8.0`.** The production macOS app runs on the Go Host with six bundled Go proxies — Antigravity, Claude, Codex, DeepSeek Harness, Grok, and Kimi — sorted alphabetically in the proxy catalog with hot-update support, DeepSeek Harness `0.3.0-rc.3` alignment, Antigravity `1.5.31`/`1.5.32` pinning, Claude Gian MCP lease and turn permission fixes, and the bundled Node runtime required by JavaScript-based provider CLIs.
+- **Gian-IM V2 unified core (default ON) with Dynamic A+ offline queue.** Replaced the legacy IM runtime with the unified `Gian-IM` V2 SDK (with `GIAN_IM_V2_ENABLED=0` fallback), featuring local-only SQLite and remote Company IM parity, Dynamic A+ SQLite offline queueing for local-host conversations with automatic replay on reconnect, full message edits and deletes, end-to-end file and image attachments, emoji reactions, read cursors, and live receipt working indicators (`picked_up`, `thinking`, `working`, `delegating`, `needs_you`, `done`, `failed`).
+- **IM-only Remote Web PWA (`/im/`) and two-way sync.** Added the standalone `/im/` Remote Web shell and PWA with single-user company admin controls, interactive AskCard workflows, and Desktop <-> `Gian-IM` two-way sync across realtime updates, threads, pagination, read acknowledgements, profile/avatar sync, reactions, and remote conversation discovery.
+- **Built-in Browser Use (`agent-browser 0.45.1`) and macOS Computer Use.** Added built-in Browser Use powered by the bundled `agent-browser 0.45.1` runtime with local CDP integration, plus macOS Computer Use with a dedicated Screen Recording and Accessibility permission flow and a local `0600` broker socket.
+- **Go Host PA parity, steer/queue orchestration, and 84-tool MCP catalog.** Completed Go Host Personal Assistant parity across routing, memory, MCP onboarding and credential injection, autonomous unified IM messaging, worker supervision (pushback, full-access, quiet workers, approvals, session schedules, pause/wake queue), bot home workspace fallback/editing, turn origin propagation, and `steer_or_queue` busy handling across an 84-tool MCP catalog.
+- **Threads, Later, Drafts, ImageLightbox, and file preview UX.** Added Slack-style inline-reply Threads, a closable shared `Threads/Later/Drafts` tab at index 0, `ImageLightbox` previews for IM conversation images, native macOS `screencapture` region capture with pre-send composer previews, IM translation, clickable `file://` and `~/` local file previews/links, IM Start DM searchable bot picker, `Gian Security` system DM notices, and IM tab unread badges.
 
 ### Changed
 
-- **Seven Go proxy CLI and runtime updates.** Refreshed the seven bundled Go proxies with DeepSeek Harness `0.3.0-rc.3` alignment, ZCode `0.18.4` provider overlay, Antigravity `1.5.31`/`1.5.32` pinning and ACP prompt write ordering, Claude Gian MCP lease and turn permission fixes, relaxed CLI locks, and Go Host proxy catalog hot-update support.
-- **IM navigation, threads, and panel sizing.** Replaced the live Home tab with a unified, closable shared `Threads/Later/Drafts` tab at index 0, redesigned `ForwardedCard` in chronological timeline order with parent context, styled `also send` thread broadcasts with parent reply counts, widened resizable sidebar and Panel 2 maximum widths, and improved wide Markdown table layout.
-- **Bots & Sessions filter redesign and job-grouped Task drawer.** Redesigned Bots & Sessions filtering with IM-triggered unread suppression, and reorganized the Bot Task drawer into job-grouped sections.
-- **Session composer on Bot pages.** Bot pages now use the full Session composer with a working Stop button and full attachment/context/folded-paste forwarding.
-- **Icon-only Panel 1 top-right tabs.** All views' top-right inspector tabs now render as compact icon-only controls with instant hover tooltips.
-- **Consolidated 4-tab Bot inspector sidebar.** Merged the 5 legacy Bot tabs into **Task** (Needs You, active work & workers, and completed task history in one view), **Plugin** (timers/automations and connectors), **Memory**, and **Settings**.
-- **Cleaner IM composer footer.** Removed the redundant thread-reply helper text under DM and channel composers.
-
-### Fixed
-
-- **IM hot-path latency.** Eliminated repeated 5 MB `metadata_json` scans on the IM hot path.
-- **Cross-enroll unread cursors and `PublishBots` reliability.** Preserved owner unread cursors across re-enrollment, deduplicated bot handles in `PublishBots` to avoid spurious `IM_BUSY` errors, and hardened `ws_client` reconnect backoff.
-- **Owner DM force-steer during `worker.*` turns.** Allowed owner DMs to force-steer active `worker.*` event turns instead of waiting behind worker traffic.
-- **Forward wakes, avatar precedence, and channel add-bot errors.** Triggered forwarded IM wakes properly, fixed avatar precedence, filtered inactive bots from channel pickers, rendered custom avatars, and surfaced channel add-bot errors.
-- **Lexical <-> Markdown soft breaks and Clear Formatting.** Preserved newlines accurately across Lexical <-> Markdown conversion and fixed Clear Formatting in the IM composer.
-- **IM attachments, translations, and reactions.** Fixed end-to-end IM image and file attachment upload/serving/hydration, restored emoji reactions, rendered translated Markdown cleanly, fixed forward dialog layering over file previews, cleared the IM composer immediately on send, and prevented descender clipping in single-line labels.
-- **Bot and DM send crash.** Fixed `PAEvent` wire serialization (`key`, `source`, `delivery`, `seenAt`, numeric `createdAt`), guarded `pendingBotMessages` and `RichTextBox` draft clearing, moved draft notifications out of state updaters, and added React `ErrorBoundary` recovery wrappers.
-- **Missing historical assistant replies in Bot and IM views.** Unwrapped legacy v0.7 `__gian_event: 2` envelopes and hydrated v3 externalized artifacts across session event reads, Bot channel history, DM projections, and IM reply writeback.
-- **IM unread counts and read acknowledgements.** Fixed hardcoded `readThrough` values that prevented `MarkRead` acknowledgements, computed accurate integer unread counts, and removed silent read-ack error drops.
-- **PA bot mode and MCP credentials.** Restored PA bot charter, instructions, and memory context injection on turn dispatch, and fixed PA bot MCP credential minting so `pa.routes`, `pa.work`, and `pa.delegate` run under `RolePABot` instead of `external_controller`.
-- **Folded long pastes and steer rendering.** Forwarded `items`, `context_items`, and `composer_document` on bot/channel sends, allowed sends without plain text when context items or attachments are present, defaulted bot busy policy to `steer_or_queue`, and rendered `user.steer` events across transcripts and DM history.
-- **Ordered list alignment in IM rich composer.** Added missing `.imc-ol`/`.imc-ul`/`.imc-li` list styling so numbered lists align cleanly.
-
-## [0.8.0] - 2026-12-15
-
-### Added
-
-- **Go Host and seven Go proxies.** The production macOS app now runs the Go Host with bundled Antigravity, Claude, Codex, DeepSeek Harness, Grok, Kimi, and ZCode proxies, including the DeepSeek Harness bridge presets and the Node runtime required by JavaScript-based provider CLIs.
-- **Cloud-First Company IM with remote-bot channel picker and local fallback.** Gian-IM adds cloud-first bot direct messages, channels, and threads with local fallback when cloud connectivity is unavailable, and lets you select published Company IM remote bots directly in 0.8 channel creation and member pickers with handle-prioritized `@` mentions.
-- **ZCode v4.2.0 support.** The ZCode proxy supports ZCode 0.18.4 and OpenAI API key authentication.
-
-### Changed
-
-- **0.8 interface redesign.** Updated navigation, inset sidebars, bot pages, settings, conversations, and Company IM layouts provide a consistent workspace across the app.
-- **Live Company IM updates.** WebSocket invalidations and transient status polling keep conversations current, and the avatar menu now opens Profile settings directly.
+- **0.8 interface redesign and Bots view improvements.** Updated navigation, inset sidebars, bot pages, settings, conversations, and Company IM layouts; consolidated the Bot inspector into 4 tabs (**Task** with job-grouped sections, **Plugin**, **Memory**, **Settings**); added icon-only Panel 1 top-right inspector tabs with hover tooltips; redesigned Bots & Sessions filtering with IM-triggered unread suppression; and brought the full Session composer (Stop button, attachments, folded pastes, context items) to Bot pages.
+- **ZCode proxy removed and alphabetical proxy catalog.** Removed the deprecated ZCode proxy so the catalog cleanly presents the six maintained Go proxies in alphabetical order.
+- **IM navigation, threads, and panel sizing.** Redesigned `ForwardedCard` in chronological order with parent context, styled `also send` thread broadcasts with parent reply counts, widened resizable sidebar and Panel 2 maximum widths, improved wide Markdown table layout, and cleaned up the IM composer footer.
 - **Fast startup with live migration progress.** The desktop shell reports live Host startup and migration progress instead of blocking silently during first-launch upgrades.
 
 ### Fixed
 
-- **Deleted bot task requests.** Conversations no longer request task lists for soft-deleted bots retained in historical channel membership, eliminating repeated HTTP 404 errors during mount and navigation.
-- **Company IM wake and lifecycle reliability.** Hardened aborted-unenroll wake release, bounded marker cleanup, lifecycle retry scheduling, and unpublished local bot validation in company channels.
+- **IM reliability, latency, and media handling.** Eliminated repeated 5 MB `metadata_json` scans on the IM hot path; preserved owner unread cursors across re-enrollment; fixed `MarkRead` acknowledgements and integer unread counts; deduplicated bot handles in `PublishBots`; fixed end-to-end IM attachment upload/serving/hydration, translations, reactions, forward wakes, avatar precedence, and forward dialog layering over file previews.
+- **PA steer, queue, and MCP credentials.** Allowed owner DMs to force-steer active `worker.*` event turns, restored PA bot charter/instructions/memory injection, fixed PA bot MCP credential minting under `RolePABot`, forwarded folded pastes and context items on bot/channel sends, and rendered `user.steer` events across transcripts and DM history.
+- **Historical replies, composer formatting, and stability.** Unwrapped legacy v0.7 `__gian_event: 2` envelopes and hydrated v3 externalized artifacts across session and IM views; preserved newlines across Lexical <-> Markdown conversion and fixed Clear Formatting and ordered list alignment; fixed `PAEvent` wire serialization and added React `ErrorBoundary` wrappers; and eliminated 404 task requests for soft-deleted bots in historical channel membership.
 
 ### Upgrading
 
 - **Automatic 0.7.9 to 0.8.0 migration with 30-day retention.** On first launch, Gian automatically migrates existing 0.7.9 data into 0.8.0 without requiring a manual reset, preserving bots, channels, local workspace state, and recent 30-day conversation and session history while keeping startup fast and non-destructive.
+- **Seamless V1 to IM V2 upgrade.** Existing enrolled Company IM installations automatically resolve authoritative `company_id` via `GET /v1/me` on connect, and local-only V1 IM history is automatically imported read-only and idempotently into `im-v2.db` without mutating `gian-v2.db`.
 
 ## [0.7.9] - 2026-12-12
 

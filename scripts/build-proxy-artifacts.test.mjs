@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -8,12 +8,16 @@ import { promisify } from 'node:util';
 import test, { before } from 'node:test';
 
 import {
+  assertPackagedProxySelfTest,
   assertRuntimeManifest,
   buildProxyBundle,
   discoverProxyDefinitions,
+  expectedProxyManifest,
+  isJavaScriptProxyEntry,
   proxyDefinitions,
   shippingProxyIds,
 } from './build-proxy-artifacts.mjs';
+import { expectedProxyManifest as policyExpectedProxyManifest } from '../delivery/proxies/scripts/catalog-docs-policy.mjs';
 import { prepareDevProxyPackages } from './prepare-dev-package-inputs.mjs';
 
 const execFileAsync = promisify(execFile);
@@ -24,8 +28,8 @@ before(async () => {
   await execFileAsync('pnpm', ['--filter', '@gian/shared', 'build'], { cwd: repoRoot });
 });
 
-test('the candidate set follows all seven self-describing Proxy packages', () => {
-  assert.deepEqual([...shippingProxyIds].sort(), ['antigravity', 'claude', 'codex', 'dsh', 'grok', 'kimi', 'zcode']);
+test('the candidate set follows all six self-describing Proxy packages', () => {
+  assert.deepEqual([...shippingProxyIds].sort(), ['antigravity', 'claude', 'codex', 'dsh', 'grok', 'kimi']);
   assert.equal(proxyDefinitions.find(item => item.id === 'grok')?.shipping, true);
 });
 
@@ -208,5 +212,62 @@ test('external Runtime manifests require exact verified CLI versions', () => {
       runtime: { kind: 'external', id: 'dsh', displayName: 'DeepSeek Harness' },
     }),
     /verifiedVersions/,
+  );
+});
+
+test('expectedProxyManifest matches policy for all shipping proxies and handles platform and legacyTS', () => {
+  for (const definition of proxyDefinitions) {
+    const goManifest = expectedProxyManifest(definition);
+    assert.equal(goManifest.entry, definition.goBinaryName);
+    assert.notEqual(goManifest.entry, 'proxy.mjs');
+    assert.equal(definition.manifest.entry, 'proxy.mjs');
+    assert.deepEqual(goManifest, policyExpectedProxyManifest(definition));
+    assert.deepEqual(
+      expectedProxyManifest(definition, { legacyTS: true }),
+      policyExpectedProxyManifest(definition, { legacyTS: true }),
+    );
+    assert.equal(expectedProxyManifest(definition, { platform: 'win32-x64' }).entry, `${definition.goBinaryName}.exe`);
+    assert.equal(expectedProxyManifest(definition, { platform: 'linux-x64' }).entry, definition.goBinaryName);
+  }
+  assert.throws(() => expectedProxyManifest(proxyDefinitions[0], { platform: 'plan9-386' }), /Unsupported Go proxy target platform/);
+  assert.throws(() => expectedProxyManifest({ id: 'broken', manifest: { id: 'broken' } }), /goBinaryName/);
+});
+
+test('assertPackagedProxySelfTest routes JS entries to Node and native entries to direct execution', async t => {
+  assert.equal(isJavaScriptProxyEntry('proxy.mjs'), true);
+  assert.equal(isJavaScriptProxyEntry('proxy.js'), true);
+  assert.equal(isJavaScriptProxyEntry('proxy.cjs'), true);
+  assert.equal(isJavaScriptProxyEntry('codex-proxy'), false);
+  assert.equal(isJavaScriptProxyEntry('codex-proxy.exe'), false);
+
+  const dir = await mkdtemp(join(tmpdir(), 'gian-proxy-selftest-route-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const baseManifest = { schemaVersion: 4, id: 'io.gian.fixture', pluginVersion: '0.8.0' };
+
+  // Native executable script (invalid JS, so it would fail if passed to node).
+  const nativePath = join(dir, 'fixture-proxy');
+  await writeFile(nativePath, [
+    '#!/bin/sh',
+    'if [ "$1" != "--self-test" ]; then exit 2; fi',
+    'if [ "$GIAN_PROTOCOL_VERSIONS" != "2.2,2.3" ]; then exit 3; fi',
+    'printf \'{"schemaVersion":4,"id":"io.gian.fixture","pluginVersion":"0.8.0","ok":true}\\n\'',
+    '',
+  ].join('\n'));
+  await chmod(nativePath, 0o755);
+  await assert.doesNotReject(() => assertPackagedProxySelfTest(dir, { ...baseManifest, entry: 'fixture-proxy' }));
+
+  // JS entry (non-executable .mjs, so it must be launched via node).
+  const jsPath = join(dir, 'proxy.mjs');
+  await writeFile(jsPath, [
+    'if (process.argv[2] !== "--self-test") process.exit(2);',
+    'if (process.env.GIAN_PROTOCOL_VERSIONS !== "2.2") process.exit(3);',
+    'console.log(JSON.stringify({ schemaVersion: 4, id: "io.gian.fixture", pluginVersion: "0.8.0", ok: true }));',
+    '',
+  ].join('\n'));
+  await assert.doesNotReject(() => assertPackagedProxySelfTest(dir, { ...baseManifest, entry: 'proxy.mjs' }));
+
+  await assert.rejects(
+    () => assertPackagedProxySelfTest(dir, { ...baseManifest, pluginVersion: '9.9.9', entry: 'fixture-proxy' }),
+    /Go proxy self-test returned an invalid result/,
   );
 });

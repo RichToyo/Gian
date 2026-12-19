@@ -186,7 +186,7 @@ import { ConversationTab } from './views/ConversationTab.js';
 import { PanelTab } from './views/PanelTab.js';
 import { SettingsNav, SettingsView } from './settings/SettingsView.js';
 import { BotsNewButton, BotsSidebarHost, botsNeedsYouCount } from './botsv8/BotsSidebar.js';
-import { setBotWorker, useBotWorker } from './botsv8/bot-worker.js';
+import { botWorker, setBotWorker, useBotWorker, useBotWorkersVersion } from './botsv8/bot-worker.js';
 import { BotPageTab } from './botsv8/BotPage.js';
 import { BotDeleteHost, deleteBotWithConfirm } from './botsv8/BotCompanyIm.js';
 import { AutomationsSettingsPage, NewAutomationSheet, type AutomationLinks } from './automations8/AutomationsV8.js';
@@ -2482,10 +2482,21 @@ function AppContent() {
     }));
   }, [allWbTabs, ide, readOnlySession, sessions]);
 
-  // Viewing a tab marks its conversation read (the other pane too).
+  // Viewing a tab marks its conversation read (the other pane too), including
+  // a bot tab when it is showing the bot's own conversation (not a Worker).
+  const botWorkersVersion = useBotWorkersVersion();
+  void botWorkersVersion;
   const visibleChatIds = wb.panes
     .map(pane => activeTab(pane))
-    .flatMap(tab => tab?.ref.kind === 'chat' ? [tab.ref.sessionId] : []);
+    .flatMap(tab => {
+      if (tab?.ref.kind === 'chat') return [tab.ref.sessionId];
+      if (tab?.ref.kind === 'bot' && !botWorker(tab.ref.botId)) {
+        const { botId } = tab.ref;
+        const sid = bots?.find(candidate => candidate.id === botId)?.sessionId;
+        return sid ? [sid] : [];
+      }
+      return [];
+    });
   const visibleChatKey = visibleChatIds.join('\n');
   // Only over a ready connection: at launch the session list arrives before
   // the socket is ready, and a write sent then is dropped and rolled back,
@@ -4177,7 +4188,10 @@ function AppContent() {
       workspaces={displayWorkspaces}
       activeKey={botsActiveKey}
       actions={{
-        openBot: botId => ide.updateWorkbench(state => openTab(state, { kind: 'bot', botId }, { preview: false })),
+        openBot: botId => {
+          setBotWorker(botId, null);
+          ide.updateWorkbench(state => openTab(state, { kind: 'bot', botId }, { preview: false }));
+        },
         openWorker: (sessionId, botId) => {
           ide.updateWorkbench(state => openTab(state, { kind: 'bot', botId }, { preview: false }));
           setBotWorker(botId, sessionId);
@@ -4271,6 +4285,7 @@ function AppContent() {
           <FileEditorTab
             key={tab.id}
             tabId={`preview:${tab.id}`}
+            rootPath={workingTrees.find(tree => tree.id === ref.workingTreeId)?.path}
             workingTreeId={ref.workingTreeId}
             path={ref.path}
             line={ref.line ?? null}

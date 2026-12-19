@@ -173,9 +173,12 @@ export function resolveDesktopApplicationIdentity(
   channel?: DesktopBuildChannel,
   argv: readonly string[] = [],
 ): DesktopApplicationIdentity {
+  const isolatedDataDir = isIsolatedMultiInstanceMode(env)
+    ? env['GIAN_DATA_DIR']?.trim()
+    : undefined;
   const userDataOverride = env['GIAN_DESKTOP_USER_DATA_DIR']?.trim()
     || parseUserDataDirArg(argv)
-    || null;
+    || (isolatedDataDir ? join(isolatedDataDir, 'electron-user-data') : null);
   return isPackaged && channel !== 'dev'
     ? { name: 'Gian', userDataPath: userDataOverride, variant: 'production' }
     : {

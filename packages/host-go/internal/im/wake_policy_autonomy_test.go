@@ -16,7 +16,10 @@ func TestFormatWakeEnvelopeIncludesMessageAndRootIDs(t *testing.T) {
 		},
 		2, 0, time.Date(2026, 12, 16, 11, 36, 0, 0, time.UTC),
 	)
-	for _, expected := range []string{"msg:msg-root", "msg:msg-reply", "root:msg-root", "im.messages.read", "im.messages.send", "root_id", "also_send: true"} {
+	if !strings.HasSuffix(envelope, `Note: conversation_id="conv-dm" msg_id="msg-reply" root_id="msg-root". Use im.messages.read for older history.`) {
+		t.Fatal(envelope)
+	}
+	for _, expected := range []string{"msg:msg-root", "msg:msg-reply", "root:msg-root"} {
 		if !strings.Contains(envelope, expected) {
 			t.Fatalf("wake envelope missing %q:\n%s", expected, envelope)
 		}
@@ -32,16 +35,7 @@ func TestFormatWakeEnvelopeChannelThreadingNote(t *testing.T) {
 		},
 		1, 0, time.Date(2026, 12, 16, 11, 35, 0, 0, time.UTC),
 	)
-	for _, expected := range []string{
-		"im.messages.read",
-		"pa.channel.read",
-		"im.messages.send",
-		"ALWAYS default to threading",
-		"root_id",
-		"standalone announcement",
-	} {
-		if !strings.Contains(envelope, expected) {
-			t.Fatalf("channel wake envelope missing %q:\n%s", expected, envelope)
-		}
+	if !strings.HasSuffix(envelope, `Note: conversation_id="conv-ch" msg_id="msg-1". Use im.messages.read for older history.`) {
+		t.Fatal(envelope)
 	}
 }

@@ -72,6 +72,36 @@ function renderEditor(path: string, onEdited = vi.fn()) {
 }
 
 describe('file tabs', () => {
+  it('shows a bundle without reading or launching it and routes explicit actions', async () => {
+    const calls: unknown[] = [];
+    mockFetch(async (_, init) => {
+      calls.push(JSON.parse(String(init?.body ?? 'null')));
+      return new Response('{"ok":true}');
+    });
+    renderWithOperations(
+      <LocaleProvider locale="en">
+        <FileEditorTab tabId="preview:test" workingTreeId="ws:1" rootPath="/work" path="Demo.app" />
+      </LocaleProvider>,
+    );
+    expect(screen.getByText('Demo.app')).toBeTruthy();
+    expect(screen.getByText('/work/Demo.app')).toBeTruthy();
+    expect(screen.getByText(/can't be previewed/)).toBeTruthy();
+    expect(calls).toEqual([]);
+    fireEvent.click(screen.getByText('Reveal in Finder'));
+    await waitFor(() => expect(calls).toEqual([{ path: 'Demo.app', builtin: 'finder' }]));
+    fireEvent.click(screen.getAllByTitle('Open')[0]!);
+    await waitFor(() => expect(calls[1]).toEqual({ path: 'Demo.app', builtin: 'default' }));
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal('navigator', { clipboard: { writeText } });
+    try {
+      fireEvent.click(screen.getByText('Copy path'));
+      expect(writeText).toHaveBeenCalledWith('/work/Demo.app');
+      await screen.findByText('Copied');
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('keep a working tree file by tree and path, so it comes back after a restart', () => {
     const ref: TabRef = { kind: 'file', workingTreeId: 'ws:1', path: 'src/guard.ts' };
     expect(tabKey(ref)).toBe('file:ws:1:src/guard.ts');

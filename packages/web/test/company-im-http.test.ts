@@ -37,6 +37,8 @@ describe('company IM HTTP adapter: route mapping', () => {
     ['backfillConversation', api => api.backfillConversation('dm-1'), 'POST', '/api/im/conversations/dm-1/backfill',
       {}, { imported: 2, existing: 1, skipped: 0, unsupported: false, total: 3 }],
     ['disconnect', api => api.disconnect(), 'POST', '/api/im/disconnect', {}, { state: 'disconnected' }],
+    ['reconnect', api => api.reconnect(), 'POST', '/api/im/reconnect', {},
+      { state: 'enrolled', connectionState: 'connecting', server_url: 'https://im.acme.test', device_id: 'd1', device_label: 'Mac', member: { id: 'm1', handle: 'ada', display_name: 'Ada' } }],
     ['unenroll', api => api.unenroll(), 'POST', '/api/im/unenroll', { confirmed: true }, { state: 'unenrolled' }],
     ['members', api => api.members(), 'GET', '/api/im/members', undefined, { members: [] }],
     ['conversations', api => api.conversations(), 'GET', '/api/im/conversations?limit=50', undefined,

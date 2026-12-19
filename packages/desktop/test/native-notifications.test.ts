@@ -2013,3 +2013,195 @@ test('non-inbox channel_entry persistence prunes dismissed entries on reclaim, i
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('coalesces sequential channel_entry notifications per conversation/thread/sender within the burst window', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'gian-native-burst-'));
+  try {
+    let clock = 1_000;
+    const shown: Array<{
+      id: string;
+      payload: NativeNotificationPayload;
+      callbacks: Parameters<NativeNotificationDelivery['show']>[1];
+      closed: boolean;
+    }> = [];
+    const activated: DesktopNotificationTarget[] = [];
+    const store = new FileDesktopNotificationPreferenceStore(join(dir, 'prefs.json'), HOST_ID);
+    store.save({ desktop: true, sound: true });
+    const service = new NativeNotificationService({
+      hostId: HOST_ID,
+      supported: true,
+      store,
+      refs: store,
+      now: () => clock,
+      burstWindowMs: 6_000,
+      delivery: {
+        show(payload, callbacks) {
+          const entry = { id: payload.id, payload, callbacks, closed: false };
+          shown.push(entry);
+          return { close: () => { entry.closed = true; } };
+        },
+      },
+      onActivate: target => activated.push(target),
+    });
+    service.setWindowFocused(false);
+    service.setContext({ visibleSessionId: null, visibleSurfaces: [] });
+
+    const dmMsg = (
+      entryId: string,
+      overrides: Partial<Extract<AttentionMessage, { turn: number }>> = {},
+      targetOverrides: Partial<{ channel_id: string; root_id: string | null }> = {},
+    ): AttentionMessage => ({
+      type: 'attention',
+      id: `gian:dm:${entryId}`,
+      session_id: 'bot-a',
+      turn: 1,
+      kind: 'turn-completed',
+      timestamp: clock,
+      title: 'Planner',
+      body: 'Turn complete',
+      provider: 'claude',
+      event: 'turn_complete',
+      session_name: 'Planner',
+      target: {
+        type: 'channel_entry',
+        channel_id: targetOverrides.channel_id ?? 'ch-1',
+        epoch: 'ep-1',
+        root_id: targetOverrides.root_id !== undefined ? targetOverrides.root_id : null,
+        entry_id: entryId,
+      },
+      ...overrides,
+    });
+
+    // 1. First message notifies immediately with sound and original copy.
+    assert.equal(service.handleAttention(dmMsg('e1')), true);
+    const firstOsId = shown[0]!.payload.id;
+    assert.equal(shown[0]!.payload.silent, false);
+    assert.equal(shown[0]!.payload.body, 'Turn complete');
+    assert.equal(shown[0]!.payload.title, 'Planner');
+
+    // Duplicate message id is ignored and does not bump the burst count.
+    clock += 500;
+    assert.equal(service.handleAttention(dmMsg('e1')), false);
+    assert.equal(shown.length, 1);
+
+    // 2. Second message within window silently replaces the same OS notification id.
+    clock += 1_500;
+    assert.equal(service.handleAttention(dmMsg('e2', { turn: 2 })), true);
+    assert.equal(shown.length, 2);
+    assert.equal(shown[1]!.payload.id, firstOsId);
+    assert.equal(shown[1]!.payload.silent, true);
+    assert.equal(shown[1]!.payload.body, '2 new messages');
+    assert.equal(store.loadChannelActivations().length, 1);
+
+    // Stale close callback from the replaced first handle must not clear burst or persisted activation.
+    shown[0]!.callbacks.onClose();
+    assert.equal(store.loadChannelActivations().length, 1);
+
+    // 3. Third message within the sliding window increments to 3 new messages, still silent.
+    clock += 4_000; // 4s after e2 (< 6s), even though 6s after e1
+    assert.equal(service.handleAttention(dmMsg('e3', { turn: 3 })), true);
+    assert.equal(shown.length, 3);
+    assert.equal(shown[2]!.payload.id, firstOsId);
+    assert.equal(shown[2]!.payload.silent, true);
+    assert.equal(shown[2]!.payload.body, '3 new messages');
+
+    // 4. Different conversation, thread, sender, and urgent alerts notify independently with sound.
+    clock += 1_000;
+    assert.equal(service.handleAttention(dmMsg('other-ch', {}, { channel_id: 'ch-2' })), true);
+    assert.notEqual(shown.at(-1)!.payload.id, firstOsId);
+    assert.equal(shown.at(-1)!.payload.silent, false);
+    assert.equal(shown.at(-1)!.payload.body, 'Turn complete');
+
+    assert.equal(service.handleAttention(dmMsg('other-thread', {}, { root_id: 'root-9' })), true);
+    assert.notEqual(shown.at(-1)!.payload.id, firstOsId);
+    assert.equal(shown.at(-1)!.payload.silent, false);
+
+    assert.equal(service.handleAttention(dmMsg('other-bot', { session_id: 'bot-b', title: 'Reviewer', session_name: 'Reviewer' })), true);
+    assert.notEqual(shown.at(-1)!.payload.id, firstOsId);
+    assert.equal(shown.at(-1)!.payload.silent, false);
+
+    assert.equal(service.handleAttention(dmMsg('urgent-ask', {
+      kind: 'question',
+      event: 'answer_needed',
+      body: 'Answer needed',
+      inbox_ref: { id: 'inbox-ask', generation: 1 },
+    })), true);
+    assert.notEqual(shown.at(-1)!.payload.id, firstOsId);
+    assert.equal(shown.at(-1)!.payload.silent, false);
+    assert.equal(shown.at(-1)!.payload.body, 'Answer needed');
+
+    // Clicking the coalesced notification navigates to the latest entry (e3) and clears the burst.
+    shown[2]!.callbacks.onClick();
+    assert.equal(activated.length, 1);
+    const activeTarget = activated[0]!;
+    assert.equal(activeTarget.type, 'session');
+    if (activeTarget.type === 'session') {
+      assert.equal(activeTarget.target?.type, 'channel_entry');
+      if (activeTarget.target?.type === 'channel_entry') {
+        assert.equal(activeTarget.target.entry_id, 'e3');
+      }
+    }
+
+    // Because e3 was clicked, the next message starts fresh even within the window.
+    clock += 500;
+    assert.equal(service.handleAttention(dmMsg('e4', { turn: 4 })), true);
+    const fourthOsId = shown.at(-1)!.payload.id;
+    assert.notEqual(fourthOsId, firstOsId);
+    assert.equal(shown.at(-1)!.payload.silent, false);
+    assert.equal(shown.at(-1)!.payload.body, 'Turn complete');
+
+    // 5. After the window expires, the next message starts a fresh burst with sound and a new id.
+    clock += 6_000;
+    assert.equal(service.handleAttention(dmMsg('e5', { turn: 5 })), true);
+    assert.notEqual(shown.at(-1)!.payload.id, fourthOsId);
+    assert.equal(shown.at(-1)!.payload.silent, false);
+    assert.equal(shown.at(-1)!.payload.body, 'Turn complete');
+
+    // 6. Session-targeted completions also coalesce per session_id.
+    const sessionMsg = (id: string, sessionId: string, turn: number): AttentionMessage => ({
+      type: 'attention',
+      id,
+      session_id: sessionId,
+      turn,
+      kind: 'turn-completed',
+      timestamp: clock,
+      title: 'Bot',
+      body: 'Turn complete',
+      provider: 'claude',
+      event: 'turn_complete',
+      session_name: 'Bot',
+      target: { type: 'session', session_id: sessionId, turn, interaction_id: null },
+    });
+    assert.equal(service.handleAttention(sessionMsg('s-1', 'sess-a', 1)), true);
+    const sessOsId = shown.at(-1)!.payload.id;
+    assert.equal(shown.at(-1)!.payload.silent, false);
+    clock += 1_000;
+    assert.equal(service.handleAttention(sessionMsg('s-2', 'sess-a', 2)), true);
+    assert.equal(shown.at(-1)!.payload.id, sessOsId);
+    assert.equal(shown.at(-1)!.payload.silent, true);
+    assert.equal(shown.at(-1)!.payload.body, '2 new messages');
+    assert.equal(service.handleAttention(sessionMsg('s-other', 'sess-b', 1)), true);
+    assert.notEqual(shown.at(-1)!.payload.id, sessOsId);
+    assert.equal(shown.at(-1)!.payload.silent, false);
+
+    // 7. Visible-surface suppression does not start a burst cooldown.
+    service.setWindowFocused(true);
+    service.setContext({
+      visibleSessionId: null,
+      visibleSurfaces: [{ kind: 'conversation', channelId: 'ch-vis', threadRootId: null }],
+    });
+    assert.equal(service.handleAttention(dmMsg('vis-1', {}, { channel_id: 'ch-vis' })), false);
+    service.setWindowFocused(false);
+    clock += 1_000;
+    assert.equal(service.handleAttention(dmMsg('vis-2', {}, { channel_id: 'ch-vis' })), true);
+    assert.equal(shown.at(-1)!.payload.silent, false);
+    assert.equal(shown.at(-1)!.payload.body, 'Turn complete');
+
+    // Only non-superseded handles remain active on close (e1/e2 were replaced by e3, s-1 by s-2).
+    service.close();
+    assert.equal(shown[0]!.closed, false);
+    assert.equal(shown[1]!.closed, false);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

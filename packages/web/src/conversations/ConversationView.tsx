@@ -16,14 +16,19 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, use
 import { Bookmark, BookmarkCheck, Forward, Hash, Info, MessagesSquare, PanelRight, Search, Shield, X } from 'lucide-react';
 import { useT } from '../i18n/index.js';
 import { ReactionsContext, useReactionsState } from './reactions.js';
-import { AuthorProfileContext, botLookFor, ForwardCardsContext, MessageActionsContext, MessageSelectionContext, type ForwardCards, type MessageActions, type MessageSelection, DecideContext, DecidedContext, DeliveryRetryContext, LiveDeliveryIndicator, ReceiptMembersContext, ReceiptPhasesContext, type ReceiptMember, TimelineRows, type BotLook, type DecisionCardState, type DecisionHandlers } from './ConversationMessages.js';
+import { AuthorProfileContext, botLookFor, ForwardCardsContext, MessageActionsContext, MessageDeliveryOverridesContext, MessageRetryContext, MessageSelectionContext, type ForwardCards, type MessageActions, type MessageDeliveryOverride, type MessageSelection, DecideContext, DecidedContext, DeliveryRetryContext, LiveDeliveryIndicator, ReceiptMembersContext, ReceiptPhasesContext, type ReceiptMember, TimelineRows, type BotLook, type DecisionCardState, type DecisionHandlers } from './ConversationMessages.js';
+import { isTransientImStatus, TRANSIENT_STATUS_POLL_MS, useImResource } from '../company-im/provider.js';
+import { extractLiveMessagePatch, shouldRefreshConversation, subscribeImLiveRefresh } from './im-live-refresh.js';
 import type { DecisionTarget } from './decision-answers.js';
 import { ConversationThreadPane, type FollowControl, type ThreadSend } from './ConversationThreadPane.js';
 import { TasksSection, type TaskActions } from './TasksSection.js';
 import { Slot, useGroupSlots } from './group-slots.js';
 import { ownerPost, ownerReply, timelineItems, visibleReadAck } from './thread-model.js';
+import type { FollowedThread } from './followed-threads.js';
+import { observeRead, readFollowed } from './thread-reads.js';
 import { nextClientKey, readScroll, scopeKey, sentMentions, useScopeComposer, writeScroll } from './scope-memory.js';
 import { runResolveGroupTask, runRetryGroupDispatch } from '../operations/groups.js';
+import { imRequest } from '../api.js';
 import { runRetryChannelMessage } from '../operations/conversations.js';
 import { useChannelUploader } from '../im-composer/uploaders.js';
 import { ImComposer, type ImUploader } from '../im-composer/ImComposer.js';
@@ -84,7 +89,7 @@ export interface ImSurface {
   onForwarded?(target: ForwardTarget): void;
 }
 
-export function ConversationView({ store, channelId, bots: botLooks, pane, onPane, focus = null, onOpenWorker, onDecide, decided = NONE, onTarget, follow, extraStatus, mode = 'side', agentOf, upload = null, im = null, translation = null }: {
+export function ConversationView({ store, channelId, bots: botLooks, pane, onPane, focus = null, onOpenWorker, onDecide, decided = NONE, onTarget, follow, followedThreads, extraStatus, mode = 'side', agentOf, upload = null, im = null, translation = null }: {
   store: ConversationStore;
   channelId: string;
   bots: ReadonlyMap<string, BotLook>;
@@ -103,6 +108,7 @@ export function ConversationView({ store, channelId, bots: botLooks, pane, onPan
   onTarget?: (target: DecisionTarget) => void;
   /** The open thread's Follow control (absent without followed threads). */
   follow?: (thread: ConversationThread) => FollowControl | null;
+  followedThreads?: readonly FollowedThread[];
   /** More Status sections (e.g. Background) under Tasks. */
   extraStatus?: ReactNode;
   mode?: 'side' | 'float';
@@ -150,9 +156,19 @@ export function ConversationView({ store, channelId, bots: botLooks, pane, onPan
     const id = !receiptMembers.has(item.botId) && receiptMembers.has(bare) ? bare : item.botId;
     return [phaseKey(item.entryId, id), item.phase] as const;
   })), [phaseList, receiptMembers]);
-  // Edits of the owner's messages (M1.7; the Host's edit route is M1.H2): read, then kept as saved here.
+  // Edits and deletes of the owner's messages (M1.7 / IM V2): read, kept as saved, and refreshed live on WS push.
   const canEdit = Boolean(im) && extras.supports('edit');
+  const canDelete = Boolean(im) && extras.supports('delete');
   const [edits, setEdits] = useState<ReadonlyMap<string, LocalEdit>>(() => new Map());
+  const [editsRefresh, setEditsRefresh] = useState(0);
+  const [deleted, setDeleted] = useState<ReadonlyMap<string, number>>(() => new Map());
+  const [deliveryOverrides, setDeliveryOverrides] = useState<ReadonlyMap<string, MessageDeliveryOverride>>(() => new Map());
+  const threadRootRef = useRef<string | null>(pane?.kind === 'thread' ? pane.rootId : null);
+  threadRootRef.current = pane?.kind === 'thread' ? pane.rootId : null;
+  useEffect(() => {
+    setDeleted(new Map());
+    setDeliveryOverrides(new Map());
+  }, [channelId]);
   useEffect(() => {
     if (!canEdit) return;
     const controller = new AbortController();
@@ -160,7 +176,36 @@ export function ConversationView({ store, channelId, bots: botLooks, pane, onPan
       if (!controller.signal.aborted) setEdits(new Map(list.map(item => [item.entryId, item])));
     }, () => undefined);
     return () => controller.abort();
-  }, [extras, channelId, canEdit]);
+  }, [extras, channelId, canEdit, editsRefresh]);
+  useEffect(() => subscribeImLiveRefresh(event => {
+    if (!shouldRefreshConversation(event, channelId)) return;
+    const patch = extractLiveMessagePatch(event);
+    if (patch) {
+      if (patch.deletedAt !== undefined) {
+        setDeleted(current => new Map(current).set(patch.entryId, patch.deletedAt!));
+        setEdits(current => {
+          if (!current.has(patch.entryId)) return current;
+          const next = new Map(current);
+          next.delete(patch.entryId);
+          return next;
+        });
+      } else if (patch.editedAt !== undefined && patch.text !== undefined) {
+        setEdits(current => new Map(current).set(patch.entryId, { entryId: patch.entryId, text: patch.text!, editedAt: patch.editedAt! }));
+      }
+      if (patch.deliveryState !== undefined) {
+        setDeliveryOverrides(current => {
+          const next = new Map(current);
+          if (patch.deliveryState === 'sent') next.delete(patch.entryId);
+          else next.set(patch.entryId, { state: patch.deliveryState!, ...(patch.deliveryError !== undefined ? { error: patch.deliveryError } : {}) });
+          return next;
+        });
+      }
+    }
+    setEditsRefresh(value => value + 1);
+    void store.loadHistory(channelId).catch(() => undefined);
+    const activeThreadRoot = threadRootRef.current;
+    if (activeThreadRoot) void store.loadThread(channelId, activeThreadRoot).catch(() => undefined);
+  }), [store, channelId]);
   const remoteBots = (entry?.members ?? []).some(member => member.kind === 'bot' && member.remote);
   // Later (M4.2) and merged forward (M4.1): the Host's (M4.H), through local IM extras.
   const later = useLater(extras);
@@ -192,6 +237,7 @@ export function ConversationView({ store, channelId, bots: botLooks, pane, onPan
   const tr = useImTranslation({ extras, channelId, preferences: translation, enabled: Boolean(im) });
   const messageActions = useMemo<MessageActions | null>(() => (im ? {
     edits,
+    deleted,
     remoteBots,
     ...(canEdit ? { edit: async (message: ConversationMessage, text: string) => {
       const original = tr.originals.get(message.id);
@@ -202,6 +248,19 @@ export function ConversationView({ store, channelId, bots: botLooks, pane, onPan
       const saved = await extras.edit(channelId, message.id, sent?.text ?? text);
       if (sent) tr.record(message.id, { original: text, from: sent.from, to: sent.to });
       setEdits(current => new Map(current).set(saved.entryId, saved));
+    } } : {}),
+    ...(canDelete ? { delete: async (message: ConversationMessage) => {
+      const saved = await extras.delete(channelId, message.id);
+      setDeleted(current => new Map(current).set(saved.entryId, saved.deletedAt));
+      setEdits(current => {
+        if (!current.has(saved.entryId)) return current;
+        const next = new Map(current);
+        next.delete(saved.entryId);
+        return next;
+      });
+      const reloads: Array<Promise<unknown>> = [store.loadHistory(channelId)];
+      if (threadRootRef.current) reloads.push(store.loadThread(channelId, threadRootRef.current));
+      void Promise.all(reloads).catch(() => undefined);
     } } : {}),
     editText: message => tr.originals.get(message.id)?.original ?? null,
     more: message => {
@@ -247,7 +306,7 @@ export function ConversationView({ store, channelId, bots: botLooks, pane, onPan
         </>
       );
     },
-  } : null), [im, edits, remoteBots, canEdit, extras, channelId, tr, canSave, later, canForward, t]);
+  } : null), [im, edits, deleted, remoteBots, canEdit, canDelete, extras, channelId, store, tr, canSave, later, canForward, t]);
   /** A failed translated send: why, and Send original. */
   const translateFailure = useCallback((scope: string) => (composer: { submit(): Promise<boolean> }) => {
     const failure = tr.sendFailure.get(scope);
@@ -302,6 +361,23 @@ export function ConversationView({ store, channelId, bots: botLooks, pane, onPan
   }, [store, channelId, threadRoot, focusEntry]);
 
   const history = state.history;
+  const historyRevision = history?.revision ?? null;
+  useEffect(() => {
+    if (historyRevision === null) return;
+    setDeliveryOverrides(current => (current.size > 0 ? new Map() : current));
+  }, [historyRevision]);
+  useEffect(() => {
+    if (!history || !followedThreads || !scrollRef.current) return;
+    const unread = new Map(followedThreads.filter(row => row.channelId === channelId && row.epoch === history.epoch
+      && row.root.summary.hasUnreadReplies).map(row => [row.root.id, row]));
+    const mirrors = new Map(history.items.filter(item => item.kind === 'reply').map(item => [item.id, item]));
+    const stops = Array.from(scrollRef.current.querySelectorAll<HTMLElement>('[data-mirror-id]'), element => {
+      const mirror = mirrors.get(element.dataset.mirrorId!);
+      const row = mirror?.alsoSend && unread.get(mirror.rootId);
+      if (mirror && row) return observeRead(element, () => void readFollowed(store, row, mirror).catch(() => undefined));
+    });
+    return () => stops.forEach(stop => stop?.());
+  }, [store, channelId, history, followedThreads]);
   const items = useMemo(() => (history ? timelineItems(history) : []), [history]);
   const roots = useMemo(() => new Map((history?.items ?? []).filter((item): item is ConversationRoot => item.kind === 'post').map(root => [root.id, root])), [history]);
   const thread = threadRoot ? state.threads.get(threadRoot) ?? null : null;
@@ -381,9 +457,12 @@ export function ConversationView({ store, channelId, bots: botLooks, pane, onPan
   };
 
   const epoch = history?.epoch ?? null;
-  const retryDelivery = useCallback(async (dispatchId: string) => {
+  const retryDelivery = useCallback(async (dispatchId: string, messageId?: string) => {
     if (!epoch) return;
-    if (kind === 'group') {
+    if (messageId && dispatchId.startsWith('im-receipt:')) {
+      const member = dispatchId.slice('im-receipt:'.length);
+      await imRequest(`conversations/${encodeURIComponent(channelId)}/messages/${encodeURIComponent(messageId)}/receipts/${encodeURIComponent(member)}/retry`, 'POST', {});
+    } else if (kind === 'group') {
       await runRetryGroupDispatch({ channelId, epoch, dispatchId, clientKey: nextClientKey() });
     } else {
       await runRetryChannelMessage({ channelId, entryId: dispatchId, clientKey: nextClientKey() });
@@ -392,6 +471,44 @@ export function ConversationView({ store, channelId, bots: botLooks, pane, onPan
     if (threadRoot) reloads.push(store.loadThread(channelId, threadRoot));
     await Promise.all(reloads).catch(() => undefined);
   }, [store, channelId, epoch, kind, threadRoot]);
+  const retryMessage = useCallback(async (message: ConversationMessage) => {
+    if (!epoch) return;
+    const clientKey = message.clientMsgId || nextClientKey();
+    const hasPayload = Boolean(message.text.trim() || message.context_items?.length);
+    if (hasPayload) {
+      const sendInput = message.kind === 'reply'
+        ? ownerReply({
+            channelId,
+            epoch,
+            rootId: message.rootId,
+            text: message.text,
+            alsoSend: message.alsoSend,
+            clientKey,
+            mentionedBotIds: message.mentionedBotIds,
+            ...(message.context_items?.length ? { context_items: message.context_items } : {}),
+          })
+        : ownerPost({
+            channelId,
+            epoch,
+            text: message.text,
+            clientKey,
+            mentionedBotIds: message.mentionedBotIds,
+            ...(message.context_items?.length ? { context_items: message.context_items } : {}),
+          });
+      await store.send(sendInput);
+    } else {
+      await runRetryChannelMessage({ channelId, entryId: message.id, clientKey });
+    }
+    setDeliveryOverrides(current => {
+      if (!current.has(message.id)) return current;
+      const next = new Map(current);
+      next.delete(message.id);
+      return next;
+    });
+    const reloads: Array<Promise<unknown>> = [store.loadHistory(channelId), store.loadDirectory()];
+    if (threadRoot) reloads.push(store.loadThread(channelId, threadRoot));
+    await Promise.all(reloads).catch(() => undefined);
+  }, [store, channelId, epoch, threadRoot]);
   // A channel's bot members by name, for the @ picks a send carries.
   const memberName = useCallback((botId: string) => entry?.members.find(member => member.kind === 'bot' && member.id === botId)?.name ?? null, [entry]);
   // A conversation without a session uploader (group channels, remote bot DMs,
@@ -499,13 +616,48 @@ export function ConversationView({ store, channelId, bots: botLooks, pane, onPan
       .find(link => link.dataset.testid === `thread-link-${root}`)?.focus({ preventScroll: true });
   }, [threadRoot]);
 
+  // Dynamic A+ offline read-only composer gating: only applies when Company IM
+  // is enrolled and currently offline; standalone local mode is never locked.
+  // Skip fetching /api/im/status when the Host omits V2 `canSendOffline` metadata.
+  const canSendOffline = history?.canSendOffline ?? entry?.canSendOffline;
+  const imStatusResource = useImResource(canSendOffline !== undefined ? 'status' : null, (api, signal) => api.status(signal));
+  const imStatus = imStatusResource.data;
+  const imStatusTransient = isTransientImStatus(imStatus);
+  const reloadImStatus = imStatusResource.reload;
+  useEffect(() => {
+    if (!imStatusTransient) return;
+    const timer = globalThis.setInterval(() => { reloadImStatus(); }, TRANSIENT_STATUS_POLL_MS);
+    return () => { globalThis.clearInterval(timer); };
+  }, [imStatusTransient, reloadImStatus]);
+  const isCompanyImOffline = imStatus?.state === 'enrolled' && imStatus.connectionState !== 'connected';
+  const offlineReadOnly = isCompanyImOffline && canSendOffline === false;
+  const offlineWillSync = isCompanyImOffline && canSendOffline === true;
+  const offlineNotice = offlineReadOnly ? (
+    <div className="cv-offline-banner" role="status" data-tone="readonly" data-testid="offline-readonly-banner">
+      Offline — conversations with remote members are read-only until reconnected.
+    </div>
+  ) : offlineWillSync ? (
+    <div className="cv-offline-banner" role="status" data-tone="sync" data-testid="offline-sync-pill">
+      Offline — messages will sync when reconnected
+    </div>
+  ) : null;
+  const threadOfflineNotice = offlineReadOnly ? (
+    <div className="cv-offline-banner" role="status" data-tone="readonly" data-testid="thread-offline-readonly-banner">
+      Offline — conversations with remote members are read-only until reconnected.
+    </div>
+  ) : offlineWillSync ? (
+    <div className="cv-offline-banner" role="status" data-tone="sync" data-testid="thread-offline-sync-pill">
+      Offline — messages will sync when reconnected
+    </div>
+  ) : null;
+
   if (state.revoked) {
     return <div className="cv-view cv-revoked" role="status" data-testid="channel-revoked">{t('conversations.revoked')}</div>;
   }
   const securityDm = isSecurityConversation(entry);
   const dmBot = kind === 'dm' ? entry?.members.find(member => member.kind === 'bot') ?? null : null;
   const dmPeer = kind === 'dm' && !dmBot && !securityDm ? entry?.members.find(member => member.kind !== 'owner') ?? null : null;
-  const threadTitle = thread ? `${t('channel.thread.title')}: ${thread.root.text || t('channel.thread.title')}` : t('channel.thread.title');
+  const threadTitle = thread ? `${t('channel.thread.title')}: ${(thread.root.deletedAt ? 'This message was deleted' : thread.root.text) || t('channel.thread.title')}` : t('channel.thread.title');
   const threadPane = threadRef && thread ? (
     <PanelSideDrawer
       hostRef={viewRef}
@@ -535,6 +687,8 @@ export function ConversationView({ store, channelId, bots: botLooks, pane, onPan
         onClose={() => showThread(null)}
         onSend={reply}
         upload={composerUpload}
+        disabled={offlineReadOnly}
+        offlineNotice={threadOfflineNotice}
         extraRows={cards.filter(card => card.target.rootId === thread.root.id && !threadIds.has(card.id)).map(card => <ForwardedRow key={card.id} card={card} bots={bots} />)}
         {...(im ? { composerOptions: { rich: true, capture: captureFor(thread.root.id),
           tools: <SendTranslateToggle translation={tr} testId="thread-composer" />,
@@ -575,6 +729,8 @@ export function ConversationView({ store, channelId, bots: botLooks, pane, onPan
     <MessageSelectionContext.Provider value={selection}>
     <ForwardCardsContext.Provider value={forwardCards}>
     <DeliveryRetryContext.Provider value={retryDelivery}>
+    <MessageDeliveryOverridesContext.Provider value={deliveryOverrides}>
+    <MessageRetryContext.Provider value={retryMessage}>
     <DecideContext.Provider value={onDecide ?? null}>
     <DecidedContext.Provider value={decided}>
       <div className="cv-view" ref={viewRef} data-kind={kind} data-pane={statusOpen || threadRef || sideKind ? mode : undefined} data-testid={`conversation-${channelId}`}
@@ -665,8 +821,10 @@ export function ConversationView({ store, channelId, bots: botLooks, pane, onPan
               </button>
             </div>
           ) : (
-          <ImComposer composer={composer} upload={composerUpload} placeholder={placeholder} testId="main-composer" retryTestId="main-retry"
-                      className="cv-main-composer" disabled={!history}
+            <>
+              {offlineNotice}
+              <ImComposer composer={composer} upload={composerUpload} placeholder={placeholder} testId="main-composer" retryTestId="main-retry"
+                          className="cv-main-composer" disabled={!history || offlineReadOnly}
                       {...(im ? { rich: true, capture: captureFor(null), hideMentionButton: kind === 'group' && Boolean(slots.mentionPicker),
                         tools: <SendTranslateToggle translation={tr} testId="main-composer" />,
                         failure: translateFailure(scope) } : {})}
@@ -675,6 +833,7 @@ export function ConversationView({ store, channelId, bots: botLooks, pane, onPan
                         {kind === 'group' && <Slot component={slots.mentionPicker} channelId={channelId} rootId={null} picked={composer.mentions}
                                                        onPick={composer.mention} onUnpick={composer.unmention} />}
                       </>} />
+            </>
           )}
         </div>
         {threadPane}
@@ -721,6 +880,8 @@ export function ConversationView({ store, channelId, bots: botLooks, pane, onPan
       </div>
     </DecidedContext.Provider>
     </DecideContext.Provider>
+    </MessageRetryContext.Provider>
+    </MessageDeliveryOverridesContext.Provider>
     </DeliveryRetryContext.Provider>
     </ForwardCardsContext.Provider>
     </MessageSelectionContext.Provider>

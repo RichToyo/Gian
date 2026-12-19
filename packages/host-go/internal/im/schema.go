@@ -25,7 +25,8 @@ CREATE TABLE IF NOT EXISTS im_thread_reads (
 
 CREATE TABLE IF NOT EXISTS im_account_meta (
   account_id    TEXT PRIMARY KEY REFERENCES im_accounts(id) ON DELETE CASCADE,
-  enrollment_id TEXT NOT NULL DEFAULT ''
+  enrollment_id TEXT NOT NULL DEFAULT '',
+  company_id    TEXT NOT NULL DEFAULT ''
 );
 
 CREATE TABLE IF NOT EXISTS im_entity_scope (
@@ -224,6 +225,9 @@ func EnsureSchema(ctx context.Context, db *sql.DB) error {
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("im: commit EnsureSchema tx: %w", err)
 	}
+	if err := migrateBroadcastLinks(ctx, db); err != nil {
+		return fmt.Errorf("im: migrate broadcast links: %w", err)
+	}
 	if err := migrateWakeIntentStateColumns(ctx, db); err != nil {
 		return err
 	}
@@ -234,6 +238,50 @@ func EnsureSchema(ctx context.Context, db *sql.DB) error {
 		return fmt.Errorf("im: ensure owner profile schema: %w", err)
 	}
 	return nil
+}
+
+// Add both columns and recover legacy mirrors atomically. Never infer links
+// for new remote messages on subsequent opens.
+func migrateBroadcastLinks(ctx context.Context, db *sql.DB) error {
+	cols, err := tableColumnSet(ctx, db, "im_messages")
+	if err != nil || (cols["broadcast_root_id"] && cols["broadcast_reply_id"]) {
+		return err
+	}
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for _, col := range []string{"broadcast_root_id", "broadcast_reply_id"} {
+		if !cols[col] {
+			if _, err := tx.ExecContext(ctx, "ALTER TABLE im_messages ADD COLUMN "+col+" TEXT"); err != nil {
+				return err
+			}
+		}
+	}
+	// Only primary sends have idempotency records. Match canonical UTC
+	// milliseconds exactly, including carries across second boundaries.
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE im_messages SET broadcast_root_id = pairs.root_id, broadcast_reply_id = pairs.reply_id
+		FROM (
+			SELECT m.id AS mirror_id, r.root_id, r.id AS reply_id
+			FROM im_messages r
+			JOIN im_message_idempotency i ON i.message_id = r.id
+			 AND i.conversation_id = r.conversation_id AND i.sender_member_id = r.sender_member_id
+			 AND i.client_msg_id = r.client_msg_id
+			JOIN im_messages m ON m.conversation_id = r.conversation_id
+			 AND m.created_at = strftime('%Y-%m-%dT%H:%M:%fZ', r.created_at, '+0.001 seconds')
+			 AND m.sender_member_id = r.sender_member_id AND m.body = r.body
+			WHERE r.root_id IS NOT NULL AND m.root_id IS NULL
+			 AND r.created_at = strftime('%Y-%m-%dT%H:%M:%fZ', r.created_at)
+			 AND m.broadcast_root_id IS NULL AND m.broadcast_reply_id IS NULL
+			 AND (m.client_msg_id IS NULL OR m.client_msg_id <> r.client_msg_id)
+			 AND m.id NOT IN (SELECT message_id FROM im_message_idempotency)
+			GROUP BY m.id HAVING count(*) = 1
+		) AS pairs WHERE im_messages.id = pairs.mirror_id`); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // migrateWakeIntentStateColumns idempotently adds lease_owner and dispatched_at
@@ -312,6 +360,16 @@ func migrateSyncColumns(ctx context.Context, db *sql.DB) error {
 	if !memberCols["metadata_json"] {
 		if _, err := db.ExecContext(ctx, `ALTER TABLE im_members ADD COLUMN metadata_json TEXT`); err != nil {
 			return fmt.Errorf("im: add metadata_json column: %w", err)
+		}
+	}
+
+	accountMetaCols, err := tableColumnSet(ctx, db, "im_account_meta")
+	if err != nil {
+		return fmt.Errorf("im: inspect im_account_meta: %w", err)
+	}
+	if !accountMetaCols["company_id"] {
+		if _, err := db.ExecContext(ctx, `ALTER TABLE im_account_meta ADD COLUMN company_id TEXT NOT NULL DEFAULT ''`); err != nil {
+			return fmt.Errorf("im: add company_id column: %w", err)
 		}
 	}
 	return nil

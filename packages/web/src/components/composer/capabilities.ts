@@ -438,6 +438,49 @@ function isActionDescriptor(value: unknown): value is CatalogActionDescriptor {
   return typeof record.id === 'string' && typeof record.supported === 'boolean';
 }
 
+function normalizeSpecialCatalogs(raw: unknown): ComposerCatalog['specialCatalogs'] {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const specialRecord = raw as Record<string, unknown>;
+  return {
+    ...(typeof specialRecord.model === 'string' ? { model: specialRecord.model } : {}),
+    ...(typeof specialRecord.thinking === 'string' ? { thinking: specialRecord.thinking } : {}),
+    ...(typeof specialRecord.fast === 'string' ? { fast: specialRecord.fast } : {}),
+    ...(typeof specialRecord.approvalMode === 'string'
+      ? { approvalMode: specialRecord.approvalMode }
+      : {}),
+  };
+}
+
+/** Populate missing Protocol 2.1 `option.role` values from `specialCatalogs`,
+ *  falling back to prior known roles when `catalog.resolve` omits them. */
+export function applySpecialCatalogRoles(
+  options: ConfigOption[],
+  specialCatalogs?: ComposerCatalog['specialCatalogs'],
+  fallbackOptions?: ConfigOption[],
+): ConfigOption[] {
+  const roleById = new Map<string, string>();
+  if (fallbackOptions) {
+    for (const option of fallbackOptions) {
+      if (option.role !== undefined) roleById.set(option.id, option.role);
+    }
+  }
+  const normalized = normalizeSpecialCatalogs(specialCatalogs);
+  if (normalized?.model) roleById.set(normalized.model, 'model');
+  if (normalized?.thinking) roleById.set(normalized.thinking, 'effort');
+  if (normalized?.fast) roleById.set(normalized.fast, 'fast');
+  if (normalized?.approvalMode) roleById.set(normalized.approvalMode, 'approval_mode');
+  if (roleById.size === 0) return options;
+  let changed = false;
+  const mapped = options.map((option) => {
+    if (option.role !== undefined) return option;
+    const role = roleById.get(option.id);
+    if (!role) return option;
+    changed = true;
+    return { ...option, role };
+  });
+  return changed ? mapped : options;
+}
+
 export function catalogFromCapabilities(raw: unknown): ComposerCatalog {
   if (!raw || typeof raw !== 'object') return { ...EMPTY_CATALOG };
   const record = raw as {
@@ -452,32 +495,10 @@ export function catalogFromCapabilities(raw: unknown): ComposerCatalog {
   const configOptions = Array.isArray(record.configOptions)
     ? record.configOptions.filter(isConfigOption)
     : [];
-  const specialRecord = record.specialCatalogs && typeof record.specialCatalogs === 'object'
-    && !Array.isArray(record.specialCatalogs)
-    ? record.specialCatalogs as Record<string, unknown>
-    : null;
-  const specialCatalogs = specialRecord ? {
-    ...(typeof specialRecord.model === 'string' ? { model: specialRecord.model } : {}),
-    ...(typeof specialRecord.thinking === 'string' ? { thinking: specialRecord.thinking } : {}),
-    ...(typeof specialRecord.fast === 'string' ? { fast: specialRecord.fast } : {}),
-    ...(typeof specialRecord.approvalMode === 'string'
-      ? { approvalMode: specialRecord.approvalMode }
-      : {}),
-  } : undefined;
-  const roleById = new Map<string, string>([
-    ...(specialCatalogs?.model ? [[specialCatalogs.model, 'model'] as const] : []),
-    ...(specialCatalogs?.thinking ? [[specialCatalogs.thinking, 'effort'] as const] : []),
-    ...(specialCatalogs?.fast ? [[specialCatalogs.fast, 'fast'] as const] : []),
-    ...(specialCatalogs?.approvalMode
-      ? [[specialCatalogs.approvalMode, 'approval_mode'] as const]
-      : []),
-  ]);
+  const specialCatalogs = normalizeSpecialCatalogs(record.specialCatalogs);
   return {
     catalogRevision: typeof record.catalogRevision === 'string' ? record.catalogRevision : undefined,
-    configOptions: configOptions.map((option) => {
-      const role = roleById.get(option.id);
-      return role && option.role === undefined ? { ...option, role } : option;
-    }),
+    configOptions: applySpecialCatalogRoles(configOptions, specialCatalogs),
     ...(specialCatalogs ? { specialCatalogs } : {}),
     input: Array.isArray(record.input)
       ? record.input.flatMap((entry): ComposerCatalog['input'] => {
@@ -587,6 +608,33 @@ export function fetchSteerCached(
     });
   steerPromises.set(key, request);
   return request;
+}
+
+export function invalidateComposerCatalogCache(
+  executor?: Executor | string | null,
+  agentId?: string | null,
+): void {
+  const trimmedExecutor = typeof executor === 'string' ? executor.trim() : '';
+  const trimmedAgentId = typeof agentId === 'string' ? agentId.trim() : '';
+  const matches = (key: string): boolean => {
+    if (!trimmedExecutor) return true;
+    if (trimmedAgentId) return key === `${trimmedExecutor}::${trimmedAgentId}`;
+    return key === trimmedExecutor || key.startsWith(`${trimmedExecutor}::`);
+  };
+  for (const cache of [
+    catalogCache,
+    catalogPromises,
+    modelCache,
+    modelPromises,
+    modeCache,
+    modePromises,
+    steerCache,
+    steerPromises,
+  ]) {
+    for (const key of cache.keys()) {
+      if (matches(key)) cache.delete(key);
+    }
+  }
 }
 
 export function clearComposerCapabilityCaches(): void {

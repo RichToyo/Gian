@@ -33,7 +33,7 @@ vi.mock('../src/api.js', () => ({
   refreshOfficialQuota: vi.fn(),
 }));
 
-/** The seven official Integrations, in the Catalog's order. */
+/** The six official Integrations, in the Catalog's order. */
 const PLUGINS: Array<[string, string]> = [
   ['io.gian.antigravity', 'Antigravity'],
   ['claude', 'Claude Code'],
@@ -41,7 +41,6 @@ const PLUGINS: Array<[string, string]> = [
   ['ai.deepseek.harness', 'DeepSeek Harness'],
   ['grok', 'Grok Build'],
   ['kimi', 'Kimi Code'],
-  ['com.zhipu.zcode', 'ZCode'],
 ];
 
 function item(pluginId: string, displayName: string): ProxyCatalogItem {
@@ -315,5 +314,22 @@ describe('agentChoices', () => {
     const choices = agentChoices(CATALOG, [disabled, notReady, mine]);
     expect(choices.find(choice => choice.pluginId === 'claude')!.agent?.id).toBe('claude-mine');
     expect(choices.find(choice => choice.pluginId === 'codex')!.agent?.id).toBe('codex-new');
+  });
+
+  it('sorts unsorted official Integrations alphabetically while keeping saved custom Agents after them', () => {
+    const unsorted = [
+      item('kimi', 'Kimi Code'),
+      item('claude', 'Claude Code'),
+      item('io.gian.antigravity', 'Antigravity'),
+      item('grok', 'Grok Build'),
+      item('ai.deepseek.harness', 'DeepSeek Harness'),
+      item('codex', 'Codex'),
+    ];
+    const custom = agent('com.example.aaa', 'AAA Custom', true);
+    const choices = agentChoices(unsorted, [custom]);
+    expect(choices.map(choice => choice.pluginId)).toEqual([
+      ...PLUGINS.map(([id]) => id),
+      'com.example.aaa',
+    ]);
   });
 });

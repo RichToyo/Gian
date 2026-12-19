@@ -16,6 +16,18 @@ import (
 	"testing"
 )
 
+func TestDormantProxyHasNoBundledFallback(t *testing.T) {
+	for _, id := range []string{"zcode", "com.zhipu.zcode"} {
+		if BundledProxyVersion(id) != "" {
+			t.Fatalf("unexpected bundled version for %s", id)
+		}
+		active := &PluginInstallState{EntryPath: "legacy.mjs"}
+		if prefer, _ := ShouldPreferBundledProxy(active, "", id); prefer {
+			t.Fatalf("unexpected bundled fallback for %s", id)
+		}
+	}
+}
+
 func buildTestTarGz(t *testing.T, entries []struct {
 	name string
 	body []byte
@@ -192,8 +204,8 @@ func TestCompareSemverAndShouldPreferBundledProxy(t *testing.T) {
 	// 1. Stale 0.7 TS .mjs catalog install of <= version MUST be superseded by bundled Go proxy.
 	prefer, reason := ShouldPreferBundledProxy(&PluginInstallState{
 		PluginID:  "codex",
-		Version:   "0.4.6",
-		EntryPath: "/Users/me/.gian/plugins/codex/0.4.6/abc/proxy.mjs",
+		Version:   "0.8.0",
+		EntryPath: "/Users/me/.gian/plugins/codex/0.8.0/abc/proxy.mjs",
 	}, bundledGo, "codex")
 	if !prefer || reason == "" {
 		t.Fatalf("expected bundled Go proxy to supersede stale .mjs plugin, got prefer=%v reason=%q", prefer, reason)
@@ -202,19 +214,19 @@ func TestCompareSemverAndShouldPreferBundledProxy(t *testing.T) {
 	// 2. Older native Go catalog install (without rollback) MUST be superseded by newer bundled Go proxy.
 	prefer, _ = ShouldPreferBundledProxy(&PluginInstallState{
 		PluginID:   "codex",
-		Version:    "0.4.5",
-		EntryPath:  "/Users/me/.gian/plugins/codex/0.4.5/abc/codex-proxy",
+		Version:    "0.7.9",
+		EntryPath:  "/Users/me/.gian/plugins/codex/0.7.9/abc/codex-proxy",
 		RolledBack: false,
 	}, bundledGo, "codex")
 	if !prefer {
-		t.Fatal("expected bundled Go proxy (0.4.6) to supersede older non-rolled-back catalog Go proxy (0.4.5)")
+		t.Fatal("expected bundled Go proxy (0.8.0) to supersede older non-rolled-back catalog Go proxy (0.7.9)")
 	}
 
 	// 3. Explicit user rollback to older native Go proxy MUST be honored.
 	prefer, _ = ShouldPreferBundledProxy(&PluginInstallState{
 		PluginID:   "codex",
-		Version:    "0.4.5",
-		EntryPath:  "/Users/me/.gian/plugins/codex/0.4.5/abc/codex-proxy",
+		Version:    "0.7.9",
+		EntryPath:  "/Users/me/.gian/plugins/codex/0.7.9/abc/codex-proxy",
 		RolledBack: true,
 	}, bundledGo, "codex")
 	if prefer {
@@ -224,11 +236,11 @@ func TestCompareSemverAndShouldPreferBundledProxy(t *testing.T) {
 	// 4. Newer native Go catalog install MUST take precedence over bundled Go proxy.
 	prefer, _ = ShouldPreferBundledProxy(&PluginInstallState{
 		PluginID:  "codex",
-		Version:   "0.4.7",
-		EntryPath: "/Users/me/.gian/plugins/codex/0.4.7/abc/codex-proxy",
+		Version:   "0.8.1",
+		EntryPath: "/Users/me/.gian/plugins/codex/0.8.1/abc/codex-proxy",
 	}, bundledGo, "codex")
 	if prefer {
-		t.Fatal("expected newer catalog Go proxy (0.4.7) to take precedence over bundled Go proxy (0.4.6)")
+		t.Fatal("expected newer catalog Go proxy (0.8.1) to take precedence over bundled Go proxy (0.8.0)")
 	}
 }
 
@@ -312,7 +324,7 @@ func TestBuildProxyArtifactsScript_PassesCatalogValidatorEndToEnd(t *testing.T) 
 
 	// Validate every generated tarball (both host platform and win32-x64) with Go Host's catalog validator.
 	for _, plat := range []PlatformID{hostPlat, PlatformWin32X64} {
-		archivePath := filepath.Join(outDir, "gian-proxy-codex-0.4.6-"+string(plat)+".tar.gz")
+		archivePath := filepath.Join(outDir, "gian-proxy-codex-0.8.0-"+string(plat)+".tar.gz")
 		manifestPath := archivePath + ".manifest.json"
 		archiveBytes, err := os.ReadFile(archivePath)
 		if err != nil {
@@ -346,10 +358,10 @@ func TestBuildProxyArtifactsScript_PassesCatalogValidatorEndToEnd(t *testing.T) 
 	}
 
 	// End-to-end production InstallPluginFromCatalog (real SelfTestGate + real BootstrapGate!) on host platform tarball.
-	archivePath := filepath.Join(outDir, "gian-proxy-codex-0.4.6-"+string(hostPlat)+".tar.gz")
+	archivePath := filepath.Join(outDir, "gian-proxy-codex-0.8.0-"+string(hostPlat)+".tar.gz")
 	archiveBytes, _ := os.ReadFile(archivePath)
 	manifestBytes, _ := os.ReadFile(archivePath + ".manifest.json")
-	dlURL := "https://github.com/RichToyo/Gian-Proxies/releases/download/codex-v0.4.6/gian-proxy-codex-0.4.6-" + string(hostPlat) + ".tar.gz"
+	dlURL := "https://github.com/RichToyo/Gian-Proxies/releases/download/codex-v0.8.0/gian-proxy-codex-0.8.0-" + string(hostPlat) + ".tar.gz"
 
 	pub, priv, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
@@ -372,7 +384,7 @@ func TestBuildProxyArtifactsScript_PassesCatalogValidatorEndToEnd(t *testing.T) 
 			PluginID:    "codex",
 			DisplayName: "Codex",
 			Stable: CatalogChannelEntry{
-				PluginVersion: "0.4.6",
+				PluginVersion: "0.8.0",
 				ProtocolRange: ">=2.2 <3.0",
 				ProcessScope:  "shared",
 				Runtime: &RuntimeRequirement{
@@ -410,7 +422,7 @@ func TestBuildProxyArtifactsScript_PassesCatalogValidatorEndToEnd(t *testing.T) 
 	if err != nil {
 		t.Fatalf("production InstallPluginFromCatalog on Go proxy tarball failed: %v", err)
 	}
-	if st.Version != "0.4.6" || filepath.Base(st.EntryPath) != "codex-proxy" {
+	if st.Version != "0.8.0" || filepath.Base(st.EntryPath) != "codex-proxy" {
 		t.Fatalf("unexpected installed Go proxy state: %+v", st)
 	}
 	if _, err := catMgr.ActivePlugin("codex"); err != nil {

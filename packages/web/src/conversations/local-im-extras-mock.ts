@@ -15,6 +15,8 @@ export interface MockLocalImOptions {
   edits?: Record<string, LocalEdit[]>;
   /** Refuse the next edits with this reason. */
   editFails?: string;
+  /** Refuse the next deletes with this reason. */
+  deleteFails?: string;
   /** Refuse this many translations first. */
   translateFails?: number;
   /** Translations never answer (the caller's timeout fires). */
@@ -58,6 +60,12 @@ export function createMockLocalImExtras(options: MockLocalImOptions = {}): MockL
       const saved = { entryId, text, editedAt: Date.now() };
       edits.set(channelId, [...(edits.get(channelId) ?? []).filter(item => item.entryId !== entryId), saved]);
       return saved;
+    },
+    async delete(channelId, entryId) {
+      calls.push(`delete:${channelId}:${entryId}`);
+      if (options.deleteFails) throw new Error(options.deleteFails);
+      edits.set(channelId, (edits.get(channelId) ?? []).filter(item => item.entryId !== entryId));
+      return { entryId, deletedAt: Date.now() };
     },
     async capture(target) {
       calls.push(`capture:${target.channelId}:${target.rootId ?? ''}`);

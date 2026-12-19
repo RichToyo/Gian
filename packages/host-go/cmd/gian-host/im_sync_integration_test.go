@@ -22,7 +22,7 @@ import (
 //   - Bot system prompt (Instructions) stays 100% static across wakes (ZERO dynamic clock injection).
 //   - When the bot session is ALREADY busy running a turn, coalesced catch-up IM messages are
 //     delivered via `steer` (1 steered delivery into the active turn, ZERO extra turns!).
-//   - Appended envelope carries immutable minute-level absolute timestamps and references `pa.channel.read`.
+//   - Appended envelope carries immutable minute-level absolute timestamps and references `im.messages.read`.
 //   - Historical channel messages (including 50 pre-join messages) produce 0 wakes on join AND are
 //     readable on demand via `pa.Channel().ReadChannel(...)` (backing `pa.channel.read`).
 func TestPillar3_HostWiringCoalesceSteerStaticPromptAndChannelRead(t *testing.T) {
@@ -43,6 +43,8 @@ func TestPillar3_HostWiringCoalesceSteerStaticPromptAndChannelRead(t *testing.T)
 			return "mac-host-integration", true
 		case config.EnvIMWakeMaxLookback:
 			return "30m", true
+		case config.EnvIMV2Enabled:
+			return "0", true
 		default:
 			return "", false
 		}
@@ -170,7 +172,7 @@ func TestPillar3_HostWiringCoalesceSteerStaticPromptAndChannelRead(t *testing.T)
 		t.Fatalf("expected exactly 1 steered delivery, got %d", steeredCount)
 	}
 
-	// Verify historical turn input item #0 was NOT rewritten and steered item #1 carries timestamps + pa.channel.read!
+	// Verify historical turn input item #0 was NOT rewritten and steered item #1 carries timestamps + im.messages.read!
 	var inputJSON string
 	if err := db.Reader().QueryRowContext(ctx, `SELECT input_json FROM turns WHERE session_id = ? LIMIT 1`, bot.SessionID).Scan(&inputJSON); err != nil {
 		t.Fatalf("read turn input_json: %v", err)
@@ -180,8 +182,8 @@ func TestPillar3_HostWiringCoalesceSteerStaticPromptAndChannelRead(t *testing.T)
 		t.Fatalf("expected 2 input items (initial + 1 steered coalesced envelope), got len=%d raw=%s", len(inputs), inputJSON)
 	}
 	steeredText, _ := inputs[1]["text"].(string)
-	if !strings.Contains(steeredText, "10 coalesced messages") || !strings.Contains(steeredText, "pa.channel.read") {
-		t.Fatalf("steered envelope missing coalesced summary or pa.channel.read hint: %s", steeredText)
+	if !strings.Contains(steeredText, "10 coalesced messages") || !strings.Contains(steeredText, "im.messages.read") {
+		t.Fatalf("steered envelope missing coalesced summary or im.messages.read hint: %s", steeredText)
 	}
 
 	// Verify bot system prompt (Instructions) remained 100% static (ZERO dynamic timestamp mutations)!

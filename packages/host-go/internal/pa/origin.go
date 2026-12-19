@@ -13,6 +13,45 @@ import (
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/storage/sqlite"
 )
 
+// BindReservedTurnOrigin runs before commit, never on a second database connection.
+func BindReservedTurnOrigin(ctx context.Context, tx *sql.Tx, sessionID, turnID string, trusted any) error {
+	var botID string
+	err := tx.QueryRowContext(ctx, `SELECT id FROM pa_bots WHERE session_id = ? AND deleted_at IS NULL`, sessionID).Scan(&botID)
+	if errors.Is(err, sql.ErrNoRows) && trusted == nil {
+		return nil // Ordinary session queue.
+	}
+	if err != nil {
+		return err
+	}
+	raw, err := json.Marshal(map[string]any{"turn_origin": trusted})
+	if err != nil {
+		return err
+	}
+	origin, ok, err := ExtractTurnOriginFromConfigStrict(string(raw))
+	if err != nil {
+		return err
+	}
+	if !ok || (origin.TurnID != "" && origin.TurnID != turnID) {
+		return fmt.Errorf("%w: missing or stale PA dispatch origin", ErrPermissionDenied)
+	}
+	origin.TurnID = turnID
+	value, err := json.Marshal(origin)
+	if err != nil {
+		return err
+	}
+	res, err := tx.ExecContext(ctx, `
+		INSERT INTO config (key, value, updated_at) VALUES (?, ?, datetime('now'))
+		ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
+	`, paOriginKeyPrefix+botID, string(value))
+	if err != nil {
+		return err
+	}
+	if n, err := res.RowsAffected(); err != nil || n != 1 {
+		return fmt.Errorf("failed to persist reserved bot origin (affected=%d)", n)
+	}
+	return nil
+}
+
 // parseStrictOriginJSONValue decodes a single JSON value while rejecting duplicate keys AND
 // case-folded key collisions at every object depth (R13-P0-1).
 func parseStrictOriginJSONValue(dec *json.Decoder, depth int) (any, error) {

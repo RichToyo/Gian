@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -1148,20 +1149,26 @@ type bundledProxyMetadata struct {
 }
 
 var canonicalBundledProxyCatalog = []bundledProxyMetadata{
+	{PluginID: "io.gian.antigravity", LegacyID: "antigravity", DisplayName: "Antigravity", Tagline: "Google Antigravity CLI integration", RuntimeDisplayName: "Antigravity CLI", OfficialInstallURL: "https://antigravity.google"},
 	{PluginID: "claude", LegacyID: "claude", DisplayName: "Claude Code", Tagline: "Anthropic Claude Code CLI integration", RuntimeDisplayName: "Claude Code CLI", OfficialInstallURL: "https://docs.anthropic.com/en/docs/claude-code"},
 	{PluginID: "codex", LegacyID: "codex", DisplayName: "Codex", Tagline: "OpenAI Codex CLI integration", RuntimeDisplayName: "Codex CLI", OfficialInstallURL: "https://github.com/openai/codex"},
-	{PluginID: "io.gian.antigravity", LegacyID: "antigravity", DisplayName: "Antigravity", Tagline: "Google Antigravity CLI integration", RuntimeDisplayName: "Antigravity CLI", OfficialInstallURL: "https://antigravity.google"},
-	{PluginID: "kimi", LegacyID: "kimi", DisplayName: "Kimi Code", Tagline: "Moonshot Kimi Code CLI integration", RuntimeDisplayName: "Kimi Code CLI", OfficialInstallURL: "https://kimi.moonshot.cn"},
-	{PluginID: "grok", LegacyID: "grok", DisplayName: "Grok CLI", Tagline: "xAI Grok CLI integration", RuntimeDisplayName: "Grok CLI", OfficialInstallURL: "https://x.ai"},
 	{PluginID: "ai.deepseek.harness", LegacyID: "dsh", DisplayName: "DeepSeek Harness", Tagline: "DeepSeek Harness CLI integration", RuntimeDisplayName: "DeepSeek Harness", OfficialInstallURL: "https://deepseek.com"},
-	{PluginID: "com.zhipu.zcode", LegacyID: "zcode", DisplayName: "ZCode", Tagline: "Zhipu ZCode CLI integration", RuntimeDisplayName: "ZCode CLI", OfficialInstallURL: "https://zhipuai.cn"},
+	{PluginID: "grok", LegacyID: "grok", DisplayName: "Grok CLI", Tagline: "xAI Grok CLI integration", RuntimeDisplayName: "Grok CLI", OfficialInstallURL: "https://x.ai"},
+	{PluginID: "kimi", LegacyID: "kimi", DisplayName: "Kimi Code", Tagline: "Moonshot Kimi Code CLI integration", RuntimeDisplayName: "Kimi Code CLI", OfficialInstallURL: "https://kimi.moonshot.cn"},
+}
+
+func compareCatalogEntryOrder(aName, aPluginID, bName, bPluginID string) int {
+	if c := strings.Compare(strings.ToLower(strings.TrimSpace(aName)), strings.ToLower(strings.TrimSpace(bName))); c != 0 {
+		return c
+	}
+	return strings.Compare(strings.ToLower(strings.TrimSpace(aPluginID)), strings.ToLower(strings.TrimSpace(bPluginID)))
 }
 
 func currentHostReleaseVersion() string {
 	if v := strings.TrimSpace(os.Getenv("GIAN_RELEASE_VERSION")); v != "" {
 		return v
 	}
-	return "0.8.1"
+	return "0.8.0"
 }
 
 func (m *Manager) buildProxyCatalogItem(
@@ -1369,6 +1376,13 @@ func (m *Manager) buildProxyCatalogResponse(ctx context.Context) (sourceObj map[
 		}
 	}
 
+	type proxyCatalogRow struct {
+		pluginID    string
+		displayName string
+		proxyEntry  map[string]any
+		catalogItem map[string]any
+	}
+	rows := make([]proxyCatalogRow, 0, len(canonicalBundledProxyCatalog)+len(catalogByID))
 	proxiesList = make([]map[string]any, 0, len(canonicalBundledProxyCatalog)+len(catalogByID))
 	catalogItems = make([]map[string]any, 0, len(canonicalBundledProxyCatalog)+len(catalogByID))
 	seenCanon := make(map[string]bool, len(canonicalBundledProxyCatalog)+len(catalogByID))
@@ -1408,17 +1422,21 @@ func (m *Manager) buildProxyCatalogResponse(ctx context.Context) (sourceObj map[
 				tagline = catEntry.Tagline
 			}
 		}
-		proxiesList = append(proxiesList, map[string]any{
-			"id":   meta.LegacyID,
-			"name": displayName,
-			"logo": map[string]string{
-				"light": fmt.Sprintf("/api/proxies/%s/logo?variant=light", meta.PluginID),
-				"dark":  fmt.Sprintf("/api/proxies/%s/logo?variant=dark", meta.PluginID),
+		rows = append(rows, proxyCatalogRow{
+			pluginID:    meta.PluginID,
+			displayName: displayName,
+			proxyEntry: map[string]any{
+				"id":   meta.LegacyID,
+				"name": displayName,
+				"logo": map[string]string{
+					"light": fmt.Sprintf("/api/proxies/%s/logo?variant=light", meta.PluginID),
+					"dark":  fmt.Sprintf("/api/proxies/%s/logo?variant=dark", meta.PluginID),
+				},
+				"tagline":            tagline,
+				"officialInstallUrl": meta.OfficialInstallURL,
 			},
-			"tagline":            tagline,
-			"officialInstallUrl": meta.OfficialInstallURL,
+			catalogItem: m.buildProxyCatalogItem(ctx, meta, catEntry, idx),
 		})
-		catalogItems = append(catalogItems, m.buildProxyCatalogItem(ctx, meta, catEntry, idx))
 	}
 
 	for _, meta := range canonicalBundledProxyCatalog {
@@ -1436,7 +1454,8 @@ func (m *Manager) buildProxyCatalogResponse(ctx context.Context) (sourceObj map[
 	if idx != nil {
 		for _, p := range idx.Plugins {
 			canonID := proxy.CanonicalProviderID(p.PluginID)
-			if seenCanon[canonID] {
+			// Older signed indexes still include the retired ZCode integration.
+			if seenCanon[canonID] || canonID == "com.zhipu.zcode" || canonID == "zcode" {
 				continue
 			}
 			rtName := p.DisplayName
@@ -1453,6 +1472,17 @@ func (m *Manager) buildProxyCatalogResponse(ctx context.Context) (sourceObj map[
 			}, &pCopy)
 		}
 	}
+
+	slices.SortFunc(rows, func(a, b proxyCatalogRow) int {
+		return compareCatalogEntryOrder(a.displayName, a.pluginID, b.displayName, b.pluginID)
+	})
+	for _, row := range rows {
+		proxiesList = append(proxiesList, row.proxyEntry)
+		catalogItems = append(catalogItems, row.catalogItem)
+	}
+	slices.SortFunc(plugins, func(a, b catalog.CompiledCatalogEntryV1) int {
+		return compareCatalogEntryOrder(a.DisplayName, a.PluginID, b.DisplayName, b.PluginID)
+	})
 
 	sourceID := catalog.OfficialSourceID
 	sourceState := "empty"
@@ -2012,6 +2042,53 @@ func (m *Manager) handleGetProxyCapabilities(w http.ResponseWriter, r *http.Requ
 	writeJSON(w, http.StatusOK, out)
 }
 
+// bindCatalogResolveSession satisfies the gian.proxy catalog.resolve contract
+// requiring sessionId and streamId to be sent together or both omitted.
+// Browser callers pass only sessionId; when a matching live stream exists on
+// the same route executor and agent scope, attach its streamId (and route to
+// its dedicated client for session-scoped proxies). Otherwise omit both so the
+// proxy resolves against its global/cold catalog (e.g. idle/restarted sessions
+// or side chats).
+func (m *Manager) bindCatalogResolveSession(routeExec, agentID string, client *proxy.Client, params *proxy.CatalogResolveParams) *proxy.Client {
+	if params == nil {
+		return client
+	}
+	params.SessionID = strings.TrimSpace(params.SessionID)
+	params.StreamID = strings.TrimSpace(params.StreamID)
+	if params.SessionID == "" || params.StreamID != "" {
+		return client
+	}
+	canonRoute := proxy.CanonicalProviderID(routeExec)
+	m.liveMu.RLock()
+	ls := m.live[params.SessionID]
+	var (
+		lsClient        *proxy.Client
+		lsStreamID      string
+		lsAgentID       string
+		lsExecutor      string
+		lsSessionScoped bool
+	)
+	if ls != nil {
+		lsClient = ls.client
+		lsStreamID = strings.TrimSpace(ls.streamID)
+		lsAgentID = ls.agentID
+		lsExecutor = ls.executor
+		lsSessionScoped = ls.sessionScoped
+	}
+	m.liveMu.RUnlock()
+
+	if lsClient != nil && !lsClient.IsClosed() && lsStreamID != "" &&
+		lsAgentID == agentID &&
+		(canonRoute == "" || proxy.CanonicalProviderID(lsExecutor) == canonRoute) &&
+		(lsClient == client || lsSessionScoped) {
+		params.StreamID = lsStreamID
+		return lsClient
+	}
+	params.SessionID = ""
+	params.StreamID = ""
+	return client
+}
+
 func (m *Manager) handleResolveProxyCatalog(w http.ResponseWriter, r *http.Request) {
 	client, ok, handled := m.resolveProxyRouteClient(w, r)
 	if handled {
@@ -2026,8 +2103,23 @@ func (m *Manager) handleResolveProxyCatalog(w http.ResponseWriter, r *http.Reque
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}
+	routeExec := strings.TrimSpace(r.PathValue("executor"))
+	agentID := strings.TrimSpace(r.URL.Query().Get("agent"))
+	client = m.bindCatalogResolveSession(routeExec, agentID, client, &params)
+	if params.SessionID == "" && params.StreamID != "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "catalog.resolve requires sessionId when streamId is provided"})
+		return
+	}
 	res, err := client.CatalogResolve(r.Context(), params)
 	if err != nil {
+		var rpcErr *proxy.RPCError
+		if errors.As(err, &rpcErr) && rpcErr.DomainCodeValue() == proxy.DomainConflict {
+			writeJSON(w, http.StatusConflict, map[string]string{
+				"code":  string(proxy.DomainConflict),
+				"error": rpcErr.Error(),
+			})
+			return
+		}
 		writeDomainError(w, err)
 		return
 	}

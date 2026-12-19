@@ -714,11 +714,74 @@ func TestPillar2_PrivateBotDMMachineACLAndFullChannelVisibility(t *testing.T) {
 	}
 }
 
+func TestBusyOwnerCoalescesWithinThread(t *testing.T) {
+	ctx := context.Background()
+	db := openTestSQLite(t)
+	store, err := im.NewStore(ctx, db.Writer(), db.Reader())
+	if err != nil {
+		t.Fatal(err)
+	}
+	wake := &stubBotWake{}
+	entered := make(chan struct{}, 1)
+	release := make(chan struct{})
+	svc, err := im.NewService(ctx, im.ServiceOptions{Store: store, KeyStore: im.NewMemoryKeyStore(), BotWake: wake,
+		BusyWakeWindow: func(ctx context.Context, id string) time.Duration {
+			if id != "busy-bot" || wake.count() != 1 {
+				return 0
+			}
+			entered <- struct{}{}
+			select {
+			case <-ctx.Done():
+				return 0
+			case <-release:
+				return time.Millisecond
+			}
+		}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer svc.Close()
+	bot, err := svc.RegisterLocalBot(ctx, "busy-bot", "busybot", "Busy Bot")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dm, err := svc.OpenDM(ctx, bot.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, err := svc.SendMessage(ctx, dm.ID, im.SendInput{Body: "start"})
+	if err != nil || wake.count() != 1 {
+		t.Fatal(err, wake.count())
+	}
+	send := func(body string, root *string) {
+		if _, err := svc.SendMessage(ctx, dm.ID, im.SendInput{Body: body, RootID: root, AsyncWakes: true}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	send("one", &first.Message.ID)
+	select {
+	case <-entered:
+	case <-time.After(3 * time.Second):
+		t.Fatal("no busy hook")
+	}
+	send("two", &first.Message.ID)
+	send("separate", nil)
+	close(release)
+	for deadline := time.Now().Add(3 * time.Second); wake.count() < 3 && time.Now().Before(deadline); {
+		time.Sleep(time.Millisecond)
+	}
+	wake.mu.Lock()
+	defer wake.mu.Unlock()
+	if len(wake.calls) != 3 || wake.calls[1].CoalescedCount != 2 || wake.calls[2].Message.Body != "separate" || !strings.Contains(wake.calls[1].PromptEnvelope, `root_id="`+first.Message.ID+`"`) {
+		t.Fatalf("unexpected wakes: %+v", wake.calls)
+	}
+}
+
 // TestPillar3_ReconnectCoalescingImmutableTimestampsAndReadHistory verifies:
 //   - 12 backlogged messages synced on reconnect produce EXACTLY 1 coalesced wake (NEVER 12 wakes!).
 //   - Overflow backlog (25 messages with cap=10) still produces 1 wake with bounded latest 10 inline + truncated count.
 //   - PromptEnvelope carries immutable minute-level absolute timestamps (both delivery time and each message send time),
-//     NEVER uses relative timestamps ("minutes ago"), and explicitly references `pa.channel.read`.
+//     NEVER uses relative timestamps ("minutes ago"), and explicitly references `im.messages.read`.
 func TestPillar3_ReconnectCoalescingImmutableTimestampsAndReadHistory(t *testing.T) {
 	ctx := context.Background()
 	srv := newMockGianIMServer(t, "ENR-P3-COALESCE")
@@ -829,7 +892,7 @@ func TestPillar3_ReconnectCoalescingImmutableTimestampsAndReadHistory(t *testing
 		t.Fatalf("expected bounded latest 10 messages inline with TruncatedCount=2, got len=%d trunc=%d", len(req.Messages), req.TruncatedCount)
 	}
 	// Verify PromptEnvelope carries immutable minute-level absolute timestamps (YYYY-MM-DD HH:MM ±HH:MM),
-	// references pa.channel.read, and contains ZERO relative timestamps!
+	// references im.messages.read, and contains ZERO relative timestamps!
 	env := req.PromptEnvelope
 	minuteTSRe := regexp.MustCompile(`\d{4}-\d{2}-\d{2} \d{2}:\d{2} [+-]\d{2}:\d{2}`)
 	matches := minuteTSRe.FindAllString(env, -1)
@@ -839,8 +902,8 @@ func TestPillar3_ReconnectCoalescingImmutableTimestampsAndReadHistory(t *testing
 	if strings.Contains(strings.ToLower(env), "ago") {
 		t.Fatalf("Pillar 3 VIOLATION: envelope contains relative timestamp wording:\n%s", env)
 	}
-	if !strings.Contains(env, "pa.channel.read") {
-		t.Fatalf("Pillar 3 VIOLATION: envelope does not reference pa.channel.read:\n%s", env)
+	if !strings.Contains(env, "im.messages.read") {
+		t.Fatalf("Pillar 3 VIOLATION: envelope does not reference im.messages.read:\n%s", env)
 	}
 	if !strings.Contains(env, "backlog update #12") || !strings.Contains(env, "backlog update #03") {
 		t.Fatalf("expected latest 10 messages (#03..#12) in envelope:\n%s", env)

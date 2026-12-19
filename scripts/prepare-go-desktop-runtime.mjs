@@ -29,7 +29,6 @@ const GO_PROXIES = [
   'dsh-proxy',
   'grok-proxy',
   'kimi-proxy',
-  'zcode-proxy',
 ];
 
 await rm(runtimeDir, { recursive: true, force: true });

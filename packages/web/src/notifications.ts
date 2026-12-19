@@ -1,4 +1,10 @@
-import type { AttentionMessage, VisibleNotificationSurface } from '@gian/shared';
+import {
+  AttentionBurstCoalescer,
+  attentionBurstKey,
+  formatAttentionBurstBody,
+  type AttentionMessage,
+  type VisibleNotificationSurface,
+} from '@gian/shared';
 import type { WorkbenchState } from './workbench/model.js';
 import { desktopBridge } from './desktop-bridge.js';
 
@@ -144,6 +150,13 @@ export async function requestDesktopNotificationPermission(): Promise<BrowserNot
   return Notification.requestPermission();
 }
 
+const defaultBurstCoalescer = new AttentionBurstCoalescer();
+
+/** Clear module-level burst coalescing state (intended for tests). */
+export function resetAttentionBurstState(): void {
+  defaultBurstCoalescer.clear();
+}
+
 /**
  * Renderer fallback delivery (Browser / GianDev): presents the Host's
  * `attention` message as-is — the title/body/privacy level and the stable
@@ -162,6 +175,10 @@ export function maybeNotifyForAttention(
      *  unchanged when `event` is absent. */
     localizeEvent?: (event: NonNullable<AttentionMessage['event']>) => string;
     untitledLabel?: string;
+    /** Clock used for burst coalescing. Defaults to `Date.now`. */
+    now?: () => number;
+    /** Optional coalescer instance override for deterministic tests. */
+    burstCoalescer?: AttentionBurstCoalescer;
   },
 ): boolean {
   // Signed desktop builds receive global, privacy-bounded `attention`
@@ -181,19 +198,30 @@ export function maybeNotifyForAttention(
   const title = message.event !== undefined
     ? message.session_name || options.untitledLabel || message.title
     : message.title;
-  const body = message.event !== undefined && options.localizeEvent
+  const baseBody = message.event !== undefined && options.localizeEvent
     ? options.localizeEvent(message.event)
     : message.body;
+
+  const coalescer = options.burstCoalescer ?? defaultBurstCoalescer;
+  const now = (options.now ?? Date.now)();
+  const burstKey = attentionBurstKey(message);
+  const burst = burstKey ? coalescer.evaluate(burstKey, message.id, now) : null;
+  const tag = burst ? burst.notificationId : message.id;
+  const body = burst?.coalesced ? formatAttentionBurstBody(burst.count) : baseBody;
+  const silent = burst?.coalesced ? true : !prefs.sound;
 
   try {
     const notification = new Notification(title, {
       body,
       // The Host id is stable across replay, so the OS itself de-duplicates
-      // a re-broadcast of the same display event.
-      tag: message.id,
-      silent: !prefs.sound,
+      // a re-broadcast of the same display event. Coalesced burst updates
+      // reuse the first message's tag so the notification updates in place.
+      tag,
+      silent,
     });
+    if (burstKey && burst) coalescer.record(burstKey, burst, now);
     notification.onclick = () => {
+      if (burstKey && burst) coalescer.clearIfMatches(burstKey, burst.notificationId, burst.count);
       try {
         window.focus();
       } catch {
@@ -201,6 +229,12 @@ export function maybeNotifyForAttention(
       }
       options.onClick?.();
       notification.close();
+    };
+    notification.onclose = () => {
+      if (burstKey && burst) coalescer.clearIfMatches(burstKey, burst.notificationId, burst.count);
+    };
+    notification.onerror = () => {
+      if (burstKey && burst) coalescer.clearIfMatches(burstKey, burst.notificationId, burst.count);
     };
     return true;
   } catch {

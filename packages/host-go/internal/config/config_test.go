@@ -208,3 +208,56 @@ func TestLoadFromEnvIMWakeMaxLookback(t *testing.T) {
 		t.Fatalf("expected error on non-positive %s", EnvIMWakeMaxLookback)
 	}
 }
+
+func TestLoadFromEnvIMV2DefaultAndEscapeHatch(t *testing.T) {
+	// Default ON when GIAN_IM_V2_ENABLED is unset or empty.
+	for _, raw := range []string{"", "   "} {
+		cfg, err := LoadFromEnv(func(k string) (string, bool) {
+			if k == EnvIMV2Enabled && raw != "" {
+				return raw, true
+			}
+			return "", false
+		})
+		if err != nil {
+			t.Fatalf("LoadFromEnv(raw=%q): %v", raw, err)
+		}
+		if !cfg.IMV2Enabled {
+			t.Fatalf("expected IMV2Enabled=true by default for raw=%q", raw)
+		}
+		if cfg.ReleaseVersion != "0.8.0" {
+			t.Fatalf("expected default ReleaseVersion=0.8.0, got %q", cfg.ReleaseVersion)
+		}
+	}
+
+	// Explicit opt-out values disable IM V2.
+	for _, raw := range []string{"0", "false", "FALSE", "off", "Off", "no", " NO "} {
+		cfg, err := LoadFromEnv(func(k string) (string, bool) {
+			if k == EnvIMV2Enabled {
+				return raw, true
+			}
+			return "", false
+		})
+		if err != nil {
+			t.Fatalf("LoadFromEnv(raw=%q): %v", raw, err)
+		}
+		if cfg.IMV2Enabled {
+			t.Fatalf("expected IMV2Enabled=false for %s=%q", EnvIMV2Enabled, raw)
+		}
+	}
+
+	// Explicit opt-in values keep IM V2 enabled.
+	for _, raw := range []string{"1", "true", "TRUE", "on", "yes"} {
+		cfg, err := LoadFromEnv(func(k string) (string, bool) {
+			if k == EnvIMV2Enabled {
+				return raw, true
+			}
+			return "", false
+		})
+		if err != nil {
+			t.Fatalf("LoadFromEnv(raw=%q): %v", raw, err)
+		}
+		if !cfg.IMV2Enabled {
+			t.Fatalf("expected IMV2Enabled=true for %s=%q", EnvIMV2Enabled, raw)
+		}
+	}
+}

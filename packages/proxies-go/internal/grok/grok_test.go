@@ -1047,7 +1047,7 @@ func TestGrokProxyEndToEnd(t *testing.T) {
 	if err := json.Unmarshal(initRaw, &initRes); err != nil {
 		t.Fatalf("unmarshal init: %v", err)
 	}
-	if initRes.Plugin.ID != "grok" || initRes.Plugin.Version != "0.4.4" {
+	if initRes.Plugin.ID != "grok" || initRes.Plugin.Version != "0.8.0" {
 		t.Fatalf("unexpected plugin identity: %+v", initRes.Plugin)
 	}
 	if initRes.Capabilities[proxysdk.CapTurnSteer] != 1 {
@@ -1906,7 +1906,7 @@ func TestGrokSelfTestManifest(t *testing.T) {
 	if err := json.Unmarshal(out, &m); err != nil {
 		t.Fatalf("invalid JSON: %v\n%s", err, string(out))
 	}
-	if m["schemaVersion"] != float64(4) || m["id"] != "grok" || m["pluginVersion"] != "0.4.4" || m["ok"] != true {
+	if m["schemaVersion"] != float64(4) || m["id"] != "grok" || m["pluginVersion"] != "0.8.0" || m["ok"] != true {
 		t.Fatalf("unexpected manifest v4: %s", string(out))
 	}
 }

@@ -150,7 +150,8 @@ describe('App behind the conversations probe', () => {
     expect(within(sidebar).getByTestId('section-dms')).toBeInTheDocument();
     expect(within(sidebar).queryByTestId('section-sessions')).toBeNull();
     // The Threads entry carries the Host's unread thread count.
-    expect(await within(sidebar).findByTestId('threads-entry-count')).toHaveTextContent('2');
+    expect(await within(sidebar).findByTestId('threads-entry-dot')).toHaveAccessibleName(/2/);
+    expect(within(sidebar).getByTestId('threads-entry')).not.toHaveTextContent('2');
 
     await user.click(build);
     const conversation = await screen.findByTestId('conversation-build');
@@ -185,6 +186,8 @@ describe('App behind the conversations probe', () => {
     const utility = screen.getByTestId('tab-im:utility');
     expect(utility).toHaveAttribute('aria-selected', 'true');
     expect(utility).toHaveTextContent('Threads');
+    expect(utility).not.toHaveTextContent('2');
+    expect(within(utility).getByRole('img', { name: /2/ })).toBeInTheDocument();
 
     // Switching to Later and Drafts reuses the same index-0 tab.
     await user.click(within(sidebar).getByTestId('im-later-entry'));

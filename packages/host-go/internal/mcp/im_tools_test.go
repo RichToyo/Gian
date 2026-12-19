@@ -15,7 +15,7 @@ type recordingIMRuntime struct {
 	params []map[string]any
 }
 
-func (r *recordingIMRuntime) CallIM(_ context.Context, _ string, method string, params map[string]any) (any, error) {
+func (r *recordingIMRuntime) CallIM(_ context.Context, _, _ string, method string, params map[string]any) (any, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.calls = append(r.calls, method)

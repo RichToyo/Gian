@@ -17,7 +17,7 @@ const (
 	// PluginName is the human-readable display name.
 	PluginName = "ZCode"
 	// PluginVersion matches Manifest v4 pluginVersion for zcode-proxy.
-	PluginVersion = "0.5.1"
+	PluginVersion = "0.8.0"
 	// RuntimeID matches Manifest v4 runtime.id.
 	RuntimeID = "zcode"
 	// RuntimeDisplayName matches Manifest v4 runtime.displayName.

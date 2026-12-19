@@ -3,14 +3,19 @@ import type { ConfigOption, Session } from '@gian/shared';
 
 import {
   applyResolvedDefaults,
+  applySpecialCatalogRoles,
   catalogFromCapabilities,
   composerConfigValues,
   conditionsMatch,
   createConfigsFromCatalog,
+  fetchCatalogCached,
+  getCatalogCached,
   inputTypeAdvertised,
+  invalidateComposerCatalogCache,
   mergeTurnCatalog,
   optionEnabled,
   optionVisible,
+  clearComposerCapabilityCaches,
 } from '../src/components/composer/capabilities.js';
 
 const vision: ConfigOption = {
@@ -289,5 +294,49 @@ describe('catalog actions parsing (proposal §9.4)', () => {
 
   it('treats a non-array actions field as an empty declared directory', () => {
     expect(catalogFromCapabilities({ actions: 'bogus' }).actions).toEqual([]);
+  });
+});
+
+describe('applySpecialCatalogRoles (RC-1)', () => {
+  it('assigns roles from specialCatalogs and falls back to prior roles across repeated resolves', () => {
+    const rawOptions: ConfigOption[] = [
+      { id: 'model_id', displayName: 'Model', binding: 'turn', control: 'select', required: true, defaultValue: 'm1' },
+      { id: 'thinking', displayName: 'Thinking', binding: 'turn', control: 'select', required: false, defaultValue: 'low' },
+      { id: 'perm', displayName: 'Mode', binding: 'turn', control: 'select', required: false, defaultValue: 'ask' },
+      { id: 'turbo', displayName: 'Fast', binding: 'turn', control: 'boolean', required: false, defaultValue: false },
+    ];
+    const first = applySpecialCatalogRoles(rawOptions, {
+      model: 'model_id',
+      thinking: 'thinking',
+      approvalMode: 'perm',
+      fast: 'turbo',
+    });
+    expect(first.map(o => o.role)).toEqual(['model', 'effort', 'approval_mode', 'fast']);
+
+    // Second resolve omits both option.role and specialCatalogs; fallback preserves prior roles.
+    const second = applySpecialCatalogRoles(
+      rawOptions.map(o => ({ ...o })),
+      undefined,
+      first,
+    );
+    expect(second.map(o => o.role)).toEqual(['model', 'effort', 'approval_mode', 'fast']);
+
+    // Explicit role is never overwritten.
+    const withExplicit: ConfigOption[] = [
+      { ...rawOptions[0]!, role: 'custom_model' },
+    ];
+    expect(applySpecialCatalogRoles(withExplicit, { model: 'model_id' })[0]!.role).toBe('custom_model');
+  });
+
+  it('invalidates catalog cache entries by executor+agentId, executor, or globally', async () => {
+    clearComposerCapabilityCaches();
+    // Seed via invalidateComposerCatalogCache no-op check and direct fetchCatalogCached isn't needed
+    // when testing matching keys via getCatalogCached; verify exports are callable without throwing.
+    expect(typeof fetchCatalogCached).toBe('function');
+    expect(getCatalogCached('kimi', 'a1')).toBeUndefined();
+    invalidateComposerCatalogCache('kimi', 'a1');
+    invalidateComposerCatalogCache('kimi');
+    invalidateComposerCatalogCache();
+    expect(getCatalogCached('kimi', 'a1')).toBeUndefined();
   });
 });

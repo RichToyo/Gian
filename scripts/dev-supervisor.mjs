@@ -73,9 +73,6 @@ async function runBuild() {
     '-r',
     '--filter', '@gian/host^...',
     '--filter', '@gian/web^...',
-    // ZCode is launched by development discovery rather than a Host package
-    // dependency, so include its initial entry build explicitly.
-    '--filter', '@gian/zcode-proxy',
     'build',
   ]);
   services = child;

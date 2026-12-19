@@ -1121,6 +1121,96 @@ func (e *Engine) DeleteBot(ctx context.Context, botID string) error {
 			return fmt.Errorf("unrevoked connectors remain for deleted bot %q (remaining=%d)", botID, stillActive)
 		}
 	}
+	var botSessionID string
+	if err := tx.QueryRowContext(ctx, `SELECT COALESCE(session_id, '') FROM pa_bots WHERE id = ?`, botID).Scan(&botSessionID); err != nil {
+		_ = tx.Rollback()
+		e.writeMu.Unlock()
+		return err
+	}
+	// Collect all sessions unambiguously owned by this bot (and not owned by any remaining
+	// active bot) so non-archived ones are archived atomically and running ones are stopped.
+	ownedRows, err := tx.QueryContext(ctx, `
+		SELECT id, status, archived FROM sessions
+		WHERE (archived = 0 OR status IN ('running', 'pending'))
+		  AND (
+		    (? != '' AND id = ?)
+		    OR id IN (
+		      SELECT session_id FROM pa_assignments
+		      WHERE bot_id = ? OR job_id IN (SELECT id FROM pa_jobs WHERE bot_id = ?)
+		    )
+		    OR (
+		      created_by_actor_kind = 'internal_session'
+		      AND (
+		        (? != '' AND created_by_actor_id = ?)
+		        OR created_by_actor_id = ?
+		        OR created_by_actor_id = ?
+		      )
+		    )
+		    OR (
+		      ? != ''
+		      AND session_type = 'subtask'
+		      AND created_by_actor_kind = 'internal_session'
+		      AND task_id IS NOT NULL AND task_id != ''
+		      AND task_id IN (
+		        SELECT s2.task_id FROM sessions s2
+		        WHERE s2.id = ? AND s2.task_id IS NOT NULL AND s2.task_id != ''
+		      )
+		    )
+		  )
+		  AND id NOT IN (SELECT session_id FROM pa_bots WHERE deleted_at IS NULL AND session_id IS NOT NULL AND session_id != '')
+		  AND id NOT IN (
+		    SELECT session_id FROM pa_assignments
+		    WHERE bot_id IN (SELECT id FROM pa_bots WHERE deleted_at IS NULL)
+		       OR job_id IN (SELECT id FROM pa_jobs WHERE bot_id IN (SELECT id FROM pa_bots WHERE deleted_at IS NULL))
+		  )
+		  AND NOT (
+		    COALESCE(created_by_actor_kind, '') = 'internal_session'
+		    AND (
+		      COALESCE(created_by_actor_id, '') IN (SELECT session_id FROM pa_bots WHERE deleted_at IS NULL AND session_id IS NOT NULL AND session_id != '')
+		      OR COALESCE(created_by_actor_id, '') IN (SELECT id FROM pa_bots WHERE deleted_at IS NULL)
+		      OR COALESCE(created_by_actor_id, '') IN (SELECT 'bot:' || id FROM pa_bots WHERE deleted_at IS NULL)
+		    )
+		  )
+	`, botSessionID, botSessionID, botID, botID, botSessionID, botSessionID, botID, "bot:"+botID, botSessionID, botSessionID)
+	if err != nil {
+		_ = tx.Rollback()
+		e.writeMu.Unlock()
+		return err
+	}
+	var archivedIDs, runningIDs []string
+	for ownedRows.Next() {
+		var sid, status string
+		var archived int
+		if sErr := ownedRows.Scan(&sid, &status, &archived); sErr != nil {
+			_ = ownedRows.Close()
+			_ = tx.Rollback()
+			e.writeMu.Unlock()
+			return sErr
+		}
+		if archived == 0 {
+			archivedIDs = append(archivedIDs, sid)
+		}
+		if status == "running" || status == "pending" {
+			runningIDs = append(runningIDs, sid)
+		}
+	}
+	if err := ownedRows.Err(); err != nil {
+		_ = ownedRows.Close()
+		_ = tx.Rollback()
+		e.writeMu.Unlock()
+		return err
+	}
+	_ = ownedRows.Close()
+	for _, sid := range archivedIDs {
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE sessions SET archived = 1, unread = 0, revision = revision + 1, updated_at = ?
+			WHERE id = ? AND archived = 0
+		`, now, sid); err != nil {
+			_ = tx.Rollback()
+			e.writeMu.Unlock()
+			return err
+		}
+	}
 	if err := tx.Commit(); err != nil {
 		e.writeMu.Unlock()
 		return err
@@ -1128,6 +1218,14 @@ func (e *Engine) DeleteBot(ctx context.Context, botID string) error {
 	hooks := append([]func(context.Context, string) error{}, e.onBotDeleted...)
 	e.writeMu.Unlock()
 
+	if e.sessions != nil {
+		for _, sid := range runningIDs {
+			_, _ = e.sessions.StopSession(ctx, sid)
+		}
+	}
+	for _, sid := range archivedIDs {
+		e.emitSessionWorkspaceUpdated(ctx, sid)
+	}
 	for _, fn := range hooks {
 		_ = fn(ctx, botID)
 	}
@@ -1271,6 +1369,7 @@ func (e *Engine) SendBotMessage(ctx context.Context, botID string, req BotMessag
 	// message with omitted TurnSource is NEVER persisted as turn_source="dm"!
 	turnSource := rawTurnSource
 	imWake := req.IMWake || origin.Scope == SearchScopeChannel
+	quietCompletion := imWake || req.QuietCompletion || isBackgroundTurnSource(rawTurnSource)
 	if origin.Scope == SearchScopeChannel {
 		if turnSource == "" || turnSource == "dm" {
 			if origin.RootID != "" && rawTurnSource == "thread" {
@@ -1307,6 +1406,9 @@ func (e *Engine) SendBotMessage(ctx context.Context, botID string, req BotMessag
 		}
 		if imWake {
 			payload["im_wake"] = true
+		}
+		if quietCompletion {
+			payload["quiet_completion"] = true
 		}
 		if len(req.Items) > 0 {
 			payload["items"] = req.Items
@@ -1363,6 +1465,7 @@ func (e *Engine) SendBotMessage(ctx context.Context, botID string, req BotMessag
 		Origin:                  &origin,
 		DeliveryID:              strings.TrimSpace(req.DeliveryID),
 		DisplayOrigin:           displayOrigin,
+		OwnerIM:                 req.OwnerIM,
 		AllowOwnerDMWorkerSteer: req.AllowOwnerDMWorkerSteer,
 	}
 	if req.VerifyActiveChannelOrigin && origin.Scope == SearchScopeChannel {
@@ -1370,13 +1473,13 @@ func (e *Engine) SendBotMessage(ctx context.Context, botID string, req BotMessag
 		sendReq.RequiredBotID = botID
 		sendReq.RequiredChannelOrigin = &origCopy
 	}
-	dispatch := session.PADispatch{SessionID: sess.ID, QuietCompletion: imWake, Origin: origin, DisplayOrigin: displayOrigin, CanSteer: func(ctx context.Context, turnID string) bool {
+	dispatch := session.PADispatch{SessionID: sess.ID, OwnerIM: req.OwnerIM, QuietCompletion: quietCompletion, Origin: origin, DisplayOrigin: displayOrigin, CanSteer: func(ctx context.Context, turnID string) bool {
 		active, running, err := e.ActiveRunningTurnOrigin(ctx, botID)
 		if err != nil || !running || active.TurnID != turnID {
 			return false
 		}
 		active.TurnID = ""
-		if active == origin {
+		if req.OwnerIM || active == origin {
 			return true
 		}
 		return req.AllowOwnerDMWorkerSteer && origin.Scope == SearchScopeDM && e.isWorkerEventTurn(ctx, botID, turnID)
@@ -1396,8 +1499,8 @@ func (e *Engine) SendBotMessage(ctx context.Context, botID string, req BotMessag
 	if err != nil {
 		return DeliveryResult{}, err
 	}
-	// Bind the incoming origin on start/steer, except preserve a worker turn's routing origin across an owner DM steer.
-	if deliv.State == "started" || (deliv.State == "steered" && !(req.AllowOwnerDMWorkerSteer && e.isWorkerEventTurn(ctx, botID, deliv.TurnID))) {
+	// Never overwrite a newer reservation after a fast live turn completes.
+	if (deliv.State == "started" && !deliv.OriginBound) || (deliv.State == "steered" && !req.OwnerIM && !(req.AllowOwnerDMWorkerSteer && e.isWorkerEventTurn(ctx, botID, deliv.TurnID))) {
 		activeOrigin := origin
 		activeOrigin.TurnID = deliv.TurnID
 		if err := e.SetActiveTurnOrigin(ctx, botID, activeOrigin); err != nil {
@@ -1411,6 +1514,9 @@ func (e *Engine) SendBotMessage(ctx context.Context, botID string, req BotMessag
 	enrichEventPayloadOrigin(payload, deliv.DeliveryID, eventTurnSource, displayOrigin)
 	if imWake {
 		payload["im_wake"] = true
+	}
+	if quietCompletion {
+		payload["quiet_completion"] = true
 	}
 	// P1-4: Persist actual turn_id when created immediately so channel/locate resolves by turnId!
 	if deliv.TurnID != "" {
@@ -1539,7 +1645,7 @@ func (e *Engine) openWorkInternal(ctx context.Context, botID, title, goal string
 	}
 
 	if wakeBot && !bot.Paused {
-		_, _ = e.deliverBotEvent(ctx, bot, origin, wakeText, "work.opened", false, origin.Scope == SearchScopeChannel)
+		_, _ = e.deliverBotEvent(ctx, bot, origin, wakeText, "work.opened", origin.Scope == SearchScopeChannel)
 	}
 
 	e.publishChanged(botID)
@@ -2331,7 +2437,11 @@ func (e *Engine) Delegate(ctx context.Context, botID string, req DelegateRequest
 	}
 
 	prompt := fmt.Sprintf("[Supervised Gian Worker] %s\n\n%s", title, spec)
-	deliv, err := e.sessions.SendMessage(ctx, SendMessageRequest{
+	workerCtx := session.WithPADispatch(ctx, session.PADispatch{
+		SessionID:       workerSess.ID,
+		QuietCompletion: true,
+	})
+	deliv, err := e.sessions.SendMessage(workerCtx, SendMessageRequest{
 		SessionID: workerSess.ID,
 		Text:      prompt,
 		Busy:      "queue",
@@ -2558,7 +2668,7 @@ func (e *Engine) CompleteAssignment(ctx context.Context, assignmentID, outcome, 
 	botAlive := botRowErr == nil && !botDeleted.Valid
 	botPaused := botPausedInt != 0
 
-	deliveryText := formatWorkerCompletionMessage(evID, kind, jobIDNull.String, workerTitle, workerSessionID, assignmentID, outcome, awaitingReply, evidence)
+	deliveryText := formatWorkerCompletionMessage(evID, kind, jobIDNull.String, workerTitle, workerSessionID, assignmentID, outcome, awaitingReply, evidence, assignOrigin)
 	evPayload := map[string]any{
 		"assignment_id": assignmentID,
 		"assignmentId":  assignmentID,
@@ -2604,8 +2714,7 @@ func (e *Engine) CompleteAssignment(ctx context.Context, assignmentID, outcome, 
 
 	if botAlive && !botPaused {
 		if bot, bErr := e.GetBot(ctx, botID); bErr == nil && !bot.Paused {
-			urgent := outcome == "failed"
-			_, _ = e.deliverBotEvent(ctx, bot, assignOrigin, deliveryText, kind, urgent, true)
+			_, _ = e.deliverBotEvent(ctx, bot, assignOrigin, deliveryText, kind, true)
 		}
 	}
 
@@ -2694,7 +2803,11 @@ func (e *Engine) SendWorkerFollowup(ctx context.Context, botSessionID string, ta
 		return DeliveryResult{}, err
 	}
 
-	delivery, err := e.sessions.SendMessage(ctx, req)
+	workerCtx := session.WithPADispatch(ctx, session.PADispatch{
+		SessionID:       target.ID,
+		QuietCompletion: true,
+	})
+	delivery, err := e.sessions.SendMessage(workerCtx, req)
 	if err != nil {
 		e.writeMu.Lock()
 		_, _ = e.db.Writer().ExecContext(context.WithoutCancel(ctx), `DELETE FROM pa_assignments WHERE id = ?`, assignmentID)
@@ -2996,7 +3109,7 @@ func (e *Engine) AnswerAsk(ctx context.Context, botID, askID, answer, optionID s
 	e.notifyAskLifecycle(ctx, AskLifecycleEvent{Action: "answered", BotID: botID, AskID: askID})
 
 	if !bot.Paused {
-		_, _ = e.deliverBotEvent(ctx, bot, TurnOrigin{Scope: SearchScopeDM}, deliveryText, "ask.answered", true, false)
+		_, _ = e.deliverBotEvent(ctx, bot, TurnOrigin{Scope: SearchScopeDM}, deliveryText, "ask.answered", false)
 	}
 
 	e.publishChanged(botID)
@@ -3782,7 +3895,7 @@ func (e *Engine) WakeBot(ctx context.Context, botID string, ev WakeEvent) (strin
 		wakeCtx := session.WithPADispatch(ctx, session.PADispatch{
 			SessionID:       sess.ID,
 			Origin:          wakeOrigin,
-			QuietCompletion: wakeOrigin.Scope == SearchScopeChannel,
+			QuietCompletion: true,
 			DisplayOrigin:   wakeDisplayOrigin,
 		})
 		deliv, err := e.sessions.SendMessage(wakeCtx, SendMessageRequest{
@@ -3801,7 +3914,7 @@ func (e *Engine) WakeBot(ctx context.Context, botID string, ev WakeEvent) (strin
 		deliveryID = deliv.DeliveryID
 		deliveryState = deliv.State
 		turnID = deliv.TurnID
-		if deliv.State == "started" || deliv.State == "steered" {
+		if (deliv.State == "started" && !deliv.OriginBound) || deliv.State == "steered" {
 			activeOrigin := wakeOrigin
 			activeOrigin.TurnID = deliv.TurnID
 			if err := e.SetActiveTurnOrigin(ctx, botID, activeOrigin); err != nil {
@@ -4260,7 +4373,24 @@ const botSelectSQL = `
 	SELECT b.id, b.name, b.agent_id, b.session_id,
 		b.workspace_id, b.home_workspace_id, s.workspace_id,
 		b.im_member_id, b.look_json, b.instructions,
-		b.paused, b.allow_external_channels, b.mcp_opt_outs_json, b.deleted_at, b.created_at, b.updated_at
+		b.paused, b.allow_external_channels, b.mcp_opt_outs_json, b.deleted_at, b.created_at, b.updated_at,
+		COALESCE(s.status, ''),
+		(
+			SELECT COUNT(DISTINCT cs.id)
+			FROM sessions cs
+			WHERE cs.archived = 0
+			  AND cs.status = 'running'
+			  AND cs.id != COALESCE(b.session_id, '')
+			  AND (
+				EXISTS (SELECT 1 FROM pa_assignments a WHERE a.bot_id = b.id AND a.session_id = cs.id)
+				OR (cs.created_by_actor_kind = 'internal_session' AND cs.created_by_actor_id IN (COALESCE(b.session_id, ''), 'bot:' || b.id, b.id))
+			  )
+		),
+		(
+			SELECT COUNT(1)
+			FROM pa_asks ak
+			WHERE ak.bot_id = b.id AND ak.status IN ('pending', 'open')
+		)
 	FROM pa_bots b
 	LEFT JOIN sessions s ON s.id = b.session_id
 `
@@ -4286,11 +4416,12 @@ type rowScanner interface {
 func scanBot(row rowScanner) (Bot, error) {
 	var b Bot
 	var agentID, sessionID, wsID, homeWSID, sessWSID, imMemberID, lookJSON, deletedAt sql.NullString
-	var optOutsJSON string
+	var optOutsJSON, primaryStatus string
 	var paused, allowExt int
 	err := row.Scan(
 		&b.ID, &b.Name, &agentID, &sessionID, &wsID, &homeWSID, &sessWSID, &imMemberID, &lookJSON, &b.Instructions,
 		&paused, &allowExt, &optOutsJSON, &deletedAt, &b.CreatedAt, &b.UpdatedAt,
+		&primaryStatus, &b.ActiveWorkers, &b.OpenAsks,
 	)
 	if err != nil {
 		return Bot{}, err
@@ -4332,6 +4463,13 @@ func scanBot(row rowScanner) (Bot, error) {
 	if b.Paused {
 		ts := b.UpdatedAt
 		b.PausedAt = &ts
+		b.Activity = "paused"
+	} else if b.OpenAsks > 0 {
+		b.Activity = "needs_you"
+	} else if strings.EqualFold(strings.TrimSpace(primaryStatus), "running") || b.ActiveWorkers > 0 {
+		b.Activity = "working"
+	} else {
+		b.Activity = "idle"
 	}
 	b.AllowExternalChannels = allowExt != 0
 	b.MCPOptOuts = []string{}
@@ -4447,7 +4585,18 @@ func trimPA(text string, max int) string {
 	return string(runes[:max]) + " [truncated]"
 }
 
-func formatWorkerCompletionMessage(evID, kind, jobID, title, workerSessionID, assignmentID, outcome string, awaitingReply bool, report string) string {
+func workerRouteHeader(origin TurnOrigin) string {
+	var route string
+	if origin.ChannelID != "" {
+		route += " conversation_id: " + origin.ChannelID
+	}
+	if origin.RootID != "" {
+		route += " root_id: " + origin.RootID
+	}
+	return route
+}
+
+func formatWorkerCompletionMessage(evID, kind, jobID, title, workerSessionID, assignmentID, outcome string, awaitingReply bool, report string, origin TurnOrigin) string {
 	if strings.TrimSpace(title) == "" {
 		title = "Worker"
 	}
@@ -4462,6 +4611,7 @@ func formatWorkerCompletionMessage(evID, kind, jobID, title, workerSessionID, as
 	b.WriteString(evID)
 	b.WriteString("]")
 	b.WriteString(work)
+	b.WriteString(workerRouteHeader(origin))
 	b.WriteString("\nWorker \"")
 	b.WriteString(title)
 	b.WriteString("\" (session ")
@@ -4502,7 +4652,7 @@ func formatAskAnsweredMessage(ask Ask) string {
 	return b.String()
 }
 
-func formatWorkerInteractionMessage(evID, kind, jobID, workerTitle, workerSessionID, assignmentID string, req WorkerInteractionRequest) string {
+func formatWorkerInteractionMessage(evID, kind, jobID, workerTitle, workerSessionID, assignmentID string, req WorkerInteractionRequest, origin TurnOrigin) string {
 	if strings.TrimSpace(workerTitle) == "" {
 		workerTitle = "Worker"
 	}
@@ -4525,6 +4675,7 @@ func formatWorkerInteractionMessage(evID, kind, jobID, workerTitle, workerSessio
 	b.WriteString(evID)
 	b.WriteString("]")
 	b.WriteString(work)
+	b.WriteString(workerRouteHeader(origin))
 	b.WriteString("\nWorker \"")
 	b.WriteString(workerTitle)
 	b.WriteString("\" (session ")
@@ -4608,9 +4759,20 @@ func (e *Engine) isWorkerEventTurn(ctx context.Context, botID, turnID string) bo
 	return err == nil && workerEventKindFromTurnConfig(cfg) != ""
 }
 
+// isBackgroundTurnSource reports whether a normalized turn_source comes from
+// an automated or external wake that must not mark a bot unread in Bots view.
+func isBackgroundTurnSource(turnSource string) bool {
+	switch turnSource {
+	case "connector", "automation", "schedule":
+		return true
+	default:
+		return false
+	}
+}
+
 // Worker pushback wakes the supervisor, not the owner. An explicit ask
 // still reaches the owner independently of this turn's completion policy.
-func (e *Engine) deliverBotEvent(ctx context.Context, bot Bot, origin TurnOrigin, text, kind string, urgent, quietCompletion bool) (DeliveryResult, error) {
+func (e *Engine) deliverBotEvent(ctx context.Context, bot Bot, origin TurnOrigin, text, kind string, quietCompletion bool) (DeliveryResult, error) {
 	if bot.Paused {
 		return DeliveryResult{State: "pending", SessionID: bot.SessionID}, nil
 	}
@@ -4625,16 +4787,10 @@ func (e *Engine) deliverBotEvent(ctx context.Context, bot Bot, origin TurnOrigin
 		effectiveOrigin = TurnOrigin{Scope: SearchScopeDM}
 	}
 	effectiveOrigin.TurnID = ""
-	busyPolicy := "queue"
-	steerFallback := false
-	if urgent {
-		busyPolicy = "steer"
-		steerFallback = true
-	}
 	sendReq := SendMessageRequest{
 		SessionID:         sess.ID,
 		Text:              text,
-		Busy:              busyPolicy,
+		Busy:              "queue",
 		Origin:            &effectiveOrigin,
 		InternalEventKind: kind,
 	}
@@ -4643,14 +4799,6 @@ func (e *Engine) deliverBotEvent(ctx context.Context, bot Bot, origin TurnOrigin
 		Origin:            effectiveOrigin,
 		QuietCompletion:   quietCompletion,
 		InternalEventKind: kind,
-		CanSteer: func(sCtx context.Context, turnID string) bool {
-			active, running, aErr := e.ActiveRunningTurnOrigin(sCtx, bot.ID)
-			if aErr != nil || !running || active.TurnID != turnID {
-				return false
-			}
-			active.TurnID = ""
-			return active == effectiveOrigin
-		},
 	}
 	if effectiveOrigin.Scope == SearchScopeDM {
 		if mem, mErr := ReadMemory(e.dataDir, bot.ID, "MEMORY.md", 1, 0, 8192); mErr == nil {
@@ -4659,17 +4807,15 @@ func (e *Engine) deliverBotEvent(ctx context.Context, bot Bot, origin TurnOrigin
 	}
 	dispatchCtx := session.WithPADispatch(ctx, dispatch)
 	deliv, sendErr := e.sessions.SendMessage(dispatchCtx, sendReq)
-	if steerFallback && (errors.Is(sendErr, session.ErrCapabilityUnsupported) || errors.Is(sendErr, session.ErrSessionBusy) || errors.Is(sendErr, errSteerOrigin)) {
-		sendReq.Busy = "queue"
-		deliv, sendErr = e.sessions.SendMessage(dispatchCtx, sendReq)
-	}
 	if sendErr != nil {
 		return DeliveryResult{}, sendErr
 	}
-	if deliv.State == "started" || deliv.State == "steered" {
+	if (deliv.State == "started" && !deliv.OriginBound) || deliv.State == "steered" {
 		activeOrigin := effectiveOrigin
 		activeOrigin.TurnID = deliv.TurnID
-		_ = e.SetActiveTurnOrigin(ctx, bot.ID, activeOrigin)
+		if err := e.SetActiveTurnOrigin(ctx, bot.ID, activeOrigin); err != nil {
+			return deliv, &PostDeliveryError{Delivery: deliv, Err: fmt.Errorf("bind worker origin: %w", err)}
+		}
 	}
 	return deliv, nil
 }
@@ -4725,7 +4871,7 @@ func (e *Engine) flushHeldPausedEvents(ctx context.Context, bot Bot) {
 	if len(parts) > 1 {
 		batchText = fmt.Sprintf("[Gian: %d items arrived]\n\n%s", len(parts), batchText)
 	}
-	deliv, dErr := e.deliverBotEvent(ctx, bot, TurnOrigin{Scope: SearchScopeDM}, batchText, "", false, allQuiet)
+	deliv, dErr := e.deliverBotEvent(ctx, bot, TurnOrigin{Scope: SearchScopeDM}, batchText, "", allQuiet)
 	if dErr != nil {
 		return
 	}
@@ -4830,8 +4976,8 @@ func (e *Engine) RouteWorkerInteraction(ctx context.Context, req WorkerInteracti
 		return false, evErr
 	}
 
-	msg := formatWorkerInteractionMessage(evID, kind, assign.JobID, assign.Title, assign.SessionID, assign.ID, req)
-	_, _ = e.deliverBotEvent(ctx, bot, assignOrigin, msg, kind, true, true)
+	msg := formatWorkerInteractionMessage(evID, kind, assign.JobID, assign.Title, assign.SessionID, assign.ID, req, assignOrigin)
+	_, _ = e.deliverBotEvent(ctx, bot, assignOrigin, msg, kind, true)
 	e.publishChanged(bot.ID)
 	return true, nil
 }

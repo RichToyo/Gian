@@ -19,6 +19,7 @@ func TestWorkerFollowupKeepsRoutingToOwningBot(t *testing.T) {
 		RouteRequest: pa.RouteRequest{Difficulty: "standard", AgentID: "agent-codex"},
 		Title:        "Two-turn worker",
 		Spec:         "Complete the first turn",
+		RootID:       "root-first",
 		Reason:       "Exercise follow-up routing",
 	})
 	if err != nil {
@@ -26,6 +27,10 @@ func TestWorkerFollowupKeepsRoutingToOwningBot(t *testing.T) {
 	}
 	if _, _, err := engine.CompleteAssignment(ctx, delegated.AssignmentID, "completed", "First turn done"); err != nil {
 		t.Fatal(err)
+	}
+	var firstInput string
+	if err := db.Reader().QueryRowContext(ctx, `SELECT input_json FROM turns WHERE session_id=? AND status='running'`, bot.SessionID).Scan(&firstInput); err != nil || !strings.Contains(firstInput, "root_id: root-first") {
+		t.Fatalf("completion route: %s %v", firstInput, err)
 	}
 	if _, err := pa.NewSQLiteSessionDriver(db).CompleteActiveTurn(ctx, delegated.SessionID); err != nil {
 		t.Fatal(err)
@@ -82,6 +87,12 @@ func TestWorkerFollowupKeepsRoutingToOwningBot(t *testing.T) {
 		t.Fatal(err)
 	}
 	var botTurnInput string
+	if err := db.Reader().QueryRowContext(ctx, `SELECT input_json FROM turns WHERE session_id=? AND status='running'`, bot.SessionID).Scan(&botTurnInput); err != nil || !strings.Contains(botTurnInput, "worker.approval") {
+		t.Fatalf("expected separate approval turn: %s %v", botTurnInput, err)
+	}
+	if _, err := pa.NewSQLiteSessionDriver(db).CompleteActiveTurn(ctx, bot.SessionID); err != nil {
+		t.Fatal(err)
+	}
 	if err := db.Reader().QueryRowContext(ctx, `SELECT input_json FROM turns WHERE session_id = ? ORDER BY turn_number DESC LIMIT 1`, bot.SessionID).Scan(&botTurnInput); err != nil {
 		t.Fatal(err)
 	}

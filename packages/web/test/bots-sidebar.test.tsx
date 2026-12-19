@@ -113,7 +113,7 @@ function renderList(props: ListProps) {
 /** Row test ids top to bottom (bots, repos, sessions). */
 function rowOrder(): string[] {
   return [...screen.getByTestId('bots8-sidebar').querySelectorAll(
-    '[data-testid^="session-row-"], [data-testid^="bots8-bot:"][data-testid$=":open"], [data-testid^="bots8-flat-bot:"], .b8-repo',
+    '[data-testid^="session-row-"], [data-testid^="bots8-bot:"][data-testid$=":open"], [data-testid^="bots8-flat-bot:"]:not([data-testid$=":fold"]), .b8-repo',
   )].map(node => node.getAttribute('data-testid')!);
 }
 
@@ -223,6 +223,56 @@ describe('All (PRD §5.2)', () => {
     expect(screen.getAllByTestId(/^bots8-worker:/)).toHaveLength(5);
     fireEvent.click(screen.getByTestId('bots8-more'));
     expect(screen.getAllByTestId(/^bots8-worker:/)).toHaveLength(7);
+  });
+
+  it('makes the entire "N Workers" label and chevron a single toggle button without selecting the bot row', () => {
+    const workers = [
+      session({ id: 'w1', name: 'Worker 1', type: 'subtask', task_id: 'task-1', updated_at: '2026-12-01T08:01:00.000Z' }),
+      session({ id: 'w2', name: 'Worker 2', type: 'subtask', task_id: 'task-1', updated_at: '2026-12-01T08:02:00.000Z' }),
+    ];
+    const { actions } = renderList({
+      bots: [bot({ id: 'b1', name: 'Lead', taskId: 'task-1' })],
+      sessions: [session({ id: 'b1-chat' }), ...workers],
+    });
+    const row = screen.getByTestId('bots8-bot:b1:open');
+    const fold = screen.getByTestId('bots8-bot:b1:fold');
+    const label = within(fold).getByText('2 Workers');
+    const chevron = fold.querySelector('svg');
+    expect(fold.tagName).toBe('BUTTON');
+    expect(fold).toHaveAttribute('type', 'button');
+    expect(fold).toHaveAttribute('aria-expanded', 'false');
+    expect(chevron).not.toBeNull();
+    expect(row).toHaveTextContent('Claude Code · 2 Workers');
+
+    // Clicking the "2 Workers" text expands workers without opening the bot.
+    fireEvent.click(label);
+    expect(fold).toHaveAttribute('aria-expanded', 'true');
+    expect(screen.getByTestId('bots8-worker:w1')).toBeInTheDocument();
+    expect(actions.openBot).not.toHaveBeenCalled();
+
+    // Clicking the "2 Workers" text again collapses workers without opening the bot.
+    fireEvent.click(label);
+    expect(fold).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.queryByTestId('bots8-worker:w1')).toBeNull();
+    expect(actions.openBot).not.toHaveBeenCalled();
+
+    // Clicking the chevron inside the same button toggles expansion too.
+    fireEvent.click(fold.querySelector('svg')!);
+    expect(fold).toHaveAttribute('aria-expanded', 'true');
+    expect(screen.getByTestId('bots8-worker:w1')).toBeInTheDocument();
+    expect(actions.openBot).not.toHaveBeenCalled();
+
+    // Clicking the agent prefix outside the fold button opens the bot without folding.
+    fireEvent.click(within(row).getByText('Claude Code'));
+    expect(actions.openBot).toHaveBeenCalledTimes(1);
+    expect(actions.openBot).toHaveBeenCalledWith('b1');
+    expect(fold).toHaveAttribute('aria-expanded', 'true');
+
+    // Keyboard activation on the outer row opens the bot; Enter on the fold button does not open the bot.
+    fireEvent.keyDown(fold, { key: 'Enter' });
+    expect(actions.openBot).toHaveBeenCalledTimes(1);
+    fireEvent.keyDown(row, { key: 'Enter' });
+    expect(actions.openBot).toHaveBeenCalledTimes(2);
   });
 
   it('opens a Worker through its parent bot (M5.10)', () => {
@@ -351,20 +401,58 @@ describe('Needs you, Unread and Running: flat lists', () => {
     expect(rowOrder()).toEqual(['session-row-fresher']);
   });
 
-  it('shows busy bots and running owner sessions, never their worker rows', () => {
+  it('shows busy bots with nested running workers and running owner sessions', () => {
     const running = (id: string, fields = {}) => session({ id, status: 'running', ...fields });
-    renderList({
+    const { actions } = renderList({
       bots: [bot({ id: 'a', name: 'Primary' }), bot({ id: 'b', name: 'Busy', activity: 'working' })],
       sessions: [
         running('a-chat'), running('mine'), running('quiet', { quiet_for_owner: true }),
         running('child', { type: 'subtask' }),
         running('delegated', { created_by_actor_kind: 'internal_session', quiet_for_owner: false }),
-        running('worker', { created_by_session_id: 'b-chat' }), session({ id: 'idle' }),
+        running('worker', { name: 'Active worker', created_by_session_id: 'b-chat' }),
+        session({ id: 'done-worker', name: 'Done worker', status: 'done', created_by_session_id: 'b-chat' }),
+        session({ id: 'idle' }),
       ],
     });
     expect(screen.getByTestId('bots8-filter-running')).toHaveTextContent('Running3');
     pick('running');
     expect(rowOrder()).toEqual(['bots8-flat-bot:a', 'bots8-flat-bot:b', 'session-row-mine']);
+    // Running worker stays visible and clickable beneath its parent bot; done worker is omitted.
+    expect(screen.getByTestId('bots8-worker:worker')).toHaveTextContent('Active worker');
+    expect(screen.queryByTestId('bots8-worker:done-worker')).toBeNull();
+    const flatFold = screen.getByTestId('bots8-flat-bot:b:fold');
+    expect(flatFold.tagName).toBe('BUTTON');
+    expect(flatFold).toHaveAttribute('type', 'button');
+    expect(flatFold).toHaveAttribute('aria-expanded', 'true');
+    fireEvent.click(within(flatFold).getByText('1 Worker'));
+    expect(flatFold).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.queryByTestId('bots8-worker:worker')).toBeNull();
+    expect(actions.openBot).not.toHaveBeenCalled();
+    fireEvent.click(within(flatFold).getByText('1 Worker'));
+    expect(flatFold).toHaveAttribute('aria-expanded', 'true');
+    expect(screen.getByTestId('bots8-worker:worker')).toBeInTheDocument();
+    expect(actions.openBot).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByTestId('bots8-worker:worker'));
+    expect(actions.openWorker).toHaveBeenCalledWith('worker', 'b');
+  });
+
+  it('rolls up running status from a child session matched by created_by_actor_id and supports ArrowRight/ArrowLeft folding', () => {
+    renderList({
+      bots: [bot({ id: 'b1', name: 'Lead', activity: 'idle', activeWorkers: 0 })],
+      sessions: [
+        session({ id: 'b1-chat', status: 'done' }),
+        session({ id: 'w-act', name: 'Subtask', status: 'running', type: 'subtask', quiet_for_owner: false, created_by_actor_kind: 'internal_session', created_by_actor_id: 'b1-chat' }),
+      ],
+    });
+    const botBtn = screen.getByTestId('bots8-bot:b1:open');
+    expect(within(botBtn).getByTestId('status-pill')).toHaveTextContent('Running');
+    expect(screen.getByTestId('bots8-filter-running')).toHaveTextContent('Running1');
+    expect(document.querySelector('.b8-repo')).toBeNull();
+    expect(screen.queryByTestId('bots8-worker:w-act')).toBeNull();
+    fireEvent.keyDown(botBtn, { key: 'ArrowRight' });
+    expect(screen.getByTestId('bots8-worker:w-act')).toBeInTheDocument();
+    fireEvent.keyDown(botBtn, { key: 'ArrowLeft' });
+    expect(screen.queryByTestId('bots8-worker:w-act')).toBeNull();
   });
 
   it('ignores IM activity and quiet workers but keeps real approvals in the toolbar', () => {

@@ -31,6 +31,13 @@ export function proxiesExportPath(path) {
   if (common.has(path) || path.startsWith('patches/') || path.startsWith('runtimes/deepseek-harness/')) return path;
   if (path.startsWith('catalog/official-source/')) return /\/(dist|node_modules)\//.test(path) ? null : path;
   if (path.startsWith('catalog/proxy-information/')) return /\/(dist|node_modules)\//.test(path) ? null : path;
+  if (path.startsWith('packages/proxies-go/')) {
+    if (/^packages\/proxies-go\/(?:bin|dist|output|coverage)\//.test(path)
+      || path === 'packages/proxies-go/coverage.txt'
+      || /\.(?:test|out|exe)$/.test(path)
+      || isHistoricalProxyEvidence(path)) return null;
+    return path;
+  }
   if (/^packages\/(proxies\/[^/]+|shared|proxy-catalog-contract|proxy-kit)\//.test(path)) {
     if (/\/(dist|node_modules|output|coverage)\//.test(path) || path.endsWith('.tsbuildinfo')) return null;
     if (path.startsWith('packages/shared/test/')) return null;

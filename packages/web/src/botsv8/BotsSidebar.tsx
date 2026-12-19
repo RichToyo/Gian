@@ -178,18 +178,29 @@ function BotEntry({ row, open, onFold, activeKey, history, workerCap, onMoreWork
   // A bot with no conversation yet says why (its Agent can't run bots, or the last error).
   const reason = row.bot.sessionId ? null : row.bot.agentCanRunBots === 'no'
     ? t('bot.agentNoTools') : row.bot.conversationError ?? t('bot.noConversation');
-  const sub = reason ?? [agent, row.workers.length > 0 ? t(row.workers.length === 1 ? 'bots8.workerOne' : 'bots8.workerMany').replace('{n}', String(row.workers.length)) : null,
-    row.workers.length === 0 && history.length > 0 ? t('bots8.earlier') : null].filter(Boolean).join(' · ');
+  const foldLabel = reason ? null : row.workers.length > 0
+    ? t(row.workers.length === 1 ? 'bots8.workerOne' : 'bots8.workerMany').replace('{n}', String(row.workers.length))
+    : history.length > 0 ? t('bots8.earlier') : null;
+  const subText = reason ?? agent ?? '';
   const shownWorkers = row.workers.slice(0, workerCap);
   return (
     <div className="b8-bot" data-testid={`bots8-${row.key}`} data-b8-key={row.key} data-open={open ? 'true' : undefined}>
-      <button
-        type="button"
+      <div
+        role="button"
+        tabIndex={0}
         className={`b8-row b8-bot-row${row.unread > 0 ? ' unread' : ''}`}
         aria-current={activeKey === row.key ? 'page' : undefined}
         data-testid={`bots8-${row.key}:open`}
         title={reason ?? undefined}
         onClick={() => actions.openBot(row.bot.id)}
+        onKeyDown={event => {
+          if (event.target === event.currentTarget && (event.key === 'Enter' || event.key === ' ')) {
+            event.preventDefault();
+            actions.openBot(row.bot.id);
+          }
+          if (event.key === 'ArrowRight' && !open && foldable) { event.preventDefault(); onFold(true); }
+          if (event.key === 'ArrowLeft' && open && foldable) { event.preventDefault(); onFold(false); }
+        }}
       >
         <span className="b8-av">
           <BotAvatar bot={row.bot} size={BOT_AVATAR} />
@@ -201,26 +212,24 @@ function BotEntry({ row, open, onFold, activeKey, history, workerCap, onMoreWork
             {status && <StatusPill status={status} />}
           </span>
           <span className={`b8-sub${reason ? ' b8-reason' : ''}`}>
-            <span className="b8-sub-t">{sub}</span>
+            {subText && <span className="b8-sub-t">{subText}</span>}
+            {subText && foldLabel && <span className="b8-sub-sep" aria-hidden>{' · '}</span>}
             {foldable && (
-              <span
-                role="button"
-                tabIndex={0}
+              <button
+                type="button"
                 className="b8-fold"
                 aria-expanded={open}
                 aria-label={t(open ? 'bots8.fold.hide' : 'bots8.fold.show').replace('{bot}', row.bot.name)}
                 data-testid={`bots8-${row.key}:fold`}
                 onClick={event => { event.stopPropagation(); onFold(!open); }}
-                onKeyDown={event => {
-                  if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); event.stopPropagation(); onFold(!open); }
-                }}
               >
+                {foldLabel && <span className="b8-fold-label">{foldLabel}</span>}
                 {open ? <ChevronUp aria-hidden /> : <ChevronDown aria-hidden />}
-              </span>
+              </button>
             )}
           </span>
         </span>
-      </button>
+      </div>
       {open && (
         <ul className="b8-children" aria-label={t('bots8.workersOf').replace('{bot}', row.bot.name)}>
           {shownWorkers.map(worker => (
@@ -314,24 +323,85 @@ function RepoEntry({ group, open, onFold, cap, onMore, activeKey, delegatedCalle
   );
 }
 
-/** A bot in a flat filtered list: no fold, its Agent as the subtitle. */
-function FlatBot({ row, activeKey, actions }: { row: BotRow; activeKey: string | null; actions: BotsSidebarActions }) {
+/** A bot in a flat filtered list. In Running, its running Workers stay nested
+ *  and visible beneath it (matching the 0.7.x Active filter). */
+function FlatBot({ row, activeKey, showWorkers, open, onFold, actions }: {
+  row: BotRow;
+  activeKey: string | null;
+  showWorkers?: boolean;
+  open?: boolean;
+  onFold?: (open: boolean) => void;
+  actions: BotsSidebarActions;
+}) {
   const t = useT();
   const agent = useBotAgentName(row.bot.agentId);
   const status = botStatus(row);
+  const hasWorkers = !!showWorkers && row.workers.length > 0;
+  const expanded = hasWorkers && open !== false;
+  const subText = [t('bots8.localBot'), agent].filter(Boolean).join(' · ');
+  const foldLabel = hasWorkers
+    ? t(row.workers.length === 1 ? 'bots8.workerOne' : 'bots8.workerMany').replace('{n}', String(row.workers.length))
+    : null;
   return (
-    <li data-b8-key={row.key}>
-      <button type="button" className={`b8-row b8-bot-row${row.unread > 0 ? ' unread' : ''}`} aria-current={activeKey === row.key ? 'page' : undefined}
-              data-testid={`bots8-flat-${row.key}`} onClick={() => actions.openBot(row.bot.id)}>
-        <span className="b8-av"><BotAvatar bot={row.bot} size={BOT_AVATAR} /></span>
+    <li data-b8-key={row.key} data-open={expanded ? 'true' : undefined}>
+      <div
+        role="button"
+        tabIndex={0}
+        className={`b8-row b8-bot-row${row.unread > 0 ? ' unread' : ''}`}
+        aria-current={activeKey === row.key ? 'page' : undefined}
+        data-testid={`bots8-flat-${row.key}`}
+        onClick={() => actions.openBot(row.bot.id)}
+        onKeyDown={event => {
+          if (event.target === event.currentTarget && (event.key === 'Enter' || event.key === ' ')) {
+            event.preventDefault();
+            actions.openBot(row.bot.id);
+          }
+          if (hasWorkers && onFold && event.key === 'ArrowRight' && !expanded) { event.preventDefault(); onFold(true); }
+          if (hasWorkers && onFold && event.key === 'ArrowLeft' && expanded) { event.preventDefault(); onFold(false); }
+        }}
+      >
+        <span className="b8-av">
+          <BotAvatar bot={row.bot} size={BOT_AVATAR} />
+          <i className="b8-av-dot" data-tone={status ?? 'idle'} aria-hidden />
+        </span>
         <span className="b8-main">
           <span className="b8-l1">
             <span className="b8-title">{row.bot.name}</span>
             {status && <StatusPill status={status} />}
           </span>
-          <span className="b8-sub"><span className="b8-sub-t">{[t('bots8.localBot'), agent].filter(Boolean).join(' · ')}</span></span>
+          <span className="b8-sub">
+            {subText && <span className="b8-sub-t">{subText}</span>}
+            {subText && hasWorkers && onFold && foldLabel && <span className="b8-sub-sep" aria-hidden>{' · '}</span>}
+            {hasWorkers && onFold && (
+              <button
+                type="button"
+                className="b8-fold"
+                aria-expanded={expanded}
+                aria-label={t(expanded ? 'bots8.fold.hide' : 'bots8.fold.show').replace('{bot}', row.bot.name)}
+                data-testid={`bots8-flat-${row.key}:fold`}
+                onClick={event => { event.stopPropagation(); onFold(!expanded); }}
+              >
+                {foldLabel && <span className="b8-fold-label">{foldLabel}</span>}
+                {expanded ? <ChevronUp aria-hidden /> : <ChevronDown aria-hidden />}
+              </button>
+            )}
+          </span>
         </span>
-      </button>
+      </div>
+      {expanded && (
+        <ul className="b8-children" aria-label={t('bots8.workersOf').replace('{bot}', row.bot.name)}>
+          {row.workers.map(worker => (
+            <li key={worker.key} data-b8-key={worker.key}>
+              <button type="button" className="b8-row b8-child" aria-current={activeKey === worker.key ? 'page' : undefined}
+                      data-testid={`bots8-${worker.key}`} onClick={() => actions.openWorker(worker.sessionId, row.bot.id)}>
+                <AgentLogo proxy={worker.agent} fallback={worker.title} size={16} />
+                <span className="b8-title">{worker.title}</span>
+                <StatusPill status={workerStatus(worker.state)} />
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
     </li>
   );
 }
@@ -369,13 +439,14 @@ export function BotsSidebar({ model, filter, onFilter, activeKey, history, actio
   const sessionsAttention = model.sessions.some(group => group.sessions.some(row => row.unread || row.needsYou));
   const [openKeys, setOpenKeys] = useState<Set<string>>(loadOpen);
   const [earlier, setEarlier] = useState<Set<string>>(new Set());
+  const [runningClosed, setRunningClosed] = useState<Set<string>>(new Set());
   const [caps, setCaps] = useState<Record<string, number>>({});
   const [topCap, setTopCap] = useState(TOP_BATCH);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   // Unread keeps a row it showed after it was read (opening marks it read) until the filter changes.
   const keptUnread = useRef<Set<string>>(new Set());
   const lastFilter = useRef(filter);
-  if (lastFilter.current !== filter) { lastFilter.current = filter; keptUnread.current = new Set(); setTopCap(TOP_BATCH); }
+  if (lastFilter.current !== filter) { lastFilter.current = filter; keptUnread.current = new Set(); setTopCap(TOP_BATCH); setRunningClosed(new Set()); }
 
   const setOpen = (key: string, open: boolean) => setOpenKeys(prev => {
     if (prev.has(key) === open) return prev;
@@ -406,7 +477,11 @@ export function BotsSidebar({ model, filter, onFilter, activeKey, history, actio
   const reveal = useRef<{ key: string; nonce: number | null; applied: boolean } | null>(null);
   const lastActive = useRef<string | null>(null);
   const [, rerender] = useState(0);
-  const flatKeys = useMemo(() => new Set([...shown.bots.map(row => row.key), ...flat.map(item => item.row.key)]), [shown, flat]);
+  const flatKeys = useMemo(() => new Set([
+    ...shown.bots.map(row => row.key),
+    ...(filter === 'running' ? shown.bots.flatMap(row => row.workers.map(worker => worker.key)) : []),
+    ...flat.map(item => item.row.key),
+  ]), [filter, shown, flat]);
 
   // A new open row, or a new filter: reveal the open row once.
   useEffect(() => {
@@ -548,7 +623,21 @@ export function BotsSidebar({ model, filter, onFilter, activeKey, history, actio
           </>
         ) : (
           <ul className="b8-flat" data-testid="bots8-flat">
-            {shown.bots.map(row => <FlatBot key={row.key} row={row} activeKey={activeKey} actions={actions} />)}
+            {shown.bots.map(row => (
+              <FlatBot
+                key={row.key}
+                row={row}
+                activeKey={activeKey}
+                showWorkers={filter === 'running'}
+                open={!runningClosed.has(row.key)}
+                onFold={open => setRunningClosed(prev => {
+                  const next = new Set(prev);
+                  if (open) next.delete(row.key); else next.add(row.key);
+                  return next;
+                })}
+                actions={actions}
+              />
+            ))}
             {flat.slice(0, topCap).map(({ row, repo }) => (
               <li key={row.key} data-b8-key={row.key} data-testid={`bots8-${row.key}`}>
                 <SessionRow

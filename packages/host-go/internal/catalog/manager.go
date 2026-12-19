@@ -53,14 +53,15 @@ type PluginBootstrapGate func(ctx context.Context, entryPath string, pluginID st
 type RuntimeInstallPlanGate func(ctx context.Context, pluginID string, params proxy.RuntimeInstallPlanParams) (proxy.RuntimeInstallPlanResult, error)
 
 type ManagerOptions struct {
-	DataDir         string
-	Verifier        *Verifier
-	GitHubBroker    *desktop.GitHubBrokerClient
-	Fetcher         ArtifactFetcher
-	HTTPClient      *http.Client
-	SelfTestGate    PluginSelfTestGate
-	BootstrapGate   PluginBootstrapGate
-	InstallPlanGate RuntimeInstallPlanGate
+	DataDir             string
+	Verifier            *Verifier
+	GitHubBroker        *desktop.GitHubBrokerClient
+	Fetcher             ArtifactFetcher
+	HTTPClient          *http.Client
+	SelfTestGate        PluginSelfTestGate
+	BootstrapGate       PluginBootstrapGate
+	InstallPlanGate     RuntimeInstallPlanGate
+	BundledProxyEntries map[string]string
 }
 
 type CatalogPointerState struct {
@@ -225,10 +226,11 @@ type Manager struct {
 	verifier           *Verifier
 	githubBroker       *desktop.GitHubBrokerClient
 	fetcher            ArtifactFetcher
-	selfTestGate       PluginSelfTestGate
-	bootstrapGate      PluginBootstrapGate
-	installPlanGate    RuntimeInstallPlanGate
-	quotaIdentityNonce string // stable per Host lifetime (P1-19)
+	selfTestGate        PluginSelfTestGate
+	bootstrapGate       PluginBootstrapGate
+	installPlanGate     RuntimeInstallPlanGate
+	bundledProxyEntries map[string]string
+	quotaIdentityNonce  string // stable per Host lifetime (P1-19)
 
 	mu            sync.RWMutex
 	installMu     sync.Mutex
@@ -249,16 +251,28 @@ func NewManager(opts ManagerOptions) *Manager {
 	}
 	nonceBytes := make([]byte, 32)
 	_, _ = rand.Read(nonceBytes)
+	var bundled map[string]string
+	if len(opts.BundledProxyEntries) > 0 {
+		bundled = make(map[string]string, len(opts.BundledProxyEntries))
+		for rawID, rawPath := range opts.BundledProxyEntries {
+			canonID := proxy.CanonicalProviderID(rawID)
+			trimmed := strings.TrimSpace(rawPath)
+			if canonID != "" && trimmed != "" {
+				bundled[canonID] = trimmed
+			}
+		}
+	}
 	m := &Manager{
-		dataDir:            opts.DataDir,
-		verifier:           v,
-		githubBroker:       opts.GitHubBroker,
-		fetcher:            fetcher,
-		selfTestGate:       opts.SelfTestGate,
-		bootstrapGate:      opts.BootstrapGate,
-		installPlanGate:    opts.InstallPlanGate,
-		quotaIdentityNonce: hex.EncodeToString(nonceBytes),
-		providerLocks:      make(map[string]*sync.Mutex),
+		dataDir:             opts.DataDir,
+		verifier:            v,
+		githubBroker:        opts.GitHubBroker,
+		fetcher:             fetcher,
+		selfTestGate:        opts.SelfTestGate,
+		bootstrapGate:       opts.BootstrapGate,
+		installPlanGate:     opts.InstallPlanGate,
+		bundledProxyEntries: bundled,
+		quotaIdentityNonce:  hex.EncodeToString(nonceBytes),
+		providerLocks:       make(map[string]*sync.Mutex),
 	}
 	// P1-06: Wire real production self-test, bootstrap handshake, and install-plan gates by default!
 	if m.selfTestGate == nil {
@@ -345,12 +359,43 @@ func (m *Manager) defaultProductionBootstrapGate(ctx context.Context, entryPath 
 	return info.Protocol.Version, nil
 }
 
-func (m *Manager) defaultProductionInstallPlanGate(ctx context.Context, pluginID string, params proxy.RuntimeInstallPlanParams) (proxy.RuntimeInstallPlanResult, error) {
-	activePlugin, err := m.ActivePlugin(pluginID)
-	if err != nil || activePlugin == nil {
-		return proxy.RuntimeInstallPlanResult{}, fmt.Errorf("catalog: active verified proxy plugin required for runtime.install.plan: %w", err)
+func (m *Manager) resolveInstallPlanEntry(pluginID string) (string, error) {
+	if !proxy.ValidatePluginID(pluginID) {
+		return "", fmt.Errorf("catalog: active verified proxy plugin required for runtime.install.plan: %w", ErrInvalidManifest)
 	}
-	cmdBin, args, err := resolvePluginCommand(activePlugin.EntryPath)
+	canonID := proxy.CanonicalProviderID(pluginID)
+	bundledEntry := strings.TrimSpace(m.bundledProxyEntries[canonID])
+	if bundledEntry != "" {
+		if !filepath.IsAbs(bundledEntry) {
+			bundledEntry = ""
+		} else if info, statErr := os.Stat(bundledEntry); statErr != nil || !info.Mode().IsRegular() {
+			bundledEntry = ""
+		}
+	}
+	activePlugin, err := m.ActivePlugin(pluginID)
+	if err == nil && activePlugin != nil && strings.TrimSpace(activePlugin.EntryPath) != "" {
+		if preferBundled, _ := ShouldPreferBundledProxy(activePlugin, bundledEntry, pluginID); preferBundled {
+			return bundledEntry, nil
+		}
+		return activePlugin.EntryPath, nil
+	}
+	if (err == nil || errors.Is(err, os.ErrNotExist)) && bundledEntry != "" {
+		if preferBundled, _ := ShouldPreferBundledProxy(nil, bundledEntry, pluginID); preferBundled {
+			return bundledEntry, nil
+		}
+	}
+	if err == nil {
+		err = os.ErrNotExist
+	}
+	return "", fmt.Errorf("catalog: active verified proxy plugin required for runtime.install.plan: %w", err)
+}
+
+func (m *Manager) defaultProductionInstallPlanGate(ctx context.Context, pluginID string, params proxy.RuntimeInstallPlanParams) (proxy.RuntimeInstallPlanResult, error) {
+	entryPath, err := m.resolveInstallPlanEntry(pluginID)
+	if err != nil {
+		return proxy.RuntimeInstallPlanResult{}, err
+	}
+	cmdBin, args, err := resolvePluginCommand(entryPath)
 	if err != nil {
 		return proxy.RuntimeInstallPlanResult{}, err
 	}

@@ -203,12 +203,14 @@ func (m *Manager) RegisterWSCommands(hub *ws.Hub) {
 		if err := json.Unmarshal(raw, &in); err != nil {
 			return nil, wsErr("INVALID_ARGUMENT", err)
 		}
-		if _, err := m.PatchSession(ctx, in.SessionID, SessionPatch{
+		updated, err := m.PatchSession(ctx, in.SessionID, SessionPatch{
 			ApprovalMode:     &in.ApprovalMode,
 			ExpectedRevision: in.ExpectedRevision,
-		}); err != nil {
+		})
+		if err != nil {
 			return nil, mapWSError(err)
 		}
+		m.syncLegacyTurnConfig(ctx, updated, "approval_mode", in.ApprovalMode)
 		return nil, nil
 	})
 
@@ -221,12 +223,14 @@ func (m *Manager) RegisterWSCommands(hub *ws.Hub) {
 		if err := json.Unmarshal(raw, &in); err != nil {
 			return nil, wsErr("INVALID_ARGUMENT", err)
 		}
-		if _, err := m.PatchSession(ctx, in.SessionID, SessionPatch{
+		updated, err := m.PatchSession(ctx, in.SessionID, SessionPatch{
 			Model:            &in.Model,
 			ExpectedRevision: in.ExpectedRevision,
-		}); err != nil {
+		})
+		if err != nil {
 			return nil, mapWSError(err)
 		}
+		m.syncLegacyTurnConfig(ctx, updated, "model", in.Model)
 		return nil, nil
 	})
 
@@ -243,12 +247,14 @@ func (m *Manager) RegisterWSCommands(hub *ws.Hub) {
 		if in.Effort != nil {
 			eff = *in.Effort
 		}
-		if _, err := m.PatchSession(ctx, in.SessionID, SessionPatch{
+		updated, err := m.PatchSession(ctx, in.SessionID, SessionPatch{
 			ThinkingEffort:   &eff,
 			ExpectedRevision: in.ExpectedRevision,
-		}); err != nil {
+		})
+		if err != nil {
 			return nil, mapWSError(err)
 		}
+		m.syncLegacyTurnConfig(ctx, updated, "thinking_effort", eff)
 		return nil, nil
 	})
 
@@ -265,12 +271,14 @@ func (m *Manager) RegisterWSCommands(hub *ws.Hub) {
 		if in.ServiceTier != nil {
 			tier = *in.ServiceTier
 		}
-		if _, err := m.PatchSession(ctx, in.SessionID, SessionPatch{
+		updated, err := m.PatchSession(ctx, in.SessionID, SessionPatch{
 			ServiceTier:      &tier,
 			ExpectedRevision: in.ExpectedRevision,
-		}); err != nil {
+		})
+		if err != nil {
 			return nil, mapWSError(err)
 		}
+		m.syncLegacyTurnConfig(ctx, updated, "service_tier", tier)
 		return nil, nil
 	})
 

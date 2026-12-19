@@ -3,7 +3,10 @@ import { test } from 'node:test';
 
 import {
   ATTENTION_EVENT_LABELS,
+  AttentionBurstCoalescer,
+  attentionBurstKey,
   attentionSessionName,
+  formatAttentionBurstBody,
   parseAttentionLookup,
   parseAttentionServerFrame,
   safeAttentionSessionName,
@@ -170,4 +173,44 @@ test('control and lookup frames carry ids and read state only', () => {
     type: 'attention:control',
     items: [{ id: 'item-01', generation: 3, revision: 1, read: true, terminal: false, summary: 'body' }],
   }));
+});
+
+test('burst coalescer keys non-urgent targets and respects window, clock skew, and capacity', () => {
+  assert.equal(attentionBurstKey(legacy), null);
+  assert.equal(attentionBurstKey({ ...semantic, inbox_ref: undefined }), 'session\0s1');
+  assert.equal(attentionBurstKey(semantic), null, 'inbox-tracked notifications are not coalesced');
+  assert.equal(attentionBurstKey({ ...semantic, kind: 'approval', inbox_ref: undefined }), null);
+  assert.equal(attentionBurstKey({ ...semantic, kind: 'question', inbox_ref: undefined }), null);
+  assert.equal(attentionBurstKey({ ...semantic, kind: 'error', inbox_ref: undefined }), null);
+  assert.equal(
+    attentionBurstKey({
+      ...semantic,
+      inbox_ref: undefined,
+      target: { type: 'channel_entry', channel_id: 'c1', epoch: 'e1', root_id: null, entry_id: 'p1' },
+    }),
+    'channel_entry\0c1\0\0s1',
+  );
+  assert.equal(
+    attentionBurstKey({
+      ...semantic,
+      inbox_ref: undefined,
+      target: { type: 'channel_entry', channel_id: 'c1', epoch: 'e1', root_id: 'r1', entry_id: 'p2' },
+    }),
+    'channel_entry\0c1\0r1\0s1',
+  );
+  assert.equal(formatAttentionBurstBody(3), '3 new messages');
+
+  const coalescer = new AttentionBurstCoalescer({ windowMs: 5_000, maxEntries: 2 });
+  const d1 = coalescer.evaluate('k1', 'id-1', 1_000);
+  assert.deepEqual(d1, { coalesced: false, notificationId: 'id-1', count: 1 });
+  coalescer.record('k1', d1, 1_000);
+
+  // Clock jumping backward starts a fresh burst instead of coalescing indefinitely.
+  assert.deepEqual(coalescer.evaluate('k1', 'id-back', 500), { coalesced: false, notificationId: 'id-back', count: 1 });
+
+  // Bounded LRU evicts oldest key when maxEntries is exceeded.
+  coalescer.record('k2', coalescer.evaluate('k2', 'id-2', 2_000), 2_000);
+  coalescer.record('k3', coalescer.evaluate('k3', 'id-3', 3_000), 3_000);
+  assert.deepEqual(coalescer.evaluate('k1', 'id-4', 4_000), { coalesced: false, notificationId: 'id-4', count: 1 });
+  assert.deepEqual(coalescer.evaluate('k2', 'id-5', 4_000), { coalesced: true, notificationId: 'id-2', count: 2 });
 });

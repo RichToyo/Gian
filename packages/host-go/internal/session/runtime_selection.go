@@ -181,6 +181,11 @@ func parseAgentDefaultsJSON(raw string) storage.AgentProxyDefaultsWire {
 	return defaults
 }
 
+// HydrateAgent projects the same local installation and runtime facts for REST and MCP.
+func (m *Manager) HydrateAgent(ctx context.Context, ag storage.Agent) storage.UserAgentStatusWire {
+	return m.agentToWire(ctx, ag)
+}
+
 func (m *Manager) agentToWire(ctx context.Context, ag storage.Agent) storage.UserAgentStatusWire {
 	wire := ag.ToUserAgentStatus()
 	wire.Defaults = parseAgentDefaultsJSON(ag.ConfigJSON)

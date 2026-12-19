@@ -45,7 +45,7 @@
 .b8-add { border: 0; background: none; color: var(--text-3); cursor: pointer; border-radius: 6px; width: 24px; height: 24px; display: inline-flex; align-items: center; justify-content: center; }
 .b8-add:hover { background: oklch(from var(--text) l c h / 0.06); color: var(--text); }
 .b8-row {
-  width: 100%; display: flex; align-items: center; gap: 10px; padding: 7px 8px; border: 0; border-radius: var(--r-3);
+  width: 100%; box-sizing: border-box; display: flex; align-items: center; gap: 10px; padding: 7px 8px; border: 0; border-radius: var(--r-3);
   background: none; color: var(--text); text-align: left; cursor: pointer; font: 14px/1.3 var(--font-sans);
 }
 .b8-row:hover { background: oklch(from var(--text) l c h / 0.05); }
@@ -65,10 +65,20 @@
 .b8-repo-row .pill8 { padding: 1px 7px; font-size: 11.5px; }
 .b8-repo-row .b8-title { min-width: 4.5em; }
 .b8-sub-t { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
-.b8-sub { display: inline-flex; align-items: center; gap: 4px; color: var(--text-3); font-size: 13px; overflow: hidden; white-space: nowrap; }
-.b8-fold, .b8-chev { display: inline-flex; width: 16px; height: 16px; border-radius: 4px; color: var(--text-3); }
-.b8-fold svg, .b8-chev { width: 14px; height: 14px; }
+.b8-sub-sep { flex: none; }
+.b8-sub { display: inline-flex; align-items: center; gap: 4px; min-width: 0; max-width: 100%; min-height: 19px; color: var(--text-3); font-size: 13px; overflow: hidden; white-space: nowrap; }
+.b8-chev { display: inline-flex; width: 14px; height: 14px; flex: none; color: var(--text-3); }
+.b8-fold {
+  display: inline-flex; align-items: center; gap: 2px; flex: none;
+  border: 0; background: none; padding: 1px 4px; border-radius: 5px;
+  color: inherit; font: inherit; line-height: inherit; white-space: nowrap; cursor: pointer;
+}
+.b8-sub-sep + .b8-fold { margin-left: -3px; }
+.b8-fold-label { line-height: inherit; }
+.b8-fold svg { width: 14px; height: 14px; flex: none; }
 .b8-fold:hover { background: oklch(from var(--text) l c h / 0.08); color: var(--text); }
+.b8-fold:active { background: oklch(from var(--text) l c h / 0.13); color: var(--text); }
+.b8-fold:focus-visible { outline: 2px solid var(--accent); outline-offset: -1px; }
 .b8-children { list-style: none; margin: 0 0 4px 22px; padding: 0 0 0 10px; position: relative; }
 .b8-children::before { content: ""; position: absolute; left: 0; top: 4px; bottom: 4px; width: 1.5px; border-radius: 1px; background: oklch(from var(--text) l c h / 0.08); }
 .b8-child { padding: 6px 8px; gap: 8px; font-size: 13.5px; }

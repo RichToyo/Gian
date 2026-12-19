@@ -17,7 +17,7 @@ import (
 const (
 	PluginID                  = "io.gian.antigravity"
 	PluginName                = "Antigravity"
-	PluginVersion             = "0.1.11"
+	PluginVersion             = "0.8.0"
 	RuntimeID                 = "antigravity-acp"
 	RuntimeDisplayName        = "Antigravity ACP Server"
 	CLIAgentName              = "Antigravity ACP Server"

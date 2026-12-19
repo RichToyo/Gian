@@ -107,10 +107,14 @@ describe('Settings › Company IM', () => {
     await waitFor(() => expect(screen.queryByTestId('coim-removal-failed')).toBeNull());
   });
 
-  it('disconnects, and removes this Mac only after the confirmation', async () => {
+  it('disconnects, reconnects, and removes this Mac only after the confirmation', async () => {
     const api = mount({});
     const unenroll = vi.spyOn(api, 'unenroll');
     fireEvent.click(await screen.findByTestId('coim-disconnect'));
+    await waitFor(() => expect(screen.getByTestId('coim-connection')).toHaveTextContent('Disconnected'));
+    fireEvent.click(screen.getByTestId('coim-reconnect'));
+    await waitFor(() => expect(screen.getByTestId('coim-connection')).toHaveTextContent('Connected'));
+    fireEvent.click(screen.getByTestId('coim-disconnect'));
     await waitFor(() => expect(screen.getByTestId('coim-connection')).toHaveTextContent('Disconnected'));
     fireEvent.click(screen.getByTestId('coim-remove'));
     expect(unenroll).not.toHaveBeenCalled();

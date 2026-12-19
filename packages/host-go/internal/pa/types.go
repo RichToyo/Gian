@@ -57,6 +57,9 @@ type Bot struct {
 	Instructions          string   `json:"instructions"`
 	Paused                bool     `json:"paused"`
 	PausedAt              *string  `json:"pausedAt"`
+	Activity              string   `json:"activity,omitempty"`
+	ActiveWorkers         int      `json:"activeWorkers"`
+	OpenAsks              int      `json:"openAsks"`
 	AllowExternalChannels bool     `json:"allowExternalChannels"`
 	MCPOptOuts            []string `json:"mcpOptOuts"`
 	DeletedAt             string   `json:"deletedAt,omitempty"`
@@ -568,7 +571,10 @@ type WakeEvent struct {
 // BotMessageRequest carries structured owner or channel messages sent to a bot.
 type BotMessageRequest struct {
 	// IM DMs and direct owner messages share the same search scope.
-	IMWake               bool             `json:"-"`
+	IMWake bool `json:"-"`
+	// QuietCompletion marks background/automated wakes so they do not flip
+	// the bot's Bots-view session unread flag on completion.
+	QuietCompletion      bool             `json:"-"`
 	Key                  string           `json:"key,omitempty"`
 	Text                 string           `json:"text"`
 	Busy                 string           `json:"busy,omitempty"` // "queue" | "steer" | "steer_or_queue" (default) | "fail"
@@ -585,6 +591,7 @@ type BotMessageRequest struct {
 	// VerifyActiveChannelOrigin enforces transactional active channel epoch/generation
 	// revalidation inside the delivery claim transaction (M4 P0-1).
 	VerifyActiveChannelOrigin bool `json:"-"`
+	OwnerIM                   bool `json:"-"`
 	// AllowOwnerDMWorkerSteer is set only by trusted owner DM entry points.
 	AllowOwnerDMWorkerSteer bool `json:"-"`
 	// DeliveryID optionally specifies a caller-reserved stable delivery ID (e.g. sched-deliv-<runID>)

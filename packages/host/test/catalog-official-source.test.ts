@@ -80,7 +80,7 @@ test('official source sidecars project external Runtime and CatalogService repor
       } },
     });
     assert.deepEqual(bundle.index.plugins.map(plugin => plugin.pluginId).sort(), [
-      'ai.deepseek.harness', 'claude', 'codex', 'com.zhipu.zcode', 'grok', 'io.gian.antigravity', 'kimi',
+      'ai.deepseek.harness', 'claude', 'codex', 'grok', 'io.gian.antigravity', 'kimi',
     ]);
     for (const plugin of bundle.index.plugins) {
       assert.equal(plugin.stable.runtime?.kind, 'external');
@@ -111,7 +111,7 @@ test('official source sidecars project external Runtime and CatalogService repor
     });
     const list = await service.list();
     assert.deepEqual(list.items.map(item => item.pluginId).sort(), [
-      'ai.deepseek.harness', 'claude', 'codex', 'com.zhipu.zcode', 'grok', 'io.gian.antigravity', 'kimi',
+      'ai.deepseek.harness', 'claude', 'codex', 'grok', 'io.gian.antigravity', 'kimi',
     ]);
     const codex = list.items.find(item => item.pluginId === 'codex')!;
     assert.equal(codex.localizations?.en?.tagline, 'English summary');

@@ -190,7 +190,7 @@ jobs:
           test -x "${GO_HOST}"
           file "${GO_HOST}" | grep -q 'Mach-O 64-bit executable arm64'
           codesign --verify --strict "${GO_HOST}"
-          for PROXY in antigravity-proxy cc-proxy codex-proxy dsh-proxy grok-proxy kimi-proxy zcode-proxy; do
+          for PROXY in antigravity-proxy cc-proxy codex-proxy dsh-proxy grok-proxy kimi-proxy; do
             PROXY_PATH="${APP}/Contents/Resources/proxies/${PROXY}"
             test -x "${PROXY_PATH}"
             codesign --verify --strict "${PROXY_PATH}"

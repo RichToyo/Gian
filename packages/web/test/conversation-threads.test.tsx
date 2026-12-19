@@ -177,7 +177,8 @@ describe('ConversationView threads', () => {
     const base = { ...sharedReply, alsoSend: true as const };
     const items = build.history.items as unknown as Array<ConversationRoot | ConversationReply>;
     items.push(
-      { ...base, id: 'offpage-one', seq: 10, createdAt: 1010, rootId: 'missing-1', rootExcerpt: 'Single', rootReplyCount: 1 },
+      { ...base, id: 'offpage-one', seq: 10, createdAt: 1010, rootId: 'missing-1', rootReplyCount: 1,
+        rootExcerpt: '# **iOS APNs**\n> - __Push__  *test* _now_ ~~old~~ [docs](url) `code`\n```js\nsend_it_now\n```' },
       { ...base, id: 'offpage-five', seq: 11, createdAt: 1011, rootId: 'missing-5', rootExcerpt: 'Many', rootReplyCount: 5 },
       { ...base, id: 'offpage-zero', seq: 12, createdAt: 1012, rootId: 'missing-0', rootExcerpt: 'Zero', rootReplyCount: 0 },
       { ...base, id: 'offpage-unknown', seq: 13, createdAt: 1013, rootId: 'missing-u', rootExcerpt: 'Unknown' },
@@ -190,6 +191,13 @@ describe('ConversationView threads', () => {
     await act(async () => { await store.loadDirectory(); });
     render(<View store={store} channelId="build" />);
     const timeline = await screen.findByTestId('timeline');
+    const pill = within(timeline).getByTestId('view-thread-offpage-one');
+    expect(pill).toHaveClass('cv-threadlink');
+    expect(pill.querySelector('b')).toHaveTextContent('View thread · 1 reply');
+    const cue = within(timeline).getByTestId('broadcast-offpage-one');
+    const plain = 'iOS APNs Push test now old docs code send_it_now';
+    expect(cue).toHaveAttribute('title', plain);
+    expect(cue.querySelector('.cv-broadcast-excerpt')).toHaveTextContent(plain);
     expect(within(timeline).getByTestId('view-thread-offpage-one')).toHaveTextContent(/^View thread · 1 reply$/);
     expect(within(timeline).getByTestId('view-thread-offpage-five')).toHaveTextContent(/^View thread · 5 replies$/);
     expect(within(timeline).getByTestId('view-thread-offpage-zero')).toHaveTextContent(/^View thread$/);

@@ -160,13 +160,14 @@ export type ImHomeKind = 'needs_you' | 'mention' | 'thread_reply';
 /** M2 receipts: the local phase ladder (B2); remote Bots get 👀 → 🔨 → ✅/❌ plus dispatch lines. */
 export type ImReceiptPhase = 'picked_up' | 'thinking' | 'working' | 'delegating' | 'needs_you' | 'done' | 'failed';
 /** 0.7.7 dispatch states for a remote Bot (P1: Paused and Cancelled are plain lines too). */
-export type ImDispatch = 'queued' | 'offline' | 'paused' | 'cancelled';
+export type ImDispatch = 'failed' | 'queued' | 'offline' | 'paused' | 'cancelled';
 export interface ImReceipt {
   message_id: string;
   bot_member_id: string;
   phase: ImReceiptPhase | null;
   dispatch: ImDispatch | null;
   queue_position: number | null;
+  status_detail?: string;
   updated_at: string;
 }
 /** M4: a message saved for later (P5: message-level Later). */

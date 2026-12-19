@@ -11316,6 +11316,12 @@ func TestReleaseBotLeaseRemint(t *testing.T) {
 			t.Errorf("missing %s", grant)
 		}
 	}
+	initRes := postMCP(t, st.mux, fresh.Token, "127.0.0.1:8990", "", map[string]any{"jsonrpc": "2.0", "id": "init", "method": "initialize"})
+	for _, rule := range []string{"Use gian_pa_call", "IANA timezone", "root:...", "msg:...", "top_level: true", "also_send: true", "at most once per turn", "2-4 short sequential", "1-2 in groups", "pa.delegate", "im.messages.search", "stay silent or react"} {
+		if !strings.Contains(initRes.Body.String(), rule) {
+			t.Errorf("missing onboarding rule %q", rule)
+		}
+	}
 	list := postMCP(t, st.mux, fresh.Token, "127.0.0.1:8990", "", map[string]any{"jsonrpc": "2.0", "id": "list", "method": "tools/list"})
 	if !strings.Contains(list.Body.String(), `"name":"gian_pa_call"`) {
 		t.Fatal("missing session-only PA dispatcher")

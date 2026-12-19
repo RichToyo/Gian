@@ -1,0 +1,2067 @@
+package imv2
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"hash/fnv"
+	"io"
+	"mime"
+	"net/http"
+	"os"
+	"path/filepath"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+	"unicode/utf16"
+
+	"github.com/google/uuid"
+
+	"github.com/RichToyo/Gian-IM/pkg/contract"
+
+	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/im"
+	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/pa"
+)
+
+const (
+	maxV2AttachmentBytes   = 25 << 20
+	v2AttachmentPathPrefix = "imv2-attachment://"
+)
+
+var (
+	_ pa.UnifiedIMBridge = (*PABridge)(nil)
+
+	allowedPAReactionEmojis = map[string]bool{
+		"👍":  true,
+		"✅":  true,
+		"❌":  true,
+		"👀":  true,
+		"🙏":  true,
+		"🎉":  true,
+		"❤️": true,
+		"😂":  true,
+		"🚀":  true,
+		"⏸️": true,
+		"🔁":  true,
+		"❓":  true,
+	}
+
+	remoteBotColors = []string{"blue", "green", "amber", "purple", "coral", "teal"}
+)
+
+// PABridge implements pa.UnifiedIMBridge on top of imv2.Runtime so all
+// /api/pa/channels/* endpoints power the live 0.8.2 conversations UI seamlessly.
+type PABridge struct {
+	rt *Runtime
+}
+
+// NewPABridge returns a pa.UnifiedIMBridge backed by r.
+func (r *Runtime) NewPABridge() *PABridge {
+	return &PABridge{rt: r}
+}
+
+func clampID(s, fallback string) string {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		s = strings.TrimSpace(fallback)
+	}
+	if s == "" {
+		s = "unknown"
+	}
+	if len(s) > 128 {
+		s = s[:128]
+	}
+	return s
+}
+
+func clampLabel(s, fallback string) string {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		s = strings.TrimSpace(fallback)
+	}
+	if s == "" {
+		s = "unknown"
+	}
+	if len(s) > 512 {
+		s = s[:512]
+	}
+	return s
+}
+
+func remoteBotColor(seed string) string {
+	h := fnv.New32a()
+	_, _ = h.Write([]byte(seed))
+	return remoteBotColors[int(h.Sum32())%len(remoteBotColors)]
+}
+
+func conversationRootExcerpt(text string) string {
+	excerpt := strings.Join(strings.Fields(text), " ")
+	runes := []rune(excerpt)
+	units := 0
+	end := len(runes)
+	for i, r := range runes {
+		size := utf16.RuneLen(r)
+		if units+size > 120 {
+			end = i
+			break
+		}
+		units += size
+	}
+	return string(runes[:end])
+}
+
+func imExcerpt(text string) string {
+	runes := []rune(text)
+	if len(runes) > 512 {
+		return string(runes[:512])
+	}
+	return text
+}
+
+func attachmentKindFromMIME(contentType string) string {
+	ct := strings.ToLower(strings.TrimSpace(contentType))
+	if strings.HasPrefix(ct, "image/") {
+		return "image"
+	}
+	return "file"
+}
+
+func attachmentKindFromRef(att contract.AttachmentRef) string {
+	if attachmentKindFromMIME(att.ContentType) == "image" {
+		return "image"
+	}
+	switch strings.ToLower(filepath.Ext(strings.TrimSpace(att.Name))) {
+	case ".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".avif":
+		return "image"
+	}
+	return "file"
+}
+
+func (b *PABridge) isOwnerID(memberID string, snap runtimeSnapshot) bool {
+	if memberID == "" {
+		return false
+	}
+	return memberID == snap.owner.ID || memberID == DefaultLocalOwnerID || memberID == "local_owner"
+}
+
+func (b *PABridge) memberToPAActor(m contract.Member, snap runtimeSnapshot) map[string]any {
+	memberID := m.Actor.ID
+	if b.isOwnerID(memberID, snap) {
+		name := snap.displayName
+		if name == "" {
+			name = "Owner"
+		}
+		return map[string]any{
+			"kind": "owner",
+			"id":   "owner",
+			"name": clampLabel(name, "Owner"),
+		}
+	}
+	if m.Actor.Kind == contract.Bot {
+		memberHost := strings.TrimSpace(m.HostID)
+		if memberHost == "" {
+			memberHost = strings.TrimSpace(m.Actor.HostID)
+		}
+		if bot, isLocal := b.rt.lookupLocalBot(memberID); isLocal && (memberHost == "" || memberHost == snap.localHostID) {
+			name := bot.DisplayName
+			if name == "" {
+				name = bot.Handle
+			}
+			return map[string]any{
+				"kind": "bot",
+				"id":   clampID(bot.ID, memberID),
+				"name": clampLabel(name, bot.ID),
+			}
+		}
+		envID := memberHost
+		envName := "Company IM"
+		name := memberID
+		connected := snap.mode == ModeLocal || snap.connState == im.ConnConnected
+		if rm, ok := b.rt.lookupRemoteMember(memberID); ok {
+			if rm.DisplayName != "" {
+				name = rm.DisplayName
+			} else if rm.Handle != "" {
+				name = rm.Handle
+			}
+			if rm.HostLabel != "" {
+				envName = rm.HostLabel
+			}
+			if envID == "" && rm.HostDeviceID != "" {
+				envID = rm.HostDeviceID
+			}
+			if rm.Status != "" && rm.Status != im.MemberStatusActive {
+				connected = false
+			}
+		}
+		if envID == "" {
+			envID = envName
+		}
+		return map[string]any{
+			"kind": "bot",
+			"id":   clampID(memberID, memberID),
+			"name": clampLabel(name, memberID),
+			"remote": map[string]any{
+				"environmentId":   clampID(envID, "company-im"),
+				"environmentName": clampLabel(envName, "Company IM"),
+				"remoteBotId":     clampID(memberID, memberID),
+				"connected":       connected,
+			},
+		}
+	}
+
+	name := memberID
+	if rm, ok := b.rt.lookupRemoteMember(memberID); ok {
+		if rm.DisplayName != "" {
+			name = rm.DisplayName
+		} else if rm.Handle != "" {
+			name = "@" + strings.TrimPrefix(rm.Handle, "@")
+		}
+	}
+	return map[string]any{
+		"kind": "human",
+		"id":   clampID(memberID, "member"),
+		"name": clampLabel(name, "Member"),
+	}
+}
+
+func (b *PABridge) actorFromContractActor(a contract.Actor, members []contract.Member, snap runtimeSnapshot) map[string]any {
+	for _, m := range members {
+		if m.Actor.ID == a.ID {
+			return b.memberToPAActor(m, snap)
+		}
+	}
+	return b.memberToPAActor(contract.Member{Actor: a, HostID: a.HostID}, snap)
+}
+
+func (b *PABridge) reactionActorID(memberID string, snap runtimeSnapshot) string {
+	if b.isOwnerID(memberID, snap) {
+		return "owner"
+	}
+	if bot, ok := b.rt.lookupLocalBot(memberID); ok {
+		return clampID(bot.ID, bot.MemberID)
+	}
+	return clampID(memberID, "owner")
+}
+
+func (b *PABridge) projectReactions(reactions []contract.Reaction, snap runtimeSnapshot) []map[string]any {
+	out := make([]map[string]any, 0, len(reactions))
+	for _, rx := range reactions {
+		if !allowedPAReactionEmojis[rx.Emoji] {
+			continue
+		}
+		for _, mid := range rx.MemberIDs {
+			out = append(out, map[string]any{
+				"emoji":   rx.Emoji,
+				"actorId": b.reactionActorID(mid, snap),
+			})
+		}
+	}
+	return out
+}
+
+func (b *PABridge) projectMentionedBotIDs(mentions []contract.Actor) []string {
+	out := make([]string, 0, len(mentions))
+	for _, a := range mentions {
+		if a.Kind == contract.Bot {
+			if bot, ok := b.rt.lookupLocalBot(a.ID); ok {
+				out = append(out, bot.ID)
+				continue
+			}
+			out = append(out, a.ID)
+		}
+	}
+	return out
+}
+
+func (b *PABridge) projectAttachments(atts []contract.AttachmentRef) []map[string]any {
+	out := make([]map[string]any, 0, len(atts))
+	for _, att := range atts {
+		if strings.TrimSpace(att.ID) == "" {
+			continue
+		}
+		out = append(out, map[string]any{
+			"ref":  clampID(att.ID, att.ID),
+			"name": clampLabel(att.Name, att.ID),
+			"kind": attachmentKindFromRef(att),
+		})
+	}
+	return out
+}
+
+func (b *PABridge) projectDeliveries(convID string) map[string][]map[string]any {
+	receipts := b.rt.ListReceipts(convID)
+	out := make(map[string][]map[string]any)
+	for _, rec := range receipts {
+		if len(out[rec.MessageID]) >= 64 {
+			continue
+		}
+		botID := rec.BotMemberID
+		if lb, ok := b.rt.lookupLocalBot(rec.BotMemberID); ok {
+			botID = lb.ID
+		}
+		state := "accepted"
+		if rec.Dispatch != nil {
+			state = string(*rec.Dispatch)
+		} else if rec.Phase != nil {
+			switch *rec.Phase {
+			case im.PhaseDone, im.PhaseFailed:
+				state = string(*rec.Phase)
+			case im.PhaseThinking, im.PhaseWorking, im.PhaseDelegating, im.PhaseNeedsYou:
+				state = "working"
+			}
+		}
+		d := map[string]any{
+			"botId": clampID(botID, rec.BotMemberID),
+			"state": state,
+		}
+		if state == "failed" || state == "offline" {
+			d["dispatchId"] = "im-receipt:" + rec.BotMemberID
+			if rec.StatusDetail != "" {
+				d["error"] = rec.StatusDetail
+			}
+		}
+		if rec.QueuePosition != nil && *rec.QueuePosition > 0 {
+			d["queuePosition"] = *rec.QueuePosition
+		}
+		out[rec.MessageID] = append(out[rec.MessageID], d)
+	}
+	return out
+}
+
+// HasConversation reports whether channelID is managed by this V2 runtime.
+func (b *PABridge) HasConversation(ctx context.Context, channelID string) bool {
+	if b == nil || b.rt == nil || strings.TrimSpace(channelID) == "" {
+		return false
+	}
+	if _, _, ok := b.rt.cachedConvAndMembers(channelID); ok {
+		return true
+	}
+	conv, err := b.rt.Client().GetConversation(ctx, channelID)
+	if err != nil {
+		return false
+	}
+	b.rt.cacheConversation(conv)
+	return true
+}
+
+// ListDirectoryItems lists all V2 conversations with canSendOffline computed
+// from contract.IsLocalFallbackEligible(members, r.localHostID).
+// Served cache-first (< 1ms when warm, with async background refresh when stale)
+// and using a singleflight-coalesced bounded parallel worker pool on cold start.
+func (b *PABridge) ListDirectoryItems(ctx context.Context, limit int) ([]map[string]any, error) {
+	if b == nil || b.rt == nil {
+		return []map[string]any{}, nil
+	}
+	if limit <= 0 || limit > 100 {
+		limit = 100
+	}
+	snap := b.rt.snapshot()
+	convs, err := b.rt.warmDirectoryData(ctx, true, limit)
+	if err != nil {
+		return nil, mapSDKErrorToPA(err)
+	}
+	rev := int(b.rt.Revision())
+	items := make([]map[string]any, 0, min(len(convs), limit))
+	for _, conv := range convs {
+		if conv.Archived {
+			continue
+		}
+		members, _ := b.rt.cachedMembers(conv.ID)
+		b.rt.ensureRemoteMembersForMembers(ctx, members)
+
+		kind := "group"
+		if conv.Kind == contract.DM {
+			kind = "dm"
+		}
+		title := conv.ID
+		if conv.Kind == contract.Channel && strings.TrimSpace(conv.Name) != "" {
+			title = strings.TrimSpace(conv.Name)
+		} else if conv.Kind == contract.DM {
+			for _, m := range members {
+				if b.isOwnerID(m.Actor.ID, snap) {
+					continue
+				}
+				actor := b.memberToPAActor(m, snap)
+				if n, _ := actor["name"].(string); strings.TrimSpace(n) != "" {
+					title = n
+					break
+				}
+			}
+		}
+
+		projectedMembers := make([]map[string]any, 0, len(members))
+		for _, m := range members {
+			projectedMembers = append(projectedMembers, b.memberToPAActor(m, snap))
+		}
+
+		unread := 0
+		if cur, hasCur := b.rt.cachedReadCursor(conv.ID); hasCur {
+			if msgs, hasMsgs := b.rt.cachedMessagesIfLoaded(conv.ID); hasMsgs {
+				for _, m := range msgs {
+					if m.Seq > cur.Seq && !b.isOwnerID(m.Sender.ID, snap) && m.DeletedAt == nil {
+						unread++
+					}
+				}
+			}
+		}
+
+		canSendOffline := contract.IsLocalFallbackEligible(members, snap.localHostID)
+		busy := len(b.rt.ListWorkingBar(conv.ID)) > 0
+
+		items = append(items, map[string]any{
+			"channelId":      clampID(conv.ID, conv.ID),
+			"epoch":          "1",
+			"revision":       rev,
+			"title":          clampLabel(title, conv.ID),
+			"kind":           kind,
+			"members":        projectedMembers,
+			"busy":           busy,
+			"unread":         unread,
+			"needsYou":       0,
+			"canSendOffline": canSendOffline,
+		})
+		if len(items) >= limit {
+			break
+		}
+	}
+	return items, nil
+}
+
+func (b *PABridge) remoteBotSummary(rm RemoteMemberInfo, connected bool) map[string]any {
+	envName := rm.HostLabel
+	if envName == "" {
+		envName = "Company IM"
+	}
+	envID := rm.HostDeviceID
+	if envID == "" {
+		envID = envName
+	}
+	status := "offline"
+	if connected && (rm.Status == "" || rm.Status == im.MemberStatusActive) {
+		status = "online"
+	}
+	out := map[string]any{
+		"memberId":              clampID(rm.ID, rm.ID),
+		"environmentId":         clampID(envID, "company-im"),
+		"environmentName":       clampLabel(envName, "Company IM"),
+		"remoteBotId":           clampID(rm.ID, rm.ID),
+		"name":                  clampLabel(rm.DisplayName, rm.Handle),
+		"icon":                  "bot",
+		"color":                 remoteBotColor(rm.ID),
+		"connected":             connected && (rm.Status == "" || rm.Status == im.MemberStatusActive),
+		"allowExternalChannels": true,
+		"status":                status,
+	}
+	if rm.Handle != "" {
+		out["handle"] = clampID(rm.Handle, rm.Handle)
+	}
+	if rm.HostDeviceID != "" {
+		out["hostDeviceId"] = clampID(rm.HostDeviceID, rm.HostDeviceID)
+	}
+	if rm.AvatarURL != "" && len(rm.AvatarURL) <= 2048 {
+		out["avatarUrl"] = rm.AvatarURL
+	}
+	return out
+}
+
+// ListRemoteBots returns company bots hosted on other devices.
+func (b *PABridge) ListRemoteBots(ctx context.Context) ([]map[string]any, error) {
+	if b == nil || b.rt == nil {
+		return []map[string]any{}, nil
+	}
+	members, _ := b.rt.syncRemoteMembersFast(ctx)
+	snap := b.rt.snapshot()
+	connected := snap.mode == ModeRemote && snap.connState == im.ConnConnected
+	out := make([]map[string]any, 0)
+	for _, rm := range members {
+		if rm.Kind != im.MemberKindBot {
+			continue
+		}
+		if rm.Status != "" && rm.Status != im.MemberStatusActive {
+			continue
+		}
+		if rm.HostDeviceID != "" && rm.HostDeviceID == snap.localHostID {
+			continue
+		}
+		if _, isLocal := b.rt.lookupLocalBot(rm.ID); isLocal && (rm.HostDeviceID == "" || rm.HostDeviceID == snap.localHostID) {
+			continue
+		}
+		out = append(out, b.remoteBotSummary(rm, connected))
+	}
+	return out, nil
+}
+
+// ResolveRemoteBot looks up a specific remote bot by environment and remote ID.
+func (b *PABridge) ResolveRemoteBot(ctx context.Context, environmentID, remoteBotID string) (map[string]any, bool, error) {
+	if b == nil || b.rt == nil || strings.TrimSpace(remoteBotID) == "" {
+		return nil, false, nil
+	}
+	items, err := b.ListRemoteBots(ctx)
+	if err != nil {
+		return nil, false, err
+	}
+	for _, item := range items {
+		mid, _ := item["memberId"].(string)
+		rbid, _ := item["remoteBotId"].(string)
+		eid, _ := item["environmentId"].(string)
+		if rbid != remoteBotID && mid != remoteBotID {
+			continue
+		}
+		if environmentID != "" && eid != environmentID {
+			continue
+		}
+		return item, true, nil
+	}
+	return nil, false, nil
+}
+
+// HasRemoteBot reports whether botID refers to a known remote company bot.
+func (b *PABridge) HasRemoteBot(ctx context.Context, botID string) bool {
+	if b == nil || b.rt == nil || strings.TrimSpace(botID) == "" {
+		return false
+	}
+	id := strings.TrimSpace(botID)
+	snap := b.rt.snapshot()
+	if rm, ok := b.rt.lookupRemoteMember(id); ok {
+		return rm.Kind == im.MemberKindBot && (rm.Status == "" || rm.Status == im.MemberStatusActive) && (rm.HostDeviceID != snap.localHostID || snap.localHostID == "")
+	}
+	if snap.mode == ModeRemote {
+		_, _ = b.rt.syncRemoteMembersFast(ctx)
+		if rm, ok := b.rt.lookupRemoteMember(id); ok {
+			return rm.Kind == im.MemberKindBot && (rm.Status == "" || rm.Status == im.MemberStatusActive) && (rm.HostDeviceID != snap.localHostID || snap.localHostID == "")
+		}
+	}
+	return false
+}
+
+func (b *PABridge) resolveBotMemberID(rawID string) string {
+	rawID = strings.TrimSpace(rawID)
+	if bot, ok := b.rt.lookupLocalBot(rawID); ok {
+		return bot.MemberID
+	}
+	if rm, ok := b.rt.lookupRemoteMember(rawID); ok {
+		return rm.ID
+	}
+	if !strings.HasPrefix(rawID, "bot_") && !strings.HasPrefix(rawID, "mem_") {
+		return "bot_" + rawID
+	}
+	return rawID
+}
+
+func (b *PABridge) resolveAndEnsureBotMemberID(ctx context.Context, rawID string) string {
+	rawID = strings.TrimSpace(rawID)
+	if rawID == "" {
+		return ""
+	}
+	if bot, ok := b.rt.lookupLocalBot(rawID); ok {
+		return b.rt.EnsureLocalBotPublished(ctx, bot.ID)
+	}
+	if rm, ok := b.rt.lookupRemoteMember(rawID); ok {
+		return rm.ID
+	}
+	if b.rt.Mode() == ModeRemote {
+		_, _ = b.rt.syncRemoteMembersFast(ctx)
+		if bot, ok := b.rt.lookupLocalBot(rawID); ok {
+			return b.rt.EnsureLocalBotPublished(ctx, bot.ID)
+		}
+		if rm, ok := b.rt.lookupRemoteMember(rawID); ok {
+			return rm.ID
+		}
+	}
+	return b.resolveBotMemberID(rawID)
+}
+
+// CreateChannel creates a V2 channel and adds initial bot/human members.
+func (b *PABridge) CreateChannel(ctx context.Context, title string, initialMemberIDs []string) (map[string]any, error) {
+	snap := b.rt.snapshot()
+	name := strings.TrimSpace(title)
+	if name == "" {
+		return nil, fmt.Errorf("%w: channel title is required", pa.ErrInvalidArgument)
+	}
+	// Resolve and ensure any local bots are published on Gian-IM BEFORE creating
+	// the channel so UpsertMember uses authoritative remote member IDs.
+	resolvedMembers := make([]string, 0, len(initialMemberIDs))
+	seen := map[string]bool{snap.owner.ID: true}
+	for _, rawID := range initialMemberIDs {
+		mid := b.resolveAndEnsureBotMemberID(ctx, rawID)
+		if mid == "" || seen[mid] {
+			continue
+		}
+		seen[mid] = true
+		resolvedMembers = append(resolvedMembers, mid)
+	}
+	conv, err := snap.client.CreateConversation(ctx, contract.CreateConversationCmd{
+		OpID:         uuid.NewString(),
+		Actor:        snap.owner,
+		CompanyID:    snap.companyID,
+		Kind:         contract.Channel,
+		Name:         name,
+		Discoverable: true,
+	})
+	if err != nil {
+		return nil, mapSDKErrorToPA(err)
+	}
+	for _, mid := range resolvedMembers {
+		if err := snap.client.UpsertMember(ctx, contract.UpsertMemberCmd{
+			OpID:           uuid.NewString(),
+			Actor:          snap.owner,
+			ConversationID: conv.ID,
+			Member:         b.rt.memberForID(mid),
+		}); err != nil {
+			return nil, mapSDKErrorToPA(err)
+		}
+	}
+	b.rt.cacheConversation(conv)
+	_, _ = b.rt.RefreshMembers(ctx, conv.ID)
+	b.rt.emitChanged("conversations", conv.ID)
+	return map[string]any{
+		"channelId": conv.ID,
+		"epoch":     "1",
+		"revision":  int(b.rt.Revision()),
+	}, nil
+}
+
+// UpdateMembership adds or removes a bot from a V2 conversation.
+func (b *PABridge) UpdateMembership(ctx context.Context, channelID, botID, action string) (map[string]any, error) {
+	snap := b.rt.snapshot()
+	mid := b.resolveAndEnsureBotMemberID(ctx, botID)
+	if mid == "" {
+		return nil, fmt.Errorf("%w: invalid bot id", pa.ErrInvalidArgument)
+	}
+	switch action {
+	case "add":
+		if err := snap.client.UpsertMember(ctx, contract.UpsertMemberCmd{
+			OpID:           uuid.NewString(),
+			Actor:          snap.owner,
+			ConversationID: channelID,
+			Member:         b.rt.memberForID(mid),
+		}); err != nil {
+			return nil, mapSDKErrorToPA(err)
+		}
+	case "remove":
+		if err := snap.client.RemoveMember(ctx, contract.RemoveMemberCmd{
+			OpID:           uuid.NewString(),
+			Actor:          snap.owner,
+			ConversationID: channelID,
+			MemberID:       mid,
+		}); err != nil {
+			return nil, mapSDKErrorToPA(err)
+		}
+	default:
+		return nil, fmt.Errorf("%w: unsupported membership action %q", pa.ErrInvalidArgument, action)
+	}
+	_, _ = b.rt.RefreshMembers(ctx, channelID)
+	rev := int(b.rt.Revision())
+	return map[string]any{
+		"channelId":  channelID,
+		"epoch":      "1",
+		"revision":   rev,
+		"botId":      botID,
+		"generation": rev,
+		"active":     action == "add",
+	}, nil
+}
+
+type storedComposer struct {
+	Items            []map[string]any `json:"items,omitempty"`
+	ContextItems     []map[string]any `json:"context_items,omitempty"`
+	ComposerDocument map[string]any   `json:"composer_document,omitempty"`
+	EmptyText        bool             `json:"empty_text,omitempty"`
+}
+
+func (b *PABridge) buildBaseMessageItem(
+	ctx context.Context,
+	channelID string,
+	m contract.Message,
+	seq int,
+	members []contract.Member,
+	deliveries map[string][]map[string]any,
+	deliveryState string,
+	deliveryError string,
+	snap runtimeSnapshot,
+) map[string]any {
+	if seq <= 0 {
+		seq = 1
+	}
+	createdMs := m.CreatedAt.UnixMilli()
+	if createdMs < 0 {
+		createdMs = 0
+	}
+	item := map[string]any{
+		"id":              clampID(m.ID, "msg"),
+		"seq":             seq,
+		"createdAt":       createdMs,
+		"author":          b.actorFromContractActor(m.Sender, members, snap),
+		"text":            m.Body,
+		"mentionedBotIds": b.projectMentionedBotIDs(m.Mentions),
+		"attachments":     b.projectAttachments(m.Attachments),
+		"deliveryState":   deliveryState,
+	}
+	if m.ClientMsgID != "" {
+		item["clientMsgId"] = m.ClientMsgID
+	}
+	if m.EditedAt != nil {
+		item["editedAt"] = m.EditedAt.UnixMilli()
+	}
+	if m.DeletedAt != nil {
+		item["deletedAt"] = m.DeletedAt.UnixMilli()
+	}
+	if deliveryError != "" {
+		item["deliveryError"] = deliveryError
+	}
+	if rx := b.projectReactions(m.Reactions, snap); len(rx) > 0 {
+		item["reactions"] = rx
+	}
+	if d := deliveries[m.ID]; len(d) > 0 && b.isOwnerID(m.Sender.ID, snap) {
+		item["deliveries"] = d
+	}
+	if snap.state != nil {
+		if raw, err := snap.state.GetComposer(ctx, m.ID); err == nil && len(raw) > 0 {
+			var sc storedComposer
+			if json.Unmarshal(raw, &sc) == nil {
+				if len(sc.ContextItems) > 0 {
+					item["context_items"] = sc.ContextItems
+				}
+				if sc.ComposerDocument != nil {
+					item["composer_document"] = sc.ComposerDocument
+				}
+			}
+		}
+	}
+	return item
+}
+
+// GetHistory returns the V2 main channel timeline (root posts + single-row alsoSend replies, ZERO mirror rows).
+func (b *PABridge) GetHistory(ctx context.Context, channelID, cursor string, limit int) (map[string]any, error) {
+	if limit <= 0 || limit > 100 {
+		limit = 50
+	}
+	snap := b.rt.snapshot()
+	cachedMem, hasCachedMem, freshMem := b.rt.cachedMembersFresh(channelID)
+
+	var (
+		msgs    []contract.Message
+		err     error
+		members []contract.Member
+		mErr    error
+	)
+	if hasCachedMem {
+		members = cachedMem
+		if !freshMem {
+			b.rt.triggerMembersRefreshAsync(channelID)
+		}
+		msgs, err = snap.client.ListMessages(ctx, channelID, "")
+	} else {
+		var wg sync.WaitGroup
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			msgs, err = snap.client.ListMessages(ctx, channelID, "")
+		}()
+		go func() {
+			defer wg.Done()
+			mCtx, cancel := b.rt.withWANTimeout(ctx, wanRequestTimeout)
+			defer cancel()
+			members, mErr = snap.client.ListMembers(mCtx, channelID)
+		}()
+		wg.Wait()
+		if mErr == nil {
+			b.rt.cacheMembers(channelID, members)
+		} else if cached, ok := b.rt.cachedMembers(channelID); ok {
+			members = cached
+		}
+	}
+	if err != nil {
+		cached := b.rt.cachedMessages(channelID)
+		pend, fail := b.rt.pendingAndFailedForConv(channelID)
+		if len(cached) == 0 && len(pend) == 0 && len(fail) == 0 {
+			return nil, mapSDKErrorToPA(err)
+		}
+		msgs = cached
+	} else {
+		b.rt.cacheMessages(channelID, msgs)
+	}
+	b.rt.ensureRemoteMembersForMembers(ctx, members)
+
+	// Merge pending & failed offline messages (deduplicated by ClientMsgID).
+	seenClientIDs := make(map[string]bool, len(msgs))
+	for _, m := range msgs {
+		if m.ClientMsgID != "" {
+			seenClientIDs[m.ClientMsgID] = true
+		}
+	}
+	type msgEntry struct {
+		msg           contract.Message
+		deliveryState string
+		deliveryError string
+	}
+	combined := make([]msgEntry, 0, len(msgs)+4)
+	for _, m := range msgs {
+		ds := "sent"
+		if m.Pending {
+			ds = "pending"
+		}
+		combined = append(combined, msgEntry{msg: m, deliveryState: ds})
+	}
+	pend, fail := b.rt.pendingAndFailedForConv(channelID)
+	sort.Slice(pend, func(i, j int) bool { return pend[i].CreatedAt.Before(pend[j].CreatedAt) })
+	for _, pm := range pend {
+		if pm.RootID != "" && !pm.AlsoSend {
+			continue
+		}
+		if pm.ClientMsgID != "" && seenClientIDs[pm.ClientMsgID] {
+			continue
+		}
+		seenClientIDs[pm.ClientMsgID] = true
+		combined = append(combined, msgEntry{msg: pm, deliveryState: "pending"})
+	}
+	sort.Slice(fail, func(i, j int) bool { return fail[i].At.Before(fail[j].At) })
+	for _, fm := range fail {
+		if fm.Cmd.RootID != "" && !fm.Cmd.AlsoSend {
+			continue
+		}
+		if fm.Cmd.ClientMsgID != "" && seenClientIDs[fm.Cmd.ClientMsgID] {
+			continue
+		}
+		seenClientIDs[fm.Cmd.ClientMsgID] = true
+		combined = append(combined, msgEntry{
+			msg: contract.Message{
+				ID:             "failed-" + fm.Cmd.ClientMsgID,
+				ClientMsgID:    fm.Cmd.ClientMsgID,
+				ConversationID: fm.Cmd.ConversationID,
+				Sender:         fm.Cmd.Actor,
+				Body:           fm.Cmd.Body,
+				RootID:         fm.Cmd.RootID,
+				AlsoSend:       fm.Cmd.AlsoSend,
+				Mentions:       fm.Cmd.Mentions,
+				Attachments:    fm.Cmd.Attachments,
+				CreatedAt:      fm.At,
+			},
+			deliveryState: "failed",
+			deliveryError: fm.Error,
+		})
+	}
+
+	// Cursor pagination (BeforeID).
+	endIdx := len(combined)
+	if cursor != "" {
+		for i, entry := range combined {
+			if entry.msg.ID == cursor {
+				endIdx = i
+				break
+			}
+		}
+	}
+	startIdx := 0
+	hasMore := false
+	if endIdx > limit {
+		startIdx = endIdx - limit
+		hasMore = true
+	}
+	page := combined[startIdx:endIdx]
+
+	var readCursorSeq int64
+	if cur, cErr := snap.client.GetReadCursor(ctx, channelID, snap.owner.ID); cErr == nil {
+		readCursorSeq = cur.Seq
+	}
+	deliveries := b.projectDeliveries(channelID)
+
+	// Index roots in memory for quick alsoSend excerpt/count lookups.
+	rootsByID := make(map[string]contract.Message, len(combined))
+	for _, e := range combined {
+		if e.msg.RootID == "" {
+			rootsByID[e.msg.ID] = e.msg
+		}
+	}
+
+	// Cache thread replies per root within this request.
+	threadCache := make(map[string][]contract.Message)
+	getThreadReplies := func(rootID string) []contract.Message {
+		if list, ok := threadCache[rootID]; ok {
+			return list
+		}
+		all, tErr := snap.client.ListMessages(ctx, channelID, rootID)
+		if tErr != nil {
+			threadCache[rootID] = nil
+			return nil
+		}
+		var reps []contract.Message
+		for _, tm := range all {
+			if tm.ID != rootID {
+				reps = append(reps, tm)
+			}
+		}
+		threadCache[rootID] = reps
+		return reps
+	}
+
+	items := make([]map[string]any, 0, len(page))
+	lastSeq := 0
+	readThrough := 0
+	for i, entry := range page {
+		m := entry.msg
+		seq := int(m.Seq)
+		if seq <= 0 {
+			seq = startIdx + i + 1
+		}
+		if seq > lastSeq {
+			lastSeq = seq
+		}
+		if m.Seq > 0 && m.Seq <= readCursorSeq && seq > readThrough {
+			readThrough = seq
+		}
+
+		item := b.buildBaseMessageItem(ctx, channelID, m, seq, members, deliveries, entry.deliveryState, entry.deliveryError, snap)
+
+		// V2 single-row alsoSend projection (ZERO mirror rows).
+		if m.AlsoSend && m.RootID != "" {
+			item["kind"] = "reply"
+			item["rootId"] = clampID(m.RootID, m.RootID)
+			item["alsoSend"] = true
+			root, ok := rootsByID[m.RootID]
+			if !ok {
+				if fetched, fErr := snap.client.GetMessage(ctx, channelID, m.RootID); fErr == nil {
+					root = fetched
+					rootsByID[m.RootID] = fetched
+					ok = true
+				}
+			}
+			if ok {
+				if excerpt := conversationRootExcerpt(root.Body); excerpt != "" {
+					item["rootExcerpt"] = excerpt
+				}
+			}
+			if reps := getThreadReplies(m.RootID); len(reps) > 0 {
+				item["rootReplyCount"] = len(reps)
+			}
+		} else {
+			item["kind"] = "post"
+			reps := getThreadReplies(m.ID)
+			var latestReply any
+			hasUnread := false
+			if len(reps) > 0 {
+				last := reps[len(reps)-1]
+				latestReply = map[string]any{
+					"id":     clampID(last.ID, last.ID),
+					"author": b.actorFromContractActor(last.Sender, members, snap),
+					"at":     last.CreatedAt.UnixMilli(),
+				}
+				if trCur, trErr := snap.client.GetThreadReadCursor(ctx, channelID, snap.owner.ID, m.ID); trErr == nil {
+					for _, rep := range reps {
+						if rep.Seq > trCur.Seq && !b.isOwnerID(rep.Sender.ID, snap) && rep.DeletedAt == nil {
+							hasUnread = true
+							break
+						}
+					}
+				}
+			}
+			item["summary"] = map[string]any{
+				"replyCount":       len(reps),
+				"latestReply":      latestReply,
+				"hasUnreadReplies": hasUnread,
+			}
+		}
+		items = append(items, item)
+	}
+
+	var nextCursor any
+	if hasMore && len(page) > 0 {
+		nextCursor = page[0].msg.ID
+	}
+	var visibleFence any
+	if len(items) > 0 {
+		visibleFence = fmt.Sprintf("im:%s:%d", channelID, lastSeq)
+	}
+	return map[string]any{
+		"channelId":        channelID,
+		"epoch":            "1",
+		"revision":         int(b.rt.Revision()),
+		"readThrough":      readThrough,
+		"deliveredThrough": lastSeq,
+		"visibleFence":     visibleFence,
+		"nextCursor":       nextCursor,
+		"newerCursor":      nil,
+		"items":            items,
+	}, nil
+}
+
+// GetThread returns a V2 thread root plus its replies with all camelCase V2 fields.
+func (b *PABridge) GetThread(ctx context.Context, channelID, rootID, cursor string, limit int) (map[string]any, error) {
+	if limit <= 0 || limit > 100 {
+		limit = 50
+	}
+	snap := b.rt.snapshot()
+	allMsgs, err := snap.client.ListMessages(ctx, channelID, rootID)
+	if err != nil {
+		return nil, mapSDKErrorToPA(err)
+	}
+	members, mErr := snap.client.ListMembers(ctx, channelID)
+	if mErr == nil {
+		b.rt.cacheMembers(channelID, members)
+	} else if cached, ok := b.rt.cachedMembers(channelID); ok {
+		members = cached
+	}
+	b.rt.ensureRemoteMembersForMembers(ctx, members)
+
+	var rootMsg *contract.Message
+	type replyEntry struct {
+		msg           contract.Message
+		deliveryState string
+		deliveryError string
+	}
+	repliesAll := make([]replyEntry, 0, len(allMsgs))
+	seenClientIDs := make(map[string]bool, len(allMsgs))
+	for i := range allMsgs {
+		m := allMsgs[i]
+		if m.ClientMsgID != "" {
+			seenClientIDs[m.ClientMsgID] = true
+		}
+		if m.ID == rootID {
+			cp := m
+			rootMsg = &cp
+			continue
+		}
+		ds := "sent"
+		if m.Pending {
+			ds = "pending"
+		}
+		repliesAll = append(repliesAll, replyEntry{msg: m, deliveryState: ds})
+	}
+	if rootMsg == nil {
+		fetched, fErr := snap.client.GetMessage(ctx, channelID, rootID)
+		if fErr != nil {
+			return nil, fmt.Errorf("%w: thread root not found", pa.ErrNotFound)
+		}
+		rootMsg = &fetched
+	}
+
+	// Merge pending/failed replies for this thread.
+	pend, fail := b.rt.pendingAndFailedForConv(channelID)
+	for _, pm := range pend {
+		if pm.RootID != rootID || (pm.ClientMsgID != "" && seenClientIDs[pm.ClientMsgID]) {
+			continue
+		}
+		seenClientIDs[pm.ClientMsgID] = true
+		repliesAll = append(repliesAll, replyEntry{msg: pm, deliveryState: "pending"})
+	}
+	for _, fm := range fail {
+		if fm.Cmd.RootID != rootID || (fm.Cmd.ClientMsgID != "" && seenClientIDs[fm.Cmd.ClientMsgID]) {
+			continue
+		}
+		seenClientIDs[fm.Cmd.ClientMsgID] = true
+		repliesAll = append(repliesAll, replyEntry{
+			msg: contract.Message{
+				ID:             "failed-" + fm.Cmd.ClientMsgID,
+				ClientMsgID:    fm.Cmd.ClientMsgID,
+				ConversationID: fm.Cmd.ConversationID,
+				Sender:         fm.Cmd.Actor,
+				Body:           fm.Cmd.Body,
+				RootID:         fm.Cmd.RootID,
+				AlsoSend:       fm.Cmd.AlsoSend,
+				Mentions:       fm.Cmd.Mentions,
+				Attachments:    fm.Cmd.Attachments,
+				CreatedAt:      fm.At,
+			},
+			deliveryState: "failed",
+			deliveryError: fm.Error,
+		})
+	}
+
+	endIdx := len(repliesAll)
+	if cursor != "" {
+		for i, r := range repliesAll {
+			if r.msg.ID == cursor {
+				endIdx = i
+				break
+			}
+		}
+	}
+	startIdx := 0
+	hasMore := false
+	if endIdx > limit {
+		startIdx = endIdx - limit
+		hasMore = true
+	}
+	page := repliesAll[startIdx:endIdx]
+
+	var readCursorSeq int64
+	if cur, cErr := snap.client.GetThreadReadCursor(ctx, channelID, snap.owner.ID, rootID); cErr == nil {
+		readCursorSeq = cur.Seq
+	}
+	deliveries := b.projectDeliveries(channelID)
+
+	rootSeq := int(rootMsg.Seq)
+	if rootSeq <= 0 {
+		rootSeq = 1
+	}
+	lastSeq := rootSeq
+	readThrough := 0
+	if rootMsg.Seq > 0 && rootMsg.Seq <= readCursorSeq {
+		readThrough = rootSeq
+	}
+
+	replyItems := make([]map[string]any, 0, len(page))
+	var latestReply any
+	hasUnread := false
+	for i, entry := range page {
+		rep := entry.msg
+		seq := int(rep.Seq)
+		if seq <= 0 {
+			seq = rootSeq + startIdx + i + 1
+		}
+		if seq > lastSeq {
+			lastSeq = seq
+		}
+		if rep.Seq > 0 && rep.Seq <= readCursorSeq && seq > readThrough {
+			readThrough = seq
+		}
+		if rep.Seq > readCursorSeq && !b.isOwnerID(rep.Sender.ID, snap) && rep.DeletedAt == nil {
+			hasUnread = true
+		}
+		item := b.buildBaseMessageItem(ctx, channelID, rep, seq, members, deliveries, entry.deliveryState, entry.deliveryError, snap)
+		item["kind"] = "reply"
+		item["rootId"] = clampID(rootID, rootID)
+		item["alsoSend"] = rep.AlsoSend
+		replyItems = append(replyItems, item)
+		latestReply = map[string]any{
+			"id":     clampID(rep.ID, rep.ID),
+			"author": item["author"],
+			"at":     rep.CreatedAt.UnixMilli(),
+		}
+	}
+
+	rootItem := b.buildBaseMessageItem(ctx, channelID, *rootMsg, rootSeq, members, deliveries, "sent", "", snap)
+	rootItem["kind"] = "post"
+	rootItem["summary"] = map[string]any{
+		"replyCount":       len(repliesAll),
+		"latestReply":      latestReply,
+		"hasUnreadReplies": hasUnread,
+	}
+
+	var nextCursor any
+	if hasMore && len(page) > 0 {
+		nextCursor = page[0].msg.ID
+	}
+	return map[string]any{
+		"channelId":        channelID,
+		"epoch":            "1",
+		"revision":         int(b.rt.Revision()),
+		"readThrough":      readThrough,
+		"deliveredThrough": lastSeq,
+		"visibleFence":     fmt.Sprintf("im:%s:%s:%d", channelID, rootID, lastSeq),
+		"nextCursor":       nextCursor,
+		"newerCursor":      nil,
+		"root":             rootItem,
+		"items":            replyItems,
+	}, nil
+}
+
+func detectAttachmentMIME(filename string, head []byte) string {
+	if ext := strings.ToLower(filepath.Ext(strings.TrimSpace(filename))); ext != "" {
+		if byExt := strings.TrimSpace(mime.TypeByExtension(ext)); byExt != "" && !strings.EqualFold(byExt, "application/octet-stream") {
+			return byExt
+		}
+	}
+	if len(head) > 0 {
+		if detected := strings.TrimSpace(http.DetectContentType(head)); detected != "" {
+			return detected
+		}
+	}
+	return "application/octet-stream"
+}
+
+func (r *Runtime) uploadLocalAttachmentFile(ctx context.Context, channelID, rawPath, displayName string) (contract.AttachmentRef, error) {
+	cleanPath := filepath.Clean(strings.TrimSpace(rawPath))
+	if cleanPath == "" || cleanPath == "." {
+		return contract.AttachmentRef{}, fmt.Errorf("%w: attachment path is required", pa.ErrInvalidArgument)
+	}
+	realPath, err := filepath.EvalSymlinks(cleanPath)
+	if err != nil {
+		return contract.AttachmentRef{}, fmt.Errorf("%w: attachment file unavailable", pa.ErrNotFound)
+	}
+	fi, err := os.Stat(realPath)
+	if err != nil || !fi.Mode().IsRegular() {
+		return contract.AttachmentRef{}, fmt.Errorf("%w: attachment must be a regular file", pa.ErrInvalidArgument)
+	}
+	if fi.Size() <= 0 {
+		return contract.AttachmentRef{}, fmt.Errorf("%w: attachment file is empty", pa.ErrInvalidArgument)
+	}
+	if fi.Size() > maxV2AttachmentBytes {
+		return contract.AttachmentRef{}, fmt.Errorf("%w: attachment exceeds 25 MiB limit", pa.ErrInvalidArgument)
+	}
+	f, err := os.Open(realPath)
+	if err != nil {
+		return contract.AttachmentRef{}, fmt.Errorf("%w: unable to read attachment file", pa.ErrNotFound)
+	}
+	defer func() { _ = f.Close() }()
+
+	filename := strings.TrimSpace(displayName)
+	if filename == "" {
+		filename = filepath.Base(cleanPath)
+	}
+	filename = filepath.Base(strings.ReplaceAll(filename, "\\", "/"))
+	if filename == "" || filename == "." || filename == ".." {
+		filename = "attachment.bin"
+	}
+
+	head := make([]byte, 512)
+	n, rErr := f.Read(head)
+	if rErr != nil && !errors.Is(rErr, io.EOF) {
+		return contract.AttachmentRef{}, fmt.Errorf("%w: unable to read attachment file", pa.ErrInvalidArgument)
+	}
+	head = head[:n]
+	reader := io.LimitReader(io.MultiReader(bytes.NewReader(head), f), maxV2AttachmentBytes)
+
+	ref, err := r.Client().UploadAttachment(ctx, channelID, filename, reader)
+	if err != nil {
+		return contract.AttachmentRef{}, mapSDKErrorToPA(err)
+	}
+	if ct := strings.TrimSpace(ref.ContentType); ct == "" || strings.EqualFold(ct, "application/octet-stream") {
+		ref.ContentType = detectAttachmentMIME(filename, head)
+	}
+	return ref, nil
+}
+
+func (b *PABridge) uploadLocalAttachmentFile(ctx context.Context, channelID, rawPath, displayName string) (contract.AttachmentRef, error) {
+	return b.rt.uploadLocalAttachmentFile(ctx, channelID, rawPath, displayName)
+}
+
+func (b *PABridge) prepareV2Attachments(
+	ctx context.Context,
+	channelID string,
+	items []map[string]any,
+	contextItems []map[string]any,
+) ([]contract.AttachmentRef, []map[string]any, error) {
+	var atts []contract.AttachmentRef
+	seenIDs := make(map[string]bool)
+	seenPaths := make(map[string]bool)
+
+	addRef := func(ref contract.AttachmentRef) {
+		id := strings.TrimSpace(ref.ID)
+		if id == "" || seenIDs[id] {
+			return
+		}
+		seenIDs[id] = true
+		atts = append(atts, ref)
+	}
+
+	for _, it := range items {
+		if it == nil {
+			continue
+		}
+		pathVal, _ := it["path"].(string)
+		pathVal = strings.TrimSpace(pathVal)
+		nameVal, _ := it["name"].(string)
+		nameVal = strings.TrimSpace(nameVal)
+		mimeType, _ := it["mime"].(string)
+		if mimeType == "" {
+			mimeType, _ = it["content_type"].(string)
+		}
+		var size int64
+		switch v := it["size"].(type) {
+		case float64:
+			size = int64(v)
+		case int64:
+			size = v
+		case int:
+			size = int64(v)
+		}
+
+		// 1. Pre-uploaded V2 attachment reference (explicit ref/id or imv2-attachment://<id> sentinel).
+		id, _ := it["ref"].(string)
+		if strings.TrimSpace(id) == "" {
+			id, _ = it["id"].(string)
+		}
+		id = strings.TrimSpace(id)
+		if id == "" && strings.HasPrefix(pathVal, v2AttachmentPathPrefix) {
+			id = strings.TrimSpace(strings.TrimPrefix(pathVal, v2AttachmentPathPrefix))
+		}
+		if id != "" {
+			if nameVal == "" {
+				nameVal = id
+			}
+			addRef(contract.AttachmentRef{
+				ID:          id,
+				Name:        nameVal,
+				ContentType: strings.TrimSpace(mimeType),
+				Size:        size,
+			})
+			continue
+		}
+
+		// 2. Local disk image/file item (picked/dropped/session-uploaded): upload bytes via V2 SDK.
+		if pathVal != "" {
+			clean := filepath.Clean(pathVal)
+			if seenPaths[clean] {
+				continue
+			}
+			seenPaths[clean] = true
+			ref, err := b.uploadLocalAttachmentFile(ctx, channelID, clean, nameVal)
+			if err != nil {
+				return nil, nil, err
+			}
+			addRef(ref)
+		}
+	}
+
+	var remainingContext []map[string]any
+	for _, it := range contextItems {
+		if it == nil {
+			continue
+		}
+		typ, _ := it["type"].(string)
+		pathVal, _ := it["path"].(string)
+		pathVal = strings.TrimSpace(pathVal)
+		if typ == "file" && pathVal != "" {
+			clean := filepath.Clean(pathVal)
+			if seenPaths[clean] {
+				continue
+			}
+			seenPaths[clean] = true
+			nameVal, _ := it["name"].(string)
+			ref, err := b.uploadLocalAttachmentFile(ctx, channelID, clean, nameVal)
+			if err != nil {
+				return nil, nil, err
+			}
+			addRef(ref)
+			continue
+		}
+		remainingContext = append(remainingContext, it)
+	}
+	return atts, remainingContext, nil
+}
+
+// PostMessage sends a root message or thread reply (with optional alsoSend, mentions, attachments).
+func (b *PABridge) PostMessage(ctx context.Context, channelID string, req pa.UnifiedIMPostRequest) (map[string]any, error) {
+	originalText := strings.TrimSpace(req.Text)
+	text := originalText
+	hasComposer := len(req.Items) > 0 || len(req.ContextItems) > 0 || req.ComposerDocument != nil
+	if text == "" && !hasComposer {
+		return nil, fmt.Errorf("%w: message text is required", pa.ErrInvalidArgument)
+	}
+
+	snap := b.rt.snapshot()
+	mentionIDs := make([]string, 0, len(req.MentionedBotIDs))
+	for _, rawID := range req.MentionedBotIDs {
+		if mid := b.resolveAndEnsureBotMemberID(ctx, rawID); mid != "" {
+			mentionIDs = append(mentionIDs, mid)
+		}
+	}
+	mentions := b.rt.buildMentions(mentionIDs)
+
+	rootID := ""
+	if req.Action == "reply" || strings.TrimSpace(req.RootID) != "" {
+		rootID = strings.TrimSpace(req.RootID)
+	}
+	clientMsgID := strings.TrimSpace(req.ClientKey)
+	if clientMsgID == "" {
+		clientMsgID = uuid.NewString()
+	}
+
+	atts, remainingContext, err := b.prepareV2Attachments(ctx, channelID, req.Items, req.ContextItems)
+	if err != nil {
+		return nil, err
+	}
+	// Gian-IM V2 core accepts an empty Body whenever Attachments is non-empty;
+	// only synthesize a fallback label for non-file composer-only payloads (e.g. pastedText/folder).
+	if text == "" && len(atts) == 0 && hasComposer {
+		text = "[Attachment]"
+	}
+
+	msg, err := snap.client.SendMessage(ctx, contract.SendMessageCmd{
+		ClientMsgID:    clientMsgID,
+		Actor:          snap.owner,
+		ConversationID: channelID,
+		Body:           text,
+		RootID:         rootID,
+		AlsoSend:       req.AlsoSend,
+		Mentions:       mentions,
+		Attachments:    atts,
+	})
+	if err != nil {
+		return nil, mapSDKErrorToPA(err)
+	}
+	if !msg.Pending {
+		b.rt.upsertCachedMessage(msg)
+	}
+
+	entryID := msg.ID
+	if entryID == "" {
+		entryID = "pending-" + msg.ClientMsgID
+	}
+	if len(remainingContext) > 0 && snap.state != nil {
+		if raw, mErr := json.Marshal(storedComposer{
+			ContextItems:     remainingContext,
+			ComposerDocument: req.ComposerDocument,
+			EmptyText:        originalText == "",
+		}); mErr == nil {
+			_ = snap.state.SaveComposer(ctx, entryID, raw)
+		}
+	}
+
+	effRoot := entryID
+	if msg.RootID != "" {
+		effRoot = msg.RootID
+	}
+	return map[string]any{
+		"channelId": channelID,
+		"epoch":     "1",
+		"revision":  int(b.rt.Revision()),
+		"entryId":   entryID,
+		"rootId":    effRoot,
+	}, nil
+}
+
+// AckRead updates the conversation or thread read cursor via V2 SDK.
+func (b *PABridge) AckRead(ctx context.Context, channelID, epoch string, rootID *string, throughSeq int) (map[string]any, error) {
+	snap := b.rt.snapshot()
+	seq := int64(throughSeq)
+	if seq <= 0 {
+		if latest, err := snap.client.LatestSeq(ctx, snap.companyID); err == nil {
+			seq = latest
+		}
+	}
+	if rootID != nil && strings.TrimSpace(*rootID) != "" {
+		if err := snap.client.MarkThreadRead(ctx, contract.MarkThreadReadCmd{
+			OpID:           uuid.NewString(),
+			Actor:          snap.owner,
+			ConversationID: channelID,
+			RootID:         strings.TrimSpace(*rootID),
+			Seq:            seq,
+		}); err != nil {
+			return nil, mapSDKErrorToPA(err)
+		}
+	} else {
+		if err := snap.client.MarkRead(ctx, contract.MarkReadCmd{
+			OpID:           uuid.NewString(),
+			Actor:          snap.owner,
+			ConversationID: channelID,
+			Seq:            seq,
+		}); err != nil {
+			return nil, mapSDKErrorToPA(err)
+		}
+		b.rt.cacheReadCursor(channelID, contract.ReadCursor{
+			ConversationID: channelID,
+			MemberID:       snap.owner.ID,
+			Seq:            seq,
+		})
+	}
+	if strings.TrimSpace(epoch) == "" {
+		epoch = "1"
+	}
+	return map[string]any{
+		"channelId":   channelID,
+		"epoch":       epoch,
+		"revision":    int(b.rt.Revision()),
+		"rootId":      rootID,
+		"readThrough": throughSeq,
+	}, nil
+}
+
+// SetReaction toggles an owner reaction via V2 SDK and triggers channels.changed live update.
+func (b *PABridge) SetReaction(ctx context.Context, channelID, entryID, emoji string, present bool) (map[string]any, error) {
+	snap := b.rt.snapshot()
+	list, err := b.rt.setReactionAs(ctx, snap.owner, channelID, entryID, emoji, present)
+	if err != nil {
+		return nil, mapSDKErrorToPA(err)
+	}
+	contractRx := make([]contract.Reaction, 0, len(list))
+	for _, r := range list {
+		contractRx = append(contractRx, contract.Reaction{Emoji: r.Emoji, MemberIDs: r.MemberIDs, Count: len(r.MemberIDs)})
+	}
+	return map[string]any{
+		"version":   1,
+		"entryId":   entryID,
+		"revision":  int(b.rt.Revision()),
+		"reactions": b.projectReactions(contractRx, snap),
+	}, nil
+}
+
+// GetEntryComposer returns stored local composer fields for a V2 message if any.
+func (b *PABridge) GetEntryComposer(ctx context.Context, channelID, entryID string) (*pa.BotMessageRequest, bool, error) {
+	snap := b.rt.snapshot()
+	if _, err := snap.client.GetMessage(ctx, channelID, entryID); err != nil {
+		return nil, false, nil
+	}
+	if snap.state == nil {
+		return nil, true, nil
+	}
+	raw, err := snap.state.GetComposer(ctx, entryID)
+	if err != nil || len(raw) == 0 {
+		return nil, true, nil
+	}
+	var sc storedComposer
+	if json.Unmarshal(raw, &sc) != nil {
+		return nil, true, nil
+	}
+	return &pa.BotMessageRequest{
+		Items:            sc.Items,
+		ContextItems:     sc.ContextItems,
+		ComposerDocument: sc.ComposerDocument,
+	}, true, nil
+}
+
+// ChannelMemberBotIDs lists all bot IDs (both bare PA bot IDs and member IDs) in channelID.
+func (b *PABridge) ChannelMemberBotIDs(ctx context.Context, channelID string) ([]string, error) {
+	snap := b.rt.snapshot()
+	members, err := snap.client.ListMembers(ctx, channelID)
+	if err != nil {
+		if cached, ok := b.rt.cachedMembers(channelID); ok {
+			members = cached
+		} else {
+			return nil, mapSDKErrorToPA(err)
+		}
+	}
+	seen := make(map[string]bool, len(members)*2)
+	out := make([]string, 0, len(members)*2)
+	add := func(id string) {
+		id = strings.TrimSpace(id)
+		if id != "" && !seen[id] {
+			seen[id] = true
+			out = append(out, id)
+		}
+	}
+	for _, m := range members {
+		if m.Actor.Kind != contract.Bot {
+			continue
+		}
+		if lb, ok := b.rt.lookupLocalBot(m.Actor.ID); ok {
+			add(lb.ID)
+		}
+		add(strings.TrimPrefix(m.Actor.ID, "bot_"))
+		add(m.Actor.ID)
+	}
+	return out, nil
+}
+
+func (b *PABridge) projectFollowedThread(ctx context.Context, conv contract.Conversation, members []contract.Member, rootID string, snap runtimeSnapshot) (map[string]any, error) {
+	allMsgs, err := snap.client.ListMessages(ctx, conv.ID, rootID)
+	if err != nil || len(allMsgs) == 0 {
+		return nil, fmt.Errorf("%w: followed thread root not found", pa.ErrNotFound)
+	}
+	var root contract.Message
+	var replies []contract.Message
+	foundRoot := false
+	for _, m := range allMsgs {
+		if m.ID == rootID {
+			root = m
+			foundRoot = true
+		} else {
+			replies = append(replies, m)
+		}
+	}
+	if !foundRoot {
+		fetched, fErr := snap.client.GetMessage(ctx, conv.ID, rootID)
+		if fErr != nil {
+			return nil, fmt.Errorf("%w: followed thread root not found", pa.ErrNotFound)
+		}
+		root = fetched
+	}
+
+	channelKind := "group"
+	title := conv.ID
+	if conv.Kind == contract.DM {
+		channelKind = "dm"
+		for _, m := range members {
+			if b.isOwnerID(m.Actor.ID, snap) {
+				continue
+			}
+			actor := b.memberToPAActor(m, snap)
+			if n, _ := actor["name"].(string); strings.TrimSpace(n) != "" {
+				title = n
+				break
+			}
+		}
+	} else if strings.TrimSpace(conv.Name) != "" {
+		title = strings.TrimSpace(conv.Name)
+	}
+
+	var readSeq int64
+	if cur, cErr := snap.client.GetThreadReadCursor(ctx, conv.ID, snap.owner.ID, rootID); cErr == nil {
+		readSeq = cur.Seq
+	}
+	unreadCount := 0
+	for _, rep := range replies {
+		if rep.Seq > readSeq && !b.isOwnerID(rep.Sender.ID, snap) && rep.DeletedAt == nil {
+			unreadCount++
+		}
+	}
+
+	lastActivityAt := root.CreatedAt.UnixMilli()
+	var latest any
+	if len(replies) > 0 {
+		last := replies[len(replies)-1]
+		lastActivityAt = last.CreatedAt.UnixMilli()
+		latest = map[string]any{
+			"id":      clampID(last.ID, last.ID),
+			"author":  b.actorFromContractActor(last.Sender, members, snap),
+			"at":      lastActivityAt,
+			"excerpt": imExcerpt(last.Body),
+		}
+	}
+	rootSeq := int(root.Seq)
+	if rootSeq <= 0 {
+		rootSeq = 1
+	}
+	return map[string]any{
+		"channelId":      conv.ID,
+		"epoch":          "1",
+		"channelKind":    channelKind,
+		"channelTitle":   clampLabel(title, conv.ID),
+		"lastActivityAt": lastActivityAt,
+		"followedReason": "manual",
+		"root": map[string]any{
+			"kind":      "post",
+			"id":        clampID(root.ID, root.ID),
+			"seq":       rootSeq,
+			"createdAt": root.CreatedAt.UnixMilli(),
+			"author":    b.actorFromContractActor(root.Sender, members, snap),
+			"text":      imExcerpt(root.Body),
+			"summary": map[string]any{
+				"replyCount":       len(replies),
+				"unreadReplyCount": unreadCount,
+				"hasUnreadReplies": unreadCount > 0,
+				"latestReply":      latest,
+			},
+		},
+	}, nil
+}
+
+// ListFollowedThreads returns all threads followed by the owner across V2 conversations.
+func (b *PABridge) ListFollowedThreads(ctx context.Context) (map[string]any, error) {
+	snap := b.rt.snapshot()
+	convs, err := b.rt.ensureConversationsLoaded(ctx)
+	if err != nil {
+		return nil, mapSDKErrorToPA(err)
+	}
+	type followedEntry struct {
+		conv   contract.Conversation
+		rootID string
+	}
+	var (
+		mu      sync.Mutex
+		entries []followedEntry
+	)
+	runBounded(ctx, len(convs), directoryFanoutConcurrency, func(workCtx context.Context, idx int) {
+		conv := convs[idx]
+		if conv.Archived {
+			return
+		}
+		callCtx, cancel := b.rt.withWANTimeout(workCtx, wanRequestTimeout)
+		defer cancel()
+		follows, fErr := snap.client.ListThreadFollows(callCtx, conv.ID, snap.owner.ID)
+		if fErr != nil || len(follows) == 0 {
+			return
+		}
+		for _, fl := range follows {
+			if !fl.Following || fl.RootID == "" {
+				continue
+			}
+			mu.Lock()
+			entries = append(entries, followedEntry{conv: conv, rootID: fl.RootID})
+			mu.Unlock()
+		}
+	})
+
+	items := make([]map[string]any, 0, len(entries))
+	if len(entries) > 0 {
+		results := make([]map[string]any, len(entries))
+		runBounded(ctx, len(entries), directoryFanoutConcurrency, func(workCtx context.Context, idx int) {
+			ent := entries[idx]
+			callCtx, cancel := b.rt.withWANTimeout(workCtx, wanRequestTimeout)
+			defer cancel()
+			members, ok := b.rt.cachedMembers(ent.conv.ID)
+			if !ok {
+				if fetched, mErr := snap.client.ListMembers(callCtx, ent.conv.ID); mErr == nil {
+					b.rt.cacheMembers(ent.conv.ID, fetched)
+					members = fetched
+				}
+			}
+			if item, pErr := b.projectFollowedThread(callCtx, ent.conv, members, ent.rootID, snap); pErr == nil {
+				results[idx] = item
+			}
+		})
+		for _, it := range results {
+			if it != nil {
+				items = append(items, it)
+			}
+		}
+	}
+	sort.Slice(items, func(i, j int) bool {
+		ai, _ := items[i]["lastActivityAt"].(int64)
+		aj, _ := items[j]["lastActivityAt"].(int64)
+		if ai != aj {
+			return ai > aj
+		}
+		ci, _ := items[i]["channelId"].(string)
+		cj, _ := items[j]["channelId"].(string)
+		return ci < cj
+	})
+	return map[string]any{
+		"revision": int(b.rt.Revision()),
+		"items":    items,
+	}, nil
+}
+
+// GetFollowedThread returns a single followed thread by rootID.
+func (b *PABridge) GetFollowedThread(ctx context.Context, rootID string) (map[string]any, error) {
+	snap := b.rt.snapshot()
+	convs, err := snap.client.ListConversations(ctx, snap.companyID)
+	if err != nil {
+		return nil, mapSDKErrorToPA(err)
+	}
+	for _, conv := range convs {
+		if _, mErr := snap.client.GetMessage(ctx, conv.ID, rootID); mErr == nil {
+			members, _ := snap.client.ListMembers(ctx, conv.ID)
+			return b.projectFollowedThread(ctx, conv, members, rootID, snap)
+		}
+	}
+	return nil, fmt.Errorf("%w: followed thread unavailable", pa.ErrNotFound)
+}
+
+// --- V2 Attachment & Channel HTTP Handlers for /api/pa/channels/* ---
+
+// HandleUploadAttachment handles POST /api/pa/channels/{channelId}/attachments
+// via V2 SDK UploadAttachment when channelId is a V2 conversation.
+func (b *PABridge) HandleUploadAttachment(w http.ResponseWriter, req *http.Request, fallback http.Handler) {
+	channelID := strings.TrimSpace(req.PathValue("channelId"))
+	if !b.HasConversation(req.Context(), channelID) {
+		if fallback != nil {
+			fallback.ServeHTTP(w, req)
+			return
+		}
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "channel not found"})
+		return
+	}
+
+	req.Body = http.MaxBytesReader(w, req.Body, maxV2AttachmentBytes+64*1024)
+	var data []byte
+	var filename string
+	ct := req.Header.Get("Content-Type")
+	if strings.HasPrefix(ct, "multipart/form-data") {
+		if err := req.ParseMultipartForm(maxV2AttachmentBytes); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid multipart upload"})
+			return
+		}
+		file, hdr, err := req.FormFile("file")
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "file field required"})
+			return
+		}
+		defer func() { _ = file.Close() }()
+		filename = filepath.Base(strings.ReplaceAll(hdr.Filename, "\\", "/"))
+		data, err = io.ReadAll(io.LimitReader(file, maxV2AttachmentBytes+1))
+		if err != nil || len(data) > maxV2AttachmentBytes {
+			writeJSON(w, http.StatusRequestEntityTooLarge, map[string]string{"error": "file too large"})
+			return
+		}
+	} else {
+		filename = strings.TrimSpace(req.URL.Query().Get("filename"))
+		if filename == "" {
+			filename = "attachment-" + uuid.NewString()[:8] + ".bin"
+		}
+		filename = filepath.Base(strings.ReplaceAll(filename, "\\", "/"))
+		var err error
+		data, err = io.ReadAll(io.LimitReader(req.Body, maxV2AttachmentBytes+1))
+		if err != nil || len(data) > maxV2AttachmentBytes {
+			writeJSON(w, http.StatusRequestEntityTooLarge, map[string]string{"error": "file too large"})
+			return
+		}
+	}
+	if len(data) == 0 {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "empty file"})
+		return
+	}
+
+	ref, err := b.rt.Client().UploadAttachment(req.Context(), channelID, filename, bytes.NewReader(data))
+	if err != nil {
+		writeSDKError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{
+		"id":   ref.ID,
+		"ref":  ref.ID,
+		"path": v2AttachmentPathPrefix + ref.ID,
+		"name": ref.Name,
+		"size": ref.Size,
+		"mime": ref.ContentType,
+	})
+}
+
+// HandleDownloadAttachment handles GET /api/pa/channels/{channelId}/attachments/{ref}
+// and GET /api/pa/channels/{channelId}/entries/{entryId}/attachments/{ref}
+// backed by V2 SDK DownloadAttachment.
+func (b *PABridge) HandleDownloadAttachment(w http.ResponseWriter, req *http.Request, fallback http.Handler) {
+	channelID := strings.TrimSpace(req.PathValue("channelId"))
+	entryID := strings.TrimSpace(req.PathValue("entryId"))
+	refID := strings.TrimSpace(req.PathValue("ref"))
+	if !b.HasConversation(req.Context(), channelID) {
+		if fallback != nil {
+			fallback.ServeHTTP(w, req)
+			return
+		}
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "channel not found"})
+		return
+	}
+	if refID == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "attachment ref required"})
+		return
+	}
+
+	ref, rc, err := b.rt.Client().DownloadAttachment(req.Context(), channelID, refID)
+	if err != nil {
+		var ce *contract.Error
+		if errors.As(err, &ce) && ce.Code == contract.NotFound && fallback != nil {
+			fallback.ServeHTTP(w, req)
+			return
+		}
+		writeSDKError(w, err)
+		return
+	}
+	defer func() { _ = rc.Close() }()
+
+	if ref.Name == "" && entryID != "" {
+		if msg, mErr := b.rt.Client().GetMessage(req.Context(), channelID, entryID); mErr == nil {
+			for _, a := range msg.Attachments {
+				if a.ID == refID && a.Name != "" {
+					ref.Name = a.Name
+					if ref.ContentType == "" {
+						ref.ContentType = a.ContentType
+					}
+					break
+				}
+			}
+		}
+	}
+
+	ct := ref.ContentType
+	if ct == "" {
+		ct = "application/octet-stream"
+	}
+	w.Header().Set("Content-Type", ct)
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Cache-Control", "private, max-age=31536000, immutable")
+	disposition := "attachment"
+	if req.URL.Query().Get("download") != "1" {
+		switch strings.ToLower(strings.TrimSpace(strings.Split(ct, ";")[0])) {
+		case "image/png", "image/jpeg", "image/gif", "image/webp":
+			disposition = "inline"
+		}
+	}
+	if ref.Name != "" {
+		escaped := strings.NewReplacer("\\", "\\\\", "\"", "\\\"", "\r", "", "\n", "").Replace(ref.Name)
+		w.Header().Set("Content-Disposition", disposition+"; filename=\""+escaped+"\"")
+	}
+	if ref.Size > 0 {
+		w.Header().Set("Content-Length", strconv.FormatInt(ref.Size, 10))
+	}
+	_, _ = io.Copy(w, rc)
+}
+
+// HandleSetFollowedThread handles PUT /api/pa/followed-threads for V2 conversations.
+func (b *PABridge) HandleSetFollowedThread(w http.ResponseWriter, req *http.Request, fallback http.Handler) {
+	raw, err := io.ReadAll(io.LimitReader(req.Body, defaultBodyCapBytes+1))
+	if err != nil || int64(len(raw)) > defaultBodyCapBytes {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid request body"})
+		return
+	}
+	var payload struct {
+		Params struct {
+			ChannelID string `json:"channelId"`
+			Epoch     string `json:"epoch"`
+			RootID    string `json:"rootId"`
+			Following bool   `json:"following"`
+		} `json:"params"`
+	}
+	if json.Unmarshal(raw, &payload) != nil || !b.HasConversation(req.Context(), payload.Params.ChannelID) {
+		if fallback != nil {
+			req.Body = io.NopCloser(bytes.NewReader(raw))
+			fallback.ServeHTTP(w, req)
+			return
+		}
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "channel not found"})
+		return
+	}
+	snap := b.rt.snapshot()
+	if err := snap.client.SetThreadFollow(req.Context(), contract.SetThreadFollowCmd{
+		OpID:           uuid.NewString(),
+		Actor:          snap.owner,
+		ConversationID: payload.Params.ChannelID,
+		RootID:         payload.Params.RootID,
+		Following:      payload.Params.Following,
+	}); err != nil {
+		writeSDKError(w, err)
+		return
+	}
+	epoch := payload.Params.Epoch
+	if epoch == "" {
+		epoch = "1"
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"channelId": payload.Params.ChannelID,
+		"epoch":     epoch,
+		"rootId":    payload.Params.RootID,
+		"following": payload.Params.Following,
+		"revision":  int(b.rt.Revision()),
+	})
+}
+
+// HandleSearchChannel handles GET /api/pa/channels/{channelId}/search for V2 conversations.
+func (b *PABridge) HandleSearchChannel(w http.ResponseWriter, req *http.Request, fallback http.Handler) {
+	channelID := strings.TrimSpace(req.PathValue("channelId"))
+	if !b.HasConversation(req.Context(), channelID) {
+		if fallback != nil {
+			fallback.ServeHTTP(w, req)
+			return
+		}
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "channel not found"})
+		return
+	}
+	q := strings.TrimSpace(req.URL.Query().Get("q"))
+	if q == "" {
+		writeJSON(w, http.StatusOK, map[string]any{"items": []im.MessageSearchResult{}})
+		return
+	}
+	snap := b.rt.snapshot()
+	found, err := snap.client.SearchMessages(req.Context(), snap.companyID, channelID, []string{snap.owner.ID}, q, parseLimit(req, 50))
+	if err != nil {
+		writeSDKError(w, err)
+		return
+	}
+	items := make([]im.MessageSearchResult, 0, len(found))
+	for _, m := range found {
+		var rootPtr *string
+		if m.RootID != "" {
+			r := m.RootID
+			rootPtr = &r
+		}
+		items = append(items, im.MessageSearchResult{
+			EntryID:   m.ID,
+			SenderID:  m.Sender.ID,
+			Sender:    b.rt.displayNameForMember(m.Sender.ID),
+			Timestamp: im.FormatTimestamp(m.CreatedAt),
+			Snippet:   m.Body,
+			RootID:    rootPtr,
+		})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": items})
+}
+
+// HandleUpdateChannel handles PATCH /api/pa/channels/{channelId} for V2 conversations.
+func (b *PABridge) HandleUpdateChannel(w http.ResponseWriter, req *http.Request, fallback http.Handler) {
+	channelID := strings.TrimSpace(req.PathValue("channelId"))
+	if !b.HasConversation(req.Context(), channelID) {
+		if fallback != nil {
+			fallback.ServeHTTP(w, req)
+			return
+		}
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "channel not found"})
+		return
+	}
+	var body struct {
+		Title string `json:"title"`
+		Name  string `json:"name"`
+		Topic string `json:"topic"`
+	}
+	if err := json.NewDecoder(io.LimitReader(req.Body, defaultBodyCapBytes)).Decode(&body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid request body"})
+		return
+	}
+	snap := b.rt.snapshot()
+	conv, err := snap.client.GetConversation(req.Context(), channelID)
+	if err != nil {
+		writeSDKError(w, err)
+		return
+	}
+	name := firstNonEmpty(body.Title, body.Name, conv.Name)
+	topic := conv.Topic
+	if body.Topic != "" {
+		topic = body.Topic
+	}
+	if err := snap.client.UpdateConversation(req.Context(), contract.UpdateConversationCmd{
+		OpID:           uuid.NewString(),
+		Actor:          snap.owner,
+		ConversationID: channelID,
+		Name:           name,
+		Topic:          topic,
+		Discoverable:   conv.Discoverable,
+		Archived:       conv.Archived,
+	}); err != nil {
+		writeSDKError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"channelId": channelID,
+		"epoch":     "1",
+		"revision":  int(b.rt.Revision()),
+		"title":     name,
+	})
+}
+
+func (r *Runtime) displayNameForMember(memberID string) string {
+	snap := r.snapshot()
+	if memberID == snap.owner.ID || memberID == DefaultLocalOwnerID {
+		if snap.displayName != "" {
+			return snap.displayName
+		}
+		return "Owner"
+	}
+	if lb, ok := r.lookupLocalBot(memberID); ok {
+		if lb.DisplayName != "" {
+			return lb.DisplayName
+		}
+		if lb.Handle != "" {
+			return lb.Handle
+		}
+	}
+	if rm, ok := r.lookupRemoteMember(memberID); ok {
+		if rm.DisplayName != "" {
+			return rm.DisplayName
+		}
+		if rm.Handle != "" {
+			return rm.Handle
+		}
+	}
+	return memberID
+}
+
+// MarkAllRead marks all conversations in the current company as read up to the latest seq.
+func (b *PABridge) MarkAllRead(ctx context.Context) error {
+	snap := b.rt.snapshot()
+	latest, err := snap.client.LatestSeq(ctx, snap.companyID)
+	if err != nil {
+		return mapSDKErrorToPA(err)
+	}
+	convs, err := snap.client.ListConversations(ctx, snap.companyID)
+	if err != nil {
+		return mapSDKErrorToPA(err)
+	}
+	for _, conv := range convs {
+		if mErr := snap.client.MarkRead(ctx, contract.MarkReadCmd{
+			OpID:           uuid.NewString(),
+			Actor:          snap.owner,
+			ConversationID: conv.ID,
+			Seq:            latest,
+		}); mErr == nil {
+			b.rt.cacheReadCursor(conv.ID, contract.ReadCursor{
+				ConversationID: conv.ID,
+				MemberID:       snap.owner.ID,
+				Seq:            latest,
+			})
+		}
+	}
+	return nil
+}
+
+// Helper for time formatting consistency in tests/callers.
+func formatUnixMilli(t time.Time) int64 {
+	ms := t.UnixMilli()
+	if ms < 0 {
+		return 0
+	}
+	return ms
+}

@@ -7,6 +7,7 @@ import '../operations/files.js';
 import { languageForFile } from '../components/file-language.js';
 import { setTabDirty } from '../workbench/dirty-tabs.js';
 import '../styles/file-editor.css';
+import { PreviewActions, unsupportedPreview } from './PreviewActions.js';
 
 const CodeEditor = lazy(() => import('./CodeEditor.js').then(module => ({ default: module.CodeEditor })));
 
@@ -34,7 +35,8 @@ type LoadState =
  * ⌘S saves through the Host (refusing a file changed on disk since it was
  * opened, with Reload / Overwrite to choose). Nothing is saved on its own.
  */
-export function FileEditorTab({ tabId, workingTreeId, path, line, lineNonce = 0, onEdited }: {
+export function FileEditorTab({ tabId, workingTreeId, path, rootPath, line, lineNonce = 0, onEdited }: {
+  rootPath?: string;
   tabId: string;
   workingTreeId: string;
   path: string;
@@ -48,6 +50,12 @@ export function FileEditorTab({ tabId, workingTreeId, path, line, lineNonce = 0,
   const dispatch = useOperationDispatch();
   const operations = useOperationStore();
   const isImage = IMAGE_EXT.test(path);
+  const unsupported = unsupportedPreview.test(path);
+  const fullPath = rootPath ? rootPath.replace(/\/$/, '') + '/' + path : path;
+  const open = (builtin: 'finder' | 'default') => {
+    dispatch('files.openExternal', { workingTreeId, path, target: { kind: 'builtin', builtin } });
+  };
+  const actions = rootPath && <PreviewActions path={fullPath} open={open} />;
   const [load, setLoad] = useState<LoadState>({ phase: 'loading' });
   const [text, setText] = useState<string | null>(null);
   const [mode, setMode] = useState<'source' | 'preview'>(() => (PREVIEW_EXT.test(path) ? 'preview' : 'source'));
@@ -62,7 +70,7 @@ export function FileEditorTab({ tabId, workingTreeId, path, line, lineNonce = 0,
   const read = useCallback(async () => {
     try {
       const file = await loadFile(workingTreeId, path);
-      if (!file) throw new Error(t('editor.notReadable'));
+      if (!file || file.content.includes('\0')) throw new Error(t('editor.notReadable'));
       const sha = await textSha256(file.content);
       setLoad(previous => ({
         phase: 'ready',
@@ -78,11 +86,11 @@ export function FileEditorTab({ tabId, workingTreeId, path, line, lineNonce = 0,
   }, [path, t, workingTreeId]);
 
   useEffect(() => {
-    if (isImage) return;
+    if (isImage || unsupported) return;
     setLoad({ phase: 'loading' });
     setText(null);
     void read();
-  }, [isImage, read]);
+  }, [isImage, unsupported, read]);
 
   const dirty = load.phase === 'ready' && text !== null && text !== load.base;
 
@@ -141,9 +149,18 @@ export function FileEditorTab({ tabId, workingTreeId, path, line, lineNonce = 0,
   };
 
   const rawUrl = `/api/working_trees/${encodeURIComponent(workingTreeId)}/raw?path=${encodeURIComponent(path)}`;
+  if (unsupported || (rootPath && load.phase === 'error' && load.message === t('editor.notReadable'))) {
+    return (
+      <div className="doc-view file-editor">
+        <div className="fhead"><span>{languageForFile(path)}</span><span className="sp" />{actions}</div>
+        <div className="doc-body"><PreviewActions fallback path={fullPath} open={open} /></div>
+      </div>
+    );
+  }
   if (isImage) {
     return (
       <div className="doc-view file-editor" data-testid="file-editor">
+        {actions && <div className="fhead"><span>{languageForFile(path)}</span><span className="sp" />{actions}</div>}
         <div className="doc-body file-image"><img src={rawUrl} alt={path.split('/').pop() ?? path} /></div>
       </div>
     );
@@ -168,6 +185,7 @@ export function FileEditorTab({ tabId, workingTreeId, path, line, lineNonce = 0,
                     data-testid="file-mode-preview" onClick={() => setMode('preview')}>{t('ide.file.preview')}</button>
           </span>
         )}
+        {actions}
       </div>
       {status === 'conflict' && (
         <div className="file-banner warn" role="alert" data-testid="file-conflict">

@@ -270,9 +270,9 @@ function CreateChannelHost({ open, onClose }: { open: boolean; onClose: () => vo
         clientKey: nextClientKey(),
         ...(memberIds.length > 0 ? { memberIds } : {}),
       });
-      await env.store.loadDirectory().catch(() => null);
       onClose();
       env.openChannel(position.channelId);
+      void env.store.loadDirectory().catch(() => null);
     } catch (err) {
       setError(message(err));
       void env.store.loadDirectory().catch(() => null);

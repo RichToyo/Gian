@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"strings"
 
+	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/paprompt"
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/proxy"
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/storage"
 )
@@ -12,6 +13,7 @@ import (
 // PADispatch is trusted host metadata, never decoded from the HTTP composer.
 type PADispatch struct {
 	SessionID         string
+	OwnerIM           bool
 	QuietCompletion   bool
 	Origin            any
 	DisplayOrigin     map[string]any
@@ -21,9 +23,31 @@ type PADispatch struct {
 }
 type paDispatchKey struct{}
 
+// QueueOrderSQL reads only trusted host snapshots. Legacy entries retain FIFO.
+const QueueOrderSQL = `COALESCE((SELECT CASE
+ WHEN json_extract(config_snapshot_json,'$.owner_im')=1 THEN 0
+ WHEN json_extract(config_snapshot_json,'$.internal_event_kind') IN ('worker.approval','worker.question') THEN 1
+ ELSE 2 END FROM tool_deliveries td
+ WHERE td.queue_id=queue_entries.id AND td.session_id=queue_entries.session_id
+ AND td.state='queued' AND json_valid(config_snapshot_json)),2), position ASC`
+
+type queueSnapshot struct {
+	Quiet   bool           `json:"quiet_completion,omitempty"`
+	Owner   bool           `json:"owner_im,omitempty"`
+	Kind    string         `json:"internal_event_kind,omitempty"`
+	Origin  any            `json:"turn_origin,omitempty"`
+	Display map[string]any `json:"display_origin,omitempty"`
+}
+
 func WithPADispatch(ctx context.Context, d PADispatch) context.Context {
 	return context.WithValue(ctx, paDispatchKey{}, d)
 }
+
+// PADispatchFromContext returns trusted host dispatch metadata bound to session id.
+func PADispatchFromContext(ctx context.Context, id string) PADispatch {
+	return dispatchContext(ctx, id)
+}
+
 func dispatchContext(ctx context.Context, id string) PADispatch {
 	d, _ := ctx.Value(paDispatchKey{}).(PADispatch)
 	if d.SessionID != id {
@@ -108,10 +132,8 @@ func botDynamicDelta(name, instructions string, open []PAWorkItemSummary) string
 	if len(open) > 0 {
 		lines := make([]string, 0, len(open))
 		for _, j := range open {
-			line := "- " + j.ID + " [" + j.Status + "] " + trimPromptText(j.Title, 200)
-			if j.Goal != "" && j.Goal != j.Title {
-				line += ": " + trimPromptText(j.Goal, 1000)
-			}
+			title := strings.Join(strings.Fields(j.Title), " ")
+			line := "- " + j.ID + " [" + j.Status + "] " + trimPromptText(title, 200)
 			lines = append(lines, line)
 		}
 		openText = "\n" + strings.Join(lines, "\n")
@@ -170,7 +192,9 @@ func (m *Manager) botCharter(ctx context.Context, id string) string {
 	return strings.Join([]string{
 		"[Gian bot] You are " + name + ", a bot the owner talks to in this one conversation. Keep your own turns short so you stay responsive; answer simple questions yourself.",
 		"You may split a long reply into a few short messages for readability.",
-		"Use im.messages.send proactively with threads (root_id) to keep conversations clean and scannable. When replying to a message that already has a root:... (root_id), ALWAYS reply inside that thread (root_id: <root_id>). In channels (group chats), ALWAYS default to replying in a thread (root_id: <triggering msg:... id> if top-level, or <root_id> if already in a thread) unless explicitly starting a brand-new standalone announcement. In DMs, proactively start or continue a thread (root_id: <triggering msg:... id>) for any specific task, bug report or investigation, multi-step explanation, follow-up discussion, work item, or Worker progress update; send a brief quick acknowledgment when useful. Reserve top-level DM replies (omitting root_id) or also_send: true for brief direct answers, brand-new unrelated topics, major final deliveries or milestones, or blocking questions that need immediate owner attention. On background worker.completed, worker.approval, or deadline wakeups, proactively send important outcomes or blockers to the owner's DM or task thread with im.messages.send.",
+		"Reply quickly. Delegate coding, repository inspection, CI, builds and tests to workers. For progress, use the event root_id first, then check im.messages.read or im.messages.search; start a new top-level message only for a clear topic change.",
+		paprompt.IMReplies,
+		"On background worker.completed, worker.approval, or deadline wakeups, proactively send important outcomes or blockers to the owner's DM or task thread with im.messages.send.",
 		"Your role is to coordinate, not to be the coding Worker. Investigating a repository, reproducing a CI failure, editing code or running tests is Worker work even if the first command looks quick. Do not open a shell or inspect the checkout yourself to decide whom to dispatch.",
 		"Use only the session's Gian MCP host service via gian_pa_call for Gian methods. Never use a global gian-tool or external gian_call. If gian_pa_call is missing, report the blocker instead of falling back.",
 		"For that work, use the Gian MCP tools pa.routes and pa.delegate (via the advertised gian_pa_call dispatcher). Put the target, constraints and required evidence in the Worker spec. If those tools are unavailable, report the blocker rather than improvising a shell-based dispatch. End the turn after dispatch; Worker reports arrive in this conversation.",

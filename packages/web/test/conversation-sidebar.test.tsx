@@ -110,8 +110,53 @@ describe('sidebar model', () => {
 });
 
 describe('session filters (Bots & Sessions keeps them; IM has none)', () => {
+  it('resolves bot-created sessions via created_by_actor_id, rolls up running status without double-counting, and hides internal sessions from Sessions', () => {
+    const lead = bot('lead', { sessionId: 'lead-main', activity: 'idle', activeWorkers: 0 });
+    const managerBot = bot('mgr', { sessionId: 'mgr-main', activity: 'idle', activeWorkers: 0 });
+    const deleted = bot('old', { sessionId: 'old-main', deletedAt: 100 });
+    const m = buildSidebar({
+      bots: [lead, managerBot, deleted],
+      workspaces: [{ id: 'acme', name: 'acme-web' }],
+      sessions: [
+        session('lead-main', { status: 'done', type: 'subtask' }),
+        session('mgr-main', { status: 'done', type: 'manager', unread: 1 }),
+        session('old-main', { status: 'done', type: 'subtask' }),
+        // Bot-created via primary session actor id (quiet_for_owner=false, e.g. legacy migrated row)
+        session('w-running', { status: 'running', type: 'subtask', workspace_id: 'acme', quiet_for_owner: false, created_by_actor_kind: 'internal_session', created_by_actor_id: 'lead-main', updated_at: '2026-12-08T10:00:00.000Z' }),
+        // Bot-created via bot:<id> prefix
+        session('w-done', { status: 'done', type: 'subtask', workspace_id: 'acme', quiet_for_owner: false, created_by_actor_kind: 'internal_session', created_by_actor_id: 'bot:lead', updated_at: '2026-12-08T09:00:00.000Z' }),
+        // Archived running child must not roll up as running
+        session('w-arch', { status: 'running', archived: 1, type: 'subtask', created_by_actor_kind: 'internal_session', created_by_actor_id: 'lead-main' }),
+        // Deleted bot child and orphan internal_session must not leak into Sessions
+        session('w-old', { status: 'done', type: 'subtask', workspace_id: 'acme', quiet_for_owner: false, created_by_actor_kind: 'internal_session', created_by_actor_id: 'old-main' }),
+        session('w-orphan', { status: 'done', type: 'subtask', workspace_id: 'acme', quiet_for_owner: false, created_by_actor_kind: 'internal_session', created_by_actor_id: 'missing' }),
+        // Second running worker to verify no double-count
+        session('w-running-2', { status: 'running', type: 'subtask', created_by_actor_kind: 'internal_session', created_by_actor_id: 'lead-main', updated_at: '2026-12-08T11:00:00.000Z' }),
+        // Only user-created session
+        session('user-chat', { status: 'done', type: 'coding', workspace_id: 'acme' }),
+      ],
+    });
+    const leadRow = m.bots.find(row => row.bot.id === 'lead')!;
+    expect(leadRow.workers.map(w => w.sessionId)).toEqual(['w-running-2', 'w-running', 'w-done']);
+    expect(leadRow.busy).toBe(true);
+    expect(leadRow.workingWorkers).toBe(2);
+    // Counted once despite 2 running workers.
+    expect(m.counts.running).toBe(1);
+    // Manager-typed bot primary session still participates in unread.
+    const mgrRow = m.bots.find(row => row.bot.id === 'mgr')!;
+    expect(mgrRow.unread).toBe(1);
+    expect(m.counts.unread).toBe(1);
+    // Top-level Sessions contains ONLY the user-created session.
+    const topSessions = m.sessions.flatMap(g => g.sessions.map(s => s.session.id));
+    expect(topSessions).toEqual(['user-chat']);
+    // Running filter keeps only working workers nested under the bot.
+    const running = applySidebarFilter(m, 'running');
+    expect(running.bots.map(b => b.bot.id)).toEqual(['lead']);
+    expect(running.bots[0]!.workers.map(w => w.sessionId)).toEqual(['w-running-2', 'w-running']);
+  });
+
   it('falls back to All for a stored Later and remembers Running', () => {
-    expect(SIDEBAR_FILTERS).toEqual(['needs', 'unread', 'running', 'all']);
+    expect(SIDEBAR_FILTERS).toEqual(['all', 'running', 'unread', 'needs']);
     localStorage.setItem('gian.v08.botsFilter', 'later');
     expect(loadSidebarFilter()).toBe('all');
     saveSidebarFilter('running');

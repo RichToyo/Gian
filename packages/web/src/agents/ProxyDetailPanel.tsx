@@ -204,6 +204,8 @@ export function ProxyDetailPanel({
   }, [needsLog]);
 
   const facts = integrationFacts(item, runtime, developmentFallback, docSourceId);
+  const cliFallback = facts.cliPath || item.runtime.state === 'ready'
+    ? t('custom.status.unknown') : t('agents.runtime.notInstalled');
   const compat = compatibilityMessage(item);
   const installed = catalogInstallationStatus(item) !== 'not-installed';
   const signInNeeded = signIns.find(entry => entry.state === 'needs-sign-in' && entry.onSignIn);
@@ -378,7 +380,7 @@ export function ProxyDetailPanel({
             <dt>{t('agents.integration.cliPath')}</dt>
             <dd className="integration-path">
               <span className="cli-path-val" data-testid="integration-detail-cli-path" title={facts.cliPath ?? ''}>
-                {facts.cliPath ?? t('agents.runtime.notInstalled')}
+                {facts.cliPath || cliFallback}
               </span>
               {facts.cliPath && (
                 <button type="button" className="btn icon ghost compact"
@@ -390,7 +392,7 @@ export function ProxyDetailPanel({
             </dd>
             <dt>{t('agents.integration.cliVersion')}</dt>
             <dd><span className="mono" data-testid="integration-detail-cli-version">
-              {facts.cliVersion ?? t('agents.runtime.notInstalled')}
+              {facts.cliVersion?.trim() || cliFallback}
             </span></dd>
             <dt>{t(facts.developmentSource ? 'agents.runtime.developmentVersion' : 'agents.integration.proxyVersion')}</dt>
             <dd><span className="mono" data-testid="integration-detail-proxy-version">

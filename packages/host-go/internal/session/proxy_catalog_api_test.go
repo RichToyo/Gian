@@ -131,12 +131,12 @@ func TestProxyCatalogAPI_RealVersionsUpdateRollbackSyncAndLiveReload(t *testing.
 		t.Fatalf("ed25519.GenerateKey: %v", err)
 	}
 
-	tar047, mf047 := buildSignedPluginTarGz(t, "codex", "0.4.7", "codex-proxy")
-	tar048, mf048 := buildSignedPluginTarGz(t, "codex", "0.4.8", "codex-proxy")
-	url047 := "https://github.com/RichToyo/Gian-Proxies/releases/download/codex-v0.4.7/gian-proxy-codex-0.4.7-darwin-arm64.tar.gz"
-	url048 := "https://github.com/RichToyo/Gian-Proxies/releases/download/codex-v0.4.8/gian-proxy-codex-0.4.8-darwin-arm64.tar.gz"
-	mfURL047 := "https://github.com/RichToyo/Gian-Proxies/releases/download/codex-v0.4.7/gian-proxy-codex-0.4.7-darwin-arm64.tar.gz.manifest.json"
-	mfURL048 := "https://github.com/RichToyo/Gian-Proxies/releases/download/codex-v0.4.8/gian-proxy-codex-0.4.8-darwin-arm64.tar.gz.manifest.json"
+	tar047, mf047 := buildSignedPluginTarGz(t, "codex", "0.8.1", "codex-proxy")
+	tar048, mf048 := buildSignedPluginTarGz(t, "codex", "0.8.2", "codex-proxy")
+	url047 := "https://github.com/RichToyo/Gian-Proxies/releases/download/codex-v0.8.1/gian-proxy-codex-0.8.1-darwin-arm64.tar.gz"
+	url048 := "https://github.com/RichToyo/Gian-Proxies/releases/download/codex-v0.8.2/gian-proxy-codex-0.8.2-darwin-arm64.tar.gz"
+	mfURL047 := "https://github.com/RichToyo/Gian-Proxies/releases/download/codex-v0.8.1/gian-proxy-codex-0.8.1-darwin-arm64.tar.gz.manifest.json"
+	mfURL048 := "https://github.com/RichToyo/Gian-Proxies/releases/download/codex-v0.8.2/gian-proxy-codex-0.8.2-darwin-arm64.tar.gz.manifest.json"
 	plat := catalog.CurrentPlatform()
 
 	catMgr := catalog.NewManager(catalog.ManagerOptions{
@@ -157,7 +157,7 @@ func TestProxyCatalogAPI_RealVersionsUpdateRollbackSyncAndLiveReload(t *testing.
 		BootstrapGate: func(_ context.Context, _ string, _ string) (string, error) { return "2.3", nil },
 	})
 
-	// Seed catalog sequence 1 with codex 0.4.7 (newer than bundled 0.4.6) + an extra non-bundled plugin.
+	// Seed catalog sequence 1 with codex 0.8.1 (newer than bundled 0.8.0) + an extra non-bundled plugin.
 	applySignedCatalogIndex(t, catMgr, priv, catalog.CatalogIndexV1{
 		SchemaVersion: 1,
 		SourceID:      catalog.OfficialSourceID,
@@ -169,7 +169,7 @@ func TestProxyCatalogAPI_RealVersionsUpdateRollbackSyncAndLiveReload(t *testing.
 				DisplayName: "Codex",
 				Tagline:     "OpenAI Codex CLI integration",
 				Stable: catalog.CatalogChannelEntry{
-					PluginVersion: "0.4.7",
+					PluginVersion: "0.8.1",
 					ProtocolRange: ">=2.2 <3.0",
 					ProcessScope:  "shared",
 					Runtime:       &catalog.RuntimeRequirement{Kind: "none"},
@@ -274,14 +274,14 @@ func TestProxyCatalogAPI_RealVersionsUpdateRollbackSyncAndLiveReload(t *testing.
 	if !slices.Equal(codexItem.Compatibility.HostVersions, []string{"0.8.1"}) {
 		t.Fatalf("expected hostVersions=[0.8.1], got %v", codexItem.Compatibility.HostVersions)
 	}
-	if codexItem.Installation.InstalledVersion == nil || *codexItem.Installation.InstalledVersion != "0.4.6" {
-		t.Fatalf("expected bundled codex installedVersion=0.4.6, got %v", codexItem.Installation.InstalledVersion)
+	if codexItem.Installation.InstalledVersion == nil || *codexItem.Installation.InstalledVersion != "0.8.0" {
+		t.Fatalf("expected bundled codex installedVersion=0.8.0, got %v", codexItem.Installation.InstalledVersion)
 	}
-	if codexItem.Installation.LatestVersion == nil || *codexItem.Installation.LatestVersion != "0.4.7" {
-		t.Fatalf("expected codex latestVersion=0.4.7, got %v", codexItem.Installation.LatestVersion)
+	if codexItem.Installation.LatestVersion == nil || *codexItem.Installation.LatestVersion != "0.8.1" {
+		t.Fatalf("expected codex latestVersion=0.8.1, got %v", codexItem.Installation.LatestVersion)
 	}
 	if !codexItem.Installation.UpdateAvailable {
-		t.Fatal("expected codex updateAvailable=true when catalog 0.4.7 > bundled 0.4.6")
+		t.Fatal("expected codex updateAvailable=true when catalog 0.8.1 > bundled 0.8.0")
 	}
 	if codexItem.Installation.LatestReleasedAt == nil || *codexItem.Installation.LatestReleasedAt != "2026-12-16T08:00:00Z" {
 		t.Fatalf("expected latestReleasedAt populated from catalog issuedAt, got %v", codexItem.Installation.LatestReleasedAt)
@@ -291,8 +291,8 @@ func TestProxyCatalogAPI_RealVersionsUpdateRollbackSyncAndLiveReload(t *testing.
 	}
 
 	agyItem := findItem(listResp.Catalog.Items, "io.gian.antigravity")
-	if agyItem == nil || agyItem.Installation.InstalledVersion == nil || *agyItem.Installation.InstalledVersion != "0.1.11" {
-		t.Fatalf("expected antigravity bundled version 0.1.11, got %+v", agyItem)
+	if agyItem == nil || agyItem.Installation.InstalledVersion == nil || *agyItem.Installation.InstalledVersion != "0.8.0" {
+		t.Fatalf("expected antigravity bundled version 0.8.0, got %+v", agyItem)
 	}
 	extraItem := findItem(listResp.Catalog.Items, "io.example.extra")
 	if extraItem == nil || extraItem.Installation.State != "not_installed" || !slices.Contains(extraItem.AvailableActions, "install_proxy") {
@@ -325,7 +325,7 @@ func TestProxyCatalogAPI_RealVersionsUpdateRollbackSyncAndLiveReload(t *testing.
 		t.Fatalf("expected full {catalog, proxies, plugins} in sync response, got %+v", syncResp)
 	}
 
-	// 3. POST /api/proxies/codex/install installs 0.4.7 AND calls StopPluginClients (bumping pluginGen["codex"]).
+	// 3. POST /api/proxies/codex/install installs 0.8.1 AND calls StopPluginClients (bumping pluginGen["codex"]).
 	genBeforeInstall := mgr.pluginGen["codex"]
 	instRec := httptest.NewRecorder()
 	mux.ServeHTTP(instRec, httptest.NewRequest(http.MethodPost, "/api/proxies/codex/install", nil))
@@ -340,7 +340,7 @@ func TestProxyCatalogAPI_RealVersionsUpdateRollbackSyncAndLiveReload(t *testing.
 		t.Fatalf("expected receipt in install response, got %s", instRec.Body.String())
 	}
 
-	// 4. Advance catalog to 0.4.8, run POST /api/proxies/codex/update, verify StopPluginClients AND rollback_proxy/uninstall_proxy actions!
+	// 4. Advance catalog to 0.8.2, run POST /api/proxies/codex/update, verify StopPluginClients AND rollback_proxy/uninstall_proxy actions!
 	applySignedCatalogIndex(t, catMgr, priv, catalog.CatalogIndexV1{
 		SchemaVersion: 1,
 		SourceID:      catalog.OfficialSourceID,
@@ -351,7 +351,7 @@ func TestProxyCatalogAPI_RealVersionsUpdateRollbackSyncAndLiveReload(t *testing.
 			DisplayName: "Codex",
 			Tagline:     "OpenAI Codex CLI integration",
 			Stable: catalog.CatalogChannelEntry{
-				PluginVersion: "0.4.8",
+				PluginVersion: "0.8.2",
 				ProtocolRange: ">=2.2 <3.0",
 				ProcessScope:  "shared",
 				Runtime:       &catalog.RuntimeRequirement{Kind: "none"},
@@ -381,17 +381,17 @@ func TestProxyCatalogAPI_RealVersionsUpdateRollbackSyncAndLiveReload(t *testing.
 	}
 	_ = json.Unmarshal(recAfterUpd.Body.Bytes(), &listAfterUpd)
 	codexUpd := findItem(listAfterUpd.Catalog.Items, "codex")
-	if codexUpd == nil || codexUpd.Installation.InstalledVersion == nil || *codexUpd.Installation.InstalledVersion != "0.4.8" {
-		t.Fatalf("expected codex installedVersion=0.4.8, got %+v", codexUpd)
+	if codexUpd == nil || codexUpd.Installation.InstalledVersion == nil || *codexUpd.Installation.InstalledVersion != "0.8.2" {
+		t.Fatalf("expected codex installedVersion=0.8.2, got %+v", codexUpd)
 	}
 	if codexUpd.Installation.UpdateAvailable {
-		t.Fatal("expected updateAvailable=false after updating to latest 0.4.8")
+		t.Fatal("expected updateAvailable=false after updating to latest 0.8.2")
 	}
 	if !slices.Contains(codexUpd.AvailableActions, "rollback_proxy") || !slices.Contains(codexUpd.AvailableActions, "uninstall_proxy") {
 		t.Fatalf("expected rollback_proxy and uninstall_proxy in availableActions, got %v", codexUpd.AvailableActions)
 	}
 
-	// 5. POST /api/proxies/codex/rollback restores 0.4.7 AND calls StopPluginClients!
+	// 5. POST /api/proxies/codex/rollback restores 0.8.1 AND calls StopPluginClients!
 	genBeforeRollback := mgr.pluginGen["codex"]
 	rbRec := httptest.NewRecorder()
 	mux.ServeHTTP(rbRec, httptest.NewRequest(http.MethodPost, "/api/proxies/codex/rollback", nil))
@@ -404,5 +404,186 @@ func TestProxyCatalogAPI_RealVersionsUpdateRollbackSyncAndLiveReload(t *testing.
 	var rbBody map[string]any
 	if err := json.Unmarshal(rbRec.Body.Bytes(), &rbBody); err != nil || rbBody["receipt"] == nil {
 		t.Fatalf("expected receipt in rollback response, got %s", rbRec.Body.String())
+	}
+}
+
+func TestProxyCatalogAPI_SortedAlphabeticallyByDisplayName(t *testing.T) {
+	ctx := context.Background()
+	dataDir := t.TempDir()
+	db, err := sqlite.Open(ctx, sqlite.Options{Path: filepath.Join(dataDir, "gian.db")})
+	if err != nil {
+		t.Fatalf("sqlite.Open: %v", err)
+	}
+	defer db.Close()
+	evBus := bus.New()
+	defer evBus.Close()
+
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatalf("ed25519.GenerateKey: %v", err)
+	}
+	catMgr := catalog.NewManager(catalog.ManagerOptions{
+		DataDir:  dataDir,
+		Verifier: catalog.NewVerifier(catalog.WithTrustedKeys(map[string]ed25519.PublicKey{catalog.OfficialKeyID: pub})),
+	})
+
+	// Seed a signed index with:
+	// - an extra entry whose lowercase displayName sorts before Antigravity
+	// - two entries with identical displayName (different casing) tie-broken by lowercase pluginId
+	// - a displayName override for bundled grok
+	applySignedCatalogIndex(t, catMgr, priv, catalog.CatalogIndexV1{
+		SchemaVersion: 1,
+		SourceID:      catalog.OfficialSourceID,
+		Sequence:      1,
+		IssuedAt:      "2026-12-18T10:00:00Z",
+		Plugins: []catalog.CompiledCatalogEntryV1{
+			{
+				PluginID:    "io.acme.zeta",
+				DisplayName: "Acme",
+				Tagline:     "Second Acme proxy by pluginId",
+				Stable: catalog.CatalogChannelEntry{
+					PluginVersion: "1.0.0",
+					ProtocolRange: ">=2.2 <3.0",
+					ProcessScope:  "shared",
+					Runtime:       &catalog.RuntimeRequirement{Kind: "none"},
+				},
+			},
+			{
+				PluginID:    "io.acme.alpha",
+				DisplayName: "acme",
+				Tagline:     "First Acme proxy by pluginId",
+				Stable: catalog.CatalogChannelEntry{
+					PluginVersion: "1.0.0",
+					ProtocolRange: ">=2.2 <3.0",
+					ProcessScope:  "shared",
+					Runtime:       &catalog.RuntimeRequirement{Kind: "none"},
+				},
+			},
+			{
+				PluginID:    "grok",
+				DisplayName: "Grok Build",
+				Tagline:     "xAI Grok Build integration",
+				Stable: catalog.CatalogChannelEntry{
+					PluginVersion: "0.8.0",
+					ProtocolRange: ">=2.2 <3.0",
+					ProcessScope:  "shared",
+					Runtime:       &catalog.RuntimeRequirement{Kind: "none"},
+				},
+			},
+		},
+	})
+
+	bundledDir := t.TempDir()
+	localProxies := map[string]string{}
+	for _, id := range []string{"claude", "codex", "io.gian.antigravity", "kimi", "grok", "ai.deepseek.harness"} {
+		binPath := filepath.Join(bundledDir, id+"-proxy")
+		if err := os.WriteFile(binPath, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+			t.Fatalf("write bundled proxy %s: %v", id, err)
+		}
+		localProxies[id] = binPath
+	}
+
+	mgr, err := NewManager(ctx, ManagerOptions{
+		DB:           db,
+		Bus:          evBus,
+		Supervisor:   proxy.NewSupervisor(),
+		Catalog:      catMgr,
+		LocalProxies: localProxies,
+		DataDir:      dataDir,
+	})
+	if err != nil {
+		t.Fatalf("NewManager: %v", err)
+	}
+	defer mgr.Close(ctx)
+
+	mux := http.NewServeMux()
+	mgr.RegisterRoutes(mux)
+
+	wantPluginIDs := []string{
+		"io.acme.alpha",
+		"io.acme.zeta",
+		"io.gian.antigravity",
+		"claude",
+		"codex",
+		"ai.deepseek.harness",
+		"grok",
+		"kimi",
+	}
+	wantProxyIDs := []string{
+		"io.acme.alpha",
+		"io.acme.zeta",
+		"antigravity",
+		"claude",
+		"codex",
+		"dsh",
+		"grok",
+		"kimi",
+	}
+
+	for _, tc := range []struct {
+		method string
+		path   string
+	}{
+		{http.MethodGet, "/api/proxies"},
+		{http.MethodPost, "/api/proxies/sync"},
+	} {
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, httptest.NewRequest(tc.method, tc.path, nil))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("%s %s status=%d body=%s", tc.method, tc.path, rec.Code, rec.Body.String())
+		}
+		var resp struct {
+			Catalog struct {
+				Items []struct {
+					PluginID    string `json:"pluginId"`
+					DisplayName string `json:"displayName"`
+				} `json:"items"`
+			} `json:"catalog"`
+			Items []struct {
+				PluginID string `json:"pluginId"`
+			} `json:"items"`
+			Proxies []struct {
+				ID string `json:"id"`
+			} `json:"proxies"`
+			Plugins []struct {
+				PluginID string `json:"pluginId"`
+			} `json:"plugins"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+			t.Fatalf("decode %s %s: %v", tc.method, tc.path, err)
+		}
+
+		gotCatalogIDs := make([]string, 0, len(resp.Catalog.Items))
+		for _, it := range resp.Catalog.Items {
+			gotCatalogIDs = append(gotCatalogIDs, it.PluginID)
+		}
+		if !slices.Equal(gotCatalogIDs, wantPluginIDs) {
+			t.Fatalf("%s %s catalog.items order = %v, want %v", tc.method, tc.path, gotCatalogIDs, wantPluginIDs)
+		}
+		if tc.method == http.MethodPost {
+			gotTopItems := make([]string, 0, len(resp.Items))
+			for _, it := range resp.Items {
+				gotTopItems = append(gotTopItems, it.PluginID)
+			}
+			if !slices.Equal(gotTopItems, wantPluginIDs) {
+				t.Fatalf("%s %s items order = %v, want %v", tc.method, tc.path, gotTopItems, wantPluginIDs)
+			}
+		}
+
+		gotProxyIDs := make([]string, 0, len(resp.Proxies))
+		for _, p := range resp.Proxies {
+			gotProxyIDs = append(gotProxyIDs, p.ID)
+		}
+		if !slices.Equal(gotProxyIDs, wantProxyIDs) {
+			t.Fatalf("%s %s proxies order = %v, want %v", tc.method, tc.path, gotProxyIDs, wantProxyIDs)
+		}
+
+		gotPluginIDs := make([]string, 0, len(resp.Plugins))
+		for _, p := range resp.Plugins {
+			gotPluginIDs = append(gotPluginIDs, p.PluginID)
+		}
+		if !slices.Equal(gotPluginIDs, wantPluginIDs) {
+			t.Fatalf("%s %s plugins order = %v, want %v", tc.method, tc.path, gotPluginIDs, wantPluginIDs)
+		}
 	}
 }

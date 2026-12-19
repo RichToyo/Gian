@@ -66,7 +66,7 @@ test('DeepSeek Harness Runtime has a complete exact npm lock', async () => {
   for (const name of ['dsh', 'dsh-mcp-client', 'dsh-office-kit', 'dsh-tool-document', 'dsh-tool-registry-ptc']) {
     assert.equal(lock.packages[`node_modules/@deepseek-ai/${name}`].version, '0.3.0-rc.3', name);
   }
-  assert.equal(lock.packages['node_modules/@modelcontextprotocol/client'].version, '2.3.0');
+  assert.equal(lock.packages['node_modules/@modelcontextprotocol/client'].version, '2.3.1');
   assert.equal(lock.packages['node_modules/fflate'].version, '0.8.3');
   for (const [path, candidate] of Object.entries(lock.packages)) {
     if (!path || candidate.link) continue;
@@ -202,5 +202,5 @@ test('explicit Runtime selection excludes unrelated builds and rejects ambiguous
   for (const selection of [[], ['kimi', 'kimi'], ['unknown'], [undefined]]) {
     assert.throws(() => selectRuntimeProviders(selection), /provider selection/);
   }
-  assert.deepEqual(selectRuntimeProviders(), ['claude', 'codex', 'kimi', 'grok', 'dsh', 'zcode', 'antigravity']);
+  assert.deepEqual(selectRuntimeProviders(), ['claude', 'codex', 'kimi', 'grok', 'dsh', 'antigravity']);
 });

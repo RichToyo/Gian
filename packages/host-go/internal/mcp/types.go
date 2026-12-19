@@ -212,7 +212,15 @@ type ChannelRuntime interface {
 
 // IMRuntime decouples unified im.* MCP methods from the host's IM service.
 type IMRuntime interface {
-	CallIM(ctx context.Context, botID, method string, params map[string]any) (any, error)
+	CallIM(ctx context.Context, botID, turnID, method string, params map[string]any) (any, error)
+}
+
+// IMVerifier is optionally implemented by IMRuntime backends (such as IM V2) whose
+// conversations and messages live outside legacy V1 SQLite tables.
+type IMVerifier interface {
+	VerifyBotConversationMembership(ctx context.Context, botID, conversationID string) error
+	VerifyBotMessageMembership(ctx context.Context, botID, messageID string) error
+	CheckChannelEntryOwnership(ctx context.Context, botID, targetID string, live pa.TurnOrigin) (found bool, owns bool, err error)
 }
 
 // InteractionRespondRequest carries validated interaction resolution parameters

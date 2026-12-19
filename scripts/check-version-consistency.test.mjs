@@ -3,6 +3,9 @@ import test from 'node:test';
 import {
   APP_MANIFESTS,
   INDEPENDENT_MANIFESTS,
+  loadProxyVersionSources,
+  parseBundledProxyVersions,
+  validateProxyVersionConsistency,
   validateVersionConsistency,
 } from './check-version-consistency.mjs';
 
@@ -99,4 +102,87 @@ test('version gate rejects malformed prerelease suffixes', () => {
     assert.equal(errors.length, 1, appVersion);
     assert.match(errors[0], /invalid app version/);
   }
+});
+
+function sampleProxyVersions(overrides = {}) {
+  const codex = {
+    id: 'codex',
+    pluginId: 'codex',
+    directory: 'codex-proxy',
+    packageVersion: '0.8.0',
+    manifestVersion: '0.8.0',
+    goPluginVersion: '0.8.0',
+    goPluginFile: 'packages/proxies-go/internal/codex/discover.go',
+    goPluginError: null,
+    bundledVersion: '0.8.0',
+    ...overrides,
+  };
+  return {
+    proxies: [codex],
+    bundledPluginIds: ['codex'],
+  };
+}
+
+test('proxy version gate passes when package, manifest, Go PluginVersion, and bundled map match', () => {
+  assert.deepEqual(validateProxyVersionConsistency(sampleProxyVersions()), []);
+  assert.deepEqual(validateVersionConsistency({
+    manifests: manifests(),
+    changelog: '## [1.2.3]\n',
+    proxyVersions: sampleProxyVersions(),
+  }), []);
+});
+
+test('proxy version gate rejects drift in any proxy version source', () => {
+  for (const field of ['packageVersion', 'manifestVersion', 'goPluginVersion', 'bundledVersion']) {
+    const errors = validateProxyVersionConsistency(sampleProxyVersions({ [field]: '0.7.9' }));
+    assert.equal(errors.length, 1, field);
+    assert.match(errors[0], /proxy version mismatch/);
+  }
+});
+
+test('proxy version gate rejects missing Go PluginVersion, missing bundled entry, and unknown bundled entry', () => {
+  const missingGo = validateProxyVersionConsistency(sampleProxyVersions({
+    goPluginVersion: null,
+    goPluginError: 'packages/proxies-go/internal/codex is missing PluginVersion constant',
+  }));
+  assert.equal(missingGo.length, 1);
+  assert.match(missingGo[0], /missing PluginVersion/);
+
+  const missingBundled = validateProxyVersionConsistency({
+    proxies: [{ ...sampleProxyVersions().proxies[0], bundledVersion: null }],
+    bundledPluginIds: [],
+  });
+  assert.equal(missingBundled.length, 1);
+  assert.match(missingBundled[0], /missing version/);
+
+  const extraBundled = validateProxyVersionConsistency({
+    proxies: sampleProxyVersions().proxies,
+    bundledPluginIds: ['codex', 'io.gian.unknown'],
+  });
+  assert.equal(extraBundled.length, 1);
+  assert.match(extraBundled[0], /unknown BundledProxyVersions entry io\.gian\.unknown/);
+});
+
+test('parseBundledProxyVersions parses Go map entries and rejects malformed input', () => {
+  const parsed = parseBundledProxyVersions(`
+package catalog
+var BundledProxyVersions = map[string]string{
+  "claude": "0.8.0",
+  "io.gian.antigravity": "0.8.0",
+}
+`);
+  assert.deepEqual(parsed, { claude: '0.8.0', 'io.gian.antigravity': '0.8.0' });
+  assert.throws(() => parseBundledProxyVersions('package catalog'), /missing BundledProxyVersions/);
+  assert.throws(() => parseBundledProxyVersions(`
+var BundledProxyVersions = map[string]string{
+  "codex": "0.8.0",
+  "codex": "0.8.0",
+}
+`), /duplicate BundledProxyVersions/);
+});
+
+test('repository proxy version sources stay aligned across all 6 proxies', () => {
+  const sources = loadProxyVersionSources();
+  assert.equal(sources.proxies.length, 6);
+  assert.deepEqual(validateProxyVersionConsistency(sources), []);
 });

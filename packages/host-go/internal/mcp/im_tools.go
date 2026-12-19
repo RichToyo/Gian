@@ -9,6 +9,9 @@ import (
 )
 
 func (d *Dispatcher) verifyBotMessageMembership(ctx context.Context, botID, messageID string) error {
+	if verifier, ok := d.im.(IMVerifier); ok && verifier != nil {
+		return verifier.VerifyBotMessageMembership(ctx, botID, messageID)
+	}
 	var conversationID string
 	if err := d.db.Reader().QueryRowContext(ctx, `SELECT conversation_id FROM im_messages WHERE id = ?`, messageID).Scan(&conversationID); err != nil {
 		return fmt.Errorf("message %q not found", messageID)
@@ -79,7 +82,7 @@ func (d *Dispatcher) execIM(ctx context.Context, actor Actor, reqID, method stri
 			return errResult(reqID, ErrCodePermissionDenied, "channel turns cannot open or access DMs")
 		}
 	}
-	out, err := d.im.CallIM(ctx, botID, method, params)
+	out, err := d.im.CallIM(ctx, botID, liveOrigin.TurnID, method, params)
 	if err != nil {
 		return mapPAError(reqID, err)
 	}

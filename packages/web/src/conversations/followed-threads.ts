@@ -60,7 +60,8 @@ export function orderFollowed(threads: readonly FollowedThread[]): FollowedThrea
 
 export function visibleFollowed(threads: readonly FollowedThread[], unreadOnly: boolean): FollowedThread[] {
   const ordered = orderFollowed(threads);
-  return unreadOnly ? ordered.filter(isUnreadThread) : ordered;
+  return unreadOnly ? ordered.filter(isUnreadThread)
+    : ordered.sort((a, b) => Number(isUnreadThread(b)) - Number(isUnreadThread(a)));
 }
 
 export const THREADS_UNREAD_ONLY_KEY = 'gian.conversations.threads.unreadOnly';
@@ -124,7 +125,15 @@ export class FollowedThreadsStore {
     this.unsubscribe = this.source.subscribe(raw => this.onEvent(raw), this.snapshot.revision);
   }
 
+  private refreshTimer?: ReturnType<typeof setTimeout>;
+
+  scheduleRefresh(): void {
+    clearTimeout(this.refreshTimer);
+    this.refreshTimer = setTimeout(() => void this.load(), 180);
+  }
+
   stop(): void {
+    clearTimeout(this.refreshTimer);
     this.unsubscribe?.();
     this.unsubscribe = null;
     this.controller?.abort();

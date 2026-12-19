@@ -161,7 +161,7 @@ func TestWireM2_StaleTSPluginCannotDowngradeBundledGoProxy(t *testing.T) {
 		ManagedPlugins: true,
 	}
 
-	// 1. Stale 0.7 TS plugin (proxy.mjs @ 0.4.6) installed in ~/.gian/plugins/codex MUST NOT downgrade bundled Go binary (0.4.6)!
+	// 1. Stale 0.7 TS plugin (proxy.mjs @ 0.4.6) installed in ~/.gian/plugins/codex MUST NOT downgrade bundled Go binary (0.8.0)!
 	catMgr := installSignedTestPlugin(t, dataDir, pub, priv, 1, "codex", "0.4.6", "proxy.mjs")
 	spawner := makeProductionProxySpawnerWithLocal(cfg, db, catMgr, map[string]string{"codex": bundledBin}, nil, nil)
 	spec, err := spawner(ctx, storage.Session{ID: "s1", Executor: "codex"}, t.TempDir())
@@ -172,14 +172,14 @@ func TestWireM2_StaleTSPluginCannotDowngradeBundledGoProxy(t *testing.T) {
 		t.Fatalf("expected bundled Go proxy %q to win over stale .mjs catalog plugin, got cmd=%q args=%v", bundledBin, spec.Command, spec.Args)
 	}
 
-	// 2. Newer native Go proxy binary (codex-proxy @ 0.4.7) installed via Catalog MUST override bundled Go binary (0.4.6)!
-	catMgr = installSignedTestPlugin(t, dataDir, pub, priv, 2, "codex", "0.4.7", "codex-proxy")
+	// 2. Newer native Go proxy binary (codex-proxy @ 0.8.1) installed via Catalog MUST override bundled Go binary (0.8.0)!
+	catMgr = installSignedTestPlugin(t, dataDir, pub, priv, 2, "codex", "0.8.1", "codex-proxy")
 	spawner = makeProductionProxySpawnerWithLocal(cfg, db, catMgr, map[string]string{"codex": bundledBin}, nil, nil)
 	spec, err = spawner(ctx, storage.Session{ID: "s2", Executor: "codex"}, t.TempDir())
 	if err != nil {
 		t.Fatalf("spawner with newer Go catalog plugin: %v", err)
 	}
-	if spec.Command == bundledBin || !strings.HasSuffix(spec.Command, "codex-proxy") || !strings.Contains(spec.Command, filepath.Join("plugins", "codex", "0.4.7")) {
-		t.Fatalf("expected newer catalog Go binary 0.4.7 to win over bundled 0.4.6, got cmd=%q args=%v", spec.Command, spec.Args)
+	if spec.Command == bundledBin || !strings.HasSuffix(spec.Command, "codex-proxy") || !strings.Contains(spec.Command, filepath.Join("plugins", "codex", "0.8.1")) {
+		t.Fatalf("expected newer catalog Go binary 0.8.1 to win over bundled 0.8.0, got cmd=%q args=%v", spec.Command, spec.Args)
 	}
 }

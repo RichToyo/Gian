@@ -94,16 +94,21 @@ export class ConversationStore {
   private readonly pending = new Map<string, AbortController>();
   private readonly inFlightHistory = new Map<string, { revision: number; promise: Promise<ConversationHistory | null> }>();
   private readonly acked = new Map<string, number>();
+  private readSession = new AbortController();
+
+  get readSignal() { return this.readSession.signal; }
   private unsubscribe: (() => void) | null = null;
 
-  constructor(private readonly adapter: ConversationAdapter) {}
+  constructor(private readonly adapter: ConversationAdapter, private readonly onThreadRead?: () => void) {}
 
   start(): void {
     if (this.unsubscribe) return;
+    if (this.readSignal.aborted) this.readSession = new AbortController();
     this.unsubscribe = this.adapter.subscribe(event => { void this.handleEvent(event); });
   }
 
   stop(): void {
+    this.readSession.abort();
     this.unsubscribe?.();
     this.unsubscribe = null;
     for (const controller of this.pending.values()) controller.abort();
@@ -227,13 +232,19 @@ export class ConversationStore {
     return run;
   }
 
+  // Background reads must not cancel interactive loads or replace a pane's paged history.
+  async threadReadPage(channelId: string, rootId: string, query: PageQuery, signal: AbortSignal) {
+    const page = conversationThreadSchema.parse(await this.adapter.thread(channelId, rootId, query, signal));
+    return page.channelId === channelId && page.root.id === rootId ? page : null;
+  }
+
   async loadThread(channelId: string, rootId: string, query: PageQuery = {}): Promise<ConversationThread | null> {
     const key = `${channelId}\u0000thread\u0000${rootId}`;
     const load = this.begin(key);
     try {
-      const page = conversationThreadSchema.parse(await this.adapter.thread(channelId, rootId, query, load.signal));
+      const page = await this.threadReadPage(channelId, rootId, query, load.signal);
       const state = this.channel(channelId);
-      if (!load.current() || state.revoked || page.channelId !== channelId || page.root.id !== rootId) return null;
+      if (!load.current() || state.revoked || !page) return null;
       if (state.epoch !== null && page.epoch !== state.epoch) return null;
       this.patchChannel(channelId, current => {
         const threads = new Map(current.threads);
@@ -332,7 +343,13 @@ export class ConversationStore {
     const key = `${input.channelId}\u0000${input.epoch}\u0000${input.rootId ?? ''}`;
     if ((this.acked.get(key) ?? 0) >= input.throughSeq) return false;
     this.acked.set(key, input.throughSeq);
-    await this.adapter.ack(input);
+    try {
+      await this.adapter.ack(input);
+    } catch (error) {
+      if (this.acked.get(key) === input.throughSeq) this.acked.delete(key);
+      throw error;
+    }
+    if (input.rootId) this.onThreadRead?.();
     return true;
   }
 

@@ -16,6 +16,7 @@ import (
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/config"
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/connector"
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/pa"
+	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/paprompt"
 )
 
 const (
@@ -220,6 +221,9 @@ func (s *Server) handleInternalMCP(w http.ResponseWriter, r *http.Request) {
 		if actor.HasGrant("schedule.create") {
 			instructions += " When proposing a recurring or one-shot automation via schedule.create, provide an explicit IANA timezone and wait for owner confirmation."
 		}
+		if bot {
+			instructions += "\n" + paprompt.IMReplies
+		}
 		writeJSONRPCResult(w, trimmedID, map[string]any{
 			"protocolVersion": MCPProtocolVersion,
 			"capabilities": map[string]any{
@@ -227,7 +231,7 @@ func (s *Server) handleInternalMCP(w http.ResponseWriter, r *http.Request) {
 			},
 			"serverInfo": map[string]any{
 				"name":    "gian-host-mcp",
-				"version": "0.8.1",
+				"version": "0.8.0",
 			},
 			"instructions": instructions,
 		})

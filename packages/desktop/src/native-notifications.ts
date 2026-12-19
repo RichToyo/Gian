@@ -1,5 +1,10 @@
 import { createHash } from 'node:crypto';
-import { ATTENTION_EVENT_LABELS } from '@gian/shared';
+import {
+  ATTENTION_EVENT_LABELS,
+  AttentionBurstCoalescer,
+  attentionBurstKey,
+  formatAttentionBurstBody,
+} from '@gian/shared';
 import type {
   AttentionChannelEntryTarget,
   AttentionControlMessage,
@@ -207,6 +212,10 @@ export interface NativeNotificationServiceOptions {
   maxWithdrawFailures?: number;
   maxRememberedIds?: number;
   maxActiveNotifications?: number;
+  /** Clock used for burst coalescing. Defaults to `Date.now`. */
+  now?: () => number;
+  /** Sliding cooldown window (ms) for coalescing rapid sequential completion notifications. */
+  burstWindowMs?: number;
 }
 
 const DEFAULT_WITHDRAW_FAILURES = 4;
@@ -442,6 +451,10 @@ export class NativeNotificationService {
   private disposed = false;
   private readonly maxWithdrawFailures: number;
   private readonly scheduleWithdrawRetry: (run: () => void) => () => void;
+  private readonly now: () => number;
+  private readonly burstCoalescer: AttentionBurstCoalescer;
+  /** Latest message id owning a burst-eligible OS notification id. */
+  private burstOwnerByOsId = new Map<string, string>();
   /** Failed remove attempts per os id. A successful remove clears that id only. */
   private withdrawFailures = new Map<string, number>();
   private withdrawRetryCancels = new Map<string, () => void>();
@@ -467,6 +480,11 @@ export class NativeNotificationService {
     this.maxActiveNotifications = Math.max(1, options.maxActiveNotifications ?? 64);
     this.maxWithdrawFailures = Math.max(1, options.maxWithdrawFailures ?? DEFAULT_WITHDRAW_FAILURES);
     this.scheduleWithdrawRetry = options.scheduleWithdrawRetry ?? defaultScheduleWithdrawRetry;
+    this.now = options.now ?? Date.now;
+    this.burstCoalescer = new AttentionBurstCoalescer({
+      ...(options.burstWindowMs !== undefined ? { windowMs: options.burstWindowMs } : {}),
+      maxEntries: this.maxRememberedIds,
+    });
     this.preferences = sanitizeDesktopNotificationPreferences(options.store.load());
     try {
       const loaded = options.localeStore?.loadLocale() ?? null;
@@ -636,35 +654,76 @@ export class NativeNotificationService {
       return false;
     }
 
-    const osId = osIdForMessage(this.hostId, message);
+    const defaultOsId = osIdForMessage(this.hostId, message);
+    const now = this.now();
+    const burstKey = attentionBurstKey(message);
+    const burst = burstKey ? this.burstCoalescer.evaluate(burstKey, defaultOsId, now) : null;
+    const osId = burst ? burst.notificationId : defaultOsId;
     const copy = this.copyFor(message);
+    const body = burst?.coalesced ? formatAttentionBurstBody(burst.count) : copy.body;
+    const silent = burst?.coalesced ? true : !this.preferences.sound;
+    const isCurrentBurstOwner = (): boolean => (
+      !burstKey || !this.burstOwnerByOsId.has(osId) || this.burstOwnerByOsId.get(osId) === message.id
+    );
+    const releaseBurstOwnership = (clearCoalescer: boolean): void => {
+      if (!burstKey) return;
+      if (this.burstOwnerByOsId.get(osId) === message.id) {
+        this.burstOwnerByOsId.delete(osId);
+      }
+      if (clearCoalescer && burst) {
+        this.burstCoalescer.clearIfMatches(burstKey, osId, burst.count);
+      }
+    };
     try {
       const handle = this.options.delivery.show({
         id: osId,
         title: copy.title,
-        body: copy.body,
-        silent: !this.preferences.sound,
+        body,
+        silent,
       }, {
         onClick: () => {
           // Some Electron/macOS versions do not emit `close` after `click`.
           // Drop the strong handle here. The OS notification is removed by id;
           // the persisted ref stays until that remove succeeds.
           this.active.delete(message.id);
-          this.forgetChannelActivation(osId);
-          this.withdrawOsId(osId);
+          if (isCurrentBurstOwner()) {
+            releaseBurstOwnership(true);
+            this.forgetChannelActivation(osId);
+            this.withdrawOsId(osId);
+          }
           this.options.onActivate(target);
         },
         onClose: () => {
           this.active.delete(message.id);
-          if (!this.disposed) this.forgetChannelActivation(osId);
+          if (isCurrentBurstOwner()) {
+            releaseBurstOwnership(!this.disposed);
+            if (!this.disposed) this.forgetChannelActivation(osId);
+          }
         },
         onFailed: () => {
           this.active.delete(message.id);
-          this.forgetChannelActivation(osId);
+          if (isCurrentBurstOwner()) {
+            releaseBurstOwnership(true);
+            this.forgetChannelActivation(osId);
+          }
           this.lastError = 'delivery_failed';
           this.emit();
         },
       });
+      if (burstKey && burst) {
+        const previousMessageId = this.burstOwnerByOsId.get(osId);
+        if (previousMessageId && previousMessageId !== message.id) {
+          this.active.delete(previousMessageId);
+        }
+        this.burstOwnerByOsId.delete(osId);
+        this.burstOwnerByOsId.set(osId, message.id);
+        while (this.burstOwnerByOsId.size > this.maxActiveNotifications) {
+          const oldestOsId = this.burstOwnerByOsId.keys().next().value as string | undefined;
+          if (!oldestOsId) break;
+          this.burstOwnerByOsId.delete(oldestOsId);
+        }
+        this.burstCoalescer.record(burstKey, burst, now);
+      }
       this.posted.add(osId);
       this.active.set(message.id, handle);
       this.trackShownRef(message, this.storedRevision(message), true);
@@ -707,6 +766,8 @@ export class NativeNotificationService {
     this.withdrawRetryCancels.clear();
     for (const notification of this.active.values()) notification.close?.();
     this.active.clear();
+    this.burstOwnerByOsId.clear();
+    this.burstCoalescer.clear();
     this.pendingAttention.clear();
     this.listeners.clear();
   }

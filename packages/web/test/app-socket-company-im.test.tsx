@@ -26,6 +26,7 @@ import {
 } from '../src/company-im/index.js';
 import { CompanyImSettingsPage } from '../src/company-im/settings/CompanyImSettingsPage.js';
 import { useCompanyImDirectoryVersion } from '../src/company-im/provider.js';
+import { subscribeImLiveRefresh, type ImLiveRefreshEvent } from '../src/conversations/im-live-refresh.js';
 
 vi.mock('../src/api.js', async importOriginal => {
   const actual = await importOriginal<typeof import('../src/api.js')>();
@@ -248,6 +249,79 @@ describe('useAppSocket Company IM wiring', () => {
       act(() => ws.emit(frame));
       await waitFor(() => expect(statusSpy.mock.calls.length).toBeGreaterThan(before));
     }
+  });
+
+  it('publishes live conversation refresh events on im:message_updated, im:changed, im:message_failed, and im:message_pending', async () => {
+    const { ws, unmountSocket } = setupSocket();
+    const { api, statusSpy } = createMutableStatusApi(enrolledStatus('connected'));
+    const events: ImLiveRefreshEvent[] = [];
+    const unsubscribe = subscribeImLiveRefresh(event => events.push(event));
+
+    render(
+      <CompanyImProvider api={api}>
+        <CompanyImSettingsPage />
+      </CompanyImProvider>,
+    );
+    await waitFor(() => expect(screen.getByTestId('coim-connection')).toHaveTextContent('Connected'));
+
+    const callsBefore = statusSpy.mock.calls.length;
+    act(() => {
+      ws.emit({
+        type: 'im:message_updated',
+        conversation_id: 'c-live',
+        message: { id: 'm-1', body: 'Edited live', edited_at: '2026-01-01T00:02:00.000Z' },
+      });
+      ws.emit({
+        type: 'im:changed',
+        scope: 'message',
+        conversation_id: 'c-live',
+        revision: 7,
+      });
+      ws.emit({
+        type: 'im:message_pending',
+        conversation_id: 'c-live',
+        message_id: 'm-2',
+        client_msg_id: 'cm-2',
+      } as unknown as ServerToClientMessage);
+      ws.emit({
+        type: 'im:message_failed',
+        conversation_id: 'c-live',
+        message_id: 'm-3',
+        client_msg_id: 'cm-3',
+        error: 'Relay unreachable',
+      } as unknown as ServerToClientMessage);
+    });
+
+    await waitFor(() => expect(statusSpy.mock.calls.length).toBeGreaterThan(callsBefore));
+    expect(events).toEqual([
+      {
+        type: 'im:message_updated',
+        conversationId: 'c-live',
+        message: { id: 'm-1', body: 'Edited live', edited_at: '2026-01-01T00:02:00.000Z' },
+      },
+      {
+        type: 'im:changed',
+        conversationId: 'c-live',
+        scope: 'message',
+        revision: 7,
+      },
+      {
+        type: 'im:message_pending',
+        conversationId: 'c-live',
+        messageId: 'm-2',
+        clientMsgId: 'cm-2',
+      },
+      {
+        type: 'im:message_failed',
+        conversationId: 'c-live',
+        messageId: 'm-3',
+        clientMsgId: 'cm-3',
+        error: 'Relay unreachable',
+      },
+    ]);
+
+    unsubscribe();
+    unmountSocket();
   });
 });
 

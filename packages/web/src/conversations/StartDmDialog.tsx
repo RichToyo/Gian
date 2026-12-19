@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { MessageSquarePlus, Search, X } from 'lucide-react';
 import type { BotView } from '../bots/bots-client.js';
+import { useCompanyImDirectoryVersion } from '../company-im/provider.js';
 import { useT } from '../i18n/index.js';
 import { readRemoteBots } from '../operations/groups.js';
 import { imRequest, ImRequestError } from './host-im-extras.js';
@@ -10,15 +11,16 @@ interface Candidate {
   can_dm: boolean;
   connected: boolean;
   conversation_id?: string;
-  member: { kind: string; is_local: boolean; id: string; display_name: string; handle: string; host_label?: string; status?: string };
+  member: { kind: string; is_local: boolean; id: string; local_bot_id?: string; display_name: string; handle: string; host_label?: string; status?: string };
 }
-type Peer = { id: string; name: string; handle: string; host?: string; connected?: boolean; localMember?: string; existingConversationId?: string };
+type Peer = { id: string; name: string; handle: string; host?: string; connected?: boolean; localMember?: string; localBotId?: string; existingConversationId?: string };
 type OpenResult = { channelId?: string; conversation?: { id: string } };
 
 export function StartDmDialog({ bots, onClose, onOpen }: {
   bots: readonly BotView[]; onClose(): void; onOpen(id: string): void;
 }) {
   const t = useT();
+  const directoryVersion = useCompanyImDirectoryVersion();
   const [query, search] = useState('');
   const [members, setMembers] = useState<Peer[]>([]);
   const [busy, setBusy] = useState(false);
@@ -28,33 +30,70 @@ export function StartDmDialog({ bots, onClose, onOpen }: {
   useEffect(() => {
     const controller = new AbortController();
     const { signal } = controller;
-    // The remote directory has presence, but only DM search checks DM permissions.
-    void Promise.all([
+    // The remote directory has presence, while DM search checks DM permissions.
+    void Promise.allSettled([
       imRequest<{ dms: Candidate[] }>('dm/search?q=', 'GET', undefined, signal),
-      readRemoteBots(signal).catch(() => []),
-    ]).then(([result, remote]) => {
+      readRemoteBots(signal),
+    ]).then(([dmRes, remoteRes]) => {
       if (signal.aborted) return;
-      const presence = new Map(remote.map(bot => [bot.memberId, bot]));
+      const remote = remoteRes.status === 'fulfilled' ? remoteRes.value : [];
+      const dmOk = dmRes.status === 'fulfilled';
+      if (!dmOk && remote.length === 0) {
+        setDiscovery('unavailable');
+        return;
+      }
+      const presence = new Map(remote.filter(bot => bot.memberId).map(bot => [bot.memberId!, bot]));
       const inactiveStatuses = new Set(['offboarded', 'deleted', 'inactive', 'missing']);
-      setMembers(result.dms.filter(row => row.can_dm && (!row.member.status || !inactiveStatuses.has(row.member.status))).map(row => {
-        const { member } = row;
-        const bot = presence.get(member.id);
-        return { id: member.id, name: member.display_name, handle: member.handle,
-          ...(row.conversation_id ? { existingConversationId: row.conversation_id } : {}),
-          ...(member.is_local ? { localMember: member.id } : {
-            host: member.host_label || bot?.environmentName || t('im.startDm.remoteFallback'),
-            connected: bot?.connected ?? row.connected,
-          }) };
-      }));
+      const seen = new Set<string>();
+      const next: Peer[] = [];
+      if (dmOk) {
+        for (const row of dmRes.value.dms) {
+          const { member } = row;
+          seen.add(member.id);
+          if (!row.can_dm || (member.status && inactiveStatuses.has(member.status))) continue;
+          const bot = presence.get(member.id);
+          next.push({
+            id: member.id,
+            name: member.display_name,
+            handle: member.handle,
+            ...(row.conversation_id ? { existingConversationId: row.conversation_id } : {}),
+            ...(member.is_local
+              ? { localMember: member.id, ...(member.local_bot_id ? { localBotId: member.local_bot_id } : {}) }
+              : {
+                  host: member.host_label || bot?.environmentName || t('im.startDm.remoteFallback'),
+                  connected: bot?.connected ?? row.connected,
+                }),
+          });
+        }
+      }
+      for (const bot of remote) {
+        const memberId = bot.memberId ?? bot.remoteBotId;
+        if (!memberId || seen.has(memberId) || inactiveStatuses.has(bot.status)) continue;
+        seen.add(memberId);
+        next.push({
+          id: memberId,
+          name: bot.name,
+          handle: bot.handle ?? bot.remoteBotId,
+          host: bot.environmentName || t('im.startDm.remoteFallback'),
+          connected: bot.connected,
+        });
+      }
+      setMembers(next);
       setDiscovery('');
-    }).catch(() => { if (!signal.aborted) setDiscovery('unavailable'); });
+    });
     return () => controller.abort();
-  }, [t]);
+  }, [t, directoryVersion]);
 
-  const locals = new Map(members.filter(peer => peer.localMember).map(peer => [peer.id, peer]));
+  const locals = new Map<string, Peer>();
+  for (const peer of members) {
+    if (!peer.localMember) continue;
+    locals.set(peer.id, peer);
+    if (peer.localBotId) locals.set(peer.localBotId, peer);
+  }
   const peers: Peer[] = bots.filter(bot => bot.deletedAt == null).map(bot => {
-    const member = locals.get('bot_' + bot.id);
+    const member = locals.get('bot_' + bot.id) ?? locals.get(bot.id);
     return { id: bot.id, name: bot.name, handle: member?.handle ?? bot.id,
+      ...(member?.existingConversationId ? { existingConversationId: member.existingConversationId } : {}),
       ...(member ? { localMember: member.id } : {}) };
   });
   peers.push(...members.filter(peer => peer.host));

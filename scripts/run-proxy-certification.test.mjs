@@ -297,10 +297,7 @@ test('Proxy publication accepts a fresh full-shipping artifact certificate for t
     /certificate run 123 != 999[\s\S]*run attempt 1 != 2[\s\S]*repository RichLogic\/Gian != Other\/Gian/,
   );
 
-  const changedSource = structuredClone(certificate);
-  changedSource.runtimeArtifacts.find(candidate => candidate.provider === 'zcode').source.commit = 'f'.repeat(40);
-  assert.match(validateProxyReleaseCertificate(changedSource, { revision }).join('\n'), /pinned Git source/);
-  const missingZcode = structuredClone(certificate);
-  missingZcode.runtimeArtifacts = missingZcode.runtimeArtifacts.filter(candidate => candidate.provider !== 'zcode');
-  assert.match(validateProxyReleaseCertificate(missingZcode, { revision }).join('\n'), /zcode managed Runtime/);
+  const missingGrok = structuredClone(certificate);
+  missingGrok.runtimeArtifacts = missingGrok.runtimeArtifacts.filter(candidate => candidate.provider !== 'grok');
+  assert.match(validateProxyReleaseCertificate(missingGrok, { revision }).join('\n'), /grok managed Runtime/);
 });

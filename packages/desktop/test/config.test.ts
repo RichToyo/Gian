@@ -256,6 +256,46 @@ test('multi-instance dev mode honors GIAN_HOST_PORT and --user-data-dir for isol
     ).userDataPath,
     '/tmp/env-wins',
   );
+  // Isolated multi-instance defaults userDataPath to <GIAN_DATA_DIR>/electron-user-data
+  // when neither GIAN_DESKTOP_USER_DATA_DIR nor --user-data-dir is supplied.
+  assert.equal(
+    resolveDesktopApplicationIdentity(
+      true,
+      '/tmp/app-data',
+      { GIAN_DEV_MULTI_INSTANCE: '1', GIAN_DATA_DIR: '/tmp/inst-a' },
+      'dev',
+    ).userDataPath,
+    '/tmp/inst-a/electron-user-data',
+  );
+  assert.equal(
+    resolveDesktopApplicationIdentity(
+      true,
+      '/tmp/app-data',
+      { GIAN_DESKTOP_SMOKE_MANAGE_HOST: '1', GIAN_DATA_DIR: '/tmp/inst-b' },
+    ).userDataPath,
+    '/tmp/inst-b/electron-user-data',
+  );
+  // Explicit --user-data-dir still overrides the GIAN_DATA_DIR fallback.
+  assert.equal(
+    resolveDesktopApplicationIdentity(
+      true,
+      '/tmp/app-data',
+      { GIAN_DEV_MULTI_INSTANCE: '1', GIAN_DATA_DIR: '/tmp/inst-a' },
+      'dev',
+      ['GianDev', '--user-data-dir=/tmp/explicit-profile'],
+    ).userDataPath,
+    '/tmp/explicit-profile',
+  );
+  // Outside isolated multi-instance mode, GIAN_DATA_DIR does not alter userDataPath.
+  assert.equal(
+    resolveDesktopApplicationIdentity(
+      true,
+      '/tmp/app-data',
+      { GIAN_DATA_DIR: '/tmp/regular-dev' },
+      'dev',
+    ).userDataPath,
+    '/tmp/app-data/GianDev',
+  );
 });
 
 test('GianDev auto-boots directly into dev mode without an environment picker and never selects production ~/.gian', () => {

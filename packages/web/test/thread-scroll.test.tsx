@@ -64,6 +64,18 @@ describe('the thread pane fills its container, and its replies scroll', () => {
     expect(decl(dock.body, 'bottom')).toBe('0');
     expect(decl(dock.body, 'background')).toBeTruthy();
   });
+
+  it('gives the thread scroller enough top padding to clear the root row’s floating hover toolbar', () => {
+    const body = ruleFor(conversations, '.cv-thread-drawer .cv-pane-body')!;
+    const acts = ruleFor(conversations, '.cv-acts')!;
+    const topPadding = Number.parseFloat(decl(body.body, 'padding-top') ?? decl(body.body, 'padding')?.split(/\s+/)[0] ?? 'NaN');
+    const actsTop = Number.parseFloat(decl(acts.body, 'top') ?? 'NaN');
+    expect(Number.isFinite(topPadding)).toBe(true);
+    expect(Number.isFinite(actsTop)).toBe(true);
+    // .cv-acts sits above the row (negative top) with a 1px --shadow-2 ring and
+    // focus-visible outline; the root row is the scroller's first child.
+    expect(topPadding).toBeGreaterThanOrEqual(Math.abs(Math.min(0, actsTop)) + 1);
+  });
 });
 
 describe('the thread composer is the reply list’s last row', () => {

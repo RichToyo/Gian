@@ -31,7 +31,7 @@ func setupQAR1TestStack(t *testing.T) (http.Handler, *sqlite.DB, *m2Runtime, *m4
 	}
 	for _, binName := range []string{
 		"antigravity-proxy", "cc-proxy", "codex-proxy",
-		"dsh-proxy", "grok-proxy", "kimi-proxy", "zcode-proxy",
+		"dsh-proxy", "grok-proxy", "kimi-proxy",
 	} {
 		if err := os.WriteFile(filepath.Join(bundledDir, binName), []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
 			t.Fatalf("write stub proxy %s: %v", binName, err)
@@ -96,7 +96,7 @@ func setupQAR1TestStack(t *testing.T) (http.Handler, *sqlite.DB, *m2Runtime, *m4
 	return srv, store, m2, m4m5, fakeHome
 }
 
-func TestQAR1_Case1_CamelCaseAgentCreateAndAllSevenPlugins(t *testing.T) {
+func TestQAR1_Case1_CamelCaseAgentCreateAndAllSixPlugins(t *testing.T) {
 	handler, _, _, _, _ := setupQAR1TestStack(t)
 
 	expectedNames := map[string]string{
@@ -106,7 +106,6 @@ func TestQAR1_Case1_CamelCaseAgentCreateAndAllSevenPlugins(t *testing.T) {
 		"kimi":                "Kimi Code",
 		"grok":                "Grok CLI",
 		"ai.deepseek.harness": "DeepSeek Harness",
-		"com.zhipu.zcode":     "ZCode",
 	}
 
 	for pluginID, wantName := range expectedNames {
@@ -202,7 +201,7 @@ func TestQAR1_Case2_PABotSessionConformsToSharedContract(t *testing.T) {
 func TestQAR1_Case3_Case4_Case5_ProxiesAgentsReadinessAndZero404s(t *testing.T) {
 	handler, _, _, _, fakeHome := setupQAR1TestStack(t)
 
-	// 1. GET /api/proxies must populate top-level `plugins` with all 7 bundled proxies
+	// 1. GET /api/proxies must populate top-level `plugins` with all 6 bundled proxies
 	recProx := httptest.NewRecorder()
 	handler.ServeHTTP(recProx, httptest.NewRequest(http.MethodGet, "/api/proxies", nil))
 	if recProx.Code != http.StatusOK {
@@ -229,11 +228,11 @@ func TestQAR1_Case3_Case4_Case5_ProxiesAgentsReadinessAndZero404s(t *testing.T) 
 	if err := json.Unmarshal(recProx.Body.Bytes(), &proxBody); err != nil {
 		t.Fatalf("decode /api/proxies: %v", err)
 	}
-	if len(proxBody.Plugins) != 7 {
-		t.Fatalf("Case #4: expected 7 top-level plugins, got %d (%s)", len(proxBody.Plugins), recProx.Body.String())
+	if len(proxBody.Plugins) != 6 {
+		t.Fatalf("Case #4: expected 6 top-level plugins, got %d (%s)", len(proxBody.Plugins), recProx.Body.String())
 	}
-	if len(proxBody.Catalog.Items) != 7 {
-		t.Fatalf("Case #4: expected 7 catalog items, got %d", len(proxBody.Catalog.Items))
+	if len(proxBody.Catalog.Items) != 6 {
+		t.Fatalf("Case #4: expected 6 catalog items, got %d", len(proxBody.Catalog.Items))
 	}
 
 	// Verify Case #5: every advertised logo (both query and path variant) and doc URL returns 200 OK!

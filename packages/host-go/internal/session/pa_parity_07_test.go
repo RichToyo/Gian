@@ -266,7 +266,7 @@ func TestVerbatim07PAPromptAndDynamicOpenWorkItems(t *testing.T) {
 		t.Fatalf("insert pa_jobs: %v", err)
 	}
 	promptWithJobs := m.botCharter(ctx, sess.ID)
-	if !strings.Contains(promptWithJobs, "Open work items:\n- job-open-1 [open] Fix CI: Make all Go tests pass") {
+	if !strings.Contains(promptWithJobs, "Open work items:\n- job-open-1 [open] Fix CI") || strings.Contains(promptWithJobs, "Make all Go tests pass") {
 		t.Fatalf("expected live open work item in prompt, got:\n%s", promptWithJobs)
 	}
 	if strings.Contains(promptWithJobs, "job-done-2") {

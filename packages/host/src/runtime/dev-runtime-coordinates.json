@@ -31,8 +31,8 @@
     "entryRelativePath": "node_modules/@deepseek-ai/dsh/lib/bin.js",
     "build": {
       "kind": "dsh-lock",
-      "packageSha256": "7b6f6be3d1c81d7f77ed3421e750b7a38f8ce17e1f9a2c26e719a4f7fa270849",
-      "lockSha256": "560b22889a75da9033623208a8e5f65b23ef692f68be54ca09d145ab8e8a1a83"
+      "packageSha256": "d63a2be7777c9dcab81be65bdd8a51b110f4e5379fa5fb38b5670f723c1168a8",
+      "lockSha256": "510f746860ccd6f219de698b0a8183e118fff9fd5ce5013fc780216d8eef9a16"
     },
     "asset": {
       "sha256": "4efb2d6e6daebc9c7b87ad9a0adec6506cd58f251897a32d00763ec5647c42a5",
@@ -61,18 +61,6 @@
       "url": "https://github.com/MoonshotAI/kimi-code/releases/download/%40moonshot-ai/kimi-code%402.10.0/kimi-code-darwin-arm64.tar.gz",
       "sha256": "3c5d31938b702faf6744a9954faf5cb13fc1997c37a1b343733aa0f946ca33e4",
       "size": 61719224
-    }
-  },
-  {
-    "pluginId": "com.zhipu.zcode",
-    "runtimeId": "zcode",
-    "version": "0.17.1",
-    "format": "tar.gz",
-    "entryRelativePath": "zcode/agent/zcode.cjs",
-    "asset": {
-      "url": "https://github.com/RichToyo/Gian-Proxies/releases/download/proxy-zcode-v0.5.0/zcode.tar.gz",
-      "sha256": "5845804b315e419ef17e99cec0c60e93e96dd26ee414827b26e134614735a5e5",
-      "size": 89011649
     }
   },
   {

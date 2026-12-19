@@ -25,6 +25,7 @@ export interface CompanyImApi {
   setBotDmSync(localBotId: string, enabled: boolean): Promise<ImResult<ImBotDmSyncResult>>;
   backfillConversation(conversationId: string): Promise<ImResult<ImBackfillResult>>;
   disconnect(): Promise<ImResult<ImRemoval>>;
+  reconnect(): Promise<ImResult<ImEnrolledStatus>>;
   unenroll(): Promise<ImResult<ImRemoval>>;
 
   // Directory and room reads (S6)

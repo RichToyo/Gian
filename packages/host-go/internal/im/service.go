@@ -49,6 +49,7 @@ type ServiceOptions struct {
 	CloseTimeout       time.Duration
 	LocalMachineID     string
 	WakeMaxLookback    time.Duration
+	BusyWakeWindow     func(context.Context, string) time.Duration
 	WakeCoalesceMax    int
 	Clock              func() time.Time
 }
@@ -77,6 +78,7 @@ type Service struct {
 	closeTimeout       time.Duration
 	localMachineID     string
 	wakeMaxLookback    time.Duration
+	busyWakeWindow     func(context.Context, string) time.Duration
 	wakeCoalesceMax    int
 	clock              func() time.Time
 	instanceID         string
@@ -257,6 +259,7 @@ func NewService(ctx context.Context, opts ServiceOptions) (*Service, error) {
 		closeTimeout:           closeTimeout,
 		localMachineID:         localMachineID,
 		wakeMaxLookback:        wakeMaxLookback,
+		busyWakeWindow:         opts.BusyWakeWindow,
 		wakeCoalesceMax:        wakeCoalesceMax,
 		clock:                  clk,
 		instanceID:             newPrefixedID("svc"),
@@ -1158,6 +1161,7 @@ func (s *Service) Enroll(ctx context.Context, input EnrollInput) (Status, error)
 	acc := AccountRecord{
 		ID:                defaultAccountRowID,
 		EnrollmentID:      enrID,
+		CompanyID:         strings.TrimSpace(enrollResp.CompanyID),
 		ServerURL:         serverURL,
 		DeviceID:          enrollResp.DeviceID,
 		DeviceLabel:       label,
@@ -4077,15 +4081,17 @@ func (s *Service) SendMessage(ctx context.Context, conversationID string, input 
 	if resolvedRoot != nil && input.AlsoSendToChannel {
 		mirrorClientID := newPrefixedID("cmsg")
 		m := Message{
-			ID:             newPrefixedID("msg"),
-			ConversationID: conv.ID,
-			SenderMemberID: senderID,
-			RootID:         nil,
-			ClientMsgID:    mirrorClientID,
-			Body:           body,
-			Mentions:       mentions,
-			CreatedAt:      FormatTimestamp(now.Add(time.Millisecond)),
-			SyncState:      syncState,
+			ID:               newPrefixedID("msg"),
+			ConversationID:   conv.ID,
+			SenderMemberID:   senderID,
+			RootID:           nil,
+			BroadcastRootID:  *resolvedRoot,
+			BroadcastReplyID: primaryMsg.ID,
+			ClientMsgID:      mirrorClientID,
+			Body:             body,
+			Mentions:         mentions,
+			CreatedAt:        FormatTimestamp(now.Add(time.Millisecond)),
+			SyncState:        syncState,
 		}
 		mirrorMsg = &m
 		if canSync {
@@ -4302,6 +4308,25 @@ func (s *Service) drainBotFIFO(ctx context.Context, botMemberID string) {
 		}
 		if !hasPending {
 			return
+		}
+		// Wait before claiming, so new arrivals join the same durable batch.
+		if s.busyWakeWindow != nil {
+			var localID, sender string
+			err := s.store.reader.QueryRowContext(fifoCtx, `
+				SELECT w.local_bot_id, m.sender_member_id FROM im_wake_intents w
+				JOIN im_messages m ON m.id=w.message_id
+				WHERE w.bot_member_id=? AND w.status='pending' AND (NOT ? OR w.enrollment_id='')
+				ORDER BY w.created_at,w.rowid LIMIT 1`, botMemberID, skipCompany).Scan(&localID, &sender)
+			if err == nil && (sender == s.ActiveSelfMemberID() || sender == "mem_local_owner" || sender == "local_owner") {
+				if delay := s.busyWakeWindow(fifoCtx, localID); delay > 0 {
+					select {
+					case <-fifoCtx.Done():
+						return
+					case <-time.After(delay):
+					}
+					skipCompany = s.isCompanyTeardownActive()
+				}
+			}
 		}
 		claimLease := s.nextClaimLease()
 		now := s.now()
@@ -4604,6 +4629,7 @@ func (s *Service) executeClaimedWakeBatch(ctx context.Context, batch ClaimedWake
 			latestMsg := shownMsgs[len(shownMsgs)-1]
 			envelope := FormatWakeEnvelope(*conv, shownMsgs, totalCount, truncatedCount, deliveredAt)
 			res, werr := s.botWake.WakeBot(ctx, BotWakeRequest{
+				SelfMemberID:   s.ActiveSelfMemberID(),
 				IntentID:       wi.ID,
 				Attempt:        wi.Attempts,
 				Conversation:   *conv,
@@ -4621,9 +4647,10 @@ func (s *Service) executeClaimedWakeBatch(ctx context.Context, batch ClaimedWake
 			dispatched = true
 			dispatchedAt = time.Now().UTC()
 			if werr != nil {
-				off := DispatchOffline
+				state, reason := wakeFailure(werr)
 				receipt.Phase = nil
-				receipt.Dispatch = &off
+				receipt.Dispatch = &state
+				detail = reason
 				intentStatus = "failed"
 			} else {
 				if res.Phase != nil {
@@ -5184,7 +5211,7 @@ func (s *Service) UpdateReceipt(ctx context.Context, conversationID string, rece
 	return saved, nil
 }
 
-// RetryDispatch retries an offline bot dispatch receipt through the per-bot FIFO,
+// RetryDispatch retries a failed or offline bot dispatch receipt through the per-bot FIFO,
 // preserving exact IsRemote and HopCount provenance from im_receipt_meta (P1-12)
 // and enforcing write-boundary + pre-dispatch company teardown fencing (R5 P1-2, R6 P1-1).
 func (s *Service) RetryDispatch(ctx context.Context, conversationID, messageID, botMemberID string) ([]Receipt, error) {
@@ -5220,8 +5247,8 @@ func (s *Service) RetryDispatch(ctx context.Context, conversationID, messageID, 
 	if err != nil || existing == nil {
 		return nil, NewHostError(HostErrNotFound, nil)
 	}
-	if existing.Dispatch == nil || *existing.Dispatch != DispatchOffline {
-		return nil, NewHostError(HostErrInvalidArgument, errors.New("only offline dispatch receipts can be retried"))
+	if existing.Dispatch == nil || (*existing.Dispatch != DispatchOffline && *existing.Dispatch != DispatchFailed) {
+		return nil, NewHostError(HostErrInvalidArgument, errors.New("only failed or offline dispatch receipts can be retried"))
 	}
 	// R7 P1-3: Reject concurrent retry admission while an earlier attempt is still finalizing!
 	if s.hasInflightFinalizer(msg.ID, bot.ID) {

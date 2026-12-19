@@ -207,6 +207,7 @@ function EnrolledView({ status, onRetry }: { status: ImEnrolledStatus; onRetry: 
   const [publishing, setPublishing] = useState(false);
   const [removing, setRemoving] = useState(false);
   const disconnect = useImAction(api => api.disconnect());
+  const reconnect = useImAction(api => api.reconnect());
   const reconcile = useImAction((api, ids: string[]) => api.reconcileBots(ids));
   const retryPublish = useImAction((api, ids: string[]) => api.publishBots(ids));
   const revoked = status.connectionState === 'auth_failed';
@@ -272,17 +273,26 @@ function EnrolledView({ status, onRetry }: { status: ImEnrolledStatus; onRetry: 
       <section className="coim-group">
         <div className="coim-k">Leave</div>
         {!revoked && (
-          <Row title="Disconnect" hint="Pause company IM on this Mac. Your identity, bots and pending removals stay.">
-            <button type="button" className="btn sm secondary" disabled={disconnect.pending || status.connectionState === 'disconnected'}
-                    onClick={() => void disconnect.call()} data-testid="coim-disconnect">
-              {status.connectionState === 'disconnected' ? 'Disconnected' : 'Disconnect'}
-            </button>
-          </Row>
+          status.connectionState === 'disconnected' ? (
+            <Row title="Reconnect" hint="Resume company IM on this Mac and sync any queued offline messages.">
+              <button type="button" className="btn sm primary" disabled={reconnect.pending}
+                      onClick={() => void reconnect.call()} data-testid="coim-reconnect">
+                {reconnect.pending ? 'Reconnecting…' : 'Reconnect'}
+              </button>
+            </Row>
+          ) : (
+            <Row title="Disconnect" hint="Pause company IM on this Mac. Your identity, bots and pending removals stay.">
+              <button type="button" className="btn sm secondary" disabled={disconnect.pending}
+                      onClick={() => void disconnect.call()} data-testid="coim-disconnect">
+                Disconnect
+              </button>
+            </Row>
+          )
         )}
         <Row title="Remove this Mac" hint="Removes your published bots from the server, then clears this Mac’s key and company data.">
           <button type="button" className="btn sm danger" onClick={() => setRemoving(true)} data-testid="coim-remove">Remove…</button>
         </Row>
-        {disconnect.error && <p className="coim-error" role="alert">{failureMessage(disconnect.error)}</p>}
+        {(disconnect.error ?? reconnect.error) && <p className="coim-error" role="alert">{failureMessage((disconnect.error ?? reconnect.error)!)}</p>}
       </section>
       <WhoCanSeeWhat />
       {publishing && <PublishBotsDialog host={host} bots={localOnly} local={local} onClose={() => setPublishing(false)} />}

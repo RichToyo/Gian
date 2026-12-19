@@ -1,0 +1,2722 @@
+package imv2
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/RichToyo/Gian-IM/pkg/contract"
+	"github.com/RichToyo/Gian-IM/pkg/core"
+	"github.com/RichToyo/Gian-IM/pkg/sdk"
+	"github.com/RichToyo/Gian-IM/pkg/sdk/sqlitequeue"
+	v2sqlite "github.com/RichToyo/Gian-IM/pkg/store/sqlite"
+
+	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/bus"
+	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/im"
+	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/pa"
+	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/ws"
+)
+
+const (
+	// DefaultLocalOwnerID matches V1's default local human member ID.
+	DefaultLocalOwnerID = "mem_local_owner"
+	// DefaultLocalCompanyID is the company scope used in standalone local mode.
+	DefaultLocalCompanyID = "local"
+	// DefaultLocalHostID is used when neither enrollment DeviceID nor DataDir is available.
+	DefaultLocalHostID = "local-host"
+
+	maxWokenCacheEntries   = 4096
+	minReconnectBackoff    = 250 * time.Millisecond
+	maxReconnectBackoff    = 30 * time.Second
+	remoteDirSyncInterval  = 30 * time.Second
+	remoteDirMinRefreshGap = 2 * time.Second
+)
+
+// Mode distinguishes standalone local SQLite mode from enrolled remote mode.
+type Mode string
+
+const (
+	ModeLocal  Mode = "local"
+	ModeRemote Mode = "remote"
+)
+
+// LocalBot describes a PA bot hosted on this machine for placement tagging and wakes.
+type LocalBot struct {
+	ID          string
+	MemberID    string
+	Handle      string
+	DisplayName string
+	AvatarURL   string
+}
+
+// RemoteMemberInfo holds cached directory metadata fetched from V1 GET /v1/members.
+type RemoteMemberInfo struct {
+	ID           string
+	Kind         im.MemberKind
+	Status       im.MemberStatus
+	Handle       string
+	DisplayName  string
+	AvatarURL    string
+	HostDeviceID string
+	HostLabel    string
+	Metadata     json.RawMessage
+}
+
+// FailedMessage records a terminally failed offline queued message for UI projection.
+type FailedMessage struct {
+	Cmd   contract.SendMessageCmd
+	Error string
+	At    time.Time
+}
+
+// WakeFunc matches im.BotWakeDriver.WakeBot so cmd/gian-host can inject
+// imBotWakeAdapter directly without introducing an import cycle.
+type WakeFunc func(ctx context.Context, req im.BotWakeRequest) (im.BotWakeResult, error)
+
+// Options configures an imv2.Runtime instance.
+type Options struct {
+	DataDir           string
+	LocalHostID       string
+	StandaloneHostID  string
+	CompanyID         string
+	OwnerMemberID     string
+	RemoteURLOverride string
+	QueuePath         string
+	StatePath         string
+	LocalDBPath       string
+	V1DBPath          string
+	Account           *im.AccountRecord
+	IMStore           *im.Store
+	PAEngine          *pa.Engine
+	KeyStore          im.KeyStore
+	// SignRequest optionally overrides device-key signing (used in tests).
+	SignRequest    func(*http.Request, []byte) error
+	HTTPClient     *http.Client
+	WSHub          im.WSBroadcaster
+	Bus            im.EventPublisher
+	WakeFunc       WakeFunc
+	OnExplicitPost func(botID, convID, rootID string)
+	OnDelivered    func(contract.Message)
+	OnFailed       func(contract.SendMessageCmd, *contract.Error)
+	Logger         *slog.Logger
+}
+
+type runtimeSnapshot struct {
+	mode          Mode
+	companyID     string
+	localHostID   string
+	owner         contract.Actor
+	serverURL     string
+	deviceID      string
+	deviceLabel   string
+	handle        string
+	displayName   string
+	enrollmentID  string
+	client        sdk.Client
+	remote        *sdk.Remote
+	companyClient *im.CompanyClient
+	state         *syncStateStore
+	connState     im.ConnectionState
+}
+
+// Runtime manages the lifecycle of the Gian-IM V2 Go SDK client in either
+// standalone local mode or enrolled remote mode, including background event
+// synchronization, offline queue replay, WS broadcasting, and PA bot wakes.
+type Runtime struct {
+	dataDir          string
+	standaloneHostID string
+	queuePath        string
+	statePath        string
+	localDBPath      string
+	v1DBPath         string
+	attachmentDir    string
+
+	imStore        *im.Store
+	keyStore       im.KeyStore
+	paEngine       *pa.Engine
+	httpClient     *http.Client
+	signOverride   func(*http.Request, []byte) error
+	wsHub          im.WSBroadcaster
+	evBus          im.EventPublisher
+	wakeFn         WakeFunc
+	onExplicitPost func(botID, convID, rootID string)
+	onDelivered    func(contract.Message)
+	onFailed       func(contract.SendMessageCmd, *contract.Error)
+	logger         *slog.Logger
+
+	revision atomic.Uint64
+	sf       singleflightGroup
+
+	mu                  sync.RWMutex
+	mode                Mode
+	companyID           string
+	companyIDAuth       bool // true once companyID came from explicit option or GET /v1/me
+	localHostID         string
+	owner               contract.Actor
+	serverURL           string
+	deviceID            string
+	deviceLabel         string
+	handle              string
+	displayName         string
+	enrollmentID        string
+
+	client        sdk.Client
+	remote        *sdk.Remote
+	companyClient *im.CompanyClient
+	localStore    *v2sqlite.Store
+	queue         *sqlitequeue.Queue
+	state         *syncStateStore
+
+	connState           im.ConnectionState
+	held                atomic.Bool
+	localBots           map[string]LocalBot                // keyed by MemberID ("bot_<id>" or remote ID)
+	botsByID            map[string]LocalBot                // keyed by PA bot ID ("<id>")
+	remoteMembers       map[string]RemoteMemberInfo        // keyed by MemberID
+	lastRemoteSyncAt    time.Time
+	lastRemoteAttemptAt time.Time
+	lastRemoteFailed    bool
+	lastHumanAttemptAt  time.Time
+	lastHumanFailed     bool
+	convListCache       []contract.Conversation
+	convListValid       bool
+	convListFetchedAt   time.Time
+	convCache           map[string]contract.Conversation
+	memberCache         map[string][]contract.Member
+	memberFetchedAt     map[string]time.Time
+	msgCache            map[string][]contract.Message
+	msgFetchedAt        map[string]time.Time
+	readCursorCache     map[string]contract.ReadCursor
+	readCursorValid     map[string]bool
+	pendingMsgs         map[string]map[string]contract.Message // convID -> clientMsgID -> Message
+	failedMsgs    map[string]map[string]FailedMessage    // convID -> clientMsgID -> FailedMessage
+	receipts      map[string]map[string]im.Receipt       // convID -> msgID\x00botMemberID -> Receipt
+	homeDoneMem   map[string]bool
+	profileMem    *im.OwnerProfile
+	wokenKeys     map[string]struct{}
+	wokenOrder    []string
+	afterSeq      int64
+
+	started    bool
+	closed     bool
+	rootCtx    context.Context
+	loopCancel context.CancelFunc
+	loopWG     sync.WaitGroup
+}
+
+// NewRuntime initializes a V2 Runtime in remote mode (when enrolled or when
+// RemoteURLOverride is set) or standalone local mode otherwise.
+func NewRuntime(ctx context.Context, opts Options) (*Runtime, error) {
+	if strings.TrimSpace(opts.DataDir) == "" && (opts.LocalDBPath == "" || opts.QueuePath == "" || opts.StatePath == "") {
+		return nil, errors.New("imv2: DataDir is required")
+	}
+	if opts.DataDir != "" {
+		if err := os.MkdirAll(opts.DataDir, 0o700); err != nil {
+			return nil, fmt.Errorf("imv2: create data dir: %w", err)
+		}
+	}
+	logger := opts.Logger
+	if logger == nil {
+		logger = slog.Default()
+	}
+
+	standaloneHostID := strings.TrimSpace(opts.StandaloneHostID)
+	if standaloneHostID == "" && strings.TrimSpace(opts.DataDir) != "" {
+		standaloneHostID = im.DeriveDataDirProfileID(opts.DataDir)
+	}
+	if standaloneHostID == "" {
+		standaloneHostID = DefaultLocalHostID
+	}
+
+	remoteURL := strings.TrimSpace(opts.RemoteURLOverride)
+	var deviceID, deviceLabel, ownerID, handle, displayName, enrollmentID, accountCompanyID string
+	var accountHeld bool
+	if opts.Account != nil && opts.Account.State == im.AccountStateEnrolled {
+		if remoteURL == "" {
+			remoteURL = strings.TrimSpace(opts.Account.ServerURL)
+		}
+		deviceID = strings.TrimSpace(opts.Account.DeviceID)
+		deviceLabel = strings.TrimSpace(opts.Account.DeviceLabel)
+		ownerID = strings.TrimSpace(opts.Account.MemberID)
+		handle = strings.TrimSpace(opts.Account.MemberHandle)
+		displayName = strings.TrimSpace(opts.Account.MemberDisplayName)
+		enrollmentID = strings.TrimSpace(opts.Account.EnrollmentID)
+		accountCompanyID = strings.TrimSpace(opts.Account.CompanyID)
+		accountHeld = opts.Account.Held
+	}
+	if strings.TrimSpace(opts.OwnerMemberID) != "" {
+		ownerID = strings.TrimSpace(opts.OwnerMemberID)
+	}
+	if ownerID == "" {
+		ownerID = DefaultLocalOwnerID
+	}
+
+	localHostID := strings.TrimSpace(opts.LocalHostID)
+	if localHostID == "" {
+		if remoteURL != "" && deviceID != "" {
+			localHostID = deviceID
+		} else {
+			localHostID = standaloneHostID
+		}
+	}
+
+	companyID := strings.TrimSpace(opts.CompanyID)
+	companyIDAuth := companyID != ""
+	if companyID == "" && accountCompanyID != "" {
+		companyID = accountCompanyID
+		companyIDAuth = true
+	}
+	if companyID == "" && remoteURL == "" {
+		companyID = DefaultLocalCompanyID
+	}
+
+	queuePath := opts.QueuePath
+	if queuePath == "" && opts.DataDir != "" {
+		queuePath = filepath.Join(opts.DataDir, "im-v2-queue.db")
+	}
+	statePath := opts.StatePath
+	if statePath == "" && opts.DataDir != "" {
+		statePath = filepath.Join(opts.DataDir, "im-v2-state.db")
+	}
+	localDBPath := opts.LocalDBPath
+	if localDBPath == "" && opts.DataDir != "" {
+		localDBPath = filepath.Join(opts.DataDir, "im-v2.db")
+	}
+	v1DBPath := strings.TrimSpace(opts.V1DBPath)
+	if v1DBPath == "" && opts.DataDir != "" {
+		v1DBPath = filepath.Join(opts.DataDir, "gian-v2.db")
+	}
+	attachmentDir := ""
+	if opts.DataDir != "" {
+		attachmentDir = filepath.Join(opts.DataDir, "im-v2-attachments")
+	} else if localDBPath != "" {
+		attachmentDir = filepath.Join(filepath.Dir(localDBPath), "im-v2-attachments")
+	}
+
+	rt := &Runtime{
+		dataDir:          opts.DataDir,
+		standaloneHostID: standaloneHostID,
+		queuePath:        queuePath,
+		statePath:        statePath,
+		localDBPath:      localDBPath,
+		v1DBPath:         v1DBPath,
+		attachmentDir:    attachmentDir,
+		imStore:          opts.IMStore,
+		keyStore:         opts.KeyStore,
+		paEngine:         opts.PAEngine,
+		httpClient:       opts.HTTPClient,
+		signOverride:     opts.SignRequest,
+		wsHub:            opts.WSHub,
+		evBus:            opts.Bus,
+		wakeFn:           opts.WakeFunc,
+		onExplicitPost:   opts.OnExplicitPost,
+		onDelivered:      opts.OnDelivered,
+		onFailed:         opts.OnFailed,
+		logger:           logger,
+		companyID:        companyID,
+		companyIDAuth:    companyIDAuth,
+		localHostID:      localHostID,
+		owner:            contract.Actor{Kind: contract.Human, ID: ownerID, HostID: localHostID},
+		deviceID:         deviceID,
+		deviceLabel:      deviceLabel,
+		handle:           handle,
+		displayName:      displayName,
+		enrollmentID:     enrollmentID,
+		connState:        im.ConnDisconnected,
+		localBots:        make(map[string]LocalBot),
+		botsByID:         make(map[string]LocalBot),
+		remoteMembers:    make(map[string]RemoteMemberInfo),
+		convCache:        make(map[string]contract.Conversation),
+		memberCache:      make(map[string][]contract.Member),
+		memberFetchedAt:  make(map[string]time.Time),
+		msgCache:         make(map[string][]contract.Message),
+		msgFetchedAt:     make(map[string]time.Time),
+		readCursorCache:  make(map[string]contract.ReadCursor),
+		readCursorValid:  make(map[string]bool),
+		pendingMsgs:      make(map[string]map[string]contract.Message),
+		failedMsgs:       make(map[string]map[string]FailedMessage),
+		receipts:         make(map[string]map[string]im.Receipt),
+		homeDoneMem:      make(map[string]bool),
+		wokenKeys:        make(map[string]struct{}),
+	}
+
+	if remoteURL != "" {
+		if err := rt.initRemoteLocked(ctx, remoteURL, deviceID, deviceLabel, ownerID, handle, displayName, companyID, enrollmentID, localHostID, nil); err != nil {
+			return nil, err
+		}
+		if accountHeld {
+			rt.held.Store(true)
+			rt.connState = im.ConnDisconnected
+		}
+		return rt, nil
+	}
+
+	if err := rt.initLocalLocked(ctx); err != nil {
+		return nil, err
+	}
+	return rt, nil
+}
+
+func (r *Runtime) initRemoteLocked(
+	ctx context.Context,
+	remoteURL, deviceID, deviceLabel, ownerID, handle, displayName, companyID, enrollmentID, localHostID string,
+	privKeyOverride []byte,
+) error {
+	normURL, err := im.ValidateServerURL(remoteURL)
+	if err != nil {
+		return fmt.Errorf("imv2: invalid remote URL: %w", err)
+	}
+	var priv []byte
+	signFn := r.signOverride
+	if signFn == nil {
+		if len(privKeyOverride) > 0 {
+			priv = append([]byte(nil), privKeyOverride...)
+		} else {
+			if deviceID == "" || r.keyStore == nil {
+				return errors.New("imv2: remote URL configured without enrolled device credentials")
+			}
+			pair, err := r.keyStore.Load()
+			if err != nil {
+				return fmt.Errorf("imv2: load device signing key: %w", err)
+			}
+			priv = append([]byte(nil), pair.PrivateKey...)
+		}
+		dev := deviceID
+		signFn = func(req *http.Request, body []byte) error {
+			return im.SignRequest(req, dev, priv, body, time.Now().UTC())
+		}
+	}
+
+	queue, err := sqlitequeue.Open(r.queuePath)
+	if err != nil {
+		return fmt.Errorf("imv2: open offline queue: %w", err)
+	}
+	st, err := openSyncStateStore(r.statePath)
+	if err != nil {
+		_ = queue.Close()
+		return err
+	}
+	scope := normURL + "|" + companyID + "|" + deviceID
+	if err := st.BindAccount(ctx, scope); err != nil {
+		_ = st.Close()
+		_ = queue.Close()
+		return fmt.Errorf("imv2: bind sync state account: %w", err)
+	}
+	afterSeq, err := st.AfterSeq(ctx)
+	if err != nil {
+		_ = st.Close()
+		_ = queue.Close()
+		return fmt.Errorf("imv2: load after_seq: %w", err)
+	}
+
+	remoteHTTP := r.remoteHTTPClient()
+	remoteClient, err := sdk.NewRemote(sdk.RemoteConfig{
+		BaseURL:     normURL,
+		SignRequest: signFn,
+		HTTPClient:  remoteHTTP,
+		Queue:       queue,
+		LocalHostID: localHostID,
+		OnPending: func(msg contract.Message) {
+			r.handlePending(msg)
+		},
+		OnDelivered: func(msg contract.Message) {
+			r.handleDelivered(msg)
+		},
+		OnFailed: func(cmd contract.SendMessageCmd, reason *contract.Error) {
+			r.handleFailed(cmd, reason)
+		},
+	})
+	if err != nil {
+		_ = st.Close()
+		_ = queue.Close()
+		return fmt.Errorf("imv2: init remote sdk client: %w", err)
+	}
+
+	var cc *im.CompanyClient
+	if c, cErr := im.NewCompanyClient(im.CompanyClientOptions{
+		BaseURL:    normURL,
+		HTTPClient: remoteHTTP,
+	}); cErr == nil {
+		if len(priv) > 0 && deviceID != "" && ownerID != "" {
+			c.SetCredentialsForEnrollment(enrollmentID, deviceID, ownerID, priv)
+		}
+		cc = c
+	}
+
+	r.mode = ModeRemote
+	r.serverURL = normURL
+	r.deviceID = deviceID
+	r.deviceLabel = deviceLabel
+	r.handle = handle
+	r.displayName = displayName
+	r.companyID = companyID
+	r.enrollmentID = enrollmentID
+	r.localHostID = localHostID
+	r.owner = contract.Actor{Kind: contract.Human, ID: ownerID, HostID: localHostID}
+	r.remote = remoteClient
+	r.client = remoteClient
+	r.companyClient = cc
+	r.queue = queue
+	r.state = st
+	r.afterSeq = afterSeq
+	r.held.Store(false)
+	if cachedMembers, cErr := st.GetCachedRemoteMembers(ctx, scope); cErr == nil && len(cachedMembers) > 0 {
+		for _, cm := range cachedMembers {
+			if cm.ID != "" {
+				r.remoteMembers[cm.ID] = cm
+			}
+		}
+	}
+	return nil
+}
+
+func (r *Runtime) initLocalLocked(ctx context.Context) error {
+	localStore, err := v2sqlite.Open(r.localDBPath)
+	if err != nil {
+		return fmt.Errorf("imv2: open local store: %w", err)
+	}
+	var st *syncStateStore
+	if r.statePath != "" {
+		if opened, sErr := openSyncStateStore(r.statePath); sErr == nil {
+			st = opened
+		}
+	}
+	if r.attachmentDir != "" {
+		_ = os.MkdirAll(r.attachmentDir, 0o700)
+	}
+	coreSvc := core.New(localStore, nil, nil)
+	r.mode = ModeLocal
+	r.serverURL = ""
+	r.deviceID = ""
+	r.deviceLabel = ""
+	r.enrollmentID = ""
+	r.companyID = DefaultLocalCompanyID
+	r.companyIDAuth = false
+	r.localHostID = r.standaloneHostID
+	if r.owner.ID == "" || r.mode == ModeLocal {
+		ownerID := r.owner.ID
+		if ownerID == "" || !strings.HasPrefix(ownerID, "mem_local_") {
+			ownerID = DefaultLocalOwnerID
+		}
+		r.owner = contract.Actor{Kind: contract.Human, ID: ownerID, HostID: r.localHostID}
+	}
+	r.localStore = localStore
+	r.remote = nil
+	r.companyClient = nil
+	r.queue = nil
+	r.state = st
+	r.afterSeq = 0
+	r.connState = im.ConnDisconnected
+	r.held.Store(false)
+	r.client = sdk.NewLocal(coreSvc, sdk.LocalOptions{
+		CompanyID:     r.companyID,
+		LocalHostID:   r.localHostID,
+		AttachmentDir: r.attachmentDir,
+	})
+	r.maybeAutoImportFromV1Locked(ctx)
+	return nil
+}
+
+func (r *Runtime) maybeAutoImportFromV1Locked(ctx context.Context) {
+	if r.client == nil || r.state == nil || strings.TrimSpace(r.v1DBPath) == "" {
+		return
+	}
+	done, err := r.state.V1ImportDone(ctx)
+	if err != nil || done {
+		return
+	}
+	info, statErr := os.Stat(r.v1DBPath)
+	if statErr != nil || info.IsDir() {
+		return
+	}
+	rep, impErr := ImportFromV1(ctx, r.v1DBPath, r.client, ImportOptions{
+		CompanyID:     r.companyID,
+		OwnerMemberID: r.owner.ID,
+		LocalHostID:   r.localHostID,
+	})
+	if impErr != nil {
+		if r.logger != nil {
+			r.logger.Warn("imv2 automatic V1 import failed", "v1_db", r.v1DBPath, "error", sanitizeErr(impErr))
+		}
+		return
+	}
+	if err := r.state.MarkV1ImportDone(ctx); err != nil && r.logger != nil {
+		r.logger.Warn("imv2 record V1 import marker failed", "error", sanitizeErr(err))
+	}
+	if r.logger != nil && (rep.Conversations > 0 || rep.Messages > 0) {
+		r.logger.Info("imv2 imported local V1 history", "conversations", rep.Conversations, "messages", rep.Messages, "reactions", rep.Reactions, "read_cursors", rep.ReadCursors)
+	}
+}
+
+func (r *Runtime) snapshot() runtimeSnapshot {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return runtimeSnapshot{
+		mode:          r.mode,
+		companyID:     r.companyID,
+		localHostID:   r.localHostID,
+		owner:         r.owner,
+		serverURL:     r.serverURL,
+		deviceID:      r.deviceID,
+		deviceLabel:   r.deviceLabel,
+		handle:        r.handle,
+		displayName:   r.displayName,
+		enrollmentID:  r.enrollmentID,
+		client:        r.client,
+		remote:        r.remote,
+		companyClient: r.companyClient,
+		state:         r.state,
+		connState:     r.connState,
+	}
+}
+
+// Mode reports whether the runtime is in standalone local or enrolled remote mode.
+func (r *Runtime) Mode() Mode {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.mode
+}
+
+// CompanyID returns the active company/workspace scope.
+func (r *Runtime) CompanyID() string {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.companyID
+}
+
+// LocalHostID returns the stable host placement ID used for local fallback eligibility and wake routing.
+func (r *Runtime) LocalHostID() string {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.localHostID
+}
+
+// Owner returns the local human owner's actor identity.
+func (r *Runtime) Owner() contract.Actor {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.owner
+}
+
+// Client returns the underlying Gian-IM V2 SDK client.
+func (r *Runtime) Client() sdk.Client {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.client
+}
+
+// Remote returns the underlying *sdk.Remote client, or nil in local mode.
+func (r *Runtime) Remote() *sdk.Remote {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.remote
+}
+
+// CompanyClient returns the V1 company REST client when enrolled, or nil.
+func (r *Runtime) CompanyClient() *im.CompanyClient {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.companyClient
+}
+
+// Revision returns the monotonic change revision counter.
+func (r *Runtime) Revision() uint64 {
+	return r.revision.Load()
+}
+
+// Start begins background event streaming (and remote catch-up + queue flush).
+func (r *Runtime) Start(ctx context.Context) {
+	r.mu.Lock()
+	if r.started || r.closed {
+		r.mu.Unlock()
+		return
+	}
+	r.started = true
+	r.rootCtx = ctx
+	r.startLoopLocked()
+	r.mu.Unlock()
+}
+
+func (r *Runtime) startLoopLocked() {
+	if r.closed || r.rootCtx == nil {
+		return
+	}
+	mode := r.mode
+	if mode == ModeRemote && r.held.Load() {
+		return
+	}
+	loopCtx, cancel := context.WithCancel(r.rootCtx)
+	r.loopCancel = cancel
+	r.loopWG.Add(1)
+	if mode == ModeRemote {
+		go func() {
+			defer r.loopWG.Done()
+			r.runRemoteSync(loopCtx)
+		}()
+	} else {
+		go func() {
+			defer r.loopWG.Done()
+			r.runLocalEvents(loopCtx)
+		}()
+	}
+}
+
+func (r *Runtime) stopLoop() {
+	r.mu.Lock()
+	cancel := r.loopCancel
+	r.loopCancel = nil
+	r.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	r.loopWG.Wait()
+}
+
+// Close cancels background loops and closes the local SQLite store, queue, and state DB.
+func (r *Runtime) Close(ctx context.Context) error {
+	if r == nil {
+		return nil
+	}
+	r.mu.Lock()
+	if r.closed {
+		r.mu.Unlock()
+		return nil
+	}
+	r.closed = true
+	cancel := r.loopCancel
+	r.loopCancel = nil
+	r.mu.Unlock()
+
+	if cancel != nil {
+		cancel()
+	}
+
+	done := make(chan struct{})
+	go func() {
+		r.loopWG.Wait()
+		close(done)
+	}()
+	var firstErr error
+	select {
+	case <-done:
+	case <-ctx.Done():
+		firstErr = ctx.Err()
+	}
+
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.queue != nil {
+		if err := r.queue.Close(); err != nil && firstErr == nil {
+			firstErr = err
+		}
+		r.queue = nil
+	}
+	if r.state != nil {
+		if err := r.state.Close(); err != nil && firstErr == nil {
+			firstErr = err
+		}
+		r.state = nil
+	}
+	if r.localStore != nil {
+		if err := r.localStore.Close(); err != nil && firstErr == nil {
+			firstErr = err
+		}
+		r.localStore = nil
+	}
+	return firstErr
+}
+
+// FlushOfflineQueue triggers an immediate replay of queued offline sends in remote mode.
+func (r *Runtime) FlushOfflineQueue(ctx context.Context) error {
+	rem := r.Remote()
+	if rem == nil {
+		return nil
+	}
+	return rem.FlushOfflineQueue(ctx)
+}
+
+// isSyntheticLocalBotMemberID reports whether memberID is the local-only fallback
+// ("bot_<localBotID>") rather than a server-assigned remote member ID.
+func isSyntheticLocalBotMemberID(localBotID, memberID string) bool {
+	mid := strings.TrimSpace(memberID)
+	return mid == "" || mid == "bot_"+strings.TrimSpace(localBotID)
+}
+
+func extractLocalBotIDFromMetadata(meta json.RawMessage) string {
+	if len(meta) == 0 {
+		return ""
+	}
+	var obj map[string]any
+	if json.Unmarshal(meta, &obj) != nil || obj == nil {
+		return ""
+	}
+	id, _ := obj["local_bot_id"].(string)
+	return strings.TrimSpace(id)
+}
+
+func extractDMVisibilityFromMetadata(meta json.RawMessage) string {
+	if len(meta) == 0 {
+		return ""
+	}
+	var obj map[string]any
+	if json.Unmarshal(meta, &obj) != nil || obj == nil {
+		return ""
+	}
+	vis, _ := obj["dm_visibility"].(string)
+	return strings.ToLower(strings.TrimSpace(vis))
+}
+
+// RegisterLocalBot records a PA bot hosted on this machine so member placement
+// tagging and incoming-message wakes recognize it without touching gian-v2.db.
+// If the bot already has a server-assigned remote MemberID, a subsequent call
+// carrying only the synthetic "bot_<id>" fallback preserves that remote ID.
+func (r *Runtime) RegisterLocalBot(bot LocalBot) {
+	bot.ID = strings.TrimSpace(bot.ID)
+	bot.MemberID = strings.TrimSpace(bot.MemberID)
+	if bot.ID == "" && bot.MemberID == "" {
+		return
+	}
+	if bot.ID == "" {
+		bot.ID = strings.TrimPrefix(bot.MemberID, "bot_")
+	}
+	if bot.MemberID == "" {
+		bot.MemberID = "bot_" + bot.ID
+	}
+	r.mu.Lock()
+	if prev, ok := r.botsByID[bot.ID]; ok {
+		if isSyntheticLocalBotMemberID(bot.ID, bot.MemberID) && !isSyntheticLocalBotMemberID(bot.ID, prev.MemberID) {
+			bot.MemberID = prev.MemberID
+			if bot.Handle == "" {
+				bot.Handle = prev.Handle
+			}
+		}
+		if prev.MemberID != "" && prev.MemberID != bot.MemberID && prev.MemberID != "bot_"+bot.ID {
+			delete(r.localBots, prev.MemberID)
+		}
+	}
+	r.localBots[bot.MemberID] = bot
+	if alt := "bot_" + bot.ID; alt != bot.MemberID {
+		r.localBots[alt] = bot
+	}
+	r.botsByID[bot.ID] = bot
+	r.mu.Unlock()
+}
+
+// UnregisterLocalBot removes a deleted local PA bot from the runtime registry.
+func (r *Runtime) UnregisterLocalBot(botID string) (LocalBot, bool) {
+	botID = strings.TrimSpace(botID)
+	if botID == "" {
+		return LocalBot{}, false
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	prev, ok := r.botsByID[botID]
+	if !ok {
+		if alt, ok2 := r.localBots[botID]; ok2 {
+			prev = alt
+			ok = true
+			botID = alt.ID
+		} else if alt, ok2 := r.localBots["bot_"+botID]; ok2 {
+			prev = alt
+			ok = true
+			botID = alt.ID
+		}
+	}
+	if !ok {
+		return LocalBot{}, false
+	}
+	delete(r.botsByID, botID)
+	delete(r.localBots, "bot_"+botID)
+	if prev.MemberID != "" {
+		delete(r.localBots, prev.MemberID)
+	}
+	return prev, true
+}
+
+// SyncLocalBot registers a local PA bot and, when enrolled in remote mode,
+// immediately publishes or updates it on Gian-IM (Model A auto-publish).
+func (r *Runtime) SyncLocalBot(ctx context.Context, bot LocalBot) {
+	if r == nil {
+		return
+	}
+	r.RegisterLocalBot(bot)
+	if r.Mode() == ModeRemote && strings.TrimSpace(bot.ID) != "" {
+		r.publishOrReconcileBots(ctx, []string{strings.TrimSpace(bot.ID)})
+	}
+}
+
+// RemoveLocalBot unregisters a deleted PA bot and, when enrolled in remote mode,
+// offboards its published remote bot member from Gian-IM.
+func (r *Runtime) RemoveLocalBot(ctx context.Context, botID string) {
+	if r == nil {
+		return
+	}
+	botID = strings.TrimSpace(botID)
+	if botID == "" {
+		return
+	}
+	prev, hadLocal := r.UnregisterLocalBot(botID)
+	snap := r.snapshot()
+	if snap.mode != ModeRemote || snap.companyClient == nil {
+		return
+	}
+	remoteID := ""
+	if hadLocal && !isSyntheticLocalBotMemberID(botID, prev.MemberID) {
+		remoteID = prev.MemberID
+	}
+	if remoteID == "" && snap.state != nil && snap.deviceID != "" {
+		if m, ok, err := snap.state.GetBotRemoteMapping(ctx, snap.deviceID, botID); err == nil && ok {
+			remoteID = m.RemoteMemberID
+		}
+	}
+	if remoteID == "" {
+		for _, rm := range r.listRemoteMembersSnapshot() {
+			if rm.Kind == im.MemberKindBot && rm.HostDeviceID == snap.deviceID && extractLocalBotIDFromMetadata(rm.Metadata) == botID {
+				remoteID = rm.ID
+				break
+			}
+		}
+	}
+	if remoteID != "" {
+		if _, err := snap.companyClient.OffboardBot(ctx, remoteID); err != nil && r.logger != nil {
+			r.logger.Warn("imv2 remote bot offboard failed", "bot_id", botID, "remote_member_id", remoteID, "error", sanitizeErr(err))
+		}
+	}
+	if snap.state != nil && snap.deviceID != "" {
+		_ = snap.state.DeleteBotRemoteMapping(ctx, snap.deviceID, botID)
+	}
+	_, _ = r.SyncRemoteMembers(ctx)
+	r.emitChanged("bots", "")
+}
+
+// ReconcileBots publishes/updates all local PA bots (or the named subset) on
+// Gian-IM and refreshes the cached remote directory.
+func (r *Runtime) ReconcileBots(ctx context.Context, localBotIDs ...string) im.BotsResponse {
+	return r.publishOrReconcileBots(ctx, localBotIDs)
+}
+
+// EnsureLocalBotPublished guarantees that a local PA bot has been onboarded to
+// Gian-IM in remote mode and returns its authoritative member ID.
+func (r *Runtime) EnsureLocalBotPublished(ctx context.Context, rawID string) string {
+	rawID = strings.TrimSpace(rawID)
+	if rawID == "" {
+		return ""
+	}
+	lb, ok := r.lookupLocalBot(rawID)
+	if !ok {
+		return rawID
+	}
+	if r.Mode() != ModeRemote {
+		return lb.MemberID
+	}
+	if !isSyntheticLocalBotMemberID(lb.ID, lb.MemberID) {
+		return lb.MemberID
+	}
+	r.publishOrReconcileBots(ctx, []string{lb.ID})
+	if updated, ok2 := r.lookupLocalBot(lb.ID); ok2 && updated.MemberID != "" {
+		return updated.MemberID
+	}
+	return lb.MemberID
+}
+
+func (r *Runtime) listLocalBots() []LocalBot {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	out := make([]LocalBot, 0, len(r.botsByID))
+	for _, b := range r.botsByID {
+		out = append(out, b)
+	}
+	return out
+}
+
+// LookupLocalBot resolves a registered local PA bot by member ID or PA bot ID.
+func (r *Runtime) LookupLocalBot(id string) (LocalBot, bool) {
+	return r.lookupLocalBot(id)
+}
+
+func (r *Runtime) lookupLocalBot(memberID string) (LocalBot, bool) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	if b, ok := r.localBots[memberID]; ok {
+		return b, true
+	}
+	if b, ok := r.botsByID[memberID]; ok {
+		return b, true
+	}
+	if trimmed, had := strings.CutPrefix(memberID, "bot_"); had {
+		if b, ok := r.botsByID[trimmed]; ok {
+			return b, true
+		}
+	}
+	return LocalBot{}, false
+}
+
+func (r *Runtime) lookupRemoteMember(memberID string) (RemoteMemberInfo, bool) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	m, ok := r.remoteMembers[memberID]
+	return m, ok
+}
+
+func (r *Runtime) listRemoteMembersSnapshot() []RemoteMemberInfo {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	out := make([]RemoteMemberInfo, 0, len(r.remoteMembers))
+	for _, m := range r.remoteMembers {
+		out = append(out, m)
+	}
+	return out
+}
+
+func remoteMemberEqual(a, b RemoteMemberInfo) bool {
+	return a.ID == b.ID &&
+		a.Kind == b.Kind &&
+		a.Status == b.Status &&
+		a.Handle == b.Handle &&
+		a.DisplayName == b.DisplayName &&
+		a.AvatarURL == b.AvatarURL &&
+		a.HostDeviceID == b.HostDeviceID &&
+		a.HostLabel == b.HostLabel &&
+		string(a.Metadata) == string(b.Metadata)
+}
+
+func remoteMembersChanged(prev, next map[string]RemoteMemberInfo) bool {
+	if len(prev) != len(next) {
+		return true
+	}
+	for id, m := range next {
+		old, ok := prev[id]
+		if !ok || !remoteMemberEqual(old, m) {
+			return true
+		}
+	}
+	return false
+}
+
+type remoteSyncResult struct {
+	members []RemoteMemberInfo
+	changed bool
+}
+
+func wireMemberToRemoteInfo(wm im.WireMember) RemoteMemberInfo {
+	info := RemoteMemberInfo{
+		ID:          wm.ID,
+		Kind:        wm.Kind,
+		Status:      wm.Status,
+		Handle:      wm.Handle,
+		DisplayName: wm.DisplayName,
+		Metadata:    stripOversizedMetadataBlobs(wm.Metadata),
+	}
+	if wm.AvatarURL != nil {
+		info.AvatarURL = strings.TrimSpace(*wm.AvatarURL)
+	}
+	if wm.HostDeviceID != nil {
+		info.HostDeviceID = strings.TrimSpace(*wm.HostDeviceID)
+	}
+	if wm.HostLabel != nil {
+		info.HostLabel = strings.TrimSpace(*wm.HostLabel)
+	}
+	return info
+}
+
+func (r *Runtime) mergeRemoteMembersKind(ctx context.Context, snap runtimeSnapshot, replaceKind im.MemberKind, wireMembers []im.WireMember) ([]RemoteMemberInfo, bool) {
+	var localMatches []LocalBot
+	r.mu.Lock()
+	nextMembers := make(map[string]RemoteMemberInfo, len(r.remoteMembers)+len(wireMembers))
+	for id, existing := range r.remoteMembers {
+		if replaceKind != "" && existing.Kind == replaceKind {
+			continue
+		}
+		nextMembers[id] = existing
+	}
+	for _, wm := range wireMembers {
+		info := wireMemberToRemoteInfo(wm)
+		nextMembers[wm.ID] = info
+		if wm.Kind == im.MemberKindBot && wm.Status == im.MemberStatusActive && info.HostDeviceID == snap.deviceID && snap.deviceID != "" {
+			if localID := extractLocalBotIDFromMetadata(wm.Metadata); localID != "" {
+				if lb, exists := r.botsByID[localID]; exists {
+					lb.MemberID = wm.ID
+					if wm.Handle != "" {
+						lb.Handle = wm.Handle
+					}
+					localMatches = append(localMatches, lb)
+				}
+			}
+		}
+	}
+	changed := remoteMembersChanged(r.remoteMembers, nextMembers)
+	r.remoteMembers = nextMembers
+	r.lastRemoteSyncAt = time.Now()
+	r.lastRemoteAttemptAt = r.lastRemoteSyncAt
+	r.lastRemoteFailed = false
+	out := make([]RemoteMemberInfo, 0, len(nextMembers))
+	for _, m := range nextMembers {
+		out = append(out, m)
+	}
+	r.mu.Unlock()
+
+	for _, lb := range localMatches {
+		r.RegisterLocalBot(lb)
+		if snap.state != nil && snap.deviceID != "" {
+			_ = snap.state.SetBotRemoteMapping(ctx, snap.deviceID, botRemoteMapping{
+				LocalBotID:     lb.ID,
+				RemoteMemberID: lb.MemberID,
+				Handle:         lb.Handle,
+				DisplayName:    lb.DisplayName,
+			})
+		}
+	}
+	if snap.state != nil && snap.serverURL != "" && snap.deviceID != "" {
+		scope := snap.serverURL + "|" + snap.companyID + "|" + snap.deviceID
+		_ = snap.state.SaveCachedRemoteMembers(ctx, scope, out)
+	}
+	return out, changed
+}
+
+// SyncRemoteMembers fetches the company member directory from V1 GET /v1/members
+// and updates the in-memory member cache. Concurrent callers coalesce via
+// singleflight. Bot discovery uses the compact GET /v1/members?kind=bot query
+// so multi-MB human profile avatars never block or time out bot discovery.
+func (r *Runtime) SyncRemoteMembers(ctx context.Context) ([]RemoteMemberInfo, error) {
+	members, _, err := r.syncRemoteMembersWithDiff(ctx)
+	return members, err
+}
+
+func (r *Runtime) syncRemoteMembersWithDiff(ctx context.Context) ([]RemoteMemberInfo, bool, error) {
+	snap := r.snapshot()
+	if snap.mode != ModeRemote || snap.companyClient == nil {
+		return r.listRemoteMembersSnapshot(), false, nil
+	}
+
+	val, err := r.sf.Do(ctx, "sync-remote-members", r.backgroundCtx(), func(bgCtx context.Context) (any, error) {
+		curSnap := r.snapshot()
+		if curSnap.mode != ModeRemote || curSnap.companyClient == nil {
+			return remoteSyncResult{members: r.listRemoteMembersSnapshot()}, nil
+		}
+
+		// Launch compact bot-only query (?kind=bot) in parallel with human query (?kind=human).
+		// Bot query never carries multi-MB human look_json avatars, so it completes in 1 WAN RTT.
+		type listRes struct {
+			members []im.WireMember
+			err     error
+		}
+		botCh := make(chan listRes, 1)
+		go func() {
+			botCtx, cancel := r.withWANTimeout(bgCtx, remoteMembersBotTimeout)
+			defer cancel()
+			m, lErr := curSnap.companyClient.ListMembers(botCtx, im.ListMembersFilter{Kind: im.MemberKindBot})
+			botCh <- listRes{members: m, err: lErr}
+		}()
+
+		r.mu.RLock()
+		skipHumans := r.lastHumanFailed && !r.lastHumanAttemptAt.IsZero() && time.Since(r.lastHumanAttemptAt) < remoteHumansFailureBackoff
+		r.mu.RUnlock()
+
+		var humanCh chan listRes
+		if !skipHumans {
+			humanCh = make(chan listRes, 1)
+			go func() {
+				humanCtx, cancel := r.withWANTimeout(bgCtx, remoteMembersHumanTimeout)
+				defer cancel()
+				m, lErr := curSnap.companyClient.ListMembers(humanCtx, im.ListMembersFilter{Kind: im.MemberKindHuman})
+				humanCh <- listRes{members: m, err: lErr}
+			}()
+		}
+
+		botRes := <-botCh
+		if botRes.err != nil {
+			now := time.Now()
+			r.mu.Lock()
+			r.lastRemoteAttemptAt = now
+			r.lastRemoteFailed = true
+			r.mu.Unlock()
+			if r.logger != nil && bgCtx.Err() == nil {
+				r.logger.Warn("imv2 remote members sync failed", "error", sanitizeErr(botRes.err))
+			}
+			return remoteSyncResult{members: r.listRemoteMembersSnapshot()}, botRes.err
+		}
+
+		out, changed := r.mergeRemoteMembersKind(bgCtx, curSnap, im.MemberKindBot, botRes.members)
+
+		if humanCh != nil {
+			timer := time.NewTimer(remoteMembersHumanGrace)
+			select {
+			case hRes := <-humanCh:
+				timer.Stop()
+				if hRes.err == nil {
+					r.mu.Lock()
+					r.lastHumanAttemptAt = time.Now()
+					r.lastHumanFailed = false
+					r.mu.Unlock()
+					hOut, hChanged := r.mergeRemoteMembersKind(bgCtx, curSnap, im.MemberKindHuman, hRes.members)
+					out = hOut
+					changed = changed || hChanged
+				} else {
+					r.mu.Lock()
+					r.lastHumanAttemptAt = time.Now()
+					r.lastHumanFailed = true
+					r.mu.Unlock()
+				}
+			case <-timer.C:
+				// Humans query is still downloading (e.g. large avatar over WAN):
+				// return bots immediately and finish merging humans asynchronously.
+				go func() {
+					hRes := <-humanCh
+					now := time.Now()
+					if hRes.err != nil {
+						r.mu.Lock()
+						r.lastHumanAttemptAt = now
+						r.lastHumanFailed = true
+						r.mu.Unlock()
+						if r.logger != nil && bgCtx.Err() == nil {
+							r.logger.Debug("imv2 remote human members sync deferred", "error", sanitizeErr(hRes.err))
+						}
+						return
+					}
+					r.mu.Lock()
+					r.lastHumanAttemptAt = now
+					r.lastHumanFailed = false
+					r.mu.Unlock()
+					if _, hChanged := r.mergeRemoteMembersKind(bgCtx, curSnap, im.MemberKindHuman, hRes.members); hChanged {
+						r.emitChanged("member", "")
+					}
+				}()
+			case <-bgCtx.Done():
+				timer.Stop()
+			}
+		}
+
+		return remoteSyncResult{members: out, changed: changed}, nil
+	})
+	if err != nil {
+		return r.listRemoteMembersSnapshot(), false, err
+	}
+	res, _ := val.(remoteSyncResult)
+	return res.members, res.changed, nil
+}
+
+// ensureRemoteMembersForMembers triggers a non-blocking, rate-limited background
+// SyncRemoteMembers when any non-owner, non-local member in members is missing
+// from the local cache. It NEVER blocks the caller on WAN I/O.
+func (r *Runtime) ensureRemoteMembersForMembers(_ context.Context, members []contract.Member) {
+	if len(members) == 0 {
+		return
+	}
+	snap := r.snapshot()
+	if snap.mode != ModeRemote || snap.companyClient == nil {
+		return
+	}
+	missing := false
+	r.mu.RLock()
+	for _, m := range members {
+		id := strings.TrimSpace(m.Actor.ID)
+		if id == "" || id == snap.owner.ID {
+			continue
+		}
+		if _, isLocal := r.localBots[id]; isLocal {
+			continue
+		}
+		if _, known := r.remoteMembers[id]; !known {
+			missing = true
+			break
+		}
+	}
+	r.mu.RUnlock()
+	if !missing {
+		return
+	}
+	r.triggerRemoteMembersRefreshAsync()
+}
+
+func (r *Runtime) hasUnpublishedLocalBots() bool {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	for _, lb := range r.botsByID {
+		if isSyntheticLocalBotMemberID(lb.ID, lb.MemberID) {
+			return true
+		}
+	}
+	return false
+}
+
+func (r *Runtime) memberForID(memberID string) contract.Member {
+	snap := r.snapshot()
+	if memberID == snap.owner.ID {
+		return contract.Member{Actor: snap.owner, Role: contract.Owner, HostID: snap.localHostID}
+	}
+	if bot, ok := r.lookupLocalBot(memberID); ok {
+		actor := contract.Actor{Kind: contract.Bot, ID: bot.MemberID, HostID: snap.localHostID}
+		return contract.Member{Actor: actor, Role: contract.Participant, HostID: snap.localHostID}
+	}
+	if rm, ok := r.lookupRemoteMember(memberID); ok {
+		kind := contract.Human
+		if rm.Kind == im.MemberKindBot {
+			kind = contract.Bot
+		}
+		return contract.Member{
+			Actor:  contract.Actor{Kind: kind, ID: rm.ID, HostID: rm.HostDeviceID},
+			Role:   contract.Participant,
+			HostID: rm.HostDeviceID,
+		}
+	}
+	kind := contract.Human
+	if strings.HasPrefix(memberID, "bot_") {
+		kind = contract.Bot
+	}
+	// Do NOT attach localHostID to unknown/remote members so IsLocalFallbackEligible fails closed.
+	return contract.Member{
+		Actor: contract.Actor{Kind: kind, ID: memberID},
+		Role:  contract.Participant,
+	}
+}
+
+func (r *Runtime) cacheConversation(conv contract.Conversation) {
+	r.upsertConvCache(conv)
+}
+
+func (r *Runtime) cacheMembers(convID string, members []contract.Member) {
+	r.mu.Lock()
+	r.memberCache[convID] = slices.Clone(members)
+	r.memberFetchedAt[convID] = time.Now()
+	r.mu.Unlock()
+}
+
+func (r *Runtime) cacheMessages(convID string, msgs []contract.Message) {
+	r.mu.Lock()
+	r.msgCache[convID] = slices.Clone(msgs)
+	r.msgFetchedAt[convID] = time.Now()
+	r.mu.Unlock()
+}
+
+func (r *Runtime) cachedMessages(convID string) []contract.Message {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return slices.Clone(r.msgCache[convID])
+}
+
+func (r *Runtime) cachedConvAndMembers(convID string) (contract.Conversation, []contract.Member, bool) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	conv, okConv := r.convCache[convID]
+	members, okMem := r.memberCache[convID]
+	if !okConv || !okMem {
+		return contract.Conversation{}, nil, false
+	}
+	return conv, slices.Clone(members), true
+}
+
+func (r *Runtime) cachedMembers(convID string) ([]contract.Member, bool) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	members, ok := r.memberCache[convID]
+	if !ok {
+		return nil, false
+	}
+	return slices.Clone(members), true
+}
+
+// RefreshMembers fetches conversation members from the SDK (warming the remote
+// offline-eligibility snapshot) and updates the local wake cache.
+func (r *Runtime) RefreshMembers(ctx context.Context, convID string) ([]contract.Member, error) {
+	client := r.Client()
+	members, err := client.ListMembers(ctx, convID)
+	if err != nil {
+		return nil, err
+	}
+	r.cacheMembers(convID, members)
+	if conv, cErr := client.GetConversation(ctx, convID); cErr == nil {
+		r.cacheConversation(conv)
+	}
+	return members, nil
+}
+
+// Status returns the V1-compatible IM account status union.
+func (r *Runtime) Status() im.Status {
+	snap := r.snapshot()
+	if snap.mode == ModeLocal {
+		return im.Status{State: im.AccountStateUnenrolled}
+	}
+	return im.Status{
+		State:           im.AccountStateEnrolled,
+		ServerURL:       snap.serverURL,
+		ConnectionState: snap.connState,
+		DeviceID:        snap.deviceID,
+		DeviceLabel:     snap.deviceLabel,
+		Member: &im.Identity{
+			ID:          snap.owner.ID,
+			Handle:      snap.handle,
+			DisplayName: snap.displayName,
+		},
+	}
+}
+
+func (r *Runtime) setConnState(next im.ConnectionState) {
+	r.mu.Lock()
+	prev := r.connState
+	r.connState = next
+	r.mu.Unlock()
+	if prev == next {
+		return
+	}
+	st := r.Status()
+	r.broadcast("im:status", im.WSStatusEvent{Type: "im:status", Status: st})
+}
+
+// AfterSeq returns the latest processed event sequence number in remote mode.
+func (r *Runtime) AfterSeq() int64 {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.afterSeq
+}
+
+// --- Enroll / Disconnect / Unenroll hot-switch ---
+
+func currentDevicePlatform() im.DevicePlatform {
+	switch runtime.GOOS {
+	case "darwin":
+		return im.DevicePlatformMacOS
+	case "linux":
+		return im.DevicePlatformLinux
+	case "windows":
+		return im.DevicePlatformWindows
+	default:
+		return im.DevicePlatformUnknown
+	}
+}
+
+// Enroll enrolls this host against a Gian-IM server via V1 POST /v1/enroll +
+// GET /v1/me (fetching authoritative company_id), persists credentials, and
+// hot-switches the V2 Runtime from ModeLocal to ModeRemote with LocalHostID = device_id.
+func (r *Runtime) Enroll(ctx context.Context, input im.EnrollInput) (im.Status, error) {
+	normURL, err := im.ValidateServerURL(input.ServerURL)
+	if err != nil {
+		return im.Status{}, err
+	}
+	code := strings.TrimSpace(input.EnrollmentCode)
+	if code == "" {
+		return im.Status{}, im.NewHostError(im.HostErrInvalidArgument, errors.New("enrollment_code is required"))
+	}
+	label := strings.TrimSpace(input.DeviceLabel)
+	if label == "" {
+		label = "Gian Desktop"
+	}
+	if err := im.ValidateDeviceLabel(label); err != nil {
+		return im.Status{}, err
+	}
+
+	cc, err := im.NewCompanyClient(im.CompanyClientOptions{
+		BaseURL:    normURL,
+		HTTPClient: r.httpClient,
+	})
+	if err != nil {
+		return im.Status{}, err
+	}
+	pair, err := im.GenerateIdentityKeyPair()
+	if err != nil {
+		return im.Status{}, im.NewHostError(im.HostErrUnavailable, err)
+	}
+	enrollRes, err := cc.Enroll(ctx, im.WireEnrollRequest{
+		EnrollmentCode: code,
+		PublicKey:      pair.PublicKeyBase64URL(),
+		DeviceLabel:    label,
+		Platform:       currentDevicePlatform(),
+	})
+	if err != nil {
+		return im.Status{}, im.MapServerErrorToHostError(err)
+	}
+	if strings.TrimSpace(enrollRes.DeviceID) == "" || strings.TrimSpace(enrollRes.MemberID) == "" {
+		return im.Status{}, im.NewHostError(im.HostErrUnavailable, errors.New("malformed enrollment response"))
+	}
+
+	enrID := "enr_" + uuid.NewString()
+	cc.SetCredentialsForEnrollment(enrID, enrollRes.DeviceID, enrollRes.MemberID, pair.PrivateKey)
+
+	companyID := strings.TrimSpace(enrollRes.CompanyID)
+	if me, meErr := cc.GetMe(ctx); meErr == nil {
+		if cid := strings.TrimSpace(me.CompanyID); cid != "" {
+			companyID = cid
+		}
+		if enrollRes.Member.Handle == "" {
+			enrollRes.Member.Handle = me.Member.Handle
+		}
+		if enrollRes.Member.DisplayName == "" {
+			enrollRes.Member.DisplayName = me.Member.DisplayName
+		}
+	}
+	companyIDAuth := companyID != ""
+
+	if r.keyStore != nil {
+		if err := r.keyStore.Save(pair); err != nil {
+			return im.Status{}, im.NewHostError(im.HostErrUnavailable, err)
+		}
+	}
+
+	if r.imStore != nil {
+		acc := im.AccountRecord{
+			EnrollmentID:      enrID,
+			CompanyID:         companyID,
+			ServerURL:         normURL,
+			DeviceID:          enrollRes.DeviceID,
+			DeviceLabel:       label,
+			MemberID:          enrollRes.MemberID,
+			MemberHandle:      enrollRes.Member.Handle,
+			MemberDisplayName: enrollRes.Member.DisplayName,
+			State:             im.AccountStateEnrolled,
+			ConnectionState:   im.ConnConnecting,
+		}
+		if err := r.imStore.SaveAccount(ctx, acc); err != nil {
+			if r.keyStore != nil {
+				_ = r.keyStore.Delete()
+			}
+			return im.Status{}, im.NewHostError(im.HostErrUnavailable, err)
+		}
+	}
+
+	// Stop existing background loop and close local resources cleanly before hot-switching.
+	r.stopLoop()
+
+	r.mu.Lock()
+	if r.queue != nil {
+		_ = r.queue.Close()
+		r.queue = nil
+	}
+	if r.state != nil {
+		_ = r.state.Close()
+		r.state = nil
+	}
+	if r.localStore != nil {
+		_ = r.localStore.Close()
+		r.localStore = nil
+	}
+	r.convListCache = nil
+	r.convListValid = false
+	r.convListFetchedAt = time.Time{}
+	r.convCache = make(map[string]contract.Conversation)
+	r.memberCache = make(map[string][]contract.Member)
+	r.memberFetchedAt = make(map[string]time.Time)
+	r.msgCache = make(map[string][]contract.Message)
+	r.msgFetchedAt = make(map[string]time.Time)
+	r.readCursorCache = make(map[string]contract.ReadCursor)
+	r.readCursorValid = make(map[string]bool)
+	r.pendingMsgs = make(map[string]map[string]contract.Message)
+	r.failedMsgs = make(map[string]map[string]FailedMessage)
+	r.remoteMembers = make(map[string]RemoteMemberInfo)
+	r.lastRemoteSyncAt = time.Time{}
+	r.lastRemoteAttemptAt = time.Time{}
+	r.lastRemoteFailed = false
+	r.lastHumanAttemptAt = time.Time{}
+	r.lastHumanFailed = false
+	r.wokenKeys = make(map[string]struct{})
+	r.wokenOrder = nil
+	r.companyIDAuth = companyIDAuth
+
+	err = r.initRemoteLocked(
+		ctx,
+		normURL,
+		enrollRes.DeviceID,
+		label,
+		enrollRes.MemberID,
+		enrollRes.Member.Handle,
+		enrollRes.Member.DisplayName,
+		companyID,
+		enrID,
+		enrollRes.DeviceID, // Stable LocalHostID = device_id
+		pair.PrivateKey,
+	)
+	if err != nil {
+		_ = r.initLocalLocked(ctx)
+		if r.started {
+			r.startLoopLocked()
+		}
+		r.mu.Unlock()
+		return im.Status{}, im.NewHostError(im.HostErrUnavailable, err)
+	}
+	r.connState = im.ConnConnecting
+	if r.started {
+		r.startLoopLocked()
+	}
+	r.mu.Unlock()
+
+	r.ReconcileBots(ctx)
+	_, _ = r.SyncRemoteMembers(ctx)
+	st := r.Status()
+	r.broadcast("im:status", im.WSStatusEvent{Type: "im:status", Status: st})
+	r.emitChanged("sync", "")
+	return st, nil
+}
+
+var errRemotePaused = errors.New("im remote paused")
+
+type pauseRoundTripper struct {
+	rt   *Runtime
+	base http.RoundTripper
+}
+
+func (p *pauseRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
+	if p.rt.isHeld() {
+		return nil, &net.OpError{Op: "dial", Net: "tcp", Err: errRemotePaused}
+	}
+	base := p.base
+	if base == nil {
+		base = http.DefaultTransport
+	}
+	return base.RoundTrip(req)
+}
+
+func (r *Runtime) isHeld() bool {
+	return r.held.Load()
+}
+
+func (r *Runtime) remoteHTTPClient() *http.Client {
+	if r.httpClient != nil {
+		cp := *r.httpClient
+		cp.Transport = &pauseRoundTripper{rt: r, base: r.httpClient.Transport}
+		return &cp
+	}
+	return &http.Client{
+		Transport: &pauseRoundTripper{rt: r, base: http.DefaultTransport},
+	}
+}
+
+// Disconnect pauses remote synchronization and gates remote HTTP transport so
+// paused mode genuinely behaves offline while preserving enrollment credentials.
+func (r *Runtime) Disconnect(ctx context.Context) (im.RemovalResponse, error) {
+	if r.Mode() != ModeRemote {
+		return im.RemovalResponse{State: "disconnected"}, nil
+	}
+	// Gate remote HTTP transport BEFORE stopping background workers so no new
+	// remote writes or sync calls hit the server while pausing.
+	r.held.Store(true)
+	r.stopLoop()
+	r.mu.Lock()
+	r.connState = im.ConnDisconnected
+	r.mu.Unlock()
+	if r.imStore != nil {
+		_ = r.imStore.SetAccountHeld(ctx, true, im.ConnDisconnected)
+	}
+	st := r.Status()
+	r.broadcast("im:status", im.WSStatusEvent{Type: "im:status", Status: st})
+	r.emitChanged("status", "")
+	return im.RemovalResponse{State: "disconnected"}, nil
+}
+
+// Reconnect clears paused mode, re-enables remote HTTP transport, restarts
+// background remote sync + WS subscription, and flushes any queued offline sends.
+func (r *Runtime) Reconnect(ctx context.Context) (im.Status, error) {
+	r.mu.RLock()
+	mode := r.mode
+	closed := r.closed
+	r.mu.RUnlock()
+	if closed {
+		return im.Status{}, im.NewHostError(im.HostErrBusy, errors.New("runtime is closed"))
+	}
+	if mode != ModeRemote {
+		return im.Status{}, im.NewHostError(im.HostErrNotEnrolled, errors.New("not enrolled"))
+	}
+
+	r.held.Store(false)
+	if r.imStore != nil {
+		_ = r.imStore.SetAccountHeld(ctx, false, im.ConnConnecting)
+	}
+	r.stopLoop()
+
+	r.mu.Lock()
+	if r.closed {
+		r.mu.Unlock()
+		return im.Status{}, im.NewHostError(im.HostErrBusy, errors.New("runtime is closed"))
+	}
+	if r.mode != ModeRemote {
+		r.mu.Unlock()
+		return im.Status{}, im.NewHostError(im.HostErrNotEnrolled, errors.New("not enrolled"))
+	}
+	r.lastRemoteFailed = false
+	r.lastHumanFailed = false
+	r.lastRemoteAttemptAt = time.Time{}
+	r.lastHumanAttemptAt = time.Time{}
+	r.connState = im.ConnConnecting
+	started := r.started
+	if started {
+		r.startLoopLocked()
+	}
+	r.mu.Unlock()
+
+	if !started {
+		_ = r.FlushOfflineQueue(ctx)
+	}
+
+	st := r.Status()
+	r.broadcast("im:status", im.WSStatusEvent{Type: "im:status", Status: st})
+	r.emitChanged("sync", "")
+	return st, nil
+}
+
+// Unenroll removes company enrollment credentials, resets V2 remote state/queue
+// DBs, and hot-switches back to ModeLocal with LocalHostID = standalone profile ID.
+func (r *Runtime) Unenroll(ctx context.Context, confirmed bool) (im.RemovalResponse, error) {
+	if !confirmed {
+		return im.RemovalResponse{}, im.NewHostError(im.HostErrInvalidArgument, errors.New("confirmed must be true to unenroll"))
+	}
+	r.stopLoop()
+
+	r.mu.Lock()
+	if r.queue != nil {
+		_ = r.queue.Close()
+		r.queue = nil
+	}
+	if r.state != nil {
+		_ = r.state.Close()
+		r.state = nil
+	}
+	if r.localStore != nil {
+		_ = r.localStore.Close()
+		r.localStore = nil
+	}
+	// Reset remote queue & state DB files cleanly on unenroll.
+	for _, base := range []string{r.queuePath, r.statePath} {
+		if strings.TrimSpace(base) == "" {
+			continue
+		}
+		_ = os.Remove(base)
+		_ = os.Remove(base + "-wal")
+		_ = os.Remove(base + "-shm")
+	}
+	r.convListCache = nil
+	r.convListValid = false
+	r.convListFetchedAt = time.Time{}
+	r.convCache = make(map[string]contract.Conversation)
+	r.memberCache = make(map[string][]contract.Member)
+	r.memberFetchedAt = make(map[string]time.Time)
+	r.msgCache = make(map[string][]contract.Message)
+	r.msgFetchedAt = make(map[string]time.Time)
+	r.readCursorCache = make(map[string]contract.ReadCursor)
+	r.readCursorValid = make(map[string]bool)
+	r.pendingMsgs = make(map[string]map[string]contract.Message)
+	r.failedMsgs = make(map[string]map[string]FailedMessage)
+	r.remoteMembers = make(map[string]RemoteMemberInfo)
+	r.lastRemoteSyncAt = time.Time{}
+	r.lastRemoteAttemptAt = time.Time{}
+	r.lastRemoteFailed = false
+	r.lastHumanAttemptAt = time.Time{}
+	r.lastHumanFailed = false
+	r.wokenKeys = make(map[string]struct{})
+	r.wokenOrder = nil
+	r.owner = contract.Actor{Kind: contract.Human, ID: DefaultLocalOwnerID, HostID: r.standaloneHostID}
+
+	if err := r.initLocalLocked(ctx); err != nil {
+		r.mu.Unlock()
+		return im.RemovalResponse{}, im.NewHostError(im.HostErrUnavailable, err)
+	}
+	if r.started {
+		r.startLoopLocked()
+	}
+	r.mu.Unlock()
+
+	if r.keyStore != nil {
+		_ = r.keyStore.Delete()
+	}
+	if r.imStore != nil {
+		_ = r.imStore.PurgeCompanyData(ctx)
+	}
+
+	st := r.Status()
+	r.broadcast("im:status", im.WSStatusEvent{Type: "im:status", Status: st})
+	r.emitChanged("conversations", "")
+	return im.RemovalResponse{State: "unenrolled"}, nil
+}
+
+// --- Local Receipts & Working Bar ---
+
+func receiptKey(msgID, botMemberID string) string {
+	return msgID + "\x00" + botMemberID
+}
+
+// UpdateReceipt stores a bot receipt transition and broadcasts im:changed(scope="receipt").
+func (r *Runtime) UpdateReceipt(convID string, rec im.Receipt, statusDetail string) im.Receipt {
+	if strings.TrimSpace(convID) == "" || strings.TrimSpace(rec.MessageID) == "" || strings.TrimSpace(rec.BotMemberID) == "" {
+		return rec
+	}
+	if statusDetail != "" && rec.StatusDetail == "" {
+		rec.StatusDetail = statusDetail
+	}
+	rec.UpdatedAt = im.FormatTimestamp(time.Now())
+
+	r.mu.Lock()
+	byConv := r.receipts[convID]
+	if byConv == nil {
+		byConv = make(map[string]im.Receipt)
+		r.receipts[convID] = byConv
+	}
+	key := receiptKey(rec.MessageID, rec.BotMemberID)
+	if existing, ok := byConv[key]; ok {
+		if rec.Phase == nil {
+			rec.Phase = existing.Phase
+		}
+		if rec.Dispatch == nil && rec.Phase != nil && (*rec.Phase == im.PhaseWorking || *rec.Phase == im.PhaseDone) {
+			// Clear queued dispatch once bot starts working or finishes.
+			rec.Dispatch = nil
+		} else if rec.Dispatch == nil {
+			rec.Dispatch = existing.Dispatch
+		}
+		if rec.QueuePosition == nil && rec.Dispatch != nil {
+			rec.QueuePosition = existing.QueuePosition
+		}
+	}
+	byConv[key] = rec
+	r.mu.Unlock()
+
+	r.emitChanged("receipt", convID)
+	return rec
+}
+
+// ListReceipts returns all tracked bot receipts for convID.
+func (r *Runtime) ListReceipts(convID string) []im.Receipt {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	byConv := r.receipts[convID]
+	out := make([]im.Receipt, 0, len(byConv))
+	for _, rec := range byConv {
+		out = append(out, rec)
+	}
+	return out
+}
+
+// ListWorkingBar returns active non-terminal bot receipts (optionally filtered by convID).
+func (r *Runtime) ListWorkingBar(convID string) []im.WorkingBarItem {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	out := make([]im.WorkingBarItem, 0)
+	for cid, byConv := range r.receipts {
+		if convID != "" && cid != convID {
+			continue
+		}
+		for _, rec := range byConv {
+			if rec.Phase != nil && (*rec.Phase == im.PhaseDone || *rec.Phase == im.PhaseFailed) {
+				continue
+			}
+			displayName := rec.BotMemberID
+			isLocal := false
+			if b, ok := r.localBots[rec.BotMemberID]; ok {
+				if b.DisplayName != "" {
+					displayName = b.DisplayName
+				}
+				isLocal = true
+			} else if rm, ok := r.remoteMembers[rec.BotMemberID]; ok && rm.DisplayName != "" {
+				displayName = rm.DisplayName
+			}
+			out = append(out, im.WorkingBarItem{
+				ConversationID: cid,
+				MessageID:      rec.MessageID,
+				BotMemberID:    rec.BotMemberID,
+				BotDisplayName: displayName,
+				IsLocal:        isLocal,
+				Phase:          rec.Phase,
+				Dispatch:       rec.Dispatch,
+				QueuePosition:  rec.QueuePosition,
+				StatusDetail:   rec.StatusDetail,
+				UpdatedAt:      rec.UpdatedAt,
+			})
+		}
+	}
+	return out
+}
+
+// RetryReceipt re-dispatches a wake for a specific message and local bot.
+func (r *Runtime) RetryReceipt(ctx context.Context, convID, msgID, botMemberID string) ([]im.Receipt, error) {
+	if r.wakeFn == nil {
+		return r.ListReceipts(convID), nil
+	}
+	bot, ok := r.lookupLocalBot(botMemberID)
+	if !ok {
+		return nil, &contract.Error{Code: contract.NotFound, Message: "local bot not found"}
+	}
+	snap := r.snapshot()
+	msg, err := snap.client.GetMessage(ctx, convID, msgID)
+	if err != nil {
+		return nil, err
+	}
+	conv, members, cached := r.cachedConvAndMembers(convID)
+	if !cached {
+		conv, err = snap.client.GetConversation(ctx, convID)
+		if err != nil {
+			return nil, err
+		}
+		members, _ = snap.client.ListMembers(ctx, convID)
+		r.cacheConversation(conv)
+		r.cacheMembers(convID, members)
+	}
+	req := im.BotWakeRequest{
+		SelfMemberID:   snap.owner.ID,
+		IntentID:       fmt.Sprintf("v2:retry:%s:%s:%s:%d", convID, msgID, bot.ID, time.Now().UnixNano()),
+		Attempt:        2,
+		Conversation:   toIMConversation(conv, members),
+		Message:        toIMMessage(msg),
+		Messages:       []im.Message{toIMMessage(msg)},
+		CoalescedCount: 1,
+		DeliveredAt:    time.Now().UTC(),
+		BotMember: im.Member{
+			ID:          bot.MemberID,
+			Kind:        im.MemberKindBot,
+			Status:      im.MemberStatusActive,
+			Handle:      bot.Handle,
+			DisplayName: bot.DisplayName,
+			IsLocal:     true,
+			LocalBotID:  bot.ID,
+		},
+		LocalBotID: bot.ID,
+		IsRemote:   snap.mode == ModeRemote,
+	}
+	res, wakeErr := r.wakeFn(ctx, req)
+	if wakeErr != nil {
+		failed := im.PhaseFailed
+		r.UpdateReceipt(convID, im.Receipt{
+			MessageID:    msgID,
+			BotMemberID:  bot.MemberID,
+			Phase:        &failed,
+			StatusDetail: sanitizeErr(wakeErr),
+		}, "")
+		return nil, wakeErr
+	}
+	phase := res.Phase
+	if phase == nil {
+		p := im.PhasePickedUp
+		phase = &p
+	}
+	r.UpdateReceipt(convID, im.Receipt{
+		MessageID:     msgID,
+		BotMemberID:   bot.MemberID,
+		Phase:         phase,
+		Dispatch:      res.Dispatch,
+		QueuePosition: res.QueuePosition,
+		StatusDetail:  res.StatusDetail,
+	}, "")
+	return r.ListReceipts(convID), nil
+}
+
+// --- Background Sync Loops ---
+
+func (r *Runtime) runLocalEvents(ctx context.Context) {
+	client := r.Client()
+	ch, err := client.Subscribe(ctx)
+	if err != nil {
+		if ctx.Err() == nil {
+			r.logger.Warn("imv2 local subscribe failed", "error", sanitizeErr(err))
+		}
+		return
+	}
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case ev, ok := <-ch:
+			if !ok {
+				return
+			}
+			r.handleEvent(ctx, ev, false)
+		}
+	}
+}
+
+func (r *Runtime) refreshCompanyIDFromMe(ctx context.Context) {
+	r.mu.RLock()
+	need := r.mode == ModeRemote && !r.companyIDAuth && r.companyClient != nil
+	cc := r.companyClient
+	r.mu.RUnlock()
+	if !need || cc == nil {
+		return
+	}
+	me, err := cc.GetMe(ctx)
+	if err != nil {
+		return
+	}
+	cid := strings.TrimSpace(me.CompanyID)
+	if cid == "" {
+		return
+	}
+	r.mu.Lock()
+	prev := r.companyID
+	r.companyID = cid
+	r.companyIDAuth = true
+	if prev != cid {
+		r.convListValid = false
+		r.convListCache = nil
+	}
+	if me.Member.Handle != "" && r.handle == "" {
+		r.handle = me.Member.Handle
+	}
+	if me.Member.DisplayName != "" && r.displayName == "" {
+		r.displayName = me.Member.DisplayName
+	}
+	st := r.state
+	scope := r.serverURL + "|" + cid + "|" + r.deviceID
+	r.mu.Unlock()
+
+	if prev != cid && st != nil {
+		_ = st.BindAccount(ctx, scope)
+		if after, aErr := st.AfterSeq(ctx); aErr == nil {
+			r.mu.Lock()
+			r.afterSeq = after
+			r.mu.Unlock()
+		}
+	}
+	if r.imStore != nil {
+		if acc, aErr := r.imStore.GetAccount(ctx); aErr == nil && acc != nil && acc.CompanyID != cid {
+			acc.CompanyID = cid
+			_ = r.imStore.SaveAccount(ctx, *acc)
+		}
+	}
+	if prev != cid {
+		r.triggerDirectoryRefreshAsync(true)
+		r.emitChanged("sync", "")
+	}
+}
+
+func (r *Runtime) runStartupBotAndMemberSync(ctx context.Context) {
+	backoffs := []time.Duration{0, 1 * time.Second, 3 * time.Second, 10 * time.Second}
+	for attempt, wait := range backoffs {
+		if wait > 0 && !sleepContext(ctx, wait) {
+			return
+		}
+		if ctx.Err() != nil {
+			return
+		}
+		meCtx, meCancel := r.withWANTimeout(ctx, 5*time.Second)
+		r.refreshCompanyIDFromMe(meCtx)
+		meCancel()
+
+		recCtx, recCancel := r.withWANTimeout(ctx, 10*time.Second)
+		r.ReconcileBots(recCtx)
+		recCancel()
+
+		_, changed, err := r.syncRemoteMembersWithDiff(ctx)
+		if err == nil {
+			if changed {
+				r.emitChanged("member", "")
+			}
+			// Pre-warm directory cache in background so sidebar renders instantly.
+			r.triggerDirectoryRefreshAsync(true)
+			if !r.hasUnpublishedLocalBots() {
+				return
+			}
+		} else if attempt == len(backoffs)-1 {
+			// Even if remote members sync failed, still pre-warm V2 conversations.
+			r.triggerDirectoryRefreshAsync(true)
+		}
+	}
+}
+
+func (r *Runtime) runRemoteSync(ctx context.Context) {
+	// Run bot reconciliation + remote member sync + directory pre-warm asynchronously
+	// with fast startup backoff (1s/3s/10s) so WS connection is never blocked by slow V1 calls.
+	r.loopWG.Add(1)
+	go func() {
+		defer r.loopWG.Done()
+		r.runStartupBotAndMemberSync(ctx)
+	}()
+
+	backoff := minReconnectBackoff
+	for {
+		if ctx.Err() != nil {
+			r.setConnState(im.ConnDisconnected)
+			return
+		}
+		r.setConnState(im.ConnSyncing)
+		r.refreshCompanyIDFromMe(ctx)
+		if err := r.catchUp(ctx); err != nil && ctx.Err() == nil {
+			r.logger.Debug("imv2 remote catch-up failed", "error", sanitizeErr(err))
+		}
+		rem := r.Remote()
+		if rem == nil {
+			r.setConnState(im.ConnDisconnected)
+			return
+		}
+		if err := rem.FlushOfflineQueue(ctx); err != nil && ctx.Err() == nil {
+			r.logger.Debug("imv2 offline queue flush deferred", "error", sanitizeErr(err))
+		}
+
+		ch, err := rem.Subscribe(ctx)
+		if err != nil {
+			if ctx.Err() != nil {
+				r.setConnState(im.ConnDisconnected)
+				return
+			}
+			var ce *contract.Error
+			if errors.As(err, &ce) && (ce.Code == contract.Unauthenticated || ce.Code == contract.Forbidden) {
+				r.setConnState(im.ConnAuthFailed)
+			} else {
+				r.setConnState(im.ConnReconnecting)
+			}
+			if !sleepContext(ctx, backoff) {
+				return
+			}
+			backoff = min(backoff*2, maxReconnectBackoff)
+			continue
+		}
+
+		backoff = minReconnectBackoff
+		r.setConnState(im.ConnConnected)
+		r.emitChanged("sync", "")
+		// Close any race window between the initial catch-up and WS subscription.
+		_ = r.catchUp(ctx)
+
+		dirTicker := time.NewTicker(remoteDirSyncInterval)
+		for {
+			select {
+			case <-ctx.Done():
+				dirTicker.Stop()
+				r.setConnState(im.ConnDisconnected)
+				return
+			case <-dirTicker.C:
+				// Run periodic directory sync asynchronously so WS events are never stalled.
+				if r.hasUnpublishedLocalBots() {
+					r.triggerReconcileBotsAsync()
+				}
+				r.triggerRemoteMembersRefreshAsync()
+			case ev, ok := <-ch:
+				if !ok {
+					dirTicker.Stop()
+					goto reconnect
+				}
+				r.advanceAndHandle(ctx, ev)
+			}
+		}
+	reconnect:
+		if ctx.Err() != nil {
+			r.setConnState(im.ConnDisconnected)
+			return
+		}
+		r.setConnState(im.ConnReconnecting)
+		if !sleepContext(ctx, backoff) {
+			return
+		}
+		backoff = min(backoff*2, maxReconnectBackoff)
+	}
+}
+
+func (r *Runtime) catchUp(ctx context.Context) error {
+	const pageSize = 200
+	for {
+		snap := r.snapshot()
+		after := r.AfterSeq()
+		events, err := snap.client.ListEvents(ctx, snap.companyID, after, pageSize)
+		if err != nil {
+			return err
+		}
+		if len(events) == 0 {
+			return nil
+		}
+		for _, ev := range events {
+			r.advanceAndHandle(ctx, ev)
+		}
+		if len(events) < pageSize {
+			return nil
+		}
+	}
+}
+
+func (r *Runtime) advanceAndHandle(ctx context.Context, ev contract.Event) {
+	r.mu.Lock()
+	if ev.Seq <= r.afterSeq {
+		r.mu.Unlock()
+		return
+	}
+	r.afterSeq = ev.Seq
+	st := r.state
+	r.mu.Unlock()
+
+	if st != nil {
+		_ = st.AdvanceAfterSeq(ctx, ev.Seq)
+	}
+	r.handleEvent(ctx, ev, true)
+}
+
+func (r *Runtime) handleEvent(ctx context.Context, ev contract.Event, isRemote bool) {
+	switch ev.Type {
+	case contract.MessageCreated:
+		var msg contract.Message
+		if json.Unmarshal(ev.Payload, &msg) == nil {
+			r.clearPendingAndFailed(msg.ConversationID, msg.ClientMsgID)
+			r.upsertCachedMessage(msg)
+			r.broadcast("im:message", im.WSMessageEvent{
+				Type:           "im:message",
+				ConversationID: msg.ConversationID,
+				Message:        toIMMessage(msg),
+				Delivery:       im.DeliverySent,
+			})
+			r.emitChanged("message", msg.ConversationID)
+			r.wakeForMessage(ctx, msg, isRemote)
+		}
+	case contract.MessageUpdated, contract.MessageDeleted:
+		var msg contract.Message
+		if json.Unmarshal(ev.Payload, &msg) == nil {
+			r.upsertCachedMessage(msg)
+			r.broadcast("im:message_updated", im.WSMessageUpdatedEvent{
+				Type:           "im:message_updated",
+				ConversationID: msg.ConversationID,
+				Message:        toIMMessage(msg),
+			})
+			r.emitChanged("message", msg.ConversationID)
+		}
+	case contract.ReactionUpdated:
+		var msg contract.Message
+		if json.Unmarshal(ev.Payload, &msg) == nil {
+			r.upsertCachedMessage(msg)
+			r.broadcast("im:reaction", im.WSReactionEvent{
+				Type:           "im:reaction",
+				ConversationID: msg.ConversationID,
+				MessageID:      msg.ID,
+				Reactions:      toIMReactions(msg.Reactions),
+			})
+			r.emitChanged("reaction", msg.ConversationID)
+		}
+	case contract.ConversationCreated, contract.ConversationUpdated:
+		var conv contract.Conversation
+		if json.Unmarshal(ev.Payload, &conv) == nil {
+			r.cacheConversation(conv)
+			r.broadcast("im:conversation", im.WSConversationEvent{
+				Type:         "im:conversation",
+				Conversation: toIMConversation(conv, nil),
+			})
+			r.emitChanged("conversation", conv.ID)
+		}
+	case contract.ConversationDeleted:
+		r.deleteConvCache(ev.ConversationID)
+		r.emitChanged("conversations", ev.ConversationID)
+	case contract.MemberUpdated, contract.MemberRemoved:
+		// Mark cached membership stale rather than deleting it so concurrent
+		// directory renders never flash empty member lists while refresh runs.
+		r.mu.Lock()
+		delete(r.memberFetchedAt, ev.ConversationID)
+		r.mu.Unlock()
+		if ev.ConversationID != "" {
+			r.triggerMembersRefreshAsync(ev.ConversationID)
+		}
+		r.emitChanged("member", ev.ConversationID)
+	case contract.ReadUpdated:
+		var cur contract.ReadCursor
+		if json.Unmarshal(ev.Payload, &cur) == nil {
+			if cur.MemberID == r.Owner().ID {
+				r.cacheReadCursor(cur.ConversationID, cur)
+			}
+			r.broadcast("im:read", im.WSReadEvent{
+				Type: "im:read",
+				ReadCursor: im.ReadCursor{
+					ConversationID: cur.ConversationID,
+					MemberID:       cur.MemberID,
+					UpdatedAt:      im.FormatTimestamp(time.Now()),
+				},
+			})
+			r.emitChanged("read", cur.ConversationID)
+		}
+	case contract.ThreadReadUpdated, contract.PinUpdated:
+		r.emitChanged("message", ev.ConversationID)
+	case contract.AskUpdated:
+		r.emitChanged("ask", ev.ConversationID)
+	}
+}
+
+func (r *Runtime) clearPendingAndFailed(convID, clientMsgID string) {
+	if clientMsgID == "" {
+		return
+	}
+	r.mu.Lock()
+	if m := r.pendingMsgs[convID]; m != nil {
+		delete(m, clientMsgID)
+	}
+	if f := r.failedMsgs[convID]; f != nil {
+		delete(f, clientMsgID)
+	}
+	r.mu.Unlock()
+}
+
+func (r *Runtime) pendingAndFailedForConv(convID string) ([]contract.Message, []FailedMessage) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	var pend []contract.Message
+	for _, m := range r.pendingMsgs[convID] {
+		pend = append(pend, m)
+	}
+	var fail []FailedMessage
+	for _, f := range r.failedMsgs[convID] {
+		fail = append(fail, f)
+	}
+	return pend, fail
+}
+
+func (r *Runtime) handlePending(msg contract.Message) {
+	msg.Pending = true
+	if msg.CreatedAt.IsZero() {
+		msg.CreatedAt = time.Now().UTC()
+	}
+	if msg.ID == "" && msg.ClientMsgID != "" {
+		msg.ID = "pending-" + msg.ClientMsgID
+	}
+	r.mu.Lock()
+	if r.pendingMsgs[msg.ConversationID] == nil {
+		r.pendingMsgs[msg.ConversationID] = make(map[string]contract.Message)
+	}
+	if msg.ClientMsgID != "" {
+		r.pendingMsgs[msg.ConversationID][msg.ClientMsgID] = msg
+	}
+	r.mu.Unlock()
+
+	r.broadcast("im:message", im.WSMessageEvent{
+		Type:           "im:message",
+		ConversationID: msg.ConversationID,
+		Message:        toIMMessage(msg),
+		Delivery:       im.DeliveryPending,
+	})
+	r.emitChanged("message", msg.ConversationID)
+	r.wakeForMessage(context.Background(), msg, false)
+}
+
+func (r *Runtime) handleDelivered(msg contract.Message) {
+	r.clearPendingAndFailed(msg.ConversationID, msg.ClientMsgID)
+	r.upsertCachedMessage(msg)
+	r.broadcast("im:message", im.WSMessageEvent{
+		Type:           "im:message",
+		ConversationID: msg.ConversationID,
+		Message:        toIMMessage(msg),
+		Delivery:       im.DeliverySent,
+	})
+	r.emitChanged("message", msg.ConversationID)
+	if r.onDelivered != nil {
+		r.onDelivered(msg)
+	}
+}
+
+func (r *Runtime) handleFailed(cmd contract.SendMessageCmd, reason *contract.Error) {
+	code := contract.Internal
+	msg := "delivery failed"
+	if reason != nil {
+		code = reason.Code
+		msg = sanitizeSingleLine(reason.Message, 160)
+	}
+	r.mu.Lock()
+	if m := r.pendingMsgs[cmd.ConversationID]; m != nil && cmd.ClientMsgID != "" {
+		delete(m, cmd.ClientMsgID)
+	}
+	if r.failedMsgs[cmd.ConversationID] == nil {
+		r.failedMsgs[cmd.ConversationID] = make(map[string]FailedMessage)
+	}
+	if cmd.ClientMsgID != "" {
+		r.failedMsgs[cmd.ConversationID][cmd.ClientMsgID] = FailedMessage{
+			Cmd:   cmd,
+			Error: msg,
+			At:    time.Now().UTC(),
+		}
+	}
+	r.mu.Unlock()
+
+	r.broadcast("im:message_failed", map[string]any{
+		"type":            "im:message_failed",
+		"conversation_id": cmd.ConversationID,
+		"client_msg_id":   cmd.ClientMsgID,
+		"code":            string(code),
+		"message":         msg,
+	})
+	r.emitChanged("message", cmd.ConversationID)
+	if r.onFailed != nil {
+		r.onFailed(cmd, &contract.Error{Code: code, Message: msg})
+	}
+}
+
+func (r *Runtime) claimWakeKey(convID, clientMsgID, msgID string) bool {
+	key := clientMsgID
+	if key == "" {
+		key = msgID
+	}
+	if key == "" {
+		return true
+	}
+	full := convID + "\x00" + key
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if _, exists := r.wokenKeys[full]; exists {
+		return false
+	}
+	if len(r.wokenOrder) >= maxWokenCacheEntries {
+		oldest := r.wokenOrder[0]
+		r.wokenOrder = r.wokenOrder[1:]
+		delete(r.wokenKeys, oldest)
+	}
+	r.wokenKeys[full] = struct{}{}
+	r.wokenOrder = append(r.wokenOrder, full)
+	return true
+}
+
+func (r *Runtime) wakeForMessage(ctx context.Context, msg contract.Message, isRemote bool) {
+	if r.wakeFn == nil || msg.DeletedAt != nil {
+		return
+	}
+	if !r.claimWakeKey(msg.ConversationID, msg.ClientMsgID, msg.ID) {
+		return
+	}
+
+	snap := r.snapshot()
+	conv, members, ok := r.cachedConvAndMembers(msg.ConversationID)
+	if !ok && !msg.Pending {
+		if fetchedConv, err := snap.client.GetConversation(ctx, msg.ConversationID); err == nil {
+			conv = fetchedConv
+			r.cacheConversation(conv)
+			if fetchedMembers, mErr := snap.client.ListMembers(ctx, msg.ConversationID); mErr == nil {
+				members = fetchedMembers
+				r.cacheMembers(msg.ConversationID, members)
+				ok = true
+			}
+		}
+	}
+	if !ok {
+		return
+	}
+
+	mentionSet := make(map[string]struct{}, len(msg.Mentions))
+	for _, a := range msg.Mentions {
+		mentionSet[a.ID] = struct{}{}
+	}
+	bodyLower := strings.ToLower(msg.Body)
+
+	var targets []LocalBot
+	for _, m := range members {
+		if m.Actor.Kind != contract.Bot || m.Actor.ID == msg.Sender.ID {
+			continue
+		}
+		// Require BOTH local bot registration AND matching HostID (or blank HostID in standalone local mode)
+		// so Host A never wakes a bot hosted on Host B.
+		memberHost := strings.TrimSpace(m.HostID)
+		if memberHost == "" {
+			memberHost = strings.TrimSpace(m.Actor.HostID)
+		}
+		if memberHost != "" && memberHost != snap.localHostID {
+			continue
+		}
+		bot, isLocal := r.lookupLocalBot(m.Actor.ID)
+		if !isLocal {
+			continue
+		}
+		if conv.Kind == contract.DM {
+			targets = append(targets, bot)
+			continue
+		}
+		_, mentioned := mentionSet[m.Actor.ID]
+		if !mentioned && bot.ID != "" {
+			_, mentioned = mentionSet[bot.ID]
+		}
+		if !mentioned && bot.Handle != "" && strings.Contains(bodyLower, "@"+strings.ToLower(bot.Handle)) {
+			mentioned = true
+		}
+		if mentioned {
+			targets = append(targets, bot)
+		}
+	}
+	if len(targets) == 0 {
+		return
+	}
+
+	imConv := toIMConversation(conv, members)
+	imMsg := toIMMessage(msg)
+	now := time.Now().UTC()
+	for _, bot := range targets {
+		intentID := msg.ClientMsgID
+		if intentID == "" {
+			intentID = msg.ID
+		}
+		req := im.BotWakeRequest{
+			SelfMemberID:   snap.owner.ID,
+			IntentID:       fmt.Sprintf("v2:%s:%s:%s", msg.ConversationID, intentID, bot.ID),
+			Attempt:        1,
+			Conversation:   imConv,
+			Message:        imMsg,
+			Messages:       []im.Message{imMsg},
+			CoalescedCount: 1,
+			DeliveredAt:    now,
+			BotMember: im.Member{
+				ID:          bot.MemberID,
+				Kind:        im.MemberKindBot,
+				Status:      im.MemberStatusActive,
+				Handle:      bot.Handle,
+				DisplayName: bot.DisplayName,
+				IsLocal:     true,
+				LocalBotID:  bot.ID,
+			},
+			LocalBotID: bot.ID,
+			IsRemote:   isRemote,
+		}
+		res, err := r.wakeFn(ctx, req)
+		if err != nil {
+			r.logger.Warn("imv2 bot wake failed", "bot_id", bot.ID, "conversation_id", msg.ConversationID, "error", sanitizeErr(err))
+			failed := im.PhaseFailed
+			r.UpdateReceipt(msg.ConversationID, im.Receipt{
+				MessageID:    msg.ID,
+				BotMemberID:  bot.MemberID,
+				Phase:        &failed,
+				StatusDetail: sanitizeErr(err),
+			}, "")
+			continue
+		}
+		phase := res.Phase
+		if phase == nil {
+			p := im.PhasePickedUp
+			phase = &p
+		}
+		r.UpdateReceipt(msg.ConversationID, im.Receipt{
+			MessageID:     msg.ID,
+			BotMemberID:   bot.MemberID,
+			Phase:         phase,
+			Dispatch:      res.Dispatch,
+			QueuePosition: res.QueuePosition,
+			StatusDetail:  res.StatusDetail,
+		}, "")
+	}
+}
+
+func (r *Runtime) emitChanged(scope, convID string) {
+	rev := r.revision.Add(1)
+	ev := im.WSChangedEvent{
+		Type:           "im:changed",
+		Scope:          scope,
+		ConversationID: convID,
+		Revision:       rev,
+	}
+	if r.evBus != nil {
+		r.evBus.Publish(bus.Event{Topic: "im:changed", Payload: ev, Timestamp: time.Now().UTC()})
+	}
+	r.broadcast("im:changed", ev)
+}
+
+func (r *Runtime) broadcast(typ string, payload any) {
+	if r.wsHub == nil {
+		return
+	}
+	r.wsHub.Broadcast(ws.OutboundMessage{Type: typ, Payload: payload})
+}
+
+func sleepContext(ctx context.Context, d time.Duration) bool {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-t.C:
+		return true
+	}
+}
+
+func sanitizeSingleLine(s string, maxLen int) string {
+	cleaned := strings.Join(strings.Fields(s), " ")
+	if maxLen > 0 && len(cleaned) > maxLen {
+		return cleaned[:maxLen]
+	}
+	return cleaned
+}
+
+func sanitizeErr(err error) string {
+	if err == nil {
+		return ""
+	}
+	var ce *contract.Error
+	if errors.As(err, &ce) {
+		return string(ce.Code) + ": " + sanitizeSingleLine(ce.Message, 160)
+	}
+	return sanitizeSingleLine(err.Error(), 160)
+}
+
+func toIMConversation(conv contract.Conversation, members []contract.Member) im.Conversation {
+	var namePtr, topicPtr *string
+	if conv.Name != "" {
+		n := conv.Name
+		namePtr = &n
+	}
+	if conv.Topic != "" {
+		t := conv.Topic
+		topicPtr = &t
+	}
+	ids := make([]string, 0, len(members))
+	for _, m := range members {
+		ids = append(ids, m.Actor.ID)
+	}
+	var archivedAt *string
+	if conv.Archived {
+		ts := im.FormatTimestamp(conv.UpdatedAt)
+		archivedAt = &ts
+	}
+	return im.Conversation{
+		ID:         conv.ID,
+		Kind:       im.ConversationKind(conv.Kind),
+		Name:       namePtr,
+		Topic:      topicPtr,
+		DMKey:      conv.DMKey,
+		MemberIDs:  ids,
+		CreatedAt:  im.FormatTimestamp(conv.CreatedAt),
+		ArchivedAt: archivedAt,
+	}
+}
+
+func (r *Runtime) toIMMemberRich(m contract.Member, localHostID string) im.Member {
+	memberHost := strings.TrimSpace(m.HostID)
+	if memberHost == "" {
+		memberHost = strings.TrimSpace(m.Actor.HostID)
+	}
+	isLocal := memberHost != "" && memberHost == localHostID
+	handle := m.Actor.ID
+	displayName := m.Actor.ID
+	var hostLabel *string
+	var metadata json.RawMessage
+	var localBotID string
+
+	if m.Actor.Kind == contract.Bot {
+		if b, ok := r.lookupLocalBot(m.Actor.ID); ok && (memberHost == "" || memberHost == localHostID) {
+			isLocal = true
+			localBotID = b.ID
+			if b.Handle != "" {
+				handle = b.Handle
+			}
+			if b.DisplayName != "" {
+				displayName = b.DisplayName
+			}
+		}
+	}
+	if rm, ok := r.lookupRemoteMember(m.Actor.ID); ok {
+		if rm.Handle != "" {
+			handle = rm.Handle
+		}
+		if rm.DisplayName != "" {
+			displayName = rm.DisplayName
+		}
+		if rm.HostLabel != "" {
+			hl := rm.HostLabel
+			hostLabel = &hl
+		}
+		metadata = rm.Metadata
+	}
+	if m.Actor.ID == r.Owner().ID {
+		isLocal = true
+		snap := r.snapshot()
+		if snap.handle != "" {
+			handle = snap.handle
+		}
+		if snap.displayName != "" {
+			displayName = snap.displayName
+		}
+	}
+	if m.Actor.Kind == contract.Bot && isLocal && localBotID == "" {
+		localBotID = strings.TrimPrefix(m.Actor.ID, "bot_")
+	}
+	return im.Member{
+		ID:          m.Actor.ID,
+		Kind:        im.MemberKind(m.Actor.Kind),
+		Status:      im.MemberStatusActive,
+		Handle:      handle,
+		DisplayName: displayName,
+		HostLabel:   hostLabel,
+		IsLocal:     isLocal,
+		Metadata:    metadata,
+		LocalBotID:  localBotID,
+	}
+}
+
+func toIMMember(m contract.Member, localHostID string) im.Member {
+	memberHost := strings.TrimSpace(m.HostID)
+	if memberHost == "" {
+		memberHost = strings.TrimSpace(m.Actor.HostID)
+	}
+	isLocal := memberHost != "" && memberHost == localHostID
+	var localBotID string
+	if m.Actor.Kind == contract.Bot && isLocal {
+		localBotID = strings.TrimPrefix(m.Actor.ID, "bot_")
+	}
+	return im.Member{
+		ID:          m.Actor.ID,
+		Kind:        im.MemberKind(m.Actor.Kind),
+		Status:      im.MemberStatusActive,
+		Handle:      m.Actor.ID,
+		DisplayName: m.Actor.ID,
+		IsLocal:     isLocal,
+		LocalBotID:  localBotID,
+	}
+}
+
+func toIMMessage(m contract.Message) im.Message {
+	var rootID *string
+	if m.RootID != "" {
+		r := m.RootID
+		rootID = &r
+	}
+	mentions := make([]string, 0, len(m.Mentions))
+	for _, a := range m.Mentions {
+		mentions = append(mentions, a.ID)
+	}
+	var editedAt *string
+	if m.EditedAt != nil {
+		ts := im.FormatTimestamp(*m.EditedAt)
+		editedAt = &ts
+	}
+	var broadcastRoot string
+	if m.AlsoSend && m.RootID != "" {
+		broadcastRoot = m.RootID
+	}
+	return im.Message{
+		BroadcastRootID: broadcastRoot,
+		ID:              m.ID,
+		ConversationID:  m.ConversationID,
+		SenderMemberID:  m.Sender.ID,
+		RootID:          rootID,
+		Body:            m.Body,
+		Mentions:        mentions,
+		CreatedAt:       im.FormatTimestamp(m.CreatedAt),
+		EditedAt:        editedAt,
+		ClientMsgID:     m.ClientMsgID,
+		ServerSeq:       uint64(max(m.Seq, 0)),
+	}
+}
+
+func toIMReactions(list []contract.Reaction) []im.Reaction {
+	out := make([]im.Reaction, 0, len(list))
+	for _, r := range list {
+		out = append(out, im.Reaction{
+			Emoji:     r.Emoji,
+			MemberIDs: slices.Clone(r.MemberIDs),
+		})
+	}
+	return out
+}
+
+// WireMessage extends im.Message with V2-native fields while preserving full
+// JSON compatibility with V1 clients.
+type WireMessage struct {
+	im.Message
+	Seq         int64                    `json:"seq,omitempty"`
+	AlsoSend    bool                     `json:"also_send,omitempty"`
+	DeletedAt   *string                  `json:"deleted_at,omitempty"`
+	Pending     bool                     `json:"pending,omitempty"`
+	Reactions   []im.Reaction            `json:"reactions,omitempty"`
+	Attachments []contract.AttachmentRef `json:"attachments,omitempty"`
+}
+
+func toWireMessage(m contract.Message) WireMessage {
+	wm := WireMessage{
+		Message:     toIMMessage(m),
+		Seq:         m.Seq,
+		AlsoSend:    m.AlsoSend,
+		Pending:     m.Pending,
+		Reactions:   toIMReactions(m.Reactions),
+		Attachments: slices.Clone(m.Attachments),
+	}
+	if m.DeletedAt != nil {
+		ts := im.FormatTimestamp(*m.DeletedAt)
+		wm.DeletedAt = &ts
+	}
+	return wm
+}

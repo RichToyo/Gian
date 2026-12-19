@@ -43,17 +43,17 @@ func newM2Runtime(
 	logger *slog.Logger,
 ) (*m2Runtime, error) {
 	sup := proxy.NewSupervisor()
-	catMgr := catalog.NewManager(catalog.ManagerOptions{
-		DataDir:      cfg.DataDir,
-		GitHubBroker: ghBroker,
-	})
-	if _, err := catMgr.LoadVerifiedCatalog(); err != nil && logger != nil {
-		logger.Debug("no pre-existing verified catalog loaded at startup", "error", err)
-	}
-
 	bundledEntries, err := loadBundledProxyEntries(cfg, logger)
 	if err != nil {
 		return nil, fmt.Errorf("init bundled proxy entries: %w", err)
+	}
+	catMgr := catalog.NewManager(catalog.ManagerOptions{
+		DataDir:             cfg.DataDir,
+		GitHubBroker:        ghBroker,
+		BundledProxyEntries: bundledEntries,
+	})
+	if _, err := catMgr.LoadVerifiedCatalog(); err != nil && logger != nil {
+		logger.Debug("no pre-existing verified catalog loaded at startup", "error", err)
 	}
 	devEntries, err := loadDevProxyEntries(cfg, logger)
 	if err != nil {
@@ -123,7 +123,6 @@ var devProxyBinaryNames = map[string]string{
 	"dsh-proxy":         "ai.deepseek.harness",
 	"grok-proxy":        "grok",
 	"kimi-proxy":        "kimi",
-	"zcode-proxy":       "com.zhipu.zcode",
 }
 
 func validateDevProxyEntry(rawPath string) (string, error) {

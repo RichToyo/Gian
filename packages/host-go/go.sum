@@ -1,3 +1,5 @@
+github.com/RichToyo/Gian-IM v0.0.0-20261219080415-d0c5f619c867 h1:CfydeXP87BKZ/DkhUgaFkR2kCdCH7Nk7tG6AzfQzZ04=
+github.com/RichToyo/Gian-IM v0.0.0-20261219080415-d0c5f619c867/go.mod h1:5eTsCtfd37HPfTAt4+od12AXXtRrDnhr1A2ijo5y7Ds=
 github.com/google/uuid v1.6.0 h1:NIvaJDMOsjHA8n1jAhLSgzrAzy1Hgr+hNrb57e+94F0=
 github.com/google/uuid v1.6.0/go.mod h1:TIyPZe4MgqvfeYDBFedMoGGpEw/LqOeaOT+nhxU+yHo=
 github.com/gorilla/websocket v1.5.3 h1:saDtZ6Pbx/0u+bgYQ3q96pZgCzfhKXGPqt7kZ72aNNg=

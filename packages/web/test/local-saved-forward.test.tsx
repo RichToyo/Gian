@@ -16,8 +16,10 @@ import { ConversationView, type ImSurface } from '../src/conversations/Conversat
 import type { ForwardTarget } from '../src/conversations/ForwardDialog.js';
 import { fixtureConversations } from '../src/conversations/fixture-conversations.js';
 import { createRuntime, HostConversationsSidebar, HostDraftsTab, HostLaterTab } from '../src/conversations/HostConversations.js';
-import { LocalImExtrasContext, type LocalImExtras } from '../src/conversations/local-im-extras.js';
+import { LocalImExtrasContext, type LaterItem, type LocalImExtras } from '../src/conversations/local-im-extras.js';
 import { createMockLocalImExtras, fixtureLater } from '../src/conversations/local-im-extras-mock.js';
+import { LATER_COLLAPSE_HEIGHT, LaterView } from '../src/conversations/SavedViews.js';
+import { laterState } from '../src/conversations/later-model.js';
 import { clearScopeMemory, scopeKey, writeDraft } from '../src/conversations/scope-memory.js';
 import { NO_PARTS } from '../src/im-composer/model.js';
 import type { BotView } from '../src/bots/bots-client.js';
@@ -53,7 +55,7 @@ async function conversation(extras: LocalImExtras, channelId = 'build') {
   return { root, user: userEvent.setup() };
 }
 
-async function tab(kind: 'later' | 'drafts', extras: LocalImExtras) {
+async function tab(kind: 'later' | 'drafts', extras: LocalImExtras, bots: readonly BotView[] = [inbox]) {
   const store = new ConversationStore(fixtureConversations());
   await act(async () => { await store.loadDirectory(); });
   const runtime = createRuntime(store, null);
@@ -61,7 +63,7 @@ async function tab(kind: 'later' | 'drafts', extras: LocalImExtras) {
   render(
     <LocaleProvider>
       <LocalImExtrasContext.Provider value={extras}>
-        {kind === 'later' ? <HostLaterTab runtime={runtime} bots={[inbox]} onOpenAt={onOpenAt} /> : <HostDraftsTab runtime={runtime} bots={[inbox]} onOpenAt={onOpenAt} />}
+        {kind === 'later' ? <HostLaterTab runtime={runtime} bots={bots} onOpenAt={onOpenAt} /> : <HostDraftsTab runtime={runtime} bots={bots} onOpenAt={onOpenAt} />}
       </LocalImExtrasContext.Provider>
     </LocaleProvider>,
   );
@@ -101,6 +103,160 @@ describe('Save for later (M4.2)', () => {
   it('says why when the Host keeps no saved messages', async () => {
     const { view } = await tab('later', createMockLocalImExtras({ without: ['later'] }));
     expect(within(view).getByTestId('im-later-gated')).toBeInTheDocument();
+  });
+
+  it('renders Markdown bodies and strips Markdown from thread root quotes', async () => {
+    const item: LaterItem = {
+      id: 'md-1',
+      channelId: 'build',
+      rootId: 'question',
+      entryId: 'e-md',
+      author: { kind: 'bot', id: 'review', name: 'Review' },
+      text: [
+        '### Release summary',
+        'First line **bold** and `inline`',
+        'Second line',
+        '',
+        '| Service | Status |',
+        '| --- | --- |',
+        '| web | green |',
+      ].join('\n'),
+      at: Date.parse('2026-12-01T10:00:00.000Z'),
+      savedAt: Date.parse('2026-12-01T10:05:00.000Z'),
+      done: false,
+    };
+    const extras = createMockLocalImExtras({ later: [item] });
+    const state = laterState(extras);
+    await state.load();
+    const store = new ConversationStore(fixtureConversations());
+    await store.loadDirectory();
+    render(
+      <LocaleProvider>
+        <LaterView
+          later={state}
+          directory={store.getSnapshot().directory}
+          bots={new Map([['inbox', { id: 'inbox', name: 'Inbox' }]])}
+          onOpenAt={() => undefined}
+          rootText={() => '### **Check** the [build](https://example.com) `status`'}
+        />
+      </LocaleProvider>,
+    );
+    const card = await screen.findByTestId('later-item-md-1');
+    const body = within(card).getByTestId('later-body-md-1');
+    expect(body).toHaveClass('cv-bd', 'msg-text', 'md');
+    expect(body.querySelector('h3')).toHaveTextContent('Release summary');
+    expect(body.querySelector('strong')).toHaveTextContent('bold');
+    expect(body.querySelector('code')).toHaveTextContent('inline');
+    expect(body.querySelector('br')).not.toBeNull();
+    expect(body.querySelector('.md-table-scroll table')).not.toBeNull();
+    expect(body.querySelector('th')).toHaveTextContent('Service');
+    expect(body.querySelector('td')).toHaveTextContent('web');
+    expect(body.textContent).not.toContain('###');
+    expect(body.textContent).not.toContain('**bold**');
+    expect(body.textContent).not.toContain('| --- |');
+    expect(card.querySelector('.cv-li-src')).toHaveTextContent('Check the build status');
+    expect(card.querySelector('.cv-li-src')?.textContent).not.toContain('**');
+    expect(card.querySelector('.cv-li-src')?.textContent).not.toContain('###');
+  });
+
+  it('resolves bot_<uuid> sender names from bots and directory members and hides unknown raw IDs', async () => {
+    const rawKnown = 'bot_73c305f2-4a63-4b86-92b2-2809867c6b25';
+    const rawUnknown = 'bot_11111111-2222-3333-4444-555555555555';
+    const routerBot = {
+      ...inbox,
+      id: '73c305f2-4a63-4b86-92b2-2809867c6b25',
+      name: 'Router Manager',
+    } as unknown as BotView;
+    const items: LaterItem[] = [
+      {
+        id: 'from-bots',
+        channelId: 'inbox-dm',
+        rootId: 'r1',
+        entryId: 'e1',
+        author: { kind: 'bot', id: rawKnown, name: rawKnown },
+        text: 'Resolved from bot list',
+        at: 1000,
+        savedAt: 4000,
+        done: false,
+      },
+      {
+        id: 'from-directory',
+        channelId: 'inbox-dm',
+        rootId: null,
+        entryId: 'e2',
+        author: { kind: 'bot', id: 'review', name: 'review' },
+        text: 'Resolved from another channel in directory',
+        at: 1000,
+        savedAt: 3000,
+        done: false,
+      },
+      {
+        id: 'owner-msg',
+        channelId: 'build',
+        rootId: null,
+        entryId: 'e3',
+        author: { kind: 'owner', id: 'mem_local_owner', name: 'mem_local_owner' },
+        text: 'My own message',
+        at: 1000,
+        savedAt: 2000,
+        done: false,
+      },
+      {
+        id: 'unknown-bot',
+        channelId: 'build',
+        rootId: null,
+        entryId: 'e4',
+        author: { kind: 'bot', id: rawUnknown, name: rawUnknown },
+        text: 'Orphan bot message',
+        at: 1000,
+        savedAt: 1000,
+        done: false,
+      },
+    ];
+    const { view } = await tab('later', createMockLocalImExtras({ later: items }), [inbox, routerBot]);
+    expect(within(await within(view).findByTestId('later-item-from-bots')).getByText('Router Manager')).toBeInTheDocument();
+    expect(within(view).getByTestId('later-item-from-bots').textContent).not.toContain(rawKnown);
+    expect(within(within(view).getByTestId('later-item-from-directory')).getByText('Review')).toBeInTheDocument();
+    expect(within(within(view).getByTestId('later-item-owner-msg')).getByText('You')).toBeInTheDocument();
+    expect(within(within(view).getByTestId('later-item-unknown-bot')).getByText('A bot')).toBeInTheDocument();
+    expect(within(view).getByTestId('later-item-unknown-bot').textContent).not.toContain(rawUnknown);
+  });
+
+  it('collapses overflowing saved messages behind Show more / Show less and hides the toggle for short ones', async () => {
+    const spy = vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockImplementation(function (this: HTMLElement) {
+      if (this.dataset.testid === 'later-body-tall') return LATER_COLLAPSE_HEIGHT + 180;
+      if (this.dataset.testid === 'later-body-short') return LATER_COLLAPSE_HEIGHT - 80;
+      return 0;
+    });
+    try {
+      const items: LaterItem[] = [
+        { id: 'tall', channelId: 'build', rootId: null, entryId: 'e-tall', author: { kind: 'bot', id: 'review', name: 'Review' }, text: 'Long body', at: 1000, savedAt: 2000, done: false },
+        { id: 'short', channelId: 'build', rootId: null, entryId: 'e-short', author: { kind: 'bot', id: 'review', name: 'Review' }, text: 'Short body', at: 1000, savedAt: 1000, done: false },
+      ];
+      const { view, user } = await tab('later', createMockLocalImExtras({ later: items }));
+      const tallBody = await within(view).findByTestId('later-body-tall');
+      const shortBody = within(view).getByTestId('later-body-short');
+      const toggle = within(view).getByTestId('later-toggle-tall');
+
+      expect(tallBody).toHaveAttribute('data-collapsed', 'true');
+      expect(toggle).toHaveTextContent('Show more');
+      expect(toggle).toHaveAttribute('aria-expanded', 'false');
+      expect(toggle).toHaveAttribute('aria-controls', tallBody.id);
+      expect(shortBody).not.toHaveAttribute('data-collapsed');
+      expect(within(view).queryByTestId('later-toggle-short')).toBeNull();
+
+      await user.click(toggle);
+      expect(tallBody).not.toHaveAttribute('data-collapsed');
+      expect(toggle).toHaveTextContent('Show less');
+      expect(toggle).toHaveAttribute('aria-expanded', 'true');
+
+      await user.click(toggle);
+      expect(tallBody).toHaveAttribute('data-collapsed', 'true');
+      expect(toggle).toHaveTextContent('Show more');
+      expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    } finally {
+      spy.mockRestore();
+    }
   });
 });
 

@@ -91,17 +91,19 @@ const hoisted = vi.hoisted(() => {
     specialCatalogs: CATALOG_PAYLOAD.specialCatalogs,
     resolvedDefaults: { sessionConfig: {}, turnConfig: { thinking: effort } },
   });
-  return { resolveCalls, loadResolvedProxyCatalogMock, CATALOG_PAYLOAD, resolvedCatalog };
+  const loadProxyCapabilitiesMock = vi.fn().mockResolvedValue(CATALOG_PAYLOAD);
+  return { resolveCalls, loadResolvedProxyCatalogMock, loadProxyCapabilitiesMock, CATALOG_PAYLOAD, resolvedCatalog };
 });
 
 const resolveCalls = hoisted.resolveCalls;
 const loadResolvedProxyCatalogMock = hoisted.loadResolvedProxyCatalogMock;
+const loadProxyCapabilitiesMock = hoisted.loadProxyCapabilitiesMock;
 const CATALOG_PAYLOAD = hoisted.CATALOG_PAYLOAD;
 const resolvedCatalog = hoisted.resolvedCatalog;
 
 vi.mock('../src/api.js', () => ({
   loadProxyModels: vi.fn().mockResolvedValue([]),
-  loadProxyCapabilities: vi.fn().mockResolvedValue(hoisted.CATALOG_PAYLOAD),
+  loadProxyCapabilities: (...args: unknown[]) => hoisted.loadProxyCapabilitiesMock(...args),
   loadResolvedProxyCatalog: (...args: unknown[]) => hoisted.loadResolvedProxyCatalogMock(...args),
   loadSlashCommands: vi.fn().mockResolvedValue([]),
   loadSessionSlashCommands: vi.fn().mockResolvedValue([]),
@@ -289,5 +291,63 @@ describe('Composer model resolve fencing (Finding: missing web evidence)', () =>
     await waitFor(() => {
       expect(screen.getByTestId('composer-resolve-error')).toHaveTextContent('resolve exploded');
     });
+  });
+
+  it('prefers session.turn_config_revision, preserves roles without option.role, and updates catalogRevision on success', async () => {
+    const user = userEvent.setup();
+    const onSetModel = vi.fn();
+    loadProxyCapabilitiesMock.mockResolvedValueOnce(CATALOG_PAYLOAD);
+    const view = render(composerElement(makeSession({ turn_config_revision: 'sess-rev-1' }), { onSetModel }));
+    await waitFor(() => expect(screen.getByTestId('composer-model-chip')).toBeEnabled());
+
+    await openModelMenuAndPick(user, 'Model B');
+    await waitFor(() => expect(resolveCalls.length).toBe(1));
+    expect(resolveCalls[0]!.params.catalogRevision).toBe('sess-rev-1');
+
+    // Return options stripped of `role` AND without `specialCatalogs` (fallback preserves roles).
+    const roleless = resolvedCatalog('slow-a');
+    resolveCalls[0]!.resolve({
+      ...roleless,
+      catalogRevision: 'rev-2',
+      specialCatalogs: undefined,
+      configOptions: roleless.configOptions.map(({ role: _role, ...rest }) => rest),
+    });
+
+    // Clear session.turn_config_revision and switch model again: updated rev-2 and preserved model role are used.
+    view.rerender(composerElement(makeSession({ turn_config_revision: null }), { onSetModel }));
+    await waitFor(() => expect(screen.getByTestId('composer-model-chip')).toBeEnabled());
+    await openModelMenuAndPick(user, 'Model A');
+    await waitFor(() => expect(resolveCalls.length).toBe(2));
+    expect(resolveCalls[1]!.params.catalogRevision).toBe('rev-2');
+    expect(onSetModel).toHaveBeenCalledWith('model-a');
+  });
+
+  it('refreshes catalog and retries catalog.resolve exactly once on CONFLICT', async () => {
+    const user = userEvent.setup();
+    loadProxyCapabilitiesMock.mockResolvedValueOnce(CATALOG_PAYLOAD);
+    render(composerElement(makeSession()));
+    await waitFor(() => expect(screen.getByTestId('composer-model-chip')).toBeEnabled());
+
+    loadProxyCapabilitiesMock.mockResolvedValueOnce({
+      ...CATALOG_PAYLOAD,
+      catalogRevision: 'rev-fresh',
+    });
+
+    await openModelMenuAndPick(user, 'Model B');
+    await waitFor(() => expect(resolveCalls.length).toBe(1));
+    expect(resolveCalls[0]!.params.catalogRevision).toBe('rev-1');
+
+    const conflictErr = Object.assign(new Error('Catalog revision does not match current catalog.'), { code: 'CONFLICT' });
+    resolveCalls[0]!.reject(conflictErr);
+
+    await waitFor(() => expect(resolveCalls.length).toBe(2));
+    expect(resolveCalls[1]!.params.catalogRevision).toBe('rev-fresh');
+
+    // A second CONFLICT must NOT trigger an infinite retry loop.
+    resolveCalls[1]!.reject(conflictErr);
+    await waitFor(() => {
+      expect(screen.getByTestId('composer-resolve-error')).toHaveTextContent(/Catalog revision does not match/);
+    });
+    expect(resolveCalls.length).toBe(2);
   });
 });

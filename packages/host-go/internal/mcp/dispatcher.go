@@ -41,6 +41,7 @@ const (
 
 // DispatcherOptions configures the unified Gian Tool MCP/RPC Dispatcher.
 type DispatcherOptions struct {
+	HydrateAgent         func(context.Context, storage.Agent) storage.UserAgentStatusWire
 	DB                   *sqlite.DB
 	Bus                  *bus.Bus
 	PA                   *pa.Engine
@@ -64,6 +65,7 @@ type DispatcherOptions struct {
 // Dispatcher validates, authorizes, deduplicates, and executes all 84 canonical
 // Gian Tool methods plus the `gian_call` unified compatibility dispatcher.
 type Dispatcher struct {
+	hydrateAgent         func(context.Context, storage.Agent) storage.UserAgentStatusWire
 	db                   *sqlite.DB
 	bus                  *bus.Bus
 	pa                   *pa.Engine
@@ -1078,6 +1080,7 @@ func NewDispatcher(opts DispatcherOptions) (*Dispatcher, error) {
 		im:                   opts.IM,
 		interactionRt:        opts.InteractionRuntime,
 		sessionFork:          opts.SessionFork,
+		hydrateAgent:         opts.HydrateAgent,
 		clock:                clk,
 		leaseRenewalInterval: renewInt,
 		blockOnSchedCard:     true, // P1-18: Owner confirmation blocking is mandatory for MCP schedule.create
@@ -1679,7 +1682,11 @@ func (d *Dispatcher) execSession(ctx context.Context, actor Actor, reqID, method
 		var agentWire any
 		if sess.AgentID != nil {
 			if ag, err := d.db.Agents().Get(ctx, *sess.AgentID); err == nil {
-				agentWire = ag.ToUserAgentStatus()
+				if d.hydrateAgent != nil {
+					agentWire = d.hydrateAgent(ctx, ag)
+				} else {
+					agentWire = ag.ToUserAgentStatus()
+				}
 			}
 		}
 		queue := d.listQueueEntries(ctx, sessID)
@@ -5865,6 +5872,9 @@ func attachComposerDocuments(cfgJSON string, docs []any) string {
 // verifyBotChannelMembership strictly verifies that the conversation exists in im_conversations
 // AND that the bot holds an active, explicitly local_bot_id-bound bot membership (fail closed!) (P0-4).
 func (d *Dispatcher) verifyBotChannelMembership(ctx context.Context, botID, channelID string) error {
+	if verifier, ok := d.im.(IMVerifier); ok && verifier != nil {
+		return verifier.VerifyBotConversationMembership(ctx, botID, channelID)
+	}
 	var convCount int
 	if err := d.db.Reader().QueryRowContext(ctx, `SELECT COUNT(1) FROM im_conversations WHERE id = ?`, channelID).Scan(&convCount); err != nil {
 		return fmt.Errorf("failed to verify channel existence: %w", err)
@@ -5895,6 +5905,12 @@ func (d *Dispatcher) verifyBotChannelMembership(ctx context.Context, botID, chan
 func (d *Dispatcher) checkChannelEntryOwnership(ctx context.Context, botID, targetID string, live pa.TurnOrigin) (found bool, owns bool, err error) {
 	if strings.TrimSpace(targetID) == "" {
 		return false, false, nil
+	}
+	if verifier, ok := d.im.(IMVerifier); ok && verifier != nil {
+		vFound, vOwns, vErr := verifier.CheckChannelEntryOwnership(ctx, botID, targetID, live)
+		if vErr != nil || vFound {
+			return vFound, vOwns, vErr
+		}
 	}
 	var msgConvID string
 	var msgRootNull sql.NullString

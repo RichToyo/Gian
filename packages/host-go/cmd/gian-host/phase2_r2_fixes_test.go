@@ -484,7 +484,7 @@ func TestP2BUG09_CrossConversationOverlapQueuesAndIsolatesReplies(t *testing.T) 
 	t.Run("channel_active_then_overlapping_dm", func(t *testing.T) {
 		ctx := context.Background()
 		gateDir := t.TempDir()
-		db, _, rt := bootGatedPhase2Runtime(t, gateDir)
+		db, _, rt := bootGatedPhase2RuntimeWithSteer(t, gateDir, false)
 		bot := createGatedTestBot(t, ctx, db, rt, "CrossIsoBot")
 		botMemberID := "bot_" + bot.ID
 
@@ -547,6 +547,12 @@ func TestP2BUG09_CrossConversationOverlapQueuesAndIsolatesReplies(t *testing.T) 
 		}
 
 		// Verify Turn 2's active PA turn origin was synchronously bound to DM with turn2ID.
+		var originalState string
+		if err := db.Reader().QueryRowContext(ctx, `SELECT state FROM tool_deliveries
+			WHERE session_id=? AND turn_id=? AND config_snapshot_json IS NOT NULL AND queue_id IS NOT NULL`,
+			bot.SessionID, turn2ID).Scan(&originalState); err != nil || originalState != "running" {
+			t.Fatalf("original queued delivery not bound to running turn: %q %v", originalState, err)
+		}
 		activeOrig, origErr := rt.PA.ActiveTurnOriginChecked(ctx, bot.ID)
 		if origErr != nil || activeOrig.Scope != pa.SearchScopeDM || activeOrig.TurnID != turn2ID {
 			t.Fatalf("expected drained DM Turn 2 active origin scope=dm turn_id=%s, got orig=%+v err=%v", turn2ID, activeOrig, origErr)
@@ -615,7 +621,7 @@ func TestP2BUG09_CrossConversationOverlapQueuesAndIsolatesReplies(t *testing.T) 
 	t.Run("dm_active_then_overlapping_channel_then_second_dm", func(t *testing.T) {
 		ctx := context.Background()
 		gateDir := t.TempDir()
-		db, _, rt := bootGatedPhase2Runtime(t, gateDir)
+		db, _, rt := bootGatedPhase2RuntimeWithSteer(t, gateDir, false)
 		bot := createGatedTestBot(t, ctx, db, rt, "CrossChainBot")
 		botMemberID := "bot_" + bot.ID
 
@@ -987,8 +993,17 @@ func TestOwnerDMCanSteerWorkerEventTurn(t *testing.T) {
 	}
 }
 
+func TestWakeReceiptDispatch(t *testing.T) {
+	for _, state := range []string{"pending", "queued", "started"} {
+		r := wakeReceipt(pa.DeliveryResult{State: state})
+		if r.Phase == nil || (state == "pending" && *r.Phase != im.PhasePickedUp) || (r.Dispatch != nil) != (state == "queued") {
+			t.Fatalf("%s: %+v", state, r)
+		}
+	}
+}
+
 func TestWorkerEventTurnSteerIsolation(t *testing.T) {
-	t.Run("different_channel_queues", func(t *testing.T) {
+	t.Run("owner_different_channel_steers", func(t *testing.T) {
 		ctx := context.Background()
 		gateDir := t.TempDir()
 		db, _, rt := bootGatedPhase2Runtime(t, gateDir)
@@ -1002,16 +1017,29 @@ func TestWorkerEventTurnSteerIsolation(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := rt.IM.SendMessage(ctx, first.ID, im.SendInput{Body: "@workerisolationbot start", Mentions: []string{botMemberID}}); err != nil {
+		start, err := rt.IM.SendMessage(ctx, first.ID, im.SendInput{Body: "@workerisolationbot start", Mentions: []string{botMemberID}})
+		if err != nil {
 			t.Fatal(err)
 		}
 		turnID := waitForGateFile(t, filepath.Join(gateDir, "turn-1.started"), 8*time.Second)
 		markGatedTurnAsWorker(t, ctx, db, turnID, "worker.approval")
-		if _, err := rt.IM.SendMessage(ctx, second.ID, im.SendInput{Body: "@workerisolationbot do not steer", Mentions: []string{botMemberID}}); err != nil {
+		if _, err := rt.IM.SendMessage(ctx, second.ID, im.SendInput{Body: "@workerisolationbot follow up", Mentions: []string{botMemberID}}); err != nil {
 			t.Fatal(err)
 		}
-		waitForGatedDeliveryState(t, ctx, db, bot.SessionID, "queued")
+		waitForGatedDeliveryState(t, ctx, db, bot.SessionID, "steered")
 		releaseGateTurn(t, gateDir, 1)
+		waitForReceiptPhase(t, ctx, rt.IM, first.ID, start.Message.ID, botMemberID, im.PhaseDone)
+		for _, id := range []string{first.ID, second.ID} {
+			page, err := rt.IM.ListMessages(ctx, id, im.Page{Limit: 50})
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, msg := range page.Messages {
+				if msg.SenderMemberID == botMemberID {
+					t.Fatal("mixed turn auto-posted", id)
+				}
+			}
+		}
 	})
 
 	t.Run("remote_non_owner_dm_queues", func(t *testing.T) {
@@ -1031,6 +1059,11 @@ func TestWorkerEventTurnSteerIsolation(t *testing.T) {
 		markGatedTurnAsWorker(t, ctx, db, turnID, "worker.failed")
 
 		adapter := &imBotWakeAdapter{pa: rt.PA, store: db, tracker: rt.imWakes}
+		owner, err := adapter.WakeBot(ctx, im.BotWakeRequest{SelfMemberID: "mem_cloud", IsRemote: true, LocalBotID: bot.ID, Conversation: dm, Message: im.Message{ID: "remote-owner", SenderMemberID: "mem_cloud", Body: "follow up"}})
+		if err != nil || owner.Dispatch != nil {
+			t.Fatalf("remote owner: %+v %v", owner, err)
+		}
+		waitForGatedDeliveryState(t, ctx, db, bot.SessionID, "steered")
 		result, err := adapter.WakeBot(ctx, im.BotWakeRequest{
 			IntentID:     "remote-non-owner-worker-steer",
 			Conversation: dm,

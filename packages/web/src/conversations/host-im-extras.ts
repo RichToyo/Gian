@@ -1,5 +1,5 @@
 import type { GianScreenshotCapture } from '@gian/shared';
-import { ImRequestError, imRequest } from '../api.js';
+import { hostFetch, ImRequestError, imRequest } from '../api.js';
 import { desktopBridge } from '../desktop-bridge.js';
 import { unsupportedLocalImExtras, type ForwardCard, type ForwardInput, type LaterItem,
   type LocalEdit, type LocalImExtras, type LocalMention, type LocalOriginal, type LocalPhase } from './local-im-extras.js';
@@ -65,7 +65,7 @@ async function loadLater(signal?: AbortSignal) {
   const rows = data.items ?? [];
   const members = new Map<string, ImMember>();
   await Promise.all([...new Set(rows.map(row => row.conversation_id))].map(async id => {
-    for (const [memberId, member] of await conversationMembers(id, signal)) members.set(memberId, member);
+    for (const [memberId, member] of await conversationMembers(id, signal).catch(() => new Map<string, ImMember>())) members.set(memberId, member);
   }));
   return rows.map(row => laterItem(row, members)).sort((a, b) => b.savedAt - a.savedAt);
 }
@@ -104,6 +104,28 @@ export const hostImExtras: LocalImExtras = {
     const data = await imRequest<{ message: ImMessage }>('conversations/' + encodeURIComponent(channelId)
       + '/messages/' + encodeURIComponent(entryId), 'PATCH', { body: text });
     return { entryId, text: data.message.body, editedAt: millis(data.message.edited_at ?? data.message.created_at) };
+  },
+
+  async delete(channelId, entryId) {
+    const response = await hostFetch(
+      '/api/im/conversations/' + encodeURIComponent(channelId) + '/messages/' + encodeURIComponent(entryId),
+      { method: 'DELETE' },
+    );
+    if (!response.ok) throw new ImRequestError(response.status);
+    const data = response.status === 204
+      ? null
+      : (await response.json().catch(() => null) as {
+          message?: { deleted_at?: string | null; deletedAt?: number | null };
+          deleted_at?: string | null;
+          deletedAt?: number | null;
+        } | null);
+    const rawDeletedAt = data?.message?.deleted_at ?? data?.message?.deletedAt ?? data?.deleted_at ?? data?.deletedAt;
+    const deletedAt = typeof rawDeletedAt === 'number' && Number.isFinite(rawDeletedAt) && rawDeletedAt > 0
+      ? rawDeletedAt
+      : typeof rawDeletedAt === 'string' && rawDeletedAt.trim()
+        ? millis(rawDeletedAt) || Date.now()
+        : Date.now();
+    return { entryId, deletedAt };
   },
 
   laterItems: signal => loadLater(signal),

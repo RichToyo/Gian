@@ -1,5 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { AttentionMessage } from '@gian/shared';
+import {
+  AttentionBurstCoalescer,
+  type AttentionMessage,
+} from '@gian/shared';
 import {
   DEFAULT_DEVICE_NOTIFICATION_PREFS,
   browserNotificationPermission,
@@ -7,6 +10,7 @@ import {
   maybeNotifyForAttention,
   nativeNotificationPreferencesForMigration,
   requestDesktopNotificationPermission,
+  resetAttentionBurstState,
   saveDeviceNotificationPrefs,
   surfaceShowsAttention,
   visibleNotificationSurfaces,
@@ -20,6 +24,8 @@ class FakeNotification {
   static instances: FakeNotification[] = [];
 
   onclick: ((this: Notification, ev: Event) => unknown) | null = null;
+  onclose: ((this: Notification, ev: Event) => unknown) | null = null;
+  onerror: ((this: Notification, ev: Event) => unknown) | null = null;
   readonly close = vi.fn();
 
   constructor(
@@ -132,6 +138,7 @@ describe('device notification preferences', () => {
 describe('maybeNotifyForAttention', () => {
   beforeEach(() => {
     localStorage.clear();
+    resetAttentionBurstState();
     delete window.gianDesktop;
     installNotification('granted');
     focusWindow(false);
@@ -140,6 +147,7 @@ describe('maybeNotifyForAttention', () => {
   afterEach(() => {
     vi.restoreAllMocks();
     localStorage.clear();
+    resetAttentionBurstState();
     Object.defineProperty(globalThis, 'Notification', {
       configurable: true,
       writable: true,
@@ -294,6 +302,91 @@ describe('maybeNotifyForAttention', () => {
     expect(focus).toHaveBeenCalledTimes(1);
     expect(onClick).toHaveBeenCalledTimes(1);
     expect(FakeNotification.instances[0]!.close).toHaveBeenCalledTimes(1);
+  });
+
+  it('coalesces sequential channel_entry notifications within the burst window', () => {
+    saveDeviceNotificationPrefs({ desktop: true, sound: true });
+    let clock = 5_000;
+    const coalescer = new AttentionBurstCoalescer({ windowMs: 6_000 });
+    const now = () => clock;
+    const entry = (
+      id: string,
+      channelId = 'ch-1',
+      rootId: string | null = null,
+      overrides: Partial<Extract<AttentionMessage, { turn: number }>> = {},
+    ): AttentionMessage => ({
+      ...attention({
+        id,
+        session_id: 'bot-1',
+        kind: 'turn-completed',
+        event: 'turn_complete',
+        session_name: 'Planner',
+        title: 'Planner',
+        body: 'Turn complete',
+      }),
+      target: { type: 'channel_entry', channel_id: channelId, epoch: 'ep-1', root_id: rootId, entry_id: id },
+      ...overrides,
+    });
+
+    // 1st message notifies immediately with sound.
+    expect(maybeNotifyForAttention(entry('m1'), { visible: [], now, burstCoalescer: coalescer })).toBe(true);
+    expect(FakeNotification.instances[0]!.options).toMatchObject({
+      tag: 'm1',
+      body: 'Turn complete',
+      silent: false,
+    });
+
+    // 2nd and 3rd reuse m1's tag, silence sound, and update count.
+    clock += 2_000;
+    expect(maybeNotifyForAttention(entry('m2'), { visible: [], now, burstCoalescer: coalescer })).toBe(true);
+    expect(FakeNotification.instances[1]!.options).toMatchObject({
+      tag: 'm1',
+      body: '2 new messages',
+      silent: true,
+    });
+
+    // Stale onclose from replaced m1 must not clear the active burst.
+    FakeNotification.instances[0]!.onclose?.call(
+      FakeNotification.instances[0]! as unknown as Notification,
+      new Event('close'),
+    );
+
+    clock += 3_000;
+    expect(maybeNotifyForAttention(entry('m3'), { visible: [], now, burstCoalescer: coalescer })).toBe(true);
+    expect(FakeNotification.instances[2]!.options).toMatchObject({
+      tag: 'm1',
+      body: '3 new messages',
+      silent: true,
+    });
+
+    // Different conversation and urgent question are not coalesced.
+    expect(maybeNotifyForAttention(entry('other-ch', 'ch-2'), { visible: [], now, burstCoalescer: coalescer })).toBe(true);
+    expect(FakeNotification.instances[3]!.options).toMatchObject({
+      tag: 'other-ch',
+      body: 'Turn complete',
+      silent: false,
+    });
+
+    expect(maybeNotifyForAttention(entry('ask-1', 'ch-1', null, {
+      kind: 'question',
+      event: 'answer_needed',
+      body: 'Answer needed',
+      inbox_ref: { id: 'inbox-1', generation: 1 },
+    }), { visible: [], now, burstCoalescer: coalescer })).toBe(true);
+    expect(FakeNotification.instances[4]!.options).toMatchObject({
+      tag: 'ask-1',
+      body: 'Answer needed',
+      silent: false,
+    });
+
+    // After the window expires, the next message notifies normally again with a new tag.
+    clock += 6_000;
+    expect(maybeNotifyForAttention(entry('m4'), { visible: [], now, burstCoalescer: coalescer })).toBe(true);
+    expect(FakeNotification.instances[5]!.options).toMatchObject({
+      tag: 'm4',
+      body: 'Turn complete',
+      silent: false,
+    });
   });
 });
 

@@ -30,6 +30,30 @@ export const GO_PROXY_PLATFORMS = Object.freeze({
   'win32-x64': { goos: 'windows', goarch: 'amd64', ext: '.exe' },
 });
 
+export const JS_PROXY_ENTRY_RE = /\.(?:js|mjs|cjs)$/;
+
+export function isJavaScriptProxyEntry(entry) {
+  return typeof entry === 'string' && JS_PROXY_ENTRY_RE.test(entry);
+}
+
+export function expectedProxyManifest(definition, { platform = defaultPlatform, legacyTS = false } = {}) {
+  const manifest = structuredClone(definition.manifest);
+  if (legacyTS) {
+    manifest.entry = 'proxy.mjs';
+    return manifest;
+  }
+  const platformSpec = GO_PROXY_PLATFORMS[platform];
+  if (!platformSpec) {
+    throw new Error(`Unsupported Go proxy target platform: ${platform}`);
+  }
+  const binaryName = definition.goBinaryName ?? definition.directory;
+  if (!binaryName) {
+    throw new Error(`${definition.pluginId ?? definition.id ?? 'proxy'} is missing goBinaryName`);
+  }
+  manifest.entry = `${binaryName}${platformSpec.ext}`;
+  return manifest;
+}
+
 export function hostPlatformId() {
   if (process.platform === 'darwin') {
     return process.arch === 'arm64' ? 'darwin-arm64' : 'darwin-x64';
@@ -79,6 +103,8 @@ export async function discoverProxyDefinitions(repoRoot = root) {
     .map(entry => entry.name)
     .sort();
   for (const directory of directories) {
+    // Retain the dormant source without loading its release or version metadata.
+    if (directory === 'zcode-proxy') continue;
     let packageMetadata;
     let manifest;
     try {
@@ -296,6 +322,14 @@ export async function assertGoProxySelfTest(binaryPath, manifest) {
   }
 }
 
+export async function assertPackagedProxySelfTest(packageDir, manifest) {
+  const entryPath = join(packageDir, manifest.entry);
+  if (isJavaScriptProxyEntry(manifest.entry)) {
+    return assertProxySelfTest(entryPath, manifest);
+  }
+  return assertGoProxySelfTest(entryPath, manifest);
+}
+
 export async function createUstarTarGz(packageDir, assetPath) {
   if (process.platform === 'darwin') {
     await execFileAsync(
@@ -365,7 +399,6 @@ export async function main(argv = process.argv.slice(2), options = {}) {
   await mkdir(outputDir, { recursive: true });
 
   for (const targetPlatform of targetPlatforms) {
-    const platformSpec = GO_PROXY_PLATFORMS[targetPlatform];
     for (const definition of selectedDefinitions) {
       const { id, pluginVersion } = definition;
       const requestedVersion = args.get('version');
@@ -374,12 +407,9 @@ export async function main(argv = process.argv.slice(2), options = {}) {
           `${id} package version ${pluginVersion} does not match requested ${requestedVersion}`,
         );
       }
-      const manifest = structuredClone(definition.manifest);
+      const manifest = expectedProxyManifest(definition, { platform: targetPlatform, legacyTS });
       assertRuntimeManifest(manifest);
-      const entryFilename = legacyTS
-        ? 'proxy.mjs'
-        : `${definition.goBinaryName ?? definition.directory}${platformSpec.ext}`;
-      manifest.entry = entryFilename;
+      const entryFilename = manifest.entry;
       const staging = join(outputDir, `.staging-${id}-${targetPlatform}`);
       const packageDir = join(staging, 'package');
       const proxyEntry = join(packageDir, entryFilename);
@@ -416,12 +446,8 @@ export async function main(argv = process.argv.slice(2), options = {}) {
         for (const reference of references) {
           await copyManifestReference(definition, packageDir, reference);
         }
-        if (!options.ownerAuthorizedNoTests) {
-          if (legacyTS) {
-            await assertProxySelfTest(proxyEntry, manifest);
-          } else if (targetPlatform === currentHostPlatform) {
-            await assertGoProxySelfTest(proxyEntry, manifest);
-          }
+        if (!options.ownerAuthorizedNoTests && (legacyTS || targetPlatform === currentHostPlatform)) {
+          await assertPackagedProxySelfTest(packageDir, manifest);
         }
         const manifestJson = `${JSON.stringify(manifest, null, 2)}\n`;
         await writeFile(join(packageDir, 'manifest.json'), manifestJson);

@@ -6,7 +6,7 @@
  * remove button; in a sent message none does.
  */
 import { useEffect, useId, useState } from 'react';
-import { AlertCircle, Check, ChevronDown, ChevronRight, ClipboardPaste, Copy, File, FileCode, FileImage, FileText, Folder, Image as ImageIcon, Loader2, X } from 'lucide-react';
+import { AlertCircle, Check, ChevronDown, ChevronRight, ClipboardPaste, Copy, Download, File, FileCode, FileImage, FileText, Folder, Image as ImageIcon, Loader2, X } from 'lucide-react';
 import type { PastedTextContextItem } from '@gian/shared';
 import { fmtBytes } from '../attachments.js';
 import { useT } from '../i18n/index.js';
@@ -114,7 +114,7 @@ export function PasteChip({ item, onRemove, testId, state = 'ready', error = nul
 }
 
 /** A local path (file or folder) or an uploaded file. */
-export function FileChip({ name, path = null, folder = false, size = null, state = 'ready', error = null, onRemove, copyPath = false, testId }: {
+export function FileChip({ name, path = null, folder = false, size = null, state = 'ready', error = null, onRemove, copyPath = false, downloadUrl = null, testId }: {
   name: string;
   /** The full path, shown on hover (and its parent folder in the chip). */
   path?: string | null;
@@ -125,11 +125,14 @@ export function FileChip({ name, path = null, folder = false, size = null, state
   onRemove?: () => void;
   /** Offer to copy the full path (a sent message's card). */
   copyPath?: boolean;
+  /** Durable Host URL to download a sent attachment file. */
+  downloadUrl?: string | null;
   testId: string;
 }) {
   const t = useT();
   const [copied, setCopied] = useState(false);
   const where = path ? parentFolder(path) : null;
+  const downloadLabel = `Download ${name}`;
   return (
     <div className="imc-card" data-state={state} data-testid={testId} title={error ?? path ?? name}>
       <span className="imc-card-main">
@@ -141,6 +144,11 @@ export function FileChip({ name, path = null, folder = false, size = null, state
           : size != null && <span className="imc-card-meta">{fmtBytes(size)}</span>}
         {state === 'failed' && <span className="imc-sr" role="alert">{error ?? t('imComposer.uploadFailed')}</span>}
       </span>
+      {downloadUrl && (
+        <a className="imc-remove" href={downloadUrl} download={name} aria-label={downloadLabel} title={downloadLabel} data-testid={`${testId}-download`}>
+          <Download aria-hidden />
+        </a>
+      )}
       {copyPath && path && (
         <button type="button" className="imc-remove" aria-label={t(copied ? 'imComposer.pathCopied' : 'imComposer.copyPath').replace('{name}', name)}
                 title={t(copied ? 'imComposer.pathCopied' : 'imComposer.copyPath').replace('{name}', name)} data-testid={`${testId}-copy`}

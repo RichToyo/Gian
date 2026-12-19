@@ -13,6 +13,8 @@ import {
   channelRevocationSchema,
   conversationDirectorySchema,
   conversationHistorySchema,
+  conversationReplySchema,
+  conversationRootSchema,
   conversationThreadSchema,
   threadReplyAttention,
   groupOperationResults,
@@ -353,4 +355,134 @@ test('P2-BUG-10: conversations.ts accepts remote human peer actors and computes 
     rootUnread: false,
     conversationAttention: false,
   });
+});
+
+test('IM V2 additive conversation schema fields preserve V1 compatibility and strictObject safety', () => {
+  const owner = { kind: 'owner', id: 'owner-local', name: 'Owner' };
+  const v1Root = {
+    kind: 'post',
+    id: 'msg-v1',
+    seq: 1,
+    createdAt: 1700000000000,
+    author: owner,
+    text: 'V1 post',
+    mentionedBotIds: [],
+    attachments: [],
+    summary: { replyCount: 0, latestReply: null, hasUnreadReplies: false },
+  };
+  const v1Reply = {
+    kind: 'reply',
+    id: 'rep-v1',
+    seq: 2,
+    createdAt: 1700000001000,
+    author: owner,
+    text: 'V1 reply',
+    mentionedBotIds: [],
+    attachments: [],
+    rootId: 'msg-v1',
+    alsoSend: false,
+  };
+
+  // V1 payloads without any V2 optional fields validate cleanly.
+  assert.deepEqual(conversationRootSchema.parse(v1Root), v1Root);
+  assert.deepEqual(conversationReplySchema.parse(v1Reply), v1Reply);
+
+  // V2 payloads with editedAt, deletedAt, deliveryState, deliveryError, clientMsgId validate cleanly.
+  const v2Root = {
+    ...v1Root,
+    id: 'msg-v2',
+    editedAt: 1700000005000,
+    deletedAt: null,
+    deliveryState: 'pending',
+    deliveryError: null,
+    clientMsgId: 'cmsg-001',
+  };
+  const v2DeletedRoot = {
+    ...v1Root,
+    id: 'msg-v2-del',
+    deletedAt: 1700000009000,
+    deliveryState: 'sent',
+  };
+  const v2FailedReply = {
+    ...v1Reply,
+    id: 'rep-v2-fail',
+    rootId: 'msg-v2',
+    deliveryState: 'failed',
+    deliveryError: 'Offline timeout',
+    clientMsgId: 'cmsg-002',
+    editedAt: 1700000006000,
+  };
+  assert.deepEqual(conversationRootSchema.parse(v2Root), v2Root);
+  assert.deepEqual(conversationRootSchema.parse(v2DeletedRoot), v2DeletedRoot);
+  assert.deepEqual(conversationReplySchema.parse(v2FailedReply), v2FailedReply);
+
+  // Directory and history/thread pages accept optional canSendOffline (both omitted and boolean).
+  const v2Directory = {
+    nextCursor: null,
+    items: [
+      {
+        channelId: 'ch-local',
+        epoch: 'ep-1',
+        revision: 1,
+        title: 'Local DM',
+        kind: 'dm',
+        members: [owner],
+        busy: false,
+        unread: 0,
+        needsYou: 0,
+        canSendOffline: true,
+      },
+      {
+        channelId: 'ch-remote',
+        epoch: 'ep-1',
+        revision: 2,
+        title: 'Remote Channel',
+        kind: 'group',
+        members: [owner],
+        busy: false,
+        unread: 0,
+        needsYou: 0,
+        canSendOffline: false,
+      },
+    ],
+  };
+  assert.deepEqual(conversationDirectorySchema.parse(v2Directory), v2Directory);
+
+  const v2History = {
+    channelId: 'ch-local',
+    epoch: 'ep-1',
+    revision: 3,
+    readThrough: 1,
+    deliveredThrough: 1,
+    visibleFence: null,
+    nextCursor: null,
+    newerCursor: null,
+    canSendOffline: true,
+    items: [v2Root, v2DeletedRoot],
+  };
+  assert.deepEqual(conversationHistorySchema.parse(v2History), v2History);
+
+  const v2Thread = {
+    channelId: 'ch-local',
+    epoch: 'ep-1',
+    revision: 3,
+    readThrough: 1,
+    deliveredThrough: 2,
+    visibleFence: null,
+    nextCursor: null,
+    newerCursor: null,
+    canSendOffline: false,
+    root: v2Root,
+    items: [v2FailedReply],
+  };
+  assert.deepEqual(conversationThreadSchema.parse(v2Thread), v2Thread);
+
+  // Strictness is preserved: unknown fields and invalid deliveryState values are rejected.
+  assert.throws(() => conversationRootSchema.parse({ ...v1Root, deliveryState: 'queued' }));
+  assert.throws(() => conversationRootSchema.parse({ ...v1Root, unknownV2Field: true }));
+  assert.throws(() => conversationReplySchema.parse({ ...v1Reply, editedAt: -1 }));
+  assert.throws(() => conversationDirectorySchema.parse({
+    nextCursor: null,
+    items: [{ ...v2Directory.items[0], canSendOffline: 'yes' }],
+  }));
 });

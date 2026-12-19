@@ -56,8 +56,8 @@ export function ConversationSidebar({ model, activeKey, actions, threads, later,
             <span className="cv-row-main"><span className="cv-row-title">{t('conversations.threads.title')}</span></span>
             {threads.unread > 0 && (
               <span className="cv-badges">
-                <span className="cv-count" data-testid="threads-entry-count"
-                      aria-label={fill(t('conversations.threads.unreadN'), { n: threads.unread })}>{threads.unread}</span>
+                <span className="cv-dot" data-tone="unread" role="img" data-testid="threads-entry-dot"
+                      aria-label={fill(t('conversations.threads.unreadN'), { n: threads.unread })} />
               </span>
             )}
           </button>

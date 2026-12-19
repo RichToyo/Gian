@@ -653,7 +653,7 @@ func TestP2BUG05_PABotPrimarySessionRoleGrantsAndChannelRead(t *testing.T) {
 		}
 	}
 
-	// 2. Verify FormatWakeEnvelope explicitly includes epoch 1 and pa.channel.read channel_id + epoch guidance.
+	// 2. Verify the envelope epoch and live conversation ID.
 	bot, err := rt.PA.GetBot(ctx, botResp.ID)
 	if err != nil {
 		t.Fatalf("GetBot: %v", err)
@@ -671,8 +671,8 @@ func TestP2BUG05_PABotPrimarySessionRoleGrantsAndChannelRead(t *testing.T) {
 		t.Fatalf("SendMessage seed: %v", err)
 	}
 	env := im.FormatWakeEnvelope(ch, []im.Message{seedMsg.Message}, 1, 0, time.Now().UTC())
-	if !strings.Contains(env, "epoch 1") || !strings.Contains(env, `epoch="1"`) || !strings.Contains(env, ch.ID) {
-		t.Fatalf("P2-BUG-05 VIOLATION: FormatWakeEnvelope must include epoch and channel_id, got:\n%s", env)
+	if !strings.Contains(env, "epoch 1") || !strings.Contains(env, `conversation_id="`+ch.ID+`"`) {
+		t.Fatalf("P2-BUG-05 VIOLATION: FormatWakeEnvelope must include epoch and conversation_id, got:\n%s", env)
 	}
 
 	// 3. Seed an active running channel turn origin for this bot and verify pa.channel.read succeeds

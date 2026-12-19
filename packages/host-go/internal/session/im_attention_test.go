@@ -75,6 +75,16 @@ func TestIMWakeAttention(t *testing.T) {
 	finish(id, tid, "failed", false, false)
 	worker := create(true)
 	finish(worker, send(worker, "dm", false).TurnID, "completed", false, false)
+	// Migrated worker with quiet_for_owner=false stays read when dispatched with QuietCompletion.
+	legacyWorker := create(false)
+	finish(legacyWorker, send(legacyWorker, "dm", true).TurnID, "completed", false, false)
+	// Archiving a running session before turn completion prevents flipping unread back to 1.
+	archID := create(false)
+	archTurn := send(archID, "dm", false)
+	if _, err := mgr.ArchiveSession(ctx, archID, true, 0); err != nil {
+		t.Fatal(err)
+	}
+	finish(archID, archTurn.TurnID, "stopped", false, false)
 	if todos, _, err := mgr.PendingItems(ctx, 20); err != nil || len(todos) != 0 {
 		t.Fatalf("unexpected menubar items: %v, %v", todos, err)
 	}

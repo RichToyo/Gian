@@ -325,6 +325,7 @@ func (s *Service) RegisterRoutesWithOptions(mux *http.ServeMux, opts HTTPOptions
 	mux.HandleFunc("PUT /api/im/bots/{id}/dm-policy", guard(queryDisallowAll, s.handlePutBotDMPolicy))
 	mux.HandleFunc("POST /api/im/bots/{id}/dm-sync", guard(queryDisallowAll, s.handleSetBotDMSync))
 	mux.HandleFunc("POST /api/im/disconnect", guard(queryDisallowAll, s.handleDisconnect))
+	mux.HandleFunc("POST /api/im/reconnect", guard(queryDisallowAll, s.handleReconnect))
 	mux.HandleFunc("POST /api/im/unenroll", guard(queryDisallowAll, s.handleUnenroll))
 
 	// --- S6 Directory & Room Reads (PRs #22, #23) ---
@@ -472,6 +473,20 @@ func (s *Service) handleDisconnect(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Service) handleReconnect(w http.ResponseWriter, r *http.Request) {
+	var body struct{}
+	if err := decodeStrictBody(r, defaultBodyCapBytes, &body); err != nil {
+		writeHostError(w, err)
+		return
+	}
+	st, err := s.Reconnect(r.Context())
+	if err != nil {
+		writeHostError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, st)
 }
 
 func (s *Service) handleUnenroll(w http.ResponseWriter, r *http.Request) {

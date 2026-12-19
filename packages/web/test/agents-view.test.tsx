@@ -843,6 +843,20 @@ describe('AgentsView (My Agents + Agent Integrations)', () => {
     expect(within(details).queryByText('Proxy version')).toBeNull();
   });
 
+  it('shows a bundled Proxy and locally resolved CLI with unknown version under the official catalog', async () => {
+    const item = structuredClone(READY);
+    item.installation = { ...item.installation, installedVersion: '0.8.0', source: 'giandev' };
+    item.runtime = { state: 'ready', displayName: 'Local CLI', path: '/local/bin/cli', version: null };
+    mockApi([], catalogList([item]));
+    renderAgents();
+    fireEvent.click(within(await screen.findByTestId('catalog-item-io.acme.ready')).getByTestId(/^catalog-open-/));
+    const panel = await screen.findByTestId('proxy-detail-panel');
+    openSection(panel, 'details');
+    expect(within(panel).getByTestId('integration-detail-cli-path').textContent).toBe('/local/bin/cli');
+    expect(within(panel).getByTestId('integration-detail-cli-version').textContent).toBe('Unknown');
+    expect(within(panel).getByTestId('integration-detail-proxy-version').textContent).toBe('0.8.0');
+  });
+
   it('source-first Catalog version is not overwritten by a retained managed Runtime Proxy', async () => {
     const item = structuredClone(READY);
     item.installation = { state: 'installed', installedVersion: '0.3.8-Dev',

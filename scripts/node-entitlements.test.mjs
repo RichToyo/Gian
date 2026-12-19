@@ -53,7 +53,6 @@ test('packaging wires the Node signing hook as the bundled Node\'s only signer',
     'dsh-proxy',
     'grok-proxy',
     'kimi-proxy',
-    'zcode-proxy',
   ]);
 });
 
@@ -93,7 +92,7 @@ test('hook rejects a missing bundled Node instead of shipping an unsigned runtim
   }
 });
 
-test('hook signs the Go Host and all seven Go proxies', { skip: !darwin }, () => {
+test('hook signs the Go Host and all six Go proxies', { skip: !darwin }, () => {
   const root = mkdtempSync(join(tmpdir(), 'gian-go-sign-'));
   try {
     const appPath = join(root, 'Fixture.app');
@@ -103,7 +102,7 @@ test('hook signs the Go Host and all seven Go proxies', { skip: !darwin }, () =>
     copyFileSync('/usr/bin/true', join(resources, 'runtime', 'gian-host'));
     for (const name of hook.GO_PROXIES) copyFileSync('/usr/bin/true', join(resources, 'proxies', name));
     const signed = hook.signBundledGoBinaries(appPath, { identity: '-' });
-    assert.equal(signed.length, 8);
+    assert.equal(signed.length, 7);
     for (const binary of signed) execFileSync('codesign', ['--verify', '--strict', binary]);
   } finally {
     rmSync(root, { recursive: true, force: true });

@@ -159,9 +159,69 @@ func TestSessionProxyHelperProcess(t *testing.T) {
 				SlashCommands: []proxy.SlashCommand{{Name: "/plan", Description: "Plan"}},
 			})
 
+		case "catalog.resolve":
+			var p proxy.CatalogResolveParams
+			_ = json.Unmarshal(req.Params, &p)
+			if (p.SessionID == "") != (p.StreamID == "") {
+				writeMu.Lock()
+				_ = w.WriteFrame(map[string]any{
+					"jsonrpc": "2.0",
+					"id":      req.ID,
+					"error":   map[string]any{"code": -32602, "message": "sessionId and streamId must both be present or omitted."},
+				})
+				writeMu.Unlock()
+				continue
+			}
+			if recPath := os.Getenv("GIAN_TEST_PROXY_RECORD_CATALOG_RESOLVE"); recPath != "" {
+				b, _ := json.Marshal(map[string]any{
+					"pid":             os.Getpid(),
+					"catalogRevision": p.CatalogRevision,
+					"sessionId":       p.SessionID,
+					"streamId":        p.StreamID,
+					"turnConfig":      p.TurnConfig,
+				})
+				if f, fErr := os.OpenFile(recPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600); fErr == nil {
+					_, _ = f.Write(append(b, '\n'))
+					_ = f.Close()
+				}
+			}
+			rev := p.CatalogRevision
+			if rev == "" {
+				rev = "cat-1"
+			}
+			reply(req.ID, proxy.CatalogResolveResult{
+				CatalogResult: proxy.CatalogResult{
+					CatalogRevision: rev,
+					Input:           []proxy.InputDesc{{Type: "text"}},
+					ConfigOptions:   []proxy.ConfigOption{},
+					SlashCommands:   []proxy.SlashCommand{},
+				},
+				ResolvedDefaults: proxy.ResolvedDefaults{
+					SessionConfig: proxy.ConfigMap{},
+					TurnConfig:    proxy.ConfigMap{},
+				},
+			})
+
 		case "session.create":
 			var p proxy.SessionCreateParams
 			_ = json.Unmarshal(req.Params, &p)
+			if rejectID := os.Getenv("GIAN_TEST_REJECT_NATIVE_SESSION"); rejectID != "" && p.NativeSession != nil && p.NativeSession.ID == rejectID {
+				writeMu.Lock()
+				_ = w.WriteFrame(map[string]any{
+					"jsonrpc": "2.0",
+					"id":      req.ID,
+					"error": map[string]any{
+						"code":    -32000,
+						"message": "no rollout found for thread id " + p.NativeSession.ID,
+						"data": map[string]any{
+							"domainCode": string(proxy.DomainNativeSessionNotFound),
+							"retryable":  false,
+						},
+					},
+				})
+				writeMu.Unlock()
+				continue
+			}
 			if recPath := os.Getenv("GIAN_TEST_PROXY_RECORD_HOST_SERVICES"); recPath != "" {
 				b, _ := json.Marshal(map[string]any{"method": "session.create", "sessionId": p.SessionID, "hostServices": p.HostServices})
 				if f, fErr := os.OpenFile(recPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600); fErr == nil {
@@ -170,11 +230,15 @@ func TestSessionProxyHelperProcess(t *testing.T) {
 				}
 			}
 			reqID := req.ID
+			nativePrefix := os.Getenv("GIAN_TEST_NATIVE_PREFIX")
+			if nativePrefix == "" {
+				nativePrefix = "native-"
+			}
 			respondSessCreate := func() {
 				reply(reqID, proxy.SessionResult{
 					Session: proxy.WireSession{
 						ID:            p.SessionID,
-						NativeSession: &proxy.NativeSessionRef{ID: "native-" + p.SessionID},
+						NativeSession: &proxy.NativeSessionRef{ID: nativePrefix + p.SessionID},
 						StreamID:      "stream-" + p.SessionID,
 						State:         "idle",
 						SessionConfig: proxy.ConfigMap{},
@@ -568,6 +632,9 @@ func TestSessionProxyHelperProcess(t *testing.T) {
 		}
 	}
 }
+
+var NewTestSessionEnv = newTestSessionEnv
+var FinishTestTurn = (*Manager).finishTurnTransaction
 
 func newTestSessionEnv(t *testing.T, disableCaps string) (*Manager, *sqlite.DB, *bus.Bus, *ws.Hub, string) {
 	t.Helper()
@@ -1248,6 +1315,44 @@ func TestP0_06_ConcurrentSendAtomicReservationMissingProxyAndCrashReconcile(t *t
 
 // ---- P1-15 & P1-17 Regression: Durable queue CAS, unsupported steer rejection, snake_case fork ----
 
+func TestPAQueuePriorityAndOriginalDelivery(t *testing.T) {
+	ctx := context.Background()
+	mgr, db, _, _, _ := newTestSessionEnv(t, "")
+	ws, _ := db.Workspaces().Create(ctx, storage.Workspace{Name: "priority", Path: t.TempDir()})
+	sess, err := mgr.CreateSession(ctx, CreateSessionInput{WorkspaceID: &ws.ID, Executor: "codex"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = mgr.SendMessage(ctx, SendMessageInput{SessionID: sess.ID, Text: "hold:q"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, kind := range []string{"worker.completed", "schedule", "worker.question", "owner", "worker.approval"} {
+		d := PADispatch{SessionID: sess.ID, InternalEventKind: kind, OwnerIM: kind == "owner"}
+		if _, err = mgr.SendMessage(WithPADispatch(ctx, d), SendMessageInput{SessionID: sess.ID, Text: kind, DeliveryID: kind, Busy: "queue"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	entries, _, err := mgr.ListQueue(ctx, sess.ID)
+	if err != nil || len(entries) != 5 {
+		t.Fatal(entries, err)
+	}
+	for i, want := range []string{"owner", "worker.question", "worker.approval", "worker.completed", "schedule"} {
+		if entries[i].Text != want {
+			t.Fatal(entries)
+		}
+	}
+	if _, _, _, err = mgr.SendQueueNow(ctx, sess.ID, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err = mgr.ClearQueue(ctx, sess.ID, nil); err != nil {
+		t.Fatal(err)
+	}
+	var n int
+	if err = db.Reader().QueryRowContext(ctx, `SELECT count(*) FROM tool_deliveries WHERE session_id=? AND ((id='owner' AND state='steered' AND turn_id IS NOT NULL) OR state='stopped')`, sess.ID).Scan(&n); err != nil || n != 5 {
+		t.Fatal(n, err)
+	}
+}
+
 func TestP1_QueueDurableCASSteerAndFork(t *testing.T) {
 	ctx := context.Background()
 	mgr, db, _, _, _ := newTestSessionEnv(t, proxy.CapTurnSteer)
@@ -1889,6 +1994,42 @@ func TestR2_P0_03_TerminalCancelledContextAndRepeatedTerminalCAS(t *testing.T) {
 	_ = db.Reader().QueryRowContext(ctx, `SELECT status FROM turns WHERE id = ?`, rec.TurnID).Scan(&turnSt)
 	if turnSt != "failed" || sAfterRepeat.Status != "error" {
 		t.Fatalf("P0-03(b): repeated terminal transition flipped error->done! turn=%q session=%q", turnSt, sAfterRepeat.Status)
+	}
+}
+
+func TestSessionStatusAndUnreadRevisions(t *testing.T) {
+	ctx := context.Background()
+	m, db, _, _, _ := newTestSessionEnv(t, "")
+	s, err := db.Sessions().Create(ctx, storage.Session{ID: "revision-test", Executor: "codex", Status: "done", Unread: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := "completed"
+	same, err := m.updateSessionFlag(ctx, s.ID, SessionPatch{Status: &done})
+	if err != nil || same.Revision != s.Revision {
+		t.Fatalf("duplicate done: %d, %v", same.Revision, err)
+	}
+	read := false
+	running := "running"
+	start := make(chan struct{})
+	result := make(chan error, 1)
+	go func() {
+		<-start
+		_, err := m.PatchSession(ctx, s.ID, SessionPatch{Unread: &read})
+		result <- err
+	}()
+	close(start)
+	_, err = m.updateSessionFlag(ctx, s.ID, SessionPatch{Status: &running})
+	if readErr := <-result; readErr != nil || err != nil {
+		t.Fatalf("concurrent updates: %v, %v", readErr, err)
+	}
+	current, err := m.PatchSession(ctx, s.ID, SessionPatch{Unread: &read})
+	if err != nil || current.Unread || current.Status != running || current.Revision != s.Revision+2 {
+		t.Fatalf("repeated read: unread=%t status=%s revision=%d err=%v", current.Unread, current.Status, current.Revision, err)
+	}
+	_, err = m.PatchSession(ctx, s.ID, SessionPatch{Unread: &read, ExpectedRevision: &s.Revision})
+	if !errors.Is(err, ErrRevisionMismatch) {
+		t.Fatalf("stale explicit revision: %v", err)
 	}
 }
 

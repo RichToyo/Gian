@@ -11,16 +11,21 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/google/uuid"
+
+	"github.com/RichToyo/Gian-IM/pkg/contract"
 
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/bus"
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/config"
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/connector"
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/desktop"
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/im"
+	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/imv2"
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/mcp"
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/pa"
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/proxy"
@@ -46,6 +51,8 @@ type m4m5Runtime struct {
 	MCPServer  *mcp.Server
 	IMStore    *im.Store
 	IM         *im.Service
+	IMV2       *imv2.Runtime
+	IMV2Bridge *imv2.PABridge
 	imWakes    *imWakeTracker
 
 	searchMu     sync.RWMutex
@@ -80,6 +87,7 @@ func newM4M5Runtime(
 
 	var paSessions pa.SessionDriver
 	var agentLister func(ctx context.Context) ([]storage.UserAgentStatusWire, error)
+	var hydrateAgent func(context.Context, storage.Agent) storage.UserAgentStatusWire
 	var catalogOptsProvider func(ctx context.Context, agentID, executor string) ([]proxy.ConfigOption, error)
 	if sessMgr != nil {
 		paSessions = &sessionManagerPADriver{
@@ -87,6 +95,7 @@ func newM4M5Runtime(
 			fallback: pa.NewSQLiteSessionDriver(store),
 		}
 		agentLister = sessMgr.ListHydratedAgents
+		hydrateAgent = sessMgr.HydrateAgent
 		catalogOptsProvider = sessMgr.CatalogConfigOptionsForAgent
 	}
 	paEngine, err := pa.NewEngine(pa.EngineOptions{
@@ -157,6 +166,7 @@ func newM4M5Runtime(
 
 	credStore := mcp.NewCredentialStore(store, paEngine, nil)
 	dispatcher, err := mcp.NewDispatcher(mcp.DispatcherOptions{
+		HydrateAgent:       hydrateAgent,
 		DB:                 store,
 		Bus:                evBus,
 		PA:                 paEngine,
@@ -210,54 +220,112 @@ func newM4M5Runtime(
 
 	wakeTracker := newIMWakeTracker()
 	imKeyPath := filepath.Join(cfg.DataDir, "im", "device-key.sealed")
-	imSvc, err := im.NewService(ctx, im.ServiceOptions{
-		Store: imStore,
-		KeyStore: im.NewFileKeyStoreWithOptions(im.FileKeyStoreOptions{
-			Path:        imKeyPath,
-			ProfileID:   im.DeriveDataDirProfileID(cfg.DataDir),
-			Vault:       im.NewMacOSKeychainVault(""),
-			TrustedRoot: cfg.DataDir,
-		}),
-		WSHub:           wsHub,
-		Bus:             evBus,
-		BotWake:         &imBotWakeAdapter{pa: paEngine, store: store, tracker: wakeTracker, logger: logger},
-		Logger:          logger,
-		LocalMachineID:  cfg.InstanceID,
-		WakeMaxLookback: cfg.IMWakeMaxLookback,
+	keyStore := im.NewFileKeyStoreWithOptions(im.FileKeyStoreOptions{
+		Path:        imKeyPath,
+		ProfileID:   im.DeriveDataDirProfileID(cfg.DataDir),
+		Vault:       im.NewMacOSKeychainVault(""),
+		TrustedRoot: cfg.DataDir,
 	})
-	if err != nil {
-		_ = udsSrv.Close(ctx)
-		return nil, fmt.Errorf("init im service: %w", err)
+	wakeAdapter := &imBotWakeAdapter{pa: paEngine, store: store, tracker: wakeTracker, logger: logger}
+
+	var imSvc *im.Service
+	var imv2Rt *imv2.Runtime
+	var imv2Bridge *imv2.PABridge
+	if cfg.IMV2Enabled {
+		account, _ := imStore.GetAccount(ctx)
+		standaloneHostID := im.DeriveDataDirProfileID(cfg.DataDir)
+		localHostID := standaloneHostID
+		var companyID string
+		if account != nil && account.State == im.AccountStateEnrolled {
+			if devID := strings.TrimSpace(account.DeviceID); devID != "" {
+				localHostID = devID
+			}
+			companyID = strings.TrimSpace(account.CompanyID)
+		}
+		var v2WS im.WSBroadcaster
+		if wsHub != nil {
+			v2WS = wsHub
+		}
+		var v2Bus im.EventPublisher
+		if evBus != nil {
+			v2Bus = evBus
+		}
+		imv2Rt, err = imv2.NewRuntime(ctx, imv2.Options{
+			DataDir:           cfg.DataDir,
+			V1DBPath:          cfg.DBPath(),
+			LocalHostID:       localHostID,
+			StandaloneHostID:  standaloneHostID,
+			CompanyID:         companyID,
+			RemoteURLOverride: cfg.IMV2RemoteURL,
+			Account:           account,
+			IMStore:           imStore,
+			PAEngine:          paEngine,
+			KeyStore:          keyStore,
+			WSHub:             v2WS,
+			Bus:               v2Bus,
+			WakeFunc:          wakeAdapter.WakeBot,
+			OnExplicitPost: func(botID, convID, rootID string) {
+				wakeTracker.MarkExplicitPostedForRoot(botID, convID, rootID)
+			},
+			Logger: logger,
+		})
+		if err != nil {
+			_ = udsSrv.Close(ctx)
+			return nil, fmt.Errorf("init im v2 runtime: %w", err)
+		}
+		imv2Bridge = imv2Rt.NewPABridge()
+		logger.Info("IM V2 runtime enabled", "mode", imv2Rt.Mode(), "local_host_id", imv2Rt.LocalHostID(), "company_id", imv2Rt.CompanyID())
+	} else {
+		imSvc, err = im.NewService(ctx, im.ServiceOptions{
+			Store:    imStore,
+			KeyStore: keyStore,
+			WSHub:    wsHub,
+			Bus:      evBus,
+			BusyWakeWindow: func(ctx context.Context, botID string) time.Duration {
+				if queryBotRunningTurn(ctx, store, botID) != "" {
+					return 1200 * time.Millisecond
+				}
+				return 0
+			},
+			BotWake:         wakeAdapter,
+			Logger:          logger,
+			LocalMachineID:  cfg.InstanceID,
+			WakeMaxLookback: cfg.IMWakeMaxLookback,
+		})
+		if err != nil {
+			_ = udsSrv.Close(ctx)
+			return nil, fmt.Errorf("init im service: %w", err)
+		}
 	}
 	if sessMgr != nil {
+		sessMgr.SetPAOriginBinder(pa.BindReservedTurnOrigin)
 		sessMgr.SetOnTurnReserved(func(rCtx context.Context, sessionID, turnID, queueID, deliveryID string) {
 			orig, ok := wakeTracker.BindQueuedTurn(rCtx, store, queueID, deliveryID, turnID)
 			if !ok || orig == nil || strings.TrimSpace(queueID) == "" {
 				return
 			}
 			phase := im.PhaseWorking
+			if imv2Rt != nil {
+				for _, mid := range orig.MessageIDs {
+					imv2Rt.UpdateReceipt(orig.ConversationID, im.Receipt{MessageID: mid, BotMemberID: orig.BotMemberID, Phase: &phase}, deliveryID)
+				}
+				return
+			}
+			if imSvc == nil {
+				return
+			}
 			for _, mid := range orig.MessageIDs {
 				if _, err := imSvc.UpdateReceipt(rCtx, orig.ConversationID, im.Receipt{MessageID: mid, BotMemberID: orig.BotMemberID, Phase: &phase}, deliveryID); err != nil && logger != nil {
 					logger.Warn("queued IM receipt update failed", "error", err)
 				}
 			}
-			activeOrigin := pa.TurnOrigin{
-				Scope:  pa.SearchScopeDM,
-				TurnID: turnID,
-			}
-			if orig.ConversationKind != im.ConversationKindDM && orig.ConversationID != "" {
-				activeOrigin = pa.TurnOrigin{
-					Scope:     pa.SearchScopeChannel,
-					ChannelID: orig.ConversationID,
-					Epoch:     "1",
-					RootID:    orig.RootID,
-					TurnID:    turnID,
-				}
-			}
-			_ = paEngine.SetActiveTurnOrigin(rCtx, orig.BotID, activeOrigin)
 		})
 	}
-	imSvc.RegisterWSCommands(wsHub)
+	if imv2Rt != nil {
+		imv2Rt.RegisterWSCommands(wsHub)
+	} else {
+		imSvc.RegisterWSCommands(wsHub)
+	}
 	if wsHub != nil {
 		for _, subCmd := range []string{"channels.subscribe", "threads.followed.subscribe", "bot.channel.subscribe"} {
 			wsHub.RegisterCommand(subCmd, false, func(ctx context.Context, client *ws.Client, raw json.RawMessage) (any, error) {
@@ -266,19 +334,35 @@ func newM4M5Runtime(
 		}
 	}
 
-	// Wire PA + MCP pa.channel.* tools directly to Unified IM so agents can read full
-	// conversation history (including pre-join/pre-cutoff messages) via pa.channel.read.
-	chanDriver := &imPAChannelDriver{imSvc: imSvc, tracker: wakeTracker}
-	dispatcher.SetIMRuntime(chanDriver)
-	paEngine.SetChannelDriver(chanDriver)
-	paEngine.SetUnifiedIMBridge(&imUnifiedPABridge{imSvc: imSvc, paEng: paEngine, logger: logger})
-	// Note: mcp.Dispatcher falls back to d.pa.Channel() when opts.Channel is nil, so
-	// both PA HTTP routes and MCP pa.channel.* tools now route through imPAChannelDriver!
+	if imv2Rt != nil {
+		v2Driver := imv2Rt.NewChannelDriver()
+		dispatcher.SetIMRuntime(v2Driver)
+		paEngine.SetChannelDriver(v2Driver)
+		paEngine.SetUnifiedIMBridge(imv2Bridge)
+	} else {
+		// Wire PA + MCP pa.channel.* tools directly to Unified IM so agents can read full
+		// conversation history (including pre-join/pre-cutoff messages) via pa.channel.read.
+		chanDriver := &imPAChannelDriver{imSvc: imSvc, tracker: wakeTracker}
+		dispatcher.SetIMRuntime(chanDriver)
+		paEngine.SetChannelDriver(chanDriver)
+		paEngine.SetUnifiedIMBridge(&imUnifiedPABridge{imSvc: imSvc, paEng: paEngine, logger: logger})
+		// Note: mcp.Dispatcher falls back to d.pa.Channel() when opts.Channel is nil, so
+		// both PA HTTP routes and MCP pa.channel.* tools now route through imPAChannelDriver!
+	}
 
 	// Sync any existing PA bots into Local IM as local bot members so DMs and @mentions work immediately.
 	if bots, listErr := paEngine.ListBots(ctx); listErr == nil {
 		for _, bot := range bots {
-			syncBotToLocalIM(ctx, imSvc, paEngine, bot, logger)
+			if imv2Rt != nil {
+				imv2Rt.RegisterLocalBot(imv2.LocalBot{
+					ID:          bot.ID,
+					MemberID:    "bot_" + bot.ID,
+					Handle:      sanitizeLocalBotHandle(bot.Name, bot.ID),
+					DisplayName: bot.Name,
+				})
+			} else {
+				syncBotToLocalIM(ctx, imSvc, paEngine, bot, logger)
+			}
 			if _, err := paEngine.EnsureMemoryReviewSchedule(ctx, bot.ID); err != nil {
 				logger.Warn("memory review schedule setup failed", "bot_id", bot.ID, "error", err)
 			}
@@ -296,6 +380,8 @@ func newM4M5Runtime(
 		MCPServer:  mcpSrv,
 		IMStore:    imStore,
 		IM:         imSvc,
+		IMV2:       imv2Rt,
+		IMV2Bridge: imv2Bridge,
 		imWakes:    wakeTracker,
 		bgCancel:   bgCancel,
 		logger:     logger,
@@ -303,11 +389,21 @@ func newM4M5Runtime(
 		bindHost:   cfg.Host,
 	}
 
-	remoteAsks := newRemoteAskRuntime(paEngine, imSvc, store, logger)
-	paEngine.SetAskLifecycleHook(func(hookCtx context.Context, event pa.AskLifecycleEvent) {
-		remoteAsks.handleLifecycle(hookCtx, event)
-		remoteAsks.trigger(bgCtx, &rt.bgWG)
-	})
+	var remoteAsks *remoteAskRuntime
+	var v2Asks *imv2AskRuntime
+	if imSvc != nil {
+		remoteAsks = newRemoteAskRuntime(paEngine, imSvc, store, logger)
+		paEngine.SetAskLifecycleHook(func(hookCtx context.Context, event pa.AskLifecycleEvent) {
+			remoteAsks.handleLifecycle(hookCtx, event)
+			remoteAsks.trigger(bgCtx, &rt.bgWG)
+		})
+	} else if imv2Rt != nil {
+		v2Asks = newIMV2AskRuntime(paEngine, imv2Rt, store, logger)
+		paEngine.SetAskLifecycleHook(func(hookCtx context.Context, event pa.AskLifecycleEvent) {
+			v2Asks.handleLifecycle(hookCtx, event)
+			v2Asks.trigger(bgCtx, &rt.bgWG)
+		})
+	}
 
 	// Keep Local IM bot members synchronized whenever a PA bot is created/updated, and broadcast pa:changed to WS.
 	if evBus != nil {
@@ -339,10 +435,21 @@ func newM4M5Runtime(
 						continue
 					}
 					if bot, gErr := paEngine.GetBot(bgCtx, botID); gErr == nil {
-						syncBotToLocalIM(bgCtx, imSvc, paEngine, bot, logger)
+						if imv2Rt != nil {
+							imv2Rt.SyncLocalBot(bgCtx, imv2.LocalBot{
+								ID:          bot.ID,
+								MemberID:    "bot_" + bot.ID,
+								Handle:      sanitizeLocalBotHandle(bot.Name, bot.ID),
+								DisplayName: bot.Name,
+							})
+						} else {
+							syncBotToLocalIM(bgCtx, imSvc, paEngine, bot, logger)
+						}
 						if _, err := paEngine.EnsureMemoryReviewSchedule(bgCtx, bot.ID); err != nil && logger != nil {
 							logger.Warn("memory review schedule setup failed", "bot_id", bot.ID, "error", err)
 						}
+					} else if errors.Is(gErr, pa.ErrNotFound) && imv2Rt != nil {
+						imv2Rt.RemoveLocalBot(bgCtx, botID)
 					}
 				}
 			}
@@ -439,7 +546,11 @@ func newM4M5Runtime(
 					payload, _ := ev.Payload.(map[string]any)
 					kind, _ := payload["event"].(string)
 					turn, _ := payload["turn"].(int)
-					wakeTracker.onActivity(bgCtx, store, imSvc, ev.SessionID, turn, kind, logger)
+					if imSvc != nil {
+						wakeTracker.onActivity(bgCtx, store, imSvc, ev.SessionID, turn, kind, logger)
+					} else if imv2Rt != nil {
+						onIMV2Activity(bgCtx, store, imv2Rt, wakeTracker, ev.SessionID, turn, kind)
+					}
 				case ev, ok := <-turnCh:
 					if !ok {
 						return
@@ -470,7 +581,11 @@ func newM4M5Runtime(
 					if bots, bErr := paEngine.ListBots(bgCtx); bErr == nil {
 						for _, b := range bots {
 							if b.SessionID == sessID {
-								completeIMWakeOnTurnFinished(bgCtx, store, paEngine, imSvc, rt.imWakes, b, turnID, turnStatus, errMsg, logger)
+								if imSvc != nil {
+									completeIMWakeOnTurnFinished(bgCtx, store, paEngine, imSvc, rt.imWakes, b, turnID, turnStatus, errMsg, logger)
+								} else if imv2Rt != nil {
+									completeIMV2WakeOnTurnFinished(bgCtx, store, paEngine, imv2Rt, rt.imWakes, b, turnID, turnStatus, errMsg, logger)
+								}
 								chEv, _ := paEngine.HandleBotTurnFinished(bgCtx, b.ID, turnID)
 								if wsHub != nil {
 									wsHub.Broadcast(ws.OutboundMessage{
@@ -548,8 +663,11 @@ func newM4M5Runtime(
 					if !ok {
 						continue
 					}
-					if changed.Scope == "ask" || changed.Scope == "sync" {
+					if remoteAsks != nil && (changed.Scope == "ask" || changed.Scope == "sync") {
 						remoteAsks.trigger(bgCtx, &rt.bgWG)
+					}
+					if v2Asks != nil && (changed.Scope == "ask" || changed.Scope == "sync") {
+						v2Asks.trigger(bgCtx, &rt.bgWG)
 					}
 					if wsHub == nil {
 						continue
@@ -576,8 +694,17 @@ func newM4M5Runtime(
 		}()
 	}
 
-	remoteAsks.start(bgCtx, &rt.bgWG)
-	imSvc.Start(bgCtx)
+	if remoteAsks != nil {
+		remoteAsks.start(bgCtx, &rt.bgWG)
+	}
+	if v2Asks != nil {
+		v2Asks.start(bgCtx, &rt.bgWG)
+	}
+	if imv2Rt != nil {
+		imv2Rt.Start(bgCtx)
+	} else {
+		imSvc.Start(bgCtx)
+	}
 	rt.bgWG.Add(1)
 	go func() {
 		defer rt.bgWG.Done()
@@ -604,7 +731,33 @@ func (r *m4m5Runtime) OutOfBandMux() *http.ServeMux {
 }
 
 func (r *m4m5Runtime) RegisterExtraRoutes(mux *http.ServeMux) {
-	r.PA.RegisterRoutes(mux)
+	if r.IMV2 != nil && r.IMV2Bridge != nil {
+		paMux := http.NewServeMux()
+		r.PA.RegisterRoutes(paMux)
+		mux.Handle("/api/pa/", paMux)
+		mux.Handle("/api/bots/", paMux)
+		mux.Handle("/api/bots", paMux)
+		mux.HandleFunc("POST /api/pa/channels/{channelId}/attachments", func(w http.ResponseWriter, req *http.Request) {
+			r.IMV2Bridge.HandleUploadAttachment(w, req, paMux)
+		})
+		mux.HandleFunc("GET /api/pa/channels/{channelId}/attachments/{ref}", func(w http.ResponseWriter, req *http.Request) {
+			r.IMV2Bridge.HandleDownloadAttachment(w, req, paMux)
+		})
+		mux.HandleFunc("GET /api/pa/channels/{channelId}/entries/{entryId}/attachments/{ref}", func(w http.ResponseWriter, req *http.Request) {
+			r.IMV2Bridge.HandleDownloadAttachment(w, req, paMux)
+		})
+		mux.HandleFunc("GET /api/pa/channels/{channelId}/search", func(w http.ResponseWriter, req *http.Request) {
+			r.IMV2Bridge.HandleSearchChannel(w, req, paMux)
+		})
+		mux.HandleFunc("PATCH /api/pa/channels/{channelId}", func(w http.ResponseWriter, req *http.Request) {
+			r.IMV2Bridge.HandleUpdateChannel(w, req, paMux)
+		})
+		mux.HandleFunc("PUT /api/pa/followed-threads", func(w http.ResponseWriter, req *http.Request) {
+			r.IMV2Bridge.HandleSetFollowedThread(w, req, paMux)
+		})
+	} else {
+		r.PA.RegisterRoutes(mux)
+	}
 	r.MCPServer.RegisterAPIRoutes(mux)
 	r.Connector.RegisterRoutes(mux)
 	mux.HandleFunc("GET /api/connectors/computer-use", r.handleComputerUse)
@@ -615,10 +768,15 @@ func (r *m4m5Runtime) RegisterExtraRoutes(mux *http.ServeMux) {
 func (r *m4m5Runtime) RegisterIMRoutes(mux *http.ServeMux) {
 	// Desktop/Web auth is already enforced by httpapi.NewHandler's outer middleware;
 	// pass BindHost + ExpectedOrigin for IM's Host/Origin/Cache-Control/query guards.
-	r.IM.RegisterRoutesWithOptions(mux, im.HTTPOptions{
+	opts := im.HTTPOptions{
 		BindHost:       r.bindHost,
 		ExpectedOrigin: r.expectedOr,
-	})
+	}
+	if r.IMV2 != nil {
+		r.IMV2.RegisterRoutesWithOptions(mux, opts)
+		return
+	}
+	r.IM.RegisterRoutesWithOptions(mux, opts)
 }
 
 func (r *m4m5Runtime) Close(ctx context.Context) error {
@@ -654,6 +812,11 @@ func (r *m4m5Runtime) Close(ctx context.Context) error {
 	}
 	if r.Creds != nil {
 		_, _ = r.Creds.RevokeAllInternalSessionCredentials(ctx)
+	}
+	if r.IMV2 != nil {
+		if err := r.IMV2.Close(ctx); err != nil && firstErr == nil {
+			firstErr = err
+		}
 	}
 	if r.IM != nil {
 		r.IM.Close()
@@ -820,9 +983,10 @@ func (a *connectorBotWakerAdapter) HandleConnectorEvent(ctx context.Context, ev 
 	payloadBytes, _ := json.Marshal(ev.Data)
 	text := fmt.Sprintf("[connector:%s event:%s] %s", ev.Kind, ev.EventID, string(payloadBytes))
 	_, err := a.pa.SendBotMessage(ctx, ev.BotID, pa.BotMessageRequest{
-		Text:        text,
-		TurnSource:  "connector",
-		SourceLabel: ev.Kind,
+		QuietCompletion: true,
+		Text:            text,
+		TurnSource:      "connector",
+		SourceLabel:     ev.Kind,
 	})
 	return err
 }
@@ -854,9 +1018,10 @@ func (a *scheduleTriggerAdapter) DispatchSchedule(ctx context.Context, sched sch
 			return "", fmt.Errorf("pa engine unavailable")
 		}
 		deliv, err := a.pa.SendBotMessage(ctx, botID, pa.BotMessageRequest{
-			Text:       sched.Prompt,
-			TurnSource: "dm",
-			DeliveryID: run.DeliveryID,
+			QuietCompletion: true,
+			Text:            sched.Prompt,
+			TurnSource:      "dm",
+			DeliveryID:      run.DeliveryID,
 		})
 		if err != nil {
 			return "", err
@@ -1017,24 +1182,21 @@ func (a *imBotWakeAdapter) WakeBot(ctx context.Context, req im.BotWakeRequest) (
 		}
 	}
 	deliveryID := uuid.NewString()
-	ownerMainDM := req.Conversation.Kind == im.ConversationKindDM && !req.IsRemote && isSelfMemberID(req.Message.SenderMemberID, "")
-	wakeTok, busyPolicy := a.tracker.BeginWakeWithPolicy(ctx, a.store, botID, botMemberID, req.Conversation.ID, req.Conversation.Kind, rootID, msgIDs, deliveryID, ownerMainDM)
+	ownerSender := isSelfMemberID(req.Message.SenderMemberID, req.SelfMemberID)
+	wakeTok, busyPolicy := a.tracker.BeginWakeWithPolicy(botID, botMemberID, req.Conversation.ID, req.Conversation.Kind, rootID, msgIDs, deliveryID, ownerSender)
 
 	msgReq := pa.BotMessageRequest{
-		IMWake:                  true,
-		Text:                    text,
-		Busy:                    busyPolicy,
-		Items:                   fields.Items,
-		ContextItems:            fields.ContextItems,
-		ComposerDocument:        fields.ComposerDocument,
-		DeliveryID:              deliveryID,
-		AllowOwnerDMWorkerSteer: ownerMainDM,
+		IMWake:           true,
+		Text:             text,
+		Busy:             busyPolicy,
+		Items:            fields.Items,
+		ContextItems:     fields.ContextItems,
+		ComposerDocument: fields.ComposerDocument,
+		DeliveryID:       deliveryID,
+		OwnerIM:          ownerSender,
 	}
 	if req.Conversation.Kind == im.ConversationKindDM {
 		msgReq.TurnSource = "dm"
-		if !ownerMainDM {
-			msgReq.Busy = "queue"
-		}
 	} else {
 		msgReq.TurnSource = "channel"
 		msgReq.ChannelID = req.Conversation.ID
@@ -1058,10 +1220,16 @@ func (a *imBotWakeAdapter) WakeBot(ctx context.Context, req im.BotWakeRequest) (
 	}
 	a.tracker.BindDelivery(wakeTok, deliv)
 
+	return wakeReceipt(deliv), nil
+}
+
+func wakeReceipt(deliv pa.DeliveryResult) im.BotWakeResult {
 	phase := im.PhaseWorking
 	var dispatch *im.DispatchState
 	if deliv.State == "queued" || deliv.State == "pending" {
 		phase = im.PhasePickedUp
+	}
+	if deliv.State == "queued" {
 		q := im.DispatchQueued
 		dispatch = &q
 	}
@@ -1069,7 +1237,7 @@ func (a *imBotWakeAdapter) WakeBot(ctx context.Context, req im.BotWakeRequest) (
 		Phase:        &phase,
 		Dispatch:     dispatch,
 		StatusDetail: deliv.DeliveryID,
-	}, nil
+	}
 }
 
 // imPAChannelDriver bridges pa.ChannelDriver / mcp.ChannelRuntime to *im.Service so
@@ -1274,12 +1442,13 @@ func (d *sessionManagerPADriver) SendMessage(ctx context.Context, req pa.SendMes
 		return pa.DeliveryResult{}, err
 	}
 	return pa.DeliveryResult{
-		DeliveryID: receipt.DeliveryID,
-		State:      receipt.State,
-		SessionID:  receipt.SessionID,
-		TurnID:     receipt.TurnID,
-		TurnNumber: receipt.TurnNumber,
-		QueueID:    receipt.QueueID,
+		OriginBound: receipt.OriginBound,
+		DeliveryID:  receipt.DeliveryID,
+		State:       receipt.State,
+		SessionID:   receipt.SessionID,
+		TurnID:      receipt.TurnID,
+		TurnNumber:  receipt.TurnNumber,
+		QueueID:     receipt.QueueID,
 	}, nil
 }
 
@@ -1361,4 +1530,399 @@ func latestAssistantEvidence(ctx context.Context, store *sqlite.DB, sessionID st
 		}
 	}
 	return ""
+}
+
+// --- IM V2 Ask Bridge & Wake Receipt Finalization Helpers ---
+
+type imv2AskRuntime struct {
+	paEngine   *pa.Engine
+	imv2Rt     *imv2.Runtime
+	store      *sqlite.DB
+	logger     *slog.Logger
+	poll       chan struct{}
+	once       sync.Once
+	fromRemote sync.Map
+
+	bridgeMu     sync.Mutex
+	bridgeClient *im.CompanyClient
+	bridge       *im.AsksBridge
+}
+
+func newIMV2AskRuntime(paEngine *pa.Engine, imv2Rt *imv2.Runtime, store *sqlite.DB, logger *slog.Logger) *imv2AskRuntime {
+	return &imv2AskRuntime{
+		paEngine: paEngine,
+		imv2Rt:   imv2Rt,
+		store:    store,
+		logger:   logger,
+		poll:     make(chan struct{}, 1),
+	}
+}
+
+func (r *imv2AskRuntime) currentBridge() (*im.AsksBridge, *im.CompanyClient) {
+	if r == nil || r.imv2Rt == nil || r.imv2Rt.Mode() != imv2.ModeRemote {
+		return nil, nil
+	}
+	client := r.imv2Rt.CompanyClient()
+	if client == nil || client.BaseURL() == "" {
+		return nil, nil
+	}
+	if _, _, ready := client.Credentials(); !ready {
+		return nil, nil
+	}
+	r.bridgeMu.Lock()
+	defer r.bridgeMu.Unlock()
+	if r.bridge != nil && r.bridgeClient == client {
+		return r.bridge, client
+	}
+	r.bridgeClient = client
+	r.bridge = im.NewAsksBridge(im.AsksBridgeOptions{
+		Client: client,
+		AnswerAsk: func(ctx context.Context, _ string, askID, answer, optionID string) error {
+			if r.paEngine == nil || r.store == nil {
+				return fmt.Errorf("local ask engine unavailable")
+			}
+			var botID, optionsJSON string
+			if err := r.store.Reader().QueryRowContext(ctx,
+				`SELECT bot_id, COALESCE(options_json, '') FROM pa_asks WHERE id = ?`, askID,
+			).Scan(&botID, &optionsJSON); err != nil {
+				return err
+			}
+			if index, ok := remoteAskOptionIndex(optionID); ok && optionsJSON != "" {
+				var options []string
+				if err := json.Unmarshal([]byte(optionsJSON), &options); err == nil && index < len(options) {
+					optionID = options[index]
+				}
+			}
+			r.fromRemote.Store(askID, struct{}{})
+			defer r.fromRemote.Delete(askID)
+			_, err := r.paEngine.AnswerAsk(ctx, botID, askID, answer, optionID)
+			return err
+		},
+		IsAlreadyAnswered: func(err error) bool { return errors.Is(err, pa.ErrConflict) },
+		Logger:            r.logger,
+	})
+	return r.bridge, client
+}
+
+func (r *imv2AskRuntime) publishedBotRemoteID(botID string) string {
+	if r == nil || r.imv2Rt == nil {
+		return ""
+	}
+	lb, ok := r.imv2Rt.LookupLocalBot(botID)
+	if !ok {
+		return ""
+	}
+	mid := strings.TrimSpace(lb.MemberID)
+	// Only bots onboarded to the remote server have a non-local remote member ID.
+	if mid == "" || mid == "bot_"+lb.ID {
+		return ""
+	}
+	return mid
+}
+
+func (r *imv2AskRuntime) handleLifecycle(ctx context.Context, event pa.AskLifecycleEvent) {
+	bridge, client := r.currentBridge()
+	if bridge == nil || client == nil {
+		return
+	}
+	sourceID := r.publishedBotRemoteID(event.BotID)
+	switch event.Action {
+	case "created":
+		if sourceID == "" {
+			return
+		}
+		_, recipientID, _ := client.Credentials()
+		options := make([]im.RemoteAskOption, 0, len(event.Request.Options))
+		for index, label := range event.Request.Options {
+			options = append(options, im.RemoteAskOption{ID: "option_" + strconv.Itoa(index+1), Label: label})
+		}
+		if err := bridge.PublishAsk(ctx, im.PublishRemoteAsk{
+			AskID:          event.AskID,
+			RecipientID:    recipientID,
+			SourceMemberID: sourceID,
+			Question:       event.Request.Question,
+			Options:        options,
+			AllowText:      true,
+			ExpiresAt:      time.Now().UTC().Add(15 * time.Minute).Format(time.RFC3339Nano),
+		}); err != nil && r.logger != nil {
+			r.logger.Warn("imv2 remote ask publish failed", "ask_id", event.AskID, "bot_id", event.BotID, "error", err)
+		}
+
+	case "answered":
+		if _, ok := r.fromRemote.Load(event.AskID); ok || sourceID == "" {
+			return
+		}
+		_, recipientID, _ := client.Credentials()
+		var answerText, answeredAt *string
+		if r.store != nil {
+			var ans, ansAt string
+			if qerr := r.store.Reader().QueryRowContext(ctx,
+				`SELECT COALESCE(answer, ''), COALESCE(answered_at, '') FROM pa_asks WHERE id = ?`, event.AskID,
+			).Scan(&ans, &ansAt); qerr == nil {
+				if ans != "" {
+					answerText = &ans
+				}
+				if ansAt != "" {
+					answeredAt = &ansAt
+				}
+			}
+		}
+		var answeredBy *string
+		if recipientID != "" {
+			answeredBy = &recipientID
+		}
+		if err := bridge.AckAsk(ctx, event.AskID, im.AckRemoteAsk{
+			Status:     "answered",
+			AnswerText: answerText,
+			AnsweredBy: answeredBy,
+			AnsweredAt: answeredAt,
+		}); err != nil {
+			if se, ok := im.AsServerError(err); ok && se.Status == http.StatusNotFound {
+				return
+			}
+			if r.logger != nil {
+				r.logger.Warn("imv2 remote ask ack failed", "ask_id", event.AskID, "bot_id", event.BotID, "error", err)
+			}
+		}
+
+	case "cancelled":
+		if sourceID == "" {
+			return
+		}
+		if err := bridge.CancelAsk(ctx, event.AskID); err != nil && r.logger != nil {
+			r.logger.Warn("imv2 remote ask cancel failed", "ask_id", event.AskID, "bot_id", event.BotID, "error", err)
+		}
+	}
+}
+
+func (r *imv2AskRuntime) start(ctx context.Context, wg *sync.WaitGroup) {
+	if r == nil || wg == nil {
+		return
+	}
+	if bridge, _ := r.currentBridge(); bridge == nil {
+		return
+	}
+	r.once.Do(func() {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			const (
+				minPollInterval = 2 * time.Second
+				maxPollInterval = 30 * time.Second
+				askPollTimeout  = 6 * time.Second
+			)
+			interval := minPollInterval
+			timer := time.NewTimer(interval)
+			defer timer.Stop()
+			poll := func() {
+				b, _ := r.currentBridge()
+				if b == nil {
+					return
+				}
+				pCtx, cancel := context.WithTimeout(ctx, askPollTimeout)
+				err := b.PollAndAckPending(pCtx)
+				cancel()
+				if err != nil {
+					if ctx.Err() == nil && r.logger != nil {
+						r.logger.Warn("imv2 remote ask poll failed", "error", err)
+					}
+					interval = min(interval*2, maxPollInterval)
+					return
+				}
+				interval = minPollInterval
+			}
+			poll()
+			timer.Reset(interval)
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-timer.C:
+					poll()
+					timer.Reset(interval)
+				case <-r.poll:
+					if !timer.Stop() {
+						select {
+						case <-timer.C:
+						default:
+						}
+					}
+					poll()
+					timer.Reset(interval)
+				}
+			}
+		}()
+	})
+}
+
+func (r *imv2AskRuntime) trigger(ctx context.Context, wg *sync.WaitGroup) {
+	if r == nil {
+		return
+	}
+	if bridge, _ := r.currentBridge(); bridge == nil {
+		return
+	}
+	r.start(ctx, wg)
+	select {
+	case r.poll <- struct{}{}:
+	default:
+	}
+}
+
+func onIMV2Activity(ctx context.Context, db *sqlite.DB, rt *imv2.Runtime, tracker *imWakeTracker, sid string, turn int, kind string) {
+	if rt == nil || tracker == nil || db == nil {
+		return
+	}
+	var phase im.ReceiptPhase
+	switch kind {
+	case "activity.reasoning":
+		phase = im.PhaseThinking
+	case "agent":
+		phase = im.PhaseDelegating
+	case "interaction.question", "interaction.approval":
+		phase = im.PhaseNeedsYou
+	case "interaction.resolved", "message", "activity.tool", "activity.command", "activity.file-read", "activity.file-change", "activity.web-search", "activity.file-search":
+		phase = im.PhaseWorking
+	default:
+		return
+	}
+	tracker.mu.Lock()
+	needed := false
+	for _, o := range tracker.entries {
+		if o.TurnID != "" && o.LastPhase != phase {
+			needed = true
+			break
+		}
+	}
+	tracker.mu.Unlock()
+	if !needed {
+		return
+	}
+	var tid string
+	if err := db.Reader().QueryRowContext(ctx, "SELECT id FROM turns WHERE session_id=? AND turn_number=?", sid, turn).Scan(&tid); err != nil {
+		return
+	}
+	var origins []imWakeOrigin
+	tracker.mu.Lock()
+	for _, o := range tracker.entries {
+		if o.TurnID == tid && o.LastPhase != phase {
+			o.LastPhase = phase
+			origins = append(origins, *o)
+		}
+	}
+	tracker.mu.Unlock()
+	for _, o := range origins {
+		for _, mid := range o.MessageIDs {
+			rt.UpdateReceipt(o.ConversationID, im.Receipt{
+				MessageID:   mid,
+				BotMemberID: o.BotMemberID,
+				Phase:       &phase,
+			}, o.DeliveryID)
+		}
+	}
+}
+
+func completeIMV2WakeOnTurnFinished(
+	ctx context.Context,
+	store *sqlite.DB,
+	paEngine *pa.Engine,
+	imv2Rt *imv2.Runtime,
+	tracker *imWakeTracker,
+	bot pa.Bot,
+	turnID string,
+	turnStatus string,
+	errMsg string,
+	logger *slog.Logger,
+) {
+	if imv2Rt == nil || tracker == nil {
+		return
+	}
+	origins := tracker.ConsumeAllForTurn(ctx, store, bot.ID, turnID)
+	if len(origins) == 0 {
+		return
+	}
+
+	targets := map[imWritebackTarget]bool{}
+	hasPrimary, needReplyText := false, false
+	for _, orig := range origins {
+		if orig != nil && orig.ConversationID != "" {
+			targets[imWritebackTarget{convID: orig.ConversationID, rootID: orig.RootID}] = true
+			hasPrimary = hasPrimary || orig.Primary
+			needReplyText = needReplyText || !orig.ExplicitPosted
+		}
+	}
+	var replyText string
+	if len(targets) == 1 && hasPrimary && needReplyText && paEngine != nil && bot.SessionID != "" {
+		replyText = strings.TrimSpace(paEngine.ExtractAssistantTurnReply(ctx, bot.SessionID, turnID))
+	}
+
+	sentTargets := map[imWritebackTarget]bool{}
+	failedTargets := map[imWritebackTarget]string{}
+	finalizedReceipts := map[imReceiptKey]bool{}
+
+	for _, orig := range origins {
+		if orig == nil || orig.ConversationID == "" {
+			continue
+		}
+		botMemberID := orig.BotMemberID
+		if botMemberID == "" || (imv2Rt.Mode() == imv2.ModeRemote && botMemberID == "bot_"+bot.ID) {
+			if ensured := imv2Rt.EnsureLocalBotPublished(ctx, bot.ID); ensured != "" {
+				botMemberID = ensured
+			} else if lb, ok := imv2Rt.LookupLocalBot(bot.ID); ok && lb.MemberID != "" {
+				botMemberID = lb.MemberID
+			} else {
+				botMemberID = "bot_" + bot.ID
+			}
+		}
+		target := imWritebackTarget{convID: orig.ConversationID, rootID: orig.RootID}
+		if !orig.ExplicitPosted && !sentTargets[target] && failedTargets[target] == "" && replyText != "" {
+			actor := contract.Actor{
+				Kind:   contract.Bot,
+				ID:     botMemberID,
+				HostID: imv2Rt.LocalHostID(),
+			}
+			if _, sendErr := imv2Rt.Client().SendMessage(ctx, contract.SendMessageCmd{
+				ClientMsgID:    uuid.NewString(),
+				Actor:          actor,
+				ConversationID: orig.ConversationID,
+				Body:           replyText,
+				RootID:         orig.RootID,
+			}); sendErr != nil {
+				failedTargets[target] = sendErr.Error()
+				if logger != nil {
+					logger.Warn("imv2 bot reply writeback failed",
+						"bot_id", bot.ID,
+						"conversation_id", orig.ConversationID,
+						"error", sendErr)
+				}
+			} else {
+				sentTargets[target] = true
+			}
+		}
+
+		finalPhase := im.PhaseDone
+		detail := ""
+		if failedTargets[target] != "" || turnStatus == "failed" || turnStatus == "cancelled" || turnStatus == "stopped" {
+			finalPhase = im.PhaseFailed
+			detail = strings.TrimSpace(errMsg)
+			if detail == "" {
+				detail = strings.TrimSpace(failedTargets[target])
+			}
+			if detail == "" {
+				detail = turnStatus
+			}
+		}
+		for _, mid := range orig.MessageIDs {
+			rk := imReceiptKey{convID: orig.ConversationID, messageID: mid, botMemberID: botMemberID}
+			if finalizedReceipts[rk] {
+				continue
+			}
+			finalizedReceipts[rk] = true
+			imv2Rt.UpdateReceipt(orig.ConversationID, im.Receipt{
+				MessageID:   mid,
+				BotMemberID: botMemberID,
+				Phase:       &finalPhase,
+			}, detail)
+		}
+	}
 }

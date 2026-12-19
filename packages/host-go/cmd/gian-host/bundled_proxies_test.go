@@ -25,7 +25,6 @@ func TestBundledProxiesDiscoveredUnderManagedPlugins(t *testing.T) {
 		"dsh-proxy",
 		"grok-proxy",
 		"kimi-proxy",
-		"zcode-proxy",
 	}
 	for _, name := range binaries {
 		p := filepath.Join(dir, name)
@@ -96,11 +95,11 @@ func TestBundledProxiesDiscoveredUnderManagedPlugins(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil {
 		t.Fatalf("decode /api/proxies: %v", err)
 	}
-	if len(payload.Proxies) != 7 {
-		t.Fatalf("expected 7 bundled proxies in proxies list, got %d", len(payload.Proxies))
+	if len(payload.Proxies) != 6 {
+		t.Fatalf("expected 6 bundled proxies in proxies list, got %d", len(payload.Proxies))
 	}
-	if len(payload.Catalog.Items) != 7 {
-		t.Fatalf("expected 7 bundled proxies in catalog.items, got %d", len(payload.Catalog.Items))
+	if len(payload.Catalog.Items) != 6 {
+		t.Fatalf("expected 6 bundled proxies in catalog.items, got %d", len(payload.Catalog.Items))
 	}
 	if payload.Catalog.Source["state"] != "ready" {
 		t.Fatalf("expected catalog.source.state=ready, got %v", payload.Catalog.Source["state"])

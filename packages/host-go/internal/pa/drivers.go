@@ -44,6 +44,7 @@ type SendMessageRequest struct {
 	Origin                  *TurnOrigin
 	InternalEventKind       string
 	AllowOwnerDMWorkerSteer bool
+	OwnerIM                 bool
 	// RequiredBotID + RequiredChannelOrigin enforce authoritative channel epoch/generation
 	// revalidation inside the delivery claim SQLite transaction (M4 P0-1).
 	RequiredBotID         string
@@ -100,13 +101,14 @@ func DecodeQueueStructuredColumns(itemsNull, ctxNull, docNull sql.NullString) ([
 
 // DeliveryResult describes the delivery created for a sent prompt.
 type DeliveryResult struct {
-	Event      *PAEvent `json:"event,omitempty"`
-	DeliveryID string   `json:"delivery_id"`
-	State      string   `json:"state"`
-	SessionID  string   `json:"session_id"`
-	TurnID     string   `json:"turn_id,omitempty"`
-	TurnNumber int      `json:"turn_number,omitempty"`
-	QueueID    string   `json:"queue_id,omitempty"`
+	OriginBound bool     `json:"-"`
+	Event       *PAEvent `json:"event,omitempty"`
+	DeliveryID  string   `json:"delivery_id"`
+	State       string   `json:"state"`
+	SessionID   string   `json:"session_id"`
+	TurnID      string   `json:"turn_id,omitempty"`
+	TurnNumber  int      `json:"turn_number,omitempty"`
+	QueueID     string   `json:"queue_id,omitempty"`
 }
 
 // SessionDriver decouples PA from M2 (Session/Proxy runtime) while allowing full
@@ -596,7 +598,7 @@ func (d *SQLiteSessionDriver) SendMessage(ctx context.Context, req SendMessageRe
 			}
 			var cfgSnap sql.NullString
 			if req.Origin != nil {
-				if b, err := json.Marshal(map[string]any{"turn_origin": req.Origin}); err == nil {
+				if b, err := json.Marshal(map[string]any{"turn_origin": req.Origin, "owner_im": req.OwnerIM, "internal_event_kind": req.InternalEventKind}); err == nil {
 					cfgSnap = sql.NullString{String: string(b), Valid: true}
 				}
 			}
@@ -708,7 +710,7 @@ func (d *SQLiteSessionDriver) SendMessage(ctx context.Context, req SendMessageRe
 						activeOrigin.RootID != req.Origin.RootID ||
 						activeOrigin.MembershipGeneration != req.Origin.MembershipGeneration
 					ownerDMWorkerSteer := req.AllowOwnerDMWorkerSteer && req.Origin.Scope == SearchScopeDM && workerEventKindFromTurnConfig(activeCfgStr) != ""
-					if originMismatch && !ownerDMWorkerSteer {
+					if originMismatch && !ownerDMWorkerSteer && !req.OwnerIM {
 						return DeliveryResult{}, errSteerOrigin
 					}
 				} else if (activeOrigin != nil) != (req.Origin != nil) {
@@ -932,7 +934,7 @@ func (d *SQLiteSessionDriver) CompleteActiveTurn(ctx context.Context, sessionID 
 	var itemsNull, ctxNull, docNull sql.NullString
 	err = tx.QueryRowContext(ctx, `
 		SELECT id, text, items_json, context_items_json, composer_document_json
-		FROM queue_entries WHERE session_id = ? ORDER BY position ASC, created_at ASC LIMIT 1
+		FROM queue_entries WHERE session_id = ? ORDER BY `+session.QueueOrderSQL+`, created_at ASC LIMIT 1
 	`, sessionID).Scan(&qID, &qText, &itemsNull, &ctxNull, &docNull)
 	if errors.Is(err, sql.ErrNoRows) {
 		sRes, err := tx.ExecContext(ctx, `

@@ -6,8 +6,9 @@
 // (R4); same-name bots get no badge, the host shows on hover (P3); phases
 // the Host reports (extras `phases`, M2.H) win; the working bar sits above
 // the composer.
-import { act, render, screen, waitFor, within } from '@testing-library/react';
-import { afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import * as api from '../src/api.js';
 import { LocaleProvider } from '../src/i18n/index.js';
 import { ConversationStore } from '../src/conversations/conversation-store.js';
 import { ConversationView } from '../src/conversations/ConversationView.js';
@@ -71,6 +72,22 @@ async function view(edit: (deliveries: Delivery[][]) => void, extras = createMoc
 }
 
 describe('receipts on a local conversation', () => {
+  it('shows a wake failure and retries the exact IM receipt', async () => {
+    const error = 'RUNTIME_UNAVAILABLE: Antigravity session did not hydrate model configOptions.';
+    const root = await view(lists => { lists[0] = [{ botId: 'inbox', state: 'failed', dispatchId: 'im-receipt:bot_inbox', error }]; });
+    const pill = await within(root).findByTestId('delivery-question-inbox');
+    expect(pill).toHaveTextContent('Inbox · Failed');
+    expect(pill).toHaveAttribute('title', error);
+    expect(within(root).getByTestId('delivery-error-question-inbox')).toHaveTextContent(error);
+    const request = vi.spyOn(api, 'imRequest').mockResolvedValue({ receipts: [] });
+    try {
+      fireEvent.click(within(pill).getByRole('button', { name: 'Retry' }));
+      await waitFor(() => expect(request).toHaveBeenCalledWith('conversations/build/messages/question/receipts/bot_inbox/retry', 'POST', {}));
+    } finally {
+      request.mockRestore();
+    }
+  });
+
   it('shows nothing under a just-sent message (no “Sending to…”), and no working bar', async () => {
     const root = await view(lists => { lists[0] = [{ botId: 'inbox', state: 'pending' }]; });
     await within(within(root).getByTestId('post-question')).findByText('Check the build');

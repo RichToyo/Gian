@@ -1,0 +1,2812 @@
+package imv2
+
+import (
+	"bytes"
+	"context"
+	"crypto/subtle"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+	"unicode/utf8"
+
+	"github.com/google/uuid"
+
+	"github.com/RichToyo/Gian-IM/pkg/contract"
+	"github.com/RichToyo/Gian-IM/pkg/sdk"
+	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/im"
+)
+
+const (
+	defaultBodyCapBytes = 8 * 1024
+	messageBodyCapBytes = 64 * 1024
+	profileBodyCapBytes = 8 * 1024 * 1024
+	desktopTokenHeader  = "X-Gian-Desktop-Token"
+)
+
+type guardConfig struct {
+	valid          bool
+	allowedOrigins map[string]bool
+	allowedHosts   map[string]bool
+}
+
+func isStrictLoopbackHost(host string) bool {
+	h := strings.TrimSpace(strings.ToLower(host))
+	h = strings.TrimPrefix(h, "[")
+	h = strings.TrimSuffix(h, "]")
+	return h == "localhost" || h == "127.0.0.1" || h == "::1"
+}
+
+func parseLoopbackOrigin(raw string) (origin, host string, ok bool) {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+		return "", "", false
+	}
+	if u.Path != "" && u.Path != "/" {
+		return "", "", false
+	}
+	scheme := strings.ToLower(u.Scheme)
+	if scheme != "http" && scheme != "https" {
+		return "", "", false
+	}
+	if !isStrictLoopbackHost(u.Hostname()) {
+		return "", "", false
+	}
+	h := strings.ToLower(u.Host)
+	return scheme + "://" + h, h, true
+}
+
+func buildGuardConfig(opts im.HTTPOptions) guardConfig {
+	cfg := guardConfig{
+		allowedOrigins: make(map[string]bool),
+		allowedHosts:   make(map[string]bool),
+	}
+	if !isStrictLoopbackHost(opts.BindHost) {
+		return cfg
+	}
+	rawOrigins := make([]string, 0, len(opts.AllowedOrigins)+1)
+	if strings.TrimSpace(opts.ExpectedOrigin) != "" {
+		rawOrigins = append(rawOrigins, opts.ExpectedOrigin)
+	}
+	rawOrigins = append(rawOrigins, opts.AllowedOrigins...)
+	for _, raw := range rawOrigins {
+		orig, host, ok := parseLoopbackOrigin(raw)
+		if !ok {
+			return guardConfig{}
+		}
+		cfg.allowedOrigins[orig] = true
+		cfg.allowedHosts[host] = true
+	}
+	if len(cfg.allowedOrigins) == 0 {
+		return guardConfig{}
+	}
+	cfg.valid = true
+	return cfg
+}
+
+func extractSessionToken(r *http.Request) string {
+	if c, err := r.Cookie("gian_session"); err == nil && c.Value != "" {
+		return c.Value
+	}
+	if hdr := r.Header.Get("Authorization"); strings.HasPrefix(hdr, "Bearer ") {
+		return strings.TrimPrefix(hdr, "Bearer ")
+	}
+	return ""
+}
+
+func constantTimeEqual(a, b string) bool {
+	return len(a) == len(b) && subtle.ConstantTimeCompare([]byte(a), []byte(b)) == 1
+}
+
+// RegisterRoutesWithOptions mounts all /api/im/* and /api/profile HTTP routes
+// for the V2 runtime with fail-closed loopback, Host, Origin, and Desktop/Web
+// auth guards. Zero 501 Not Implemented routes remain.
+// Routes under /api/im/{channelId}/translation/* are untouched.
+func (r *Runtime) RegisterRoutesWithOptions(mux *http.ServeMux, opts im.HTTPOptions) {
+	cfg := buildGuardConfig(opts)
+
+	guard := func(next http.HandlerFunc) http.HandlerFunc {
+		return func(w http.ResponseWriter, req *http.Request) {
+			w.Header().Set("Cache-Control", "no-store")
+			if opts.DesktopToken != "" {
+				if !constantTimeEqual(req.Header.Get(desktopTokenHeader), opts.DesktopToken) {
+					writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "desktop_client_required"})
+					return
+				}
+			}
+			if opts.AuthRequired {
+				tok := extractSessionToken(req)
+				if tok == "" || opts.ValidateSessionToken == nil {
+					writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
+					return
+				}
+				if _, ok := opts.ValidateSessionToken(tok); !ok {
+					writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
+					return
+				}
+			}
+			if !cfg.valid || !cfg.allowedHosts[strings.ToLower(strings.TrimSpace(req.Host))] {
+				writeJSON(w, http.StatusForbidden, map[string]string{"code": string(im.HostErrLocalOnly)})
+				return
+			}
+			if origin := strings.TrimSpace(req.Header.Get("Origin")); origin != "" {
+				norm, _, ok := parseLoopbackOrigin(origin)
+				if !ok || !cfg.allowedOrigins[norm] {
+					writeJSON(w, http.StatusForbidden, map[string]string{"code": string(im.HostErrLocalOnly)})
+					return
+				}
+			}
+			next(w, req)
+		}
+	}
+
+	// --- Profile, Status & Enrollment ---
+	mux.HandleFunc("GET /api/profile", guard(r.handleGetProfile))
+	mux.HandleFunc("PUT /api/profile", guard(r.handlePutProfile))
+	mux.HandleFunc("GET /api/im/status", guard(r.handleStatus))
+	mux.HandleFunc("POST /api/im/enroll", guard(r.handleEnroll))
+	mux.HandleFunc("POST /api/im/disconnect", guard(r.handleDisconnect))
+	mux.HandleFunc("POST /api/im/reconnect", guard(r.handleReconnect))
+	mux.HandleFunc("POST /api/im/unenroll", guard(r.handleUnenroll))
+
+	// --- Bots & Company Member Directory ---
+	mux.HandleFunc("GET /api/im/bots", guard(r.handleListBots))
+	mux.HandleFunc("POST /api/im/bots/publish", guard(r.handlePublishBots))
+	mux.HandleFunc("POST /api/im/bots/reconcile", guard(r.handleReconcileBots))
+	mux.HandleFunc("GET /api/im/bots/{id}/dm-policy", guard(r.handleBotDMPolicyShim))
+	mux.HandleFunc("PUT /api/im/bots/{id}/dm-policy", guard(r.handleBotDMPolicyShim))
+	mux.HandleFunc("POST /api/im/bots/{id}/dm-sync", guard(r.handleBotDMPolicyShim))
+	mux.HandleFunc("GET /api/im/members", guard(r.handleListDirectoryMembers))
+
+	// --- Conversations, Discovery & Members ---
+	mux.HandleFunc("GET /api/im/conversations", guard(r.handleListConversations))
+	mux.HandleFunc("POST /api/im/conversations", guard(r.handleCreateChannel))
+	mux.HandleFunc("GET /api/im/conversations/search", guard(r.handleSearchConversations))
+	mux.HandleFunc("GET /api/im/conversations/{id}", guard(r.handleGetConversation))
+	mux.HandleFunc("PATCH /api/im/conversations/{id}", guard(r.handleUpdateConversation))
+	mux.HandleFunc("DELETE /api/im/conversations/{id}", guard(r.handleDeleteConversation))
+	mux.HandleFunc("POST /api/im/conversations/{id}/archive", guard(r.handleArchiveConversation))
+	mux.HandleFunc("POST /api/im/conversations/{id}/join", guard(r.handleJoinChannel))
+	mux.HandleFunc("POST /api/im/conversations/{id}/leave", guard(r.handleLeaveChannel))
+	mux.HandleFunc("POST /api/im/conversations/{id}/backfill", guard(r.handleBackfillConversation))
+	mux.HandleFunc("GET /api/im/conversations/{id}/members", guard(r.handleListMembers))
+	mux.HandleFunc("POST /api/im/conversations/{id}/members", guard(r.handleAddMembers))
+	mux.HandleFunc("DELETE /api/im/conversations/{id}/members/{memberId}", guard(r.handleRemoveMember))
+	mux.HandleFunc("GET /api/im/channels/browse", guard(r.handleBrowseChannels))
+	mux.HandleFunc("GET /api/im/channels/search", guard(r.handleSearchChannels))
+	mux.HandleFunc("POST /api/im/dm", guard(r.handleOpenDM))
+	mux.HandleFunc("POST /api/im/dm/join", guard(r.handleOpenDM))
+	mux.HandleFunc("GET /api/im/dm/search", guard(r.handleSearchDMs))
+
+	// --- Messages, Search, Threads, Reactions, Pins ---
+	mux.HandleFunc("GET /api/im/conversations/{id}/messages", guard(r.handleListMessages))
+	mux.HandleFunc("GET /api/im/conversations/{id}/search", guard(r.handleSearchMessages))
+	mux.HandleFunc("GET /api/im/conversations/{id}/threads/{rootId}", guard(r.handleGetThread))
+	mux.HandleFunc("POST /api/im/conversations/{id}/messages", guard(r.handleSendMessage))
+	mux.HandleFunc("PATCH /api/im/conversations/{id}/messages/{messageId}", guard(r.handleEditMessage))
+	mux.HandleFunc("DELETE /api/im/conversations/{id}/messages/{messageId}", guard(r.handleDeleteMessage))
+	mux.HandleFunc("GET /api/im/conversations/{id}/messages/{messageId}/reactions", guard(r.handleGetReactions))
+	mux.HandleFunc("POST /api/im/conversations/{id}/messages/{messageId}/reactions", guard(r.handleToggleReaction))
+	mux.HandleFunc("GET /api/im/conversations/{id}/pins", guard(r.handleListPins))
+	mux.HandleFunc("POST /api/im/conversations/{id}/messages/{messageId}/pin", guard(r.handlePinMessage))
+	mux.HandleFunc("DELETE /api/im/conversations/{id}/messages/{messageId}/pin", guard(r.handleUnpinMessage))
+
+	// --- Read Cursors & Thread Follow ---
+	mux.HandleFunc("GET /api/im/conversations/{id}/read", guard(r.handleGetReadCursor))
+	mux.HandleFunc("POST /api/im/conversations/{id}/read", guard(r.handleMarkRead))
+	mux.HandleFunc("GET /api/im/conversations/{id}/threads/{rootId}/read", guard(r.handleGetThreadReadCursor))
+	mux.HandleFunc("POST /api/im/conversations/{id}/threads/{rootId}/read", guard(r.handleMarkThreadRead))
+	mux.HandleFunc("POST /api/im/conversations/{id}/threads/read-all", guard(r.handleMarkAllThreadsRead))
+	mux.HandleFunc("GET /api/im/conversations/{id}/threads/follows", guard(r.handleListThreadFollows))
+	mux.HandleFunc("POST /api/im/conversations/{id}/threads/{rootId}/follow", guard(r.handleSetThreadFollow))
+
+	// --- Mentions, Home, Receipts, Working Bar ---
+	mux.HandleFunc("GET /api/im/mentions", guard(r.handleSearchMentions))
+	mux.HandleFunc("GET /api/im/home", guard(r.handleListHome))
+	mux.HandleFunc("POST /api/im/home/{itemId}/done", guard(r.handleSetHomeDone))
+	mux.HandleFunc("GET /api/im/conversations/{id}/receipts", guard(r.handleListReceipts))
+	mux.HandleFunc("POST /api/im/conversations/{id}/messages/{messageId}/receipts/{botMemberId}/retry", guard(r.handleRetryReceipt))
+	mux.HandleFunc("GET /api/im/working", guard(r.handleWorkingBar))
+
+	// --- Later, Drafts, Forward ---
+	mux.HandleFunc("GET /api/im/later", guard(r.handleListLater))
+	mux.HandleFunc("POST /api/im/later", guard(r.handleSetLater))
+	mux.HandleFunc("POST /api/im/later/{itemId}/done", guard(r.handleSetLaterDone))
+	mux.HandleFunc("GET /api/im/drafts", guard(r.handleListDrafts))
+	mux.HandleFunc("PUT /api/im/drafts", guard(r.handleSaveDraft))
+	mux.HandleFunc("POST /api/im/forward", guard(r.handleForward))
+}
+
+// --- Shared SDK helpers ---
+
+func (r *Runtime) openOrCreateDM(ctx context.Context, peerMemberID string) (contract.Conversation, []contract.Member, error) {
+	peerMemberID = strings.TrimSpace(peerMemberID)
+	if peerMemberID == "" {
+		return contract.Conversation{}, nil, &contract.Error{Code: contract.Invalid, Message: "peer member ID required"}
+	}
+	if bot, ok := r.lookupLocalBot(peerMemberID); ok {
+		peerMemberID = r.EnsureLocalBotPublished(ctx, bot.ID)
+	} else {
+		if _, known := r.lookupRemoteMember(peerMemberID); !known && r.Mode() == ModeRemote {
+			_, _ = r.syncRemoteMembersFast(ctx)
+		}
+		if bot, ok := r.lookupLocalBot(peerMemberID); ok {
+			peerMemberID = r.EnsureLocalBotPublished(ctx, bot.ID)
+		} else {
+			// Resolve by handle across local bots and cached remote members if needed.
+			lower := strings.ToLower(strings.TrimPrefix(peerMemberID, "@"))
+			for _, lb := range r.listLocalBots() {
+				if strings.ToLower(lb.Handle) == lower {
+					peerMemberID = r.EnsureLocalBotPublished(ctx, lb.ID)
+					break
+				}
+			}
+			for _, rm := range r.listRemoteMembersSnapshot() {
+				if strings.ToLower(rm.Handle) == lower {
+					peerMemberID = rm.ID
+					break
+				}
+			}
+		}
+	}
+	snap := r.snapshot()
+	peer := r.memberForID(peerMemberID)
+	conv, err := snap.client.GetOrCreateDM(ctx, contract.GetOrCreateDMCmd{
+		OpID:         uuid.NewString(),
+		Actor:        snap.owner,
+		CompanyID:    snap.companyID,
+		PeerMemberID: peer.Actor.ID,
+		PeerKind:     peer.Actor.Kind,
+		PeerHostID:   peer.HostID,
+	})
+	if err != nil {
+		return contract.Conversation{}, nil, err
+	}
+	r.cacheConversation(conv)
+	members, mErr := r.RefreshMembers(ctx, conv.ID)
+	if mErr != nil {
+		return conv, nil, nil
+	}
+	return conv, members, nil
+}
+
+func (r *Runtime) setReactionAs(ctx context.Context, actor contract.Actor, convID, msgID, emoji string, on bool) ([]im.Reaction, error) {
+	emoji = strings.TrimSpace(emoji)
+	if emoji == "" {
+		return nil, &contract.Error{Code: contract.Invalid, Message: "emoji required"}
+	}
+	client := r.Client()
+	readCtx := ctx
+	if actor.Kind == contract.Bot && actor.ID != "" {
+		readCtx = sdk.WithAsBot(ctx, actor.ID)
+	}
+	msg, err := client.GetMessage(readCtx, convID, msgID)
+	if err != nil {
+		return nil, err
+	}
+	currentlyOn := false
+	for _, rx := range msg.Reactions {
+		if rx.Emoji == emoji && slices.Contains(rx.MemberIDs, actor.ID) {
+			currentlyOn = true
+			break
+		}
+	}
+	if currentlyOn != on {
+		if err := client.ToggleReaction(ctx, contract.ToggleReactionCmd{
+			OpID:           uuid.NewString(),
+			Actor:          actor,
+			ConversationID: convID,
+			MessageID:      msgID,
+			Emoji:          emoji,
+		}); err != nil {
+			return nil, err
+		}
+		msg, err = client.GetMessage(readCtx, convID, msgID)
+		if err != nil {
+			return nil, err
+		}
+		r.broadcast("im:reaction", im.WSReactionEvent{
+			Type:           "im:reaction",
+			ConversationID: convID,
+			MessageID:      msgID,
+			Reactions:      toIMReactions(msg.Reactions),
+		})
+		r.emitChanged("reaction", convID)
+	}
+	return toIMReactions(msg.Reactions), nil
+}
+
+func (r *Runtime) buildPins(ctx context.Context, convID string) ([]im.PinRecord, error) {
+	client := r.Client()
+	pins, err := client.ListPins(ctx, convID)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]im.PinRecord, 0, len(pins))
+	for _, p := range pins {
+		rec := im.PinRecord{
+			ConversationID: p.ConversationID,
+			MessageID:      p.MessageID,
+			PinnedBy:       p.MemberID,
+			PinnedAt:       im.FormatTimestamp(p.CreatedAt),
+		}
+		if msg, mErr := client.GetMessage(ctx, convID, p.MessageID); mErr == nil {
+			rec.Message = toIMMessage(msg)
+		}
+		out = append(out, rec)
+	}
+	return out, nil
+}
+
+func (r *Runtime) resolveSeq(ctx context.Context, convID, msgID string, explicitSeq int64) (int64, error) {
+	if explicitSeq > 0 {
+		return explicitSeq, nil
+	}
+	if strings.TrimSpace(msgID) == "" {
+		return 0, &contract.Error{Code: contract.Invalid, Message: "last_read_message_id or seq required"}
+	}
+	msg, err := r.Client().GetMessage(ctx, convID, msgID)
+	if err != nil {
+		return 0, err
+	}
+	return msg.Seq, nil
+}
+
+func (r *Runtime) listAllLater(ctx context.Context, filterConvID string) ([]im.LaterItem, error) {
+	snap := r.snapshot()
+	var convIDs []string
+	if filterConvID != "" {
+		convIDs = []string{filterConvID}
+	} else {
+		convs, err := r.ensureConversationsLoaded(ctx)
+		if err != nil {
+			return nil, err
+		}
+		for _, c := range convs {
+			convIDs = append(convIDs, c.ID)
+		}
+	}
+	var (
+		mu       sync.Mutex
+		firstErr error
+		out      = make([]im.LaterItem, 0)
+	)
+	runBounded(ctx, len(convIDs), directoryFanoutConcurrency, func(workCtx context.Context, idx int) {
+		cid := convIDs[idx]
+		callCtx, cancel := r.withWANTimeout(workCtx, wanRequestTimeout)
+		defer cancel()
+		saved, err := snap.client.ListSaved(callCtx, cid, snap.owner.ID)
+		if err != nil {
+			mu.Lock()
+			if firstErr == nil {
+				firstErr = err
+			}
+			mu.Unlock()
+			return
+		}
+		if len(saved) == 0 {
+			return
+		}
+		localItems := make([]im.LaterItem, 0, len(saved))
+		for _, s := range saved {
+			item := im.LaterItem{
+				ID:             "later-" + s.MessageID,
+				ConversationID: s.ConversationID,
+				SavedAt:        im.FormatTimestamp(s.CreatedAt),
+				Done:           s.Done,
+			}
+			if msg, mErr := snap.client.GetMessage(callCtx, s.ConversationID, s.MessageID); mErr == nil {
+				item.Message = toIMMessage(msg)
+			}
+			localItems = append(localItems, item)
+		}
+		mu.Lock()
+		out = append(out, localItems...)
+		mu.Unlock()
+	})
+	if firstErr != nil && len(out) == 0 {
+		return nil, firstErr
+	}
+	return out, nil
+}
+
+func (r *Runtime) listAllDrafts(ctx context.Context, filterConvID string) ([]im.Draft, error) {
+	snap := r.snapshot()
+	var convIDs []string
+	if filterConvID != "" {
+		convIDs = []string{filterConvID}
+	} else {
+		convs, err := r.ensureConversationsLoaded(ctx)
+		if err != nil {
+			return nil, err
+		}
+		for _, c := range convs {
+			convIDs = append(convIDs, c.ID)
+		}
+	}
+	var (
+		mu       sync.Mutex
+		firstErr error
+		out      = make([]im.Draft, 0)
+	)
+	runBounded(ctx, len(convIDs), directoryFanoutConcurrency, func(workCtx context.Context, idx int) {
+		cid := convIDs[idx]
+		callCtx, cancel := r.withWANTimeout(workCtx, wanRequestTimeout)
+		defer cancel()
+		drafts, err := snap.client.ListDrafts(callCtx, cid, snap.owner.ID)
+		if err != nil {
+			mu.Lock()
+			if firstErr == nil {
+				firstErr = err
+			}
+			mu.Unlock()
+			return
+		}
+		if len(drafts) == 0 {
+			return
+		}
+		localDrafts := make([]im.Draft, 0, len(drafts))
+		for _, d := range drafts {
+			var rootPtr *string
+			if d.RootID != "" {
+				rt := d.RootID
+				rootPtr = &rt
+			}
+			localDrafts = append(localDrafts, im.Draft{
+				ConversationID: d.ConversationID,
+				RootID:         rootPtr,
+				Body:           d.Body,
+				UpdatedAt:      im.FormatTimestamp(d.UpdatedAt),
+			})
+		}
+		mu.Lock()
+		out = append(out, localDrafts...)
+		mu.Unlock()
+	})
+	if firstErr != nil && len(out) == 0 {
+		return nil, firstErr
+	}
+	return out, nil
+}
+
+func (r *Runtime) findMessageConversation(ctx context.Context, msgID string) (string, error) {
+	return r.findMessageConversationAs(ctx, msgID)
+}
+
+func (r *Runtime) findMessageConversationAs(ctx context.Context, msgID string) (string, error) {
+	snap := r.snapshot()
+	convs, err := snap.client.ListConversations(ctx, snap.companyID)
+	if err != nil {
+		return "", err
+	}
+	for _, c := range convs {
+		if _, err := snap.client.GetMessage(ctx, c.ID, msgID); err == nil {
+			return c.ID, nil
+		}
+	}
+	return "", &contract.Error{Code: contract.NotFound, Message: "message not found"}
+}
+
+func (r *Runtime) buildMentions(ids []string) []contract.Actor {
+	if len(ids) == 0 {
+		return nil
+	}
+	out := make([]contract.Actor, 0, len(ids))
+	for _, id := range ids {
+		id = strings.TrimSpace(id)
+		if id == "" {
+			continue
+		}
+		out = append(out, r.memberForID(id).Actor)
+	}
+	return out
+}
+
+func (r *Runtime) allDirectoryMembers(ctx context.Context) []im.Member {
+	snap := r.snapshot()
+	if snap.mode == ModeRemote && snap.companyClient != nil {
+		remote, _ := r.syncRemoteMembersFast(ctx)
+		if len(remote) > 0 {
+			out := make([]im.Member, 0, len(remote))
+			seen := make(map[string]bool, len(remote))
+			for _, rm := range remote {
+				seen[rm.ID] = true
+				isLocal := rm.ID == snap.owner.ID || (rm.HostDeviceID != "" && rm.HostDeviceID == snap.localHostID)
+				var hostLabel *string
+				if rm.HostLabel != "" {
+					hl := rm.HostLabel
+					hostLabel = &hl
+				}
+				var localBotID string
+				if isLocal {
+					if lb, ok := r.lookupLocalBot(rm.ID); ok {
+						localBotID = lb.ID
+					} else if metaID := extractLocalBotIDFromMetadata(rm.Metadata); metaID != "" {
+						localBotID = metaID
+					}
+				}
+				out = append(out, im.Member{
+					ID:          rm.ID,
+					Kind:        rm.Kind,
+					Status:      rm.Status,
+					Handle:      rm.Handle,
+					DisplayName: rm.DisplayName,
+					HostLabel:   hostLabel,
+					IsLocal:     isLocal,
+					Metadata:    rm.Metadata,
+					LocalBotID:  localBotID,
+				})
+			}
+			// Include owner if not already returned.
+			if !seen[snap.owner.ID] {
+				out = append(out, im.Member{
+					ID:          snap.owner.ID,
+					Kind:        im.MemberKindHuman,
+					Status:      im.MemberStatusActive,
+					Handle:      firstNonEmpty(snap.handle, "owner"),
+					DisplayName: firstNonEmpty(snap.displayName, "Owner"),
+					IsLocal:     true,
+				})
+				seen[snap.owner.ID] = true
+			}
+			// Include any local PA bots whose remote onboarding is still pending.
+			seenLocalBotIDs := make(map[string]bool, len(out))
+			for _, m := range out {
+				if m.IsLocal && m.LocalBotID != "" {
+					seenLocalBotIDs[m.LocalBotID] = true
+				}
+			}
+			for _, lb := range r.listLocalBots() {
+				if seen[lb.MemberID] || seenLocalBotIDs[lb.ID] {
+					continue
+				}
+				seen[lb.MemberID] = true
+				seenLocalBotIDs[lb.ID] = true
+				out = append(out, im.Member{
+					ID:          lb.MemberID,
+					Kind:        im.MemberKindBot,
+					Status:      im.MemberStatusActive,
+					Handle:      firstNonEmpty(lb.Handle, lb.ID),
+					DisplayName: firstNonEmpty(lb.DisplayName, lb.Handle, lb.ID),
+					IsLocal:     true,
+					LocalBotID:  lb.ID,
+				})
+			}
+			return out
+		}
+	}
+
+	// Local mode (or remote fallback): owner + localBots + cached remote members.
+	out := make([]im.Member, 0, 1+len(r.listLocalBots()))
+	seen := make(map[string]bool)
+	ownerName := firstNonEmpty(snap.displayName, "Owner")
+	ownerHandle := firstNonEmpty(snap.handle, "owner")
+	out = append(out, im.Member{
+		ID:          snap.owner.ID,
+		Kind:        im.MemberKindHuman,
+		Status:      im.MemberStatusActive,
+		Handle:      ownerHandle,
+		DisplayName: ownerName,
+		IsLocal:     true,
+	})
+	seen[snap.owner.ID] = true
+	for _, lb := range r.listLocalBots() {
+		if seen[lb.MemberID] {
+			continue
+		}
+		seen[lb.MemberID] = true
+		out = append(out, im.Member{
+			ID:          lb.MemberID,
+			Kind:        im.MemberKindBot,
+			Status:      im.MemberStatusActive,
+			Handle:      firstNonEmpty(lb.Handle, lb.ID),
+			DisplayName: firstNonEmpty(lb.DisplayName, lb.Handle, lb.ID),
+			IsLocal:     true,
+			LocalBotID:  lb.ID,
+		})
+	}
+	for _, rm := range r.listRemoteMembersSnapshot() {
+		if seen[rm.ID] {
+			continue
+		}
+		seen[rm.ID] = true
+		var hostLabel *string
+		if rm.HostLabel != "" {
+			hl := rm.HostLabel
+			hostLabel = &hl
+		}
+		out = append(out, im.Member{
+			ID:          rm.ID,
+			Kind:        rm.Kind,
+			Status:      rm.Status,
+			Handle:      rm.Handle,
+			DisplayName: rm.DisplayName,
+			HostLabel:   hostLabel,
+			IsLocal:     rm.HostDeviceID != "" && rm.HostDeviceID == snap.localHostID,
+			Metadata:    rm.Metadata,
+		})
+	}
+	return out
+}
+
+// --- Profile, Status & Enrollment Handlers ---
+
+func defaultOwnerLookJSON() json.RawMessage {
+	return json.RawMessage(`{"kind":"letter","color":"ember"}`)
+}
+
+func (r *Runtime) handleGetProfile(w http.ResponseWriter, req *http.Request) {
+	snap := r.snapshot()
+	if snap.state != nil {
+		if raw, ok, err := snap.state.GetOwnerProfileJSON(req.Context()); err == nil && ok {
+			var prof im.OwnerProfile
+			if json.Unmarshal(raw, &prof) == nil {
+				writeJSON(w, http.StatusOK, prof)
+				return
+			}
+		}
+	}
+	r.mu.RLock()
+	memProf := r.profileMem
+	r.mu.RUnlock()
+	if memProf != nil {
+		writeJSON(w, http.StatusOK, *memProf)
+		return
+	}
+	if r.imStore != nil {
+		if prof, err := r.imStore.GetOwnerProfile(req.Context()); err == nil {
+			writeJSON(w, http.StatusOK, prof)
+			return
+		}
+	}
+	writeJSON(w, http.StatusOK, im.OwnerProfile{
+		DisplayName: firstNonEmpty(snap.displayName, "Owner"),
+		Look:        defaultOwnerLookJSON(),
+	})
+}
+
+func (r *Runtime) handlePutProfile(w http.ResponseWriter, req *http.Request) {
+	var input im.OwnerProfile
+	if err := decodeStrictJSON(req, profileBodyCapBytes, &input); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"code": string(im.HostErrInvalidArgument)})
+		return
+	}
+	name := strings.TrimSpace(input.DisplayName)
+	if utf8.RuneCountInString(name) > 64 {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"code": string(im.HostErrInvalidArgument), "message": "display_name exceeds 64 characters"})
+		return
+	}
+	look := input.Look
+	if len(bytes.TrimSpace(look)) == 0 || string(bytes.TrimSpace(look)) == "null" {
+		look = defaultOwnerLookJSON()
+	}
+	prof := im.OwnerProfile{
+		DisplayName: name,
+		Look:        look,
+		UpdatedAt:   time.Now().UTC().Format(time.RFC3339Nano),
+		SyncState:   "saved",
+		Persisted:   true,
+	}
+
+	snap := r.snapshot()
+	if snap.mode == ModeRemote && snap.companyClient != nil {
+		remoteName := name
+		if remoteName == "" {
+			remoteName = "Owner"
+		}
+		if member, err := snap.companyClient.UpdateProfile(req.Context(), remoteName, look); err == nil && member.ID != "" {
+			prof.SyncState = "synced"
+		} else {
+			prof.SyncState = "pending"
+		}
+	}
+
+	r.mu.Lock()
+	if name != "" {
+		r.displayName = name
+	}
+	cp := prof
+	r.profileMem = &cp
+	st := r.state
+	r.mu.Unlock()
+
+	if st != nil {
+		if raw, err := json.Marshal(prof); err == nil {
+			_ = st.SaveOwnerProfileJSON(req.Context(), raw)
+		}
+	}
+	r.broadcast("profile:updated", map[string]any{"type": "profile:updated", "profile": prof})
+	writeJSON(w, http.StatusOK, prof)
+}
+
+func (r *Runtime) handleStatus(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, r.Status())
+}
+
+func (r *Runtime) handleEnroll(w http.ResponseWriter, req *http.Request) {
+	var body im.EnrollInput
+	if err := decodeStrictJSON(req, defaultBodyCapBytes, &body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"code": string(im.HostErrInvalidArgument)})
+		return
+	}
+	st, err := r.Enroll(req.Context(), body)
+	if err != nil {
+		writeHostOrSDKError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, st)
+}
+
+func (r *Runtime) handleDisconnect(w http.ResponseWriter, req *http.Request) {
+	var body struct{}
+	if err := decodeStrictJSON(req, defaultBodyCapBytes, &body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"code": string(im.HostErrInvalidArgument)})
+		return
+	}
+	res, err := r.Disconnect(req.Context())
+	if err != nil {
+		writeHostOrSDKError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (r *Runtime) handleReconnect(w http.ResponseWriter, req *http.Request) {
+	var body struct{}
+	if err := decodeStrictJSON(req, defaultBodyCapBytes, &body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"code": string(im.HostErrInvalidArgument)})
+		return
+	}
+	st, err := r.Reconnect(req.Context())
+	if err != nil {
+		writeHostOrSDKError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, st)
+}
+
+func (r *Runtime) handleUnenroll(w http.ResponseWriter, req *http.Request) {
+	var body struct {
+		Confirmed bool `json:"confirmed"`
+	}
+	if err := decodeStrictJSON(req, defaultBodyCapBytes, &body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"code": string(im.HostErrInvalidArgument)})
+		return
+	}
+	res, err := r.Unenroll(req.Context(), body.Confirmed)
+	if err != nil {
+		writeHostOrSDKError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+// --- Bot Management & Directory Handlers ---
+
+func disambiguateBotHandle(base, localBotID, deviceID string) string {
+	clean := im.SanitizeBotHandle(base, localBotID)
+	suffixSrc := strings.ToLower(strings.ReplaceAll(strings.TrimSpace(localBotID), "-", ""))
+	if len(suffixSrc) > 6 {
+		suffixSrc = suffixSrc[:6]
+	}
+	if suffixSrc == "" {
+		dev := strings.ToLower(strings.ReplaceAll(strings.TrimSpace(deviceID), "_", ""))
+		if len(dev) > 6 {
+			dev = dev[len(dev)-6:]
+		}
+		suffixSrc = dev
+	}
+	if suffixSrc == "" {
+		suffixSrc = "bot"
+	}
+	maxBase := 32 - 1 - len(suffixSrc)
+	if maxBase < 1 {
+		maxBase = 1
+	}
+	if len(clean) > maxBase {
+		clean = strings.TrimRight(clean[:maxBase], "-_")
+	}
+	if clean == "" {
+		clean = "b"
+	}
+	return im.SanitizeBotHandle(clean+"-"+suffixSrc, localBotID)
+}
+
+func (r *Runtime) syncLocalBotsFromPA(ctx context.Context) []LocalBot {
+	snap := r.snapshot()
+	var persisted map[string]botRemoteMapping
+	if snap.mode == ModeRemote && snap.state != nil && snap.deviceID != "" {
+		if m, err := snap.state.ListBotRemoteMappings(ctx, snap.deviceID); err == nil {
+			persisted = m
+		}
+	}
+	if r.paEngine != nil {
+		if paBots, err := r.paEngine.ListBots(ctx); err == nil {
+			for _, pb := range paBots {
+				if pb.DeletedAt != "" {
+					r.UnregisterLocalBot(pb.ID)
+					continue
+				}
+				existing, exists := r.lookupLocalBot(pb.ID)
+				memberID := "bot_" + pb.ID
+				handle := im.SanitizeBotHandle(pb.Name, pb.ID)
+				if exists && !isSyntheticLocalBotMemberID(pb.ID, existing.MemberID) {
+					memberID = existing.MemberID
+					if existing.Handle != "" {
+						handle = existing.Handle
+					}
+				} else if pm, ok := persisted[pb.ID]; ok && pm.RemoteMemberID != "" {
+					memberID = pm.RemoteMemberID
+					if pm.Handle != "" {
+						handle = pm.Handle
+					}
+				}
+				r.RegisterLocalBot(LocalBot{
+					ID:          pb.ID,
+					MemberID:    memberID,
+					Handle:      handle,
+					DisplayName: firstNonEmpty(pb.Name, pb.ID),
+				})
+			}
+		}
+	} else if len(persisted) > 0 {
+		for _, lb := range r.listLocalBots() {
+			if isSyntheticLocalBotMemberID(lb.ID, lb.MemberID) {
+				if pm, ok := persisted[lb.ID]; ok && pm.RemoteMemberID != "" {
+					lb.MemberID = pm.RemoteMemberID
+					if pm.Handle != "" {
+						lb.Handle = pm.Handle
+					}
+					r.RegisterLocalBot(lb)
+				}
+			}
+		}
+	}
+	return r.listLocalBots()
+}
+
+func (r *Runtime) buildBotsResponse(ctx context.Context) im.BotsResponse {
+	localBots := r.syncLocalBotsFromPA(ctx)
+	snap := r.snapshot()
+	remoteByHandle := make(map[string]RemoteMemberInfo)
+	remoteByID := make(map[string]RemoteMemberInfo)
+	remoteByLocalID := make(map[string]RemoteMemberInfo)
+	if snap.mode == ModeRemote && snap.companyClient != nil {
+		// Never block GET /api/im/bots on WAN /v1/members: serve from warm cache
+		// (plus persisted bot_remote mappings) and refresh asynchronously if stale.
+		members := r.listRemoteMembersSnapshot()
+		if len(members) == 0 {
+			r.triggerRemoteMembersRefreshAsync()
+		} else {
+			r.mu.RLock()
+			stale := r.lastRemoteSyncAt.IsZero() || time.Since(r.lastRemoteSyncAt) > directoryWarmConnectedTTL
+			r.mu.RUnlock()
+			if stale {
+				r.triggerRemoteMembersRefreshAsync()
+			}
+		}
+		for _, rm := range members {
+			if rm.Kind != im.MemberKindBot {
+				continue
+			}
+			if rm.HostDeviceID != "" && rm.HostDeviceID != snap.deviceID {
+				continue
+			}
+			remoteByID[rm.ID] = rm
+			if rm.Handle != "" {
+				remoteByHandle[strings.ToLower(rm.Handle)] = rm
+			}
+			if localID := extractLocalBotIDFromMetadata(rm.Metadata); localID != "" {
+				remoteByLocalID[localID] = rm
+			}
+		}
+	}
+
+	needAsyncPublish := false
+	bots := make([]im.BotSync, 0, len(localBots))
+	for _, lb := range localBots {
+		state := im.BotSyncActive
+		if snap.mode == ModeRemote {
+			if rm, ok := remoteByID[lb.MemberID]; ok {
+				if rm.Status == im.MemberStatusActive {
+					state = im.BotSyncActive
+				} else {
+					state = im.BotSyncPublishing
+					needAsyncPublish = true
+				}
+			} else if rm, ok := remoteByLocalID[lb.ID]; ok && rm.Status == im.MemberStatusActive {
+				state = im.BotSyncActive
+				lb.MemberID = rm.ID
+				if rm.Handle != "" {
+					lb.Handle = rm.Handle
+				}
+				r.RegisterLocalBot(lb)
+			} else if rm, ok := remoteByHandle[strings.ToLower(lb.Handle)]; ok && rm.Status == im.MemberStatusActive {
+				state = im.BotSyncActive
+				lb.MemberID = rm.ID
+				r.RegisterLocalBot(lb)
+			} else if !isSyntheticLocalBotMemberID(lb.ID, lb.MemberID) {
+				// Persisted remote member ID from im-v2-state.db: keep Active so a
+				// transient /v1/members delay never falsely displays "Local only".
+				state = im.BotSyncActive
+			} else {
+				// Model A auto-publishes all active bots on enrolled hosts; show
+				// Publishing while background reconcile completes rather than Local only.
+				state = im.BotSyncPublishing
+				needAsyncPublish = true
+			}
+		}
+		bots = append(bots, im.BotSync{
+			LocalBotID:    lb.ID,
+			SyncState:     state,
+			Handle:        lb.Handle,
+			DisplayName:   lb.DisplayName,
+			DMSyncEnabled: true,
+		})
+	}
+	if needAsyncPublish && snap.mode == ModeRemote {
+		r.triggerReconcileBotsAsync()
+	}
+	return im.BotsResponse{Bots: bots}
+}
+
+func (r *Runtime) handleListBots(w http.ResponseWriter, req *http.Request) {
+	writeJSON(w, http.StatusOK, r.buildBotsResponse(req.Context()))
+}
+
+func (r *Runtime) publishOrReconcileBots(ctx context.Context, ids []string) im.BotsResponse {
+	localBots := r.syncLocalBotsFromPA(ctx)
+	filter := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		if s := strings.TrimSpace(id); s != "" {
+			filter[s] = true
+		}
+	}
+	snap := r.snapshot()
+	if snap.mode == ModeRemote && snap.companyClient != nil {
+		if _, _, ready := snap.companyClient.Credentials(); !ready {
+			return r.buildBotsResponse(ctx)
+		}
+		remoteHosted, listErr := snap.companyClient.ListMembers(ctx, im.ListMembersFilter{
+			Kind:         im.MemberKindBot,
+			HostDeviceID: snap.deviceID,
+		})
+		if listErr != nil {
+			if r.logger != nil && ctx.Err() == nil {
+				r.logger.Warn("imv2 bot reconcile member list failed", "error", sanitizeErr(listErr))
+			}
+			return r.buildBotsResponse(ctx)
+		}
+		byID := make(map[string]im.WireMember, len(remoteHosted))
+		byLocalID := make(map[string]im.WireMember, len(remoteHosted))
+		byHandle := make(map[string]im.WireMember, len(remoteHosted))
+		for _, wm := range remoteHosted {
+			if wm.Status != im.MemberStatusActive {
+				continue
+			}
+			if wm.HostDeviceID == nil || strings.TrimSpace(*wm.HostDeviceID) != snap.deviceID {
+				continue
+			}
+			byID[wm.ID] = wm
+			if lid := extractLocalBotIDFromMetadata(wm.Metadata); lid != "" {
+				byLocalID[lid] = wm
+			}
+			if wm.Handle != "" {
+				byHandle[strings.ToLower(wm.Handle)] = wm
+			}
+		}
+
+		activeLocalIDs := make(map[string]bool, len(localBots))
+		claimedRemoteIDs := make(map[string]bool, len(localBots))
+		for _, lb := range localBots {
+			activeLocalIDs[lb.ID] = true
+		}
+
+		for _, lb := range localBots {
+			if len(filter) > 0 && !filter[lb.ID] && !filter[lb.MemberID] {
+				continue
+			}
+			var existing im.WireMember
+			var found bool
+			if !isSyntheticLocalBotMemberID(lb.ID, lb.MemberID) {
+				if wm, ok := byID[lb.MemberID]; ok {
+					existing, found = wm, true
+				}
+			}
+			if !found {
+				if wm, ok := byLocalID[lb.ID]; ok {
+					existing, found = wm, true
+				}
+			}
+			if !found {
+				if wm, ok := byHandle[strings.ToLower(lb.Handle)]; ok && !claimedRemoteIDs[wm.ID] {
+					metaLID := extractLocalBotIDFromMetadata(wm.Metadata)
+					if metaLID == "" || metaLID == lb.ID {
+						existing, found = wm, true
+					}
+				}
+			}
+
+			desiredName := firstNonEmpty(lb.DisplayName, lb.Handle, lb.ID)
+			metaMap := map[string]any{
+				"local_bot_id":            lb.ID,
+				"dm_visibility":           "public",
+				"allow_external_channels": true,
+			}
+			if snap.deviceID != "" {
+				metaMap["host_machine_id"] = snap.deviceID
+			}
+			metaJSON, _ := json.Marshal(metaMap)
+			var hostLabel *string
+			if snap.deviceLabel != "" {
+				hl := snap.deviceLabel
+				hostLabel = &hl
+			}
+
+			if found {
+				claimedRemoteIDs[existing.ID] = true
+				lb.MemberID = existing.ID
+				if existing.Handle != "" {
+					lb.Handle = existing.Handle
+				}
+				r.RegisterLocalBot(lb)
+				if snap.state != nil && snap.deviceID != "" {
+					_ = snap.state.SetBotRemoteMapping(ctx, snap.deviceID, botRemoteMapping{
+						LocalBotID:     lb.ID,
+						RemoteMemberID: existing.ID,
+						Handle:         lb.Handle,
+						DisplayName:    desiredName,
+					})
+				}
+				// Propagate display name, host label, or Model A dm_visibility="public" updates to Gian-IM.
+				existingHost := ""
+				if existing.HostLabel != nil {
+					existingHost = strings.TrimSpace(*existing.HostLabel)
+				}
+				needUpdate := strings.TrimSpace(existing.DisplayName) != desiredName ||
+					(snap.deviceLabel != "" && existingHost != snap.deviceLabel) ||
+					extractLocalBotIDFromMetadata(existing.Metadata) != lb.ID ||
+					extractDMVisibilityFromMetadata(existing.Metadata) != "public"
+				if needUpdate {
+					dn := desiredName
+					if updated, uErr := snap.companyClient.UpdateBot(ctx, existing.ID, im.WireUpdateBotRequest{
+						DisplayName: &dn,
+						HostLabel:   hostLabel,
+						Metadata:    metaJSON,
+					}); uErr != nil && r.logger != nil {
+						r.logger.Debug("imv2 remote bot update failed", "bot_id", lb.ID, "remote_member_id", existing.ID, "error", sanitizeErr(uErr))
+					} else if uErr == nil && updated.ID != "" {
+						existing = updated
+					}
+				}
+				r.mu.Lock()
+				r.remoteMembers[existing.ID] = wireMemberToRemoteInfo(existing)
+				r.mu.Unlock()
+				continue
+			}
+
+			handle := firstNonEmpty(lb.Handle, im.SanitizeBotHandle(lb.DisplayName, lb.ID))
+			idempKey := "v2-bot-" + snap.deviceID + "-" + lb.ID
+			onboarded, _, err := snap.companyClient.OnboardBot(ctx, im.WireOnboardBotRequest{
+				Handle:      handle,
+				DisplayName: desiredName,
+				HostLabel:   hostLabel,
+				Metadata:    metaJSON,
+			}, idempKey)
+			if err != nil {
+				// Retry once with a deterministic unique handle if the handle collided globally.
+				if se, ok := im.AsServerError(err); ok && (se.Status == http.StatusConflict || se.Status == http.StatusBadRequest) {
+					altHandle := disambiguateBotHandle(handle, lb.ID, snap.deviceID)
+					if altHandle != handle {
+						onboarded, _, err = snap.companyClient.OnboardBot(ctx, im.WireOnboardBotRequest{
+							Handle:      altHandle,
+							DisplayName: desiredName,
+							HostLabel:   hostLabel,
+							Metadata:    metaJSON,
+						}, idempKey+"-"+altHandle)
+					}
+				}
+			}
+			if err == nil && onboarded.ID != "" {
+				claimedRemoteIDs[onboarded.ID] = true
+				lb.MemberID = onboarded.ID
+				if onboarded.Handle != "" {
+					lb.Handle = onboarded.Handle
+				}
+				r.RegisterLocalBot(lb)
+				r.mu.Lock()
+				r.remoteMembers[onboarded.ID] = wireMemberToRemoteInfo(onboarded)
+				r.mu.Unlock()
+				if snap.state != nil && snap.deviceID != "" {
+					_ = snap.state.SetBotRemoteMapping(ctx, snap.deviceID, botRemoteMapping{
+						LocalBotID:     lb.ID,
+						RemoteMemberID: onboarded.ID,
+						Handle:         lb.Handle,
+						DisplayName:    desiredName,
+					})
+				}
+			} else if err != nil && r.logger != nil {
+				r.logger.Warn("imv2 remote bot onboard failed", "bot_id", lb.ID, "handle", handle, "error", sanitizeErr(err))
+			}
+		}
+
+		// When doing a full reconcile with a PA engine present, offboard any previously
+		// published local bots that have since been deleted locally.
+		if len(filter) == 0 && r.paEngine != nil {
+			for lid, wm := range byLocalID {
+				if !activeLocalIDs[lid] {
+					if _, oErr := snap.companyClient.OffboardBot(ctx, wm.ID); oErr != nil && r.logger != nil {
+						r.logger.Warn("imv2 stale remote bot offboard failed", "bot_id", lid, "remote_member_id", wm.ID, "error", sanitizeErr(oErr))
+					}
+					if snap.state != nil && snap.deviceID != "" {
+						_ = snap.state.DeleteBotRemoteMapping(ctx, snap.deviceID, lid)
+					}
+				}
+			}
+		}
+	}
+	r.emitChanged("bots", "")
+	return r.buildBotsResponse(ctx)
+}
+
+func (r *Runtime) handlePublishBots(w http.ResponseWriter, req *http.Request) {
+	var body struct {
+		LocalBotIDs []string `json:"local_bot_ids"`
+		Confirmed   bool     `json:"confirmed"`
+	}
+	if err := decodeStrictJSON(req, defaultBodyCapBytes, &body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"code": string(im.HostErrInvalidArgument)})
+		return
+	}
+	writeJSON(w, http.StatusOK, r.publishOrReconcileBots(req.Context(), body.LocalBotIDs))
+}
+
+func (r *Runtime) handleReconcileBots(w http.ResponseWriter, req *http.Request) {
+	var body struct {
+		LocalBotIDs []string `json:"local_bot_ids"`
+	}
+	if err := decodeStrictJSON(req, defaultBodyCapBytes, &body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"code": string(im.HostErrInvalidArgument)})
+		return
+	}
+	writeJSON(w, http.StatusOK, r.publishOrReconcileBots(req.Context(), body.LocalBotIDs))
+}
+
+// handleBotDMPolicyShim returns a Model A / Dynamic A+ 200 compatibility response
+// for legacy V1 bot DM policy and DM sync endpoints. Under Model A, every active
+// bot on an enrolled host is automatically DM-able by the Owner across all hosts
+// (`dm_visibility: "public"`), never blocked as `Private / Local only`.
+func (r *Runtime) handleBotDMPolicyShim(w http.ResponseWriter, req *http.Request) {
+	botID := strings.TrimSpace(req.PathValue("id"))
+	snap := r.snapshot()
+	memberID := "bot_" + botID
+	if lb, ok := r.lookupLocalBot(botID); ok && lb.MemberID != "" {
+		memberID = lb.MemberID
+	}
+	policyObj := map[string]any{
+		"bot_member_id":       memberID,
+		"dm_visibility":       "public",
+		"allowed_machine_ids": []string{},
+		"host_machine_id":     snap.localHostID,
+		"mode":                "auto",
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"policy":              policyObj,
+		"bot_member_id":       memberID,
+		"dm_visibility":       "public",
+		"allowed_machine_ids": []string{},
+		"host_machine_id":     snap.localHostID,
+		"synced":              true,
+		"enabled":             true,
+	})
+}
+
+func (r *Runtime) handleListDirectoryMembers(w http.ResponseWriter, req *http.Request) {
+	writeJSON(w, http.StatusOK, im.MembersResponse{
+		Members: r.allDirectoryMembers(req.Context()),
+	})
+}
+
+// --- Conversation, Channel Discovery & DM Handlers ---
+
+func (r *Runtime) handleListConversations(w http.ResponseWriter, req *http.Request) {
+	kindFilter := strings.TrimSpace(req.URL.Query().Get("kind"))
+	if kindFilter != "" && kindFilter != string(contract.DM) && kindFilter != string(contract.Channel) {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"code": string(im.HostErrInvalidArgument)})
+		return
+	}
+	limit := parseLimit(req, im.DefaultPageLimit)
+	convs, err := r.warmDirectoryData(req.Context(), false, 0)
+	if err != nil {
+		writeSDKError(w, err)
+		return
+	}
+	summaries := make([]im.ConversationSummary, 0, len(convs))
+	for _, c := range convs {
+		if kindFilter != "" && string(c.Kind) != kindFilter {
+			continue
+		}
+		members, _ := r.cachedMembers(c.ID)
+		summaries = append(summaries, im.ConversationSummary{
+			Conversation: toIMConversation(c, members),
+		})
+	}
+	hasMore := false
+	if len(summaries) > limit {
+		summaries = summaries[:limit]
+		hasMore = true
+	}
+	writeJSON(w, http.StatusOK, im.ConversationsResponse{
+		Conversations: summaries,
+		Total:         len(summaries),
+		HasMore:       hasMore,
+		Capabilities:  im.DefaultCapabilities(),
+	})
+}
+
+func (r *Runtime) handleCreateChannel(w http.ResponseWriter, req *http.Request) {
+	var body struct {
+		Kind         string   `json:"kind,omitempty"`
+		Name         string   `json:"name"`
+		Topic        string   `json:"topic,omitempty"`
+		MemberIDs    []string `json:"member_ids,omitempty"`
+		Discoverable *bool    `json:"discoverable,omitempty"`
+	}
+	if err := decodeStrictJSON(req, defaultBodyCapBytes, &body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"code": string(im.HostErrInvalidArgument)})
+		return
+	}
+	if body.Kind != "" && body.Kind != string(contract.Channel) {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"code": string(im.HostErrInvalidArgument)})
+		return
+	}
+	if strings.TrimSpace(body.Name) == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"code": string(im.HostErrInvalidArgument)})
+		return
+	}
+	discoverable := true
+	if body.Discoverable != nil {
+		discoverable = *body.Discoverable
+	}
+	snap := r.snapshot()
+	conv, err := snap.client.CreateConversation(req.Context(), contract.CreateConversationCmd{
+		OpID:         uuid.NewString(),
+		Actor:        snap.owner,
+		CompanyID:    snap.companyID,
+		Kind:         contract.Channel,
+		Name:         strings.TrimSpace(body.Name),
+		Topic:        body.Topic,
+		Discoverable: discoverable,
+	})
+	if err != nil {
+		writeSDKError(w, err)
+		return
+	}
+	for _, mid := range body.MemberIDs {
+		mid = strings.TrimSpace(mid)
+		if mid == "" || mid == snap.owner.ID {
+			continue
+		}
+		if err := snap.client.UpsertMember(req.Context(), contract.UpsertMemberCmd{
+			OpID:           uuid.NewString(),
+			Actor:          snap.owner,
+			ConversationID: conv.ID,
+			Member:         r.memberForID(mid),
+		}); err != nil {
+			writeSDKError(w, err)
+			return
+		}
+	}
+	r.cacheConversation(conv)
+	members, _ := r.RefreshMembers(req.Context(), conv.ID)
+	writeJSON(w, http.StatusCreated, map[string]any{
+		"conversation": toIMConversation(conv, members),
+	})
+}
+
+func (r *Runtime) handleGetConversation(w http.ResponseWriter, req *http.Request) {
+	id := req.PathValue("id")
+	snap := r.snapshot()
+	var (
+		conv    contract.Conversation
+		convErr error
+		members []contract.Member
+		memErr  error
+		cur     contract.ReadCursor
+		curErr  error
+	)
+	var wg sync.WaitGroup
+	wg.Add(3)
+	go func() {
+		defer wg.Done()
+		callCtx, cancel := r.withWANTimeout(req.Context(), wanRequestTimeout)
+		defer cancel()
+		conv, convErr = snap.client.GetConversation(callCtx, id)
+	}()
+	go func() {
+		defer wg.Done()
+		callCtx, cancel := r.withWANTimeout(req.Context(), wanRequestTimeout)
+		defer cancel()
+		members, memErr = snap.client.ListMembers(callCtx, id)
+	}()
+	go func() {
+		defer wg.Done()
+		callCtx, cancel := r.withWANTimeout(req.Context(), wanRequestTimeout)
+		defer cancel()
+		cur, curErr = snap.client.GetReadCursor(callCtx, id, snap.owner.ID)
+	}()
+	wg.Wait()
+
+	if convErr != nil {
+		writeSDKError(w, convErr)
+		return
+	}
+	r.cacheConversation(conv)
+	if memErr != nil {
+		if cached, ok := r.cachedMembers(id); ok {
+			members = cached
+		} else {
+			writeSDKError(w, memErr)
+			return
+		}
+	} else {
+		r.cacheMembers(id, members)
+	}
+	r.ensureRemoteMembersForMembers(req.Context(), members)
+	imMembers := make([]im.Member, 0, len(members))
+	for _, m := range members {
+		imMembers = append(imMembers, r.toIMMemberRich(m, snap.localHostID))
+	}
+	var cursors []im.ReadCursor
+	if curErr == nil {
+		r.cacheReadCursor(id, cur)
+		cursors = append(cursors, im.ReadCursor{
+			ConversationID: cur.ConversationID,
+			MemberID:       cur.MemberID,
+			UpdatedAt:      im.FormatTimestamp(time.Now()),
+		})
+	} else {
+		cursors = []im.ReadCursor{}
+	}
+	writeJSON(w, http.StatusOK, im.ConversationDetails{
+		Conversation: toIMConversation(conv, members),
+		Members:      imMembers,
+		ReadCursors:  cursors,
+		Capabilities: im.DefaultCapabilities(),
+	})
+}
+
+func (r *Runtime) handleUpdateConversation(w http.ResponseWriter, req *http.Request) {
+	var body struct {
+		Name         *string `json:"name,omitempty"`
+		Topic        *string `json:"topic,omitempty"`
+		Discoverable *bool   `json:"discoverable,omitempty"`
+		Archived     *bool   `json:"archived,omitempty"`
+	}
+	if err := decodeStrictJSON(req, defaultBodyCapBytes, &body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"code": string(im.HostErrInvalidArgument)})
+		return
+	}
+	id := req.PathValue("id")
+	snap := r.snapshot()
+	conv, err := snap.client.GetConversation(req.Context(), id)
+	if err != nil {
+		writeSDKError(w, err)
+		return
+	}
+	name, topic, discoverable, archived := conv.Name, conv.Topic, conv.Discoverable, conv.Archived
+	if body.Name != nil {
+		name = *body.Name
+	}
+	if body.Topic != nil {
+		topic = *body.Topic
+	}
+	if body.Discoverable != nil {
+		discoverable = *body.Discoverable
+	}
+	if body.Archived != nil {
+		archived = *body.Archived
+	}
+	if err := snap.client.UpdateConversation(req.Context(), contract.UpdateConversationCmd{
+		OpID:           uuid.NewString(),
+		Actor:          snap.owner,
+		ConversationID: id,
+		Name:           name,
+		Topic:          topic,
+		Discoverable:   discoverable,
+		Archived:       archived,
+	}); err != nil {
+		writeSDKError(w, err)
+		return
+	}
+	updated, err := snap.client.GetConversation(req.Context(), id)
+	if err != nil {
+		writeSDKError(w, err)
+		return
+	}
+	r.cacheConversation(updated)
+	members, _ := snap.client.ListMembers(req.Context(), id)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"conversation": toIMConversation(updated, members),
+	})
+}
+
+func (r *Runtime) handleDeleteConversation(w http.ResponseWriter, req *http.Request) {
+	id := req.PathValue("id")
+	snap := r.snapshot()
+	if err := snap.client.DeleteConversation(req.Context(), contract.DeleteConversationCmd{
+		OpID:           uuid.NewString(),
+		Actor:          snap.owner,
+		ConversationID: id,
+	}); err != nil {
+		writeSDKError(w, err)
+		return
+	}
+	r.deleteConvCache(id)
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (r *Runtime) handleArchiveConversation(w http.ResponseWriter, req *http.Request) {
+	id := req.PathValue("id")
+	snap := r.snapshot()
+	conv, err := snap.client.GetConversation(req.Context(), id)
+	if err != nil {
+		writeSDKError(w, err)
+		return
+	}
+	if err := snap.client.UpdateConversation(req.Context(), contract.UpdateConversationCmd{
+		OpID:           uuid.NewString(),
+		Actor:          snap.owner,
+		ConversationID: id,
+		Name:           conv.Name,
+		Topic:          conv.Topic,
+		Discoverable:   conv.Discoverable,
+		Archived:       true,
+	}); err != nil {
+		writeSDKError(w, err)
+		return
+	}
+	conv.Archived = true
+	r.cacheConversation(conv)
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (r *Runtime) handleJoinChannel(w http.ResponseWriter, req *http.Request) {
+	id := req.PathValue("id")
+	snap := r.snapshot()
+	if err := snap.client.JoinConversation(req.Context(), contract.JoinConversationCmd{
+		OpID:           uuid.NewString(),
+		Actor:          snap.owner,
+		ConversationID: id,
+	}); err != nil {
+		writeSDKError(w, err)
+		return
+	}
+	members, _ := r.RefreshMembers(req.Context(), id)
+	conv, _ := snap.client.GetConversation(req.Context(), id)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"conversation": toIMConversation(conv, members),
+	})
+}
+
+func (r *Runtime) handleLeaveChannel(w http.ResponseWriter, req *http.Request) {
+	id := req.PathValue("id")
+	snap := r.snapshot()
+	if err := snap.client.RemoveMember(req.Context(), contract.RemoveMemberCmd{
+		OpID:           uuid.NewString(),
+		Actor:          snap.owner,
+		ConversationID: id,
+		MemberID:       snap.owner.ID,
+	}); err != nil {
+		writeSDKError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (r *Runtime) handleBackfillConversation(w http.ResponseWriter, req *http.Request) {
+	id := req.PathValue("id")
+	if _, err := r.RefreshMembers(req.Context(), id); err != nil {
+		writeSDKError(w, err)
+		return
+	}
+	msgs, err := r.Client().ListMessages(req.Context(), id, "")
+	if err != nil {
+		writeSDKError(w, err)
+		return
+	}
+	r.cacheMessages(id, msgs)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"fetched":  len(msgs),
+		"has_more": false,
+	})
+}
+
+func (r *Runtime) handleListMembers(w http.ResponseWriter, req *http.Request) {
+	snap := r.snapshot()
+	convID := req.PathValue("id")
+	members, ok, fresh := r.cachedMembersFresh(convID)
+	if ok {
+		if !fresh {
+			r.triggerMembersRefreshAsync(convID)
+		}
+	} else {
+		callCtx, cancel := r.withWANTimeout(req.Context(), wanRequestTimeout)
+		fetched, err := snap.client.ListMembers(callCtx, convID)
+		cancel()
+		if err != nil {
+			writeSDKError(w, err)
+			return
+		}
+		r.cacheMembers(convID, fetched)
+		members = fetched
+	}
+	r.ensureRemoteMembersForMembers(req.Context(), members)
+	out := make([]im.Member, 0, len(members))
+	for _, m := range members {
+		out = append(out, r.toIMMemberRich(m, snap.localHostID))
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"members": out})
+}
+
+func (r *Runtime) handleAddMembers(w http.ResponseWriter, req *http.Request) {
+	var body struct {
+		MemberIDs []string `json:"member_ids"`
+	}
+	if err := decodeStrictJSON(req, defaultBodyCapBytes, &body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"code": string(im.HostErrInvalidArgument)})
+		return
+	}
+	id := req.PathValue("id")
+	snap := r.snapshot()
+	for _, mid := range body.MemberIDs {
+		mid = strings.TrimSpace(mid)
+		if mid == "" {
+			continue
+		}
+		if err := snap.client.UpsertMember(req.Context(), contract.UpsertMemberCmd{
+			OpID:           uuid.NewString(),
+			Actor:          snap.owner,
+			ConversationID: id,
+			Member:         r.memberForID(mid),
+		}); err != nil {
+			writeSDKError(w, err)
+			return
+		}
+	}
+	members, _ := r.RefreshMembers(req.Context(), id)
+	out := make([]im.Member, 0, len(members))
+	for _, m := range members {
+		out = append(out, r.toIMMemberRich(m, snap.localHostID))
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"members": out})
+}
+
+func (r *Runtime) handleRemoveMember(w http.ResponseWriter, req *http.Request) {
+	id := req.PathValue("id")
+	memberID := req.PathValue("memberId")
+	snap := r.snapshot()
+	if err := snap.client.RemoveMember(req.Context(), contract.RemoveMemberCmd{
+		OpID:           uuid.NewString(),
+		Actor:          snap.owner,
+		ConversationID: id,
+		MemberID:       memberID,
+	}); err != nil {
+		writeSDKError(w, err)
+		return
+	}
+	members, _ := r.RefreshMembers(req.Context(), id)
+	out := make([]im.Member, 0, len(members))
+	for _, m := range members {
+		out = append(out, r.toIMMemberRich(m, snap.localHostID))
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"members": out})
+}
+
+func (r *Runtime) discoverChannels(ctx context.Context, query string) ([]im.ChannelSearchResult, error) {
+	snap := r.snapshot()
+	list, err := snap.client.ListDiscoverableChannels(ctx, snap.companyID, strings.TrimSpace(query))
+	if err != nil {
+		return nil, err
+	}
+	joinedSet := make(map[string]bool)
+	if myConvs, lErr := snap.client.ListConversations(ctx, snap.companyID); lErr == nil {
+		for _, c := range myConvs {
+			joinedSet[c.ID] = true
+		}
+	}
+	out := make([]im.ChannelSearchResult, 0, len(list))
+	for _, c := range list {
+		var members []contract.Member
+		if joinedSet[c.ID] {
+			members, _ = snap.client.ListMembers(ctx, c.ID)
+		}
+		out = append(out, im.ChannelSearchResult{
+			Conversation: toIMConversation(c, members),
+			Joined:       joinedSet[c.ID],
+			MemberCount:  len(members),
+		})
+	}
+	return out, nil
+}
+
+func (r *Runtime) handleBrowseChannels(w http.ResponseWriter, req *http.Request) {
+	list, err := r.discoverChannels(req.Context(), "")
+	if err != nil {
+		writeSDKError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"channels": list})
+}
+
+func (r *Runtime) handleSearchChannels(w http.ResponseWriter, req *http.Request) {
+	list, err := r.discoverChannels(req.Context(), req.URL.Query().Get("q"))
+	if err != nil {
+		writeSDKError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"channels": list})
+}
+
+func (r *Runtime) searchDMCandidates(ctx context.Context, query string) ([]im.DMSearchCandidate, error) {
+	snap := r.snapshot()
+	qLower := strings.ToLower(strings.TrimSpace(query))
+	// Sync compact remote bot directory and load warm DM membership concurrently
+	// so search never serializes slow WAN calls.
+	var (
+		members []im.Member
+		convs   []contract.Conversation
+		convErr error
+	)
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		members = r.allDirectoryMembers(ctx)
+	}()
+	go func() {
+		defer wg.Done()
+		convs, convErr = r.warmDirectoryData(ctx, false, 0)
+	}()
+	wg.Wait()
+
+	dmByPeer := make(map[string]string)
+	if convErr == nil {
+		for _, c := range convs {
+			if c.Kind != contract.DM || c.Archived {
+				continue
+			}
+			convMembers, ok := r.cachedMembers(c.ID)
+			if !ok {
+				continue
+			}
+			for _, m := range convMembers {
+				if m.Actor.ID != snap.owner.ID {
+					dmByPeer[m.Actor.ID] = c.ID
+				}
+			}
+		}
+	}
+	connected := snap.mode == ModeLocal || snap.connState == im.ConnConnected
+	out := make([]im.DMSearchCandidate, 0, len(members))
+	for _, m := range members {
+		if m.ID == snap.owner.ID {
+			continue
+		}
+		cid := dmByPeer[m.ID]
+		active := m.Status == "" || m.Status == im.MemberStatusActive
+		if !active && cid == "" {
+			continue
+		}
+		if qLower != "" {
+			host := ""
+			if m.HostLabel != nil {
+				host = *m.HostLabel
+			}
+			haystack := strings.ToLower(m.ID + " " + m.Handle + " " + m.DisplayName + " " + m.LocalBotID + " " + host)
+			if !strings.Contains(haystack, qLower) {
+				continue
+			}
+		}
+		out = append(out, im.DMSearchCandidate{
+			Member:         m,
+			ConversationID: cid,
+			Joined:         cid != "",
+			CanDM:          active,
+			Connected:      m.IsLocal || connected,
+		})
+	}
+	return out, nil
+}
+
+func (r *Runtime) handleSearchDMs(w http.ResponseWriter, req *http.Request) {
+	list, err := r.searchDMCandidates(req.Context(), req.URL.Query().Get("q"))
+	if err != nil {
+		writeSDKError(w, err)
+		return
+	}
+	items := make([]map[string]any, 0, len(list))
+	for _, d := range list {
+		m := d.Member
+		items = append(items, map[string]any{
+			"memberId":               m.ID,
+			"localBotId":             m.LocalBotID,
+			"displayName":            m.DisplayName,
+			"handle":                 m.Handle,
+			"kind":                   m.Kind,
+			"isLocal":                m.IsLocal,
+			"hostLabel":              m.HostLabel,
+			"connected":              d.Connected,
+			"existingConversationId": d.ConversationID,
+		})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"dms": list, "items": items})
+}
+
+func (r *Runtime) handleSearchConversations(w http.ResponseWriter, req *http.Request) {
+	q := strings.TrimSpace(req.URL.Query().Get("q"))
+	kind := strings.TrimSpace(req.URL.Query().Get("kind"))
+	resp := im.ConversationSearchResponse{
+		Channels: []im.ChannelSearchResult{},
+		DMs:      []im.DMSearchCandidate{},
+	}
+	if kind == "" || kind == string(contract.Channel) {
+		chans, err := r.discoverChannels(req.Context(), q)
+		if err != nil {
+			writeSDKError(w, err)
+			return
+		}
+		resp.Channels = chans
+	}
+	if kind == "" || kind == string(contract.DM) {
+		dms, err := r.searchDMCandidates(req.Context(), q)
+		if err != nil {
+			writeSDKError(w, err)
+			return
+		}
+		resp.DMs = dms
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
+func (r *Runtime) handleOpenDM(w http.ResponseWriter, req *http.Request) {
+	var body struct {
+		Peer     string `json:"peer_member_id,omitempty"`
+		Bot      string `json:"bot_id,omitempty"`
+		MemberID string `json:"member_id,omitempty"`
+		Handle   string `json:"handle,omitempty"`
+		ConvID   string `json:"conversation_id,omitempty"`
+	}
+	if err := decodeStrictJSON(req, defaultBodyCapBytes, &body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"code": string(im.HostErrInvalidArgument)})
+		return
+	}
+	if body.ConvID != "" {
+		conv, err := r.Client().GetConversation(req.Context(), body.ConvID)
+		if err != nil {
+			writeSDKError(w, err)
+			return
+		}
+		members, _ := r.RefreshMembers(req.Context(), conv.ID)
+		imConv := toIMConversation(conv, members)
+		writeJSON(w, http.StatusOK, map[string]any{"conversation": imConv, "id": imConv.ID, "channelId": imConv.ID})
+		return
+	}
+	target := firstNonEmpty(body.Peer, body.MemberID, body.Handle)
+	if body.Bot != "" {
+		if lb, ok := r.lookupLocalBot(body.Bot); ok {
+			target = r.EnsureLocalBotPublished(req.Context(), lb.ID)
+		} else if strings.HasPrefix(body.Bot, "bot_") {
+			target = body.Bot
+		} else {
+			target = "bot_" + body.Bot
+		}
+	}
+	conv, members, err := r.openOrCreateDM(req.Context(), target)
+	if err != nil {
+		writeSDKError(w, err)
+		return
+	}
+	imConv := toIMConversation(conv, members)
+	writeJSON(w, http.StatusOK, map[string]any{"conversation": imConv, "id": imConv.ID, "channelId": imConv.ID})
+}
+
+// --- Message, Search, Thread, Reaction & Pin Handlers ---
+
+func (r *Runtime) requestActor(req *http.Request) (contract.Actor, context.Context, error) {
+	snap := r.snapshot()
+	asBot := strings.TrimSpace(req.Header.Get(contract.HeaderAsBotID))
+	if asBot == "" {
+		return snap.owner, req.Context(), nil
+	}
+	bot, ok := r.lookupLocalBot(asBot)
+	if !ok {
+		return contract.Actor{}, nil, &contract.Error{Code: contract.Forbidden, Message: "unknown local bot"}
+	}
+	actor := contract.Actor{Kind: contract.Bot, ID: bot.MemberID, HostID: snap.localHostID}
+	return actor, sdk.WithAsBot(req.Context(), actor.ID), nil
+}
+
+func (r *Runtime) handleListMessages(w http.ResponseWriter, req *http.Request) {
+	id := req.PathValue("id")
+	msgs, err := r.Client().ListMessages(req.Context(), id, "")
+	if err != nil {
+		writeSDKError(w, err)
+		return
+	}
+	r.cacheMessages(id, msgs)
+	out, hasMore := paginateMessages(msgs, parseLimit(req, im.DefaultPageLimit))
+	writeJSON(w, http.StatusOK, map[string]any{
+		"messages": out,
+		"has_more": hasMore,
+	})
+}
+
+func (r *Runtime) handleSearchMessages(w http.ResponseWriter, req *http.Request) {
+	q := strings.TrimSpace(req.URL.Query().Get("q"))
+	if q == "" {
+		writeJSON(w, http.StatusOK, map[string]any{"items": []im.MessageSearchResult{}})
+		return
+	}
+	convID := req.PathValue("id")
+	snap := r.snapshot()
+	found, err := snap.client.SearchMessages(req.Context(), snap.companyID, convID, []string{snap.owner.ID}, q, parseLimit(req, im.DefaultPageLimit))
+	if err != nil {
+		writeSDKError(w, err)
+		return
+	}
+	items := make([]im.MessageSearchResult, 0, len(found))
+	for _, m := range found {
+		var rootPtr *string
+		if m.RootID != "" {
+			r := m.RootID
+			rootPtr = &r
+		}
+		items = append(items, im.MessageSearchResult{
+			EntryID:   m.ID,
+			SenderID:  m.Sender.ID,
+			Sender:    r.displayNameForMember(m.Sender.ID),
+			Timestamp: im.FormatTimestamp(m.CreatedAt),
+			Snippet:   m.Body,
+			RootID:    rootPtr,
+		})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": items})
+}
+
+func (r *Runtime) handleGetThread(w http.ResponseWriter, req *http.Request) {
+	rootID := req.PathValue("rootId")
+	msgs, err := r.Client().ListMessages(req.Context(), req.PathValue("id"), rootID)
+	if err != nil {
+		writeSDKError(w, err)
+		return
+	}
+	out, hasMore := paginateMessages(msgs, parseLimit(req, im.DefaultPageLimit))
+	writeJSON(w, http.StatusOK, map[string]any{
+		"root_id":  rootID,
+		"messages": out,
+		"has_more": hasMore,
+	})
+}
+
+func (r *Runtime) handleSendMessage(w http.ResponseWriter, req *http.Request) {
+	var body struct {
+		Body              string                   `json:"body"`
+		RootID            *string                  `json:"root_id,omitempty"`
+		Mentions          []string                 `json:"mentions,omitempty"`
+		Attachments       []contract.AttachmentRef `json:"attachments,omitempty"`
+		AlsoSendToChannel bool                     `json:"also_send_to_channel,omitempty"`
+		AlsoSend          bool                     `json:"also_send,omitempty"`
+		ClientMsgID       string                   `json:"client_msg_id,omitempty"`
+	}
+	if err := decodeStrictJSON(req, messageBodyCapBytes, &body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"code": string(im.HostErrInvalidArgument)})
+		return
+	}
+	clientMsgID := strings.TrimSpace(body.ClientMsgID)
+	if clientMsgID == "" {
+		clientMsgID = uuid.NewString()
+	}
+	var rootID string
+	if body.RootID != nil {
+		rootID = strings.TrimSpace(*body.RootID)
+	}
+	actor, callCtx, err := r.requestActor(req)
+	if err != nil {
+		writeSDKError(w, err)
+		return
+	}
+	snap := r.snapshot()
+	msg, err := snap.client.SendMessage(callCtx, contract.SendMessageCmd{
+		ClientMsgID:    clientMsgID,
+		Actor:          actor,
+		ConversationID: req.PathValue("id"),
+		Body:           body.Body,
+		RootID:         rootID,
+		AlsoSend:       body.AlsoSendToChannel || body.AlsoSend,
+		Mentions:       r.buildMentions(body.Mentions),
+		Attachments:    body.Attachments,
+	})
+	if err != nil {
+		writeSDKError(w, err)
+		return
+	}
+	if !msg.Pending {
+		r.upsertCachedMessage(msg)
+	}
+	delivery := im.DeliverySent
+	if msg.Pending {
+		delivery = im.DeliveryPending
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{
+		"message":  toWireMessage(msg),
+		"delivery": delivery,
+	})
+}
+
+func (r *Runtime) handleEditMessage(w http.ResponseWriter, req *http.Request) {
+	var body struct {
+		Body string `json:"body"`
+	}
+	if err := decodeStrictJSON(req, messageBodyCapBytes, &body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"code": string(im.HostErrInvalidArgument)})
+		return
+	}
+	convID := req.PathValue("id")
+	msgID := req.PathValue("messageId")
+	actor, callCtx, err := r.requestActor(req)
+	if err != nil {
+		writeSDKError(w, err)
+		return
+	}
+	snap := r.snapshot()
+	if err := snap.client.EditMessage(callCtx, contract.EditMessageCmd{
+		OpID:           uuid.NewString(),
+		Actor:          actor,
+		ConversationID: convID,
+		MessageID:      msgID,
+		Body:           body.Body,
+	}); err != nil {
+		writeSDKError(w, err)
+		return
+	}
+	msg, err := snap.client.GetMessage(callCtx, convID, msgID)
+	if err != nil {
+		writeSDKError(w, err)
+		return
+	}
+	r.broadcast("im:message_updated", im.WSMessageUpdatedEvent{
+		Type:           "im:message_updated",
+		ConversationID: convID,
+		Message:        toIMMessage(msg),
+	})
+	r.emitChanged("message", convID)
+	writeJSON(w, http.StatusOK, map[string]any{"message": toWireMessage(msg)})
+}
+
+func (r *Runtime) handleDeleteMessage(w http.ResponseWriter, req *http.Request) {
+	convID := req.PathValue("id")
+	msgID := req.PathValue("messageId")
+	actor, callCtx, err := r.requestActor(req)
+	if err != nil {
+		writeSDKError(w, err)
+		return
+	}
+	snap := r.snapshot()
+	if err := snap.client.DeleteMessage(callCtx, contract.DeleteMessageCmd{
+		OpID:           uuid.NewString(),
+		Actor:          actor,
+		ConversationID: convID,
+		MessageID:      msgID,
+	}); err != nil {
+		writeSDKError(w, err)
+		return
+	}
+	msg, err := snap.client.GetMessage(callCtx, convID, msgID)
+	if err != nil {
+		writeSDKError(w, err)
+		return
+	}
+	r.broadcast("im:message_updated", im.WSMessageUpdatedEvent{
+		Type:           "im:message_updated",
+		ConversationID: convID,
+		Message:        toIMMessage(msg),
+	})
+	r.emitChanged("message", convID)
+	writeJSON(w, http.StatusOK, map[string]any{"deleted": true, "message": toWireMessage(msg)})
+}
+
+func (r *Runtime) handleGetReactions(w http.ResponseWriter, req *http.Request) {
+	msg, err := r.Client().GetMessage(req.Context(), req.PathValue("id"), req.PathValue("messageId"))
+	if err != nil {
+		writeSDKError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"reactions": toIMReactions(msg.Reactions)})
+}
+
+func (r *Runtime) handleToggleReaction(w http.ResponseWriter, req *http.Request) {
+	var body struct {
+		Emoji string `json:"emoji"`
+		On    *bool  `json:"on"`
+	}
+	if err := decodeStrictJSON(req, defaultBodyCapBytes, &body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"code": string(im.HostErrInvalidArgument)})
+		return
+	}
+	if body.On == nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"code": string(im.HostErrInvalidArgument)})
+		return
+	}
+	actor, callCtx, err := r.requestActor(req)
+	if err != nil {
+		writeSDKError(w, err)
+		return
+	}
+	list, err := r.setReactionAs(callCtx, actor, req.PathValue("id"), req.PathValue("messageId"), body.Emoji, *body.On)
+	if err != nil {
+		writeSDKError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"reactions": list})
+}
+
+func (r *Runtime) handleListPins(w http.ResponseWriter, req *http.Request) {
+	pins, err := r.buildPins(req.Context(), req.PathValue("id"))
+	if err != nil {
+		writeSDKError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"pins": pins})
+}
+
+func (r *Runtime) handlePinMessage(w http.ResponseWriter, req *http.Request) {
+	var body struct{}
+	if err := decodeStrictJSON(req, defaultBodyCapBytes, &body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"code": string(im.HostErrInvalidArgument)})
+		return
+	}
+	convID := req.PathValue("id")
+	snap := r.snapshot()
+	if err := snap.client.SetPin(req.Context(), contract.SetPinCmd{
+		OpID:           uuid.NewString(),
+		Actor:          snap.owner,
+		ConversationID: convID,
+		MessageID:      req.PathValue("messageId"),
+		Pinned:         true,
+	}); err != nil {
+		writeSDKError(w, err)
+		return
+	}
+	pins, err := r.buildPins(req.Context(), convID)
+	if err != nil {
+		writeSDKError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"pins": pins})
+}
+
+func (r *Runtime) handleUnpinMessage(w http.ResponseWriter, req *http.Request) {
+	convID := req.PathValue("id")
+	snap := r.snapshot()
+	if err := snap.client.SetPin(req.Context(), contract.SetPinCmd{
+		OpID:           uuid.NewString(),
+		Actor:          snap.owner,
+		ConversationID: convID,
+		MessageID:      req.PathValue("messageId"),
+		Pinned:         false,
+	}); err != nil {
+		writeSDKError(w, err)
+		return
+	}
+	pins, err := r.buildPins(req.Context(), convID)
+	if err != nil {
+		writeSDKError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"pins": pins})
+}
+
+// --- Read Cursors & Thread Follow Handlers ---
+
+func (r *Runtime) handleGetReadCursor(w http.ResponseWriter, req *http.Request) {
+	snap := r.snapshot()
+	cur, err := snap.client.GetReadCursor(req.Context(), req.PathValue("id"), snap.owner.ID)
+	if err != nil {
+		writeSDKError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"read_cursor": cur})
+}
+
+func (r *Runtime) handleMarkRead(w http.ResponseWriter, req *http.Request) {
+	var body struct {
+		LastReadMessageID string `json:"last_read_message_id,omitempty"`
+		Seq               int64  `json:"seq,omitempty"`
+	}
+	if err := decodeStrictJSON(req, defaultBodyCapBytes, &body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"code": string(im.HostErrInvalidArgument)})
+		return
+	}
+	convID := req.PathValue("id")
+	seq, err := r.resolveSeq(req.Context(), convID, body.LastReadMessageID, body.Seq)
+	if err != nil {
+		writeSDKError(w, err)
+		return
+	}
+	snap := r.snapshot()
+	if err := snap.client.MarkRead(req.Context(), contract.MarkReadCmd{
+		OpID:           uuid.NewString(),
+		Actor:          snap.owner,
+		ConversationID: convID,
+		Seq:            seq,
+	}); err != nil {
+		writeSDKError(w, err)
+		return
+	}
+	r.cacheReadCursor(convID, contract.ReadCursor{
+		ConversationID: convID,
+		MemberID:       snap.owner.ID,
+		Seq:            seq,
+	})
+	now := im.FormatTimestamp(time.Now())
+	var lastID *string
+	if body.LastReadMessageID != "" {
+		id := body.LastReadMessageID
+		lastID = &id
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"read_cursor": map[string]any{
+			"conversation_id":      convID,
+			"member_id":            snap.owner.ID,
+			"last_read_message_id": lastID,
+			"seq":                  seq,
+			"updated_at":           now,
+		},
+	})
+}
+
+func (r *Runtime) handleGetThreadReadCursor(w http.ResponseWriter, req *http.Request) {
+	snap := r.snapshot()
+	cur, err := snap.client.GetThreadReadCursor(req.Context(), req.PathValue("id"), snap.owner.ID, req.PathValue("rootId"))
+	if err != nil {
+		writeSDKError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"read_cursor": cur})
+}
+
+func (r *Runtime) handleMarkThreadRead(w http.ResponseWriter, req *http.Request) {
+	var body struct {
+		LastReadMessageID string `json:"last_read_message_id,omitempty"`
+		Seq               int64  `json:"seq,omitempty"`
+	}
+	if err := decodeStrictJSON(req, defaultBodyCapBytes, &body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"code": string(im.HostErrInvalidArgument)})
+		return
+	}
+	convID := req.PathValue("id")
+	rootID := req.PathValue("rootId")
+	seq, err := r.resolveSeq(req.Context(), convID, body.LastReadMessageID, body.Seq)
+	if err != nil {
+		writeSDKError(w, err)
+		return
+	}
+	snap := r.snapshot()
+	if err := snap.client.MarkThreadRead(req.Context(), contract.MarkThreadReadCmd{
+		OpID:           uuid.NewString(),
+		Actor:          snap.owner,
+		ConversationID: convID,
+		RootID:         rootID,
+		Seq:            seq,
+	}); err != nil {
+		writeSDKError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"read_cursor": contract.ThreadReadCursor{
+			ConversationID: convID,
+			MemberID:       snap.owner.ID,
+			RootID:         rootID,
+			Seq:            seq,
+		},
+	})
+}
+
+func (r *Runtime) handleMarkAllThreadsRead(w http.ResponseWriter, req *http.Request) {
+	var body struct {
+		Seq int64 `json:"seq,omitempty"`
+	}
+	if err := decodeStrictJSON(req, defaultBodyCapBytes, &body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"code": string(im.HostErrInvalidArgument)})
+		return
+	}
+	convID := req.PathValue("id")
+	snap := r.snapshot()
+	seq := body.Seq
+	if seq == 0 {
+		latest, err := snap.client.LatestSeq(req.Context(), snap.companyID)
+		if err != nil {
+			writeSDKError(w, err)
+			return
+		}
+		seq = latest
+	}
+	if err := snap.client.MarkAllThreadsRead(req.Context(), contract.MarkAllThreadsReadCmd{
+		OpID:           uuid.NewString(),
+		Actor:          snap.owner,
+		ConversationID: convID,
+		Seq:            seq,
+	}); err != nil {
+		writeSDKError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "seq": seq})
+}
+
+func (r *Runtime) handleListThreadFollows(w http.ResponseWriter, req *http.Request) {
+	snap := r.snapshot()
+	follows, err := snap.client.ListThreadFollows(req.Context(), req.PathValue("id"), snap.owner.ID)
+	if err != nil {
+		writeSDKError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"follows": follows})
+}
+
+func (r *Runtime) handleSetThreadFollow(w http.ResponseWriter, req *http.Request) {
+	var body struct {
+		Following *bool `json:"following"`
+	}
+	if err := decodeStrictJSON(req, defaultBodyCapBytes, &body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"code": string(im.HostErrInvalidArgument)})
+		return
+	}
+	if body.Following == nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"code": string(im.HostErrInvalidArgument)})
+		return
+	}
+	convID := req.PathValue("id")
+	snap := r.snapshot()
+	if err := snap.client.SetThreadFollow(req.Context(), contract.SetThreadFollowCmd{
+		OpID:           uuid.NewString(),
+		Actor:          snap.owner,
+		ConversationID: convID,
+		RootID:         req.PathValue("rootId"),
+		Following:      *body.Following,
+	}); err != nil {
+		writeSDKError(w, err)
+		return
+	}
+	follows, err := snap.client.ListThreadFollows(req.Context(), convID, snap.owner.ID)
+	if err != nil {
+		writeSDKError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"follows": follows})
+}
+
+// --- Mentions, Home, Receipts & Working Bar Handlers ---
+
+func (r *Runtime) handleSearchMentions(w http.ResponseWriter, req *http.Request) {
+	qLower := strings.ToLower(strings.TrimSpace(req.URL.Query().Get("q")))
+	convID := strings.TrimSpace(req.URL.Query().Get("conversation_id"))
+	convMemberSet := make(map[string]bool)
+	if convID != "" {
+		if members, err := r.Client().ListMembers(req.Context(), convID); err == nil {
+			for _, m := range members {
+				convMemberSet[m.Actor.ID] = true
+			}
+		}
+	}
+	all := r.allDirectoryMembers(req.Context())
+	candidates := make([]im.MentionCandidate, 0, len(all))
+	for _, m := range all {
+		if qLower != "" {
+			hay := strings.ToLower(m.Handle + " " + m.DisplayName + " " + m.ID + " " + m.LocalBotID)
+			if !strings.Contains(hay, qLower) {
+				continue
+			}
+		}
+		candidates = append(candidates, im.MentionCandidate{
+			Member:             m,
+			ConversationMember: convMemberSet[m.ID],
+		})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"candidates": candidates})
+}
+
+func (r *Runtime) buildHomeItems(ctx context.Context) ([]im.HomeItem, error) {
+	snap := r.snapshot()
+	doneMap := make(map[string]bool)
+	if snap.state != nil {
+		if persisted, err := snap.state.ListHomeDone(ctx); err == nil {
+			doneMap = persisted
+		}
+	}
+	r.mu.RLock()
+	for k, v := range r.homeDoneMem {
+		doneMap[k] = v
+	}
+	r.mu.RUnlock()
+
+	items := make([]im.HomeItem, 0)
+	seen := make(map[string]bool)
+
+	// 1. Pending asks targeting the owner.
+	if asks, err := snap.client.ListPendingAsks(ctx, snap.companyID, "", []string{snap.owner.ID}); err == nil {
+		for _, ask := range asks {
+			itemID := "ask-" + ask.ID
+			if seen[itemID] {
+				continue
+			}
+			seen[itemID] = true
+			items = append(items, im.HomeItem{
+				ID:             itemID,
+				Kind:           im.HomeKindNeedsYou,
+				ConversationID: ask.ConversationID,
+				Message: im.Message{
+					ID:             firstNonEmpty(ask.MessageID, ask.ID),
+					ConversationID: ask.ConversationID,
+					SenderMemberID: ask.SourceMemberID,
+					Body:           ask.Prompt,
+					CreatedAt:      im.FormatTimestamp(ask.CreatedAt),
+				},
+				Done: doneMap[itemID],
+			})
+		}
+	}
+
+	// 2. Recent owner mentions across conversations (warm cache + bounded parallel fan-out).
+	if convs, err := r.ensureConversationsLoaded(ctx); err == nil {
+		ownerHandleLower := strings.ToLower(snap.handle)
+		var mu sync.Mutex
+		runBounded(ctx, len(convs), directoryFanoutConcurrency, func(workCtx context.Context, idx int) {
+			c := convs[idx]
+			if c.Archived {
+				return
+			}
+			msgs, loaded := r.cachedMessagesIfLoaded(c.ID)
+			if !loaded {
+				callCtx, cancel := r.withWANTimeout(workCtx, wanRequestTimeout)
+				fetched, mErr := snap.client.ListMessages(callCtx, c.ID, "")
+				cancel()
+				if mErr != nil {
+					return
+				}
+				r.cacheMessages(c.ID, fetched)
+				msgs = fetched
+			}
+			for _, m := range msgs {
+				if m.Sender.ID == snap.owner.ID || m.DeletedAt != nil {
+					continue
+				}
+				mentioned := slices.ContainsFunc(m.Mentions, func(a contract.Actor) bool { return a.ID == snap.owner.ID })
+				if !mentioned && ownerHandleLower != "" && strings.Contains(strings.ToLower(m.Body), "@"+ownerHandleLower) {
+					mentioned = true
+				}
+				if !mentioned {
+					continue
+				}
+				itemID := "mention-" + m.ID
+				mu.Lock()
+				if !seen[itemID] {
+					seen[itemID] = true
+					items = append(items, im.HomeItem{
+						ID:             itemID,
+						Kind:           im.HomeKindMention,
+						ConversationID: c.ID,
+						Message:        toIMMessage(m),
+						Done:           doneMap[itemID],
+					})
+				}
+				mu.Unlock()
+			}
+		})
+	}
+	return items, nil
+}
+
+func (r *Runtime) handleListHome(w http.ResponseWriter, req *http.Request) {
+	items, err := r.buildHomeItems(req.Context())
+	if err != nil {
+		writeSDKError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": items})
+}
+
+func (r *Runtime) handleSetHomeDone(w http.ResponseWriter, req *http.Request) {
+	var body struct {
+		Done *bool `json:"done"`
+	}
+	if err := decodeStrictJSON(req, defaultBodyCapBytes, &body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"code": string(im.HostErrInvalidArgument)})
+		return
+	}
+	if body.Done == nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"code": string(im.HostErrInvalidArgument)})
+		return
+	}
+	itemID := req.PathValue("itemId")
+	snap := r.snapshot()
+	r.mu.Lock()
+	if *body.Done {
+		r.homeDoneMem[itemID] = true
+	} else {
+		delete(r.homeDoneMem, itemID)
+	}
+	r.mu.Unlock()
+	if snap.state != nil {
+		_ = snap.state.SetHomeDone(req.Context(), itemID, *body.Done)
+	}
+	items, err := r.buildHomeItems(req.Context())
+	if err != nil {
+		writeSDKError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": items})
+}
+
+func (r *Runtime) handleListReceipts(w http.ResponseWriter, req *http.Request) {
+	convID := req.PathValue("id")
+	list := r.ListReceipts(convID)
+	phases := make([]im.LocalPhase, 0, len(list))
+	for _, rec := range list {
+		if rec.Phase == nil || rec.Dispatch != nil {
+			continue
+		}
+		botID := rec.BotMemberID
+		if lb, ok := r.lookupLocalBot(rec.BotMemberID); ok {
+			botID = lb.ID
+		}
+		phases = append(phases, im.LocalPhase{
+			EntryID: rec.MessageID,
+			BotID:   botID,
+			Phase:   *rec.Phase,
+		})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"receipts": list,
+		"items":    phases,
+	})
+}
+
+func (r *Runtime) handleRetryReceipt(w http.ResponseWriter, req *http.Request) {
+	var body struct{}
+	if err := decodeStrictJSON(req, defaultBodyCapBytes, &body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"code": string(im.HostErrInvalidArgument)})
+		return
+	}
+	list, err := r.RetryReceipt(req.Context(), req.PathValue("id"), req.PathValue("messageId"), req.PathValue("botMemberId"))
+	if err != nil {
+		writeSDKError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"receipts": list})
+}
+
+func (r *Runtime) handleWorkingBar(w http.ResponseWriter, req *http.Request) {
+	convID := strings.TrimSpace(req.URL.Query().Get("conversation_id"))
+	items := r.ListWorkingBar(convID)
+	writeJSON(w, http.StatusOK, map[string]any{"items": items})
+}
+
+// --- Later, Drafts, Forward Handlers ---
+
+func (r *Runtime) handleListLater(w http.ResponseWriter, req *http.Request) {
+	items, err := r.listAllLater(req.Context(), strings.TrimSpace(req.URL.Query().Get("conversation_id")))
+	if err != nil {
+		writeSDKError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": items})
+}
+
+func (r *Runtime) handleSetLater(w http.ResponseWriter, req *http.Request) {
+	var body struct {
+		ConversationID string `json:"conversation_id"`
+		MessageID      string `json:"message_id"`
+		Saved          *bool  `json:"saved"`
+	}
+	if err := decodeStrictJSON(req, defaultBodyCapBytes, &body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"code": string(im.HostErrInvalidArgument)})
+		return
+	}
+	if body.Saved == nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"code": string(im.HostErrInvalidArgument)})
+		return
+	}
+	snap := r.snapshot()
+	if err := snap.client.SetSaved(req.Context(), contract.SetSavedCmd{
+		OpID:           uuid.NewString(),
+		Actor:          snap.owner,
+		ConversationID: body.ConversationID,
+		MessageID:      body.MessageID,
+		Saved:          *body.Saved,
+	}); err != nil {
+		writeSDKError(w, err)
+		return
+	}
+	items, err := r.listAllLater(req.Context(), "")
+	if err != nil {
+		writeSDKError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": items})
+}
+
+func (r *Runtime) handleSetLaterDone(w http.ResponseWriter, req *http.Request) {
+	var body struct {
+		Done *bool `json:"done"`
+	}
+	if err := decodeStrictJSON(req, defaultBodyCapBytes, &body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"code": string(im.HostErrInvalidArgument)})
+		return
+	}
+	if body.Done == nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"code": string(im.HostErrInvalidArgument)})
+		return
+	}
+	rawID := req.PathValue("itemId")
+	msgID := strings.TrimPrefix(rawID, "later-")
+	snap := r.snapshot()
+
+	// Locate conversation for this saved item.
+	convID := ""
+	if items, err := r.listAllLater(req.Context(), ""); err == nil {
+		for _, it := range items {
+			if it.ID == rawID || it.Message.ID == msgID {
+				convID = it.ConversationID
+				if it.Message.ID != "" {
+					msgID = it.Message.ID
+				}
+				break
+			}
+		}
+	}
+	if convID == "" {
+		found, err := r.findMessageConversation(req.Context(), msgID)
+		if err != nil {
+			writeSDKError(w, err)
+			return
+		}
+		convID = found
+	}
+	if err := snap.client.SetSavedDone(req.Context(), contract.SetSavedDoneCmd{
+		OpID:           uuid.NewString(),
+		Actor:          snap.owner,
+		ConversationID: convID,
+		MessageID:      msgID,
+		Done:           *body.Done,
+	}); err != nil {
+		writeSDKError(w, err)
+		return
+	}
+	items, err := r.listAllLater(req.Context(), "")
+	if err != nil {
+		writeSDKError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": items})
+}
+
+func (r *Runtime) handleListDrafts(w http.ResponseWriter, req *http.Request) {
+	drafts, err := r.listAllDrafts(req.Context(), strings.TrimSpace(req.URL.Query().Get("conversation_id")))
+	if err != nil {
+		writeSDKError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"drafts": drafts})
+}
+
+func (r *Runtime) handleSaveDraft(w http.ResponseWriter, req *http.Request) {
+	var body struct {
+		ConversationID string  `json:"conversation_id"`
+		RootID         *string `json:"root_id,omitempty"`
+		Body           *string `json:"body"`
+	}
+	if err := decodeStrictJSON(req, messageBodyCapBytes, &body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"code": string(im.HostErrInvalidArgument)})
+		return
+	}
+	if body.Body == nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"code": string(im.HostErrInvalidArgument)})
+		return
+	}
+	var rootID string
+	if body.RootID != nil {
+		rootID = strings.TrimSpace(*body.RootID)
+	}
+	snap := r.snapshot()
+	if err := snap.client.SaveDraft(req.Context(), contract.SaveDraftCmd{
+		OpID:           uuid.NewString(),
+		Actor:          snap.owner,
+		ConversationID: body.ConversationID,
+		RootID:         rootID,
+		Body:           *body.Body,
+	}); err != nil {
+		writeSDKError(w, err)
+		return
+	}
+	drafts, err := r.listAllDrafts(req.Context(), "")
+	if err != nil {
+		writeSDKError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"drafts": drafts})
+}
+
+func (r *Runtime) handleForward(w http.ResponseWriter, req *http.Request) {
+	var body struct {
+		SourceConversationID      string   `json:"source_conversation_id"`
+		MessageIDs                []string `json:"message_ids"`
+		DestinationConversationID string   `json:"destination_conversation_id"`
+		Note                      *string  `json:"note,omitempty"`
+	}
+	if err := decodeStrictJSON(req, messageBodyCapBytes, &body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"code": string(im.HostErrInvalidArgument)})
+		return
+	}
+	if len(body.MessageIDs) == 0 || body.SourceConversationID == "" || body.DestinationConversationID == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"code": string(im.HostErrInvalidArgument)})
+		return
+	}
+	snap := r.snapshot()
+	var lines []string
+	if body.Note != nil && strings.TrimSpace(*body.Note) != "" {
+		lines = append(lines, strings.TrimSpace(*body.Note))
+	}
+	for _, mid := range body.MessageIDs {
+		m, err := snap.client.GetMessage(req.Context(), body.SourceConversationID, mid)
+		if err != nil {
+			writeSDKError(w, err)
+			return
+		}
+		lines = append(lines, fmt.Sprintf("> %s: %s", m.Sender.ID, m.Body))
+	}
+	sent, err := snap.client.SendMessage(req.Context(), contract.SendMessageCmd{
+		ClientMsgID:    uuid.NewString(),
+		Actor:          snap.owner,
+		ConversationID: body.DestinationConversationID,
+		Body:           strings.Join(lines, "\n"),
+	})
+	if err != nil {
+		writeSDKError(w, err)
+		return
+	}
+	if !sent.Pending {
+		r.upsertCachedMessage(sent)
+	}
+	delivery := im.DeliverySent
+	if sent.Pending {
+		delivery = im.DeliveryPending
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{
+		"message":  toWireMessage(sent),
+		"delivery": delivery,
+	})
+}
+
+// --- Parsing & Encoding Helpers ---
+
+func decodeStrictJSON(r *http.Request, maxBytes int64, dst any) error {
+	ct := strings.TrimSpace(strings.Split(r.Header.Get("Content-Type"), ";")[0])
+	if !strings.EqualFold(ct, "application/json") {
+		return errors.New("Content-Type must be application/json")
+	}
+	raw, err := io.ReadAll(io.LimitReader(r.Body, maxBytes+1))
+	if err != nil || int64(len(raw)) > maxBytes {
+		return errors.New("invalid request body")
+	}
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || trimmed[0] != '{' {
+		return errors.New("JSON object required")
+	}
+	dec := json.NewDecoder(bytes.NewReader(trimmed))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(dst); err != nil {
+		return err
+	}
+	var trailing any
+	if err := dec.Decode(&trailing); !errors.Is(err, io.EOF) {
+		return errors.New("unexpected trailing JSON")
+	}
+	return nil
+}
+
+func parseLimit(r *http.Request, fallback int) int {
+	raw := strings.TrimSpace(r.URL.Query().Get("limit"))
+	if raw == "" {
+		return fallback
+	}
+	n, err := strconv.Atoi(raw)
+	if err != nil || n < 1 || n > im.MaxPageLimit {
+		return fallback
+	}
+	return n
+}
+
+func paginateMessages(msgs []contract.Message, limit int) ([]WireMessage, bool) {
+	hasMore := false
+	if len(msgs) > limit {
+		msgs = msgs[:limit]
+		hasMore = true
+	}
+	out := make([]WireMessage, 0, len(msgs))
+	for _, m := range msgs {
+		out = append(out, toWireMessage(m))
+	}
+	return out, hasMore
+}
+
+func firstNonEmpty(vals ...string) string {
+	for _, v := range vals {
+		if s := strings.TrimSpace(v); s != "" {
+			return s
+		}
+	}
+	return ""
+}
+
+func writeJSON(w http.ResponseWriter, status int, payload any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(payload)
+}
+
+func writeHostOrSDKError(w http.ResponseWriter, err error) {
+	var he *im.HostError
+	if errors.As(err, &he) {
+		status := he.Status
+		if status == 0 {
+			status = im.HostErrorHTTPStatus(he.Code)
+		}
+		writeJSON(w, status, map[string]string{
+			"code":    string(he.Code),
+			"message": sanitizeErr(he.Cause),
+		})
+		return
+	}
+	writeSDKError(w, err)
+}
+
+func writeSDKError(w http.ResponseWriter, err error) {
+	var ce *contract.Error
+	if !errors.As(err, &ce) {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{
+			"code":    string(im.HostErrUnavailable),
+			"message": sanitizeErr(err),
+		})
+		return
+	}
+	status := http.StatusServiceUnavailable
+	code := string(im.HostErrUnavailable)
+	switch ce.Code {
+	case contract.Invalid:
+		status, code = http.StatusBadRequest, string(im.HostErrInvalidArgument)
+	case contract.Unauthenticated:
+		status, code = http.StatusUnauthorized, "UNAUTHENTICATED"
+	case contract.Forbidden:
+		status, code = http.StatusForbidden, string(im.HostErrLocalOnly)
+	case contract.NotFound:
+		status, code = http.StatusNotFound, string(im.HostErrNotFound)
+	case contract.Conflict:
+		status, code = http.StatusConflict, string(im.HostErrBusy)
+	case contract.OfflineUnsupported:
+		status, code = http.StatusServiceUnavailable, "OFFLINE_UNSUPPORTED"
+	case contract.Unavailable, contract.Network, contract.Internal:
+		status, code = http.StatusServiceUnavailable, string(im.HostErrUnavailable)
+	}
+	writeJSON(w, status, map[string]string{
+		"code":    code,
+		"message": sanitizeSingleLine(ce.Message, 160),
+	})
+}

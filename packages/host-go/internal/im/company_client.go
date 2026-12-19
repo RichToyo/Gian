@@ -420,10 +420,11 @@ type WireEnrollRequest struct {
 }
 
 type WireEnrollResponse struct {
-	DeviceID string            `json:"device_id"`
-	MemberID string            `json:"member_id"`
-	Member   WireMember        `json:"member"`
-	Device   WireTrustedDevice `json:"device"`
+	CompanyID string            `json:"company_id,omitempty"`
+	DeviceID  string            `json:"device_id"`
+	MemberID  string            `json:"member_id"`
+	Member    WireMember        `json:"member"`
+	Device    WireTrustedDevice `json:"device"`
 }
 
 func (c *CompanyClient) Enroll(ctx context.Context, req WireEnrollRequest) (WireEnrollResponse, error) {
@@ -434,6 +435,7 @@ func (c *CompanyClient) Enroll(ctx context.Context, req WireEnrollRequest) (Wire
 
 // 3. GET /v1/me
 type WireMeResponse struct {
+	CompanyID  string            `json:"company_id,omitempty"`
 	Member     WireMember        `json:"member"`
 	Device     WireTrustedDevice `json:"device"`
 	HostedBots []WireMember      `json:"hosted_bots"`

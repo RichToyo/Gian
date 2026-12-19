@@ -24,6 +24,22 @@ export function localizeCatalogItem(item: ProxyCatalogItem, locale: 'en' | 'zh-C
   return translation ? { ...item, ...translation } : item;
 }
 
+/** Order Catalog entries alphabetically by display name (case-insensitive),
+ *  using lowercase `pluginId` as a deterministic tie-breaker. */
+export function sortCatalogItems<T extends Pick<ProxyCatalogItem, 'displayName' | 'pluginId'>>(
+  items: readonly T[],
+): T[] {
+  return [...items].sort((left, right) => {
+    const leftName = left.displayName.trim().toLowerCase();
+    const rightName = right.displayName.trim().toLowerCase();
+    if (leftName !== rightName) return leftName < rightName ? -1 : 1;
+    const leftId = left.pluginId.trim().toLowerCase();
+    const rightId = right.pluginId.trim().toLowerCase();
+    if (leftId !== rightId) return leftId < rightId ? -1 : 1;
+    return 0;
+  });
+}
+
 /** The only installation states exposed to people. Host keeps richer
  * fail-closed detail and Web collapses it into one actionable product state. */
 export type CatalogBadge =
@@ -154,15 +170,15 @@ export function integrationFacts(
   item: ProxyCatalogItem,
   runtime: ManagedRuntimeStatus | null,
   developmentFallback: UserAgentStatus | undefined,
-  sourceId: string | null,
+  _sourceId: string | null,
 ): IntegrationFacts {
   const generation = runtime?.active ?? null;
-  const sourceDevelopment = sourceId === 'giandev' && item.installation.source === 'giandev';
+  const sourceDevelopment = item.installation.source === 'giandev';
   const development = !generation && developmentFallback?.plugin.source === 'development'
     ? developmentFallback : undefined;
   return {
-    cliPath: sourceDevelopment ? item.runtime.path ?? null
-      : generation ? generation.runtime?.entryPath ?? null : development?.cli.path ?? null,
+    cliPath: (sourceDevelopment ? null : generation?.runtime?.entryPath ?? development?.cli.path)
+      ?? (item.runtime.path?.trim() || null),
     cliVersion: sourceDevelopment ? item.runtime.version ?? null
       : generation ? generation.runtime?.version ?? null : development?.cli.version ?? null,
     proxyVersion: (sourceDevelopment ? item.installation.installedVersion : null)

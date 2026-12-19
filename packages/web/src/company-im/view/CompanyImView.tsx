@@ -117,6 +117,7 @@ function EnrolledIm({ status, onOpenSettings, initialSelection, onOpenBot, ...li
     openBot: onOpenBot,
   }), [api, me, onOpenBot, setSelection]);
   const disconnected = status.connectionState === 'disconnected';
+  const reconnect = useImAction(api => api.reconnect());
   const rows = conversations.data?.conversations ?? [];
   const homeOpen = (home.data ?? []).filter(item => !item.done);
   const mentionCount = (id: string) => homeOpen.filter(item => item.conversation_id === id && item.kind === 'mention').length;
@@ -186,6 +187,9 @@ function EnrolledIm({ status, onOpenSettings, initialSelection, onOpenBot, ...li
           <div className="ima-banner" role="status" data-testid="im-disconnected">
             <WifiOff aria-hidden />
             <span><b>{CONNECTION_LABEL.disconnected}.</b> You’re seeing what this Mac already has. New company messages arrive after it reconnects; sending waits until then.</span>
+            <button type="button" className="btn sm primary" disabled={reconnect.pending} onClick={() => void reconnect.call()} data-testid="im-reconnect">
+              {reconnect.pending ? 'Reconnecting…' : 'Reconnect'}
+            </button>
             {onOpenSettings && <button type="button" className="btn sm secondary" onClick={onOpenSettings}>Settings</button>}
           </div>
         )}

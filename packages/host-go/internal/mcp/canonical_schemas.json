@@ -3827,8 +3827,8 @@
   {
     "name": "im.messages.send",
     "kind": "write",
-    "signature": "im.messages.send (write) {conversation_id, text*, root_id, also_send:boolean, mentioned_bot_ids:string[], attachment_paths:string[]}",
-    "description": "Send a top-level message or thread reply as this PA bot. DM and background turns default to the owner DM.",
+    "signature": "im.messages.send (write) {conversation_id, text*, root_id, top_level:boolean, also_send:boolean, mentioned_bot_ids:string[], attachment_paths:string[]}",
+    "description": "Send as this PA bot. DM and background turns default to the owner DM. Replies default to the same conversation's incoming thread root or triggering message. Set root_id to reuse a thread; use top_level: true without root_id only for a new unrelated topic.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -3845,6 +3845,11 @@
           "type": "string",
           "minLength": 1,
           "maxLength": 128
+        },
+        "top_level": {
+          "type": "boolean",
+          "default": false,
+          "description": "Skip automatic threading for a new unrelated topic. Cannot be combined with root_id."
         },
         "also_send": {
           "type": "boolean"

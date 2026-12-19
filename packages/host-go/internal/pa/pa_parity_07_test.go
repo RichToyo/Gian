@@ -156,6 +156,7 @@ func TestP01_WorkerInteractionRoutingAndPausedFallback(t *testing.T) {
 		Title:        "Install Deps",
 		Spec:         "Run npm install",
 		Reason:       "Install packages",
+		RootID:       "root-approval",
 	})
 	if err != nil {
 		t.Fatalf("Delegate: %v", err)
@@ -189,6 +190,7 @@ func TestP01_WorkerInteractionRoutingAndPausedFallback(t *testing.T) {
 	}
 	for _, want := range []string{
 		"worker.approval",
+		"root_id: root-approval",
 		delRes.SessionID,
 		"inter-101",
 		"command",

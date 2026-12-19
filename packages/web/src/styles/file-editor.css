@@ -20,3 +20,18 @@
 .file-editor .file-banner > span { flex: 1; }
 .file-editor .file-banner.warn { background: var(--warn-soft); color: var(--warn-text, var(--warn)); }
 .file-editor .file-banner.danger { background: var(--danger-soft); color: var(--danger); }
+.preview-unavailable {
+  margin: auto;
+  padding: 24px;
+  text-align: center;
+  overflow-wrap: anywhere;
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+}
+.preview-unavailable > div {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 6px;
+}

@@ -324,12 +324,13 @@ type TaskWire struct {
 
 // DeliveryReceipt describes the outcome of SendMessage (started, queued, or steered).
 type DeliveryReceipt struct {
-	DeliveryID string `json:"delivery_id"`
-	State      string `json:"state"` // started|queued|steered
-	SessionID  string `json:"session_id"`
-	TurnID     string `json:"turn_id,omitempty"`
-	TurnNumber int    `json:"turn_number,omitempty"`
-	QueueID    string `json:"queue_id,omitempty"`
+	OriginBound bool   `json:"-"`
+	DeliveryID  string `json:"delivery_id"`
+	State       string `json:"state"` // started|queued|steered
+	SessionID   string `json:"session_id"`
+	TurnID      string `json:"turn_id,omitempty"`
+	TurnNumber  int    `json:"turn_number,omitempty"`
+	QueueID     string `json:"queue_id,omitempty"`
 }
 
 // ---- Menubar, Usage & Official Quota Wire DTOs matching @gian/shared/src/menubar.ts verbatim (P1-24) ----

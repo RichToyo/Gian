@@ -25,7 +25,7 @@ import {
 import type { ConversationDirectoryEntry } from './shared-types.js';
 import type { BotView } from '../bots/bots-client.js';
 
-export const SIDEBAR_FILTERS = ['needs', 'unread', 'running', 'all'] as const;
+export const SIDEBAR_FILTERS = ['all', 'running', 'unread', 'needs'] as const;
 export type SidebarFilter = typeof SIDEBAR_FILTERS[number];
 export const SIDEBAR_FILTER_KEY = 'gian.v08.botsFilter';
 
@@ -145,14 +145,26 @@ export function dmForBot(directory: readonly ConversationDirectoryEntry[], botId
   return directory.find(entry => entry.kind === 'dm' && entry.members.some(member => member.kind === 'bot' && member.id === botId)) ?? null;
 }
 
+/** Whether `session` was created by `bot` (via task, session id, or internal actor id). */
+function isBotChildSession(bot: BotView, session: Session): boolean {
+  if (session.id === bot.sessionId) return false;
+  if (bot.taskId && session.task_id === bot.taskId) return true;
+  if (bot.sessionId && session.created_by_session_id === bot.sessionId) return true;
+  if (session.created_by_actor_kind === 'internal_session' && session.created_by_actor_id) {
+    const actor = session.created_by_actor_id.trim();
+    if (bot.sessionId && actor === bot.sessionId) return true;
+    if (actor === bot.id || actor === `bot:${bot.id}`) return true;
+  }
+  return false;
+}
+
 /** Sessions that belong to a bot: its conversation, its Workers (created by
  *  its conversation or in its Task) and its earlier job chats. */
 function botSessionIds(bot: BotView, sessions: readonly Session[], history: ReadonlyArray<{ botId: string; sessionId: string }>): Set<string> {
   const ids = new Set<string>();
   if (bot.sessionId) ids.add(bot.sessionId);
   for (const session of sessions) {
-    if (session.id === bot.sessionId) continue;
-    if ((bot.taskId && session.task_id === bot.taskId) || (bot.sessionId && session.created_by_session_id === bot.sessionId)) ids.add(session.id);
+    if (isBotChildSession(bot, session)) ids.add(session.id);
   }
   for (const entry of history) if (entry.botId === bot.id) ids.add(entry.sessionId);
   return ids;
@@ -160,10 +172,11 @@ function botSessionIds(bot: BotView, sessions: readonly Session[], history: Read
 
 /** Busy per SPEC B2: an active execution turn or any working Worker. Queued
  *  work, finished Workers and an idle approval wait alone are not busy. */
-export function botBusy(bot: Pick<BotView, 'activity' | 'activeWorkers' | 'pausedAt'>, workingWorkers: number): { busy: boolean; replying: boolean } {
+export function botBusy(bot: Pick<BotView, 'pausedAt'> & { activity?: BotView['activity']; activeWorkers?: number }, workingWorkers: number): { busy: boolean; replying: boolean } {
   const paused = !!bot.pausedAt || bot.activity === 'paused';
-  const replying = !paused && bot.activity === 'working' && bot.activeWorkers === 0 && workingWorkers === 0;
-  const busy = !paused && (replying || workingWorkers > 0 || bot.activeWorkers > 0);
+  const activeWorkers = bot.activeWorkers ?? 0;
+  const replying = !paused && bot.activity === 'working' && activeWorkers === 0 && workingWorkers === 0;
+  const busy = !paused && (replying || workingWorkers > 0 || activeWorkers > 0);
   return { busy, replying };
 }
 
@@ -176,9 +189,14 @@ function runningSession(row: SessionRow): boolean {
 export function buildSidebar(input: SidebarInput): SidebarModel {
   const directory = input.directory ?? [];
   const bots = input.bots ?? [];
-  const listed = (input.sessions ?? []).filter(isListed);
+  const allSessions = input.sessions ?? [];
+  const listed = allSessions.filter(isListed);
   const history = input.botHistory ?? [];
   const byId = new Map(listed.map(session => [session.id, session]));
+  // Bot primary sessions may have type "manager", which isListed excludes from
+  // the top-level Sessions list; keep an active (non-archived) map for them.
+  const activeById = new Map(allSessions.filter(session => session.archived === 0).map(session => [session.id, session]));
+  const archivedIds = new Set(allSessions.filter(session => session.archived !== 0).map(session => [session.id]).flat());
   const owned = new Set<string>();
 
   const channels: ChannelRow[] = directory
@@ -192,28 +210,62 @@ export function buildSidebar(input: SidebarInput): SidebarModel {
       busy: entry.busy,
     }));
 
+  // Mark deleted bots' sessions as owned so they never leak into Sessions.
+  for (const bot of bots) {
+    if (!bot.deletedAt) continue;
+    for (const id of botSessionIds(bot, listed, history)) owned.add(id);
+  }
+
   const botRows: BotRow[] = bots.filter(bot => !bot.deletedAt).map(bot => {
     const ids = botSessionIds(bot, listed, history);
     for (const id of ids) owned.add(id);
-    const chat = bot.sessionId ? byId.get(bot.sessionId) ?? null : null;
-    const projected = (input.workers ?? []).filter(worker => worker.botId === bot.id);
-    const workers: WorkerRow[] = projected.length
-      ? projected.map(worker => {
-        const session = byId.get(worker.sessionId);
-        owned.add(worker.sessionId);
-        return { key: `worker:${worker.sessionId}`, sessionId: worker.sessionId, title: worker.title, agent: session?.proxy_plugin_id ?? session?.executor ?? null,
-          state: workerState(worker.status), updatedAt: session?.updated_at ?? new Date(worker.progressAt ?? 0).toISOString() };
-      })
-      : [...ids].filter(id => id !== bot.sessionId && !history.some(entry => entry.botId === bot.id && entry.sessionId === id))
-        .map(id => byId.get(id)).filter((session): session is Session => !!session).sort(byActivityDesc)
-        .map(session => ({ key: `worker:${session.id}`, sessionId: session.id, title: session.name || session.id,
-          agent: session.proxy_plugin_id ?? session.executor ?? null, state: workerState(session.status), updatedAt: session.updated_at }));
+    const chat = bot.sessionId ? activeById.get(bot.sessionId) ?? null : null;
+    const historyIds = new Set(history.filter(entry => entry.botId === bot.id).map(entry => entry.sessionId));
+    const workerMap = new Map<string, WorkerRow>();
+    for (const id of ids) {
+      if (id === bot.sessionId || historyIds.has(id)) continue;
+      const session = byId.get(id);
+      if (!session) continue;
+      workerMap.set(id, {
+        key: `worker:${id}`,
+        sessionId: id,
+        title: session.name || id,
+        agent: session.proxy_plugin_id ?? session.executor ?? null,
+        state: workerState(session.status),
+        updatedAt: session.updated_at,
+      });
+    }
+    for (const worker of (input.workers ?? [])) {
+      if (worker.botId !== bot.id) continue;
+      if (archivedIds.has(worker.sessionId)) continue;
+      owned.add(worker.sessionId);
+      const session = byId.get(worker.sessionId);
+      const projectedState = workerState(worker.status);
+      const liveState = session
+        ? (session.status === 'running' || session.status === 'pending' || session.status === 'error' || session.status === 'done'
+          ? workerState(session.status)
+          : projectedState)
+        : projectedState;
+      const existing = workerMap.get(worker.sessionId);
+      workerMap.set(worker.sessionId, {
+        key: `worker:${worker.sessionId}`,
+        sessionId: worker.sessionId,
+        title: worker.title || existing?.title || session?.name || worker.sessionId,
+        agent: session?.proxy_plugin_id ?? session?.executor ?? existing?.agent ?? null,
+        state: liveState,
+        updatedAt: session?.updated_at ?? existing?.updatedAt ?? new Date(worker.progressAt ?? 0).toISOString(),
+      });
+    }
+    const workers = [...workerMap.values()].sort((a, b) =>
+      b.updatedAt.localeCompare(a.updatedAt) || a.sessionId.localeCompare(b.sessionId));
     const dm = dmForBot(directory, bot.id);
     const working = workers.filter(worker => worker.state === 'working').length;
     const { busy, replying } = botBusy(bot, working);
     const key = `bot:${bot.id}`;
     const paused = !!bot.pausedAt || bot.activity === 'paused';
     const primaryRunning = !paused && chat?.status === 'running';
+    const chatUnread = chat !== null && !isQuietSession(chat) && chat.status === 'done' && chat.unread === 1;
+    const chatNeedsYou = chat !== null && !isQuietSession(chat) && chat.status === 'pending';
     return {
       kind: 'bot' as const,
       key,
@@ -221,8 +273,8 @@ export function buildSidebar(input: SidebarInput): SidebarModel {
       dm,
       chat,
       workers,
-      unread: key !== input.activeKey && chat && isUnreadDone(chat) ? 1 : 0,
-      needsYou: Math.max(paused ? 0 : bot.openAsks, chat && isNeedsYou(chat) ? 1 : 0),
+      unread: key !== input.activeKey && chatUnread ? 1 : 0,
+      needsYou: Math.max(paused ? 0 : (bot.openAsks ?? 0), chatNeedsYou ? 1 : 0),
       busy: busy || primaryRunning,
       replying: replying || primaryRunning,
       workingWorkers: working,
@@ -233,7 +285,7 @@ export function buildSidebar(input: SidebarInput): SidebarModel {
   const repoById = new Map((input.workspaces ?? []).filter(repo => repo.name !== ROOT_WORKSPACE_NAME).map(repo => [repo.id, repo]));
   const groups = new Map<string, RepoGroup>();
   for (const session of [...listed].sort(byActivityDesc)) {
-    if (owned.has(session.id) || isQuietSession(session)) continue;
+    if (owned.has(session.id) || isQuietSession(session) || session.created_by_actor_kind === 'internal_session') continue;
     const repo = session.workspace_id != null ? repoById.get(session.workspace_id) ?? null : null;
     const key = repo ? `repo:${repo.id}` : 'repo:none';
     const group = groups.get(key) ?? { key, repo, sessions: [] };
@@ -273,7 +325,7 @@ export function applySidebarFilter(model: SidebarModel, filter: SidebarFilter, k
   return {
     ...model,
     channels: [],
-    bots: model.bots.filter(bot),
+    bots: model.bots.filter(bot).map(row => filter === 'running' ? { ...row, workers: row.workers.filter(worker => worker.state === 'working') } : row),
     sessions: model.sessions.map(group => ({ ...group, sessions: group.sessions.filter(session) })).filter(group => group.sessions.length > 0),
   };
 }

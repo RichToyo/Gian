@@ -7,7 +7,8 @@
  * these rows: the models drop it before rendering.
  */
 import { createContext, Fragment, useContext, useState, type MouseEvent, type ReactNode } from 'react';
-import { Check, ChevronRight, Copy, MessageSquareReply, Pencil, Shield } from 'lucide-react';
+import { Check, ChevronRight, Copy, MessageSquareReply, Pencil, Shield, Trash2 } from 'lucide-react';
+import type { ConversationDeliveryState } from '@gian/shared';
 import { formatTime, MarkdownText } from '@gian/chat-ui';
 import { BotAvatar } from '../components/AssistantAvatar.js';
 import { OwnerAvatar, PeerAvatar } from '../bots/channel/avatars.js';
@@ -27,6 +28,7 @@ import '../company-im/view/company-im-view.css';
 import { rootSummary, type ThreadItem, type TimelineItem } from './thread-model.js';
 import '../styles/bot-channel.css';
 import '../bots/groups/groups.css';
+import './im-v2.css';
 import type { ConversationActor, ConversationDecision, ConversationMessage, ConversationRoot, DecisionAnswerInputs, DecisionChoice, DecisionInput } from './shared-types.js';
 import type { IdentityLook } from '../identity/looks.js';
 import type { ForwardCard } from './local-im-extras.js';
@@ -64,6 +66,10 @@ export interface MessageActions {
   edits: ReadonlyMap<string, { text: string; editedAt: number }>;
   /** Saves an edit; absent: no Edit action. */
   edit?: (message: ConversationMessage, text: string) => Promise<unknown>;
+  /** Soft-deleted entries recorded locally before the next history reload. */
+  deleted?: ReadonlyMap<string, number>;
+  /** Soft-deletes an owner message; absent: no Delete action. */
+  delete?: (message: ConversationMessage) => Promise<unknown>;
   /** The conversation has bots on another Gian: they keep the original (I5). */
   remoteBots: boolean;
   /** More actions for a message (Translate, Save, Forward). */
@@ -76,6 +82,16 @@ export interface MessageActions {
   above?: (message: ConversationMessage) => ReactNode;
 }
 export const MessageActionsContext = createContext<MessageActions | null>(null);
+
+/** Live IM V2 message-level delivery overrides pushed via WebSocket before history reloads. */
+export interface MessageDeliveryOverride {
+  state: ConversationDeliveryState;
+  error?: string | null;
+}
+export const MessageDeliveryOverridesContext = createContext<ReadonlyMap<string, MessageDeliveryOverride>>(new Map());
+
+/** Retries a failed offline/outbox message cleanly through the conversation send/retry path. */
+export const MessageRetryContext = createContext<((message: ConversationMessage) => Promise<unknown>) | null>(null);
 
 /** Multi-select for a merged forward (PRD §4.8): checkboxes on the left; a row click toggles. */
 export interface MessageSelection { selected: ReadonlySet<string>; toggle(message: ConversationMessage): void }
@@ -139,13 +155,27 @@ function MessageRow({ message, bots, children, via, testId, channelId, hint, onR
   const bot = message.author.kind === 'bot';
   const [picker, setPicker] = useState<PickerFrom>(null);
   const acts = useContext(MessageActionsContext);
-  const edited = acts?.edits.get(message.id) ?? null;
+  const deliveryOverrides = useContext(MessageDeliveryOverridesContext);
+  const serverDeletedAt = message.deletedAt != null && message.deletedAt > 0 ? message.deletedAt : null;
+  const isDeleted = serverDeletedAt !== null || (acts?.deleted?.has(message.id) ?? false);
+  const localEdit = acts?.edits.get(message.id) ?? null;
+  const serverEditedAt = message.editedAt != null && message.editedAt > 0 ? message.editedAt : null;
+  const useLocalEdit = localEdit !== null && (serverEditedAt === null || localEdit.editedAt > serverEditedAt);
+  const isEdited = !isDeleted && (useLocalEdit || serverEditedAt !== null);
   const forwards = useContext(ForwardCardsContext);
   const forward = forwards?.cards.get(message.id) ?? null;
-  const text = forward ? forwards!.note(edited?.text ?? message.text) : edited?.text ?? message.text;
+  const rawText = useLocalEdit ? localEdit.text : message.text;
+  const text = forward ? forwards!.note(rawText) : rawText;
   const [editing, setEditing] = useState(false);
   const [editError, setEditError] = useState<string | null>(null);
-  const canEdit = Boolean(acts?.edit) && message.author.kind === 'owner';
+  const [confirmingDelete, setConfirmingDelete] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
+  const canEdit = !isDeleted && Boolean(acts?.edit) && message.author.kind === 'owner';
+  const canDelete = !isDeleted && Boolean(acts?.delete) && message.author.kind === 'owner';
+  const deliveryOverride = deliveryOverrides.get(message.id);
+  const deliveryState = deliveryOverride?.state ?? message.deliveryState;
+  const deliveryError = deliveryOverride !== undefined ? (deliveryOverride.error ?? undefined) : (message.deliveryError ?? undefined);
   const selection = useContext(MessageSelectionContext);
   const chosen = selection?.selected.has(message.id) ?? false;
   const profile = useContext(AuthorProfileContext);
@@ -153,6 +183,7 @@ function MessageRow({ message, bots, children, via, testId, channelId, hint, onR
   const avatar = <AuthorAvatar author={message.author} bots={bots} size={32} />;
   return (
     <article className="cv-msg" data-entry-id={message.id} data-testid={testId} data-author={message.author.kind}
+             data-deleted={isDeleted ? 'true' : undefined}
              data-picker={picker ? 'true' : undefined} data-selecting={selection ? 'true' : undefined} data-selected={chosen ? 'true' : undefined}
              onClick={selection ? event => { if (!(event.target as HTMLElement).closest('button, a, input')) selection.toggle(message); } : undefined}>
       {selection && (
@@ -163,7 +194,7 @@ function MessageRow({ message, bots, children, via, testId, channelId, hint, onR
         ? <button type="button" className="cv-author-av" tabIndex={-1} aria-hidden onClick={openProfile}>{avatar}</button> : avatar}</div>
       <div className="cv-main">
         {via}
-        {acts?.above?.(message)}
+        {!isDeleted && acts?.above?.(message)}
         <header className="cv-hd">
           {openProfile
             ? <button type="button" className="cv-author" data-testid={`author-${message.id}`} aria-haspopup="dialog"
@@ -176,52 +207,89 @@ function MessageRow({ message, bots, children, via, testId, channelId, hint, onR
           {Number.isFinite(new Date(message.createdAt).getTime()) && (
             <time dateTime={new Date(message.createdAt).toISOString()}>{formatTime(message.createdAt)}</time>
           )}
-          {edited && <span className="cv-edited" data-testid={`edited-${message.id}`}>{t('im.edit.edited')}</span>}
-          {edited && acts?.remoteBots && <span className="cv-edit-hint" data-testid={`edit-hint-${message.id}`}>{t('im.edit.remoteHint')}</span>}
+          {isEdited && <span className="cv-edited" data-testid={`edited-${message.id}`}>{t('im.edit.edited')}</span>}
+          {isEdited && acts?.remoteBots && <span className="cv-edit-hint" data-testid={`edit-hint-${message.id}`}>{t('im.edit.remoteHint')}</span>}
         </header>
-        {editing && acts?.edit ? (
-          <div className="cv-edit" data-testid={`edit-${message.id}`}>
-            <ImRichComposer mode="edit" initialMarkdown={acts.editText?.(message) ?? text} placeholder={t('im.edit.placeholder')} testId={`edit-box-${message.id}`}
-                            onCancel={() => { setEditing(false); setEditError(null); }}
-                            onSubmit={async markdown => {
-                              if (markdown === (acts.editText?.(message) ?? text)) { setEditing(false); return true; }
-                              try {
-                                await acts.edit!(message, markdown);
-                                setEditing(false);
-                                setEditError(null);
-                                return true;
-                              } catch (error) {
-                                setEditError(fill(t('im.edit.failed'), { reason: error instanceof Error ? error.message : String(error) }));
-                                return false;
-                              }
-                            }} />
-            {editError && <p className="cv-fail" role="alert" data-testid={`edit-error-${message.id}`}>{editError}</p>}
+        {isDeleted ? (
+          <div className="cv-bd cv-tombstone" data-testid={`tombstone-${message.id}`}>
+            This message was deleted
           </div>
-        ) : (text.trim() !== '' || (!forward && message.attachments.length === 0 && (message.context_items?.length ?? 0) === 0 && !sentParts(message.id))) ? (
-          /* The session transcript's Markdown classes: same typography as a Worker session (t076-md). */
-          <div className="cv-bd msg-text md"><MarkdownText softBreaks>{text}</MarkdownText></div>
-        ) : null}
-        {forward && forwards!.render(forward)}
-        {!editing && acts?.below?.(message, text)}
-        <SentAttachments entryId={message.id} attachments={message.attachments} testId={`attachments-${message.id}`}
-                         context={message.context_items ?? null}
-                         attachmentUrl={ref => paChannelAttachmentUrl(channelId, message.id, ref)} />
-        {message.decision && <DecisionCard card={message.decision} />}
-        {/* R4: receipt chips → reactions → +, then delivery lines on their own line. */}
-        <div className="cv-rx-row" data-testid={`rx-row-${message.id}`}>
-          <ReceiptChipsRow message={message} bots={bots} />
-          <ReactionChips entryId={message.id} picker={picker} setPicker={setPicker} />
-        </div>
-        {message.deliveries && <Deliveries message={message} bots={bots} />}
-        {/* Group track: the no-@ hint under an owner message. Inert otherwise. */}
-        {hint && message.author.kind === 'owner' && (
-          <Slot component={slots.hint} channelId={channelId} rootId={message.kind === 'reply' ? message.rootId : null} messageId={message.id} />
+        ) : (
+          <>
+            {editing && acts?.edit ? (
+              <div className="cv-edit" data-testid={`edit-${message.id}`}>
+                <ImRichComposer mode="edit" initialMarkdown={acts.editText?.(message) ?? text} placeholder={t('im.edit.placeholder')} testId={`edit-box-${message.id}`}
+                                onCancel={() => { setEditing(false); setEditError(null); }}
+                                onSubmit={async markdown => {
+                                  if (markdown === (acts.editText?.(message) ?? text)) { setEditing(false); return true; }
+                                  try {
+                                    await acts.edit!(message, markdown);
+                                    setEditing(false);
+                                    setEditError(null);
+                                    return true;
+                                  } catch (error) {
+                                    setEditError(fill(t('im.edit.failed'), { reason: error instanceof Error ? error.message : String(error) }));
+                                    return false;
+                                  }
+                                }} />
+                {editError && <p className="cv-fail" role="alert" data-testid={`edit-error-${message.id}`}>{editError}</p>}
+              </div>
+            ) : (text.trim() !== '' || (!forward && message.attachments.length === 0 && (message.context_items?.length ?? 0) === 0 && !sentParts(message.id))) ? (
+              /* The session transcript's Markdown classes: same typography as a Worker session (t076-md). */
+              <div className="cv-bd msg-text md"><MarkdownText softBreaks>{text}</MarkdownText></div>
+            ) : null}
+            {forward && forwards!.render(forward)}
+            {!editing && acts?.below?.(message, text)}
+            <SentAttachments entryId={message.id} attachments={message.attachments} testId={`attachments-${message.id}`}
+                             context={message.context_items ?? null}
+                             attachmentUrl={ref => paChannelAttachmentUrl(channelId, message.id, ref)} />
+            {message.decision && <DecisionCard card={message.decision} />}
+            {confirmingDelete && acts?.delete && (
+              <div className="cv-delete-confirm" role="alertdialog" aria-label="Confirm delete message" data-testid={`delete-confirm-${message.id}`}>
+                <span>Delete this message?</span>
+                <span className="cv-delete-confirm-actions">
+                  <button type="button" className="cv-li-btn" disabled={deleting} data-testid={`cancel-delete-${message.id}`}
+                          onClick={() => { setConfirmingDelete(false); setDeleteError(null); }}>
+                    {t('im.edit.cancel')}
+                  </button>
+                  <button type="button" className="cv-li-btn danger" disabled={deleting} data-testid={`confirm-delete-${message.id}`}
+                          onClick={() => {
+                            setDeleting(true);
+                            setDeleteError(null);
+                            void Promise.resolve().then(() => acts.delete!(message)).then(
+                              () => { setConfirmingDelete(false); setDeleting(false); },
+                              error => {
+                                setDeleting(false);
+                                setDeleteError(error instanceof Error && error.message ? error.message : String(error));
+                              },
+                            );
+                          }}>
+                    {deleting ? 'Deleting…' : 'Delete'}
+                  </button>
+                </span>
+                {deleteError && <p className="cv-fail" role="alert" data-testid={`delete-error-${message.id}`}>{deleteError}</p>}
+              </div>
+            )}
+            <MessageDeliveryStatus message={message} state={deliveryState} error={deliveryError} />
+            {/* R4: receipt chips → reactions → +, then delivery lines on their own line. */}
+            <div className="cv-rx-row" data-testid={`rx-row-${message.id}`}>
+              <ReceiptChipsRow message={message} bots={bots} />
+              <ReactionChips entryId={message.id} picker={picker} setPicker={setPicker} />
+            </div>
+            {message.deliveries && <Deliveries message={message} bots={bots} />}
+            {/* Group track: the no-@ hint under an owner message. Inert otherwise. */}
+            {hint && message.author.kind === 'owner' && (
+              <Slot component={slots.hint} channelId={channelId} rootId={message.kind === 'reply' ? message.rootId : null} messageId={message.id} />
+            )}
+          </>
         )}
         {children}
       </div>
-      {selection ? null : acts ? (
+      {selection || isDeleted ? null : acts ? (
         <ImMessageActions message={message} text={text} picker={picker} setPicker={setPicker} {...(onReply ? { onReply } : {})}
-                          {...(canEdit ? { onEdit: () => { setEditing(true); setEditError(null); } } : {})} more={acts.more?.(message)} />
+                          {...(canEdit ? { onEdit: () => { setEditing(true); setEditError(null); setConfirmingDelete(false); } } : {})}
+                          {...(canDelete ? { onDelete: () => { setConfirmingDelete(true); setDeleteError(null); setEditing(false); } } : {})}
+                          more={acts.more?.(message)} />
       ) : <ReactionAction entryId={message.id} picker={picker} setPicker={setPicker} />}
     </article>
   );
@@ -229,11 +297,55 @@ function MessageRow({ message, bots, children, via, testId, channelId, hint, onR
 
 const QUICK_REACTIONS: readonly ReactionEmoji[] = ['👍', '✅', '👀'];
 
+function MessageDeliveryStatus({ message, state, error }: {
+  message: ConversationMessage;
+  state?: ConversationDeliveryState;
+  error?: string;
+}) {
+  const t = useT();
+  const retryMessage = useContext(MessageRetryContext);
+  const [retryError, setRetryError] = useState<string | null>(null);
+  if (state === 'pending') {
+    return (
+      <div className="cv-msg-delivery" role="status" data-state="pending" data-testid={`msg-delivery-pending-${message.id}`}
+           title="Sending offline — will sync when reconnected">
+        <span>Sending offline…</span>
+      </div>
+    );
+  }
+  if (state === 'failed') {
+    return (
+      <div className="cv-msg-delivery" role="alert" data-state="failed" data-testid={`msg-delivery-failed-${message.id}`}
+           title={error || 'Failed to send'}>
+        <i className="cv-dot" data-tone="failed" aria-hidden />
+        <span>Failed to send</span>
+        {error && <span className="cv-msg-delivery-err" data-testid={`msg-delivery-error-${message.id}`}>· {error}</span>}
+        {retryMessage && (
+          <DeliveryRetry
+            testId={`msg-delivery-retry-${message.id}`}
+            onRetry={async () => {
+              setRetryError(null);
+              try {
+                await retryMessage(message);
+              } catch (err) {
+                const reason = err instanceof Error && err.message ? err.message : String(err);
+                setRetryError(fill(t('conversations.delivery.retryFailed'), { reason }));
+              }
+            }}
+          />
+        )}
+        {retryError && <span className="cv-msg-delivery-err" data-testid={`msg-delivery-retry-error-${message.id}`}>{retryError}</span>}
+      </div>
+    );
+  }
+  return null;
+}
+
 /** The hover action bar (PRD §4.6): 👍 ✅ 👀, the picker, Reply in thread,
- *  Copy (with a brief "Copied"), Edit for the owner's own; no inspect action. */
-function ImMessageActions({ message, text, picker, setPicker, onReply, onEdit, more }: {
+ *  Copy (with a brief "Copied"), Edit and Delete for the owner's own; no inspect action. */
+function ImMessageActions({ message, text, picker, setPicker, onReply, onEdit, onDelete, more }: {
   message: ConversationMessage; text: string; picker: PickerFrom; setPicker: (from: PickerFrom) => void;
-  onReply?: () => void; onEdit?: () => void; more?: ReactNode;
+  onReply?: () => void; onEdit?: () => void; onDelete?: () => void; more?: ReactNode;
 }) {
   const t = useT();
   const reactions = useConversationReactions();
@@ -269,13 +381,18 @@ function ImMessageActions({ message, text, picker, setPicker, onReply, onEdit, m
           <Pencil aria-hidden />
         </button>
       )}
+      {onDelete && (
+        <button type="button" className="danger" aria-label="Delete" title="Delete" data-testid={`act-delete-${message.id}`} onClick={onDelete}>
+          <Trash2 aria-hidden />
+        </button>
+      )}
       {more}
     </div>
   );
 }
 
 /** Retries a channel delivery by its dispatch (0.7.7). Absent: no Retry. */
-export const DeliveryRetryContext = createContext<((dispatchId: string) => Promise<unknown>) | null>(null);
+export const DeliveryRetryContext = createContext<((dispatchId: string, messageId?: string) => Promise<unknown>) | null>(null);
 
 type Delivery = NonNullable<ConversationMessage['deliveries']>[number];
 /** The plain delivery lines (P1, C4); the chips replace Working and Failed (R5), and nothing shows before pickup (R3). */
@@ -339,6 +456,9 @@ function Deliveries({ message, bots }: { message: ConversationMessage; bots: Rea
         const key = delivery.state === 'queued' && delivery.queuePosition ? 'groups.delivery.queuedAt' : DELIVERY_LABEL[delivery.state]!;
         const { dispatchId } = delivery;
         const canRetry = Boolean(retry && dispatchId && (delivery.state === 'offline' || delivery.state === 'failed'));
+        const onRetry = canRetry && retry && dispatchId
+          ? () => dispatchId.startsWith('im-receipt:') ? retry(dispatchId, message.id) : retry(dispatchId)
+          : null;
         if (delivery.state === 'failed') {
           return (
             <FailedDelivery
@@ -346,7 +466,7 @@ function Deliveries({ message, bots }: { message: ConversationMessage; bots: Rea
               messageId={message.id}
               delivery={delivery}
               label={fill(t(key), { name, n: delivery.queuePosition ?? 0 })}
-              onRetry={canRetry ? () => retry!(dispatchId!) : null}
+              onRetry={onRetry}
             />
           );
         }
@@ -354,10 +474,10 @@ function Deliveries({ message, bots }: { message: ConversationMessage; bots: Rea
           <span key={delivery.botId} className="cv-delivery" data-state={delivery.state} title={delivery.error}
                 data-testid={`delivery-${message.id}-${delivery.botId}`}>
             {fill(t(key), { name, n: delivery.queuePosition ?? 0 })}
-            {canRetry && (
+            {onRetry && (
               <DeliveryRetry
                 testId={`delivery-retry-${message.id}-${delivery.botId}`}
-                onRetry={() => retry!(dispatchId!)}
+                onRetry={onRetry}
               />
             )}
           </span>
@@ -480,10 +600,23 @@ export function LiveDeliveryIndicator({ messages, bots, testId = 'live-delivery-
   );
 }
 
+function threadExcerpt(text: string) {
+  return text.slice(0, 512)
+    .replace(/^ *\x60{3,}.*$/gm, '')
+    .replace(/^(?:[ \t]*(?:#{1,6}|>|[-+*]|\d+[.)])[ \t]+)+/gm, '')
+    .replace(/!?\[([^\]]+)\]\([^)]*\)/g, '$1')
+    .replace(/(\*{1,3}|~~|\x60+)(\S(?:.*?\S)?)\1/g, '$2')
+    .replace(/(?<!\w)(_{1,3})(\S(?:.*?\S)?)\1(?!\w)/g, '$2')
+    .replace(/\s+/g, ' ').trim().slice(0, 120);
+}
+
 function ThreadLine({ root, bots, onOpen, active }: { root: ConversationRoot; bots: ReadonlyMap<string, BotLook>; onOpen: (event: MouseEvent) => void; active: boolean }) {
   const t = useT();
+  const acts = useContext(MessageActionsContext);
+  const isDeleted = (root.deletedAt != null && root.deletedAt > 0) || (acts?.deleted?.has(root.id) ?? false);
   const summary = rootSummary(root);
   if (!summary) {
+    if (isDeleted) return null;
     return (
       <div className="cv-tl" data-empty="true">
         <button type="button" className="cv-reply" onClick={onOpen} data-testid={`reply-in-thread-${root.id}`}>
@@ -553,7 +686,7 @@ export function TimelineRows({ items, roots, bots, channelId, activeRootId, onOp
           );
         }
         const root = roots.get(item.message.rootId);
-        const excerpt = (item.message.rootExcerpt ?? root?.text ?? '').replace(/\s+/g, ' ').trim().slice(0, 120);
+        const excerpt = threadExcerpt(item.message.rootExcerpt ?? (root?.deletedAt ? 'This message was deleted' : root?.text) ?? '');
         const replyCount = root?.summary.replyCount ?? item.message.rootReplyCount ?? 0;
         const viewThreadLabel = replyCount > 0
           ? `${t('conversations.alsoSent.viewThread')} · ${fill(t(replyCount === 1 ? 'channel.replies.one' : 'channel.replies.many'), { n: replyCount })}`
@@ -563,16 +696,16 @@ export function TimelineRows({ items, roots, bots, channelId, activeRootId, onOp
           <MessageRow key={item.key} message={item.message} bots={bots} testId={`also-sent-${item.message.id}`} channelId={channelId} hint={false}
                       onReply={openParent}
                       via={(
-                        <button type="button" className="cv-broadcast" data-testid={`broadcast-${item.message.id}`}
+                        <button type="button" className="cv-broadcast" data-mirror-id={item.message.id} data-testid={`broadcast-${item.message.id}`}
                                 title={excerpt || undefined} onClick={openParent}>
                           <MessageSquareReply aria-hidden />
                           <span>{t(excerpt ? 'conversations.alsoSent.cue' : 'conversations.alsoSent.cueEmpty')}</span>
                           {excerpt && <span className="cv-broadcast-excerpt">{excerpt}</span>}
                         </button>
                       )}>
-            <div className="cv-tl">
-              <button type="button" className="cv-reply" data-testid={`view-thread-${item.message.id}`} onClick={openParent}>
-                <MessageSquareReply aria-hidden />{viewThreadLabel}
+            <div className="cv-tl" data-active={activeRootId === item.message.rootId ? 'true' : undefined}>
+              <button type="button" className="cv-threadlink" data-testid={`view-thread-${item.message.id}`} onClick={openParent}>
+                <MessageSquareReply size={15} aria-hidden /><b>{viewThreadLabel}</b>
               </button>
             </div>
           </MessageRow>

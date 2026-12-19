@@ -442,6 +442,119 @@ func TestStage3_RecoverSessionToleratesReplayCapabilityNotSupported(t *testing.T
 	}
 }
 
+func TestStage3_RecoverZeroTurnSessionFallsBackOnNativeSessionNotFound(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	dir := t.TempDir()
+	db, err := sqlite.Open(ctx, sqlite.Options{Path: filepath.Join(dir, "gian.db")})
+	if err != nil {
+		t.Fatalf("sqlite.Open: %v", err)
+	}
+	defer db.Close()
+
+	wsDir := t.TempDir()
+	wsRec, err := db.Workspaces().Create(ctx, storage.Workspace{
+		ID:   "ws-stage3-codex-0turn-recover",
+		Name: "Stage3Codex0TurnRecover",
+		Path: wsDir,
+	})
+	if err != nil {
+		t.Fatalf("create workspace: %v", err)
+	}
+
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatalf("os.Executable: %v", err)
+	}
+
+	var rejectID string
+	var nativePrefix string
+	mgr, err := NewManager(ctx, ManagerOptions{
+		DB:         db,
+		Bus:        bus.New(),
+		Supervisor: proxy.NewSupervisor(),
+		DataDir:    dir,
+		ProxySpawner: func(_ context.Context, sess storage.Session, _ string) (proxy.SpawnSpec, error) {
+			extra := map[string]string{
+				"GIAN_TEST_SESSION_PROXY":      "1",
+				"GIAN_TEST_PROXY_PLUGIN_ID":    "codex",
+				"GIAN_TEST_REPLAY_UNSUPPORTED": "1",
+			}
+			if rejectID != "" {
+				extra["GIAN_TEST_REJECT_NATIVE_SESSION"] = rejectID
+			}
+			if nativePrefix != "" {
+				extra["GIAN_TEST_NATIVE_PREFIX"] = nativePrefix
+			}
+			return proxy.SpawnSpec{
+				Command: exe,
+				Args:    []string{"-test.run=^TestSessionProxyHelperProcess$"},
+				EnvOptions: proxy.ProxyEnvOptions{
+					PluginID:       "codex",
+					PluginDataDir:  dir,
+					UserHome:       dir,
+					ExtraOverrides: extra,
+				},
+			}, nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewManager: %v", err)
+	}
+	defer func() { _ = mgr.Close(context.Background()) }()
+
+	wsID := wsRec.ID
+	name := "Bot A"
+	sess, err := mgr.CreateSession(ctx, CreateSessionInput{
+		WorkspaceID: &wsID,
+		Executor:    "codex",
+		Name:        &name,
+		SessionType: "manager",
+	})
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	if sess.NativeSessionID == nil || *sess.NativeSessionID == "" {
+		t.Fatalf("expected initial native_session_id, got %+v", sess.NativeSessionID)
+	}
+	staleNative := *sess.NativeSessionID
+
+	// Simulate host restart where the 0-turn Codex thread has no rollout on disk.
+	if old := mgr.takeLiveSession(sess.ID); old != nil {
+		mgr.releaseLiveSessionClient(ctx, old)
+	}
+	_ = mgr.supervisor.ShutdownAll(ctx)
+	rejectID = staleNative
+	nativePrefix = "fresh-"
+
+	recovered, err := mgr.RecoverSession(ctx, sess.ID)
+	if err != nil {
+		t.Fatalf("RecoverSession on 0-turn session MUST fall back to fresh native session on NATIVE_SESSION_NOT_FOUND, got: %v", err)
+	}
+	if recovered.NativeSessionID == nil || *recovered.NativeSessionID != "fresh-"+sess.ID {
+		t.Fatalf("expected persisted fresh native_session_id %q, got %+v", "fresh-"+sess.ID, recovered.NativeSessionID)
+	}
+
+	// Safety invariant: once the session HAS persisted turns, NATIVE_SESSION_NOT_FOUND must NOT silently wipe history.
+	if _, err := db.Writer().ExecContext(ctx, `
+		INSERT INTO turns (id, session_id, turn_number, status, input_json, config_json)
+		VALUES ('turn-hist-1', ?, 1, 'completed', '[]', '{}')
+	`, sess.ID); err != nil {
+		t.Fatalf("seed persisted turn: %v", err)
+	}
+	if old := mgr.takeLiveSession(sess.ID); old != nil {
+		mgr.releaseLiveSessionClient(ctx, old)
+	}
+	_ = mgr.supervisor.ShutdownAll(ctx)
+	rejectID = "fresh-" + sess.ID
+	nativePrefix = "should-not-replace-"
+
+	if _, err := mgr.RecoverSession(ctx, sess.ID); !isNativeSessionNotFoundErr(err) {
+		t.Fatalf("expected NATIVE_SESSION_NOT_FOUND to fail closed when session has persisted history, got: %v", err)
+	}
+}
+
 func TestStage3_AttachPopulatesCatalogTurnConfigOptions(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()

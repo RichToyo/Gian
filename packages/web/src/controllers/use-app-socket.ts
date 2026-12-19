@@ -1,5 +1,6 @@
 import { invalidateAllBots, invalidateBot } from '../bots/bots-store.js';
 import { invalidateCompanyIm, invalidateCompanyImDirectory } from '../company-im/provider.js';
+import { notifyImLiveRefresh } from '../conversations/im-live-refresh.js';
 import { applyEventsSubscribed, resubscribeFollowedSessions } from './event-subscriptions.js';
 import { useEffect, useRef, type Dispatch, type MutableRefObject, type SetStateAction } from 'react';
 import type {
@@ -24,6 +25,7 @@ import {
   refreshRemoteEnvironments,
 } from './use-remote-environments.js';
 import {
+  invalidateComposerCatalogCache,
   invalidateSlashCacheForWorkspace,
   SLASH_CACHE_INVALIDATED_EVENT,
 } from '../components/composer/capabilities.js';
@@ -83,6 +85,21 @@ import {
 } from '../presentation/fork-navigation.js';
 
 type Setter<T> = Dispatch<SetStateAction<T>>;
+
+interface ImV2DeliverySocketMessage {
+  type: 'im:message_failed' | 'im:message_pending';
+  conversation_id?: string;
+  message?: unknown;
+  message_id?: string;
+  client_msg_id?: string;
+  error?: string;
+}
+
+function isImV2DeliverySocketMessage(raw: unknown): raw is ImV2DeliverySocketMessage {
+  if (!raw || typeof raw !== 'object') return false;
+  const type = (raw as { type?: unknown }).type;
+  return type === 'im:message_failed' || type === 'im:message_pending';
+}
 
 interface UseAppSocketInput {
   authStatus: AppAuthStatus;
@@ -455,6 +472,19 @@ export function useAppSocket(input: UseAppSocketInput): void {
 
     const offMessage = input.ws.onMessage((message: ServerToClientMessage) => {
       const current = latest.current;
+      const rawMessage: unknown = message;
+      if (isImV2DeliverySocketMessage(rawMessage)) {
+        invalidateCompanyIm();
+        notifyImLiveRefresh({
+          type: rawMessage.type,
+          ...(typeof rawMessage.conversation_id === 'string' ? { conversationId: rawMessage.conversation_id } : {}),
+          ...(rawMessage.message !== undefined ? { message: rawMessage.message } : {}),
+          ...(typeof rawMessage.message_id === 'string' ? { messageId: rawMessage.message_id } : {}),
+          ...(typeof rawMessage.client_msg_id === 'string' ? { clientMsgId: rawMessage.client_msg_id } : {}),
+          ...(typeof rawMessage.error === 'string' ? { error: rawMessage.error } : {}),
+        });
+        return;
+      }
       switch (message.type) {
         case 'auth_ok':
           current.setAuthed(true);
@@ -885,6 +915,12 @@ export function useAppSocket(input: UseAppSocketInput): void {
           return;
         case 'im:changed':
           invalidateCompanyIm();
+          notifyImLiveRefresh({
+            type: 'im:changed',
+            ...(message.conversation_id ? { conversationId: message.conversation_id } : {}),
+            scope: message.scope,
+            revision: message.revision,
+          });
           if (
             message.scope === 'member' ||
             message.scope === 'members' ||
@@ -894,8 +930,15 @@ export function useAppSocket(input: UseAppSocketInput): void {
             invalidateCompanyImDirectory();
           }
           return;
-        case 'im:message':
         case 'im:message_updated':
+          invalidateCompanyIm();
+          notifyImLiveRefresh({
+            type: 'im:message_updated',
+            conversationId: message.conversation_id,
+            message: message.message,
+          });
+          return;
+        case 'im:message':
         case 'im:conversation':
         case 'im:read':
         case 'im:reaction':
@@ -937,6 +980,9 @@ export function useAppSocket(input: UseAppSocketInput): void {
           handleEnvelope(message, session?.executor ?? 'claude');
           return;
         }
+        case 'catalog:changed':
+          invalidateComposerCatalogCache(message.executor, message.agentId);
+          return;
         case 'runner:updated':
           current.setRunner(previous => previous
             ? { ...previous, ...message.runner }

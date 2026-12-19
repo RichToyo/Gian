@@ -62,9 +62,9 @@ export function DispatchLines({ conversationId, receipts, members }: { conversat
         return (
           <div key={r.bot_member_id} className="ima-dispatch-line" data-dispatch={r.dispatch} data-testid="im-dispatch">
             <MemberAvatar member={bot} size={14} />
-            <span>{who} · {r.dispatch === 'queued' ? `Queued${r.queue_position ? ` (#${r.queue_position})` : ''}`
-              : r.dispatch === 'offline' ? 'Offline' : r.dispatch === 'paused' ? 'Paused' : 'Cancelled'}</span>
-            {r.dispatch === 'offline' && (
+            <span title={r.status_detail}>{who} · {r.dispatch === 'queued' ? `Queued${r.queue_position ? ` (#${r.queue_position})` : ''}`
+              : r.dispatch === 'failed' ? 'Failed' : r.dispatch === 'offline' ? 'Offline' : r.dispatch === 'paused' ? 'Paused' : 'Cancelled'}</span>
+            {(r.dispatch === 'offline' || r.dispatch === 'failed') && (
               <button type="button" className="ima-linkbtn" disabled={retry.pending} data-testid="im-dispatch-retry"
                       onClick={() => void retry.call(r.message_id, r.bot_member_id).then(res => { if (!res.ok) imToast(failureMessage(res.error)); })}>
                 <RefreshCw aria-hidden />Retry

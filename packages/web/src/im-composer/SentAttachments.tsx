@@ -80,7 +80,10 @@ export function SentAttachments({ entryId, attachments, context, testId, attachm
           {paths.map(item => (item.type === 'file' || item.type === 'folder') && (
             <FileChip key={item.id} name={item.name} path={item.path} folder={item.type === 'folder'} testId={`sent-path-${item.id}`} copyPath />
           ))}
-          {files.map(file => <FileChip key={file.ref} name={file.name} testId={`sent-file-${file.ref}`} />)}
+          {files.map(file => {
+            const url = optimistic ? null : (attachmentUrl?.(file.ref) ?? null);
+            return <FileChip key={file.ref} name={file.name} downloadUrl={url} testId={`sent-file-${file.ref}`} />;
+          })}
         </div>
       )}
     </div>

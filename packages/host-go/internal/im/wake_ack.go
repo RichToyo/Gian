@@ -223,7 +223,7 @@ func isValidReceiptPhase(p ReceiptPhase) bool {
 
 func isValidDispatchState(d DispatchState) bool {
 	switch d {
-	case DispatchQueued, DispatchOffline, DispatchPaused, DispatchCancelled:
+	case DispatchQueued, DispatchFailed, DispatchOffline, DispatchPaused, DispatchCancelled:
 		return true
 	default:
 		return false

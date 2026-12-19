@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/im"
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/pa"
@@ -95,7 +96,42 @@ func (d *imPAChannelDriver) resolveMentions(ctx context.Context, conversationID 
 	return mentions
 }
 
-func (d *imPAChannelDriver) sendIM(ctx context.Context, botID string, params map[string]any) (any, error) {
+// Only the host-bound wake for this live turn can supply an implicit root.
+func (t *imWakeTracker) replyRoot(botID, turnID, conversationID string) string {
+	if t == nil || turnID == "" {
+		return ""
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	for i := len(t.entries) - 1; i >= 0; i-- {
+		e := t.entries[i]
+		if e.BotID != botID || e.TurnID != turnID || e.ConversationID != conversationID || e.PendingQueue {
+			continue
+		}
+		if e.RootID != "" {
+			return e.RootID
+		}
+		if n := len(e.MessageIDs); n > 0 {
+			return e.MessageIDs[n-1]
+		}
+	}
+	return ""
+}
+
+type hintedIMSend struct {
+	im.SendResult
+	Hint string `json:"hint"`
+}
+
+func imSendResponse(result im.SendResult, text string) any {
+	if utf8.RuneCountInString(text) > 500 && !strings.Contains(text, "```") &&
+		!strings.Contains(text, "| ---") && !strings.Contains(text, "|---") {
+		return hintedIMSend{result, "Long reply (>500 chars) without code/table; consider splitting multi-point IM replies into 2-4 shorter messages."}
+	}
+	return result
+}
+
+func (d *imPAChannelDriver) sendIM(ctx context.Context, botID, turnID string, params map[string]any) (any, error) {
 	conversationID := imString(params, "conversation_id")
 	if _, err := d.resolveIMConversation(ctx, botID, conversationID); err != nil {
 		return nil, err
@@ -108,7 +144,15 @@ func (d *imPAChannelDriver) sendIM(ctx context.Context, botID string, params map
 		}
 	}
 	var rootID *string
-	if requested := imString(params, "root_id"); requested != "" {
+	requested := imString(params, "root_id")
+	if imBool(params, "top_level") {
+		if requested != "" {
+			return nil, fmt.Errorf("%w: top_level cannot be true with root_id", pa.ErrInvalidArgument)
+		}
+	} else if requested == "" {
+		requested = d.tracker.replyRoot(botID, turnID, conversationID)
+	}
+	if requested != "" {
 		root, err := d.imSvc.Store().GetMessage(ctx, requested)
 		if err != nil || root == nil || root.ConversationID != conversationID {
 			return nil, fmt.Errorf("%w: root message not found in conversation", pa.ErrNotFound)
@@ -130,8 +174,9 @@ func (d *imPAChannelDriver) sendIM(ctx context.Context, botID string, params map
 		composer, _ = json.Marshal(storedIMLocalComposer{ContextItems: items})
 	}
 	asBot := "bot_" + botID
+	text := imString(params, "text")
 	result, err := d.imSvc.SendMessage(ctx, conversationID, im.SendInput{
-		Body:              imString(params, "text"),
+		Body:              text,
 		RootID:            rootID,
 		Mentions:          d.resolveMentions(ctx, conversationID, imStrings(params, "mentioned_bot_ids")),
 		AlsoSendToChannel: imBool(params, "also_send"),
@@ -148,7 +193,7 @@ func (d *imPAChannelDriver) sendIM(ctx context.Context, botID string, params map
 		}
 		d.tracker.MarkExplicitPostedForRoot(botID, conversationID, effectiveRoot)
 	}
-	return result, nil
+	return imSendResponse(result, text), nil
 }
 
 func (d *imPAChannelDriver) searchIM(ctx context.Context, botID string, params map[string]any) (any, error) {
@@ -355,13 +400,13 @@ func (d *imPAChannelDriver) manageIMConversation(ctx context.Context, botID stri
 	return out, nil
 }
 
-func (d *imPAChannelDriver) CallIM(ctx context.Context, botID, method string, params map[string]any) (any, error) {
+func (d *imPAChannelDriver) CallIM(ctx context.Context, botID, turnID, method string, params map[string]any) (any, error) {
 	if d == nil || d.imSvc == nil {
 		return nil, errors.New("IM service unavailable")
 	}
 	switch method {
 	case "im.messages.send":
-		return d.sendIM(ctx, botID, params)
+		return d.sendIM(ctx, botID, turnID, params)
 	case "im.messages.read":
 		conv, err := d.resolveIMConversation(ctx, botID, imString(params, "conversation_id"))
 		if err != nil {

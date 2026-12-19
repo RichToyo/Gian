@@ -739,6 +739,7 @@ func TestWSCommandsAndBroadcastOrdering(t *testing.T) {
 		"body":            "hello over ws",
 	})
 
+	var rootID string
 	var seenTypes []string
 	_ = fullConn.SetReadDeadline(time.Now().Add(3 * time.Second))
 	for {
@@ -748,6 +749,9 @@ func TestWSCommandsAndBroadcastOrdering(t *testing.T) {
 		}
 		typ, _ := frame["type"].(string)
 		seenTypes = append(seenTypes, typ)
+		if typ == "im:message" {
+			rootID = frame["message"].(map[string]any)["id"].(string)
+		}
 		if typ == "operation:result" {
 			if okVal, _ := frame["ok"].(bool); !okVal {
 				t.Fatalf("im:send operation:result not ok: %v", frame)
@@ -759,11 +763,95 @@ func TestWSCommandsAndBroadcastOrdering(t *testing.T) {
 		t.Fatalf("expected im:message & im:changed before operation:result, got %v", seenTypes)
 	}
 
+	reply, err := svc.SendMessage(ctx, conv.ID, im.SendInput{Body: "broadcast", RootID: &rootID, AlsoSendToChannel: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for {
+		var frame im.WSMessageEvent
+		if err := fullConn.ReadJSON(&frame); err != nil {
+			t.Fatal(err)
+		}
+		if frame.Type == "im:message" && frame.Message.RootID == nil {
+			if frame.Message.BroadcastRootID != rootID || frame.Message.BroadcastReplyID != reply.Message.ID {
+				t.Fatal("live mirror missing thread link")
+			}
+			break
+		}
+	}
+
 	// Verify attention client did NOT receive any im:* frame.
 	_ = attConn.SetReadDeadline(time.Now().Add(150 * time.Millisecond))
 	var leak map[string]any
 	if err := attConn.ReadJSON(&leak); err == nil {
 		t.Fatalf("attention socket leaked non-attention frame: %v", leak)
+	}
+}
+
+func TestBroadcastMigrationAndEcho(t *testing.T) {
+	ctx := context.Background()
+	db := openTestSQLite(t)
+	check := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	store, err := im.NewStore(ctx, db.Writer(), db.Reader())
+	check(err)
+	svc, err := im.NewService(ctx, im.ServiceOptions{Store: store})
+	check(err)
+	conv, err := svc.CreateChannel(ctx, im.CreateChannelInput{Name: "legacy"})
+	check(err)
+	root, err := svc.SendMessage(ctx, conv.ID, im.SendInput{Body: "parent"})
+	check(err)
+	svc.Close()
+	message := func(id, body, at string, parent *string) im.Message {
+		return im.Message{ID: id, ClientMsgID: "client-" + id, ConversationID: conv.ID,
+			SenderMemberID: root.Message.SenderMemberID, Body: body, CreatedAt: at, RootID: parent}
+	}
+	const before = "2026-12-16T09:00:00.999Z"
+	const after = "2026-12-16T09:00:01.000Z"
+	mirror := message("mirror", "unique", after, nil)
+	ambiguous := message("ambiguous", "same", after, nil)
+	_, err = store.CommitMessageBatch(ctx, im.MessageBatchCommit{
+		Primary: message("reply", "unique", before, &root.Message.ID), Mirror: &mirror})
+	check(err)
+	_, err = store.CommitMessageBatch(ctx, im.MessageBatchCommit{
+		Primary: message("first", "same", before, &root.Message.ID), Mirror: &ambiguous})
+	check(err)
+	_, err = store.InsertMessage(ctx, message("second", "same", before, &root.Message.ID))
+	check(err)
+	_, err = store.InsertMessage(ctx, message("ordinary", "unique", after, nil))
+	check(err)
+	_, err = db.Writer().ExecContext(ctx, "ALTER TABLE im_messages DROP COLUMN broadcast_root_id; ALTER TABLE im_messages DROP COLUMN broadcast_reply_id")
+	check(err)
+	for i := 0; i < 2; i++ {
+		store, err = im.NewStore(ctx, db.Writer(), db.Reader())
+		check(err)
+		for _, id := range []string{"mirror", "ordinary", "ambiguous"} {
+			msg, err := store.GetMessage(ctx, id)
+			check(err)
+			var wantRoot, wantReply string
+			if id == "mirror" {
+				wantRoot, wantReply = root.Message.ID, "reply"
+			}
+			if msg == nil || msg.RootID != nil || msg.BroadcastRootID != wantRoot || msg.BroadcastReplyID != wantReply {
+				t.Fatalf("incorrect link for %s on open %d", id, i)
+			}
+		}
+		if i == 0 {
+			// Force ON CONFLICT(id) with an echo omitting both link fields.
+			mirror.SyncState = im.SyncStateSynced
+			_, err = store.CommitMessageBatch(ctx, im.MessageBatchCommit{
+				Primary: message("echo", "echo", after, nil), Mirror: &mirror})
+			check(err)
+			got, err := store.GetMessage(ctx, mirror.ID)
+			check(err)
+			if got == nil || got.SyncState != im.SyncStateSynced || got.BroadcastRootID != root.Message.ID || got.BroadcastReplyID != "reply" {
+				t.Fatal("sync echo did not preserve mirror links")
+			}
+		}
 	}
 }
 

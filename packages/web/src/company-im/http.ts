@@ -81,6 +81,8 @@ export function createHttpCompanyImApi(options: HttpCompanyImOptions = {}): Comp
       call('POST', `/api/im/conversations/${id(conversationId)}/backfill`, {}, undefined,
         v => typeof (v as { imported?: unknown }).imported === 'number'),
     disconnect: () => call('POST', '/api/im/disconnect', {}),
+    reconnect: () => call('POST', '/api/im/reconnect', {}, undefined,
+      v => (v as { state?: string }).state === 'enrolled'),
     unenroll: () => call('POST', '/api/im/unenroll', { confirmed: true }),
     members: signal => call('GET', '/api/im/members', undefined, signal, has('members')),
     conversations: async (page, signal) => {

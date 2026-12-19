@@ -4,7 +4,7 @@
 
 <h1 align="center">Gian</h1>
 
-<p align="center"><strong>One local desktop workspace for Codex, Claude Code, Kimi Code, DeepSeek Harness, and ZCode.</strong></p>
+<p align="center"><strong>One local desktop workspace for Codex, Claude Code, Kimi Code, DeepSeek Harness, Grok, and Antigravity.</strong></p>
 
 <p align="center">
   Keep agent sessions, approvals, tasks, worktrees, files, diffs, and terminals in one focused macOS app.
@@ -28,7 +28,7 @@
 
 ## Why Gian
 
-- Run Codex, Claude Code, Kimi Code, DeepSeek Harness, and ZCode from one consistent desktop interface.
+- Run Codex, Claude Code, Kimi Code, DeepSeek Harness, Grok, and Antigravity from one consistent desktop interface.
 - Keep several sessions visible and switch between them without juggling terminals.
 - Review assistant messages, plans, tool calls, commands, approvals, and errors as structured events.
 - Browse chats by repository and expand a bot in Messages to see its Workers.
@@ -86,7 +86,6 @@ The packaged folder includes `INSTALL.md` and the skill-local bundled-App helper
 | Claude Code | Anthropic Claude Code CLI | Structured print-mode proxy |
 | Kimi Code | Moonshot AI Kimi CLI | Shared ACP proxy |
 | DeepSeek Harness | DeepSeek DSH CLI | Managed profile, Bridge, and shared proxy |
-| ZCode | Z.ai ZCode.app Agent runtime | Per-workspace app-server proxy |
 
 Gian can detect an existing CLI or use a custom executable path. If a CLI is missing, setup can launch the vendor's official installer. Gian downloads its matching integration proxy from the same GitHub Release and verifies it before activation.
 

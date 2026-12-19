@@ -62,6 +62,8 @@ export async function discoverDevelopmentProxyEntries(input: {
     }
   }
   for (const child of children.sort()) {
+    // The dormant package has no development Runtime coordinate.
+    if (child === 'zcode-proxy') continue;
     const directory = join(input.proxiesDir, child);
     let manifestFound = false;
     try {

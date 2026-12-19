@@ -1,3 +1,4 @@
+import { unsupportedPreview } from '../editor/PreviewActions.js';
 import { canQuickLook, prefersQuickLook } from '../presentation/quick-look.js';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Dispatch, SetStateAction } from 'react';
@@ -952,7 +953,7 @@ export function useWorkbench({
       : await loadAbsoluteFile(fill.fullPath);
     setWbTabs(prev => prev.map(t => {
       if (!tabMatches(t, match) || !t.loading) return t;
-      if (file) {
+      if (file && !file.content.includes('\0')) {
         // Preview-capable files (md) open with the rendered view by default —
         // but a line jump forces source view so the target line is visible.
         const initialViewMode: FileViewMode = fill.line != null ? 'source' : fill.icoKind === 'md' ? 'preview' : 'source';
@@ -1083,7 +1084,7 @@ export function useWorkbench({
     // Images render straight from `/raw` via an <img> (no text load). PDF
     // stays a notice until the Sheet has a viewer. Everything else loads as
     // text — including absolute paths outside every registered tree.
-    if (openCategoryFor(name) === 'pdf') {
+    if (openCategoryFor(name) === 'pdf' || unsupportedPreview.test(fullPath)) {
       insertFileTab({
         name,
         kind: 'file' as const,

@@ -899,37 +899,15 @@ func conversationRootExcerpt(text string) string {
 	return string(runes[:end])
 }
 
-func (b *imUnifiedPABridge) broadcastMirrorRoot(ctx context.Context, channelID string, mirror im.Message, candidates []im.Message) (*im.Message, int) {
-	mirrorAt, err := im.ParseTimestamp(mirror.CreatedAt)
-	if err != nil {
-		return nil, 0
+func (b *imUnifiedPABridge) broadcastMirrorRoot(ctx context.Context, channelID string, mirror im.Message) *im.Message {
+	if mirror.BroadcastRootID == "" || mirror.RootID != nil {
+		return nil
 	}
-	for i := range candidates {
-		root := &candidates[i]
-		if root.LastReplyAt == nil {
-			continue
-		}
-		latestAt, parseErr := im.ParseTimestamp(*root.LastReplyAt)
-		if parseErr != nil || !latestAt.Add(time.Millisecond).Equal(mirrorAt) {
-			continue
-		}
-		thread, threadErr := b.imSvc.GetThread(ctx, channelID, root.ID, im.Page{Limit: 100})
-		if threadErr != nil {
-			continue
-		}
-		for _, reply := range thread.Messages {
-			replyAt, replyErr := im.ParseTimestamp(reply.CreatedAt)
-			if replyErr == nil && replyAt.Add(time.Millisecond).Equal(mirrorAt) &&
-				reply.SenderMemberID == mirror.SenderMemberID && reply.Body == mirror.Body {
-				replyCount := root.ReplyCount
-				if last := thread.Messages[len(thread.Messages)-1]; last.PageSeq > 1 {
-					replyCount = max(replyCount, last.PageSeq-1)
-				}
-				return root, replyCount
-			}
-		}
+	root, err := b.imSvc.Store().GetMessage(ctx, mirror.BroadcastRootID)
+	if err != nil || root == nil || root.ConversationID != channelID || root.RootID != nil {
+		return nil
 	}
-	return nil, 0
+	return root
 }
 
 func (b *imUnifiedPABridge) GetHistory(ctx context.Context, channelID, cursor string, limit int) (map[string]any, error) {
@@ -957,13 +935,6 @@ func (b *imUnifiedPABridge) GetHistory(ctx context.Context, channelID, cursor st
 		msgIDs = append(msgIDs, m.ID)
 	}
 	composers, _ := b.imSvc.Store().GetLocalComposers(ctx, msgIDs)
-	candidates := res.Messages
-	if res.HasMore && len(res.Messages) > 0 {
-		preceding, precedingErr := b.imSvc.ListMessages(ctx, channelID, im.Page{Limit: 100, BeforeID: res.Messages[0].ID})
-		if precedingErr == nil {
-			candidates = append(preceding.Messages, res.Messages...)
-		}
-	}
 	actorFor := func(memberID string) map[string]any {
 		if securityDM {
 			return gianSecurityActor()
@@ -1012,7 +983,7 @@ func (b *imUnifiedPABridge) GetHistory(ctx context.Context, channelID, cursor st
 				"hasUnreadReplies": a.UnreadThreads[m.ID],
 			},
 		}
-		if root, rootReplyCount := b.broadcastMirrorRoot(ctx, channelID, m, candidates); root != nil {
+		if root := b.broadcastMirrorRoot(ctx, channelID, m); root != nil {
 			delete(item, "summary")
 			item["kind"] = "reply"
 			item["rootId"] = root.ID
@@ -1020,8 +991,8 @@ func (b *imUnifiedPABridge) GetHistory(ctx context.Context, channelID, cursor st
 			if excerpt := conversationRootExcerpt(root.Body); excerpt != "" {
 				item["rootExcerpt"] = excerpt
 			}
-			if rootReplyCount > 0 {
-				item["rootReplyCount"] = rootReplyCount
+			if root.ReplyCount > 0 {
+				item["rootReplyCount"] = root.ReplyCount
 			}
 		}
 		hydrateIMMessageComposer(item, dataDir, channelID, m, composers[m.ID])
@@ -1363,6 +1334,7 @@ type imWakeOrigin struct {
 	DeliveryID       string
 	PendingQueue     bool
 	ExplicitPosted   bool
+	Primary          bool
 	LastPhase        im.ReceiptPhase
 }
 
@@ -1440,29 +1412,6 @@ func queryBotRunningTurn(ctx context.Context, store *sqlite.DB, botID string) st
 	return strings.TrimSpace(turnID)
 }
 
-func queryBotRunningWorkerTurn(ctx context.Context, store *sqlite.DB, botID string) bool {
-	if store == nil || strings.TrimSpace(botID) == "" {
-		return false
-	}
-	var rawConfig string
-	if err := store.Reader().QueryRowContext(ctx, `
-		SELECT COALESCE(t.config_json, '')
-		FROM turns t
-		JOIN pa_bots b ON b.session_id = t.session_id
-		WHERE b.id = ? AND b.deleted_at IS NULL AND t.status = 'running'
-		ORDER BY t.turn_number DESC
-		LIMIT 1
-	`, botID).Scan(&rawConfig); err != nil {
-		return false
-	}
-	var cfg map[string]any
-	if json.Unmarshal([]byte(rawConfig), &cfg) != nil {
-		return false
-	}
-	kind, _ := cfg["internal_event_kind"].(string)
-	return strings.HasPrefix(kind, "worker.")
-}
-
 func dedupWakeMessageIDs(msgIDs []string) []string {
 	cpIDs := make([]string, 0, len(msgIDs))
 	seen := map[string]bool{}
@@ -1477,102 +1426,24 @@ func dedupWakeMessageIDs(msgIDs []string) []string {
 }
 
 func (t *imWakeTracker) BeginWake(botID, botMemberID, convID string, convKind im.ConversationKind, rootID string, msgIDs []string) uint64 {
-	tok, _ := t.BeginWakeWithPolicy(context.Background(), nil, botID, botMemberID, convID, convKind, rootID, msgIDs, "", false)
+	tok, _ := t.BeginWakeWithPolicy(botID, botMemberID, convID, convKind, rootID, msgIDs, "", false)
 	return tok
 }
 
-// BeginWakeWithPolicy atomically inspects active in-flight IM origins for botID,
-// chooses "queue" when another conversation currently owns the active turn (preventing
-// cross-conversation steering/reply leakage) or "steer_or_queue" for idle/same-conversation
-// wakes, except for a verified owner main-DM wake to a worker event turn, and registers
-// the new wake origin with its pre-generated deliveryID.
+// Only verified owner messages may interrupt. Bind routing independently of scheduling.
 func (t *imWakeTracker) BeginWakeWithPolicy(
-	ctx context.Context,
-	store *sqlite.DB,
-	botID, botMemberID, convID string,
-	convKind im.ConversationKind,
-	rootID string,
-	msgIDs []string,
-	deliveryID string,
-	allowOwnerDMWorkerSteer bool,
+	botID, botMemberID, convID string, convKind im.ConversationKind,
+	rootID string, msgIDs []string, deliveryID string, owner bool,
 ) (uint64, string) {
+	busyPolicy := "queue"
+	if owner {
+		busyPolicy = "steer_or_queue"
+	}
 	if t == nil {
-		return 0, "steer_or_queue"
+		return 0, busyPolicy
 	}
-	runningTurnID := queryBotRunningTurn(ctx, store, botID)
-	var runningQueueIDs, runningDelivIDs map[string]bool
-	var activePAOrigin pa.TurnOrigin
-	hasActivePAOrigin := false
-	if runningTurnID != "" {
-		runningQueueIDs, runningDelivIDs = queryTurnDeliveries(ctx, store, runningTurnID)
-		if orig, err := pa.VerifyBotActiveTurnOriginDB(ctx, store, botID); err == nil {
-			activePAOrigin = orig
-			hasActivePAOrigin = true
-		}
-	}
-
 	t.mu.Lock()
 	defer t.mu.Unlock()
-
-	if runningTurnID != "" {
-		for _, e := range t.entries {
-			if e.BotID != botID {
-				continue
-			}
-			if e.TurnID == runningTurnID ||
-				(e.QueueID != "" && runningQueueIDs[e.QueueID]) ||
-				(e.DeliveryID != "" && runningDelivIDs[e.DeliveryID]) {
-				e.TurnID = runningTurnID
-				e.PendingQueue = false
-			}
-		}
-	}
-
-	ownerDMWorkerSteer := allowOwnerDMWorkerSteer && runningTurnID != "" && queryBotRunningWorkerTurn(ctx, store, botID)
-	hasActiveOtherConv := false
-	hasActiveSameConv := false
-	for _, e := range t.entries {
-		if e.BotID != botID {
-			continue
-		}
-		var active bool
-		if runningTurnID != "" {
-			active = e.TurnID == runningTurnID || (e.TurnID == "" && e.QueueID == "" && !e.PendingQueue)
-		} else {
-			active = !e.PendingQueue && e.QueueID == ""
-		}
-		if !active {
-			continue
-		}
-		if e.ConversationID != convID {
-			if !ownerDMWorkerSteer || e.TurnID != runningTurnID {
-				hasActiveOtherConv = true
-			}
-		} else {
-			hasActiveSameConv = true
-		}
-	}
-
-	if !hasActiveOtherConv && !hasActiveSameConv && runningTurnID != "" && hasActivePAOrigin {
-		switch convKind {
-		case im.ConversationKindDM:
-			if activePAOrigin.Scope == pa.SearchScopeChannel && !ownerDMWorkerSteer {
-				hasActiveOtherConv = true
-			}
-		default:
-			if activePAOrigin.Scope != pa.SearchScopeChannel || activePAOrigin.ChannelID != convID {
-				hasActiveOtherConv = true
-			}
-		}
-	}
-
-	busyPolicy := "steer_or_queue"
-	pendingQueue := false
-	if hasActiveOtherConv {
-		busyPolicy = "queue"
-		pendingQueue = true
-	}
-
 	t.nextTok++
 	tok := t.nextTok
 	t.entries = append(t.entries, &imWakeOrigin{
@@ -1584,7 +1455,8 @@ func (t *imWakeTracker) BeginWakeWithPolicy(
 		RootID:           strings.TrimSpace(rootID),
 		MessageIDs:       dedupWakeMessageIDs(msgIDs),
 		DeliveryID:       strings.TrimSpace(deliveryID),
-		PendingQueue:     pendingQueue,
+		PendingQueue:     !owner && deliveryID != "",
+		Primary:          deliveryID == "",
 	})
 	return tok, busyPolicy
 }
@@ -1597,6 +1469,7 @@ func (t *imWakeTracker) BindDelivery(tok uint64, deliv pa.DeliveryResult) {
 	defer t.mu.Unlock()
 	for _, e := range t.entries {
 		if e.Token == tok {
+			e.Primary = e.Primary || deliv.State == "started"
 			if tid := strings.TrimSpace(deliv.TurnID); tid != "" {
 				e.TurnID = tid
 			}
@@ -1654,6 +1527,7 @@ func (t *imWakeTracker) BindQueuedTurn(ctx context.Context, store *sqlite.DB, qu
 			continue
 		}
 		e.TurnID = turnID
+		e.Primary = true
 		if queueID != "" && e.QueueID == "" {
 			e.QueueID = queueID
 		}
@@ -1798,15 +1672,19 @@ func completeIMWakeOnTurnFinished(
 		return
 	}
 
-	needReplyText := false
+	// Untargeted assistant text is unsafe across conversations or threads.
+	// A steer into a non-IM turn also lacks an IM primary target.
+	targets := map[imWritebackTarget]bool{}
+	hasPrimary, needReplyText := false, false
 	for _, orig := range origins {
-		if orig != nil && orig.ConversationID != "" && !orig.ExplicitPosted {
-			needReplyText = true
-			break
+		if orig != nil && orig.ConversationID != "" {
+			targets[imWritebackTarget{convID: orig.ConversationID, rootID: orig.RootID}] = true
+			hasPrimary = hasPrimary || orig.Primary
+			needReplyText = needReplyText || !orig.ExplicitPosted
 		}
 	}
 	var replyText string
-	if needReplyText && paEngine != nil && bot.SessionID != "" {
+	if len(targets) == 1 && hasPrimary && needReplyText && paEngine != nil && bot.SessionID != "" {
 		replyText = strings.TrimSpace(paEngine.ExtractAssistantTurnReply(ctx, bot.SessionID, turnID))
 	}
 
@@ -1923,6 +1801,12 @@ func (b *imUnifiedPABridge) pageState(ctx context.Context, cid, root string, mes
 			}
 		}
 		d := map[string]any{"state": state, "botId": id}
+		if r.Dispatch != nil && (*r.Dispatch == im.DispatchFailed || *r.Dispatch == im.DispatchOffline) {
+			d["dispatchId"] = "im-receipt:" + r.BotMemberID
+			if r.StatusDetail != "" {
+				d["error"] = r.StatusDetail
+			}
+		}
 		if r.QueuePosition != nil && *r.QueuePosition > 0 {
 			d["queuePosition"] = *r.QueuePosition
 		}

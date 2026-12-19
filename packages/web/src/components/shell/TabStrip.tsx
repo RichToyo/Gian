@@ -23,6 +23,7 @@ export interface TabFace {
   badge?: number | null;
   /** Accessible label for the unread pill. */
   badgeLabel?: string;
+  unreadLabel?: string;
   tooltip?: string;
 }
 
@@ -115,9 +116,10 @@ export function TabItem({
       {renaming ? (
         <RenameInput initial={face.title} onDone={name => onRename?.(name)} onCancel={() => onRenameCancel?.()} />
       ) : (
-        <span className="tt" title={face.tooltip ?? face.title}>{face.title}</span>
+        <span className="tt" style={face.unreadLabel ? { fontWeight: 700 } : undefined} title={face.tooltip ?? face.title}>{face.title}</span>
       )}
       {children}
+      {face.unreadLabel && <span className="cv-dot" data-tone="unread" role="img" aria-label={face.unreadLabel} />}
       {typeof face.badge === 'number' && face.badge > 0 && (
         <span className="tab-badge" data-testid={`tab-badge-${id}`} aria-label={face.badgeLabel}>
           {face.badge > 99 ? '99+' : face.badge}

@@ -303,6 +303,14 @@ export function createMockCompanyImApi(options: MockCompanyImOptions = {}): Comp
       emit();
       return ok({ state: 'disconnected' as const });
     }),
+    reconnect: () => run('reconnect', () => {
+      const gate = requireEnrolled<ImEnrolledStatus>();
+      if (gate) return gate;
+      if (connection === 'auth_failed') return failWith('IM_UNAVAILABLE');
+      connection = 'connected';
+      emit();
+      return ok(status() as ImEnrolledStatus);
+    }),
     unenroll: () => run('unenroll', () => {
       const gate = requireEnrolled<{ state: 'unenrolled' }>();
       if (gate) return gate;
@@ -542,7 +550,7 @@ export function createMockCompanyImApi(options: MockCompanyImOptions = {}): Comp
       const bot = members.find(m => m.id === botId);
       const receipt = receipts.find(r => r.message_id === messageId && r.bot_member_id === botId);
       if (!message || !bot || !receipt) return failWith('IM_NOT_FOUND');
-      if (receipt.dispatch !== 'offline') return failWith('INVALID_ARGUMENT');
+      if (receipt.dispatch !== 'offline' && receipt.dispatch !== 'failed') return failWith('INVALID_ARGUMENT');
       ladder(message, bot);
       const ids = new Set(messages.filter(m => m.conversation_id === id).map(m => m.id));
       return ok(receipts.filter(r => ids.has(r.message_id)).map(r => ({ ...r })));

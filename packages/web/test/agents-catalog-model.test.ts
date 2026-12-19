@@ -16,6 +16,7 @@ import {
   integrationMainAction,
   integrationVersionText,
   isCatalogItemDisabled,
+  sortCatalogItems,
 } from '../src/agents/catalog-model.js';
 import { EN } from '../src/i18n/en.js';
 
@@ -259,9 +260,9 @@ describe('integrationFacts', () => {
     expect(integrationFacts(installed, runtime, undefined, 'gian-official')).toEqual({
       cliPath: '/rt/kimi', cliVersion: '2.8.1', proxyVersion: '0.5.3', developmentSource: false,
     });
-    // Without an active generation the CLI is unknown, the Proxy version is the install.
+    // The host can resolve a local CLI without a managed generation.
     expect(integrationFacts(installed, null, undefined, 'gian-official')).toEqual({
-      cliPath: null, cliVersion: null, proxyVersion: '0.5.3', developmentSource: false,
+      cliPath: '/catalog/kimi', cliVersion: null, proxyVersion: '0.5.3', developmentSource: false,
     });
   });
 
@@ -331,5 +332,33 @@ describe('integrationMainAction', () => {
     expect(integrationMainAction(current, 'a-1')).toEqual({ kind: 'sign-in', agentId: 'a-1' });
     expect(integrationMainAction(item({ availableActions: ['install_proxy'] }), 'a-1'))
       .toEqual({ kind: 'install', action: 'install_proxy' });
+  });
+});
+
+describe('sortCatalogItems', () => {
+  it('sorts alphabetically by trimmed lowercase displayName with lowercase pluginId as tie-breaker without mutating input', () => {
+    const input = [
+      item({ pluginId: 'kimi', displayName: 'Kimi Code' }),
+      item({ pluginId: 'io.acme.zeta', displayName: 'Acme' }),
+      item({ pluginId: 'claude', displayName: 'Claude Code' }),
+      item({ pluginId: 'io.acme.Alpha', displayName: ' acme ' }),
+      item({ pluginId: 'grok', displayName: 'Grok Build' }),
+      item({ pluginId: 'ai.deepseek.harness', displayName: 'DeepSeek Harness' }),
+      item({ pluginId: 'codex', displayName: 'Codex' }),
+      item({ pluginId: 'io.gian.antigravity', displayName: 'Antigravity' }),
+    ];
+    const snapshot = input.map(entry => entry.pluginId);
+    const sorted = sortCatalogItems(input);
+    expect(sorted.map(entry => entry.pluginId)).toEqual([
+      'io.acme.Alpha',
+      'io.acme.zeta',
+      'io.gian.antigravity',
+      'claude',
+      'codex',
+      'ai.deepseek.harness',
+      'grok',
+      'kimi',
+    ]);
+    expect(input.map(entry => entry.pluginId)).toEqual(snapshot);
   });
 });

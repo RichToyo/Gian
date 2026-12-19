@@ -78,7 +78,7 @@ export function BotPage({ bot, detail, workspaceName, workspaces, activity, rend
   const setWorker = (sessionId: string | null) => setBotWorker(bot.id, sessionId);
   const openWorker = detail?.workers.find(item => item.sessionId === worker) ?? null;
   const needs = view?.needsYou.length ?? 0;
-  const status = bot.pausedAt ? 'paused' : needs ? 'needs' : bot.activity === 'idle' && !bot.activeWorkers ? null : 'running';
+  const status = bot.pausedAt ? 'paused' : needs ? 'needs' : (!bot.activity || bot.activity === 'idle') && !(bot.activeWorkers ?? 0) ? null : 'running';
 
   const menu = (): ContextMenuEntry[] => [
     ...(actions.rename ? [{ id: 'rename', label: t('bots8.menu.rename'), shortcut: 'F2', onSelect: actions.rename }] : []),

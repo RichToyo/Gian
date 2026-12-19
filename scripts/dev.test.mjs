@@ -179,5 +179,5 @@ test('dev supervisor builds the complete Host/Web dependency graph before watch 
   const source = await readFile(join(rootDir, 'scripts/dev-supervisor.mjs'), 'utf8');
   assert.match(source, /'--filter', '@gian\/host\^\.\.\.'/);
   assert.match(source, /'--filter', '@gian\/web\^\.\.\.'/);
-  assert.match(source, /'--filter', '@gian\/zcode-proxy'/);
+  assert.doesNotMatch(source, /'--filter', '@gian\/zcode-proxy'/);
 });

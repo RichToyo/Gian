@@ -50,6 +50,8 @@ const (
 	EnvComputerBrokerSocket    = "GIAN_DESKTOP_COMPUTER_BROKER_SOCKET"
 	EnvMCPBrokerSocketAlias    = "GIAN_DESKTOP_MCP_BROKER_SOCKET"
 	EnvIMWakeMaxLookback       = "GIAN_IM_WAKE_MAX_LOOKBACK"
+	EnvIMV2Enabled             = "GIAN_IM_V2_ENABLED"
+	EnvIMV2RemoteURL           = "GIAN_IM_V2_REMOTE_URL"
 )
 
 // ErrInsecureNonLoopbackBind is returned when a non-loopback bind host is
@@ -92,6 +94,8 @@ type Config struct {
 	BrowserBrokerSocket     string
 	ComputerBrokerSocket    string
 	IMWakeMaxLookback       time.Duration
+	IMV2Enabled             bool
+	IMV2RemoteURL           string
 }
 
 // LoadFromEnv parses Config from the provided lookup function (typically os.LookupEnv).
@@ -140,7 +144,7 @@ func LoadFromEnv(lookup func(string) (string, bool)) (Config, error) {
 
 	releaseVersion := getVal(EnvReleaseVersion)
 	if releaseVersion == "" {
-		releaseVersion = "0.8.1"
+		releaseVersion = "0.8.0"
 	}
 
 	releaseRepo := getVal(EnvReleaseRepository)
@@ -167,6 +171,15 @@ func LoadFromEnv(lookup func(string) (string, bool)) (Config, error) {
 			return Config{}, fmt.Errorf("config: invalid %s=%q", EnvIMWakeMaxLookback, rawLookback)
 		}
 		imWakeMaxLookback = parsed
+	}
+	imV2Enabled := true
+	if rawIMV2 := getVal(EnvIMV2Enabled); rawIMV2 != "" {
+		switch strings.ToLower(rawIMV2) {
+		case "0", "false", "off", "no":
+			imV2Enabled = false
+		case "1", "true", "on", "yes":
+			imV2Enabled = true
+		}
 	}
 
 	return Config{
@@ -204,6 +217,8 @@ func LoadFromEnv(lookup func(string) (string, bool)) (Config, error) {
 		BrowserBrokerSocket:     getVal(EnvBrowserBrokerSocket),
 		ComputerBrokerSocket:    getVal(EnvComputerBrokerSocket),
 		IMWakeMaxLookback:       imWakeMaxLookback,
+		IMV2Enabled:             imV2Enabled,
+		IMV2RemoteURL:           getVal(EnvIMV2RemoteURL),
 	}, nil
 }
 

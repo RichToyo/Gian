@@ -37,6 +37,23 @@ test('Proxy product excludes App and private protocol source and reuses the exac
     assert.equal(proxiesExportPath(path), null);
   }
   assert.equal(proxiesExportPath('packages/proxies/dsh-proxy/package.json'), 'packages/proxies/dsh-proxy/package.json');
+  assert.equal(proxiesExportPath('packages/proxies-go/go.mod'), 'packages/proxies-go/go.mod');
+  assert.equal(proxiesExportPath('packages/proxies-go/cmd/codex-proxy/main.go'), 'packages/proxies-go/cmd/codex-proxy/main.go');
+  assert.equal(proxiesExportPath('packages/proxies-go/internal/codex/proxy.go'), 'packages/proxies-go/internal/codex/proxy.go');
+  assert.equal(proxiesExportPath('packages/proxies-go/pkg/proxysdk/server.go'), 'packages/proxies-go/pkg/proxysdk/server.go');
+  for (const path of [
+    'packages/proxies-go/bin/codex-proxy',
+    'packages/proxies-go/bin/dsh-proxy',
+    'packages/proxies-go/dist/codex-proxy',
+    'packages/proxies-go/output/codex-proxy',
+    'packages/proxies-go/coverage/profile.out',
+    'packages/proxies-go/coverage.txt',
+    'packages/proxies-go/codex.test',
+    'packages/proxies-go/internal/codex/cover.out',
+    'packages/proxies-go/codex-proxy.exe',
+  ]) {
+    assert.equal(proxiesExportPath(path), null, path);
+  }
   assert.equal(proxiesExportPath('packages/proxy-kit/src/server.ts'), 'packages/proxy-kit/src/server.ts');
   assert.equal(proxiesExportPath('packages/proxy-kit/dist/server.js'), null);
   assert.equal(proxiesExportPath('packages/host/src/runtime/safe-extract.ts'), 'support/runtime-extractor/src/safe-extract.ts');
@@ -210,6 +227,13 @@ test('fresh Proxies export keeps the RichLogic pin, English gate, and public wor
     'scripts/build-managed-runtime-candidates.mjs': "export const template = 'https://github.com/RichLogic/Gian/releases/download/example';\n",
     'packages/proxies/zcode-proxy/evidence/wp0/note.txt': `historical ${String.fromCodePoint(0x4e2d)}\n`,
     'packages/proxies/codex-proxy/test/fixtures/customization-inventory/p0-evidence/sample.json': '{"ok":true}\n',
+    'packages/proxies-go/go.mod': 'module github.com/RichToyo/gian-proxies-go\n\ngo 1.26\n',
+    'packages/proxies-go/cmd/fixture-proxy/main.go': 'package main\nfunc main() {}\n',
+    'packages/proxies-go/internal/fixture/proxy.go': 'package fixture\n',
+    'packages/proxies-go/pkg/proxysdk/sdk.go': 'package proxysdk\n',
+    'packages/proxies-go/bin/fixture-proxy': 'compiled binary artifact\n',
+    'packages/proxies-go/coverage.out': 'mode: set\n',
+    'packages/proxies-go/fixture.test': 'compiled test binary\n',
   };
   for (const relative of ['scripts/public-english.mjs', 'scripts/check-public-english.mjs', 'scripts/media-review.json', 'delivery/proxies/.github/workflows/public-english.yml']) {
     files[relative] = readFileSync(join(worktree, relative));
@@ -232,6 +256,13 @@ test('fresh Proxies export keeps the RichLogic pin, English gate, and public wor
   assert.doesNotMatch(verifier, /packages\/host\/dist\/runtime\/safe-extract\.js/);
   assert.equal(existsSync(join(output, 'packages/proxies/zcode-proxy/evidence/wp0/note.txt')), false);
   assert.equal(existsSync(join(output, 'packages/proxies/codex-proxy/test/fixtures/customization-inventory/p0-evidence/sample.json')), true);
+  assert.equal(existsSync(join(output, 'packages/proxies-go/go.mod')), true);
+  assert.equal(existsSync(join(output, 'packages/proxies-go/cmd/fixture-proxy/main.go')), true);
+  assert.equal(existsSync(join(output, 'packages/proxies-go/internal/fixture/proxy.go')), true);
+  assert.equal(existsSync(join(output, 'packages/proxies-go/pkg/proxysdk/sdk.go')), true);
+  assert.equal(existsSync(join(output, 'packages/proxies-go/bin/fixture-proxy')), false);
+  assert.equal(existsSync(join(output, 'packages/proxies-go/coverage.out')), false);
+  assert.equal(existsSync(join(output, 'packages/proxies-go/fixture.test')), false);
   assert.equal(existsSync(join(output, '.github/workflows/public-english.yml')), true);
   assert.equal(existsSync(join(output, '.git')), false);
   const cli = readFileSync(join(output, 'scripts/check-public-english.mjs'), 'utf8');

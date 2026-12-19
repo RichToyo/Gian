@@ -182,7 +182,8 @@ func (s *Store) latestThreadReply(ctx context.Context, rootID string) (*Message,
 	row := s.reader.QueryRowContext(ctx, `
 		SELECT m.id, m.remote_id, m.conversation_id, m.sender_member_id, m.root_id,
 		       m.client_msg_id, m.body, m.mentions_json, m.sync_state, m.edited_at, m.created_at,
-		       COALESCE(meta.reply_count, 0), meta.last_reply_at, meta.forward_json, COALESCE(meta.server_seq, 0)
+		       COALESCE(meta.reply_count, 0), meta.last_reply_at, meta.forward_json, COALESCE(meta.server_seq, 0),
+		       COALESCE(m.broadcast_root_id, ''), COALESCE(m.broadcast_reply_id, '')
 		FROM im_messages m
 		LEFT JOIN im_message_meta meta ON meta.message_id = m.id
 		WHERE m.root_id = ?

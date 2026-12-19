@@ -12,13 +12,12 @@ import (
 // BundledProxyVersions maps each canonical provider plugin ID to the exact
 // PluginVersion compiled into Gian's bundled Go proxy binaries.
 var BundledProxyVersions = map[string]string{
-	"claude":              "0.4.6",
-	"codex":               "0.4.6",
-	"io.gian.antigravity": "0.1.11",
-	"kimi":                "0.5.6",
-	"grok":                "0.4.4",
-	"ai.deepseek.harness": "0.4.2",
-	"com.zhipu.zcode":     "0.5.1",
+	"claude":              "0.8.0",
+	"codex":               "0.8.0",
+	"io.gian.antigravity": "0.8.0",
+	"kimi":                "0.8.0",
+	"grok":                "0.8.0",
+	"ai.deepseek.harness": "0.8.0",
 }
 
 // BundledProxyVersion returns the canonical bundled Go proxy version for pluginID,

@@ -36,7 +36,7 @@ export interface FollowControl {
   toggle(): void;
 }
 
-export function ConversationThreadPane({ thread, kind, bots, onClose, onSend, mode = 'side', embedded = false, focusEntryId, onEarlier, follow = null, upload = null, parent = null, composerOptions, extraRows = null }: {
+export function ConversationThreadPane({ thread, kind, bots, onClose, onSend, mode = 'side', embedded = false, focusEntryId, onEarlier, follow = null, upload = null, parent = null, composerOptions, extraRows = null, disabled = false, offlineNotice = null }: {
   thread: ConversationThread;
   kind: ConversationKind;
   bots: ReadonlyMap<string, BotLook>;
@@ -58,6 +58,10 @@ export function ConversationThreadPane({ thread, kind, bots, onClose, onSend, mo
   composerOptions?: Pick<ImComposerProps, 'rich' | 'capture' | 'tools' | 'failure'>;
   /** Rows after the replies (merged forwards into this thread). */
   extraRows?: ReactNode;
+  /** Disables the thread composer (e.g. offline read-only gating). */
+  disabled?: boolean;
+  /** Offline notice banner/pill shown directly above the thread composer. */
+  offlineNotice?: ReactNode;
 }) {
   const t = useT();
   const slots = useGroupSlots();
@@ -70,7 +74,7 @@ export function ConversationThreadPane({ thread, kind, bots, onClose, onSend, mo
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const bodyRef = useRef<HTMLDivElement>(null);
   const items = useMemo(() => threadItems(thread), [thread]);
-  const title = messageTitle(thread.root, t('channel.thread.title'));
+  const title = thread.root.deletedAt ? 'This message was deleted' : messageTitle(thread.root, t('channel.thread.title'));
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => { if (event.key === 'Escape') onClose(); };
@@ -156,8 +160,9 @@ export function ConversationThreadPane({ thread, kind, bots, onClose, onSend, mo
         <div className="cv-thread-dock" data-testid="thread-dock">
           {/* The ephemeral working bar sits right above the composer (PRD §4.5 B). */}
           <LiveDeliveryIndicator messages={[thread.root, ...thread.items]} bots={bots} testId="thread-live-status" />
+          {offlineNotice}
       <ImComposer composer={composer} upload={upload} placeholder={t('channel.thread.placeholder')} testId="thread-composer" retryTestId="thread-retry"
-                  inputRef={inputRef} onSent={() => inputRef.current?.focus()} {...composerOptions}
+                  inputRef={inputRef} onSent={() => inputRef.current?.focus()} disabled={disabled} {...composerOptions}
                   hideMentionButton={kind === 'group' && Boolean(slots.mentionPicker)}
                   failedLabel={t('channel.failed')} sendLabel={t('channel.thread.send')} retryLabel={t('conversations.composer.retry')}
                   extra={<>

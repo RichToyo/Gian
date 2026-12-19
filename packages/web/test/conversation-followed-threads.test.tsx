@@ -5,7 +5,8 @@
 // nextCursor followed (restarting on a new revision), one stable
 // idempotency key per follow/unfollow reused on retries, the owner-wide
 // change event, and the Host routes behind the HTTP source.
-import { act, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { readFollowed } from '../src/conversations/thread-reads.js';
 import userEvent from '@testing-library/user-event';
 import { useState, useSyncExternalStore } from 'react';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -43,6 +44,8 @@ describe('followed threads model', () => {
     expect(ids(orderFollowed(shuffled))).toEqual(ids([...withGroups].sort(compareFollowedThreads)));
     expect(ids(visibleFollowed(withGroups, true))).toEqual(['inbox-dm/update', 'build/question']);
     expect(ids(visibleFollowed(withGroups, false))).toContain('review-dm/later');
+    const rows = withGroups.map(row => !row.root.summary.hasUnreadReplies ? { ...row, lastActivityAt: 99000 } : row);
+    expect(ids(visibleFollowed(rows, false)).at(-1)).toBe('review-dm/later');
   });
 
   it('defaults to all followed threads and remembers the Unread toggle', () => {
@@ -302,7 +305,7 @@ describe('Threads view', () => {
     expect(quiet).not.toHaveAttribute('data-unread');
     expect(quiet).toHaveTextContent('No replies yet');
     expect(screen.getByTestId('entry-count')).toHaveTextContent('2');
-    expect(screen.getByTestId('threads-unread')).toHaveTextContent('Unread2');
+    expect(screen.getByTestId('threads-unread')).toHaveTextContent(/^Unread$/);
 
     // Opening the channel thread reads it: still listed (All), no longer unread.
     await user.click(within(screen.getByTestId('followed-build-question')).getByRole('button', { name: /Open the thread “Check the build” in Build/ }));
@@ -384,17 +387,90 @@ describe('Threads view: inline replies', () => {
   });
   afterEach(() => { vi.unstubAllGlobals(); });
 
-  it('shows the latest 3 replies under the root, with View N more replies that expands and folds again', async () => {
+  it('marks unread rows by button or scoped shortcut, but not from editable controls', async () => {
+    for (const shortcut of [false, true]) {
+      const adapter = fixtureConversations();
+      const view = render(<InlineApp adapter={adapter} />);
+      const button = screen.getByRole('button', { name: 'Mark all read' });
+      const input = document.createElement('textarea');
+      screen.getByTestId('threads-view').append(input);
+      fireEvent.keyDown(input, { key: 'Escape', shiftKey: true });
+      expect(adapter.writes).toHaveLength(0);
+      if (shortcut) fireEvent.keyDown(button, { key: 'Escape', shiftKey: true });
+      else fireEvent.click(button);
+      await waitFor(() => expect(adapter.writes.filter(w => w.op === 'ack')).toHaveLength(2));
+      view.unmount();
+    }
+  });
+
+  it('allows a failed acknowledgement to be retried without caching background pages', async () => {
+    const adapter = fixtureConversations();
+    const ack = vi.spyOn(adapter, 'ack').mockRejectedValueOnce(new Error('Offline'));
+    const store = new ConversationStore(adapter);
+    const row = withGroups.find(item => item.channelId === 'build')!;
+    await expect(readFollowed(store, row)).rejects.toThrow('Offline');
+    await readFollowed(store, row);
+    expect(ack).toHaveBeenCalledTimes(2);
+    expect(store.channel('build').threads.size).toBe(0);
+  });
+
+  it('acknowledges only cards that dwell in view', async () => {
+    vi.stubGlobal('IntersectionObserver', class {
+      constructor(private callback: IntersectionObserverCallback) {}
+      observe(target: Element) {
+        const visible = target.getAttribute('data-testid') === 'followed-build-question';
+        this.callback([{ target, isIntersecting: visible, intersectionRatio: Number(visible) } as IntersectionObserverEntry], this as never);
+      }
+      disconnect() {}
+    });
+    const adapter = fixtureConversations();
+    render(<InlineApp adapter={adapter} />);
+    await screen.findByTestId('reply-public');
+    expect(adapter.writes).toHaveLength(0);
+    await waitFor(() => expect(adapter.writes).toEqual([expect.objectContaining({
+      op: 'ack', input: expect.objectContaining({ rootId: 'question', throughSeq: 3 }),
+    })]), { timeout: 2000 });
+  });
+
+  it('reads the followed thread when its channel mirror dwells in view', async () => {
+    vi.stubGlobal('IntersectionObserver', class {
+      constructor(private callback: IntersectionObserverCallback) {}
+      observe(target: Element) {
+        if (target.hasAttribute('data-mirror-id')) this.callback([
+          { target, isIntersecting: true, intersectionRatio: 1 } as IntersectionObserverEntry,
+        ], this as never);
+      }
+      disconnect() {}
+      unobserve() {}
+    });
+    const adapter = fixtureConversations();
+    const store = new ConversationStore(adapter);
+    await store.loadDirectory();
+    await store.loadHistory('build');
+    render(<LocaleProvider><ConversationView store={store} channelId="build" bots={new Map()} pane={null}
+      onPane={() => undefined} followedThreads={withGroups} /></LocaleProvider>);
+    await waitFor(() => expect(adapter.writes).toContainEqual(expect.objectContaining({
+      op: 'ack', input: expect.objectContaining({ rootId: 'question', throughSeq: 3 }),
+    })), { timeout: 2000 });
+  });
+
+  it('bounds a distinct mirror ID by timestamp, leaving a newer reply unread', async () => {
+    const adapter = fixtureConversations();
+    await readFollowed(new ConversationStore(adapter), withGroups.find(row => row.channelId === 'build')!,
+      { id: 'mirror', createdAt: 2001 });
+    expect(adapter.writes).toEqual([expect.objectContaining({ op: 'ack', input: expect.objectContaining({ rootId: 'question', throughSeq: 2 }) })]);
+  });
+
+  it('shows the latest two replies under the root, with View N more replies that expands and folds again', async () => {
     const { adapter, total } = adapterWithReplies(4);
     const user = userEvent.setup();
     render(<InlineApp adapter={adapter} threads={withGroups.filter(row => row.channelId === 'build')} />);
     const card = screen.getByTestId('followed-build-question');
     const more = await within(card).findByTestId('followed-build-question-more');
-    expect(more).toHaveTextContent(`View ${total - 3} more replies`);
-    // The real shared renderer: the root row and the latest three replies, oldest first.
-    expect(within(card).getByTestId('thread-root-question')).toHaveTextContent('Check the build');
+    expect(more).toHaveTextContent(`View ${total - 2} more replies`);
+    expect(within(card).getByTestId('followed-build-question-root')).toHaveTextContent('Check the build');
     expect(within(card).getAllByTestId(/^reply-/).map(row => row.textContent)).toEqual([
-      expect.stringContaining('Follow-up 2'), expect.stringContaining('Follow-up 3'), expect.stringContaining('Follow-up 4'),
+      expect.stringContaining('Follow-up 3'), expect.stringContaining('Follow-up 4'),
     ]);
     expect(card).toHaveTextContent(`${total} replies`);
 
@@ -402,17 +478,17 @@ describe('Threads view: inline replies', () => {
     expect(within(card).getAllByTestId(/^reply-/)).toHaveLength(total);
     expect(within(card).queryByTestId('followed-build-question-more')).toBeNull();
     await user.click(within(card).getByTestId('followed-build-question-fewer'));
-    expect(within(card).getAllByTestId(/^reply-/)).toHaveLength(3);
+    expect(within(card).getAllByTestId(/^reply-/)).toHaveLength(2);
     // One read per card, not one per render.
     expect(adapter.writes.filter(write => write.op === 'send')).toEqual([]);
   });
 
-  it('shows every reply when there are 3 or fewer, and a quiet line plus the reply box when there are none', async () => {
-    const { adapter, total } = adapterWithReplies(1);
-    expect(total).toBe(3);
+  it('shows both replies for a short thread, and a quiet line plus the reply box when there are none', async () => {
+    const { adapter, total } = adapterWithReplies(0);
+    expect(total).toBe(2);
     render(<InlineApp adapter={adapter} threads={withGroups.filter(row => row.channelId === 'build')} />);
     const card = screen.getByTestId('followed-build-question');
-    await waitFor(() => expect(within(card).getAllByTestId(/^reply-/)).toHaveLength(3));
+    await waitFor(() => expect(within(card).getAllByTestId(/^reply-/)).toHaveLength(2));
     expect(within(card).queryByTestId('followed-build-question-more')).toBeNull();
 
     const quiet = withGroups.find(row => row.root.summary.replyCount === 0)!;

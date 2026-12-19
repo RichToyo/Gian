@@ -2,12 +2,24 @@ package main
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/im"
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/mcp"
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/pa"
 )
+
+func TestIMSendResponseHint(t *testing.T) {
+	short := strings.Repeat("\u00e9", 500)
+	long := short + "x"
+	for text, want := range map[string]bool{short: false, long: true, long + "```": false, long + "| ---": false, long + "|---": false} {
+		result, hinted := imSendResponse(im.SendResult{}, text).(hintedIMSend)
+		if hinted != want || hinted && result.Hint == "" {
+			t.Errorf("unexpected hint for %q: %v", text[len(short):], result.Hint)
+		}
+	}
+}
 
 func TestPAIMAutonomyDMBackgroundAndManagement(t *testing.T) {
 	ctx := context.Background()
@@ -65,7 +77,39 @@ func TestPAIMAutonomyDMBackgroundAndManagement(t *testing.T) {
 	rt.imWakes.BindDelivery(token, delivery)
 	sent := rt.Dispatcher.Dispatch(ctx, actor, "dm-top", "im.messages.send", map[string]any{"text": "quick acknowledgment"}, "idem-dm-top")
 	if !sent.OK {
-		t.Fatalf("DM top-level send failed: %+v", sent)
+		t.Fatalf("DM send failed: %+v", sent)
+	}
+	if root := sent.Data.(im.SendResult).Message.RootID; root == nil || *root != incoming.Message.ID {
+		t.Fatalf("missing automatic DM root: %+v", sent)
+	}
+	if rt.imWakes.replyRoot(bot.ID, delivery.TurnID, "other") != "" || rt.imWakes.replyRoot(bot.ID, "other", dm.ID) != "" {
+		t.Fatal("implicit root crossed conversation or turn")
+	}
+	replyID := sent.Data.(im.SendResult).Message.ID
+	token = rt.imWakes.BeginWake(bot.ID, "bot_"+bot.ID, dm.ID, im.ConversationKindDM, incoming.Message.ID, []string{replyID})
+	rt.imWakes.BindDelivery(token, delivery)
+	send := func(id string, params map[string]any) mcp.ToolResult {
+		params["text"] = id
+		return rt.Dispatcher.Dispatch(ctx, actor, id, "im.messages.send", params, "idem-"+id)
+	}
+	destination, err := rt.IM.CreateChannel(ctx, im.CreateChannelInput{Name: "other-topic", MemberIDs: []string{"bot_" + bot.ID}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cross := send("cross", map[string]any{"conversation_id": destination.ID})
+	if !cross.OK || cross.Data.(im.SendResult).Message.RootID != nil {
+		t.Fatalf("expected independent cross-conversation post: %+v", cross)
+	}
+	nested := send("nested", map[string]any{})
+	if !nested.OK || nested.Data.(im.SendResult).Message.RootID == nil || *nested.Data.(im.SendResult).Message.RootID != incoming.Message.ID {
+		t.Fatalf("missing thread root: %+v", nested)
+	}
+	top := send("new-topic", map[string]any{"top_level": true})
+	if !top.OK || top.Data.(im.SendResult).Message.RootID != nil {
+		t.Fatalf("expected top-level message: %+v", top)
+	}
+	if send("conflict", map[string]any{"top_level": true, "root_id": incoming.Message.ID}).OK {
+		t.Fatal("accepted conflicting threading options")
 	}
 	before, _ := rt.IM.ListMessages(ctx, dm.ID, im.Page{Limit: 20})
 	completeIMWakeOnTurnFinished(ctx, db, rt.PA, rt.IM, rt.imWakes, bot, delivery.TurnID, "completed", "", nil)

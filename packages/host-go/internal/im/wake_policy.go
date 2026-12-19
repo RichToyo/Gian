@@ -73,12 +73,15 @@ func FormatWakeEnvelope(conv Conversation, msgs []Message, totalCount, truncated
 		}
 	}
 
-	b.WriteString(fmt.Sprintf("Note: Use `im.messages.read` (conversation_id=%q) or the compatibility method `pa.channel.read` (channel_id=%q, epoch=%q) to inspect older or full conversation history if needed, and decide whether to reply or stay silent if the topic is stale or already resolved.", conv.ID, conv.ID, "1"))
-	if conv.Kind == ConversationKindChannel {
-		b.WriteString(" When replying with `im.messages.send`, ALWAYS default to threading: pass `root_id` from `root:...` if already in a thread, or from `msg:...` if top-level, unless explicitly starting a brand-new standalone announcement.")
-	} else {
-		b.WriteString(" When replying with `im.messages.send`, ALWAYS keep replies inside `root:...` if already in a thread, and proactively pass `root_id` from `msg:...` for specific tasks, bug reports/investigations, multi-step explanations, follow-up discussions, or Worker progress updates; reserve top-level replies (omitting `root_id`) or `also_send: true` for brief direct answers, brand-new unrelated topics, major milestones, or blocking questions.")
+	fmt.Fprintf(&b, "Note: conversation_id=%q", conv.ID)
+	if len(msgs) > 0 {
+		last := msgs[len(msgs)-1]
+		fmt.Fprintf(&b, " msg_id=%q", last.ID)
+		if last.RootID != nil && strings.TrimSpace(*last.RootID) != "" {
+			fmt.Fprintf(&b, " root_id=%q", strings.TrimSpace(*last.RootID))
+		}
 	}
+	b.WriteString(". Use im.messages.read for older history.")
 	return b.String()
 }
 
@@ -220,7 +223,7 @@ func (s *Store) GetBotChannelWatermark(ctx context.Context, conversationID, botM
 }
 
 // ClaimedWakeBatch represents one primary claimed wake intent plus any sibling pending intents
-// for the same (bot_member_id, conversation_id) atomically coalesced into a single wake turn.
+// for the same bot, conversation, root and sender coalesced into a single wake turn.
 type ClaimedWakeBatch struct {
 	Primary   WakeIntent
 	Coalesced []WakeIntent // All intents in the batch in chronological order (including Primary)
@@ -230,7 +233,7 @@ type ClaimedWakeBatch struct {
 //  1. Expires pending intents whose expires_at <= now OR whose message created_at < cutoff (hard lookback cutoff)
 //     and advances channel wake watermarks past expired messages without triggering wakes.
 //  2. Claims the oldest eligible pending intent for botMemberID as Primary.
-//  3. Coalesces ALL other eligible pending intents for the SAME (botMemberID, Primary.ConversationID)
+//  3. Coalesces other eligible intents with the same bot, conversation, root and sender
 //     under the same claimLease, linking them in im_wake_intent_coalesce so finalizing/releasing
 //     Primary atomically finalizes/releases the entire coalesced batch.
 func (s *Store) ClaimNextCoalescedWakeBatchFiltered(
@@ -354,19 +357,22 @@ func (s *Store) ClaimNextCoalescedWakeBatchFiltered(
 
 		allIntents := []WakeIntent{primary}
 
-		// 3. Coalesce all sibling pending intents for the same (bot_member_id, conversation_id).
+		// 3. Coalesce all sibling pending intents for the same bot, conversation, thread and sender.
 		sibSQL := `
 			SELECT w.id, w.enrollment_id, w.conversation_id, w.message_id, w.bot_member_id,
 			       w.local_bot_id, w.is_remote, w.hop_count, w.status, w.expires_at, w.created_at, w.updated_at
 			FROM im_wake_intents w
 			WHERE w.bot_member_id = ? AND w.conversation_id = ? AND w.status = 'pending' AND w.id <> ?
+			  AND EXISTS (SELECT 1 FROM im_messages a JOIN im_messages b ON b.id=w.message_id
+				WHERE a.id=? AND a.sender_member_id=b.sender_member_id
+				  AND COALESCE(a.root_id,'')=COALESCE(b.root_id,''))
 		`
 		if skipCompany {
 			sibSQL += ` AND w.enrollment_id = ''`
 		}
 		sibSQL += ` ORDER BY w.created_at ASC, w.rowid ASC`
 
-		sibRows, err := tx.QueryContext(ctx, sibSQL, botMemberID, primary.ConversationID, primary.ID)
+		sibRows, err := tx.QueryContext(ctx, sibSQL, botMemberID, primary.ConversationID, primary.ID, primary.MessageID)
 		if err != nil {
 			return err
 		}

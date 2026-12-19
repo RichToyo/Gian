@@ -586,11 +586,15 @@ type SessionWire struct {
 	QuietForOwner       bool                              `json:"quiet_for_owner"`
 	CreatedByActorKind  *string                           `json:"created_by_actor_kind,omitempty"`
 	CreatedByActorID    *string                           `json:"created_by_actor_id,omitempty"`
+	CreatedBySessionID  *string                           `json:"created_by_session_id,omitempty"`
 	Executor            string                            `json:"executor"`
 	ProxyPluginID       *string                           `json:"proxy_plugin_id,omitempty"`
 	Model               *string                           `json:"model"`
 	ApprovalMode        *string                           `json:"approval_mode"`
 	ExecutorConfig      ExecutorConfigStateWire           `json:"executor_config"`
+	TurnConfig          map[string]any                    `json:"turn_config,omitempty"`
+	TurnConfigOptions   []any                             `json:"turn_config_options,omitempty"`
+	TurnConfigRevision  *string                           `json:"turn_config_revision,omitempty"`
 	NativeConfigOptions []any                             `json:"native_config_options"`
 	AvailableActions    map[string]SessionActionStateWire `json:"available_actions,omitempty"`
 	ThinkingEffort      *string                           `json:"thinking_effort"`
@@ -651,6 +655,13 @@ func (s Session) ToWire() SessionWire {
 		v := *s.CreatedByActorKind
 		actorKind = &v
 	}
+	var createdBySessionID *string
+	if actorKind != nil && *actorKind == "internal_session" && s.CreatedByActorID != nil {
+		raw := strings.TrimSpace(*s.CreatedByActorID)
+		if raw != "" && !strings.HasPrefix(raw, "bot:") {
+			createdBySessionID = &raw
+		}
+	}
 	var serviceTier *string
 	if s.ServiceTier != nil && (*s.ServiceTier == "fast" || *s.ServiceTier == "flex") {
 		v := *s.ServiceTier
@@ -708,6 +719,7 @@ func (s Session) ToWire() SessionWire {
 		QuietForOwner:      s.QuietForOwner,
 		CreatedByActorKind: actorKind,
 		CreatedByActorID:   s.CreatedByActorID,
+		CreatedBySessionID: createdBySessionID,
 		Executor:           executor,
 		ProxyPluginID:      proxyPluginID,
 		Model:              s.Model,

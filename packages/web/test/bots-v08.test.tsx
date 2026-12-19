@@ -105,16 +105,21 @@ describe('Bots sidebar (0.8 M5)', () => {
       <BotsSidebar model={model} filter="all" onFilter={vi.fn()} activeKey={null} history={[]}
                    actions={{ openBot, openWorker, openSession: vi.fn() }} />,
     ));
-    expect(within(screen.getByRole('tablist')).getAllByRole('tab').map(tab => tab.textContent?.replace(/\d+$/, ''))).toEqual(['Needs you', 'Unread', 'Running', 'All']);
+    expect(within(screen.getByRole('tablist')).getAllByRole('tab').map(tab => tab.textContent?.replace(/\d+$/, ''))).toEqual(['All', 'Running', 'Unread', 'Needs you']);
     const row = screen.getByTestId('bots8-bot:b1:open');
     expect(row).toHaveTextContent('Dev Bot');
     expect(row).toHaveTextContent('Claude Code · 1 Worker');
     expect(within(row).getByTestId('status-pill')).toHaveTextContent('Needs you');
-    await user.click(screen.getByTestId('bots8-bot:b1:fold'));
+    const fold = screen.getByTestId('bots8-bot:b1:fold');
+    expect(fold.tagName).toBe('BUTTON');
+    expect(fold).toHaveAttribute('type', 'button');
+    expect(fold).toHaveAttribute('aria-expanded', 'false');
+    await user.click(within(fold).getByText('1 Worker'));
+    expect(fold).toHaveAttribute('aria-expanded', 'true');
     expect(openBot).not.toHaveBeenCalled();
     await user.click(screen.getByTestId('bots8-worker:w9'));
     expect(openWorker).toHaveBeenCalledWith('w9', 'b1');
-    await user.click(row);
+    await user.click(within(row).getByText('Dev Bot'));
     expect(openBot).toHaveBeenCalledWith('b1');
     expect(screen.getByText('Repo · 2 chats')).toBeInTheDocument();
     const sessionsToggle = screen.getByTestId('bots8-sessions-toggle');

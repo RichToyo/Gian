@@ -75,7 +75,7 @@ button.imc-card-main:focus-visible { outline: 2px solid var(--accent); outline-o
 .imc-card-path { overflow: hidden; flex: 0 3 auto; min-width: 0; max-width: 200px; text-overflow: ellipsis; }
 .imc-chev { flex: none; width: 13px; height: 13px; color: var(--text-3); }
 .imc-remove { display: inline-grid; place-items: center; flex: none; width: 22px; height: 22px; margin-right: 4px; padding: 0; border: 0; border-radius: var(--r-1);
-  background: none; color: var(--text-3); cursor: pointer; }
+  background: none; color: var(--text-3); text-decoration: none; cursor: pointer; }
 .imc-remove svg { width: 12px; height: 12px; }
 .imc-remove:hover { background: var(--surface-3); color: var(--text); }
 .imc-remove:focus-visible { outline: 2px solid var(--accent); outline-offset: 0; opacity: 1; }

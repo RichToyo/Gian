@@ -487,7 +487,9 @@ async function ensureComputerUseBroker(): Promise<void> {
       artifactDirectory: join(app.getPath('userData'), 'computer-use-artifacts'),
       electron: { desktopCapturer, screen, systemPreferences },
     });
-    globalShortcut.register('CommandOrControl+Shift+Escape', () => computerUseController?.emergencyStop());
+    if (!isIsolatedMultiInstanceMode(process.env)) {
+      globalShortcut.register('CommandOrControl+Shift+Escape', () => computerUseController?.emergencyStop());
+    }
     const broker = new ComputerUseBroker({
       socketPath: computerUseBrokerSocketPath(),
       handler: () => computerUseController,

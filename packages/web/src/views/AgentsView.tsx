@@ -33,7 +33,7 @@ import { localizeCatalogItem } from '../agents/catalog-model.js';
 import { AgentLogo } from '../components/AgentLogo.js';
 import { useResizableWidth, type RailLayoutController } from '../components/RailLayout.js';
 import { SectionListHead, SectionPage } from './SectionPage.js';
-import { agentProxyDisplay, agentSignInState, catalogInstallationStatus } from '../agents/catalog-model.js';
+import { agentProxyDisplay, agentSignInState, catalogInstallationStatus, sortCatalogItems } from '../agents/catalog-model.js';
 import { CatalogBadgeList } from '../agents/badges.js';
 import { AgentDetailPanel } from '../agents/AgentDetailPanel.js';
 import { AgentLoginTerminal } from '../agents/AgentLoginTerminal.js';
@@ -308,7 +308,7 @@ export function AgentsView({ ws, terminalPreferences, focusAgent, railLayout, on
   // GianDev can remain useful while the remote Catalog is unavailable: the
   // Host's bounded legacy metadata is a development-only fallback. Production
   // never manufactures actions when its signed Catalog is empty.
-  const catalogItems: ProxyCatalogItem[] = signedCatalogItems.length > 0
+  const catalogItems: ProxyCatalogItem[] = sortCatalogItems(signedCatalogItems.length > 0
     ? signedCatalogItems
     : window.gianDesktop?.appVariant === 'development'
       ? legacyProxies.map(entry => {
@@ -353,7 +353,7 @@ export function AgentsView({ ws, terminalPreferences, focusAgent, railLayout, on
             availableActions: ['create_agent'],
           } satisfies ProxyCatalogItem;
         })
-      : [];
+      : []);
   // CatalogService preserves local packages without a trusted coordinate so
   // existing My Agents can still be explained. They are not official
   // Integrations and must not leak into Add Agent or global installation.

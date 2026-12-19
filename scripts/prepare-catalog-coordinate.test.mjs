@@ -166,67 +166,8 @@ test('Catalog coordinate binds immutable darwin-arm64 URLs to exact certified by
   );
 });
 
-test('ZCode coordinate downloads a Git-pinned CLI archive and rejects changed provenance', async (t) => {
-  const root = await mkdtemp(join(tmpdir(), 'gian-zcode-coordinate-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
-  const metadata = proxyReleaseMetadata('zcode');
-  const archive = Buffer.from('zcode proxy archive');
-  const manifest = Buffer.from('{"schemaVersion":4}\n');
-  const entry = Buffer.from("process.stdout.write('0.16.9\\n');\n");
-  const tarball = (source) => {
-    const records = [];
-    for (const [name, bytes] of [
-      [zcodeRuntimeSource.entryRelativePath, entry],
-      ['zcode/gian-source.json', Buffer.from(JSON.stringify(source))],
-    ]) {
-      const header = Buffer.alloc(512);
-      header.write(name);
-      header.write('0000755\0', 100);
-      header.write(`${bytes.length.toString(8).padStart(11, '0')}\0`, 124);
-      header[156] = 0x30;
-      header.fill(0x20, 148, 156);
-      const checksum = header.reduce((sum, byte) => sum + byte, 0);
-      header.write(`${checksum.toString(8).padStart(6, '0')}\0 `, 148);
-      records.push(header, bytes, Buffer.alloc((512 - bytes.length % 512) % 512));
-    }
-    return gzipSync(Buffer.concat([...records, Buffer.alloc(1024)]));
-  };
-  const runtimeBytes = tarball(zcodeRuntimeSource);
-  const certificate = releaseCertificate(
-    'zcode',
-    createHash('sha256').update(archive).digest('hex'),
-    createHash('sha256').update(entry).digest('hex'),
-    entry.length,
-  );
-  const runtime = certificate.runtimeArtifacts.find(candidate => candidate.provider === 'zcode');
-  runtime.asset.name = 'zcode-runtime.tar.gz';
-  runtime.asset.path = runtime.asset.name;
-  runtime.asset.sha256 = createHash('sha256').update(runtimeBytes).digest('hex');
-  runtime.asset.size = runtimeBytes.length;
-  const certificatePath = join(root, 'certificate.json');
-  await Promise.all([
-    writeFile(join(root, metadata.asset), archive),
-    writeFile(join(root, `${metadata.asset}.manifest.json`), manifest),
-    writeFile(join(root, runtime.asset.name), runtimeBytes),
-    writeFile(certificatePath, `${JSON.stringify(certificate, null, 2)}\n`),
-  ]);
-
-  const coordinate = await prepareCatalogCoordinate({
-    provider: 'zcode',
-    artifactDir: root,
-    certificatePath,
-  });
-  assert.equal(coordinate.combination.runtime.kind, 'native-binary');
-  assert.equal(coordinate.combination.runtime.format, 'tar.gz');
-  assert.equal(coordinate.combination.runtime.entryRelativePath, zcodeRuntimeSource.entryRelativePath);
-  assert.equal(coordinate.combination.runtime.asset.sha256, runtime.asset.sha256);
-
-  const changed = tarball({ ...zcodeRuntimeSource, commit: 'f'.repeat(40) });
-  runtime.asset.sha256 = createHash('sha256').update(changed).digest('hex');
-  runtime.asset.size = changed.length;
-  await writeFile(join(root, runtime.asset.name), changed);
-  await writeFile(certificatePath, JSON.stringify(certificate));
-  await assert.rejects(prepareCatalogCoordinate({ provider: 'zcode', artifactDir: root, certificatePath }), /pinned Git source/);
+test('dormant proxies cannot supply catalog coordinates', () => {
+  assert.throws(() => proxyReleaseMetadata('zcode'), /not in the shipping package set/);
 });
 
 test('Catalog coordinate rejects non-shipping packages and malformed repositories', async () => {

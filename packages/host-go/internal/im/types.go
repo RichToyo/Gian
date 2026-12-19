@@ -733,12 +733,12 @@ type ConversationSearchResponse struct {
 }
 
 type Member struct {
-	ID          string       `json:"id"`
-	Kind        MemberKind   `json:"kind"`
-	Status      MemberStatus `json:"status"`
-	Handle      string       `json:"handle"`
-	DisplayName string       `json:"display_name"`
-	HostLabel   *string      `json:"host_label"`
+	ID          string          `json:"id"`
+	Kind        MemberKind      `json:"kind"`
+	Status      MemberStatus    `json:"status"`
+	Handle      string          `json:"handle"`
+	DisplayName string          `json:"display_name"`
+	HostLabel   *string         `json:"host_label"`
 	IsLocal     bool            `json:"is_local"`
 	Access      string          `json:"access,omitempty"`
 	Metadata    json.RawMessage `json:"metadata,omitempty"`
@@ -778,6 +778,10 @@ type ForwardCard struct {
 }
 
 type Message struct {
+	// Only top-level also-send mirrors carry these links; RootID stays nil.
+	BroadcastRootID  string `json:"broadcast_root_id,omitempty"`
+	BroadcastReplyID string `json:"broadcast_reply_id,omitempty"`
+
 	PageSeq        int          `json:"-"` // Absolute position in conversation or thread, including its root.
 	ID             string       `json:"id"`
 	ConversationID string       `json:"conversation_id"`
@@ -987,6 +991,7 @@ type DispatchState string
 
 const (
 	DispatchQueued    DispatchState = "queued"
+	DispatchFailed    DispatchState = "failed"
 	DispatchOffline   DispatchState = "offline"
 	DispatchPaused    DispatchState = "paused"
 	DispatchCancelled DispatchState = "cancelled"
@@ -998,6 +1003,7 @@ type Receipt struct {
 	BotMemberID   string         `json:"bot_member_id"`
 	Phase         *ReceiptPhase  `json:"phase"`
 	Dispatch      *DispatchState `json:"dispatch"`
+	StatusDetail  string         `json:"status_detail,omitempty"`
 	QueuePosition *int           `json:"queue_position"`
 	UpdatedAt     string         `json:"updated_at"`
 }
@@ -1069,6 +1075,7 @@ type EventPublisher interface {
 // into a single BotWakeRequest with Messages in chronological order and a prompt-cache-friendly
 // PromptEnvelope carrying immutable minute-level absolute timestamps and a pa.channel.read hint.
 type BotWakeRequest struct {
+	SelfMemberID   string `json:"-"`
 	IntentID       string
 	Attempt        int
 	Conversation   Conversation

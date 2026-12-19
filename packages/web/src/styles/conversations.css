@@ -227,11 +227,14 @@
 .cv-pane-close { flex: none; }
 /* A thread inside the unified drawer: its parent conversation and Follow
    lead the replies as a quiet context line (the drawer owns the title row). */
-.cv-thread-ctx { flex: none; display: flex; align-items: center; gap: 8px; min-width: 0; padding: 2px 10px 4px 14px; }
+.cv-thread-ctx { flex: none; display: flex; align-items: center; gap: 8px; min-width: 0; padding: 2px 10px 0 14px; }
 .cv-thread-ctx .cv-pane-sub { flex: 1; min-width: 0; color: var(--text-3); font-size: var(--fz-12); }
 .cv-thread-drawer[data-head="none"] .cv-thread-ctx { padding-top: 10px; }
 .cv-pane-body { flex: 1; min-height: 0; overflow: auto; padding: 8px 10px 12px; }
-.cv-thread-drawer .cv-pane-body { padding: 6px 12px 0; }
+/* Top padding clears the root message's hover toolbar (.cv-acts: top -12px,
+   plus its 1px --shadow-2 ring / focus-visible outline) so overflow: auto
+   does not clip it when scrolled to the top. */
+.cv-thread-drawer .cv-pane-body { padding: 16px 12px 0; }
 .cv-pane-count { display: flex; align-items: center; gap: 8px; margin: 4px 6px; color: var(--text-3); font-size: var(--fz-12); }
 .cv-pane-count::after { content: ""; height: 1px; flex: 1; background: var(--hairline); }
 .cv-pane .cv-composer { max-width: var(--composer-max-width); margin: 0 10px 10px; }
@@ -327,13 +330,21 @@
 
 /* Threads: the sidebar entry and the followed-threads view. */
 .cv-threads-entry { margin-bottom: 6px; }
+.cv-threads-hd { flex-wrap: wrap; height: auto; min-height: var(--pane-head-h, 48px); gap: 8px; }
+.cv-threads-hd h2:has(.cv-dot) { font-weight: 700; }
+.cv-threads-hd h2 .cv-dot { margin-left: 8px; vertical-align: middle; }
+.cv-threads-hd .cv-followed-jump:disabled { opacity: .45; cursor: default; }
+.cv-followed[data-compact] .cv-bd {
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2;
+  max-height: 3.2em; overflow: hidden; overflow-wrap: anywhere;
+}
 .cv-threads-entry[data-unread="true"] .cv-row-title { font-weight: 700; }
 .cv-threads { display: flex; flex-direction: column; flex: 1; min-width: 0; min-height: 0; background: var(--surface); }
 .cv-seg { display: inline-flex; gap: 2px; padding: 2px; border-radius: var(--r-pill); background: var(--surface-2); }
 .cv-seg button { display: inline-flex; align-items: center; gap: 4px; height: 24px; padding: 0 10px; border: 0; border-radius: var(--r-pill);
   background: none; color: var(--text-2); font: inherit; font-size: var(--fz-12); cursor: pointer; }
 .cv-seg button[aria-pressed="true"] { background: var(--surface); color: var(--text); font-weight: 650; box-shadow: inset 0 0 0 1px var(--hairline-2); }
-.cv-threads-list { display: flex; flex-direction: column; flex: 1; min-height: 0; overflow-y: auto; }
+.cv-threads-list { display: flex; flex-direction: column; flex: 1; min-height: 0; overflow-y: auto; overflow-anchor: none; }
 .cv-threads-list > .cv-list-content { display: flex; flex-direction: column; gap: 12px; padding-block: 16px 24px; }
 /* A followed thread as a Slack-style inline card: context bar, root, the
    latest replies, a compact reply box. Hairline only, no fill change on hover. */
@@ -522,6 +533,7 @@ button.cv-rc:hover { box-shadow: inset 0 0 0 1px var(--accent); }
 .cv-li-src { display: flex; align-items: center; gap: 5px; margin-bottom: 3px; color: var(--text-3); font-size: var(--fz-11); font-weight: 600;
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .cv-li-src svg { width: 12px; height: 12px; flex: none; }
+.cv-li-src-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .cv-li-hd { display: flex; align-items: baseline; gap: 8px; }
 .cv-li-hd time { color: var(--text-3); font-size: var(--fz-11); }
 .cv-li-txt { color: var(--text); line-height: 1.5; }
@@ -627,6 +639,27 @@ button.cv-rc:hover { box-shadow: inset 0 0 0 1px var(--accent); }
 .cv-li-pen svg { width: 15px; height: 15px; }
 .cv-li-tm { margin-top: 2px; color: var(--text-3); font-size: var(--fz-11); }
 .cv-li[data-kind="draft"] .cv-li-a, .cv-li[data-kind="later"] .cv-li-a { opacity: 1; }
+.cv-later-list, .cv-later-list .cv-done-group { display: flex; flex-direction: column; gap: 10px; }
+.cv-li[data-kind="later"] { flex-direction: column; gap: 8px; box-shadow: inset 0 0 0 1px var(--hairline); }
+.cv-later-top { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.cv-later-top .cv-li-src { flex: 1; min-width: 0; margin-bottom: 0; }
+.cv-later-top .cv-li-a { align-items: center; }
+.cv-later-msg { display: flex; align-items: flex-start; gap: 10px; min-width: 0; }
+.cv-later-body { min-width: 0; overflow-wrap: anywhere; }
+.cv-later-body > :first-child { margin-top: 0; }
+.cv-later-body > :last-child { margin-bottom: 0; }
+.cv-later-body pre { max-width: 100%; overflow-x: auto; }
+.cv-later-body[data-collapsed="true"] {
+  max-height: 260px; overflow: hidden;
+  -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 48px), transparent);
+  mask-image: linear-gradient(to bottom, #000 calc(100% - 48px), transparent);
+}
+.cv-later-toggle {
+  display: inline-flex; align-items: center; margin-top: 6px; padding: 2px 0; border: 0;
+  background: none; color: var(--accent-text); font: inherit; font-size: var(--fz-12); font-weight: 550; cursor: pointer;
+}
+.cv-later-toggle:hover { text-decoration: underline; text-underline-offset: 2px; }
+.cv-later-toggle:focus-visible { outline: 2px solid var(--accent-ring); outline-offset: 2px; border-radius: var(--r-1); }
 .cv-done-group { margin-top: 8px; }
 .cv-done-row { display: flex; align-items: center; gap: 6px; padding: 6px 12px; border: 0; background: none; color: var(--text-3); font: inherit;
   font-size: var(--fz-12); font-weight: 650; cursor: pointer; }

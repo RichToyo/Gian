@@ -24,6 +24,7 @@ const (
 type AccountRecord struct {
 	ID                string
 	EnrollmentID      string
+	CompanyID         string
 	ServerURL         string
 	DeviceID          string
 	DeviceLabel       string
@@ -371,17 +372,17 @@ func assertActiveEnrollmentTx(ctx context.Context, tx *sql.Tx, expectedEnrollmen
 func (s *Store) GetAccount(ctx context.Context) (*AccountRecord, error) {
 	var rec AccountRecord
 	var heldInt int
-	var clearing, enrID sql.NullString
+	var clearing, enrID, compID sql.NullString
 	var stateStr, connStr string
 	err := s.reader.QueryRowContext(ctx, `
-		SELECT a.id, COALESCE(m.enrollment_id, ''), a.server_url, a.device_id, a.device_label,
+		SELECT a.id, COALESCE(m.enrollment_id, ''), COALESCE(m.company_id, ''), a.server_url, a.device_id, a.device_label,
 		       a.member_id, a.member_handle, a.member_display_name, a.state, a.connection_state,
 		       a.held, a.last_event_seq, a.clearing_marker, a.created_at, a.updated_at
 		FROM im_accounts a
 		LEFT JOIN im_account_meta m ON m.account_id = a.id
 		WHERE a.id = ?
 	`, defaultAccountRowID).Scan(
-		&rec.ID, &enrID, &rec.ServerURL, &rec.DeviceID, &rec.DeviceLabel,
+		&rec.ID, &enrID, &compID, &rec.ServerURL, &rec.DeviceID, &rec.DeviceLabel,
 		&rec.MemberID, &rec.MemberHandle, &rec.MemberDisplayName,
 		&stateStr, &connStr, &heldInt, &rec.LastEventSeq,
 		&clearing, &rec.CreatedAt, &rec.UpdatedAt,
@@ -394,6 +395,9 @@ func (s *Store) GetAccount(ctx context.Context) (*AccountRecord, error) {
 	}
 	if enrID.Valid {
 		rec.EnrollmentID = enrID.String
+	}
+	if compID.Valid {
+		rec.CompanyID = compID.String
 	}
 	rec.State = AccountState(stateStr)
 	rec.ConnectionState = ConnectionState(connStr)
@@ -449,9 +453,11 @@ func (s *Store) SaveAccount(ctx context.Context, rec AccountRecord) error {
 			return err
 		}
 		_, err = tx.ExecContext(ctx, `
-			INSERT INTO im_account_meta (account_id, enrollment_id) VALUES (?, ?)
-			ON CONFLICT(account_id) DO UPDATE SET enrollment_id = excluded.enrollment_id
-		`, rec.ID, rec.EnrollmentID)
+			INSERT INTO im_account_meta (account_id, enrollment_id, company_id) VALUES (?, ?, ?)
+			ON CONFLICT(account_id) DO UPDATE SET
+				enrollment_id = excluded.enrollment_id,
+				company_id = excluded.company_id
+		`, rec.ID, rec.EnrollmentID, rec.CompanyID)
 		return err
 	})
 }
@@ -2581,9 +2587,11 @@ func insertMessageTx(ctx context.Context, tx *sql.Tx, msg Message) error {
 		INSERT INTO im_messages (
 			id, remote_id, conversation_id, sender_member_id, root_id,
 			client_msg_id, body, mentions_json, reactions_json, sync_state,
-			edited_at, created_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, '[]', ?, ?, ?)
+			edited_at, created_at, broadcast_root_id, broadcast_reply_id
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, '[]', ?, ?, ?, NULLIF(?, ''), NULLIF(?, ''))
 		ON CONFLICT(id) DO UPDATE SET
+			broadcast_root_id = COALESCE(NULLIF(excluded.broadcast_root_id, ''), im_messages.broadcast_root_id),
+			broadcast_reply_id = COALESCE(NULLIF(excluded.broadcast_reply_id, ''), im_messages.broadcast_reply_id),
 			remote_id = COALESCE(excluded.remote_id, im_messages.remote_id),
 			body = excluded.body,
 			mentions_json = excluded.mentions_json,
@@ -2591,7 +2599,7 @@ func insertMessageTx(ctx context.Context, tx *sql.Tx, msg Message) error {
 			edited_at = COALESCE(excluded.edited_at, im_messages.edited_at)
 	`, msg.ID, remoteID, msg.ConversationID, msg.SenderMemberID, rootID,
 		msg.ClientMsgID, msg.Body, string(mentionsJSON), string(msg.SyncState),
-		editedAt, msg.CreatedAt)
+		editedAt, msg.CreatedAt, msg.BroadcastRootID, msg.BroadcastReplyID)
 	if err != nil {
 		return err
 	}
@@ -3302,7 +3310,8 @@ func (s *Store) GetMessage(ctx context.Context, id string) (*Message, error) {
 	row := s.reader.QueryRowContext(ctx, `
 		SELECT m.id, m.remote_id, m.conversation_id, m.sender_member_id, m.root_id,
 		       m.client_msg_id, m.body, m.mentions_json, m.sync_state, m.edited_at, m.created_at,
-		       COALESCE(meta.reply_count, 0), meta.last_reply_at, meta.forward_json, COALESCE(meta.server_seq, 0)
+		       COALESCE(meta.reply_count, 0), meta.last_reply_at, meta.forward_json, COALESCE(meta.server_seq, 0),
+		       COALESCE(m.broadcast_root_id, ''), COALESCE(m.broadcast_reply_id, '')
 		FROM im_messages m
 		LEFT JOIN im_message_meta meta ON meta.message_id = m.id
 		WHERE m.id = ? OR m.remote_id = ?
@@ -3382,7 +3391,8 @@ func (s *Store) FindMessageByClientMsgID(ctx context.Context, conversationID, se
 	row := s.reader.QueryRowContext(ctx, `
 		SELECT m.id, m.remote_id, m.conversation_id, m.sender_member_id, m.root_id,
 		       m.client_msg_id, m.body, m.mentions_json, m.sync_state, m.edited_at, m.created_at,
-		       COALESCE(meta.reply_count, 0), meta.last_reply_at, meta.forward_json, COALESCE(meta.server_seq, 0)
+		       COALESCE(meta.reply_count, 0), meta.last_reply_at, meta.forward_json, COALESCE(meta.server_seq, 0),
+		       COALESCE(m.broadcast_root_id, ''), COALESCE(m.broadcast_reply_id, '')
 		FROM im_messages m
 		LEFT JOIN im_message_meta meta ON meta.message_id = m.id
 		WHERE m.conversation_id = ? AND m.sender_member_id = ? AND m.client_msg_id = ?
@@ -3402,7 +3412,8 @@ func (s *Store) GetLastTopLevelMessage(ctx context.Context, conversationID strin
 	row := s.reader.QueryRowContext(ctx, `
 		SELECT m.id, m.remote_id, m.conversation_id, m.sender_member_id, m.root_id,
 		       m.client_msg_id, m.body, m.mentions_json, m.sync_state, m.edited_at, m.created_at,
-		       COALESCE(meta.reply_count, 0), meta.last_reply_at, meta.forward_json, COALESCE(meta.server_seq, 0)
+		       COALESCE(meta.reply_count, 0), meta.last_reply_at, meta.forward_json, COALESCE(meta.server_seq, 0),
+		       COALESCE(m.broadcast_root_id, ''), COALESCE(m.broadcast_reply_id, '')
 		FROM im_messages m
 		LEFT JOIN im_message_meta meta ON meta.message_id = m.id
 		WHERE m.conversation_id = ? AND m.root_id IS NULL
@@ -3427,7 +3438,7 @@ func scanMessage(sc rowScanner) (Message, error) {
 	if err := sc.Scan(
 		&msg.ID, &remoteID, &msg.ConversationID, &msg.SenderMemberID, &rootID,
 		&msg.ClientMsgID, &msg.Body, &mentionsJSON, &syncStr, &editedAt, &msg.CreatedAt,
-		&msg.ReplyCount, &lastReplyAt, &forwardJSON, &serverSeq,
+		&msg.ReplyCount, &lastReplyAt, &forwardJSON, &serverSeq, &msg.BroadcastRootID, &msg.BroadcastReplyID,
 	); err != nil {
 		return Message{}, err
 	}
@@ -3446,7 +3457,8 @@ func (s *Store) ListMessages(ctx context.Context, conversationID, rootID string,
 		rows, err = s.reader.QueryContext(ctx, `
 			SELECT m.id, m.remote_id, m.conversation_id, m.sender_member_id, m.root_id,
 			       m.client_msg_id, m.body, m.mentions_json, m.sync_state, m.edited_at, m.created_at,
-			       COALESCE(meta.reply_count, 0), meta.last_reply_at, meta.forward_json, COALESCE(meta.server_seq, 0)
+			       COALESCE(meta.reply_count, 0), meta.last_reply_at, meta.forward_json, COALESCE(meta.server_seq, 0),
+			       COALESCE(m.broadcast_root_id, ''), COALESCE(m.broadcast_reply_id, '')
 			FROM im_messages m
 			LEFT JOIN im_message_meta meta ON meta.message_id = m.id
 			WHERE m.conversation_id = ? AND m.root_id IS NULL
@@ -3456,7 +3468,8 @@ func (s *Store) ListMessages(ctx context.Context, conversationID, rootID string,
 		rows, err = s.reader.QueryContext(ctx, `
 			SELECT m.id, m.remote_id, m.conversation_id, m.sender_member_id, m.root_id,
 			       m.client_msg_id, m.body, m.mentions_json, m.sync_state, m.edited_at, m.created_at,
-			       COALESCE(meta.reply_count, 0), meta.last_reply_at, meta.forward_json, COALESCE(meta.server_seq, 0)
+			       COALESCE(meta.reply_count, 0), meta.last_reply_at, meta.forward_json, COALESCE(meta.server_seq, 0),
+			       COALESCE(m.broadcast_root_id, ''), COALESCE(m.broadcast_reply_id, '')
 			FROM im_messages m
 			LEFT JOIN im_message_meta meta ON meta.message_id = m.id
 			WHERE m.conversation_id = ? AND m.root_id = ?
@@ -4197,6 +4210,11 @@ func mergeDuplicateMessageDepsTx(ctx context.Context, tx *sql.Tx, targetConvID, 
 		{`UPDATE im_conversation_meta SET last_message_id = ? WHERE conversation_id IN (?, ?) AND last_message_id = ?`, []any{keepMsgID, compConvID, targetConvID, dupMsgID}},
 		{`UPDATE im_sync_receipts SET message_id = ? WHERE conversation_id IN (?, ?) AND message_id = ?`, []any{keepMsgID, compConvID, targetConvID, dupMsgID}},
 		{`UPDATE im_sync_receipts SET root_id = ? WHERE conversation_id IN (?, ?) AND root_id = ?`, []any{keepMsgID, compConvID, targetConvID, dupMsgID}},
+		{`UPDATE im_messages SET (broadcast_root_id, broadcast_reply_id) =
+		  (SELECT broadcast_root_id, broadcast_reply_id FROM im_messages WHERE id = ?)
+		  WHERE id = ? AND broadcast_root_id IS NULL`, []any{dupMsgID, keepMsgID}},
+		{`UPDATE im_messages SET broadcast_root_id = ? WHERE broadcast_root_id = ?`, []any{keepMsgID, dupMsgID}},
+		{`UPDATE im_messages SET broadcast_reply_id = ? WHERE broadcast_reply_id = ?`, []any{keepMsgID, dupMsgID}},
 		{`UPDATE im_messages SET root_id = ? WHERE conversation_id IN (?, ?) AND root_id = ?`, []any{keepMsgID, compConvID, targetConvID, dupMsgID}},
 		{`INSERT INTO im_message_meta (message_id, reply_count, last_reply_at, forward_json, server_seq)
 		  SELECT ?, reply_count, last_reply_at, forward_json, server_seq FROM im_message_meta WHERE message_id = ?
@@ -4450,7 +4468,8 @@ func (s *Store) ListPinnedMessages(ctx context.Context, conversationID string) (
 		SELECT p.conversation_id, p.message_id, p.pinned_by, p.pinned_at,
 		       m.id, m.remote_id, m.conversation_id, m.sender_member_id, m.root_id,
 		       m.client_msg_id, m.body, m.mentions_json, m.sync_state, m.edited_at, m.created_at,
-		       COALESCE(meta.reply_count, 0), meta.last_reply_at, meta.forward_json, COALESCE(meta.server_seq, 0)
+		       COALESCE(meta.reply_count, 0), meta.last_reply_at, meta.forward_json, COALESCE(meta.server_seq, 0),
+		       COALESCE(m.broadcast_root_id, ''), COALESCE(m.broadcast_reply_id, '')
 		FROM im_pins p
 		JOIN im_messages m ON m.id = p.message_id
 		LEFT JOIN im_message_meta meta ON meta.message_id = m.id
@@ -4473,7 +4492,7 @@ func (s *Store) ListPinnedMessages(ctx context.Context, conversationID string) (
 			&p.ConversationID, &p.MessageID, &p.PinnedBy, &p.PinnedAt,
 			&msg.ID, &remoteID, &msg.ConversationID, &msg.SenderMemberID, &rootID,
 			&msg.ClientMsgID, &msg.Body, &mentionsJSON, &syncStr, &editedAt, &msg.CreatedAt,
-			&msg.ReplyCount, &lastReplyAt, &forwardJSON, &serverSeq,
+			&msg.ReplyCount, &lastReplyAt, &forwardJSON, &serverSeq, &msg.BroadcastRootID, &msg.BroadcastReplyID,
 		); err != nil {
 			return nil, err
 		}
@@ -4727,10 +4746,10 @@ func (s *Store) GetReceipt(ctx context.Context, messageID, botMemberID string) (
 	var phase, dispatch sql.NullString
 	var qPos sql.NullInt64
 	err := s.reader.QueryRowContext(ctx, `
-		SELECT message_id, bot_member_id, phase, dispatch, queue_position, updated_at
+		SELECT message_id, bot_member_id, phase, dispatch, queue_position, CASE WHEN dispatch = 'failed' THEN status_detail ELSE '' END, updated_at
 		FROM im_receipts
 		WHERE message_id = ? AND bot_member_id = ?
-	`, messageID, botMemberID).Scan(&r.MessageID, &r.BotMemberID, &phase, &dispatch, &qPos, &r.UpdatedAt)
+	`, messageID, botMemberID).Scan(&r.MessageID, &r.BotMemberID, &phase, &dispatch, &qPos, &r.StatusDetail, &r.UpdatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -4758,7 +4777,7 @@ func (s *Store) ListReceiptsForConversation(ctx context.Context, conversationID 
 
 func (s *Store) ListPageReceipts(ctx context.Context, conversationID string, ids []string) ([]Receipt, error) {
 	query := `
-		SELECT r.message_id, r.bot_member_id, r.phase, r.dispatch, r.queue_position, r.updated_at
+		SELECT r.message_id, r.bot_member_id, r.phase, r.dispatch, r.queue_position, CASE WHEN r.dispatch = 'failed' THEN r.status_detail ELSE '' END, r.updated_at
 		FROM im_receipts r
 		JOIN im_messages m ON m.id = r.message_id
 		WHERE m.conversation_id = ?`
@@ -4783,7 +4802,7 @@ func (s *Store) ListPageReceipts(ctx context.Context, conversationID string, ids
 		var r Receipt
 		var phase, dispatch sql.NullString
 		var qPos sql.NullInt64
-		if err := rows.Scan(&r.MessageID, &r.BotMemberID, &phase, &dispatch, &qPos, &r.UpdatedAt); err != nil {
+		if err := rows.Scan(&r.MessageID, &r.BotMemberID, &phase, &dispatch, &qPos, &r.StatusDetail, &r.UpdatedAt); err != nil {
 			return nil, err
 		}
 		if phase.Valid && phase.String != "" {
@@ -5887,7 +5906,8 @@ func (s *Store) ListHomeItems(ctx context.Context, ownerMemberIDs []string) ([]H
 	rows, err := s.reader.QueryContext(ctx, `
 		SELECT m.id, m.remote_id, m.conversation_id, m.sender_member_id, m.root_id,
 		       m.client_msg_id, m.body, m.mentions_json, m.sync_state, m.edited_at, m.created_at,
-		       COALESCE(meta.reply_count, 0), meta.last_reply_at, meta.forward_json, COALESCE(meta.server_seq, 0)
+		       COALESCE(meta.reply_count, 0), meta.last_reply_at, meta.forward_json, COALESCE(meta.server_seq, 0),
+		       COALESCE(m.broadcast_root_id, ''), COALESCE(m.broadcast_reply_id, '')
 		FROM im_messages m
 		LEFT JOIN im_message_meta meta ON meta.message_id = m.id
 		ORDER BY m.created_at DESC
@@ -6030,7 +6050,8 @@ func (s *Store) ListLaterItems(ctx context.Context, ownerMemberIDs []string) ([]
 		SELECT DISTINCT l.id, l.conversation_id, l.saved_at, l.done,
 		       m.id, m.remote_id, m.conversation_id, m.sender_member_id, m.root_id,
 		       m.client_msg_id, m.body, m.mentions_json, m.sync_state, m.edited_at, m.created_at,
-		       COALESCE(meta.reply_count, 0), meta.last_reply_at, meta.forward_json, COALESCE(meta.server_seq, 0)
+		       COALESCE(meta.reply_count, 0), meta.last_reply_at, meta.forward_json, COALESCE(meta.server_seq, 0),
+		       COALESCE(m.broadcast_root_id, ''), COALESCE(m.broadcast_reply_id, '')
 		FROM im_later_items l
 		JOIN im_conversation_members cm ON cm.conversation_id = l.conversation_id AND cm.member_id IN (`+strings.Join(ph, ",")+`)
 		JOIN im_messages m ON m.id = l.message_id
@@ -6054,7 +6075,7 @@ func (s *Store) ListLaterItems(ctx context.Context, ownerMemberIDs []string) ([]
 			&item.ID, &item.ConversationID, &item.SavedAt, &doneInt,
 			&msg.ID, &remoteID, &msg.ConversationID, &msg.SenderMemberID, &rootID,
 			&msg.ClientMsgID, &msg.Body, &mentionsJSON, &syncStr, &editedAt, &msg.CreatedAt,
-			&msg.ReplyCount, &lastReplyAt, &forwardJSON, &serverSeq,
+			&msg.ReplyCount, &lastReplyAt, &forwardJSON, &serverSeq, &msg.BroadcastRootID, &msg.BroadcastReplyID,
 		); err != nil {
 			return nil, err
 		}

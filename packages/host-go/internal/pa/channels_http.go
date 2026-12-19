@@ -1272,7 +1272,8 @@ func (e *Engine) handlePostPAChannelMessage(w http.ResponseWriter, r *http.Reque
 				turnSrc = "thread"
 			}
 			if _, wakeErr := e.SendBotMessage(r.Context(), bid, BotMessageRequest{
-				Text: req.Text, Key: req.Key, Items: req.Items, ContextItems: req.ContextItems, ComposerDocument: req.ComposerDocument,
+				IMWake: true,
+				Text:   req.Text, Key: req.Key, Items: req.Items, ContextItems: req.ContextItems, ComposerDocument: req.ComposerDocument,
 				TurnSource:           turnSrc,
 				ChannelID:            chID,
 				Epoch:                chEpoch,

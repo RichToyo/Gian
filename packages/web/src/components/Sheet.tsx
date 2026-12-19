@@ -1,3 +1,4 @@
+import { PreviewActions } from '../editor/PreviewActions.js';
 import { canQuickLook } from '../presentation/quick-look.js';
 import { useEffect, useRef, useState } from 'react';
 import type { OpenAppPrefs } from '@gian/shared';
@@ -572,7 +573,11 @@ export function SheetDocument({
   if ((tab.kind === 'file' || tab.kind === 'text') && tab.loadError) {
     return (
       <div className="sheet-empty">
-        {tab.loadError}
+        {tab.kind === 'file' && tab.fullPath
+          ? <PreviewActions fallback path={tab.fullPath}
+              open={onOpenWith && (name => onOpenWith(tab, { kind: 'system', name }))} />
+          : tab.loadError}
+        {tab.kind === 'file' && tab.fullPath && tab.retryLoad && <span>{tab.loadError}</span>}
         {tab.retryLoad && (
           <button className="btn sm secondary" type="button" onClick={tab.retryLoad}>
             {tr('sheet.retry')}

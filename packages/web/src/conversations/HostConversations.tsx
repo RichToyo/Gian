@@ -194,8 +194,8 @@ export function useHostConversations({ ready, socket = null, connect = connectHo
       settled.current = true;
       onProbeRef.current?.(!!found.conversations);
       if (!found.conversations) return;
-      const store = new ConversationStore(found.conversations);
       const followed = found.followed ? new FollowedThreadsStore(found.followed) : null;
+      const store = new ConversationStore(found.conversations, () => followed?.scheduleRefresh());
       store.start();
       followed?.start();
       void loadAll(store);
@@ -337,7 +337,9 @@ export function HostLaterTab({ runtime, bots, onOpenAt }: {
   const looks = useMemo(() => botLooks(bots), [bots]);
   return (
     <div className="cv-host-tab">
-      <LaterView later={later} directory={snapshot.directory} bots={looks} onOpenAt={onOpenAt} rootText={rootTextOf(runtime)} />
+      <ImLinkScope>
+        <LaterView later={later} directory={snapshot.directory} bots={looks} onOpenAt={onOpenAt} rootText={rootTextOf(runtime)} />
+      </ImLinkScope>
     </div>
   );
 }
@@ -538,7 +540,7 @@ export function HostConversationTab({ runtime, channelId, active = true, bots, a
       {/* Links in the rows go to Panel 2 › Preview / Browser (M1.12, M9.3). */}
       <ImLinkScope>
         <ConversationView key={channelId} store={runtime.store} channelId={channelId} bots={looks} mode={mode} pane={pane} onPane={setPane} focus={focus}
-                          onDecide={decide} decided={decided} onTarget={goTo} {...(followedStore ? { follow } : {})}
+                          onDecide={decide} decided={decided} onTarget={goTo} {...(followedStore ? { follow, followedThreads: followed?.threads ?? NO_THREADS } : {})}
                           onOpenWorker={sessionId => onOpenWorker(sessionId)} agentOf={agentOf} upload={upload} im={im} translation={translation} />
       </ImLinkScope>
     </div>
@@ -566,7 +568,7 @@ export function HostThreadsTab({ runtime, bots, onOpen }: {
       <FollowedThreadsView threads={followed.threads} loaded={followed.loaded} error={followed.error}
                            unreadOnly={unreadOnly} onUnreadOnly={next => { setUnreadOnly(next); saveThreadsUnreadOnly(next); }}
                            unreadThreadCount={followed.unreadThreadCount} pending={followed.pending} bots={looks}
-                           onOpen={onOpen} runtime={runtime}
+                           onOpen={onOpen} runtime={runtime} complete={followed.complete}
                            onSendReply={(thread, input) => sendFollowedReply(runtime.store, thread, input)}
                            onUnfollow={thread => { void followedStore.unfollow(thread); }}
                            onRetry={thread => { void followedStore.retry(thread); }} />
@@ -601,13 +603,13 @@ export function useHostTabUnreadSignature(runtime: HostConversationsRuntime | nu
 /** Tab title, icon, and unread count for a conversation or the shared utility tab. */
 export function describeHostTab(runtime: HostConversationsRuntime | null,
   ref: { kind: 'conversation'; channelId: string } | { kind: 'threads' } | { kind: 'im'; view: 'threads' | 'later' | 'drafts' },
-  bots: readonly BotView[], t: (key: string) => string): { title: string; icon: ReactElement; badge?: number; badgeLabel?: string } {
+  bots: readonly BotView[], t: (key: string) => string): { title: string; icon: ReactElement; badge?: number; badgeLabel?: string; unreadLabel?: string } {
   const threadsFace = () => {
     const unread = runtime?.followed?.getSnapshot().unreadThreadCount ?? 0;
     return {
       title: t('conversations.threads.title'),
       icon: <MessagesSquare size={16} aria-hidden />,
-      ...(unread > 0 ? { badge: unread, badgeLabel: t('conversations.threads.unreadN').replace('{n}', String(unread)) } : {}),
+      ...(unread > 0 ? { unreadLabel: t('conversations.threads.unreadN').replace('{n}', String(unread)) } : {}),
     };
   };
   if (ref.kind === 'threads') return threadsFace();

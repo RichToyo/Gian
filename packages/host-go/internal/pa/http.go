@@ -851,6 +851,7 @@ func (e *Engine) handleBotEntryRetry(w http.ResponseWriter, r *http.Request) {
 	}
 	retryReq := BotMessageRequest{
 		IMWake:               origPayload["im_wake"] == true,
+		QuietCompletion:      origPayload["quiet_completion"] == true,
 		Busy:                 "queue",
 		Text:                 text,
 		TurnSource:           evSrc,

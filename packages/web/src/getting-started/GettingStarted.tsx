@@ -15,6 +15,7 @@ import {
   loadProxyCatalog,
 } from '../api.js';
 import { AgentLoginTerminal } from '../agents/AgentLoginTerminal.js';
+import { sortCatalogItems } from '../agents/catalog-model.js';
 import { CLI_LOGIN_PLUGIN_IDS } from '../agents/login-support.js';
 import { AgentLogo } from '../components/AgentLogo.js';
 import { GitHubConnect } from '../components/GitHubConnect.js';
@@ -74,7 +75,6 @@ const AGENT_VENDORS: Readonly<Record<string, string>> = {
   'ai.deepseek.harness': 'DeepSeek',
   grok: 'xAI',
   kimi: 'Moonshot AI',
-  'com.zhipu.zcode': 'Z.ai',
 };
 
 /** The saved Agent that speaks for an Integration: an enabled, ready one
@@ -91,8 +91,8 @@ function representativeAgent(agents: UserAgentStatus[], pluginId: string): UserA
 /** Every official Integration once, in Catalog order, then saved Agents of
  *  other kinds. A new profile's pre-created Agents get no special place. */
 export function agentChoices(items: ProxyCatalogItem[], agents: UserAgentStatus[]): AgentChoice[] {
-  const official = items.filter(item => item.installation.latestVersion !== null
-    || item.installation.state === 'installed');
+  const official = sortCatalogItems(items.filter(item => item.installation.latestVersion !== null
+    || item.installation.state === 'installed'));
   const choices: AgentChoice[] = official.map(item => ({
     pluginId: item.pluginId,
     name: item.displayName,

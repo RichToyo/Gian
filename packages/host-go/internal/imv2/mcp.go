@@ -1,0 +1,729 @@
+package imv2
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+
+	"github.com/google/uuid"
+
+	"github.com/RichToyo/Gian-IM/pkg/contract"
+	"github.com/RichToyo/Gian-IM/pkg/sdk"
+
+	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/im"
+	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/pa"
+)
+
+// ChannelDriver adapts Runtime to pa.ChannelDriver and mcp.IMRuntime.
+type ChannelDriver struct {
+	rt *Runtime
+}
+
+// NewChannelDriver returns a pa.ChannelDriver / mcp.IMRuntime backed by rt.
+func (r *Runtime) NewChannelDriver() *ChannelDriver {
+	return &ChannelDriver{rt: r}
+}
+
+func (d *ChannelDriver) botActor(ctx context.Context, botID string) contract.Actor {
+	snap := d.rt.snapshot()
+	if bot, ok := d.rt.lookupLocalBot(botID); ok {
+		mid := bot.MemberID
+		if snap.mode == ModeRemote && isSyntheticLocalBotMemberID(bot.ID, mid) {
+			mid = d.rt.EnsureLocalBotPublished(ctx, bot.ID)
+		}
+		return contract.Actor{Kind: contract.Bot, ID: mid, HostID: snap.localHostID}
+	}
+	memberID := strings.TrimSpace(botID)
+	if !strings.HasPrefix(memberID, "bot_") && !strings.HasPrefix(memberID, "mem_") {
+		memberID = "bot_" + memberID
+	}
+	return contract.Actor{Kind: contract.Bot, ID: memberID, HostID: snap.localHostID}
+}
+
+// VerifyBotConversationMembership implements mcp.IMVerifier for IM V2 conversations.
+func (d *ChannelDriver) VerifyBotConversationMembership(ctx context.Context, botID, conversationID string) error {
+	if d == nil || d.rt == nil {
+		return errors.New("IM V2 runtime unavailable")
+	}
+	if _, err := d.resolveConversation(ctx, botID, conversationID); err != nil {
+		return err
+	}
+	return nil
+}
+
+// VerifyBotMessageMembership implements mcp.IMVerifier for IM V2 messages.
+func (d *ChannelDriver) VerifyBotMessageMembership(ctx context.Context, botID, messageID string) error {
+	if d == nil || d.rt == nil {
+		return errors.New("IM V2 runtime unavailable")
+	}
+	actor := d.botActor(ctx, botID)
+	botCtx := sdk.WithAsBot(ctx, actor.ID)
+	convID, err := d.rt.findMessageConversationAs(botCtx, messageID)
+	if err != nil {
+		return fmt.Errorf("message %q not found", messageID)
+	}
+	return d.VerifyBotConversationMembership(ctx, botID, convID)
+}
+
+// CheckChannelEntryOwnership implements mcp.IMVerifier for IM V2 channel/thread entries.
+func (d *ChannelDriver) CheckChannelEntryOwnership(ctx context.Context, botID, targetID string, live pa.TurnOrigin) (found bool, owns bool, err error) {
+	if d == nil || d.rt == nil || strings.TrimSpace(targetID) == "" {
+		return false, false, nil
+	}
+	actor := d.botActor(ctx, botID)
+	botCtx := sdk.WithAsBot(ctx, actor.ID)
+	snap := d.rt.snapshot()
+	if live.ChannelID != "" {
+		if msg, gErr := snap.client.GetMessage(botCtx, live.ChannelID, targetID); gErr == nil {
+			if live.RootID != "" && targetID != live.RootID && msg.RootID != live.RootID {
+				return true, false, nil
+			}
+			return true, true, nil
+		}
+	}
+	if otherConv, fErr := d.rt.findMessageConversationAs(botCtx, targetID); fErr == nil && otherConv != "" {
+		return true, otherConv == live.ChannelID, nil
+	}
+	return false, false, nil
+}
+
+func (d *ChannelDriver) resolveConversation(ctx context.Context, botID, convID string) (contract.Conversation, error) {
+	actor := d.botActor(ctx, botID)
+	snap := d.rt.snapshot()
+	botCtx := sdk.WithAsBot(ctx, actor.ID)
+	convID = strings.TrimSpace(convID)
+	if convID == "" {
+		conv, _, err := d.rt.openOrCreateDM(ctx, actor.ID)
+		if err != nil {
+			return contract.Conversation{}, mapSDKErrorToPA(err)
+		}
+		return conv, nil
+	}
+	conv, err := snap.client.GetConversation(botCtx, convID)
+	if err != nil {
+		return contract.Conversation{}, mapSDKErrorToPA(err)
+	}
+	members, err := snap.client.ListMembers(botCtx, convID)
+	if err != nil {
+		return contract.Conversation{}, mapSDKErrorToPA(err)
+	}
+	if !slices.ContainsFunc(members, func(m contract.Member) bool { return m.Actor.ID == actor.ID }) {
+		return contract.Conversation{}, fmt.Errorf("%w: bot is not a member of conversation %s", pa.ErrPermissionDenied, convID)
+	}
+	return conv, nil
+}
+
+// ReadChannel implements pa.ChannelDriver.
+func (d *ChannelDriver) ReadChannel(ctx context.Context, req pa.ChannelReadRequest) (any, error) {
+	conv, err := d.resolveConversation(ctx, req.BotID, req.ChannelID)
+	if err != nil {
+		return nil, err
+	}
+	actor := d.botActor(ctx, req.BotID)
+	msgs, err := d.rt.Client().ListMessages(sdk.WithAsBot(ctx, actor.ID), conv.ID, strings.TrimSpace(req.RootID))
+	if err != nil {
+		return nil, mapSDKErrorToPA(err)
+	}
+	limit := req.Limit
+	if limit <= 0 || limit > im.MaxPageLimit {
+		limit = im.DefaultPageLimit
+	}
+	hasMore := false
+	if len(msgs) > limit {
+		msgs = msgs[:limit]
+		hasMore = true
+	}
+	out := make([]im.Message, 0, len(msgs))
+	for _, m := range msgs {
+		out = append(out, toIMMessage(m))
+	}
+	var namePtr *string
+	if conv.Name != "" {
+		n := conv.Name
+		namePtr = &n
+	}
+	return im.BotChannelHistoryResponse{
+		ConversationID: conv.ID,
+		Kind:           string(conv.Kind),
+		Name:           namePtr,
+		Messages:       out,
+		HasMore:        hasMore,
+	}, nil
+}
+
+// ReactEntry implements pa.ChannelDriver, using the proper bot actor ID and
+// returning a {"reactions": [...]} envelope (fixing the V1 bare-array/wrong-actor bug).
+func (d *ChannelDriver) ReactEntry(ctx context.Context, req pa.ChannelReactRequest) (any, error) {
+	actor := d.botActor(ctx, req.BotID)
+	convID, err := d.rt.findMessageConversationAs(sdk.WithAsBot(ctx, actor.ID), req.EntryID)
+	if err != nil {
+		return nil, mapSDKErrorToPA(err)
+	}
+	reactions, err := d.rt.setReactionAs(ctx, actor, convID, req.EntryID, req.Emoji, req.Present)
+	if err != nil {
+		return nil, mapSDKErrorToPA(err)
+	}
+	return map[string]any{"reactions": reactions}, nil
+}
+
+// ReplyChannel implements pa.ChannelDriver.
+func (d *ChannelDriver) ReplyChannel(ctx context.Context, req pa.ChannelReplyRequest) (any, error) {
+	actor := d.botActor(ctx, req.BotID)
+	convID, err := d.rt.findMessageConversationAs(sdk.WithAsBot(ctx, actor.ID), req.RootID)
+	if err != nil {
+		return nil, mapSDKErrorToPA(err)
+	}
+	return d.sendAsBot(ctx, req.BotID, convID, req.Text, req.RootID, req.AlsoSend, req.MentionedBotIDs, nil)
+}
+
+// PostChannel implements pa.ChannelDriver.
+func (d *ChannelDriver) PostChannel(ctx context.Context, req pa.ChannelPostRequest) (any, error) {
+	conv, err := d.resolveConversation(ctx, req.BotID, req.ChannelID)
+	if err != nil {
+		return nil, err
+	}
+	return d.sendAsBot(ctx, req.BotID, conv.ID, req.Text, "", false, req.MentionedBotIDs, nil)
+}
+
+func (d *ChannelDriver) sendAsBot(ctx context.Context, botID, convID, text, rootID string, alsoSend bool, mentionIDs []string, attachments []contract.AttachmentRef) (map[string]any, error) {
+	mentions := make([]contract.Actor, 0, len(mentionIDs))
+	for _, id := range mentionIDs {
+		id = strings.TrimSpace(id)
+		if id == "" {
+			continue
+		}
+		if bot, ok := d.rt.lookupLocalBot(id); ok {
+			id = bot.MemberID
+		} else if _, ok := d.rt.lookupRemoteMember(id); ok {
+			// Already a known remote member ID.
+		} else {
+			lower := strings.ToLower(strings.TrimPrefix(id, "@"))
+			resolved := false
+			for _, lb := range d.rt.listLocalBots() {
+				if strings.ToLower(lb.Handle) == lower {
+					id = lb.MemberID
+					resolved = true
+					break
+				}
+			}
+			if !resolved {
+				for _, rm := range d.rt.listRemoteMembersSnapshot() {
+					if strings.ToLower(rm.Handle) == lower {
+						id = rm.ID
+						resolved = true
+						break
+					}
+				}
+			}
+			if !resolved && !strings.HasPrefix(id, "bot_") && !strings.HasPrefix(id, "mem_") {
+				id = "bot_" + id
+			}
+		}
+		mentions = append(mentions, d.rt.memberForID(id).Actor)
+	}
+	cleanRoot := strings.TrimSpace(rootID)
+	actor := d.botActor(ctx, botID)
+	msg, err := d.rt.Client().SendMessage(sdk.WithAsBot(ctx, actor.ID), contract.SendMessageCmd{
+		ClientMsgID:    uuid.NewString(),
+		Actor:          actor,
+		ConversationID: convID,
+		Body:           text,
+		RootID:         cleanRoot,
+		AlsoSend:       alsoSend,
+		Mentions:       mentions,
+		Attachments:    attachments,
+	})
+	if err != nil {
+		return nil, mapSDKErrorToPA(err)
+	}
+	if d.rt.onExplicitPost != nil {
+		d.rt.onExplicitPost(botID, convID, cleanRoot)
+	}
+	delivery := im.DeliverySent
+	if msg.Pending {
+		delivery = im.DeliveryPending
+	}
+	return map[string]any{
+		"message":  toWireMessage(msg),
+		"delivery": delivery,
+	}, nil
+}
+
+// CallIM implements mcp.IMRuntime for im.messages.* and im.conversations.* tools.
+func (d *ChannelDriver) CallIM(ctx context.Context, botID, _ string, method string, params map[string]any) (any, error) {
+	if d == nil || d.rt == nil {
+		return nil, errors.New("IM V2 runtime unavailable")
+	}
+	switch method {
+	case "im.messages.send":
+		return d.callSend(ctx, botID, params)
+	case "im.messages.read":
+		return d.ReadChannel(ctx, pa.ChannelReadRequest{
+			BotID:     botID,
+			ChannelID: paramString(params, "conversation_id"),
+			RootID:    paramString(params, "root_id"),
+			Cursor:    paramString(params, "cursor"),
+			Limit:     paramLimit(params),
+		})
+	case "im.messages.search":
+		return d.callSearchMessages(ctx, botID, params)
+	case "im.messages.manage":
+		return d.callManageMessage(ctx, botID, params)
+	case "im.conversations.list":
+		return d.callListConversations(ctx, botID, params)
+	case "im.conversations.manage":
+		return d.callManageConversation(ctx, botID, params)
+	default:
+		return nil, fmt.Errorf("%w: unsupported IM method %q", pa.ErrInvalidArgument, method)
+	}
+}
+
+func (d *ChannelDriver) callSearchMessages(ctx context.Context, botID string, params map[string]any) (any, error) {
+	actor := d.botActor(ctx, botID)
+	convID := paramString(params, "conversation_id")
+	if convID != "" {
+		if _, err := d.resolveConversation(ctx, botID, convID); err != nil {
+			return nil, err
+		}
+	}
+	query := firstNonEmpty(paramString(params, "query"), paramString(params, "q"))
+	if query == "" {
+		return map[string]any{"items": []map[string]any{}}, nil
+	}
+	limit := paramLimit(params)
+	snap := d.rt.snapshot()
+	found, err := snap.client.SearchMessages(sdk.WithAsBot(ctx, actor.ID), snap.companyID, convID, []string{actor.ID}, query, limit)
+	if err != nil {
+		return nil, mapSDKErrorToPA(err)
+	}
+	items := make([]map[string]any, 0, len(found))
+	for _, m := range found {
+		items = append(items, map[string]any{
+			"conversation_id": m.ConversationID,
+			"message":         toWireMessage(m),
+		})
+	}
+	return map[string]any{"items": items}, nil
+}
+
+const maxMCPAttachments = 20
+
+func parseAttachmentPaths(params map[string]any) ([]string, error) {
+	raw, exists := params["attachment_paths"]
+	if !exists || raw == nil {
+		return nil, nil
+	}
+	switch items := raw.(type) {
+	case []string:
+		if len(items) > maxMCPAttachments {
+			return nil, fmt.Errorf("%w: attachment_paths exceeds maximum of %d items", pa.ErrInvalidArgument, maxMCPAttachments)
+		}
+		out := make([]string, 0, len(items))
+		for _, item := range items {
+			p := strings.TrimSpace(item)
+			if p == "" {
+				return nil, fmt.Errorf("%w: attachment_paths must not contain empty paths", pa.ErrInvalidArgument)
+			}
+			out = append(out, p)
+		}
+		return out, nil
+	case []any:
+		if len(items) > maxMCPAttachments {
+			return nil, fmt.Errorf("%w: attachment_paths exceeds maximum of %d items", pa.ErrInvalidArgument, maxMCPAttachments)
+		}
+		out := make([]string, 0, len(items))
+		for _, item := range items {
+			s, ok := item.(string)
+			if !ok {
+				return nil, fmt.Errorf("%w: attachment_paths entries must be strings", pa.ErrInvalidArgument)
+			}
+			p := strings.TrimSpace(s)
+			if p == "" {
+				return nil, fmt.Errorf("%w: attachment_paths must not contain empty paths", pa.ErrInvalidArgument)
+			}
+			out = append(out, p)
+		}
+		return out, nil
+	default:
+		return nil, fmt.Errorf("%w: attachment_paths must be an array of file paths", pa.ErrInvalidArgument)
+	}
+}
+
+func (d *ChannelDriver) callSend(ctx context.Context, botID string, params map[string]any) (any, error) {
+	conv, err := d.resolveConversation(ctx, botID, paramString(params, "conversation_id"))
+	if err != nil {
+		return nil, err
+	}
+	rootID := paramString(params, "root_id")
+	if paramBool(params, "top_level") && rootID != "" {
+		return nil, fmt.Errorf("%w: top_level cannot be true with root_id", pa.ErrInvalidArgument)
+	}
+	attachmentPaths, err := parseAttachmentPaths(params)
+	if err != nil {
+		return nil, err
+	}
+	text := paramString(params, "text")
+	if text == "" && len(attachmentPaths) == 0 {
+		return nil, fmt.Errorf("%w: text or attachment_paths is required", pa.ErrInvalidArgument)
+	}
+	actor := d.botActor(ctx, botID)
+	botCtx := sdk.WithAsBot(ctx, actor.ID)
+	if rootID != "" {
+		root, err := d.rt.Client().GetMessage(botCtx, conv.ID, rootID)
+		if err != nil {
+			return nil, mapSDKErrorToPA(err)
+		}
+		if root.RootID != "" {
+			rootID = root.RootID
+		}
+	}
+	var attachments []contract.AttachmentRef
+	if len(attachmentPaths) > 0 {
+		attachments = make([]contract.AttachmentRef, 0, len(attachmentPaths))
+		for _, p := range attachmentPaths {
+			ref, uErr := d.rt.uploadLocalAttachmentFile(botCtx, conv.ID, p, "")
+			if uErr != nil {
+				if errors.Is(uErr, pa.ErrNotFound) {
+					return nil, fmt.Errorf("%w: %v", pa.ErrInvalidArgument, uErr)
+				}
+				return nil, uErr
+			}
+			attachments = append(attachments, ref)
+		}
+	}
+	return d.sendAsBot(ctx, botID, conv.ID, text, rootID, paramBool(params, "also_send"), paramStrings(params, "mentioned_bot_ids"), attachments)
+}
+
+func (d *ChannelDriver) callManageMessage(ctx context.Context, botID string, params map[string]any) (any, error) {
+	actor := d.botActor(ctx, botID)
+	convID := paramString(params, "conversation_id")
+	msgID := paramString(params, "message_id")
+	if convID == "" {
+		found, err := d.rt.findMessageConversationAs(sdk.WithAsBot(ctx, actor.ID), msgID)
+		if err != nil {
+			return nil, mapSDKErrorToPA(err)
+		}
+		convID = found
+	}
+	if _, err := d.resolveConversation(ctx, botID, convID); err != nil {
+		return nil, err
+	}
+	client := d.rt.Client()
+	action := paramString(params, "action")
+	switch action {
+	case "edit":
+		if err := client.EditMessage(ctx, contract.EditMessageCmd{
+			OpID:           uuid.NewString(),
+			Actor:          actor,
+			ConversationID: convID,
+			MessageID:      msgID,
+			Body:           paramString(params, "text"),
+		}); err != nil {
+			return nil, mapSDKErrorToPA(err)
+		}
+		msg, err := client.GetMessage(sdk.WithAsBot(ctx, actor.ID), convID, msgID)
+		if err != nil {
+			return nil, mapSDKErrorToPA(err)
+		}
+		d.rt.broadcast("im:message_updated", im.WSMessageUpdatedEvent{
+			Type:           "im:message_updated",
+			ConversationID: convID,
+			Message:        toIMMessage(msg),
+		})
+		d.rt.emitChanged("message", convID)
+		return map[string]any{"message": toWireMessage(msg)}, nil
+	case "delete":
+		if err := client.DeleteMessage(ctx, contract.DeleteMessageCmd{
+			OpID:           uuid.NewString(),
+			Actor:          actor,
+			ConversationID: convID,
+			MessageID:      msgID,
+		}); err != nil {
+			return nil, mapSDKErrorToPA(err)
+		}
+		if msg, gErr := client.GetMessage(sdk.WithAsBot(ctx, actor.ID), convID, msgID); gErr == nil {
+			d.rt.broadcast("im:message_updated", im.WSMessageUpdatedEvent{
+				Type:           "im:message_updated",
+				ConversationID: convID,
+				Message:        toIMMessage(msg),
+			})
+		}
+		d.rt.emitChanged("message", convID)
+		return map[string]any{"deleted": true, "message_id": msgID}, nil
+	case "react":
+		reactions, err := d.rt.setReactionAs(ctx, actor, convID, msgID, paramString(params, "emoji"), paramBool(params, "present"))
+		if err != nil {
+			return nil, mapSDKErrorToPA(err)
+		}
+		return map[string]any{"reactions": reactions}, nil
+	case "pin", "unpin":
+		if err := client.SetPin(ctx, contract.SetPinCmd{
+			OpID:           uuid.NewString(),
+			Actor:          actor,
+			ConversationID: convID,
+			MessageID:      msgID,
+			Pinned:         action == "pin",
+		}); err != nil {
+			return nil, mapSDKErrorToPA(err)
+		}
+		pins, err := d.rt.buildPins(ctx, convID)
+		if err != nil {
+			return nil, mapSDKErrorToPA(err)
+		}
+		return map[string]any{"pins": pins}, nil
+	case "later":
+		if err := client.SetSaved(ctx, contract.SetSavedCmd{
+			OpID:           uuid.NewString(),
+			Actor:          actor,
+			ConversationID: convID,
+			MessageID:      msgID,
+			Saved:          true,
+		}); err != nil {
+			return nil, mapSDKErrorToPA(err)
+		}
+		return map[string]any{"saved": true, "message_id": msgID}, nil
+	case "forward":
+		targetID := paramString(params, "target_conversation_id")
+		if _, err := d.resolveConversation(ctx, botID, targetID); err != nil {
+			return nil, err
+		}
+		src, err := client.GetMessage(sdk.WithAsBot(ctx, actor.ID), convID, msgID)
+		if err != nil {
+			return nil, mapSDKErrorToPA(err)
+		}
+		body := fmt.Sprintf("> %s: %s", src.Sender.ID, src.Body)
+		if note := paramString(params, "text"); note != "" {
+			body = note + "\n" + body
+		}
+		return d.sendAsBot(ctx, botID, targetID, body, "", false, nil, nil)
+	default:
+		return nil, fmt.Errorf("%w: unsupported message action %q", pa.ErrInvalidArgument, action)
+	}
+}
+
+func (d *ChannelDriver) callListConversations(ctx context.Context, botID string, params map[string]any) (any, error) {
+	actor := d.botActor(ctx, botID)
+	botCtx := sdk.WithAsBot(ctx, actor.ID)
+	snap := d.rt.snapshot()
+	kind := paramString(params, "kind")
+	if kind == "" {
+		kind = "all"
+	}
+	query := strings.ToLower(paramString(params, "query"))
+	convs, err := snap.client.ListConversations(botCtx, snap.companyID)
+	if err != nil {
+		return nil, mapSDKErrorToPA(err)
+	}
+	items := make([]im.Conversation, 0)
+	for _, c := range convs {
+		if kind != "all" && string(c.Kind) != kind {
+			continue
+		}
+		members, err := snap.client.ListMembers(botCtx, c.ID)
+		if err != nil {
+			continue
+		}
+		if !slices.ContainsFunc(members, func(m contract.Member) bool { return m.Actor.ID == actor.ID }) {
+			continue
+		}
+		if query != "" && !strings.Contains(strings.ToLower(c.ID+" "+c.Name), query) {
+			continue
+		}
+		items = append(items, toIMConversation(c, members))
+	}
+	return map[string]any{"conversations": items}, nil
+}
+
+func (d *ChannelDriver) callManageConversation(ctx context.Context, botID string, params map[string]any) (any, error) {
+	actor := d.botActor(ctx, botID)
+	snap := d.rt.snapshot()
+	action := paramString(params, "action")
+	convID := paramString(params, "conversation_id")
+	switch action {
+	case "create_channel":
+		conv, err := snap.client.CreateConversation(ctx, contract.CreateConversationCmd{
+			OpID:         uuid.NewString(),
+			Actor:        actor,
+			CompanyID:    snap.companyID,
+			Kind:         contract.Channel,
+			Name:         paramString(params, "name"),
+			Topic:        paramString(params, "topic"),
+			Discoverable: true,
+		})
+		if err != nil {
+			return nil, mapSDKErrorToPA(err)
+		}
+		for _, mid := range paramStrings(params, "member_ids") {
+			if mid == actor.ID {
+				continue
+			}
+			_ = snap.client.UpsertMember(ctx, contract.UpsertMemberCmd{
+				OpID:           uuid.NewString(),
+				Actor:          actor,
+				ConversationID: conv.ID,
+				Member:         d.rt.memberForID(mid),
+			})
+		}
+		members, _ := d.rt.RefreshMembers(ctx, conv.ID)
+		return map[string]any{"conversation": toIMConversation(conv, members)}, nil
+	case "update_channel":
+		conv, err := d.resolveConversation(ctx, botID, convID)
+		if err != nil {
+			return nil, err
+		}
+		name, topic := conv.Name, conv.Topic
+		if v, ok := params["name"].(string); ok {
+			name = v
+		}
+		if v, ok := params["topic"].(string); ok {
+			topic = v
+		}
+		if err := snap.client.UpdateConversation(ctx, contract.UpdateConversationCmd{
+			OpID:           uuid.NewString(),
+			Actor:          actor,
+			ConversationID: convID,
+			Name:           name,
+			Topic:          topic,
+			Discoverable:   conv.Discoverable,
+			Archived:       conv.Archived,
+		}); err != nil {
+			return nil, mapSDKErrorToPA(err)
+		}
+		updated, _ := snap.client.GetConversation(sdk.WithAsBot(ctx, actor.ID), convID)
+		members, _ := snap.client.ListMembers(sdk.WithAsBot(ctx, actor.ID), convID)
+		return map[string]any{"conversation": toIMConversation(updated, members)}, nil
+	case "join":
+		if err := snap.client.JoinConversation(ctx, contract.JoinConversationCmd{
+			OpID:           uuid.NewString(),
+			Actor:          actor,
+			ConversationID: convID,
+		}); err != nil {
+			return nil, mapSDKErrorToPA(err)
+		}
+		_, _ = d.rt.RefreshMembers(ctx, convID)
+		return map[string]any{"ok": true}, nil
+	case "leave":
+		if err := snap.client.RemoveMember(ctx, contract.RemoveMemberCmd{
+			OpID:           uuid.NewString(),
+			Actor:          actor,
+			ConversationID: convID,
+			MemberID:       actor.ID,
+		}); err != nil {
+			return nil, mapSDKErrorToPA(err)
+		}
+		return map[string]any{"ok": true}, nil
+	case "add_members":
+		for _, mid := range paramStrings(params, "member_ids") {
+			if err := snap.client.UpsertMember(ctx, contract.UpsertMemberCmd{
+				OpID:           uuid.NewString(),
+				Actor:          actor,
+				ConversationID: convID,
+				Member:         d.rt.memberForID(mid),
+			}); err != nil {
+				return nil, mapSDKErrorToPA(err)
+			}
+		}
+		return map[string]any{"ok": true}, nil
+	case "remove_member":
+		target := paramString(params, "target_member_id")
+		if target == "" {
+			if tb := paramString(params, "target_bot_id"); tb != "" {
+				if bot, ok := d.rt.lookupLocalBot(tb); ok {
+					target = bot.MemberID
+				} else if strings.HasPrefix(tb, "bot_") {
+					target = tb
+				} else {
+					target = "bot_" + tb
+				}
+			}
+		}
+		if err := snap.client.RemoveMember(ctx, contract.RemoveMemberCmd{
+			OpID:           uuid.NewString(),
+			Actor:          actor,
+			ConversationID: convID,
+			MemberID:       target,
+		}); err != nil {
+			return nil, mapSDKErrorToPA(err)
+		}
+		return map[string]any{"ok": true}, nil
+	case "open_dm":
+		target := paramString(params, "target_member_id")
+		if target == "" {
+			if tb := paramString(params, "target_bot_id"); tb != "" {
+				if bot, ok := d.rt.lookupLocalBot(tb); ok {
+					target = bot.MemberID
+				} else if strings.HasPrefix(tb, "bot_") {
+					target = tb
+				} else {
+					target = "bot_" + tb
+				}
+			}
+		}
+		conv, members, err := d.rt.openOrCreateDM(ctx, target)
+		if err != nil {
+			return nil, mapSDKErrorToPA(err)
+		}
+		return map[string]any{"conversation": toIMConversation(conv, members)}, nil
+	default:
+		return nil, fmt.Errorf("%w: unsupported conversation action %q", pa.ErrInvalidArgument, action)
+	}
+}
+
+func mapSDKErrorToPA(err error) error {
+	if err == nil {
+		return nil
+	}
+	var ce *contract.Error
+	if !errors.As(err, &ce) {
+		return err
+	}
+	switch ce.Code {
+	case contract.Invalid:
+		return fmt.Errorf("%w: %s", pa.ErrInvalidArgument, ce.Message)
+	case contract.NotFound:
+		return fmt.Errorf("%w: %s", pa.ErrNotFound, ce.Message)
+	case contract.Forbidden, contract.Unauthenticated:
+		return fmt.Errorf("%w: %s", pa.ErrPermissionDenied, ce.Message)
+	case contract.Conflict:
+		return fmt.Errorf("%w: %s", pa.ErrConflict, ce.Message)
+	default:
+		return err
+	}
+}
+
+func paramString(params map[string]any, key string) string {
+	v, _ := params[key].(string)
+	return strings.TrimSpace(v)
+}
+
+func paramBool(params map[string]any, key string) bool {
+	v, _ := params[key].(bool)
+	return v
+}
+
+func paramStrings(params map[string]any, key string) []string {
+	raw, _ := params[key].([]any)
+	out := make([]string, 0, len(raw))
+	for _, item := range raw {
+		if s, ok := item.(string); ok && strings.TrimSpace(s) != "" {
+			out = append(out, strings.TrimSpace(s))
+		}
+	}
+	return out
+}
+
+func paramLimit(params map[string]any) int {
+	switch v := params["limit"].(type) {
+	case float64:
+		if v > 0 && v <= im.MaxPageLimit {
+			return int(v)
+		}
+	case int:
+		if v > 0 && v <= im.MaxPageLimit {
+			return v
+		}
+	}
+	return im.DefaultPageLimit
+}

@@ -15,7 +15,6 @@ const GO_PROXIES = [
   'dsh-proxy',
   'grok-proxy',
   'kimi-proxy',
-  'zcode-proxy',
 ];
 const NODE_ENTITLEMENTS = join('resources', 'entitlements.mac.node.plist');
 const BUNDLED_NODE = join('Contents', 'Resources', 'runtime', 'node');

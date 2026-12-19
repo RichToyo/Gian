@@ -111,6 +111,34 @@ func TestInteractionRespondAcceptsProviderSideResolution(t *testing.T) {
 	}
 }
 
+func TestSessionGetHydratesAgent(t *testing.T) {
+	ctx := context.Background()
+	st := setupMCPStack(t)
+	actor := adminActorForRegression(t, st, "hydration-admin")
+	id := "agent-claude"
+	sess, err := st.db.Sessions().Create(ctx, storage.Session{ID: "hydrated", Executor: "claude", AgentID: &id, Status: "done"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, err := mcp.NewDispatcher(mcp.DispatcherOptions{DB: st.db, PA: st.paEng, HydrateAgent: func(_ context.Context, ag storage.Agent) storage.UserAgentStatusWire {
+		wire := ag.ToUserAgentStatus()
+		wire.CLI.State, wire.Plugin.State = "ready", "ready"
+		return wire
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	result := d.Dispatch(ctx, actor, "hydration", "session.get", map[string]any{"session_id": sess.ID}, "")
+	if !result.OK {
+		t.Fatal(result.Error)
+	}
+	wire := result.Data.(map[string]any)["agent"].(storage.UserAgentStatusWire)
+	if wire.CLI.State != "ready" || wire.Plugin.State != "ready" {
+		t.Fatal("agent was not hydrated")
+	}
+}
+
 func TestSessionGetReturnsDelegatedCodexApprovalConfig(t *testing.T) {
 	ctx := context.Background()
 	st := setupMCPStack(t)

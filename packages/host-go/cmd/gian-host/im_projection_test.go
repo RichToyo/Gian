@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/im"
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/pa"
@@ -236,7 +237,7 @@ func TestIMChannelProjectionHydratesBotAttachmentContextIDs(t *testing.T) {
 	assertContextIDs(replies[0])
 
 	driver := &imPAChannelDriver{imSvc: rt.IM}
-	if _, err := driver.sendIM(ctx, bot.ID, map[string]any{
+	if _, err := driver.sendIM(ctx, bot.ID, "", map[string]any{
 		"conversation_id": dm.ChannelID, "text": "synthetic attachment",
 		"attachment_paths": []any{"/tmp/new-notes.md"},
 	}); err != nil {
@@ -274,6 +275,10 @@ func TestIMChannelProjectionBroadcastMirror(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	time.Sleep(2 * time.Millisecond)
+	if _, err = rt.IM.SendMessage(ctx, channel.ID, im.SendInput{Body: "Later", RootID: &root.Message.ID}); err != nil {
+		t.Fatal(err)
+	}
 
 	history, err := rt.PA.UnifiedIMBridge().GetHistory(ctx, channel.ID, "", 10)
 	if err != nil {
@@ -297,8 +302,16 @@ func TestIMChannelProjectionBroadcastMirror(t *testing.T) {
 	if broadcast["rootExcerpt"] != expectedExcerpt || len(broadcast["rootExcerpt"].(string)) != 120 {
 		t.Fatalf("unexpected root excerpt: %#v", broadcast["rootExcerpt"])
 	}
-	if broadcast["rootReplyCount"] != 2 {
+	if broadcast["rootReplyCount"] != 3 {
 		t.Fatalf("unexpected rootReplyCount: %#v", broadcast["rootReplyCount"])
+	}
+	for i := 0; i < 101; i++ {
+		if _, err := rt.IM.SendMessage(ctx, channel.ID, im.SendInput{Body: "Intervening post"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := rt.IM.SendMessage(ctx, channel.ID, im.SendInput{Body: "Distant broadcast", RootID: &root.Message.ID, AlsoSendToChannel: true}); err != nil {
+		t.Fatal(err)
 	}
 	latestOnly, err := rt.PA.UnifiedIMBridge().GetHistory(ctx, channel.ID, "", 1)
 	if err != nil {
@@ -308,7 +321,7 @@ func TestIMChannelProjectionBroadcastMirror(t *testing.T) {
 	if len(latestItems) != 1 || latestItems[0]["kind"] != "reply" || latestItems[0]["rootId"] != root.Message.ID {
 		t.Fatalf("broadcast lost its root at a page boundary: %#v", latestItems)
 	}
-	if latestItems[0]["rootReplyCount"] != 2 {
+	if latestItems[0]["rootReplyCount"] != 4 || latestItems[0]["rootExcerpt"] != expectedExcerpt {
 		t.Fatalf("broadcast lost rootReplyCount at a page boundary: %#v", latestItems[0]["rootReplyCount"])
 	}
 
@@ -316,7 +329,7 @@ func TestIMChannelProjectionBroadcastMirror(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if replies := thread["items"].([]map[string]any); len(replies) != 2 {
-		t.Fatalf("thread contains %d replies, want 2", len(replies))
+	if replies := thread["items"].([]map[string]any); len(replies) != 4 {
+		t.Fatalf("thread contains %d replies, want 4", len(replies))
 	}
 }
