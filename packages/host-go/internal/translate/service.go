@@ -343,23 +343,25 @@ type inflightJob struct {
 
 // ServiceDeps holds constructor-injected dependencies for the translation service.
 type ServiceDeps struct {
-	DB         *sqlite.DB
-	Keys       KeyStore
-	Provider   Provider
-	LocalAgent LocalAgentTranslator
-	Bus        *bus.Bus
-	WSHub      *ws.Hub
+	DB             *sqlite.DB
+	Keys           KeyStore
+	Provider       Provider
+	LocalAgent     LocalAgentTranslator
+	IMScopeChecker func(ctx context.Context, scopeID string) bool
+	Bus            *bus.Bus
+	WSHub          *ws.Hub
 }
 
 // Service manages session and IM translation state, content-keyed cached translation results,
 // Desktop Remote Broker key access, bounded concurrency, and generation-checked cancellation.
 type Service struct {
-	db         *sqlite.DB
-	keys       KeyStore
-	provider   Provider
-	localAgent LocalAgentTranslator
-	bus        *bus.Bus
-	wsHub      *ws.Hub
+	db             *sqlite.DB
+	keys           KeyStore
+	provider       Provider
+	localAgent     LocalAgentTranslator
+	imScopeChecker func(ctx context.Context, scopeID string) bool
+	bus            *bus.Bus
+	wsHub          *ws.Hub
 
 	writeMu sync.Mutex
 
@@ -380,17 +382,18 @@ func NewService(deps ServiceDeps) *Service {
 		prov = NewOpenAIProvider(DefaultOpenAIBaseURL, nil)
 	}
 	return &Service{
-		db:           deps.DB,
-		keys:         deps.Keys,
-		provider:     prov,
-		localAgent:   deps.LocalAgent,
-		bus:          deps.Bus,
-		wsHub:        deps.WSHub,
-		activeSem:    make(chan struct{}, MaxActiveJobs),
-		queueSem:     make(chan struct{}, MaxActiveJobs+MaxQueuedJobs),
-		jobs:         make(map[string]*inflightJob),
-		reservations: make(map[string]*reqReservation),
-		scopeCancels: make(map[string]int64),
+		db:             deps.DB,
+		keys:           deps.Keys,
+		provider:       prov,
+		localAgent:     deps.LocalAgent,
+		imScopeChecker: deps.IMScopeChecker,
+		bus:            deps.Bus,
+		wsHub:          deps.WSHub,
+		activeSem:      make(chan struct{}, MaxActiveJobs),
+		queueSem:       make(chan struct{}, MaxActiveJobs+MaxQueuedJobs),
+		jobs:           make(map[string]*inflightJob),
+		reservations:   make(map[string]*reqReservation),
+		scopeCancels:   make(map[string]int64),
 	}
 }
 
@@ -552,6 +555,9 @@ func (s *Service) HasScope(ctx context.Context, scopeKind, scopeID string) (bool
 		return false, ErrInvalid
 	}
 	if errors.Is(err, sql.ErrNoRows) {
+		if scopeKind == ScopeIM && s.imScopeChecker != nil && s.imScopeChecker(ctx, scopeID) {
+			return true, nil
+		}
 		return false, nil
 	}
 	if err != nil {

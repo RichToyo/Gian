@@ -1,4 +1,6 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
+import '../styles/tokens.css';
+import '../styles/app.css';
 import type { ConversationSummary, ConversationsResponse, Member, MembersResponse, WebEvent } from '../api/contract';
 import { api, isMock } from '../api/http';
 import fixture from '../mocks/fixtures/conversations.json';

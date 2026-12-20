@@ -132,7 +132,7 @@ func main() {
 		case "--version", "-v":
 			ver := strings.TrimSpace(os.Getenv(config.EnvReleaseVersion))
 			if ver == "" {
-				ver = "0.8.0"
+				ver = "0.8.1"
 			}
 			_, _ = fmt.Fprintln(os.Stdout, ver)
 			return
@@ -386,6 +386,11 @@ func run(parentCtx context.Context, opts runtimeOptions) error {
 		opts.OnHubReady(wsHub)
 	}
 
+	var imScopeChecker func(context.Context, string) bool
+	if m45.IMV2Bridge != nil {
+		imScopeChecker = m45.IMV2Bridge.HasConversation
+	}
+
 	apiSrv := httpapi.NewHandler(httpapi.ServerDeps{
 		Config:                effectiveCfg,
 		Store:                 store,
@@ -396,6 +401,7 @@ func run(parentCtx context.Context, opts runtimeOptions) error {
 		Logger:                logger,
 		ExpectedOrigin:        expectedOrigin,
 		RemoteBroker:          remoteBroker,
+		IMScopeChecker:        imScopeChecker,
 		OutOfBandMux:          m45.OutOfBandMux(),
 		RegisterSessionRoutes: m2.Sessions.RegisterRoutes,
 		RegisterIMRoutes:      m45.RegisterIMRoutes,

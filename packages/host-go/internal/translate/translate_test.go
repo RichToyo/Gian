@@ -1309,3 +1309,113 @@ func TestR5_07_CancelReservationDuringBlockingBrokerNeverExecutesOrPersists(t *t
 		})
 	})
 }
+
+func TestIMV2ScopeCheckerAllowsV2ConversationTranslation(t *testing.T) {
+	ctx := context.Background()
+	db := openTranslateTestDB(t)
+	if _, err := db.Settings().Patch(ctx, map[string]any{
+		"translation": map[string]any{
+			"sending_language": "en",
+			"reading_language": "zh-CN",
+			"agent_id":         OpenAIAgentID,
+			"model":            "gpt-6-luna",
+		},
+	}); err != nil {
+		t.Fatalf("patch translation settings: %v", err)
+	}
+
+	const v2ChannelID = "01797687083731822450-XSN5DIBRI77LEKZFL2WMRDEA7L"
+	const unknownChannelID = "01797687083731822450-UNKNOWNCHANNEL000000000000"
+
+	sockPath := startMockRemoteBrokerUDS(t)
+	brokerClient := desktop.NewRemoteBrokerClient(sockPath)
+	if err := brokerClient.TranslationKeySet(ctx, strPtr("sk-imv2-test-key")); err != nil {
+		t.Fatalf("set translation key: %v", err)
+	}
+
+	var calls atomic.Int32
+	mockOpenAI := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		trJSON, _ := json.Marshal(map[string]any{"translations": []string{"[zh-CN] Hello IM V2"}})
+		_ = json.NewEncoder(w).Encode(map[string]any{"output_text": string(trJSON)})
+	}))
+	defer mockOpenAI.Close()
+
+	prov := NewOpenAIProvider(mockOpenAI.URL+"/v1", mockOpenAI.Client())
+	prov.AllowLoopbackForTest = true
+
+	// Without IMScopeChecker, a V2 conversation ID absent from V1 im_conversations returns 404.
+	svcWithoutChecker := NewService(ServiceDeps{
+		DB:       db,
+		Keys:     brokerClient,
+		Provider: prov,
+	})
+	muxWithout := http.NewServeMux()
+	svcWithoutChecker.RegisterRoutes(muxWithout)
+	rec404 := httptest.NewRecorder()
+	muxWithout.ServeHTTP(rec404, httptest.NewRequest(http.MethodGet, "/api/im/"+v2ChannelID+"/translation/state", nil))
+	if rec404.Code != http.StatusNotFound {
+		t.Fatalf("without IMScopeChecker expected 404, got %d %s", rec404.Code, rec404.Body.String())
+	}
+
+	// With IMScopeChecker wired (as cmd/gian-host does with imv2.PABridge.HasConversation),
+	// GET/PATCH/POST/DELETE all succeed for V2 IDs while unknown IDs still fail closed with 404.
+	svc := NewService(ServiceDeps{
+		DB:       db,
+		Keys:     brokerClient,
+		Provider: prov,
+		IMScopeChecker: func(_ context.Context, scopeID string) bool {
+			return scopeID == v2ChannelID
+		},
+	})
+	mux := http.NewServeMux()
+	svc.RegisterRoutes(mux)
+
+	recUnknown := httptest.NewRecorder()
+	mux.ServeHTTP(recUnknown, httptest.NewRequest(http.MethodGet, "/api/im/"+unknownChannelID+"/translation/state", nil))
+	if recUnknown.Code != http.StatusNotFound {
+		t.Fatalf("unknown V2 channel expected 404, got %d %s", recUnknown.Code, recUnknown.Body.String())
+	}
+
+	recState := httptest.NewRecorder()
+	mux.ServeHTTP(recState, httptest.NewRequest(http.MethodGet, "/api/im/"+v2ChannelID+"/translation/state", nil))
+	if recState.Code != http.StatusOK {
+		t.Fatalf("GET V2 translation state failed: %d %s", recState.Code, recState.Body.String())
+	}
+
+	recPatch := httptest.NewRecorder()
+	mux.ServeHTTP(recPatch, httptest.NewRequest(http.MethodPatch, "/api/im/"+v2ChannelID+"/translation/state", strings.NewReader(`{"enabled":true}`)))
+	if recPatch.Code != http.StatusOK || !strings.Contains(recPatch.Body.String(), `"enabled":true`) {
+		t.Fatalf("PATCH V2 translation state failed: %d %s", recPatch.Code, recPatch.Body.String())
+	}
+
+	recPost := httptest.NewRecorder()
+	mux.ServeHTTP(recPost, httptest.NewRequest(http.MethodPost, "/api/im/"+v2ChannelID+"/translation/requests",
+		strings.NewReader(`{"requestId":"v2-req-1","text":"Hello IM V2","purpose":"read","sourceId":"01797688820681541594-R4KDAPBTNZ52FQCW5E3WDF5W2Y"}`)))
+	if recPost.Code != http.StatusOK {
+		t.Fatalf("POST V2 translation request failed: %d %s", recPost.Code, recPost.Body.String())
+	}
+	var tr TranslationRecord
+	if err := json.Unmarshal(recPost.Body.Bytes(), &tr); err != nil {
+		t.Fatalf("decode V2 translation response: %v", err)
+	}
+	if tr.SessionID != v2ChannelID || tr.Text != "[zh-CN] Hello IM V2" || tr.TargetLanguage != "zh-CN" || calls.Load() != 1 {
+		t.Fatalf("unexpected V2 translation record: %+v calls=%d", tr, calls.Load())
+	}
+
+	// Second request with same content + sourceId hits SQLite cache cleanly.
+	recCached := httptest.NewRecorder()
+	mux.ServeHTTP(recCached, httptest.NewRequest(http.MethodPost, "/api/im/"+v2ChannelID+"/translation/requests",
+		strings.NewReader(`{"requestId":"v2-req-2","text":"Hello IM V2","purpose":"read","sourceId":"01797688820681541594-R4KDAPBTNZ52FQCW5E3WDF5W2Y"}`)))
+	if recCached.Code != http.StatusOK || calls.Load() != 1 {
+		t.Fatalf("expected cached V2 translation hit: code=%d calls=%d body=%s", recCached.Code, calls.Load(), recCached.Body.String())
+	}
+
+	// DELETE cancel route also resolves V2 scope cleanly.
+	recDel := httptest.NewRecorder()
+	mux.ServeHTTP(recDel, httptest.NewRequest(http.MethodDelete, "/api/im/"+v2ChannelID+"/translation/requests/v2-req-nonexistent", nil))
+	if recDel.Code != http.StatusOK {
+		t.Fatalf("DELETE V2 translation request failed: %d %s", recDel.Code, recDel.Body.String())
+	}
+}

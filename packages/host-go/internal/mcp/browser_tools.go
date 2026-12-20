@@ -19,7 +19,7 @@ func (d *Dispatcher) execBrowser(ctx context.Context, actor Actor, reqID, method
 		return errResult(reqID, ErrCodePermissionDenied, "browser.* tools require an internal session caller")
 	}
 	if actor.Role == RolePABot {
-		if actor.SearchScope != pa.SearchScopeDM {
+		if actor.SearchScope != pa.SearchScopeDM && actor.SearchScope != pa.SearchScopeChannel {
 			return errResult(reqID, ErrCodePermissionDenied, "browser.* tools are rejected for external_group channel turns")
 		}
 		var optOutsJSON string
@@ -37,7 +37,7 @@ func (d *Dispatcher) execBrowser(ctx context.Context, actor Actor, reqID, method
 		}
 		if d.pa != nil {
 			origin, err := d.pa.ActiveTurnOriginChecked(ctx, actor.BotID)
-			if err != nil || origin.Scope != pa.SearchScopeDM {
+			if err != nil || (origin.Scope != pa.SearchScopeDM && origin.Scope != pa.SearchScopeChannel) {
 				return errResult(reqID, ErrCodePermissionDenied, "browser.* tools are rejected for external_group channel turns")
 			}
 		}

@@ -69,6 +69,7 @@ export function StartDmDialog({ bots, onClose, onOpen }: {
       for (const bot of remote) {
         const memberId = bot.memberId ?? bot.remoteBotId;
         if (!memberId || seen.has(memberId) || inactiveStatuses.has(bot.status)) continue;
+        if (bot.canDm === false || bot.dmVisibility === 'private') continue;
         seen.add(memberId);
         next.push({
           id: memberId,

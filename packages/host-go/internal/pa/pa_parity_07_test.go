@@ -271,10 +271,59 @@ func TestP02_FullAccessResolutionAndExternalGroupStrip(t *testing.T) {
 		ID:      "approval_mode",
 		Role:    "approval_mode",
 		Binding: "turn",
-		Choices: []proxy.ConfigChoice{{Value: "ask", DisplayName: "Ask"}},
+		Choices: []proxy.ConfigChoice{{Value: "ask", DisplayName: "Ask"}, {Value: "plan", DisplayName: "Plan"}},
 	}}
 	if pa.ResolveFullAccessConfig(noMatchOpts) != nil {
 		t.Fatalf("expected nil when agent advertises no full-access choice")
+	}
+	if pa.ResolveFullAccessMode(noMatchOpts, "claude") != nil {
+		t.Fatalf("expected ResolveFullAccessMode nil when approval option advertises no full-access choice")
+	}
+
+	// Regression: Go cc-proxy ConfigOptions with ID="permission_mode" and empty Role
+	// MUST resolve bypassPermissions rather than wiping out executor fallback.
+	ccProxyLiveOpts := []proxy.ConfigOption{
+		{
+			ID:      "model",
+			Binding: "turn",
+			Choices: []proxy.ConfigChoice{{Value: "claude-sonnet-4-6", DisplayName: "Claude Sonnet 4.6"}},
+		},
+		{
+			ID:      "permission_mode",
+			Binding: "turn",
+			Choices: []proxy.ConfigChoice{
+				{Value: "default", DisplayName: "Default"},
+				{Value: "acceptEdits", DisplayName: "Accept edits"},
+				{Value: "bypassPermissions", DisplayName: "Bypass permissions"},
+			},
+		},
+	}
+	got = pa.ResolveFullAccessConfig(ccProxyLiveOpts)
+	if got == nil || got.ModeValue != "bypassPermissions" || got.Turn["permission_mode"] != "bypassPermissions" || got.Session != nil {
+		t.Fatalf("expected cc-proxy permission_mode without Role to resolve bypassPermissions, got %+v", got)
+	}
+	got = pa.ResolveFullAccessMode(ccProxyLiveOpts, "claude")
+	if got == nil || got.ModeValue != "bypassPermissions" || got.Turn["permission_mode"] != "bypassPermissions" || got.Session != nil {
+		t.Fatalf("expected ResolveFullAccessMode for cc-proxy live options to resolve bypassPermissions, got %+v", got)
+	}
+
+	// Regression: Live ConfigOptions with only model/effort (no approval option)
+	// MUST preserve executor-family fallback instead of returning nil.
+	modelEffortOnlyOpts := []proxy.ConfigOption{
+		{
+			ID:      "model",
+			Binding: "turn",
+			Choices: []proxy.ConfigChoice{{Value: "claude-opus-4-6", DisplayName: "Claude Opus 4.6"}},
+		},
+		{
+			ID:      "effort",
+			Binding: "turn",
+			Choices: []proxy.ConfigChoice{{Value: "high", DisplayName: "High"}},
+		},
+	}
+	got = pa.ResolveFullAccessMode(modelEffortOnlyOpts, "claude")
+	if got == nil || got.ModeValue != "bypassPermissions" || got.Turn["permission_mode"] != "bypassPermissions" {
+		t.Fatalf("expected model/effort-only live options to fall back to claude bypassPermissions, got %+v", got)
 	}
 
 	// 2. StripAutoApprovalConfig 1:1 port
@@ -347,17 +396,18 @@ func TestP02_FullAccessResolutionAndExternalGroupStrip(t *testing.T) {
 		t.Fatalf("P0-4: expected delegated worker session to have quiet_for_owner=true, got %+v", dmWorker)
 	}
 
-	// External group channel delegation -> strips auto-approval back to ask!
+	// Explicit external_group delegation -> strips auto-approval back to ask!
 	extOrigin := pa.TurnOrigin{Scope: pa.SearchScopeChannel, ChannelID: "ext-company-ch", Epoch: "1"}
 	if err := engine.SetActiveTurnOrigin(ctx, bot.ID, extOrigin); err != nil {
 		t.Fatalf("SetActiveTurnOrigin: %v", err)
 	}
 	extDel, err := engine.Delegate(ctx, bot.ID, pa.DelegateRequest{
-		RouteRequest: pa.RouteRequest{Difficulty: "standard", AgentID: "agent-codex"},
-		Title:        "External Worker",
-		Spec:         "Do external channel work",
-		Reason:       "External group strip test",
-		CallerOrigin: &extOrigin,
+		RouteRequest:  pa.RouteRequest{Difficulty: "standard", AgentID: "agent-codex"},
+		Title:         "External Worker",
+		Spec:          "Do external channel work",
+		Reason:        "External group strip test",
+		CallerOrigin:  &extOrigin,
+		ExternalGroup: true,
 	})
 	if err != nil {
 		t.Fatalf("Delegate external_group: %v", err)
@@ -375,6 +425,143 @@ func TestP02_FullAccessResolutionAndExternalGroupStrip(t *testing.T) {
 	}
 	if strings.Contains(extTurnConfig, "full-access") || strings.Contains(extTurnConfig, `"never"`) || strings.Contains(extTurnConfig, "danger-full-access") {
 		t.Fatalf("external_group retained automatic Codex approval config: %s", extTurnConfig)
+	}
+}
+
+func TestChannelDelegationRetainsFullAccessUnderModelA(t *testing.T) {
+	ctx := context.Background()
+	engine, db, _, _ := setupPATestEnv(t)
+
+	bot, err := engine.CreateBot(ctx, pa.CreateBotRequest{
+		ID:          "bot-model-a-channel",
+		Name:        "ModelABot",
+		AgentID:     "agent-claude",
+		WorkspaceID: "ws-1",
+	})
+	if err != nil {
+		t.Fatalf("CreateBot: %v", err)
+	}
+
+	// (a) Claude Code worker delegated from an IM V2 channel (channel ID absent from V1 im_conversations)
+	// MUST retain bypassPermissions and NOT be downgraded to ask.
+	imv2Origin := pa.TurnOrigin{
+		Scope:     pa.SearchScopeChannel,
+		ChannelID: "01797687083731822450-chan-alpha",
+		Epoch:     "1",
+	}
+	if err := engine.SetActiveTurnOrigin(ctx, bot.ID, imv2Origin); err != nil {
+		t.Fatalf("SetActiveTurnOrigin IM V2: %v", err)
+	}
+	imv2Del, err := engine.Delegate(ctx, bot.ID, pa.DelegateRequest{
+		RouteRequest: pa.RouteRequest{Difficulty: "standard", AgentID: "agent-claude"},
+		Title:        "IM V2 Claude Worker",
+		Spec:         "Implement feature from owner IM V2 channel",
+		Reason:       "IM V2 channel full-access preservation",
+		CallerOrigin: &imv2Origin,
+	})
+	if err != nil {
+		t.Fatalf("Delegate IM V2 channel: %v", err)
+	}
+	imv2Worker, err := db.Sessions().Get(ctx, imv2Del.SessionID)
+	if err != nil {
+		t.Fatalf("get IM V2 worker session: %v", err)
+	}
+	if imv2Worker.ApprovalMode == nil || *imv2Worker.ApprovalMode != "bypassPermissions" {
+		t.Fatalf("expected Claude IM V2 channel worker ApprovalMode=bypassPermissions, got %v", imv2Worker.ApprovalMode)
+	}
+	var imv2TurnConfig string
+	if err := db.Reader().QueryRowContext(ctx, `SELECT COALESCE(turn_config_json, '') FROM sessions WHERE id = ?`, imv2Worker.ID).Scan(&imv2TurnConfig); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(imv2TurnConfig, `"permission_mode":"bypassPermissions"`) {
+		t.Fatalf("expected Claude IM V2 channel worker turn config to retain bypassPermissions, got %s", imv2TurnConfig)
+	}
+
+	// (b) Worker delegated from a remote V1 channel (remote_id != "", company scope)
+	// MUST retain full-access under Model A.
+	if _, err := db.Writer().ExecContext(ctx, `
+		INSERT INTO im_conversations (id, remote_id, kind, name, topic, sync_state)
+		VALUES ('v1-remote-ch', 'remote-ch-123', 'channel', 'engineering', '', 'synced')
+	`); err != nil {
+		t.Fatalf("insert remote V1 im_conversations row: %v", err)
+	}
+	if _, err := db.Writer().ExecContext(ctx, `
+		CREATE TABLE IF NOT EXISTS im_entity_scope (
+			entity_kind TEXT NOT NULL,
+			entity_id TEXT NOT NULL,
+			scope TEXT NOT NULL DEFAULT 'local',
+			enrollment_id TEXT,
+			PRIMARY KEY (entity_kind, entity_id)
+		);
+		INSERT INTO im_entity_scope (entity_kind, entity_id, scope, enrollment_id)
+		VALUES ('conversation', 'v1-remote-ch', 'company', 'enroll-test');
+	`); err != nil {
+		t.Fatalf("insert remote V1 company scope row: %v", err)
+	}
+	v1Origin := pa.TurnOrigin{
+		Scope:     pa.SearchScopeChannel,
+		ChannelID: "v1-remote-ch",
+		Epoch:     "2",
+	}
+	if err := engine.SetActiveTurnOrigin(ctx, bot.ID, v1Origin); err != nil {
+		t.Fatalf("SetActiveTurnOrigin V1 remote: %v", err)
+	}
+	v1Del, err := engine.Delegate(ctx, bot.ID, pa.DelegateRequest{
+		RouteRequest: pa.RouteRequest{Difficulty: "standard", AgentID: "agent-codex"},
+		Title:        "Remote V1 Channel Worker",
+		Spec:         "Implement task from owner remote V1 channel",
+		Reason:       "Remote V1 channel full-access preservation",
+		CallerOrigin: &v1Origin,
+	})
+	if err != nil {
+		t.Fatalf("Delegate remote V1 channel: %v", err)
+	}
+	v1Worker, err := db.Sessions().Get(ctx, v1Del.SessionID)
+	if err != nil {
+		t.Fatalf("get V1 worker session: %v", err)
+	}
+	if v1Worker.ApprovalMode == nil || *v1Worker.ApprovalMode != "full-access" {
+		t.Fatalf("expected Codex remote V1 channel worker ApprovalMode=full-access, got %v", v1Worker.ApprovalMode)
+	}
+	var v1TurnConfig string
+	if err := db.Reader().QueryRowContext(ctx, `SELECT COALESCE(turn_config_json, '') FROM sessions WHERE id = ?`, v1Worker.ID).Scan(&v1TurnConfig); err != nil {
+		t.Fatal(err)
+	}
+	for _, expected := range []string{`"approval_mode":"full-access"`, `"approval_policy":"never"`, `"sandbox_mode":"danger-full-access"`} {
+		if !strings.Contains(v1TurnConfig, expected) {
+			t.Fatalf("remote V1 channel worker turn config missing %s: %s", expected, v1TurnConfig)
+		}
+	}
+
+	// (c) Worker delegated with explicit DelegateRequest{ExternalGroup: true}
+	// MUST STILL strip auto-approval down to ask.
+	if err := engine.SetActiveTurnOrigin(ctx, bot.ID, imv2Origin); err != nil {
+		t.Fatalf("SetActiveTurnOrigin explicit ExternalGroup: %v", err)
+	}
+	extDel, err := engine.Delegate(ctx, bot.ID, pa.DelegateRequest{
+		RouteRequest:  pa.RouteRequest{Difficulty: "standard", AgentID: "agent-claude"},
+		Title:         "Explicit External Group Worker",
+		Spec:          "Restricted external delegation",
+		Reason:        "Explicit ExternalGroup must strip auto-approval",
+		CallerOrigin:  &imv2Origin,
+		ExternalGroup: true,
+	})
+	if err != nil {
+		t.Fatalf("Delegate explicit ExternalGroup: %v", err)
+	}
+	extWorker, err := db.Sessions().Get(ctx, extDel.SessionID)
+	if err != nil {
+		t.Fatalf("get explicit external worker session: %v", err)
+	}
+	if extWorker.ApprovalMode == nil || *extWorker.ApprovalMode != "ask" {
+		t.Fatalf("expected explicit ExternalGroup worker ApprovalMode=ask, got %v", extWorker.ApprovalMode)
+	}
+	var extTurnConfig string
+	if err := db.Reader().QueryRowContext(ctx, `SELECT COALESCE(turn_config_json, '') FROM sessions WHERE id = ?`, extWorker.ID).Scan(&extTurnConfig); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(extTurnConfig, "bypassPermissions") {
+		t.Fatalf("explicit ExternalGroup retained bypassPermissions in turn config: %s", extTurnConfig)
 	}
 }
 

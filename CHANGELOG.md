@@ -7,6 +7,18 @@ not listed.
 Releases through 0.5.5 were unsigned macOS Apple Silicon beta builds. Version
 0.6.0 establishes the Developer ID signed and Apple-notarized stable channel.
 
+## [0.8.1] - 2026-12-20
+
+### Added
+
+- **Gian-IM Admin Console v1 (`packages/im-web`).** Added the Hearth-styled Admin Console served at `/im/` with five sections (Overview & Health, Hosts & Enrollment, Bot Employees, Channels/DMs & Storage, Account & Security), a Needs attention queue, a Cmd-K/Ctrl-K command palette, Hearth sign-in/TOTP/first-time setup flows, and disk-backed member and bot avatar image rendering.
+
+### Fixed
+
+- **PA full-access and owner IM channel tools.** Resolved Go proxy full-access options cleanly across bundled proxies and preserved full-access and browser tools for owner IM channels under Model A.
+- **IM V2 unread badges, read-cursor mentions, and followed threads.** Cleared read-cursor mention badges accurately across Home and sidebar views, prevented thread replies from sticking sidebar unread badges by emitting immediate read updates, and added automatic followed-thread discovery.
+- **Bot rename sync, per-host opt-in, and IM V2 reliability.** Wired bot rename UI and IM profile sync, enforced per-host opt-in channel joins and real bot `dm_visibility` flags, fixed V2 wake image forwarding and wake attachment context cancellation, resolved IM V2 translation scopes, and added an auth circuit breaker with backoff to break 401 reconcile tight loops.
+
 ## [0.8.0] - 2026-12-19
 
 ### Added

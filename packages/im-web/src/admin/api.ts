@@ -1,156 +1,192 @@
-import { api, isMock } from '../api/http';
+// The one typed API module for the Admin Console. Every call goes through
+// im-web's existing request helper (`api` in ../api/http), so it reuses the
+// same-origin cookie session, the X-CSRF-Token header on writes, the error
+// envelope parsing and the SESSION_EXPIRED handling. Nothing here logs request
+// or response bodies; the APNs .p8 key and TOTP codes are only ever sent.
+import { api, ApiError } from '../api/http';
+import type { ConversationSummary } from '../api/contract';
 import type {
-  AdminChannelsResponse,
-  AdminMember,
-  AdminMembersResponse,
-  AuditEvent,
+  AdminBot,
+  AdminBotResponse,
+  AdminBotsResponse,
+  AdminConversation,
+  AdminConversationsResponse,
+  AdminDevice,
+  AdminDevicesResponse,
+  ApnsConfig,
+  ApnsTestRequest,
+  ApnsTestResponse,
   AuditResponse,
-  Bot,
-  BotResponse,
-  BotsResponse,
-  ConversationSummary,
+  Backup,
+  BackupsResponse,
+  ChangePasswordRequest,
+  ChangePasswordResponse,
+  ConversationKind,
+  CreateBackupResponse,
+  CreateInviteRequest,
   CreateInviteResponse,
-  Device,
-  DevicesResponse,
-  Invite,
+  DeleteConversationRequest,
+  DeviceResponse,
+  DmVisibility,
   InvitesResponse,
-  Settings,
+  LogEntry,
+  LogFilter,
+  LogsResponse,
+  OffboardRequest,
+  OkResponse,
+  RecoveryRegenerateResponse,
+  ServerStatus,
+  SessionsResponse,
   SettingsResponse,
-  WebSession,
-  WebSessionsResponse,
-} from '../api/contract';
-import fixture from '../mocks/fixtures/admin.json';
+  StorageCleanupResponse,
+  StorageResponse,
+  UpdateApnsRequest,
+  UpdateConversationRequest,
+  UpdateSettingsRequest,
+} from './types';
 
-const clone = <T,>(value: T): T => JSON.parse(JSON.stringify(value)) as T;
-interface MockState {
-  members: { members: AdminMember[]; next_cursor: string | null };
-  devices: { devices: Device[] };
-  sessions: { sessions: WebSession[] };
-  invites: { invites: Invite[]; next_cursor: string | null };
-  channels: { channels: ConversationSummary[]; next_cursor: string | null };
-  bots: { bots: Bot[] };
-  audit: { events: AuditEvent[]; next_cursor: string | null };
-  settings: { settings: Settings };
+const A = '/admin';
+const get = <T,>(path: string) => api<T>(path);
+const send = <T,>(method: 'POST' | 'PUT' | 'PATCH' | 'DELETE', path: string, body?: unknown) =>
+  api<T>(path, { method, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
+const enc = encodeURIComponent;
+
+/**
+ * GET A/server/logs only buffers warn and error, and answers 400 for any
+ * other level, so only these two are ever sent. Anything else means "All".
+ */
+export const LOG_LEVELS = ['error', 'warn'] as const;
+export const logsQuery = (level: LogFilter | string, limit = 50) =>
+  new URLSearchParams({ ...((LOG_LEVELS as readonly string[]).includes(level) ? { level } : {}), limit: String(limit) }).toString();
+
+/** A route the server does not have yet answers 404 or 501. */
+export const isNotDeployed = (error: unknown) => error instanceof ApiError && (error.status === 404 || error.status === 501);
+/** fetch() itself failed: the server could not be reached at all. */
+export const isUnreachable = (error: unknown) => error instanceof TypeError || (error instanceof ApiError && error.status === 0);
+
+const arr = <T,>(value: T[] | null | undefined): T[] => Array.isArray(value) ? value : [];
+const obj = <T extends object>(value: T | null | undefined): T => (value && typeof value === 'object' ? value : {}) as T;
+
+export function normalizeStatus(raw: Partial<ServerStatus> | null | undefined): ServerStatus {
+  const value = obj(raw);
+  return {
+    ...value,
+    status: value.status ?? 'unknown',
+    ws_connections: obj(value.ws_connections),
+    db: obj(value.db),
+    limits: obj(value.limits),
+  } as ServerStatus;
 }
-const state = clone(fixture) as MockState;
-
-const id = (prefix: string) => `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
-const body = (init?: RequestInit) => init?.body && !(init.body instanceof FormData) ? JSON.parse(String(init.body)) as Record<string, unknown> : {};
-
-export async function adminApi<T>(path: string, init: RequestInit = {}): Promise<T> {
-  if (!isMock) return api<T>(path, init);
-  await new Promise(resolve => setTimeout(resolve, 20));
-  const method = init.method ?? 'GET';
-  const input = body(init);
-
-  if (path === '/admin/members') return clone(state.members) as T;
-  const devicesMatch = path.match(/^\/admin\/members\/([^/]+)\/devices$/);
-  if (devicesMatch) return { devices: clone(state.devices.devices.filter(device => device.member_id === devicesMatch[1] && !device.revoked_at)) } as T;
-  const sessionsMatch = path.match(/^\/admin\/members\/([^/]+)\/sessions$/);
-  if (sessionsMatch) return { sessions: clone(state.sessions.sessions.filter(session => session.member_id === sessionsMatch[1])) } as T;
-  const deviceMatch = path.match(/^\/admin\/devices\/([^/]+)\/revoke$/);
-  if (deviceMatch && method === 'POST') {
-    const device = state.devices.devices.find(item => item.id === deviceMatch[1]);
-    if (device) device.revoked_at = new Date().toISOString();
-    return { ok: true } as T;
-  }
-  const sessionMatch = path.match(/^\/admin\/sessions\/([^/]+)\/revoke$/);
-  if (sessionMatch && method === 'POST') {
-    state.sessions.sessions = state.sessions.sessions.filter(item => item.id !== sessionMatch[1]);
-    return { ok: true } as T;
-  }
-  if (path === '/admin/sessions/revoke-all' && method === 'POST') {
-    state.sessions.sessions = [];
-    return { ok: true } as T;
-  }
-  const offboardMatch = path.match(/^\/admin\/members\/([^/]+)\/offboard$/);
-  if (offboardMatch && method === 'POST') {
-    const member = state.members.members.find(item => item.member.id === offboardMatch[1]);
-    if (member) member.member.status = 'offboarded';
-    state.devices.devices.filter(item => item.member_id === offboardMatch[1]).forEach(item => { item.revoked_at = new Date().toISOString(); });
-    state.sessions.sessions = state.sessions.sessions.filter(item => item.member_id !== offboardMatch[1]);
-    return { ok: true } as T;
-  }
-  if (path.startsWith('/admin/invites') && method === 'GET') {
-    const status = new URLSearchParams(path.split('?')[1]).get('status');
-    return { invites: clone(state.invites.invites.filter(invite => !status || status === 'all' || invite.status === status)), next_cursor: null } as T;
-  }
-  if (path === '/admin/invites' && method === 'POST') {
-    const now = new Date();
-    const invite = {
-      id: id('inv'), purpose: input.purpose as 'web_register' | 'desktop_enrollment',
-      target_name: input.target_name as string | null, target_handle: input.target_handle as string | null,
-      target_member_id: input.target_member_id as string | null, code_suffix: 'NEW4', issued_by: 'mem_rich',
-      created_at: now.toISOString(), expires_at: new Date(now.getTime() + Number(input.ttl_seconds) * 1000).toISOString(), status: 'unused' as const,
-    };
-    state.invites.invites.unshift(invite);
-    return { invite: clone(invite), code: 'GIAN-DEMO-ONLY-NEW4' } as T;
-  }
-  const inviteMatch = path.match(/^\/admin\/invites\/([^/]+)\/revoke$/);
-  if (inviteMatch && method === 'POST') {
-    const invite = state.invites.invites.find(item => item.id === inviteMatch[1]);
-    if (invite) invite.status = 'revoked';
-    return { ok: true } as T;
-  }
-  if (path === '/admin/channels' && method === 'GET') return clone(state.channels) as T;
-  if (path === '/admin/channels' && method === 'POST') {
-    const channel = {
-      id: id('conv'), kind: 'channel' as const, name: String(input.name), topic: input.topic as string | null,
-      discoverable: Boolean(input.discoverable), archived_at: null, members: [], last_message: null, read_cursor: null,
-      unread_count: 0, mention_count: 0, thread_unread_count: 0, pending_ask_count: 0,
-    };
-    state.channels.channels.unshift(channel);
-    return { conversation: clone(channel) } as T;
-  }
-  const archiveMatch = path.match(/^\/admin\/channels\/([^/]+)\/archive$/);
-  if (archiveMatch && method === 'POST') {
-    const channel = state.channels.channels.find(item => item.id === archiveMatch[1]);
-    if (channel) channel.archived_at = channel.archived_at ? null : new Date().toISOString();
-    return { conversation: clone(channel) } as T;
-  }
-  const channelMatch = path.match(/^\/admin\/channels\/([^/]+)$/);
-  if (channelMatch && method === 'PATCH') {
-    const channel = state.channels.channels.find(item => item.id === channelMatch[1]);
-    if (channel) Object.assign(channel, input);
-    return { conversation: clone(channel) } as T;
-  }
-  if (channelMatch && method === 'DELETE') {
-    state.channels.channels = state.channels.channels.filter(item => item.id !== channelMatch[1]);
-    return { ok: true } as T;
-  }
-  if (path === '/admin/bots') return clone(state.bots) as T;
-  const botMatch = path.match(/^\/admin\/bots\/([^/]+)\/external-channels$/);
-  if (botMatch && method === 'PATCH') {
-    const bot = state.bots.bots.find(item => item.member.id === botMatch[1]);
-    if (bot) { bot.external_channels_allowed = Boolean(input.allowed); bot.external_channels_pending = true; }
-    return { bot: clone(bot) } as T;
-  }
-  if (path.startsWith('/admin/audit')) return clone(state.audit) as T;
-  if (path === '/admin/settings' && method === 'GET') return clone(state.settings) as T;
-  if (path === '/admin/settings' && method === 'PATCH') {
-    Object.assign(state.settings.settings, input);
-    return clone(state.settings) as T;
-  }
-  if (path === '/admin/settings/logo' && method === 'POST') {
-    state.settings.settings.logo_url = '/mock/company-logo';
-    return clone(state.settings) as T;
-  }
-  if (path === '/admin/settings/logo' && method === 'DELETE') {
-    state.settings.settings.logo_url = null;
-    return clone(state.settings) as T;
-  }
-  throw new Error(`Unsupported mock admin request: ${method} ${path}`);
+export const normalizeLogs = (raw: Partial<LogsResponse> | null | undefined): LogEntry[] => arr(obj(raw).entries);
+export function normalizeApns(raw: Partial<ApnsConfig> | null | undefined): ApnsConfig {
+  const value = obj(raw);
+  return { ...value, configured: Boolean(value.configured), has_p8_key: Boolean(value.has_p8_key), stats_24h: obj(value.stats_24h) } as ApnsConfig;
+}
+export const normalizeDevices = (raw: Partial<AdminDevicesResponse> | null | undefined): AdminDevice[] => arr(obj(raw).devices);
+export const normalizeBots = (raw: Partial<AdminBotsResponse> | null | undefined): AdminBot[] =>
+  arr(obj(raw).bots).filter(bot => bot && bot.member).map(bot => ({ ...bot, member: obj(bot.member) }));
+type RawConversations = { conversations?: AdminConversation[] | null; channels?: Array<AdminConversation | ConversationSummary> | null };
+export function normalizeConversations(raw: RawConversations | null | undefined): AdminConversation[] {
+  const value = obj(raw);
+  const list = arr<AdminConversation | ConversationSummary>(value.conversations ?? value.channels);
+  return list.filter(Boolean).map(item => {
+    const conv = item as Partial<AdminConversation> & Partial<Omit<ConversationSummary, 'members'>>;
+    const members = Array.isArray(conv.members) ? conv.members : undefined;
+    return {
+      ...conv,
+      id: String(conv.id),
+      kind: (conv.kind === 'dm' ? 'dm' : 'channel') as ConversationKind,
+      name: conv.name ?? null,
+      topic: conv.topic ?? null,
+      discoverable: Boolean(conv.discoverable),
+      is_test: Boolean(conv.is_test),
+      archived_at: conv.archived_at ?? null,
+      member_count: conv.member_count ?? members?.length,
+      last_activity_at: conv.last_activity_at ?? conv.last_message?.created_at ?? null,
+      members,
+    } as AdminConversation;
+  });
+}
+export function normalizeStorage(raw: Partial<StorageResponse> | null | undefined): StorageResponse {
+  const value = obj(raw);
+  return { ...value, categories: arr(value.categories) } as StorageResponse;
+}
+export function normalizeBackups(raw: Partial<BackupsResponse> | null | undefined): BackupsResponse {
+  const value = obj(raw);
+  const backups = arr<Backup>(value.backups).slice().sort((a, b) => String(b.created_at).localeCompare(String(a.created_at)));
+  return { ...value, backups } as BackupsResponse;
 }
 
-export type {
-  AdminChannelsResponse,
-  AdminMembersResponse,
-  AuditResponse,
-  BotResponse,
-  BotsResponse,
-  CreateInviteResponse,
-  DevicesResponse,
-  InvitesResponse,
-  SettingsResponse,
-  WebSessionsResponse,
+export const adminApi = {
+  // Overview & Health
+  status: () => get<ServerStatus>(`${A}/server/status`).then(normalizeStatus),
+  logs: (level: LogFilter, limit = 50) => get<LogsResponse>(`${A}/server/logs?${logsQuery(level, limit)}`).then(normalizeLogs),
+  apns: () => get<ApnsConfig>(`${A}/push/apns`).then(normalizeApns),
+  updateApns: (body: UpdateApnsRequest) => send<ApnsConfig>('PUT', `${A}/push/apns`, body).then(normalizeApns),
+  testPush: (body: ApnsTestRequest) => send<ApnsTestResponse>('POST', `${A}/push/apns/test`, body),
+
+  // Hosts & Enrollment
+  devices: (ownerId: string) => get<AdminDevicesResponse>(`${A}/members/${enc(ownerId)}/devices`).then(normalizeDevices),
+  renameDevice: (id: string, label: string) => send<DeviceResponse>('PATCH', `${A}/devices/${enc(id)}`, { label }),
+  unenrollDevice: (id: string) => send<OkResponse>('POST', `${A}/devices/${enc(id)}/revoke`),
+  invites: () => get<InvitesResponse>(`${A}/invites?status=all`).then(value => arr(obj(value).invites)),
+  createInvite: (body: CreateInviteRequest) => send<CreateInviteResponse>('POST', `${A}/invites`, body),
+  revokeInvite: (id: string) => send<OkResponse>('POST', `${A}/invites/${enc(id)}/revoke`),
+
+  // Bot Employees
+  bots: () => get<AdminBotsResponse>(`${A}/bots`).then(normalizeBots),
+  setDmVisibility: (id: string, dm_visibility: DmVisibility) => send<AdminBotResponse>('PATCH', `${A}/bots/${enc(id)}/dm-visibility`, { dm_visibility }),
+  setExternalChannels: (id: string, allowed: boolean) => send<AdminBotResponse>('PATCH', `${A}/bots/${enc(id)}/external-channels`, { allowed }),
+  offboard: (memberId: string, body: OffboardRequest) => send<OkResponse>('POST', `${A}/members/${enc(memberId)}/offboard`, body),
+
+  // Channels, DMs & Storage
+  async conversations(): Promise<AdminConversation[]> {
+    try {
+      return normalizeConversations(await get<AdminConversationsResponse>(`${A}/conversations?kind=all`));
+    } catch (error) {
+      // Servers before the v1 contract only have GET A/channels (no DMs, no counts).
+      if (!isNotDeployed(error)) throw error;
+      return normalizeConversations(await get<RawConversations>(`${A}/channels`));
+    }
+  },
+  updateConversation: (id: string, body: UpdateConversationRequest) => send<unknown>('PATCH', `${A}/channels/${enc(id)}`, body),
+  archiveConversation: (id: string) => send<unknown>('POST', `${A}/channels/${enc(id)}/archive`),
+  deleteConversation: (id: string, body: DeleteConversationRequest) => send<OkResponse>('DELETE', `${A}/channels/${enc(id)}`, body),
+  storage: () => get<StorageResponse>(`${A}/storage`).then(normalizeStorage),
+  cleanupStorage: (categories: string[]) => send<StorageCleanupResponse>('POST', `${A}/storage/cleanup`, { categories }),
+  backups: () => get<BackupsResponse>(`${A}/backups`).then(normalizeBackups),
+  createBackup: () => send<CreateBackupResponse>('POST', `${A}/backups`),
+
+  // Account & Security
+  changePassword: (body: ChangePasswordRequest) => send<ChangePasswordResponse>('POST', '/auth/password', body),
+  regenerateRecovery: (password: string, totp_code: string) => send<RecoveryRegenerateResponse>('POST', '/auth/recovery/regenerate', { password, totp_code }),
+  sessions: (ownerId: string) => get<SessionsResponse>(`${A}/members/${enc(ownerId)}/sessions`).then(value => arr(obj(value).sessions)),
+  revokeSession: (id: string) => send<OkResponse>('POST', `${A}/sessions/${enc(id)}/revoke`),
+  revokeAllSessions: (totp_code: string) => send<OkResponse>('POST', `${A}/sessions/revoke-all`, { totp_code }),
+  settings: () => get<SettingsResponse>(`${A}/settings`).then(value => obj(obj(value).settings)),
+  updateSettings: (body: UpdateSettingsRequest) => send<SettingsResponse>('PATCH', `${A}/settings`, body).then(value => obj(obj(value).settings)),
+  audit: (query = '') => get<AuditResponse>(`${A}/audit${query ? `?${query}` : ''}`).then(value => ({ events: arr(obj(value).events), summary: obj(obj(value).summary) })),
 };
+
+const isWrite = (error: ApiError) => error.method !== 'GET' && error.method !== 'HEAD';
+
+/**
+ * A calm, user-facing sentence for any failed call. The "not available yet"
+ * fallback is only for reads of routes a server doesn't have (and for 501).
+ * A 404 on a write is about the target ("bot not found"), and a 403 can be a
+ * failed TOTP re-verification, so when the server explains either, its own
+ * sentence is shown instead of a generic one.
+ */
+export function errorMessage(error: unknown): string {
+  if (isUnreachable(error)) return 'Can’t reach the server. Check the connection and try again.';
+  if (error instanceof ApiError) {
+    if (error.status === 501 || (error.status === 404 && !(isWrite(error) && error.detail))) return 'Not available on this server yet.';
+    if (error.status === 429) return `Too many attempts. Try again${error.retryAfter ? ` in ${error.retryAfter} seconds` : ' later'}.`;
+    if (error.code === 'INVALID_CREDENTIALS') return 'That code or password was not accepted. Check your authenticator’s time and try again.';
+    if (error.code === 'FORBIDDEN' && !error.detail) return 'You don’t have permission to do this.';
+    if (error.code === 'CONFLICT') return 'This changed in the meantime. Refresh and try again.';
+    if (error.detail) return `${error.detail} (${error.code})`;
+    if (error.code && error.code !== 'REQUEST_FAILED') return `The request failed (${error.code}).`;
+  }
+  return 'Something went wrong. Try again.';
+}

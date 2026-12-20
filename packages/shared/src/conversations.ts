@@ -384,6 +384,8 @@ export const remoteBotSummarySchema = z.strictObject({
   handle: id.optional(),
   hostDeviceId: id.optional(),
   avatarUrl: z.string().min(1).max(2048).optional(),
+  dmVisibility: z.enum(['private', 'public']).optional(),
+  canDm: z.boolean().optional(),
 });
 export type RemoteBotSummary = z.infer<typeof remoteBotSummarySchema>;
 

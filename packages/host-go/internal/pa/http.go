@@ -260,6 +260,13 @@ func (e *Engine) handleEnsureConversation(w http.ResponseWriter, r *http.Request
 		writeError(w, err)
 		return
 	}
+	if bridge := e.UnifiedIMBridge(); bridge != nil {
+		if dmOpener, ok := bridge.(interface {
+			EnsureBotDM(context.Context, string) error
+		}); ok {
+			_ = dmOpener.EnsureBotDM(r.Context(), botID)
+		}
+	}
 	bot, _ := e.GetBot(r.Context(), botID)
 	// Return both wrapped bot (expected by ensureBotConversation) and SessionWire DTO.
 	writeJSON(w, http.StatusOK, map[string]any{"bot": bot, "session": sess.ToWire()})

@@ -3,6 +3,7 @@ package imv2
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"slices"
 	"sort"
 	"strings"
@@ -12,6 +13,24 @@ import (
 	"github.com/RichToyo/Gian-IM/pkg/contract"
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/im"
 )
+
+type threadCursorKey struct {
+	convID string
+	rootID string
+}
+
+// isMainTimelineMessage reports whether m belongs to the main channel/DM
+// timeline (top-level posts or thread replies explicitly mirrored via also_send).
+// Thread-only replies (RootID != "" && !AlsoSend) are tracked per-thread via
+// ThreadReadCursor and must never be counted against the main timeline cursor.
+func isMainTimelineMessage(m contract.Message) bool {
+	return m.RootID == "" || m.AlsoSend
+}
+
+func isContractNotFound(err error) bool {
+	var ce *contract.Error
+	return errors.As(err, &ce) && ce.Code == contract.NotFound
+}
 
 const (
 	wanRequestTimeout          = 6 * time.Second
@@ -218,6 +237,11 @@ func (r *Runtime) deleteConvCache(convID string) {
 	delete(r.msgFetchedAt, convID)
 	delete(r.readCursorCache, convID)
 	delete(r.readCursorValid, convID)
+	for k := range r.threadReadCursorCache {
+		if k.convID == convID {
+			delete(r.threadReadCursorCache, k)
+		}
+	}
 	if r.convListValid {
 		filtered := r.convListCache[:0]
 		for _, c := range r.convListCache {
@@ -241,6 +265,16 @@ func (r *Runtime) setConvListCache(convs []contract.Conversation) {
 	r.mu.Unlock()
 }
 
+func (r *Runtime) hasCachedConversation(convID string) bool {
+	if strings.TrimSpace(convID) == "" {
+		return false
+	}
+	r.mu.RLock()
+	_, ok := r.convCache[convID]
+	r.mu.RUnlock()
+	return ok
+}
+
 func (r *Runtime) cachedConvList() ([]contract.Conversation, time.Time, bool) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
@@ -255,8 +289,8 @@ func (r *Runtime) cacheReadCursor(convID string, cur contract.ReadCursor) {
 		return
 	}
 	r.mu.Lock()
-	if prev, ok := r.readCursorCache[convID]; ok && prev.Seq > cur.Seq && cur.Seq == 0 {
-		// Keep monotonic seq when an empty cursor is observed.
+	if prev, ok := r.readCursorCache[convID]; ok && prev.Seq > cur.Seq {
+		// Read cursors are strictly monotonic; never regress on stale/empty reads.
 		cur.Seq = prev.Seq
 	}
 	r.readCursorCache[convID] = cur
@@ -273,6 +307,49 @@ func (r *Runtime) cachedReadCursor(convID string) (contract.ReadCursor, bool) {
 	return r.readCursorCache[convID], true
 }
 
+func (r *Runtime) cacheThreadReadCursor(convID, rootID string, cur contract.ThreadReadCursor) {
+	convID = strings.TrimSpace(convID)
+	rootID = strings.TrimSpace(rootID)
+	if convID == "" || rootID == "" {
+		return
+	}
+	key := threadCursorKey{convID: convID, rootID: rootID}
+	r.mu.Lock()
+	if prev, ok := r.threadReadCursorCache[key]; ok && prev.Seq > cur.Seq {
+		cur.Seq = prev.Seq
+	}
+	cur.ConversationID = convID
+	cur.RootID = rootID
+	r.threadReadCursorCache[key] = cur
+	r.mu.Unlock()
+}
+
+func (r *Runtime) cachedThreadReadCursor(convID, rootID string) (contract.ThreadReadCursor, bool) {
+	key := threadCursorKey{convID: strings.TrimSpace(convID), rootID: strings.TrimSpace(rootID)}
+	if key.convID == "" || key.rootID == "" {
+		return contract.ThreadReadCursor{}, false
+	}
+	r.mu.RLock()
+	cur, ok := r.threadReadCursorCache[key]
+	r.mu.RUnlock()
+	return cur, ok
+}
+
+func (r *Runtime) advanceAllCachedThreadReadCursors(convID string, seq int64) {
+	convID = strings.TrimSpace(convID)
+	if convID == "" || seq <= 0 {
+		return
+	}
+	r.mu.Lock()
+	for k, cur := range r.threadReadCursorCache {
+		if k.convID == convID && seq > cur.Seq {
+			cur.Seq = seq
+			r.threadReadCursorCache[k] = cur
+		}
+	}
+	r.mu.Unlock()
+}
+
 func (r *Runtime) cachedMessagesIfLoaded(convID string) ([]contract.Message, bool) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
@@ -285,6 +362,11 @@ func (r *Runtime) cachedMessagesIfLoaded(convID string) ([]contract.Message, boo
 
 func (r *Runtime) upsertCachedMessage(msg contract.Message) {
 	if strings.TrimSpace(msg.ConversationID) == "" || strings.TrimSpace(msg.ID) == "" {
+		return
+	}
+	// msgCache stores the main channel/DM timeline only (matching ListMessages(convID, "")).
+	// Never insert thread-only replies into msgCache or they would inflate main-timeline unread counts.
+	if !isMainTimelineMessage(msg) {
 		return
 	}
 	r.mu.Lock()
@@ -347,17 +429,35 @@ type directorySnapshot struct {
 func (r *Runtime) ensureConversationsLoaded(ctx context.Context) ([]contract.Conversation, error) {
 	snap := r.snapshot()
 	if convs, fetchedAt, ok := r.cachedConvList(); ok {
-		if time.Since(fetchedAt) > r.directoryCacheTTL(snap) {
+		if time.Since(fetchedAt) > r.directoryCacheTTL(snap) && (snap.mode != ModeRemote || (!r.isAuthBlocked() && !r.isHeld())) {
 			r.triggerDirectoryRefreshAsync(false)
 		}
 		return convs, nil
+	}
+	if snap.mode == ModeRemote && r.isAuthBlocked() {
+		r.mu.RLock()
+		fallback := make([]contract.Conversation, 0, len(r.convCache))
+		for _, c := range r.convCache {
+			fallback = append(fallback, c)
+		}
+		r.mu.RUnlock()
+		if len(fallback) > 0 {
+			return fallback, nil
+		}
+		return nil, r.authBlockedError()
 	}
 	val, err := r.sf.Do(ctx, "list-conversations", r.backgroundCtx(), func(bgCtx context.Context) (any, error) {
 		callCtx, cancel := r.withWANTimeout(bgCtx, wanRequestTimeout)
 		defer cancel()
 		curSnap := r.snapshot()
+		if curSnap.mode == ModeRemote && r.isAuthBlocked() {
+			return nil, r.authBlockedError()
+		}
 		convs, err := curSnap.client.ListConversations(callCtx, curSnap.companyID)
 		if err != nil {
+			if curSnap.mode == ModeRemote && isRemoteAuthFailure(err) {
+				r.tripAuthFailure(err)
+			}
 			// Offline fallback from any previously cached conversations.
 			r.mu.RLock()
 			fallback := make([]contract.Conversation, 0, len(r.convCache))
@@ -387,21 +487,41 @@ func (r *Runtime) ensureConversationsLoaded(ctx context.Context) ([]contract.Con
 // fetches run in parallel via a bounded worker pool (concurrency 8) coalesced
 // through singleflight.
 func (r *Runtime) warmDirectoryData(ctx context.Context, needUnread bool, limit int) ([]contract.Conversation, error) {
+	joined := r.hostJoinedSet()
+	if len(joined) == 0 {
+		return []contract.Conversation{}, nil
+	}
 	snap := r.snapshot()
 	if convs, fetchedAt, ok := r.cachedConvList(); ok {
-		missing := r.missingDirectoryConvs(convs, needUnread, limit)
+		filtered := r.filterHostJoined(convs)
+		if snap.mode == ModeRemote && (r.isAuthBlocked() || r.isHeld()) {
+			return filtered, nil
+		}
+		missing := r.missingDirectoryConvs(filtered, needUnread, limit)
 		if len(missing) == 0 {
 			if time.Since(fetchedAt) > r.directoryCacheTTL(snap) {
 				r.triggerDirectoryRefreshAsync(needUnread)
 			}
-			return convs, nil
+			return filtered, nil
 		}
-		// Only fetch the missing conversations (e.g. a newly arrived WS conversation).
+		// Only fetch the missing joined conversations.
 		_, _ = r.sf.Do(ctx, "warm-missing-dir", r.backgroundCtx(), func(bgCtx context.Context) (any, error) {
 			r.fetchConvDetailsParallel(bgCtx, missing, needUnread, true)
 			return nil, nil
 		})
-		return convs, nil
+		return filtered, nil
+	}
+	if snap.mode == ModeRemote && r.isAuthBlocked() {
+		r.mu.RLock()
+		fallback := make([]contract.Conversation, 0, len(r.convCache))
+		for _, c := range r.convCache {
+			fallback = append(fallback, c)
+		}
+		r.mu.RUnlock()
+		if len(fallback) > 0 {
+			return r.filterHostJoined(fallback), nil
+		}
+		return nil, r.authBlockedError()
 	}
 
 	key := "cold-dir-members"
@@ -410,10 +530,16 @@ func (r *Runtime) warmDirectoryData(ctx context.Context, needUnread bool, limit 
 	}
 	val, err := r.sf.Do(ctx, key, r.backgroundCtx(), func(bgCtx context.Context) (any, error) {
 		curSnap := r.snapshot()
+		if curSnap.mode == ModeRemote && r.isAuthBlocked() {
+			return nil, r.authBlockedError()
+		}
 		listCtx, listCancel := r.withWANTimeout(bgCtx, wanRequestTimeout)
 		convs, err := curSnap.client.ListConversations(listCtx, curSnap.companyID)
 		listCancel()
 		if err != nil {
+			if curSnap.mode == ModeRemote && isRemoteAuthFailure(err) {
+				r.tripAuthFailure(err)
+			}
 			r.mu.RLock()
 			fallback := make([]contract.Conversation, 0, len(r.convCache))
 			for _, c := range r.convCache {
@@ -427,9 +553,10 @@ func (r *Runtime) warmDirectoryData(ctx context.Context, needUnread bool, limit 
 		}
 		r.setConvListCache(convs)
 
+		curJoined := r.hostJoinedSet()
 		active := make([]contract.Conversation, 0, len(convs))
 		for _, c := range convs {
-			if c.Archived {
+			if c.Archived || !curJoined[c.ID] {
 				continue
 			}
 			active = append(active, c)
@@ -444,7 +571,7 @@ func (r *Runtime) warmDirectoryData(ctx context.Context, needUnread bool, limit 
 		return nil, err
 	}
 	convs, _ := val.([]contract.Conversation)
-	return slices.Clone(convs), nil
+	return r.filterHostJoined(convs), nil
 }
 
 func (r *Runtime) missingDirectoryConvs(convs []contract.Conversation, needUnread bool, limit int) []contract.Conversation {
@@ -489,6 +616,9 @@ func (r *Runtime) fetchConvDetailsParallel(ctx context.Context, convs []contract
 		return
 	}
 	snap := r.snapshot()
+	if snap.mode == ModeRemote && (r.isAuthBlocked() || r.isHeld()) {
+		return
+	}
 	ops := make([]convFetchOp, 0, len(convs)*3)
 
 	r.mu.RLock()
@@ -520,6 +650,9 @@ func (r *Runtime) fetchConvDetailsParallel(ctx context.Context, convs []contract
 	}
 
 	runBounded(ctx, len(ops), directoryFanoutConcurrency, func(workCtx context.Context, idx int) {
+		if snap.mode == ModeRemote && (r.isAuthBlocked() || r.isHeld()) {
+			return
+		}
 		op := ops[idx]
 		callCtx, cancel := r.withWANTimeout(workCtx, wanRequestTimeout)
 		defer cancel()
@@ -527,23 +660,33 @@ func (r *Runtime) fetchConvDetailsParallel(ctx context.Context, convs []contract
 		case 0:
 			if members, err := snap.client.ListMembers(callCtx, op.convID); err == nil {
 				r.cacheMembers(op.convID, members)
+			} else if snap.mode == ModeRemote && isRemoteAuthFailure(err) {
+				r.tripAuthFailure(err)
 			}
 		case 1:
 			if cur, err := snap.client.GetReadCursor(callCtx, op.convID, snap.owner.ID); err == nil {
 				r.cacheReadCursor(op.convID, cur)
-			} else {
-				// Mark valid with seq=0 on not-found so we don't repeatedly re-fetch empty cursors.
+			} else if snap.mode == ModeRemote && isRemoteAuthFailure(err) {
+				r.tripAuthFailure(err)
+			} else if isContractNotFound(err) {
+				// Mark valid with seq=0 on not-found so we don't repeatedly re-fetch empty cursors,
+				// while avoiding poisoning readCursorValid on transient network errors.
 				r.cacheReadCursor(op.convID, contract.ReadCursor{ConversationID: op.convID, MemberID: snap.owner.ID})
 			}
 		case 2:
 			if msgs, err := snap.client.ListMessages(callCtx, op.convID, ""); err == nil {
 				r.cacheMessages(op.convID, msgs)
+			} else if snap.mode == ModeRemote && isRemoteAuthFailure(err) {
+				r.tripAuthFailure(err)
 			}
 		}
 	})
 }
 
 func (r *Runtime) triggerDirectoryRefreshAsync(includeUnread bool) {
+	if r.Mode() == ModeRemote && (r.isAuthBlocked() || r.isHeld()) {
+		return
+	}
 	go func() {
 		bgCtx := r.backgroundCtx()
 		if bgCtx.Err() != nil {
@@ -551,22 +694,29 @@ func (r *Runtime) triggerDirectoryRefreshAsync(includeUnread bool) {
 		}
 		_, _ = r.sf.Do(bgCtx, "bg-dir-refresh", bgCtx, func(runCtx context.Context) (any, error) {
 			snap := r.snapshot()
+			if snap.mode == ModeRemote && (r.isAuthBlocked() || r.isHeld()) {
+				return nil, nil
+			}
 			listCtx, listCancel := r.withWANTimeout(runCtx, wanRequestTimeout)
 			convs, err := snap.client.ListConversations(listCtx, snap.companyID)
 			listCancel()
 			if err != nil {
+				if snap.mode == ModeRemote && isRemoteAuthFailure(err) {
+					r.tripAuthFailure(err)
+				}
 				return nil, err
 			}
 			prevConvs, _, hadPrev := r.cachedConvList()
 			r.setConvListCache(convs)
+			curJoined := r.hostJoinedSet()
 			active := make([]contract.Conversation, 0, len(convs))
 			for _, c := range convs {
-				if !c.Archived {
+				if !c.Archived && curJoined[c.ID] {
 					active = append(active, c)
 				}
 			}
 			r.fetchConvDetailsParallel(runCtx, active, includeUnread, false)
-			if !hadPrev || convListsDiffer(prevConvs, convs) {
+			if !hadPrev || convListsDiffer(r.filterHostJoined(prevConvs), r.filterHostJoined(convs)) {
 				r.emitChanged("conversations", "")
 			}
 			return nil, nil
@@ -595,16 +745,26 @@ func (r *Runtime) triggerMembersRefreshAsync(convID string) {
 	if strings.TrimSpace(convID) == "" {
 		return
 	}
+	if r.Mode() == ModeRemote && (r.isAuthBlocked() || r.isHeld()) {
+		return
+	}
 	go func() {
 		bgCtx := r.backgroundCtx()
 		if bgCtx.Err() != nil {
 			return
 		}
 		_, _ = r.sf.Do(bgCtx, "bg-members:"+convID, bgCtx, func(runCtx context.Context) (any, error) {
+			snap := r.snapshot()
+			if snap.mode == ModeRemote && (r.isAuthBlocked() || r.isHeld()) {
+				return nil, nil
+			}
 			callCtx, cancel := r.withWANTimeout(runCtx, wanRequestTimeout)
 			defer cancel()
-			members, err := r.Client().ListMembers(callCtx, convID)
+			members, err := snap.client.ListMembers(callCtx, convID)
 			if err != nil {
+				if snap.mode == ModeRemote && isRemoteAuthFailure(err) {
+					r.tripAuthFailure(err)
+				}
 				return nil, err
 			}
 			r.cacheMembers(convID, members)
@@ -615,7 +775,7 @@ func (r *Runtime) triggerMembersRefreshAsync(convID string) {
 
 func (r *Runtime) triggerRemoteMembersRefreshAsync() {
 	snap := r.snapshot()
-	if snap.mode != ModeRemote || snap.companyClient == nil {
+	if snap.mode != ModeRemote || snap.companyClient == nil || r.isAuthBlocked() || r.isHeld() {
 		return
 	}
 	r.mu.RLock()
@@ -631,7 +791,7 @@ func (r *Runtime) triggerRemoteMembersRefreshAsync() {
 	}
 	go func() {
 		bgCtx := r.backgroundCtx()
-		if bgCtx.Err() != nil {
+		if bgCtx.Err() != nil || r.isAuthBlocked() || r.isHeld() {
 			return
 		}
 		if _, changed, err := r.syncRemoteMembersWithDiff(bgCtx); err == nil && changed {
@@ -642,15 +802,18 @@ func (r *Runtime) triggerRemoteMembersRefreshAsync() {
 
 func (r *Runtime) triggerReconcileBotsAsync() {
 	snap := r.snapshot()
-	if snap.mode != ModeRemote || snap.companyClient == nil {
+	if snap.mode != ModeRemote || snap.companyClient == nil || !r.canAttemptBotReconcile() {
 		return
 	}
 	go func() {
 		bgCtx := r.backgroundCtx()
-		if bgCtx.Err() != nil {
+		if bgCtx.Err() != nil || !r.canAttemptBotReconcile() {
 			return
 		}
 		_, _ = r.sf.Do(bgCtx, "bg-reconcile-bots", bgCtx, func(runCtx context.Context) (any, error) {
+			if !r.canAttemptBotReconcile() {
+				return nil, nil
+			}
 			callCtx, cancel := r.withWANTimeout(runCtx, 10*time.Second)
 			defer cancel()
 			r.publishOrReconcileBots(callCtx, nil)
@@ -660,11 +823,12 @@ func (r *Runtime) triggerReconcileBotsAsync() {
 }
 
 // syncRemoteMembersFast returns cached remote members immediately when a recent
-// remote sync failed (within remoteDirFailureBackoff), otherwise executes a
-// singleflight-coalesced compact bot-first sync capped by remoteMembersBotTimeout.
+// remote sync failed (within remoteDirFailureBackoff) or auth is circuit-broken,
+// otherwise executes a singleflight-coalesced compact bot-first sync capped by
+// remoteMembersBotTimeout.
 func (r *Runtime) syncRemoteMembersFast(ctx context.Context) ([]RemoteMemberInfo, error) {
 	snap := r.snapshot()
-	if snap.mode != ModeRemote || snap.companyClient == nil {
+	if snap.mode != ModeRemote || snap.companyClient == nil || r.isAuthBlocked() || r.isHeld() {
 		return r.listRemoteMembersSnapshot(), nil
 	}
 	r.mu.RLock()

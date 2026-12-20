@@ -132,6 +132,12 @@ func (r *Runtime) RegisterWSCommands(hub *ws.Hub) {
 		}); err != nil {
 			return nil, toWSError(err)
 		}
+		r.cacheReadCursor(*cmd.ConversationID, contract.ReadCursor{
+			ConversationID: *cmd.ConversationID,
+			MemberID:       snap.owner.ID,
+			Seq:            seq,
+		})
+		r.emitChanged("read", *cmd.ConversationID)
 		return map[string]any{
 			"read_cursor": map[string]any{
 				"conversation_id":      *cmd.ConversationID,

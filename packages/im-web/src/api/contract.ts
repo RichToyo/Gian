@@ -45,6 +45,8 @@ export interface ErrorEnvelope {
 export interface APIError {
   code: ErrorCode;
   message: string;
+  /** Some routes add a human-readable detail next to the message. */
+  detail?: string;
   details?: unknown;
 }
 
@@ -555,7 +557,8 @@ export interface Invite {
   issued_by: string;
   created_at: string;
   expires_at: string;
-  status: 'unused' | 'used' | 'expired' | 'revoked';
+  /** Gian-IM sends "active" for a usable invite; "unused" is the older name for the same state. */
+  status: 'active' | 'unused' | 'used' | 'expired' | 'revoked';
 }
 
 export interface InvitesResponse {

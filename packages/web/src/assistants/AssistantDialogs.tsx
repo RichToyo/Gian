@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom';
 import { useT } from '../i18n/index.js';
 import { DialogShell } from '../views/workspace-dialog.js';
 import { loadPaDirectory } from './pa-client.js';
-import { createBot, updateBotInstructions, type BotView } from '../bots/bots-client.js';
+import { createBot, updateBot, updateBotInstructions, type BotView } from '../bots/bots-client.js';
 import { AvatarPicker } from '../settings/AvatarPicker.js';
 import { botLookOf, type IdentityLook } from '../identity/looks.js';
 import { saveBotAvatar, useSavedLookNote } from '../identity/save-look.js';
@@ -194,6 +194,65 @@ export function EditBotInstructionsDialog({
           <button type="submit" className="btn sm primary" disabled={busy || text === bot.instructions}
                   data-testid="bot-instructions-save">
             {t('bot.instructions.save')}
+          </button>
+        </div>
+      </form>
+    </DialogShell>,
+    document.body,
+  );
+}
+
+/** Renames a bot from the BotPage title menu (F2) or BotsSidebar context menu. */
+export function RenameBotDialog({
+  bot,
+  onClose,
+  onSaved,
+}: {
+  bot: Pick<BotView, 'id' | 'name'>;
+  onClose: () => void;
+  onSaved: (bot: BotView) => void;
+}) {
+  const t = useT();
+  const [name, setName] = useState(bot.name);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const trimmed = name.trim();
+  const submit = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (!trimmed || trimmed === bot.name) return;
+    setBusy(true);
+    setError('');
+    try {
+      onSaved(await updateBot(bot.id, { name: trimmed }));
+      onClose();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return createPortal(
+    <DialogShell title={t('bot.rename.title').replace('{name}', bot.name)} busy={busy} onClose={onClose}>
+      <form className="assistant-form" onSubmit={event => { void submit(event); }} data-testid="bot-rename-form">
+        <label className="field">
+          <span className="field-lbl">{t('assistants.field.name')}</span>
+          <input
+            className="input"
+            name="name"
+            required
+            maxLength={120}
+            autoFocus
+            value={name}
+            onChange={event => setName(event.target.value)}
+            data-testid="bot-rename-input"
+          />
+        </label>
+        {error && <p className="assistant-form-error" role="alert">{error}</p>}
+        <div className="wsn-actions">
+          <button type="button" className="btn sm ghost" onClick={onClose} disabled={busy}>{t('common.cancel')}</button>
+          <button type="submit" className="btn sm primary" disabled={busy || !trimmed || trimmed === bot.name}
+                  data-testid="bot-rename-save">
+            {t('common.save')}
           </button>
         </div>
       </form>

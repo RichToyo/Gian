@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"time"
 
 	_ "github.com/mattn/go-sqlite3"
 )
@@ -34,6 +35,10 @@ func openSyncStateStore(path string) (*syncStateStore, error) {
 	const ddl = `CREATE TABLE IF NOT EXISTS im_v2_sync_state (
 		key   TEXT PRIMARY KEY,
 		value TEXT NOT NULL
+	);
+	CREATE TABLE IF NOT EXISTS host_joined_conversations (
+		conversation_id TEXT PRIMARY KEY,
+		joined_at       INTEGER NOT NULL
 	);`
 	if _, err := db.Exec(ddl); err != nil {
 		_ = db.Close()
@@ -296,4 +301,136 @@ func (s *syncStateStore) V1ImportDone(ctx context.Context) (bool, error) {
 
 func (s *syncStateStore) MarkV1ImportDone(ctx context.Context) error {
 	return s.set(ctx, "v1_imported", "1")
+}
+
+// MarkHostJoined persists an explicit opt-in join of conversationID on this host.
+func (s *syncStateStore) MarkHostJoined(ctx context.Context, conversationID string) error {
+	cid := strings.TrimSpace(conversationID)
+	if s == nil || s.db == nil || cid == "" {
+		return nil
+	}
+	_, err := s.db.ExecContext(ctx,
+		`INSERT INTO host_joined_conversations(conversation_id, joined_at) VALUES(?, ?) ON CONFLICT(conversation_id) DO NOTHING`,
+		cid, time.Now().UnixMilli(),
+	)
+	return err
+}
+
+// UnmarkHostJoined removes conversationID from this host's joined sidebar set.
+func (s *syncStateStore) UnmarkHostJoined(ctx context.Context, conversationID string) error {
+	cid := strings.TrimSpace(conversationID)
+	if s == nil || s.db == nil || cid == "" {
+		return nil
+	}
+	_, err := s.db.ExecContext(ctx, `DELETE FROM host_joined_conversations WHERE conversation_id = ?`, cid)
+	return err
+}
+
+// IsHostJoined reports whether conversationID has been explicitly joined on this host.
+func (s *syncStateStore) IsHostJoined(ctx context.Context, conversationID string) (bool, error) {
+	cid := strings.TrimSpace(conversationID)
+	if s == nil || s.db == nil || cid == "" {
+		return false, nil
+	}
+	var one int
+	err := s.db.QueryRowContext(ctx, `SELECT 1 FROM host_joined_conversations WHERE conversation_id = ?`, cid).Scan(&one)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// ListHostJoined returns the set of all conversation IDs explicitly joined on this host.
+func (s *syncStateStore) ListHostJoined(ctx context.Context) (map[string]bool, error) {
+	out := make(map[string]bool)
+	if s == nil || s.db == nil {
+		return out, nil
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT conversation_id FROM host_joined_conversations`)
+	if err != nil {
+		return out, err
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var cid string
+		if rows.Scan(&cid) == nil && strings.TrimSpace(cid) != "" {
+			out[cid] = true
+		}
+	}
+	return out, rows.Err()
+}
+
+// GetBotDMVisibility returns the persisted per-bot DM visibility ("private" or "public"),
+// if explicitly stored in im-v2-state.db.
+func (s *syncStateStore) GetBotDMVisibility(ctx context.Context, localBotID string) (string, bool, error) {
+	id := strings.TrimSpace(localBotID)
+	if id == "" {
+		return "", false, nil
+	}
+	raw, ok, err := s.get(ctx, "bot_dm_visibility:"+id)
+	if err != nil || !ok {
+		return "", false, err
+	}
+	vis := strings.ToLower(strings.TrimSpace(raw))
+	if vis != "public" && vis != "private" {
+		return "", false, nil
+	}
+	return vis, true, nil
+}
+
+// SetBotDMVisibility persists a local bot's DM visibility ("private" or "public").
+func (s *syncStateStore) SetBotDMVisibility(ctx context.Context, localBotID, visibility string) error {
+	id := strings.TrimSpace(localBotID)
+	vis := strings.ToLower(strings.TrimSpace(visibility))
+	if id == "" || (vis != "public" && vis != "private") {
+		return nil
+	}
+	return s.set(ctx, "bot_dm_visibility:"+id, vis)
+}
+
+func threadUnfollowKey(convID, rootID string) string {
+	return "thread_unfollow:" + strings.TrimSpace(convID) + "\x00" + strings.TrimSpace(rootID)
+}
+
+// SetThreadUnfollowed records an explicit owner unfollow tombstone for a thread root.
+// Because Gian-IM's personal store deletes rows when Following=false, persisting
+// explicit unfollows locally distinguishes "explicitly unfollowed" from "auto-followed".
+func (s *syncStateStore) SetThreadUnfollowed(ctx context.Context, convID, rootID string, unfollowed bool) error {
+	cid := strings.TrimSpace(convID)
+	rid := strings.TrimSpace(rootID)
+	if cid == "" || rid == "" {
+		return nil
+	}
+	key := threadUnfollowKey(cid, rid)
+	if unfollowed {
+		return s.set(ctx, key, "1")
+	}
+	return s.del(ctx, key)
+}
+
+// ListThreadUnfollowed returns all root IDs explicitly unfollowed by the owner in convID.
+func (s *syncStateStore) ListThreadUnfollowed(ctx context.Context, convID string) (map[string]bool, error) {
+	out := make(map[string]bool)
+	cid := strings.TrimSpace(convID)
+	if s == nil || s.db == nil || cid == "" {
+		return out, nil
+	}
+	prefix := "thread_unfollow:" + cid + "\x00"
+	rows, err := s.db.QueryContext(ctx, `SELECT key FROM im_v2_sync_state WHERE key LIKE ? AND value = '1'`, prefix+"%")
+	if err != nil {
+		return out, err
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var k string
+		if rows.Scan(&k) == nil {
+			if rid := strings.TrimPrefix(k, prefix); rid != "" {
+				out[rid] = true
+			}
+		}
+	}
+	return out, rows.Err()
 }

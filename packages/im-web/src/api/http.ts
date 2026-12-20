@@ -1,9 +1,17 @@
 import type { ErrorEnvelope, SessionResponse } from './contract';
 
 export class ApiError extends Error {
-  constructor(public status: number, public code: string, public retryAfter = 0, public detail?: string) {
+  constructor(public status: number, public code: string, public retryAfter = 0, public detail?: string, public method = 'GET') {
     super(code);
   }
+}
+
+/** The server's own sentence for an error envelope: `error.detail` when it sends one, else `error.message`. */
+export function envelopeDetail(envelope: Partial<ErrorEnvelope> | null | undefined): string | undefined {
+  for (const value of [envelope?.error?.detail, envelope?.error?.message]) {
+    if (typeof value === 'string' && value.trim()) return value.trim();
+  }
+  return undefined;
 }
 
 export const isMock = import.meta.env.DEV && (import.meta.env.VITE_MOCK === '1' || new URLSearchParams(location.search).get('mock') === '1');
@@ -29,10 +37,10 @@ export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
     try {
       const envelope = (await response.json()) as ErrorEnvelope;
       if (envelope.error?.code) code = envelope.error.code;
-      if (typeof envelope.error?.message === 'string' && envelope.error.message.trim()) detail = envelope.error.message.trim();
+      detail = envelopeDetail(envelope);
     } catch { /* no envelope */ }
     if (response.status === 401 && (code === 'SESSION_EXPIRED' || code === 'SESSION_REVOKED')) authLost?.();
-    throw new ApiError(response.status, code, Number(response.headers.get('Retry-After') ?? 0), detail);
+    throw new ApiError(response.status, code, Number(response.headers.get('Retry-After') ?? 0), detail, method.toUpperCase());
   }
   if (response.status === 204) return undefined as T;
   return response.json() as Promise<T>;

@@ -1,5 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { HomeState } from '../src/conversations/home-model.js';
 import { hostImExtras } from '../src/conversations/host-im-extras.js';
+import { unsupportedLocalImExtras, type LocalImExtras, type LocalMention } from '../src/conversations/local-im-extras.js';
 
 const message = {
   id: 'm1', conversation_id: 'c1', sender_member_id: 'member1', root_id: null,
@@ -90,5 +92,67 @@ describe('Host IM extras', () => {
     vi.stubGlobal('fetch', fetchMock);
     await expect(hostImExtras.forward(input)).resolves.toMatchObject({ id: 'm1', note: 'FYI', messages: [{ entryId: 'm1', text: 'original' }] });
     expect(fetchMock).toHaveBeenCalledWith('/api/im/forward', expect.objectContaining({ method: 'POST', body: JSON.stringify({ source_conversation_id: 'c1', message_ids: ['m1'], destination_conversation_id: 'c2', note: 'FYI' }) }));
+  });
+
+  it('translates IM V2 messages and surfaces sanitized Host error messages', async () => {
+    const channelId = '01797687083731822450-XSN5DIBRI77LEKZFL2WMRDEA7L';
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(new Response(JSON.stringify({ text: '[zh-CN] Hello world', targetLanguage: 'zh-CN' }), { status: 200 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ error: 'Configure an OpenAI API key first.' }), { status: 409 }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    await expect(hostImExtras.translate({
+      channelId,
+      entryId: '01797688820681541594-R4KDAPBTNZ52FQCW5E3WDF5W2Y',
+      text: 'Hello world',
+      purpose: 'read',
+      to: 'zh-CN',
+    })).resolves.toEqual({ text: '[zh-CN] Hello world', from: '', to: 'zh-CN' });
+
+    expect(fetchMock).toHaveBeenNthCalledWith(
+      1,
+      `/api/im/${encodeURIComponent(channelId)}/translation/requests`,
+      expect.objectContaining({ method: 'POST', credentials: 'same-origin', cache: 'no-store' }),
+    );
+
+    await expect(hostImExtras.translate({
+      channelId,
+      entryId: '01797688820681541594-R4KDAPBTNZ52FQCW5E3WDF5W2Y',
+      text: 'Hello world',
+      purpose: 'read',
+      to: 'zh-CN',
+    })).rejects.toThrow('Configure an OpenAI API key first.');
+  });
+
+  it('HomeState queues a follow-up mentions refresh when invalidated mid-flight', async () => {
+    const staleMention: LocalMention = {
+      id: 'mention-m1',
+      channelId: 'c1',
+      rootId: null,
+      entryId: 'm1',
+      author: { kind: 'bot', id: 'member1', name: 'Helper' },
+      text: '@toyo please check',
+      at: 1,
+    };
+    let resolveFirst!: (rows: LocalMention[]) => void;
+    const firstFetch = new Promise<LocalMention[]>(resolve => { resolveFirst = resolve; });
+    const mentions = vi.fn<() => Promise<LocalMention[]>>()
+      .mockImplementationOnce(() => firstFetch)
+      .mockResolvedValueOnce([]);
+    const extras: LocalImExtras = {
+      ...unsupportedLocalImExtras,
+      supports: cap => cap === 'mentions',
+      mentions,
+    };
+    const home = new HomeState(extras);
+    const p1 = home.load();
+    // Simulate AckRead / channels.changed firing while the earlier fetch is still in flight.
+    void home.load();
+    resolveFirst([staleMention]);
+    await p1;
+    await vi.waitFor(() => {
+      expect(mentions).toHaveBeenCalledTimes(2);
+      expect(home.snapshot.mentions).toEqual([]);
+    });
   });
 });

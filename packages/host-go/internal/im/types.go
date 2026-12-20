@@ -629,6 +629,7 @@ type Status struct {
 	DeviceID        string          `json:"device_id,omitempty"`
 	DeviceLabel     string          `json:"device_label,omitempty"`
 	Member          *Identity       `json:"member,omitempty"`
+	LastError       string          `json:"last_error,omitempty"`
 }
 
 type EnrollInput struct {
@@ -1085,6 +1086,7 @@ type BotWakeRequest struct {
 	TruncatedCount int
 	DeliveredAt    time.Time
 	PromptEnvelope string
+	Items          []map[string]any
 	BotMember      Member
 	LocalBotID     string
 	IsRemote       bool

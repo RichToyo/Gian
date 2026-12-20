@@ -3,7 +3,7 @@
   "product": "Gian",
   "repository": "RichToyo/Gian",
   "sourceRepository": "RichToyo/Gian-Dev",
-  "sourceCommit": "eeab6a72ab247aac3e3ddbc10b28abe6dc6db751",
+  "sourceCommit": "12801858bb27f296eddbed1feb713f4b1e58c879",
   "workingTree": false,
   "files": [
     {
@@ -544,7 +544,7 @@
     {
       "path": "CHANGELOG.md",
       "mode": 420,
-      "sha256": "013594ed6f1cbc6eb5bfe11321ab0898680abb671c198193956bcd4dd6931bf4"
+      "sha256": "3eabfa2592d12f19a798ae593132587578f4c72782643cc4e83e1ee1f4eb232d"
     },
     {
       "path": "CONTRIBUTING.md",
@@ -794,12 +794,12 @@
     {
       "path": "package.json",
       "mode": 420,
-      "sha256": "e265190650ef576b43b3e30f61b8c0b492610ce4e1ad40ed316a643875775c33"
+      "sha256": "cef2a1b962108e28c568d6946c746dabd544bcee6c1d0ca6ba6f6cd64b6e29c1"
     },
     {
       "path": "packages/chat-ui/package.json",
       "mode": 420,
-      "sha256": "1824e17a065624b3abc6dead24e5a7f05d5ebf45bd64ccb044e5c72aa5d3593a"
+      "sha256": "8ada840fa01f8748a6d9db8e86b62895f9f8519101fb2f4568f44a8304680510"
     },
     {
       "path": "packages/chat-ui/src/approval-cards.tsx",
@@ -1084,7 +1084,7 @@
     {
       "path": "packages/desktop/package.json",
       "mode": 420,
-      "sha256": "611fd2a66a168d69f04264cb4b2847c18c9b10a828a680bbcd6104a6e09da08c"
+      "sha256": "538f9419fd5173c095c7f8cdb6d9cdeaad0d1fc505a789ede53b438769bbc094"
     },
     {
       "path": "packages/desktop/README.md",
@@ -1599,7 +1599,7 @@
     {
       "path": "packages/desktop/test/window-lifecycle.test.ts",
       "mode": 420,
-      "sha256": "23064d3dac4fdb765d2e67422415744e7f6cb03407a864b18abfad3c6e881a3f"
+      "sha256": "c9b1bf5d97532f2032687e142348d88ffc5039440a85f19cc2f9c95b9fbe0861"
     },
     {
       "path": "packages/desktop/test/zoom.test.ts",
@@ -1679,7 +1679,7 @@
     {
       "path": "packages/host-go/cmd/gian-host/main.go",
       "mode": 420,
-      "sha256": "d96f0fb6993c06a26f7a071f62dc7ace4b753ddb5f3c28a9c565c1dbb24c630c"
+      "sha256": "39cd0c42af33b0fa99be805b22fdfedf420f881b004a93f19531760a9c084cff"
     },
     {
       "path": "packages/host-go/cmd/gian-host/pa_im_autonomy_test.go",
@@ -1754,7 +1754,7 @@
     {
       "path": "packages/host-go/cmd/gian-host/wire_m4_m5.go",
       "mode": 420,
-      "sha256": "6e68e0b150cde8dc59382cfc475a41142d2735b52268394953d028e84244aadb"
+      "sha256": "d3b80fa0c2f69313b810be892971a80e1c3cb93373595b295ee9cbe707bbdca4"
     },
     {
       "path": "packages/host-go/cmd/gian-host/wire_pa_p1.go",
@@ -1844,12 +1844,12 @@
     {
       "path": "packages/host-go/internal/config/config_test.go",
       "mode": 420,
-      "sha256": "a4d27280f22a45f4506bfb60a330ffdc5fbd57d2f4571ca2c1fe2cdb1b22c606"
+      "sha256": "d2fc13cb397e0114dc659311a1475e84c03ecd0f656a15bfbf45fb9af0f5187e"
     },
     {
       "path": "packages/host-go/internal/config/config.go",
       "mode": 420,
-      "sha256": "3b4556f7a53599b90df4a39b4ee8bdba9779d5589f2d1713247292792cf4fd7b"
+      "sha256": "6d656e98f79c5df74df67db3ab09986b197af2b1a31122b8883375627e847df2"
     },
     {
       "path": "packages/host-go/internal/connector/connector_test.go",
@@ -1869,7 +1869,7 @@
     {
       "path": "packages/host-go/internal/connector/service.go",
       "mode": 420,
-      "sha256": "b2e70c0541456a9afc493a8b424322bea974a720cf165ba136184c23a0b90f78"
+      "sha256": "2c61d61ff552fc5670d1cb123e4bef5c8230e55e43bf63285593c72e13807b64"
     },
     {
       "path": "packages/host-go/internal/connector/types.go",
@@ -1924,7 +1924,7 @@
     {
       "path": "packages/host-go/internal/httpapi/m3_integration_test.go",
       "mode": 420,
-      "sha256": "f71dd597d883181f5f7d5af48e8ebae989b9ba022ae6f5d2847566c107252669"
+      "sha256": "9078e958ac7bc4071ecde2f9c5b6b2ca939062cfa23e2b48a8ef5e671bffe1fe"
     },
     {
       "path": "packages/host-go/internal/httpapi/middleware.go",
@@ -1939,7 +1939,7 @@
     {
       "path": "packages/host-go/internal/httpapi/routes.go",
       "mode": 420,
-      "sha256": "6f0389de2394c54e35947d26be34e2e89180285b428c80ad3e2dabbfd6ad3ab1"
+      "sha256": "1f3b258c8c3faca3af285a75efc38e2dda1803ada066d4d5659ebc7dcb453238"
     },
     {
       "path": "packages/host-go/internal/im/asks_bridge_test.go",
@@ -2184,7 +2184,7 @@
     {
       "path": "packages/host-go/internal/im/types.go",
       "mode": 420,
-      "sha256": "c8c53124d9308b3d04084071fb252777ed30de0159d91ba1bfd970e18104a267"
+      "sha256": "163a7f4b2e744e99bf04ed8e5312e5fdd094bf3515374dcded6c2ede7f21b4ca"
     },
     {
       "path": "packages/host-go/internal/im/unread_identity_test.go",
@@ -2277,19 +2277,39 @@
       "sha256": "0863a4d8304547685227a9ff47bc07b329d24b6bc0334b92a0043e70d3977586"
     },
     {
+      "path": "packages/host-go/internal/imv2/auth_backoff_test.go",
+      "mode": 420,
+      "sha256": "597c7c37fe3fe5190fafff2487cf1cb25ab4d7a56a2d3937157c53ed4ec51336"
+    },
+    {
+      "path": "packages/host-go/internal/imv2/bot_rename_sync_test.go",
+      "mode": 420,
+      "sha256": "fd60455b4611636ccd088a4923ed33c32d1dcafc4362993d518a44af8e336a63"
+    },
+    {
       "path": "packages/host-go/internal/imv2/cache.go",
       "mode": 420,
-      "sha256": "84e627c84db7e151e637a7f38782f4b6a4355824b7e66c134301222b028758c4"
+      "sha256": "02c696374f3f7ea69c27de32998f3ae13298fb2757b31cf40c370c9f05ef929a"
     },
     {
       "path": "packages/host-go/internal/imv2/dual_host_test.go",
       "mode": 420,
-      "sha256": "2e08315fd5f35629d2762cb2f1e6484b09ab6aeb654ebb04f144aa6a8cf9da3b"
+      "sha256": "ee9a1355c37ed63390a4b347422809333186c084f63851f9c27cb8d1ed250fc2"
+    },
+    {
+      "path": "packages/host-go/internal/imv2/followed_threads_test.go",
+      "mode": 420,
+      "sha256": "79de4453b8ffe5380358bb14cbfa42422e5710100b7d79ecc1e2da24d647aeef"
+    },
+    {
+      "path": "packages/host-go/internal/imv2/home_mentions_test.go",
+      "mode": 420,
+      "sha256": "d8c04411f43b8a51e3bdd4acde1112d3ca59994904ca8e8ae61c960df55a71b9"
     },
     {
       "path": "packages/host-go/internal/imv2/http.go",
       "mode": 420,
-      "sha256": "862379fb0d74497104886ae6050b931feabe66f32973e9efa0e72a73bed1db9f"
+      "sha256": "d2c7230de3d0d7fe484f814b0a2d2f5bf06db0c321fa1f97189c1f045c910bf7"
     },
     {
       "path": "packages/host-go/internal/imv2/importer_test.go",
@@ -2299,17 +2319,17 @@
     {
       "path": "packages/host-go/internal/imv2/importer.go",
       "mode": 420,
-      "sha256": "271de10a74c4fa1bde8a744140e6c749e421f734e17c9d009746e777323ebafb"
+      "sha256": "84178e3349f7db7616e8c727459fe978751391209a4c288035e518e53215f9f0"
     },
     {
       "path": "packages/host-go/internal/imv2/mcp.go",
       "mode": 420,
-      "sha256": "c16f820cdcc9f58c1445e85cb3d7963409ce402df962a5eabd823e9e0d55311b"
+      "sha256": "d71ad9796f72fe5e6e5370b0a491811efabe7f2602f73ce49f45115184184c4a"
     },
     {
       "path": "packages/host-go/internal/imv2/pa_bridge.go",
       "mode": 420,
-      "sha256": "82df12044cd693b98cf79fb65a17cb93311ff40a8e6fd09d46182f259d717541"
+      "sha256": "def369fb4b1657288f9b2b7cfbff0be57154fbb09a3dadaa4444dec9e41fcc04"
     },
     {
       "path": "packages/host-go/internal/imv2/runtime_test.go",
@@ -2319,17 +2339,27 @@
     {
       "path": "packages/host-go/internal/imv2/runtime.go",
       "mode": 420,
-      "sha256": "05c53889f666cf9fee43065ca63253aba694a83774ff0b9c93600eb5028e2760"
+      "sha256": "7e10f69ad38ad33558db88131e7c3c29eb73f7c21fe28a2f5ca381b83b1ee2dc"
     },
     {
       "path": "packages/host-go/internal/imv2/state.go",
       "mode": 420,
-      "sha256": "bc989b9f369d2ccea5ce7e1321f3f186f4548a3703d6b9ef5dde40e4069c502d"
+      "sha256": "9d9f99dd2acba3586c9a1e647ed291430234804f0be3a6f26d24ce40d38dbe3c"
+    },
+    {
+      "path": "packages/host-go/internal/imv2/unread_cursor_test.go",
+      "mode": 420,
+      "sha256": "5ad4afcc79088a40d9e920ee58cd5f1ec51a203fa93748aa9f76c87204fa643e"
+    },
+    {
+      "path": "packages/host-go/internal/imv2/wake_attachment_test.go",
+      "mode": 420,
+      "sha256": "fa50997710105fb9c333059f733401d7265582fd4936c925ec6c1c400ad47cba"
     },
     {
       "path": "packages/host-go/internal/imv2/ws.go",
       "mode": 420,
-      "sha256": "eec5e67bcf1c812322d70bec254bfdc0bbe2dfa9bcf059127be66f717f9e5a6b"
+      "sha256": "facc28887dd8d503d893bd188409299aa57f60a7d4d538a08546514ad98f4a53"
     },
     {
       "path": "packages/host-go/internal/lifecycle/lifecycle_test.go",
@@ -2344,12 +2374,12 @@
     {
       "path": "packages/host-go/internal/mcp/browser_tools_test.go",
       "mode": 420,
-      "sha256": "fb89296a9c3f88a18c349ae179c5877bc9c97f5f7299649a13b1c9b4675b2a3d"
+      "sha256": "2ede7426f71d71f18bf2c634dacd3b580b6a1b5f4f3af7aa55f0a87bc1b4b309"
     },
     {
       "path": "packages/host-go/internal/mcp/browser_tools.go",
       "mode": 420,
-      "sha256": "febc2deff14f8d4947764d1a92eb60eb3e76c3c665b038c06a70d2f2ed0146ab"
+      "sha256": "6f96c041e1a952a3d472c4ea0e0501e3304b0885dcc1c5c9e618849f559208e9"
     },
     {
       "path": "packages/host-go/internal/mcp/canonical_schemas.json",
@@ -2389,7 +2419,7 @@
     {
       "path": "packages/host-go/internal/mcp/http.go",
       "mode": 420,
-      "sha256": "4e271fdbbfce22f300f16a3473fe1fbd66a8cad657aeabc8757534d24e1ef653"
+      "sha256": "98a4536ca6fdf563cdfe685deccd6759874809a940df66be37475be3811be467"
     },
     {
       "path": "packages/host-go/internal/mcp/im_tools_test.go",
@@ -2479,7 +2509,7 @@
     {
       "path": "packages/host-go/internal/pa/engine.go",
       "mode": 420,
-      "sha256": "2dcfd059d1bb01eff2bf64594930872297c83a62da4877ec8781eee7c1682764"
+      "sha256": "69ed7cd49afe5c7f17ed657a28205d220b8f063cfaed2a07dacfc07b6ecc8776"
     },
     {
       "path": "packages/host-go/internal/pa/event_wire.go",
@@ -2489,7 +2519,7 @@
     {
       "path": "packages/host-go/internal/pa/full_access.go",
       "mode": 420,
-      "sha256": "a2cbf29859666d9df436c90fd6b306524569fe02a7056884d65412ee3c62a377"
+      "sha256": "eae6a6e774b99f487a9d86e07b53fe0485924b71d6ca2cdbdfb664de05858b6c"
     },
     {
       "path": "packages/host-go/internal/pa/history_release_test.go",
@@ -2504,7 +2534,7 @@
     {
       "path": "packages/host-go/internal/pa/http.go",
       "mode": 420,
-      "sha256": "5110f3b22af4ce81d32517725896727a4c25e00fc7c8426c3adbe5b6221bc611"
+      "sha256": "b02ec93d5faab35d72b0e81928dd74d7321cbe24fe29a65bb5205969023f7320"
     },
     {
       "path": "packages/host-go/internal/pa/journal.go",
@@ -2544,7 +2574,7 @@
     {
       "path": "packages/host-go/internal/pa/pa_parity_07_test.go",
       "mode": 420,
-      "sha256": "60375219d09569645b3cd3ef6e337e27ac221bab56e3de707e4df962a6a4cec3"
+      "sha256": "74c452dc2367a3ecc47457129af04701effb2f598b071d5d290621f4435eb2b6"
     },
     {
       "path": "packages/host-go/internal/pa/pa_test.go",
@@ -2639,7 +2669,7 @@
     {
       "path": "packages/host-go/internal/proxy/supervisor.go",
       "mode": 420,
-      "sha256": "9b5fc867dc26404b2e24c0340e712c10ead391a9c9f86deabf66b201c95dd3f2"
+      "sha256": "4e9e684b0abd0a97170fd7951f0746739200f58b89446fb2776f54eea4ec6eaf"
     },
     {
       "path": "packages/host-go/internal/schedule/cron.go",
@@ -2814,7 +2844,7 @@
     {
       "path": "packages/host-go/internal/session/http_routes.go",
       "mode": 420,
-      "sha256": "5eed60dbd3c68464ab6ac6f03797b5d39f050600cb150124cd0bf8fde4b03133"
+      "sha256": "4be9cfb18428601508f5630e4ebc19c6e9a095aaa2c60a8a6338766e0b607082"
     },
     {
       "path": "packages/host-go/internal/session/im_attention_test.go",
@@ -3069,12 +3099,12 @@
     {
       "path": "packages/host-go/internal/translate/service.go",
       "mode": 420,
-      "sha256": "0de3da0fdfc5c5d61b009e8ac9096198e39a752c4c3f793fdf24606bcd8949b0"
+      "sha256": "0e4a3ab5013c43603023b461dcbb90f399d60edef7b9a7d70222e66feb6b4f37"
     },
     {
       "path": "packages/host-go/internal/translate/translate_test.go",
       "mode": 420,
-      "sha256": "ac6b9e6eee7945c3945edf7617a1c3e54c290b5e81f1d5f38f815b99cc8425fd"
+      "sha256": "20d701d9177e4c5d0a6efcd00a663288e3747802c61fe94aa3c3fe8e295de187"
     },
     {
       "path": "packages/host-go/internal/workspace/commit_detail_contract_test.go",
@@ -3739,7 +3769,7 @@
     {
       "path": "packages/host/package.json",
       "mode": 420,
-      "sha256": "36e7c8ca06e939e393f0081ab682cc5c026ff0b2905a48b5cdf5bc6ca06d1c8a"
+      "sha256": "f5fa5641278944e694edfed7c82fa9399a52d597ccfac5f7aba8a39d12f63fba"
     },
     {
       "path": "packages/host/scripts/fix-node-pty-permissions.cjs",
@@ -6994,7 +7024,7 @@
     {
       "path": "packages/im-web/package.json",
       "mode": 420,
-      "sha256": "0f9ba27ac4a9fb84643680731212653b09efaa706f911f64926daa28cadfe0b1"
+      "sha256": "089b0b285ba06b6c6058f87c22b39b9fe899108b9aa47c1dd01ff5be55a8221a"
     },
     {
       "path": "packages/im-web/public/icons/favicon.svg",
@@ -7017,64 +7047,114 @@
       "sha256": "f49bd6c85ba3ca506cc70c4db468dffb80096b246934c89ca69d147bd22aeda6"
     },
     {
-      "path": "packages/im-web/src/admin/admin.css",
-      "mode": 420,
-      "sha256": "3d631080511f0cfbb9e91fa7ec31adc8c5a66f6566a9237668ffcd3f19a50704"
-    },
-    {
       "path": "packages/im-web/src/admin/api.ts",
       "mode": 420,
-      "sha256": "a24f0c59938dbc4186c0ba76c11b912f14f2816df17ca1ddb7888c32158ace3c"
+      "sha256": "76141e44750de566c2366a0b1f25c3e85609563c335c07daf322896563b2c8cb"
     },
     {
-      "path": "packages/im-web/src/admin/Audit.tsx",
+      "path": "packages/im-web/src/admin/context.tsx",
       "mode": 420,
-      "sha256": "7a8756cee39d2a2db3ee53b7d762e0cabd90d350367964cb986a0f416898585d"
+      "sha256": "87943e71fd1d295767850ef635d31c8f52c58e074666f4aa323ae076024970c8"
     },
     {
-      "path": "packages/im-web/src/admin/ChannelsBots.tsx",
+      "path": "packages/im-web/src/admin/dialogs.tsx",
       "mode": 420,
-      "sha256": "7175982c6dde611ba6cab16c0fc3ecdc9894bee8bc6fa7993bf01ff0b955aeac"
+      "sha256": "652c5f9987aed554cae257a6b4e89f6a382caf23251ad18d51e12afa47c580fd"
+    },
+    {
+      "path": "packages/im-web/src/admin/fonts/OFL.txt",
+      "mode": 420,
+      "sha256": "9e27a72ed30eb49a08678f6a5d6ed98ec7ba5368f541637ee0683ec9134ef966"
     },
     {
       "path": "packages/im-web/src/admin/index.tsx",
       "mode": 420,
-      "sha256": "242138d3ae620969debb2d043daaf660a558c1038d9ce0eab85668706502d6c4"
+      "sha256": "ba40e5505b0a21e526d9c148beec0369a691960988567a6d5ca51065e379a48e"
     },
     {
-      "path": "packages/im-web/src/admin/Invites.tsx",
+      "path": "packages/im-web/src/admin/mock/fixtures.ts",
       "mode": 420,
-      "sha256": "e11f61d58b038189542e3ad6a065c722baea0e2cbc73dffba5ed8f8953d2c7db"
+      "sha256": "6be0b9282d5b916c387959176271476bbd3251a4df3436f5b341a98b0a4772bf"
     },
     {
-      "path": "packages/im-web/src/admin/Members.tsx",
+      "path": "packages/im-web/src/admin/mock/install.ts",
       "mode": 420,
-      "sha256": "6115ed2bbc3407a206786c185c6f90aeac71161d71084467755d749d3e54b3b8"
+      "sha256": "9199a36a01160f616139855b0596f2efa7487a2fb27e7a8a6a4eaee0b063424b"
     },
     {
-      "path": "packages/im-web/src/admin/Settings.tsx",
+      "path": "packages/im-web/src/admin/mock/server.ts",
       "mode": 420,
-      "sha256": "4c475ee14d458841ca53f2fdf4879fdf96bb5407d147764e14ae0699d3942e05"
+      "sha256": "e936e90546871984457f6a885c4caa3d7bb71994249fb8657bf32b17c78575fc"
+    },
+    {
+      "path": "packages/im-web/src/admin/model.ts",
+      "mode": 420,
+      "sha256": "e7fae0abaa73b137cc360912fad5e488054b898980acc96ce64b344b745422d7"
+    },
+    {
+      "path": "packages/im-web/src/admin/Palette.tsx",
+      "mode": 420,
+      "sha256": "73543b4bb4167d51c3dbe0a342564db245baf18b8a70134bb9b8fbb5fd4b04e8"
+    },
+    {
+      "path": "packages/im-web/src/admin/sections/Account.tsx",
+      "mode": 420,
+      "sha256": "48ed3bee27d47edf401238df12e1316eb18a19375321c17ed28fccae9a9030f3"
+    },
+    {
+      "path": "packages/im-web/src/admin/sections/Bots.tsx",
+      "mode": 420,
+      "sha256": "66e2a7d20d251a2b8bcecc7c10de26cdaa02b36a05b2bd9bbdea42f496ab9ddc"
+    },
+    {
+      "path": "packages/im-web/src/admin/sections/Channels.tsx",
+      "mode": 420,
+      "sha256": "8e3a34a750391821b0da7d17f21c9808e53ec8768ac03e9e0cc3e029ceed3c6c"
+    },
+    {
+      "path": "packages/im-web/src/admin/sections/Hosts.tsx",
+      "mode": 420,
+      "sha256": "0246e99ad186352db04840c9ade9c2e0d7db6af1c36f049e4014dff4fe171a27"
+    },
+    {
+      "path": "packages/im-web/src/admin/sections/Overview.tsx",
+      "mode": 420,
+      "sha256": "03700dbbf0ce65b8ff6e47d71b13c328e7973184021c4d8a96bace43f31655f2"
+    },
+    {
+      "path": "packages/im-web/src/admin/sections/shared.tsx",
+      "mode": 420,
+      "sha256": "0746d50c8a2c8328a69f4337a95bbec8c89ff3d23fb2e4845638c964505cce06"
+    },
+    {
+      "path": "packages/im-web/src/admin/styles/console.css",
+      "mode": 420,
+      "sha256": "b0a4087cccf04ce6ff7408ff2fd5aeae36c672d238659f9e104c8babda3ec723"
+    },
+    {
+      "path": "packages/im-web/src/admin/types.ts",
+      "mode": 420,
+      "sha256": "b13f3e1eb0622b70a09af545c9c32a59528d5008ca2a8510d2e67b44c17ef3ae"
     },
     {
       "path": "packages/im-web/src/admin/ui.tsx",
       "mode": 420,
-      "sha256": "434d38355a9a00f2a75045df4b427f175e01647ee33ab10daa608c9fd8c4eb82"
+      "sha256": "85a426bc2d8c00ffd8d6d3ba9ce093e0d026d0517794809e4b11735ec5190c0a"
     },
     {
       "path": "packages/im-web/src/api/contract.ts",
       "mode": 420,
-      "sha256": "b0ee6577b16c36afa07bb0a765cd202a7b55640a3beae329d375f3ea5a117cf2"
+      "sha256": "c4c0d3e16fac8fbb1581d32a7c25324816631e7abf3d2725dc7654ec8cfb31da"
     },
     {
       "path": "packages/im-web/src/api/http.ts",
       "mode": 420,
-      "sha256": "406fb73f12e3df82a6b178332464d56f5871fa3afd295faac30063968ed8bef4"
+      "sha256": "7f0605018d114d143f6e3135cb6196b4af873cb92b24a0e4682645e0a7ac61a3"
     },
     {
       "path": "packages/im-web/src/app/AppShell.tsx",
       "mode": 420,
-      "sha256": "5f5bb83a24a1e2bf7f5e739201c478f0b01f905785f847d93550b9be6ab54d2e"
+      "sha256": "eec169a319a070db40f35f09e7771d7f82bb245ddb00b1050acab0f2c8c66532"
     },
     {
       "path": "packages/im-web/src/app/providers.tsx",
@@ -7114,7 +7194,7 @@
     {
       "path": "packages/im-web/src/components/UpdateBanner.tsx",
       "mode": 420,
-      "sha256": "86a5cb915aa76df3feb4031d812c2ec8bb98bd5cedc4bea08138398d314d7fd3"
+      "sha256": "4cfffd5dbc6be08b8bcb608d97a4dd1d17545432c969fa0dceaf3066ff63e3b9"
     },
     {
       "path": "packages/im-web/src/features/ask/AskCard.css",
@@ -7137,29 +7217,34 @@
       "sha256": "f56d8487f3023835e6a8822c57ea1e157ee45d9c0f8348976622b6bfb8cca5dc"
     },
     {
+      "path": "packages/im-web/src/features/auth/AuthLayout.tsx",
+      "mode": 420,
+      "sha256": "60ebc84e28101ca1da490078799fd5f611cdbb0b4c7a4122a3b49e7450d8df93"
+    },
+    {
       "path": "packages/im-web/src/features/auth/LoginPage.tsx",
       "mode": 420,
-      "sha256": "6094e9788bc32482c16472bb83b7c46e8db38a82e0e91db8d964eebfbb8410ad"
+      "sha256": "a3381b540b700b425abaad30916d2b6b567f3ebb601dc01a992105efc84b5d42"
     },
     {
       "path": "packages/im-web/src/features/auth/RebindTotpPage.tsx",
       "mode": 420,
-      "sha256": "c0ebe7821d5d6009e41935cec30dc151b7edea2f3abd7dc751d407934d6c821a"
+      "sha256": "7e8e723585c3d01371c2bf8323bcfd4dd79cc5fe68e83d161355788920a3caa2"
     },
     {
       "path": "packages/im-web/src/features/auth/RecoveryCodes.tsx",
       "mode": 420,
-      "sha256": "f9c1a580fe4577d10ea67a699677f6af789b630e036e49ab71913d57a96b13e2"
+      "sha256": "46f2439874040b0cd41e54d334b73d1022cee16dc61e27dd96ddb3685d0762db"
     },
     {
       "path": "packages/im-web/src/features/auth/SessionExpiredModal.tsx",
       "mode": 420,
-      "sha256": "dd020e2e1b0e1e3195508018ff93225362b705e2e351ffb368784ee0d41657b6"
+      "sha256": "cae976d09e596ca5f12e911d23e589b1e5424fd03548f1f0c2bb76cfaa88e8a9"
     },
     {
       "path": "packages/im-web/src/features/auth/SetupPage.tsx",
       "mode": 420,
-      "sha256": "fdffa5aa2c9f1d6783691d365fe57a4ade4165b79aec89dfb15b1502e4667c76"
+      "sha256": "adbb26bdb3f6490e63b18a76eaf663c370d1f2cbc0dde2fbc71dc3c0b41cc12d"
     },
     {
       "path": "packages/im-web/src/features/bots/BotOfflineNotice.tsx",
@@ -7219,7 +7304,7 @@
     {
       "path": "packages/im-web/src/main.tsx",
       "mode": 420,
-      "sha256": "43b6ed73a8d296c0f677577e5f094a3fd571cbf650a4eae8caede467b164580e"
+      "sha256": "3039bbf983ac6e01a416f3d889489b2b6f756573e2204e75140773d1becaa9a7"
     },
     {
       "path": "packages/im-web/src/mocks/fixtures/admin.json",
@@ -7287,9 +7372,19 @@
       "sha256": "bf8682d6408da241bd340c759a854f40a70149657dac8bf56a70b9d461488843"
     },
     {
+      "path": "packages/im-web/test/admin-avatar.test.tsx",
+      "mode": 420,
+      "sha256": "67ff6e632d166ceb69d29a93361d053333bf6123a7a9e95fe52e5e812d481261"
+    },
+    {
+      "path": "packages/im-web/test/admin-model.test.ts",
+      "mode": 420,
+      "sha256": "0fcb825a83282bea9dfbcc8d982d947dd7eb7d77b1a9c69c968689758e1001a1"
+    },
+    {
       "path": "packages/im-web/test/admin.test.tsx",
       "mode": 420,
-      "sha256": "ac09598a25933d8b590172280c94252cdb1507a30d2dacc99f10d48fc15e1183"
+      "sha256": "0cf0b6503161c43529bf40c9d32103646b3db4691e612ed21850bf57d7d8b704"
     },
     {
       "path": "packages/im-web/test/ask-card.test.tsx",
@@ -7299,12 +7394,17 @@
     {
       "path": "packages/im-web/test/auth.test.tsx",
       "mode": 420,
-      "sha256": "b79066bc4260d5aa82ecb7003399bd7f5d49b0fe371e5a8fca635ffc24178d8e"
+      "sha256": "7b5d442d6474b724df621555a20bba097ad6654798542cb740684d384bcab688"
     },
     {
       "path": "packages/im-web/test/capabilities.test.tsx",
       "mode": 420,
       "sha256": "0053a4faf1a04b670df7203b3511d6bdc1a6e4b63826b6481b07a120726e6cd1"
+    },
+    {
+      "path": "packages/im-web/test/console-tokens.test.ts",
+      "mode": 420,
+      "sha256": "c34505e3803caef256e84ecf2d58aac9a51913fe90e5638cf94cc3a61e90d2b5"
     },
     {
       "path": "packages/im-web/test/dm-labels.test.tsx",
@@ -7339,7 +7439,7 @@
     {
       "path": "packages/im-web/tsconfig.json",
       "mode": 420,
-      "sha256": "42292318e892bf5e63dff07a009265484e689fa9ed0a18833bac2edc2504a79f"
+      "sha256": "0391dc18b0464e7f947ca7c0ef9aea93fd168045bdc87e4328a46921636d887d"
     },
     {
       "path": "packages/im-web/vite.config.ts",
@@ -11994,7 +12094,7 @@
     {
       "path": "packages/shared/package.json",
       "mode": 420,
-      "sha256": "39fdf92eccb43dffe59d2dc6bf1346f846ab0ec19afec32bc172cb7636fc5abe"
+      "sha256": "c743112ab062f18159680f8df3f18875dc65058e7392622d8da9f5e0b311e04d"
     },
     {
       "path": "packages/shared/src/action.ts",
@@ -12059,7 +12159,7 @@
     {
       "path": "packages/shared/src/conversations.ts",
       "mode": 420,
-      "sha256": "6a9fe2fdd797c8a1e45907a0f7ede0730a686c874feff1deb596466a9ef746bd"
+      "sha256": "791b262e6d2a4fd88127810add00a46e515ba5f046e57087cdc7cb4bf85151c5"
     },
     {
       "path": "packages/shared/src/events.ts",
@@ -12319,7 +12419,7 @@
     {
       "path": "packages/tool-cli/package.json",
       "mode": 420,
-      "sha256": "9cc75660e1fc83381fbd7bd145f4d7a674356f596c2b621e373c5519e4611844"
+      "sha256": "43cc865bebdbc1dcfeddf2a750b26788689cfe68c34a2ec2309274cacd7f73a2"
     },
     {
       "path": "packages/tool-cli/skill/gian-tool/scripts/gian-tool-mcp",
@@ -12369,7 +12469,7 @@
     {
       "path": "packages/tool-mcp/package.json",
       "mode": 420,
-      "sha256": "a0714fe9b8a2b6eb29a798f7617d54e637f07affbc3625bb67bb966d8411f424"
+      "sha256": "2c45cd93fce61072c36bb3f279957578ea13610ed0f0de46434276f6b617522c"
     },
     {
       "path": "packages/tool-mcp/src/adapter.ts",
@@ -12524,7 +12624,7 @@
     {
       "path": "packages/web/package.json",
       "mode": 420,
-      "sha256": "48a1b1ac38046a580129a87f647c4cd5234e5af0a4a51b541e6a8f31a0c3d317"
+      "sha256": "d8acac7f1faaa9f368d9f47ae47fdfcf7a735a84d47ba7b8490677979db8325c"
     },
     {
       "path": "packages/web/public/gian-icon.svg",
@@ -12589,12 +12689,12 @@
     {
       "path": "packages/web/src/api.ts",
       "mode": 420,
-      "sha256": "bd5088646d808f7aae9abee98d9bef073fbe6396543ea93009e9fcda4874b60e"
+      "sha256": "b91d4db01d2b1c4e2f47924f5376fe40e114d860a1dd3425ac0cbb5e0cbe3ede"
     },
     {
       "path": "packages/web/src/App.tsx",
       "mode": 420,
-      "sha256": "d22a4ac267e13d9b7d3f7f2d702dbc784e49a9ace41ea6b5fc7c7203bc84f398"
+      "sha256": "b93273dfb1b45b27e3c1d12e0dcac0d904895c73fcb96a939664d0e26a139d7f"
     },
     {
       "path": "packages/web/src/assistants/AssistantConnectors.tsx",
@@ -12604,7 +12704,7 @@
     {
       "path": "packages/web/src/assistants/AssistantDialogs.tsx",
       "mode": 420,
-      "sha256": "212736d08f4f167409c87c46ab4eea387093e24bcefc40c1068e2f2cb35b2108"
+      "sha256": "75284572ec1111c62be155bc2e1c7f00a9b979ab6b70739c733ee8c84e9a1f9d"
     },
     {
       "path": "packages/web/src/assistants/AssistantNeedsYou.tsx",
@@ -12679,7 +12779,7 @@
     {
       "path": "packages/web/src/bots/bots-client.ts",
       "mode": 420,
-      "sha256": "8410e1834ffb6937b617e11b30db95b29c67de511701e1539e670e0d36d667ea"
+      "sha256": "f26ffc404494317d1a10cc90ceb037764c6997286ec4bd40e34546f21637d4dc"
     },
     {
       "path": "packages/web/src/bots/bots-store.ts",
@@ -12864,7 +12964,7 @@
     {
       "path": "packages/web/src/botsv8/BotsSidebar.tsx",
       "mode": 420,
-      "sha256": "cb5e23331aaa1ebc1d917e090da13a9962baf14cf6b9798c89ca77b8fc0c023c"
+      "sha256": "5c212f3c4a432bf696f7e071c37be0052142785434c2cd9f76c2e61c72c372c3"
     },
     {
       "path": "packages/web/src/botsv8/BotTaskDrawer.tsx",
@@ -12874,12 +12974,12 @@
     {
       "path": "packages/web/src/botsv8/GearRuntime.tsx",
       "mode": 420,
-      "sha256": "d1306b0f28a19bbaf770d089f9372e6a92d6a876c4140d2ec60fe6f66d301245"
+      "sha256": "9b6f7207d1ac193b45f4e91a31aa6f871e15ac787fcfa8fba87c69381b4984d4"
     },
     {
       "path": "packages/web/src/botsv8/GearSheet.tsx",
       "mode": 420,
-      "sha256": "9d2adc27825b92d6d3b07077e72f15a52a629463ab5e2a826a92936055298db7"
+      "sha256": "735cd079bfef516691d9311dfb050fc68745f5fd88810b7f70e76f7f847610b5"
     },
     {
       "path": "packages/web/src/botsv8/SessionRow.tsx",
@@ -13604,7 +13704,7 @@
     {
       "path": "packages/web/src/conversations/conversation-store.ts",
       "mode": 420,
-      "sha256": "3cdf2f7be9238f1279f890b96ef58adc0f16bd07a01ab8ae7043e8b3c993ae30"
+      "sha256": "243f76854bd2b365566dd69d8fa636bdc1372e06ce3ecb5f5698b75dc6238cb0"
     },
     {
       "path": "packages/web/src/conversations/ConversationMessages.tsx",
@@ -13704,7 +13804,7 @@
     {
       "path": "packages/web/src/conversations/home-model.ts",
       "mode": 420,
-      "sha256": "31038d19c961cf94f83ecef46ca0f43a14f363362b263778f4057000824983dc"
+      "sha256": "d984c33ffa6fb14452e8f1a64d46a100ab4f439dc7bc091274b2d1821597c8fc"
     },
     {
       "path": "packages/web/src/conversations/HomeView.tsx",
@@ -13719,7 +13819,7 @@
     {
       "path": "packages/web/src/conversations/host-im-extras.ts",
       "mode": 420,
-      "sha256": "84d3280fae127ac77d3e4aa9f322441ae633ee0193045b714f93cefb3406ddf8"
+      "sha256": "577c64ba6671828183ce3fafe111c98b98e76e07f16dcf8626612d01a39963fc"
     },
     {
       "path": "packages/web/src/conversations/HostConversations.tsx",
@@ -13819,7 +13919,7 @@
     {
       "path": "packages/web/src/conversations/StartDmDialog.tsx",
       "mode": 420,
-      "sha256": "f95edcad6a1f9cd2eb8b3ee1a1c6f512812d84f2bd3a71d32f5aa7da0542b0ca"
+      "sha256": "9509bd5846d6021178e5d08027a58e99b5cb3e3f4fc7af90ace2955cdb702ce9"
     },
     {
       "path": "packages/web/src/conversations/tasks-model.ts",
@@ -13919,7 +14019,7 @@
     {
       "path": "packages/web/src/i18n/en.ts",
       "mode": 420,
-      "sha256": "fa729fd3727c86708b07ae7b633f5e015de19cac5e0452eefb9d0b8863ad40be"
+      "sha256": "1084065d4133e833eebbdf52873699b71014c104acd152bc079d5fdb42b1abb1"
     },
     {
       "path": "packages/web/src/i18n/index.tsx",
@@ -14149,7 +14249,7 @@
     {
       "path": "packages/web/src/operations/bots.ts",
       "mode": 420,
-      "sha256": "25894aecfbf5f5444ab02213da06c591913757c7d1f399c9e1f8c73c182f3aba"
+      "sha256": "9bb75bd17d6d72cdd9f13e11aab649a886cf8761de376ad18768dfd307da8936"
     },
     {
       "path": "packages/web/src/operations/browser.ts",
@@ -14199,7 +14299,7 @@
     {
       "path": "packages/web/src/operations/groups.ts",
       "mode": 420,
-      "sha256": "07f08ade921aa756a386340c7edd5535d60fa23e7afb069829bcc35f9b38b4e4"
+      "sha256": "8fbc6dd590240cc0ec8742c8948edbd512ec1a8d7f35f1db8a61bea0fef5d19c"
     },
     {
       "path": "packages/web/src/operations/inbox.ts",
@@ -14269,7 +14369,7 @@
     {
       "path": "packages/web/src/operations/types.ts",
       "mode": 420,
-      "sha256": "f34c78c62d207075693d975573cf349d1660c344d54e3dd3a3b2bcfa9c91e89f"
+      "sha256": "c89b6602e2df710d526a3494fb70c50c6124185e066d5f7d2c5e80f842c0e4e1"
     },
     {
       "path": "packages/web/src/operations/use-operations.ts",
@@ -15267,6 +15367,11 @@
       "sha256": "53483de731fd43e29bb9ad48874920058f97d25b6fadff23a6f5806c572e79db"
     },
     {
+      "path": "packages/web/test/bot-rename.test.tsx",
+      "mode": 420,
+      "sha256": "00b8bb9ee087dcf7770b6bf6d1812f6e7fcf12473f4b368403f836484b9c2ee9"
+    },
+    {
       "path": "packages/web/test/bot-settings-runtime.test.tsx",
       "mode": 420,
       "sha256": "7183b2916cd38de4a10c5f9e9217d67cf2831ed31243f51541ee2af26a0b19f5"
@@ -15294,7 +15399,7 @@
     {
       "path": "packages/web/test/bots-v08.test.tsx",
       "mode": 420,
-      "sha256": "605fbc4e2e881638e3a9cbb91c9481d92dd7d650028a6f7a2876bc8699469b3f"
+      "sha256": "d4ff95f2d801ea5806567d91d9d7bc84344502b771a170dd5fdae9ebe6fdc488"
     },
     {
       "path": "packages/web/test/brand-icon.test.ts",
@@ -15764,7 +15869,7 @@
     {
       "path": "packages/web/test/host-im-extras.test.ts",
       "mode": 420,
-      "sha256": "5c75c65f34098dfbad675ae5bb5c0d318ffd3f57cc4b2790b5b4fe734c796421"
+      "sha256": "2bda2a9a042d93e767bebb8b2d80bba87efa45ffcaf49f119d7c6d5e4f4a2210"
     },
     {
       "path": "packages/web/test/ide-layout.test.tsx",
@@ -15809,7 +15914,7 @@
     {
       "path": "packages/web/test/im-v2-skydive-regressions.test.tsx",
       "mode": 420,
-      "sha256": "14284409dbc0157da362a7418acd206040340fa3656ce8b503c50502ebe8a1f3"
+      "sha256": "8e2e1911729a090be2f2eaefa2c23cee3f7e5706c3805b7d428a1fe5abaf28d3"
     },
     {
       "path": "packages/web/test/im-width-and-table-breakout.test.ts",

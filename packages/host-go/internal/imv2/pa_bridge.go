@@ -116,10 +116,17 @@ func conversationRootExcerpt(text string) string {
 
 func imExcerpt(text string) string {
 	runes := []rune(text)
-	if len(runes) > 512 {
-		return string(runes[:512])
+	units := 0
+	end := len(runes)
+	for i, r := range runes {
+		size := utf16.RuneLen(r)
+		if units+size > 512 {
+			end = i
+			break
+		}
+		units += size
 	}
-	return text
+	return string(runes[:end])
 }
 
 func attachmentKindFromMIME(contentType string) string {
@@ -337,10 +344,12 @@ func (b *PABridge) HasConversation(ctx context.Context, channelID string) bool {
 	if b == nil || b.rt == nil || strings.TrimSpace(channelID) == "" {
 		return false
 	}
-	if _, _, ok := b.rt.cachedConvAndMembers(channelID); ok {
+	if b.rt.hasCachedConversation(channelID) {
 		return true
 	}
-	conv, err := b.rt.Client().GetConversation(ctx, channelID)
+	callCtx, cancel := b.rt.withWANTimeout(ctx, wanRequestTimeout)
+	defer cancel()
+	conv, err := b.rt.Client().GetConversation(callCtx, channelID)
 	if err != nil {
 		return false
 	}
@@ -402,6 +411,9 @@ func (b *PABridge) ListDirectoryItems(ctx context.Context, limit int) ([]map[str
 		if cur, hasCur := b.rt.cachedReadCursor(conv.ID); hasCur {
 			if msgs, hasMsgs := b.rt.cachedMessagesIfLoaded(conv.ID); hasMsgs {
 				for _, m := range msgs {
+					if !isMainTimelineMessage(m) {
+						continue
+					}
 					if m.Seq > cur.Seq && !b.isOwnerID(m.Sender.ID, snap) && m.DeletedAt == nil {
 						unread++
 					}
@@ -444,6 +456,11 @@ func (b *PABridge) remoteBotSummary(rm RemoteMemberInfo, connected bool) map[str
 	if connected && (rm.Status == "" || rm.Status == im.MemberStatusActive) {
 		status = "online"
 	}
+	dmVis := extractDMVisibilityFromMetadata(rm.Metadata)
+	if dmVis != string(im.BotDMVisibilityPublic) {
+		dmVis = string(im.BotDMVisibilityPrivate)
+	}
+	canDM := (rm.Status == "" || rm.Status == im.MemberStatusActive) && dmVis == string(im.BotDMVisibilityPublic)
 	out := map[string]any{
 		"memberId":              clampID(rm.ID, rm.ID),
 		"environmentId":         clampID(envID, "company-im"),
@@ -455,6 +472,8 @@ func (b *PABridge) remoteBotSummary(rm RemoteMemberInfo, connected bool) map[str
 		"connected":             connected && (rm.Status == "" || rm.Status == im.MemberStatusActive),
 		"allowExternalChannels": true,
 		"status":                status,
+		"dmVisibility":          dmVis,
+		"canDm":                 canDM,
 	}
 	if rm.Handle != "" {
 		out["handle"] = clampID(rm.Handle, rm.Handle)
@@ -615,6 +634,7 @@ func (b *PABridge) CreateChannel(ctx context.Context, title string, initialMembe
 			return nil, mapSDKErrorToPA(err)
 		}
 	}
+	b.rt.markHostJoined(ctx, conv.ID)
 	b.rt.cacheConversation(conv)
 	_, _ = b.rt.RefreshMembers(ctx, conv.ID)
 	b.rt.emitChanged("conversations", conv.ID)
@@ -623,6 +643,25 @@ func (b *PABridge) CreateChannel(ctx context.Context, title string, initialMembe
 		"epoch":     "1",
 		"revision":  int(b.rt.Revision()),
 	}, nil
+}
+
+// EnsureBotDM explicitly opens/creates the owner's DM with a local PA bot on
+// this host and marks it joined in host_joined_conversations.
+func (b *PABridge) EnsureBotDM(ctx context.Context, botID string) error {
+	if b == nil || b.rt == nil || strings.TrimSpace(botID) == "" {
+		return nil
+	}
+	target := strings.TrimSpace(botID)
+	if lb, ok := b.rt.lookupLocalBot(target); ok {
+		target = b.rt.EnsureLocalBotPublished(ctx, lb.ID)
+	} else if !strings.HasPrefix(target, "bot_") && !strings.HasPrefix(target, "mem_") {
+		target = "bot_" + target
+	}
+	_, _, err := b.rt.openOrCreateDM(ctx, target, true)
+	if err != nil {
+		return mapSDKErrorToPA(err)
+	}
+	return nil
 }
 
 // UpdateMembership adds or removes a bot from a V2 conversation.
@@ -864,10 +903,7 @@ func (b *PABridge) GetHistory(ctx context.Context, channelID, cursor string, lim
 	}
 	page := combined[startIdx:endIdx]
 
-	var readCursorSeq int64
-	if cur, cErr := snap.client.GetReadCursor(ctx, channelID, snap.owner.ID); cErr == nil {
-		readCursorSeq = cur.Seq
-	}
+	readCursorSeq := b.resolveReadSeq(ctx, channelID, snap)
 	deliveries := b.projectDeliveries(channelID)
 
 	// Index roots in memory for quick alsoSend excerpt/count lookups.
@@ -950,12 +986,11 @@ func (b *PABridge) GetHistory(ctx context.Context, channelID, cursor string, lim
 					"author": b.actorFromContractActor(last.Sender, members, snap),
 					"at":     last.CreatedAt.UnixMilli(),
 				}
-				if trCur, trErr := snap.client.GetThreadReadCursor(ctx, channelID, snap.owner.ID, m.ID); trErr == nil {
-					for _, rep := range reps {
-						if rep.Seq > trCur.Seq && !b.isOwnerID(rep.Sender.ID, snap) && rep.DeletedAt == nil {
-							hasUnread = true
-							break
-						}
+				trSeq := b.resolveThreadReadSeq(ctx, channelID, m.ID, snap)
+				for _, rep := range reps {
+					if rep.Seq > trSeq && !b.isOwnerID(rep.Sender.ID, snap) && rep.DeletedAt == nil {
+						hasUnread = true
+						break
 					}
 				}
 			}
@@ -1088,10 +1123,7 @@ func (b *PABridge) GetThread(ctx context.Context, channelID, rootID, cursor stri
 	}
 	page := repliesAll[startIdx:endIdx]
 
-	var readCursorSeq int64
-	if cur, cErr := snap.client.GetThreadReadCursor(ctx, channelID, snap.owner.ID, rootID); cErr == nil {
-		readCursorSeq = cur.Seq
-	}
+	readCursorSeq := b.resolveThreadReadSeq(ctx, channelID, rootID, snap)
 	deliveries := b.projectDeliveries(channelID)
 
 	rootSeq := int(rootMsg.Seq)
@@ -1107,6 +1139,13 @@ func (b *PABridge) GetThread(ctx context.Context, channelID, rootID, cursor stri
 	replyItems := make([]map[string]any, 0, len(page))
 	var latestReply any
 	hasUnread := false
+	for _, entry := range repliesAll {
+		rep := entry.msg
+		if rep.Seq > readCursorSeq && !b.isOwnerID(rep.Sender.ID, snap) && rep.DeletedAt == nil {
+			hasUnread = true
+			break
+		}
+	}
 	for i, entry := range page {
 		rep := entry.msg
 		seq := int(rep.Seq)
@@ -1118,9 +1157,6 @@ func (b *PABridge) GetThread(ctx context.Context, channelID, rootID, cursor stri
 		}
 		if rep.Seq > 0 && rep.Seq <= readCursorSeq && seq > readThrough {
 			readThrough = seq
-		}
-		if rep.Seq > readCursorSeq && !b.isOwnerID(rep.Sender.ID, snap) && rep.DeletedAt == nil {
-			hasUnread = true
 		}
 		item := b.buildBaseMessageItem(ctx, channelID, rep, seq, members, deliveries, entry.deliveryState, entry.deliveryError, snap)
 		item["kind"] = "reply"
@@ -1388,6 +1424,7 @@ func (b *PABridge) PostMessage(ctx context.Context, channelID string, req pa.Uni
 	if !msg.Pending {
 		b.rt.upsertCachedMessage(msg)
 	}
+	b.rt.markHostJoined(ctx, channelID)
 
 	entryID := msg.ID
 	if entryID == "" {
@@ -1416,7 +1453,39 @@ func (b *PABridge) PostMessage(ctx context.Context, channelID string, req pa.Uni
 	}, nil
 }
 
-// AckRead updates the conversation or thread read cursor via V2 SDK.
+func (b *PABridge) resolveReadSeq(ctx context.Context, channelID string, snap runtimeSnapshot) int64 {
+	var readSeq int64
+	if cached, ok := b.rt.cachedReadCursor(channelID); ok {
+		readSeq = cached.Seq
+	}
+	if cur, err := snap.client.GetReadCursor(ctx, channelID, snap.owner.ID); err == nil {
+		b.rt.cacheReadCursor(channelID, cur)
+		if cur.Seq > readSeq {
+			readSeq = cur.Seq
+		}
+	} else if isContractNotFound(err) {
+		b.rt.cacheReadCursor(channelID, contract.ReadCursor{ConversationID: channelID, MemberID: snap.owner.ID})
+	}
+	return readSeq
+}
+
+func (b *PABridge) resolveThreadReadSeq(ctx context.Context, channelID, rootID string, snap runtimeSnapshot) int64 {
+	var readSeq int64
+	if cached, ok := b.rt.cachedThreadReadCursor(channelID, rootID); ok {
+		readSeq = cached.Seq
+	}
+	if cur, err := snap.client.GetThreadReadCursor(ctx, channelID, snap.owner.ID, rootID); err == nil {
+		b.rt.cacheThreadReadCursor(channelID, rootID, cur)
+		if cur.Seq > readSeq {
+			readSeq = cur.Seq
+		}
+	}
+	return readSeq
+}
+
+// AckRead updates the conversation or thread read cursor via V2 SDK, updates the
+// local cursor cache immediately, and emits im:changed so channels.changed and
+// threads.followed.changed clear sidebar badges & thread dots without delay.
 func (b *PABridge) AckRead(ctx context.Context, channelID, epoch string, rootID *string, throughSeq int) (map[string]any, error) {
 	snap := b.rt.snapshot()
 	seq := int64(throughSeq)
@@ -1426,15 +1495,23 @@ func (b *PABridge) AckRead(ctx context.Context, channelID, epoch string, rootID 
 		}
 	}
 	if rootID != nil && strings.TrimSpace(*rootID) != "" {
+		trimmedRoot := strings.TrimSpace(*rootID)
 		if err := snap.client.MarkThreadRead(ctx, contract.MarkThreadReadCmd{
 			OpID:           uuid.NewString(),
 			Actor:          snap.owner,
 			ConversationID: channelID,
-			RootID:         strings.TrimSpace(*rootID),
+			RootID:         trimmedRoot,
 			Seq:            seq,
 		}); err != nil {
 			return nil, mapSDKErrorToPA(err)
 		}
+		b.rt.cacheThreadReadCursor(channelID, trimmedRoot, contract.ThreadReadCursor{
+			ConversationID: channelID,
+			MemberID:       snap.owner.ID,
+			RootID:         trimmedRoot,
+			Seq:            seq,
+		})
+		b.rt.emitChanged("message", channelID)
 	} else {
 		if err := snap.client.MarkRead(ctx, contract.MarkReadCmd{
 			OpID:           uuid.NewString(),
@@ -1449,16 +1526,21 @@ func (b *PABridge) AckRead(ctx context.Context, channelID, epoch string, rootID 
 			MemberID:       snap.owner.ID,
 			Seq:            seq,
 		})
+		b.rt.emitChanged("read", channelID)
 	}
 	if strings.TrimSpace(epoch) == "" {
 		epoch = "1"
+	}
+	readThrough := throughSeq
+	if readThrough <= 0 && seq > 0 {
+		readThrough = int(seq)
 	}
 	return map[string]any{
 		"channelId":   channelID,
 		"epoch":       epoch,
 		"revision":    int(b.rt.Revision()),
 		"rootId":      rootID,
-		"readThrough": throughSeq,
+		"readThrough": readThrough,
 	}, nil
 }
 
@@ -1538,30 +1620,76 @@ func (b *PABridge) ChannelMemberBotIDs(ctx context.Context, channelID string) ([
 	return out, nil
 }
 
-func (b *PABridge) projectFollowedThread(ctx context.Context, conv contract.Conversation, members []contract.Member, rootID string, snap runtimeSnapshot) (map[string]any, error) {
-	allMsgs, err := snap.client.ListMessages(ctx, conv.ID, rootID)
-	if err != nil || len(allMsgs) == 0 {
-		return nil, fmt.Errorf("%w: followed thread root not found", pa.ErrNotFound)
+const maxFollowedThreadRootsPerConv = 60
+
+func (b *PABridge) evaluateThreadParticipation(root contract.Message, replies []contract.Message, explicitFollow bool, snap runtimeSnapshot) (participated bool, reason string) {
+	ownerStarted := b.isOwnerID(root.Sender.ID, snap)
+	ownerReplied := false
+	ownerMentioned := false
+	for _, a := range root.Mentions {
+		if b.isOwnerID(a.ID, snap) {
+			ownerMentioned = true
+			break
+		}
 	}
-	var root contract.Message
-	var replies []contract.Message
-	foundRoot := false
+	if ownerStarted {
+		ownerMentioned = false
+	}
+	for _, rep := range replies {
+		if b.isOwnerID(rep.Sender.ID, snap) {
+			ownerReplied = true
+		}
+		if !ownerMentioned {
+			for _, a := range rep.Mentions {
+				if b.isOwnerID(a.ID, snap) {
+					ownerMentioned = true
+					break
+				}
+			}
+		}
+	}
+	participated = explicitFollow || ownerStarted || ownerReplied || ownerMentioned
+	if explicitFollow {
+		reason = "manual"
+	} else if ownerReplied {
+		reason = "replied"
+	} else if ownerStarted {
+		reason = "started"
+		if len(replies) > 0 && !b.isOwnerID(replies[len(replies)-1].Sender.ID, snap) {
+			reason = "bot_replied_to_owner_post"
+		}
+	} else if ownerMentioned {
+		reason = "mentioned"
+	} else {
+		reason = "manual"
+	}
+	return participated, reason
+}
+
+func splitThreadMessages(allMsgs []contract.Message, rootID string) (root contract.Message, foundRoot bool, replies []contract.Message) {
 	for _, m := range allMsgs {
 		if m.ID == rootID {
 			root = m
 			foundRoot = true
-		} else {
-			replies = append(replies, m)
+			continue
 		}
-	}
-	if !foundRoot {
-		fetched, fErr := snap.client.GetMessage(ctx, conv.ID, rootID)
-		if fErr != nil {
-			return nil, fmt.Errorf("%w: followed thread root not found", pa.ErrNotFound)
+		if m.DeletedAt != nil {
+			continue
 		}
-		root = fetched
+		replies = append(replies, m)
 	}
+	return root, foundRoot, replies
+}
 
+func (b *PABridge) projectFollowedThreadData(
+	ctx context.Context,
+	conv contract.Conversation,
+	members []contract.Member,
+	root contract.Message,
+	replies []contract.Message,
+	reason string,
+	snap runtimeSnapshot,
+) map[string]any {
 	channelKind := "group"
 	title := conv.ID
 	if conv.Kind == contract.DM {
@@ -1580,10 +1708,7 @@ func (b *PABridge) projectFollowedThread(ctx context.Context, conv contract.Conv
 		title = strings.TrimSpace(conv.Name)
 	}
 
-	var readSeq int64
-	if cur, cErr := snap.client.GetThreadReadCursor(ctx, conv.ID, snap.owner.ID, rootID); cErr == nil {
-		readSeq = cur.Seq
-	}
+	readSeq := b.resolveThreadReadSeq(ctx, conv.ID, root.ID, snap)
 	unreadCount := 0
 	for _, rep := range replies {
 		if rep.Seq > readSeq && !b.isOwnerID(rep.Sender.ID, snap) && rep.DeletedAt == nil {
@@ -1591,11 +1716,19 @@ func (b *PABridge) projectFollowedThread(ctx context.Context, conv contract.Conv
 		}
 	}
 
-	lastActivityAt := root.CreatedAt.UnixMilli()
+	rootCreatedAt := root.CreatedAt.UnixMilli()
+	if rootCreatedAt < 0 {
+		rootCreatedAt = 0
+	}
+	lastActivityAt := rootCreatedAt
 	var latest any
 	if len(replies) > 0 {
 		last := replies[len(replies)-1]
-		lastActivityAt = last.CreatedAt.UnixMilli()
+		lastAt := last.CreatedAt.UnixMilli()
+		if lastAt < 0 {
+			lastAt = 0
+		}
+		lastActivityAt = lastAt
 		latest = map[string]any{
 			"id":      clampID(last.ID, last.ID),
 			"author":  b.actorFromContractActor(last.Sender, members, snap),
@@ -1613,12 +1746,12 @@ func (b *PABridge) projectFollowedThread(ctx context.Context, conv contract.Conv
 		"channelKind":    channelKind,
 		"channelTitle":   clampLabel(title, conv.ID),
 		"lastActivityAt": lastActivityAt,
-		"followedReason": "manual",
+		"followedReason": reason,
 		"root": map[string]any{
 			"kind":      "post",
 			"id":        clampID(root.ID, root.ID),
 			"seq":       rootSeq,
-			"createdAt": root.CreatedAt.UnixMilli(),
+			"createdAt": rootCreatedAt,
 			"author":    b.actorFromContractActor(root.Sender, members, snap),
 			"text":      imExcerpt(root.Body),
 			"summary": map[string]any{
@@ -1628,23 +1761,51 @@ func (b *PABridge) projectFollowedThread(ctx context.Context, conv contract.Conv
 				"latestReply":      latest,
 			},
 		},
-	}, nil
+	}
 }
 
-// ListFollowedThreads returns all threads followed by the owner across V2 conversations.
+func (b *PABridge) projectFollowedThread(ctx context.Context, conv contract.Conversation, members []contract.Member, rootID string, explicitFollow bool, snap runtimeSnapshot) (map[string]any, error) {
+	allMsgs, err := snap.client.ListMessages(ctx, conv.ID, rootID)
+	if err != nil || len(allMsgs) == 0 {
+		return nil, fmt.Errorf("%w: followed thread root not found", pa.ErrNotFound)
+	}
+	root, foundRoot, replies := splitThreadMessages(allMsgs, rootID)
+	if !foundRoot {
+		fetched, fErr := snap.client.GetMessage(ctx, conv.ID, rootID)
+		if fErr != nil {
+			return nil, fmt.Errorf("%w: followed thread root not found", pa.ErrNotFound)
+		}
+		root = fetched
+	}
+	if root.RootID != "" {
+		return nil, fmt.Errorf("%w: followed thread root not found", pa.ErrNotFound)
+	}
+	_, reason := b.evaluateThreadParticipation(root, replies, explicitFollow, snap)
+	return b.projectFollowedThreadData(ctx, conv, members, root, replies, reason, snap), nil
+}
+
+// ListFollowedThreads returns all threads automatically participated in or explicitly
+// followed by the owner across V2 conversations explicitly joined on this host,
+// excluding threads explicitly unfollowed by the owner.
 func (b *PABridge) ListFollowedThreads(ctx context.Context) (map[string]any, error) {
 	snap := b.rt.snapshot()
-	convs, err := b.rt.ensureConversationsLoaded(ctx)
+	allConvs, err := b.rt.ensureConversationsLoaded(ctx)
 	if err != nil {
 		return nil, mapSDKErrorToPA(err)
 	}
-	type followedEntry struct {
-		conv   contract.Conversation
-		rootID string
+	convs := b.rt.filterHostJoined(allConvs)
+
+	type threadCandidate struct {
+		conv           contract.Conversation
+		members        []contract.Member
+		rootID         string
+		explicitFollow bool
+		hasRootMsg     bool
+		rootMsg        contract.Message
 	}
 	var (
-		mu      sync.Mutex
-		entries []followedEntry
+		mu         sync.Mutex
+		candidates []threadCandidate
 	)
 	runBounded(ctx, len(convs), directoryFanoutConcurrency, func(workCtx context.Context, idx int) {
 		conv := convs[idx]
@@ -1653,37 +1814,186 @@ func (b *PABridge) ListFollowedThreads(ctx context.Context) (map[string]any, err
 		}
 		callCtx, cancel := b.rt.withWANTimeout(workCtx, wanRequestTimeout)
 		defer cancel()
-		follows, fErr := snap.client.ListThreadFollows(callCtx, conv.ID, snap.owner.ID)
-		if fErr != nil || len(follows) == 0 {
-			return
+
+		var (
+			follows []contract.ThreadFollow
+			topMsgs []contract.Message
+			mErr    error
+			members []contract.Member
+		)
+		cachedMem, hasCachedMem := b.rt.cachedMembers(conv.ID)
+		var wg sync.WaitGroup
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			if fl, fErr := snap.client.ListThreadFollows(callCtx, conv.ID, snap.owner.ID); fErr == nil {
+				follows = fl
+			}
+		}()
+		go func() {
+			defer wg.Done()
+			topMsgs, mErr = snap.client.ListMessages(callCtx, conv.ID, "")
+		}()
+		if hasCachedMem {
+			members = cachedMem
+		} else {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				if fetched, memErr := snap.client.ListMembers(callCtx, conv.ID); memErr == nil {
+					b.rt.cacheMembers(conv.ID, fetched)
+					members = fetched
+				}
+			}()
 		}
+		wg.Wait()
+
+		if mErr == nil {
+			b.rt.cacheMessages(conv.ID, topMsgs)
+		} else {
+			topMsgs = b.rt.cachedMessages(conv.ID)
+		}
+
+		followState := make(map[string]bool, len(follows))
 		for _, fl := range follows {
-			if !fl.Following || fl.RootID == "" {
+			if fl.RootID != "" {
+				followState[fl.RootID] = fl.Following
+			}
+		}
+		if snap.state != nil {
+			if unfollowed, uErr := snap.state.ListThreadUnfollowed(callCtx, conv.ID); uErr == nil {
+				for rid := range unfollowed {
+					if _, hasRemote := followState[rid]; !hasRemote {
+						followState[rid] = false
+					}
+				}
+			}
+		}
+
+		topByID := make(map[string]contract.Message, len(topMsgs))
+		for _, m := range topMsgs {
+			if m.RootID == "" {
+				topByID[m.ID] = m
+			}
+		}
+
+		seen := make(map[string]bool, len(followState)+len(topMsgs))
+		localCands := make([]threadCandidate, 0, len(followState)+8)
+
+		// 1. Always include explicitly followed roots (Following == true).
+		for _, fl := range follows {
+			if !fl.Following || fl.RootID == "" || seen[fl.RootID] {
 				continue
 			}
+			seen[fl.RootID] = true
+			cand := threadCandidate{
+				conv:           conv,
+				members:        members,
+				rootID:         fl.RootID,
+				explicitFollow: true,
+			}
+			if rm, ok := topByID[fl.RootID]; ok {
+				cand.hasRootMsg = true
+				cand.rootMsg = rm
+			}
+			localCands = append(localCands, cand)
+		}
+
+		// 2. Discover candidate thread roots from newest to oldest, skipping explicitly unfollowed roots.
+		autoAdded := 0
+		for i := len(topMsgs) - 1; i >= 0; i-- {
+			m := topMsgs[i]
+			if m.RootID != "" {
+				// also_send reply directly tells us m.RootID has replies.
+				rid := m.RootID
+				if explicit, hasExplicit := followState[rid]; hasExplicit && !explicit {
+					continue
+				}
+				if seen[rid] {
+					continue
+				}
+				seen[rid] = true
+				cand := threadCandidate{
+					conv:    conv,
+					members: members,
+					rootID:  rid,
+				}
+				if rm, ok := topByID[rid]; ok {
+					cand.hasRootMsg = true
+					cand.rootMsg = rm
+				}
+				localCands = append(localCands, cand)
+				continue
+			}
+			if m.DeletedAt != nil {
+				continue
+			}
+			rid := m.ID
+			if explicit, hasExplicit := followState[rid]; hasExplicit && !explicit {
+				continue
+			}
+			if seen[rid] {
+				continue
+			}
+			if autoAdded >= maxFollowedThreadRootsPerConv {
+				continue
+			}
+			autoAdded++
+			seen[rid] = true
+			localCands = append(localCands, threadCandidate{
+				conv:       conv,
+				members:    members,
+				rootID:     rid,
+				hasRootMsg: true,
+				rootMsg:    m,
+			})
+		}
+
+		if len(localCands) > 0 {
 			mu.Lock()
-			entries = append(entries, followedEntry{conv: conv, rootID: fl.RootID})
+			candidates = append(candidates, localCands...)
 			mu.Unlock()
 		}
 	})
 
-	items := make([]map[string]any, 0, len(entries))
-	if len(entries) > 0 {
-		results := make([]map[string]any, len(entries))
-		runBounded(ctx, len(entries), directoryFanoutConcurrency, func(workCtx context.Context, idx int) {
-			ent := entries[idx]
+	items := make([]map[string]any, 0, len(candidates))
+	if len(candidates) > 0 {
+		results := make([]map[string]any, len(candidates))
+		runBounded(ctx, len(candidates), directoryFanoutConcurrency, func(workCtx context.Context, idx int) {
+			cand := candidates[idx]
 			callCtx, cancel := b.rt.withWANTimeout(workCtx, wanRequestTimeout)
 			defer cancel()
-			members, ok := b.rt.cachedMembers(ent.conv.ID)
-			if !ok {
-				if fetched, mErr := snap.client.ListMembers(callCtx, ent.conv.ID); mErr == nil {
-					b.rt.cacheMembers(ent.conv.ID, fetched)
-					members = fetched
+
+			allMsgs, lErr := snap.client.ListMessages(callCtx, cand.conv.ID, cand.rootID)
+			if lErr != nil || len(allMsgs) == 0 {
+				return
+			}
+			root, foundRoot, replies := splitThreadMessages(allMsgs, cand.rootID)
+			if !foundRoot {
+				if cand.hasRootMsg {
+					root = cand.rootMsg
+				} else {
+					fetched, fErr := snap.client.GetMessage(callCtx, cand.conv.ID, cand.rootID)
+					if fErr != nil {
+						return
+					}
+					root = fetched
 				}
 			}
-			if item, pErr := b.projectFollowedThread(callCtx, ent.conv, members, ent.rootID, snap); pErr == nil {
-				results[idx] = item
+			if root.RootID != "" {
+				return
 			}
+			if root.DeletedAt != nil && !cand.explicitFollow {
+				return
+			}
+			if !cand.explicitFollow && len(replies) == 0 {
+				return
+			}
+			participated, reason := b.evaluateThreadParticipation(root, replies, cand.explicitFollow, snap)
+			if !participated {
+				return
+			}
+			results[idx] = b.projectFollowedThreadData(callCtx, cand.conv, cand.members, root, replies, reason, snap)
 		})
 		for _, it := range results {
 			if it != nil {
@@ -1699,7 +2009,14 @@ func (b *PABridge) ListFollowedThreads(ctx context.Context) (map[string]any, err
 		}
 		ci, _ := items[i]["channelId"].(string)
 		cj, _ := items[j]["channelId"].(string)
-		return ci < cj
+		if ci != cj {
+			return ci < cj
+		}
+		ri, _ := items[i]["root"].(map[string]any)
+		rj, _ := items[j]["root"].(map[string]any)
+		idi, _ := ri["id"].(string)
+		idj, _ := rj["id"].(string)
+		return idi < idj
 	})
 	return map[string]any{
 		"revision": int(b.rt.Revision()),
@@ -1707,18 +2024,84 @@ func (b *PABridge) ListFollowedThreads(ctx context.Context) (map[string]any, err
 	}, nil
 }
 
-// GetFollowedThread returns a single followed thread by rootID.
+// GetFollowedThread returns a single followed thread by rootID across host-joined V2 conversations.
 func (b *PABridge) GetFollowedThread(ctx context.Context, rootID string) (map[string]any, error) {
+	rootID = strings.TrimSpace(rootID)
+	if rootID == "" {
+		return nil, fmt.Errorf("%w: followed thread unavailable", pa.ErrNotFound)
+	}
 	snap := b.rt.snapshot()
-	convs, err := snap.client.ListConversations(ctx, snap.companyID)
+	allConvs, err := b.rt.ensureConversationsLoaded(ctx)
 	if err != nil {
 		return nil, mapSDKErrorToPA(err)
 	}
-	for _, conv := range convs {
-		if _, mErr := snap.client.GetMessage(ctx, conv.ID, rootID); mErr == nil {
-			members, _ := snap.client.ListMembers(ctx, conv.ID)
-			return b.projectFollowedThread(ctx, conv, members, rootID, snap)
+	convs := b.rt.filterHostJoined(allConvs)
+
+	projectForConv := func(conv contract.Conversation) (map[string]any, error) {
+		callCtx, cancel := b.rt.withWANTimeout(ctx, wanRequestTimeout)
+		defer cancel()
+		members, ok := b.rt.cachedMembers(conv.ID)
+		if !ok {
+			if fetched, mErr := snap.client.ListMembers(callCtx, conv.ID); mErr == nil {
+				b.rt.cacheMembers(conv.ID, fetched)
+				members = fetched
+			}
 		}
+		explicitFollow := false
+		if follows, fErr := snap.client.ListThreadFollows(callCtx, conv.ID, snap.owner.ID); fErr == nil {
+			for _, fl := range follows {
+				if fl.RootID == rootID {
+					explicitFollow = fl.Following
+					break
+				}
+			}
+		}
+		return b.projectFollowedThread(callCtx, conv, members, rootID, explicitFollow, snap)
+	}
+
+	// Fast path: check conversations whose cached timeline already contains rootID.
+	for _, conv := range convs {
+		if conv.Archived {
+			continue
+		}
+		if msgs, ok := b.rt.cachedMessagesIfLoaded(conv.ID); ok {
+			for _, m := range msgs {
+				if m.ID == rootID || m.RootID == rootID {
+					if item, pErr := projectForConv(conv); pErr == nil {
+						return item, nil
+					}
+					break
+				}
+			}
+		}
+	}
+
+	// Fallback: bounded probe across active host-joined conversations.
+	var (
+		mu    sync.Mutex
+		found *contract.Conversation
+	)
+	probeCtx, cancelProbe := context.WithCancel(ctx)
+	defer cancelProbe()
+	runBounded(probeCtx, len(convs), directoryFanoutConcurrency, func(workCtx context.Context, idx int) {
+		conv := convs[idx]
+		if conv.Archived {
+			return
+		}
+		callCtx, cancel := b.rt.withWANTimeout(workCtx, wanRequestTimeout)
+		defer cancel()
+		if _, mErr := snap.client.GetMessage(callCtx, conv.ID, rootID); mErr == nil {
+			mu.Lock()
+			if found == nil {
+				c := conv
+				found = &c
+				cancelProbe()
+			}
+			mu.Unlock()
+		}
+	})
+	if found != nil {
+		return projectForConv(*found)
 	}
 	return nil, fmt.Errorf("%w: followed thread unavailable", pa.ErrNotFound)
 }
@@ -1897,6 +2280,10 @@ func (b *PABridge) HandleSetFollowedThread(w http.ResponseWriter, req *http.Requ
 		writeSDKError(w, err)
 		return
 	}
+	if snap.state != nil {
+		_ = snap.state.SetThreadUnfollowed(req.Context(), payload.Params.ChannelID, payload.Params.RootID, !payload.Params.Following)
+	}
+	b.rt.emitChanged("message", payload.Params.ChannelID)
 	epoch := payload.Params.Epoch
 	if epoch == "" {
 		epoch = "1"
@@ -2036,10 +2423,12 @@ func (b *PABridge) MarkAllRead(ctx context.Context) error {
 	if err != nil {
 		return mapSDKErrorToPA(err)
 	}
-	convs, err := snap.client.ListConversations(ctx, snap.companyID)
+	allConvs, err := snap.client.ListConversations(ctx, snap.companyID)
 	if err != nil {
 		return mapSDKErrorToPA(err)
 	}
+	convs := b.rt.filterHostJoined(allConvs)
+	changed := false
 	for _, conv := range convs {
 		if mErr := snap.client.MarkRead(ctx, contract.MarkReadCmd{
 			OpID:           uuid.NewString(),
@@ -2052,7 +2441,11 @@ func (b *PABridge) MarkAllRead(ctx context.Context) error {
 				MemberID:       snap.owner.ID,
 				Seq:            latest,
 			})
+			changed = true
 		}
+	}
+	if changed {
+		b.rt.emitChanged("read", "")
 	}
 	return nil
 }

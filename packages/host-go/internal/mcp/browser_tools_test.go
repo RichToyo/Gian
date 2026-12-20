@@ -57,7 +57,7 @@ func TestBrowserToolsRejectExternalGroupAndOptedOutBots(t *testing.T) {
 	dispatcher := &Dispatcher{browser: runtime}
 	external := dispatcher.execBrowser(context.Background(), Actor{
 		Kind: ActorInternalSession, SessionID: "bot-session", BotID: "bot-1", Role: RolePABot,
-		SearchScope: pa.SearchScopeChannel,
+		SearchScope: pa.SearchScope("external_group"),
 	}, "request-1", "browser.tabs", map[string]any{})
 	if external.OK || external.Error.Code != ErrCodePermissionDenied || runtime.method != "" {
 		t.Fatalf("external_group turn was not denied: %#v", external)
@@ -75,6 +75,12 @@ func TestBrowserToolsRejectExternalGroupAndOptedOutBots(t *testing.T) {
 	if _, err := db.Writer().ExecContext(ctx, `INSERT INTO pa_bots(id,name,session_id,mcp_opt_outs_json) VALUES('bot-1','Bot','bot-session','["browser-use"]')`); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := db.Writer().ExecContext(ctx, `INSERT INTO sessions(id,executor,name,status) VALUES('bot-session-2','claude','Bot2','idle')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Writer().ExecContext(ctx, `INSERT INTO pa_bots(id,name,session_id,mcp_opt_outs_json) VALUES('bot-2','Bot2','bot-session-2','[]')`); err != nil {
+		t.Fatal(err)
+	}
 	dispatcher.db = db
 	optedOut := dispatcher.execBrowser(ctx, Actor{
 		Kind: ActorInternalSession, SessionID: "bot-session", BotID: "bot-1", Role: RolePABot,
@@ -82,5 +88,13 @@ func TestBrowserToolsRejectExternalGroupAndOptedOutBots(t *testing.T) {
 	}, "request-2", "browser.tabs", map[string]any{})
 	if optedOut.OK || optedOut.Error.Code != ErrCodePermissionDenied || runtime.method != "" {
 		t.Fatalf("mcp_opt_outs was not enforced: %#v", optedOut)
+	}
+
+	channelAllowed := dispatcher.execBrowser(ctx, Actor{
+		Kind: ActorInternalSession, SessionID: "bot-session-2", BotID: "bot-2", Role: RolePABot,
+		SearchScope: pa.SearchScopeChannel,
+	}, "request-3", "browser.tabs", map[string]any{})
+	if !channelAllowed.OK || runtime.method != "browser.tabs" {
+		t.Fatalf("owner IM channel turn should allow browser.tabs when not opted out: %#v", channelAllowed)
 	}
 }

@@ -24,11 +24,12 @@ type ImportOptions struct {
 
 // ImportReport summarizes entities processed during ImportFromV1.
 type ImportReport struct {
-	Conversations int
-	Members       int
-	Messages      int
-	Reactions     int
-	ReadCursors   int
+	Conversations           int
+	ImportedConversationIDs []string
+	Members                 int
+	Messages                int
+	Reactions               int
+	ReadCursors             int
 }
 
 type v1Member struct {
@@ -183,6 +184,7 @@ func ImportFromV1(ctx context.Context, v1DBPath string, client sdk.Client, opts 
 		convIDMap[c.id] = created.ID
 		convMembers[c.id] = map[string]bool{ownerActor.ID: true}
 		report.Conversations++
+		report.ImportedConversationIDs = append(report.ImportedConversationIDs, created.ID)
 	}
 
 	// 2. Members.

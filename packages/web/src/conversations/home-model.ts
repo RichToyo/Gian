@@ -113,6 +113,7 @@ export class HomeState {
   private version = 0;
   private readonly listeners = new Set<() => void>();
   private loading: Promise<void> | null = null;
+  private reloadQueued = false;
   constructor(private readonly extras: LocalImExtras) {}
 
   subscribe = (listener: () => void): (() => void) => {
@@ -123,11 +124,21 @@ export class HomeState {
   get snapshot(): { mentions: readonly LocalMention[]; done: ReadonlySet<string> } {
     return { mentions: this.mentions, done: this.done };
   }
-  /** Reads the mentions (once at a time); none when the Host has no route. */
+  /** Reads the mentions (once at a time, coalescing one follow-up refresh if invalidated mid-flight); none when the Host has no route. */
   load(): Promise<void> {
     if (!this.extras.supports('mentions')) return Promise.resolve();
-    this.loading ??= this.extras.mentions().then(list => { this.mentions = list; this.bump(); }, () => undefined)
-      .finally(() => { this.loading = null; });
+    if (this.loading) {
+      this.reloadQueued = true;
+      return this.loading;
+    }
+    this.loading = this.extras.mentions().then(list => { this.mentions = list; this.bump(); }, () => undefined)
+      .finally(() => {
+        this.loading = null;
+        if (this.reloadQueued) {
+          this.reloadQueued = false;
+          void this.load();
+        }
+      });
     return this.loading;
   }
   markDone(key: string): void {

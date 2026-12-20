@@ -2435,7 +2435,7 @@ export function answerPaBotAsk(botId: string, askId: string, answer: PaBotAskAns
 /** The bot's instructions, workspace, or icon and colour. */
 export function updatePaBot(
   botId: string,
-  change: { instructions: string } | { icon: string; color: string } | { workspaceId: string | null }
+  change: { name: string } | { instructions: string } | { icon: string; color: string } | { workspaceId: string | null }
     | { look: { kind: 'letter'; color: string } | { kind: 'image'; color: string; dataUrl: string } },
 ): Promise<{ bot: BotView }> {
   return paWrite(paBotPath(botId), 'PATCH', change);
@@ -2564,7 +2564,9 @@ export async function savePaBotMcpOptOuts(botId: string, optOuts: string[]): Pro
 }
 
 export class ImRequestError extends Error {
-  constructor(readonly status: number) { super('IM request failed (' + status + ')'); }
+  constructor(readonly status: number, message?: string) {
+    super(message || 'IM request failed (' + status + ')');
+  }
 }
 
 export async function imRequest<T>(path: string, method = 'GET', body?: unknown, signal?: AbortSignal): Promise<T> {

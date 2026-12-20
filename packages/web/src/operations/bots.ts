@@ -133,6 +133,12 @@ export const runAnswerBotAsk = define(
   input => answerPaBotAsk(input.botId, input.askId, input.answer),
 );
 
+export const runUpdateBotName = define(
+  'bot.updateName',
+  (input: { botId: string; name: string }) => `bot:${input.botId}:name:${fingerprint(input.name)}`,
+  input => updatePaBot(input.botId, { name: input.name }),
+);
+
 export const runUpdateBotInstructions = define(
   'bot.updateInstructions',
   (input: { botId: string; instructions: string }) => `bot:${input.botId}:instructions:${fingerprint(input.instructions)}`,

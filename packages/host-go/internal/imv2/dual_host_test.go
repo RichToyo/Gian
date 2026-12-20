@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/ed25519"
+	"database/sql"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -238,11 +239,11 @@ func (s *dualHostServer) AuthenticateMulti(r *http.Request) (httpapi.AuthContext
 	}
 	visible := []contract.Actor{dev.owner}
 	hostedBots := make(map[string]contract.Actor)
+	s.mu.RLock()
 	if dev.bot.ID != "" {
 		visible = append(visible, dev.bot)
 		hostedBots[dev.bot.ID] = dev.bot
 	}
-	s.mu.RLock()
 	for _, wm := range s.members {
 		if wm.Kind == im.MemberKindBot && wm.Status == im.MemberStatusActive && wm.HostDeviceID != nil && *wm.HostDeviceID == dev.deviceID {
 			if _, already := hostedBots[wm.ID]; !already {
@@ -708,6 +709,9 @@ func TestDualHostZero501Routes(t *testing.T) {
 	srv := newDualHostServer(t, "comp_zero501")
 	hostA := newTestHostNode(t, srv, "dev_a", "Mac A", "mem_a", "alice", "Alice", "bota", "bot_a", "bota", "Bot A")
 	hostB := newTestHostNode(t, srv, "dev_b", "Mac B", "mem_b", "bob", "Bob", "botb", "bot_b", "botb", "Bot B")
+	if rec := doIMReq(t, hostB.mux, "PUT", "/api/im/bots/botb/dm-policy", map[string]any{"dm_visibility": "public"}, nil); rec.Code != http.StatusOK {
+		t.Fatalf("Host B enable public DM for botb: %d %s", rec.Code, rec.Body.String())
+	}
 	_, _ = hostA.rt.SyncRemoteMembers(ctx)
 	_, _ = hostB.rt.SyncRemoteMembers(ctx)
 
@@ -743,7 +747,7 @@ func TestDualHostZero501Routes(t *testing.T) {
 	if r := assertNot501("GET", "/api/im/bots/bota/dm-policy", nil); r.Code != http.StatusOK {
 		t.Fatalf("GET dm-policy: %d %s", r.Code, r.Body.String())
 	}
-	if r := assertNot501("PUT", "/api/im/bots/bota/dm-policy", map[string]any{"policy": "auto"}); r.Code != http.StatusOK {
+	if r := assertNot501("PUT", "/api/im/bots/bota/dm-policy", map[string]any{"dm_visibility": "public"}); r.Code != http.StatusOK {
 		t.Fatalf("PUT dm-policy: %d %s", r.Code, r.Body.String())
 	}
 	if r := assertNot501("POST", "/api/im/bots/bota/dm-sync", map[string]any{"enabled": true}); r.Code != http.StatusOK {
@@ -839,6 +843,9 @@ func TestDualHostPABridgeFullLifecycle(t *testing.T) {
 	srv := newDualHostServer(t, "comp_lifecycle")
 	hostA := newTestHostNode(t, srv, "dev_a", "Mac A", "mem_a", "alice", "Alice", "bota", "bot_a", "bota", "Bot A")
 	hostB := newTestHostNode(t, srv, "dev_b", "Mac B", "mem_b", "bob", "Bob", "botb", "bot_b", "botb", "Bot B")
+	if rec := doIMReq(t, hostB.mux, "PUT", "/api/im/bots/botb/dm-policy", map[string]any{"dm_visibility": "public"}, nil); rec.Code != http.StatusOK {
+		t.Fatalf("Host B enable public DM for botb: %d %s", rec.Code, rec.Body.String())
+	}
 	_, _ = hostA.rt.SyncRemoteMembers(ctx)
 	_, _ = hostB.rt.SyncRemoteMembers(ctx)
 
@@ -1161,7 +1168,10 @@ func TestDualHostCrossHostDMWakeIsolationAndAsBotReply(t *testing.T) {
 			hostB.rt.Status().ConnectionState == im.ConnConnected
 	})
 
-	// 1. Owner A opens cross-host DM with Bot B (hosted on Host B) and sends a message.
+	// 1. Owner A opens cross-host DM with Bot B (hosted on Host B, opted in to public DM) and sends a message.
+	if rec := doIMReq(t, hostB.mux, "PUT", "/api/im/bots/botb/dm-policy", map[string]any{"dm_visibility": "public"}, nil); rec.Code != http.StatusOK {
+		t.Fatalf("Host B set botb dm_visibility=public: %d %s", rec.Code, rec.Body.String())
+	}
 	dmRec := doIMReq(t, hostA.mux, "POST", "/api/im/dm", map[string]any{"peer_member_id": "bot_b"}, nil)
 	if dmRec.Code != http.StatusOK {
 		t.Fatalf("Host A open DM with bot_b: %d %s", dmRec.Code, dmRec.Body.String())
@@ -1571,6 +1581,11 @@ func TestDualHostRegressionBug1AutoPublishAndRemoteBotDM(t *testing.T) {
 	})
 	if after, _ := rtB.LookupLocalBot("pa-bot-b-new"); after.MemberID != botB.MemberID {
 		t.Fatalf("RegisterLocalBot clobbered published MemberID: want %q got %q", botB.MemberID, after.MemberID)
+	}
+
+	// Host B enables public remote DM for Bot B so Host A can discover and DM it.
+	if rec := doIMReq(t, muxB, "PUT", "/api/im/bots/pa-bot-b-new/dm-policy", map[string]any{"dm_visibility": "public"}, nil); rec.Code != http.StatusOK {
+		t.Fatalf("Host B enable public DM for Bot B: %d %s", rec.Code, rec.Body.String())
 	}
 
 	// Host A searches for remote Bot B via GET /api/im/dm/search?q=Bot+B (exact StartDmDialog path).
@@ -2105,6 +2120,14 @@ func TestDualHostRetestBidirectionalRemoteBotDiscovery(t *testing.T) {
 		}
 	}
 
+	// Enable public DM visibility on both Bot A and Bot B so bidirectional remote DM discovery succeeds.
+	if rec := doIMReq(t, muxA, "PUT", "/api/im/bots/bot-a-live/dm-policy", map[string]any{"dm_visibility": "public"}, nil); rec.Code != http.StatusOK {
+		t.Fatalf("Host A enable public DM for Bot A: %d %s", rec.Code, rec.Body.String())
+	}
+	if rec := doIMReq(t, muxB, "PUT", "/api/im/bots/bot-b-live/dm-policy", map[string]any{"dm_visibility": "public"}, nil); rec.Code != http.StatusOK {
+		t.Fatalf("Host B enable public DM for Bot B: %d %s", rec.Code, rec.Body.String())
+	}
+
 	// Host A (Test 1) discovers Host B's Bot B AND Host B (Test 2) discovers Host A's Bot A!
 	assertDiscovers("Host A (Test 1)", muxA, bridgeA, botB.MemberID, "Bot B", "IM V2 Test 2")
 	assertDiscovers("Host B (Test 2)", muxB, bridgeB, botA.MemberID, "Bot A", "IM V2 Test 1")
@@ -2291,6 +2314,16 @@ func TestDualHostRetestBotWakeMCPImSendAndReceiptDone(t *testing.T) {
 			t.Fatalf("timed out waiting for %s wake", label)
 			return im.BotWakeRequest{}
 		}
+	}
+
+	// Enable public DM on Host A's Bot A so Host B can open a cross-host DM with Bot A.
+	muxA := http.NewServeMux()
+	rtA.RegisterRoutesWithOptions(muxA, im.HTTPOptions{
+		BindHost:       "127.0.0.1",
+		ExpectedOrigin: "http://127.0.0.1:8990",
+	})
+	if rec := doIMReq(t, muxA, "PUT", "/api/im/bots/"+botAView.ID+"/dm-policy", map[string]any{"dm_visibility": "public"}, nil); rec.Code != http.StatusOK {
+		t.Fatalf("Host A enable public DM for Bot A: %d %s", rec.Code, rec.Body.String())
 	}
 
 	// Open DM with Bot A from Host B (exact cross-host DM path) — shared with Host A as same owner!
@@ -2617,15 +2650,30 @@ func TestDualHostWANLatencySidebarAndSingleflight(t *testing.T) {
 	// Seed 10 conversations using a fast setup host on the direct server first.
 	seedHost := newTestHostNode(t, srv, "dev_seed", "Mac Seed", "mem_owner", "owner", "Owner", "bot-seed", "bot_seed", "bot-seed", "Bot Seed")
 	peerBot := newTestHostNode(t, srv, "dev_peer", "Mac Peer", "mem_owner", "owner", "Owner", "bot-peer", "bot_peer", "bot-peer", "Bot Peer")
-	_ = peerBot
+	if rec := doIMReq(t, peerBot.mux, "PUT", "/api/im/bots/bot-peer/dm-policy", map[string]any{"dm_visibility": "public"}, nil); rec.Code != http.StatusOK {
+		t.Fatalf("enable public DM on bot-peer: %d %s", rec.Code, rec.Body.String())
+	}
 
+	seededConvIDs := make([]string, 0, 10)
 	for i := 0; i < 9; i++ {
-		if _, err := seedHost.bridge.CreateChannel(ctx, fmt.Sprintf("WAN Channel %02d", i+1), []string{"bot_seed"}); err != nil {
+		created, err := seedHost.bridge.CreateChannel(ctx, fmt.Sprintf("WAN Channel %02d", i+1), []string{"bot_seed"})
+		if err != nil {
 			t.Fatalf("seed channel %d: %v", i+1, err)
 		}
+		if cid, _ := created["channelId"].(string); cid != "" {
+			seededConvIDs = append(seededConvIDs, cid)
+		}
 	}
-	if rec := doIMReq(t, seedHost.mux, "POST", "/api/im/dm", map[string]any{"peer_member_id": "bot_peer"}, nil); rec.Code != http.StatusOK {
-		t.Fatalf("seed DM: %d %s", rec.Code, rec.Body.String())
+	dmSeedRec := doIMReq(t, seedHost.mux, "POST", "/api/im/dm", map[string]any{"peer_member_id": "bot_peer"}, nil)
+	if dmSeedRec.Code != http.StatusOK {
+		t.Fatalf("seed DM: %d %s", dmSeedRec.Code, dmSeedRec.Body.String())
+	}
+	var dmSeedOut struct {
+		ID string `json:"id"`
+	}
+	_ = json.Unmarshal(dmSeedRec.Body.Bytes(), &dmSeedOut)
+	if dmSeedOut.ID != "" {
+		seededConvIDs = append(seededConvIDs, dmSeedOut.ID)
 	}
 
 	// Wrap the server with artificial 150ms per-request WAN latency and count /v2/conversations hits.
@@ -2664,8 +2712,24 @@ func TestDualHostWANLatencySidebarAndSingleflight(t *testing.T) {
 			ownerName:   "Owner",
 		})
 		ks := &memKeyStore{pair: &pair}
+		wanDir := t.TempDir()
+		stateDB, err := sql.Open("sqlite3", filepath.Join(wanDir, "im-v2-state.db"))
+		if err != nil {
+			t.Fatalf("open state db %s: %v", devID, err)
+		}
+		if _, err := stateDB.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS host_joined_conversations (conversation_id TEXT PRIMARY KEY, joined_at INTEGER NOT NULL)`); err != nil {
+			_ = stateDB.Close()
+			t.Fatalf("init host_joined_conversations %s: %v", devID, err)
+		}
+		for _, cid := range seededConvIDs {
+			if _, err := stateDB.ExecContext(ctx, `INSERT OR IGNORE INTO host_joined_conversations(conversation_id, joined_at) VALUES(?, ?)`, cid, time.Now().UnixMilli()); err != nil {
+				_ = stateDB.Close()
+				t.Fatalf("seed host_joined_conversations %s: %v", cid, err)
+			}
+		}
+		_ = stateDB.Close()
 		rt, err := imv2.NewRuntime(ctx, imv2.Options{
-			DataDir:           t.TempDir(),
+			DataDir:           wanDir,
 			LocalHostID:       devID,
 			CompanyID:         srv.companyID,
 			OwnerMemberID:     "mem_owner",
@@ -2758,13 +2822,252 @@ func TestDualHostWANLatencySidebarAndSingleflight(t *testing.T) {
 
 // --- Regression Test: Model A Default Bots (No Private / Local Only Blocker) + Bidirectional Cross-Host DM Wake & Reply ---
 
-func TestDualHostModelADefaultBotBidirectionalDMNoPrivateLocalOnly(t *testing.T) {
+// --- Regression Test: Strict Per-Host Opt-In host_joined_conversations (Default Nothing Auto-Joined) ---
+
+func TestDualHostOptInSidebarNothingAutoJoined(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	srv := newDualHostServer(t, "comp_model_a_default")
+	srv := newDualHostServer(t, "comp_opt_in_join")
+	// Same owner enrolled on Host A and Host B, each with its own local bot.
+	hostA := newTestHostNode(t, srv, "dev_opt_a", "Mac A", "mem_owner", "toyo", "Toyo", "bota", "bot_a", "bota", "Bot A")
+	hostB := newTestHostNode(t, srv, "dev_opt_b", "Mac B", "mem_owner", "toyo", "Toyo", "botb", "bot_b", "botb", "Bot B")
 
-	type modelAHost struct {
+	hostA.rt.Start(ctx)
+	hostB.rt.Start(ctx)
+	waitUntil(t, 4*time.Second, "Host A and B connected", func() bool {
+		return hostA.rt.Status().ConnectionState == im.ConnConnected &&
+			hostB.rt.Status().ConnectionState == im.ConnConnected
+	})
+	_, _ = hostA.rt.SyncRemoteMembers(ctx)
+	_, _ = hostB.rt.SyncRemoteMembers(ctx)
+
+	// 1. Host A creates a DM with Bot A (its own local bot) and a Channel #ch-a adding Host B's Bot B!
+	dmRec := doIMReq(t, hostA.mux, "POST", "/api/im/dm", map[string]any{"peer_member_id": "bot_a"}, nil)
+	if dmRec.Code != http.StatusOK {
+		t.Fatalf("Host A open DM with Bot A: %d %s", dmRec.Code, dmRec.Body.String())
+	}
+	var dmOut struct {
+		ID string `json:"id"`
+	}
+	_ = json.Unmarshal(dmRec.Body.Bytes(), &dmOut)
+	dmID := dmOut.ID
+	if dmID == "" {
+		t.Fatalf("missing Host A DM ID: %s", dmRec.Body.String())
+	}
+
+	chCreated, err := hostA.bridge.CreateChannel(ctx, "ch-a", []string{"bot_a", "bot_b"})
+	if err != nil {
+		t.Fatalf("Host A CreateChannel #ch-a: %v", err)
+	}
+	chID, _ := chCreated["channelId"].(string)
+	if chID == "" {
+		t.Fatalf("missing channel ID: %+v", chCreated)
+	}
+
+	// Host A sends a message in the DM and in #ch-a mentioning Host B's Bot B (plus saves a later/draft/thread follow).
+	dmMsgRec := doIMReq(t, hostA.mux, "POST", "/api/im/conversations/"+dmID+"/messages", map[string]any{
+		"body": "hello bot_a from Host A",
+	}, nil)
+	if dmMsgRec.Code != http.StatusCreated {
+		t.Fatalf("Host A send DM msg: %d %s", dmMsgRec.Code, dmMsgRec.Body.String())
+	}
+	chMsgRec := doIMReq(t, hostA.mux, "POST", "/api/im/conversations/"+chID+"/messages", map[string]any{
+		"body":     "hey @botb please check this channel task",
+		"mentions": []string{"bot_b"},
+	}, nil)
+	if chMsgRec.Code != http.StatusCreated {
+		t.Fatalf("Host A send #ch-a msg: %d %s", chMsgRec.Code, chMsgRec.Body.String())
+	}
+	var chMsgOut struct {
+		Message struct {
+			ID string `json:"id"`
+		} `json:"message"`
+	}
+	_ = json.Unmarshal(chMsgRec.Body.Bytes(), &chMsgOut)
+
+	// Save later + draft + follow thread on Host A to verify NONE of them leak into Host B's unjoined sidebar/inbox!
+	_ = doIMReq(t, hostA.mux, "POST", "/api/im/later", map[string]any{"conversation_id": chID, "message_id": chMsgOut.Message.ID, "saved": true}, nil)
+	_ = doIMReq(t, hostA.mux, "PUT", "/api/im/drafts", map[string]any{"conversation_id": chID, "body": "draft on host A"}, nil)
+	_ = doIMReq(t, hostA.mux, "POST", "/api/im/conversations/"+chID+"/threads/"+chMsgOut.Message.ID+"/follow", map[string]any{"following": true}, nil)
+
+	// 2. CRITICAL BACKGROUND INVARIANT: Host B MUST STILL wake its local Bot B when mentioned in #ch-a
+	// even though Host B has NOT joined #ch-a in its sidebar!
+	waitUntil(t, 4*time.Second, "Host B wakes Bot B despite #ch-a not being joined on Host B", func() bool {
+		return hostB.wakeCount() >= 1
+	})
+	bWakes := hostB.wakeSnapshot()
+	if bWakes[0].LocalBotID != "botb" || bWakes[0].Conversation.ID != chID {
+		t.Fatalf("unexpected Host B wake: %+v", bWakes)
+	}
+	if _, err := hostB.drv.CallIM(ctx, "botb", "", "im.messages.send", map[string]any{
+		"conversation_id": chID,
+		"text":            "Bot B reply while Host B sidebar stays unjoined @toyo",
+		"mentioned_bot_ids": []string{},
+	}); err != nil {
+		t.Fatalf("Bot B reply in #ch-a: %v", err)
+	}
+
+	// 3. Verify Host A DOES see its own 2 conversations, while Host B's sidebar & inbox remain STRICTLY EMPTY!
+	dirA, err := hostA.bridge.ListDirectoryItems(ctx, 50)
+	if err != nil {
+		t.Fatalf("Host A ListDirectoryItems: %v", err)
+	}
+	if len(dirA) != 2 {
+		t.Fatalf("Host A expected 2 joined conversations (DM + #ch-a), got %d: %+v", len(dirA), dirA)
+	}
+
+	dirB, err := hostB.bridge.ListDirectoryItems(ctx, 50)
+	if err != nil {
+		t.Fatalf("Host B ListDirectoryItems: %v", err)
+	}
+	if len(dirB) != 0 {
+		t.Fatalf("Host B ListDirectoryItems MUST be empty (nothing auto-joined), got %d: %+v", len(dirB), dirB)
+	}
+
+	convListB := doIMReq(t, hostB.mux, "GET", "/api/im/conversations", nil, nil)
+	if convListB.Code != http.StatusOK {
+		t.Fatalf("Host B GET /api/im/conversations: %d %s", convListB.Code, convListB.Body.String())
+	}
+	var convRespB im.ConversationsResponse
+	_ = json.Unmarshal(convListB.Body.Bytes(), &convRespB)
+	if len(convRespB.Conversations) != 0 {
+		t.Fatalf("Host B /api/im/conversations MUST be empty, got %+v", convRespB.Conversations)
+	}
+
+	followedB, err := hostB.bridge.ListFollowedThreads(ctx)
+	if err != nil {
+		t.Fatalf("Host B ListFollowedThreads: %v", err)
+	}
+	if items, _ := followedB["items"].([]map[string]any); len(items) != 0 {
+		t.Fatalf("Host B ListFollowedThreads MUST be empty, got %+v", items)
+	}
+
+	laterB := doIMReq(t, hostB.mux, "GET", "/api/im/later", nil, nil)
+	var laterRespB struct {
+		Items []im.LaterItem `json:"items"`
+	}
+	_ = json.Unmarshal(laterB.Body.Bytes(), &laterRespB)
+	if len(laterRespB.Items) != 0 {
+		t.Fatalf("Host B /api/im/later MUST be empty, got %+v", laterRespB.Items)
+	}
+
+	draftsB := doIMReq(t, hostB.mux, "GET", "/api/im/drafts", nil, nil)
+	var draftsRespB struct {
+		Drafts []im.Draft `json:"drafts"`
+	}
+	_ = json.Unmarshal(draftsB.Body.Bytes(), &draftsRespB)
+	if len(draftsRespB.Drafts) != 0 {
+		t.Fatalf("Host B /api/im/drafts MUST be empty, got %+v", draftsRespB.Drafts)
+	}
+
+	homeB := doIMReq(t, hostB.mux, "GET", "/api/im/home", nil, nil)
+	var homeRespB struct {
+		Items []im.HomeItem `json:"items"`
+	}
+	_ = json.Unmarshal(homeB.Body.Bytes(), &homeRespB)
+	if len(homeRespB.Items) != 0 {
+		t.Fatalf("Host B /api/im/home MUST be empty, got %+v", homeRespB.Items)
+	}
+
+	// 4. Browse Channels on Host B MUST discover #ch-a with joined=false!
+	browseRec := doIMReq(t, hostB.mux, "GET", "/api/im/channels/browse", nil, nil)
+	if browseRec.Code != http.StatusOK {
+		t.Fatalf("Host B GET /api/im/channels/browse: %d %s", browseRec.Code, browseRec.Body.String())
+	}
+	var browseResp struct {
+		Channels []im.ChannelSearchResult `json:"channels"`
+	}
+	_ = json.Unmarshal(browseRec.Body.Bytes(), &browseResp)
+	foundCh := false
+	for _, c := range browseResp.Channels {
+		if c.Conversation.ID == chID {
+			foundCh = true
+			if c.Joined {
+				t.Fatalf("Host B browse expected #ch-a joined=false before explicit Join, got true")
+			}
+		}
+	}
+	if !foundCh {
+		t.Fatalf("Host B browse did not discover #ch-a (%s): %+v", chID, browseResp.Channels)
+	}
+
+	// 5. Host B explicitly clicks Join on #ch-a -> MUST succeed idempotently even though Owner is already a cloud member!
+	joinRec := doIMReq(t, hostB.mux, "POST", "/api/im/conversations/"+chID+"/join", map[string]any{}, nil)
+	if joinRec.Code != http.StatusOK {
+		t.Fatalf("Host B POST /api/im/conversations/%s/join failed: %d %s", chID, joinRec.Code, joinRec.Body.String())
+	}
+	dirB, err = hostB.bridge.ListDirectoryItems(ctx, 50)
+	if err != nil {
+		t.Fatalf("Host B ListDirectoryItems after join: %v", err)
+	}
+	if len(dirB) != 1 || dirB[0]["channelId"] != chID {
+		t.Fatalf("Host B expected only #ch-a after explicit Join, got %+v", dirB)
+	}
+	// Browse now shows joined=true on Host B.
+	browseAfter := doIMReq(t, hostB.mux, "GET", "/api/im/channels/browse", nil, nil)
+	var browseRespAfter struct {
+		Channels []im.ChannelSearchResult `json:"channels"`
+	}
+	_ = json.Unmarshal(browseAfter.Body.Bytes(), &browseRespAfter)
+	for _, c := range browseRespAfter.Channels {
+		if c.Conversation.ID == chID && !c.Joined {
+			t.Fatalf("Host B browse expected #ch-a joined=true after explicit Join")
+		}
+	}
+
+	// 6. Host A enables public DM on Bot A, Host B explicitly joins the DM via Start DM,
+	// then leaves BOTH the DM and #ch-a on Host B -> disappears from Host B's sidebar WITHOUT deleting cloud history!
+	if rec := doIMReq(t, hostA.mux, "PUT", "/api/im/bots/bota/dm-policy", map[string]any{"dm_visibility": "public"}, nil); rec.Code != http.StatusOK {
+		t.Fatalf("Host A set bota public: %d %s", rec.Code, rec.Body.String())
+	}
+	joinDMRec := doIMReq(t, hostB.mux, "POST", "/api/im/dm", map[string]any{"peer_member_id": "bot_a"}, nil)
+	if joinDMRec.Code != http.StatusOK {
+		t.Fatalf("Host B join DM with Bot A: %d %s", joinDMRec.Code, joinDMRec.Body.String())
+	}
+	dirB, _ = hostB.bridge.ListDirectoryItems(ctx, 50)
+	if len(dirB) != 2 {
+		t.Fatalf("Host B expected 2 joined conversations (#ch-a + DM), got %d: %+v", len(dirB), dirB)
+	}
+
+	// Leave DM on Host B
+	if rec := doIMReq(t, hostB.mux, "POST", "/api/im/conversations/"+dmID+"/leave", map[string]any{}, nil); rec.Code != http.StatusOK {
+		t.Fatalf("Host B leave DM: %d %s", rec.Code, rec.Body.String())
+	}
+	// Leave #ch-a on Host B
+	if rec := doIMReq(t, hostB.mux, "POST", "/api/im/conversations/"+chID+"/leave", map[string]any{}, nil); rec.Code != http.StatusOK {
+		t.Fatalf("Host B leave #ch-a: %d %s", rec.Code, rec.Body.String())
+	}
+
+	dirB, _ = hostB.bridge.ListDirectoryItems(ctx, 50)
+	if len(dirB) != 0 {
+		t.Fatalf("Host B expected empty sidebar after leaving DM and #ch-a, got %+v", dirB)
+	}
+	// Cloud history MUST remain intact on Host A and when Host B re-joins the DM!
+	histA, err := hostA.rt.Client().ListMessages(ctx, dmID, "")
+	if err != nil || len(histA) == 0 {
+		t.Fatalf("expected cloud DM history intact after Host B leave, err=%v msgs=%+v", err, histA)
+	}
+	rejoinDM := doIMReq(t, hostB.mux, "POST", "/api/im/dm", map[string]any{"peer_member_id": "bot_a"}, nil)
+	if rejoinDM.Code != http.StatusOK {
+		t.Fatalf("Host B re-join DM after leave: %d %s", rejoinDM.Code, rejoinDM.Body.String())
+	}
+	histB, err := hostB.rt.Client().ListMessages(ctx, dmID, "")
+	if err != nil || len(histB) == 0 || histB[0].Body != "hello bot_a from Host A" {
+		t.Fatalf("expected full DM cloud history upon re-join on Host B, err=%v msgs=%+v", err, histB)
+	}
+}
+
+// --- Regression Test: Real Per-Bot dm_visibility ("private" / "public") Remote-DM Gate ---
+
+func TestDualHostBotDMVisibilityFlagControlsRemoteDMOnly(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	srv := newDualHostServer(t, "comp_bot_dm_flag")
+
+	type flagHost struct {
+		dir    string
 		rt     *imv2.Runtime
 		mux    *http.ServeMux
 		bridge *imv2.PABridge
@@ -2773,7 +3076,7 @@ func TestDualHostModelADefaultBotBidirectionalDMNoPrivateLocalOnly(t *testing.T)
 		wakeMu *sync.Mutex
 	}
 
-	makeHost := func(hostLabel, botName string) *modelAHost {
+	makeHost := func(hostLabel, botName string) *flagHost {
 		t.Helper()
 		dir := t.TempDir()
 		db, err := hostsqlite.Open(ctx, hostsqlite.Options{Path: filepath.Join(dir, "gian-v2.db")})
@@ -2789,8 +3092,6 @@ func TestDualHostModelADefaultBotBidirectionalDMNoPrivateLocalOnly(t *testing.T)
 		if err != nil {
 			t.Fatalf("paEng %s: %v", hostLabel, err)
 		}
-		// Create a real default PA bot (allow_external_channels = 0 by default) AND seed
-		// legacy private dm_visibility to prove Model A V2 ignores legacy Private / Local only restrictions!
 		if _, err := db.Writer().ExecContext(ctx, `
 			INSERT INTO agents (id, name, plugin_id, executor, enabled) VALUES ('agent-codex', 'Codex', 'codex', 'codex', 1)
 		`); err != nil {
@@ -2803,19 +3104,6 @@ func TestDualHostModelADefaultBotBidirectionalDMNoPrivateLocalOnly(t *testing.T)
 			AgentID: "agent-codex",
 		}); err != nil {
 			t.Fatalf("CreateBot %s: %v", botName, err)
-		}
-		now := time.Now().UTC().Format(time.RFC3339Nano)
-		if _, err := db.Writer().ExecContext(ctx, `
-			INSERT OR IGNORE INTO im_members (id, kind, handle, display_name, is_local, local_bot_id)
-			VALUES (?, 'bot', ?, ?, 1, ?)
-		`, "bot_"+botID, botID, botName, botID); err != nil {
-			t.Fatalf("seed legacy im_members %s: %v", botName, err)
-		}
-		if _, err := db.Writer().ExecContext(ctx, `
-			INSERT OR REPLACE INTO im_bot_dm_policy (bot_member_id, dm_visibility, allowed_machines_json, host_machine_id, updated_at)
-			VALUES (?, 'private', '[]', 'legacy-host', ?)
-		`, "bot_"+botID, now); err != nil {
-			t.Fatalf("seed legacy im_bot_dm_policy %s: %v", botName, err)
 		}
 
 		var wakeMu sync.Mutex
@@ -2830,7 +3118,6 @@ func TestDualHostModelADefaultBotBidirectionalDMNoPrivateLocalOnly(t *testing.T)
 				wakeMu.Lock()
 				wakes = append(wakes, req)
 				wakeMu.Unlock()
-				// Simulate bot replying via V2 SDK as itself.
 				botActor := contract.Actor{Kind: contract.Bot, ID: req.BotMember.ID, HostID: rt.LocalHostID()}
 				_, _ = rt.Client().SendMessage(wCtx, contract.SendMessageCmd{
 					ClientMsgID:    "reply-" + req.Message.ID + "-" + req.BotMember.ID,
@@ -2855,147 +3142,356 @@ func TestDualHostModelADefaultBotBidirectionalDMNoPrivateLocalOnly(t *testing.T)
 		})
 		if _, err := rt.Enroll(ctx, im.EnrollInput{
 			ServerURL:      srv.baseURL(),
-			EnrollmentCode: "model-a-code-" + botID,
+			EnrollmentCode: "dm-flag-code-" + botID,
 			DeviceLabel:    hostLabel,
 		}); err != nil {
 			t.Fatalf("Enroll %s: %v", hostLabel, err)
 		}
-		return &modelAHost{rt: rt, mux: mux, bridge: rt.NewPABridge(), botID: botID, wakes: &wakes, wakeMu: &wakeMu}
+		return &flagHost{dir: dir, rt: rt, mux: mux, bridge: rt.NewPABridge(), botID: botID, wakes: &wakes, wakeMu: &wakeMu}
 	}
 
 	hostA := makeHost("Mac Host A", "Bot A")
 	hostB := makeHost("Mac Host B", "Bot B")
 
-	// 1. Both bots MUST be published with metadata.dm_visibility == "public" and NOT marked Local only / Private.
 	botA, okA := hostA.rt.LookupLocalBot(hostA.botID)
-	botB, okB := hostB.rt.LookupLocalBot(hostB.botID)
-	if !okA || botA.MemberID == "bot_"+hostA.botID || !okB || botB.MemberID == "bot_"+hostB.botID {
-		t.Fatalf("expected both bots published with server IDs: botA=%+v botB=%+v", botA, botB)
+	if !okA || botA.MemberID == "bot_"+hostA.botID {
+		t.Fatalf("expected Bot A published with server ID: %+v", botA)
+	}
+
+	// 1. Bot A starts PRIVATE by default (no mode:"auto").
+	polRec := doIMReq(t, hostA.mux, "GET", "/api/im/bots/"+hostA.botID+"/dm-policy", nil, nil)
+	if polRec.Code != http.StatusOK {
+		t.Fatalf("GET dm-policy: %d %s", polRec.Code, polRec.Body.String())
+	}
+	var polResp struct {
+		Policy map[string]any `json:"policy"`
+	}
+	_ = json.Unmarshal(polRec.Body.Bytes(), &polResp)
+	if polResp.Policy["dm_visibility"] != "private" {
+		t.Fatalf("expected default dm_visibility=private, got %+v", polResp.Policy)
+	}
+	if _, hasMode := polResp.Policy["mode"]; hasMode {
+		t.Fatalf("expected no disabled mode:auto shim, got %+v", polResp.Policy)
 	}
 	srv.mu.RLock()
 	wmA := srv.members[botA.MemberID]
-	wmB := srv.members[botB.MemberID]
 	srv.mu.RUnlock()
-	for label, wm := range map[string]im.WireMember{"Bot A": wmA, "Bot B": wmB} {
-		var meta map[string]any
-		if err := json.Unmarshal(wm.Metadata, &meta); err != nil {
-			t.Fatalf("%s invalid metadata %s: %v", label, string(wm.Metadata), err)
+	var metaA map[string]any
+	_ = json.Unmarshal(wmA.Metadata, &metaA)
+	if metaA["dm_visibility"] != "private" {
+		t.Fatalf("expected Gian-IM Bot A metadata dm_visibility=private, got %+v", metaA)
+	}
+
+	// 2. Host A (owning host) CAN ALWAYS DM its own private Bot A, and messages sync to cloud!
+	ownDMRec := doIMReq(t, hostA.mux, "POST", "/api/im/dm", map[string]any{"bot_id": hostA.botID}, nil)
+	if ownDMRec.Code != http.StatusOK {
+		t.Fatalf("Host A DM own private Bot A failed: %d %s", ownDMRec.Code, ownDMRec.Body.String())
+	}
+	var ownDMOut struct {
+		ID string `json:"id"`
+	}
+	_ = json.Unmarshal(ownDMRec.Body.Bytes(), &ownDMOut)
+	if sendRec := doIMReq(t, hostA.mux, "POST", "/api/im/conversations/"+ownDMOut.ID+"/messages", map[string]any{
+		"body": "private bot message synced to cloud",
+	}, nil); sendRec.Code != http.StatusCreated {
+		t.Fatalf("Host A send to own private Bot A DM failed: %d %s", sendRec.Code, sendRec.Body.String())
+	}
+	waitUntil(t, 3*time.Second, "Bot A replies in own DM synced to cloud", func() bool {
+		msgs, err := hostA.rt.Client().ListMessages(ctx, ownDMOut.ID, "")
+		return err == nil && len(msgs) >= 2
+	})
+
+	// 3. Host B sees Bot A with can_dm=false and POST /api/im/dm from Host B returns 403 Forbidden!
+	searchB1 := doIMReq(t, hostB.mux, "GET", "/api/im/dm/search?q=", nil, nil)
+	if searchB1.Code != http.StatusOK {
+		t.Fatalf("Host B dm/search: %d %s", searchB1.Code, searchB1.Body.String())
+	}
+	var searchOut1 struct {
+		DMs []im.DMSearchCandidate `json:"dms"`
+	}
+	_ = json.Unmarshal(searchB1.Body.Bytes(), &searchOut1)
+	foundPrivate := false
+	for _, d := range searchOut1.DMs {
+		if d.Member.ID == botA.MemberID {
+			foundPrivate = true
+			if d.CanDM {
+				t.Fatalf("Host B expected can_dm=false for private remote Bot A, got true: %+v", d)
+			}
 		}
-		if meta["dm_visibility"] != "public" {
-			t.Fatalf("%s expected metadata.dm_visibility=public under Model A, got %+v", label, meta)
+	}
+	if !foundPrivate {
+		t.Fatalf("Host B dm/search missing Bot A (%s): %+v", botA.MemberID, searchOut1.DMs)
+	}
+	remoteBotsB1, _ := hostB.bridge.ListRemoteBots(ctx)
+	for _, rb := range remoteBotsB1 {
+		if rb["memberId"] == botA.MemberID {
+			if rb["dmVisibility"] != "private" || rb["canDm"] != false {
+				t.Fatalf("Host B ListRemoteBots expected dmVisibility=private canDm=false, got %+v", rb)
+			}
 		}
 	}
 
-	// 2. GET /api/im/bots returns sync_state == "active" (never unpublished / Local only) and
-	// GET /api/im/bots/{id}/dm-policy returns dm_visibility == "public" & mode == "auto" (never Private).
-	for label, h := range map[string]*modelAHost{"Host A": hostA, "Host B": hostB} {
-		botsRec := doIMReq(t, h.mux, "GET", "/api/im/bots", nil, nil)
-		if botsRec.Code != http.StatusOK {
-			t.Fatalf("%s GET /api/im/bots: %d %s", label, botsRec.Code, botsRec.Body.String())
-		}
-		var botsResp im.BotsResponse
-		_ = json.Unmarshal(botsRec.Body.Bytes(), &botsResp)
-		if len(botsResp.Bots) != 1 || botsResp.Bots[0].SyncState != im.BotSyncActive {
-			t.Fatalf("%s expected 1 active bot (not Local only), got %+v", label, botsResp.Bots)
-		}
-
-		polRec := doIMReq(t, h.mux, "GET", "/api/im/bots/"+h.botID+"/dm-policy", nil, nil)
-		if polRec.Code != http.StatusOK {
-			t.Fatalf("%s GET dm-policy: %d %s", label, polRec.Code, polRec.Body.String())
-		}
-		var polResp struct {
-			Policy struct {
-				DMVisibility string `json:"dm_visibility"`
-				Mode         string `json:"mode"`
-			} `json:"policy"`
-		}
-		_ = json.Unmarshal(polRec.Body.Bytes(), &polResp)
-		if polResp.Policy.DMVisibility != "public" || polResp.Policy.Mode != "auto" {
-			t.Fatalf("%s expected dm_visibility=public mode=auto, got %+v", label, polResp)
-		}
+	blockedRec := doIMReq(t, hostB.mux, "POST", "/api/im/dm", map[string]any{"member_id": botA.MemberID}, nil)
+	if blockedRec.Code != http.StatusForbidden {
+		t.Fatalf("expected Host B POST /api/im/dm for private Bot A to return 403, got %d %s", blockedRec.Code, blockedRec.Body.String())
+	}
+	blockedByConvID := doIMReq(t, hostB.mux, "POST", "/api/im/dm/join", map[string]any{"conversation_id": ownDMOut.ID}, nil)
+	if blockedByConvID.Code != http.StatusForbidden {
+		t.Fatalf("expected Host B POST /api/im/dm/join by conversation_id for private Bot A to return 403, got %d %s", blockedByConvID.Code, blockedByConvID.Body.String())
 	}
 
-	// 3. Bidirectional /api/im/dm/search and /api/im/members discover remote peer bots with can_dm == true.
-	verifyDiscoveryAndDM := func(direction string, caller, target *modelAHost, targetBot imv2.LocalBot, wantReply string) {
-		t.Helper()
-		dmSearch := doIMReq(t, caller.mux, "GET", "/api/im/dm/search?q=", nil, nil)
-		if dmSearch.Code != http.StatusOK {
-			t.Fatalf("%s dm/search: %d %s", direction, dmSearch.Code, dmSearch.Body.String())
-		}
-		var searchOut struct {
-			DMs []im.DMSearchCandidate `json:"dms"`
-		}
-		_ = json.Unmarshal(dmSearch.Body.Bytes(), &searchOut)
-		found := false
-		for _, d := range searchOut.DMs {
-			if d.Member.ID == targetBot.MemberID && d.CanDM && !d.Member.IsLocal {
-				found = true
-				break
-			}
-		}
-		if !found {
-			t.Fatalf("%s expected remote bot %s with can_dm=true in /api/im/dm/search, got %+v", direction, targetBot.MemberID, searchOut.DMs)
-		}
+	// 4. Host A toggles PUT /api/im/bots/{id}/dm-policy -> "public" -> syncs metadata immediately!
+	pubRec := doIMReq(t, hostA.mux, "PUT", "/api/im/bots/"+hostA.botID+"/dm-policy", map[string]any{"dm_visibility": "public"}, nil)
+	if pubRec.Code != http.StatusOK {
+		t.Fatalf("Host A PUT dm-policy public: %d %s", pubRec.Code, pubRec.Body.String())
+	}
+	srv.mu.RLock()
+	wmAPub := srv.members[botA.MemberID]
+	srv.mu.RUnlock()
+	var metaAPub map[string]any
+	_ = json.Unmarshal(wmAPub.Metadata, &metaAPub)
+	if metaAPub["dm_visibility"] != "public" {
+		t.Fatalf("expected Gian-IM Bot A metadata updated to dm_visibility=public, got %+v", metaAPub)
+	}
 
-		memRec := doIMReq(t, caller.mux, "GET", "/api/im/members", nil, nil)
-		if memRec.Code != http.StatusOK {
-			t.Fatalf("%s /api/im/members: %d %s", direction, memRec.Code, memRec.Body.String())
+	// 5. Host B now sees can_dm=true, CAN open/join DM with Bot A, sees cloud history, and wakes Bot A!
+	searchB2 := doIMReq(t, hostB.mux, "GET", "/api/im/dm/search?q=", nil, nil)
+	var searchOut2 struct {
+		DMs []im.DMSearchCandidate `json:"dms"`
+	}
+	_ = json.Unmarshal(searchB2.Body.Bytes(), &searchOut2)
+	foundPublic := false
+	for _, d := range searchOut2.DMs {
+		if d.Member.ID == botA.MemberID && d.CanDM {
+			foundPublic = true
 		}
-		var memResp im.MembersResponse
-		_ = json.Unmarshal(memRec.Body.Bytes(), &memResp)
-		foundMem := false
-		for _, m := range memResp.Members {
-			if m.ID == targetBot.MemberID && !m.IsLocal {
-				foundMem = true
-				break
-			}
-		}
-		if !foundMem {
-			t.Fatalf("%s expected remote bot %s in /api/im/members, got %+v", direction, targetBot.MemberID, memResp.Members)
-		}
+	}
+	if !foundPublic {
+		t.Fatalf("Host B expected can_dm=true after Bot A toggled public: %+v", searchOut2.DMs)
+	}
 
-		// Open cross-host DM, send message, assert target host wakes its bot and replies cleanly!
-		openRec := doIMReq(t, caller.mux, "POST", "/api/im/dm", map[string]any{"member_id": targetBot.MemberID}, nil)
-		if openRec.Code != http.StatusOK {
-			t.Fatalf("%s POST /api/im/dm: %d %s", direction, openRec.Code, openRec.Body.String())
-		}
-		var dmOut struct {
-			ID string `json:"id"`
-		}
-		_ = json.Unmarshal(openRec.Body.Bytes(), &dmOut)
-		if dmOut.ID == "" {
-			t.Fatalf("%s missing DM conversation ID: %s", direction, openRec.Body.String())
-		}
-
-		sendRec := doIMReq(t, caller.mux, "POST", "/api/im/conversations/"+dmOut.ID+"/messages", map[string]any{
-			"body": "hello " + direction,
-		}, nil)
-		if sendRec.Code != http.StatusCreated {
-			t.Fatalf("%s send DM message: %d %s", direction, sendRec.Code, sendRec.Body.String())
-		}
-
-		waitUntil(t, 4*time.Second, direction+" wake & bot reply", func() bool {
-			target.wakeMu.Lock()
-			woken := len(*target.wakes) > 0
-			target.wakeMu.Unlock()
-			if !woken {
-				return false
-			}
-			msgs, err := caller.rt.Client().ListMessages(ctx, dmOut.ID, "")
-			if err != nil {
-				return false
-			}
-			for _, m := range msgs {
-				if m.Sender.ID == targetBot.MemberID && m.Body == wantReply {
-					return true
-				}
-			}
+	openBRec := doIMReq(t, hostB.mux, "POST", "/api/im/dm", map[string]any{"member_id": botA.MemberID}, nil)
+	if openBRec.Code != http.StatusOK {
+		t.Fatalf("Host B POST /api/im/dm after public toggle failed: %d %s", openBRec.Code, openBRec.Body.String())
+	}
+	var openBOut struct {
+		ID string `json:"id"`
+	}
+	_ = json.Unmarshal(openBRec.Body.Bytes(), &openBOut)
+	if openBOut.ID != ownDMOut.ID {
+		t.Fatalf("expected Host B to join the same synced cloud DM %q, got %q", ownDMOut.ID, openBOut.ID)
+	}
+	if sendBRec := doIMReq(t, hostB.mux, "POST", "/api/im/conversations/"+openBOut.ID+"/messages", map[string]any{
+		"body": "hello Bot A from Host B now public",
+	}, nil); sendBRec.Code != http.StatusCreated {
+		t.Fatalf("Host B send DM to Bot A: %d %s", sendBRec.Code, sendBRec.Body.String())
+	}
+	waitUntil(t, 4*time.Second, "Host A wakes Bot A and replies to Host B", func() bool {
+		msgs, err := hostB.rt.Client().ListMessages(ctx, openBOut.ID, "")
+		if err != nil {
 			return false
-		})
+		}
+		for _, m := range msgs {
+			if m.Sender.ID == botA.MemberID && m.Body == "OK from Bot A" && len(msgs) >= 4 {
+				return true
+			}
+		}
+		return false
+	})
+
+	// 6. Host A toggles back to "private" -> persists & blocks new remote DM join from Host B again!
+	privRec := doIMReq(t, hostA.mux, "PUT", "/api/im/bots/"+hostA.botID+"/dm-policy", map[string]any{"dm_visibility": "private"}, nil)
+	if privRec.Code != http.StatusOK {
+		t.Fatalf("Host A PUT dm-policy private: %d %s", privRec.Code, privRec.Body.String())
+	}
+	polCheck := doIMReq(t, hostA.mux, "GET", "/api/im/bots/"+hostA.botID+"/dm-policy", nil, nil)
+	if !strings.Contains(polCheck.Body.String(), `"dm_visibility":"private"`) {
+		t.Fatalf("expected persisted private dm_visibility on GET, got %s", polCheck.Body.String())
+	}
+	reblocked := doIMReq(t, hostB.mux, "POST", "/api/im/dm", map[string]any{"member_id": botA.MemberID}, nil)
+	if reblocked.Code != http.StatusForbidden {
+		t.Fatalf("expected Host B POST /api/im/dm blocked (403) after toggling back to private, got %d %s", reblocked.Code, reblocked.Body.String())
+	}
+}
+
+// --- Regression Test: V2 Human -> Bot Wake Image Attachment Forwarding ---
+
+func TestDualHostWakeImageAttachmentForwarding(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	srv := newDualHostServer(t, "comp_wake_images")
+	hostA := newTestHostNode(t, srv, "dev_img_a", "Mac A", "mem_owner", "toyo", "Toyo", "bota", "bot_a", "bota", "Bot A")
+	hostB := newTestHostNode(t, srv, "dev_img_b", "Mac B", "mem_owner", "toyo", "Toyo", "botb", "bot_b", "botb", "Bot B")
+	if rec := doIMReq(t, hostB.mux, "PUT", "/api/im/bots/botb/dm-policy", map[string]any{"dm_visibility": "public"}, nil); rec.Code != http.StatusOK {
+		t.Fatalf("Host B set botb public: %d %s", rec.Code, rec.Body.String())
 	}
 
-	verifyDiscoveryAndDM("HostA->BotB", hostA, hostB, botB, "OK from Bot B")
-	verifyDiscoveryAndDM("HostB->BotA", hostB, hostA, botA, "OK from Bot A")
+	hostA.rt.Start(ctx)
+	hostB.rt.Start(ctx)
+	waitUntil(t, 4*time.Second, "Host A and B connected", func() bool {
+		return hostA.rt.Status().ConnectionState == im.ConnConnected &&
+			hostB.rt.Status().ConnectionState == im.ConnConnected
+	})
+
+	// Host A opens DM with Host B's Bot B and sends a message carrying an image attachment.
+	dmRec := doIMReq(t, hostA.mux, "POST", "/api/im/dm", map[string]any{"peer_member_id": "bot_b"}, nil)
+	if dmRec.Code != http.StatusOK {
+		t.Fatalf("Host A open DM with bot_b: %d %s", dmRec.Code, dmRec.Body.String())
+	}
+	var dmOut struct {
+		ID string `json:"id"`
+	}
+	_ = json.Unmarshal(dmRec.Body.Bytes(), &dmOut)
+	dmID := dmOut.ID
+
+	// Minimal valid 1x1 PNG bytes.
+	pngBytes := []byte{
+		0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+		0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+		0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+		0x08, 0x06, 0x00, 0x00, 0x00, 0x1f, 0x15, 0xc4,
+		0x89, 0x00, 0x00, 0x00, 0x0a, 0x49, 0x44, 0x41,
+		0x54, 0x78, 0x9c, 0x63, 0x00, 0x01, 0x00, 0x00,
+		0x05, 0x00, 0x01, 0x0d, 0x0a, 0x2d, 0xb4, 0x00,
+		0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae,
+		0x42, 0x60, 0x82,
+	}
+	srcPNG := filepath.Join(t.TempDir(), "diagram.png")
+	if err := os.WriteFile(srcPNG, pngBytes, 0o600); err != nil {
+		t.Fatalf("write temp png: %v", err)
+	}
+
+	if _, err := hostA.bridge.PostMessage(ctx, dmID, pa.UnifiedIMPostRequest{
+		Action: "post",
+		Text:   "please inspect this diagram",
+		Items: []map[string]any{
+			{
+				"type": "localImage",
+				"path": srcPNG,
+				"name": "diagram.png",
+				"mime": "image/png",
+				"size": len(pngBytes),
+			},
+		},
+	}); err != nil {
+		t.Fatalf("Host A PostMessage with image: %v", err)
+	}
+
+	// Host B MUST wake Bot B with the downloaded local image in req.Items AND [Attachment: image/png (...)] in body!
+	waitUntil(t, 4*time.Second, "Host B wakes Bot B with downloaded image attachment", func() bool {
+		return hostB.wakeCount() >= 1
+	})
+	wakes := hostB.wakeSnapshot()
+	if len(wakes) != 1 {
+		t.Fatalf("expected 1 wake on Host B, got %d", len(wakes))
+	}
+	wake := wakes[0]
+	if len(wake.Items) != 1 {
+		t.Fatalf("expected 1 wake attachment item, got %+v", wake.Items)
+	}
+	item := wake.Items[0]
+	if item["type"] != "localImage" {
+		t.Fatalf("expected wake item type=localImage, got %+v", item)
+	}
+	if item["mime"] != "image/png" {
+		t.Fatalf("expected wake item mime=image/png, got %+v", item)
+	}
+	localPath, _ := item["path"].(string)
+	if localPath == "" || !strings.Contains(localPath, "im-v2-attachments") {
+		t.Fatalf("expected downloaded localPath under im-v2-attachments, got %q", localPath)
+	}
+	gotBytes, err := os.ReadFile(localPath)
+	if err != nil {
+		t.Fatalf("read downloaded wake image %q: %v", localPath, err)
+	}
+	if !bytes.Equal(gotBytes, pngBytes) {
+		t.Fatalf("downloaded wake image bytes mismatch: got %d want %d", len(gotBytes), len(pngBytes))
+	}
+	wantNote := fmt.Sprintf("[Attachment: image/png (%s)]", localPath)
+	if !strings.Contains(wake.Message.Body, wantNote) {
+		t.Fatalf("expected wake message body to contain %q, got %q", wantNote, wake.Message.Body)
+	}
+}
+
+func TestDualHostWakeLargeImageAttachmentDoesNotCancelMidRead(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	srv := newDualHostServer(t, "comp_wake_large_images")
+	hostA := newTestHostNode(t, srv, "dev_limg_a", "Mac A", "mem_owner", "toyo", "Toyo", "bota", "bot_a", "bota", "Bot A")
+	hostB := newTestHostNode(t, srv, "dev_limg_b", "Mac B", "mem_owner", "toyo", "Toyo", "botb", "bot_b", "botb", "Bot B")
+	if rec := doIMReq(t, hostB.mux, "PUT", "/api/im/bots/botb/dm-policy", map[string]any{"dm_visibility": "public"}, nil); rec.Code != http.StatusOK {
+		t.Fatalf("Host B set botb public: %d %s", rec.Code, rec.Body.String())
+	}
+
+	hostA.rt.Start(ctx)
+	hostB.rt.Start(ctx)
+	waitUntil(t, 4*time.Second, "Host A and B connected", func() bool {
+		return hostA.rt.Status().ConnectionState == im.ConnConnected &&
+			hostB.rt.Status().ConnectionState == im.ConnConnected
+	})
+
+	dmRec := doIMReq(t, hostA.mux, "POST", "/api/im/dm", map[string]any{"peer_member_id": "bot_b"}, nil)
+	if dmRec.Code != http.StatusOK {
+		t.Fatalf("Host A open DM with bot_b: %d %s", dmRec.Code, dmRec.Body.String())
+	}
+	var dmOut struct {
+		ID string `json:"id"`
+	}
+	_ = json.Unmarshal(dmRec.Body.Bytes(), &dmOut)
+	dmID := dmOut.ID
+
+	// Build a >64 KiB PNG payload (far larger than Go's 4096-byte HTTP read buffer)
+	// so premature context cancellation before io.ReadAll reliably reproduces "context canceled".
+	pngHeader := []byte{
+		0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+		0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+		0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+		0x08, 0x06, 0x00, 0x00, 0x00, 0x1f, 0x15, 0xc4,
+		0x89,
+	}
+	largePNG := make([]byte, 0, 96*1024)
+	largePNG = append(largePNG, pngHeader...)
+	for len(largePNG) < 96*1024 {
+		largePNG = append(largePNG, byte(len(largePNG)%251))
+	}
+	srcPNG := filepath.Join(t.TempDir(), "screenshot-large.png")
+	if err := os.WriteFile(srcPNG, largePNG, 0o600); err != nil {
+		t.Fatalf("write large temp png: %v", err)
+	}
+
+	if _, err := hostA.bridge.PostMessage(ctx, dmID, pa.UnifiedIMPostRequest{
+		Action: "post",
+		Text:   "please inspect this large screenshot",
+		Items: []map[string]any{
+			{
+				"type": "localImage",
+				"path": srcPNG,
+				"name": "screenshot-large.png",
+				"mime": "image/png",
+				"size": len(largePNG),
+			},
+		},
+	}); err != nil {
+		t.Fatalf("Host A PostMessage with large image: %v", err)
+	}
+
+	waitUntil(t, 4*time.Second, "Host B wakes Bot B with full large image attachment", func() bool {
+		return hostB.wakeCount() >= 1
+	})
+	wakes := hostB.wakeSnapshot()
+	if len(wakes) != 1 || len(wakes[0].Items) != 1 {
+		t.Fatalf("expected 1 wake with 1 attachment item, got wakes=%+v", wakes)
+	}
+	localPath, _ := wakes[0].Items[0]["path"].(string)
+	gotBytes, err := os.ReadFile(localPath)
+	if err != nil {
+		t.Fatalf("read downloaded large wake image %q: %v", localPath, err)
+	}
+	if !bytes.Equal(gotBytes, largePNG) {
+		t.Fatalf("large wake image bytes mismatch: got %d want %d", len(gotBytes), len(largePNG))
+	}
 }
 
 func TestDualHostDisconnectPauseQueuesOfflineAndReconnectFlushesFIFO(t *testing.T) {
@@ -3015,7 +3511,10 @@ func TestDualHostDisconnectPauseQueuesOfflineAndReconnectFlushesFIFO(t *testing.
 	_, _ = hostA.rt.SyncRemoteMembers(ctx)
 	_, _ = hostB.rt.SyncRemoteMembers(ctx)
 
-	// Open local DM (Owner + Bot A) and remote DM (Owner + Bot B), then warm snapshots.
+	// Open local DM (Owner + Bot A) and remote DM (Owner + Bot B, after enabling public DM on Host B), then warm snapshots.
+	if rec := doIMReq(t, hostB.mux, "PUT", "/api/im/bots/botb/dm-policy", map[string]any{"dm_visibility": "public"}, nil); rec.Code != http.StatusOK {
+		t.Fatalf("Host B enable public DM for botb: %d %s", rec.Code, rec.Body.String())
+	}
 	localRec := doIMReq(t, hostA.mux, "POST", "/api/im/dm", map[string]any{"peer_member_id": "bot_a"}, nil)
 	if localRec.Code != http.StatusOK {
 		t.Fatalf("open local DM: %d %s", localRec.Code, localRec.Body.String())
@@ -3237,5 +3736,55 @@ func TestDualHostChannelBotToBotMentionWakeAndNoLoop(t *testing.T) {
 	time.Sleep(200 * time.Millisecond)
 	if gotA, gotB := hostA.wakeCount(), hostB.wakeCount(); gotA != 0 || gotB != 1 {
 		t.Fatalf("expected zero loop after Bot B non-mention reply (HostA=0, HostB=1), got HostA=%d HostB=%d", gotA, gotB)
+	}
+}
+
+func TestDualHostBotRenameSyncPropagatesToCompanyIM(t *testing.T) {
+	ctx := context.Background()
+	srv := newDualHostServer(t, "comp_rename_sync")
+	hostA := newTestHostNode(t, srv, "dev_a", "Mac A", "mem_a", "alice", "Alice", "bota", "bot_a", "bota", "Bot A")
+	hostB := newTestHostNode(t, srv, "dev_b", "Mac B", "mem_b", "bob", "Bob", "botb", "bot_b", "botb", "Bot B")
+
+	// Rename Bot A on Host A (simulating PATCH /api/pa/bots/{id} -> pa:changed -> SyncLocalBot).
+	hostA.rt.SyncLocalBot(ctx, imv2.LocalBot{
+		ID:          "bota",
+		MemberID:    "bot_bota",
+		Handle:      "bota",
+		DisplayName: "Bot A Prime",
+	})
+
+	// Verify server-side display_name updated via PATCH /v1/bots/{botId}.
+	srv.mu.Lock()
+	var serverName string
+	for _, m := range srv.members {
+		if m.ID == "bot_a" {
+			serverName = m.DisplayName
+			break
+		}
+	}
+	srv.mu.Unlock()
+	if serverName != "Bot A Prime" {
+		t.Fatalf("Company IM server bot display_name = %q, want %q", serverName, "Bot A Prime")
+	}
+
+	// Host B refreshes remote directory and immediately sees the renamed Bot A.
+	if _, err := hostB.rt.SyncRemoteMembers(ctx); err != nil {
+		t.Fatalf("Host B SyncRemoteMembers: %v", err)
+	}
+	remoteBots, err := hostB.bridge.ListRemoteBots(ctx)
+	if err != nil {
+		t.Fatalf("Host B ListRemoteBots: %v", err)
+	}
+	found := false
+	for _, rb := range remoteBots {
+		if rb["remoteBotId"] == "bot_a" {
+			found = true
+			if rb["name"] != "Bot A Prime" {
+				t.Fatalf("Host B remote bot name = %v, want Bot A Prime", rb["name"])
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("Host B ListRemoteBots missing bot_a: %+v", remoteBots)
 	}
 }

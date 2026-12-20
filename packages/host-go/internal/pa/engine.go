@@ -4723,29 +4723,16 @@ func (e *Engine) resolveFullAccess(ctx context.Context, agentID, executor string
 	return cfg.ModeValue, cfg.Session, cfg.Turn
 }
 
-func (e *Engine) isExternalGroupDelegation(ctx context.Context, origin TurnOrigin, req DelegateRequest) bool {
+func (e *Engine) isExternalGroupDelegation(_ context.Context, origin TurnOrigin, req DelegateRequest) bool {
+	// Under Model A (single-owner private IM Server), every channel on the owner's
+	// own IM server (both local/remote V1 channels and IM V2 channels) is an
+	// owner-owned workspace channel rather than an untrusted third-party external
+	// group. Only strip auto-approval when the caller explicitly flags ExternalGroup
+	// or the origin scope is explicitly "external_group".
 	if req.ExternalGroup {
 		return true
 	}
-	if origin.Scope != SearchScopeChannel {
-		return false
-	}
-	chID := strings.TrimSpace(origin.ChannelID)
-	if chID == "" {
-		return true
-	}
-	var scope, remoteID string
-	err := e.db.Reader().QueryRowContext(ctx, `
-		SELECT COALESCE(scope, ''), COALESCE(remote_id, '')
-		FROM im_conversations
-		WHERE id = ? OR remote_id = ?
-		LIMIT 1
-	`, chID, chID).Scan(&scope, &remoteID)
-	if err != nil {
-		// Fail closed: unknown / unregistered channel origins are treated as external groups.
-		return true
-	}
-	return strings.EqualFold(strings.TrimSpace(scope), "company") || strings.TrimSpace(remoteID) != ""
+	return strings.EqualFold(strings.TrimSpace(string(origin.Scope)), "external_group")
 }
 
 func (e *Engine) isWorkerEventTurn(ctx context.Context, botID, turnID string) bool {

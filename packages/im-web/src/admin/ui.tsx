@@ -1,97 +1,188 @@
-import { useEffect, useState, type FormEvent, type ReactNode } from 'react';
-import { AlertTriangle, X } from 'lucide-react';
-import { ApiError } from '../api/http';
+import { useCallback, useEffect, useId, useRef, useState, type FormEvent, type ReactNode, type RefObject } from 'react';
+import {
+  Activity, Archive, ArchiveRestore, BellRing, Bot, Check, ChevronRight, CircleCheck, CircleX, Clock, CloudOff, Command, Copy,
+  CornerDownLeft, Database, FlaskConical, Ghost, Globe, HardDrive, Hash, History, Inbox, Info, KeyRound, Laptop, LayoutDashboard,
+  Lock, LogOut, MessageSquare, Monitor, Moon, Pencil, Plus, Radio, RefreshCw, Search, Send, Server, Shield, ShieldCheck,
+  SlidersHorizontal, Smartphone, Sparkles, Sun, Ticket, Trash2, TriangleAlert, Unplug, Upload, UserMinus, WifiOff, X,
+  type LucideIcon,
+} from 'lucide-react';
 import { OtpInput } from '../components/OtpInput';
+import { errorMessage, isNotDeployed, isUnreachable } from './api';
 
-export function Badge({ children, tone = 'neutral' }: { children: ReactNode; tone?: 'neutral' | 'success' | 'danger' | 'warning' | 'accent' }) {
-  return <span className={`admin-badge ${tone}`}>{children}</span>;
+const ICONS: Record<string, LucideIcon> = {
+  activity: Activity, archive: Archive, 'archive-restore': ArchiveRestore, 'bell-ring': BellRing, bot: Bot, check: Check,
+  'chevron-right': ChevronRight, 'circle-check': CircleCheck, 'circle-x': CircleX, clock: Clock, 'cloud-off': CloudOff, command: Command,
+  copy: Copy, enter: CornerDownLeft, database: Database, flask: FlaskConical, ghost: Ghost, globe: Globe, 'hard-drive': HardDrive, hash: Hash,
+  history: History, inbox: Inbox, info: Info, 'key-round': KeyRound, laptop: Laptop, 'layout-dashboard': LayoutDashboard, lock: Lock,
+  'log-out': LogOut, 'message-square': MessageSquare, monitor: Monitor, moon: Moon, pencil: Pencil, plus: Plus, radio: Radio,
+  'refresh-cw': RefreshCw, search: Search, send: Send, server: Server, shield: Shield, 'shield-check': ShieldCheck,
+  'sliders-horizontal': SlidersHorizontal, smartphone: Smartphone, sparkles: Sparkles, sun: Sun, ticket: Ticket, 'trash-2': Trash2,
+  'triangle-alert': TriangleAlert, unplug: Unplug, upload: Upload, 'user-minus': UserMinus, 'wifi-off': WifiOff, x: X,
+};
+
+/** Lucide icon sized by CSS tokens (.i / .i.sm / .i.lg), never by a literal. */
+export function Icon({ name, size }: { name: string; size?: 'sm' | 'lg' }) {
+  const Component = ICONS[name] ?? Info;
+  return <Component className={`i${size ? ` ${size}` : ''}`} aria-hidden="true" focusable="false" />;
 }
 
-export function Notice({ children, tone = 'error' }: { children: ReactNode; tone?: 'error' | 'success' }) {
-  return <div className={`admin-notice ${tone}`} role={tone === 'error' ? 'alert' : 'status'}>{children}</div>;
+export function Pill({ tone, children, icon }: { tone?: 'ok' | 'warn' | 'danger' | 'info' | 'accent'; children: ReactNode; icon?: string }) {
+  return <span className={`pill${tone ? ` ${tone}` : ''}`}>{icon && <Icon name={icon} size="sm" />}{children}</span>;
 }
 
-export function Loading() {
-  return <div className="admin-loading" aria-label="Loading"><span /><span /><span /><span /></div>;
+export function Switch({ on, label, onChange, pending, disabled, title }: { on: boolean; label: string; onChange?: (next: boolean) => void; pending?: boolean; disabled?: boolean; title?: string }) {
+  return <button type="button" role="switch" aria-checked={on} aria-label={label} title={title} disabled={disabled || !onChange}
+    className={`sw${on ? ' on' : ''}${pending ? ' pending' : ''}`} onClick={() => onChange?.(!on)} />;
 }
 
-export function Empty({ children }: { children: ReactNode }) {
-  return <div className="admin-empty">{children}</div>;
+export function Skeleton({ rows = 3 }: { rows?: number }) {
+  return <div className="skel" aria-label="Loading" role="status">{Array.from({ length: rows }, (_, index) => <i key={index} />)}</div>;
 }
 
-export function errorMessage(error: unknown) {
-  if (error instanceof ApiError) {
-    if (error.status === 429) return `Too many attempts. Try again${error.retryAfter ? ` in ${error.retryAfter} seconds` : ' later'}.`;
-    if (error.code === 'INVALID_CREDENTIALS') return 'The authenticator code is invalid. Check your device time and try again.';
-    if (error.code === 'FORBIDDEN') return 'You do not have permission to perform this action.';
-    if (error.code === 'CONFLICT') return 'This action conflicts with the current state. Refresh and try again.';
-    if (error.detail) return `${error.code}: ${error.detail}`;
-    if (error.code && error.code !== 'REQUEST_FAILED') return `Request failed (${error.code}).`;
-  }
-  return error instanceof Error && error.message === 'Failed to fetch' ? 'Unable to connect. Check your network and try again.' : 'The request could not be completed. Try again.';
+/** The calm state for a card whose endpoint answers 404/501. */
+export function NotAvailable({ what }: { what?: string }) {
+  return <div className="na" role="note"><Icon name="cloud-off" /><div><b>Not available on this server yet</b>{what ? `${what}: needs a newer Gian-IM server. ` : ''}The rest of the console keeps working.</div></div>;
 }
 
-interface DangerRequest {
-  title: string;
-  impact: string;
-  confirmLabel: string;
-  totp?: boolean;
-  confirmationText?: string;
-  confirmationLabel?: string;
-  onConfirm: (totp: string) => Promise<void>;
+export function LoadError({ error, onRetry }: { error: unknown; onRetry?: () => void }) {
+  return <div className="na err" role="alert"><Icon name={isUnreachable(error) ? 'wifi-off' : 'triangle-alert'} /><div><b>{isUnreachable(error) ? 'Can’t reach the server' : 'Couldn’t load this'}</b>{errorMessage(error)}</div>
+    {onRetry && <div className="r"><button type="button" className="btn sm" onClick={onRetry}><Icon name="refresh-cw" size="sm" />Retry</button></div>}</div>;
 }
 
-export function ConfirmDangerDialog({ request, onClose }: { request: DangerRequest; onClose: () => void }) {
-  const [totp, setTotp] = useState('');
-  const [confirmation, setConfirmation] = useState('');
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState('');
+export type Resource<T> =
+  | { state: 'loading'; data?: T }
+  | { state: 'ready'; data: T }
+  | { state: 'missing'; data?: undefined }
+  | { state: 'error'; error: unknown; data?: T };
+
+/** Loads one endpoint; keeps the last good data as a snapshot on error. */
+export function useResource<T>(load: (() => Promise<T>) | null, deps: unknown[]) {
+  const [res, setRes] = useState<Resource<T>>({ state: 'loading' });
+  const loadRef = useRef(load);
+  loadRef.current = load;
+  const seq = useRef(0);
+  const reload = useCallback(async () => {
+    const fn = loadRef.current;
+    if (!fn) return;
+    const mine = ++seq.current;
+    setRes(previous => previous.state === 'ready' ? previous : { state: 'loading', data: previous.data });
+    try {
+      const data = await fn();
+      if (mine === seq.current) setRes({ state: 'ready', data });
+    } catch (error) {
+      if (mine !== seq.current) return;
+      if (isNotDeployed(error)) setRes({ state: 'missing' });
+      else setRes(previous => ({ state: 'error', error, data: previous.data }));
+    }
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, deps);
+  useEffect(() => { void reload(); }, [reload]);
+  const set = useCallback((update: (data: T) => T) => setRes(previous => previous.data === undefined ? previous : { state: 'ready', data: update(previous.data) }), []);
+  return { res, reload, set };
+}
+
+/** Renders loading / not deployed / error for a resource, else children. */
+export function Gate<T>({ res, what, onRetry, rows, children }: { res: Resource<T>; what?: string; onRetry?: () => void; rows?: number; children: (data: T) => ReactNode }) {
+  if (res.state === 'missing') return <NotAvailable what={what} />;
+  if (res.state === 'error' && res.data === undefined) return <LoadError error={res.error} onRetry={onRetry} />;
+  if (res.data === undefined) return <Skeleton rows={rows} />;
+  return <>{children(res.data)}</>;
+}
+
+const FOCUSABLE = 'a[href], button:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+
+/** Keeps Tab inside `container`, closes on Escape, restores focus on unmount. */
+export function useFocusTrap(container: RefObject<HTMLElement | null>, onEscape: () => void, active = true) {
+  const escape = useRef(onEscape);
+  escape.current = onEscape;
   useEffect(() => {
-    const listener = (event: KeyboardEvent) => { if (event.key === 'Escape' && !busy) onClose(); };
-    document.addEventListener('keydown', listener);
-    return () => document.removeEventListener('keydown', listener);
-  }, [busy, onClose]);
-  const valid = (!request.totp || totp.length === 6) && (!request.confirmationText || confirmation === request.confirmationText);
-  const submit = async (event: FormEvent) => {
-    event.preventDefault();
-    if (!valid || busy) return;
-    setBusy(true);
-    setError('');
-    try { await request.onConfirm(totp); onClose(); }
-    catch (reason) { setError(errorMessage(reason)); setTotp(''); }
-    finally { setBusy(false); }
-  };
-  return <div className="admin-modal-backdrop" onMouseDown={event => { if (event.target === event.currentTarget && !busy) onClose(); }}>
-    <section className="admin-modal" role="dialog" aria-modal="true" aria-labelledby="danger-title">
-      <button className="admin-icon-button admin-modal-close" aria-label="Close dialog" onClick={onClose} disabled={busy}><X size={18} /></button>
-      <AlertTriangle className="admin-danger-icon" size={24} />
-      <h2 id="danger-title">{request.title}</h2>
-      <p className="admin-impact">{request.impact}</p>
-      <form onSubmit={submit}>
-        {request.confirmationText && <label className="admin-field">{request.confirmationLabel ?? `Type ${request.confirmationText} to confirm`}
-          <input value={confirmation} onChange={event => setConfirmation(event.target.value)} disabled={busy} autoComplete="off" />
-        </label>}
-        {request.totp && <OtpInput value={totp} onChange={setTotp} disabled={busy} label="Confirm with your authenticator code" />}
-        {error && <Notice>{error}</Notice>}
-        <div className="admin-modal-actions">
-          <button type="button" className="admin-button" onClick={onClose} disabled={busy} autoFocus>Cancel</button>
-          <button className="admin-button danger solid" disabled={!valid || busy}>{busy ? 'Working...' : request.confirmLabel}</button>
-        </div>
-      </form>
-    </section>
+    if (!active) return;
+    const previous = document.activeElement as HTMLElement | null;
+    const node = container.current;
+    const first = node?.querySelector<HTMLElement>('[data-autofocus]') ?? node?.querySelector<HTMLElement>(FOCUSABLE);
+    first?.focus();
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); escape.current(); return; }
+      if (event.key !== 'Tab' || !container.current) return;
+      const items = [...container.current.querySelectorAll<HTMLElement>(FOCUSABLE)].filter(item => !item.closest('[hidden]'));
+      if (!items.length) { event.preventDefault(); return; }
+      const index = items.indexOf(document.activeElement as HTMLElement);
+      const next = event.shiftKey ? (index <= 0 ? items.length - 1 : index - 1) : (index === -1 || index === items.length - 1 ? 0 : index + 1);
+      event.preventDefault();
+      items[next]!.focus();
+    };
+    document.addEventListener('keydown', onKey, true);
+    return () => { document.removeEventListener('keydown', onKey, true); if (previous?.isConnected) previous.focus(); };
+  }, [container, active]);
+}
+
+export function Modal({ title, icon, tone = 'danger', onClose, busy, children, labelId }: { title: string; icon: string; tone?: 'danger' | 'accent'; onClose: () => void; busy?: boolean; children: ReactNode; labelId?: string }) {
+  const ref = useRef<HTMLDivElement>(null);
+  const fallbackId = useId();
+  const id = labelId ?? fallbackId;
+  useFocusTrap(ref, () => { if (!busy) onClose(); });
+  return <div className="scrim" onMouseDown={event => { if (event.target === event.currentTarget && !busy) onClose(); }}>
+    <div className="modal" role="dialog" aria-modal="true" aria-labelledby={id} ref={ref}>
+      <div className={`mi${tone === 'accent' ? ' accent' : ''}`}><Icon name={icon} size="lg" /></div>
+      <h2 id={id}>{title}</h2>
+      {children}
+    </div>
   </div>;
 }
 
-export type { DangerRequest };
-
-export function formatDate(value: string | null | undefined) {
-  if (!value) return 'Never';
-  const date = new Date(value);
-  return Number.isNaN(date.getTime()) ? value : new Intl.DateTimeFormat('en', { dateStyle: 'medium', timeStyle: 'short' }).format(date);
+export interface ConfirmRequest {
+  title: string;
+  icon: string;
+  body: ReactNode;
+  consequences?: Array<{ icon: string; text: ReactNode }>;
+  /** Exact text the owner must type (handle, conversation name or id). */
+  confirmText?: string;
+  confirmTextLabel?: string;
+  /** Show confirmText above the field as a monospace, copyable value (used for ids). */
+  confirmTextCopy?: boolean;
+  totp?: boolean;
+  confirmLabel: string;
+  tone?: 'danger' | 'accent';
+  onConfirm: (input: { totp: string; text: string }) => Promise<void>;
 }
 
-export function metadataSummary(changes: Record<string, { before: unknown; after: unknown }>) {
-  const entries = Object.entries(changes);
-  if (!entries.length) return 'No recorded changes';
-  return entries.map(([key, value]) => `${key}: ${String(value.before)} to ${String(value.after)}`).join('; ');
+export function ConfirmDialog({ request, onClose }: { request: ConfirmRequest; onClose: () => void }) {
+  const [text, setText] = useState('');
+  const [totp, setTotp] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const [copied, setCopied] = useState(false);
+  const textOk = !request.confirmText || text.trim() === request.confirmText;
+  const copy = async () => {
+    try { await navigator.clipboard.writeText(request.confirmText ?? ''); setCopied(true); } catch { setCopied(false); }
+  };
+  const valid = textOk && (!request.totp || totp.length === 6);
+  const submit = async (event: FormEvent) => {
+    event.preventDefault();
+    if (!valid || busy) return;
+    setBusy(true); setError('');
+    try { await request.onConfirm({ totp, text: text.trim() }); onClose(); }
+    catch (reason) { setError(errorMessage(reason)); setTotp(''); setBusy(false); }
+  };
+  const tone = request.tone ?? 'danger';
+  return <Modal title={request.title} icon={request.icon} tone={tone} onClose={onClose} busy={busy}>
+    <p>{request.body}</p>
+    {request.consequences && <div className="conseq">{request.consequences.map((item, index) => <div key={index}><Icon name={item.icon} size="sm" /><span>{item.text}</span></div>)}</div>}
+    <form onSubmit={submit}>
+      {request.confirmText !== undefined && request.confirmTextCopy && <div className="code sm"><span className="v" data-testid="confirm-value">{request.confirmText}</span>
+        <div className="r"><button type="button" className="btn ghost sm" onClick={() => void copy()} disabled={busy}><Icon name={copied ? 'check' : 'copy'} size="sm" />{copied ? 'Copied' : 'Copy'}</button></div></div>}
+      {request.confirmText !== undefined && <label className="fl">{request.confirmTextLabel ?? 'Type the name to confirm'}
+        <span className="field box"><input className={request.confirmTextCopy ? 'mono' : undefined} value={text} onChange={event => setText(event.target.value)} disabled={busy} autoComplete="off" spellCheck={false} placeholder={request.confirmText} />{textOk && text && <Pill tone="ok" icon="check">Match</Pill>}</span></label>}
+      {request.totp && <OtpInput value={totp} onChange={setTotp} disabled={busy} autoFocus={false} label="Authenticator code" />}
+      {error && <div className="callout danger" role="alert"><Icon name="triangle-alert" /><div>{error}</div></div>}
+      <div className="acts">
+        <button type="button" className="btn ghost" onClick={onClose} disabled={busy} data-autofocus>Cancel</button>
+        <button type="submit" className={`btn ${tone === 'danger' ? 'danger solid' : 'primary'}`} disabled={!valid || busy}>{busy ? 'Working…' : request.confirmLabel}</button>
+      </div>
+    </form>
+  </Modal>;
+}
+
+export function PageHead({ title, sub, actions }: { title: string; sub?: ReactNode; actions?: ReactNode }) {
+  return <header className="phead"><div><h1>{title}</h1>{sub && <p>{sub}</p>}</div>{actions && <div className="acts">{actions}</div>}</header>;
 }

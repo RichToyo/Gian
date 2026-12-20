@@ -2698,6 +2698,8 @@ export const EN: Messages = {
   'bot.memory.saved': 'Saved',
   'bot.memory.tab': 'Memory',
   'bot.menu.resume': 'Resume bot',
+  'bot.rename.title': 'Rename {name}',
+  'bot.rename.saved': 'Bot renamed.',
   'bot.instructions.title': 'Instructions for {name}',
   'bot.settings.title': 'Bot settings — {name}',
   'bot.instructions.gearNote': 'Agent, model, thinking, approval and channel access are in the bot’s settings (the gear on its page).',

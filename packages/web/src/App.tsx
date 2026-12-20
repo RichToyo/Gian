@@ -170,7 +170,7 @@ import { sideChatLabel } from './presentation/sidechat.js';
 import { UnsavedChangesDialog } from './editor/UnsavedChangesDialog.js';
 import { fileIcoKind } from './editor/file-kind.js';
 import { onSessionsFollowed, requestFollowedSessions, useFollowedSessions } from './controllers/event-subscriptions.js';
-import { BotLookDialog, EditBotInstructionsDialog } from './assistants/AssistantDialogs.js';
+import { BotLookDialog, EditBotInstructionsDialog, RenameBotDialog } from './assistants/AssistantDialogs.js';
 import { BotAvatar } from './components/AssistantAvatar.js';
 import { ConversationMenuHost } from './workbench/ConversationMenuHost.js';
 import { conversationMarkdown, downloadText, markdownFileName } from './workbench/export-markdown.js';
@@ -2364,6 +2364,7 @@ function AppContent() {
     for (const { botId } of stray) openBotDm(botId);
   }, [hostConversations, ide, ide.layout.workbench, botBySession, openBotDm]);
   const [instructionsBot, setInstructionsBot] = useState<BotView | null>(null);
+  const [renameBot, setRenameBot] = useState<BotView | null>(null);
   const [lookBot, setLookBot] = useState<BotView | null>(null);
   const dirtyTabs = useDirtyTabs();
   const paneOfChat = useCallback((sessionId: string | null): string | null =>
@@ -3035,9 +3036,17 @@ function AppContent() {
     }
     if (command === 'navigation.back' && canGoBack) navigateHistory(-1);
     if (command === 'navigation.forward' && canGoForward) navigateHistory(1);
-    if (command === 'session.rename') handleRenameStart();
+    if (command === 'session.rename') {
+      const tab = activeTab(focusedPane(ide.layoutRef.current.workbench));
+      if (tab?.ref.kind === 'bot') {
+        const botId = tab.ref.botId;
+        const target = bots?.find(candidate => candidate.id === botId);
+        if (target) { setRenameBot(target); return; }
+      }
+      handleRenameStart();
+    }
   }, [
-    activeSessionId, canGoBack, canGoForward, chooseMode, closeActivePreviewTab, closeTabWithEffects, displaySessions,
+    activeSessionId, bots, canGoBack, canGoForward, chooseMode, closeActivePreviewTab, closeTabWithEffects, displaySessions,
     handleRenameStart, handleToggleSideChat, ide, navigateHistory, openExistingSession, openNewChatTab,
     ops, toggleRight, toggleRightPanel,
   ]);
@@ -3943,6 +3952,7 @@ function AppContent() {
               openMemory,
               openSession: sessionId => openChatTab(sessionId, { preview: false, allowArchivedReadOnly: true }),
               editInstructions: () => setInstructionsBot(bot),
+              rename: () => setRenameBot(bot),
               pause: () => { void pauseBot(bot.id, !bot.pausedAt).then(next => { putBot(next); invalidateBot(next.id); })
                 .catch(err => toast({ kind: 'error', message: err instanceof Error ? err.message : String(err) })); },
               delete: () => { void deleteBotWithConfirm(bot, () => closeTabWithEffects(tab)); },
@@ -4192,6 +4202,7 @@ function AppContent() {
           setBotWorker(botId, null);
           ide.updateWorkbench(state => openTab(state, { kind: 'bot', botId }, { preview: false }));
         },
+        renameBot: bot => setRenameBot(bot),
         openWorker: (sessionId, botId) => {
           ide.updateWorkbench(state => openTab(state, { kind: 'bot', botId }, { preview: false }));
           setBotWorker(botId, sessionId);
@@ -4521,6 +4532,17 @@ function AppContent() {
       )}
       {lookBot && (
         <BotLookDialog bot={lookBot} onClose={() => setLookBot(null)} />
+      )}
+      {renameBot && (
+        <RenameBotDialog
+          bot={renameBot}
+          onClose={() => setRenameBot(null)}
+          onSaved={next => {
+            putBot(next);
+            invalidateBot(next.id);
+            toast({ kind: 'success', message: appT('bot.rename.saved') });
+          }}
+        />
       )}
       {instructionsBot && (
         <EditBotInstructionsDialog

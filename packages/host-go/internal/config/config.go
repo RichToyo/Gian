@@ -144,7 +144,7 @@ func LoadFromEnv(lookup func(string) (string, bool)) (Config, error) {
 
 	releaseVersion := getVal(EnvReleaseVersion)
 	if releaseVersion == "" {
-		releaseVersion = "0.8.0"
+		releaseVersion = "0.8.1"
 	}
 
 	releaseRepo := getVal(EnvReleaseRepository)

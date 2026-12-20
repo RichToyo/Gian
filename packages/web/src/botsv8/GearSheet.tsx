@@ -1,7 +1,7 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { ArrowUpRight } from 'lucide-react';
-import { pauseBot, type BotView } from '../bots/bots-client.js';
-import { putBot, refreshBot, useBotActivity } from '../bots/bots-store.js';
+import { pauseBot, updateBot, type BotView } from '../bots/bots-client.js';
+import { invalidateBot, putBot, refreshBot, useBotActivity } from '../bots/bots-store.js';
 import { toast } from '../feedback.js';
 import { useT } from '../i18n/index.js';
 import { AvatarPicker } from '../settings/AvatarPicker.js';
@@ -37,8 +37,48 @@ export function GearSheet({ bot, workspaceName, workspaces, onEditInstructions, 
   const look = useBotLook(bot);
   const lookNote = useSavedLookNote();
   const [pausing, setPausing] = useState(false);
+  const [nameDraft, setNameDraft] = useState(bot.name);
+  const [savingName, setSavingName] = useState(false);
+  const cancelNameRef = useRef(false);
+  const savingNameRef = useRef(false);
   const inbound = (activity?.watching ?? []).filter(item => item.kind === 'connector');
   const paused = Boolean(bot.pausedAt || (bot as { paused?: boolean }).paused);
+
+  useEffect(() => {
+    setNameDraft(bot.name);
+  }, [bot.id, bot.name]);
+
+  const commitName = async () => {
+    if (cancelNameRef.current) {
+      cancelNameRef.current = false;
+      setNameDraft(bot.name);
+      return;
+    }
+    if (savingNameRef.current) return;
+    const trimmed = nameDraft.trim();
+    if (!trimmed) {
+      setNameDraft(bot.name);
+      return;
+    }
+    if (trimmed === bot.name) {
+      if (nameDraft !== bot.name) setNameDraft(bot.name);
+      return;
+    }
+    savingNameRef.current = true;
+    setSavingName(true);
+    try {
+      const updated = await updateBot(bot.id, { name: trimmed });
+      putBot(updated);
+      invalidateBot(updated.id);
+      setNameDraft(updated.name);
+    } catch (error) {
+      setNameDraft(bot.name);
+      toast({ kind: 'error', message: error instanceof Error ? error.message : String(error) });
+    } finally {
+      savingNameRef.current = false;
+      setSavingName(false);
+    }
+  };
 
   const togglePause = async () => {
     setPausing(true);
@@ -61,7 +101,33 @@ export function GearSheet({ bot, workspaceName, workspaces, onEditInstructions, 
           </div>
           <div className="row8 inset8">
             <div className="row8-text"><strong>{t('bots8.gear.name')}</strong></div>
-            <div className="row8-ctl"><span className="chip8">{bot.name}</span></div>
+            <div className="row8-ctl">
+              <input
+                type="text"
+                className="input8"
+                data-testid="gear-name-input"
+                aria-label={t('bots8.gear.name')}
+                maxLength={120}
+                disabled={savingName}
+                value={nameDraft}
+                onChange={event => setNameDraft(event.target.value)}
+                onBlur={() => { void commitName(); }}
+                onKeyDown={event => {
+                  if (event.key === 'Enter') {
+                    event.preventDefault();
+                    const input = event.currentTarget;
+                    void commitName().finally(() => {
+                      input.blur();
+                    });
+                  } else if (event.key === 'Escape') {
+                    event.preventDefault();
+                    cancelNameRef.current = true;
+                    setNameDraft(bot.name);
+                    event.currentTarget.blur();
+                  }
+                }}
+              />
+            </div>
           </div>
         </section>
         <GearCompanyIm bot={bot} onOpenSettings={onOpenCompanyIm} />

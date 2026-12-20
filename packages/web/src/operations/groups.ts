@@ -218,7 +218,6 @@ export interface BotDmPolicy {
   visibility: BotDmVisibility;
   allowedMachineIds: string[];
   hostMachineId?: string;
-  mode?: 'auto';
 }
 
 function parseBotDmPolicy(raw: unknown): BotDmPolicy | null {
@@ -234,7 +233,6 @@ function parseBotDmPolicy(raw: unknown): BotDmPolicy | null {
       ? policy.allowed_machine_ids.filter((item): item is string => typeof item === 'string')
       : [],
     ...(typeof policy.host_machine_id === 'string' && policy.host_machine_id ? { hostMachineId: policy.host_machine_id } : {}),
-    ...(policy.mode === 'auto' ? { mode: 'auto' as const } : {}),
   };
 }
 

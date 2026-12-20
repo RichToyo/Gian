@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
@@ -42,8 +43,11 @@ const (
 	maxWokenCacheEntries   = 4096
 	minReconnectBackoff    = 250 * time.Millisecond
 	maxReconnectBackoff    = 30 * time.Second
+	minBotReconcileBackoff = 2 * time.Second
+	maxBotReconcileBackoff = 5 * time.Minute
 	remoteDirSyncInterval  = 30 * time.Second
 	remoteDirMinRefreshGap = 2 * time.Second
+	wakeAttachmentTimeout  = 30 * time.Second
 )
 
 // Mode distinguishes standalone local SQLite mode from enrolled remote mode.
@@ -131,6 +135,8 @@ type runtimeSnapshot struct {
 	companyClient *im.CompanyClient
 	state         *syncStateStore
 	connState     im.ConnectionState
+	authFailed    bool
+	lastError     string
 }
 
 // Runtime manages the lifecycle of the Gian-IM V2 Go SDK client in either
@@ -158,10 +164,11 @@ type Runtime struct {
 	onFailed       func(contract.SendMessageCmd, *contract.Error)
 	logger         *slog.Logger
 
-	revision atomic.Uint64
-	sf       singleflightGroup
+	revision    atomic.Uint64
+	sf          singleflightGroup
+	reconcileMu sync.Mutex
 
-	mu                  sync.RWMutex
+	mu sync.RWMutex
 	mode                Mode
 	companyID           string
 	companyIDAuth       bool // true once companyID came from explicit option or GET /v1/me
@@ -181,8 +188,12 @@ type Runtime struct {
 	queue         *sqlitequeue.Queue
 	state         *syncStateStore
 
-	connState           im.ConnectionState
-	held                atomic.Bool
+	connState              im.ConnectionState
+	authFailed             bool
+	lastError              string
+	reconcileFailCount     int
+	reconcileNextAllowedAt time.Time
+	held                   atomic.Bool
 	localBots           map[string]LocalBot                // keyed by MemberID ("bot_<id>" or remote ID)
 	botsByID            map[string]LocalBot                // keyed by PA bot ID ("<id>")
 	remoteMembers       map[string]RemoteMemberInfo        // keyed by MemberID
@@ -199,16 +210,19 @@ type Runtime struct {
 	memberFetchedAt     map[string]time.Time
 	msgCache            map[string][]contract.Message
 	msgFetchedAt        map[string]time.Time
-	readCursorCache     map[string]contract.ReadCursor
-	readCursorValid     map[string]bool
+	readCursorCache       map[string]contract.ReadCursor
+	readCursorValid       map[string]bool
+	threadReadCursorCache map[threadCursorKey]contract.ThreadReadCursor
 	pendingMsgs         map[string]map[string]contract.Message // convID -> clientMsgID -> Message
-	failedMsgs    map[string]map[string]FailedMessage    // convID -> clientMsgID -> FailedMessage
-	receipts      map[string]map[string]im.Receipt       // convID -> msgID\x00botMemberID -> Receipt
-	homeDoneMem   map[string]bool
-	profileMem    *im.OwnerProfile
-	wokenKeys     map[string]struct{}
-	wokenOrder    []string
-	afterSeq      int64
+	failedMsgs          map[string]map[string]FailedMessage    // convID -> clientMsgID -> FailedMessage
+	receipts            map[string]map[string]im.Receipt       // convID -> msgID\x00botMemberID -> Receipt
+	hostJoined          map[string]bool                        // per-host opt-in joined conversation IDs
+	botDMVisibility     map[string]im.BotDMVisibility          // localBotID -> "private" | "public"
+	homeDoneMem         map[string]bool
+	profileMem          *im.OwnerProfile
+	wokenKeys           map[string]struct{}
+	wokenOrder          []string
+	afterSeq            int64
 
 	started    bool
 	closed     bool
@@ -344,11 +358,14 @@ func NewRuntime(ctx context.Context, opts Options) (*Runtime, error) {
 		memberFetchedAt:  make(map[string]time.Time),
 		msgCache:         make(map[string][]contract.Message),
 		msgFetchedAt:     make(map[string]time.Time),
-		readCursorCache:  make(map[string]contract.ReadCursor),
-		readCursorValid:  make(map[string]bool),
+		readCursorCache:       make(map[string]contract.ReadCursor),
+		readCursorValid:       make(map[string]bool),
+		threadReadCursorCache: make(map[threadCursorKey]contract.ThreadReadCursor),
 		pendingMsgs:      make(map[string]map[string]contract.Message),
 		failedMsgs:       make(map[string]map[string]FailedMessage),
 		receipts:         make(map[string]map[string]im.Receipt),
+		hostJoined:       make(map[string]bool),
+		botDMVisibility:  make(map[string]im.BotDMVisibility),
 		homeDoneMem:      make(map[string]bool),
 		wokenKeys:        make(map[string]struct{}),
 	}
@@ -472,7 +489,13 @@ func (r *Runtime) initRemoteLocked(
 	r.queue = queue
 	r.state = st
 	r.afterSeq = afterSeq
+	r.clearAuthAndBackoffLocked()
 	r.held.Store(false)
+	if joined, jErr := st.ListHostJoined(ctx); jErr == nil {
+		r.hostJoined = joined
+	} else {
+		r.hostJoined = make(map[string]bool)
+	}
 	if cachedMembers, cErr := st.GetCachedRemoteMembers(ctx, scope); cErr == nil && len(cachedMembers) > 0 {
 		for _, cm := range cachedMembers {
 			if cm.ID != "" {
@@ -519,8 +542,18 @@ func (r *Runtime) initLocalLocked(ctx context.Context) error {
 	r.queue = nil
 	r.state = st
 	r.afterSeq = 0
+	r.clearAuthAndBackoffLocked()
 	r.connState = im.ConnDisconnected
 	r.held.Store(false)
+	if st != nil {
+		if joined, jErr := st.ListHostJoined(ctx); jErr == nil {
+			r.hostJoined = joined
+		} else {
+			r.hostJoined = make(map[string]bool)
+		}
+	} else {
+		r.hostJoined = make(map[string]bool)
+	}
 	r.client = sdk.NewLocal(coreSvc, sdk.LocalOptions{
 		CompanyID:     r.companyID,
 		LocalHostID:   r.localHostID,
@@ -553,6 +586,16 @@ func (r *Runtime) maybeAutoImportFromV1Locked(ctx context.Context) {
 		}
 		return
 	}
+	for _, cid := range rep.ImportedConversationIDs {
+		if strings.TrimSpace(cid) == "" {
+			continue
+		}
+		if r.hostJoined == nil {
+			r.hostJoined = make(map[string]bool)
+		}
+		r.hostJoined[cid] = true
+		_ = r.state.MarkHostJoined(ctx, cid)
+	}
 	if err := r.state.MarkV1ImportDone(ctx); err != nil && r.logger != nil {
 		r.logger.Warn("imv2 record V1 import marker failed", "error", sanitizeErr(err))
 	}
@@ -580,6 +623,8 @@ func (r *Runtime) snapshot() runtimeSnapshot {
 		companyClient: r.companyClient,
 		state:         r.state,
 		connState:     r.connState,
+		authFailed:    r.authFailed,
+		lastError:     r.lastError,
 	}
 }
 
@@ -635,6 +680,172 @@ func (r *Runtime) CompanyClient() *im.CompanyClient {
 // Revision returns the monotonic change revision counter.
 func (r *Runtime) Revision() uint64 {
 	return r.revision.Load()
+}
+
+// IsHostJoined reports whether conversationID has been explicitly joined on this host.
+func (r *Runtime) IsHostJoined(conversationID string) bool {
+	return r.isHostJoined(conversationID)
+}
+
+func (r *Runtime) isHostJoined(conversationID string) bool {
+	cid := strings.TrimSpace(conversationID)
+	if cid == "" {
+		return false
+	}
+	r.mu.RLock()
+	ok := r.hostJoined[cid]
+	r.mu.RUnlock()
+	return ok
+}
+
+func (r *Runtime) hostJoinedSet() map[string]bool {
+	r.mu.RLock()
+	out := make(map[string]bool, len(r.hostJoined))
+	for cid, ok := range r.hostJoined {
+		if ok {
+			out[cid] = true
+		}
+	}
+	r.mu.RUnlock()
+	return out
+}
+
+func (r *Runtime) markHostJoined(ctx context.Context, conversationID string) {
+	cid := strings.TrimSpace(conversationID)
+	if cid == "" {
+		return
+	}
+	r.mu.Lock()
+	if r.hostJoined == nil {
+		r.hostJoined = make(map[string]bool)
+	}
+	r.hostJoined[cid] = true
+	st := r.state
+	r.mu.Unlock()
+	if st != nil {
+		_ = st.MarkHostJoined(ctx, cid)
+	}
+}
+
+func (r *Runtime) unmarkHostJoined(ctx context.Context, conversationID string) {
+	cid := strings.TrimSpace(conversationID)
+	if cid == "" {
+		return
+	}
+	r.mu.Lock()
+	delete(r.hostJoined, cid)
+	st := r.state
+	r.mu.Unlock()
+	if st != nil {
+		_ = st.UnmarkHostJoined(ctx, cid)
+	}
+}
+
+func (r *Runtime) filterHostJoined(convs []contract.Conversation) []contract.Conversation {
+	joined := r.hostJoinedSet()
+	if len(joined) == 0 || len(convs) == 0 {
+		return []contract.Conversation{}
+	}
+	out := make([]contract.Conversation, 0, min(len(convs), len(joined)))
+	for _, c := range convs {
+		if joined[c.ID] {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+func (r *Runtime) resolveLocalBotID(rawID string) (localBotID string, memberID string) {
+	id := strings.TrimSpace(rawID)
+	if id == "" {
+		return "", ""
+	}
+	if lb, ok := r.lookupLocalBot(id); ok {
+		return lb.ID, lb.MemberID
+	}
+	trimmed := strings.TrimPrefix(id, "bot_")
+	return trimmed, "bot_" + trimmed
+}
+
+func (r *Runtime) getLocalBotDMVisibility(ctx context.Context, rawID string) im.BotDMVisibility {
+	localID, memberID := r.resolveLocalBotID(rawID)
+	if localID == "" {
+		return im.BotDMVisibilityPrivate
+	}
+	r.mu.RLock()
+	st := r.state
+	memVis, hasMem := r.botDMVisibility[localID]
+	r.mu.RUnlock()
+	if hasMem && (memVis == im.BotDMVisibilityPublic || memVis == im.BotDMVisibilityPrivate) {
+		return memVis
+	}
+	if st != nil {
+		if raw, ok, err := st.GetBotDMVisibility(ctx, localID); err == nil && ok {
+			vis := im.BotDMVisibility(raw)
+			r.mu.Lock()
+			if r.botDMVisibility == nil {
+				r.botDMVisibility = make(map[string]im.BotDMVisibility)
+			}
+			r.botDMVisibility[localID] = vis
+			r.mu.Unlock()
+			return vis
+		}
+	}
+	if r.imStore != nil {
+		for _, candidate := range []string{"bot_" + localID, memberID, localID} {
+			if candidate == "" {
+				continue
+			}
+			if pol, err := r.imStore.GetBotDMPolicy(ctx, candidate); err == nil && pol.UpdatedAt != "" {
+				if pol.Visibility == im.BotDMVisibilityPublic || pol.Visibility == im.BotDMVisibilityPrivate {
+					return pol.Visibility
+				}
+			}
+		}
+	}
+	return im.BotDMVisibilityPrivate
+}
+
+func (r *Runtime) setLocalBotDMVisibility(ctx context.Context, rawID string, vis im.BotDMVisibility, allowedMachines []string, hostMachineID string) error {
+	if vis != im.BotDMVisibilityPrivate && vis != im.BotDMVisibilityPublic {
+		return &contract.Error{Code: contract.Invalid, Message: "dm_visibility must be private or public"}
+	}
+	localID, memberID := r.resolveLocalBotID(rawID)
+	if localID == "" {
+		return &contract.Error{Code: contract.Invalid, Message: "bot id required"}
+	}
+	snap := r.snapshot()
+	if strings.TrimSpace(hostMachineID) == "" {
+		hostMachineID = snap.localHostID
+	}
+	r.mu.Lock()
+	if r.botDMVisibility == nil {
+		r.botDMVisibility = make(map[string]im.BotDMVisibility)
+	}
+	r.botDMVisibility[localID] = vis
+	st := r.state
+	r.mu.Unlock()
+
+	if st != nil {
+		if err := st.SetBotDMVisibility(ctx, localID, string(vis)); err != nil {
+			return err
+		}
+	}
+	if r.imStore != nil {
+		targets := []string{"bot_" + localID}
+		if memberID != "" && memberID != "bot_"+localID {
+			targets = append(targets, memberID)
+		}
+		for _, target := range targets {
+			_, _ = r.imStore.UpsertBotDMPolicy(ctx, im.BotDMPolicy{
+				BotMemberID:       target,
+				Visibility:        vis,
+				AllowedMachineIDs: allowedMachines,
+				HostMachineID:     hostMachineID,
+			})
+		}
+	}
+	return nil
 }
 
 // Start begins background event streaming (and remote catch-up + queue flush).
@@ -855,7 +1066,9 @@ func (r *Runtime) SyncLocalBot(ctx context.Context, bot LocalBot) {
 	r.RegisterLocalBot(bot)
 	if r.Mode() == ModeRemote && strings.TrimSpace(bot.ID) != "" {
 		r.publishOrReconcileBots(ctx, []string{strings.TrimSpace(bot.ID)})
+		return
 	}
+	r.emitChanged("bots", "")
 }
 
 // RemoveLocalBot unregisters a deleted PA bot and, when enrolled in remote mode,
@@ -871,6 +1084,13 @@ func (r *Runtime) RemoveLocalBot(ctx context.Context, botID string) {
 	prev, hadLocal := r.UnregisterLocalBot(botID)
 	snap := r.snapshot()
 	if snap.mode != ModeRemote || snap.companyClient == nil {
+		return
+	}
+	if r.isAuthBlocked() || r.isHeld() {
+		if snap.state != nil && snap.deviceID != "" {
+			_ = snap.state.DeleteBotRemoteMapping(ctx, snap.deviceID, botID)
+		}
+		r.emitChanged("bots", "")
 		return
 	}
 	remoteID := ""
@@ -891,14 +1111,20 @@ func (r *Runtime) RemoveLocalBot(ctx context.Context, botID string) {
 		}
 	}
 	if remoteID != "" {
-		if _, err := snap.companyClient.OffboardBot(ctx, remoteID); err != nil && r.logger != nil {
-			r.logger.Warn("imv2 remote bot offboard failed", "bot_id", botID, "remote_member_id", remoteID, "error", sanitizeErr(err))
+		if _, err := snap.companyClient.OffboardBot(ctx, remoteID); err != nil {
+			if isRemoteAuthFailure(err) {
+				r.tripAuthFailure(err)
+			} else if r.logger != nil {
+				r.logger.Warn("imv2 remote bot offboard failed", "bot_id", botID, "remote_member_id", remoteID, "error", sanitizeErr(err))
+			}
 		}
 	}
 	if snap.state != nil && snap.deviceID != "" {
 		_ = snap.state.DeleteBotRemoteMapping(ctx, snap.deviceID, botID)
 	}
-	_, _ = r.SyncRemoteMembers(ctx)
+	if !r.isAuthBlocked() {
+		_, _ = r.SyncRemoteMembers(ctx)
+	}
 	r.emitChanged("bots", "")
 }
 
@@ -1100,11 +1326,23 @@ func (r *Runtime) syncRemoteMembersWithDiff(ctx context.Context) ([]RemoteMember
 	if snap.mode != ModeRemote || snap.companyClient == nil {
 		return r.listRemoteMembersSnapshot(), false, nil
 	}
+	if r.isAuthBlocked() {
+		return r.listRemoteMembersSnapshot(), false, r.authBlockedError()
+	}
+	if r.isHeld() {
+		return r.listRemoteMembersSnapshot(), false, errRemotePaused
+	}
 
 	val, err := r.sf.Do(ctx, "sync-remote-members", r.backgroundCtx(), func(bgCtx context.Context) (any, error) {
 		curSnap := r.snapshot()
 		if curSnap.mode != ModeRemote || curSnap.companyClient == nil {
 			return remoteSyncResult{members: r.listRemoteMembersSnapshot()}, nil
+		}
+		if r.isAuthBlocked() {
+			return remoteSyncResult{members: r.listRemoteMembersSnapshot()}, r.authBlockedError()
+		}
+		if r.isHeld() {
+			return remoteSyncResult{members: r.listRemoteMembersSnapshot()}, errRemotePaused
 		}
 
 		// Launch compact bot-only query (?kind=bot) in parallel with human query (?kind=human).
@@ -1143,7 +1381,9 @@ func (r *Runtime) syncRemoteMembersWithDiff(ctx context.Context) ([]RemoteMember
 			r.lastRemoteAttemptAt = now
 			r.lastRemoteFailed = true
 			r.mu.Unlock()
-			if r.logger != nil && bgCtx.Err() == nil {
+			if isRemoteAuthFailure(botRes.err) {
+				r.tripAuthFailure(botRes.err)
+			} else if r.logger != nil && bgCtx.Err() == nil {
 				r.logger.Warn("imv2 remote members sync failed", "error", sanitizeErr(botRes.err))
 			}
 			return remoteSyncResult{members: r.listRemoteMembersSnapshot()}, botRes.err
@@ -1169,6 +1409,9 @@ func (r *Runtime) syncRemoteMembersWithDiff(ctx context.Context) ([]RemoteMember
 					r.lastHumanAttemptAt = time.Now()
 					r.lastHumanFailed = true
 					r.mu.Unlock()
+					if isRemoteAuthFailure(hRes.err) {
+						r.tripAuthFailure(hRes.err)
+					}
 				}
 			case <-timer.C:
 				// Humans query is still downloading (e.g. large avatar over WAN):
@@ -1181,7 +1424,9 @@ func (r *Runtime) syncRemoteMembersWithDiff(ctx context.Context) ([]RemoteMember
 						r.lastHumanAttemptAt = now
 						r.lastHumanFailed = true
 						r.mu.Unlock()
-						if r.logger != nil && bgCtx.Err() == nil {
+						if isRemoteAuthFailure(hRes.err) {
+							r.tripAuthFailure(hRes.err)
+						} else if r.logger != nil && bgCtx.Err() == nil {
 							r.logger.Debug("imv2 remote human members sync deferred", "error", sanitizeErr(hRes.err))
 						}
 						return
@@ -1295,8 +1540,14 @@ func (r *Runtime) cacheMembers(convID string, members []contract.Member) {
 }
 
 func (r *Runtime) cacheMessages(convID string, msgs []contract.Message) {
+	mainMsgs := make([]contract.Message, 0, len(msgs))
+	for _, m := range msgs {
+		if isMainTimelineMessage(m) {
+			mainMsgs = append(mainMsgs, m)
+		}
+	}
 	r.mu.Lock()
-	r.msgCache[convID] = slices.Clone(msgs)
+	r.msgCache[convID] = mainMsgs
 	r.msgFetchedAt[convID] = time.Now()
 	r.mu.Unlock()
 }
@@ -1360,11 +1611,149 @@ func (r *Runtime) Status() im.Status {
 			Handle:      snap.handle,
 			DisplayName: snap.displayName,
 		},
+		LastError: snap.lastError,
 	}
+}
+
+// isRemoteAuthFailure reports whether err represents a non-retryable remote
+// device authentication rejection (HTTP 401, AUTH_INVALID_SIGNATURE,
+// AUTH_DEVICE_REVOKED, AUTH_TOKEN_REVOKED, AUTH_MEMBER_OFFBOARDED, or SDK
+// Unauthenticated). Retryable clock-skew / nonce-replay errors return false.
+func isRemoteAuthFailure(err error) bool {
+	if err == nil {
+		return false
+	}
+	if se, ok := im.AsServerError(err); ok {
+		if se.Code.IsAuthTerminal() || se.Code == im.CodeAuthInvalidSignature || strings.EqualFold(string(se.Code), "AUTH_TOKEN_REVOKED") {
+			return true
+		}
+		if se.Status == http.StatusUnauthorized && !se.Code.IsRetryable() {
+			return true
+		}
+	}
+	var ce *contract.Error
+	if errors.As(err, &ce) {
+		if ce.Code == contract.Unauthenticated {
+			return true
+		}
+		msg := ce.Message
+		if ce.Code == contract.Invalid && strings.Contains(msg, "401") {
+			return true
+		}
+		if strings.Contains(msg, "AUTH_INVALID_SIGNATURE") ||
+			strings.Contains(msg, "AUTH_DEVICE_REVOKED") ||
+			strings.Contains(msg, "AUTH_TOKEN_REVOKED") ||
+			strings.Contains(msg, "AUTH_MEMBER_OFFBOARDED") {
+			return true
+		}
+	}
+	return false
+}
+
+func (r *Runtime) isAuthBlocked() bool {
+	r.mu.RLock()
+	blocked := r.authFailed
+	r.mu.RUnlock()
+	return blocked
+}
+
+func (r *Runtime) lastAuthError() string {
+	r.mu.RLock()
+	msg := r.lastError
+	r.mu.RUnlock()
+	if msg == "" {
+		return "device credentials rejected or revoked by server"
+	}
+	return msg
+}
+
+func (r *Runtime) authBlockedError() error {
+	return &contract.Error{
+		Code:    contract.Unauthenticated,
+		Message: r.lastAuthError(),
+	}
+}
+
+func (r *Runtime) clearAuthAndBackoffLocked() {
+	r.authFailed = false
+	r.lastError = ""
+	r.reconcileFailCount = 0
+	r.reconcileNextAllowedAt = time.Time{}
+	r.lastRemoteFailed = false
+	r.lastHumanFailed = false
+	r.lastRemoteAttemptAt = time.Time{}
+	r.lastHumanAttemptAt = time.Time{}
+}
+
+func (r *Runtime) tripAuthFailure(err error) {
+	detail := sanitizeErr(err)
+	msg := "device credentials rejected or revoked"
+	if detail != "" {
+		msg = msg + ": " + detail
+	}
+	now := time.Now()
+	r.mu.Lock()
+	if r.mode != ModeRemote {
+		r.mu.Unlock()
+		return
+	}
+	wasFailed := r.authFailed
+	prevConn := r.connState
+	r.authFailed = true
+	r.lastError = msg
+	r.connState = im.ConnAuthFailed
+	r.lastRemoteAttemptAt = now
+	r.lastRemoteFailed = true
+	r.lastHumanAttemptAt = now
+	r.lastHumanFailed = true
+	r.mu.Unlock()
+
+	if !wasFailed && r.logger != nil {
+		r.logger.Warn("imv2 remote device credentials rejected; pausing remote sync until reconnect or re-enroll", "error", detail)
+	}
+	if !wasFailed || prevConn != im.ConnAuthFailed {
+		st := r.Status()
+		r.broadcast("im:status", im.WSStatusEvent{Type: "im:status", Status: st})
+		r.emitChanged("status", "")
+	}
+}
+
+func (r *Runtime) canAttemptBotReconcile() bool {
+	r.mu.RLock()
+	allowed := !r.authFailed && !r.held.Load() && (r.reconcileNextAllowedAt.IsZero() || !time.Now().Before(r.reconcileNextAllowedAt))
+	r.mu.RUnlock()
+	return allowed
+}
+
+func (r *Runtime) recordBotReconcileSuccess() {
+	r.mu.Lock()
+	r.reconcileFailCount = 0
+	r.reconcileNextAllowedAt = time.Time{}
+	r.mu.Unlock()
+}
+
+func (r *Runtime) recordBotReconcileFailure(err error) {
+	if isRemoteAuthFailure(err) {
+		r.tripAuthFailure(err)
+		return
+	}
+	r.mu.Lock()
+	r.reconcileFailCount++
+	shift := r.reconcileFailCount - 1
+	if shift > 8 {
+		shift = 8
+	}
+	delay := min(minBotReconcileBackoff<<shift, maxBotReconcileBackoff)
+	r.reconcileNextAllowedAt = time.Now().Add(delay)
+	r.mu.Unlock()
 }
 
 func (r *Runtime) setConnState(next im.ConnectionState) {
 	r.mu.Lock()
+	if r.authFailed && next != im.ConnAuthFailed && next != im.ConnDisconnected {
+		r.mu.Unlock()
+		return
+	}
 	prev := r.connState
 	r.connState = next
 	r.mu.Unlock()
@@ -1511,14 +1900,13 @@ func (r *Runtime) Enroll(ctx context.Context, input im.EnrollInput) (im.Status, 
 	r.msgFetchedAt = make(map[string]time.Time)
 	r.readCursorCache = make(map[string]contract.ReadCursor)
 	r.readCursorValid = make(map[string]bool)
+	r.threadReadCursorCache = make(map[threadCursorKey]contract.ThreadReadCursor)
 	r.pendingMsgs = make(map[string]map[string]contract.Message)
 	r.failedMsgs = make(map[string]map[string]FailedMessage)
+	r.hostJoined = make(map[string]bool)
 	r.remoteMembers = make(map[string]RemoteMemberInfo)
 	r.lastRemoteSyncAt = time.Time{}
-	r.lastRemoteAttemptAt = time.Time{}
-	r.lastRemoteFailed = false
-	r.lastHumanAttemptAt = time.Time{}
-	r.lastHumanFailed = false
+	r.clearAuthAndBackoffLocked()
 	r.wokenKeys = make(map[string]struct{})
 	r.wokenOrder = nil
 	r.companyIDAuth = companyIDAuth
@@ -1642,10 +2030,7 @@ func (r *Runtime) Reconnect(ctx context.Context) (im.Status, error) {
 		r.mu.Unlock()
 		return im.Status{}, im.NewHostError(im.HostErrNotEnrolled, errors.New("not enrolled"))
 	}
-	r.lastRemoteFailed = false
-	r.lastHumanFailed = false
-	r.lastRemoteAttemptAt = time.Time{}
-	r.lastHumanAttemptAt = time.Time{}
+	r.clearAuthAndBackoffLocked()
 	r.connState = im.ConnConnecting
 	started := r.started
 	if started {
@@ -1703,14 +2088,13 @@ func (r *Runtime) Unenroll(ctx context.Context, confirmed bool) (im.RemovalRespo
 	r.msgFetchedAt = make(map[string]time.Time)
 	r.readCursorCache = make(map[string]contract.ReadCursor)
 	r.readCursorValid = make(map[string]bool)
+	r.threadReadCursorCache = make(map[threadCursorKey]contract.ThreadReadCursor)
 	r.pendingMsgs = make(map[string]map[string]contract.Message)
 	r.failedMsgs = make(map[string]map[string]FailedMessage)
+	r.hostJoined = make(map[string]bool)
 	r.remoteMembers = make(map[string]RemoteMemberInfo)
 	r.lastRemoteSyncAt = time.Time{}
-	r.lastRemoteAttemptAt = time.Time{}
-	r.lastRemoteFailed = false
-	r.lastHumanAttemptAt = time.Time{}
-	r.lastHumanFailed = false
+	r.clearAuthAndBackoffLocked()
 	r.wokenKeys = make(map[string]struct{})
 	r.wokenOrder = nil
 	r.owner = contract.Actor{Kind: contract.Human, ID: DefaultLocalOwnerID, HostID: r.standaloneHostID}
@@ -1857,13 +2241,17 @@ func (r *Runtime) RetryReceipt(ctx context.Context, convID, msgID, botMemberID s
 		r.cacheConversation(conv)
 		r.cacheMembers(convID, members)
 	}
+	imMsg := toIMMessage(msg)
+	wakeItems, attNotes := r.materializeWakeAttachments(ctx, bot.MemberID, msg)
+	imMsg = appendWakeAttachmentNotes(imMsg, attNotes)
 	req := im.BotWakeRequest{
 		SelfMemberID:   snap.owner.ID,
 		IntentID:       fmt.Sprintf("v2:retry:%s:%s:%s:%d", convID, msgID, bot.ID, time.Now().UnixNano()),
 		Attempt:        2,
 		Conversation:   toIMConversation(conv, members),
-		Message:        toIMMessage(msg),
-		Messages:       []im.Message{toIMMessage(msg)},
+		Message:        imMsg,
+		Messages:       []im.Message{imMsg},
+		Items:          wakeItems,
 		CoalescedCount: 1,
 		DeliveredAt:    time.Now().UTC(),
 		BotMember: im.Member{
@@ -1931,7 +2319,7 @@ func (r *Runtime) runLocalEvents(ctx context.Context) {
 
 func (r *Runtime) refreshCompanyIDFromMe(ctx context.Context) {
 	r.mu.RLock()
-	need := r.mode == ModeRemote && !r.companyIDAuth && r.companyClient != nil
+	need := r.mode == ModeRemote && !r.companyIDAuth && !r.authFailed && !r.held.Load() && r.companyClient != nil
 	cc := r.companyClient
 	r.mu.RUnlock()
 	if !need || cc == nil {
@@ -1939,6 +2327,9 @@ func (r *Runtime) refreshCompanyIDFromMe(ctx context.Context) {
 	}
 	me, err := cc.GetMe(ctx)
 	if err != nil {
+		if isRemoteAuthFailure(err) {
+			r.tripAuthFailure(err)
+		}
 		return
 	}
 	cid := strings.TrimSpace(me.CompanyID)
@@ -1989,18 +2380,27 @@ func (r *Runtime) runStartupBotAndMemberSync(ctx context.Context) {
 		if wait > 0 && !sleepContext(ctx, wait) {
 			return
 		}
-		if ctx.Err() != nil {
+		if ctx.Err() != nil || r.isAuthBlocked() || r.isHeld() {
 			return
 		}
 		meCtx, meCancel := r.withWANTimeout(ctx, 5*time.Second)
 		r.refreshCompanyIDFromMe(meCtx)
 		meCancel()
+		if r.isAuthBlocked() || r.isHeld() {
+			return
+		}
 
 		recCtx, recCancel := r.withWANTimeout(ctx, 10*time.Second)
 		r.ReconcileBots(recCtx)
 		recCancel()
+		if r.isAuthBlocked() || r.isHeld() {
+			return
+		}
 
 		_, changed, err := r.syncRemoteMembersWithDiff(ctx)
+		if r.isAuthBlocked() || r.isHeld() {
+			return
+		}
 		if err == nil {
 			if changed {
 				r.emitChanged("member", "")
@@ -2032,9 +2432,19 @@ func (r *Runtime) runRemoteSync(ctx context.Context) {
 			r.setConnState(im.ConnDisconnected)
 			return
 		}
+		if r.isAuthBlocked() {
+			return
+		}
 		r.setConnState(im.ConnSyncing)
 		r.refreshCompanyIDFromMe(ctx)
+		if r.isAuthBlocked() {
+			return
+		}
 		if err := r.catchUp(ctx); err != nil && ctx.Err() == nil {
+			if isRemoteAuthFailure(err) {
+				r.tripAuthFailure(err)
+				return
+			}
 			r.logger.Debug("imv2 remote catch-up failed", "error", sanitizeErr(err))
 		}
 		rem := r.Remote()
@@ -2043,6 +2453,10 @@ func (r *Runtime) runRemoteSync(ctx context.Context) {
 			return
 		}
 		if err := rem.FlushOfflineQueue(ctx); err != nil && ctx.Err() == nil {
+			if isRemoteAuthFailure(err) {
+				r.tripAuthFailure(err)
+				return
+			}
 			r.logger.Debug("imv2 offline queue flush deferred", "error", sanitizeErr(err))
 		}
 
@@ -2053,11 +2467,11 @@ func (r *Runtime) runRemoteSync(ctx context.Context) {
 				return
 			}
 			var ce *contract.Error
-			if errors.As(err, &ce) && (ce.Code == contract.Unauthenticated || ce.Code == contract.Forbidden) {
-				r.setConnState(im.ConnAuthFailed)
-			} else {
-				r.setConnState(im.ConnReconnecting)
+			if isRemoteAuthFailure(err) || (errors.As(err, &ce) && (ce.Code == contract.Unauthenticated || ce.Code == contract.Forbidden)) {
+				r.tripAuthFailure(err)
+				return
 			}
+			r.setConnState(im.ConnReconnecting)
 			if !sleepContext(ctx, backoff) {
 				return
 			}
@@ -2069,7 +2483,10 @@ func (r *Runtime) runRemoteSync(ctx context.Context) {
 		r.setConnState(im.ConnConnected)
 		r.emitChanged("sync", "")
 		// Close any race window between the initial catch-up and WS subscription.
-		_ = r.catchUp(ctx)
+		if err := r.catchUp(ctx); err != nil && ctx.Err() == nil && isRemoteAuthFailure(err) {
+			r.tripAuthFailure(err)
+			return
+		}
 
 		dirTicker := time.NewTicker(remoteDirSyncInterval)
 		for {
@@ -2079,8 +2496,12 @@ func (r *Runtime) runRemoteSync(ctx context.Context) {
 				r.setConnState(im.ConnDisconnected)
 				return
 			case <-dirTicker.C:
+				if r.isAuthBlocked() {
+					dirTicker.Stop()
+					return
+				}
 				// Run periodic directory sync asynchronously so WS events are never stalled.
-				if r.hasUnpublishedLocalBots() {
+				if r.hasUnpublishedLocalBots() && r.canAttemptBotReconcile() {
 					r.triggerReconcileBotsAsync()
 				}
 				r.triggerRemoteMembersRefreshAsync()
@@ -2095,6 +2516,9 @@ func (r *Runtime) runRemoteSync(ctx context.Context) {
 	reconnect:
 		if ctx.Err() != nil {
 			r.setConnState(im.ConnDisconnected)
+			return
+		}
+		if r.isAuthBlocked() {
 			return
 		}
 		r.setConnState(im.ConnReconnecting)
@@ -2192,6 +2616,7 @@ func (r *Runtime) handleEvent(ctx context.Context, ev contract.Event, isRemote b
 			r.emitChanged("conversation", conv.ID)
 		}
 	case contract.ConversationDeleted:
+		r.unmarkHostJoined(ctx, ev.ConversationID)
 		r.deleteConvCache(ev.ConversationID)
 		r.emitChanged("conversations", ev.ConversationID)
 	case contract.MemberUpdated, contract.MemberRemoved:
@@ -2207,7 +2632,7 @@ func (r *Runtime) handleEvent(ctx context.Context, ev contract.Event, isRemote b
 	case contract.ReadUpdated:
 		var cur contract.ReadCursor
 		if json.Unmarshal(ev.Payload, &cur) == nil {
-			if cur.MemberID == r.Owner().ID {
+			if r.isOwnerMemberID(cur.MemberID) {
 				r.cacheReadCursor(cur.ConversationID, cur)
 			}
 			r.broadcast("im:read", im.WSReadEvent{
@@ -2220,7 +2645,13 @@ func (r *Runtime) handleEvent(ctx context.Context, ev contract.Event, isRemote b
 			})
 			r.emitChanged("read", cur.ConversationID)
 		}
-	case contract.ThreadReadUpdated, contract.PinUpdated:
+	case contract.ThreadReadUpdated:
+		var cur contract.ThreadReadCursor
+		if json.Unmarshal(ev.Payload, &cur) == nil && r.isOwnerMemberID(cur.MemberID) {
+			r.cacheThreadReadCursor(cur.ConversationID, cur.RootID, cur)
+		}
+		r.emitChanged("message", ev.ConversationID)
+	case contract.PinUpdated:
 		r.emitChanged("message", ev.ConversationID)
 	case contract.AskUpdated:
 		r.emitChanged("ask", ev.ConversationID)
@@ -2427,6 +2858,8 @@ func (r *Runtime) wakeForMessage(ctx context.Context, msg contract.Message, isRe
 
 	imConv := toIMConversation(conv, members)
 	imMsg := toIMMessage(msg)
+	wakeItems, attNotes := r.materializeWakeAttachments(ctx, targets[0].MemberID, msg)
+	imMsg = appendWakeAttachmentNotes(imMsg, attNotes)
 	now := time.Now().UTC()
 	for _, bot := range targets {
 		intentID := msg.ClientMsgID
@@ -2440,6 +2873,7 @@ func (r *Runtime) wakeForMessage(ctx context.Context, msg contract.Message, isRe
 			Conversation:   imConv,
 			Message:        imMsg,
 			Messages:       []im.Message{imMsg},
+			Items:          wakeItems,
 			CoalescedCount: 1,
 			DeliveredAt:    now,
 			BotMember: im.Member{
@@ -2480,6 +2914,218 @@ func (r *Runtime) wakeForMessage(ctx context.Context, msg contract.Message, isRe
 			StatusDetail:  res.StatusDetail,
 		}, "")
 	}
+}
+
+func safeWakePathPart(raw string) string {
+	cleaned := strings.TrimSpace(raw)
+	if cleaned == "" {
+		return "item"
+	}
+	var b strings.Builder
+	b.Grow(len(cleaned))
+	for _, r := range cleaned {
+		switch {
+		case (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '-' || r == '_' || r == '.':
+			b.WriteRune(r)
+		default:
+			b.WriteByte('_')
+		}
+	}
+	out := strings.Trim(b.String(), ".")
+	if out == "" {
+		return "item"
+	}
+	if len(out) > 96 {
+		out = out[len(out)-96:]
+	}
+	return out
+}
+
+func appendWakeAttachmentNotes(msg im.Message, notes []string) im.Message {
+	if len(notes) == 0 {
+		return msg
+	}
+	joined := strings.Join(notes, "\n")
+	if strings.TrimSpace(msg.Body) == "" {
+		msg.Body = joined
+	} else {
+		msg.Body = msg.Body + "\n" + joined
+	}
+	return msg
+}
+
+// downloadWakeAttachmentBytes downloads and fully reads a V2 attachment body
+// under a detached bounded timeout context so neither premature cancel() nor a
+// finished HTTP request context can abort streaming resp.Body mid-read.
+func (r *Runtime) downloadWakeAttachmentBytes(
+	ctx context.Context,
+	client sdk.Client,
+	botMemberID string,
+	convID string,
+	attID string,
+) (contract.AttachmentRef, []byte, error, error) {
+	baseCtx := r.backgroundCtx()
+	if baseCtx == context.Background() && ctx != nil {
+		baseCtx = context.WithoutCancel(ctx)
+	}
+	dlCtx, cancel := context.WithTimeout(baseCtx, wakeAttachmentTimeout)
+	defer cancel()
+
+	var ref contract.AttachmentRef
+	var rc io.ReadCloser
+	var err error
+	if strings.TrimSpace(botMemberID) != "" {
+		ref, rc, err = client.DownloadAttachment(sdk.WithAsBot(dlCtx, botMemberID), convID, attID)
+		if err != nil && rc != nil {
+			_ = rc.Close()
+			rc = nil
+		}
+	}
+	if rc == nil || err != nil {
+		ref, rc, err = client.DownloadAttachment(dlCtx, convID, attID)
+	}
+	if err != nil || rc == nil {
+		if rc != nil {
+			_ = rc.Close()
+		}
+		if err == nil {
+			err = errors.New("empty attachment stream")
+		}
+		return contract.AttachmentRef{}, nil, err, nil
+	}
+	defer func() { _ = rc.Close() }()
+
+	data, readErr := io.ReadAll(io.LimitReader(rc, maxV2AttachmentBytes+1))
+	return ref, data, nil, readErr
+}
+
+// materializeWakeAttachments downloads V2 message attachments into
+// <dataDir>/im-v2-attachments/wake-cache/ and returns both structured
+// TurnInput Items (localImage / localFile) and prompt attachment annotations.
+func (r *Runtime) materializeWakeAttachments(ctx context.Context, botMemberID string, msg contract.Message) ([]map[string]any, []string) {
+	if len(msg.Attachments) == 0 {
+		return nil, nil
+	}
+	snap := r.snapshot()
+	if snap.client == nil {
+		return nil, nil
+	}
+	cacheRoot := strings.TrimSpace(r.attachmentDir)
+	if cacheRoot == "" {
+		cacheRoot = filepath.Join(os.TempDir(), "gian-im-v2-attachments")
+	}
+	cacheDir := filepath.Join(cacheRoot, "wake-cache", safeWakePathPart(msg.ConversationID))
+	if err := os.MkdirAll(cacheDir, 0o700); err != nil {
+		if r.logger != nil {
+			r.logger.Warn("imv2 wake attachment cache dir failed", "conversation_id", msg.ConversationID, "error", sanitizeErr(err))
+		}
+		return nil, nil
+	}
+
+	items := make([]map[string]any, 0, len(msg.Attachments))
+	notes := make([]string, 0, len(msg.Attachments))
+	for _, att := range msg.Attachments {
+		attID := strings.TrimSpace(att.ID)
+		if attID == "" {
+			continue
+		}
+		displayName := filepath.Base(strings.ReplaceAll(strings.TrimSpace(att.Name), "\\", "/"))
+		if displayName == "" || displayName == "." || displayName == ".." {
+			displayName = attID
+		}
+		fileName := safeWakePathPart(attID) + "-" + safeWakePathPart(displayName)
+		localPath := filepath.Join(cacheDir, fileName)
+
+		mimeType := strings.TrimSpace(att.ContentType)
+		size := att.Size
+		var head []byte
+
+		fi, statErr := os.Stat(localPath)
+		if statErr == nil && fi.Mode().IsRegular() && fi.Size() > 0 {
+			size = fi.Size()
+			if mimeType == "" || strings.EqualFold(mimeType, "application/octet-stream") {
+				if f, openErr := os.Open(localPath); openErr == nil {
+					buf := make([]byte, 512)
+					if n, _ := f.Read(buf); n > 0 {
+						head = buf[:n]
+					}
+					_ = f.Close()
+				}
+			}
+		} else {
+			ref, data, dlErr, readErr := r.downloadWakeAttachmentBytes(ctx, snap.client, botMemberID, msg.ConversationID, attID)
+			if dlErr != nil {
+				if r.logger != nil {
+					r.logger.Warn("imv2 wake attachment download failed", "conversation_id", msg.ConversationID, "attachment_id", attID, "error", sanitizeErr(dlErr))
+				}
+				continue
+			}
+			if readErr != nil || len(data) == 0 || len(data) > maxV2AttachmentBytes {
+				if r.logger != nil {
+					r.logger.Warn("imv2 wake attachment read failed", "conversation_id", msg.ConversationID, "attachment_id", attID, "size", len(data), "error", sanitizeErr(readErr))
+				}
+				continue
+			}
+			if ref.Name != "" && displayName == attID {
+				cand := filepath.Base(strings.ReplaceAll(strings.TrimSpace(ref.Name), "\\", "/"))
+				if cand != "" && cand != "." && cand != ".." {
+					displayName = cand
+					fileName = safeWakePathPart(attID) + "-" + safeWakePathPart(displayName)
+					localPath = filepath.Join(cacheDir, fileName)
+				}
+			}
+			tmpFile, tmpErr := os.CreateTemp(cacheDir, ".wake-*")
+			if tmpErr != nil {
+				continue
+			}
+			tmpPath := tmpFile.Name()
+			_, wErr := tmpFile.Write(data)
+			cErr := tmpFile.Close()
+			if wErr != nil || cErr != nil {
+				_ = os.Remove(tmpPath)
+				continue
+			}
+			_ = os.Chmod(tmpPath, 0o600)
+			if rErr := os.Rename(tmpPath, localPath); rErr != nil {
+				_ = os.Remove(tmpPath)
+				continue
+			}
+			size = int64(len(data))
+			if len(data) > 512 {
+				head = data[:512]
+			} else {
+				head = data
+			}
+			if mimeType == "" || strings.EqualFold(mimeType, "application/octet-stream") {
+				mimeType = strings.TrimSpace(ref.ContentType)
+			}
+		}
+
+		if mimeType == "" || strings.EqualFold(mimeType, "application/octet-stream") {
+			mimeType = detectAttachmentMIME(displayName, head)
+		}
+		itemType := "localFile"
+		if strings.HasPrefix(strings.ToLower(mimeType), "image/") || attachmentKindFromRef(contract.AttachmentRef{Name: displayName, ContentType: mimeType}) == "image" {
+			itemType = "localImage"
+		}
+		items = append(items, map[string]any{
+			"type": itemType,
+			"path": localPath,
+			"name": displayName,
+			"mime": mimeType,
+			"size": size,
+		})
+		notes = append(notes, fmt.Sprintf("[Attachment: %s (%s)]", mimeType, localPath))
+	}
+	return items, notes
+}
+
+func (r *Runtime) isOwnerMemberID(memberID string) bool {
+	if memberID == "" {
+		return false
+	}
+	ownerID := r.Owner().ID
+	return memberID == ownerID || memberID == DefaultLocalOwnerID || memberID == "local_owner"
 }
 
 func (r *Runtime) emitChanged(scope, convID string) {

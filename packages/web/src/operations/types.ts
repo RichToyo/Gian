@@ -74,6 +74,7 @@ export type OperationName =
   | 'bot.ensureConversation'
   | 'bot.sendMessage'
   | 'bot.answerAsk'
+  | 'bot.updateName'
   | 'bot.updateInstructions'
   | 'bot.updateLook'
   | 'bot.updateWorkspace'
@@ -240,6 +241,7 @@ export const OPERATION_POLICIES = {
   'bot.ensureConversation': 'pending',
   'bot.sendMessage': 'pending',
   'bot.answerAsk': 'pending',
+  'bot.updateName': 'pending',
   'bot.updateInstructions': 'pending',
   'bot.updateLook': 'pending',
   'bot.updateWorkspace': 'pending',

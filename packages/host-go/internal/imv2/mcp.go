@@ -95,7 +95,7 @@ func (d *ChannelDriver) resolveConversation(ctx context.Context, botID, convID s
 	botCtx := sdk.WithAsBot(ctx, actor.ID)
 	convID = strings.TrimSpace(convID)
 	if convID == "" {
-		conv, _, err := d.rt.openOrCreateDM(ctx, actor.ID)
+		conv, _, err := d.rt.openOrCreateDM(ctx, actor.ID, false)
 		if err != nil {
 			return contract.Conversation{}, mapSDKErrorToPA(err)
 		}
@@ -661,7 +661,7 @@ func (d *ChannelDriver) callManageConversation(ctx context.Context, botID string
 				}
 			}
 		}
-		conv, members, err := d.rt.openOrCreateDM(ctx, target)
+		conv, members, err := d.rt.openOrCreateDM(ctx, target, false)
 		if err != nil {
 			return nil, mapSDKErrorToPA(err)
 		}

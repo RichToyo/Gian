@@ -39,6 +39,7 @@ vi.mock('../src/bots/bots-store.js', () => ({
   useBotAgents: () => [],
   useBotHistory: () => [],
   putBot: vi.fn(),
+  invalidateBot: vi.fn(),
   refreshBot: vi.fn(async () => {}),
   refreshBots: vi.fn(async () => {}),
   refreshBotActivity: vi.fn(async () => {}),

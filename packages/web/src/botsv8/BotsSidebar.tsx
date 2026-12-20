@@ -6,7 +6,7 @@ import { putBot, refreshBots, useBotAgentName, useBotAgents, useBotHistory } fro
 import { NewAssistantDialog } from '../assistants/AssistantDialogs.js';
 import { AgentLogo } from '../components/AgentLogo.js';
 import { BotAvatar } from '../components/AssistantAvatar.js';
-import { useAnchoredMenu } from '../components/ContextMenu.js';
+import { useAnchoredMenu, useContextMenu } from '../components/ContextMenu.js';
 import type { HostConversationsRuntime } from '../conversations/HostConversations.js';
 import { useCollapsedSections } from '../conversations/section-collapse.js';
 import {
@@ -91,6 +91,7 @@ export interface BotsSidebarActions {
   openWorker(sessionId: string, botId: string): void;
   openSession(sessionId: string): void;
   addBot?(): void;
+  renameBot?(bot: BotView): void;
   pinSession?(sessionId: string, pinned: boolean): void;
   archiveSession?(sessionId: string): void;
 }
@@ -172,6 +173,7 @@ function BotEntry({ row, open, onFold, activeKey, history, workerCap, onMoreWork
   actions: BotsSidebarActions;
 }) {
   const t = useT();
+  const openMenu = useContextMenu();
   const agent = useBotAgentName(row.bot.agentId);
   const status = botStatus(row);
   const foldable = row.workers.length > 0 || history.length > 0;
@@ -193,6 +195,9 @@ function BotEntry({ row, open, onFold, activeKey, history, workerCap, onMoreWork
         data-testid={`bots8-${row.key}:open`}
         title={reason ?? undefined}
         onClick={() => actions.openBot(row.bot.id)}
+        onContextMenu={actions.renameBot ? event => openMenu(event, [
+          { id: 'rename', label: t('bots8.menu.rename'), onSelect: () => actions.renameBot?.(row.bot) },
+        ]) : undefined}
         onKeyDown={event => {
           if (event.target === event.currentTarget && (event.key === 'Enter' || event.key === ' ')) {
             event.preventDefault();
@@ -334,6 +339,7 @@ function FlatBot({ row, activeKey, showWorkers, open, onFold, actions }: {
   actions: BotsSidebarActions;
 }) {
   const t = useT();
+  const openMenu = useContextMenu();
   const agent = useBotAgentName(row.bot.agentId);
   const status = botStatus(row);
   const hasWorkers = !!showWorkers && row.workers.length > 0;
@@ -351,6 +357,9 @@ function FlatBot({ row, activeKey, showWorkers, open, onFold, actions }: {
         aria-current={activeKey === row.key ? 'page' : undefined}
         data-testid={`bots8-flat-${row.key}`}
         onClick={() => actions.openBot(row.bot.id)}
+        onContextMenu={actions.renameBot ? event => openMenu(event, [
+          { id: 'rename', label: t('bots8.menu.rename'), onSelect: () => actions.renameBot?.(row.bot) },
+        ]) : undefined}
         onKeyDown={event => {
           if (event.target === event.currentTarget && (event.key === 'Enter' || event.key === ' ')) {
             event.preventDefault();

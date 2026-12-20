@@ -46,21 +46,40 @@ type FullAccessConfig struct {
 	ModeValue string
 }
 
-// ResolveFullAccessConfig resolves the exact Agent's mode option set to its
-// full-access choice, or nil when the Agent advertises no such choice (it then
-// keeps its saved default). Ported 1:1 from fullAccessConfig() in
-// packages/host/src/pa/full-access.ts.
-func ResolveFullAccessConfig(options []proxy.ConfigOption) *FullAccessConfig {
+func findApprovalModeOption(options []proxy.ConfigOption) (proxy.ConfigOption, bool) {
 	var modes []proxy.ConfigOption
 	for _, option := range options {
 		if option.Role == "approval_mode" || option.Role == "execution_mode" {
 			modes = append(modes, option)
 		}
 	}
+	if len(modes) == 1 {
+		return modes[0], true
+	}
+	if len(modes) > 1 {
+		return proxy.ConfigOption{}, false
+	}
+	for _, option := range options {
+		if option.ID == "permission_mode" || option.ID == "approval_mode" {
+			modes = append(modes, option)
+		}
+	}
 	if len(modes) != 1 {
+		return proxy.ConfigOption{}, false
+	}
+	return modes[0], true
+}
+
+// ResolveFullAccessConfig resolves the exact Agent's mode option set to its
+// full-access choice, or nil when the Agent advertises no such choice (it then
+// keeps its saved default). Ported 1:1 from fullAccessConfig() in
+// packages/host/src/pa/full-access.ts, with a fallback for proxies that emit
+// well-known approval/permission option IDs without populating Role.
+func ResolveFullAccessConfig(options []proxy.ConfigOption) *FullAccessConfig {
+	option, ok := findApprovalModeOption(options)
+	if !ok {
 		return nil
 	}
-	option := modes[0]
 	var chosen *proxy.ConfigChoice
 	for _, known := range KnownFullAccess {
 		for i := range option.Choices {
@@ -137,12 +156,15 @@ func ResolveFullAccessForExecutor(executor string) *FullAccessConfig {
 }
 
 // ResolveFullAccessMode resolves FullAccessConfig from live catalog options when
-// available (non-empty), or falls back to executor-family defaults when catalog
-// options are unavailable.
+// they contain a recognized approval/permission option (returning nil if that
+// option explicitly advertises no full-access choice), or falls back to
+// executor-family defaults when no approval option is present in catalog options.
 func ResolveFullAccessMode(options []proxy.ConfigOption, executor string) *FullAccessConfig {
 	cfg := ResolveFullAccessForExecutor(executor)
 	if len(options) > 0 {
-		cfg = ResolveFullAccessConfig(options)
+		if _, hasApprovalOption := findApprovalModeOption(options); hasApprovalOption {
+			cfg = ResolveFullAccessConfig(options)
+		}
 	}
 	canon := strings.ToLower(strings.TrimSpace(proxy.CanonicalProviderID(executor)))
 	if cfg != nil && cfg.ModeValue == "full-access" && (canon == "codex" || canon == "ai.deepseek.harness" || canon == "deepseek" || canon == "dsh") {

@@ -1,4 +1,4 @@
-import { act, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { conversationHistorySchema, groupOperationResults } from '@gian/shared';
@@ -281,17 +281,23 @@ describe('IM V2 Skydive Bug Regressions', () => {
     await waitFor(() => expect(screen.getByText('Bot B')).toBeInTheDocument());
   });
 
-  it('MODEL-A: BotDmVisibilityControl renders auto-managed Public pill instead of Private under IM V2', async () => {
-    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+  it('DM-POLICY: BotDmVisibilityControl renders interactive Private/Public select and persists PUT /api/im/bots/:id/dm-policy', async () => {
+    let persisted: 'private' | 'public' = 'private';
+    const puts: Array<{ dm_visibility: string }> = [];
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
       if (url.endsWith('/api/im/bots/bot-b/dm-policy')) {
+        if (init?.method === 'PUT') {
+          const body = JSON.parse(String(init.body)) as { dm_visibility: 'private' | 'public' };
+          persisted = body.dm_visibility;
+          puts.push({ dm_visibility: body.dm_visibility });
+        }
         return new Response(JSON.stringify({
           policy: {
             bot_member_id: 'mem_bot_b',
-            dm_visibility: 'public',
+            dm_visibility: persisted,
             allowed_machine_ids: [],
             host_machine_id: 'dev_host_a',
-            mode: 'auto',
           },
           synced: true,
           enabled: true,
@@ -300,15 +306,30 @@ describe('IM V2 Skydive Bug Regressions', () => {
       return new Response(JSON.stringify({ error: 'not found' }), { status: 404 });
     }));
 
-    render(
+    const { unmount } = render(
       <LocaleProvider locale="en">
         <BotDmVisibilityControl botId="bot-b" />
       </LocaleProvider>,
     );
 
-    const pill = await screen.findByTestId('bot-dm-visibility-auto');
-    expect(pill).toHaveTextContent('Public');
-    expect(screen.queryByTestId('bot-dm-visibility')).toBeNull();
-    expect(screen.queryByText('Private')).toBeNull();
+    const select = await screen.findByTestId('bot-dm-visibility') as HTMLSelectElement;
+    expect(select.value).toBe('private');
+    expect(screen.queryByTestId('bot-dm-visibility-auto')).toBeNull();
+
+    fireEvent.change(select, { target: { value: 'public' } });
+    await waitFor(() => expect(puts).toEqual([{ dm_visibility: 'public' }]));
+    expect(select.value).toBe('public');
+
+    // Simulate reload: re-mounting loads persisted "public" value.
+    unmount();
+    render(
+      <LocaleProvider locale="en">
+        <BotDmVisibilityControl botId="bot-b" />
+      </LocaleProvider>,
+    );
+    await waitFor(() => {
+      const reloaded = screen.getByTestId('bot-dm-visibility') as HTMLSelectElement;
+      expect(reloaded.value).toBe('public');
+    });
   });
 });

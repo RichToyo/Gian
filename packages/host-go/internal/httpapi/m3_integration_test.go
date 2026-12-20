@@ -509,3 +509,99 @@ func TestR3_08_AtomicSettingsAndRevisionRollbackBeforeNotify(t *testing.T) {
 	default:
 	}
 }
+
+func TestHTTPAPI_IMScopeCheckerRoutesIMV2TranslationWithoutMiddlewareCollision(t *testing.T) {
+	ctx := context.Background()
+	db, err := sqlite.Open(ctx, sqlite.Options{
+		Path: filepath.Join(t.TempDir(), "imv2-translate-v2.db"),
+	})
+	if err != nil {
+		t.Fatalf("open sqlite: %v", err)
+	}
+	defer db.Close()
+
+	const v2ChannelID = "01797687083731822450-XSN5DIBRI77LEKZFL2WMRDEA7L"
+	if _, err := db.Settings().Patch(ctx, map[string]any{
+		"translation": map[string]any{
+			"sending_language": "en",
+			"reading_language": "zh-CN",
+			"agent_id":         "agent-local-test",
+			"model":            "test-model",
+		},
+	}); err != nil {
+		t.Fatalf("patch settings: %v", err)
+	}
+
+	handler := httpapi.NewHandler(httpapi.ServerDeps{
+		Config: config.Config{
+			Host:         "127.0.0.1",
+			Port:         8990,
+			DesktopToken: "desk-imv2-tok",
+		},
+		Store:           db,
+		LocalTranslator: stubLocalTranslator{},
+		IMScopeChecker: func(_ context.Context, scopeID string) bool {
+			return scopeID == v2ChannelID
+		},
+	})
+	defer handler.Close()
+
+	srv := httptest.NewServer(handler)
+	defer srv.Close()
+
+	doReq := func(method, path, body string) *http.Response {
+		t.Helper()
+		var r io.Reader
+		if body != "" {
+			r = strings.NewReader(body)
+		}
+		req, err := http.NewRequest(method, srv.URL+path, r)
+		if err != nil {
+			t.Fatalf("new req: %v", err)
+		}
+		req.Header.Set(httpapi.DesktopTokenHeader, "desk-imv2-tok")
+		if body != "" {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("do %s %s: %v", method, path, err)
+		}
+		return resp
+	}
+
+	stResp := doReq(http.MethodGet, "/api/im/"+v2ChannelID+"/translation/state", "")
+	stBody, _ := io.ReadAll(stResp.Body)
+	stResp.Body.Close()
+	if stResp.StatusCode != http.StatusOK {
+		t.Fatalf("GET V2 translation state: status=%d body=%s", stResp.StatusCode, string(stBody))
+	}
+
+	trResp := doReq(http.MethodPost, "/api/im/"+v2ChannelID+"/translation/requests", `{
+		"requestId": "imv2-http-1",
+		"purpose": "read",
+		"sourceId": "01797688820681541594-R4KDAPBTNZ52FQCW5E3WDF5W2Y",
+		"text": "Hello from IM V2"
+	}`)
+	trBody, _ := io.ReadAll(trResp.Body)
+	trResp.Body.Close()
+	if trResp.StatusCode != http.StatusOK || !strings.Contains(string(trBody), "[zh-CN] Hello from IM V2") {
+		t.Fatalf("POST V2 translation request: status=%d body=%s", trResp.StatusCode, string(trBody))
+	}
+
+	missResp := doReq(http.MethodGet, "/api/im/01797687083731822450-NOTFOUND/translation/state", "")
+	missResp.Body.Close()
+	if missResp.StatusCode != http.StatusNotFound {
+		t.Fatalf("expected 404 for unknown IM V2 channel, got %d", missResp.StatusCode)
+	}
+}
+
+type stubLocalTranslator struct{}
+
+func (stubLocalTranslator) TranslateWithAgent(_ context.Context, req translate.ProviderRequest) ([]string, error) {
+	out := make([]string, len(req.Sources))
+	for i, s := range req.Sources {
+		out[i] = "[" + req.TargetLanguage + "] " + s
+	}
+	return out, nil
+}

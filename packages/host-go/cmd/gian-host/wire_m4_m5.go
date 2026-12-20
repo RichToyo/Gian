@@ -436,12 +436,20 @@ func newM4M5Runtime(
 					}
 					if bot, gErr := paEngine.GetBot(bgCtx, botID); gErr == nil {
 						if imv2Rt != nil {
-							imv2Rt.SyncLocalBot(bgCtx, imv2.LocalBot{
+							localBot := imv2.LocalBot{
 								ID:          bot.ID,
 								MemberID:    "bot_" + bot.ID,
 								Handle:      sanitizeLocalBotHandle(bot.Name, bot.ID),
 								DisplayName: bot.Name,
-							})
+							}
+							imv2Rt.RegisterLocalBot(localBot)
+							rt.bgWG.Add(1)
+							go func(lb imv2.LocalBot) {
+								defer rt.bgWG.Done()
+								syncCtx, cancel := context.WithTimeout(bgCtx, 15*time.Second)
+								defer cancel()
+								imv2Rt.SyncLocalBot(syncCtx, lb)
+							}(localBot)
 						} else {
 							syncBotToLocalIM(bgCtx, imSvc, paEngine, bot, logger)
 						}
@@ -449,7 +457,13 @@ func newM4M5Runtime(
 							logger.Warn("memory review schedule setup failed", "bot_id", bot.ID, "error", err)
 						}
 					} else if errors.Is(gErr, pa.ErrNotFound) && imv2Rt != nil {
-						imv2Rt.RemoveLocalBot(bgCtx, botID)
+						rt.bgWG.Add(1)
+						go func(id string) {
+							defer rt.bgWG.Done()
+							syncCtx, cancel := context.WithTimeout(bgCtx, 15*time.Second)
+							defer cancel()
+							imv2Rt.RemoveLocalBot(syncCtx, id)
+						}(botID)
 					}
 				}
 			}
@@ -679,7 +693,7 @@ func newM4M5Runtime(
 						})
 					}
 					switch changed.Scope {
-					case "message", "read", "conversation", "conversations", "sync":
+					case "message", "read", "conversation", "conversations", "bots", "sync":
 						wsHub.Broadcast(ws.OutboundMessage{
 							Type: "threads.followed.changed",
 							Payload: map[string]any{
@@ -1185,11 +1199,15 @@ func (a *imBotWakeAdapter) WakeBot(ctx context.Context, req im.BotWakeRequest) (
 	ownerSender := isSelfMemberID(req.Message.SenderMemberID, req.SelfMemberID)
 	wakeTok, busyPolicy := a.tracker.BeginWakeWithPolicy(botID, botMemberID, req.Conversation.ID, req.Conversation.Kind, rootID, msgIDs, deliveryID, ownerSender)
 
+	items := fields.Items
+	if len(req.Items) > 0 {
+		items = append(items, req.Items...)
+	}
 	msgReq := pa.BotMessageRequest{
 		IMWake:           true,
 		Text:             text,
 		Busy:             busyPolicy,
-		Items:            fields.Items,
+		Items:            items,
 		ContextItems:     fields.ContextItems,
 		ComposerDocument: fields.ComposerDocument,
 		DeliveryID:       deliveryID,

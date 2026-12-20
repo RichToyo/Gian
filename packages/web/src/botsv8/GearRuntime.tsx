@@ -217,32 +217,24 @@ export function BotDmVisibilityControl({ botId, disabled = false }: { botId: str
       .finally(() => setBusy(false));
   };
 
-  const autoManaged = policy?.mode === 'auto';
-
   return (
     <div className="row8 inset8" data-testid="bot-dm-visibility-row">
       <div className="row8-text">
         <strong>{t('bots8.gear.dmVisibility')}</strong>
-        <span>{error || (autoManaged ? 'Reachable across all your enrolled hosts while online.' : t('bots8.gear.dmVisibility.hint'))}</span>
+        <span>{error || t('bots8.gear.dmVisibility.hint')}</span>
       </div>
       <div className="row8-ctl">
-        {autoManaged ? (
-          <span className="pill8" data-tone="running" data-testid="bot-dm-visibility-auto">
-            {t('bots8.gear.dmVisibility.public')}
-          </span>
-        ) : (
-          <select
-            className="select8"
-            aria-label={t('bots8.gear.dmVisibility')}
-            data-testid="bot-dm-visibility"
-            value={visibility}
-            disabled={disabled || busy}
-            onChange={event => change(event.target.value === 'public' ? 'public' : 'private')}
-          >
-            <option value="private">{t('bots8.gear.dmVisibility.private')}</option>
-            <option value="public">{t('bots8.gear.dmVisibility.public')}</option>
-          </select>
-        )}
+        <select
+          className="select8"
+          aria-label={t('bots8.gear.dmVisibility')}
+          data-testid="bot-dm-visibility"
+          value={visibility}
+          disabled={disabled || busy}
+          onChange={event => change(event.target.value === 'public' ? 'public' : 'private')}
+        >
+          <option value="private">{t('bots8.gear.dmVisibility.private')}</option>
+          <option value="public">{t('bots8.gear.dmVisibility.public')}</option>
+        </select>
       </div>
       {error && <span className="visually-hidden" role="alert">{error}</span>}
     </div>

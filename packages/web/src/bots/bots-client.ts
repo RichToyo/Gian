@@ -14,7 +14,7 @@ import { loadPaResource } from '../api.js';
 import {
   runAnswerBotAsk, runCreateBot, runCreateBotConnector, runDeleteBot, runEnsureBotConversation, runOpenBotWork,
   runPauseBot, runRotateBotConnector, runRevokeBotConnector, runSaveBotMemoryFile, runSaveBotSettings, runSendBotMessage,
-  runUpdateBotInstructions, runUpdateBotLook, runUpdateBotWorkspace,
+  runUpdateBotInstructions, runUpdateBotLook, runUpdateBotName, runUpdateBotWorkspace,
 } from '../operations/bots.js';
 
 export type BotActivity = 'idle' | 'working' | 'needs_you' | 'paused';
@@ -257,6 +257,10 @@ export async function answerBotAsk(botId: string, askId: string, answer: string)
   return (await runAnswerBotAsk({ botId, askId, answer })).ask;
 }
 
+export async function updateBotName(botId: string, name: string): Promise<BotView> {
+  return (await runUpdateBotName({ botId, name })).bot;
+}
+
 export async function updateBotInstructions(botId: string, instructions: string): Promise<BotView> {
   return (await runUpdateBotInstructions({ botId, instructions })).bot;
 }
@@ -271,11 +275,14 @@ export async function updateBotWorkspace(botId: string, workspaceId: string | nu
   return (await runUpdateBotWorkspace({ botId, workspaceId })).bot;
 }
 
-/** Updates a bot's workspace, instructions, or look via PATCH /api/pa/bots/:id. */
+/** Updates a bot's name, workspace, instructions, or look via PATCH /api/pa/bots/:id. */
 export async function updateBot(
   botId: string,
-  change: { workspaceId?: string | null; instructions?: string; icon?: string; color?: string },
+  change: { name?: string; workspaceId?: string | null; instructions?: string; icon?: string; color?: string },
 ): Promise<BotView> {
+  if (typeof change.name === 'string') {
+    return updateBotName(botId, change.name);
+  }
   if ('workspaceId' in change) {
     return updateBotWorkspace(botId, change.workspaceId ?? null);
   }

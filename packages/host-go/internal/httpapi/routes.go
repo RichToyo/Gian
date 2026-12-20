@@ -48,6 +48,7 @@ type ServerDeps struct {
 	// Optional M3 service overrides and Desktop Remote Broker (auto-wired from Store when *sqlite.DB).
 	RemoteBroker    *desktop.RemoteBrokerClient
 	LocalTranslator translate.LocalAgentTranslator
+	IMScopeChecker  func(ctx context.Context, scopeID string) bool
 	Workspace       *workspace.Service
 	Search          *search.Service
 	Translate       *translate.Service
@@ -119,11 +120,12 @@ func NewHandler(deps ServerDeps) *Server {
 				keys = deps.RemoteBroker
 			}
 			deps.Translate = translate.NewService(translate.ServiceDeps{
-				DB:         sqlDB,
-				Keys:       keys,
-				LocalAgent: deps.LocalTranslator,
-				Bus:        deps.Bus,
-				WSHub:      deps.WSHub,
+				DB:             sqlDB,
+				Keys:           keys,
+				LocalAgent:     deps.LocalTranslator,
+				IMScopeChecker: deps.IMScopeChecker,
+				Bus:            deps.Bus,
+				WSHub:          deps.WSHub,
 			})
 		}
 	}

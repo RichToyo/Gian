@@ -350,6 +350,7 @@ export class ConversationStore {
       throw error;
     }
     if (input.rootId) this.onThreadRead?.();
+    this.emit({});
     return true;
   }
 

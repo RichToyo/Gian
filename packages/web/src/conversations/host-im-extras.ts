@@ -228,8 +228,18 @@ export const hostImExtras: LocalImExtras = {
     signal?.throwIfAborted();
     signal?.addEventListener('abort', cancel, { once: true });
     try {
-      const result = await imRequest<{ text: string; targetLanguage: string }>(path, 'POST',
-        { requestId, text, purpose, sourceId: entryId }, signal);
+      const response = await hostFetch('/api/im/' + path, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ requestId, text, purpose, sourceId: entryId }),
+        ...(signal ? { signal } : {}),
+      });
+      if (!response.ok) {
+        const errBody = await response.json().catch(() => null) as { error?: unknown } | null;
+        const message = typeof errBody?.error === 'string' && errBody.error.trim() ? errBody.error.trim() : undefined;
+        throw new ImRequestError(response.status, message);
+      }
+      const result = await response.json() as { text: string; targetLanguage: string };
       if (typeof result.text !== 'string' || !result.text.trim()) throw new Error('Empty translation');
       return { text: result.text, from: '', to: result.targetLanguage || to };
     } finally {
