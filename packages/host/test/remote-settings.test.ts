@@ -12,7 +12,7 @@ import { createTestClock, listenRemoteApp, makeRemoteTestApp } from '../../remot
 import { createProductionController } from '../../remote-web/src/controller/create.js';
 import { MemoryEncryptedHostCache } from '../../remote-web/src/cache/encrypted-cache.js';
 import { MemoryBrowserIdentityStore } from '../../remote-web/src/transport/identity.js';
-import { createRemoteSettingsController } from '../../web/src/remote-settings/production.js';
+import type { RemoteSettingsAuditEntry, RemoteSettingsSnapshot } from '@gian/shared';
 import { HttpRemoteServerAuthClient, RemoteAccountRetryError } from '../src/remote/server-client.js';
 import { MemoryRemoteIdentity } from '../src/remote/identity.js';
 import { makeTestApp } from './fixtures/test-app.js';
@@ -99,31 +99,83 @@ test('Host Remote HTTP requests time out instead of pinning reconnect forever', 
   );
 });
 
+// The desktop Remote page was retired. Exercise the surviving Host routes
+// directly, including the snapshot returned to an authenticated client.
+async function settingsClient(host: Awaited<ReturnType<typeof makeTestApp>>) {
+  async function read() {
+    const response = await host.fetch('/api/remote/settings');
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get('cache-control'), 'no-store');
+    return await response.json() as RemoteSettingsSnapshot;
+  }
+  let snapshot = await read();
+  async function refresh() { snapshot = await read(); }
+  async function post(path: string, data: object = {}) {
+    const response = await host.fetch('/api/remote/' + path, {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(data),
+    });
+    assert.equal(response.status, 200, path);
+    await refresh();
+  }
+  function pairingPath(action: string) {
+    assert.ok(snapshot.pairing);
+    return 'pairings/' + encodeURIComponent(snapshot.pairing.id) + '/' + action;
+  }
+  return {
+    getState: () => snapshot,
+    refresh,
+    startAccountLogin: (url: string) => post('account/start', { server_url: url }),
+    pollAccountLogin: () => post('account/poll'),
+    enroll: (input: { serverUrl: string; enrollmentToken: string }) =>
+      post('enroll', { server_url: input.serverUrl, enrollment_token: input.enrollmentToken }),
+    disconnect: () => post('disconnect'),
+    reconnect: () => post('reconnect'),
+    disableRemote: () => post('disable'),
+    setPublicUrl: (url: string) => post('public-url', { public_url: url }),
+    setHostName: (name: string) => post('host-name', { host_name: name }),
+    rejectServerIdentityChange: () => post('enrollment/reject-identity'),
+    startPairing: () => post('pairings'),
+    waitForClaim: () => until(async () => {
+      await refresh();
+      return snapshot.pairing?.status === 'pending_confirmation' && snapshot.pairing;
+    }),
+    confirmPairingClaim: () => post(pairingPath('confirm')),
+    cancelPairing: () => post(pairingPath('cancel')),
+    renameDevice: (id: string, name: string) => post('devices/' + encodeURIComponent(id) + '/name', { name }),
+    revokeDevice: (id: string) => post('devices/' + encodeURIComponent(id) + '/revoke'),
+    async loadAudit(id: string) {
+      const response = await host.fetch('/api/remote/devices/' + encodeURIComponent(id) + '/audit');
+      assert.equal(response.status, 200);
+      const { entries } = await response.json() as { entries: RemoteSettingsAuditEntry[] };
+      return entries;
+    },
+  };
+}
+
 async function setup() {
   const host = await makeTestApp();
   const server = await makeRemoteTestApp({ clock: createTestClock(Date.now()) });
   const listener = await listenRemoteApp(server.handle);
-  const controller = createRemoteSettingsController({
-    fetchFn: ((path: string, init?: RequestInit) => host.fetch(path, init)) as typeof fetch,
-    pollIntervalMs: 30,
-  });
-  const unsubscribe = controller.subscribe(() => {});
-  await until(() => controller.getState().enrollment.kind === 'not-enrolled');
-  await controller.startAccountLogin!(listener.url);
-  await controller.pollAccountLogin!();
+  const controller = await settingsClient(host);
+  assert.equal(controller.getState().enrolled, false);
+  await controller.startAccountLogin(listener.url);
+  await controller.pollAccountLogin();
   const issued = await (await server.fetch('/api/v1/admin/host-enrollments', {
     method: 'POST', headers: { authorization: 'Bearer admin-test-token', 'Content-Type': 'application/json' },
     body: JSON.stringify({ protocol: AUTH_PROTOCOL }),
   })).json() as { enrollment_token: string };
   await controller.enroll({ serverUrl: listener.url, enrollmentToken: issued.enrollment_token });
-  assert.equal(controller.getState().enrollment.kind, 'connected');
+  assert.equal(controller.getState().enrolled, true);
+  assert.equal(controller.getState().pending_identity_fingerprint, null);
   // Enrollment answers once stored; the relay connects right after.
   await until(() => host.app.remote.settingsState().connection === 'online');
+  await controller.refresh();
+  assert.equal(controller.getState().connection, 'online');
   assert.ok(!JSON.stringify(controller.getState()).includes(issued.enrollment_token));
   return {
     host, server, listener, controller,
     async close() {
-      unsubscribe(); controller.dispose?.(); host.app.remote.close(); listener.close(); await host.cleanup();
+      host.app.remote.close(); listener.close(); await host.cleanup();
     },
   };
 }
@@ -134,9 +186,9 @@ test('account confirmation does not reconnect a deliberately disconnected Host u
     await context.controller.disconnect();
     assert.equal(context.host.app.remote.enrollment.current()?.connectorEnabled, false);
     await context.host.remoteIdentity.setAccountSession(context.listener.url, null, 'host');
-    await context.controller.startAccountLogin!(context.listener.url);
+    await context.controller.startAccountLogin(context.listener.url);
     assert.equal(context.controller.getState().account?.status, 'pending');
-    await context.controller.pollAccountLogin!();
+    await context.controller.pollAccountLogin();
     assert.equal(context.controller.getState().account?.status, 'authorized');
     assert.equal(context.host.app.remote.enrollment.current()?.connectorEnabled, false);
     assert.equal(context.host.app.remote.settingsState().connection, 'disconnected');
@@ -149,7 +201,7 @@ test('remote rename propagates through Settings to Server without replacing enro
   const context = await setup();
   try {
     const original = context.host.app.remote.enrollment.current()!;
-    await context.controller.setHostName?.('Home Mac');
+    await context.controller.setHostName('Home Mac');
     const saved = context.host.app.remote.enrollment.current()!;
     assert.equal(saved.hostId, original.hostId);
     assert.deepEqual(saved.hostPublicKey, original.hostPublicKey);
@@ -168,9 +220,13 @@ test('failed Server rename leaves the persisted local name unchanged', async t =
   try {
     const original = context.host.app.remote.enrollment.current()!.hostName;
     t.mock.method(HttpRemoteServerAuthClient.prototype, 'renameHost', async () => { throw new Error('offline'); });
-    await context.controller.setHostName?.('Unsaved name');
+    const failed = await context.host.fetch('/api/remote/host-name', {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ host_name: 'Unsaved name' }),
+    });
+    assert.equal(failed.status, 400);
+    assert.deepEqual(await failed.json(), { error: 'remote_action_failed' });
     assert.equal(context.host.app.remote.enrollment.current()!.hostName, original);
-    assert.equal(context.controller.getState().error, 'operation_failed');
   } finally { await context.close(); }
 });
 
@@ -201,19 +257,19 @@ test('paired device rename stays local, persists through Settings, and rejects u
   } finally { await context.close(); }
 });
 
-for (const pairingMode of ['code', 'qr'] as const) test(`live Settings adapter pairs a real Remote Web browser by ${pairingMode} through Server + Host`, async () => {
+for (const pairingMode of ['code', 'qr'] as const) test(`Host settings routes pair a real Remote Web browser by ${pairingMode} through Server + Host`, async () => {
   const context = await setup();
   const { controller, host, listener, server } = context;
   const restorePinStorage = installTestPinStorage();
   let browser: ReturnType<typeof createProductionController> | undefined;
   try {
-    await controller.setPublicUrl?.('https://phone.example.test');
+    await controller.setPublicUrl('https://phone.example.test');
     await controller.startPairing();
     const grant = controller.getState().pairing;
-    assert.equal(grant.kind, 'awaiting-claim');
-    if (grant.kind !== 'awaiting-claim') throw new Error('grant missing');
+    assert.equal(grant?.status, 'pending_claim');
+    assert.ok(grant.code && grant.qr_payload);
     assert.match(grant.code, /^[0-9A-Z]{4}-[0-9A-Z]{4}$/);
-    const qr = new URL(grant.qrPayload);
+    const qr = new URL(grant.qr_payload);
     assert.equal(qr.origin, 'https://phone.example.test');
     assert.equal(qr.pathname, '/', 'QR opens the static entry supported by deployed Servers');
     assert.equal(qr.search, '');
@@ -233,25 +289,27 @@ for (const pairingMode of ['code', 'qr'] as const) test(`live Settings adapter p
       assert.equal(host.app.remote.pairings.latest()?.status, 'pending_claim');
       browser.actions.confirmQrPairing();
     } else browser.actions.submitPairingCode(grant.code);
-    await until(() => controller.getState().pairing.kind === 'claimed');
+    await controller.waitForClaim();
     assert.equal(globalThis.localStorage.getItem('gian.remote.server_identity_fingerprint'), server.handle.services.identity.fingerprint);
     assert.equal(host.app.remote.devices.list().length, 0, 'claim is not authorization');
     const claimed = controller.getState().pairing;
-    if (claimed.kind === 'claimed') {
-      assert.equal(claimed.claim.os, 'iOS');
-      assert.equal(claimed.claim.browser, 'Safari');
-      assert.equal(claimed.claim.networkOrigin, '—', 'do not fabricate location');
-    }
-    await controller.confirmPairingClaim('allow');
+    assert.equal(claimed?.platform, 'iOS');
+    assert.match(claimed.user_agent ?? '', /Safari/);
+    assert.equal(claimed.claimed_network, null, 'do not fabricate location');
+    await controller.confirmPairingClaim();
     await until(() => browser!.state.auth.kind === 'authenticated');
-    await controller.refresh?.();
-    assert.equal(controller.getState().pairing.kind, 'consumed');
+    await controller.refresh();
+    const confirmed = controller.getState().pairing;
+    assert.equal(confirmed?.status, 'confirmed');
+    assert.equal(confirmed.id, grant.id);
+    assert.equal(confirmed.code, null);
+    assert.equal(confirmed.qr_payload, null);
     assert.equal(controller.getState().devices.length, 1);
     assert.equal(controller.getState().devices[0].name, 'iOS · Safari');
-    assert.equal(controller.getState().devices[0].activeConnections, 1);
+    assert.equal(controller.getState().devices[0].active_connections, 1);
     if (pairingMode === 'qr') {
       const hostId = host.app.remote.enrollment.current()!.hostId;
-      await controller.setHostName?.('Renamed Home Mac');
+      await controller.setHostName('Renamed Home Mac');
       await until(() => browser!.state.hosts.find(entry => entry.id === hostId)?.name === 'Renamed Home Mac');
       assert.equal(host.app.remote.enrollment.current()!.hostId, hostId);
       assert.equal(controller.getState().devices.length, 1);
@@ -267,7 +325,8 @@ test('device revoke reauthenticates once after an expired Host access token', as
   try {
     await controller.startPairing();
     const grant = controller.getState().pairing;
-    if (grant.kind !== 'awaiting-claim') throw new Error('grant missing');
+    assert.equal(grant?.status, 'pending_claim');
+    assert.ok(grant.code);
     browser = createProductionController({
       baseUrl: listener.url,
       publicOrigin: 'https://remote.test',
@@ -281,8 +340,8 @@ test('device revoke reauthenticates once after an expired Host access token', as
     });
     assert.equal(browser.state.account?.status, 'signed_out');
     browser.actions.submitPairingCode(grant.code);
-    await until(() => controller.getState().pairing.kind === 'claimed');
-    await controller.confirmPairingClaim('allow');
+    await controller.waitForClaim();
+    await controller.confirmPairingClaim();
     await until(() => browser!.state.auth.kind === 'authenticated');
     const device = host.app.remote.devices.list()[0]!;
 
@@ -298,9 +357,9 @@ test('device revoke reauthenticates once after an expired Host access token', as
     });
 
     await controller.revokeDevice(device.id);
-    await controller.refresh?.();
+    await controller.refresh();
     assert.ok(calls >= 2);
-    assert.equal(controller.getState().devices[0]?.revokeStatus, 'revoked');
+    assert.equal(controller.getState().devices[0]?.revoke_status, 'revoked');
     assert.ok(server.handle.services.repos.getPairing(device.id)?.revoked_at);
   } finally {
     browser?.close();
@@ -330,7 +389,7 @@ test('a device whose pairing the Server no longer has clears on Remove and on th
   const context = await setup();
   const { host, controller } = context;
   const remote = host.app.remote;
-  const statusOf = (id: string) => controller.getState().devices.find(device => device.id === id)?.revokeStatus;
+  const statusOf = (id: string) => controller.getState().devices.find(device => device.id === id)?.revoke_status;
   try {
     // This Server answers a revoke for an id it holds no pairing under (a
     // re-pair replaced and deleted it) as done.
@@ -349,12 +408,12 @@ test('a device whose pairing the Server no longer has clears on Remove and on th
     // A record an older Host left at "Removing…": the next relay connect settles it.
     const stuck = await seedRemoteDevice(remote, 'Tablet');
     remote.devices.revoke(stuck.id);
-    await controller.refresh?.();
+    await controller.refresh();
     assert.equal(statusOf(stuck.id), 'pending-reconciliation');
     const relay = remote.relaySocket!;
     relay.close('socket_closed');
     await until(() => remote.relaySocket !== null && remote.relaySocket !== relay && remote.relaySocket.bound);
-    await until(() => statusOf(stuck.id) === 'revoked');
+    await until(async () => { await controller.refresh(); return statusOf(stuck.id) === 'revoked'; });
     assert.ok(olderServer.mock.calls.some(call => call.arguments[0] === stuck.id));
   } finally { await context.close(); }
 });
@@ -363,7 +422,7 @@ test('an expired token still logs in again before a revoke settles; other refusa
   const context = await setup();
   const { host, controller } = context;
   const remote = host.app.remote;
-  const statusOf = (id: string) => controller.getState().devices.find(device => device.id === id)?.revokeStatus;
+  const statusOf = (id: string) => controller.getState().devices.find(device => device.id === id)?.revoke_status;
   try {
     const logins = t.mock.method(HttpRemoteServerAuthClient.prototype, 'login');
     let answers: Error[] = [];
@@ -432,7 +491,7 @@ test('cancelled grants cannot be revived by a delayed Server claim', async () =>
     await controller.startPairing();
     const grant = host.app.remote.pairings.latest()!;
     await controller.cancelPairing();
-    assert.equal(controller.getState().pairing.kind, 'idle');
+    assert.equal(controller.getState().pairing, null);
     const key = await exportPublicJwk((await generateP256SigningKeyPair()).publicKey);
     assert.throws(() => host.app.remote.pairings.applyServerClaim({
       grantId: grant.grantId, pairingId: 'late-claim', publicKey: key,
@@ -450,7 +509,7 @@ test('disconnect persists, does not mint enrollment, and explicit reconnect resu
   try {
     const hostId = host.app.remote.settingsState().host_id;
     await controller.disconnect();
-    assert.equal(controller.getState().enrollment.kind, 'disconnected');
+    assert.equal(controller.getState().connection, 'disconnected');
     assert.equal(host.app.remote.enrollment.current()?.connectorEnabled, false);
     await host.app.remote.start();
     await host.app.remote.maintainPresence();
@@ -460,7 +519,7 @@ test('disconnect persists, does not mint enrollment, and explicit reconnect resu
     assert.equal(host.app.remote.settingsState().connection, 'online');
     assert.equal(host.app.remote.settingsState().host_id, hostId);
     await controller.disableRemote();
-    assert.equal(controller.getState().enrollment.kind, 'not-enrolled');
+    assert.equal(controller.getState().enrolled, false);
     assert.equal(Boolean(await host.remoteIdentity.getRefreshSecret()), false);
     assert.equal(host.app.remote.relaySocket, null);
   } finally { await context.close(); }
@@ -475,17 +534,19 @@ test('revocation remains pending until Server acknowledgement and reconciles on 
     const stub = t.mock.method(HttpRemoteServerAuthClient.prototype, 'revokeDevice', async () => { throw new Error('offline'); });
     await controller.revokeDevice(device.id);
     assert.equal(host.app.remote.devices.getActive(device.id), null);
-    assert.equal(controller.getState().devices[0].revokeStatus, 'pending-reconciliation');
+    assert.equal(controller.getState().devices[0].revoke_status, 'pending-reconciliation');
     // A Server ACK (rather than local revoked_at) is required for completion.
     stub.mock.restore();
     t.mock.method(HttpRemoteServerAuthClient.prototype, 'revokeDevice', async () => {});
     await host.app.remote.maintainPresence();
-    await controller.refresh?.();
-    assert.equal(controller.getState().devices[0].revokeStatus, 'revoked');
+    await controller.refresh();
+    assert.equal(controller.getState().devices[0].revoke_status, 'revoked');
     host.app.remote.audit.write({ deviceId: device.id, method: 'session.create', commandId: '12345678-secret-tail', resultCategory: 'accepted' });
-    await controller.loadAudit?.(device.id);
-    assert.equal(controller.getState().audit[device.id][0].commandIdSummary, '12345678');
-    assert.equal(controller.getState().audit[device.id][0].result, 'pending');
+    const [entry] = await controller.loadAudit(device.id);
+    assert.equal(entry.deviceId, device.id);
+    assert.equal(entry.commandId, '12345678-secret-tail');
+    assert.equal(entry.method, 'session.create');
+    assert.equal(entry.resultCategory, 'accepted');
   } finally { await context.close(); }
 });
 
@@ -496,8 +557,8 @@ test('identity approval is bound to the displayed fingerprint; rejection retains
     const original = host.app.remote.enrollment.current()!.serverIdentityFingerprint;
     const key = await exportPublicJwk((await generateP256SigningKeyPair()).publicKey);
     await host.app.remote.enrollment.observeServerIdentity({ public_key: key, fingerprint: await identityFingerprint(key) });
-    await controller.refresh?.();
-    assert.equal(controller.getState().enrollment.kind, 'identity-changed');
+    await controller.refresh();
+    assert.equal(controller.getState().pending_identity_fingerprint, await identityFingerprint(key));
     const rejected = await host.fetch('/api/remote/enrollment/confirm-identity', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ expected_fingerprint: 'stale-fingerprint' }),
@@ -505,6 +566,6 @@ test('identity approval is bound to the displayed fingerprint; rejection retains
     assert.equal(rejected.status, 400);
     await controller.rejectServerIdentityChange();
     assert.equal(host.app.remote.enrollment.current()!.serverIdentityFingerprint, original);
-    assert.equal(controller.getState().enrollment.kind, 'disconnected');
+    assert.equal(controller.getState().connection, 'disconnected');
   } finally { await context.close(); }
 });

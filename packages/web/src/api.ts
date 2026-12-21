@@ -11,6 +11,8 @@ import type {
   ProxyCatalogItem,
   ProxyCatalogList,
   ProxyCatalogSourceState,
+  ProxyStatusEvent,
+  SlackConnectionState,
   Session,
   SystemConfig,
   TerminalOptions,
@@ -30,6 +32,8 @@ import {
   parseSessionList,
   isInboxItemPublic,
 } from '@gian/shared';
+
+export type { ProxyStatusEvent, SlackBridgeStatusEvent, SlackConnectionState } from '@gian/shared';
 
 export interface TreeEntry {
   name: string;
@@ -1274,19 +1278,6 @@ export async function runProxyInstall(
   invalidateAgentCache();
   if (!result) throw new AgentApiError('Proxy progress stream ended without a result.');
   return result;
-}
-
-/** The `proxy:status` socket event (contract §4). */
-export interface ProxyStatusEvent {
-  pluginId: string;
-  status: string;
-  stage?: string;
-  operation?: string;
-  version?: string;
-  bytesDownloaded?: number;
-  totalBytes?: number;
-  errorCode?: string;
-  error?: string;
 }
 
 /** Reads a socket message as a `proxy:status` event, or null for anything else. */
@@ -2750,9 +2741,7 @@ export async function hostFetch(path: RequestInfo | URL, init?: RequestInit): Pr
 // body built here; they are never logged, echoed into an error or returned
 // (the Host answers masked values such as `xoxb-...1234`). Empty bot token
 // fields are dropped before sending, so an empty field keeps the saved token.
-// The types live here, next to the calls, until another package needs them.
-
-export type SlackConnectionState = 'unconfigured' | 'stopped' | 'connecting' | 'connected' | 'error';
+// The app-socket event and connection states live in the shared wire contract.
 
 /** The contract's stable codes; any other string is read as unknown. */
 export type SlackBridgeErrorCode =
@@ -2875,19 +2864,6 @@ export type SlackBridgeUnavailableReason = 'im_unavailable' | 'unsupported';
 export interface SlackBridgeAvailability {
   available: boolean;
   reason?: SlackBridgeUnavailableReason | (string & {});
-}
-
-/** The `slack_bridge:status` app-socket event (contract §3.2). */
-export interface SlackBridgeStatusEvent {
-  type: 'slack_bridge:status';
-  target: 'bot' | 'primary' | 'bridge';
-  botId?: string;
-  connectionState?: SlackConnectionState;
-  connectedAt?: string;
-  running: boolean;
-  enabled: boolean;
-  lastError?: string;
-  errorCode?: string;
 }
 
 /** `PUT /config`. Omitted fields keep their value; `""` on a primary token

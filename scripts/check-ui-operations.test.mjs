@@ -184,9 +184,14 @@ test('flags dead bridge surface calls even inside operations/**', async t => {
 });
 
 test('the current tree has no unallowlisted violations in warn mode', () => {
-  assert.deepEqual(REST_MUTATION_TO_OPERATION.uninstallIntegration, ['catalog.uninstallProxy']);
-  assert.deepEqual(REST_MUTATION_TO_OPERATION.connectRemoteEnvironment, ['remote.connectEnvironment']);
-  assert.deepEqual(REST_MUTATION_TO_OPERATION.removeRemoteEnvironment, ['remote.removeEnvironment']);
+  assert.deepEqual(REST_MUTATION_TO_OPERATION.uninstallIntegration, ['catalog.uninstallProxy', 'proxy.uninstall']);
+  assert.deepEqual(REST_MUTATION_TO_OPERATION.saveSettings, ['settings.save']);
+  assert.equal(Object.hasOwn(REST_MUTATION_TO_OPERATION, 'connectRemoteEnvironment'), false);
+  assert.equal(Object.hasOwn(REST_MUTATION_TO_OPERATION, 'removeRemoteEnvironment'), false);
+  // The hidden Slack Bridge still routes writes through registered operations.
+  assert.deepEqual(REST_MUTATION_TO_OPERATION.updateSlackBridgeConfig, [
+    'slackBridge.setEnabled', 'slackBridge.saveConfig', 'slackBridge.saveSharedTokens',
+  ]);
   const { violations, suppressed } = runChecks(rootDir);
   assert.deepEqual(violations, []);
   assert.ok(suppressed.length > 0, 'current migration bypasses must be allowlisted with reasons');

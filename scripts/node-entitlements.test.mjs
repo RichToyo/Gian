@@ -132,13 +132,21 @@ test('hook signs the Go Host and all six Go proxies when bundled', { skip: !darw
   }
 });
 
-test('hook rejects a missing Go Host or missing opt-in bundled Go proxy', () => {
+test('hook rejects a missing Go Host before signing', () => {
   const root = mkdtempSync(join(tmpdir(), 'gian-go-sign-missing-'));
   try {
     assert.throws(
       () => hook.signBundledGoBinaries(join(root, 'Fixture.app'), { identity: '-' }),
       /runtime[\\/]gian-host/,
     );
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('hook rejects a missing opt-in bundled Go proxy after signing the Host', { skip: !darwin }, () => {
+  const root = mkdtempSync(join(tmpdir(), 'gian-go-proxy-missing-'));
+  try {
     const partialApp = join(root, 'Partial.app');
     mkdirSync(join(partialApp, 'Contents', 'Resources', 'runtime'), { recursive: true });
     copyFileSync('/usr/bin/true', join(partialApp, 'Contents', 'Resources', 'runtime', 'gian-host'));

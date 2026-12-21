@@ -204,16 +204,6 @@
       "reviewedOn": "2026-12-15"
     },
     {
-      "path": "packages/web/public/fonts/instrument-sans/InstrumentSans-Italic-Variable.woff2",
-      "sha256": "e958f71ffb2d576dd6a9499bd9bb336ad060ab48e1920b2444d68919dee29ba5",
-      "reviewedOn": "2026-12-20"
-    },
-    {
-      "path": "packages/web/public/fonts/instrument-sans/InstrumentSans-Variable.woff2",
-      "sha256": "aa72922aafcc0dc18f36ec1d805b0212057dabe8b9d5b8b57f67035aea1b826d",
-      "reviewedOn": "2026-12-20"
-    },
-    {
       "path": "packages/web/public/fonts/instrument-serif/InstrumentSerif-Italic.woff2",
       "sha256": "4f7aacc18d491dea8778bbc591db87b9455625899ed5f913957e7fd82604c294",
       "reviewedOn": "2026-12-20"

@@ -3,7 +3,7 @@
   "product": "Gian",
   "repository": "RichToyo/Gian",
   "sourceRepository": "RichToyo/Gian-Dev",
-  "sourceCommit": "ff631b0882c752891d3fc31de96513023ab15904",
+  "sourceCommit": "f96ef6e8921f798e218123d1e8874c1703b9e3df",
   "workingTree": false,
   "files": [
     {
@@ -634,7 +634,7 @@
     {
       "path": "delivery/proxies/scripts/runtime-qualification.test.mjs",
       "mode": 420,
-      "sha256": "b63acb0096700d7338accf7cd2bb03f23b59d76e317e08b72ed3eb717e047a0e"
+      "sha256": "1614d7800cb3795db3ade9fff1aa76ee501f70ca1d246e60a064573db58f44ec"
     },
     {
       "path": "delivery/proxies/scripts/verify-source.mjs",
@@ -6814,7 +6814,7 @@
     {
       "path": "packages/host/test/remote-settings.test.ts",
       "mode": 420,
-      "sha256": "5ff84d4c5a754686f16d8c5b6876f60af471b11f315f5a76d666fa823bdea693"
+      "sha256": "5389ec2c6a05d3b9c26917e58b12935add61c41a207d6f7c09af23c549b3917e"
     },
     {
       "path": "packages/host/test/remote-transcript-page.test.ts",
@@ -12539,7 +12539,7 @@
     {
       "path": "packages/shared/src/web.ts",
       "mode": 420,
-      "sha256": "2c21258987b011bb51f433bd09f899e54dccdc7d94733fce5ab75fda41efd3f1"
+      "sha256": "a224b011c57d183308318c225793ad346d075bbab690316dfe091a73cabbf531"
     },
     {
       "path": "packages/shared/test/action-strip.test.mjs",
@@ -13129,7 +13129,7 @@
     {
       "path": "packages/web/src/api.ts",
       "mode": 420,
-      "sha256": "0a887dc71cd229d3543fa57c7098cbfae145f08493803524beaff13e0c218442"
+      "sha256": "40444250b91c0b439cce6465bca539ddf1ec74025a931d684731d557af5c4dab"
     },
     {
       "path": "packages/web/src/App.tsx",
@@ -17709,7 +17709,7 @@
     {
       "path": "scripts/check-ui-operations.test.mjs",
       "mode": 420,
-      "sha256": "52886a7d22cb532fc65b916bbbd7ec39f25108802804a1c931c73ab9edf039c0"
+      "sha256": "5350761be340b7a85eb9701a83f206205eed96332a9e868a263e2d7357aa8615"
     },
     {
       "path": "scripts/check-version-consistency.mjs",
@@ -17929,12 +17929,12 @@
     {
       "path": "scripts/media-review.json",
       "mode": 420,
-      "sha256": "45bb4acee9f6ad1026986ae81f6833151c848985cf463e3966c6cca595d557f0"
+      "sha256": "1414970c252812d7af6da964a52ff1c936b0406757f21950780181dd6d05325f"
     },
     {
       "path": "scripts/node-entitlements.test.mjs",
       "mode": 420,
-      "sha256": "64a449462f28888c9d537a7032e4532637a85fbb659603566c7dc03fc546c22b"
+      "sha256": "f25ed546c7037ac243f5dddb13be36491f31c92d5bc3f5bdd9fa37081b816b4f"
     },
     {
       "path": "scripts/pa-agy-guard.mjs",
@@ -18074,7 +18074,7 @@
     {
       "path": "scripts/public-english.test.mjs",
       "mode": 420,
-      "sha256": "e2115c282842c2fe7180c92116c354a18c7d686d6c5bd542ab04b0197d191d66"
+      "sha256": "3b23f5df2acc5b83e2038f15d00cb702d68d344276153cbf4db1246f36b7f755"
     },
     {
       "path": "scripts/quality-lock.mjs",
