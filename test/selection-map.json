@@ -1059,10 +1059,9 @@
     {
       "id": "remote-settings-live",
       "patterns": [
-        "packages/web/src/remote-settings/**",
-        "packages/web/src/components/SettingsRemotePage.tsx",
-        "packages/web/src/styles/settings-remote.css",
-        "packages/web/test/remote-settings*.test.*",
+        "packages/web/src/settings/aliases.ts",
+        "packages/web/src/settings/removed-sections.ts",
+        "packages/web/test/settings-remote-removed.test.tsx",
         "packages/shared/src/remote-settings.ts",
         "packages/host/src/remote/settings-routes.ts",
         "packages/host/test/remote-settings.test.ts",
@@ -1085,7 +1084,7 @@
         "typecheck",
         "quality:docs"
       ],
-      "reason": "Production Settings and QR pairing cross the local Host, Remote Server, and browser authorization boundary.",
+      "reason": "Legacy Remote settings links and QR pairing span the desktop UI, local Host, Remote Server, and browser authorization boundary.",
       "optionalPatterns": [
         "docs/operations/remote-settings.md"
       ]
@@ -1109,7 +1108,7 @@
         "packages/host/test/agents-routes.test.ts",
         "packages/web/src/views/agent-dialog.tsx",
         "packages/web/src/views/AgentsView.tsx",
-        "packages/web/src/agents/AgentDetailPanel.tsx",
+        "packages/web/src/agents/AgentDetail.tsx",
         "packages/web/src/operations/**",
         "packages/web/test/agents-view.test.tsx",
         "docs/adr/0102-custom-agent-runtime-binding.md",

@@ -3,7 +3,7 @@
   "product": "Gian",
   "repository": "RichToyo/Gian",
   "sourceRepository": "RichToyo/Gian-Dev",
-  "sourceCommit": "00897028da447eebead10a2b993aafed513a1621",
+  "sourceCommit": "ff631b0882c752891d3fc31de96513023ab15904",
   "workingTree": false,
   "files": [
     {
@@ -18434,7 +18434,7 @@
     {
       "path": "test/catalog.json",
       "mode": 420,
-      "sha256": "c84e7d49b0960734bafcca038a2985f10b6c76be79460aaa7616d75693a23260"
+      "sha256": "771f25768b9db710ad9ed38f75e9c50384bc39473c1860543ccb8a852d0e7750"
     },
     {
       "path": "test/e2e/fixtures/navigation.ts",
@@ -18479,7 +18479,7 @@
     {
       "path": "test/selection-map.json",
       "mode": 420,
-      "sha256": "35f3a674258013c43c7522cb4c20fe9740f424d6c7264f8c79de1f2af1e4faf1"
+      "sha256": "d3b4b22cf52e320093b8d44e7049fa034a4a2f991fde18a2c26524e081e73bad"
     },
     {
       "path": "tsconfig.base.json",
