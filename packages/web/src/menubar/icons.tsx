@@ -45,8 +45,8 @@ export const ICON = {
   circleCheck: 'M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20z M5 12l5 5L20 7',
   settings:
     'M12 8.5a3.5 3.5 0 1 0 0 7 3.5 3.5 0 0 0 0-7z M18.7 12a6 6 0 0 0-.1-1.2l1.8-1.4-1.8-3.1-2.1.8a6.2 6.2 0 0 0-2.1-1.2L14 3.5h-4l-.4 2.4a6.2 6.2 0 0 0-2.1 1.2l-2.1-.8-1.8 3.1 1.8 1.4a6 6 0 0 0 0 2.4l-1.8 1.4 1.8 3.1 2.1-.8a6.2 6.2 0 0 0 2.1 1.2l.4 2.4h4l.4-2.4a6.2 6.2 0 0 0 2.1-1.2l2.1.8 1.8-3.1-1.8-1.4c.07-.4.1-.8.1-1.2z',
-  // Generic Agent mark for mixed/unknown identity — the exact geometry the
-  // main app already uses (CustomView), never an invented brand.
+  // Generic Agent mark for mixed/unknown identity — the lucide `Bot`
+  // geometry the main app uses, never an invented brand.
   bot: [
     'M12 8V4H8',
     'M20 8H4a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-8a2 2 0 0 0-2-2z',

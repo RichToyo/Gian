@@ -15,6 +15,7 @@ import type { MsgItem, StatusItem } from '../types.js';
 import { answerBotAsk, type BotAsk, type BotDetail, type BotEvent, type BotView } from './bots-client.js';
 import { refreshBot } from './bots-store.js';
 import { BotAvatar } from '../components/AssistantAvatar.js';
+import { Button, Card, Chip } from '../ui/index.js';
 
 /** A message the owner sent that the bot has not received yet. */
 export interface PendingBotMessage {
@@ -235,43 +236,43 @@ function AskCard({ botId, bot, ask, workerName, onOpenWorker }: {
     }
   };
   const worker = ask.sessionId ? workerName(ask.sessionId) : undefined;
+  // WS-7: the WS-2 card, chip and buttons; sentence case, no eyebrow.
   return (
-    <div className="needs-you-card bot-ask" data-testid={`bot-ask-${ask.id}`} role="group" aria-label={t('bot.ask.head')}>
-      <div className="needs-you-top">
+    <Card variant="padded" className="bot-ask" data-testid={`bot-ask-${ask.id}`} role="group" aria-label={t('bot.ask.head')}>
+      <div className="bot-ask-head">
         {bot && <BotAvatar bot={bot} size={16} />}
-        <small className="needs-you-head">
-          {t('bot.ask.head')}{worker ? ` · ${t('assistant.needsYou.worker')} “${worker}”` : ''}
-        </small>
+        <Chip tone="warning" dot>{t('bot.ask.head')}</Chip>
+        {worker && <span className="bot-ask-worker">{`${t('assistant.needsYou.worker')} “${worker}”`}</span>}
       </div>
-      <p className="bot-ask-question"><MarkdownText linksOnly>{ask.question}</MarkdownText></p>
+      <div className="bot-ask-question"><MarkdownText linksOnly>{ask.question}</MarkdownText></div>
       {ask.options.length > 0 && (
         <div className="bot-ask-options">
           {ask.options.map(option => (
-            <button key={option} type="button" className="btn sm secondary" disabled={busy}
+            <Button key={option} size="sm" disabled={busy}
                     data-testid={`bot-ask-option-${option}`} onClick={() => void submit(option)}>
               {option}
-            </button>
+            </Button>
           ))}
         </div>
       )}
       <form className="bot-ask-answer" onSubmit={event => { event.preventDefault(); void submit(answer); }}>
         <input
-          className="input"
+          className="bot-ask-input"
           value={answer}
           placeholder={t('bot.ask.placeholder')}
           aria-label={t('bot.ask.placeholder')}
           onChange={event => setAnswer(event.target.value)}
         />
         {ask.sessionId && onOpenWorker && (
-          <button type="button" className="btn sm ghost" onClick={() => onOpenWorker(ask.sessionId!)}>
+          <Button variant="ghost" size="sm" onClick={() => onOpenWorker(ask.sessionId!)}>
             {t('assistant.needsYou.open')}
-          </button>
+          </Button>
         )}
-        <button type="submit" className="btn sm primary" disabled={busy || !answer.trim()} data-testid="bot-ask-send">
+        <Button type="submit" variant="primary" size="sm" disabled={busy || !answer.trim()} data-testid="bot-ask-send">
           {t('bot.ask.answer')}
-        </button>
+        </Button>
       </form>
-    </div>
+    </Card>
   );
 }
 

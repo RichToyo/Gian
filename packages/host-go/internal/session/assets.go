@@ -33,6 +33,53 @@ var proxyLogoFileBase = map[string]string{
 
 func (m *Manager) serveProxyLogo(w http.ResponseWriter, r *http.Request, rawPluginID, variant string) {
 	canonID := proxy.CanonicalProviderID(rawPluginID)
+	v := strings.ToLower(strings.TrimSpace(variant))
+	if v == "" {
+		v = "light"
+	}
+	if v != "light" && v != "dark" {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "logo not found"})
+		return
+	}
+	// Prefer verified signed catalog branding asset when present so remote catalog plugins work seamlessly.
+	if m.catalogMgr != nil {
+		if idx := m.catalogMgr.CurrentIndex(); idx != nil {
+			for _, p := range idx.Plugins {
+				if p.PluginID == rawPluginID || proxy.CanonicalProviderID(p.PluginID) == canonID {
+					var relPath, mediaType string
+					if p.Branding != nil {
+						if v == "dark" {
+							relPath, mediaType = p.Branding.Dark.Path, p.Branding.Dark.MediaType
+						} else {
+							relPath, mediaType = p.Branding.Light.Path, p.Branding.Light.MediaType
+						}
+					} else if p.Logos != nil {
+						relPath = p.Logos[v]
+						mediaType = "image/png"
+						if strings.HasSuffix(strings.ToLower(relPath), ".webp") {
+							mediaType = "image/webp"
+						}
+					}
+					if relPath != "" {
+						if data, err := m.catalogMgr.ReadCatalogAsset(relPath); err == nil && len(data) > 0 {
+							if mediaType == "" {
+								mediaType = "image/png"
+							}
+							sum := sha256.Sum256(data)
+							w.Header().Set("Content-Type", mediaType)
+							w.Header().Set("Cache-Control", "private, max-age=300")
+							w.Header().Set("ETag", `"`+hex.EncodeToString(sum[:])+`"`)
+							w.Header().Set("X-Content-Type-Options", "nosniff")
+							w.WriteHeader(http.StatusOK)
+							_, _ = w.Write(data)
+							return
+						}
+					}
+					break
+				}
+			}
+		}
+	}
 	base, ok := proxyLogoFileBase[canonID]
 	if !ok && m.db != nil {
 		// Defensive fallback: if a caller passes an agent UUID, resolve its pluginId.
@@ -42,14 +89,6 @@ func (m *Manager) serveProxyLogo(w http.ResponseWriter, r *http.Request, rawPlug
 		}
 	}
 	if !ok {
-		writeJSON(w, http.StatusNotFound, map[string]string{"error": "logo not found"})
-		return
-	}
-	v := strings.ToLower(strings.TrimSpace(variant))
-	if v == "" {
-		v = "light"
-	}
-	if v != "light" && v != "dark" {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "logo not found"})
 		return
 	}
@@ -76,8 +115,43 @@ func (m *Manager) handleGetProxyLogoVariant(w http.ResponseWriter, r *http.Reque
 }
 
 func (m *Manager) handleGetProxyDoc(w http.ResponseWriter, r *http.Request) {
-	canonID := proxy.CanonicalProviderID(r.PathValue("pluginId"))
+	rawPluginID := r.PathValue("pluginId")
+	canonID := proxy.CanonicalProviderID(rawPluginID)
 	docKey := strings.ToLower(strings.TrimSpace(r.PathValue("document")))
+	if m.catalogMgr != nil {
+		if idx := m.catalogMgr.CurrentIndex(); idx != nil {
+			for _, p := range idx.Plugins {
+				if p.PluginID == rawPluginID || proxy.CanonicalProviderID(p.PluginID) == canonID {
+					var relPath string
+					if p.Documentation != nil {
+						switch docKey {
+						case "overview":
+							relPath = p.Documentation.Overview.Path
+						case "setup":
+							relPath = p.Documentation.Setup.Path
+						case "usage":
+							relPath = p.Documentation.Usage.Path
+						case "troubleshooting":
+							relPath = p.Documentation.Troubleshooting.Path
+						}
+					} else if p.Docs != nil {
+						relPath = p.Docs[docKey]
+					}
+					if relPath != "" {
+						if data, err := m.catalogMgr.ReadCatalogAsset(relPath); err == nil && len(data) > 0 {
+							w.Header().Set("Content-Type", "text/markdown; charset=utf-8")
+							w.Header().Set("Cache-Control", "private, max-age=300")
+							w.Header().Set("X-Content-Type-Options", "nosniff")
+							w.WriteHeader(http.StatusOK)
+							_, _ = w.Write(data)
+							return
+						}
+					}
+					break
+				}
+			}
+		}
+	}
 	var meta *bundledProxyMetadata
 	for i := range canonicalBundledProxyCatalog {
 		if proxy.CanonicalProviderID(canonicalBundledProxyCatalog[i].PluginID) == canonID {
@@ -183,7 +257,8 @@ func (m *Manager) loadOrRenderMacAppIcon(ctx context.Context, appName string) ([
 	if m.dataDir != "" {
 		cacheDir := filepath.Join(m.dataDir, "app-icons")
 		_ = os.MkdirAll(cacheDir, 0o700)
-		safeKey := hex.EncodeToString(sha256.New().Sum([]byte(appName)))[:24]
+		sum := sha256.Sum256([]byte(appName))
+		safeKey := hex.EncodeToString(sum[:])[:24]
 		cachePath = filepath.Join(cacheDir, safeKey+".png")
 		if data, err := os.ReadFile(cachePath); err == nil && len(data) > 0 {
 			return data, true

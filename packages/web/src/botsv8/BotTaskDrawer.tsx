@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { CalendarClock, Check, ChevronDown, ChevronRight, Hand, X } from 'lucide-react';
+import { CalendarClock, Check, ChevronDown, ChevronRight, Hand, ListChecks, X } from 'lucide-react';
 import type { PaBotActivityView, PaNeedsYouItem, PaTaskSummary } from '@gian/shared';
 import { cancelPaJob } from '../assistants/pa-client.js';
 import { refreshBotActivity, useBotAgents } from '../bots/bots-store.js';
@@ -8,6 +8,10 @@ import { confirm, toast } from '../feedback.js';
 import { useT } from '../i18n/index.js';
 import { useOperationDispatch } from '../operations/use-operations.js';
 import { frequencySummary } from '../presentation/schedule.js';
+import { Button, EmptyState, StatusDot } from '../ui/index.js';
+import { BotDrawerSkeleton } from './BotSkeleton.js';
+import { WorkerStatus } from './status.js';
+import { workerState } from '../conversations/sidebar-model.js';
 
 interface DrawerJob {
   id: string;
@@ -107,15 +111,15 @@ function NeedsAttentionCard({ botId, item, onOpenSession }: {
     }
   };
   return (
-    <div className="bp8-ask" data-testid={`botpane-ask-${item.id}`}>
+    <div className="ui-card bp8-ask" data-testid={`botpane-ask-${item.id}`}>
       <strong>{item.title}</strong>
       {item.detail && <span className="bp8-dim">{item.detail}</span>}
       <div className="bp8-ask-actions">
         {item.kind === 'ask' && item.options.map((option, index) => (
-          <button key={option} type="button" className={index === 0 ? 'btn8 primary8' : 'btn8'} disabled={busy} onClick={() => void answer(option)}>{option}</button>
+          <Button key={option} size="sm" variant={index === 0 ? 'primary' : 'secondary'} disabled={busy} onClick={() => void answer(option)}>{option}</Button>
         ))}
         {(item.kind === 'approval' || item.options.length === 0) && item.sessionId && (
-          <button type="button" className="btn8" onClick={() => onOpenSession(item.sessionId!)}>{t('bots8.pane.open')}</button>
+          <Button size="sm" variant="secondary" onClick={() => onOpenSession(item.sessionId!)}>{t('bots8.pane.open')}</Button>
         )}
       </div>
     </div>
@@ -133,15 +137,10 @@ function WorkerRow({ worker, agentName, needsAttention, now, open, onOpen }: {
   const t = useT();
   const dispatch = useOperationDispatch();
   const running = activeWorker(worker);
-  const tone = worker.status === 'failed' || worker.status === 'stopped'
-    ? 'failed'
-    : worker.status === 'pending' || (worker.status === 'active' && needsAttention)
-      ? 'waiting'
-      : worker.status === 'active' ? 'running' : 'done';
-  const label = tone === 'waiting' ? t('bots8.status.waiting')
-    : tone === 'running' ? t('bots8.status.running')
-      : tone === 'failed' ? t(worker.status === 'stopped' ? 'bots8.status.stopped' : 'bots8.status.failed')
-        : t('bots8.status.done');
+  // B-02: a dot with a tooltip; a chip only for Needs you and Failed.
+  const state = worker.status === 'pending' || (worker.status === 'active' && needsAttention)
+    ? 'waiting' as const
+    : worker.status === 'active' ? 'working' as const : workerState(worker.status === 'completed' ? 'done' : worker.status);
   const metadata = [agentName, worker.model ?? worker.modelId, worker.effort].filter(Boolean).join(' · ');
   const duration = formatDrawerDuration(worker.createdAt, running ? now : worker.updatedAt);
   return (
@@ -149,7 +148,7 @@ function WorkerRow({ worker, agentName, needsAttention, now, open, onOpen }: {
       <button type="button" className="bp8-worker-open" onClick={onOpen}>
         <span className="bp8-worker-top">
           <strong>{worker.title}</strong>
-          <span className="pill8 bp8-worker-status" data-tone={tone}>{label}</span>
+          <span className="bp8-worker-status"><WorkerStatus state={state} /></span>
         </span>
         <span className="bp8-worker-meta">
           {[metadata, duration].filter(Boolean).join(' · ')}
@@ -157,10 +156,10 @@ function WorkerRow({ worker, agentName, needsAttention, now, open, onOpen }: {
         {worker.report && <span className="bp8-worker-report">{worker.report}</span>}
       </button>
       {running && (
-        <button type="button" className="bp8-worker-stop" aria-label={t('bots8.pane.stopWorker')}
+        <Button size="sm" variant="ghost" className="bp8-worker-stop" aria-label={t('bots8.pane.stopWorker')}
                 onClick={event => { event.stopPropagation(); void dispatch('session.stop', { sessionId: worker.sessionId }); }}>
           {t('bots8.pane.stop')}
-        </button>
+        </Button>
       )}
     </div>
   );
@@ -202,16 +201,21 @@ function OpenJobCard({ job, workers, agents, waitingSessions, now, openWorkerId,
     }
   };
   return (
-    <article className="bp8-job" data-testid={`botpane-job-${job.id}`}>
+    <article className="ui-card bp8-job" data-testid={`botpane-job-${job.id}`}>
       <div className="bp8-job-head">
         <button type="button" className="bp8-job-toggle" aria-expanded={expanded} onClick={() => setExpanded(value => !value)}>
-          <span className="bp8-job-title"><i className="b8-dot" data-tone="running" aria-hidden /><strong>{job.title}</strong></span>
+          <span className="bp8-job-title"><StatusDot tone="success" pulse className="bp8-job-dot" /><strong>{job.title}</strong></span>
           <span className="bp8-dim">{[count, runningCount > 0 ? t('bots8.pane.runningCount').replace('{n}', String(runningCount)) : null, formatDrawerDuration(job.createdAt, now)].filter(Boolean).join(' · ')}</span>
         </button>
-        <button type="button" className="bp8-job-cancel" disabled={cancelling} onClick={() => void cancel()}>{t('bots8.pane.cancel')}</button>
+        <Button size="sm" variant="ghost" className="bp8-job-cancel" disabled={cancelling} onClick={() => void cancel()}>{t('bots8.pane.cancel')}</Button>
         {expanded ? <ChevronDown aria-hidden /> : <ChevronRight aria-hidden />}
       </div>
       {expanded && <p className="bp8-job-goal">{job.goal}</p>}
+      {workers.length > 0 && (
+        <div className="bp8-job-bar" role="progressbar" aria-valuemin={0} aria-valuemax={workers.length} aria-valuenow={doneCount} aria-label={count}>
+          <i style={{ width: `${Math.round((doneCount / workers.length) * 100)}%` }} />
+        </div>
+      )}
       <div className="bp8-job-workers">
         {workers.map(worker => (
           <WorkerRow key={worker.id} worker={worker} now={now} open={openWorkerId === worker.sessionId}
@@ -310,34 +314,43 @@ export function BotTaskDrawer({ botId, detail, activity, openWorkerId, onOpenWor
   const shownCompleted = showAll ? completedJobs : completedJobs.slice(0, 5);
   const workerProps = { agents, waitingSessions, now, openWorkerId, onOpenWorker };
 
+  // Nothing loaded yet (B-04): skeleton rows, not an empty drawer.
+  if (detail === null && activity === null) return <BotDrawerSkeleton />;
+  const quiet = !hasAttention && !hasRunning;
   return (
     <>
       {hasAttention && (
-        <section data-testid="botpane-attention">
-          <h4 className="cap8"><Hand aria-hidden />{t('bots8.pane.attention')}</h4>
+        <section className="bp8-sec" data-testid="botpane-attention">
+          <h4 className="bp8-sec-head"><Hand aria-hidden /><span>{t('bots8.pane.attention')}</span><span className="bp8-sec-n">{needs.length + pendingWorkers.length + failedWorkers.length}</span></h4>
           {needs.map(item => <NeedsAttentionCard key={item.id} botId={botId} item={item} onOpenSession={onOpenSession} />)}
           {pendingWorkers.map(worker => (
-            <div className="bp8-ask" key={worker.id} data-testid={`botpane-pending-${worker.id}`}>
+            <div className="ui-card bp8-ask" key={worker.id} data-testid={`botpane-pending-${worker.id}`}>
               <strong>{worker.title}</strong>
               <span className="bp8-dim">{t('bots8.pane.pendingApproval')}</span>
-              <div className="bp8-ask-actions"><button type="button" className="btn8" onClick={() => onOpenWorker(worker.sessionId)}>{t('bots8.pane.open')}</button></div>
+              <div className="bp8-ask-actions"><Button size="sm" variant="secondary" onClick={() => onOpenWorker(worker.sessionId)}>{t('bots8.pane.open')}</Button></div>
             </div>
           ))}
           {failedWorkers.map(worker => (
-            <button type="button" className="bp8-ask bp8-attention-failed" key={worker.id} onClick={() => onOpenWorker(worker.sessionId)}>
+            <button type="button" className="ui-card bp8-ask bp8-attention-failed" key={worker.id} onClick={() => onOpenWorker(worker.sessionId)}>
               <strong>{worker.title}</strong><span className="bp8-dim">{t('bots8.pane.failedOpen')}</span>
             </button>
           ))}
         </section>
       )}
 
-      <section data-testid="botpane-current">
-        <h4 className="cap8">{t('bots8.pane.current')}</h4>
+      {(quiet || hasRunning) && <section className="bp8-sec" data-testid="botpane-current">
+        {quiet ? (
+          // B-01: a designed empty state instead of a bare "Nothing in progress.".
+          <EmptyState kind="cleared" className="bp8-empty-state" icon={<ListChecks />} data-testid="botpane-empty"
+                      title={t('bots8.drawer.empty.title')} description={t('bots8.drawer.empty.body')} />
+        ) : (
+          <h4 className="bp8-sec-head"><span>{t('bots8.pane.current')}</span>{hasRunning && <span className="bp8-sec-n">{openJobs.length + standalone.length}</span>}</h4>
+        )}
         {openJobs.map(job => (
           <OpenJobCard key={job.id} job={job} workers={workers.filter(worker => worker.jobId === job.id)} {...workerProps} />
         ))}
         {standalone.length > 0 && (
-          <div className="bp8-standalone" data-testid="botpane-standalone">
+          <div className="ui-card bp8-standalone" data-testid="botpane-standalone">
             <h5>{t('bots8.pane.standalone')}</h5>
             {standalone.map(worker => (
               <WorkerRow key={worker.id} worker={worker} now={now} open={openWorkerId === worker.sessionId}
@@ -346,13 +359,13 @@ export function BotTaskDrawer({ botId, detail, activity, openWorkerId, onOpenWor
             ))}
           </div>
         )}
-        {!hasRunning && <p className="bp8-empty">{t('bots8.pane.noWork')}</p>}
-      </section>
+      </section>}
 
       {(deadlines.length > 0 || schedules.length > 0) && (
-        <section data-testid="botpane-schedules">
-          <button type="button" className="cap8 bp8-section-toggle" aria-expanded={schedulesOpen} onClick={() => setSchedulesOpen(value => !value)}>
-            <CalendarClock aria-hidden /><span>{t('bots8.pane.schedules')} · {scheduleCount}</span>
+        <section className="bp8-sec" data-testid="botpane-schedules">
+          <button type="button" className="bp8-sec-head bp8-section-toggle" aria-expanded={schedulesOpen}
+                  aria-label={`${t('bots8.pane.schedules')} · ${scheduleCount}`} onClick={() => setSchedulesOpen(value => !value)}>
+            <CalendarClock aria-hidden /><span>{t('bots8.pane.schedules')}</span><span className="bp8-sec-n">{scheduleCount}</span>
             {schedulesOpen ? <ChevronDown aria-hidden /> : <ChevronRight aria-hidden />}
           </button>
           {schedulesOpen && (
@@ -368,24 +381,27 @@ export function BotTaskDrawer({ botId, detail, activity, openWorkerId, onOpenWor
         </section>
       )}
 
-      <section data-testid="botpane-completed-section">
-        <button type="button" className="cap8 bp8-section-toggle" aria-expanded={completedOpen} onClick={() => setCompletedOpen(value => !value)}>
-          <span>{t('bots8.pane.completedShort')} · {completedJobs.length}</span>
-          {completedOpen ? <ChevronDown aria-hidden /> : <ChevronRight aria-hidden />}
-        </button>
-        {completedOpen && (
-          <div className="bp8-completed-list">
-            {shownCompleted.map(job => (
-              <CompletedJob key={job.id} job={job} workers={workers.filter(worker => worker.jobId === job.id)} {...workerProps} />
-            ))}
-            {completedJobs.length > 5 && (
-              <button type="button" className="link8" onClick={() => setShowAll(value => !value)}>
-                {showAll ? t('bots8.pane.showLess') : t('bots8.pane.showAll').replace('{n}', String(completedJobs.length))}
-              </button>
-            )}
-          </div>
-        )}
-      </section>
+      {completedJobs.length > 0 && (
+        <section className="bp8-sec" data-testid="botpane-completed-section">
+          <button type="button" className="bp8-sec-head bp8-section-toggle" aria-expanded={completedOpen}
+                  aria-label={`${t('bots8.pane.completedShort')} · ${completedJobs.length}`} onClick={() => setCompletedOpen(value => !value)}>
+            <Check aria-hidden /><span>{t('bots8.pane.completedShort')}</span><span className="bp8-sec-n">{completedJobs.length}</span>
+            {completedOpen ? <ChevronDown aria-hidden /> : <ChevronRight aria-hidden />}
+          </button>
+          {completedOpen && (
+            <div className="bp8-completed-list">
+              {shownCompleted.map(job => (
+                <CompletedJob key={job.id} job={job} workers={workers.filter(worker => worker.jobId === job.id)} {...workerProps} />
+              ))}
+              {completedJobs.length > 5 && (
+                <button type="button" className="link8" onClick={() => setShowAll(value => !value)}>
+                  {showAll ? t('bots8.pane.showLess') : t('bots8.pane.showAll').replace('{n}', String(completedJobs.length))}
+                </button>
+              )}
+            </div>
+          )}
+        </section>
+      )}
     </>
   );
 }

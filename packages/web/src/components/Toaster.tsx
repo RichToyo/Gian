@@ -1,4 +1,4 @@
-import { useEffect, useSyncExternalStore } from 'react';
+import { useEffect, useRef, useSyncExternalStore } from 'react';
 import {
   dismissToast,
   getSnapshot,
@@ -8,9 +8,9 @@ import {
   type ToastKind,
   type ToastRecord,
 } from '../feedback.js';
-import { ICON_SIZE_SMALL } from '@gian/chat-ui';
-import { CircleCheck, CircleX, Info, TriangleAlert, X, type LucideIcon } from 'lucide-react';
+import { CircleCheck, CircleX, Info, TriangleAlert, type LucideIcon } from 'lucide-react';
 import { useT } from '../i18n/index.js';
+import { ToastCard, ToastRegion } from '../ui/index.js';
 
 const KIND_ICON: Record<ToastKind, LucideIcon> = {
   info: Info,
@@ -19,29 +19,42 @@ const KIND_ICON: Record<ToastKind, LucideIcon> = {
   error: CircleX,
 };
 
-function ToastIcon({ kind }: { kind: ToastKind }) {
-  const Glyph = KIND_ICON[kind];
-  return <Glyph aria-hidden />;
+/** Runs every toast's auto-dismiss timer, shown or not, so a toast queued
+ *  behind a newer one still expires on time. Each timer starts once, when
+ *  its toast first appears. */
+function useToastTimers(toasts: readonly ToastRecord[]) {
+  const timers = useRef(new Map<string, ReturnType<typeof setTimeout>>());
+  useEffect(() => {
+    const live = new Set(toasts.map(toast => toast.id));
+    for (const [id, handle] of timers.current) {
+      if (!live.has(id)) { clearTimeout(handle); timers.current.delete(id); }
+    }
+    for (const toast of toasts) {
+      if (toast.duration <= 0 || timers.current.has(toast.id)) continue;
+      timers.current.set(toast.id, setTimeout(() => {
+        timers.current.delete(toast.id);
+        dismissToast(toast.id);
+      }, toast.duration));
+    }
+  }, [toasts]);
+  useEffect(() => {
+    const map = timers.current;
+    return () => { map.forEach(clearTimeout); map.clear(); };
+  }, []);
 }
 
-function ToastCard({ toast }: { toast: ToastRecord }) {
-  useEffect(() => {
-    if (toast.duration <= 0) return;
-    const handle = setTimeout(() => dismissToast(toast.id), toast.duration);
-    return () => clearTimeout(handle);
-  }, [toast.id, toast.duration]);
-
+function ToastView({ toast }: { toast: ToastRecord }) {
+  const t = useT();
+  const Glyph = KIND_ICON[toast.kind];
   return (
-    <div className={`toast toast-${toast.kind}`} role="status" aria-live="polite">
-      <span className="toast-ico"><ToastIcon kind={toast.kind} /></span>
-      <div className="toast-body">
-        {toast.title && <div className="toast-title">{toast.title}</div>}
-        <div className="toast-msg">{toast.message}</div>
-      </div>
-      <button type="button" className="toast-x" aria-label="Dismiss" onClick={() => dismissToast(toast.id)}>
-        <X size={ICON_SIZE_SMALL} aria-hidden />
-      </button>
-    </div>
+    <ToastCard
+      tone={toast.kind}
+      icon={<Glyph />}
+      title={toast.title}
+      message={toast.message}
+      dismissLabel={t('ui.toast.dismiss')}
+      onDismiss={() => dismissToast(toast.id)}
+    />
   );
 }
 
@@ -90,17 +103,21 @@ function ConfirmModal({ record }: { record: ConfirmRecord }) {
 }
 
 /** Single mount point for app-wide toasts + confirm dialogs. Place once near
- *  the app root; everything else drives it via `toast()` / `confirm()`. */
+ *  the app root; everything else drives it via `toast()` / `confirm()`.
+ *  Toasts (0.8.2, G-08): bottom-centre, one at a time (the newest shows;
+ *  older ones keep their timers and reappear only if still due). */
 export function Toaster() {
   const snap = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+  useToastTimers(snap.toasts);
+  const visible = snap.toasts[snap.toasts.length - 1] ?? null;
   // One confirm at a time — show the oldest pending request.
   const activeConfirm = snap.confirms[0] ?? null;
   return (
     <>
-      {snap.toasts.length > 0 && (
-        <div className="toast-region" aria-live="polite">
-          {snap.toasts.map(t => <ToastCard key={t.id} toast={t} />)}
-        </div>
+      {visible && (
+        <ToastRegion>
+          <ToastView key={visible.id} toast={visible} />
+        </ToastRegion>
       )}
       {activeConfirm && <ConfirmModal record={activeConfirm} />}
     </>

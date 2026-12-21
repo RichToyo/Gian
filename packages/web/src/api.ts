@@ -1,14 +1,16 @@
-import { remoteAgentIdentity, loadRemoteAgentCatalog, optionModels, remoteRequest, RemotePairingError, RemoteRequestError,
-  RemoteServerIdentityChangedError, splitRemoteSteer, type RemoteEnvironment } from './remote-environments.js';
 import type {
+  AgentImpactResult,
   AgentInstallResult,
   AgentProxyDefaults,
   AgentProxyUpdateCheck,
   EventEnvelope,
   Executor,
   ProductExecutor,
+  HostCapabilitiesResponse,
   ProxyCatalogEntry,
+  ProxyCatalogItem,
   ProxyCatalogList,
+  ProxyCatalogSourceState,
   Session,
   SystemConfig,
   TerminalOptions,
@@ -24,6 +26,7 @@ import type {
   ManagedRuntimeGeneration,
 } from '@gian/shared';
 import {
+  isSession,
   parseSessionList,
   isInboxItemPublic,
 } from '@gian/shared';
@@ -36,57 +39,6 @@ export interface TreeEntry {
 
 export async function loadLinkPreviewResponse(url: string, signal?: AbortSignal): Promise<Response> {
   return fetch(`/api/link-preview?url=${encodeURIComponent(url)}`, { signal });
-}
-
-async function remoteHttp<T>(path: string, body?: unknown, method?: 'DELETE'): Promise<T> {
-  const response = await fetch('/api/remote' + path, { credentials: 'same-origin', cache: 'no-store',
-    ...(method === 'DELETE' ? { method: 'DELETE' } : {}),
-    ...(body === undefined ? {} : { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }) });
-  if (!response.ok) throw new RemoteRequestError(response.status);
-  return response.json() as Promise<T>;
-}
-
-export function loadRemoteEnvironmentResponse<T>(path: string, body?: unknown): Promise<T> {
-  if (body !== undefined && !/^\/environments\/[^/]+\/agents\/[^/]+\/catalog$/.test(path)) {
-    throw new Error('Remote query transport does not accept mutations.');
-  }
-  return remoteHttp(path, body);
-}
-
-export async function connectRemoteEnvironment(input: {
-  server_url: string; code: string; name: string; confirm_server_identity?: string;
-}, signal?: AbortSignal): Promise<unknown> {
-  signal?.throwIfAborted();
-  const response = await fetch('/api/remote/environments', { credentials: 'same-origin', cache: 'no-store',
-    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(input) });
-  if (response.status === 409 || response.status === 429 || response.status === 502) {
-    const body = await response.json().catch(() => null) as {
-      error?: unknown; code?: unknown; previous_fingerprints?: unknown; fingerprint?: unknown; retry_after_seconds?: unknown;
-    } | null;
-    if (response.status === 409 && body?.error === 'server_identity_changed' && typeof body.fingerprint === 'string'
-      && Array.isArray(body.previous_fingerprints) && body.previous_fingerprints.every(item => typeof item === 'string')) {
-      throw new RemoteServerIdentityChangedError(body.previous_fingerprints as string[], body.fingerprint);
-    }
-    if (response.status === 409 && body?.error === 'pairing_rejected') {
-      throw new RemotePairingError('rejected', typeof body.code === 'string' ? body.code : undefined);
-    }
-    if (response.status === 502 && body?.error === 'pairing_unreachable') throw new RemotePairingError('unreachable');
-    if (response.status === 429 && body?.error === 'pairing_rate_limited') {
-      const seconds = Number(body.retry_after_seconds ?? response.headers.get('retry-after'));
-      throw new RemotePairingError('rateLimited', undefined, Number.isFinite(seconds) && seconds > 0 ? Math.ceil(seconds) : 60);
-    }
-  }
-  if (!response.ok) throw new RemoteRequestError(response.status);
-  return response.json();
-}
-
-/** Remove and Restore answer with the full environment list. */
-export function removeRemoteEnvironment(id: string): Promise<{ environments?: RemoteEnvironment[] }> {
-  return remoteHttp(`/environments/${encodeURIComponent(id)}`, undefined, 'DELETE');
-}
-
-export function restoreRemoteEnvironment(id: string): Promise<{ environments?: RemoteEnvironment[] }> {
-  return remoteHttp(`/environments/${encodeURIComponent(id)}/restore`, {});
 }
 
 export function makeWsUrl(): string {
@@ -109,6 +61,15 @@ export async function loadArchivedSessions(): Promise<Session[]> {
   const res = await fetch('/api/sessions?archived=true');
   if (!res.ok) throw new Error(`Archived sessions load failed (${res.status})`);
   return parseSessionList(await res.json());
+}
+
+export async function loadSession(id: string): Promise<Session | null> {
+  const res = await fetch(`/api/sessions/${encodeURIComponent(id)}`);
+  if (res.status === 404) return null;
+  if (!res.ok) throw new Error(`Session load failed (${res.status})`);
+  const body: unknown = await res.json();
+  if (!isSession(body)) throw new Error('Invalid session response');
+  return body;
 }
 
 export async function rebindDeletedSessionAgent(
@@ -216,9 +177,7 @@ export async function loadWorkingTrees(options: { refresh?: boolean } = {}): Pro
   // Keep transport failure distinct from a legitimate empty list. Callers can
   // then retain the last known-good picker contents instead of flashing empty.
   if (!res.ok) throw new Error(`working trees request failed (${res.status})`);
-  const local = (await res.json()) as WorkingTree[];
-  const remote = await remoteRequest<WorkingTree[]>('/working-trees').catch(() => []);
-  return [...local, ...(Array.isArray(remote) ? remote : [])];
+  return (await res.json()) as WorkingTree[];
 }
 
 export async function loadTree(workingTreeId: string, path: string): Promise<TreeEntry[]> {
@@ -541,9 +500,6 @@ export async function loadProxyModels(
   executor: 'claude' | 'codex',
   agentId?: string | null,
 ): Promise<Array<import('@gian/shared').CcModelCapabilities | import('@gian/shared').CodexModelCapabilities>> {
-  if (remoteAgentIdentity(agentId)) {
-    return optionModels((await loadRemoteAgentCatalog(agentId!)).configOptions) as Array<import('@gian/shared').CcModelCapabilities | import('@gian/shared').CodexModelCapabilities>;
-  }
   const query = agentId ? `?agent=${encodeURIComponent(agentId)}` : '';
   const res = await fetch(`/api/proxy/${executor}/models${query}`);
   if (!res.ok) return [];
@@ -555,15 +511,6 @@ export async function loadProxyCapabilities(
   executor: Executor,
   agentId?: string | null,
 ): Promise<ProxyCapabilities> {
-  if (remoteAgentIdentity(agentId)) {
-    const { catalog, steer } = splitRemoteSteer(await loadRemoteAgentCatalog(agentId!));
-    const mode = catalog.configOptions.find(option => option.role === 'approval_mode');
-    return { ...catalog, models: optionModels(catalog.configOptions), slashCommands: [],
-      modes: mode?.choices?.map(choice => ({ id: String(choice.value), label: choice.displayName,
-        description: choice.description ?? '', isDefault: choice.value === mode.defaultValue })) ?? [],
-      capabilities: { ...(catalog.resolveSupported ? { 'catalog.resolve': 1 } : {}),
-        ...(steer ? { 'turn.steer': 1 } : {}) } } as unknown as ProxyCapabilities;
-  }
   const query = agentId ? `?agent=${encodeURIComponent(agentId)}` : '';
   const response = await fetch(`/api/proxy/${executor}/capabilities${query}`);
   return agentResponse<ProxyCapabilities>(response);
@@ -590,11 +537,6 @@ export async function loadResolvedProxyCatalog(
   },
   agentId?: string | null,
 ): Promise<import('@gian/shared').ResolvedProxyCatalog> {
-  if (remoteAgentIdentity(agentId)) {
-    const { catalog } = splitRemoteSteer(await loadRemoteAgentCatalog(agentId!, params));
-    if (!catalog.resolvedDefaults) throw new Error('Remote catalog resolution unavailable');
-    return { ...catalog, slashCommands: [], resolvedDefaults: catalog.resolvedDefaults };
-  }
   const query = agentId ? `?agent=${encodeURIComponent(agentId)}` : '';
   return postJson(`/api/proxy/${executor}/catalog/resolve${query}`, params);
 }
@@ -1010,6 +952,9 @@ export async function createAgent(input: CreateAgentInput): Promise<UserAgentSta
 export interface UpdateAgentInput {
   name?: string;
   home?: { kind: 'managed' } | { kind: 'custom'; path: string };
+  /** v0.8.2 WS-4a (BE-2): switch between the managed runtime and a custom
+   *  executable. The Host stops the Agent's running sessions first. */
+  runtime?: { kind: 'managed' } | { kind: 'custom'; path: string };
   cliPath?: string | null;
   proxy?: ProductExecutor;
   defaults?: Partial<AgentProxyDefaults>;
@@ -1130,6 +1075,364 @@ export async function checkAgentProxyUpdate(
   });
   return agentResponse<AgentProxyUpdateCheck>(response);
 }
+
+// ── Agents and Proxies on demand (v0.8.2 WS-4a) ─────────────────────────────
+// The download-mode Proxy contract (`docs/releases/0.8.2/proxy-download-mode.md`
+// on feat/0.8.2-proxy-download-mode @ dc657e18) plus the BE-1/2 reads the
+// Agents page needs. Field names follow that contract and its Host code. Every
+// field the contract adds is optional here, so a Host without download mode
+// still parses (the page then reads the 0.8.1 projection). Nothing in this
+// block caches; the Agents page owns its state.
+
+export type ProxyItemStatus = 'available' | 'downloading' | 'installed' | 'update_available' | 'error';
+export type ProxyStage = 'downloading' | 'verifying' | 'extracting' | 'testing' | 'activating';
+
+/** `installation.operation` (Q-PD1): the Host's active or failed operation,
+ *  `null` when idle. It survives a reload, so the page restores an in-flight
+ *  install, update, rollback or uninstall from it. */
+export interface ProxyOperationSnapshot {
+  /** `install` | `update` | `uninstall` | `rollback`. */
+  kind?: string;
+  /** Alias of `kind` kept by the Host for older clients. */
+  operation?: string;
+  /** A `ProxyStage`, or `error` for a failed operation. */
+  stage?: string;
+  version?: string;
+  bytesDownloaded?: number;
+  totalBytes?: number;
+  message?: string;
+  errorCode?: string;
+  errorMessage?: string;
+  startedAt?: string;
+  updatedAt?: string;
+}
+
+export type ProxyItemInstallation = Omit<ProxyCatalogItem['installation'], 'source'> & {
+  /** `gian-official` for signed catalog installs; anything else is local (Q-PD9). */
+  source: string | null;
+  sha256?: string | null;
+  latestSha256?: string | null;
+  downloadSize?: number | null;
+  operation?: ProxyOperationSnapshot | null;
+  /** The version Roll back returns to; `null` when there is none (Q-PD4).
+   *  Absent on a Host before dc657e18. */
+  previousVersion?: string | null;
+};
+
+/** One `catalog.items[]` entry with the download-mode fields. */
+export interface ProxyItem extends Omit<ProxyCatalogItem, 'installation'> {
+  status?: ProxyItemStatus;
+  /** Installed version when installed, otherwise the latest. */
+  version?: string | null;
+  sha256?: string | null;
+  error?: { code: string; message: string } | null;
+  capabilities?: { launchArgs?: boolean };
+  installation: ProxyItemInstallation;
+}
+
+export interface ProxyCatalogSource extends ProxyCatalogSourceState {
+  /** When the cached signed catalog was issued, if the Host exposes it (Q-PD13). */
+  issuedAt?: string | null;
+}
+
+export interface ProxyListResponse {
+  proxies: ProxyCatalogEntry[];
+  catalog: { source: ProxyCatalogSource; items: ProxyItem[] };
+}
+
+/** `GET /api/proxies` read as the download-mode list. */
+export async function loadProxyList(): Promise<ProxyListResponse> {
+  const response = await fetch('/api/proxies');
+  const body = await agentResponse<Partial<ProxyListResponse>>(response);
+  return {
+    proxies: body.proxies ?? [],
+    catalog: {
+      source: body.catalog?.source ?? { id: null, sequence: null, state: 'empty', error: null },
+      items: body.catalog?.items ?? [],
+    },
+  };
+}
+
+/** `GET /api/proxies/{id}`: the Host wraps the catalog item in `proxy`. */
+export async function loadProxyItem(pluginId: string): Promise<ProxyItem | null> {
+  const response = await fetch(`/api/proxies/${encodeURIComponent(pluginId)}`);
+  if (response.status === 404) return null;
+  const body = await agentResponse<{ proxy?: ProxyItem }>(response);
+  return body.proxy ?? null;
+}
+
+/** One NDJSON `progress` frame of an install or update. */
+export interface ProxyProgressFrame {
+  pluginId?: string;
+  stage: ProxyStage;
+  version?: string;
+  bytesDownloaded?: number;
+  totalBytes?: number;
+  message?: string;
+}
+
+export interface ProxyInstallResult {
+  installed: boolean;
+  status: string;
+  plugin?: { pluginId?: string; version?: string };
+  receipt?: Record<string, unknown>;
+}
+
+const PROXY_STAGES = new Set<string>(['downloading', 'verifying', 'extracting', 'testing', 'activating']);
+const MAX_PROXY_FRAME_BYTES = 64 * 1024;
+const MAX_PROXY_FRAMES = 20_000;
+
+function proxyNumber(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : undefined;
+}
+
+function proxyText(value: unknown, max = 256): string | undefined {
+  return typeof value === 'string' && value.length <= max ? value : undefined;
+}
+
+function proxyProgress(frame: Record<string, unknown>): ProxyProgressFrame | null {
+  if (typeof frame.stage !== 'string' || !PROXY_STAGES.has(frame.stage)) return null;
+  const progress: ProxyProgressFrame = { stage: frame.stage as ProxyStage };
+  const pluginId = proxyText(frame.pluginId);
+  const version = proxyText(frame.version);
+  const message = proxyText(frame.message, 2048);
+  const bytes = proxyNumber(frame.bytesDownloaded);
+  const total = proxyNumber(frame.totalBytes);
+  if (pluginId) progress.pluginId = pluginId;
+  if (version) progress.version = version;
+  if (message) progress.message = message;
+  if (bytes !== undefined) progress.bytesDownloaded = bytes;
+  if (total !== undefined) progress.totalBytes = total;
+  return progress;
+}
+
+/**
+ * Install or update one Proxy (`POST /api/proxies/{id}/install|update`) and
+ * read its NDJSON progress (`Accept: application/x-ndjson`). Each `progress`
+ * frame goes to `onProgress`; the `result` frame resolves; an `error` frame
+ * or an HTTP error rejects with an `AgentApiError` carrying the contract's
+ * `code` (CHECKSUM_MISMATCH, NETWORK_UNAVAILABLE, …). A Host that answers
+ * with plain JSON instead resolves with that body.
+ */
+export async function runProxyInstall(
+  pluginId: string,
+  mode: 'install' | 'update',
+  onProgress?: (frame: ProxyProgressFrame) => void,
+): Promise<ProxyInstallResult> {
+  const response = await fetch(`/api/proxies/${encodeURIComponent(pluginId)}/${mode}`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', accept: 'application/x-ndjson' },
+    body: '{}',
+  });
+  if (!response.ok || !response.headers.get('content-type')?.includes('application/x-ndjson') || !response.body) {
+    const body = await agentResponse<ProxyInstallResult>(response);
+    invalidateAgentCache();
+    return body;
+  }
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder('utf-8', { fatal: true });
+  let pending = '';
+  let frames = 0;
+  let result: ProxyInstallResult | null = null;
+  const consume = (line: string): void => {
+    if (line.trim() === '') return;
+    if (new TextEncoder().encode(line).length > MAX_PROXY_FRAME_BYTES) throw new AgentApiError('Proxy progress frame is too large.');
+    frames += 1;
+    if (frames > MAX_PROXY_FRAMES) throw new AgentApiError('Proxy progress stream exceeded its frame limit.');
+    let frame: Record<string, unknown>;
+    try {
+      frame = JSON.parse(line) as Record<string, unknown>;
+    } catch {
+      throw new AgentApiError('Proxy progress stream returned invalid JSON.');
+    }
+    if (!frame || typeof frame !== 'object') throw new AgentApiError('Proxy progress stream returned an invalid frame.');
+    if (frame.type === 'progress') {
+      const progress = proxyProgress(frame);
+      if (progress) { try { onProgress?.(progress); } catch { /* presentation callback */ } }
+      return;
+    }
+    if (frame.type === 'error') {
+      throw new AgentApiError(proxyText(frame.error, 2048) ?? 'Proxy install failed.', proxyText(frame.code, 128));
+    }
+    if (frame.type === 'result') {
+      result = frame as unknown as ProxyInstallResult;
+    }
+  };
+  while (true) {
+    const chunk = await reader.read();
+    if (chunk.done) break;
+    pending += decoder.decode(chunk.value, { stream: true });
+    let newline = pending.indexOf('\n');
+    while (newline >= 0) {
+      consume(pending.slice(0, newline));
+      pending = pending.slice(newline + 1);
+      newline = pending.indexOf('\n');
+    }
+  }
+  pending += decoder.decode();
+  if (pending !== '') consume(pending);
+  invalidateAgentCache();
+  if (!result) throw new AgentApiError('Proxy progress stream ended without a result.');
+  return result;
+}
+
+/** The `proxy:status` socket event (contract §4). */
+export interface ProxyStatusEvent {
+  pluginId: string;
+  status: string;
+  stage?: string;
+  operation?: string;
+  version?: string;
+  bytesDownloaded?: number;
+  totalBytes?: number;
+  errorCode?: string;
+  error?: string;
+}
+
+/** Reads a socket message as a `proxy:status` event, or null for anything else. */
+export function parseProxyStatusEvent(raw: unknown): ProxyStatusEvent | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const message = raw as { type?: unknown; payload?: unknown };
+  if (message.type !== 'proxy:status' || !message.payload || typeof message.payload !== 'object') return null;
+  const payload = message.payload as Record<string, unknown>;
+  const pluginId = proxyText(payload.pluginId);
+  const status = proxyText(payload.status, 64);
+  if (!pluginId || !status) return null;
+  const event: ProxyStatusEvent = { pluginId, status };
+  const stage = proxyText(payload.stage, 64);
+  const operation = proxyText(payload.operation, 64);
+  const version = proxyText(payload.version);
+  const errorCode = proxyText(payload.errorCode, 128);
+  const error = proxyText(payload.error, 2048);
+  const bytes = proxyNumber(payload.bytesDownloaded);
+  const total = proxyNumber(payload.totalBytes);
+  if (stage) event.stage = stage;
+  if (operation) event.operation = operation;
+  if (version) event.version = version;
+  if (errorCode) event.errorCode = errorCode;
+  if (error) event.error = error;
+  if (bytes !== undefined) event.bytesDownloaded = bytes;
+  if (total !== undefined) event.totalBytes = total;
+  return event;
+}
+
+/** `GET /api/capabilities` (BE-1 B9). Null when the Host predates it. */
+export async function loadHostCapabilities(): Promise<HostCapabilitiesResponse | null> {
+  try {
+    const response = await fetch('/api/capabilities');
+    if (!response.ok) return null;
+    const body = await response.json() as Partial<HostCapabilitiesResponse>;
+    return body && typeof body === 'object' && body.features ? body as HostCapabilitiesResponse : null;
+  } catch {
+    return null;
+  }
+}
+
+/** `GET /api/agents/{id}/impact` (BE-2 B6): the sessions a runtime change stops. */
+export async function loadAgentImpact(agentId: string): Promise<AgentImpactResult> {
+  const response = await fetch(`/api/agents/${encodeURIComponent(agentId)}/impact`);
+  return agentResponse<AgentImpactResult>(response);
+}
+
+// v0.8.2 WS-4c: Agent Launch Command Management (agents-page.md §4–7, BE-1).
+// Shapes are the packages/shared launch types; the Host returns secrets
+// redacted (`{ key, secret: true, hasValue }`) and masks them in the preview.
+// A secret value only ever travels in a PUT body; these helpers never log,
+// cache or store a body.
+
+type SharedLaunchConfig = import('@gian/shared').AgentLaunchConfig;
+type SharedLaunchCatalog = import('@gian/shared').ProviderLaunchCatalog;
+type SharedLaunchValidation = import('@gian/shared').AgentLaunchValidationResult;
+
+/** One environment entry of a launch write; no `value` on a secret keeps the stored one. */
+export interface AgentLaunchEnvWrite {
+  key: string;
+  secret: boolean;
+  value?: string;
+  /** A secret key kept without a value ("Not set"): never sent with a value. */
+  unset?: boolean;
+}
+
+export interface AgentLaunchWrite {
+  customArgs: string[];
+  env: AgentLaunchEnvWrite[];
+}
+
+/** `GET /api/agents/{id}/launch`: the redacted launch, the provider catalog and the running count. */
+export interface AgentLaunchState {
+  agentId: string;
+  pluginId: string;
+  launch: SharedLaunchConfig;
+  catalog: SharedLaunchCatalog;
+  runningSessionCount: number;
+  /** When Gian installed the managed runtime (RFC 3339); null for a custom runtime or when unknown. */
+  runtimeInstalledAt?: string | null;
+}
+
+export async function loadAgentLaunch(agentId: string): Promise<AgentLaunchState> {
+  const response = await fetch(`/api/agents/${encodeURIComponent(agentId)}/launch`);
+  return agentResponse<AgentLaunchState>(response);
+}
+
+/** `GET /api/proxies/{pluginId}/launch-catalog`: locked and suggested flags and keys. */
+export async function loadProviderLaunchCatalog(pluginId: string): Promise<SharedLaunchCatalog> {
+  const response = await fetch(`/api/proxies/${encodeURIComponent(pluginId)}/launch-catalog`);
+  return agentResponse<SharedLaunchCatalog>(response);
+}
+
+export type AgentLaunchSaveResult =
+  | { kind: 'saved'; agent: UserAgentStatus; stoppedSessions: number }
+  /** 400 with the Host's field-level validation (LOCKED_ARG, LOCKED_ENV, …). */
+  | { kind: 'invalid'; validation: SharedLaunchValidation; message: string };
+
+/**
+ * `PUT /api/agents/{id}/launch`. A validation failure resolves as `invalid`
+ * so the editor can map it onto its rows; any other failure rejects.
+ */
+export async function saveAgentLaunch(
+  agentId: string,
+  write: AgentLaunchWrite & { restartSessions?: boolean },
+): Promise<AgentLaunchSaveResult> {
+  const response = await fetch(`/api/agents/${encodeURIComponent(agentId)}/launch`, {
+    method: 'PUT',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(write),
+  });
+  if (response.status === 400) {
+    const body = await response.json().catch(() => null) as { error?: string; validation?: SharedLaunchValidation } | null;
+    if (body?.validation) return { kind: 'invalid', validation: body.validation, message: body.error ?? '' };
+    throw new AgentApiError(body?.error ?? 'Agent request failed (400)');
+  }
+  const body = await agentResponse<{ agent: UserAgentStatus; stoppedSessions?: number }>(response);
+  return { kind: 'saved', agent: cacheAgent(body.agent), stoppedSessions: body.stoppedSessions ?? 0 };
+}
+
+/** The draft a preview or probe is computed for (never a secret value). */
+export interface AgentLaunchDraftRequest {
+  launch?: AgentLaunchWrite;
+  runtime?: { kind: 'managed' } | { kind: 'custom'; path: string };
+}
+
+/** `POST /api/agents/{id}/launch-preview`: the effective command, secrets masked by the Host. */
+export async function previewAgentLaunch(agentId: string, draft: AgentLaunchDraftRequest): Promise<import('@gian/shared').AgentLaunchPreview> {
+  const response = await fetch(`/api/agents/${encodeURIComponent(agentId)}/launch-preview`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(draft),
+  });
+  return agentResponse<import('@gian/shared').AgentLaunchPreview>(response);
+}
+
+/** `POST /api/agents/{id}/probe`: the runtime's `--version` with a code (V1–V7). */
+export async function probeAgentLaunch(agentId: string, draft: AgentLaunchDraftRequest): Promise<import('@gian/shared').AgentProbeResult> {
+  const response = await fetch(`/api/agents/${encodeURIComponent(agentId)}/probe`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(draft),
+  });
+  return agentResponse<import('@gian/shared').AgentProbeResult>(response);
+}
+// ── end of Agents and Proxies on demand (v0.8.2 WS-4a) ──────────────────────
 
 export async function loadSlashCommands(
   executor: 'claude' | 'codex',
@@ -1669,9 +1972,14 @@ async function postOpenResponse(
   });
   if (res.ok) return { ok: true };
   try {
-    return await res.json() as { error: string };
+    const data = (await res.json()) as { error?: unknown; message?: unknown } | null;
+    const message =
+      typeof data?.error === 'string' && data.error.trim() ? data.error.trim()
+      : typeof data?.message === 'string' && data.message.trim() ? data.message.trim()
+      : `Failed to open file (HTTP ${res.status})`;
+    return { error: message };
   } catch {
-    return { error: `HTTP ${res.status}` };
+    return { error: `Failed to open file (HTTP ${res.status})` };
   }
 }
 
@@ -1904,155 +2212,6 @@ export async function resolveScheduleConfirmation(
     },
   );
   return scheduleResponse<import('@gian/shared').ScheduleConfirmation>(response);
-}
-
-// ---------------------------------------------------------------------------
-// Customization Inventory (Issue #50) — read-only.
-// Wire shapes mirror `packages/proxy-protocol/src/customization.ts` (the
-// frozen contract); they are re-declared here because the protocol package is
-// Node-only (node:buffer/node:path) and the web bundle must not import it.
-// The Host API is `packages/host/src/web/routes/customizations.ts`.
-// ---------------------------------------------------------------------------
-
-export const CUSTOMIZATION_KINDS = ['skill', 'mcp', 'hook', 'rule'] as const;
-export type CustomizationKind = typeof CUSTOMIZATION_KINDS[number];
-
-export type CustomizationListStatus =
-  'ok' | 'provider_unsupported' | 'proxy_unsupported' | 'unavailable';
-export type InventoryCompleteness = 'effective' | 'configured' | 'partial' | 'none';
-export type CustomizationActivation =
-  'enabled' | 'disabled' | 'shadowed' | 'pending_trust' | 'invalid' | 'unknown';
-export type CustomizationScopeLevel = 'user' | 'workspace' | 'directory' | 'system' | 'unknown';
-export type CustomizationOriginKind =
-  'builtin' | 'user_file' | 'project_file' | 'plugin' | 'managed' | 'unknown';
-export type CustomizationDiscoveryMethod =
-  'provider_api' | 'provider_cli' | 'config_parse' | 'filesystem_scan';
-export type RuleEffectStatus =
-  'effective' | 'imported' | 'subtree' | 'inactive' | 'unreadable' | 'unknown' | 'configured';
-
-export interface CustomizationDiagnostic {
-  code: string;
-  message: string;
-}
-
-interface CustomizationItemBase {
-  id: string;
-  kind: CustomizationKind;
-  name: string;
-  description?: string;
-  nativeType?: string;
-  nativeStatus?: string;
-  activation: CustomizationActivation;
-  scope: { level: CustomizationScopeLevel; root?: string; native?: string };
-  origin: { kind: CustomizationOriginKind; path?: string; label?: string };
-  discovery: { method: CustomizationDiscoveryMethod };
-  warnings?: CustomizationDiagnostic[];
-}
-
-export interface SkillCustomizationItem extends CustomizationItemBase {
-  kind: 'skill';
-  skill: {
-    format: 'agent-skill' | 'legacy-command' | 'provider-builtin' | 'unknown';
-    entryPath?: string;
-    invocation?: string;
-    userInvocable: boolean | null;
-    modelInvocable: boolean | null;
-  };
-}
-
-export interface McpCustomizationItem extends CustomizationItemBase {
-  kind: 'mcp';
-  mcp: {
-    transport: 'stdio' | 'http' | 'sse' | 'websocket' | 'other' | 'unknown';
-    targetSummary?: string;
-    toolCount?: number;
-  };
-}
-
-export interface HookCustomizationItem extends CustomizationItemBase {
-  kind: 'hook';
-  hook: {
-    nativeEvent: string;
-    matcher?: string;
-    handler: { nativeType: string; targetSummary: string };
-    timeoutMs?: number;
-  };
-}
-
-export interface RuleCustomizationItem extends CustomizationItemBase {
-  kind: 'rule';
-  rule: {
-    appliesTo?: string;
-    lineCount?: number;
-    truncated: boolean;
-    status: RuleEffectStatus;
-  };
-}
-
-export type CustomizationItem =
-  SkillCustomizationItem | McpCustomizationItem | HookCustomizationItem | RuleCustomizationItem;
-
-export interface CustomizationListResult {
-  kind: CustomizationKind;
-  status: CustomizationListStatus;
-  completeness: InventoryCompleteness;
-  observedAt: string;
-  items: CustomizationItem[];
-  truncated: boolean;
-  diagnostics: CustomizationDiagnostic[];
-}
-
-export interface CustomizationInventoryResult {
-  agentId: string;
-  workspaceId: string | null;
-  fetchedAt: string;
-  kinds: Partial<Record<CustomizationKind, CustomizationListResult>>;
-}
-
-export interface CustomizationDetailResult {
-  kind: CustomizationKind;
-  id: string;
-  status: 'ok' | 'unavailable';
-  observedAt: string;
-  text: string;
-  truncated: boolean;
-  diagnostics?: CustomizationDiagnostic[];
-}
-
-function customizationQuery(workspaceId: string | null, refresh: boolean): string {
-  const params = new URLSearchParams();
-  if (workspaceId) params.set('workspaceId', workspaceId);
-  if (refresh) params.set('refresh', '1');
-  const query = params.toString();
-  return query ? `?${query}` : '';
-}
-
-/** One-shot aggregate inventory for one Agent + scope. Per-kind failures are
- *  facts inside each kind's Result — this only rejects on request-level
- *  (4xx) or transport/502 failures. */
-export async function loadCustomizationInventory(
-  agentId: string,
-  workspaceId: string | null,
-  options: { refresh?: boolean } = {},
-): Promise<CustomizationInventoryResult> {
-  const response = await fetch(
-    `/api/agents/${encodeURIComponent(agentId)}/customizations${customizationQuery(workspaceId, options.refresh ?? false)}`,
-  );
-  return agentResponse<CustomizationInventoryResult>(response);
-}
-
-/** Lazy detail (entry text / sanitized configuration view) for one item. */
-export async function loadCustomizationDetail(
-  agentId: string,
-  workspaceId: string | null,
-  kind: CustomizationKind,
-  itemId: string,
-  options: { refresh?: boolean } = {},
-): Promise<CustomizationDetailResult> {
-  const response = await fetch(
-    `/api/agents/${encodeURIComponent(agentId)}/customizations/${kind}/items/${encodeURIComponent(itemId)}${customizationQuery(workspaceId, options.refresh ?? false)}`,
-  );
-  return agentResponse<CustomizationDetailResult>(response);
 }
 
 /** Same-origin link preview query; Host owns SSRF validation. */
@@ -2578,6 +2737,332 @@ export async function imRequest<T>(path: string, method = 'GET', body?: unknown,
   return response.json();
 }
 
-export async function hostFetch(path: string, init?: RequestInit): Promise<Response> {
+export async function hostFetch(path: RequestInfo | URL, init?: RequestInit): Promise<Response> {
   return fetch(path, { credentials: 'same-origin', cache: 'no-store', ...init });
 }
+
+// ── Slack Bridge (v0.8.2) ────────────────────────────────────────────────
+// WS-3d (docs/releases/0.8.2/design/slack-bridge.md §10). The Local
+// Direct-to-Slack Bridge routes, `/api/slack-bridge/*`, plus its capability
+// flag on `/api/capabilities`. Contract: `feat/0.8.2-local-slack-bridge` @
+// 51493dc6, `docs/releases/0.8.2/local-slack-bridge-contract.md`.
+// Secrets: token fields are write-only. They only ever travel in a request
+// body built here; they are never logged, echoed into an error or returned
+// (the Host answers masked values such as `xoxb-...1234`). Empty bot token
+// fields are dropped before sending, so an empty field keeps the saved token.
+// The types live here, next to the calls, until another package needs them.
+
+export type SlackConnectionState = 'unconfigured' | 'stopped' | 'connecting' | 'connected' | 'error';
+
+/** The contract's stable codes; any other string is read as unknown. */
+export type SlackBridgeErrorCode =
+  | 'invalid_auth' | 'missing_scope' | 'user_not_found' | 'channel_not_found' | 'rate_limited'
+  | 'network' | 'http_error' | 'missing_token' | 'auth_failed' | 'slack_error' | 'unknown';
+
+export type SlackBridgeSecretBackend = 'keychain' | 'host_file_aead' | 'vault' | (string & {});
+
+export interface SlackBridgeBot {
+  botId: string;
+  memberId?: string;
+  displayName?: string;
+  handle?: string;
+  configured: boolean;
+  slackAppId?: string;
+  slackBotUserId?: string;
+  slackBotId?: string;
+  dmChannelId?: string;
+  dmError?: string;
+  dmErrorCode?: string;
+  gianConvId?: string;
+  botTokenSet: boolean;
+  botTokenMasked?: string;
+  appTokenSet: boolean;
+  appTokenMasked?: string;
+  connectionState: SlackConnectionState;
+  lastError?: string;
+  errorCode?: string;
+  connectedAt?: string;
+}
+
+export interface SlackBridgePrimaryApp {
+  configured: boolean;
+  botTokenSet: boolean;
+  botTokenMasked?: string;
+  appTokenSet: boolean;
+  appTokenMasked?: string;
+  userTokenSet: boolean;
+  userTokenMasked?: string;
+  connectionState: SlackConnectionState;
+  lastError?: string;
+  errorCode?: string;
+  connectedAt?: string;
+}
+
+export interface SlackBridgeChannelMapping {
+  gianConvId: string;
+  slackChannelId: string;
+  /** Optional on the wire (Q-SB15); the UI falls back to `gianConvId`. */
+  name?: string;
+  kind?: string;
+}
+
+export interface SlackBridgeLocalChannel {
+  gianConvId: string;
+  name?: string;
+  kind?: string;
+}
+
+export interface SlackBridgeStatus {
+  enabled: boolean;
+  running: boolean;
+  ownerSlackUserId: string;
+  thinkingEmoji: string;
+  doneEmoji: string;
+  autoChannels: boolean;
+  secretBackend: SlackBridgeSecretBackend;
+  primaryApp: SlackBridgePrimaryApp;
+  bots: SlackBridgeBot[];
+  localChannelMappings: SlackBridgeChannelMapping[];
+  unmappedLocalChannels: SlackBridgeLocalChannel[];
+}
+
+export interface SlackBridgeStepResult {
+  ok: boolean;
+  skipped?: boolean;
+  error?: string;
+  errorCode?: string;
+}
+
+/** `POST /bots/{botId}/test` and the `verification` of `PUT /bots/{botId}`. */
+export interface SlackBridgeVerification {
+  ok: boolean;
+  botId?: string;
+  team?: string;
+  teamId?: string;
+  botUser?: string;
+  slackBotUserId?: string;
+  slackBotId?: string;
+  dmChannelId?: string;
+  authTest: SlackBridgeStepResult;
+  socketMode: SlackBridgeStepResult;
+  dmOpen: SlackBridgeStepResult;
+}
+
+export interface SlackBridgePrimaryTestResult {
+  ok: boolean;
+  team?: string;
+  teamId?: string;
+  botUser?: string;
+  slackBotUserId?: string;
+  slackBotId?: string;
+  userDisplay?: string;
+  userId?: string;
+  authTest: SlackBridgeStepResult;
+  socketMode: SlackBridgeStepResult;
+  userAuth: SlackBridgeStepResult;
+}
+
+export interface SlackBridgeManifest {
+  botId: string;
+  botName?: string;
+  botHandle?: string;
+  manifest?: unknown;
+  manifestJson: string;
+}
+
+export type SlackBridgeUnavailableReason = 'im_unavailable' | 'unsupported';
+
+export interface SlackBridgeAvailability {
+  available: boolean;
+  reason?: SlackBridgeUnavailableReason | (string & {});
+}
+
+/** The `slack_bridge:status` app-socket event (contract §3.2). */
+export interface SlackBridgeStatusEvent {
+  type: 'slack_bridge:status';
+  target: 'bot' | 'primary' | 'bridge';
+  botId?: string;
+  connectionState?: SlackConnectionState;
+  connectedAt?: string;
+  running: boolean;
+  enabled: boolean;
+  lastError?: string;
+  errorCode?: string;
+}
+
+/** `PUT /config`. Omitted fields keep their value; `""` on a primary token
+ *  removes it; `channelMap`, when sent, is the full non-DM map. */
+export interface SlackBridgeConfigPatch {
+  enabled?: boolean;
+  ownerSlackUserId?: string;
+  primaryBotToken?: string;
+  primaryAppToken?: string;
+  primaryUserToken?: string;
+  thinkingEmoji?: string;
+  doneEmoji?: string;
+  autoChannels?: boolean;
+  channelMap?: Record<string, string>;
+}
+
+/** `PUT /bots/{botId}`. An empty or missing token keeps the saved one. */
+export interface SlackBridgeBotUpsert {
+  slackAppId?: string;
+  botToken?: string;
+  appToken?: string;
+  verify?: boolean;
+}
+
+export interface SlackBridgeBotUpsertResult {
+  bot: SlackBridgeBot;
+  verification?: SlackBridgeVerification;
+}
+
+export interface SlackBridgeBotTestBody {
+  botToken?: string;
+  appToken?: string;
+  ownerSlackUserId?: string;
+}
+
+export interface SlackBridgePrimaryTestBody {
+  botToken?: string;
+  appToken?: string;
+  userToken?: string;
+}
+
+/**
+ * A failed Slack Bridge request: `status` 0 means Gian was not reached.
+ * `error` is the Host's own (already scrubbed) text, never a request value.
+ */
+export class SlackBridgeRequestError extends Error {
+  readonly status: number;
+  readonly code: string;
+  readonly error: string;
+  readonly verification?: SlackBridgeVerification;
+  constructor(status: number, code: string, error: string, verification?: SlackBridgeVerification) {
+    super(error || `Slack Bridge request failed (${status || 'network'})`);
+    this.name = 'SlackBridgeRequestError';
+    this.status = status;
+    this.code = code;
+    this.error = error;
+    if (verification) this.verification = verification;
+  }
+}
+
+const SLACK_BRIDGE_JSON = { 'content-type': 'application/json' } as const;
+const slackBridgePath = (path: string) => `/api/slack-bridge/${path}`;
+
+/** Runs one request and parses the JSON answer or the Host's error shape. */
+async function slackBridgeJson<T>(send: () => Promise<Response>): Promise<T> {
+  let response: Response;
+  try {
+    response = await send();
+  } catch (error) {
+    if ((error as { name?: string })?.name === 'AbortError') throw error;
+    throw new SlackBridgeRequestError(0, 'NETWORK', '');
+  }
+  let body: unknown = null;
+  try { body = await response.json(); } catch { body = null; }
+  if (!response.ok) {
+    const fields = (body && typeof body === 'object' ? body : {}) as { code?: unknown; error?: unknown; verification?: unknown };
+    throw new SlackBridgeRequestError(
+      response.status,
+      typeof fields.code === 'string' ? fields.code : `HTTP_${response.status}`,
+      typeof fields.error === 'string' ? fields.error : '',
+      fields.verification && typeof fields.verification === 'object' ? fields.verification as SlackBridgeVerification : undefined,
+    );
+  }
+  return body as T;
+}
+
+/** Drops empty token fields (an empty field keeps the saved token). */
+function withoutEmptyTokens<T extends object>(body: T, keys: readonly string[]): T {
+  const out = { ...body } as Record<string, unknown>;
+  for (const key of keys) if (out[key] === undefined || out[key] === '') delete out[key];
+  return out as T;
+}
+
+/** `features.slackBridgeStatus` from `GET /api/capabilities`; a Host without
+ *  the route (404, an older Host) reads as `unsupported`. */
+export async function loadSlackBridgeAvailability(signal?: AbortSignal): Promise<SlackBridgeAvailability> {
+  let response: Response;
+  try {
+    response = await fetch('/api/capabilities', { cache: 'no-store', credentials: 'same-origin', ...(signal ? { signal } : {}) });
+  } catch (error) {
+    if ((error as { name?: string })?.name === 'AbortError') throw error;
+    throw new SlackBridgeRequestError(0, 'NETWORK', '');
+  }
+  if (response.status === 404) return { available: false, reason: 'unsupported' };
+  if (!response.ok) throw new SlackBridgeRequestError(response.status, `HTTP_${response.status}`, '');
+  type Capabilities = { features?: { slackBridge?: unknown; slackBridgeStatus?: { available?: unknown; reason?: unknown } } };
+  const body = await response.json().then(value => value as Capabilities | null, () => null);
+  const flag = body?.features?.slackBridgeStatus;
+  if (flag && typeof flag.available === 'boolean') {
+    return flag.available ? { available: true } : { available: false, reason: typeof flag.reason === 'string' ? flag.reason : 'unsupported' };
+  }
+  return body?.features?.slackBridge === true ? { available: true } : { available: false, reason: 'unsupported' };
+}
+
+/** `GET /api/slack-bridge/status`; a 404 (the bridge went away) reads as unavailable. */
+export async function loadSlackBridgeStatus(signal?: AbortSignal): Promise<SlackBridgeStatus | { unavailable: true }> {
+  try {
+    return await slackBridgeJson<SlackBridgeStatus>(() => fetch(slackBridgePath('status'), {
+      cache: 'no-store', credentials: 'same-origin', ...(signal ? { signal } : {}),
+    }));
+  } catch (error) {
+    if (error instanceof SlackBridgeRequestError && error.status === 404) return { unavailable: true };
+    throw error;
+  }
+}
+
+export async function loadSlackBridgeManifest(botId: string): Promise<SlackBridgeManifest> {
+  return slackBridgeJson<SlackBridgeManifest>(() => fetch(slackBridgePath(`manifest/${encodeURIComponent(botId)}`), {
+    cache: 'no-store', credentials: 'same-origin',
+  }));
+}
+
+export async function loadSlackBridgePrimaryManifest(): Promise<SlackBridgeManifest> {
+  return slackBridgeJson<SlackBridgeManifest>(() => fetch(slackBridgePath('manifest/primary'), {
+    cache: 'no-store', credentials: 'same-origin',
+  }));
+}
+
+export async function updateSlackBridgeConfig(patch: SlackBridgeConfigPatch): Promise<SlackBridgeStatus> {
+  const body = JSON.stringify(patch);
+  return slackBridgeJson<SlackBridgeStatus>(() => fetch(slackBridgePath('config'), {
+    method: 'PUT', cache: 'no-store', credentials: 'same-origin', headers: SLACK_BRIDGE_JSON, body,
+  }));
+}
+
+export async function upsertSlackBridgeBot(botId: string, upsert: SlackBridgeBotUpsert): Promise<SlackBridgeBotUpsertResult> {
+  const body = JSON.stringify(withoutEmptyTokens(upsert, ['botToken', 'appToken', 'slackAppId']));
+  return slackBridgeJson<SlackBridgeBotUpsertResult>(() => fetch(slackBridgePath(`bots/${encodeURIComponent(botId)}`), {
+    method: 'PUT', cache: 'no-store', credentials: 'same-origin', headers: SLACK_BRIDGE_JSON, body,
+  }));
+}
+
+export async function deleteSlackBridgeBot(botId: string): Promise<{ ok: boolean; botId?: string }> {
+  return slackBridgeJson<{ ok: boolean; botId?: string }>(() => fetch(slackBridgePath(`bots/${encodeURIComponent(botId)}`), {
+    method: 'DELETE', cache: 'no-store', credentials: 'same-origin',
+  }));
+}
+
+export async function testSlackBridgeBot(botId: string, test: SlackBridgeBotTestBody = {}): Promise<SlackBridgeVerification> {
+  const body = JSON.stringify(withoutEmptyTokens(test, ['botToken', 'appToken', 'ownerSlackUserId']));
+  return slackBridgeJson<SlackBridgeVerification>(() => fetch(slackBridgePath(`bots/${encodeURIComponent(botId)}/test`), {
+    method: 'POST', cache: 'no-store', credentials: 'same-origin', headers: SLACK_BRIDGE_JSON, body,
+  }));
+}
+
+export async function testSlackBridgePrimary(test: SlackBridgePrimaryTestBody = {}): Promise<SlackBridgePrimaryTestResult> {
+  const body = JSON.stringify(withoutEmptyTokens(test, ['botToken', 'appToken', 'userToken']));
+  return slackBridgeJson<SlackBridgePrimaryTestResult>(() => fetch(slackBridgePath('primary/test'), {
+    method: 'POST', cache: 'no-store', credentials: 'same-origin', headers: SLACK_BRIDGE_JSON, body,
+  }));
+}
+
+export async function deleteSlackBridgeChannel(gianConvId: string): Promise<{ ok: boolean; gianConvId?: string }> {
+  return slackBridgeJson<{ ok: boolean; gianConvId?: string }>(() => fetch(slackBridgePath(`channels/${encodeURIComponent(gianConvId)}`), {
+    method: 'DELETE', cache: 'no-store', credentials: 'same-origin',
+  }));
+}
+// ── end Slack Bridge (v0.8.2) ────────────────────────────────────────────

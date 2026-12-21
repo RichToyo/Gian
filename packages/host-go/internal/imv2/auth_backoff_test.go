@@ -140,6 +140,10 @@ func TestReconcileBots401AuthInvalidSignatureDoesNotTightLoopAndTripsCircuitBrea
 		if rejectAuth.Load() {
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusUnauthorized)
+			if strings.HasPrefix(r.URL.Path, "/v2/") {
+				_, _ = w.Write([]byte(`{"code":"unauthenticated","message":"AUTH_INVALID_SIGNATURE: Unknown device_id or invalid Ed25519 signature."}`))
+				return
+			}
 			_, _ = w.Write([]byte(`{"error":{"code":"AUTH_INVALID_SIGNATURE","message":"Unknown device_id or invalid Ed25519 signature."}}`))
 			return
 		}

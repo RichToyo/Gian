@@ -1,118 +1,183 @@
+/**
+ * Settings registry (v0.8.2 WS-3a): the one list of Settings pages.
+ *
+ * ── Page contract ──────────────────────────────────────────────────────
+ * Every Settings page is one entry in `SETTINGS_ITEMS`:
+ *
+ *   { key, group, labelKey, descriptionKey, icon, header, page }
+ *
+ * - `key`     a `SettingsItemKey` (the profile row or a sidebar item).
+ * - `group`   the sidebar group (`app`, `conversations`, `agents`,
+ *             `workbench`, `data`), or `null` for the profile row.
+ * - `labelKey` / `descriptionKey`  i18n keys for the sidebar label, the
+ *             page title and the one-line description under it.
+ * - `header`  `'form'`: the shell draws the page title and description at
+ *             the top of a centred 760 px column and scrolls the page
+ *             (settings rows in cards). `'list-detail'`: the shell draws the
+ *             same title row across the full width and gives the page the
+ *             rest of the area, unscrolled, for its list and detail columns
+ *             (use `ListDetail` from `../ui` without its `header`).
+ * - `page`    a component that receives `SettingsPageProps` and renders the
+ *             body only: never its own title, never a second-level page or
+ *             a back link. Header buttons go through
+ *             `<SettingsHeaderActions>` (SettingsView.tsx), which renders
+ *             them on the title row. App data a page needs beyond the props
+ *             (identity, sign-out, today's views) comes from
+ *             `useSettingsHost()` (host.tsx).
+ * - `ownHeader` (transitional) the page still draws its own title and
+ *             layout from before 0.8.2; the shell gives it the whole area.
+ *             Drop it when the page is ported (WS-3c, WS-4a).
+ *
+ * To add or port a page (WS-3b/3c/3d/4a/6a): put the component in its own
+ * file under `pages/`, then change that item's `page` here. One line.
+ * Old deep-link keys (0.7.7 `NavKey`s, `remote`, 0.8.1 section keys) are
+ * mapped in `aliases.ts`; keep that table in step when a key moves.
+ * ───────────────────────────────────────────────────────────────────────
+ */
 import type { ComponentType } from 'react';
 import {
+  Archive,
+  Bell,
+  Bot,
   Building2,
   CalendarClock,
-  Gauge,
+  Download,
+  Folder,
+  GitBranch,
+  Globe,
+  Keyboard,
+  Languages,
   MessagesSquare,
-  MonitorSmartphone,
   Palette,
   Plug,
   SlidersHorizontal,
+  SquareTerminal,
   User,
   type LucideIcon,
 } from 'lucide-react';
 import type { SystemConfig } from '@gian/shared';
-import { SETTINGS_PAGES, type NavKey } from '../components/SettingsBody.js';
+import { AgentsPage } from './pages/AgentsPage.js';
+import { ArchivePage } from './pages/ArchivePage.js';
+import { BrowserPage } from './pages/BrowserPage.js';
+import { ChatPage } from './pages/ChatPage.js';
+import { FilesGitPage } from './pages/FilesGitPage.js';
+import { GeneralPage } from './pages/GeneralPage.js';
+import { NotificationsPage } from './pages/NotificationsPage.js';
+import { OpenWithPage } from './pages/OpenWithPage.js';
+import { ProfilePage } from './pages/ProfilePage.js';
+import { ShortcutsPage } from './pages/ShortcutsPage.js';
+import { TerminalPage } from './pages/TerminalPage.js';
+import { TranslationPage } from './pages/TranslationPage.js';
+import { UpdatesPage } from './pages/UpdatesPage.js';
+import { AutomationsSettingsItem } from '../automations8/AutomationsSettingsItem.js';
+import { ConnectorsSettingsItem } from '../connectors8/ConnectorsSettingsItem.js';
+import { CompanyImSettingsItem } from '../company-im/settings/CompanyImSettingsItem.js';
+import { AppearancePage } from './pages/AppearancePage.js';
 
-/**
- * Settings full view (0.8 M10, Rev 2 B2.3 / Rev 3 Q8 / Rev 6): the sections
- * the navigation-only sidebar lists, in the mock's order. Every list and
- * setting renders in the main area.
- */
-export type SettingsSectionKey =
+export type SettingsItemKey =
+  | 'profile'
   | 'general'
   | 'appearance'
+  | 'notifications'
+  | 'shortcuts'
   | 'chat'
+  | 'translation'
+  | 'company-im'
   | 'agents'
   | 'automations'
   | 'connectors'
-  | 'remote'
-  | 'company-im'
-  | 'profile';
+  | 'files'
+  | 'browser'
+  | 'terminal'
+  | 'openwith'
+  | 'archive'
+  | 'updates';
 
-export interface SettingsSectionDef {
-  key: SettingsSectionKey;
-  labelKey: string;
-  icon: LucideIcon;
+export type SettingsGroupKey = 'app' | 'conversations' | 'agents' | 'workbench' | 'data';
+
+export type SettingsHeaderKind = 'form' | 'list-detail';
+
+/** What every Settings page receives. */
+export interface SettingsPageProps {
+  /** This page's own key. */
+  item: SettingsItemKey;
+  /** The rendered config (`settings.save` overlays applied); null until loaded. */
+  config: SystemConfig | null;
+  /** Saves a partial config through the `settings.save` operation. */
+  patch: (partial: Partial<SystemConfig>) => void;
+  /** Opens another Settings item (old deep-link keys go through aliases.ts). */
+  navigate: (key: SettingsItemKey) => void;
 }
 
-export const SETTINGS_SECTIONS: readonly SettingsSectionDef[] = [
-  { key: 'general', labelKey: 'settings8.nav.general', icon: SlidersHorizontal },
-  { key: 'appearance', labelKey: 'settings8.nav.appearance', icon: Palette },
-  { key: 'chat', labelKey: 'settings8.nav.chat', icon: MessagesSquare },
-  { key: 'agents', labelKey: 'settings8.nav.agents', icon: Gauge },
-  { key: 'automations', labelKey: 'settings8.nav.automations', icon: CalendarClock },
-  { key: 'connectors', labelKey: 'settings8.nav.connectors', icon: Plug },
-  { key: 'remote', labelKey: 'settings8.nav.remote', icon: MonitorSmartphone },
-  { key: 'company-im', labelKey: 'settings8.nav.companyIm', icon: Building2 },
-  { key: 'profile', labelKey: 'settings8.nav.profile', icon: User },
+export interface SettingsItemDef {
+  key: SettingsItemKey;
+  group: SettingsGroupKey | null;
+  labelKey: string;
+  descriptionKey?: string;
+  icon: LucideIcon;
+  header: SettingsHeaderKind;
+  page: ComponentType<SettingsPageProps>;
+  ownHeader?: boolean;
+}
+
+export const SETTINGS_GROUPS: ReadonlyArray<{ key: SettingsGroupKey; labelKey: string }> = [
+  { key: 'app', labelKey: 'settings8.group.app' },
+  { key: 'conversations', labelKey: 'settings8.group.conversations' },
+  { key: 'agents', labelKey: 'settings8.group.agents' },
+  { key: 'workbench', labelKey: 'settings8.group.workbench' },
+  { key: 'data', labelKey: 'settings8.group.data' },
 ];
 
-export function isSettingsSectionKey(value: string): value is SettingsSectionKey {
-  return SETTINGS_SECTIONS.some(section => section.key === value);
+/** The registry, in sidebar order (ia-removal-map.md §2.1). */
+export const SETTINGS_ITEMS: readonly SettingsItemDef[] = [
+  { key: 'profile', group: null, labelKey: 'settings8.nav.profile', descriptionKey: 'settings8.desc.profile', icon: User, header: 'form', page: ProfilePage },
+  { key: 'general', group: 'app', labelKey: 'settings8.nav.general', descriptionKey: 'settings8.desc.general', icon: SlidersHorizontal, header: 'form', page: GeneralPage },
+  { key: 'appearance', group: 'app', labelKey: 'settings8.nav.appearance', descriptionKey: 'settings8.desc.appearanceSkins', icon: Palette, header: 'form', page: AppearancePage },
+  { key: 'notifications', group: 'app', labelKey: 'settings8.nav.notifications', descriptionKey: 'settings8.desc.notifications', icon: Bell, header: 'form', page: NotificationsPage },
+  { key: 'shortcuts', group: 'app', labelKey: 'settings8.nav.shortcuts', descriptionKey: 'settings8.desc.shortcuts', icon: Keyboard, header: 'form', page: ShortcutsPage },
+  { key: 'chat', group: 'conversations', labelKey: 'settings8.nav.chat', descriptionKey: 'settings8.desc.chat', icon: MessagesSquare, header: 'form', page: ChatPage },
+  { key: 'translation', group: 'conversations', labelKey: 'settings8.nav.translation', descriptionKey: 'settings8.desc.translation', icon: Languages, header: 'form', page: TranslationPage },
+  { key: 'company-im', group: 'conversations', labelKey: 'settings8.nav.companyIm', descriptionKey: 'settings8.desc.companyIm', icon: Building2, header: 'form', page: CompanyImSettingsItem },
+  { key: 'agents', group: 'agents', labelKey: 'settings8.nav.agents', descriptionKey: 'agents.page.description', icon: Bot, header: 'list-detail', page: AgentsPage },
+  { key: 'automations', group: 'agents', labelKey: 'settings8.nav.automations', descriptionKey: 'settings8.desc.automations', icon: CalendarClock, header: 'list-detail', page: AutomationsSettingsItem },
+  { key: 'connectors', group: 'agents', labelKey: 'settings8.nav.connectors', descriptionKey: 'settings8.desc.connectors', icon: Plug, header: 'list-detail', page: ConnectorsSettingsItem },
+  { key: 'files', group: 'workbench', labelKey: 'settings8.nav.files', descriptionKey: 'settings8.desc.files', icon: GitBranch, header: 'form', page: FilesGitPage },
+  { key: 'browser', group: 'workbench', labelKey: 'settings8.nav.browser', descriptionKey: 'settings8.desc.browser', icon: Globe, header: 'form', page: BrowserPage },
+  { key: 'terminal', group: 'workbench', labelKey: 'settings8.nav.terminal', descriptionKey: 'settings8.desc.terminal', icon: SquareTerminal, header: 'form', page: TerminalPage },
+  { key: 'openwith', group: 'workbench', labelKey: 'settings8.nav.openwith', descriptionKey: 'settings8.desc.openwith', icon: Folder, header: 'form', page: OpenWithPage },
+  { key: 'archive', group: 'data', labelKey: 'settings8.nav.archive', descriptionKey: 'settings8.desc.archive', icon: Archive, header: 'form', page: ArchivePage },
+  { key: 'updates', group: 'data', labelKey: 'settings8.nav.updates', descriptionKey: 'settings8.desc.updates', icon: Download, header: 'form', page: UpdatesPage },
+];
+
+export function isSettingsItemKey(value: string): value is SettingsItemKey {
+  return SETTINGS_ITEMS.some(item => item.key === value);
 }
 
-/**
- * Where a 0.7.7 Settings page (a SettingsBody `NavKey`) lives in 0.8. Pages
- * not listed here stay reachable as **General › More** sub-pages, so a page
- * added to today's Settings structure (SettingsBody NAV_GROUPS) shows up
- * without touching this view. Map it to a section here to move it.
- *
- * Company IM (lane 1): either register a page with
- * `registerSettingsPage('company-im', Component)`, or add a SettingsBody
- * page keyed `companyIm` and it renders in the Company IM slot.
- */
-export const LEGACY_SECTION_HOME: Readonly<Record<string, SettingsSectionKey>> = {
-  appearance: 'appearance',
-  chat: 'chat',
-  translation: 'chat',
-  remote: 'remote',
-  companyIm: 'company-im',
-};
+export function settingsItem(key: SettingsItemKey): SettingsItemDef {
+  return SETTINGS_ITEMS.find(item => item.key === key) ?? SETTINGS_ITEMS[1]!;
+}
 
+/** The items of one sidebar group, in order. */
+export function settingsGroupItems(group: SettingsGroupKey): SettingsItemDef[] {
+  return SETTINGS_ITEMS.filter(item => item.group === group);
+}
+
+/** Where Settings is: one item. There are no second-level pages. */
 export interface SettingsLocation {
-  section: SettingsSectionKey;
-  /** A 0.7.7 page shown inside the section (General › More, or the page
-   *  that backs a section such as Chat). */
-  legacy: NavKey | null;
+  section: SettingsItemKey;
 }
 
-/** The 0.8 location for a 0.7.7 deep link (search, desktop targets). */
-export function locationForLegacy(key: NavKey): SettingsLocation {
-  const home = LEGACY_SECTION_HOME[key];
-  if (home) return { section: home, legacy: key };
-  return { section: 'general', legacy: key };
-}
-
-/** 0.7.7 pages that have no 0.8 section of their own: General › More. */
-export function generalMorePages(): Array<{ key: NavKey; labelKey: string }> {
-  return SETTINGS_PAGES
-    .filter(page => !page.sections.some(section => LEGACY_SECTION_HOME[section]))
-    .map(page => ({ key: page.key, labelKey: page.labelKey }));
-}
-
-/** Whether today's Settings structure has a page for `key`. */
-export function hasLegacyPage(key: string): boolean {
-  return SETTINGS_PAGES.some(page => page.key === key);
-}
-
-/** What a registered section page receives. */
-export interface SettingsPageProps {
-  config: SystemConfig | null;
-  patch: (partial: Partial<SystemConfig>) => void;
-  openSection: (section: SettingsSectionKey, legacy?: NavKey | null) => void;
-}
-
-const registeredPages = new Map<SettingsSectionKey, ComponentType<SettingsPageProps>>();
+const overrides = new Map<SettingsItemKey, ComponentType<SettingsPageProps>>();
 
 /**
- * Fill a section slot (Company IM, Automations, Connectors & MCP) with a
- * page. Call it at module load; the last registration for a key wins.
+ * Replaces an item's page at run time (harness scenes and tests). Product
+ * pages register in `SETTINGS_ITEMS` instead. The last call for a key wins.
  */
-export function registerSettingsPage(key: SettingsSectionKey, page: ComponentType<SettingsPageProps>): void {
-  registeredPages.set(key, page);
+export function registerSettingsPage(key: SettingsItemKey, page: ComponentType<SettingsPageProps>): void {
+  overrides.set(key, page);
 }
 
-export function registeredSettingsPage(key: SettingsSectionKey): ComponentType<SettingsPageProps> | null {
-  return registeredPages.get(key) ?? null;
+/** The page component for `key`: a run-time override, else the registry's. */
+export function settingsPageFor(key: SettingsItemKey): ComponentType<SettingsPageProps> {
+  return overrides.get(key) ?? settingsItem(key).page;
 }

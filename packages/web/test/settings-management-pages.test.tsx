@@ -5,9 +5,8 @@ import {
 } from '@gian/shared';
 import type { SystemConfig } from '@gian/shared';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { SettingsBody } from '../src/components/SettingsBody.js';
 import * as api from '../src/api.js';
-import { renderWithOperations } from './operation-test-utils.js';
+import { renderSettingsPage } from './settings-page-harness.js';
 import { sessionContractFixture } from './fixtures/ws-contract.js';
 
 vi.mock('../src/api.js', async () => {
@@ -47,7 +46,7 @@ describe('Settings Archive management', () => {
     vi.mocked(api.loadArchivedSessions).mockResolvedValue([
       sessionContractFixture({ id: 'hidden-until-filtered', name: 'Hidden initially', workspace_id: 'ws-a', archived: 1 }) as Session,
     ]);
-    renderWithOperations(<SettingsBody config={config()} activeSection="archive" workspaces={workspaces} />);
+    renderSettingsPage('archive', config(), { workspaces: workspaces });
     await waitFor(() => expect(api.loadArchivedSessions).toHaveBeenCalled());
     expect(screen.getByLabelText('Filter archived chats by Agent')).toHaveValue('none');
     expect(screen.getByLabelText('Filter archived chats by Repo')).toHaveValue('none');
@@ -60,9 +59,7 @@ describe('Settings Archive management', () => {
       id: 'archived-a', name: 'Old conversation', workspace_id: 'ws-a', archived: 1,
     }) as Session;
     vi.mocked(api.loadArchivedSessions).mockResolvedValue([archived]);
-    const view = renderWithOperations(
-      <SettingsBody config={config()} activeSection="archive" workspaces={workspaces} />,
-    );
+    const view = renderSettingsPage('archive', config(), { workspaces: workspaces });
     fireEvent.change(screen.getByLabelText('Filter archived chats by Agent'), { target: { value: 'all' } });
     fireEvent.change(screen.getByLabelText('Filter archived chats by Repo'), { target: { value: 'all' } });
     expect(await screen.findByText('Old conversation')).toBeTruthy();
@@ -84,7 +81,7 @@ describe('Settings Archive management', () => {
       sessionContractFixture({ id: 'one', name: 'Design review', workspace_id: 'ws-a', archived: 1 }) as Session,
       sessionContractFixture({ id: 'two', name: 'Release notes', workspace_id: 'ws-b', archived: 1 }) as Session,
     ]);
-    renderWithOperations(<SettingsBody config={config()} activeSection="archive" workspaces={workspaces} />);
+    renderSettingsPage('archive', config(), { workspaces: workspaces });
     fireEvent.change(screen.getByLabelText('Filter archived chats by Agent'), { target: { value: 'all' } });
     fireEvent.change(screen.getByLabelText('Filter archived chats by Repo'), { target: { value: 'all' } });
     await screen.findByText('Design review');

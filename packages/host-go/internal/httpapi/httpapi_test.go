@@ -428,3 +428,83 @@ func TestAuthRoutesSessionsArchiveStatesAndAgentsDTOIncludingGrokNullProxy(t *te
 		t.Fatalf("expected 401 after logout, got %d", afterOut.StatusCode)
 	}
 }
+
+func TestCapabilitiesAndHealthSlackBridgeFeatureFlag(t *testing.T) {
+	cases := []struct {
+		name       string
+		cap        *httpapi.SlackBridgeCapability
+		wantBool   bool
+		wantReason string
+	}{
+		{
+			name:       "default unsupported",
+			cap:        nil,
+			wantBool:   false,
+			wantReason: "unsupported",
+		},
+		{
+			name:       "local IM unavailable",
+			cap:        &httpapi.SlackBridgeCapability{Available: false, Reason: "im_unavailable"},
+			wantBool:   false,
+			wantReason: "im_unavailable",
+		},
+		{
+			name:       "slack bridge available",
+			cap:        &httpapi.SlackBridgeCapability{Available: true},
+			wantBool:   true,
+			wantReason: "",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httpapi.NewHandler(httpapi.ServerDeps{
+				Config: config.Config{
+					Host:           "127.0.0.1",
+					Port:           8990,
+					ReleaseVersion: "0.8.2",
+				},
+				SlackBridgeCapability: tc.cap,
+			})
+			defer func() { _ = srv.Close() }()
+
+			// 1. Check GET /health
+			hReq := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8990/health", nil)
+			hRec := httptest.NewRecorder()
+			srv.ServeHTTP(hRec, hReq)
+			if hRec.Code != http.StatusOK {
+				t.Fatalf("GET /health: %d %s", hRec.Code, hRec.Body.String())
+			}
+			var health httpapi.HealthPayload
+			if err := json.Unmarshal(hRec.Body.Bytes(), &health); err != nil {
+				t.Fatalf("decode /health: %v", err)
+			}
+			if health.Features.SlackBridge != tc.wantBool ||
+				health.Features.SlackBridgeStatus.Available != tc.wantBool ||
+				health.Features.SlackBridgeStatus.Reason != tc.wantReason {
+				t.Fatalf("unexpected /health features: %+v", health.Features)
+			}
+
+			// 2. Check GET /api/capabilities
+			cReq := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8990/api/capabilities", nil)
+			cRec := httptest.NewRecorder()
+			srv.ServeHTTP(cRec, cReq)
+			if cRec.Code != http.StatusOK {
+				t.Fatalf("GET /api/capabilities: %d %s", cRec.Code, cRec.Body.String())
+			}
+			if cRec.Header().Get("Cache-Control") != "no-store" {
+				t.Fatalf("expected Cache-Control: no-store on /api/capabilities, got %q", cRec.Header().Get("Cache-Control"))
+			}
+			var caps httpapi.CapabilitiesPayload
+			if err := json.Unmarshal(cRec.Body.Bytes(), &caps); err != nil {
+				t.Fatalf("decode /api/capabilities: %v", err)
+			}
+			if caps.Version != "0.8.2" ||
+				caps.Features.SlackBridge != tc.wantBool ||
+				caps.Features.SlackBridgeStatus.Available != tc.wantBool ||
+				caps.Features.SlackBridgeStatus.Reason != tc.wantReason {
+				t.Fatalf("unexpected /api/capabilities payload: %+v", caps)
+			}
+		})
+	}
+}

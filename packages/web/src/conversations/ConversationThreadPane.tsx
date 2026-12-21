@@ -6,15 +6,26 @@
  * per channel and root (scope-memory.ts). Opened at one reply
  * (`focusEntryId`), the pane scrolls to it and focuses it. Esc closes the
  * pane.
+ *
+ * v0.8.2 (im.md §8, change #4): the docked drawer's head reads "Thread in
+ * #Build" with Follow and close (`ThreadHead`); the body is the parent
+ * message (with its reactions), one quiet "N replies" label, then the
+ * replies, grouped like the timeline. A date chip shows only when a reply's
+ * day differs from the one above it, and "New" only for unread replies.
+ * Floating over a narrow conversation, the pane leads with a back chevron.
  */
-import { useEffect, useLayoutEffect, useMemo, useRef, type ReactNode } from 'react';
-import { Bell, BellOff, X } from 'lucide-react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, type ReactNode } from 'react';
+import { Bell, BellOff, ChevronLeft, X } from 'lucide-react';
+import { usePanelSideMode } from '../components/PanelSideDrawer.js';
 import { ImComposer, type ImComposerProps, type ImUploader } from '../im-composer/ImComposer.js';
 import type { ImParts } from '../im-composer/model.js';
+import { useImOutbox } from '../im-composer/outbox.js';
+import { ImOutboxRows } from '../im-composer/ImOutbox.js';
+import { ownRunEnd } from '../im-composer/keys.js';
 import { useT } from '../i18n/index.js';
 import { LiveDeliveryIndicator, RootRow, ThreadRows, type BotLook } from './ConversationMessages.js';
 import { Slot, useGroupSlots } from './group-slots.js';
-import { clearScopeMemory, readScroll, scopeKey, useScopeComposer, writeScroll } from './scope-memory.js';
+import { clearScopeMemory, readScroll, scopeKey, useScopeComposer, writeScroll, type ScopeSend } from './scope-memory.js';
 import { alsoSendLabelKey, messageTitle, threadItems, type ConversationKind } from './thread-model.js';
 import type { ConversationThread } from './shared-types.js';
 
@@ -34,6 +45,40 @@ export interface FollowControl {
   /** The last change failed; `toggle` retries it. */
   failed: boolean;
   toggle(): void;
+}
+
+/** Follow / Following for the open thread. */
+export function ThreadFollowButton({ follow }: { follow: FollowControl }) {
+  const t = useT();
+  return (
+    <button type="button" className="cv-follow" data-testid="thread-follow" aria-pressed={follow.following}
+            data-state={follow.failed ? 'failed' : follow.pending ? 'pending' : undefined}
+            title={t(follow.failed ? 'conversations.threads.updateFailed' : follow.following ? 'conversations.thread.unfollowHint' : 'conversations.thread.followHint')}
+            onClick={follow.toggle}>
+      {follow.following ? <Bell aria-hidden /> : <BellOff aria-hidden />}
+      {t(follow.failed ? 'conversations.threads.retry' : follow.following ? 'conversations.thread.following' : 'conversations.thread.follow')}
+    </button>
+  );
+}
+
+/** "in #Build": the conversation the thread belongs to (R-UI1). */
+export function ThreadParent({ parent, title }: { parent: string | null; title: string }) {
+  const t = useT();
+  return (
+    <span className="cv-pane-sub cv-thread-in" title={title} data-testid="thread-parent">
+      {parent ? t('conversations.thread.in').replace('{parent}', parent) : title}
+    </span>
+  );
+}
+
+/** The docked drawer head's controls after "Thread": the parent, then Follow (im.md §8). */
+export function ThreadHead({ parent, title, follow }: { parent: string | null; title: string; follow: FollowControl | null }) {
+  return (
+    <>
+      <ThreadParent parent={parent} title={title} />
+      {follow && <ThreadFollowButton follow={follow} />}
+    </>
+  );
 }
 
 export function ConversationThreadPane({ thread, kind, bots, onClose, onSend, mode = 'side', embedded = false, focusEntryId, onEarlier, follow = null, upload = null, parent = null, composerOptions, extraRows = null, disabled = false, offlineNotice = null }: {
@@ -65,19 +110,24 @@ export function ConversationThreadPane({ thread, kind, bots, onClose, onSend, mo
 }) {
   const t = useT();
   const slots = useGroupSlots();
+  const drawerMode = usePanelSideMode();
   const scope = scopeKey(thread.channelId, thread.root.id);
-  const composer = useScopeComposer(scope, async input => {
+  const deliver = useCallback(async (input: ScopeSend) => {
     const result = await onSend({ text: input.text, alsoSend: input.also, clientKey: input.clientKey, parts: input.parts, mentionedBotIds: input.mentionedBotIds });
     if (bodyRef.current) bodyRef.current.scrollTop = bodyRef.current.scrollHeight;
     return result;
-  });
+  }, [onSend]);
+  // v0.8.2 WS-5c (im.md §10): in IM a reply shows at once; a failed one stays in the thread.
+  const outbox = useImOutbox(scope, deliver, Boolean(composerOptions?.rich));
+  const composer = useScopeComposer(scope, outbox.deliver);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const bodyRef = useRef<HTMLDivElement>(null);
   const items = useMemo(() => threadItems(thread), [thread]);
   const title = thread.root.deletedAt ? 'This message was deleted' : messageTitle(thread.root, t('channel.thread.title'));
 
   useEffect(() => {
-    const onKey = (event: KeyboardEvent) => { if (event.key === 'Escape') onClose(); };
+    // im.md §11: an edit or a menu takes Esc first (they prevent its default); then it closes the thread.
+    const onKey = (event: KeyboardEvent) => { if (event.key === 'Escape' && !event.defaultPrevented) onClose(); };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [onClose]);
@@ -104,33 +154,24 @@ export function ConversationThreadPane({ thread, kind, bots, onClose, onSend, mo
 
 
 
-  const followButton = follow && (
-    <button type="button" className="cv-follow" data-testid="thread-follow" aria-pressed={follow.following}
-            data-state={follow.failed ? 'failed' : follow.pending ? 'pending' : undefined}
-            title={t(follow.failed ? 'conversations.threads.updateFailed' : follow.following ? 'conversations.thread.unfollowHint' : 'conversations.thread.followHint')}
-            onClick={follow.toggle}>
-      {follow.following ? <Bell aria-hidden /> : <BellOff aria-hidden />}
-      {t(follow.failed ? 'conversations.threads.retry' : follow.following ? 'conversations.thread.following' : 'conversations.thread.follow')}
-    </button>
-  );
+  const followButton = follow && <ThreadFollowButton follow={follow} />;
   // The thread sits beside its parent conversation: name it (R-UI1).
-  const parentLine = (
-    <span className="cv-pane-sub" title={title} data-testid="thread-parent">
-      {parent ? t('conversations.thread.in').replace('{parent}', parent) : title}
-    </span>
-  );
+  const parentLine = <ThreadParent parent={parent} title={title} />;
+  const replyCount = thread.root.summary.replyCount;
 
   const inner = (
     <>
-      {embedded ? (
-        // Inside the unified PanelSideDrawer (0.8 UI v2) the drawer card owns
-        // the title row ("Thread" + close, docked only); the parent and the
-        // Follow control lead the thread as a quiet context line instead.
+      {embedded ? (drawerMode === 'docked' ? null : (
+        // Docked, the drawer's head carries "Thread in #Build", Follow and
+        // close (ThreadHead). Floating over a narrow conversation it has no
+        // head: a back chevron, the parent and Follow lead the thread.
         <div className="cv-thread-ctx" data-testid="thread-context">
+          <button type="button" className="cv-thread-back" aria-label={t('channel.thread.close')} title={t('channel.thread.close')}
+                  data-testid="thread-back" onClick={onClose}><ChevronLeft aria-hidden /></button>
           {parentLine}
           {followButton}
         </div>
-      ) : (
+      )) : (
       <header className="cv-pane-hd cv-pane-hd-v08">
         <div className="cv-pane-who">
           <h3>{t('channel.thread.title')}</h3>
@@ -146,15 +187,20 @@ export function ConversationThreadPane({ thread, kind, bots, onClose, onSend, mo
           visible and usable — once the replies overflow. */}
       <div className="cv-pane-body cv-thread-body" ref={bodyRef} data-testid="thread-scroll" onScroll={event => writeScroll(scope, event.currentTarget.scrollTop)}>
         <RootRow root={thread.root} bots={bots} channelId={thread.channelId} />
-        <div className="cv-pane-count">
-          {thread.root.summary.replyCount === 0 ? t('channel.thread.none')
-            : (thread.root.summary.replyCount === 1 ? t('channel.replies.one') : t('channel.replies.many').replace('{n}', String(thread.root.summary.replyCount)))}
+        {/* One quiet separator between the parent and its replies (change #4). */}
+        <div className="cv-pane-count" role="separator" data-testid="thread-reply-count">
+          {replyCount === 0 ? t('channel.thread.none')
+            : (replyCount === 1 ? t('channel.replies.one') : t('channel.replies.many').replace('{n}', String(replyCount)))}
         </div>
         {thread.nextCursor && onEarlier && (
           <button type="button" className="cv-earlier" data-testid="thread-earlier" onClick={onEarlier}>{t('conversations.history.earlierReplies')}</button>
         )}
         <ThreadRows items={items} bots={bots} channelId={thread.channelId} />
         {extraRows}
+        {composerOptions?.rich && (
+          <ImOutboxRows outbox={outbox} composer={composer} where={thread.channelId} testId="thread-outbox"
+                        continues={ownRunEnd(thread.items.length ? thread.items : [thread.root])} />
+        )}
         {/* Group track: the bot-to-bot exchange pause card. Inert otherwise. */}
         <Slot component={slots.exchangePause} channelId={thread.channelId} rootId={thread.root.id} />
         <div className="cv-thread-dock" data-testid="thread-dock">
@@ -163,13 +209,14 @@ export function ConversationThreadPane({ thread, kind, bots, onClose, onSend, mo
           {offlineNotice}
       <ImComposer composer={composer} upload={upload} placeholder={t('channel.thread.placeholder')} testId="thread-composer" retryTestId="thread-retry"
                   inputRef={inputRef} onSent={() => inputRef.current?.focus()} disabled={disabled} {...composerOptions}
+                  {...(composerOptions?.rich ? { mode: 'thread' as const } : {})}
                   hideMentionButton={kind === 'group' && Boolean(slots.mentionPicker)}
                   failedLabel={t('channel.failed')} sendLabel={t('channel.thread.send')} retryLabel={t('conversations.composer.retry')}
                   extra={<>
                     <label className="cv-also">
                       <input type="checkbox" checked={composer.also} data-testid="also-send"
                              onChange={event => composer.edit({ also: event.target.checked })} />
-                      {t(alsoSendLabelKey(kind))}
+                      {parent ? t('im.thread.alsoSendTo').replace('{parent}', parent) : t(alsoSendLabelKey(kind))}
                     </label>
                     {kind === 'group' && (
                       <Slot component={slots.mentionPicker} channelId={thread.channelId} rootId={thread.root.id}

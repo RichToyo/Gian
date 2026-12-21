@@ -1,3 +1,4 @@
+import { observeBrowserOverlays } from '../controllers/browser-overlays.js';
 import {
   useCallback,
   useEffect,
@@ -130,8 +131,6 @@ export function BrowserPanel({
   const findInputRef = useRef<HTMLInputElement>(null);
   const menuButtonRef = useRef<HTMLButtonElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
-  const lastBounds = useRef<GianBrowserBounds>({ x: 0, y: 0, width: 0, height: 0 });
-  const lastSentLayout = useRef<{ bounds: GianBrowserBounds; visible: boolean } | null>(null);
   const [state, setState] = useState<GianBrowserState>(EMPTY_STATE);
   const [address, setAddress] = useState('');
   const [editing, setEditing] = useState(false);
@@ -149,10 +148,6 @@ export function BrowserPanel({
   const extensionsRevisionRef = useRef(-1);
   const [menuOpen, setMenuOpen] = useState(false);
   const [attachPending, setAttachPending] = useState<'screenshot' | 'snapshot' | null>(null);
-  // Freeze-frame shown under the ⋯ menu overlay (2026-09-15 owner): Electron's
-  // native webview always paints above renderer HTML, so instead of squeezing
-  // the page narrower (which reflowed it across its media-query breakpoints),
-  // the menu floats over a captured frame while the native view is hidden.
   const [frozenFrame, setFrozenFrame] = useState<string | null>(null);
   const browser = desktopBridge()?.browser;
   const contextTargetRef = useRef(contextTargetSessionId);
@@ -286,14 +281,6 @@ export function BrowserPanel({
     }
   }, [visible]);
 
-  // Menu closed → let the native view reattach and repaint before dropping
-  // the freeze frame, so the page never flashes blank.
-  useEffect(() => {
-    if (menuOpen || frozenFrame === null) return;
-    const timer = window.setTimeout(() => setFrozenFrame(null), 150);
-    return () => window.clearTimeout(timer);
-  }, [menuOpen, frozenFrame]);
-
   // Sheet tab name follows the page title; a blank tab falls back to the
   // default name. Guarded by the last reported name so state echoes never
   // re-trigger the parent rename.
@@ -401,16 +388,15 @@ export function BrowserPanel({
     if (!editing) setAddress(state.url);
   }, [editing, state.url]);
 
-  // The ⋯ menu overlays a freeze frame instead of squeezing the page, so the
-  // native view hides while the menu is open.
-  const nativeVisible = visible && !menuOpen;
-
   useLayoutEffect(() => {
-    if (!browser) return;
     const viewport = viewportRef.current;
-    if (!viewport) return;
+    if (!browser || !viewport) return;
 
+    let last: { bounds: GianBrowserBounds; visible: boolean } | undefined;
+    let generation = 0;
+    let occluded = false;
     let frame = 0;
+    setFrozenFrame(null);
     const sync = () => {
       const rect = viewport.getBoundingClientRect();
       const bounds = {
@@ -419,29 +405,43 @@ export function BrowserPanel({
         width: Math.max(0, Math.round(rect.width)),
         height: Math.max(0, Math.round(rect.height)),
       };
-      lastBounds.current = bounds;
-      const previous = lastSentLayout.current;
+      const covered = overlays?.intersects(rect) ?? false;
+      if (covered !== occluded) {
+        occluded = covered;
+        const request = ++generation;
+        if (covered) {
+          // Issue ordered IPCs without awaiting capture: a slow page must
+          // never keep the native surface above a menu or re-hide it later.
+          void browser.captureFrame(tabId).then(image => {
+            if (request === generation) setFrozenFrame(image);
+          }).catch(() => undefined);
+        } else {
+          setFrozenFrame(null);
+        }
+      }
+      const nativeVisible = visible && !covered;
       if (
-        !previous
-        || previous.visible !== nativeVisible
-        || previous.bounds.x !== bounds.x
-        || previous.bounds.y !== bounds.y
-        || previous.bounds.width !== bounds.width
-        || previous.bounds.height !== bounds.height
+        !last || last.visible !== nativeVisible
+        || last.bounds.x !== bounds.x || last.bounds.y !== bounds.y
+        || last.bounds.width !== bounds.width || last.bounds.height !== bounds.height
       ) {
-        lastSentLayout.current = { bounds, visible: nativeVisible };
+        last = { bounds, visible: nativeVisible };
         void browser.setLayout(tabId, bounds, nativeVisible);
       }
-      if (nativeVisible) frame = requestAnimationFrame(sync);
     };
-
-    sync();
+    const overlays = visible ? observeBrowserOverlays(viewport, sync) : null;
+    const tick = () => {
+      sync();
+      if (visible) frame = requestAnimationFrame(tick);
+    };
+    tick();
     return () => {
+      generation++;
+      overlays?.disconnect();
       cancelAnimationFrame(frame);
-      lastSentLayout.current = { bounds: lastBounds.current, visible: false };
-      void browser.setLayout(tabId, lastBounds.current, false);
+      if (last?.visible) void browser.setLayout(tabId, last.bounds, false);
     };
-  }, [browser, tabId, nativeVisible]);
+  }, [browser, tabId, visible]);
 
   function submitAddress(event: FormEvent): void {
     event.preventDefault();
@@ -500,16 +500,7 @@ export function BrowserPanel({
     if (findOpen) closeFind();
     setDownloadsOpen(false);
     setExtensionsOpen(false);
-    if (!browser) {
-      setMenuOpen(true);
-      return;
-    }
-    // Capture first, then overlay: the frame is in place before the native
-    // view hides, so the page reads as frozen — never resized.
-    void browser.captureFrame(tabId).then(frame => {
-      setFrozenFrame(frame);
-      setMenuOpen(true);
-    });
+    setMenuOpen(true);
   }
 
   // While the ⋯ menu is open the native view is detached, so a capture taken

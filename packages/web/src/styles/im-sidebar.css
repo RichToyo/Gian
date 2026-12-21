@@ -1,0 +1,101 @@
+/* v0.8.2 IM sidebar (WS-5a; im.md §4, changes #6 and #10; mockups/im.html).
+   ConversationSidebar.tsx draws it inside HostConversations' scroller. A
+   quiet list: no borders and no separators (the owner's divider-free rule),
+   one trailing indicator per row, soft 12 px active pill inset 8 px from the
+   sidebar edges. Frame colours come from the --sb-* tokens so a skin can
+   repaint the sidebar; sizes follow the 0.8.2 radii and type tokens. */
+
+/* The sidebar scrolls inside the Messages column. */
+.cv-host-side { overflow-y: auto; }
+
+.ims {
+  display: flex; flex-direction: column; gap: 2px;
+  padding: 0 8px 16px;
+  font-size: var(--fz-13); color: var(--sb-fg);
+  /* 30 px rows (compact / cozy); 34 px when the density is roomy. */
+  --ims-row-h: 30px;
+}
+body[data-density="roomy"] .ims { --ims-row-h: 34px; }
+
+/* Rows: utilities and conversations share one shape. */
+.ims-utils { display: flex; flex-direction: column; gap: 2px; margin-bottom: 2px; }
+.ims-row {
+  display: flex; align-items: center; gap: 9px;
+  width: 100%; min-width: 0; height: var(--ims-row-h); padding: 0 8px 0 10px;
+  border: 0; border-radius: var(--r-md); background: none;
+  color: var(--sb-muted); font: inherit; font-weight: 400; text-align: left; cursor: pointer;
+}
+.ims-row:hover { background: var(--sb-hover); }
+.ims-row:focus-visible { outline: 2px solid var(--sb-focus); outline-offset: -2px; }
+.ims-row[aria-current="page"] { background: var(--sb-active); color: var(--sb-active-fg); box-shadow: var(--shadow-1); }
+.ims-row[data-unread="true"] { color: var(--sb-fg); font-weight: 600; }
+.ims-ic { flex: none; width: 16px; height: 16px; color: var(--text-3); }
+.ims-hash { width: 14px; height: 14px; }
+.ims-name { display: flex; flex: 1; align-items: baseline; gap: 6px; min-width: 0; overflow: hidden; white-space: nowrap; }
+.ims-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.ims-trail { flex: none; }
+
+/* The one trailing indicator (im.md change #6). Counts are neutral; only an
+   @mention uses the accent, only Needs you the warning tone. */
+.ims-count {
+  display: inline-grid; place-items: center; flex: none;
+  min-width: 20px; height: 18px; padding: 0 6px; border-radius: var(--r-pill);
+  background: var(--surface-3); color: var(--text-2);
+  font-size: var(--fz-11); font-weight: 600; line-height: 1; font-variant-numeric: tabular-nums;
+}
+.ims-count[data-tone="quiet"] { background: none; color: var(--text-3); font-weight: 500; }
+.ims-count[data-tone="mention"] { background: var(--accent); color: var(--on-accent); }
+.ims-row .ui-dot { margin-right: 6px; }
+.ims-draft { width: 13px; height: 13px; color: var(--text-3); }
+
+/* A DM's avatar and presence (the ring is the frame's colour). */
+.ims-av { position: relative; display: inline-flex; flex: none; }
+.ims-presence { position: absolute; right: -2px; bottom: -2px; width: 8px; height: 8px; border-radius: 50%;
+  box-shadow: 0 0 0 2px var(--sb-bg-solid); }
+.ims-presence[data-presence="working"], .ims-presence[data-presence="idle"] { background: var(--ok); }
+.ims-presence[data-presence="waiting"] { background: var(--warn); }
+.ims-presence[data-presence="paused"], .ims-presence[data-presence="offline"] { background: var(--surface-3); }
+
+/* A remote bot's host: a muted suffix (im.md change #10); offline dims the
+   row instead of adding a second icon. */
+.ims-host { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis;
+  color: var(--text-3); font-size: var(--fz-11); font-weight: 400; }
+.ims-row[data-offline="true"] .ims-name, .ims-row[data-offline="true"] .ims-av { opacity: .55; }
+
+/* Sections: sentence case, no rule lines, 12 px above each header. The
+   chevron and "+" show on hover (always while folded). */
+.ims-sec { display: flex; flex-direction: column; gap: 2px; margin-top: 12px; }
+.ims-sec-hd { display: flex; align-items: center; gap: 2px; height: 24px; padding: 0 2px 0 0; }
+.ims-sec-hd h3 { display: flex; flex: 1; min-width: 0; margin: 0; font: inherit; }
+.ims-sec-toggle {
+  display: flex; flex: 1; align-items: center; gap: 4px; min-width: 0; height: 24px; padding: 0 6px 0 10px;
+  border: 0; border-radius: var(--r-sm); background: none;
+  color: var(--text-3); font: inherit; font-size: var(--fz-11); font-weight: 500; text-align: left; cursor: pointer;
+}
+.ims-sec-toggle:hover { color: var(--sb-muted); }
+.ims-sec-toggle:focus-visible { outline: 2px solid var(--sb-focus); outline-offset: -2px; }
+.ims-sec-label { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.ims-chev { flex: none; width: 12px; height: 12px; opacity: 0; transition: opacity var(--dur-fast) var(--ease-soft); }
+.ims-sec-hd:hover .ims-chev, .ims-sec-toggle:focus-visible .ims-chev, .ims-sec[data-collapsed="true"] .ims-chev { opacity: 1; }
+.ims-sec-toggle .ims-count { margin-left: auto; }
+.ims-sec-add { display: inline-flex; flex: none; opacity: 0; transition: opacity var(--dur-fast) var(--ease-soft); }
+.ims-sec-hd:hover .ims-sec-add, .ims-sec-add:focus-within { opacity: 1; }
+.ims-add { display: inline-grid; place-items: center; width: 22px; height: 22px; padding: 0; border: 0; border-radius: var(--r-xs);
+  background: none; color: var(--text-3); cursor: pointer; }
+.ims-add:hover { background: var(--sb-hover); color: var(--sb-fg); }
+.ims-add svg { width: 14px; height: 14px; }
+.ims-more-line { align-self: flex-start; margin: 2px 0 0; padding: 2px 10px 2px 37px; border: 0; border-radius: var(--r-sm); background: none;
+  color: var(--text-3); font: inherit; font-size: var(--fz-12); cursor: pointer; }
+.ims-more-line:hover { color: var(--sb-muted); }
+.ims-empty { margin: 2px 10px 4px; color: var(--text-3); font-size: var(--fz-12); }
+
+/* The row ⋯ button: only on hover or focus; never moves the row. */
+.ims-item { position: relative; }
+.ims-more { position: absolute; top: 50%; right: 4px; transform: translateY(-50%);
+  display: inline-grid; place-items: center; width: 22px; height: 22px; padding: 0; border: 0; border-radius: var(--r-xs);
+  background: var(--sb-active); color: var(--sb-muted); opacity: 0; cursor: pointer; }
+.ims-more svg { width: 14px; height: 14px; }
+.ims-item:hover .ims-more, .ims-more:focus-visible, .ims-more[aria-expanded="true"] { opacity: 1; }
+.ims-more:focus-visible { outline: 2px solid var(--sb-focus); outline-offset: 0; }
+
+@media (prefers-reduced-motion: reduce) { .ims-chev, .ims-sec-add { transition: none; } }

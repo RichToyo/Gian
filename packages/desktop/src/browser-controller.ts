@@ -12,6 +12,7 @@ import {
   type WebContents,
 } from 'electron';
 import { randomUUID } from 'node:crypto';
+import { captureBrowserFrame, setBrowserSurfaceVisible } from './browser-surface.js';
 import { basename } from 'node:path';
 import type {
   GianBrowserBounds,
@@ -718,21 +719,10 @@ export class BrowserController {
     return true;
   }
 
-  /** Freeze-frame for HTML overlays that must float above the page (the ⋯
-   *  menu): the renderer hides the native view and shows this image in its
-   *  place, so the page never reflows. Resized to layout DIPs — the frame is
-   *  transient, Retina pixels would only inflate the IPC payload. */
   async captureFrame(tabId: string): Promise<string | null> {
     const tab = this.tabs.get(tabId);
-    const contents = tab?.view?.webContents;
-    if (!tab?.view || !contents || contents.isDestroyed()) return null;
-    let image = await contents.capturePage();
-    if (image.isEmpty()) return null;
-    const dipWidth = Math.max(1, Math.round(tab.bounds.width));
-    if (image.getSize().width > dipWidth) {
-      image = image.resize({ width: dipWidth, quality: 'good' });
-    }
-    return `data:image/png;base64,${image.toPNG().toString('base64')}`;
+    if (!tab?.view || !tab.attached) return null;
+    return captureBrowserFrame(tab.view.webContents, tab.bounds.width);
   }
 
   async openExternal(tabId: string): Promise<boolean> {
@@ -1301,26 +1291,8 @@ export class BrowserController {
     this.domain.setVisibility(tab.id, tab.requestedVisible, visible);
     if (!tab.view) return;
 
-    if (visible) {
-      if (!tab.attached) {
-        this.options.window.contentView.addChildView(tab.view);
-        tab.attached = true;
-      }
-      tab.view.setBounds(tab.bounds);
-      tab.view.setVisible(true);
-      return;
-    }
-
-    this.cancelInspect(tab);
-    // setVisible(false) alone has proved insufficient on macOS during rapid
-    // Sheet/Tab transitions: a stale native surface can keep painting and
-    // intercepting input above the new renderer UI. Detaching preserves the
-    // WebContents/session/history while making overlay impossible.
-    tab.view.setVisible(false);
-    if (tab.attached && !this.options.window.isDestroyed()) {
-      this.options.window.contentView.removeChildView(tab.view);
-      tab.attached = false;
-    }
+    if (!visible) this.cancelInspect(tab);
+    setBrowserSurfaceVisible(this.options.window, tab, visible);
   }
 
   private applyAllVisibility(): void {

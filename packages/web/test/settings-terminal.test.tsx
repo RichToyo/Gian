@@ -5,8 +5,7 @@ import {
   type SystemConfig,
   type TerminalOptions,
 } from '@gian/shared';
-import { SettingsBody, SettingsNavInspector } from '../src/components/SettingsBody.js';
-import { renderWithOperations } from './operation-test-utils.js';
+import { renderSettingsPage } from './settings-page-harness.js';
 import * as api from '../src/api.js';
 
 vi.mock('../src/api.js', async () => {
@@ -39,40 +38,29 @@ function baseConfig(overrides: Partial<SystemConfig> = {}): SystemConfig {
   };
 }
 
-describe('SettingsBody Terminal', () => {
+describe('Settings › Terminal page', () => {
   beforeEach(() => vi.clearAllMocks());
 
-  it('reaches Terminal through the Browser & Terminal page', () => {
-    const onSelect = vi.fn();
-    renderWithOperations(<SettingsNavInspector active="appearance" onSelect={onSelect} />);
-    fireEvent.click(screen.getByRole('button', { name: 'Browser & Terminal' }));
-    expect(onSelect).toHaveBeenCalledWith('browser');
-  });
+  // v0.8.2 WS-3b: Browser and Terminal are two Settings items now (audit
+  // S-13), so "keeps Terminal on the Browser & Terminal page" went with the
+  // 0.7.7 page model; settings-aliases.test covers `terminal` → Terminal.
 
   it('renders the complete default terminal preference surface', () => {
-    renderWithOperations(
-      <SettingsBody
-        config={baseConfig()}
-        activeSection="terminal"
-        terminalOptions={options}
-      />,
-    );
+    renderSettingsPage('terminal', baseConfig(), { terminalOptions: options });
     expect(screen.getByDisplayValue('JetBrains Mono')).toBeTruthy();
     expect(within(screen.getByRole('group', { name: 'Font size' })).getByText('13px')).toBeTruthy();
     expect(within(screen.getByRole('group', { name: 'Line height' })).getByText('1.2')).toBeTruthy();
     expect(screen.queryByRole('slider')).toBeNull();
-    expect(screen.getByRole('button', { name: 'Block' })).toHaveClass('active');
-    expect(screen.getByRole('checkbox', { name: /Keep the cursor blinking/ })).toBeChecked();
+    expect(screen.getByRole('radio', { name: 'Block' })).toHaveAttribute('aria-checked', 'true');
+    expect(screen.getByRole('switch', { name: /Keep the cursor blinking/ })).toBeChecked();
     expect(screen.getByDisplayValue('5,000')).toBeTruthy();
     expect(screen.getByDisplayValue('System default · /bin/zsh')).toBeTruthy();
-    expect(screen.getByRole('button', { name: 'Current context' })).toHaveClass('active');
+    expect(screen.getByRole('radio', { name: 'Current context' })).toHaveAttribute('aria-checked', 'true');
     expect(screen.getByRole('button', { name: 'Reset defaults' })).toBeDisabled();
   });
 
   it('saves visual settings as one validated terminal object', async () => {
-    renderWithOperations(
-      <SettingsBody config={baseConfig()} activeSection="terminal" terminalOptions={options} />,
-    );
+    renderSettingsPage('terminal', baseConfig(), { terminalOptions: options });
     fireEvent.click(screen.getByRole('button', { name: 'Increase terminal font size' }));
     await waitFor(() => {
       expect(api.saveSettings).toHaveBeenCalledWith({
@@ -89,16 +77,14 @@ describe('SettingsBody Terminal', () => {
   });
 
   it('saves the selected shell and startup directory for future terminals', async () => {
-    renderWithOperations(
-      <SettingsBody config={baseConfig()} activeSection="terminal" terminalOptions={options} />,
-    );
+    renderSettingsPage('terminal', baseConfig(), { terminalOptions: options });
     fireEvent.change(screen.getByLabelText('Default shell'), { target: { value: '/bin/bash' } });
     await waitFor(() => {
       expect(api.saveSettings).toHaveBeenCalledWith({
         terminal: { ...DEFAULT_TERMINAL_PREFERENCES, shell: '/bin/bash' },
       });
     });
-    fireEvent.click(screen.getByRole('button', { name: 'Home' }));
+    fireEvent.click(screen.getByRole('radio', { name: 'Home' }));
     await waitFor(() => {
       expect(api.saveSettings).toHaveBeenCalledWith({
         terminal: { ...DEFAULT_TERMINAL_PREFERENCES, start_directory: 'home' },
@@ -107,15 +93,9 @@ describe('SettingsBody Terminal', () => {
   });
 
   it('restores every terminal preference to its default', async () => {
-    renderWithOperations(
-      <SettingsBody
-        config={baseConfig({
+    renderSettingsPage('terminal', baseConfig({
           terminal: { ...DEFAULT_TERMINAL_PREFERENCES, font_size: 18, cursor_blink: false },
-        })}
-        activeSection="terminal"
-        terminalOptions={options}
-      />,
-    );
+        }), { terminalOptions: options });
     fireEvent.click(screen.getByRole('button', { name: 'Reset defaults' }));
     await waitFor(() => {
       expect(api.saveSettings).toHaveBeenCalledWith({

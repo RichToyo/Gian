@@ -1,7 +1,7 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import {
-  Activity, ArrowUpRight, ChevronDown, Database, HeartPulse, Info, ListChecks, LoaderCircle, MessagesSquare, Monitor,
-  MousePointer2, Play, Plug, Plus, RefreshCw, ShieldCheck, Sparkles, Webhook, X,
+  Activity, ArrowUpRight, Database, Info, ListChecks, LoaderCircle, MessagesSquare, Monitor,
+  MoreHorizontal, MousePointer2, Play, Plug, Plus, RefreshCw, Sparkles, Webhook, X,
 } from 'lucide-react';
 import type { Session } from '@gian/shared';
 import { revokeBotConnector, type BotView } from '../bots/bots-client.js';
@@ -39,6 +39,10 @@ import {
   type ToolPermissionRow,
 } from './connectors-adapter.js';
 import { ComputerUseCard } from './computer-use-card.js';
+import { ListDetailHeaderActions } from '../automations8/settings-frame.js';
+import {
+  Button, Card, Chip, IconButton, ListDetail, ListRow, Row, Section, Segmented, StatusDot, Switch, cx, type Tone,
+} from '../ui/index.js';
 import '../styles/connectors-v08.css';
 
 /** Where the connector pages send the owner (wired by the App). */
@@ -49,8 +53,6 @@ export interface ConnectorLinks {
    *  connector name, the binding joins that connector (C7: bindings group by
    *  name until the Host keeps stable connector IDs, M7.H1). */
   newInbound: (botId: string, connectorName?: string) => void;
-  /** Agent-discovered customizations (skills, hooks, rules, discovered MCPs). */
-  renderCustomizations?: () => ReactNode;
 }
 
 const ICONS: Record<ConnectorIcon, typeof Plug> = {
@@ -74,17 +76,6 @@ export function HealthPill({ health }: { health: ConnectorHealth }) {
     <span className="pill8 c8-health" data-health={health.state} data-testid="health-pill">
       {health.state === 'checking' && <LoaderCircle aria-hidden className="c8-spin" />}
       {t(HEALTH_KEY[health.state])}
-    </span>
-  );
-}
-
-function Caps({ entry }: { entry: ConnectorEntry }) {
-  const t = useT();
-  return (
-    <span className="c8-caps">
-      {entry.group === 'builtin' && <span className="c8-cap">{t('conn8.cap.builtin')}</span>}
-      {entry.caps.inbound && <span className="c8-cap" data-cap="inbound">{t('conn8.cap.inbound')}</span>}
-      {entry.caps.mcp && <span className="c8-cap" data-cap="mcp">{t('conn8.cap.mcp')}</span>}
     </span>
   );
 }
@@ -140,6 +131,38 @@ function useRegistry(bots: readonly BotView[] | null) {
 
 type CatalogFilter = 'all' | 'inbound' | 'mcp' | 'builtin';
 
+const HEALTH_TONE: Record<ConnectorHealth['state'], Tone> = {
+  alive: 'success', unreachable: 'danger', checking: 'accent', disabled: 'neutral', unchecked: 'neutral', reserved: 'neutral',
+};
+
+/** The health chip on the Settings page (the bot tabs keep `HealthPill`). */
+function HealthChip({ health }: { health: ConnectorHealth }) {
+  const t = useT();
+  return (
+    <Chip tone={HEALTH_TONE[health.state]} dot={health.state !== 'checking'} className="c8-health" data-health={health.state} data-testid="health-pill"
+          icon={health.state === 'checking' ? <LoaderCircle className="c8-spin" /> : undefined}>
+      {t(HEALTH_KEY[health.state])}
+    </Chip>
+  );
+}
+
+function ConfiguredChip() {
+  const t = useT();
+  return <Chip tone="neutral" className="c8-health" data-health="configured" data-testid="configured-pill">{t('conn8.configured')}</Chip>;
+}
+
+/** Capability chips (sentence case, no middots): Built-in, Inbound, MCP. */
+function CapChips({ entry }: { entry: ConnectorEntry }) {
+  const t = useT();
+  return (
+    <span className="c8-chips">
+      {entry.group === 'builtin' && <Chip tone="neutral" data-cap="builtin">{t('conn8.cap.builtin')}</Chip>}
+      {entry.caps.inbound && <Chip tone="info" data-cap="inbound">{t('conn8.cap.inbound')}</Chip>}
+      {entry.caps.mcp && <Chip tone="accent" data-cap="mcp">{t('conn8.cap.mcp')}</Chip>}
+    </span>
+  );
+}
+
 function EntryRow({ entry, selected, onSelect }: { entry: ConnectorEntry; selected: boolean; onSelect: () => void }) {
   const t = useT();
   const last = lastEventAt(entry);
@@ -149,14 +172,16 @@ function EntryRow({ entry, selected, onSelect }: { entry: ConnectorEntry; select
       : last ? t('conn8.lastEvent').replace('{ago}', ago(new Date(last).toISOString())) : null,
   ].filter(Boolean).join(' · ');
   return (
-    <button type="button" className={`c8-row${selected ? ' on' : ''}`} data-testid={`conn8-row-${entry.id}`} onClick={onSelect}>
-      <EntryIcon entry={entry} />
-      <span className="c8-row-text">
-        <strong>{entry.name}</strong>
-        <span><Caps entry={entry} />{meta && <span className="c8-meta">· {meta}</span>}</span>
-      </span>
-      {(entry.caps.mcp || entry.reserved) && (isConfiguredOnly(entry) ? <ConfiguredPill /> : <HealthPill health={entry.health} />)}
-    </button>
+    <ListRow
+      className="c8-row"
+      selected={selected}
+      data-testid={`conn8-row-${entry.id}`}
+      leading={<EntryIcon entry={entry} />}
+      title={entry.name}
+      subtitle={<span className="c8-row-sub"><CapChips entry={entry} />{meta && <span className="c8-meta">· {meta}</span>}</span>}
+      trailing={(entry.caps.mcp || entry.reserved) ? (isConfiguredOnly(entry) ? <ConfiguredChip /> : <HealthChip health={entry.health} />) : undefined}
+      onClick={onSelect}
+    />
   );
 }
 
@@ -195,7 +220,7 @@ function Coverage({ entries, bots, sessions }: { entries: ConnectorEntry[]; bots
   );
 }
 
-function HealthCard({ entry, onChanged }: { entry: ConnectorEntry; onChanged: () => void }) {
+function HealthSection({ entry, onChanged }: { entry: ConnectorEntry; onChanged: () => void }) {
   const t = useT();
   const [note, setNote] = useState<{ ok: boolean; text: string } | null>(null);
   const [busy, setBusy] = useState(false);
@@ -205,55 +230,62 @@ function HealthCard({ entry, onChanged }: { entry: ConnectorEntry; onChanged: ()
   const canTest = caps.test;
   const health = entry.health;
   const fail = (failure: unknown) => setNote({ ok: false, text: failure instanceof Error ? failure.message : String(failure) });
+  const checked = [checkedWords(health, t), health.latencyMs != null ? `${health.latencyMs} ms` : null].filter(Boolean).join(' · ');
   return (
-    <section className="card8 c8-card" data-testid="conn8-health" data-health={health.state}>
-      <p className="cap8"><HeartPulse aria-hidden />{t('conn8.health')}</p>
-      <div className="c8-health-line">
-        <HealthPill health={health} />
-        <span>{[checkedWords(health, t), health.latencyMs != null ? `${health.latencyMs} ms` : null].filter(Boolean).join(' · ')}</span>
-      </div>
-      {health.state === 'unreachable' && (
-        <dl className="c8-diag" data-testid="conn8-diagnostics">
-          {health.error && <><dt>{t('conn8.diag.error')}</dt><dd><code>{health.error}</code></dd></>}
-          {health.lastAliveAt && <><dt>{t('conn8.diag.lastAlive')}</dt><dd>{ago(new Date(health.lastAliveAt).toISOString())}</dd></>}
-          {health.failedChecks != null && <><dt>{t('conn8.diag.failed')}</dt><dd>{health.failedChecks}</dd></>}
-          {entry.mcp && <><dt>{t('conn8.diag.transport')}</dt><dd>{entry.mcp.transport}{entry.mcp.url ? ` · ${entry.mcp.url}` : ''}</dd></>}
-          <dt>{t('conn8.diag.next')}</dt><dd>{t('conn8.diag.nextSteps')}</dd>
-        </dl>
-      )}
-      <div className="c8-actions">
-        <button type="button" className="btn8" data-testid="conn8-check" disabled={busy || !entry.enabled || !canCheck}
-                title={canCheck ? undefined : t('conn8.gate.health')}
-                onClick={() => {
-                  setBusy(true);
-                  void checkConnectorHealth(entry.id)
-                    .then(() => setNote(null), fail)
-                    .finally(() => { setBusy(false); onChanged(); });
-                }}>
-          <RefreshCw aria-hidden />{t('conn8.checkHealth')}
-        </button>
-        <button type="button" className="btn8" data-testid="conn8-test" disabled={busy || !entry.enabled || !canTest}
-                title={canTest ? undefined : t('conn8.gate.test')}
-                onClick={() => {
-                  setBusy(true);
-                  void testConnector(entry.id)
-                    .then(result => setNote({ ok: result.ok, text: result.message }), fail)
-                    .finally(() => setBusy(false));
-                }}>
-          <Play aria-hidden />{t('conn8.test')}
-        </button>
-      </div>
+    <Section title={t('conn8.health')} className="c8-section" data-testid="conn8-health" data-health={health.state}>
+      <Card>
+        <Row
+          className="c8-health-row"
+          label={<HealthChip health={health} />}
+          help={checked || undefined}
+          control={(
+            <>
+              <Button size="sm" icon={<RefreshCw />} data-testid="conn8-check" disabled={busy || !entry.enabled || !canCheck}
+                      title={canCheck ? undefined : t('conn8.gate.health')}
+                      onClick={() => {
+                        setBusy(true);
+                        void checkConnectorHealth(entry.id)
+                          .then(() => setNote(null), fail)
+                          .finally(() => { setBusy(false); onChanged(); });
+                      }}>
+                {t('conn8.checkHealth')}
+              </Button>
+              <Button size="sm" icon={<Play />} data-testid="conn8-test" disabled={busy || !entry.enabled || !canTest}
+                      title={canTest ? undefined : t('conn8.gate.test')}
+                      onClick={() => {
+                        setBusy(true);
+                        void testConnector(entry.id)
+                          .then(result => setNote({ ok: result.ok, text: result.message }), fail)
+                          .finally(() => setBusy(false));
+                      }}>
+                {t('conn8.test')}
+              </Button>
+            </>
+          )}
+        />
+        {health.state === 'unreachable' && (
+          <Row className="c8-diag-row" label={t('conn8.diag.error')}>
+            <dl className="c8-diag" data-testid="conn8-diagnostics">
+              {health.error && <><dt>{t('conn8.diag.error')}</dt><dd><code>{health.error}</code></dd></>}
+              {health.lastAliveAt && <><dt>{t('conn8.diag.lastAlive')}</dt><dd>{ago(new Date(health.lastAliveAt).toISOString())}</dd></>}
+              {health.failedChecks != null && <><dt>{t('conn8.diag.failed')}</dt><dd>{health.failedChecks}</dd></>}
+              {entry.mcp && <><dt>{t('conn8.diag.transport')}</dt><dd>{entry.mcp.transport}{entry.mcp.url ? ` · ${entry.mcp.url}` : ''}</dd></>}
+              <dt>{t('conn8.diag.next')}</dt><dd>{t('conn8.diag.nextSteps')}</dd>
+            </dl>
+          </Row>
+        )}
+      </Card>
       {(!canCheck || !canTest) && (
         <p className="a8-gate c8-gate" data-testid="conn8-health-gated">
           <Info aria-hidden />{t(!canCheck ? 'conn8.gate.healthLine' : 'conn8.gate.testLine')}
         </p>
       )}
       {note && <p className={note.ok ? 'c8-ok' : 'a8-error'} role="status" data-testid="conn8-note">{note.text}</p>}
-    </section>
+    </Section>
   );
 }
 
-function McpCoverageCard({ entry, bots, sessions }: { entry: ConnectorEntry; bots: readonly BotView[]; sessions: readonly Session[] }) {
+function McpCoverageSection({ entry, bots, sessions }: { entry: ConnectorEntry; bots: readonly BotView[]; sessions: readonly Session[] }) {
   const t = useT();
   useMcpOptOutRevision();
   const counts = coverage([entry], bots, sessions);
@@ -261,31 +293,38 @@ function McpCoverageCard({ entry, bots, sessions }: { entry: ConnectorEntry; bot
   const configuredOnly = !entry.alwaysOn && !entry.mounted;
   const canOptOut = connectorsApi().capabilities.optOuts;
   const setOptOut = useSetOptOut();
+  const sessionsShown = counts.coding.slice(0, 6);
   return (
-    <section className="card8 c8-card" data-testid="conn8-mcp-coverage" data-mounted={entry.mounted ? 'yes' : 'no'}>
-      <p className="cap8"><Plug aria-hidden />{t(configuredOnly ? 'conn8.mcpCoverage.configured' : 'conn8.mcpCoverage')}</p>
-      <p className="c8-line">{t(entry.alwaysOn ? 'conn8.mcpCoverage.builtin' : configuredOnly
+    <Section title={t(configuredOnly ? 'conn8.mcpCoverage.configured' : 'conn8.mcpCoverage')} className="c8-section"
+             data-testid="conn8-mcp-coverage" data-mounted={entry.mounted ? 'yes' : 'no'}>
+      <p className="c8-lead">{t(entry.alwaysOn ? 'conn8.mcpCoverage.builtin' : configuredOnly
         ? (entry.enabled ? 'conn8.mcpCoverage.configuredLine' : 'conn8.mcpCoverage.disabledLine') : 'conn8.mcpCoverage.line')}</p>
-      <div className="c8-agents">
-        {counts.activeBots.map(bot => (
-          <div key={bot.id} className="c8-agent">
-            <BotAvatar bot={bot} size={20} />
-            <span className={isMcpOn(entry.id, bot.id) ? '' : 'c8-off'}>{bot.name}</span>
-            <span className="c8-kind">{t('conn8.localBot')}</span>
-            {entry.alwaysOn
-              ? <span className="c8-kind c8-right">{t('conn8.alwaysOn')}</span>
-              : <Toggle8 on={isMcpOn(entry.id, bot.id)} disabled={!entry.enabled || !canOptOut} label={`${entry.name} · ${bot.name}`}
-                         testId={`conn8-optout-${bot.id}`} onChange={on => setOptOut(entry.id, bot.id, on)} />}
-          </div>
-        ))}
-        {counts.coding.slice(0, 6).map(session => (
-          <div key={session.id} className="c8-agent">
-            <AgentLogo proxy={sessionLogo(session)} size={20} />
-            <span>{session.name}</span>
-            <span className="c8-kind c8-right">{t('conn8.codingSession')}</span>
-          </div>
-        ))}
-      </div>
+      {(counts.activeBots.length > 0 || sessionsShown.length > 0) && (
+        <Card className="c8-agents">
+          {counts.activeBots.map(bot => (
+            <Row
+              key={bot.id}
+              className={cx('c8-agent', !isMcpOn(entry.id, bot.id) && 'c8-off')}
+              leading={<BotAvatar bot={bot} size={22} />}
+              label={bot.name}
+              help={t('conn8.localBot')}
+              control={entry.alwaysOn
+                ? <span className="c8-kind">{t('conn8.alwaysOn')}</span>
+                : <Switch checked={isMcpOn(entry.id, bot.id)} disabled={!entry.enabled || !canOptOut} label={`${entry.name} · ${bot.name}`}
+                          data-testid={`conn8-optout-${bot.id}`} onCheckedChange={on => setOptOut(entry.id, bot.id, on)} />}
+            />
+          ))}
+          {sessionsShown.map(session => (
+            <Row
+              key={session.id}
+              className="c8-agent"
+              leading={<AgentLogo proxy={sessionLogo(session)} size={22} />}
+              label={session.name}
+              control={<span className="c8-kind">{t('conn8.codingSession')}</span>}
+            />
+          ))}
+        </Card>
+      )}
       {!entry.alwaysOn && (
         <p className="a8-note" data-testid="conn8-p2-note"><Info aria-hidden />
           {optedOut.length > 0
@@ -296,11 +335,11 @@ function McpCoverageCard({ entry, bots, sessions }: { entry: ConnectorEntry; bot
       {!entry.alwaysOn && !canOptOut && (
         <p className="a8-gate c8-gate" data-testid="conn8-optout-gated"><Info aria-hidden />{t('conn8.gate.optOuts')}</p>
       )}
-    </section>
+    </Section>
   );
 }
 
-function InboundCard({ entry, bots, links }: { entry: ConnectorEntry; bots: readonly BotView[]; links: ConnectorLinks }) {
+function InboundSection({ entry, bots, links }: { entry: ConnectorEntry; bots: readonly BotView[]; links: ConnectorLinks }) {
   const t = useT();
   const openMenu = useContextMenu();
   const unbound = bots.filter(bot => !entry.inbound.some(link => link.botId === bot.id));
@@ -323,43 +362,44 @@ function InboundCard({ entry, bots, links }: { entry: ConnectorEntry; bots: read
     });
   };
   return (
-    <section className="card8 c8-card" data-testid="conn8-inbound">
-      <div className="c8-card-head">
-        <p className="cap8"><Webhook aria-hidden />{t('conn8.inbound.connected')}</p>
-        {unbound.length > 0 && (
-          <button type="button" className="link8" data-testid="conn8-add-bot"
-                  onClick={event => openMenu(event, () => unbound.map(bot => ({ id: bot.id, label: bot.name, onSelect: () => links.newInbound(bot.id, entry.name) })), event.currentTarget)}>
-            <Plus aria-hidden />{t('conn8.inbound.addBot')}
-          </button>
-        )}
-      </div>
-      {entry.inbound.length === 0 && <p className="c8-line">{t('conn8.inbound.none')}</p>}
-      {entry.inbound.map((link, index) => {
-        const bot = bots.find(candidate => candidate.id === link.botId);
-        return (
-          <div key={link.bindingId} className={`row8 c8-binding${index > 0 ? ' inset8' : ''}`} data-testid={`conn8-binding-${link.bindingId}`}>
-            <button type="button" className="c8-bound" data-testid={`conn8-bound-${link.bindingId}`}
-                    onClick={() => links.openBinding(link.botId, link.bindingId, entry.name)}>
-              {bot && <BotAvatar bot={bot} size={22} />}
-              <strong>{link.botName}</strong>
-              <span className="c8-meta">{link.description ?? ''}</span>
-              <span className="chip8 c8-wake">{t(link.wake ? 'conn8.wake' : 'conn8.recordOnly')}</span>
-            </button>
-            <button type="button" className="tb-icon c8-unbind" data-testid={`conn8-unbind-${link.bindingId}`}
-                    aria-label={t('conn8.unbind.label').replace('{bot}', link.botName)} title={t('conn8.unbind')}
-                    onClick={() => unbind(link)}>
-              <X aria-hidden />
-            </button>
-          </div>
-        );
-      })}
-    </section>
+    <Section
+      title={t('conn8.v082.inbound.connected')}
+      className="c8-section"
+      data-testid="conn8-inbound"
+      aside={unbound.length > 0 ? (
+        <button type="button" className="a8-link" data-testid="conn8-add-bot"
+                onClick={event => openMenu(event, () => unbound.map(bot => ({ id: bot.id, label: bot.name, onSelect: () => links.newInbound(bot.id, entry.name) })), event.currentTarget)}>
+          <Plus aria-hidden />{t('conn8.inbound.addBot')}
+        </button>
+      ) : undefined}
+    >
+      <Card>
+        {entry.inbound.length === 0 && <Row className="c8-none" label={t('conn8.inbound.none')} />}
+        {entry.inbound.map(link => {
+          const bot = bots.find(candidate => candidate.id === link.botId);
+          return (
+            <div key={link.bindingId} className="ui-row c8-binding" data-testid={`conn8-binding-${link.bindingId}`}>
+              <button type="button" className="c8-bound" data-testid={`conn8-bound-${link.bindingId}`}
+                      onClick={() => links.openBinding(link.botId, link.bindingId, entry.name)}>
+                {bot && <BotAvatar bot={bot} size={22} />}
+                <strong>{link.botName}</strong>
+                <span className="c8-meta">{link.description ?? ''}</span>
+                <Chip tone={link.wake ? 'accent' : 'neutral'} className="c8-wake">{t(link.wake ? 'conn8.wake' : 'conn8.recordOnly')}</Chip>
+              </button>
+              <IconButton size="sm" className="c8-unbind" data-testid={`conn8-unbind-${link.bindingId}`}
+                          label={t('conn8.unbind.label').replace('{bot}', link.botName)} title={t('conn8.unbind')} icon={<X />}
+                          onClick={() => unbind(link)} />
+            </div>
+          );
+        })}
+      </Card>
+    </Section>
   );
 }
 
 /** Tools and permissions (PRD §7.4, M7.8): what agents may call. The tool
  *  list comes from the configuration; per-tool permissions need the adapter. */
-function PermissionsCard({ entry }: { entry: ConnectorEntry }) {
+function PermissionsSection({ entry }: { entry: ConnectorEntry }) {
   const t = useT();
   const canRead = connectorsApi().capabilities.permissions;
   const tools = entry.mcp?.tools ?? [];
@@ -384,51 +424,52 @@ function PermissionsCard({ entry }: { entry: ConnectorEntry }) {
       ? t(tools.length === 1 ? 'conn8.perm.oneListed' : 'conn8.perm.nListed').replace('{n}', String(tools.length))
       : t('conn8.perm.noneListed');
   return (
-    <section className="card8 c8-card" data-testid="conn8-permissions">
-      <p className="cap8"><ShieldCheck aria-hidden />{t('conn8.perm.title')}</p>
-      <p className="c8-line" data-testid="conn8-perm-summary">{summary}</p>
-      {rows && rows.length > 0 && (
-        <ul className="c8-perms">
-          {rows.map(row => (
-            <li key={row.tool}><code>{row.tool}</code><span className="chip8 c8-perm" data-perm={row.permission}>{t(`conn8.perm.${row.permission}`)}</span></li>
-          ))}
-        </ul>
-      )}
+    <Section title={t('conn8.perm.title')} className="c8-section" data-testid="conn8-permissions">
+      <Card>
+        <Row className="c8-perm-summary" label={<span data-testid="conn8-perm-summary">{summary}</span>} />
+        {rows?.map(row => (
+          <Row key={row.tool} className="c8-perm-row" label={<code>{row.tool}</code>}
+               control={<Chip tone={row.permission === 'allowed' ? 'success' : row.permission === 'asks' ? 'warning' : 'danger'} className="c8-perm" data-perm={row.permission}>
+                 {t(`conn8.perm.${row.permission}`)}</Chip>} />
+        ))}
+      </Card>
       {!canRead && <p className="a8-gate c8-gate" data-testid="conn8-perm-gated"><Info aria-hidden />{t('conn8.gate.permissions')}</p>}
-    </section>
+    </Section>
   );
 }
 
-function ConfigTabs({ entry }: { entry: ConnectorEntry }) {
+/** MCP and Inbound configuration: one card of rows (S-17 flattens the old tab card). */
+function ConfigSection({ entry }: { entry: ConnectorEntry }) {
   const t = useT();
   const [tab, setTab] = useState<'mcp' | 'inbound'>(entry.caps.mcp ? 'mcp' : 'inbound');
   useEffect(() => { setTab(entry.caps.mcp ? 'mcp' : 'inbound'); }, [entry.id, entry.caps.mcp]);
+  const both = entry.caps.mcp && entry.caps.inbound;
+  const kv = (label: string, value: ReactNode) => <Row key={label} className="c8-kv-row" label={label} control={<span className="c8-kv-value">{value}</span>} />;
   return (
-    <section className="c8-config" data-testid="conn8-config">
-      <div className="seg8" role="tablist">
-        {entry.caps.mcp && <button type="button" role="tab" aria-selected={tab === 'mcp'} className={tab === 'mcp' ? 'on' : ''} onClick={() => setTab('mcp')}>{t('conn8.config.mcp')}</button>}
-        {entry.caps.inbound && <button type="button" role="tab" aria-selected={tab === 'inbound'} className={tab === 'inbound' ? 'on' : ''} onClick={() => setTab('inbound')}>{t('conn8.config.inbound')}</button>}
-      </div>
-      <div className="card8 c8-card">
-        {tab === 'mcp' && entry.mcp && (
-          <dl className="c8-kv">
-            <dt>{t('conn8.config.transport')}</dt><dd><code>{entry.mcp.transport}</code></dd>
-            {entry.mcp.command && <><dt>{t('conn8.config.command')}</dt><dd><code>{entry.mcp.command}</code></dd></>}
-            {entry.mcp.url && <><dt>{t('conn8.config.url')}</dt><dd><code>{entry.mcp.url}</code></dd></>}
-            {entry.mcp.envKeys.length > 0 && <><dt>{t('conn8.config.env')}</dt><dd>{entry.mcp.envKeys.map(key => <code key={key}>{key}=••••••••</code>)}</dd></>}
-            {entry.mcp.tools.length > 0 && <><dt>{t('conn8.config.tools')}</dt><dd className="c8-tools">{entry.mcp.tools.map(tool => <code key={tool}>{tool}</code>)}</dd></>}
-          </dl>
-        )}
-        {tab === 'inbound' && (
-          <dl className="c8-kv">
-            <dt>{t('conn8.config.endpoint')}</dt><dd><code>POST /integrations/pa/events</code></dd>
-            <dt>{t('conn8.config.bindings')}</dt>
-            <dd>{entry.inbound.map(link => <code key={link.bindingId}>{link.botName} · {link.bindingId}</code>)}</dd>
-            <dt>{t('conn8.config.token')}</dt><dd>{t('conn8.config.tokenLine')}</dd>
-          </dl>
-        )}
-      </div>
-    </section>
+    <Section
+      title={t('conn8.v082.config')}
+      className="c8-section"
+      data-testid="conn8-config"
+      aside={both ? (
+        <Segmented<'mcp' | 'inbound'> size="sm" role="tablist" label={t('conn8.v082.config')} value={tab} onValueChange={setTab}
+                                      options={[{ value: 'mcp', label: t('conn8.config.mcp') }, { value: 'inbound', label: t('conn8.config.inbound') }]} />
+      ) : undefined}
+    >
+      <Card>
+        {tab === 'mcp' && entry.mcp && [
+          kv(t('conn8.config.transport'), <code>{entry.mcp.transport}</code>),
+          entry.mcp.command ? kv(t('conn8.config.command'), <code>{entry.mcp.command}</code>) : null,
+          entry.mcp.url ? kv(t('conn8.config.url'), <code>{entry.mcp.url}</code>) : null,
+          entry.mcp.envKeys.length > 0 ? kv(t('conn8.config.env'), entry.mcp.envKeys.map(key => <code key={key}>{key}=••••••••</code>)) : null,
+          entry.mcp.tools.length > 0 ? kv(t('conn8.config.tools'), entry.mcp.tools.map(tool => <code key={tool}>{tool}</code>)) : null,
+        ]}
+        {tab === 'inbound' && [
+          kv(t('conn8.config.endpoint'), <code>POST /integrations/pa/events</code>),
+          kv(t('conn8.config.bindings'), entry.inbound.map(link => <code key={link.bindingId}>{link.botName} · {link.bindingId}</code>)),
+          kv(t('conn8.config.token'), t('conn8.config.tokenLine')),
+        ]}
+      </Card>
+    </Section>
   );
 }
 
@@ -483,29 +524,30 @@ function EntryDetail({ entry, bots, sessions, links, onChanged, onEdit }: {
     : entry.id === BROWSER_USE_ID && browserStatus
       ? `${browserStatus.driver} · ${t(entry.enabled ? 'conn8.enabled' : 'conn8.disabled')}`
       : isConfiguredOnly(entry) ? t('conn8.configuredNotMounted') : t(entry.enabled ? 'conn8.enabled' : 'conn8.disabled');
+  const live = entry.enabled && !isConfiguredOnly(entry);
   return (
-    <div className="c8-detail" data-testid="conn8-detail" data-entry={entry.id}>
-      <header className="a8-detail-head">
+    <div className="a8-detail c8-detail" data-testid="conn8-detail" data-entry={entry.id}>
+      <header className="a8-dh">
         <EntryIcon entry={entry} size="lg" />
-        <button type="button" className="a8-title" aria-haspopup="menu" data-testid="conn8-title-menu"
-                onClick={event => openMenu(event, menu, event.currentTarget)}>
-          <span>{entry.name}</span><ChevronDown aria-hidden />
-        </button>
-        <Caps entry={entry} />
-        <span className="c8-status"><span className="b8-dot" data-tone={entry.enabled && !isConfiguredOnly(entry) ? 'running' : 'idle'} />{status}</span>
+        <h2 className="a8-dh-title">{entry.name}</h2>
+        <CapChips entry={entry} />
+        <span className="c8-status"><StatusDot tone={live ? 'success' : 'neutral'} size="sm" />{status}</span>
+        <span className="a8-dh-actions">
+          {/* The actions menu: Check health, Test, Edit…, Enable/Disable, Copy name, Delete…. */}
+          <IconButton size="sm" label={t('auto8.more')} icon={<MoreHorizontal />} aria-haspopup="menu" data-testid="conn8-title-menu"
+                      onClick={event => openMenu(event, menu, event.currentTarget)} />
+        </span>
       </header>
-      <div className="a8-detail-body">
-        <p className="c8-desc">{entry.description || t(entry.id === BUILTIN_ID ? 'conn8.builtin.desc' : entry.reserved ? 'conn8.reserved.desc' : 'conn8.desc.default')}</p>
-        {entry.id === 'computer-use' ? <ComputerUseCard /> : entry.reserved ? null : (
-          <div className="a8-cards">
-            {entry.caps.mcp && <HealthCard entry={entry} onChanged={onChanged} />}
-            {entry.caps.mcp && <McpCoverageCard entry={entry} bots={bots} sessions={sessions} />}
-          </div>
-        )}
-        {entry.id !== 'computer-use' && entry.caps.inbound && <InboundCard entry={entry} bots={bots} links={links} />}
-        {entry.id !== 'computer-use' && entry.caps.mcp && !entry.reserved && <PermissionsCard entry={entry} />}
-        {entry.id !== 'computer-use' && !entry.reserved && <ConfigTabs entry={entry} />}
-      </div>
+      <p className="c8-desc">{entry.description || t(entry.id === BUILTIN_ID ? 'conn8.builtin.desc' : entry.reserved ? 'conn8.reserved.desc' : 'conn8.desc.default')}</p>
+      {entry.id === 'computer-use' ? <ComputerUseCard /> : entry.reserved ? null : (
+        <>
+          {entry.caps.mcp && <HealthSection entry={entry} onChanged={onChanged} />}
+          {entry.caps.mcp && <McpCoverageSection entry={entry} bots={bots} sessions={sessions} />}
+        </>
+      )}
+      {entry.id !== 'computer-use' && entry.caps.inbound && <InboundSection entry={entry} bots={bots} links={links} />}
+      {entry.id !== 'computer-use' && entry.caps.mcp && !entry.reserved && <PermissionsSection entry={entry} />}
+      {entry.id !== 'computer-use' && !entry.reserved && <ConfigSection entry={entry} />}
     </div>
   );
 }
@@ -654,10 +696,11 @@ export function AddConnectorDialog({ bots, fixedBot, links, onClose, onAdded, ed
 }
 
 /**
- * Settings › Connectors & MCP (mock 6): the cross-bot registry and health in
- * the main area, with **+ Add** (Q10). Official · Built-in, then Registered
- * to Gian; no section for agent-discovered MCPs (those stay one click away
- * under Agent customizations).
+ * Settings › Connectors (v0.8.2 WS-3c; settings-shell.html List-detail
+ * variant, mock 6): the shell's title row carries the catalog filter and
+ * **Add** (Q10); below it the coverage summary, Built-in and Registered to
+ * Gian on the left, the selected connector's sections on the right. No
+ * section for agent-discovered MCPs (I3: the registry is the only MCP home).
  */
 export function ConnectorsSettingsPage({ bots, sessions, links }: {
   bots: readonly BotView[] | null;
@@ -672,58 +715,50 @@ export function ConnectorsSettingsPage({ bots, sessions, links }: {
   const [filter, setFilter] = useState<CatalogFilter>('all');
   const [selected, setSelected] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
-  const [customizations, setCustomizations] = useState(false);
   const [, setTick] = useState(0);
   const shown = entries.filter(entry => filter === 'all'
     || (filter === 'builtin' ? entry.group === 'builtin' : filter === 'mcp' ? entry.caps.mcp : entry.caps.inbound));
   const firstRegistered = entries.find(entry => entry.group === 'registered');
   const current = entries.find(entry => entry.id === selected) ?? firstRegistered ?? entries[0]!;
-  const groups: Array<['builtin' | 'registered', string]> = [['builtin', 'conn8.group.builtin'], ['registered', 'conn8.group.registered']];
-  if (customizations && links.renderCustomizations) {
-    return (
-      <div className="c8-custom" data-testid="conn8-customizations">
-        <button type="button" className="link8" onClick={() => setCustomizations(false)}>← {t('conn8.title')}</button>
-        {links.renderCustomizations()}
-      </div>
-    );
-  }
+  const groups: Array<['builtin' | 'registered', string]> = [['builtin', 'conn8.v082.group.builtin'], ['registered', 'conn8.group.registered']];
   return (
     <div className="a8-page" data-testid="conn8-settings">
-      <div className="a8-list">
-        <header className="a8-list-head">
-          <h2>{t('conn8.title')}</h2>
-          <button type="button" className="btn8" data-testid="conn8-add-button" onClick={() => setAdding(true)}><Plus aria-hidden />{t('conn8.add')}</button>
-        </header>
-        <div className="b8-chips a8-chips" role="tablist">
-          {(['all', 'inbound', 'mcp', 'builtin'] as CatalogFilter[]).map(key => (
-            <button key={key} type="button" role="tab" aria-selected={filter === key} className={filter === key ? 'on' : ''}
-                    data-testid={`conn8-filter-${key}`} onClick={() => setFilter(key)}>{t(`conn8.filter.${key}`)}</button>
-          ))}
-        </div>
-        <div className="a8-scroll">
-          <Coverage entries={entries} bots={bots ?? []} sessions={sessions} />
-          {groups.map(([group, label]) => {
-            const rows = shown.filter(entry => entry.group === group);
-            if (rows.length === 0) return null;
-            return (
-              <section key={group} className="c8-group" data-testid={`conn8-group-${group}`}>
-                <p className="cap8 c8-group-hd">{t(label)}</p>
-                {rows.map(entry => <EntryRow key={entry.id} entry={entry} selected={entry.id === current.id} onSelect={() => setSelected(entry.id)} />)}
-              </section>
-            );
-          })}
-          {loading && <p className="a8-empty">{t('timer.loading')}</p>}
-          {!loading && !entries.some(entry => entry.group === 'registered') && (filter === 'all' || filter === 'mcp' || filter === 'inbound') && (
-            <p className="a8-empty" data-testid="conn8-empty">{t('conn8.empty')}</p>
-          )}
-          {links.renderCustomizations && (
-            <button type="button" className="link8 c8-custom-link" data-testid="conn8-open-customizations" onClick={() => setCustomizations(true)}>
-              {t('conn8.customizations')}<ArrowUpRight aria-hidden />
-            </button>
-          )}
-        </div>
-      </div>
-      <EntryDetail entry={current} bots={bots ?? []} sessions={sessions} links={links} onChanged={() => setTick(n => n + 1)} onEdit={setEditingId} />
+      <ListDetailHeaderActions testId="conn8-head">
+        <Segmented<CatalogFilter>
+          size="sm"
+          label={t('conn8.v082.filterLabel')}
+          value={filter}
+          onValueChange={setFilter}
+          testIdPrefix="conn8-filter"
+          options={(['all', 'inbound', 'mcp', 'builtin'] as CatalogFilter[]).map(key => ({ value: key, label: t(`conn8.filter.${key}`) }))}
+        />
+        <Button variant="primary" size="sm" icon={<Plus />} data-testid="conn8-add-button" onClick={() => setAdding(true)}>{t('conn8.add')}</Button>
+      </ListDetailHeaderActions>
+      <ListDetail
+        className="a8-ld"
+        listWidth={352}
+        listLabel={t('settings8.nav.connectors')}
+        list={(
+          <>
+            <Coverage entries={entries} bots={bots ?? []} sessions={sessions} />
+            {groups.map(([group, label]) => {
+              const rows = shown.filter(entry => entry.group === group);
+              if (rows.length === 0) return null;
+              return (
+                <section key={group} className="c8-group" data-testid={`conn8-group-${group}`}>
+                  <p className="c8-group-hd">{t(label)}</p>
+                  {rows.map(entry => <EntryRow key={entry.id} entry={entry} selected={entry.id === current.id} onSelect={() => setSelected(entry.id)} />)}
+                </section>
+              );
+            })}
+            {loading && <p className="a8-empty">{t('timer.loading')}</p>}
+            {!loading && !entries.some(entry => entry.group === 'registered') && (filter === 'all' || filter === 'mcp' || filter === 'inbound') && (
+              <p className="a8-empty" data-testid="conn8-empty">{t('conn8.empty')}</p>
+            )}
+          </>
+        )}
+        detail={<EntryDetail entry={current} bots={bots ?? []} sessions={sessions} links={links} onChanged={() => setTick(n => n + 1)} onEdit={setEditingId} />}
+      />
       {adding && <AddConnectorDialog bots={bots ?? []} links={links} onClose={() => setAdding(false)} onAdded={setSelected} />}
       {editingRecord && (
         <AddConnectorDialog bots={bots ?? []} links={links} editing={editingRecord} onClose={() => setEditingId(null)}

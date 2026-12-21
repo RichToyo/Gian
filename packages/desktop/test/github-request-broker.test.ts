@@ -276,6 +276,39 @@ test('packaged App update feed defaults to RichToyo/Gian', () => {
   assert.equal(OFFICIAL_APP_REPOSITORY, 'RichToyo/Gian');
 });
 
+test('catalog broker preserves definitive limits and aborts stalled requests after 20s', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'gh-'));
+  const socketPath = join(directory, 'broker.sock');
+  const repository = officialCatalogSourcePolicy().repository;
+  const started = Promise.withResolvers<AbortSignal>();
+  let status = 403;
+  const broker = new GitHubReleaseMetadataBroker({
+    socketPath,
+    allowedRepository: OFFICIAL_APP_REPOSITORY,
+    allowedCatalogRepository: repository,
+    async fetchReleaseMetadata(_, signal) {
+      if (status) return new Response(null, { status });
+      started.resolve(signal);
+      return new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason)));
+    },
+  });
+  t.after(async () => { await broker.close(); await rm(directory, { recursive: true, force: true }); });
+  await broker.start();
+  const body = { repository, operation: 'latest-catalog' };
+  for (status of [403, 429]) {
+    assert.equal((await requestBroker({ socketPath, body })).status, status);
+  }
+  status = 0;
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const pending = requestBroker({ socketPath, body });
+  const signal = await started.promise;
+  t.mock.timers.tick(19_999);
+  assert.equal(signal.aborted, false);
+  t.mock.timers.tick(1);
+  assert.equal(signal.aborted, true);
+  assert.equal((await pending).status, 504);
+});
+
 test('official broker separates App releases from the Proxy/Catalog source and retains legacy artifacts', async t => {
   const directory = await mkdtemp(join(tmpdir(), 'gian-github-proxy-source-'));
   const socketPath = join(directory, 'broker.sock');

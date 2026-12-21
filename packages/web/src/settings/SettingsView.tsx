@@ -1,54 +1,104 @@
-import type { ReactNode } from 'react';
-import { ChevronRight } from 'lucide-react';
+import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
+import { createPortal } from 'react-dom';
 import type { SystemConfig } from '@gian/shared';
-import { SETTINGS_PAGES, type NavKey } from '../components/SettingsBody.js';
 import { useT } from '../i18n/index.js';
+import { Page, PageHeader } from '../ui/index.js';
+import { AvatarFace } from './AvatarPicker.js';
+import { SettingsHostProvider, type SettingsHost } from './host.js';
+import { ownerWhere, useOwnerName } from './pages/ProfilePage.js';
+import type { AppIdentity } from '../controllers/use-app-auth.js';
+import { useV08Prefs } from './prefs-adapter.js';
 import {
-  SETTINGS_SECTIONS,
-  hasLegacyPage,
-  registeredSettingsPage,
+  SETTINGS_GROUPS,
+  settingsGroupItems,
+  settingsItem,
+  settingsPageFor,
+  type SettingsItemDef,
+  type SettingsItemKey,
   type SettingsLocation,
-  type SettingsSectionKey,
 } from './registry.js';
-import { GeneralPage } from './pages/GeneralPage.js';
-import { ProfilePage } from './pages/ProfilePage.js';
-import { SlotPage } from './pages/SlotPage.js';
 import '../styles/settings-v08.css';
+import '../styles/settings.css';
 
 /**
- * The Settings sidebar body (Rev 3 Q8): **navigation only**. The "← Back"
- * header above it is IdeShell's.
+ * The Settings sidebar (v0.8.2 WS-3a, mockups/settings-shell.html): the
+ * title, the profile row (Profile & Account), then five quiet groups. Only
+ * navigation; the "← Back" row above it is IdeShell's.
  */
-export function SettingsNav({ active, onSelect }: {
-  active: SettingsSectionKey;
-  onSelect: (section: SettingsSectionKey) => void;
+export function SettingsNav({ active, onSelect, identity = null }: {
+  active: SettingsItemKey;
+  onSelect: (section: SettingsItemKey) => void;
+  /** Who is signed in; the profile row says where (same line as Account). */
+  identity?: AppIdentity | null;
 }) {
   const t = useT();
+  const prefs = useV08Prefs();
+  const name = useOwnerName();
+  const navRef = useRef<HTMLElement>(null);
+  const profileOn = active === 'profile';
+
+  // Below ~890 px the list scrolls: keep the active item in view.
+  useEffect(() => {
+    const current = navRef.current?.querySelector<HTMLElement>('[aria-current="page"]');
+    if (current && typeof current.scrollIntoView === 'function') current.scrollIntoView({ block: 'nearest' });
+  }, [active]);
+
+  const itemButton = (item: SettingsItemDef) => {
+    const Icon = item.icon;
+    const on = item.key === active;
+    return (
+      <li key={item.key}>
+        <button
+          type="button"
+          className={`set-nav-item${on ? ' on' : ''}`}
+          aria-current={on ? 'page' : undefined}
+          data-testid={`settings8-nav-${item.key}`}
+          onClick={() => onSelect(item.key)}
+        >
+          <Icon aria-hidden />
+          <span>{t(item.labelKey)}</span>
+        </button>
+      </li>
+    );
+  };
+
   return (
-    <nav className="set8-nav" aria-label={t('settings8.title')} data-testid="settings8-nav">
-      <h2 className="set8-nav-title">{t('settings8.title')}</h2>
-      <ul>
-        {SETTINGS_SECTIONS.map(section => {
-          const Icon = section.icon;
-          const on = section.key === active;
-          return (
-            <li key={section.key}>
-              <button
-                type="button"
-                className={`set8-nav-item${on ? ' on' : ''}`}
-                aria-current={on ? 'page' : undefined}
-                data-testid={`settings8-nav-${section.key}`}
-                onClick={() => onSelect(section.key)}
-              >
-                <Icon aria-hidden />
-                <span>{t(section.labelKey)}</span>
-              </button>
-            </li>
-          );
-        })}
-      </ul>
+    <nav ref={navRef} className="set-nav" aria-label={t('settings8.title')} data-testid="settings8-nav">
+      <h2 className="set-nav-title">{t('settings8.title')}</h2>
+      <button
+        type="button"
+        className={`set-nav-profile${profileOn ? ' on' : ''}`}
+        aria-current={profileOn ? 'page' : undefined}
+        aria-label={`${t('settings8.nav.profile')}: ${name}`}
+        data-testid="settings8-nav-profile"
+        onClick={() => onSelect('profile')}
+      >
+        <AvatarFace name={name} avatar={prefs.owner.avatar} size={36} />
+        <span className="set-nav-profile-text">
+          <strong>{name}</strong>
+          <small>{ownerWhere(t, identity)}</small>
+        </span>
+      </button>
+      {SETTINGS_GROUPS.map(group => (
+        <div key={group.key} className="set-nav-group" role="group" aria-labelledby={`set-nav-group-${group.key}`}>
+          <div className="set-nav-label" id={`set-nav-group-${group.key}`}>{t(group.labelKey)}</div>
+          <ul>{settingsGroupItems(group.key).map(itemButton)}</ul>
+        </div>
+      ))}
     </nav>
   );
+}
+
+const HeaderActionsSlot = createContext<HTMLElement | null>(null);
+
+/**
+ * Header buttons for the current page (page contract): rendered on the
+ * shell's title row, right-aligned (secondary first, primary last). The
+ * page keeps their state; only the DOM goes to the header.
+ */
+export function SettingsHeaderActions({ children }: { children: ReactNode }) {
+  const slot = useContext(HeaderActionsSlot);
+  return slot ? createPortal(children, slot) : null;
 }
 
 export interface SettingsViewProps {
@@ -56,111 +106,66 @@ export interface SettingsViewProps {
   config: SystemConfig | null;
   patch: (partial: Partial<SystemConfig>) => void;
   onNavigate: (location: SettingsLocation) => void;
-  /** A 0.7.7 Settings page (SettingsBody) for `key`. */
-  renderLegacy: (key: NavKey) => ReactNode;
-  /** Agents & Usage (the AgentsView settings layout). */
-  renderAgents: () => ReactNode;
-  /** Opens today's views for the slots that have no 0.8 page yet. */
-  onOpenAutomations?: () => void;
-  onOpenConnectors?: () => void;
-  /** Until the Connectors & MCP overview registers (M7): today's MCP
-   *  servers page, so nothing goes missing. */
-  renderConnectors?: () => ReactNode;
-  /** 0.8 overview pages (M6/M7, mocks 5 and 6): list + detail across the
-   *  whole main area, with their own headings. */
-  renderAutomations?: () => ReactNode;
-  renderConnectorsPage?: () => ReactNode;
-}
-
-function legacyLabelKey(key: NavKey): string | null {
-  return SETTINGS_PAGES.find(page => page.sections.includes(key))?.labelKey ?? null;
+  /** App data and today's views the pages render (host.tsx). */
+  host: SettingsHost;
 }
 
 /**
- * Settings as a full-shell view (0.8 M10, mock 7): the page title and the
- * selected section in the main area. Sections with a registered page
- * (registerSettingsPage) render it; Appearance, Chat and Remote & Devices
- * carry the 0.7.7 pages over; General › More opens the other 0.7.7 pages.
+ * Settings as a full-shell view: the selected item's page in the main area,
+ * framed by its header kind. Form: title row and cards in a centred column
+ * that scrolls. List-detail: the same title row across the full width,
+ * then the page's own columns. One level only.
  */
-export function SettingsView(props: SettingsViewProps) {
+export function SettingsView({ location, config, patch, onNavigate, host }: SettingsViewProps) {
   const t = useT();
-  const { location, config, patch, onNavigate, renderLegacy } = props;
-  const def = SETTINGS_SECTIONS.find(section => section.key === location.section) ?? SETTINGS_SECTIONS[0]!;
-  const openSection = (section: SettingsSectionKey, legacy: NavKey | null = null) => onNavigate({ section, legacy });
-  const Registered = registeredSettingsPage(def.key);
-  const generalSub = def.key === 'general' && location.legacy ? location.legacy : null;
-  const subLabel = generalSub ? legacyLabelKey(generalSub) : null;
+  const def = settingsItem(location.section);
+  const PageBody = settingsPageFor(def.key);
+  const [slot, setSlot] = useState<HTMLElement | null>(null);
+  const navigate = (section: SettingsItemKey) => onNavigate({ section });
+  const body = <PageBody item={def.key} config={config} patch={patch} navigate={navigate} />;
+  const header = (
+    <PageHeader
+      className="set-page-header"
+      title={t(def.labelKey)}
+      description={def.descriptionKey ? t(def.descriptionKey) : undefined}
+      actions={<div className="set-header-actions" ref={setSlot} />}
+    />
+  );
 
-  const fullPage = def.key === 'automations' ? props.renderAutomations
-    : def.key === 'connectors' ? props.renderConnectorsPage
-    : undefined;
-  if (!Registered && fullPage) {
-    return (
-      <main className="set8-main set8-full" data-testid="settings-page" data-section={def.key}>
-        {fullPage()}
-      </main>
+  let frame: ReactNode;
+  if (def.ownHeader) {
+    frame = <div className="set-own">{body}</div>;
+  } else if (def.header === 'list-detail') {
+    frame = (
+      <>
+        <div className="set-ld-head">{header}</div>
+        <div className="set-ld-body">{body}</div>
+      </>
+    );
+  } else {
+    frame = (
+      <div className="set-scroll">
+        <Page variant="form" className="set-form">
+          {header}
+          {body}
+        </Page>
+      </div>
     );
   }
 
-  let body: ReactNode;
-  if (Registered) {
-    body = <Registered config={config} patch={patch} openSection={openSection} />;
-  } else {
-    switch (def.key) {
-      case 'general':
-        body = generalSub
-          ? <div className="set8-legacy" data-testid={`settings8-legacy-${generalSub}`}>{renderLegacy(generalSub)}</div>
-          : <GeneralPage config={config} onOpenLegacy={key => openSection('general', key)} />;
-        break;
-      case 'appearance':
-        body = <div className="set8-legacy">{renderLegacy('appearance')}</div>;
-        break;
-      case 'chat':
-        body = <div className="set8-legacy" data-testid="settings8-chat">{renderLegacy(location.legacy === 'translation' ? 'translation' : 'chat')}</div>;
-        break;
-      case 'remote':
-        body = <div className="set8-legacy" data-testid="settings8-remote">{renderLegacy('remote')}</div>;
-        break;
-      case 'agents':
-        body = <div className="set8-agents">{props.renderAgents()}</div>;
-        break;
-      case 'profile':
-        body = <ProfilePage />;
-        break;
-      case 'company-im':
-        body = hasLegacyPage('companyIm')
-          ? <div className="set8-legacy">{renderLegacy('companyIm' as NavKey)}</div>
-          : <SlotPage slot="company-im" />;
-        break;
-      case 'automations':
-        body = <SlotPage slot="automations" {...(props.onOpenAutomations ? { onOpen: props.onOpenAutomations } : {})} />;
-        break;
-      case 'connectors':
-        body = props.renderConnectors
-          ? <div className="set8-legacy" data-testid="settings8-connectors-legacy">{props.renderConnectors()}</div>
-          : <SlotPage slot="connectors" {...(props.onOpenConnectors ? { onOpen: props.onOpenConnectors } : {})} />;
-        break;
-    }
-  }
-
   return (
-    <main className="set8-main" data-testid="settings-page" data-section={def.key}>
-      <header className="set8-head">
-        {subLabel ? (
-          <h1 className="set8-title">
-            <button type="button" className="set8-crumb" data-testid="settings8-crumb" onClick={() => openSection('general')}>
-              {t(def.labelKey)}
-            </button>
-            <ChevronRight aria-hidden className="set8-crumb-sep" />
-            <span>{t(subLabel)}</span>
-          </h1>
-        ) : (
-          <h1 className="set8-title">{t(def.labelKey)}</h1>
-        )}
-      </header>
-      <div className="set8-scroll">
-        <div className="set8-col">{body}</div>
-      </div>
-    </main>
+    <SettingsHostProvider host={host}>
+      <HeaderActionsSlot.Provider value={slot}>
+        <main
+          className={`set-main set-main-${def.ownHeader ? 'own' : def.header}`}
+          data-testid="settings-page"
+          data-section={def.key}
+          data-header={def.header}
+          aria-label={t(def.labelKey)}
+        >
+          {frame}
+        </main>
+      </HeaderActionsSlot.Provider>
+    </SettingsHostProvider>
   );
 }

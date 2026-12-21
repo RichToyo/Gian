@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/agentlaunch"
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/bus"
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/catalog"
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/config"
@@ -47,30 +48,45 @@ func newM2Runtime(
 	if err != nil {
 		return nil, fmt.Errorf("init bundled proxy entries: %w", err)
 	}
+	userLocalEntries, err := loadUserLocalProxyEntries(cfg, logger)
+	if err != nil {
+		return nil, fmt.Errorf("init user local proxy entries: %w", err)
+	}
+	fallbackLocal := mergeLocalProxyEntries(bundledEntries, userLocalEntries)
 	catMgr := catalog.NewManager(catalog.ManagerOptions{
 		DataDir:             cfg.DataDir,
 		GitHubBroker:        ghBroker,
-		BundledProxyEntries: bundledEntries,
+		AllowAnonymousSync:  true,
+		BundledProxyEntries: fallbackLocal,
 	})
 	if _, err := catMgr.LoadVerifiedCatalog(); err != nil && logger != nil {
 		logger.Debug("no pre-existing verified catalog loaded at startup", "error", err)
+	}
+	if (ghBroker != nil && ghBroker.Available()) || strings.TrimSpace(os.Getenv("GIAN_CATALOG_AUTO_SYNC")) == "1" {
+		go func() {
+			if idx, syncErr := catMgr.SyncCatalog(ctx); syncErr != nil {
+				if logger != nil && ctx.Err() == nil {
+					logger.Warn("background proxy catalog sync failed; continuing with cached/local state", "error", syncErr)
+				}
+			} else if logger != nil && idx != nil {
+				logger.Info("background proxy catalog sync complete", "sourceId", idx.SourceID, "sequence", idx.Sequence, "plugins", len(idx.Plugins))
+			}
+		}()
 	}
 	devEntries, err := loadDevProxyEntries(cfg, logger)
 	if err != nil {
 		return nil, fmt.Errorf("init dev proxy entries: %w", err)
 	}
-	localProxies := make(map[string]string, len(bundledEntries)+len(devEntries))
-	for k, v := range bundledEntries {
-		localProxies[k] = v
-	}
-	for k, v := range devEntries {
-		localProxies[k] = v
-	}
+	localProxies := mergeLocalProxyEntries(bundledEntries, userLocalEntries, devEntries)
 	devRuntimes, err := loadDevRuntimeBins(cfg, logger)
 	if err != nil {
 		return nil, fmt.Errorf("init dev runtime bins: %w", err)
 	}
-	spawner := makeProductionProxySpawnerWithLocal(cfg, store, catMgr, bundledEntries, devEntries, devRuntimes)
+	secStore, secErr := agentlaunch.NewDefaultSecretStore(cfg.DataDir)
+	if secErr != nil && logger != nil {
+		logger.Warn("agent launch secret store unavailable", "error", secErr)
+	}
+	spawner := makeProductionProxySpawnerWithSecrets(cfg, store, catMgr, fallbackLocal, devEntries, devRuntimes, secStore)
 	sessMgr, err := session.NewManager(ctx, session.ManagerOptions{
 		DB:                 store,
 		Bus:                evBus,
@@ -82,6 +98,7 @@ func newM2Runtime(
 		DevRuntimeBins:     devRuntimes,
 		AutoSpawnOnInspect: true,
 		DataDir:            cfg.DataDir,
+		SecretStore:        secStore,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("init session manager: %w", err)
@@ -167,26 +184,51 @@ func scanProxyDirectory(dir string, envLabel string) (map[string]string, error) 
 		}
 		manifestPath := filepath.Join(full, "manifest.json")
 		raw, rErr := os.ReadFile(manifestPath)
-		if rErr != nil {
+		if rErr == nil {
+			var mf struct {
+				ID    string `json:"id"`
+				Entry string `json:"entry"`
+			}
+			if json.Unmarshal(raw, &mf) == nil && mf.ID != "" && mf.Entry != "" {
+				canonID := proxy.CanonicalProviderID(mf.ID)
+				if proxy.ValidatePluginID(canonID) {
+					entryCandidate := filepath.Join(full, mf.Entry)
+					if valid, vErr := validateDevProxyEntry(entryCandidate); vErr == nil {
+						entries[canonID] = valid
+						continue
+					}
+				}
+			}
+		}
+		// Fallback for <dir>/<pluginId>/<known-proxy-binary> layouts (e.g. ~/.gian/proxies/claude/cc-proxy).
+		subEntries, subErr := os.ReadDir(full)
+		if subErr != nil {
 			continue
 		}
-		var mf struct {
-			ID    string `json:"id"`
-			Entry string `json:"entry"`
-		}
-		if json.Unmarshal(raw, &mf) != nil || mf.ID == "" || mf.Entry == "" {
-			continue
-		}
-		canonID := proxy.CanonicalProviderID(mf.ID)
-		if !proxy.ValidatePluginID(canonID) {
-			continue
-		}
-		entryCandidate := filepath.Join(full, mf.Entry)
-		if valid, vErr := validateDevProxyEntry(entryCandidate); vErr == nil {
-			entries[canonID] = valid
+		for _, se := range subEntries {
+			if se.IsDir() {
+				continue
+			}
+			if pluginID, ok := devProxyBinaryNames[se.Name()]; ok {
+				if valid, vErr := validateDevProxyEntry(filepath.Join(full, se.Name())); vErr == nil {
+					entries[pluginID] = valid
+				}
+			}
 		}
 	}
 	return entries, nil
+}
+
+func mergeLocalProxyEntries(maps ...map[string]string) map[string]string {
+	merged := make(map[string]string)
+	for _, m := range maps {
+		for k, v := range m {
+			if k != "" && v != "" {
+				merged[k] = v
+			}
+		}
+	}
+	return merged
 }
 
 func loadBundledProxyEntries(cfg config.Config, logger *slog.Logger) (map[string]string, error) {
@@ -196,6 +238,21 @@ func loadBundledProxyEntries(cfg config.Config, logger *slog.Logger) (map[string
 	}
 	if len(entries) > 0 && logger != nil {
 		logger.Info("loaded bundled proxy entries", "count", len(entries), "dir", cfg.BundledProxiesDir)
+	}
+	return entries, nil
+}
+
+func loadUserLocalProxyEntries(cfg config.Config, logger *slog.Logger) (map[string]string, error) {
+	if strings.TrimSpace(cfg.DataDir) == "" {
+		return map[string]string{}, nil
+	}
+	dir := filepath.Join(cfg.DataDir, "proxies")
+	entries, err := scanProxyDirectory(dir, "GIAN_DATA_DIR/proxies")
+	if err != nil {
+		return nil, err
+	}
+	if len(entries) > 0 && logger != nil {
+		logger.Info("loaded local user proxy entries", "count", len(entries), "dir", dir)
 	}
 	return entries, nil
 }
@@ -265,9 +322,10 @@ func loadDevRuntimeBins(cfg config.Config, logger *slog.Logger) (map[string]stri
 
 func makeProductionProxySpawner(cfg config.Config, store *sqlite.DB, catMgr *catalog.Manager) session.ProxySpawnResolver {
 	bundledEntries, _ := loadBundledProxyEntries(cfg, nil)
+	userLocalEntries, _ := loadUserLocalProxyEntries(cfg, nil)
 	devEntries, _ := loadDevProxyEntries(cfg, nil)
 	devRuntimes, _ := loadDevRuntimeBins(cfg, nil)
-	return makeProductionProxySpawnerWithLocal(cfg, store, catMgr, bundledEntries, devEntries, devRuntimes)
+	return makeProductionProxySpawnerWithLocal(cfg, store, catMgr, mergeLocalProxyEntries(bundledEntries, userLocalEntries), devEntries, devRuntimes)
 }
 
 func makeProductionProxySpawnerWithDev(cfg config.Config, store *sqlite.DB, catMgr *catalog.Manager, devEntries map[string]string, devRuntimes map[string]string) session.ProxySpawnResolver {
@@ -275,23 +333,30 @@ func makeProductionProxySpawnerWithDev(cfg config.Config, store *sqlite.DB, catM
 }
 
 func makeProductionProxySpawnerWithLocal(cfg config.Config, store *sqlite.DB, catMgr *catalog.Manager, bundledEntries map[string]string, devEntries map[string]string, devRuntimes map[string]string) session.ProxySpawnResolver {
+	return makeProductionProxySpawnerWithSecrets(cfg, store, catMgr, bundledEntries, devEntries, devRuntimes, nil)
+}
+
+func makeProductionProxySpawnerWithSecrets(cfg config.Config, store *sqlite.DB, catMgr *catalog.Manager, bundledEntries map[string]string, devEntries map[string]string, devRuntimes map[string]string, secStore agentlaunch.SecretStore) session.ProxySpawnResolver {
 	return func(ctx context.Context, sess storage.Session, workspacePath string) (proxy.SpawnSpec, error) {
 		pluginID := proxy.CanonicalProviderID(sess.Executor)
+		var agentID string
 		var agentHome string
 		var agentRuntimeJSON string
+		var agentLaunchJSON string
 		if sess.AgentID != nil && *sess.AgentID != "" {
-			if ag, err := store.Agents().Get(ctx, *sess.AgentID); err == nil {
+			agentID = *sess.AgentID
+			if ag, err := store.Agents().Get(ctx, agentID); err == nil {
 				if ag.PluginID != "" {
 					pluginID = proxy.CanonicalProviderID(ag.PluginID)
 				}
 				agentHome = ag.HomePath
 				agentRuntimeJSON = ag.RuntimeJSON
+				agentLaunchJSON = ag.LaunchJSON
 			}
 		}
-		if agentHome == "" {
-			if userHome, err := os.UserHomeDir(); err == nil && userHome != "" {
-				agentHome = proxy.DefaultProviderHomePath(pluginID, userHome)
-			}
+		userHome, _ := os.UserHomeDir()
+		if agentHome == "" && userHome != "" {
+			agentHome = proxy.DefaultProviderHomePath(pluginID, userHome)
 		}
 
 		var command string
@@ -345,38 +410,37 @@ func makeProductionProxySpawnerWithLocal(cfg config.Config, store *sqlite.DB, ca
 			command = entryPath
 		}
 		// 2. Resolve runtime binary (passed as GIAN_RUNTIME_BIN, NEVER as proxy command!).
-		// P0-03 (Round 5) + P1-05 (Round 7): Only treat catalog.ErrNoActiveRuntime as absent optional runtime;
-		// fail closed on ANY corrupted/missing catalog pointer (e.g. deleted current.json) or verification error!
-		gen, rtErr := catMgr.ActiveRuntimeForPlugin(pluginID)
-		if rtErr != nil {
-			if !errors.Is(rtErr, catalog.ErrNoActiveRuntime) {
-				return proxy.SpawnSpec{}, fmt.Errorf("verified managed runtime integrity check failed for %q: %w", pluginID, rtErr)
-			}
-			// Priority when no managed runtime is active:
-			// (a) Per-agent custom runtime path persisted in agents.runtime_json
-			if customPath := session.ExtractAgentCustomRuntimePath(agentRuntimeJSON); customPath != "" && proxy.IsExecutableFile(customPath) {
-				runtimeBin = customPath
-			}
-			// (b) Persisted per-plugin runtime selection in SQLite config table
-			if runtimeBin == "" && store != nil {
-				if selected := session.LoadPersistedRuntimeSelection(ctx, store, pluginID); selected != "" && proxy.IsExecutableFile(selected) {
-					runtimeBin = selected
+		// Per-agent custom runtime binding takes priority over plugin-level managed runtime;
+		// when no custom runtime is pinned, fail closed on any corrupted catalog pointer!
+		if customPath := session.ExtractAgentCustomRuntimePath(agentRuntimeJSON); customPath != "" && proxy.IsExecutableFile(customPath) {
+			runtimeBin = customPath
+		} else {
+			gen, rtErr := catMgr.ActiveRuntimeForPlugin(pluginID)
+			if rtErr != nil {
+				if !errors.Is(rtErr, catalog.ErrNoActiveRuntime) {
+					return proxy.SpawnSpec{}, fmt.Errorf("verified managed runtime integrity check failed for %q: %w", pluginID, rtErr)
 				}
-			}
-			// (c) Explicit GIAN_DEV_RUNTIME_BINS override (dev mode)
-			if runtimeBin == "" && !cfg.ManagedPlugins {
-				if devRT, ok := devRuntimes[pluginID]; ok && devRT != "" {
-					runtimeBin = devRT
+				// (b) Persisted per-plugin runtime selection in SQLite config table
+				if runtimeBin == "" && store != nil {
+					if selected := session.LoadPersistedRuntimeSelection(ctx, store, pluginID); selected != "" && proxy.IsExecutableFile(selected) {
+						runtimeBin = selected
+					}
 				}
-			}
-			// (d) Automatic local CLI discovery (works under minimal macOS GUI PATH)
-			if runtimeBin == "" {
-				if discovered := proxy.ResolveLocalRuntimeBinary(pluginID, os.Getenv); discovered != "" {
-					runtimeBin = discovered
+				// (c) Explicit GIAN_DEV_RUNTIME_BINS override (dev mode)
+				if runtimeBin == "" && !cfg.ManagedPlugins {
+					if devRT, ok := devRuntimes[pluginID]; ok && devRT != "" {
+						runtimeBin = devRT
+					}
 				}
+				// (d) Automatic local CLI discovery (works under minimal macOS GUI PATH)
+				if runtimeBin == "" {
+					if discovered := proxy.ResolveLocalRuntimeBinary(pluginID, os.Getenv); discovered != "" {
+						runtimeBin = discovered
+					}
+				}
+			} else if gen != nil && gen.Runtime != nil && gen.Runtime.EntryPath != "" {
+				runtimeBin = gen.Runtime.EntryPath
 			}
-		} else if gen != nil && gen.Runtime != nil && gen.Runtime.EntryPath != "" {
-			runtimeBin = gen.Runtime.EntryPath
 		}
 
 		extraOverrides := map[string]string{}
@@ -385,6 +449,34 @@ func makeProductionProxySpawnerWithLocal(cfg config.Config, store *sqlite.DB, ca
 		}
 		if nodeBin != "" {
 			extraOverrides[config.EnvNodeBin] = nodeBin
+		}
+
+		// 3. Apply per-agent launch args & env (including secrets resolved outside SQLite)
+		// using the exact same agentlaunch.BuildLaunchSpec builder as POST /api/agents/{id}/launch-preview.
+		if strings.TrimSpace(agentLaunchJSON) != "" {
+			launchCfg := agentlaunch.ParsePersistedConfig(agentLaunchJSON)
+			var secretValues map[string]string
+			if len(launchCfg.SecretEnvKeys) > 0 && secStore != nil && agentID != "" {
+				resolved, sErr := secStore.GetAll(ctx, agentID, launchCfg.SecretEnvKeys)
+				if sErr != nil {
+					return proxy.SpawnSpec{}, fmt.Errorf("resolve secret environment for agent %q: %w", agentID, sErr)
+				}
+				secretValues = resolved
+			}
+			launchOverrides, _, lErr := agentlaunch.BuildProxySpawnOverrides(agentlaunch.LaunchBuildInput{
+				PluginID:     pluginID,
+				BinaryPath:   runtimeBin,
+				AgentHome:    agentHome,
+				UserHome:     userHome,
+				Launch:       launchCfg,
+				SecretValues: secretValues,
+			})
+			if lErr != nil {
+				return proxy.SpawnSpec{}, fmt.Errorf("build agent launch spec: %w", lErr)
+			}
+			for k, v := range launchOverrides {
+				extraOverrides[k] = v
+			}
 		}
 		if len(extraOverrides) == 0 {
 			extraOverrides = nil

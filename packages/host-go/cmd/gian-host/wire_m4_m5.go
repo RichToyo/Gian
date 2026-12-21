@@ -24,6 +24,7 @@ import (
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/config"
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/connector"
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/desktop"
+	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/httpapi"
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/im"
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/imv2"
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/mcp"
@@ -32,6 +33,7 @@ import (
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/schedule"
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/search"
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/session"
+	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/slackbridge"
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/storage"
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/storage/sqlite"
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/ws"
@@ -49,11 +51,12 @@ type m4m5Runtime struct {
 	Dispatcher *mcp.Dispatcher
 	Computer   *desktop.ComputerBrokerClient
 	MCPServer  *mcp.Server
-	IMStore    *im.Store
-	IM         *im.Service
-	IMV2       *imv2.Runtime
-	IMV2Bridge *imv2.PABridge
-	imWakes    *imWakeTracker
+	IMStore     *im.Store
+	IM          *im.Service
+	IMV2        *imv2.Runtime
+	IMV2Bridge  *imv2.PABridge
+	SlackBridge *slackbridge.Manager
+	imWakes     *imWakeTracker
 
 	searchMu     sync.RWMutex
 	searchSvc    *search.Service
@@ -369,24 +372,56 @@ func newM4M5Runtime(
 		}
 	}
 
+	var slackMgr *slackbridge.Manager
+	if imv2Rt != nil {
+		slackMgr, err = slackbridge.NewManager(slackbridge.ManagerOptions{
+			DataDir: cfg.DataDir,
+			Host: &imv2SlackBridgeAdapter{
+				rt:    imv2Rt,
+				evBus: evBus,
+			},
+			OnStatusChange: func(ev slackbridge.StatusChangeEvent) {
+				if evBus != nil {
+					evBus.Publish(bus.Event{
+						Topic:   slackbridge.EventTopicStatus,
+						Payload: ev,
+					})
+				}
+				if wsHub != nil {
+					wsHub.Broadcast(ws.OutboundMessage{
+						Type:    slackbridge.EventTopicStatus,
+						Payload: ev,
+					})
+				}
+			},
+			Logger: logger,
+		})
+		if err != nil {
+			_ = imv2Rt.Close(ctx)
+			_ = udsSrv.Close(ctx)
+			return nil, fmt.Errorf("init local slack bridge: %w", err)
+		}
+	}
+
 	bgCtx, bgCancel := context.WithCancel(ctx)
 	rt := &m4m5Runtime{
-		PA:         paEngine,
-		Schedule:   schedEngine,
-		Connector:  connSvc,
-		UDS:        udsSrv,
-		Creds:      credStore,
-		Dispatcher: dispatcher,
-		MCPServer:  mcpSrv,
-		IMStore:    imStore,
-		IM:         imSvc,
-		IMV2:       imv2Rt,
-		IMV2Bridge: imv2Bridge,
-		imWakes:    wakeTracker,
-		bgCancel:   bgCancel,
-		logger:     logger,
-		expectedOr: expectedOrigin,
-		bindHost:   cfg.Host,
+		PA:          paEngine,
+		Schedule:    schedEngine,
+		Connector:   connSvc,
+		UDS:         udsSrv,
+		Creds:       credStore,
+		Dispatcher:  dispatcher,
+		MCPServer:   mcpSrv,
+		IMStore:     imStore,
+		IM:          imSvc,
+		IMV2:        imv2Rt,
+		IMV2Bridge:  imv2Bridge,
+		SlackBridge: slackMgr,
+		imWakes:     wakeTracker,
+		bgCancel:    bgCancel,
+		logger:      logger,
+		expectedOr:  expectedOrigin,
+		bindHost:    cfg.Host,
 	}
 
 	var remoteAsks *remoteAskRuntime
@@ -719,6 +754,9 @@ func newM4M5Runtime(
 	} else {
 		imSvc.Start(bgCtx)
 	}
+	if slackMgr != nil {
+		slackMgr.Start(bgCtx)
+	}
 	rt.bgWG.Add(1)
 	go func() {
 		defer rt.bgWG.Done()
@@ -742,6 +780,21 @@ func (r *m4m5Runtime) OutOfBandMux() *http.ServeMux {
 	r.MCPServer.RegisterInternalMCP(mux)
 	r.Connector.RegisterIngressRoutes(mux)
 	return mux
+}
+
+// SlackBridgeCapability returns the capability status of the embedded Local Slack Bridge
+// for /health and /api/capabilities, distinguishing local-IM-unavailable from unsupported hosts.
+func (r *m4m5Runtime) SlackBridgeCapability() *httpapi.SlackBridgeCapability {
+	if r == nil {
+		return &httpapi.SlackBridgeCapability{Available: false, Reason: "unsupported"}
+	}
+	if r.SlackBridge != nil {
+		return &httpapi.SlackBridgeCapability{Available: true}
+	}
+	if r.IMV2 == nil {
+		return &httpapi.SlackBridgeCapability{Available: false, Reason: "im_unavailable"}
+	}
+	return &httpapi.SlackBridgeCapability{Available: false, Reason: "unsupported"}
 }
 
 func (r *m4m5Runtime) RegisterExtraRoutes(mux *http.ServeMux) {
@@ -777,6 +830,9 @@ func (r *m4m5Runtime) RegisterExtraRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/connectors/computer-use", r.handleComputerUse)
 	mux.HandleFunc("PUT /api/connectors/computer-use", r.handleComputerUse)
 	r.Schedule.RegisterRoutes(mux)
+	if r.SlackBridge != nil {
+		r.SlackBridge.RegisterRoutes(mux)
+	}
 }
 
 func (r *m4m5Runtime) RegisterIMRoutes(mux *http.ServeMux) {
@@ -826,6 +882,11 @@ func (r *m4m5Runtime) Close(ctx context.Context) error {
 	}
 	if r.Creds != nil {
 		_, _ = r.Creds.RevokeAllInternalSessionCredentials(ctx)
+	}
+	if r.SlackBridge != nil {
+		if err := r.SlackBridge.Close(ctx); err != nil && firstErr == nil {
+			firstErr = err
+		}
 	}
 	if r.IMV2 != nil {
 		if err := r.IMV2.Close(ctx); err != nil && firstErr == nil {

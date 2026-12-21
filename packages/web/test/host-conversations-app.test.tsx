@@ -122,22 +122,6 @@ describe('App behind the conversations probe', () => {
     expect(await within(sidebar).findByTestId('bots8-session:chat-1')).toBeInTheDocument();
   });
 
-  it('does not offer "Where things moved" on a fresh install (M8)', async () => {
-    await boot(null);
-    await waitFor(() => expect(screen.getByTestId('im-unavailable')).toHaveAttribute('data-state', 'unavailable'));
-    expect(screen.queryByTestId('where-moved')).toBeNull();
-  });
-
-  it('offers "Where things moved" once to a 0.7 user after sign-in (M8)', async () => {
-    const user = userEvent.setup();
-    localStorage.setItem('gian.ide.layout.v1', JSON.stringify({ sidebar: { view: 'messages', scope: 'im' } }));
-    await boot(null);
-    expect(await screen.findByRole('dialog', { name: 'Where things moved' })).toBeInTheDocument();
-    await user.click(screen.getByTestId('where-moved-done'));
-    expect(screen.queryByTestId('where-moved')).toBeNull();
-    expect(localStorage.getItem('gian.v08.whereThingsMoved.seen')).toBe('1');
-  });
-
   it('mounts the channel sidebar, channel and Threads tabs on a Host serving the contract routes', async () => {
     const user = userEvent.setup();
     const host = fixtureHost({ followed: true });
@@ -149,9 +133,9 @@ describe('App behind the conversations probe', () => {
     expect(within(sidebar).queryByTestId('im-home-entry')).toBeNull();
     expect(within(sidebar).getByTestId('section-dms')).toBeInTheDocument();
     expect(within(sidebar).queryByTestId('section-sessions')).toBeNull();
-    // The Threads entry carries the Host's unread thread count.
-    expect(await within(sidebar).findByTestId('threads-entry-dot')).toHaveAccessibleName(/2/);
-    expect(within(sidebar).getByTestId('threads-entry')).not.toHaveTextContent('2');
+    // The Threads entry carries the Host's unread thread count (WS-7: a count, like Later and Drafts).
+    expect(await within(sidebar).findByTestId('threads-entry-count')).toHaveTextContent('2');
+    expect(within(sidebar).getByTestId('threads-entry-count')).toHaveAccessibleName(/2/);
 
     await user.click(build);
     const conversation = await screen.findByTestId('conversation-build');
@@ -352,7 +336,7 @@ describe('App behind the conversations probe', () => {
     const sidebar = await screen.findByTestId('host-conversations-sidebar');
     await user.click(await within(sidebar).findByTestId('channel:build'));
     const socket = getMockWebSockets()[0]!;
-    const dmBadge = async () => (await within(sidebar).findByTestId('channel:inbox-dm')).querySelector('.cv-count')?.textContent;
+    const dmBadge = async () => (await within(sidebar).findByTestId('channel:inbox-dm')).querySelector('[data-testid="channel:inbox-dm:count"]')?.textContent;
     const watches = () => socket.parsedSent<{ type: string; channelId: string; epoch: string }>()
       .filter(frame => frame.type === 'channels.subscribe').map(frame => `${frame.channelId}@${frame.epoch}`);
     await waitFor(() => expect(watches().sort()).toEqual(['build@epoch-1', 'inbox-dm@dm-epoch']));
@@ -366,10 +350,19 @@ describe('App behind the conversations probe', () => {
     expect(watches().sort()).toEqual(['build@epoch-1', 'inbox-dm@dm-epoch']);
   });
 
-  it('a Host serving channels but not followed threads gets no Threads entry', async () => {
+  // WS-7 (owner, 2026-12-21): Threads is always listed, above Later and
+  // Drafts; without a followed-threads source it has no count and opens an
+  // empty Threads view.
+  it('a Host serving channels but not followed threads still lists Threads, without a count', async () => {
+    const user = userEvent.setup();
     await boot(fixtureHost());
     const sidebar = await screen.findByTestId('host-conversations-sidebar');
     await within(sidebar).findByTestId('channel:build');
-    expect(within(sidebar).queryByTestId('threads-entry')).toBeNull();
+    const entry = within(sidebar).getByTestId('threads-entry');
+    expect(within(sidebar).getByTestId('im-utilities').firstElementChild).toBe(entry);
+    expect(within(sidebar).queryByTestId('threads-entry-count')).toBeNull();
+    await user.click(entry);
+    const threads = await screen.findByTestId('threads-view');
+    expect(within(threads).getByTestId('threads-empty')).toBeInTheDocument();
   });
 });

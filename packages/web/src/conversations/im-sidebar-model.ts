@@ -138,3 +138,68 @@ export function buildImSidebar(input: ImSidebarInput): ImSidebarModel {
   }));
   return { channels, dms: [...dms, ...without] };
 }
+
+// ── v0.8.2 quiet sidebar (im.md §4, changes #6 and #9's Unreads view) ──────
+
+export type ImSidebarRow = ImChannelRow | ImDmRow;
+
+/** The one trailing indicator a row shows (im.md change #6). */
+export type RowIndicator =
+  | { kind: 'mention'; n: number }
+  | { kind: 'needs'; n: number }
+  | { kind: 'unread'; n: number }
+  | { kind: 'draft' };
+
+/** Priority: mention > needs you > unread count > draft; null when quiet. */
+export function rowIndicator(row: ImSidebarRow): RowIndicator | null {
+  if (row.mentions > 0) return { kind: 'mention', n: row.mentions };
+  if (row.needsYou > 0) return { kind: 'needs', n: row.needsYou };
+  if (row.unread > 0) return { kind: 'unread', n: row.unread };
+  if (row.draft) return { kind: 'draft' };
+  return null;
+}
+
+/** Unread (semibold name): new messages or an open mention of the owner. */
+export function isUnreadRow(row: ImSidebarRow): boolean {
+  return row.unread > 0 || row.mentions > 0;
+}
+
+/** Wants the owner's eye: unread, mentioned or waiting on the owner. These
+ *  rows stay listed in a collapsed section and in the Unreads view. */
+export function hasAttention(row: ImSidebarRow): boolean {
+  return isUnreadRow(row) || row.needsYou > 0;
+}
+
+/** The row for the open conversation (a bot without a DM opens as `bot:<id>`). */
+export function isActiveRow(row: ImSidebarRow, activeKey: string | null | undefined): boolean {
+  if (!activeKey) return false;
+  return row.key === activeKey || (row.kind === 'dm' && row.bot !== null && activeKey === `bot:${row.bot.id}`);
+}
+
+export interface SectionViewInput {
+  collapsed: boolean;
+  /** `unreads` lists only rows with attention (im.md §4 "Unreads view"). */
+  view: 'all' | 'unreads';
+  activeKey?: string | null;
+}
+
+export interface SectionView<Row extends ImSidebarRow = ImSidebarRow> {
+  /** The rows to draw, in the Host's directory order. */
+  rows: Row[];
+  /** Rows a collapsed section leaves out ("N more"); 0 when expanded. */
+  hidden: number;
+  /** Conversations with attention: the collapsed header's count. */
+  attention: number;
+}
+
+/**
+ * What one section draws. Expanded in the All view: every row. Collapsed,
+ * or in the Unreads view: only rows with attention plus the open one; a
+ * collapsed section also reports how many it left out.
+ */
+export function sectionView<Row extends ImSidebarRow>(rows: readonly Row[], input: SectionViewInput): SectionView<Row> {
+  const attention = rows.filter(hasAttention).length;
+  if (!input.collapsed && input.view === 'all') return { rows: [...rows], hidden: 0, attention };
+  const shown = rows.filter(row => hasAttention(row) || isActiveRow(row, input.activeKey));
+  return { rows: shown, hidden: input.collapsed ? rows.length - shown.length : 0, attention };
+}

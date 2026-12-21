@@ -8,11 +8,7 @@ export interface AgentLogoSource {
 /** `proxy` accepts any Agent identity string — the live `pluginId` or the
  *  legacy official-kind alias; the Host logo route resolves both (signed
  *  Catalog first, installed Proxy second). */
-export function proxyLogoSource(proxy: string, environmentId?: string): AgentLogoSource {
-  if (environmentId) return {
-    light: `/api/remote/environments/${encodeURIComponent(environmentId)}/logos/${encodeURIComponent(proxy)}/light`,
-    dark: `/api/remote/environments/${encodeURIComponent(environmentId)}/logos/${encodeURIComponent(proxy)}/dark`,
-  };
+export function proxyLogoSource(proxy: string): AgentLogoSource {
   return {
     light: `/api/proxies/${proxy}/logo/light`,
     dark: `/api/proxies/${proxy}/logo/dark`,
@@ -21,14 +17,12 @@ export function proxyLogoSource(proxy: string, environmentId?: string): AgentLog
 
 export function AgentLogo({
   proxy,
-  environmentId,
-  logo = proxy ? proxyLogoSource(proxy, environmentId) : { light: '', dark: '' },
+  logo = proxy ? proxyLogoSource(proxy) : { light: '', dark: '' },
   fallback,
   size = 24,
   className = '',
 }: {
   proxy: string | null;
-  environmentId?: string;
   logo?: AgentLogoSource;
   /** Fallback glyph source for open pluginIds without a legacy kind
    *  (WP4): the display name's first letter. */

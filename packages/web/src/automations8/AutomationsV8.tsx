@@ -1,6 +1,6 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import {
-  ArrowUpRight, CalendarClock, ChevronDown, ChevronRight, Clock, History, Info, MoreHorizontal, Plus, Target, TextQuote, X,
+  ArrowUpRight, CalendarClock, ChevronDown, ChevronRight, Info, MoreHorizontal, Play, Plus, X,
 } from 'lucide-react';
 import type { Schedule, ScheduleMisfirePolicy, ScheduleRun, ScheduleStatus, Session } from '@gian/shared';
 import type { BotView } from '../bots/bots-client.js';
@@ -32,6 +32,10 @@ import {
   type AutomationTarget,
 } from './automations-adapter.js';
 import { TimeZoneSelect } from './TimeZoneSelect.js';
+import { ListDetailHeaderActions } from './settings-frame.js';
+import {
+  Button, Card, Chip, EmptyState, IconButton, ListDetail, ListRow, Row, Section, Segmented, StatusDot, type Tone,
+} from '../ui/index.js';
 import '../styles/automations-v08.css';
 
 const ALL_STATUSES: ScheduleStatus[] = ['active', 'paused', 'completed', 'archived'];
@@ -140,14 +144,17 @@ function AutomationRow({ schedule, target, selected, showTarget, onSelect }: {
   const when = frequencySummary(schedule.trigger, t, { compact: true });
   const next = schedule.status === 'active' ? nextRunWords(schedule.next_run_at, t) : '—';
   return (
-    <button type="button" className={`a8-row${selected ? ' on' : ''}`} data-testid={`auto8-row-${schedule.id}`} onClick={onSelect}>
-      <TargetFace target={target} />
-      <span className="a8-row-text">
-        <strong>{schedule.name}</strong>
-        <span>{[when, showTarget ? targetName(target, t) : null].filter(Boolean).join(' · ')}</span>
-      </span>
-      <span className="a8-row-next">{next}</span>
-    </button>
+    <ListRow
+      compact
+      className="a8-row"
+      selected={selected}
+      data-testid={`auto8-row-${schedule.id}`}
+      leading={<TargetFace target={target} size={24} />}
+      title={schedule.name}
+      subtitle={[when, showTarget ? targetName(target, t) : null].filter(Boolean).join(' · ')}
+      trailing={<span className="a8-row-next">{next}</span>}
+      onClick={onSelect}
+    />
   );
 }
 
@@ -171,7 +178,18 @@ function StatusGroup({ status, count, open, onToggle, children }: {
   );
 }
 
-/** One automation in the main area (mock 5): When, Target, Prompt, Recent runs. */
+const STATUS_TONE: Record<ScheduleStatus, Tone> = { active: 'success', paused: 'warning', completed: 'neutral', archived: 'neutral' };
+
+function runChipTone(run: ScheduleRun): Tone {
+  const tone = runTone(run);
+  return tone === 'done' ? 'success' : tone === 'failed' ? 'danger' : tone === 'running' ? 'accent' : 'neutral';
+}
+
+/**
+ * One automation in the detail well (settings-shell.html List-detail, mock
+ * 5): name, status, Run now and the ⋯ menu on one line, then When and
+ * Target side by side, the Prompt and Recent runs. One card level only.
+ */
 function AutomationDetail({ scheduleId, bots, sessions, links, onEdit, onDeleted }: {
   scheduleId: string;
   bots: readonly BotView[];
@@ -183,6 +201,7 @@ function AutomationDetail({ scheduleId, bots, sessions, links, onEdit, onDeleted
   const t = useT();
   const detail = useScheduleDetail(scheduleId);
   const openMenu = useContextMenu();
+  const dispatch = useOperationDispatch();
   const menuFor = useAutomationMenu(links, onEdit, onDeleted);
   const schedule = detail.schedule;
   if (!schedule) {
@@ -196,57 +215,71 @@ function AutomationDetail({ scheduleId, bots, sessions, links, onEdit, onDeleted
   const runs = detail.runs.runs.slice(0, 6);
   return (
     <div className="a8-detail" data-testid="auto8-detail">
-      <header className="a8-detail-head">
-        <CalendarClock aria-hidden className="a8-head-icon" />
-        <button type="button" className="a8-title" aria-haspopup="menu" data-testid="auto8-title-menu"
-                onClick={event => openMenu(event, () => menuFor(schedule, target), event.currentTarget)}>
-          <span>{schedule.name}</span><ChevronDown aria-hidden />
-        </button>
-        <span className="pill8" data-tone={statusTone(schedule.status)}>{t(scheduleStatusLabelKey(schedule.status))}</span>
+      <header className="a8-dh">
+        <h2 className="a8-dh-title">{schedule.name}</h2>
+        <Chip tone={STATUS_TONE[schedule.status]} dot>{t(scheduleStatusLabelKey(schedule.status))}</Chip>
+        <span className="a8-dh-actions">
+          {schedule.status !== 'archived' && (
+            <Button size="sm" icon={<Play />} data-testid="auto8-run-now"
+                    onClick={() => { dispatch('schedule.runNow', { scheduleId: schedule.id }); }}>
+              {t('timer.action.runNow')}
+            </Button>
+          )}
+          {/* The actions menu (C6): Run now, Pause/Resume, Edit…, Open target, Archive, Delete…. */}
+          <IconButton size="sm" label={t('auto8.more')} icon={<MoreHorizontal />} aria-haspopup="menu" data-testid="auto8-title-menu"
+                      onClick={event => openMenu(event, () => menuFor(schedule, target), event.currentTarget)} />
+        </span>
       </header>
-      <div className="a8-detail-body">
-        <div className="a8-cards">
-          <section className="card8 a8-card" data-testid="auto8-when">
-            <p className="cap8"><Clock aria-hidden />{t('auto8.when')}</p>
-            <strong className="a8-big">{frequencySummary(schedule.trigger, t)}</strong>
-            <p className="a8-line">
-              {t('auto8.timeZone')} {schedule.timezone} · {t(misfirePolicyLabelKey(schedule.misfire_policy))}
-            </p>
-            {schedule.status === 'active' && (
-              <p className="a8-line">{t('auto8.nextRun')} <strong>{nextRunLong(schedule.next_run_at, t)}</strong></p>
-            )}
-          </section>
-          <section className="card8 a8-card" data-testid="auto8-target">
-            <p className="cap8"><Target aria-hidden />{t(target.kind === 'bot' ? 'auto8.target.bot' : 'auto8.target.session')}</p>
-            <strong className="a8-big a8-who"><TargetFace target={target} size={24} />{targetName(target, t)}</strong>
-            <p className="a8-line">{t(target.kind === 'bot' ? 'auto8.target.botLine' : 'auto8.target.sessionLine')}</p>
-            <button type="button" className="link8" data-testid="auto8-open-target" onClick={() => links.openTarget(target)}>
-              {t('auto8.openTarget')}<ArrowUpRight aria-hidden />
-            </button>
-          </section>
-        </div>
-        <section className="card8 a8-card" data-testid="auto8-prompt">
-          <p className="cap8"><TextQuote aria-hidden />{t('auto8.prompt')}</p>
-          <p className="a8-prompt">{schedule.prompt}</p>
-        </section>
-        <section className="card8 a8-card" data-testid="auto8-runs">
-          <p className="cap8"><History aria-hidden />{t('auto8.recentRuns')}</p>
-          {runs.length === 0 && <p className="a8-line">{detail.runs.loading ? t('timer.loading') : t('auto8.noRuns')}</p>}
-          {runs.map((run, index) => (
-            <div key={run.id} className={`row8 a8-run${index > 0 ? ' inset8' : ''}`} data-testid={`auto8-run-${run.id}`}>
-              <span className="a8-run-when">{runTimeWords(run.scheduled_for, t)}</span>
-              <span className="pill8" data-tone={runTone(run)}>{t(runStatusLabelKey(run.status))}</span>
-              <span className="a8-run-sum">{[run.summary ?? null, runDurationLabel(run)].filter(Boolean).join(' · ')}</span>
-              {run.target_session_id && (
-                <button type="button" className="link8" data-testid={`auto8-open-run-${run.id}`}
-                        onClick={() => links.openRun(run.target_session_id!, run.id)}>
-                  {t('auto8.openRun')}<ArrowUpRight aria-hidden />
-                </button>
-              )}
-            </div>
-          ))}
-        </section>
+      <div className="a8-grid2">
+        <Card variant="padded" className="a8-card" data-testid="auto8-when">
+          <p className="a8-cap">{t('auto8.when')}</p>
+          <strong className="a8-big">{frequencySummary(schedule.trigger, t)}</strong>
+          <p className="a8-line">
+            {t('auto8.timeZone')} {schedule.timezone} · {t(misfirePolicyLabelKey(schedule.misfire_policy))}
+          </p>
+          {schedule.status === 'active' && (
+            <p className="a8-line">{t('auto8.nextRun')} <strong>{nextRunLong(schedule.next_run_at, t)}</strong></p>
+          )}
+        </Card>
+        <Card variant="padded" className="a8-card" data-testid="auto8-target">
+          <p className="a8-cap">{t(target.kind === 'bot' ? 'auto8.target.bot' : 'auto8.target.session')}</p>
+          <strong className="a8-big a8-who"><TargetFace target={target} size={22} />{targetName(target, t)}</strong>
+          <p className="a8-line">{t(target.kind === 'bot' ? 'auto8.target.botLine' : 'auto8.target.sessionLine')}</p>
+          <button type="button" className="a8-link" data-testid="auto8-open-target" onClick={() => links.openTarget(target)}>
+            {t('auto8.openTarget')}<ArrowUpRight aria-hidden />
+          </button>
+        </Card>
       </div>
+      <Section title={t('auto8.prompt')} data-testid="auto8-prompt">
+        <Card variant="padded"><p className="a8-prompt">{schedule.prompt}</p></Card>
+      </Section>
+      <Section title={t('auto8.recentRuns')} data-testid="auto8-runs">
+        <Card>
+          {runs.length === 0 && (
+            <Row className="a8-run-none" label={detail.runs.loading ? t('timer.loading') : t('auto8.noRuns')} />
+          )}
+          {runs.map(run => (
+            <Row
+              key={run.id}
+              className="a8-run"
+              data-testid={`auto8-run-${run.id}`}
+              label={runTimeWords(run.scheduled_for, t)}
+              help={[run.summary ?? null, runDurationLabel(run)].filter(Boolean).join(' · ') || undefined}
+              control={(
+                <>
+                  <span className="a8-st"><StatusDot tone={runChipTone(run)} size="sm" />{t(runStatusLabelKey(run.status))}</span>
+                  {run.target_session_id && (
+                    <button type="button" className="a8-link" data-testid={`auto8-open-run-${run.id}`}
+                            onClick={() => links.openRun(run.target_session_id!, run.id)}>
+                      {t('auto8.openRun')}<ArrowUpRight aria-hidden />
+                    </button>
+                  )}
+                </>
+              )}
+            />
+          ))}
+        </Card>
+      </Section>
     </div>
   );
 }
@@ -441,10 +474,11 @@ function CreateGateNote({ id }: { id: string }) {
 }
 
 /**
- * Settings › Automations (mock 5): the cross-bot list in the main area,
- * filtered by target type and grouped by status (Completed and Archived
- * folded), next to the selected automation. **+ New** targets a Bot or a
- * Session (Q9).
+ * Settings › Automations (v0.8.2 WS-3c; settings-shell.html List-detail
+ * variant, mock 5): the shell's title row carries the target filter and
+ * **New**; below it the cross-bot list grouped by status (Completed and
+ * Archived folded) and the selected automation in the detail well. **New**
+ * targets a Bot or a Session (Q9). TimerView stays a separate tab type (Q9).
  */
 export function AutomationsSettingsPage({ bots, sessions, links }: {
   bots: readonly BotView[];
@@ -458,13 +492,15 @@ export function AutomationsSettingsPage({ bots, sessions, links }: {
   const [deletedIds, setDeletedIds] = useState<ReadonlySet<string>>(() => new Set());
   const [open, setOpen] = useState<Record<ScheduleStatus, boolean>>({ active: true, paused: true, completed: false, archived: false });
   const [sheet, setSheet] = useState<{ kind: 'new' } | { kind: 'edit'; schedule: Schedule } | null>(null);
-  const rows = list.schedules
+  const canCreate = automationsApi().capabilities.create;
+  const all = list.schedules
     .filter(schedule => !deletedIds.has(schedule.id))
-    .map(schedule => ({ schedule, target: automationTarget(schedule, bots, sessions) }))
-    .filter(row => filter === 'all' || row.target.kind === filter);
+    .map(schedule => ({ schedule, target: automationTarget(schedule, bots, sessions) }));
+  const rows = all.filter(row => filter === 'all' || row.target.kind === filter);
   const current = selected && rows.some(row => row.schedule.id === selected)
     ? selected
     : rows.find(row => row.schedule.status === 'active')?.schedule.id ?? rows[0]?.schedule.id ?? null;
+  const empty = !list.loading && !list.error && all.length === 0;
   const openSession = (sessionId: string) => {
     const target = automationTarget({ control_session_id: sessionId } as Schedule, bots, sessions);
     links.openTarget(target);
@@ -484,45 +520,76 @@ export function AutomationsSettingsPage({ bots, sessions, links }: {
     setSelected(schedule.id);
     void list.refresh();
   };
+  const newButton = (
+    <Button variant="primary" size="sm" icon={<Plus />} data-testid="auto8-new-button" disabled={!canCreate}
+            title={canCreate ? undefined : t('auto8.new.unavailable')} aria-describedby={canCreate ? undefined : 'auto8-new-button-why'}
+            onClick={() => setSheet({ kind: 'new' })}>
+      {t('auto8.new')}
+    </Button>
+  );
+
+  const listColumn = (
+    <>
+      <CreateGateNote id="auto8-new-button-why" />
+      {list.loading && list.schedules.length === 0 && <p className="a8-empty">{t('timer.loading')}</p>}
+      {list.error && <p className="a8-error" role="alert">{list.error}</p>}
+      {!list.loading && !list.error && all.length > 0 && rows.length === 0 && (
+        <p className="a8-empty" data-testid="auto8-no-match">{t('auto8.v082.noMatch')}</p>
+      )}
+      {ALL_STATUSES.map(status => {
+        const group = rows.filter(row => row.schedule.status === status);
+        if (group.length === 0) return null;
+        return (
+          <StatusGroup key={status} status={status} count={group.length} open={open[status]}
+                       onToggle={() => setOpen(previous => ({ ...previous, [status]: !previous[status] }))}>
+            {group.map(row => (
+              <AutomationRow key={row.schedule.id} schedule={row.schedule} target={row.target} showTarget
+                             selected={row.schedule.id === current} onSelect={() => setSelected(row.schedule.id)} />
+            ))}
+          </StatusGroup>
+        );
+      })}
+    </>
+  );
 
   return (
     <div className="a8-page" data-testid="auto8-settings">
-      <div className="a8-list">
-        <header className="a8-list-head">
-          <h2>{t('auto8.title')}<span>{t('auto8.subtitle')}</span></h2>
-          <NewButton label={t('auto8.new')} testId="auto8-new-button" onClick={() => setSheet({ kind: 'new' })} />
-        </header>
-        <CreateGateNote id="auto8-new-button-why" />
-        <div className="b8-chips a8-chips" role="tablist">
-          {(['all', 'bot', 'session'] as TargetFilter[]).map(key => (
-            <button key={key} type="button" role="tab" aria-selected={filter === key} className={filter === key ? 'on' : ''}
-                    data-testid={`auto8-filter-${key}`} onClick={() => setFilter(key)}>
-              {t(`auto8.filter.${key}`)}
-            </button>
-          ))}
-        </div>
-        <div className="a8-scroll">
-          {list.loading && list.schedules.length === 0 && <p className="a8-empty">{t('timer.loading')}</p>}
-          {list.error && <p className="a8-error" role="alert">{list.error}</p>}
-          {!list.loading && rows.length === 0 && !list.error && <p className="a8-empty" data-testid="auto8-empty">{t(automationsApi().capabilities.create ? 'auto8.empty' : 'auto8.empty.noCreate')}</p>}
-          {ALL_STATUSES.map(status => {
-            const group = rows.filter(row => row.schedule.status === status);
-            if (group.length === 0) return null;
-            return (
-              <StatusGroup key={status} status={status} count={group.length} open={open[status]}
-                           onToggle={() => setOpen(previous => ({ ...previous, [status]: !previous[status] }))}>
-                {group.map(row => (
-                  <AutomationRow key={row.schedule.id} schedule={row.schedule} target={row.target} showTarget
-                                 selected={row.schedule.id === current} onSelect={() => setSelected(row.schedule.id)} />
-                ))}
-              </StatusGroup>
-            );
-          })}
-        </div>
-      </div>
-      {current
-        ? <AutomationDetail scheduleId={current} bots={bots} sessions={sessions} links={links} onEdit={schedule => setSheet({ kind: 'edit', schedule })} onDeleted={deleted} />
-        : <div className="a8-detail a8-detail-empty"><CalendarClock aria-hidden /><p>{t('auto8.pick')}</p></div>}
+      <ListDetailHeaderActions testId="auto8-head">
+        {!empty && (
+          <Segmented<TargetFilter>
+            size="sm"
+            label={t('auto8.v082.filterLabel')}
+            value={filter}
+            onValueChange={setFilter}
+            testIdPrefix="auto8-filter"
+            options={(['all', 'bot', 'session'] as TargetFilter[]).map(key => ({ value: key, label: t(`auto8.filter.${key}`) }))}
+          />
+        )}
+        {newButton}
+      </ListDetailHeaderActions>
+      {empty ? (
+        <EmptyState
+          className="a8-page-empty"
+          data-testid="auto8-empty"
+          icon={<CalendarClock />}
+          title={t('auto8.v082.empty.title')}
+          description={t(canCreate ? 'auto8.v082.empty.body' : 'auto8.v082.empty.bodyNoCreate')}
+          action={canCreate ? (
+            <Button variant="primary" icon={<Plus />} data-testid="auto8-empty-new" onClick={() => setSheet({ kind: 'new' })}>{t('auto8.new.title')}</Button>
+          ) : undefined}
+        />
+      ) : (
+        <ListDetail
+          className="a8-ld"
+          listWidth={352}
+          listLabel={t('auto8.title')}
+          list={listColumn}
+          detail={current
+            ? <AutomationDetail scheduleId={current} bots={bots} sessions={sessions} links={links} onEdit={schedule => setSheet({ kind: 'edit', schedule })} onDeleted={deleted} />
+            : <EmptyState className="a8-detail-empty" kind={rows.length === 0 && all.length > 0 ? 'no-results' : 'empty'} icon={<CalendarClock />}
+                          title={t('auto8.v082.pick.title')} description={t('auto8.pick')} />}
+        />
+      )}
       {sheet?.kind === 'new' && <NewAutomationSheet bots={bots} sessions={sessions} onClose={() => setSheet(null)} onCreated={created} />}
       {sheet?.kind === 'edit' && (
         <EditAutomationSheet schedule={sheet.schedule} sessions={sessions} onClose={() => setSheet(null)} onOpenConversation={openSession} />

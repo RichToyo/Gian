@@ -1,31 +1,21 @@
-/* 0.7.4 conversations (src/conversations): the Channels / Bots / Sessions
-   sidebar, channel and DM timelines, threads, Status › Tasks and the
-   read-only Worker view. Every rule is scoped under .cv-* and uses the
-   app's tokens (tokens.css) only, so warm, light and dark follow the theme.
-   Bot messages are plain rows (amendment 6): no bubbles. */
+/* Conversations (src/conversations): channel and DM timelines, threads,
+   Status › Tasks and the read-only Worker view. Every rule is scoped under
+   .cv-* and uses the app's tokens (tokens.css) only, so warm, light and dark
+   follow the theme. Bot messages are plain rows (amendment 6): no bubbles.
+   v0.8.2 WS-5b (im.md §5–8): grouped rows, divider-free date chips, the
+   hover bar and its More menu, the head's labelled actions and the thread
+   pane. No full-row dividers anywhere; only inset rules inside cards. */
 
-/* ── Sidebar ─────────────────────────────────────────────────────────── */
-.cv-side { display: flex; flex-direction: column; gap: 6px; padding: 4px 8px 16px; font-size: var(--fz-13); color: var(--text); }
-/* The five filters stay on one row (owner, 2026-12-08): compact enough to fit
-   a 330px sidebar; when they cannot (long counts, a larger UI scale) the row
-   scrolls sideways instead of wrapping. Labels are never truncated. */
-.cv-filters { display: flex; flex-wrap: nowrap; gap: 0; padding: 2px 0 8px; overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: none; }
-.cv-filters::-webkit-scrollbar { display: none; }
-.cv-filter { flex: none; display: inline-flex; align-items: center; gap: 3px; height: 26px; min-width: 28px; padding: 0 6px; border: 0; border-radius: var(--r-pill);
-  background: none; color: var(--text-2); font: inherit; font-size: var(--fz-11); white-space: nowrap; cursor: pointer; }
-.cv-filter:hover { background: var(--row-hover); color: var(--text); }
-.cv-filter[aria-selected="true"] { background: var(--surface); color: var(--text); font-weight: 650; box-shadow: inset 0 0 0 1px var(--hairline-2); }
-/* Counts are plain numbers (as in the Messages list), Needs you's in the warning tone. */
-.cv-filter-n { color: var(--text-3); font-size: var(--fz-10); font-weight: 650; font-variant-numeric: tabular-nums; }
-.cv-filter[aria-selected="true"] .cv-filter-n { color: var(--text-2); }
-.cv-filter-n[data-tone="need"] { color: var(--warn-text); }
-.cv-sec { display: flex; flex-direction: column; gap: 1px; margin-top: 6px; }
-.cv-sec-hd { display: flex; align-items: center; justify-content: space-between; height: 26px; padding: 0 6px 0 8px; }
-.cv-sec-hd h3 { margin: 0; color: var(--text-3); font-size: var(--fz-11); font-weight: 650; letter-spacing: .08em; text-transform: uppercase; }
-.cv-add, .cv-more, .cv-fold, .cv-x { display: inline-grid; place-items: center; width: 22px; height: 22px; padding: 0; border: 0;
+/* ── Shared rows and dots ──────────────────────────────────────────────── */
+/* The IM sidebar's own rules live in im-sidebar.css (v0.8.2 WS-5a). What
+   stays here is shared with other views: rows in the Forward dialog, dots in
+   tabs and threads, the "+" of group controls and the pane close button. The
+   0.7.4 Bots / Sessions sidebar rules (filters, bot rows, menus, Worker and
+   repo rows) went with v0.8.2 WS-5b. */
+.cv-add, .cv-x { display: inline-grid; place-items: center; width: 22px; height: 22px; padding: 0; border: 0;
   border-radius: var(--r-1); background: none; color: var(--text-3); cursor: pointer; flex: none; }
-.cv-add:hover, .cv-more:hover, .cv-fold:hover, .cv-x:hover { background: var(--row-hover); color: var(--text); }
-.cv-add svg, .cv-more svg, .cv-fold svg, .cv-x svg { width: 14px; height: 14px; }
+.cv-add:hover, .cv-x:hover { background: var(--row-hover); color: var(--text); }
+.cv-add svg, .cv-x svg { width: 14px; height: 14px; }
 .cv-row { display: flex; align-items: center; gap: 9px; width: 100%; min-height: 32px; padding: 4px 8px; border: 0; border-radius: var(--r-2);
   background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
 .cv-row:hover { background: var(--row-hover); }
@@ -34,10 +24,6 @@
 .cv-row-title { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-weight: 550; }
 .cv-row-sub { display: inline-flex; align-items: center; gap: 5px; color: var(--text-3); font-size: var(--fz-12); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .cv-row-sub[data-tone="busy"] { color: var(--accent-text); }
-.cv-ch-hash { width: 16px; height: 16px; color: var(--text-3); flex: none; }
-.cv-badges { display: inline-flex; align-items: center; gap: 6px; flex: none; }
-.cv-count { min-width: 18px; height: 18px; padding: 0 5px; border-radius: var(--r-pill); background: var(--accent); color: var(--on-accent);
-  font-size: var(--fz-10); font-weight: 700; line-height: 18px; text-align: center; }
 .cv-dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: var(--text-3); flex: none; }
 .cv-dot[data-tone="busy"], .cv-dot[data-tone="working"], .cv-dot[data-tone="unread"] { background: var(--accent); }
 .cv-dot[data-tone="busy"] { animation: cv-pulse 1.6s var(--ease-soft, ease) infinite; }
@@ -47,23 +33,6 @@
 .cv-dot[data-tone="stopped"] { background: var(--text-3); }
 @keyframes cv-pulse { 50% { opacity: .35; } }
 @media (prefers-reduced-motion: reduce) { .cv-dot[data-tone="busy"] { animation: none; } }
-.cv-bot-row { padding: 0 4px 0 0; gap: 2px; }
-.cv-bot-open { display: flex; align-items: center; gap: 9px; flex: 1; min-width: 0; min-height: 40px; padding: 4px 4px; border: 0;
-  background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
-.cv-bot-row .cv-more { opacity: 0; }
-.cv-bot-row:hover .cv-more, .cv-bot-row:focus-within .cv-more, .cv-more[aria-expanded="true"] { opacity: 1; }
-.cv-menu-wrap { position: relative; }
-.cv-menu { position: absolute; z-index: 20; top: 24px; right: 0; display: flex; flex-direction: column; min-width: 160px; padding: 4px;
-  border-radius: var(--r-2); background: var(--surface); box-shadow: var(--shadow-2), inset 0 0 0 1px var(--hairline-2); }
-.cv-menu button { padding: 6px 10px; border: 0; border-radius: var(--r-1); background: none; color: var(--text); font: inherit; text-align: left; cursor: pointer; }
-.cv-menu button:hover, .cv-menu button:focus-visible { background: var(--row-hover); }
-.cv-menu button.danger { color: var(--danger); }
-.cv-workers { margin: 0 0 4px 30px; padding: 0 0 0 8px; list-style: none; box-shadow: inset 1px 0 0 var(--hairline); }
-.cv-worker { min-height: 28px; gap: 8px; font-size: var(--fz-12); }
-.cv-worker .cv-row-title { flex: 1; font-weight: 450; color: var(--text-2); }
-.cv-repo-hd { display: flex; align-items: center; gap: 6px; padding: 6px 8px 2px; color: var(--text-2); font-size: var(--fz-12); font-weight: 650; }
-.cv-repo-hd svg { width: 14px; height: 14px; color: var(--text-3); }
-.cv-sess { padding-left: 14px; }
 .cv-empty-line { margin: 2px 8px 4px; color: var(--text-3); font-size: var(--fz-12); }
 .cv-empty { margin: 16px 8px; color: var(--text-3); font-size: var(--fz-12); text-align: center; }
 
@@ -76,9 +45,32 @@
    channel, thread / Status pane or Worker header. Inset dividers inside the
    conversation (date, "New", reply separators) stay. */
 .cv-head { display: flex; align-items: center; gap: 8px; flex: none; box-sizing: border-box; height: var(--pane-head-h, 48px); padding: 0 var(--pane-head-pad-r, 14px) 0 var(--pane-head-pad-l, 20px); }
-.cv-head h2 { margin: 0; font-size: var(--fz-15); font-weight: 650; }
+.cv-head h2 { margin: 0; font-size: var(--fz-15); font-weight: 600; }
 .cv-head-hash { width: 18px; height: 18px; color: var(--text-3); }
 .cv-head-sub { color: var(--text-3); font-size: var(--fz-12); }
+/* v0.8.2 head (im.md §5): title ▾ menu, member summary, labelled actions. */
+.cv-head[data-im="true"] { gap: 6px; }
+.cv-head-title-wrap { position: relative; display: inline-flex; min-width: 0; margin-right: 4px; }
+.cv-head-title { display: inline-flex; align-items: center; gap: 4px; min-width: 0; height: 28px; padding: 0 6px; margin-left: -6px; border: 0;
+  border-radius: var(--r-sm); background: none; color: var(--text); font: inherit; cursor: pointer; }
+.cv-head-title:hover, .cv-head-title[aria-expanded="true"] { background: var(--surface-2); }
+.cv-head-caret { flex: none; width: 15px; height: 15px; color: var(--text-3); }
+.cv-head-btn { display: inline-flex; align-items: center; gap: 6px; flex: none; height: 26px; padding: 0 8px; border: 0; border-radius: var(--r-sm);
+  background: none; color: var(--text-2); font: inherit; font-size: var(--fz-12); font-weight: 500; white-space: nowrap; cursor: pointer; }
+.cv-head-btn svg { width: 15px; height: 15px; flex: none; }
+.cv-head-btn:hover, .cv-head-btn[aria-pressed="true"] { background: var(--surface-2); color: var(--text); }
+.cv-head-btn.cv-head-sub { color: var(--text-3); }
+.cv-head-btn:focus-visible, .cv-head-title:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.cv-head-actions { display: inline-flex; align-items: center; gap: 2px; flex: none; }
+.cv-head-note { min-width: 0; overflow: hidden; color: var(--danger); font-size: var(--fz-12); white-space: nowrap; text-overflow: ellipsis; }
+.cv-head .cv-head-menu { top: calc(100% + 4px); right: auto; left: 0; }
+.cv-head[data-im="true"] .cv-pill { height: 22px; padding: 0 9px; background: var(--warn-soft); box-shadow: none; font-size: var(--fz-11); }
+.cv-head[data-im="true"] .cv-pill-need { font-weight: 500; }
+/* Under 720 px of main column the actions keep their icons, with tooltips. */
+@container p1main (max-width: 719px) {
+  .cv-head-actions .cv-head-btn-label { display: none; }
+  .cv-head-actions .cv-head-btn { width: 28px; padding: 0; justify-content: center; }
+}
 .cv-head-fill { flex: 1; }
 .cv-head h2 { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* The open thread's tab at the top right of the title row (PanelSideTabs). */
@@ -112,19 +104,33 @@
 .cv-msg[data-focused="true"] { background: var(--accent-soft); }
 .cv-msg:focus { outline: none; }
 .cv-msg:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
-.cv-day { display: flex; align-items: center; gap: 10px; margin: 14px 0 8px; color: var(--text-2); font-size: var(--fz-11); font-weight: 600; }
-.cv-day::before, .cv-day::after { content: ""; height: 1px; flex: 1; background: var(--hairline); }
-.cv-day span { padding: 2px 10px; border-radius: var(--r-pill); box-shadow: inset 0 0 0 1px var(--hairline); background: var(--surface); }
-.cv-new { display: flex; align-items: center; gap: 8px; margin: 10px 0 4px; color: var(--danger); font-size: var(--fz-10); font-weight: 650; }
-.cv-new::before { content: ""; height: 1px; flex: 1; background: var(--danger); opacity: .5; }
-.cv-msg { display: flex; gap: 10px; padding: 8px 6px; border-radius: var(--r-2); }
-.cv-msg:hover { background: color-mix(in oklab, var(--row-hover) 60%, transparent); }
+/* Date chips stay centred with no rule lines (divider-free, im.md §6). */
+.cv-day { display: flex; justify-content: center; margin: 6px 0 10px; }
+.cv-day span { padding: 3px 10px; border-radius: var(--r-pill); background: var(--surface-2); color: var(--text-2); font-size: var(--fz-11); font-weight: 500; }
+/* "New": a short rule on the right only. */
+.cv-new { display: flex; justify-content: flex-end; align-items: center; gap: 8px; margin: 8px 0 4px; color: var(--danger); font-size: var(--fz-11); font-weight: 600; }
+.cv-new::before { content: ""; flex: none; width: 64px; height: 1px; background: var(--danger); opacity: .6; }
+/* Rows (im.md §6): 12 px between groups, 2 px between continuation rows. */
+.cv-msg { display: flex; gap: 10px; padding: 6px 8px; border-radius: var(--r-md); }
+.cv-msg[data-continued="true"] { padding-top: 1px; }
+.cv-msg:has(+ .cv-msg[data-continued="true"]) { padding-bottom: 1px; }
+.cv-msg:hover { background: var(--surface-2); }
+.cv-msg[data-saved="true"] { background: color-mix(in oklch, var(--accent-soft) 45%, transparent); }
+.cv-msg[data-saved="true"]:hover { background: color-mix(in oklch, var(--accent-soft) 70%, transparent); }
 .cv-gut { flex: none; width: 32px; }
+/* A continuation's time: in the avatar gutter, shown on hover (its space is kept). */
+.cv-gut-time { display: block; padding-top: 3px; color: var(--text-3); font-size: var(--fz-10); line-height: 1.4; text-align: right; white-space: nowrap; visibility: hidden; }
+.cv-msg:hover .cv-gut-time, .cv-msg:focus-within .cv-gut-time { visibility: visible; }
+.cv-saved-mark { position: absolute; top: 10px; left: -16px; display: inline-flex; color: var(--accent-text); }
+.cv-saved-mark svg { width: 13px; height: 13px; }
 .cv-main { flex: 1; min-width: 0; }
-.cv-hd { display: flex; align-items: baseline; gap: 8px; }
-.cv-hd b { font-size: var(--fz-14); font-weight: 650; }
+.cv-hd { display: flex; align-items: baseline; gap: 6px; }
+.cv-hd b { font-size: var(--fz-14); font-weight: 600; }
 .cv-hd time { color: var(--text-3); font-size: var(--fz-11); }
-.cv-tag { padding: 0 5px; border-radius: var(--r-1); background: var(--surface-3); color: var(--text-2); font-size: var(--fz-10); font-weight: 700; letter-spacing: .06em; line-height: 16px; }
+.cv-remote { color: var(--text-3); font-size: var(--fz-11); }
+.cv-remote[data-offline="true"] { opacity: .6; }
+.cv-tag { padding: 1px 5px; border-radius: var(--r-xs); background: var(--surface-2); color: var(--text-3); font-size: var(--fz-10); font-weight: 600; line-height: 1.3; }
+.cv-cont-meta { display: flex; gap: 6px; margin-top: 2px; }
 /* A message body is Markdown: ConversationMessages gives it the session
    view's classes (`msg-text md`), so its type (font, size, line height,
    block spacing, headings, lists, code, quotes, tables, links) comes from the
@@ -132,15 +138,6 @@
    Only the gap under the author line is set here; never restyle the
    Markdown under .cv-bd (test/conversation-css.test.ts). */
 .cv-bd { margin-top: 2px; }
-.cv-files { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0 0; padding: 0; list-style: none; }
-.cv-file { display: inline-flex; align-items: center; gap: 6px; max-width: 260px; padding: 4px 10px; border-radius: var(--r-2);
-  background: var(--surface); box-shadow: inset 0 0 0 1px var(--hairline); color: var(--text-2); font-size: var(--fz-12); }
-.cv-file svg { width: 14px; height: 14px; flex: none; }
-.cv-file span { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-.cv-via { display: inline-flex; align-items: center; gap: 5px; margin: 0 0 2px; padding: 0; border: 0; background: none; color: var(--text-3);
-  font: inherit; font-size: var(--fz-12); cursor: pointer; }
-.cv-via:hover { color: var(--accent-text); }
-.cv-via svg { width: 13px; height: 13px; }
 .cv-broadcast { display: flex; align-items: center; gap: 5px; max-width: 100%; min-width: 0; margin: 0 0 2px; padding: 0; border: 0;
   background: none; color: var(--text-3); font: inherit; font-size: var(--fz-12); line-height: 1.4; white-space: nowrap; cursor: pointer; }
 .cv-broadcast svg { flex: none; width: 13px; height: 13px; }
@@ -148,20 +145,24 @@
 .cv-broadcast:hover .cv-broadcast-excerpt { text-decoration: underline; }
 .cv-also-tag { display: inline-block; margin-top: 4px; color: var(--text-3); font-size: var(--fz-11); }
 .cv-tl { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; margin-top: 6px; font-size: var(--fz-12); }
-.cv-threadlink, .cv-reply { display: inline-flex; align-items: center; gap: 6px; padding: 2px 6px 2px 2px; border: 0; border-radius: var(--r-1);
-  background: none; color: var(--accent-text); font: inherit; cursor: pointer; }
-.cv-threadlink:hover, .cv-reply:hover { background: var(--accent-soft); }
-.cv-threadlink b { font-weight: 650; }
-.cv-tl-who { color: var(--text-2); }
-.cv-threadlink[data-unread="true"] .cv-tl-who { color: var(--accent-text); font-weight: 600; }
+/* The thread summary (im.md §6): avatars, "2 replies", "Last reply 16:00" on one line; the whole line is the button. */
+.cv-threadlink, .cv-reply { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; padding: 4px 8px 4px 4px; border: 0; border-radius: var(--r-sm);
+  background: none; color: var(--text-3); font: inherit; white-space: nowrap; cursor: pointer; }
+.cv-threadlink:hover, .cv-reply:hover { background: var(--surface-2); }
+.cv-msg:hover .cv-threadlink:hover { background: var(--surface-3); }
+.cv-threadlink b { color: var(--accent-text); font-weight: 600; }
+.cv-tl-avs { display: inline-flex; flex: none; }
+.cv-tl-avs > * + * { margin-left: -3px; }
 .cv-reply { color: var(--text-2); }
 .cv-reply svg { width: 15px; height: 15px; }
 .cv-tl-sub { color: var(--text-3); }
-/* The hint keeps its space at rest (visibility, not display): hovering never moves the row. */
-.cv-tl-go { display: inline-flex; visibility: hidden; align-items: center; color: var(--text-3); }
+/* "View thread ›" shows at rest, as in the mockup (im.md §6); hover only
+   darkens it, so the line never moves. */
+.cv-tl-go { display: inline-flex; align-items: center; color: var(--text-3); }
 .cv-tl-go svg { width: 13px; height: 13px; }
-.cv-tl:hover .cv-tl-go, .cv-tl:focus-within .cv-tl-go { visibility: visible; }
+.cv-tl:hover .cv-tl-go, .cv-tl:focus-within .cv-tl-go { color: var(--text-2); }
 .cv-tl[data-active="true"] .cv-threadlink { background: var(--accent-soft); }
+.cv-threadlink:focus-visible, .cv-reply:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .cv-decision { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 8px; padding: 10px 12px; border-radius: var(--r-2);
   background: var(--warn-soft); box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--warn) 35%, transparent); }
 .cv-decision-k { color: var(--warn-text); font-size: var(--fz-12); font-weight: 650; }
@@ -215,8 +216,20 @@
   border-radius: var(--psd-radius, 16px); box-sizing: border-box; box-shadow: inset 0 0 0 1px var(--hairline-2); overflow: hidden; }
 .cv-pane[data-mode="float"] { position: absolute; z-index: 10; top: 8px; right: 8px; bottom: 8px; width: 380px; border-radius: var(--r-3);
   box-shadow: var(--shadow-2), inset 0 0 0 1px var(--hairline-2); }
-/* 0.8 IM Thread inside unified PanelSideDrawer (.psd-shell.cv-thread-drawer). */
-.cv-thread-drawer { font-size: var(--fz-13); }
+/* 0.8 IM Thread inside unified PanelSideDrawer (.psd-shell.cv-thread-drawer).
+   v0.8.2 (im.md §8): a softly tinted card; its head reads "Thread in #Build"
+   with Follow and close. */
+.cv-thread-drawer { --cv-thread-bg: color-mix(in oklch, var(--surface-2) 55%, var(--surface)); font-size: var(--fz-13); }
+.psd-shell.cv-thread-drawer { background: var(--cv-thread-bg); }
+.cv-thread-drawer .psd-title { flex: none; }
+.cv-thread-in { flex: 1; min-width: 0; }
+.cv-thread-drawer .psd-head .cv-thread-in { color: var(--text-3); font-size: var(--fz-12); }
+.cv-thread-drawer .cv-follow[aria-pressed="true"] { height: 22px; padding: 0 9px; background: var(--accent-soft); font-size: var(--fz-11); font-weight: 500; }
+.cv-thread-drawer .cv-follow svg { width: 12px; height: 12px; }
+.cv-thread-back { display: inline-grid; place-items: center; flex: none; width: 26px; height: 26px; margin-left: -6px; padding: 0; border: 0;
+  border-radius: var(--r-sm); background: none; color: var(--text-2); cursor: pointer; }
+.cv-thread-back:hover { background: var(--surface-3); color: var(--text); }
+.cv-thread-back svg { width: 16px; height: 16px; }
 .cv-pane-hd { display: flex; align-items: center; gap: 10px; flex: none; height: 48px; padding: 0 10px 0 16px; }
 .cv-pane-hd b { color: var(--text-2); font-size: var(--fz-11); letter-spacing: .08em; text-transform: uppercase; }
 .cv-pane-hd-v08 { box-sizing: border-box; height: var(--pane-head-h, 48px); min-height: 0; padding: 0 10px 0 14px; }
@@ -227,23 +240,36 @@
 .cv-pane-close { flex: none; }
 /* A thread inside the unified drawer: its parent conversation and Follow
    lead the replies as a quiet context line (the drawer owns the title row). */
-.cv-thread-ctx { flex: none; display: flex; align-items: center; gap: 8px; min-width: 0; padding: 2px 10px 0 14px; }
+.cv-thread-ctx { flex: none; display: flex; align-items: center; gap: 8px; min-width: 0; padding: 6px 10px 0 14px; }
 .cv-thread-ctx .cv-pane-sub { flex: 1; min-width: 0; color: var(--text-3); font-size: var(--fz-12); }
 .cv-thread-drawer[data-head="none"] .cv-thread-ctx { padding-top: 10px; }
 .cv-pane-body { flex: 1; min-height: 0; overflow: auto; padding: 8px 10px 12px; }
 /* Top padding clears the root message's hover toolbar (.cv-acts: top -12px,
    plus its 1px --shadow-2 ring / focus-visible outline) so overflow: auto
    does not clip it when scrolled to the top. */
-.cv-thread-drawer .cv-pane-body { padding: 16px 12px 0; }
-.cv-pane-count { display: flex; align-items: center; gap: 8px; margin: 4px 6px; color: var(--text-3); font-size: var(--fz-12); }
-.cv-pane-count::after { content: ""; height: 1px; flex: 1; background: var(--hairline); }
+.cv-thread-drawer .cv-pane-body { padding: 18px 12px 0; }
+/* "N replies": one quiet label between the parent and its replies, aligned
+   with the message text (8 px row inset + 32 px gutter + 10 px gap). */
+.cv-pane-count { margin: 0; padding: 8px 8px 2px 50px; color: var(--text-3); font-size: var(--fz-11); font-weight: 500; }
 .cv-pane .cv-composer { max-width: var(--composer-max-width); margin: 0 10px 10px; }
 /* A thread: its composer is the reply list's last row, sticky to the
    bottom of the scroll area — under the last reply in a short thread,
    docked at the pane's bottom once the replies overflow. */
 .cv-thread-body { padding-bottom: 0; }
 .cv-thread-dock { position: sticky; bottom: 0; z-index: 1; margin: 6px -10px 0; padding: 0 10px 10px; background: var(--surface); }
-.cv-thread-drawer .cv-thread-dock { margin: 8px -12px 0; padding: 8px 12px 12px; background: var(--surface-2); }
+.cv-thread-drawer .cv-thread-dock { margin: 8px -12px 0; padding: 8px 12px 12px; background: var(--cv-thread-bg); }
+.cv-thread-drawer .cv-saved-mark { left: -11px; }
+/* This conversation's threads (the head's Threads button). */
+.cv-threads-list-pane { display: flex; flex-direction: column; gap: 2px; padding: 8px; }
+.cv-thread-item { display: flex; align-items: center; gap: 10px; width: 100%; padding: 8px 10px; border: 0; border-radius: var(--r-md);
+  background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.cv-thread-item:hover { background: var(--surface); }
+.cv-thread-item:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.cv-thread-item-main { display: flex; flex-direction: column; gap: 2px; flex: 1; min-width: 0; }
+.cv-thread-item-title { overflow: hidden; color: var(--text); font-weight: 600; white-space: nowrap; text-overflow: ellipsis; }
+.cv-thread-item-sub { overflow: hidden; color: var(--text-3); font-size: var(--fz-12); white-space: nowrap; text-overflow: ellipsis; }
+.cv-thread-item[data-unread="true"] .cv-thread-item-title { color: var(--text); }
+.cv-threads-none { margin: 12px 4px; }
 .cv-thread-drawer .cv-thread-dock .cv-composer { background: var(--surface); border-radius: var(--r-3); box-shadow: inset 0 0 0 1px oklch(from var(--text) l c h / 0.08); }
 /* Fills the sidebar up to the shared max; centred once dragged wider. */
 .cv-thread-dock .cv-composer { max-width: var(--composer-max-width); margin: 0 auto; }
@@ -310,7 +336,7 @@
   font: inherit; font-size: var(--fz-12); cursor: pointer; }
 .cv-worker-links svg { width: 13px; height: 13px; }
 .cv-worker-body { flex: 1; min-height: 0; overflow: auto; padding: 16px 24px; font-size: var(--fz-14); }
-.cv-worker-lines li { padding: 8px 0; box-shadow: inset 0 -1px 0 var(--hairline); }
+.cv-worker-lines li { padding: 8px 0; }
 .cv-worker-foot { flex: none; margin: 0 24px 14px; padding: 10px 12px; border-radius: var(--r-3); background: var(--surface-2);
   color: var(--text-3); font-size: var(--fz-12); text-align: center; }
 .cv-revoked { align-items: center; justify-content: center; color: var(--text-3); font-size: var(--fz-13); }
@@ -320,16 +346,7 @@
   padding: 10px 12px; border-radius: var(--r-3); background: var(--surface-2); color: var(--text-3); font-size: var(--fz-12);
   line-height: 1.45; text-align: center; box-shadow: inset 0 0 0 1px var(--hairline); }
 
-/* Collapsible sections (owner feedback 2026-12-08). */
-.cv-sec-toggle { display: inline-flex; align-items: center; gap: 4px; margin: 0 0 0 -4px; padding: 2px 4px; border: 0; border-radius: var(--r-1);
-  background: none; color: inherit; font: inherit; letter-spacing: inherit; text-transform: inherit; cursor: pointer; }
-.cv-sec-toggle:hover { background: var(--row-hover); color: var(--text-2); }
-.cv-sec-toggle svg { width: 12px; height: 12px; }
-.cv-sec-toggle .cv-dot { margin-left: 4px; }
-.cv-sec[data-collapsed="true"] { gap: 0; }
-
-/* Threads: the sidebar entry and the followed-threads view. */
-.cv-threads-entry { margin-bottom: 6px; }
+/* Threads: the followed-threads view (its sidebar entry: im-sidebar.css). */
 .cv-threads-hd { flex-wrap: wrap; height: auto; min-height: var(--pane-head-h, 48px); gap: 8px; }
 .cv-threads-hd h2:has(.cv-dot) { font-weight: 700; }
 .cv-threads-hd h2 .cv-dot { margin-left: 8px; vertical-align: middle; }
@@ -338,7 +355,6 @@
   display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2;
   max-height: 3.2em; overflow: hidden; overflow-wrap: anywhere;
 }
-.cv-threads-entry[data-unread="true"] .cv-row-title { font-weight: 700; }
 .cv-threads { display: flex; flex-direction: column; flex: 1; min-width: 0; min-height: 0; background: var(--surface); }
 .cv-seg { display: inline-flex; gap: 2px; padding: 2px; border-radius: var(--r-pill); background: var(--surface-2); }
 .cv-seg button { display: inline-flex; align-items: center; gap: 4px; height: 24px; padding: 0 10px; border: 0; border-radius: var(--r-pill);
@@ -352,7 +368,7 @@
   box-shadow: inset 0 0 0 1px var(--hairline); }
 .cv-followed[data-unread="true"] { box-shadow: inset 0 0 0 1px var(--hairline), inset 3px 0 0 var(--accent); }
 .cv-followed-ctx { display: flex; align-items: center; gap: 8px; min-width: 0; min-height: 38px; padding: 6px 8px 6px 12px;
-  border-bottom: 1px solid var(--hairline-2); color: var(--text-3); font-size: var(--fz-12); line-height: 1.35; }
+  color: var(--text-3); font-size: var(--fz-12); line-height: 1.35; }
 .cv-followed-open { display: inline-flex; align-items: center; min-width: 0; height: 24px; padding: 0 6px; border: 0; border-radius: var(--r-1);
   background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
 .cv-followed-open:hover { background: var(--surface-2); }
@@ -401,9 +417,8 @@
 .cv-followed-reply-stub:focus-visible { outline: 2px solid var(--accent-ring); outline-offset: 0; }
 .cv-followed-reply .cv-composer { max-width: var(--composer-max-width); margin: 0; }
 
-/* The conversations mounted in the app (HostConversations.tsx): the
-   sidebar scrolls inside the Messages column; a tab fills its pane. */
-.cv-host-side { overflow-y: auto; }
+/* The conversations mounted in the app (HostConversations.tsx): a tab fills
+   its pane (the sidebar's scroller: im-sidebar.css). */
 .cv-host-tab { display: flex; flex: 1; min-width: 0; min-height: 0; height: 100%; }
 
 /* Reactions (DM and its threads; 0.7.6). Chips under the message, a "+"
@@ -432,17 +447,38 @@ button.cv-rc:hover { box-shadow: inset 0 0 0 1px var(--accent); }
   background: none; color: var(--text-3); box-shadow: inset 0 0 0 1px var(--hairline); font: inherit; font-size: var(--fz-14); line-height: 1; cursor: pointer;
 }
 .cv-rx-add:hover, .cv-rx-add[aria-expanded="true"] { color: var(--text); background: var(--surface-2); }
+/* The hover bar (im.md §7): over the row's top-right corner, overlapping its
+   top edge by half its height, so it never covers the first line of text
+   and never changes the row's layout. Tab into the row shows it too. */
 .cv-acts {
-  position: absolute; top: -12px; right: 10px; z-index: 20; display: flex; padding: 2px; border-radius: var(--r-2);
+  position: absolute; top: -17px; right: 16px; z-index: 20; display: flex; align-items: center; gap: 2px; padding: 3px; border-radius: var(--r-md);
   background: var(--surface); box-shadow: var(--shadow-2); opacity: 0; pointer-events: none;
 }
-.cv-msg:hover > .cv-acts, .cv-acts:focus-within, .cv-acts[data-open="true"] { opacity: 1; pointer-events: auto; }
+.cv-msg:hover > .cv-acts, .cv-msg:focus-within > .cv-acts, .cv-acts:focus-within, .cv-acts[data-open="true"] { opacity: 1; pointer-events: auto; }
 .cv-acts > button {
-  width: 28px; height: 26px; border: 0; border-radius: 5px; background: none; display: inline-flex; align-items: center; justify-content: center;
+  width: 28px; height: 28px; border: 0; border-radius: var(--r-sm); background: none; display: inline-flex; align-items: center; justify-content: center;
   color: var(--text-2); cursor: pointer; padding: 0;
 }
+.cv-acts-sep { flex: none; width: 1px; height: 18px; margin: 0 3px; background: var(--hairline); }
+/* The More menu (and the title's ▾ menu): an overlay list under its button. */
+.cv-more-menu {
+  position: absolute; top: calc(100% + 4px); right: 0; z-index: 60; display: flex; flex-direction: column; min-width: 220px; padding: 6px;
+  border-radius: var(--r-md); background: var(--surface); box-shadow: var(--shadow-2);
+}
+.cv-more-menu[data-place="above"] { top: auto; bottom: calc(100% + 4px); }
+.cv-more-item {
+  display: flex; align-items: center; gap: 10px; height: 30px; padding: 0 10px; border: 0; border-radius: var(--r-sm); background: none;
+  color: var(--text); font: inherit; font-size: var(--fz-12); text-align: left; white-space: nowrap; cursor: pointer;
+}
+.cv-more-item svg { flex: none; width: 16px; height: 16px; color: var(--text-3); }
+.cv-more-item:hover, .cv-more-item:focus-visible { background: var(--surface-2); outline: none; }
+.cv-more-item[aria-checked="true"] svg, .cv-more-item[data-active="true"] svg { color: var(--accent-text); }
+.cv-more-item.danger, .cv-more-item.danger svg { color: var(--danger); }
+.cv-more-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.cv-more-kbd { color: var(--text-3); font: inherit; font-size: var(--fz-11); }
+.cv-more-sep { flex: none; height: 1px; margin: 4px 10px; background: var(--hairline-2); }
 .cv-acts > button svg { width: 16px; height: 16px; }
-.cv-acts > button:hover, .cv-acts > button[aria-expanded="true"] { background: var(--surface-2); color: var(--text); }
+.cv-acts > button:hover, .cv-acts > button[aria-expanded="true"] { background: var(--surface-3); color: var(--text); }
 .cv-picker {
   position: absolute; top: calc(100% + 4px); z-index: 60; display: flex; gap: 2px; padding: 4px;
   border-radius: var(--r-3); background: var(--surface); box-shadow: var(--shadow-2);
@@ -468,30 +504,20 @@ button.cv-rc:hover { box-shadow: inset 0 0 0 1px var(--accent); }
 .cv-live-status[data-state="working"] { color: var(--accent-text); }
 .cv-live-status[data-state="paused"] { background: var(--warn-soft); color: var(--warn-text); box-shadow: none; }
 .cv-pane-body > .cv-live-status { margin: 4px 6px 6px; }
-.cv-delivery-fail {
-  display: flex; flex-direction: column; gap: 4px; flex-basis: 100%; max-width: 100%; padding: 6px 10px;
-  border-radius: var(--r-2); background: var(--danger-soft);
-  box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--danger) 30%, transparent);
-}
+/* A failed delivery: neutral text with a red dot, its reason in muted text
+   under it (change #8); never a tinted box. */
+.cv-delivery-fail { display: flex; flex-direction: column; gap: 2px; flex-basis: 100%; max-width: 100%; }
 .cv-delivery-fail-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
-.cv-delivery-fail .cv-delivery[data-state="failed"] { height: auto; padding: 0; background: none; box-shadow: none; font-weight: 600; }
+.cv-delivery-fail .cv-delivery[data-state="failed"] { gap: 6px; height: auto; padding: 0; background: none; box-shadow: none; color: var(--text-2); font-size: var(--fz-12); }
 .cv-delivery-reason {
-  margin: 0; color: var(--text-2); font-size: var(--fz-12); line-height: 1.4;
+  margin: 0 0 0 13px; color: var(--text-3); font-size: var(--fz-12); line-height: 1.4;
   white-space: pre-wrap; overflow-wrap: anywhere;
 }
 .cv-delivery-reason[data-tone="retry-error"] { color: var(--danger); }
 
-/* ── 0.8 local IM (lane B, S03): utility entries, DMs, Home, bot profile ──
-   PRD §4.2 / screens 1, 3d. Same tokens; no full-row dividers. */
-.cv-utils { display: flex; flex-direction: column; gap: 1px; margin-bottom: 4px; }
-.cv-util { min-height: 30px; color: var(--text-2); }
-.cv-util .cv-row-title { font-weight: 550; }
-.cv-util[data-hot="true"] { color: var(--text); }
-.cv-util[data-hot="true"] .cv-row-title { font-weight: 700; }
-.cv-utils .cv-threads-entry { margin-bottom: 0; }
-.cv-ch[data-unread="true"] .cv-row-title, .cv-dm[data-unread="true"] .cv-row-title { font-weight: 700; }
-.cv-dm { min-height: 32px; }
-.cv-dm[data-presence="offline"] .cv-row-title { color: var(--text-3); }
+/* ── 0.8 local IM (lane B, S03): presence and host badges, Home, bot profile ──
+   PRD §4.2 / screens 1, 3d. Same tokens; no full-row dividers. The sidebar's
+   rows moved to im-sidebar.css (v0.8.2 WS-5a). */
 .cv-dm-av { position: relative; display: inline-flex; flex: none; }
 .cv-presence { position: absolute; right: -3px; bottom: -3px; width: 9px; height: 9px; border-radius: 50%; box-shadow: 0 0 0 2px var(--bg); }
 .cv-profile .cv-presence { right: -1px; bottom: -1px; width: 12px; height: 12px; box-shadow: 0 0 0 2px var(--surface); }
@@ -503,11 +529,6 @@ button.cv-rc:hover { box-shadow: inset 0 0 0 1px var(--accent); }
 .cv-host span { overflow: hidden; text-overflow: ellipsis; }
 .cv-host svg { width: 11px; height: 11px; flex: none; }
 .cv-host[data-off="true"] { background: color-mix(in oklab, var(--text) 6%, transparent); color: var(--text-3); }
-.cv-draft { width: 13px; height: 13px; color: var(--text-3); }
-.cv-mention { display: inline-flex; align-items: center; gap: 1px; height: 18px; padding: 0 6px 0 4px; border-radius: var(--r-pill);
-  background: var(--danger); color: var(--on-danger); font-size: var(--fz-10); font-weight: 700; }
-.cv-mention svg { width: 11px; height: 11px; stroke-width: 2.6; }
-.cv-count[data-tone="home"] { background: var(--accent); }
 
 /* Author buttons (a bot's profile in a channel) */
 .cv-author, .cv-author-av { padding: 0; border: 0; background: none; color: inherit; font: inherit; cursor: pointer; }
@@ -563,14 +584,17 @@ button.cv-rc:hover { box-shadow: inset 0 0 0 1px var(--accent); }
 .cv-profile-a { display: flex; justify-content: flex-end; gap: 6px; margin-top: 12px; }
 
 /* ── 0.8 local IM (lane B, S04): receipts (PRD §4.5 A, R3–R5) ──
-   Chips use lane 1's .ima-receipt (company-im-view.css); here only the
-   row order (chips → reactions → +) and the working bar above the composer. */
-.cv-rx-row { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
-.cv-rx-row:empty { display: none; }
-.cv-rx-row > .cv-rx { margin-top: 6px; }
-.cv-rx-row > .cv-receipts { margin: 6px 0 0; }
-.cv-receipts .cv-av, .cv-receipts > .ima-receipt > :first-child { flex: none; }
+   Chips use lane 1's .ima-receipt (company-im-view.css). v0.8.2 (im.md
+   change #8): they sit on a separate muted "Seen by" strip after the
+   reactions, so they never look like reactions; delivery lines are neutral
+   text with a coloured dot and a link-style Retry. */
+.cv-seen { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin: 6px 0 0; color: var(--text-3); font-size: var(--fz-11); }
+.cv-seen-k { margin-right: 2px; }
+.cv-seen > .ima-receipt { height: 20px; padding: 0 6px 0 2px; background: none; }
+.cv-seen > .ima-receipt > :first-child { flex: none; }
+.cv-seen > .ima-receipt .ima-receipt-emoji { font-size: var(--fz-10); }
 .cv-deliveries { margin-top: 4px; }
+.cv-dot[data-tone="offline"] { background: var(--surface-3); box-shadow: inset 0 0 0 1px var(--border); }
 .cv-col > .cv-live-status, .cv-thread-dock > .cv-live-status {
   width: calc(100% - 40px); margin: 0 auto 6px; padding: 2px 4px; background: none; box-shadow: none; color: var(--text-2);
 }
@@ -585,9 +609,9 @@ button.cv-rc:hover { box-shadow: inset 0 0 0 1px var(--accent); }
 @media (prefers-reduced-motion: reduce) { .cv-typing i { animation: none; opacity: .6; } }
 /* Delivery lines are plain text lines (P1, C4), each on its own line. */
 .cv-msg .cv-deliveries { flex-direction: column; align-items: flex-start; gap: 2px; }
-.cv-msg .cv-deliveries > .cv-delivery { height: 20px; padding: 0; background: none; box-shadow: none; }
-.cv-msg .cv-deliveries > .cv-delivery[data-state="offline"] { color: var(--warn-text); }
-.cv-msg .cv-deliveries > .cv-delivery[data-state="paused"], .cv-msg .cv-deliveries > .cv-delivery[data-state="cancelled"] { color: var(--text-3); }
+.cv-msg .cv-deliveries > .cv-delivery { gap: 6px; height: 20px; padding: 0; background: none; box-shadow: none; color: var(--text-2); font-size: var(--fz-12); }
+.cv-msg .cv-delivery-retry { color: var(--accent-text); font-weight: 600; }
+.cv-msg .cv-delivery-retry:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; border-radius: var(--r-xs); }
 
 /* ── 0.8 local IM (lane B, S05): rich composer and message action bar ──
    PRD §4.6 / §4.9. The Lexical box uses lane 1's .imc-* typography. */
@@ -605,7 +629,6 @@ button.cv-rc:hover { box-shadow: inset 0 0 0 1px var(--accent); }
 .cv-edited { color: var(--text-3); font-size: var(--fz-11); }
 .cv-edit-hint { color: var(--text-3); font-size: var(--fz-11); font-style: italic; }
 .cv-edit { margin-top: 4px; }
-.cv-edit .imc-foot.edit .btn { cursor: pointer; }
 
 /* ── 0.8 local IM (lane B, S06): inline translation (PRD §4.7) ──
    One block pattern for a reading translation and a translated send's
@@ -633,7 +656,6 @@ button.cv-rc:hover { box-shadow: inset 0 0 0 1px var(--accent); }
 .cv-acts-im > button[aria-pressed="true"] { background: var(--accent-soft); color: var(--accent-text); }
 
 /* ── 0.8 local IM (lane B, S07): Later, Drafts, merged forward (screens 3a–3c) ── */
-.cv-util-n { color: var(--text-3); font-size: var(--fz-11); font-weight: 650; font-variant-numeric: tabular-nums; }
 .cv-li[data-done="true"] { opacity: .7; }
 .cv-li-pen { display: grid; place-items: center; width: 32px; height: 32px; flex: none; border-radius: var(--r-2); background: var(--surface-2); color: var(--text-3); }
 .cv-li-pen svg { width: 15px; height: 15px; }
@@ -664,8 +686,6 @@ button.cv-rc:hover { box-shadow: inset 0 0 0 1px var(--accent); }
 .cv-done-row { display: flex; align-items: center; gap: 6px; padding: 6px 12px; border: 0; background: none; color: var(--text-3); font: inherit;
   font-size: var(--fz-12); font-weight: 650; cursor: pointer; }
 .cv-done-row svg { width: 13px; height: 13px; }
-.cv-saved { display: inline-flex; align-items: center; gap: 4px; margin-bottom: 2px; color: var(--accent-text); font-size: var(--fz-11); font-weight: 600; }
-.cv-saved svg { width: 12px; height: 12px; }
 .cv-msg[data-selecting="true"] { padding-left: 34px; cursor: pointer; }
 .cv-msg[data-selected="true"] { background: color-mix(in oklab, var(--accent-soft) 60%, transparent); }
 .cv-select { position: absolute; left: 10px; top: 14px; width: 16px; height: 16px; accent-color: var(--accent); }
@@ -710,7 +730,7 @@ button.cv-rc:hover { box-shadow: inset 0 0 0 1px var(--accent); }
 .cv-fwd {
   --cv-fwd-bg: color-mix(in oklab, var(--surface-2) 60%, var(--surface));
   position: relative; max-width: min(100%, 580px); margin-top: 6px; padding: 10px 14px;
-  border: 1px solid var(--hairline); border-left: 3px solid var(--hairline-2); border-radius: 8px;
+  border-radius: var(--r-sm); box-shadow: inset 0 0 0 1px var(--hairline), inset 3px 0 0 var(--hairline-2);
   background: var(--cv-fwd-bg); line-height: 1.45;
 }
 .cv-fwd-hd { display: flex; align-items: center; flex-wrap: wrap; gap: 5px; margin-bottom: 8px; color: var(--text-3); font-size: var(--fz-12); line-height: 1.4; }
@@ -722,7 +742,7 @@ button.cv-rc:hover { box-shadow: inset 0 0 0 1px var(--accent); }
 .cv-fwd-item { min-width: 0; padding: 11px 0; }
 .cv-fwd-item:first-child { padding-top: 0; }
 .cv-fwd-item:last-child { padding-bottom: 0; }
-.cv-fwd-item + .cv-fwd-item { border-top: 1px solid var(--hairline); }
+.cv-fwd-item + .cv-fwd-item { box-shadow: inset 0 1px 0 var(--hairline); }
 .cv-fwd-meta { display: flex; align-items: center; gap: 6px; min-width: 0; margin-bottom: 3px; font-size: var(--fz-12); line-height: 1.4; }
 .cv-fwd-av { display: inline-flex; flex: none; width: 16px; height: 16px; }
 .cv-fwd-name { min-width: 0; overflow: hidden; color: var(--text); font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
@@ -738,7 +758,7 @@ button.cv-rc:hover { box-shadow: inset 0 0 0 1px var(--accent); }
   background: linear-gradient(to bottom, transparent, var(--cv-fwd-bg));
 }
 .cv-fwd-toggle {
-  display: block; width: 100%; margin-top: 8px; padding: 7px 0 0; border: 0; border-top: 1px solid var(--hairline);
+  display: block; width: 100%; margin-top: 8px; padding: 7px 0 0; border: 0; box-shadow: inset 0 1px 0 var(--hairline);
   background: none; color: var(--text-2); font: inherit; font-size: var(--fz-12); font-weight: 550; line-height: 1.4; text-align: left; cursor: pointer;
 }
 .cv-fwd-toggle:hover { color: var(--text); }
@@ -749,7 +769,7 @@ button.cv-rc:hover { box-shadow: inset 0 0 0 1px var(--accent); }
 .cv-side-section { display: flex; flex-direction: column; gap: 9px; }
 .cv-side-section h3, .cv-dm-details h3 { margin: 0; font-size: var(--fz-13); }
 .cv-side-section label, .cv-side-search { display: flex; flex-direction: column; gap: 5px; color: var(--text-2); font-size: var(--fz-12); }
-.cv-side-section input, .cv-side-section textarea, .cv-side-search input { box-sizing: border-box; width: 100%; padding: 8px 9px; border: 1px solid var(--hairline-2); border-radius: var(--r-2); background: var(--surface); color: var(--text); font: inherit; }
+.cv-side-section input, .cv-side-section textarea, .cv-side-search input { box-sizing: border-box; width: 100%; padding: 8px 9px; border: 0; border-radius: var(--r-2); background: var(--surface); color: var(--text); font: inherit; box-shadow: inset 0 0 0 1px var(--hairline-2); }
 .cv-side-section textarea { min-height: 76px; resize: vertical; }
 .cv-side-empty, .cv-dm-details p { margin: 0; color: var(--text-3); font-size: var(--fz-12); line-height: 1.45; }
 .cv-member-list { display: flex; flex-direction: column; gap: 4px; margin: 0; padding: 0; list-style: none; }

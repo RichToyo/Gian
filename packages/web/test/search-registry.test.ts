@@ -3,6 +3,8 @@
  * section anchors, commands by real keymap command ids; locale titles plus
  * English aliases; availability predicates; deterministic ranking.
  */
+import { readdirSync, readFileSync, statSync } from 'node:fs';
+import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { KEYMAP_COMMANDS } from '@gian/shared';
 import { EN } from '../src/i18n/en.js';
@@ -83,6 +85,51 @@ describe('search registry', () => {
     expect(settingAnchorId(fontSize)).toBe('settings-control-chat.fontSize');
     const section = SETTINGS_SEARCH_REGISTRY.find(entry => entry.id === 'appearance')!;
     expect(settingAnchorId(section)).toBe('settings-section-appearance');
+  });
+
+  // WS-7: Run bots moved to the Agents page header; Appearance speaks the
+  // 0.8.2 vocabulary and keeps the 0.8.1 words as aliases.
+  it('finds Run bots in the Agents header, not under Chat', () => {
+    const ids = matchRegistryEntries(SETTINGS_SEARCH_REGISTRY, 'run bots', englishTitles).map(match => match.entry.id);
+    expect(ids[0]).toBe('agents.bots');
+    for (const alias of ['bots', 'assistants']) {
+      expect(matchRegistryEntries(SETTINGS_SEARCH_REGISTRY, alias, englishTitles).map(match => match.entry.id)).toContain('agents.bots');
+    }
+    const entry = SETTINGS_SEARCH_REGISTRY.find(item => item.id === 'agents.bots')!;
+    expect(entry.navKey).toBe('executors');
+    expect(settingAnchorId(entry)).toBe('settings-control-agents.bots');
+    expect(SETTINGS_SEARCH_REGISTRY.some(item => item.id === 'chat.bots')).toBe(false);
+  });
+
+  it('names the Appearance controls in the 0.8.2 vocabulary, old words as aliases', () => {
+    const first = (query: string) => matchRegistryEntries(SETTINGS_SEARCH_REGISTRY, query, englishTitles)[0]?.entry.id;
+    expect(first('appearance mode')).toBe('appearance.mode');
+    expect(first('light skin')).toBe('appearance.lightSkin');
+    expect(first('dark skin')).toBe('appearance.darkSkin');
+    expect(first('translucent sidebar')).toBe('appearance.sidebarTranslucency');
+    expect(first('sidebar opacity')).toBe('appearance.sidebarOpacity');
+    expect(first('zoom')).toBe('appearance.zoom');
+    const ids = (query: string) => matchRegistryEntries(SETTINGS_SEARCH_REGISTRY, query, englishTitles).map(match => match.entry.id);
+    expect(ids('theme')).toEqual(expect.arrayContaining(['appearance.mode', 'appearance.lightSkin', 'appearance.darkSkin']));
+    expect(ids('accent')).toEqual(expect.arrayContaining(['appearance.lightSkin']));
+    expect(ids('frame transparency')).toContain('appearance.sidebarTranslucency');
+    const titles = SETTINGS_SEARCH_REGISTRY.map(entry => entry.titleKey);
+    for (const old of ['settings.appearance.theme', 'settings.appearance.accent', 'settings.appearance.frameOpacity']) expect(titles).not.toContain(old);
+  });
+
+  it('every control anchor is an id the source renders', () => {
+    const files: string[] = [];
+    const walk = (dir: string) => {
+      for (const name of readdirSync(dir)) {
+        const path = join(dir, name);
+        if (statSync(path).isDirectory()) walk(path); else if (path.endsWith('.tsx')) files.push(path);
+      }
+    };
+    walk('src');
+    const source = files.map(file => readFileSync(file, 'utf8')).join('\n');
+    for (const entry of SETTINGS_SEARCH_REGISTRY) {
+      if (entry.control) expect(source, entry.id).toContain(`settings-control-${entry.control}`);
+    }
   });
 
   it('an empty or blank query matches nothing', () => {

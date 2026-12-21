@@ -1,11 +1,55 @@
 /* ============================================================
    Gian — Design Tokens
-   Three themes (light / warm / dark) + accent system
+   Three themes (light / warm / dark) + accent system.
+   0.8.2 (WS-2): the visual-language contract (docs/releases/0.8.2/design/
+   system/visual-language.md) and the skin token names
+   (docs/releases/0.8.2/design/skins/skins.json) live here too. Colours stay
+   theme + accent driven until the skin catalog lands (Phase 6); every token
+   a skin will set is already defined, so components can adopt the names now.
    ============================================================ */
+
+/* ---------- Bundled fonts (0.8.2, G-01) ----------
+   Self-hosted under public/fonts/; no font CDN request at launch. Each
+   family's folder carries its SIL Open Font License 1.1 (OFL.txt). Files are
+   the upstream webfonts, unmodified:
+   - Instrument Serif github.com/Instrument/instrument-serif fonts/webfonts (regular + italic)
+   - JetBrains Mono   github.com/JetBrains/JetBrainsMono     fonts/webfonts (variable wght, roman)
+   - Manrope          github.com/googlefonts/manrope         fonts/webfonts (variable wght)
+   The UI face is the platform's own system font (owner decision 2026-12-21:
+   native renders CJK and Latin cleanly), so nothing loads at launch for it;
+   `swap` keeps text visible while a chosen Chat or code face loads. */
+@font-face {
+  font-family: "Instrument Serif";
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url("/fonts/instrument-serif/InstrumentSerif-Regular.woff2") format("woff2");
+}
+@font-face {
+  font-family: "Instrument Serif";
+  font-style: italic;
+  font-weight: 400;
+  font-display: swap;
+  src: url("/fonts/instrument-serif/InstrumentSerif-Italic.woff2") format("woff2");
+}
+@font-face {
+  font-family: "JetBrains Mono";
+  font-style: normal;
+  font-weight: 100 800;
+  font-display: swap;
+  src: url("/fonts/jetbrains-mono/JetBrainsMono-Variable.woff2") format("woff2");
+}
+@font-face {
+  font-family: "Manrope";
+  font-style: normal;
+  font-weight: 200 800;
+  font-display: swap;
+  src: url("/fonts/manrope/Manrope-Variable.woff2") format("woff2");
+}
 
 :root {
   /* Type scale */
-  --font-sans: "Instrument Sans", ui-sans-serif, system-ui, sans-serif;
+  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", ui-sans-serif, system-ui, sans-serif;
   --font-serif: "Instrument Serif", ui-serif, Georgia, serif;
   --font-mono: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace;
 
@@ -17,12 +61,22 @@
    * descendants set --zone-scale to. Declared per-zone, each rule
    * re-evaluates with that zone's --zone-scale. */
 
-  /* Radii — soft but restrained */
-  --r-1: 4px;
-  --r-2: 7px;
-  --r-3: 10px;
-  --r-4: 14px;
+  /* Radii (0.8.2, owner Q15): soft and rounded, 6 / 8 / 12 / 16 / 20.
+     xs: tags, keycaps, inline code · sm: buttons, inputs, menu rows ·
+     md: cards, groups, list rows, menus, toasts · lg: islands, composer,
+     panes · xl: dialogs, empty-state art. */
+  --r-xs: 6px;
+  --r-sm: 8px;
+  --r-md: 12px;
+  --r-lg: 16px;
+  --r-xl: 20px;
   --r-pill: 999px;
+  /* Legacy names (4 / 7 / 10 / 14 before 0.8.2) alias the new scale for one
+     release, so the 400+ existing uses pick up the softer shape at once. */
+  --r-1: var(--r-xs);
+  --r-2: var(--r-sm);
+  --r-3: var(--r-md);
+  --r-4: var(--r-lg);
 
   /* Spacing (IDE-dense baseline) */
   --sp-1: 2px;
@@ -34,6 +88,35 @@
   --sp-7: 16px;
   --sp-8: 20px;
   --sp-9: 24px;
+
+  /* Management-page spacing (0.8.2): a 4 px grid. --sp-* above stays for
+     the dense IDE areas. */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-7: 32px;
+  --space-8: 40px;
+  /* Page column (Settings, Agents, Connectors, Bots overview). */
+  --page-max-form: 760px;
+  --page-max-list: 860px;
+  --page-pad-x: 28px;
+  --page-head-pad-t: 22px;
+  --section-gap: 18px;
+  /* Controls: one height pair for buttons, inputs, selects and segments. */
+  --ctl-h: 32px;
+  --ctl-h-sm: 26px;
+  /* Type roles: weights and line heights (sizes are per zone, below). */
+  --lh-display: 1.2;   --fw-display: 680;
+  --lh-title: 1.3;     --fw-title: 680;
+  --lh-heading: 1.35;  --fw-heading: 650;
+  --lh-body: 1.5;      --fw-body: 450;
+  --lh-small: 1.45;    --fw-small: 450;
+  --lh-caption: 1.35;  --fw-caption: 550;
+  --lh-micro: 1.3;     --fw-micro: 650;
+  --lh-mono: 1.55;
 
   --gutter: 3px;
 
@@ -118,6 +201,41 @@ body {
   --on-danger: var(--text-inv);
 }
 
+/* ---------- 0.8.2 shared token names (WS-2) ----------
+   Names from the skin contract whose value is another token in every theme
+   today. A skin (Phase 6) sets them to literal values instead. */
+body {
+  --focus-ring: var(--accent);
+  --link: var(--accent-text);
+  --mention-pill-fg: var(--accent-text);
+  --badge-bg: var(--danger);
+  --badge-fg: var(--on-danger);
+  --code-bg: var(--surface-2);
+  --code-fg: var(--accent-text);
+  --scrollbar-thumb: oklch(from var(--text) l c h / 0.24);
+  --scrollbar-thumb-hover: oklch(from var(--text) l c h / 0.40);
+  /* Frame (topbar, sidebar, island gaps). --sb-bg is the tint painted over
+     native vibrancy, --sb-bg-solid the opaque frame. Default skins keep the
+     frame on the content palette, so these alias it. */
+  --sb-bg: var(--bg-frame);
+  --sb-bg-solid: var(--bg);
+  /* Gradient layers of a gradient skin's frame; `none` for solid skins. */
+  --sidebar-bg-image: none;
+  --sb-fg: var(--text);
+  --sb-muted: var(--text-2);
+  --sb-hover: var(--row-hover);
+  --sb-active: var(--row-active);
+  --sb-active-fg: var(--text);
+  --sb-focus: var(--focus-ring);
+  --sb-badge-bg: var(--badge-bg);
+  --sb-badge-fg: var(--badge-fg);
+  /* Used but never defined before 0.8.2 (visual-language.md §12 item 15). */
+  --surface-1: var(--surface-raised);
+  --warning: var(--warn-text);
+  --muted: var(--text-3);
+  --azure: var(--info);
+}
+
 /* ---------- Font scale per zone ----------
    Each zone container redeclares --fz-* with its own --zone-scale,
    so each rule re-evaluates the calc() at the matching element. The
@@ -145,8 +263,21 @@ body,
   --fz-14: calc(15px * var(--zone-scale, 1));
   --fz-15: calc(16px * var(--zone-scale, 1));
   --fz-16: calc(17px * var(--zone-scale, 1));
+  /* Used since 0.7 by the account avatar fallback but never defined. */
+  --fz-18: calc(19px * var(--zone-scale, 1));
   --fz-20: calc(21px * var(--zone-scale, 1));
   --fz-28: calc(29px * var(--zone-scale, 1));
+  /* 0.8.2 type roles (visual-language.md §2). Each names its real px and
+     aliases the matching --fz-* step, so zone scaling keeps working. */
+  --type-display: calc(24px * var(--zone-scale, 1));
+  --type-title:   var(--fz-16);   /* 17 */
+  --type-heading: var(--fz-14);   /* 15 */
+  --type-body:    var(--fz-13);   /* 14 */
+  --type-small:   var(--fz-12);   /* 13 */
+  --type-caption: var(--fz-11);   /* 12 */
+  --type-micro:   var(--fz-10);   /* 11 */
+  --type-mono:    var(--fz-12);   /* 13, with --font-mono */
+  --type-chat:    var(--fz-13);   /* 14 x the chat zone's scale */
 }
 
 /* Default --zone-scale per element (body + each zone). When the body
@@ -270,6 +401,24 @@ body[data-theme="light"] {
    * alpha = 100 − (100 − frame_opacity) × 1.1: glass on (20) paints 12%. */
   --bg-frame: color-mix(in oklch, var(--bg) calc((100 - (100 - var(--frame-opacity)) * 1.1) * 1%), transparent);
 
+  /* 0.8.2 token contract (skins.json names). Colours follow this theme and
+     the accent preset until the skin catalog replaces them (Phase 6). */
+  --surface-raised:  oklch(1.000 0.000 0);
+  --surface-overlay: oklch(1.000 0.000 0);
+  /* Input, checkbox and off-switch boundary: ≥3:1 on surface, raised and inset. */
+  --line-control:    oklch(0.600 0.012 280);
+  --text-disabled:   oklch(0.700 0.008 280);
+  --accent-hover:    oklch(0.48 var(--accent-c) var(--accent-h));
+  --selection-bg:    oklch(0.53 var(--accent-c) var(--accent-h) / 0.22);
+  --mention-bg:      oklch(0.82 0.12 80 / 0.22);
+  --mention-bar:     oklch(0.75 0.15 75);
+  --mention-pill-bg: oklch(0.53 var(--accent-c) var(--accent-h) / 0.14);
+  --info:            oklch(0.52 0.13 240);
+  --info-soft:       oklch(0.52 0.13 240 / 0.13);
+  --msg-hover:       oklch(0.22 0.02 280 / 0.035);
+  --scrim:           oklch(0.22 0.02 280 / 0.30);
+  --shadow-3: 0 0 0 1px oklch(0.22 0.02 280 / 0.07), 0 24px 64px -16px oklch(0.22 0.02 280 / 0.32);
+
   color-scheme: light;
 }
 
@@ -331,6 +480,24 @@ body[data-theme="warm"] {
    * 100. mix = (frame_opacity − 20) × 1.25%: on (20) → 0% warm = pure
    * unified glass, off (100) → 100% warm opaque. Cards keep --bg/--surface. */
   --bg-frame: color-mix(in oklch, var(--bg) calc((var(--frame-opacity) - 20) * 1.25%), oklch(0.955 0.004 280 / 0.12));
+
+  /* 0.8.2 token contract (skins.json names). Colours follow this theme and
+     the accent preset until the skin catalog replaces them (Phase 6). */
+  --surface-raised:  oklch(0.997 0.006 82);
+  --surface-overlay: oklch(0.995 0.008 82);
+  /* Input, checkbox and off-switch boundary: ≥3:1 on surface, raised and inset. */
+  --line-control:    oklch(0.600 0.030 60);
+  --text-disabled:   oklch(0.700 0.020 65);
+  --accent-hover:    oklch(0.47 var(--accent-c) var(--accent-h));
+  --selection-bg:    oklch(0.52 var(--accent-c) var(--accent-h) / 0.22);
+  --mention-bg:      oklch(0.82 0.11 80 / 0.22);
+  --mention-bar:     oklch(0.72 0.15 70);
+  --mention-pill-bg: oklch(0.52 var(--accent-c) var(--accent-h) / 0.14);
+  --info:            oklch(0.50 0.12 240);
+  --info-soft:       oklch(0.50 0.12 240 / 0.13);
+  --msg-hover:       oklch(0.30 0.04 55 / 0.035);
+  --scrim:           oklch(0.30 0.04 55 / 0.30);
+  --shadow-3: 0 0 0 1px oklch(0.30 0.04 55 / 0.08), 0 24px 64px -16px oklch(0.30 0.04 55 / 0.34);
 
   color-scheme: light;
 }
@@ -405,8 +572,45 @@ body[data-theme="dark"] {
    * material; off (100) is exactly opaque. */
   --bg-frame: color-mix(in oklch, var(--bg) calc((100 - (100 - var(--frame-opacity)) * 0.75) * 1%), transparent);
 
+  /* 0.8.2 token contract (skins.json names). Colours follow this theme and
+     the accent preset until the skin catalog replaces them (Phase 6). */
+  --surface-raised:  oklch(0.245 0.005 265);
+  --surface-overlay: oklch(0.255 0.005 265);
+  /* Input, checkbox and off-switch boundary: ≥3:1 on surface, raised and inset. */
+  --line-control:    oklch(0.560 0.006 268);
+  --text-disabled:   oklch(0.480 0.005 268);
+  --accent-hover:    oklch(0.77 var(--accent-c) var(--accent-h));
+  --selection-bg:    oklch(0.72 var(--accent-c) var(--accent-h) / 0.34);
+  --mention-bg:      oklch(0.80 0.12 80 / 0.10);
+  --mention-bar:     oklch(0.80 0.14 80);
+  --mention-pill-bg: oklch(0.72 var(--accent-c) var(--accent-h) / 0.20);
+  --info:            oklch(0.78 0.11 240);
+  --info-soft:       oklch(0.78 0.11 240 / 0.17);
+  --msg-hover:       oklch(1.000 0.000 0 / 0.035);
+  --scrim:           oklch(0 0 0 / 0.55);
+  --shadow-3: 0 0 0 1px oklch(0.910 0.004 271 / 0.10), 0 24px 64px -12px oklch(0 0 0 / 0.70);
+
   color-scheme: dark;
 }
+
+/* ---------- Skin plumbing (0.8.2 WS-2, skin spec round 2) ----------
+   theme.ts mirrors the skin on screen onto body: data-skin (id),
+   data-sidebar-kind (solid | gradient), data-sidebar-translucency
+   (adjustable | locked) and data-glass (on only for a solid skin whose
+   effective translucency is on, in the macOS app, without Reduce
+   Transparency). The frame paint follows implementation.md §2.4 for the
+   parts that do not depend on the new settings:
+   - the frame's image layer is --sidebar-bg-image (`none` for the default
+     skins, so nothing changes today) and is dropped while translucent;
+   - a gradient skin's frame is always the opaque fallback colour under its
+     gradient, whatever the legacy --frame-opacity says.
+   The translucent colour stays on the legacy --bg-frame formula until the
+   appearance effect moves to the new settings (WS-6a), which then switches
+   to `color-mix(in srgb, var(--sb-bg-solid) calc(var(--frame-opacity) * 1%),
+   transparent)` under data-glass="on". */
+body[data-skin] { background-image: var(--sidebar-bg-image); }
+body[data-glass="on"] { background-image: none; }
+body[data-sidebar-kind="gradient"] { background-color: var(--sb-bg-solid); }
 
 /* ---------- Density ---------- */
 body[data-density="compact"] { --rail-w: 250px; --topbar-h: 38px; --nav-w: 52px; --panel-header-h: 32px; }
@@ -433,7 +637,8 @@ body {
 }
 button { font: inherit; background: none; border: none; color: inherit; cursor: pointer; }
 input, textarea, select { font: inherit; color: inherit; }
-::selection { background: var(--accent-soft); color: var(--accent-text); }
+/* Selection keeps the text colour; only the wash comes from the token. */
+::selection { background: var(--selection-bg); }
 
 /* Keycap */
 kbd.kc {

@@ -77,6 +77,8 @@ describe('Settings › Agents multi-window quota reuse (0.7.7 layout)', () => {
     }));
 
     renderWithOperations(<AgentsView layout="settings" />);
+    // 0.8.2 WS-4a: quota lives on the selected Agent's Usage tab.
+    fireEvent.click(await screen.findByTestId('agent-tab-usage'));
 
     const quotaCard = await screen.findByTestId('agent-quota-agent-claude');
     expect(quotaCard).toHaveTextContent('Stale · Timed out');

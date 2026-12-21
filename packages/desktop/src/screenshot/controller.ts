@@ -75,7 +75,7 @@ export interface ScreenshotOverlayWindow {
   ): void;
   setVisibleOnAllWorkspaces(
     visible: boolean,
-    options?: { visibleOnFullScreen?: boolean; skipTransformProcessType?: boolean },
+    options: { visibleOnFullScreen: true; skipTransformProcessType: true },
   ): void;
 }
 
@@ -775,7 +775,7 @@ export class ScreenshotController {
     window.once('closed', removeOverlay);
     window.webContents.once('render-process-gone', removeOverlay);
     window.setAlwaysOnTop(true, 'screen-saver', 1);
-    window.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+    window.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true, skipTransformProcessType: true });
     return window;
   }
 }

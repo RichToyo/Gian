@@ -1,13 +1,12 @@
-import { fireEvent, screen } from '@testing-library/react';
-import { describe, expect, it, vi } from 'vitest';
+import { screen } from '@testing-library/react';
+import { describe, expect, it } from 'vitest';
 import type { SystemConfig } from '@gian/shared';
 import { DEFAULT_TERMINAL_PREFERENCES } from '@gian/shared';
-import { SettingsBody } from '../src/components/SettingsBody.js';
-import { renderWithOperations } from './operation-test-utils.js';
+import { renderSettingsPage } from './settings-page-harness.js';
 import { __resetFeedback } from '../src/feedback.js';
 
 // WP4 (issue #146): the Settings → AI Agents section no longer manages
-// Agents — it links out to the top-level Agents page (My Agents + Proxy
+// Agents; they live on Settings › Agents & Usage (My Agents + Proxy
 // Catalog). The management surface itself is covered by
 // agents-view.test.tsx.
 
@@ -33,29 +32,17 @@ function config(): SystemConfig {
   };
 }
 
-describe('Settings › Agents (side-list link to the Agents page)', () => {
-  it('opens the Agents page from the side list; Settings holds no Agent card', () => {
+describe('Settings › Agents (the retired AI Agents section)', () => {
+  it('opens General for the retired section; Settings holds no Agent card', () => {
     __resetFeedback();
-    const onOpenAgentsPage = vi.fn();
-    renderWithOperations(
-      <SettingsBody
-        config={config()}
-        activeSection="executors"
-        onOpenAgentsPage={onOpenAgentsPage}
-      />,
-    );
+    // v0.8.2 WS-6a: SettingsBody is gone; its last page, Appearance, is
+    // the registry page the retired section's neighbours open.
+    renderSettingsPage('appearance', config());
     // The retired AI Agents section opens General instead.
     expect(document.getElementById('settings-section-executors')).toBeNull();
     expect(document.getElementById('settings-section-appearance')!.hidden).toBe(false);
     expect(screen.queryByText(/moved to the Agents page/)).toBeNull();
-
-    fireEvent.click(screen.getAllByTestId('settings-open-agents-page')[0]!);
-    expect(onOpenAgentsPage).toHaveBeenCalledTimes(1);
-  });
-
-  it('shows no Agents link when no handler is wired', () => {
-    __resetFeedback();
-    renderWithOperations(<SettingsBody config={config()} activeSection="appearance" />);
+    // The legacy body no longer renders its own side list or Agents link.
     expect(screen.queryByTestId('settings-open-agents-page')).toBeNull();
   });
 });

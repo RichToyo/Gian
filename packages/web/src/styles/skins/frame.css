@@ -1,0 +1,105 @@
+/* ============================================================
+   Theme skins: painting the frame and the frame zone (v0.8.2 WS-6a,
+   docs/releases/0.8.2/design/skins/implementation.md §2.3–2.4).
+   Loaded after tokens.css and skins.css. theme.ts sets data-skin,
+   data-sidebar-kind, data-glass and --frame-opacity on body.
+   ============================================================ */
+
+/* The frame (top bar, sidebar, island gaps) is painted once, on body.
+   Opaque: solid skins with translucency off and every gradient skin; the
+   gradient layers sit over the fallback colour and span the whole window
+   (one continuous gradient, no seams between top bar and sidebar). */
+body[data-skin] {
+  --bg-frame: var(--sb-bg-solid);
+  background-color: var(--sb-bg-solid);
+  background-image: var(--sidebar-bg-image);
+}
+/* Translucent: a solid skin with translucency on in the macOS app. The
+   frame colour at the effective opacity over the native material. */
+body[data-skin][data-glass="on"] {
+  --bg-frame: color-mix(in srgb, var(--sb-bg-solid) calc(var(--frame-opacity) * 1%), transparent);
+  background-image: none;
+  background-color: var(--bg-frame);
+}
+
+/* The frame zone: components in the top bar and the sidebar read the
+   content names (--text, --row-hover, …), so the zone remaps them to the
+   sidebar tokens. A dark frame on a light skin (Harbor, Spruce,
+   Terracotta, Kingfisher) gets light text, its own hover, focus ring and
+   badge without touching the components. Fills and lines become tints of
+   the frame's text colour (as the preview's search field), so a chip or a
+   count reads on any frame. */
+body[data-skin] :is(.ide-topbar, .ide-sidebar) {
+  --text: var(--sb-fg);
+  --text-2: var(--sb-muted);
+  --text-3: var(--sb-muted);
+  --row-hover: var(--sb-hover);
+  --row-active: var(--sb-active);
+  --focus-ring: var(--sb-focus);
+  --badge-bg: var(--sb-badge-bg);
+  --badge-fg: var(--sb-badge-fg);
+  --surface-2: color-mix(in srgb, var(--sb-fg) 8%, transparent);
+  --surface-3: color-mix(in srgb, var(--sb-fg) 13%, transparent);
+  --surface-inset: color-mix(in srgb, var(--sb-fg) 7%, transparent);
+  --hairline: color-mix(in srgb, var(--sb-fg) 12%, transparent);
+  --hairline-2: color-mix(in srgb, var(--sb-fg) 8%, transparent);
+  color: var(--text);
+}
+
+/* The selected segment of a switch in the frame (top bar IM | Bots, the
+   sidebar's All | Unreads) is the frame's active state, like an active
+   row, not a content-white pill under frame-coloured text. */
+body[data-skin] :is(.ide-topbar, .ide-sidebar) :is(.tb-seg.on, .ui-seg-item.is-selected, .seg8 button.on) {
+  background: var(--sb-active);
+  color: var(--sb-active-fg);
+}
+
+/* The Bots & Sessions sidebar draws its selected row and folder tiles as
+   content-white cards (--surface) and its selected filter chip as --text
+   on --surface. In the frame they take the sidebar's own selection
+   colours, so frames with light text on a light-mode skin (Harbor,
+   Spruce, Terracotta, Kingfisher) stay readable. */
+body[data-skin] .ide-sidebar .b8-row[aria-current="page"] {
+  --text: var(--sb-active-fg);
+  --text-2: color-mix(in srgb, var(--sb-active-fg) 80%, transparent);
+  --text-3: color-mix(in srgb, var(--sb-active-fg) 66%, transparent);
+  background: var(--sb-active);
+  color: var(--sb-active-fg);
+}
+body[data-skin] .ide-sidebar .b8-folder { background: var(--sb-active); }
+body[data-skin] .ide-sidebar .b8-chips button.on {
+  background: var(--sb-fg);
+  color: var(--sb-bg-solid);
+}
+
+/* Dialog backdrops take the skin's scrim token (skins.json `scrim`, "Dialog
+   backdrop"; it replaces the colour-mix on .cv-modal-back). The ui Dialog
+   already reads --scrim; the 0.8.1 confirm() overlay and the IM modal
+   backdrop still drew their own. */
+body[data-skin] :is(.confirm-overlay, .cv-modal-back) { background: var(--scrim); }
+
+/* Anything that is a surface of its own inside the frame (menus,
+   popovers, dialogs, hover cards) resets to the content tokens from their
+   literal copies (skins.css --content-*), never through var(--text),
+   which would resolve to the remapped value. */
+body[data-skin] :is(.ide-topbar, .ide-sidebar) :is([role="menu"], [role="dialog"], [role="listbox"], [role="tooltip"], .popover, .session-hover-card, .avatar-pop) {
+  --text: var(--content-text);
+  --text-2: var(--content-text-2);
+  --text-3: var(--content-text-3);
+  --row-hover: var(--content-row-hover);
+  --row-active: var(--content-row-active);
+  --focus-ring: var(--content-focus-ring);
+  --badge-bg: var(--content-badge-bg);
+  --badge-fg: var(--content-badge-fg);
+  --surface-2: var(--content-surface-2);
+  --surface-3: var(--content-surface-3);
+  --surface-inset: var(--content-surface-inset);
+  --hairline: var(--content-hairline);
+  --hairline-2: var(--content-hairline-2);
+  color: var(--text);
+}
+/* …and a segment selected inside such a surface is a content pill again. */
+body[data-skin] :is(.ide-topbar, .ide-sidebar) :is([role="menu"], [role="dialog"], .popover, .avatar-pop) :is(.tb-seg.on, .ui-seg-item.is-selected, .seg8 button.on) {
+  background: var(--surface);
+  color: var(--text);
+}

@@ -348,7 +348,7 @@ describe('channel rows', () => {
     }) });
     const chips = screen.getByTestId('deliveries-question');
     expect([...chips.querySelectorAll('.cv-delivery')].map(chip => chip.textContent)).toEqual(['Inbox · Queued (#2)', 'Review · Offline']);
-    expect(screen.getByTestId('remote-author-public')).toHaveTextContent('· Studio');
+    expect(screen.getByTestId('remote-author-public')).toHaveTextContent('@ Studio');
     expect(screen.getByTestId('history-truncated')).toHaveTextContent('History truncated');
   });
 });

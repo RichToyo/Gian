@@ -274,11 +274,9 @@ contextBridge.exposeInMainWorld(
         return () => ipcRenderer.removeListener('desktop:remote-transport:socket', handler);
       },
     }),
-    // GitHub sign-in only spares production Gian anonymous GitHub rate
-    // limits when it pulls Releases. GianDev bundles its Proxies and
-    // Runtimes and Remote is accountless, so GianDev starts without GitHub:
-    // no bridge means the Host session authenticates and setup skips GitHub.
-    ...(appVariant === 'production' ? {
+    // Packaged GianDev also downloads proxies. Offer optional GitHub
+    // access when configured, without requiring it for Host sign-in.
+    ...(appVariant === 'production' || process.argv.includes('--gian-dev-github-auth') ? {
       githubAuth: Object.freeze({
         getState: () => ipcRenderer.invoke('desktop:github-auth:get-state'),
         start: () => ipcRenderer.invoke('desktop:github-auth:start'),

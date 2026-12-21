@@ -1,11 +1,10 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { useEffect, useState } from 'react';
-import type { Session, TranslationRecord } from '@gian/shared';
+import type { TranslationRecord } from '@gian/shared';
 import { SessionMain } from '../src/views/SessionMain.js';
 import { LocaleProvider } from '../src/i18n/index.js';
 import { translateText } from '../src/operations/translation.js';
-import { remoteRequest } from '../src/remote-environments.js';
 import {
   createMessageEchoSink,
   dispatchMessageSend,
@@ -16,7 +15,6 @@ import type { TranscriptItem } from '../src/types.js';
 import { sessionContractFixture } from './fixtures/ws-contract.js';
 
 vi.mock('../src/api.js', () => ({ loadAgents: vi.fn(async () => []) }));
-vi.mock('../src/remote-environments.js', () => ({ remoteRequest: vi.fn(async () => ({ status: 'ready' })) }));
 vi.mock('../src/operations/translation.js', () => ({
   loadTranslationState: vi.fn(async () => ({ enabled: true, results: [], automatic: {},
     preferences: { sending_language: 'en', reading_language: 'zh-CN', agent_id: 'local-translator', model: 'luna' } })),
@@ -44,14 +42,8 @@ type SendOptions = {
   [key: string]: unknown;
 };
 
-function renderMain(onSend: (text: string, options?: SendOptions) => void, remote = true) {
-  const session = sessionContractFixture({
-    id: 'local-conversation',
-    status: 'done',
-    ...(remote
-      ? { remote_execution: { environment_id: 'remote-environment', worktree_root: '/remote/repository' } as NonNullable<Session['remote_execution']> }
-      : {}),
-  });
+function renderMain(onSend: (text: string, options?: SendOptions) => void) {
+  const session = sessionContractFixture({ id: 'local-conversation', status: 'done' });
   render(<LocaleProvider locale="en"><SessionMain
     session={session} workspace={null} items={[]} hydrated pending={false} queue={[]}
     onSend={onSend} onSendSkill={noop} onStop={noop} onApprove={noop}
@@ -92,7 +84,7 @@ function EchoHarness({ onSend }: { onSend: (text: string, options?: SendOptions)
   /></LocaleProvider>;
 }
 
-it('enables the remote-session toggle and prepares translated sends through the local translation API', async () => {
+it('enables the auto-translate toggle and prepares translated sends through the local translation API', async () => {
   const onSend = vi.fn();
   renderMain(onSend);
   // The auto-translate toggle sits in the composer's control row, before
@@ -108,7 +100,6 @@ it('enables the remote-session toggle and prepares translated sends through the 
     expect.objectContaining({ translationId: 'local-translation-receipt' })));
   expect(translateText).toHaveBeenCalledWith('local-conversation', expect.objectContaining({ text: 'source-question', purpose: 'send' }),
     expect.any(AbortSignal), null);
-  expect(vi.mocked(remoteRequest).mock.calls.every(([path]) => String(path).endsWith('/status'))).toBe(true);
 });
 
 it('shows the message immediately with an inline Translating row, then swaps in the sent translation', async () => {

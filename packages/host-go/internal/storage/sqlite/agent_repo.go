@@ -38,10 +38,10 @@ func (r *AgentRepo) Create(ctx context.Context, agent storage.Agent) (storage.Ag
 			enabled = 1
 		}
 		_, err := tx.ExecContext(ctx, `
-			INSERT INTO agents (id, name, plugin_id, executor, enabled, home_mode, home_path, runtime_json, config_json, sort_order)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			INSERT INTO agents (id, name, plugin_id, executor, enabled, home_mode, home_path, runtime_json, config_json, launch_json, sort_order)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		`, agent.ID, agent.Name, agent.PluginID, agent.Executor, enabled, agent.HomeMode,
-			nullIfEmpty(agent.HomePath), nullIfEmpty(agent.RuntimeJSON), nullIfEmpty(agent.ConfigJSON), agent.SortOrder)
+			nullIfEmpty(agent.HomePath), nullIfEmpty(agent.RuntimeJSON), nullIfEmpty(agent.ConfigJSON), nullIfEmpty(agent.LaunchJSON), agent.SortOrder)
 		return mapSQLiteErr(err)
 	})
 	if err != nil {
@@ -53,11 +53,11 @@ func (r *AgentRepo) Create(ctx context.Context, agent storage.Agent) (storage.Ag
 func (r *AgentRepo) Get(ctx context.Context, id string) (storage.Agent, error) {
 	var a storage.Agent
 	var enabled int
-	var homePath, runtimeJSON, configJSON sql.NullString
+	var homePath, runtimeJSON, configJSON, launchJSON sql.NullString
 	err := r.db.reader.QueryRowContext(ctx, `
-		SELECT id, name, plugin_id, executor, enabled, home_mode, home_path, runtime_json, config_json, sort_order, created_at, updated_at
+		SELECT id, name, plugin_id, executor, enabled, home_mode, home_path, runtime_json, config_json, launch_json, sort_order, created_at, updated_at
 		FROM agents WHERE id = ?
-	`, id).Scan(&a.ID, &a.Name, &a.PluginID, &a.Executor, &enabled, &a.HomeMode, &homePath, &runtimeJSON, &configJSON, &a.SortOrder, &a.CreatedAt, &a.UpdatedAt)
+	`, id).Scan(&a.ID, &a.Name, &a.PluginID, &a.Executor, &enabled, &a.HomeMode, &homePath, &runtimeJSON, &configJSON, &launchJSON, &a.SortOrder, &a.CreatedAt, &a.UpdatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return storage.Agent{}, storage.ErrNotFound
 	}
@@ -68,12 +68,13 @@ func (r *AgentRepo) Get(ctx context.Context, id string) (storage.Agent, error) {
 	a.HomePath = homePath.String
 	a.RuntimeJSON = runtimeJSON.String
 	a.ConfigJSON = configJSON.String
+	a.LaunchJSON = launchJSON.String
 	return a, nil
 }
 
 func (r *AgentRepo) List(ctx context.Context) ([]storage.Agent, error) {
 	rows, err := r.db.reader.QueryContext(ctx, `
-		SELECT id, name, plugin_id, executor, enabled, home_mode, home_path, runtime_json, config_json, sort_order, created_at, updated_at
+		SELECT id, name, plugin_id, executor, enabled, home_mode, home_path, runtime_json, config_json, launch_json, sort_order, created_at, updated_at
 		FROM agents ORDER BY sort_order ASC, name ASC
 	`)
 	if err != nil {
@@ -85,14 +86,15 @@ func (r *AgentRepo) List(ctx context.Context) ([]storage.Agent, error) {
 	for rows.Next() {
 		var a storage.Agent
 		var enabled int
-		var homePath, runtimeJSON, configJSON sql.NullString
-		if err := rows.Scan(&a.ID, &a.Name, &a.PluginID, &a.Executor, &enabled, &a.HomeMode, &homePath, &runtimeJSON, &configJSON, &a.SortOrder, &a.CreatedAt, &a.UpdatedAt); err != nil {
+		var homePath, runtimeJSON, configJSON, launchJSON sql.NullString
+		if err := rows.Scan(&a.ID, &a.Name, &a.PluginID, &a.Executor, &enabled, &a.HomeMode, &homePath, &runtimeJSON, &configJSON, &launchJSON, &a.SortOrder, &a.CreatedAt, &a.UpdatedAt); err != nil {
 			return nil, err
 		}
 		a.Enabled = enabled != 0
 		a.HomePath = homePath.String
 		a.RuntimeJSON = runtimeJSON.String
 		a.ConfigJSON = configJSON.String
+		a.LaunchJSON = launchJSON.String
 		out = append(out, a)
 	}
 	return out, rows.Err()
@@ -110,10 +112,10 @@ func (r *AgentRepo) Update(ctx context.Context, agent storage.Agent) (storage.Ag
 		res, err := tx.ExecContext(ctx, `
 			UPDATE agents
 			SET name = ?, plugin_id = ?, executor = ?, enabled = ?, home_mode = ?,
-				home_path = ?, runtime_json = ?, config_json = ?, sort_order = ?, updated_at = datetime('now')
+				home_path = ?, runtime_json = ?, config_json = ?, launch_json = ?, sort_order = ?, updated_at = datetime('now')
 			WHERE id = ?
 		`, agent.Name, agent.PluginID, agent.Executor, enabled, agent.HomeMode,
-			nullIfEmpty(agent.HomePath), nullIfEmpty(agent.RuntimeJSON), nullIfEmpty(agent.ConfigJSON), agent.SortOrder, agent.ID)
+			nullIfEmpty(agent.HomePath), nullIfEmpty(agent.RuntimeJSON), nullIfEmpty(agent.ConfigJSON), nullIfEmpty(agent.LaunchJSON), agent.SortOrder, agent.ID)
 		if err != nil {
 			return mapSQLiteErr(err)
 		}

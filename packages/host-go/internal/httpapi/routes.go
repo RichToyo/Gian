@@ -52,15 +52,60 @@ type ServerDeps struct {
 	Workspace       *workspace.Service
 	Search          *search.Service
 	Translate       *translate.Service
+	// Optional capability advertisement for the embedded Local Slack Bridge (v0.8.2).
+	SlackBridgeCapability *SlackBridgeCapability
 }
 
-// HealthPayload matches packages/host/src/web/health.ts verbatim.
+// SlackBridgeCapability describes whether the embedded Local Slack Bridge is available on this host.
+type SlackBridgeCapability struct {
+	Available bool   `json:"available"`
+	Reason    string `json:"reason,omitempty"`
+}
+
+// HostFeatures advertises optional host capabilities on /health and /api/capabilities.
+type HostFeatures struct {
+	AgentLaunch       bool                  `json:"agentLaunch"`
+	ThemeSkins        bool                  `json:"themeSkins"`
+	SlackBridge       bool                  `json:"slackBridge"`
+	SlackBridgeStatus SlackBridgeCapability `json:"slackBridgeStatus"`
+}
+
+// CapabilitiesPayload is the response payload for GET /api/capabilities.
+type CapabilitiesPayload struct {
+	Version  string       `json:"version"`
+	Features HostFeatures `json:"features"`
+}
+
+// HealthPayload matches packages/host/src/web/health.ts and extends it with optional host features.
 type HealthPayload struct {
-	OK           bool   `json:"ok"`
-	Version      string `json:"version"`
-	InstanceID   string `json:"instanceId,omitempty"`
-	DevRuntimeID string `json:"devRuntimeId,omitempty"`
-	DevWorktree  string `json:"devWorktree,omitempty"`
+	OK           bool         `json:"ok"`
+	Version      string       `json:"version"`
+	InstanceID   string       `json:"instanceId,omitempty"`
+	DevRuntimeID string       `json:"devRuntimeId,omitempty"`
+	DevWorktree  string       `json:"devWorktree,omitempty"`
+	Features     HostFeatures `json:"features"`
+}
+
+func resolveHostFeatures(deps ServerDeps) HostFeatures {
+	sbCap := SlackBridgeCapability{
+		Available: false,
+		Reason:    "unsupported",
+	}
+	if deps.SlackBridgeCapability != nil {
+		sbCap = *deps.SlackBridgeCapability
+		if !sbCap.Available && sbCap.Reason == "" {
+			sbCap.Reason = "unsupported"
+		}
+		if sbCap.Available {
+			sbCap.Reason = ""
+		}
+	}
+	return HostFeatures{
+		AgentLaunch:       true,
+		ThemeSkins:        true,
+		SlackBridge:       sbCap.Available,
+		SlackBridgeStatus: sbCap,
+	}
 }
 
 // Server wraps the HTTP handler and owns closable resources such as os.Root.
@@ -191,6 +236,8 @@ func writeInternalError(w http.ResponseWriter, logger *slog.Logger, op string, e
 }
 
 func registerCoreRoutes(mux *http.ServeMux, deps ServerDeps) {
+	hostFeatures := resolveHostFeatures(deps)
+
 	// A1. Health & Auth (matching packages/host/src/web/routes/auth.ts verbatim)
 	mux.HandleFunc("GET /health", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, HealthPayload{
@@ -199,6 +246,15 @@ func registerCoreRoutes(mux *http.ServeMux, deps ServerDeps) {
 			InstanceID:   deps.Config.InstanceID,
 			DevRuntimeID: deps.Config.DevRuntimeID,
 			DevWorktree:  deps.Config.DevWorktree,
+			Features:     hostFeatures,
+		})
+	})
+
+	mux.HandleFunc("GET /api/capabilities", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		writeJSON(w, http.StatusOK, CapabilitiesPayload{
+			Version:  deps.Config.ReleaseVersion,
+			Features: hostFeatures,
 		})
 	})
 

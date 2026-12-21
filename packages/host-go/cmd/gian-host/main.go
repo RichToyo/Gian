@@ -132,7 +132,7 @@ func main() {
 		case "--version", "-v":
 			ver := strings.TrimSpace(os.Getenv(config.EnvReleaseVersion))
 			if ver == "" {
-				ver = "0.8.1"
+				ver = "0.8.2"
 			}
 			_, _ = fmt.Fprintln(os.Stdout, ver)
 			return
@@ -406,6 +406,7 @@ func run(parentCtx context.Context, opts runtimeOptions) error {
 		RegisterSessionRoutes: m2.Sessions.RegisterRoutes,
 		RegisterIMRoutes:      m45.RegisterIMRoutes,
 		RegisterExtraRoutes:   m45.RegisterExtraRoutes,
+		SlackBridgeCapability: m45.SlackBridgeCapability(),
 	})
 
 	// P1-15: Explicit HTTP server deadlines; WS handler clears them per-connection before hijack.

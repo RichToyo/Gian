@@ -9,9 +9,6 @@
   line-height: 1.5;
 }
 
-.cv-acts-im > button.danger:hover {
-  color: var(--danger);
-}
 
 .cv-delete-confirm {
   display: flex;

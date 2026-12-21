@@ -10,7 +10,10 @@
  *   unread.
  * - An incoming bot reply counts for the conversation's unread/Needs you
  *   when the owner started or joined the thread, or when it was also sent.
- * - Multi-message bot replies are ordinary rows: no turn grouping.
+ * - Consecutive messages are grouped (im.md §6, owner decision Q14): the
+ *   same author at the same thread level, on the same day, with no "New"
+ *   line between them and less than 5 minutes apart. A continuation row
+ *   shows no avatar and no name; its time shows on hover in the gutter.
  */
 import {
   conversationOwnerSendSchema,
@@ -33,16 +36,40 @@ import type {
 
 export type ConversationKind = 'dm' | 'group';
 
+/** `continued`: the row continues the group above it (no avatar, no name). */
 export type TimelineItem =
   | { type: 'day'; key: string; at: number }
   | { type: 'new'; key: string }
-  | { type: 'post'; key: string; message: ConversationRoot }
-  | { type: 'also-sent'; key: string; message: ConversationReply };
+  | { type: 'post'; key: string; message: ConversationRoot; continued?: boolean }
+  | { type: 'also-sent'; key: string; message: ConversationReply; continued?: boolean };
 
 export type ThreadItem =
   | { type: 'day'; key: string; at: number }
   | { type: 'new'; key: string }
-  | { type: 'reply'; key: string; message: ConversationReply };
+  | { type: 'reply'; key: string; message: ConversationReply; continued?: boolean };
+
+/** Messages from one author closer together than this are one group (Q14). */
+export const GROUP_WINDOW_MS = 5 * 60 * 1000;
+
+/** The thread level a message sits at: a top-level post, or a reply. */
+function levelOf(message: ConversationMessage): 'post' | 'reply' {
+  return message.kind === 'reply' ? 'reply' : 'post';
+}
+
+/**
+ * Whether `next` continues the group that `previous` belongs to (im.md §6).
+ * `previous` is null when a date or "New" line stands between them. A row
+ * with its own context line (an also-sent reply says which thread it came
+ * from) always starts a group, so its name and context stay together.
+ */
+export function continuesGroup(previous: ConversationMessage | null, next: ConversationMessage, options: { startsGroup?: boolean } = {}): boolean {
+  if (!previous || options.startsGroup) return false;
+  if (previous.author.id !== next.author.id || previous.author.kind !== next.author.kind) return false;
+  if (levelOf(previous) !== levelOf(next)) return false;
+  if (!sameDay(previous.createdAt, next.createdAt)) return false;
+  const gap = next.createdAt - previous.createdAt;
+  return Number.isFinite(gap) && gap >= 0 && gap < GROUP_WINDOW_MS;
+}
 
 export function sameDay(a: number, b: number): boolean {
   const x = new Date(a);
@@ -62,18 +89,28 @@ function eligibleForNew(message: ConversationMessage): boolean {
 }
 
 function withSeparators<M extends ConversationMessage, I>(messages: readonly M[], readThrough: number,
-  row: (message: M) => I, options: { newDivider: boolean }): Array<I | { type: 'day'; key: string; at: number } | { type: 'new'; key: string }> {
+  row: (message: M, continued: boolean) => I, options: { newDivider: boolean; dayFrom?: number | null; startsGroup?: (message: M) => boolean }):
+  Array<I | { type: 'day'; key: string; at: number } | { type: 'new'; key: string }> {
   const out: Array<I | { type: 'day'; key: string; at: number } | { type: 'new'; key: string }> = [];
   let previous: M | null = null;
+  // The day the list continues from (a thread: its root's), so the first
+  // chip only shows when the day changes.
+  let lastDay: number | null = options.dayFrom ?? null;
   let newPlaced = !options.newDivider;
   for (const message of messages) {
-    if (previous === null || !sameDay(previous.createdAt, message.createdAt)) out.push({ type: 'day', key: `day:${message.id}`, at: message.createdAt });
+    let grouped: M | null = previous;
+    if (lastDay === null || !sameDay(lastDay, message.createdAt)) {
+      out.push({ type: 'day', key: `day:${message.id}`, at: message.createdAt });
+      grouped = null;
+    }
     if (!newPlaced && message.seq > readThrough && eligibleForNew(message)) {
       out.push({ type: 'new', key: `new:${message.id}` });
       newPlaced = true;
+      grouped = null;
     }
-    out.push(row(message));
+    out.push(row(message, continuesGroup(grouped, message, { startsGroup: options.startsGroup?.(message) ?? false })));
     previous = message;
+    lastDay = message.createdAt;
   }
   return out;
 }
@@ -88,16 +125,17 @@ export function orderMessages<M extends ConversationMessage>(messages: readonly 
 
 export function timelineItems(history: Pick<ConversationHistory, 'items' | 'readThrough'>, options: { newDivider?: boolean } = {}): TimelineItem[] {
   const visible = orderMessages(history.items.filter(visibleInTimeline) as ConversationHistoryItem[]);
-  return withSeparators(visible, history.readThrough, message => message.kind === 'post'
-    ? { type: 'post' as const, key: message.id, message }
-    : { type: 'also-sent' as const, key: message.id, message: message as ConversationReply },
-  { newDivider: options.newDivider ?? true }) as TimelineItem[];
+  return withSeparators(visible, history.readThrough, (message, continued) => message.kind === 'post'
+    ? { type: 'post' as const, key: message.id, message, ...(continued ? { continued } : {}) }
+    : { type: 'also-sent' as const, key: message.id, message: message as ConversationReply, ...(continued ? { continued } : {}) },
+  { newDivider: options.newDivider ?? true, startsGroup: message => message.kind === 'reply' }) as TimelineItem[];
 }
 
 export function threadItems(thread: Pick<ConversationThread, 'items' | 'readThrough' | 'root'>, options: { newDivider?: boolean } = {}): ThreadItem[] {
   const replies = orderMessages(thread.items.filter(reply => reply.rootId === thread.root.id));
-  return withSeparators(replies, thread.readThrough, message => ({ type: 'reply' as const, key: message.id, message }),
-    { newDivider: options.newDivider ?? true }) as ThreadItem[];
+  // The root heads the pane: a date chip only when a reply's day differs from it.
+  return withSeparators(replies, thread.readThrough, (message, continued) => ({ type: 'reply' as const, key: message.id, message, ...(continued ? { continued } : {}) }),
+    { newDivider: options.newDivider ?? true, dayFrom: thread.root.createdAt }) as ThreadItem[];
 }
 
 export interface RootSummaryView {

@@ -1,157 +1,317 @@
-import { useEffect, useState } from 'react';
-import { Plus, RefreshCw } from 'lucide-react';
-import type {
-  ManagedRuntimeInstallProgress,
-  ManagedRuntimeStatus,
-  OfficialQuotaSnapshot,
-  ProxyCatalogEntry,
-  ProxyCatalogItem,
-  ProxyCatalogList,
-  UserAgentStatus,
-} from '@gian/shared';
-import { productExecutorForPluginId } from '@gian/shared';
+import { useEffect, useRef, useState } from 'react';
+import { Plus } from 'lucide-react';
+import type { OfficialQuotaSnapshot, TerminalPreferences, UserAgentStatus } from '@gian/shared';
 import {
   AGENT_DISABLE_BLOCKED_PREFIX,
-  INTEGRATION_UNINSTALL_BLOCKED_PREFIX,
+  loadAgentImpact,
   loadAgents,
-  loadManagedRuntimeStatus,
+  loadHostCapabilities,
   loadOfficialQuota,
-  loadProxyCatalog,
+  type ProxyItem,
 } from '../api.js';
-import { confirm } from '../feedback.js';
-import type { CreateAgentOperationResult } from '../operations/agents.js';
-import { CATALOG_SYNC_ENTITY_KEY, catalogEntityKey, runtimeEntityKey } from '../operations/catalog.js';
-import {
-  useOperationDispatch,
-  useOperationStore,
-  usePendingOperations,
-  waitForRunSettle,
-} from '../operations/use-operations.js';
-import type { OperationRun } from '../operations/types.js';
+import { ContextMenuProvider } from '../components/ContextMenu.js';
+import { toast } from '../feedback.js';
+import { showGettingStarted } from '../getting-started/state.js';
 import { useT } from '../i18n/index.js';
-import { localizeCatalogItem } from '../agents/catalog-model.js';
-import { AgentLogo } from '../components/AgentLogo.js';
-import { useResizableWidth, type RailLayoutController } from '../components/RailLayout.js';
-import { SectionListHead, SectionPage } from './SectionPage.js';
-import { agentProxyDisplay, agentSignInState, catalogInstallationStatus, sortCatalogItems } from '../agents/catalog-model.js';
-import { CatalogBadgeList } from '../agents/badges.js';
-import { AgentDetailPanel } from '../agents/AgentDetailPanel.js';
+import { agentIdEntityKey, type CreateAgentOperationResult } from '../operations/agents.js';
+import { useOperationDispatch, useOperationStore, usePendingOperations, waitForRunSettle } from '../operations/use-operations.js';
+import type { OperationRun } from '../operations/types.js';
+import { SettingsHeaderActions } from '../settings/SettingsView.js';
+import { Button } from '../ui/index.js';
+import { AgentDetail, type AgentTab } from '../agents/AgentDetail.js';
 import { AgentLoginTerminal } from '../agents/AgentLoginTerminal.js';
-import { CLI_LOGIN_PLUGIN_IDS } from '../agents/login-support.js';
-import type { GianWs } from '../ws.js';
-import type { TerminalPreferences } from '@gian/shared';
+import { AgentsConfirmDialog, type AgentsConfirmRequest } from '../agents/AgentsConfirmDialog.js';
+import { LaunchUnsavedDialog } from '../agents/LaunchUnsavedDialog.js';
 import {
-  appendIntegrationInstallProgress,
-  type IntegrationInstallTerminalState,
-} from '../agents/IntegrationInstallTerminal.js';
-import { ProxyDetailPanel, type IntegrationAgentSignIn } from '../agents/ProxyDetailPanel.js';
+  AgentsListDetail,
+  type AgentRowModel,
+  type AgentsSelection,
+  type ProxyRowModel,
+} from '../agents/AgentsListDetail.js';
+import { ProxyDetail, type ProxyUser } from '../agents/ProxyDetail.js';
+import type { ProxyBannerAction } from '../agents/ProxyBanner.js';
+import { fill } from '../agents/ProxyProgress.js';
+import { RunBotsSwitch, useAgentsPageChrome } from '../agents/agents-page-context.js';
+import { CLI_LOGIN_PLUGIN_IDS } from '../agents/login-support.js';
+import {
+  agentStatus,
+  formatSize,
+  itemForAgent,
+  rollbackOffered,
+  type AgentStatus,
+  type ProxyView,
+} from '../agents/proxy-model.js';
+import { useProxies } from '../agents/use-proxies.js';
+import type { GianWs } from '../ws.js';
 import { AgentDialog, type AgentDialogFieldErrors, type CreateAgentDialogInput } from './agent-dialog.js';
-import { AgentsSettingsPage, sameSelection, type AgentsSelection } from './AgentsSettingsPage.js';
 
-type Selection = AgentsSelection;
-
-/** Installation progress survives closing/reopening Agents inside one renderer.
- * The authorized Host operation itself continues independently. */
-const liveIntegrationTerminals = new Map<string, IntegrationInstallTerminalState>();
-
-export function __resetIntegrationInstallTerminals(): void {
-  liveIntegrationTerminals.clear();
+function statusText(t: (key: string) => string, status: AgentStatus): string {
+  if (status.kind === 'proxy-installing') {
+    return status.percent == null ? t('agents.proxy.agent.installingPlain') : fill(t(status.listKey), { p: status.percent });
+  }
+  return t(status.listKey);
 }
 
-export function AgentsView({ ws, terminalPreferences, focusAgent, railLayout, onBack, layout = 'section' }: {
+/** Whether an item can be offered in Add agent (installed and creatable, or installable on create). */
+function proxyOnDisk(view: ProxyView | null): boolean {
+  const state = view?.state;
+  return state === 'installed' || state === 'update' || state === 'updating' || state === 'update-failed';
+}
+
+/**
+ * How the Add dialog offers an item: `installed` (managed Agent now: the Host
+ * projects `create_agent` and the runtime is usable, as before 0.8.2),
+ * `installable` (Q29: the Proxy downloads right after the Agent is created),
+ * or not at all.
+ */
+function addable(item: ProxyItem, view: ProxyView | null): 'installed' | 'installable' | null {
+  if (item.compatibility.state !== 'compatible') return null;
+  if (proxyOnDisk(view)) {
+    const runtimeUsable = item.runtime.state === 'ready' || item.runtime.state === 'not_required';
+    return item.availableActions.includes('create_agent') && runtimeUsable ? 'installed' : null;
+  }
+  const state = view?.state;
+  if ((state === 'not-installed' || state === 'failed') && item.installation.latestVersion) return 'installable';
+  return null;
+}
+
+/**
+ * Settings › Agents (v0.8.2 WS-4a, agents-page.md §3, §10 step 4a, §11): the
+ * Agents and their on-demand Proxies as one list-detail page. This view owns
+ * the data (Agents, quota, Host capabilities, Proxies via `useProxies`), the
+ * operations and the dialogs; the layout is `AgentsListDetail`.
+ */
+export function AgentsView({ ws, terminalPreferences, focusAgent }: {
   ws?: GianWs;
-  /** 'settings' (0.7.0): one column inside Settings' Panel 2, rows opening
-   *  in place; 'section': the list in Panel 1 and the detail in Panel 2. */
-  layout?: 'section' | 'settings';
-  /** Agents is a page under Settings (0.7.0): back to the Settings list. */
-  onBack?: () => void;
+  /** Kept for App.tsx's call site; the page has one layout since 0.8.2. */
+  layout?: 'settings' | 'section';
   terminalPreferences?: TerminalPreferences;
-  /** App-owned Panel 1 geometry (shared with Chats); standalone renders keep their own. */
-  railLayout?: RailLayoutController;
   /** Search deep link (Issue #168): select this exact Agent row. */
   focusAgent?: { id: string; nonce: number } | null;
 } = {}) {
   const t = useT();
-  const fallbackRail = useResizableWidth('rail.w', 272, 200, 480, 'left');
-  const rail = railLayout ?? fallbackRail;
   const dispatch = useOperationDispatch();
   const store = useOperationStore();
+  const pendingRuns = usePendingOperations();
+  const chrome = useAgentsPageChrome();
   const [agents, setAgents] = useState<UserAgentStatus[]>([]);
-  const [catalog, setCatalog] = useState<ProxyCatalogList | null>(null);
-  const [legacyProxies, setLegacyProxies] = useState<ProxyCatalogEntry[]>([]);
-  const [runtimeByPlugin, setRuntimeByPlugin] = useState<Record<string, ManagedRuntimeStatus | null>>({});
-  const [loading, setLoading] = useState(true);
-  const [catalogLoadError, setCatalogLoadError] = useState('');
+  const [loaded, setLoaded] = useState(false);
   const [error, setError] = useState('');
-  const [selection, setSelection] = useState<Selection>(null);
-  /** Each Agent's sign-in and official quota as the Host last saw it (passive snapshot). */
+  const [hostLaunch, setHostLaunch] = useState(false);
+  const [selection, setSelection] = useState<AgentsSelection>(null);
+  const [tab, setTab] = useState<AgentTab>('launch');
   const [quota, setQuota] = useState<OfficialQuotaSnapshot | null>(null);
-  const [refreshingQuotaIds, setRefreshingQuotaIds] = useState<ReadonlySet<string>>(() => new Set());
-  // Search deep link: select the exact Agent once the list has loaded.
-  useEffect(() => {
-    if (!focusAgent) return;
-    if (agents.some(agent => agent.id === focusAgent.id)) {
-      setSelection({ kind: 'agent', id: focusAgent.id });
-    }
-  }, [focusAgent, agents]);
-  const [addDialogPluginId, setAddDialogPluginId] = useState<string | null>(null);
+  const [refreshingQuota, setRefreshingQuota] = useState<ReadonlySet<string>>(() => new Set());
+  const [addOpen, setAddOpen] = useState<string | null>(null);
   const [addSaving, setAddSaving] = useState(false);
   const [addError, setAddError] = useState('');
   const [addFieldErrors, setAddFieldErrors] = useState<AgentDialogFieldErrors>({});
   const [loginTerminal, setLoginTerminal] = useState<{ agentId: string; termId: string } | null>(null);
-  const [integrationTerminals, setIntegrationTerminals] = useState<
-    Record<string, IntegrationInstallTerminalState>
-  >(() => Object.fromEntries(liveIntegrationTerminals));
-  const catalogSyncRuns = usePendingOperations(CATALOG_SYNC_ENTITY_KEY);
-  const catalogSyncing = catalogSyncRuns.length > 0;
+  const [confirmRequest, setConfirmRequest] = useState<AgentsConfirmRequest | null>(null);
+  const [syncing, setSyncing] = useState(false);
+  // WS-4c follow-up (§4.5): the Launch tab reports unsaved edits; switching
+  // Agent or tab then asks Discard / Keep editing first.
+  const launchDirty = useRef(false);
+  const [unsavedSwitch, setUnsavedSwitch] = useState<{ run: () => void } | null>(null);
+  const guardLaunch = (run: () => void) => {
+    if (launchDirty.current) setUnsavedSwitch({ run });
+    else run();
+  };
 
   async function refreshAgents() {
     setAgents(await loadAgents({ refresh: true }));
   }
-
-  async function refreshRuntimes(items: ProxyCatalogItem[]) {
-    const entries = await Promise.all(items.map(async item => {
-      try {
-        return [item.pluginId, await loadManagedRuntimeStatus(item.pluginId)] as const;
-      } catch {
-        return [item.pluginId, null] as const;
-      }
-    }));
-    setRuntimeByPlugin(Object.fromEntries(entries));
-  }
-
-  async function refreshCatalog() {
-    try {
-      const body = await loadProxyCatalog();
-      setCatalog(body.catalog);
-      setLegacyProxies(body.proxies);
-      setCatalogLoadError('');
-      await refreshRuntimes(body.catalog.items);
-    } catch (value) {
-      setCatalogLoadError(value instanceof Error ? value.message : String(value));
-    }
-  }
+  const proxies = useProxies({ ws: ws ?? null, onChanged: () => { void refreshAgents().catch(() => undefined); } });
 
   async function refreshQuota() {
     const next = await Promise.resolve().then(() => loadOfficialQuota()).catch(() => null);
     if (next) setQuota(next);
   }
 
-  async function refreshAccountQuota(agentId: string) {
-    setRefreshingQuotaIds(current => {
-      const next = new Set(current);
-      next.add(agentId);
-      return next;
+  async function refresh() {
+    void refreshQuota();
+    try {
+      await refreshAgents();
+      setError('');
+    } catch (value) {
+      setError(value instanceof Error ? value.message : String(value));
+    } finally {
+      setLoaded(true);
+    }
+  }
+
+  useEffect(() => {
+    void refresh();
+    void loadHostCapabilities().then(capabilities => setHostLaunch(capabilities?.features.agentLaunch === true));
+  }, []);
+
+  // Search deep link: select the exact Agent once the list has loaded.
+  useEffect(() => {
+    if (!focusAgent) return;
+    if (agents.some(agent => agent.id === focusAgent.id)) {
+      setSelection({ kind: 'agent', id: focusAgent.id });
+      setTab('launch');
+    }
+  }, [focusAgent, agents]);
+
+  // ── Derived rows ─────────────────────────────────────────────────────────
+  const items = proxies.items;
+  // Installed leftovers that no catalog lists (no latest version, no source)
+  // stay out of Integrations and the Add dialog; their Agents still resolve.
+  const listed = items.filter(item => item.installation.latestVersion !== null || item.installation.source != null);
+  const proxyFor = (agent: UserAgentStatus): { item: ProxyItem | null; view: ProxyView | null } => {
+    const item = itemForAgent(agent, items);
+    return { item, view: item ? proxies.view(item.pluginId) : null };
+  };
+  /** No catalog item while the Host says the Agent's Proxy is missing (catalog error). */
+  const missingWithoutItem = (agent: UserAgentStatus) => !itemForAgent(agent, items) && agent.plugin.state === 'missing';
+  const displayFor = (agent: UserAgentStatus) => {
+    const item = itemForAgent(agent, items);
+    if (item) return { name: item.displayName, tagline: item.tagline, logo: item.logo };
+    const legacy = agent.proxy ? proxies.legacy.find(candidate => candidate.id === agent.proxy) : undefined;
+    if (legacy) return { name: legacy.name, tagline: legacy.tagline, logo: legacy.logo };
+    return { name: agent.proxyName || String(agent.pluginId ?? ''), tagline: '', logo: null };
+  };
+  const statusFor = (agent: UserAgentStatus): AgentStatus => {
+    // V6 on the row too while this Agent's runtime is being re-checked.
+    const checking = pendingRuns.some(run => run.name === 'agent.recheckRuntime' && run.entityKey === agentIdEntityKey(agent.id));
+    const status = agentStatus(agent, proxyFor(agent).view, { checking });
+    if (missingWithoutItem(agent) && status.kind !== 'off') {
+      return { ...status, kind: 'proxy-missing', tone: 'warning', listKey: 'agents.proxy.agent.install', pillKey: 'agents.proxy.agent.install', busy: false, proxyBlocks: true };
+    }
+    return status;
+  };
+  const agentRows: AgentRowModel[] = agents.map(agent => {
+    const display = displayFor(agent);
+    const status = statusFor(agent);
+    return { agent, providerName: display.name, logo: display.logo, status, statusText: statusText(t, status) };
+  });
+  const proxyRows: ProxyRowModel[] = listed.flatMap(item => {
+    const view = proxies.view(item.pluginId);
+    if (!view) return [];
+    const usedBy = agents.filter(agent => itemForAgent(agent, items)?.pluginId === item.pluginId).length;
+    return [{ item, view, usedBy }];
+  });
+
+  const effectiveSelection = (narrow: boolean): AgentsSelection => {
+    const valid = selection?.kind === 'agent'
+      ? agents.some(agent => agent.id === selection.id)
+      : selection?.kind === 'proxy'
+        ? items.some(item => item.pluginId === selection.pluginId)
+        : false;
+    if (valid) return selection;
+    if (narrow || agents.length === 0) return null;
+    return { kind: 'agent', id: agents[0]!.id };
+  };
+
+  // ── Agent operations ─────────────────────────────────────────────────────
+  async function run(name: 'agent.delete' | 'agent.patch' | 'agent.recheckRuntime', input: Parameters<typeof dispatch>[1]): Promise<OperationRun> {
+    setError('');
+    const settled: OperationRun = await waitForRunSettle(store, dispatch(name, input).id);
+    if (settled.phase === 'confirmed') {
+      const patch = name === 'agent.patch' && input && typeof input === 'object' && 'patch' in input ? input.patch : null;
+      // A re-check returns the Agent's fresh status, like these patches.
+      if (name === 'agent.recheckRuntime' || (patch && typeof patch === 'object' && Object.keys(patch).every(key => ['defaults', 'name', 'enabled'].includes(key)))) {
+        const updated = settled.result as UserAgentStatus;
+        setAgents(current => current.map(agent => agent.id === updated.id ? updated : agent));
+      } else {
+        await refresh();
+      }
+      return settled;
+    }
+    setError(settled.error ?? t('agents.page.failed'));
+    return settled;
+  }
+  const ok = async (settled: Promise<OperationRun>) => (await settled).phase === 'confirmed';
+
+  async function setAgentEnabled(agent: UserAgentStatus, enabled: boolean): Promise<boolean> {
+    setError('');
+    const settled = await waitForRunSettle(store, dispatch('agent.patch', { agentId: agent.id, patch: { enabled } }).id);
+    if (settled.phase === 'confirmed') {
+      await refresh();
+      return true;
+    }
+    const failure = settled.error ?? '';
+    setError(failure.startsWith(AGENT_DISABLE_BLOCKED_PREFIX)
+      ? t('agents.disabled.blocked').replace('{count}', failure.slice(AGENT_DISABLE_BLOCKED_PREFIX.length))
+      : failure || t('agents.page.failed'));
+    return false;
+  }
+
+  function confirmDelete(agent: UserAgentStatus) {
+    const running = agent.runningSessionCount ?? 0;
+    setConfirmRequest({
+      kind: 'delete',
+      danger: true,
+      title: fill(t('agents.delete.title'), { name: agent.name }),
+      body: running > 0
+        ? fill(t(running === 1 ? 'agents.delete.bodyRunning.one' : 'agents.delete.bodyRunning.many'), { n: running, name: agent.name })
+        : fill(t('agents.delete.body'), { name: agent.name }),
+      confirmLabel: t('settings.agents.deleteConfirm'),
+      onConfirm: () => {
+        void run('agent.delete', {
+          agentId: agent.id,
+          snapshot: { name: agent.name, pluginId: agent.pluginId, proxy: agent.proxy, cliPath: agent.cliPath, defaults: agent.defaults },
+        }).then(settled => { if (settled.phase === 'confirmed') setSelection(null); });
+      },
     });
+  }
+
+  async function pickHome(agentId?: string): Promise<string | null> {
+    const settled = await waitForRunSettle(store, dispatch('agent.pickHome', { ...(agentId ? { agentId } : {}) }).id);
+    if (settled.phase === 'confirmed') return settled.result as string | null;
+    if (agentId) setError(settled.error ?? t('agents.page.failed'));
+    else setAddError(settled.error ?? t('agents.page.failed'));
+    return null;
+  }
+
+  async function pickRuntime(forDialog: boolean): Promise<string | null> {
+    const settled = await waitForRunSettle(store, dispatch('agent.pickRuntime', {}).id);
+    if (settled.phase === 'confirmed') return settled.result as string | null;
+    (forDialog ? setAddError : setError)(settled.error ?? t('agents.page.failed'));
+    return null;
+  }
+
+  /** B6: the exact count from the Host; "may stop" when it cannot say. */
+  async function saveRuntime(agent: UserAgentStatus, runtime: { kind: 'managed' } | { kind: 'custom'; path: string }): Promise<boolean> {
+    let count: number | null = null;
+    try {
+      count = (await loadAgentImpact(agent.id)).runningSessionCount;
+    } catch {
+      count = agent.runningSessionCount ?? null;
+    }
+    const apply = async () => {
+      const settled = await run('agent.patch', { agentId: agent.id, patch: { runtime } });
+      if (settled.phase !== 'confirmed') return false;
+      toast({ kind: 'success', message: t('agents.launch.saved') });
+      return true;
+    };
+    if (count === 0) return apply();
+    return new Promise<boolean>(resolve => {
+      setConfirmRequest({
+        kind: 'restart',
+        title: count === null
+          ? t('agents.restart.titleUnknown')
+          : fill(t(count === 1 ? 'agents.restart.title.one' : 'agents.restart.title.many'), { n: count }),
+        body: count === null
+          ? fill(t('agents.restart.bodyUnknown'), { name: agent.name })
+          : fill(t(count === 1 ? 'agents.restart.body.one' : 'agents.restart.body.many'), { n: count, name: agent.name }),
+        confirmLabel: t('agents.restart.confirm'),
+        onConfirm: () => { void apply().then(resolve); },
+        onCancel: () => resolve(false),
+      });
+    });
+  }
+
+  async function refreshAccountQuota(agentId: string) {
+    setRefreshingQuota(current => new Set(current).add(agentId));
     try {
       const settled = await waitForRunSettle(store, dispatch('agent.refreshQuota', { agentId }).id);
-      if (settled.phase === 'confirmed' && settled.result) {
-        setQuota(settled.result as OfficialQuotaSnapshot);
-      }
+      if (settled.phase === 'confirmed' && settled.result) setQuota(settled.result as OfficialQuotaSnapshot);
     } catch {
-      // Keep previously loaded quota visible on transient failure (no flicker).
+      // Keep the loaded quota visible on a transient failure (no flicker).
     } finally {
-      setRefreshingQuotaIds(current => {
+      setRefreshingQuota(current => {
         if (!current.has(agentId)) return current;
         const next = new Set(current);
         next.delete(agentId);
@@ -160,222 +320,125 @@ export function AgentsView({ ws, terminalPreferences, focusAgent, railLayout, on
     }
   }
 
-  async function refresh() {
-    void refreshQuota();
-    try {
-      await Promise.all([refreshAgents(), refreshCatalog()]);
-      setError('');
-    } catch (value) {
-      setError(value instanceof Error ? value.message : String(value));
-    } finally {
-      setLoading(false);
-    }
-  }
-
-  useEffect(() => { void refresh(); }, []);
-  async function run(
-    name: 'agent.delete' | 'agent.patch' | 'agent.recheckRuntime',
-    input: Parameters<typeof dispatch>[1],
-  ): Promise<boolean> {
+  async function installRuntime(agent: UserAgentStatus) {
     setError('');
-    const settled: OperationRun = await waitForRunSettle(store, dispatch(name, input).id);
-    if (settled.phase === 'confirmed') {
-      if (name === 'agent.patch' && input !== null && typeof input === 'object' && 'patch' in input
-        && input.patch && typeof input.patch === 'object'
-        && Object.keys(input.patch).every(key => ['defaults', 'name', 'enabled'].includes(key))) {
-        const updated = settled.result as UserAgentStatus;
-        setAgents(current => current.map(agent => agent.id === updated.id ? updated : agent));
-        return true;
-      }
-      await refresh();
-      return true;
-    }
-    setError(settled.error ?? 'Agent operation failed');
-    return false;
-  }
-
-  async function runCatalog(
-    name: 'catalog.installRuntime' | 'catalog.installProxy' | 'catalog.updateProxy' | 'catalog.rollbackProxy',
-    pluginId: string,
-    agentId?: string,
-  ): Promise<void> {
-    setError('');
-    const showsTerminal = name !== 'catalog.rollbackProxy';
-    const isUpdate = name === 'catalog.updateProxy'
-      || (name === 'catalog.installRuntime'
-        && catalog?.items.some(item => item.pluginId === pluginId && item.installation.updateAvailable));
-    const terminalId = `${pluginId}:${Date.now()}:${Math.random().toString(36).slice(2)}`;
-    const updateTerminal = (
-      update: (current: IntegrationInstallTerminalState) => IntegrationInstallTerminalState,
-    ): void => {
-      const current = liveIntegrationTerminals.get(pluginId);
-      if (!current || current.id !== terminalId) return;
-      const next = update(current);
-      liveIntegrationTerminals.set(pluginId, next);
-      setIntegrationTerminals(previous => ({ ...previous, [pluginId]: next }));
-    };
-    let onProgress: ((progress: ManagedRuntimeInstallProgress) => void) | undefined;
-    if (showsTerminal) {
-      const terminal: IntegrationInstallTerminalState = {
-        id: terminalId,
-        action: isUpdate ? 'update' : 'install',
-        visible: true,
-        status: 'running',
-        events: [],
-        error: '',
-      };
-      liveIntegrationTerminals.set(pluginId, terminal);
-      setIntegrationTerminals(previous => ({ ...previous, [pluginId]: terminal }));
-      onProgress = progress => updateTerminal(current => ({
-        ...current,
-        events: appendIntegrationInstallProgress(current.events, progress),
-      }));
-    }
-    const settled = await waitForRunSettle(store, dispatch(name, {
-      pluginId,
-      ...(agentId ? { agentId } : {}),
-      ...(onProgress ? { onProgress } : {}),
-    }).id);
-    if (settled.phase === 'confirmed') {
-      if (showsTerminal) updateTerminal(current => ({ ...current, status: 'completed' }));
-      await refresh();
-      return;
-    }
-    const operationError = settled.phase === 'timed-out'
-      ? t('agents.installTerminal.unknownHelp')
-      : settled.error ?? 'Catalog operation failed';
-    if (showsTerminal) updateTerminal(current => ({
-      ...current,
-      status: settled.phase === 'timed-out' ? 'unknown' : 'failed',
-      error: operationError,
-    }));
-    setError(operationError);
-  }
-
-  function setIntegrationTerminalVisibility(pluginId: string, visible: boolean): void {
-    const current = liveIntegrationTerminals.get(pluginId);
-    if (!current) return;
-    const next = { ...current, visible };
-    liveIntegrationTerminals.set(pluginId, next);
-    setIntegrationTerminals(previous => ({ ...previous, [pluginId]: next }));
-  }
-
-  async function syncCatalog(): Promise<void> {
-    setError('');
-    const settled = await waitForRunSettle(store, dispatch('catalog.sync', {}).id);
+    const settled = await waitForRunSettle(store, dispatch('catalog.installRuntime', { pluginId: agent.pluginId, agentId: agent.id }).id);
     if (settled.phase === 'confirmed') await refresh();
-    else setError(settled.error ?? 'Catalog sync failed');
+    else setError(settled.error ?? t('agents.page.failed'));
   }
 
-  async function uninstallIntegration(item: ProxyCatalogItem): Promise<void> {
-    const bound = agents.filter(agent => agent.pluginId === item.pluginId).length;
-    const accepted = await confirm({
-      title: t('agents.catalog.uninstallTitle'),
-      message: t('agents.catalog.uninstallConfirm').replace('{count}', String(bound)),
-      confirmLabel: t('agents.catalog.action.uninstall'),
-      cancelLabel: t('common.cancel'),
+  // ── Proxy operations (§11.4) ─────────────────────────────────────────────
+  const usersOf = (pluginId: string) => agents.filter(agent => itemForAgent(agent, items)?.pluginId === pluginId);
+  const runningOn = (pluginId: string) => usersOf(pluginId).reduce((sum, agent) => sum + (agent.runningSessionCount ?? 0), 0);
+  const proxyName = (pluginId: string) => items.find(item => item.pluginId === pluginId)?.displayName ?? pluginId;
+
+  async function sync(pluginId?: string) {
+    setSyncing(true);
+    try {
+      await proxies.sync(pluginId ? { pluginId } : { quiet: true });
+    } finally {
+      setSyncing(false);
+    }
+  }
+
+  function startInstall(pluginId: string, mode: 'install' | 'update') {
+    const running = runningOn(pluginId);
+    if (mode === 'update' && running > 0) {
+      setConfirmRequest({
+        kind: 'update',
+        title: fill(t('agents.proxy.update.title'), { name: proxyName(pluginId) }),
+        body: fill(t(running === 1 ? 'agents.proxy.update.body.one' : 'agents.proxy.update.body.many'), { n: running }),
+        confirmLabel: t('agents.proxy.update.confirm'),
+        onConfirm: () => { void proxies.install(pluginId, 'update'); },
+      });
+      return;
+    }
+    void proxies.install(pluginId, mode);
+  }
+
+  function retry(pluginId: string) {
+    const view = proxies.view(pluginId);
+    void proxies.install(pluginId, view?.installedVersion ? 'update' : 'install');
+  }
+
+  function confirmRollback(pluginId: string) {
+    const running = runningOn(pluginId);
+    const name = proxyName(pluginId);
+    // Q-PD4: name the version when the Host says which one it is.
+    const previous = proxies.view(pluginId)?.previousVersion ?? null;
+    setConfirmRequest({
+      kind: 'rollback',
+      title: fill(t('agents.proxy.rollback.title'), { name }),
+      body: [
+        previous ? fill(t('agents.proxy.rollback.bodyVersion'), { version: previous }) : t('agents.proxy.rollback.body'),
+        running > 0 ? fill(t(running === 1 ? 'agents.proxy.rollback.running.one' : 'agents.proxy.rollback.running.many'), { n: running }) : null,
+        t('agents.proxy.rollback.later'),
+      ].filter(Boolean).join(' '),
+      confirmLabel: previous ? fill(t('agents.proxy.rollback.confirmVersion'), { version: previous }) : t('agents.proxy.rollback.confirm'),
+      onConfirm: () => { void proxies.rollback(pluginId); },
     });
-    if (!accepted) return;
-    setError('');
-    const settled = await waitForRunSettle(store, dispatch('catalog.uninstallProxy', {
-      pluginId: item.pluginId,
-    }).id);
-    if (settled.phase === 'confirmed') {
-      setSelection(null);
-      await refresh();
-      return;
-    }
-    const failure = settled.error ?? '';
-    if (failure.startsWith(INTEGRATION_UNINSTALL_BLOCKED_PREFIX)) {
-      let detail = '';
-      try {
-        const conflicts = JSON.parse(
-          failure.slice(INTEGRATION_UNINSTALL_BLOCKED_PREFIX.length),
-        ) as Array<{ name: string; runningSessions: number }>;
-        detail = conflicts
-          .map(entry => `${entry.name} (${entry.runningSessions})`)
-          .join(', ');
-      } catch {
-        detail = '';
-      }
-      setError(t('agents.catalog.uninstallBlocked').replace('{agents}', detail));
-      return;
-    }
-    setError(failure || 'Catalog operation failed');
   }
 
-  const signedCatalogItems = (catalog?.items ?? []).map(item => localizeCatalogItem(item, 'en'));
-  // GianDev can remain useful while the remote Catalog is unavailable: the
-  // Host's bounded legacy metadata is a development-only fallback. Production
-  // never manufactures actions when its signed Catalog is empty.
-  const catalogItems: ProxyCatalogItem[] = sortCatalogItems(signedCatalogItems.length > 0
-    ? signedCatalogItems
-    : window.gianDesktop?.appVariant === 'development'
-      ? legacyProxies.map(entry => {
-          const saved = agents.find(agent => agent.proxy === entry.id);
-          return {
-            pluginId: entry.id,
-            displayName: entry.name,
-            tagline: entry.tagline,
-            logo: entry.logo,
-            documentation: {
-              overview: `/api/proxies/${entry.id}/docs/overview`,
-              setup: `/api/proxies/${entry.id}/docs/setup`,
-              usage: `/api/proxies/${entry.id}/docs/usage`,
-              troubleshooting: `/api/proxies/${entry.id}/docs/troubleshooting`,
-            },
-            compatibility: {
-              state: 'compatible',
-              hostVersions: [],
-              protocolRange: '',
-              reason: null,
-            },
-            installation: saved?.plugin.state === 'ready'
-              ? {
-                  state: 'installed',
-                  installedVersion: saved.plugin.version,
-                  latestVersion: saved.plugin.version,
-                  updateAvailable: false,
-                  source: 'giandev',
-                }
-              : {
-                  state: 'not_installed',
-                  installedVersion: null,
-                  latestVersion: null,
-                  updateAvailable: false,
-                  source: null,
-                },
-            runtime: {
-              state: saved?.cli.state === 'ready' ? 'ready' : 'setup_required',
-              displayName: entry.name,
-              ...(saved?.cli.readinessIssue ? { readinessIssue: saved.cli.readinessIssue } : {}),
-            },
-            availableActions: ['create_agent'],
-          } satisfies ProxyCatalogItem;
-        })
-      : []);
-  // CatalogService preserves local packages without a trusted coordinate so
-  // existing My Agents can still be explained. They are not official
-  // Integrations and must not leak into Add Agent or global installation.
-  const integrationItems = signedCatalogItems.length > 0
-    ? catalogItems.filter(item => item.installation.latestVersion !== null)
-    : catalogItems;
-  const installedIntegrationItems = integrationItems.filter(item => (
-    catalogInstallationStatus(item) === 'installed'
-    && item.availableActions.includes('create_agent')
-  ));
-  const customIntegrationItems = integrationItems.filter(item => (
+  function confirmUninstall(pluginId: string) {
+    const users = usersOf(pluginId);
+    const running = runningOn(pluginId);
+    const name = proxyName(pluginId);
+    const body = users.length === 0
+      ? t('agents.proxy.uninstall.bodyUnused')
+      : [
+          fill(t('agents.proxy.uninstall.body'), { name }),
+          running > 0 ? fill(t(running === 1 ? 'agents.proxy.uninstall.running.one' : 'agents.proxy.uninstall.running.many'), { n: running }) : null,
+          fill(t(users.length === 1 ? 'agents.proxy.uninstall.agents.one' : 'agents.proxy.uninstall.agents.many'), {
+            agent: users.map(agent => agent.name).join(', '),
+          }),
+        ].filter(Boolean).join(' ');
+    setConfirmRequest({
+      kind: 'uninstall',
+      danger: true,
+      title: fill(t('agents.proxy.uninstall.title'), { name }),
+      body,
+      confirmLabel: t('agents.proxy.uninstall.confirm'),
+      onConfirm: () => { void proxies.uninstall(pluginId); },
+    });
+  }
+
+  function onBannerAction(agent: UserAgentStatus, action: ProxyBannerAction) {
+    const item = itemForAgent(agent, items);
+    if (action === 'gianUpdates') {
+      chrome?.openUpdates?.();
+      return;
+    }
+    if (!item) {
+      // Catalog error: the install loads the list first (§11.1).
+      void (async () => {
+        await sync();
+        const fresh = itemForAgent(agent, proxies.items);
+        if (fresh) void proxies.install(fresh.pluginId, 'install');
+      })();
+      return;
+    }
+    if (action === 'retry') retry(item.pluginId);
+    else startInstall(item.pluginId, action === 'update' ? 'update' : 'install');
+  }
+
+  // ── Add agent (§11.2 Add agent, Q29) ─────────────────────────────────────
+  const offers = listed.map(item => ({ item, kind: addable(item, proxies.view(item.pluginId)) }));
+  const installedOffers = offers.filter(offer => offer.kind === 'installed').map(offer => offer.item);
+  const installableOffers = offers.filter(offer => offer.kind === 'installable').map(offer => offer.item);
+  // Custom (ADR-0102): any compatible Proxy on disk that runs a CLI runtime.
+  const customOffers = listed.filter(item => (
     item.compatibility.state === 'compatible'
-    && item.installation.state === 'installed'
+    && proxyOnDisk(proxies.view(item.pluginId))
     && item.installation.installedVersion !== null
     && item.runtime.state !== 'not_required'
   ));
 
   function openAddAgent(pluginId?: string) {
-    setAddDialogPluginId(pluginId ?? '');
+    // Nothing to offer yet: load the proxy list on demand (Q-PD15).
+    if (proxies.loaded && proxies.items.length === 0 && !syncing) void sync();
+    setAddOpen(pluginId ?? '');
     setAddError('');
     setAddFieldErrors({});
-    if (catalogItems.length === 0 && !catalogSyncing) void syncCatalog();
   }
 
   async function createAgentFromDialog(input: CreateAgentDialogInput) {
@@ -390,205 +453,221 @@ export function AgentsView({ ws, terminalPreferences, focusAgent, railLayout, on
         ...(input.runtime ? { runtime: input.runtime } : {}),
       }).id);
       if (settled.phase !== 'confirmed') {
-        // Map Host failure codes to the field that caused them (ADR-0102);
-        // anything else stays a dialog-level error.
+        // Map Host failure codes to the field that caused them (ADR-0102).
         const code = settled.errorCode ?? '';
-        const message = settled.error ?? 'Agent creation failed';
+        const message = settled.error ?? t('agents.page.failed');
         const runtimeMessage = code === 'RUNTIME_FINGERPRINT_BUDGET'
           ? t('agents.add.dialog.runtimeBudget')
-          : code === 'RUNTIME_PROBE_FAILED'
-            ? t('agents.add.dialog.probeFailed')
-            : message;
+          : code === 'RUNTIME_PROBE_FAILED' ? t('agents.add.dialog.probeFailed') : message;
         if (code.startsWith('RUNTIME_')) setAddFieldErrors({ runtime: runtimeMessage });
         else if (code.startsWith('AGENT_HOME_')) setAddFieldErrors({ home: message });
         else setAddError(message);
         return;
       }
       const result = settled.result as CreateAgentOperationResult;
-      setAddDialogPluginId(null);
+      setAddOpen(null);
       setSelection({ kind: 'agent', id: result.agent.id });
+      setTab('launch');
       await refresh();
+      // Q29: the Proxy downloads right after the Agent is created; the
+      // Agent opens in P2.
+      if (input.installProxy) void proxies.install(input.pluginId, 'install');
     } finally {
       setAddSaving(false);
     }
   }
 
-  async function pickHome(agentId?: string): Promise<string | null> {
-    const settled = await waitForRunSettle(store, dispatch('agent.pickHome', {
-      ...(agentId ? { agentId } : {}),
-    }).id);
-    if (settled.phase === 'confirmed') return settled.result as string | null;
-    if (agentId) setError(settled.error ?? 'HOME picker failed');
-    else setAddError(settled.error ?? 'HOME picker failed');
-    return null;
-  }
-
-  async function pickRuntime(): Promise<string | null> {
-    const settled = await waitForRunSettle(store, dispatch('agent.pickRuntime', {}).id);
-    if (settled.phase === 'confirmed') return settled.result as string | null;
-    setAddError(settled.error ?? 'Runtime picker failed');
-    return null;
-  }
-
-  async function setAgentEnabled(agent: UserAgentStatus, enabled: boolean): Promise<boolean> {
-    setError('');
-    const settled: OperationRun = await waitForRunSettle(store, dispatch('agent.patch', {
-      agentId: agent.id,
-      patch: { enabled },
-    }).id);
-    if (settled.phase === 'confirmed') {
-      await refresh();
-      return true;
-    }
-    const failure = settled.error ?? '';
-    setError(
-      failure.startsWith(AGENT_DISABLE_BLOCKED_PREFIX)
-        ? t('agents.disabled.blocked')
-          .replace('{count}', failure.slice(AGENT_DISABLE_BLOCKED_PREFIX.length))
-        : failure || 'Agent operation failed',
-    );
-    return false;
-  }
-
-  async function removeAgent(agent: UserAgentStatus): Promise<void> {    const accepted = await confirm({
-      title: t('settings.agents.deleteTitle'),
-      message: t('settings.agents.deleteMessage').replace('{name}', agent.name),
-      confirmLabel: t('settings.agents.deleteConfirm'),
-      cancelLabel: t('common.cancel'),
-    });
-    if (!accepted) return;
-    if (await run('agent.delete', {
-      agentId: agent.id,
-      snapshot: {
-        name: agent.name,
-        pluginId: agent.pluginId,
-        proxy: agent.proxy,
-        cliPath: agent.cliPath,
-        defaults: agent.defaults,
-      },
-    })) {
-      setSelection(null);
-    }
-  }
-
-  const selectedAgent = selection?.kind === 'agent'
-    ? agents.find(agent => agent.id === selection.id) ?? null
-    : null;
-  const selectedProxy = selection?.kind === 'proxy'
-    ? integrationItems.find(item => item.pluginId === selection.pluginId) ?? null
-    : null;
-  const panelOpen = !!selectedAgent || !!selectedProxy;
-  const canLogIn = (agent: UserAgentStatus) => Boolean(ws && agent.home?.path
-    && CLI_LOGIN_PLUGIN_IDS.includes(agent.proxy ?? ''));
+  // ── Detail ───────────────────────────────────────────────────────────────
+  const canLogIn = (agent: UserAgentStatus) => Boolean(ws && agent.home?.path && CLI_LOGIN_PLUGIN_IDS.includes(agent.proxy ?? ''));
   const openLogin = (agent: UserAgentStatus) => setLoginTerminal({
     agentId: agent.id,
     termId: `agent-login-${Date.now()}-${Math.random().toString(36).slice(2)}`,
   });
-  /** The Agents running on one Integration, each with its sign-in. */
-  const integrationSignIns = (item: ProxyCatalogItem): IntegrationAgentSignIn[] => agents
-    .filter(agent => agent.pluginId === item.pluginId)
-    .map(agent => ({
-      agentId: agent.id,
-      name: agent.name,
-      state: agentSignInState(agent, quota),
-      ...(canLogIn(agent) ? { onSignIn: () => openLogin(agent) } : {}),
-    }));
-  const source = catalog?.source ?? null;
-  const errorNotice = error ? <div className="notice danger" role="alert">{error}</div> : null;
-  const catalogNotice = (
-    <>
-      {catalogLoadError && (
-        <div className="notice danger" role="alert">
-          <span className="grow">{t('agents.catalog.loadError').replace('{message}', catalogLoadError)}</span>
-        </div>
-      )}
-      {source && (source.state === 'stale' || source.state === 'error') && (
-        <div className="notice warn" role="status" data-testid="catalog-source-state">
-          <span className="grow">
-            {t(`agents.catalog.source.${source.state}`).replace('{message}', source.error?.message ?? '')}
-          </span>
-        </div>
-      )}
-    </>
-  );
+  const errorNotice = error ? <div className="agp-notice tone-danger" role="alert" data-testid="agents-error">{error}</div> : null;
+  const select = (next: AgentsSelection) => {
+    const same = next?.kind === selection?.kind
+      && (next?.kind === 'agent' ? selection?.kind === 'agent' && selection.id === next.id
+        : next?.kind === 'proxy' ? selection?.kind === 'proxy' && selection.pluginId === next.pluginId
+          : true);
+    const apply = () => {
+      setError('');
+      if (next?.kind === 'agent' && !(selection?.kind === 'agent' && selection.id === next.id)) setTab('launch');
+      setSelection(next);
+    };
+    if (same) apply();
+    else guardLaunch(apply);
+  };
+  const changeTab = (next: AgentTab) => {
+    if (next === tab) return;
+    if (tab === 'launch') guardLaunch(() => setTab(next));
+    else setTab(next);
+  };
 
-  // Shared by both layouts: an item's details, and the dialogs.
-  const renderProxyDetail = (item: ProxyCatalogItem, showBack = false) => (
-      <ProxyDetailWithBusy
-        item={item}
-        runtime={runtimeByPlugin[item.pluginId] ?? null}
-        developmentFallback={agents.find(agent => agent.plugin.source === 'development'
-          && (agent.pluginId === item.pluginId
-            || (agent.proxy !== null && agent.proxy === productExecutorForPluginId(item.pluginId))))}
-        docGeneration={catalog?.source.sequence ?? null}
-        docSourceId={catalog?.source.id ?? null}
-        showBack={showBack}
-        inRow={layout === 'settings'}
-        signIns={integrationSignIns(item)}
-        installTerminal={integrationTerminals[item.pluginId]}
-        onInstallTerminalHide={() => setIntegrationTerminalVisibility(item.pluginId, false)}
-        onInstallTerminalShow={() => setIntegrationTerminalVisibility(item.pluginId, true)}
-        errorNotice={errorNotice}
-        onRefresh={() => { void syncCatalog(); }}
-        onUninstall={() => { void uninstallIntegration(item); }}
-        onAction={action => { void runCatalog(
-          action === 'install_runtime' ? 'catalog.installRuntime'
-            : action === 'install_proxy' ? 'catalog.installProxy'
-            : action === 'update_proxy' ? 'catalog.updateProxy' : 'catalog.rollbackProxy',
-          item.pluginId,
-        ); }}
-        onClose={() => setSelection(null)}
-      />
-  );
-  const renderAgentDetail = (agent: UserAgentStatus) => (
-      <AgentDetailPanel
+  const proxyUsers = (pluginId: string): ProxyUser[] => usersOf(pluginId).map(agent => {
+    const status = statusFor(agent);
+    return { agent, status, statusText: statusText(t, status), running: agent.runningSessionCount ?? 0 };
+  });
+
+  const detail = (shown: AgentsSelection, narrow: boolean) => {
+    if (shown?.kind === 'proxy') {
+      const item = items.find(candidate => candidate.pluginId === shown.pluginId);
+      const view = item ? proxies.view(item.pluginId) : null;
+      if (!item || !view) return null;
+      return (
+        <ProxyDetail
+          key={item.pluginId}
+          item={item}
+          view={view}
+          users={proxyUsers(item.pluginId)}
+          rollbackOffered={rollbackOffered(item, proxies.rollbackUnavailable)}
+          docGeneration={proxies.source?.sequence ?? null}
+          syncing={syncing}
+          showBack={narrow}
+          onBack={() => select(null)}
+          canOpenUpdates={Boolean(chrome?.openUpdates)}
+          onInstall={mode => startInstall(item.pluginId, mode)}
+          onRetry={() => retry(item.pluginId)}
+          onCheck={() => { void sync(item.pluginId); }}
+          onRollback={() => confirmRollback(item.pluginId)}
+          onUninstall={() => confirmUninstall(item.pluginId)}
+          onGianUpdates={() => chrome?.openUpdates?.()}
+          onOpenAgent={agentId => select({ kind: 'agent', id: agentId })}
+        />
+      );
+    }
+    if (shown?.kind !== 'agent') return null;
+    const agent = agents.find(candidate => candidate.id === shown.id);
+    if (!agent) return null;
+    const { item, view } = proxyFor(agent);
+    return (
+      <AgentDetail
+        key={agent.id}
         agent={agent}
-        display={agentProxyDisplay(agent, catalogItems, legacyProxies)}
-        showBack={false}
+        display={displayFor(agent)}
+        proxy={view}
+        item={item}
+        proxyMissingWithoutItem={missingWithoutItem(agent)}
+        hostLaunch={hostLaunch}
+        tab={tab}
+        onTab={changeTab}
+        showBack={narrow}
+        onBack={() => select(null)}
         errorNotice={errorNotice}
-        onRename={name => run('agent.patch', { agentId: agent.id, patch: { name } })}
-        onSetDefaults={defaults => run('agent.patch', {
-          agentId: agent.id,
-          patch: { defaults },
-        })}
+        quota={quota}
+        refreshingQuota={refreshingQuota}
+        onRefreshQuota={agentId => { void refreshAccountQuota(agentId); }}
+        onRename={name => ok(run('agent.patch', { agentId: agent.id, patch: { name } }))}
         onSetEnabled={enabled => setAgentEnabled(agent, enabled)}
+        onSetDefaults={defaults => ok(run('agent.patch', { agentId: agent.id, patch: { defaults } }))}
         onChangeHome={agent.home !== null ? async () => {
           const path = await pickHome(agent.id);
           if (!path) return;
-          await run('agent.patch', {
-            agentId: agent.id,
-            patch: { home: { kind: 'custom', path } },
-          });
+          await run('agent.patch', { agentId: agent.id, patch: { home: { kind: 'custom', path } } });
         } : undefined}
-        onRecheckRuntime={agent.runtime?.kind === 'custom'
-          ? () => run('agent.recheckRuntime', { agentId: agent.id })
-          : undefined}
-        onCustomRuntimeFailed={() => { void refreshAgents().catch(() => undefined); }}
         onLogin={canLogIn(agent) ? () => openLogin(agent) : undefined}
-        onDelete={() => { void removeAgent(agent); }}
-        onOpenProxy={integrationItems.some(item => item.pluginId === agent.pluginId)
-          ? () => { setSelection({ kind: 'proxy', pluginId: agent.pluginId }); }
-          : undefined}
-        onClose={() => setSelection(null)}
+        onDelete={() => confirmDelete(agent)}
+        onOpenProxy={item ? () => select({ kind: 'proxy', pluginId: item.pluginId }) : undefined}
+        onProxyAction={action => onBannerAction(agent, action)}
+        onCustomRuntimeFailed={() => { void refreshAgents().catch(() => undefined); }}
+        canOpenUpdates={Boolean(chrome?.openUpdates)}
+        launch={{
+          onSaveRuntime: runtime => saveRuntime(agent, runtime),
+          onRecheckRuntime: () => ok(run('agent.recheckRuntime', { agentId: agent.id })),
+          onPickRuntime: () => pickRuntime(false),
+          onUpdateProxy: () => { if (item) startInstall(item.pluginId, 'update'); },
+          onCheckForUpdate: () => { void sync(item?.pluginId); },
+          onInstallRuntime: () => { void installRuntime(agent); },
+          // Duplicate: the list gains the copy, which opens on its Launch tab.
+          onAgentsChanged: async selectAgentId => {
+            await refreshAgents().catch(() => undefined);
+            if (selectAgentId) {
+              guardLaunch(() => {
+                setError('');
+                setSelection({ kind: 'agent', id: selectAgentId });
+                setTab('launch');
+              });
+            }
+          },
+          onDirtyChange: dirty => { launchDirty.current = dirty; },
+        }}
       />
+    );
+  };
+
+  const addButton = (
+    <Button variant="primary" size="sm" icon={<Plus />} data-testid="agents-add" onClick={() => openAddAgent()}>
+      {t('settings.agents.add')}
+    </Button>
   );
-  const dialogs = (
-    <>
-      {addDialogPluginId !== null && (
+  const headerActions = chrome ? (
+    <SettingsHeaderActions>
+      <RunBotsSwitch config={chrome.config} />
+      {addButton}
+    </SettingsHeaderActions>
+  ) : (
+    <div className="agp-inline-head">{addButton}</div>
+  );
+
+  const addHint = Object.fromEntries(installableOffers.map(item => [
+    item.pluginId,
+    fill(t('agents.proxy.add.hint'), {
+      name: item.displayName,
+      size: formatSize(item.installation.downloadSize) ?? t('agents.proxy.add.sizeUnknown'),
+    }),
+  ]));
+
+  return (
+    <ContextMenuProvider>
+      <AgentsListDetail
+        loaded={loaded}
+        agents={agentRows}
+        proxies={proxyRows}
+        source={proxies.source}
+        catalogLoadError={proxies.loadError}
+        syncing={syncing}
+        selection={selection}
+        effectiveSelection={effectiveSelection}
+        onSelect={select}
+        detail={detail}
+        onAddAgent={() => openAddAgent()}
+        onGettingStarted={showGettingStarted}
+        onSync={() => { void sync(); }}
+        onGitHubSignIn={chrome?.openAccount && !chrome.githubSignedIn ? chrome.openAccount : null}
+        headerActions={headerActions}
+      />
+      {addOpen !== null && (
         <AgentDialog
-          integrations={installedIntegrationItems}
-          customIntegrations={customIntegrationItems}
+          integrations={installedOffers}
+          installable={installableOffers}
+          installHints={addHint}
+          customIntegrations={customOffers}
           agents={agents}
-          initialPluginId={addDialogPluginId}
+          initialPluginId={addOpen}
           busy={addSaving}
           error={addError}
           fieldErrors={addFieldErrors}
           onPickHome={() => pickHome()}
-          onPickRuntime={() => pickRuntime()}
+          onPickRuntime={() => pickRuntime(true)}
           onSubmit={input => { void createAgentFromDialog(input); }}
-          onClose={() => { if (!addSaving) setAddDialogPluginId(null); }}
+          onClose={() => { if (!addSaving) setAddOpen(null); }}
         />
       )}
+      <AgentsConfirmDialog
+        request={confirmRequest}
+        onClose={() => setConfirmRequest(null)}
+      />
+      <LaunchUnsavedDialog
+        open={unsavedSwitch !== null}
+        agentName={(selection?.kind === 'agent' ? agents.find(candidate => candidate.id === selection.id)?.name : undefined) ?? agents[0]?.name ?? ''}
+        onKeepEditing={() => setUnsavedSwitch(null)}
+        onDiscard={() => {
+          const pending = unsavedSwitch;
+          setUnsavedSwitch(null);
+          // The editor unmounts or remounts with the switch; its draft goes.
+          launchDirty.current = false;
+          pending?.run();
+        }}
+      />
       {ws && loginTerminal && (() => {
         const agent = agents.find(candidate => candidate.id === loginTerminal.agentId);
         return agent?.home?.path ? (
@@ -607,234 +686,6 @@ export function AgentsView({ ws, terminalPreferences, focusAgent, railLayout, on
           />
         ) : null;
       })()}
-    </>
-  );
-  const refreshButton = (
-    <button type="button" className="btn icon ghost" data-testid="agents-page-refresh"
-            aria-label={t('agents.page.refresh')}
-            title={t('agents.page.refresh')}
-            disabled={catalogSyncing}
-            onClick={() => { void syncCatalog(); }}>
-      {catalogSyncing ? <span className="spinner" aria-hidden="true" /> : <RefreshCw aria-hidden />}
-    </button>
-  );
-
-  if (layout === 'settings') {
-    return (
-      <AgentsSettingsPage
-        t={t}
-        loading={loading}
-        agents={agents}
-        catalogItems={catalogItems}
-        legacyProxies={legacyProxies}
-        integrationItems={integrationItems}
-        selection={selection}
-        onSelect={next => setSelection(current => sameSelection(current, next) ? null : next)}
-        runtimeByPlugin={runtimeByPlugin}
-        catalogSourceId={catalog?.source.id ?? null}
-        errorNotice={errorNotice}
-        catalogNotice={catalogNotice}
-        refreshButton={refreshButton}
-        onAddAgent={() => openAddAgent()}
-        onSetAgentEnabled={(agent, enabled) => { void setAgentEnabled(agent, enabled); }}
-        quota={quota}
-        refreshingQuotaIds={refreshingQuotaIds}
-        onRefreshQuota={agentId => { void refreshAccountQuota(agentId); }}
-        renderAgentDetail={renderAgentDetail}
-        renderProxyDetail={item => renderProxyDetail(item)}
-        dialogs={dialogs}
-      />
-    );
-  }
-
-  return (
-    <SectionPage
-      railLayout={rail}
-      listLabel={t('nav.agents')}
-      className="agents-section"
-      list={(
-        <div className="agents-view agents-list" data-testid="agents-view"
-             data-loading={loading ? 'true' : 'false'}>
-          <SectionListHead
-            title={t('nav.agents')}
-            {...(onBack ? { onBack, backLabel: t('nav.backToSettings') } : {})}
-            actions={(
-              <>
-                <button type="button" className="btn icon ghost" data-testid="agents-page-refresh"
-                        aria-label={t('agents.page.refresh')}
-                        title={t('agents.page.refresh')}
-                        disabled={catalogSyncing}
-                        onClick={() => { void syncCatalog(); }}>
-                  {catalogSyncing ? <span className="spinner" aria-hidden="true" /> : <RefreshCw aria-hidden />}
-                </button>
-                <button type="button" className="btn icon ghost" data-testid="agents-add"
-                        aria-label={t('settings.agents.add')} title={t('settings.agents.add')}
-                        onClick={() => openAddAgent()}>
-                  <Plus aria-hidden />
-                </button>
-              </>
-            )}
-          />
-          <div className="section-list-scroll page-body">
-              {loading && agents.length === 0 && catalogItems.length === 0 ? (
-                <p className="s2-help">{t('settings.agents.loading')}</p>
-              ) : (
-                <>
-                  {!panelOpen && errorNotice}
-                  <div className="s2-subhead">
-                    {t('agents.myAgents').replace('{count}', String(agents.length))}
-                  </div>
-                  <div className="catalog" data-testid="agent-list">
-                    {agents.map(agent => {
-                      const display = agentProxyDisplay(agent, catalogItems, legacyProxies);
-                      return (
-                        <button key={agent.id} type="button"
-                                className={`catalog-item ${selectedAgent?.id === agent.id ? 'active' : ''}`}
-                                data-testid={`agent-row-${agent.id}`}
-                                onClick={() => { setSelection({ kind: 'agent', id: agent.id }); }}>
-                          <AgentLogo proxy={agent.proxy ?? agent.pluginId} logo={display.logo ?? undefined}
-                                     fallback={display.name} size={28} />
-                          <span className="grow">
-                            <span className="catalog-name">{agent.name}</span>
-                            <span className="catalog-sub ellip" title={display.name}>
-                              {display.name}
-                            </span>
-                          </span>
-                          {agent.enabled === false && (
-                            <span className="st muted" data-badge="disabled"
-                                  data-testid={`agent-disabled-badge-${agent.id}`}>
-                              <span className="st-dot" />
-                              {t('agents.disabled.badge')}
-                            </span>
-                          )}
-                        </button>
-                      );
-                    })}
-                  </div>
-                  {agents.length === 0 && <p className="s2-help">{t('settings.agents.empty')}</p>}
-                  {catalogNotice}
-                  <div className="s2-subhead agents-integrations-head">
-                    <span>{t('agents.integrations').replace('{count}', String(integrationItems.length))}</span>
-                  </div>
-                  <div className="catalog" data-testid="agent-integrations-list">
-                    {integrationItems.map(item => (
-                      <CatalogRow key={item.pluginId} item={item}
-                                  active={selection?.kind === 'proxy'
-                                    && selection.pluginId === item.pluginId}
-                                  onPick={() => { setSelection({ kind: 'proxy', pluginId: item.pluginId }); }} />
-                    ))}
-                  </div>
-                </>
-              )}
-          </div>
-        </div>
-      )}
-    >
-      <main className={`main agents-detail-main${panelOpen ? '' : ' is-empty'}`}
-            data-testid={panelOpen
-              ? (selection?.kind === 'proxy' ? 'proxy-detail-panel' : 'agents-detail-panel')
-              : 'agents-detail-empty'}>
-        {panelOpen ? (
-          <div className="agents-detail-body">
-          {selectedProxy ? (
-            renderProxyDetail(selectedProxy)
-          ) : selectedAgent ? (
-            renderAgentDetail(selectedAgent)
-          ) : null}
-          </div>
-        ) : (
-          <div className="section-empty">
-            <p>{t('agents.pickOne')}</p>
-          </div>
-        )}
-      </main>
-      {dialogs}
-    </SectionPage>
-  );
-}
-
-function CatalogRow({
-  item,
-  active,
-  onPick,
-}: {
-  item: ProxyCatalogItem;
-  active: boolean;
-  onPick: () => void;
-}) {
-  return (
-    <div className={`catalog-item catalog-card ${active ? 'active' : ''}`}
-         data-testid={`catalog-item-${item.pluginId}`}>
-      <button type="button" className="catalog-item-open"
-              data-testid={`catalog-open-${item.pluginId}`}
-              onClick={onPick}>
-        <AgentLogo proxy={null} logo={item.logo} fallback={item.displayName} size={28} />
-        <span className="grow">
-          <span className="catalog-name">{item.displayName}</span>
-        </span>
-        <CatalogBadgeList item={item} />
-      </button>
-    </div>
-  );
-}
-
-function ProxyDetailWithBusy({
-  item,
-  runtime,
-  developmentFallback,
-  docGeneration,
-  docSourceId,
-  showBack,
-  inRow,
-  errorNotice,
-  signIns,
-  onAction,
-  onRefresh,
-  onUninstall,
-  installTerminal,
-  onInstallTerminalHide,
-  onInstallTerminalShow,
-  onClose,
-}: {
-  item: ProxyCatalogItem;
-  runtime: ManagedRuntimeStatus | null;
-  developmentFallback?: UserAgentStatus;
-  docGeneration: number | null;
-  docSourceId: string | null;
-  showBack: boolean;
-  inRow: boolean;
-  errorNotice?: React.ReactNode;
-  signIns: IntegrationAgentSignIn[];
-  onAction: (action: 'install_runtime' | 'install_proxy' | 'update_proxy' | 'rollback_proxy') => void;
-  onRefresh: () => void;
-  onUninstall: () => void;
-  installTerminal?: IntegrationInstallTerminalState;
-  onInstallTerminalHide: () => void;
-  onInstallTerminalShow: () => void;
-  onClose: () => void;
-}) {
-  const runs = usePendingOperations(catalogEntityKey(item.pluginId));
-  const runtimeRuns = usePendingOperations(runtimeEntityKey(item.pluginId));
-  const syncRuns = usePendingOperations(CATALOG_SYNC_ENTITY_KEY);
-  return (
-    <ProxyDetailPanel
-      item={item}
-      runtime={runtime}
-      developmentFallback={developmentFallback}
-      docGeneration={docGeneration}
-      docSourceId={docSourceId}
-      showBack={showBack}
-      inRow={inRow}
-      busy={runs.length > 0 || runtimeRuns.length > 0 || syncRuns.length > 0}
-      errorNotice={errorNotice}
-      signIns={signIns}
-      onAction={onAction}
-      onRefresh={onRefresh}
-      onUninstall={onUninstall}
-      installTerminal={installTerminal}
-      onInstallTerminalHide={onInstallTerminalHide}
-      onInstallTerminalShow={onInstallTerminalShow}
-      onClose={onClose}
-    />
+    </ContextMenuProvider>
   );
 }

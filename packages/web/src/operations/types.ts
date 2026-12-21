@@ -21,9 +21,6 @@ export type OperationName =
   | 'translation.run'
   | 'translation.cancel'
   | 'translation.setAuto'
-  | 'remote.connectEnvironment'
-  | 'remote.removeEnvironment'
-  | 'remote.restoreEnvironment'
   // Session
   | 'session.create'
   | 'session.fork'
@@ -107,7 +104,6 @@ export type OperationName =
   | 'group.resolveTask'
   | 'group.retryDispatch'
   | 'group.linkRemoteBot'
-  | 'remote.channelController'
   | 'group.botExternalChannels'
   | 'group.botDmPolicy'
   | 'group.react'
@@ -156,6 +152,16 @@ export type OperationName =
   | 'catalog.uninstallProxy'
   | 'catalog.discoverRuntime'
   | 'catalog.probeRuntime'
+  // Proxies on demand (v0.8.2 WS-4a, download mode)
+  | 'proxy.sync'
+  | 'proxy.install'
+  | 'proxy.update'
+  | 'proxy.rollback'
+  | 'proxy.uninstall'
+  // Agent launch command editor (v0.8.2 WS-4c, BE-1)
+  | 'agent.saveLaunch'
+  | 'agent.previewLaunch'
+  | 'agent.probeLaunch'
   | 'auth.login'
   | 'auth.logout'
   | 'auth.githubLogin'
@@ -174,7 +180,16 @@ export type OperationName =
   // Connectors & per-bot MCP opt-outs (0.8 M7)
   | 'connector.checkHealth'
   | 'connector.test'
-  | 'connector.setOptOut';
+  | 'connector.setOptOut'
+  // Slack Bridge (v0.8.2 WS-3d): operations/slack-bridge.ts
+  | 'slackBridge.setEnabled'
+  | 'slackBridge.saveConfig'
+  | 'slackBridge.saveSharedTokens'
+  | 'slackBridge.bindBot'
+  | 'slackBridge.unbindBot'
+  | 'slackBridge.testBot'
+  | 'slackBridge.testShared'
+  | 'slackBridge.unmapChannel';
 
 /**
  * The policy table — the Phase 0 source of truth. `optimistic` renders the
@@ -186,9 +201,6 @@ export const OPERATION_POLICIES = {
   'translation.run': 'pending',
   'translation.cancel': 'pending',
   'translation.setAuto': 'pending',
-  'remote.connectEnvironment': 'pending',
-  'remote.removeEnvironment': 'pending',
-  'remote.restoreEnvironment': 'pending',
   'session.create': 'pending',
   'session.fork': 'pending',
   // Protocol Fork is distinct from the legacy "Fork as executor" operation.
@@ -267,7 +279,6 @@ export const OPERATION_POLICIES = {
   'group.resolveTask': 'pending',
   'group.retryDispatch': 'pending',
   'group.linkRemoteBot': 'pending',
-  'remote.channelController': 'pending',
   'group.botExternalChannels': 'pending',
   'group.botDmPolicy': 'pending',
   'group.react': 'pending',
@@ -317,6 +328,14 @@ export const OPERATION_POLICIES = {
   'catalog.uninstallProxy': 'pending',
   'catalog.discoverRuntime': 'pending',
   'catalog.probeRuntime': 'pending',
+  'proxy.sync': 'pending',
+  'proxy.install': 'pending',
+  'proxy.update': 'pending',
+  'proxy.rollback': 'pending',
+  'proxy.uninstall': 'pending',
+  'agent.saveLaunch': 'pending',
+  'agent.previewLaunch': 'pending',
+  'agent.probeLaunch': 'pending',
   'auth.login': 'pending',
   'auth.logout': 'pending',
   'auth.githubLogin': 'pending',
@@ -336,6 +355,16 @@ export const OPERATION_POLICIES = {
   'connector.checkHealth': 'pending',
   'connector.test': 'pending',
   'connector.setOptOut': 'pending',
+  // Slack Bridge (v0.8.2 WS-3d): the switch is optimistic, every other
+  // write waits for the Host (slack-bridge.md §10).
+  'slackBridge.setEnabled': 'optimistic',
+  'slackBridge.saveConfig': 'pending',
+  'slackBridge.saveSharedTokens': 'pending',
+  'slackBridge.bindBot': 'pending',
+  'slackBridge.unbindBot': 'pending',
+  'slackBridge.testBot': 'pending',
+  'slackBridge.testShared': 'pending',
+  'slackBridge.unmapChannel': 'pending',
 } satisfies Record<OperationName, OperationPolicy>;
 
 /**

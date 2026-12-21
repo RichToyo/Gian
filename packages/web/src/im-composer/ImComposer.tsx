@@ -22,10 +22,21 @@
  * is text: it folds into a chip (`pastedText`) up to the per-item cap.
  *
  * The draft lives with the caller (`ScopeComposer`): this box edits it.
+ *
+ * v0.8.2 (im.md §9, D-09): this is the one IM composer, for the
+ * conversation (`mode: 'compose'`), a thread (`'thread'`) and inline edit
+ * (`'edit'`, see `ImEditComposer`; the old second composer is gone). The
+ * input is on top; the row under it holds attach (+), emoji, mention (@) and
+ * format (Aa) on the left, then the translate toggle and Send on the right.
+ * The format bar shows above the input when Aa is on or text is selected,
+ * never as a permanent row. Send is accent only when there is something to
+ * send. ↑ in an empty box edits your last message (`onEditLast`); Esc closes
+ * the emoji menu, or cancels an edit. Edit keeps the words and formatting
+ * only: Enter is a new line, ⌘↵ saves, Esc cancels.
  */
-import { useContext, useRef, useState, type DragEvent, type FormEvent, type ReactNode, type Ref } from 'react';
+import { useCallback, useContext, useMemo, useRef, useState, type DragEvent, type FormEvent, type ReactNode, type Ref } from 'react';
 import {
-  AtSign, Bold, Code, Italic, Link2, List, ListOrdered, Quote, RemoveFormatting, Scissors, SendHorizontal, Smile, SquareCode, Strikethrough, Type, ImagePlus, Paperclip,
+  AtSign, Bold, Code, Italic, Link2, List, ListOrdered, Plus, Quote, RemoveFormatting, Scissors, SendHorizontal, Smile, SquareCode, Strikethrough, Type, ImagePlus, Paperclip,
 } from 'lucide-react';
 import { RichTextBox, type RichFormat, type RichTextBoxHandle } from './RichTextBox.js';
 import { ImageZoomContext } from '@gian/chat-ui';
@@ -34,6 +45,7 @@ import { MAX_FILE_BYTES, dedupeAttachmentName, isNativeImageMime } from '../atta
 import { desktopBridge, type GianDesktopFilesApi } from '../desktop-bridge.js';
 import { useT } from '../i18n/index.js';
 import type { ScopeComposer } from '../conversations/scope-memory.js';
+import { NO_PARTS } from './model.js';
 import { useAutoGrow } from './auto-grow.js';
 import { FileChip, ImageTile, PasteChip, pathChipProps } from './ImChips.js';
 import {
@@ -113,7 +125,15 @@ export interface ImComposerProps {
   tools?: ReactNode;
   /** A failed send's own words and actions (a failed translation: Send original). */
   failure?: (composer: ScopeComposer) => { label: string; actions?: ReactNode } | null;
+  /** v0.8.2 (im.md §9): the conversation, a thread, or inline edit (rich only). */
+  mode?: ImComposerMode;
+  /** ↑ in the empty box (im.md §11): opens your last message for edit; true when there was one. */
+  onEditLast?: () => boolean;
+  /** Edit mode: Esc or Cancel. */
+  onCancel?: () => void;
 }
+
+export type ImComposerMode = 'compose' | 'thread' | 'edit';
 
 const COMPOSER_EMOJI = ['👍', '✅', '👀', '🎉', '🙏', '🔥', '😄', '🚀'];
 const FORMATS: Array<{ kind: RichFormat; icon: ReactNode; label: string }> = [
@@ -129,13 +149,23 @@ const FORMATS: Array<{ kind: RichFormat; icon: ReactNode; label: string }> = [
 ];
 
 export function ImComposer({
-  composer, upload, placeholder, testId, retryTestId, failedLabel, sendLabel, retryLabel, inputRef, rows = 1, extra, className = '', onSent, disabled = false,
-  rich = false, capture, onMention, hideMentionButton = false, tools, failure,
+  composer, upload, placeholder, testId, retryTestId, failedLabel, sendLabel, retryLabel, inputRef, rows = 1, extra, className: extraClass = '', onSent, disabled = false,
+  rich = false, capture, onMention, hideMentionButton = false, tools, failure, mode = 'compose', onEditLast, onCancel,
 }: ImComposerProps) {
+  const editing = rich && mode === 'edit';
+  // The v0.8.2 IM card (im-composer.css `.imc-v2`) for the rich box.
+  const className = rich ? `imc-v2 ${extraClass}` : extraClass;
   const failed = composer.failed ? failure?.(composer) ?? null : null;
   const box = useRef<RichTextBoxHandle>(null);
   const [toolbar, setToolbar] = useState(false);
+  // A selection shows the format bar too (im.md §9), without turning Aa on.
+  const [selected, setSelected] = useState(false);
   const [emoji, setEmoji] = useState(false);
+  const onEscape = useCallback(() => {
+    if (emoji) { setEmoji(false); return true; }
+    if (editing && onCancel) { onCancel(); return true; }
+    return false;
+  }, [emoji, editing, onCancel]);
   const [capturing, setCapturing] = useState(false);
   const t = useT();
   const zoomImage = useContext(ImageZoomContext);
@@ -290,8 +320,55 @@ export function ImComposer({
   const chips = images.length + uploadedFiles.length + parts.pastes.length + parts.paths.length > 0;
   const uploading = parts.uploads.some(item => item.state === 'uploading');
 
+  const captureButton = capture !== undefined && (
+    <button type="button" className="imc-tool" data-testid={`${testId}-capture`} disabled={disabled || capturing || capture === null}
+            aria-label={t('imComposer.capture')} title={capture ? t('imComposer.capture') : t('imComposer.captureGated')}
+            onClick={() => { void runCapture(); }}>
+      <Scissors aria-hidden />
+    </button>
+  );
+  const formatToggle = rich && (
+    <button type="button" className="imc-tool" data-testid={`${testId}-format`} aria-pressed={toolbar} disabled={disabled}
+            aria-label={t('imComposer.format.toggle')} title={t('imComposer.format.toggle')}
+            // Aa keeps the caret in the box (the bar formats what you type next).
+            onMouseDown={event => event.preventDefault()} onClick={() => setToolbar(open => !open)}>
+      <Type aria-hidden />
+    </button>
+  );
+  const emojiButton = rich && (
+    <span className="imc-emoji-wrap">
+      <button type="button" className="imc-tool" data-testid={`${testId}-emoji`} aria-expanded={emoji} disabled={disabled}
+              aria-label={t('imComposer.emoji')} title={t('imComposer.emoji')} onClick={() => setEmoji(open => !open)}>
+        <Smile aria-hidden />
+      </button>
+      {emoji && (
+        <span className="imc-emoji" role="menu">
+          {COMPOSER_EMOJI.map(item => (
+            <button key={item} type="button" role="menuitem" onClick={() => { box.current?.insertText(item); setEmoji(false); }}>{item}</button>
+          ))}
+        </span>
+      )}
+    </span>
+  );
+  const hiddenInputs = (
+    <>
+      <input ref={imageInput} type="file" accept="image/*" multiple hidden data-testid={`${testId}-image-input`}
+             onChange={event => { addFiles([...(event.target.files ?? [])].map(file => ({ file })), 'pick'); event.target.value = ''; }} />
+      <input ref={fileInput} type="file" multiple hidden data-testid={`${testId}-file-input`}
+             onChange={event => { addFiles([...(event.target.files ?? [])].map(file => ({ file })), 'pick'); event.target.value = ''; }} />
+    </>
+  );
+  // Accent only when there is something to send (im.md §9); neutral otherwise.
+  const sendButton = (
+    <button type="submit" className="cv-send" disabled={disabled || !composer.ready || composer.sending}
+            data-ready={composer.ready && !disabled ? 'true' : undefined}
+            aria-label={uploading ? t('imComposer.uploading') : sendLabel} title={uploading ? t('imComposer.uploading') : sendLabel}>
+      <SendHorizontal aria-hidden />
+    </button>
+  );
+
   return (
-    <form className={`cv-composer im-composer ${className}`} data-testid={testId} data-dragging={dragging ? 'true' : undefined}
+    <form className={`cv-composer im-composer ${className}`} data-mode={rich ? mode : undefined} data-testid={testId} data-dragging={dragging ? 'true' : undefined}
           onSubmit={event => { void submit(event); }}
           onDragOver={event => { if (event.dataTransfer?.types?.includes('Files')) { event.preventDefault(); setDragging(true); } }}
           onDragLeave={event => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDragging(false); }}
@@ -323,7 +400,7 @@ export function ImComposer({
           )}
         </div>
       )}
-      {rich && toolbar && (
+      {rich && (toolbar || selected) && (
         <div className="imc-toolbar" role="toolbar" aria-label={t('imComposer.format.label')} data-testid={`${testId}-toolbar`}>
           {FORMATS.map(item => (
             <button key={item.kind} type="button" aria-label={t(item.label)} title={t(item.label)} data-testid={`${testId}-format-${item.kind}`}
@@ -338,7 +415,9 @@ export function ImComposer({
       )}
       {rich ? (
         <RichTextBox ref={box} value={composer.text} onChange={text => composer.edit({ text })} onSubmit={() => { void submit(); }}
-                     onPaste={takePaste} placeholder={placeholder} disabled={disabled} testId={testId} />
+                     onPaste={takePaste} placeholder={placeholder} disabled={disabled} testId={testId}
+                     submitOn={editing ? 'mod-enter' : 'enter'} onEscape={onEscape} onSelectionChange={setSelected}
+                     {...(onEditLast && !editing ? { onArrowUpEmpty: onEditLast } : {})} />
       ) : (
         <textarea ref={textareaRef} rows={rows} value={composer.text} placeholder={placeholder} aria-label={placeholder} disabled={disabled}
                   onChange={event => composer.edit({ text: event.target.value })}
@@ -347,67 +426,65 @@ export function ImComposer({
                     if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); void submit(); }
                   }} />
       )}
-      <div className="cv-composer-row imc-row">
-        {/* Pictures and files on the Host go by path (the desktop app knows
-            them); a picture from elsewhere uploads. */}
-        <button type="button" className="imc-tool" data-testid={`${testId}-image`} disabled={disabled || (!files && !upload)}
-                aria-label={t('imComposer.addImage')} title={files || upload ? t('imComposer.addImage') : t('imComposer.uploadUnavailable')}
-                onClick={() => imageInput.current?.click()}>
-          <ImagePlus aria-hidden />
-        </button>
-        <button type="button" className="imc-tool" data-testid={`${testId}-attach`} disabled={disabled || picking || (!files && !upload)}
-                aria-label={t('imComposer.attach')} title={files ? t('imComposer.attach') : upload ? t('imComposer.attachBrowser') : t('imComposer.needsPath')}
-                onClick={() => { void pick(); }}>
-          <Paperclip aria-hidden />
-        </button>
-        {capture !== undefined && (
-          <button type="button" className="imc-tool" data-testid={`${testId}-capture`} disabled={disabled || capturing || capture === null}
-                  aria-label={t('imComposer.capture')} title={capture ? t('imComposer.capture') : t('imComposer.captureGated')}
-                  onClick={() => { void runCapture(); }}>
-            <Scissors aria-hidden />
+      {editing ? (
+        <div className="cv-composer-row imc-row imc-edit-row">
+          {formatToggle}
+          {emojiButton}
+          <span className="imc-fill" />
+          <span className="imc-hint" data-testid={`${testId}-hint`}>{t('im.edit.hint')}</span>
+          <button type="button" className="imc-edit-btn" data-testid={`${testId}-cancel`} onClick={onCancel}>{t('im.edit.cancel')}</button>
+          <button type="submit" className="imc-edit-btn primary" data-testid={`${testId}-save`} disabled={disabled || !composer.ready || composer.sending}>
+            {t(composer.sending ? 'im.edit.saving' : 'im.edit.save')}
           </button>
-        )}
-        {rich && (
-          <>
-            <button type="button" className="imc-tool" data-testid={`${testId}-format`} aria-pressed={toolbar} disabled={disabled}
-                    aria-label={t('imComposer.format.toggle')} title={t('imComposer.format.toggle')} onClick={() => setToolbar(open => !open)}>
-              <Type aria-hidden />
+        </div>
+      ) : rich ? (
+        <div className="cv-composer-row imc-row">
+          {/* im.md §9: attach (+), emoji, mention (@), format (Aa) on the left. Pictures
+              and files on the Host go by path; a picture from elsewhere uploads. */}
+          <button type="button" className="imc-tool" data-testid={`${testId}-attach`} disabled={disabled || picking || (!files && !upload)}
+                  aria-label={t('imComposer.attach')} title={files ? t('imComposer.attach') : upload ? t('imComposer.attachBrowser') : t('imComposer.needsPath')}
+                  onClick={() => { void pick(); }}>
+            <Plus aria-hidden />
+          </button>
+          {captureButton}
+          {emojiButton}
+          {!hideMentionButton && (
+            <button type="button" className="imc-tool" data-testid={`${testId}-at`} disabled={disabled}
+                    aria-label={t('imComposer.mention')} title={t('imComposer.mention')}
+                    onClick={() => (onMention ? onMention() : box.current?.insertText('@'))}>
+              <AtSign aria-hidden />
             </button>
-            <span className="imc-emoji-wrap">
-              <button type="button" className="imc-tool" data-testid={`${testId}-emoji`} aria-expanded={emoji} disabled={disabled}
-                      aria-label={t('imComposer.emoji')} title={t('imComposer.emoji')} onClick={() => setEmoji(open => !open)}>
-                <Smile aria-hidden />
-              </button>
-              {emoji && (
-                <span className="imc-emoji" role="menu">
-                  {COMPOSER_EMOJI.map(item => (
-                    <button key={item} type="button" role="menuitem" onClick={() => { box.current?.insertText(item); setEmoji(false); }}>{item}</button>
-                  ))}
-                </span>
-              )}
-            </span>
-            {!hideMentionButton && (
-              <button type="button" className="imc-tool" data-testid={`${testId}-at`} disabled={disabled}
-                      aria-label={t('imComposer.mention')} title={t('imComposer.mention')}
-                      onClick={() => (onMention ? onMention() : box.current?.insertText('@'))}>
-                <AtSign aria-hidden />
-              </button>
-            )}
-            {tools}
-          </>
-        )}
-        <input ref={imageInput} type="file" accept="image/*" multiple hidden data-testid={`${testId}-image-input`}
-               onChange={event => { addFiles([...(event.target.files ?? [])].map(file => ({ file })), 'pick'); event.target.value = ''; }} />
-        <input ref={fileInput} type="file" multiple hidden data-testid={`${testId}-file-input`}
-               onChange={event => { addFiles([...(event.target.files ?? [])].map(file => ({ file })), 'pick'); event.target.value = ''; }} />
-        {extra}
-        <span className="imc-fill" />
-        {notice && <span className="imc-notice" role="status">{notice}</span>}
-        <button type="submit" className="cv-send" disabled={disabled || !composer.ready || composer.sending}
-                aria-label={uploading ? t('imComposer.uploading') : sendLabel} title={uploading ? t('imComposer.uploading') : sendLabel}>
-          <SendHorizontal aria-hidden />
-        </button>
-      </div>
+          )}
+          {formatToggle}
+          {hiddenInputs}
+          {extra}
+          <span className="imc-fill" />
+          {notice && <span className="imc-notice" role="status">{notice}</span>}
+          {tools}
+          {sendButton}
+        </div>
+      ) : (
+        <div className="cv-composer-row imc-row">
+          {/* Pictures and files on the Host go by path (the desktop app knows
+              them); a picture from elsewhere uploads. */}
+          <button type="button" className="imc-tool" data-testid={`${testId}-image`} disabled={disabled || (!files && !upload)}
+                  aria-label={t('imComposer.addImage')} title={files || upload ? t('imComposer.addImage') : t('imComposer.uploadUnavailable')}
+                  onClick={() => imageInput.current?.click()}>
+            <ImagePlus aria-hidden />
+          </button>
+          <button type="button" className="imc-tool" data-testid={`${testId}-attach`} disabled={disabled || picking || (!files && !upload)}
+                  aria-label={t('imComposer.attach')} title={files ? t('imComposer.attach') : upload ? t('imComposer.attachBrowser') : t('imComposer.needsPath')}
+                  onClick={() => { void pick(); }}>
+            <Paperclip aria-hidden />
+          </button>
+          {captureButton}
+          {hiddenInputs}
+          {extra}
+          <span className="imc-fill" />
+          {notice && <span className="imc-notice" role="status">{notice}</span>}
+          {sendButton}
+        </div>
+      )}
       {dragging && <div className="imc-drop" aria-hidden>{t('imComposer.drop')}</div>}
       {composer.failed && (
         <p className="cv-fail" role="alert">
@@ -418,5 +495,44 @@ export function ImComposer({
         </p>
       )}
     </form>
+  );
+}
+
+/** An edit's draft (im.md §9, D-09): the words only, in memory, saved by `save`. */
+export function useEditDraft(initial: string, save: (markdown: string) => Promise<boolean> | boolean): ScopeComposer {
+  const [text, setText] = useState(initial);
+  const [sending, setSending] = useState(false);
+  const latest = useRef(text);
+  latest.current = text;
+  const submit = useCallback(async () => {
+    const markdown = latest.current.trim();
+    if (!markdown || sending) return false;
+    setSending(true);
+    try { return await save(markdown); } finally { setSending(false); }
+  }, [save, sending]);
+  return useMemo<ScopeComposer>(() => ({
+    text, also: false, sending, failed: false, parts: NO_PARTS, ready: text.trim().length > 0, mentions: [],
+    edit: next => { if (next.text !== undefined) setText(next.text); },
+    editParts: () => undefined, mention: () => undefined, unmention: () => undefined, submit,
+  }), [text, sending, submit]);
+}
+
+/**
+ * Inline edit of a sent message (im.md §9): the same composer in `edit`
+ * mode, in place of the row's body, with "Esc to cancel · ⌘↵ to save".
+ * `onSave` resolves true to close (an unchanged text closes too).
+ */
+export function ImEditComposer({ initialMarkdown, placeholder, testId, onSave, onCancel }: {
+  initialMarkdown: string;
+  placeholder: string;
+  testId: string;
+  onSave: (markdown: string) => Promise<boolean> | boolean;
+  onCancel: () => void;
+}) {
+  const t = useT();
+  const draft = useEditDraft(initialMarkdown, onSave);
+  return (
+    <ImComposer mode="edit" rich composer={draft} upload={null} placeholder={placeholder} testId={testId} retryTestId={`${testId}-retry`}
+                failedLabel="" sendLabel={t('im.edit.save')} retryLabel="" className="imc-edit-box" onCancel={onCancel} />
   );
 }

@@ -8,11 +8,10 @@
  * flat filtered lists (PRD §5.2).
  */
 import { ICON_SIZE_SMALL } from '@gian/chat-ui';
-import { AlarmClock, Check, Compass, GlobeCode, GlobeX, Pin, Timer } from 'lucide-react';
+import { AlarmClock, Check, Compass, Pin, Timer } from 'lucide-react';
 import type { ApprovalDecision, ProductExecutor, Session } from '@gian/shared';
 import { AgentLogo } from '../components/AgentLogo.js';
 import { useChatRowMenu } from '../components/chat-row-menu.js';
-import { useRemoteEnvironmentConnected } from '../controllers/use-remote-environments.js';
 import { usePendingApprovalFor, type PendingApprovalRecord } from '../controllers/pending-approvals.js';
 import { useScheduledSessionIds } from '../controllers/use-schedules.js';
 import { useT } from '../i18n/index.js';
@@ -103,12 +102,6 @@ export function SessionRow({
   // Row-end timer glyph (2026-09-15 owner): the session owns at least one
   // live (active/paused) Schedule.
   const hasSchedule = useScheduledSessionIds().has(session.id);
-  // Remote Control glyph: the session executes on a paired remote
-  // environment. `undefined` (unhydrated/unknown) reads as connected — the
-  // disconnected glyph never shows on a guess.
-  const remoteEnvironmentId = session.remote_execution?.environment_id;
-  const remoteConnected = useRemoteEnvironmentConnected(remoteEnvironmentId);
-  const remoteDisconnected = remoteEnvironmentId !== undefined && remoteConnected === false;
   // Destructive-delete rule (proposal §5): the row stays visible with a
   // pending affordance until the canonical session:deleted removes it.
   const deleting = useSessionOperationPending(session.id, 'session.delete');
@@ -190,21 +183,7 @@ export function SessionRow({
         <div className="ri-row1">
           <span className="ri-title">{session.name || `session ${session.id.slice(0, 6)}`}</span>
           {/* Row markers follow the title (owner 2026-12-03): the avatar
-              column stays clean and every title starts on the same x.
-              Remote: globe-code while its environment is connected, globe-x
-              once the Host reports the disconnect. */}
-          {session.remote_execution && (
-            <span
-              className={`ri-remote-badge${remoteDisconnected ? ' disconnected' : ''}`}
-              title={t(remoteDisconnected ? 'coding.session.remoteDisconnected' : 'coding.session.remoteSession')}
-              aria-label={t(remoteDisconnected ? 'coding.session.remoteDisconnected' : 'coding.session.remoteSession')}
-              data-testid={`session-remote-${session.id}`}
-            >
-              {remoteDisconnected
-                ? <GlobeX size={ICON_SIZE_SMALL} aria-hidden />
-                : <GlobeCode size={ICON_SIZE_SMALL} aria-hidden />}
-            </span>
-          )}
+              column stays clean and every title starts on the same x. */}
           {/* Delegation glyph: this session CREATED a child conversation via
               the Gian MCP session.create tool. The badge marks the caller —
               created_by_session_id sits on the child, so SessionsSidebar

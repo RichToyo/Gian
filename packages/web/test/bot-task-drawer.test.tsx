@@ -70,9 +70,14 @@ describe('job-grouped bot Task drawer', () => {
     expect(card).toHaveTextContent('Worker w1');
     expect(card).toHaveTextContent('Antigravity · claude-opus-5-5 · high · 4m');
     const row = screen.getByTestId('botpane-worker-session-w1');
-    expect(within(row).getByText('Running')).toHaveClass('bp8-worker-status');
+    // v0.8.2 WS-6b (B-02): a running Worker shows a dot with a tooltip, not a pill.
+    const dot = within(row).getByTestId('status-dot');
+    expect(dot).toHaveAttribute('aria-label', 'Running');
+    expect(dot).toHaveAttribute('title', 'Running');
+    expect(dot.closest('.bp8-worker-status')).not.toBeNull();
+    expect(within(row).queryByTestId('status-pill')).toBeNull();
     const css = readFileSync('src/styles/bots-v08.css', 'utf8');
-    expect(css).toMatch(/\.bp8-worker-status\s*\{[^}]*flex-shrink:\s*0;[^}]*white-space:\s*nowrap;/);
+    expect(css).toMatch(/\.bp8-worker-status\s*\{[^}]*flex:\s*none;/);
     await user.click(within(row).getByRole('button', { name: /Worker w1/ }));
     expect(onOpenWorker).toHaveBeenCalledWith('session-w1');
   });

@@ -395,9 +395,12 @@ describe('BotPage unified sidebar (4 tabs, Connectors and Automations in Plugin,
     expect(tabs.closest('.bot8-head')).not.toBeNull();
     expect(within(tabs).getAllByRole('button').map(tab => tab.getAttribute('aria-label')))
       .toEqual(['Task', 'Plugin', 'Memory', 'Settings']);
+    // G-05: labelled when wide; the CSS hides the label and shows the
+    // data-tooltip when the head is narrow.
     for (const tab of within(tabs).getAllByRole('button')) {
-      expect(tab).toHaveAttribute('data-tooltip', tab.title);
-      expect(tab).not.toHaveTextContent(tab.title);
+      const label = tab.getAttribute('aria-label') ?? '';
+      expect(tab).toHaveAttribute('data-tooltip', label);
+      expect(tab.querySelector('.b8-htab-label')).toHaveTextContent(label);
       expect(tab.querySelector('svg')).not.toBeNull();
     }
     expect(within(side).queryByTestId('bot-side-tabs')).toBeNull();

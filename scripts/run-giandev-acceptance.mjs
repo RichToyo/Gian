@@ -15,7 +15,6 @@ export const acceptanceGroups = {
     'packages/remote-web/test/host-selection.test.ts',
     'packages/remote-web/test/production-ops.test.ts',
     'packages/remote-web/test/settings.test.tsx',
-    'packages/web/test/settings-remote.test.tsx',
     'packages/host/test/remote-settings.test.ts',
     'packages/host/test/remote-connector.test.ts',
     'packages/remote-protocol/test/negotiation.test.ts',

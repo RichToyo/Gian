@@ -1,6 +1,7 @@
-import { PreviewActions } from '../editor/PreviewActions.js';
+import { PreviewActions, selectQuickOpenApps } from '../editor/PreviewActions.js';
 import { canQuickLook } from '../presentation/quick-look.js';
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { PortalMenu } from './PortalMenu.js';
 import type { OpenAppPrefs } from '@gian/shared';
 import {
   CopyPlus,
@@ -108,6 +109,8 @@ interface Props {
   /** Per-category Open target prefs (Settings → Default apps). Drives what the
    *  main Open button does + which icon it shows. */
   openApps?: OpenAppPrefs;
+  /** Installed macOS applications for quick access in "Open with…". */
+  installedApps?: string[];
   /** Open the given file tab with the chosen target. Undefined hides the
    *  "Open with…" control (e.g. when there's no working-tree context). */
   onOpenWith?: (tab: SheetTab, target: SheetOpenWith) => void;
@@ -351,7 +354,7 @@ const SYSTEM_OPENERS: Array<{ name: 'finder' | 'terminal'; key: string; app: str
 ];
 
 function FileActions({
-  tab, caps, actions, tr, wrap, onToggleWrap, externalEditors, openApps, onOpenWith, onConfigureEditors,
+  tab, caps, actions, tr, wrap, onToggleWrap, externalEditors, openApps, installedApps, onOpenWith, onConfigureEditors,
 }: {
   tab: SheetTab;
   caps: { canPreviewInApp: boolean; canOpenInBrowser: boolean; mime: string | null };
@@ -361,29 +364,25 @@ function FileActions({
   onToggleWrap: () => void;
   externalEditors?: Array<{ id: string; name: string }>;
   openApps?: OpenAppPrefs;
+  installedApps?: string[];
   onOpenWith?: (tab: SheetTab, target: SheetOpenWith) => void;
   onConfigureEditors?: () => void;
 }) {
   const [menu, setMenu] = useState<null | 'open' | 'more'>(null);
   const [copied, setCopied] = useState<null | 'path' | 'contents'>(null);
-  const ref = useRef<HTMLSpanElement>(null);
+  const openWrapRef = useRef<HTMLSpanElement>(null);
+  const openCaretRef = useRef<HTMLButtonElement>(null);
+  const moreWrapRef = useRef<HTMLSpanElement>(null);
+  const moreBtnRef = useRef<HTMLButtonElement>(null);
 
-  useEffect(() => {
-    if (!menu) return;
-    function onDown(e: PointerEvent) {
-      if (ref.current && !ref.current.contains(e.target as Node)) setMenu(null);
-    }
-    function onKey(e: KeyboardEvent) { if (e.key === 'Escape') setMenu(null); }
-    document.addEventListener('pointerdown', onDown);
-    document.addEventListener('keydown', onKey);
-    return () => {
-      document.removeEventListener('pointerdown', onDown);
-      document.removeEventListener('keydown', onKey);
-    };
-  }, [menu]);
+  const closeMenu = useCallback(() => setMenu(null), []);
 
   const hasPath = !!tab.fullPath;
   const editors = externalEditors ?? [];
+  const quickApps = useMemo(
+    () => selectQuickOpenApps(installedApps, editors),
+    [installedApps, editors],
+  );
 
   function copy(text: string, which: 'path' | 'contents') {
     try { void navigator.clipboard?.writeText(text); } catch { /* clipboard blocked */ }
@@ -404,7 +403,7 @@ function FileActions({
   const quickLookPath = canQuickLook(tab.fullPath) ? tab.fullPath : null;
 
   return (
-    <span className="sheet-content-actions" ref={ref}>
+    <span className="sheet-content-actions">
       {quickLookPath && (
         <button
           className="sheet-tabs-act sheet-quick-look"
@@ -418,7 +417,7 @@ function FileActions({
       )}
       {/* Open split — to the LEFT of the ⋮ menu. */}
       {onOpenWith && (
-        <span className="sheet-act-wrap sheet-open-split">
+        <span className="sheet-act-wrap sheet-open-split" ref={openWrapRef}>
           {/* Smart main click: renderable → new browser tab, else default app.
               The caret opens the configured-apps menu. */}
           <button
@@ -438,6 +437,7 @@ function FileActions({
             <span className="sheet-open-label">{tr('sheet.open')}</span>
           </button>
           <button
+            ref={openCaretRef}
             className={`sheet-tabs-act sheet-open-caret${menu === 'open' ? ' active' : ''}`}
             title={tr('sheet.openWith')}
             aria-label={tr('sheet.openWith')}
@@ -447,39 +447,57 @@ function FileActions({
           >
             <span className="sheet-act-caret">▾</span>
           </button>
-          {menu === 'open' && (
-            <div className="sheet-act-menu" role="menu">
-              {SYSTEM_OPENERS.map(o => (
-                <button key={o.name} className="sheet-act-item app-item" role="menuitem"
-                        onClick={() => { setMenu(null); onOpenWith(tab, { kind: 'system', name: o.name }); }}>
-                  <AppIcon name={o.app} />
-                  <span>{tr(o.key)}</span>
-                </button>
-              ))}
-              {editors.length > 0 && <div className="sheet-act-sep" />}
-              {editors.map(ed => (
-                <button key={ed.id} className="sheet-act-item app-item" role="menuitem"
-                        onClick={() => { setMenu(null); onOpenWith(tab, { kind: 'editor', id: ed.id }); }}>
-                  <AppIcon name={ed.name} />
-                  <span>{ed.name || ed.id}</span>
-                </button>
-              ))}
-              {onConfigureEditors && (
-                <>
-                  <div className="sheet-act-sep" />
-                  <button className="sheet-act-item dim" role="menuitem"
-                          onClick={() => { setMenu(null); onConfigureEditors(); }}>
-                    {tr('sheet.openWith.configure')}
+          <PortalMenu
+            open={menu === 'open'}
+            anchorRef={openWrapRef}
+            returnFocusRef={openCaretRef}
+            onClose={closeMenu}
+            ariaLabel={tr('sheet.openWith')}
+          >
+            {SYSTEM_OPENERS.map(o => (
+              <button key={o.name} className="sheet-act-item app-item" role="menuitem"
+                      onClick={() => { setMenu(null); onOpenWith(tab, { kind: 'system', name: o.name }); }}>
+                <AppIcon name={o.app} />
+                <span>{tr(o.key)}</span>
+              </button>
+            ))}
+            {editors.length > 0 && <div className="sheet-act-sep" />}
+            {editors.map(ed => (
+              <button key={ed.id} className="sheet-act-item app-item" role="menuitem"
+                      onClick={() => { setMenu(null); onOpenWith(tab, { kind: 'editor', id: ed.id }); }}>
+                <AppIcon name={ed.name} />
+                <span>{ed.name || ed.id}</span>
+              </button>
+            ))}
+            {quickApps.length > 0 && (
+              <>
+                <div className="sheet-act-sep" />
+                <div className="sheet-act-section" role="presentation">{tr('sheet.openWith.installed')}</div>
+                {quickApps.map(app => (
+                  <button key={app} className="sheet-act-item app-item" role="menuitem"
+                          onClick={() => { setMenu(null); onOpenWith(tab, { kind: 'app', app }); }}>
+                    <AppIcon name={app} />
+                    <span>{app}</span>
                   </button>
-                </>
-              )}
-            </div>
-          )}
+                ))}
+              </>
+            )}
+            {onConfigureEditors && (
+              <>
+                <div className="sheet-act-sep" />
+                <button className="sheet-act-item dim" role="menuitem"
+                        onClick={() => { setMenu(null); onConfigureEditors(); }}>
+                  {tr('sheet.openWith.configure')}
+                </button>
+              </>
+            )}
+          </PortalMenu>
         </span>
       )}
       {/* "More" (⋮) — rightmost. */}
-      <span className="sheet-act-wrap">
+      <span className="sheet-act-wrap" ref={moreWrapRef}>
         <button
+          ref={moreBtnRef}
           className={`sheet-tabs-act${menu === 'more' ? ' active' : ''}`}
           title={tr('sheet.more')}
           aria-label={tr('sheet.more')}
@@ -489,38 +507,42 @@ function FileActions({
         >
           <EllipsisVertical aria-hidden />
         </button>
-        {menu === 'more' && (
-          <div className="sheet-act-menu" role="menu">
-            {/* md (and other previewable) tabs default to the rendered view;
-                source is a de-emphasised toggle here rather than a button. */}
-            {caps.canPreviewInApp && (
-              <>
-                <button className="sheet-act-item" role="menuitem"
-                        onClick={() => { actions.setTabViewMode(tab.id, tab.viewMode === 'preview' ? 'source' : 'preview'); setMenu(null); }}>
-                  {tab.viewMode === 'preview' ? tr('sheet.viewSource') : tr('sheet.viewRendered')}
-                </button>
-                <div className="sheet-act-sep" />
-              </>
-            )}
-            {hasPath && (
+        <PortalMenu
+          open={menu === 'more'}
+          anchorRef={moreWrapRef}
+          returnFocusRef={moreBtnRef}
+          onClose={closeMenu}
+          ariaLabel={tr('sheet.more')}
+        >
+          {/* md (and other previewable) tabs default to the rendered view;
+              source is a de-emphasised toggle here rather than a button. */}
+          {caps.canPreviewInApp && (
+            <>
               <button className="sheet-act-item" role="menuitem"
-                      onClick={() => copy(tab.fullPath!, 'path')}>
-                {copied === 'path' ? tr('common.copied') : tr('sheet.copyPath')}
+                      onClick={() => { actions.setTabViewMode(tab.id, tab.viewMode === 'preview' ? 'source' : 'preview'); setMenu(null); }}>
+                {tab.viewMode === 'preview' ? tr('sheet.viewSource') : tr('sheet.viewRendered')}
               </button>
-            )}
-            {tab.lines && (
-              <button className="sheet-act-item" role="menuitem"
-                      onClick={() => copy(tab.lines!.map(r => r[1]).join('\n'), 'contents')}>
-                {copied === 'contents' ? tr('common.copied') : tr('sheet.copyContents')}
-              </button>
-            )}
-            <div className="sheet-act-sep" />
+              <div className="sheet-act-sep" />
+            </>
+          )}
+          {hasPath && (
             <button className="sheet-act-item" role="menuitem"
-                    onClick={() => { onToggleWrap(); setMenu(null); }}>
-              {wrap ? tr('sheet.wordwrap.disable') : tr('sheet.wordwrap.enable')}
+                    onClick={() => copy(tab.fullPath!, 'path')}>
+              {copied === 'path' ? tr('common.copied') : tr('sheet.copyPath')}
             </button>
-          </div>
-        )}
+          )}
+          {tab.lines && (
+            <button className="sheet-act-item" role="menuitem"
+                    onClick={() => copy(tab.lines!.map(r => r[1]).join('\n'), 'contents')}>
+              {copied === 'contents' ? tr('common.copied') : tr('sheet.copyContents')}
+            </button>
+          )}
+          <div className="sheet-act-sep" />
+          <button className="sheet-act-item" role="menuitem"
+                  onClick={() => { onToggleWrap(); setMenu(null); }}>
+            {wrap ? tr('sheet.wordwrap.disable') : tr('sheet.wordwrap.enable')}
+          </button>
+        </PortalMenu>
       </span>
     </span>
   );
@@ -553,6 +575,7 @@ export function SheetDocument({
   renderTab,
   externalEditors,
   openApps,
+  installedApps,
   onOpenWith,
   onConfigureEditors,
 }: {
@@ -561,6 +584,7 @@ export function SheetDocument({
   renderTab?: (tab: SheetTab) => React.ReactNode | null;
   externalEditors?: Array<{ id: string; name: string }>;
   openApps?: OpenAppPrefs;
+  installedApps?: string[];
   onOpenWith?: (tab: SheetTab, target: SheetOpenWith) => void;
   onConfigureEditors?: () => void;
 }) {
@@ -611,6 +635,7 @@ export function SheetDocument({
             onToggleWrap={toggleWrap}
             externalEditors={externalEditors}
             openApps={openApps}
+            installedApps={installedApps}
             onOpenWith={onOpenWith}
             onConfigureEditors={onConfigureEditors}
           />
@@ -727,7 +752,7 @@ function SheetStrip({ group, tabs, activeId, actions, onAddTab, terminalUnavaila
   );
 }
 
-export function Sheet({ tabs, activeByGroup, activeGroup, actions, renderTab, onAddTab, terminalUnavailableReason, hidden, externalEditors, openApps, onOpenWith, onConfigureEditors }: Props) {
+export function Sheet({ tabs, activeByGroup, activeGroup, actions, renderTab, onAddTab, terminalUnavailableReason, hidden, externalEditors, openApps, installedApps, onOpenWith, onConfigureEditors }: Props) {
   const tr = useT();
   const [wrap, toggleWrap] = useWordWrap();
   const byGroup = new Map<SheetGroup, SheetTab[]>();
@@ -848,6 +873,7 @@ export function Sheet({ tabs, activeByGroup, activeGroup, actions, renderTab, on
                             onToggleWrap={toggleWrap}
                             externalEditors={externalEditors}
                             openApps={openApps}
+                            installedApps={installedApps}
                             onOpenWith={onOpenWith}
                             onConfigureEditors={onConfigureEditors}
                           />

@@ -3,24 +3,21 @@ import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type {
   ProductExecutor,
-  ManagedRuntimeGeneration,
   ProxyCatalogEntry,
   ProxyCatalogItem,
   ProxyCatalogList,
   CcCapabilities,
-  OfficialQuotaAccount,
   ProxyCapabilities,
   UserAgentStatus,
 } from '@gian/shared';
-import { AgentDetailPanel } from '../src/agents/AgentDetailPanel.js';
-import { AgentsView, __resetIntegrationInstallTerminals } from '../src/views/AgentsView.js';
+import { AgentDefaultsTab } from '../src/agents/AgentDefaultsTab.js';
+import { AgentsView } from '../src/views/AgentsView.js';
 import { AgentDialog } from '../src/views/agent-dialog.js';
-import { __resetCatalogDocCache } from '../src/agents/ProxyDetailPanel.js';
+import { __resetCatalogDocCache } from '../src/agents/catalog-docs.js';
 import { renderWithOperations } from './operation-test-utils.js';
 import { Toaster } from '../src/components/Toaster.js';
 import { __resetFeedback } from '../src/feedback.js';
 import { LocaleProvider } from '../src/i18n/index.js';
-import { localizeCatalogItem } from '../src/agents/catalog-model.js';
 import * as api from '../src/api.js';
 import type { GianWs } from '../src/ws.js';
 import { projectedCatalog } from '../../proxies/antigravity-proxy/test/fixtures/config-options.js';
@@ -36,6 +33,10 @@ vi.mock('../src/api.js', async () => {
     recheckAgentRuntime: vi.fn(),
     loadProxies: vi.fn(),
     loadProxyCatalog: vi.fn(),
+    // 0.8.2 WS-4a: the page reads `GET /api/proxies` as the download-mode list.
+    loadProxyList: vi.fn(),
+    loadProxyItem: vi.fn(),
+    runProxyInstall: vi.fn(),
     loadCatalogDocument: vi.fn(),
     loadAgentDraftDefaults: vi.fn(),
     loadManagedRuntimeStatus: vi.fn(),
@@ -228,7 +229,31 @@ function capabilities(): ProxyCapabilities {
   } as ProxyCapabilities;
 }
 
+/** The download-mode list item for a Catalog entry (0.8.2 WS-4a page). */
+function asProxyItem(item: ProxyCatalogItem): api.ProxyItem {
+  const status = item.installation.updateAvailable ? 'update_available'
+    : item.installation.state === 'installed' ? 'installed' : 'available';
+  return { ...item, status } as unknown as api.ProxyItem;
+}
+
+/** 0.8.2 WS-4a: the page's list read follows each spec's Catalog fixture. */
+function mockProxyList() {
+  vi.mocked(api.loadProxyList).mockImplementation(async () => {
+    const loaded = await api.loadProxyCatalog();
+    return {
+      proxies: loaded.proxies,
+      catalog: { source: loaded.catalog.source, items: loaded.catalog.items.map(asProxyItem) },
+    };
+  });
+  vi.mocked(api.loadProxyItem).mockImplementation(async pluginId => {
+    const loaded = await api.loadProxyCatalog();
+    const found = loaded.catalog.items.find(item => item.pluginId === pluginId);
+    return found ? asProxyItem(found) : null;
+  });
+}
+
 function mockApi(agents: UserAgentStatus[], catalog: ProxyCatalogList | Error = catalogList()) {
+  mockProxyList();
   vi.mocked(api.loadAgents).mockResolvedValue(agents);
   vi.mocked(api.loadProxies).mockResolvedValue(LEGACY_PROXIES);
   if (catalog instanceof Error) {
@@ -291,55 +316,6 @@ function mockApi(agents: UserAgentStatus[], catalog: ProxyCatalogList | Error = 
   vi.mocked(api.loadOfficialQuota).mockResolvedValue({ asOf: 0, accounts: [] });
 }
 
-/** Open (or close) one collapsed part of the Integration detail. */
-function openSection(panel: HTMLElement, section: 'whats-new' | 'guide' | 'details' | 'history') {
-  fireEvent.click(within(panel).getByTestId(`integration-${section}-toggle`));
-}
-
-function quotaAccount(overrides: Pick<OfficialQuotaAccount, 'accountKey' | 'agentIds' | 'pluginId' | 'status' | 'eligibility'>): OfficialQuotaAccount {
-  return {
-    label: overrides.pluginId, fetchedAt: null, freshness: 'none', error: null, windows: [], balances: [],
-    ...overrides,
-  };
-}
-
-// The signed history shape (`catalog/proxy-information/validate.mjs`).
-const HISTORY_DOC = [
-  '# Acme Ready: Version history',
-  '',
-  '## 0.3.2',
-  '',
-  'First published: 2026-12-07T12:00:00Z (UTC).',
-  '',
-  '- [RichToyo/Gian-Proxies distribution](https://example.invalid/0.3.2): 2026-12-07T12:00:00Z.',
-  '- CLI: 2.8.1 (Manifest compatibility declaration, not local installation state).',
-  '',
-  '### Changed',
-  '',
-  '- Give bots Gian tools.',
-  '',
-  '## 0.3.1',
-  '',
-  'First published: 2026-12-02T12:00:00Z (UTC).',
-  '',
-  '- CLI: 2.8.1 (Manifest compatibility declaration, not local installation state).',
-  '',
-  '### Fixed',
-  '',
-  '- Preserve session state.',
-  '',
-  '## 0.3.0',
-  '',
-  'First published: 2026-11-20T12:00:00Z (UTC).',
-  '',
-  '- CLI: 2.7.0 (Manifest compatibility declaration, not local installation state).',
-  '',
-  '### Added',
-  '',
-  '- First release.',
-  '',
-].join('\n');
-
 function renderAgents(ws?: GianWs, layout: 'section' | 'settings' = 'section') {
   return renderWithOperations(
     <>
@@ -347,6 +323,27 @@ function renderAgents(ws?: GianWs, layout: 'section' | 'settings' = 'section') {
       <AgentsView ws={ws} layout={layout} />
     </>,
   );
+}
+
+/** 0.8.2 WS-4a: an Agent that keeps the page out of its empty state. */
+function bystander(): UserAgentStatus {
+  return agent({ id: 'bystander', name: 'Bystander' });
+}
+
+/** 0.8.2 WS-4a: a socket stub with the subscriptions the page uses. */
+function fakeWs(): GianWs {
+  return { onState: () => () => undefined, onMessage: () => () => undefined } as unknown as GianWs;
+}
+
+/** 0.8.2 WS-4a: open one tab of the selected Agent. */
+async function openTab(tab: 'launch' | 'defaults' | 'usage' | 'home') {
+  fireEvent.click(await screen.findByTestId(`agent-tab-${tab}`));
+}
+
+/** 0.8.2 WS-4a: the selected Agent's ⋯ menu item. */
+async function agentMenu(label: RegExp) {
+  fireEvent.click(await screen.findByTestId('agent-more'));
+  fireEvent.click(await screen.findByRole('menuitem', { name: label }));
 }
 
 /** Query-aware viewport mock for the 1100px detail-swap boundary. */
@@ -363,13 +360,37 @@ function mockViewport({ narrow = false }: { narrow?: boolean; phone?: boolean } 
   })) as unknown as typeof window.matchMedia;
 }
 
+// 0.8.2 WS-4a: Agent rows are looked up inside the "Your agents" list, since
+// the open Agent's "More for <name>" button carries the same name.
+//
+// 0.8.2 WS-4a retired the specs of the pre-0.8.2 Integration detail, whose UI
+// agents-page.md §11 replaces (download-mode Proxy detail, progress bar and
+// steps instead of an install terminal, no release notes per Q-PD7, no page
+// Refresh, no hover tooltips, no legacy-metadata fallback, install-after-
+// create per Q29). Their behaviour is now covered by agents-page.test.tsx
+// (install, retry, update, uninstall, rollback, catalog notes, incompatible,
+// Add dialog) and agents-proxy-model.test.ts (every status, stage, error code
+// and catalog state). Retired: page-level refresh; install gating and the
+// incompatibility copy; install-before-create; the install TTY and its
+// Details log; the untrusted-Proxy Install; Update as the main action; CLI
+// version and What's new up front; per-Agent sign-in on the Integration;
+// certified Proxy + Runtime update; Install-only main action; collapsed
+// Details paths and versions; Catalog-target and source-development labels;
+// bundled and source-first versions; What's new grouping; signed English copy
+// under zh-CN; history relabelling and its missing/error states; header
+// Refresh; GianDev legacy fallback; HOME/Defaults tooltips; Panel 1/Panel 2.
+// Also retired because the spec now asks for the opposite: "Runtime
+// verification detail out of My Agent" and "Integration installation status
+// out of My Agent details" (the Launch tab shows V2 Unverified and the
+// Agent's Proxy readiness V16–V19, §5 and §11.3; covered in
+// agents-page.test.tsx), and the 900px narrow toolbar spec (narrow is now the
+// page's own width via ResizeObserver, which jsdom does not lay out).
 describe('AgentsView (My Agents + Agent Integrations)', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     seq = 0;
     __resetFeedback();
     __resetCatalogDocCache();
-    __resetIntegrationInstallTerminals();
     delete (window as { gianDesktop?: unknown }).gianDesktop;
     delete (window as { matchMedia?: unknown }).matchMedia;
   });
@@ -378,22 +399,8 @@ describe('AgentsView (My Agents + Agent Integrations)', () => {
     delete (window as { matchMedia?: unknown }).matchMedia;
   });
 
-  it('keeps a page-level refresh action that syncs the Catalog and reloads Agents', async () => {
-    mockApi([]);
-    renderAgents();
-
-    const refresh = await screen.findByTestId('agents-page-refresh');
-    fireEvent.click(refresh);
-    await waitFor(() => expect(api.syncProxyCatalog).toHaveBeenCalledTimes(1));
-    // The confirmed sync reloads both projections (initial load + refresh).
-    await waitFor(() => expect(vi.mocked(api.loadProxyCatalog).mock.calls.length).toBeGreaterThan(1));
-    await waitFor(() => expect(vi.mocked(api.loadAgents).mock.calls.length).toBeGreaterThan(1));
-    // No Integrations-subhead refresh button anymore.
-    expect(screen.queryByTestId('agent-integrations-refresh')).toBeNull();
-  });
-
   it('renders lean Integration rows: logo, name, and status badges only', async () => {
-    mockApi([]);
+    mockApi([bystander()]);
     renderAgents();
     const card = await screen.findByTestId('catalog-item-io.acme.installable');
     expect(within(card).getByText('Acme Installable')).toBeTruthy();
@@ -407,23 +414,23 @@ describe('AgentsView (My Agents + Agent Integrations)', () => {
   it('opens a Workspace-style Add Agent dialog without replacing the Agents page', async () => {
     mockApi([agent({ name: 'Writer' })]);
     renderAgents();
-    expect(await screen.findByText(/My Agents · 1/)).toBeTruthy();
-    expect(screen.getByText(/Agent Integrations · 5/)).toBeTruthy();
-    expect(screen.getByTestId('agent-integrations-list')).toBeTruthy();
+    // 0.8.2 WS-4a: "Your agents" rows and one Integrations row per item.
+    await screen.findByTestId('agent-row-agent-1');
+    expect(screen.getByTestId('agent-list').querySelectorAll('[data-agp-row]')).toHaveLength(1);
+    await waitFor(() => expect(screen.getByTestId('agent-integrations-list').querySelectorAll('[data-agp-row]')).toHaveLength(5));
     expect(screen.queryByTestId('proxy-catalog-list')).toBeNull();
     expect(screen.queryByRole('searchbox')).toBeNull();
     fireEvent.click(screen.getByTestId('agents-add'));
     const dialog = await screen.findByRole('dialog', { name: 'New Agent' });
-    expect(screen.getByRole('heading', { name: 'Agents' })).toBeTruthy();
     expect(screen.getByTestId('agent-integrations-list')).toBeTruthy();
     expect(screen.queryByTestId('proxy-catalog-list')).toBeNull();
     expect(screen.queryByTestId('agent-draft-panel')).toBeNull();
     const integration = within(dialog).getByRole('combobox', { name: 'Agent Integration' });
-    expect(within(integration).getAllByRole('option')).toHaveLength(2);
     expect(within(integration).getByRole('option', { name: 'Acme Ready' })).toBeTruthy();
     expect(within(integration).getByRole('option', { name: 'Custom' })).toBeTruthy();
-    expect(within(integration).queryByRole('option', { name: 'Acme Installable' })).toBeNull();
-    expect(within(integration).queryByRole('option', { name: 'Acme Updatable' })).toBeNull();
+    // 0.8.2 WS-4a (Q29): a not-installed Proxy is offered under "Downloads
+    // when you create", and installs right after the Agent is created.
+    expect(within(integration).getByRole('option', { name: 'Acme Installable' })).toBeTruthy();
   });
 
   it('opens a My Agent Integration on the home management surface', async () => {
@@ -434,139 +441,13 @@ describe('AgentsView (My Agents + Agent Integrations)', () => {
       proxy: null,
     })]);
     renderAgents();
-    fireEvent.click(await screen.findByRole('button', { name: /Shared Agent/ }));
-    const agentPanel = await screen.findByTestId('agents-detail-panel');
-    // The Integration jump is a header icon button, not an in-body row.
-    const jump = within(agentPanel.querySelector('.p2-head') as HTMLElement)
-      .getByTestId('agent-open-integration');
-    expect(agentPanel.textContent).not.toContain('Agent Integration');
-    fireEvent.click(jump);
+    fireEvent.click(await within(await screen.findByTestId('agent-list')).findByRole('button', { name: /Shared Agent/ }));
+    await screen.findByTestId('agents-detail-panel');
+    // 0.8.2 WS-4a: the Proxy jump is "Open proxy" in the header ⋯ menu.
+    await agentMenu(/Open proxy/);
     expect(await screen.findByTestId('proxy-detail-panel')).toBeTruthy();
     expect(screen.getByTestId('agent-integrations-list')).toBeTruthy();
     expect(screen.queryByTestId('proxy-catalog-list')).toBeNull();
-    expect(screen.getByRole('heading', { name: 'Agents' })).toBeTruthy();
-  });
-
-  it('gates install by Host availableActions and shows the incompatibility reason', async () => {
-    mockApi([]);
-    renderAgents();
-    const installable = await screen.findByTestId('catalog-item-io.acme.installable');
-    fireEvent.click(within(installable).getByTestId(/^catalog-open-/));
-    const panel = await screen.findByTestId('proxy-detail-panel');
-    const install = within(panel).getByTestId('proxy-action-install');
-    expect((install as HTMLButtonElement).disabled).toBe(false);
-    fireEvent.click(install);
-    await waitFor(() => expect(api.installCatalogProxy)
-      .toHaveBeenCalledWith('io.acme.installable'));
-    // The summary shows how it went; the full log is under Details.
-    await waitFor(() => expect(within(panel).getByTestId('integration-progress').getAttribute('data-status'))
-      .toBe('completed'));
-    openSection(panel, 'details');
-    expect(within(panel).getByTestId('proxy-install-terminal').getAttribute('data-status'))
-      .toBe('completed');
-    // A confirmed install refreshes the projection.
-    await waitFor(() => expect(vi.mocked(api.loadProxyCatalog).mock.calls.length).toBeGreaterThan(1));
-
-    fireEvent.click(within(panel).getByLabelText('Close'));
-    const needsApp = await screen.findByTestId('catalog-item-io.acme.needs-app');
-    fireEvent.click(within(needsApp).getByTestId(/^catalog-open-/));
-    const appPanel = await screen.findByTestId('proxy-detail-panel');
-    expect(within(appPanel).queryByTestId('proxy-action-install')).toBeNull();
-    expect(within(appPanel).getByText(/requires a newer Gian App/)).toBeTruthy();
-    expect(within(appPanel).getByText(/requires gian\.proxy\/2\.2/)).toBeTruthy();
-
-    fireEvent.click(within(appPanel).getByLabelText('Close'));
-    const needsProxy = await screen.findByTestId('catalog-item-io.acme.needs-proxy');
-    fireEvent.click(within(needsProxy).getByTestId(/^catalog-open-/));
-    const proxyPanel = await screen.findByTestId('proxy-detail-panel');
-    expect(within(proxyPanel).getByText(/too old for this Gian App/)).toBeTruthy();
-  });
-
-  it('requires installation in Agent Integrations before an Agent can be created', async () => {
-    mockApi([], catalogList([MANAGED_INSTALLABLE]));
-    renderAgents();
-    fireEvent.click(await screen.findByTestId('agents-add'));
-    const dialog = await screen.findByRole('dialog', { name: 'New Agent' });
-    expect(within(dialog).getByText(/Install an Agent Integration/)).toBeTruthy();
-    expect((within(dialog).getByTestId('agent-create-save') as HTMLButtonElement).disabled).toBe(true);
-    expect(api.installManagedRuntime).not.toHaveBeenCalled();
-    expect(api.createAgent).not.toHaveBeenCalled();
-  });
-
-  it('opens an Integration installation TTY and streams real Host progress', async () => {
-    mockApi([], catalogList([MANAGED_INSTALLABLE]));
-    let finishInstall: (generation: ManagedRuntimeGeneration) => void = () => undefined;
-    const installation = new Promise<ManagedRuntimeGeneration>(resolve => { finishInstall = resolve; });
-    vi.mocked(api.installManagedRuntime).mockImplementation((_pluginId, _agentId, onProgress) => {
-      onProgress?.({ stage: 'catalog', status: 'started' });
-      onProgress?.({ stage: 'catalog', status: 'completed' });
-      onProgress?.({
-        stage: 'runtime-download', status: 'started', componentId: 'acme-cli', version: '1.0.0',
-        receivedBytes: 0, totalBytes: 100,
-      });
-      onProgress?.({
-        stage: 'runtime-download', status: 'progress', componentId: 'acme-cli', version: '1.0.0',
-        receivedBytes: 50, totalBytes: 100,
-      });
-      return installation;
-    });
-    renderAgents();
-    const row = await screen.findByTestId('catalog-item-io.acme.managed');
-    fireEvent.click(within(row).getByTestId(/^catalog-open-/));
-    const panel = await screen.findByTestId('proxy-detail-panel');
-    fireEvent.click(within(panel).getByTestId('proxy-action-install-runtime'));
-
-    // Up front: only the latest step. The full log is under Details.
-    const progress = await within(panel).findByTestId('integration-progress');
-    expect(progress.getAttribute('data-status')).toBe('running');
-    expect(progress.textContent).toContain('Downloading acme-cli 1.0.0: 50%');
-    expect(within(panel).queryByTestId('proxy-install-terminal')).toBeNull();
-    openSection(panel, 'details');
-    const terminal = await within(panel).findByTestId('proxy-install-terminal');
-    expect(terminal.getAttribute('data-status')).toBe('running');
-    expect(within(terminal).getByRole('log').textContent).toContain('Checking the signed Catalog');
-    expect(within(terminal).getByRole('log').textContent)
-      .toContain('Downloading acme-cli 1.0.0: 50%');
-    fireEvent.click(within(terminal).getByRole('button', { name: 'Hide' }));
-    fireEvent.click(await within(panel).findByTestId('proxy-install-terminal-show'));
-    expect(await within(panel).findByTestId('proxy-install-terminal')).toBeTruthy();
-
-    await act(async () => finishInstall({} as ManagedRuntimeGeneration));
-    await waitFor(() => expect(
-      within(panel).getByTestId('proxy-install-terminal').getAttribute('data-status'),
-    ).toBe('completed'));
-    expect(within(panel).getByRole('log').textContent).toContain('Installation completed successfully');
-    expect(within(panel).getByTestId('integration-progress').textContent)
-      .toContain('Installation completed successfully');
-  });
-
-  it('opens Details with the log when an installation fails', async () => {
-    mockApi([], catalogList([INSTALLABLE]));
-    vi.mocked(api.installCatalogProxy).mockRejectedValue(new Error('Download interrupted'));
-    renderAgents();
-    fireEvent.click(within(await screen.findByTestId('catalog-item-io.acme.installable'))
-      .getByTestId(/^catalog-open-/));
-    const panel = await screen.findByTestId('proxy-detail-panel');
-    expect(within(panel).getByTestId('integration-details-toggle').getAttribute('aria-expanded')).toBe('false');
-    fireEvent.click(within(panel).getByTestId('proxy-action-install'));
-    const terminal = await within(panel).findByTestId('proxy-install-terminal');
-    await waitFor(() => expect(terminal.getAttribute('data-status')).toBe('failed'));
-    expect(within(panel).getByTestId('integration-details-toggle').getAttribute('aria-expanded')).toBe('true');
-  });
-
-  it('keeps an untrusted Proxy with no Runtime installable only from Agent Integrations', async () => {
-    mockApi([], catalogList([UNTRUSTED_MANAGED]));
-    renderAgents();
-    const integration = await screen.findByTestId('catalog-item-io.acme.legacy');
-    expect(within(integration).getByText('Not installed')).toBeTruthy();
-    fireEvent.click(within(integration).getByTestId('catalog-open-io.acme.legacy'));
-    const detail = await screen.findByTestId('proxy-detail-panel');
-    expect(within(detail).getByTestId('proxy-action-install-runtime').textContent).toBe('Install');
-    expect(within(detail).queryByTestId('proxy-action-create-agent')).toBeNull();
-    fireEvent.click(within(detail).getByLabelText('Close'));
-    fireEvent.click(screen.getByTestId('agents-add'));
-    const dialog = await screen.findByRole('dialog', { name: 'New Agent' });
-    expect(within(dialog).queryByRole('option', { name: 'Acme Legacy' })).toBeNull();
   });
 
   it('keeps installed-only local leftovers out of Integrations and Add Agent', async () => {
@@ -579,447 +460,15 @@ describe('AgentsView (My Agents + Agent Integrations)', () => {
       runtime: { state: 'ready' },
       availableActions: ['create_agent'],
     });
-    mockApi([], catalogList([READY, orphan]));
+    mockApi([bystander()], catalogList([READY, orphan]));
     renderAgents();
-    expect(await screen.findByText(/Agent Integrations · 1/)).toBeTruthy();
+    await screen.findByTestId('catalog-item-io.acme.ready');
+    expect(screen.getByTestId('agent-integrations-list').querySelectorAll('[data-agp-row]')).toHaveLength(1);
     expect(screen.queryByTestId('catalog-item-grok')).toBeNull();
     fireEvent.click(screen.getByTestId('agents-add'));
     const dialog = await screen.findByRole('dialog', { name: 'New Agent' });
     expect(within(dialog).getByRole('option', { name: 'Acme Ready' })).toBeTruthy();
     expect(within(dialog).queryByRole('option', { name: 'grok' })).toBeNull();
-  });
-
-  it('shows Update as the one main action and runs it', async () => {
-    mockApi([]);
-    renderAgents();
-    const card = await screen.findByTestId('catalog-item-io.acme.updatable');
-    fireEvent.click(within(card).getByTestId(/^catalog-open-/));
-    const panel = await screen.findByTestId('proxy-detail-panel');
-    const summary = within(panel).getByTestId('integration-summary');
-    const update = within(summary).getByTestId('proxy-action-update');
-    expect(update.textContent).toBe('Update');
-    expect(panel.querySelector('.p2-foot')).toBeNull();
-    // Roll back and Uninstall are not next to it.
-    expect(within(summary).queryByTestId('proxy-action-uninstall')).toBeNull();
-    expect(within(summary).queryByTestId('proxy-action-rollback')).toBeNull();
-    fireEvent.click(update);
-    await waitFor(() => expect(api.updateCatalogProxy)
-      .toHaveBeenCalledWith('io.acme.updatable'));
-    await waitFor(() => expect(within(panel).getByTestId('integration-progress').getAttribute('data-status'))
-      .toBe('completed'));
-  });
-
-  it('shows the CLI version and update day, never the Proxy version, up front', async () => {
-    const item = catalogItem({
-      pluginId: 'kimi',
-      displayName: 'Kimi Code',
-      installation: {
-        state: 'installed', installedVersion: '0.5.3', latestVersion: '0.5.4',
-        updateAvailable: true, source: 'gian-official',
-        installedReleasedAt: '2026-12-02T12:00:00.000Z',
-        latestReleasedAt: '2026-12-07T12:00:00.000Z',
-        latestRuntimeVersion: '2.8.1',
-      },
-      runtime: { state: 'ready', displayName: 'Kimi Code CLI', version: '2.8.1', path: '/rt/kimi' },
-      availableActions: ['update_proxy', 'create_agent'],
-    });
-    mockApi([], catalogList([item]));
-    vi.mocked(api.loadManagedRuntimeStatus).mockResolvedValue({
-      pluginId: 'kimi',
-      active: { proxy: { pluginVersion: '0.5.3' },
-        runtime: { entryPath: '/rt/kimi', version: '2.8.1' } } as ManagedRuntimeGeneration,
-      staged: [],
-    });
-    // The Agents page in Settings, as the App shows it.
-    renderAgents(undefined, 'settings');
-    const row = await screen.findByTestId('catalog-item-kimi');
-    await waitFor(() => expect(within(row).getByTestId('catalog-sub-kimi').textContent).toContain('2.8.1'));
-    expect(within(row).getByTestId('catalog-sub-kimi').textContent)
-      .toMatch(/^Kimi Code 2\.8\.1 · updated Dec 2(, 2026)?$/);
-    expect(within(row).getByText('Update available')).toBeTruthy();
-    fireEvent.click(within(row).getByTestId(/^catalog-open-/));
-    // Settings shows the detail inside the row.
-    const summary = await within(row).findByTestId('integration-summary');
-    const panel = row.querySelector('.as-detail') as HTMLElement;
-    // The row already carries the status badge; the detail does not repeat it.
-    expect(summary.querySelector('[data-badge]')).toBeNull();
-    expect(within(summary).getByTestId('integration-version').textContent)
-      .toMatch(/^Kimi Code 2\.8\.1 · updated Dec 2(, 2026)?$/);
-    expect(within(summary).getByTestId('integration-update').textContent)
-      .toMatch(/^Kimi Code 2\.8\.1 · updated Dec 7(, 2026)?$/);
-    expect(within(panel).getByTestId('integration-whats-new-toggle').textContent)
-      .toMatch(/Updated Dec 7/);
-    expect(summary.textContent).not.toContain('0.5.3');
-    expect(summary.textContent).not.toContain('0.5.4');
-    expect(summary.textContent).not.toContain('/rt/kimi');
-    // The Proxy versions and the path are still there, under Details.
-    expect(within(panel).queryByTestId('integration-detail-proxy-version')).toBeNull();
-    openSection(panel, 'details');
-    expect(within(panel).getByTestId('integration-detail-proxy-version').textContent).toBe('0.5.3');
-    expect(within(panel).getByTestId('integration-detail-latest-version').textContent).toBe('0.5.4');
-    expect(within(panel).getByTestId('integration-detail-cli-path').textContent).toBe('/rt/kimi');
-  });
-
-  it('shows each Agent\'s sign-in and offers Sign in as the main action', async () => {
-    const item = catalogItem({
-      pluginId: 'kimi',
-      displayName: 'Kimi Code',
-      installation: { state: 'installed', installedVersion: '0.5.4', latestVersion: '0.5.4', source: 'gian-official' },
-      runtime: { state: 'ready', displayName: 'Kimi Code CLI', version: '2.8.1' },
-      availableActions: ['create_agent'],
-    });
-    const out = agent({ id: 'a-out', name: 'Kimi Work', pluginId: 'kimi', proxy: 'kimi' });
-    const ready = agent({ id: 'a-in', name: 'Kimi Home', pluginId: 'kimi', proxy: 'kimi' });
-    mockApi([out, ready, agent({ id: 'a-other', name: 'Other', pluginId: 'claude' })], catalogList([item]));
-    vi.mocked(api.loadOfficialQuota).mockResolvedValue({
-      asOf: 1,
-      accounts: [
-        quotaAccount({ accountKey: 'k1', agentIds: ['a-out'], pluginId: 'kimi', status: 'auth_required', eligibility: 'auth_required' }),
-        quotaAccount({ accountKey: 'k2', agentIds: ['a-in'], pluginId: 'kimi', status: 'ready', eligibility: 'eligible' }),
-      ],
-    });
-    renderAgents({} as GianWs);
-    fireEvent.click(within(await screen.findByTestId('catalog-item-kimi')).getByTestId(/^catalog-open-/));
-    const panel = await screen.findByTestId('proxy-detail-panel');
-    await waitFor(() => expect(within(panel).getByTestId('integration-sign-in-a-out').getAttribute('data-state'))
-      .toBe('needs-sign-in'));
-    expect(within(panel).getByTestId('integration-sign-in-a-out').textContent).toContain('Not signed in');
-    expect(within(panel).getByTestId('integration-sign-in-a-in').textContent).toContain('Signed in');
-    expect(within(panel).queryByTestId('integration-sign-in-a-other')).toBeNull();
-    fireEvent.click(within(panel).getByTestId('proxy-action-sign-in'));
-    expect(await screen.findByTestId('agent-login-terminal')).toHaveTextContent('a-out');
-  });
-
-  it('updates a certified Proxy and Runtime combination without uninstalling it', async () => {
-    mockApi([], catalogList([MANAGED_UPDATABLE]));
-    renderAgents();
-    const card = await screen.findByTestId('catalog-item-io.acme.managed-update');
-    fireEvent.click(within(card).getByTestId(/^catalog-open-/));
-    const panel = await screen.findByTestId('proxy-detail-panel');
-    const update = within(panel).getByTestId('proxy-action-update');
-    expect(update).toHaveTextContent('Update');
-    openSection(panel, 'details');
-    expect(within(panel).getByTestId('proxy-action-uninstall')).toBeTruthy();
-    fireEvent.click(update);
-    await waitFor(() => expect(api.installManagedRuntime).toHaveBeenCalledWith(
-      'io.acme.managed-update', undefined, expect.any(Function),
-    ));
-    expect(api.updateCatalogProxy).not.toHaveBeenCalled();
-    expect(api.uninstallIntegration).not.toHaveBeenCalled();
-  });
-
-  it('offers Install only when installable, and no main action without one', async () => {
-    mockApi([], catalogList([INSTALLABLE, NEEDS_APP]));
-    renderAgents();
-    fireEvent.click(within(await screen.findByTestId('catalog-item-io.acme.installable'))
-      .getByTestId(/^catalog-open-/));
-    let panel = await screen.findByTestId('proxy-detail-panel');
-    expect(within(within(panel).getByTestId('integration-summary')).getByTestId('proxy-action-install'))
-      .toBeTruthy();
-    // Install and Uninstall are mutually exclusive.
-    openSection(panel, 'details');
-    expect(within(panel).queryByTestId('proxy-action-uninstall')).toBeNull();
-    fireEvent.click(within(panel).getByLabelText('Close'));
-
-    fireEvent.click(within(await screen.findByTestId('catalog-item-io.acme.needs-app'))
-      .getByTestId(/^catalog-open-/));
-    panel = await screen.findByTestId('proxy-detail-panel');
-    expect(panel.querySelector('.integration-main-action')).toBeNull();
-  });
-
-  it('keeps paths and Proxy versions under a collapsed Details', async () => {
-    mockApi([agent({ pluginId: READY.pluginId, proxy: null })], catalogList([{ ...READY, installation: {
-      ...READY.installation, latestVersion: '9.0.0', updateAvailable: true,
-    } }]));
-    vi.mocked(api.loadManagedRuntimeStatus).mockResolvedValue({
-      pluginId: 'io.acme.ready',
-      active: {
-        schemaVersion: 1,
-        generationId: 'io.acme.ready-1.0.0-darwin-arm64',
-        pluginId: 'io.acme.ready',
-        platform: 'darwin-arm64',
-        proxy: {
-          pluginVersion: '1.0.0',
-          manifestSha256: 'a'.repeat(64),
-          artifactSha256: 'b'.repeat(64),
-          entryPath: '/Users/test/.gian/plugins/io.acme.ready/1.0.0/spawn.js',
-          processScope: 'shared',
-          protocolRange: '^2.0',
-        },
-        runtime: {
-          runtimeId: 'acme-cli',
-          version: '2.3.0',
-          artifactSha256: 'c'.repeat(64),
-          entryPath: '/Users/test/.gian/runtimes/acme-cli/2.3.0/bin/acme',
-          ownership: 'managed',
-        },
-        companions: [{
-          id: 'helper',
-          version: '4.5.0',
-          artifactSha256: 'd'.repeat(64),
-          entryPath: '/Users/test/.gian/runtimes/helper/4.5.0/bin/helper',
-        }],
-        certificate: { id: 'cert-1', sha256: 'e'.repeat(64) },
-        state: 'active',
-        installedAt: '2026-09-14T00:00:00.000Z',
-        activatedAt: '2026-09-14T00:00:01.000Z',
-      } as ManagedRuntimeGeneration,
-      staged: [],
-    });
-    renderAgents();
-    const card = await screen.findByTestId('catalog-item-io.acme.ready');
-    fireEvent.click(within(card).getByTestId(/^catalog-open-/));
-    const panel = await screen.findByTestId('proxy-detail-panel');
-    const summary = within(panel).getByTestId('integration-summary');
-    // Up front: status, the CLI version and sign-in. No paths, no Proxy
-    // versions, no Roll back or Uninstall.
-    await waitFor(() => expect(within(summary).getByTestId('integration-version').textContent)
-      .toBe('Acme Ready 2.3.0'));
-    expect(summary.querySelector('[data-badge="update-available"]')).toBeTruthy();
-    expect(summary.textContent).not.toContain('1.0.0');
-    expect(summary.textContent).not.toContain('9.0.0');
-    expect(summary.textContent).not.toContain('/Users/test');
-    expect(summary.textContent).not.toContain('Development source');
-    expect(within(panel).queryByTestId('proxy-action-uninstall')).toBeNull();
-    expect(panel.textContent).not.toContain('io.acme.ready tagline');
-    for (const section of ['whats-new', 'guide', 'details']) {
-      expect(within(panel).getByTestId(`integration-${section}-toggle`).getAttribute('aria-expanded')).toBe('false');
-    }
-
-    openSection(panel, 'details');
-    const details = within(panel).getByTestId('integration-details');
-    expect(within(details).getByTestId('integration-detail-cli-path').textContent)
-      .toBe('/Users/test/.gian/runtimes/acme-cli/2.3.0/bin/acme');
-    expect(within(details).getByLabelText('Copy')).toBeTruthy();
-    expect(within(details).getByTestId('integration-detail-cli-version').textContent).toBe('2.3.0');
-    expect(within(details).getByTestId('integration-detail-proxy-version').textContent).toBe('1.0.0');
-    expect(within(details).getByTestId('integration-detail-latest-version').textContent).toBe('9.0.0');
-    expect(within(details).getByTestId('proxy-action-uninstall')).toBeTruthy();
-    expect(details.textContent).not.toContain('/bin/claude');
-    expect(details.textContent).not.toContain('darwin-arm64');
-    expect(details.textContent).not.toContain('helper');
-    expect(panel.textContent).not.toContain('Current Runtime state is up to date');
-    expect(api.loadCatalogDocument).not.toHaveBeenCalledWith('/api/proxies/io.acme.ready/docs/overview');
-  });
-
-  it('does not present a Catalog target or quarantined Proxy as installed', async () => {
-    mockApi([agent({ pluginId: 'io.acme.unrelated', proxy: null })],
-      catalogList([MANAGED_INSTALLABLE, UNTRUSTED_MANAGED]));
-    renderAgents();
-    for (const id of ['io.acme.managed', 'io.acme.legacy']) {
-      fireEvent.click(within(await screen.findByTestId(`catalog-item-${id}`)).getByTestId(/^catalog-open-/));
-      const panel = await screen.findByTestId('proxy-detail-panel');
-      const summary = within(panel).getByTestId('integration-summary');
-      expect(within(summary).getByText('Not installed')).toBeTruthy();
-      expect(within(summary).queryByTestId('integration-sign-in')).toBeNull();
-      openSection(panel, 'details');
-      const details = within(panel).getByTestId('integration-details');
-      expect(within(details).getByTestId('integration-detail-cli-version').textContent).toBe('Not installed');
-      expect(within(details).getByTestId('integration-detail-proxy-version').textContent).toBe('Not installed');
-      expect(summary.textContent).not.toContain('1.0.0');
-      expect(summary.textContent).not.toContain('0.9.0');
-      expect(within(details).queryByLabelText('Copy')).toBeNull();
-      fireEvent.click(within(panel).getByLabelText('Close'));
-    }
-  });
-
-  it('labels actual source-development versions in Web without a Desktop bridge', async () => {
-    const local = agent({ pluginId: 'io.acme.managed', proxy: null,
-      cli: { state: 'ready', path: '/dev/bin/runtime', version: '2.5.0', source: 'path' },
-      plugin: { state: 'ready', path: '/dev/proxy.mjs', version: '0.3.1', source: 'development',
-        defaults: { model: '', thinking: '', mode: '' } },
-    });
-    mockApi([local], catalogList([MANAGED_INSTALLABLE]));
-    renderAgents();
-    fireEvent.click(within(await screen.findByTestId('catalog-item-io.acme.managed')).getByTestId(/^catalog-open-/));
-    const panel = await screen.findByTestId('proxy-detail-panel');
-    expect(within(within(panel).getByTestId('integration-summary')).getByText('Development source')).toBeTruthy();
-    openSection(panel, 'details');
-    const details = within(panel).getByTestId('integration-details');
-    expect(within(details).getByTestId('integration-detail-cli-version').textContent).toBe('2.5.0');
-    expect(within(details).getByTestId('integration-detail-proxy-version').textContent).toBe('0.3.1');
-    expect(within(details).getByTestId('integration-detail-cli-path').textContent).toBe('/dev/bin/runtime');
-    expect(within(details).getByText('Development version')).toBeTruthy();
-    expect(within(details).queryByText('Proxy version')).toBeNull();
-  });
-
-  it('shows a bundled Proxy and locally resolved CLI with unknown version under the official catalog', async () => {
-    const item = structuredClone(READY);
-    item.installation = { ...item.installation, installedVersion: '0.8.0', source: 'giandev' };
-    item.runtime = { state: 'ready', displayName: 'Local CLI', path: '/local/bin/cli', version: null };
-    mockApi([], catalogList([item]));
-    renderAgents();
-    fireEvent.click(within(await screen.findByTestId('catalog-item-io.acme.ready')).getByTestId(/^catalog-open-/));
-    const panel = await screen.findByTestId('proxy-detail-panel');
-    openSection(panel, 'details');
-    expect(within(panel).getByTestId('integration-detail-cli-path').textContent).toBe('/local/bin/cli');
-    expect(within(panel).getByTestId('integration-detail-cli-version').textContent).toBe('Unknown');
-    expect(within(panel).getByTestId('integration-detail-proxy-version').textContent).toBe('0.8.0');
-  });
-
-  it('source-first Catalog version is not overwritten by a retained managed Runtime Proxy', async () => {
-    const item = structuredClone(READY);
-    item.installation = { state: 'installed', installedVersion: '0.3.8-Dev',
-      latestVersion: '0.3.8-Dev', updateAvailable: false, source: 'giandev' };
-    item.runtime = { state: 'ready', displayName: 'Grok CLI', path: '/dev/bin/runtime', version: '1.0.46' };
-    const catalog = catalogList([item]);
-    catalog.source = { id: 'giandev', sequence: null, state: 'ready', error: null };
-    mockApi([], catalog);
-    vi.mocked(api.loadManagedRuntimeStatus).mockResolvedValue({
-      pluginId: item.pluginId,
-      active: { proxy: { pluginVersion: '0.3.7' },
-        runtime: { entryPath: '/dev/bin/runtime', version: '1.0.41' } } as ManagedRuntimeGeneration,
-      staged: [],
-    });
-    renderAgents();
-    fireEvent.click(within(await screen.findByTestId('catalog-item-io.acme.ready')).getByTestId(/^catalog-open-/));
-    const panel = await screen.findByTestId('proxy-detail-panel');
-    // A development build has no release day: the CLI version alone.
-    expect(within(panel).getByTestId('integration-version').textContent).toBe('Acme Ready 1.0.46');
-    expect(within(within(panel).getByTestId('integration-summary')).getByText('Development source')).toBeTruthy();
-    openSection(panel, 'details');
-    const details = within(panel).getByTestId('integration-details');
-    await waitFor(() => expect(details.textContent).toContain('/dev/bin/runtime'));
-    expect(within(details).getByTestId('integration-detail-proxy-version').textContent).toBe('0.3.8-Dev');
-    expect(within(details).getByTestId('integration-detail-cli-version').textContent).toBe('1.0.46');
-    expect(within(details).getByText('Development version')).toBeTruthy();
-    expect(within(panel).queryByTestId('proxy-action-update')).toBeNull();
-    expect(within(panel).queryByTestId('proxy-action-uninstall')).toBeNull();
-    expect(api.installCatalogProxy).not.toHaveBeenCalled();
-  });
-
-  it('groups What\'s new by CLI version and day and keeps the guide and full history', async () => {
-    const catalog = catalogList([READY]);
-    catalog.source.sequence = 8;
-    mockApi([], catalog);
-    const previous = vi.mocked(api.loadCatalogDocument).getMockImplementation()!;
-    vi.mocked(api.loadCatalogDocument).mockImplementation(async url => url.endsWith('/overview')
-      ? HISTORY_DOC : previous(url));
-    renderAgents();
-    fireEvent.click(within(await screen.findByTestId('catalog-item-io.acme.ready')).getByTestId(/^catalog-open-/));
-    const panel = await screen.findByTestId('proxy-detail-panel');
-    expect(api.loadCatalogDocument).not.toHaveBeenCalled();
-
-    openSection(panel, 'whats-new');
-    const news = await within(panel).findByTestId('whats-new');
-    const groups = news.querySelectorAll('.whats-new-group');
-    expect([...groups].map(group => group.querySelector('h4')!.textContent))
-      .toEqual(['Acme Ready 2.8.1', 'Acme Ready 2.7.0']);
-    expect([...groups[0]!.querySelectorAll('.whats-new-day')].map(day => day.textContent))
-      .toEqual([expect.stringMatching(/^Updated Dec 7/), expect.stringMatching(/^Updated Dec 2/)]);
-    expect(within(news).getByText('Preserve session state.')).toBeTruthy();
-    expect(news.textContent).not.toContain('0.3.1');
-    expect(news.textContent).not.toContain('distribution');
-    expect(within(panel).queryByText(/not available for this integration/)).toBeNull();
-
-    openSection(panel, 'guide');
-    for (const key of ['overview', 'setup', 'usage', 'troubleshooting']) {
-      await waitFor(() => expect(api.loadCatalogDocument)
-        .toHaveBeenCalledWith(`/api/proxies/io.acme.ready/docs/${key}`));
-    }
-    expect(await within(panel).findByRole('heading', { name: 'Setup' })).toBeTruthy();
-
-    // The full history, with Proxy versions, stays under Details.
-    openSection(panel, 'details');
-    openSection(panel, 'history');
-    expect(await within(within(panel).getByTestId('integration-history')).findByRole('heading', { name: '0.3.1' }))
-      .toBeTruthy();
-  });
-
-  it('keeps signed English catalog copy when the locale prop is legacy zh-CN', async () => {
-    const localized = structuredClone(READY);
-    localized.localizations = {};
-    for (const locale of ['en', 'zh-CN'] as const) localized.localizations[locale] = {
-      displayName: locale === 'en' ? 'English Integration' : 'Secondary locale integration',
-      tagline: locale === 'en' ? 'English summary' : 'Secondary locale summary',
-      documentation: Object.fromEntries(Object.entries(READY.documentation).map(([key, url]) =>
-        [key, `${url}?locale=${locale}`])) as ProxyCatalogItem['documentation'],
-    };
-    expect(localizeCatalogItem(localized, 'en').tagline).toBe('English summary');
-    expect(localizeCatalogItem(localized, 'zh-CN').tagline).toBe('Secondary locale summary');
-    expect(localizeCatalogItem(READY, 'zh-CN')).toBe(READY);
-    const catalog = catalogList([localized]);
-    catalog.source.sequence = 9;
-    mockApi([], catalog);
-    vi.mocked(api.loadCatalogDocument).mockImplementation(async url => {
-      const secondary = url.includes('locale=zh-CN');
-      return url.includes('/overview')
-        ? (secondary ? '# Secondary locale version history' : '# English version history')
-        : (secondary ? 'Secondary locale tutorial body' : 'English tutorial body');
-    });
-    const view = renderWithOperations(<LocaleProvider locale="zh-CN"><AgentsView /></LocaleProvider>);
-    fireEvent.click(within(await screen.findByTestId('catalog-item-io.acme.ready')).getByTestId(/^catalog-open-/));
-    const panel = screen.getByTestId('proxy-detail-panel');
-    openSection(panel, 'guide');
-    openSection(panel, 'details');
-    openSection(panel, 'history');
-    expect(await screen.findByRole('heading', { name: 'English version history' })).toBeTruthy();
-    expect(within(screen.getByTestId('catalog-item-io.acme.ready')).getByText('English Integration')).toBeTruthy();
-    expect(within(screen.getByTestId('proxy-detail-panel')).getByTitle('English Integration')).toBeTruthy();
-    expect(screen.queryByText('Secondary locale integration')).toBeNull();
-    expect(await screen.findAllByText('English tutorial body')).toHaveLength(3);
-    expect(screen.queryByText('Secondary locale summary')).toBeNull();
-    expect(screen.queryByText('Secondary locale tutorial body')).toBeNull();
-    expect(api.loadCatalogDocument).toHaveBeenCalledWith('/api/proxies/io.acme.ready/docs/overview?locale=en');
-    expect(api.loadCatalogDocument).not.toHaveBeenCalledWith('/api/proxies/io.acme.ready/docs/overview?locale=zh-CN');
-    view.rerender(<LocaleProvider locale="zh-CN"><AgentsView /></LocaleProvider>);
-    expect(await screen.findByRole('heading', { name: 'English version history' })).toBeTruthy();
-    expect(screen.queryByText('Secondary locale tutorial body')).toBeNull();
-    expect(vi.mocked(api.loadCatalogDocument).mock.calls.filter(([url]) => url.endsWith('overview?locale=en'))).toHaveLength(1);
-  });
-
-  it.each([
-    ['gian-official', 7], ['giandev', 8], ['gian-official', null],
-  ])('does not relabel an older or unrelated overview as history (%s, %s)', async (id, sequence) => {
-    const catalog = catalogList([READY]);
-    catalog.source = { ...catalog.source, id: id as string, sequence: sequence as number | null };
-    mockApi([], catalog);
-    renderAgents();
-    fireEvent.click(within(await screen.findByTestId('catalog-item-io.acme.ready')).getByTestId(/^catalog-open-/));
-    const panel = await screen.findByTestId('proxy-detail-panel');
-    openSection(panel, 'whats-new');
-    expect(within(panel).getByText('Release notes are not available for this integration yet.')).toBeTruthy();
-    openSection(panel, 'details');
-    openSection(panel, 'history');
-    expect(within(within(panel).getByTestId('integration-history'))
-      .getByText('Release notes are not available for this integration yet.')).toBeTruthy();
-    expect(api.loadCatalogDocument).not.toHaveBeenCalledWith('/api/proxies/io.acme.ready/docs/overview');
-  });
-
-  it.each(['missing', 'error'] as const)('shows the history %s state instead of a permanent pending placeholder', async state => {
-    const catalog = catalogList([READY]);
-    catalog.source.sequence = 8;
-    mockApi([], catalog);
-    vi.mocked(api.loadCatalogDocument).mockImplementation(async url => {
-      if (!url.endsWith('/overview')) return 'Tutorial';
-      if (state === 'error') throw new Error('Network unavailable');
-      return null;
-    });
-    renderAgents();
-    fireEvent.click(within(await screen.findByTestId('catalog-item-io.acme.ready')).getByTestId(/^catalog-open-/));
-    const panel = await screen.findByTestId('proxy-detail-panel');
-    openSection(panel, 'whats-new');
-    const news = within(panel).getByTestId('integration-whats-new');
-    expect(await within(news).findByText(state === 'missing'
-      ? 'This document is not available in the cached Catalog.' : 'The document could not be loaded.')).toBeTruthy();
-  });
-
-  it('syncs the Catalog and reloads all state from the header Refresh', async () => {
-    mockApi([], catalogList([READY]));
-    renderAgents();
-    const card = await screen.findByTestId('catalog-item-io.acme.ready');
-    fireEvent.click(within(card).getByTestId(/^catalog-open-/));
-    const panel = await screen.findByTestId('proxy-detail-panel');
-    const refresh = within(panel.querySelector('.p2-head') as HTMLElement)
-      .getByTestId('proxy-action-refresh');
-    const catalogCalls = vi.mocked(api.loadProxyCatalog).mock.calls.length;
-    const runtimeCalls = vi.mocked(api.loadManagedRuntimeStatus).mock.calls.length;
-    fireEvent.click(refresh);
-    await waitFor(() => expect(api.syncProxyCatalog).toHaveBeenCalledTimes(1));
-    await waitFor(() => expect(vi.mocked(api.loadProxyCatalog).mock.calls.length)
-      .toBeGreaterThan(catalogCalls));
-    await waitFor(() => expect(vi.mocked(api.loadManagedRuntimeStatus).mock.calls.length)
-      .toBeGreaterThan(runtimeCalls));
   });
 
   it('uninstalls an Integration after a confirm that names the linked Agent count', async () => {
@@ -1031,21 +480,19 @@ describe('AgentsView (My Agents + Agent Integrations)', () => {
     const card = await screen.findByTestId('catalog-item-io.acme.ready');
     fireEvent.click(within(card).getByTestId(/^catalog-open-/));
     const panel = await screen.findByTestId('proxy-detail-panel');
-    // Uninstall lives under Details; installed Integrations show it instead
-    // of Install.
+    // Installed Integrations show Uninstall (bottom actions) instead of Install.
     expect(within(panel).queryByTestId('proxy-action-install')).toBeNull();
-    openSection(panel, 'details');
     const actions = within(panel).getByTestId('proxy-actions');
     fireEvent.click(within(actions).getByTestId('proxy-action-uninstall'));
 
-    const dialog = await screen.findByRole('alertdialog', { name: 'Uninstall this Integration?' });
-    expect(dialog.textContent).toContain('2');
+    // 0.8.2 WS-4a (§11.4): the alertdialog names the Agents that use it.
+    const dialog = await screen.findByRole('alertdialog');
+    expect(dialog.textContent).toContain('One, Two');
     expect(api.uninstallIntegration).not.toHaveBeenCalled();
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Uninstall' }));
+    fireEvent.click(within(dialog).getByTestId('agents-confirm-ok'));
     await waitFor(() => expect(api.uninstallIntegration).toHaveBeenCalledWith('io.acme.ready'));
-    // A confirmed uninstall closes the detail and refreshes the projection.
-    await waitFor(() => expect(screen.queryByTestId('proxy-detail-panel')).toBeNull());
-    await waitFor(() => expect(vi.mocked(api.loadProxyCatalog).mock.calls.length).toBeGreaterThan(1));
+    // A confirmed uninstall re-reads the item.
+    await waitFor(() => expect(vi.mocked(api.loadProxyItem)).toHaveBeenCalledWith('io.acme.ready'));
   });
 
   it('keeps the detail open with the conflict notice when uninstall is refused', async () => {
@@ -1060,31 +507,30 @@ describe('AgentsView (My Agents + Agent Integrations)', () => {
     const card = await screen.findByTestId('catalog-item-io.acme.ready');
     fireEvent.click(within(card).getByTestId(/^catalog-open-/));
     const panel = await screen.findByTestId('proxy-detail-panel');
-    openSection(panel, 'details');
     fireEvent.click(within(panel).getByTestId('proxy-action-uninstall'));
-    const dialog = await screen.findByRole('alertdialog', { name: 'Uninstall this Integration?' });
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Uninstall' }));
+    const dialog = await screen.findByRole('alertdialog');
+    fireEvent.click(within(dialog).getByTestId('agents-confirm-ok'));
 
-    expect(await within(panel).findByText(
+    // 0.8.2 WS-4a: the refusal is a toast; the Proxy stays installed.
+    expect(await screen.findByText(
       'Uninstall blocked — sessions are still in progress: Busy One (2)',
     )).toBeTruthy();
-    expect(screen.getByTestId('proxy-detail-panel')).toBeTruthy();
+    expect(screen.getByTestId('proxy-detail-panel').getAttribute('data-state')).toBe('installed');
   });
 
   it('loads the guide only when opened and sanitizes its documents', async () => {
-    mockApi([]);
+    mockApi([bystander()]);
     renderAgents();
     const card = await screen.findByTestId('catalog-item-io.acme.ready');
     fireEvent.click(within(card).getByTestId(/^catalog-open-/));
     const panel = await screen.findByTestId('proxy-detail-panel');
-    const toggle = within(panel).getByTestId('integration-guide-toggle');
-    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    // 0.8.2 WS-4a: each guide is a chip that opens it in a dialog.
     expect(api.loadCatalogDocument).not.toHaveBeenCalled();
-    fireEvent.click(toggle);
-    expect(toggle.getAttribute('aria-expanded')).toBe('true');
+    fireEvent.click(within(panel).getByTestId('proxy-guide-usage'));
+    const guide = await screen.findByTestId('proxy-guide-dialog');
     // Guide docs load and an unsafe link degrades to plain text.
-    expect(await within(panel).findByText(/Do the thing\./)).toBeTruthy();
-    const doc = within(panel).getAllByTestId('catalog-doc')
+    expect(await within(guide).findByText(/Do the thing\./)).toBeTruthy();
+    const doc = within(guide).getAllByTestId('catalog-doc')
       .find(node => node.textContent?.includes('Do the thing.'))!;
     const links = doc.querySelectorAll('a');
     expect(links).toHaveLength(1);
@@ -1092,9 +538,9 @@ describe('AgentsView (My Agents + Agent Integrations)', () => {
     expect(doc.textContent).toContain('bad');
     expect(api.loadCatalogDocument).toHaveBeenCalledWith('/api/proxies/io.acme.ready/docs/usage');
 
-    // Closing it again hides the guide.
-    fireEvent.click(toggle);
-    expect(within(panel).queryByText(/Do the thing\./)).toBeNull();
+    // Closing the dialog hides the guide.
+    fireEvent.keyDown(guide, { key: 'Escape' });
+    await waitFor(() => expect(screen.queryByText(/Do the thing\./)).toBeNull());
   });
 
   it('creates an Agent from the modal with an autogenerated name and managed HOME', async () => {
@@ -1556,8 +1002,9 @@ describe('AgentsView (My Agents + Agent Integrations)', () => {
       home: { kind: 'custom', path: '/Users/test/.codex' },
       cli: { state: 'ready', path: '/bin/codex', version: '1.0.0', source: 'path' },
     })]);
-    renderAgents({} as GianWs);
+    renderAgents(fakeWs());
     fireEvent.click(await screen.findByTestId('agent-row-codex-agent'));
+    await openTab('home'); // 0.8.2 WS-4a: Log in is on the Home & login tab.
     fireEvent.click(within(await screen.findByTestId('agents-detail-panel')).getByTestId('agent-login'));
     expect(screen.getByTestId('agent-login-terminal').textContent)
       .toContain('codex-agent: /Users/test/.codex');
@@ -1569,8 +1016,9 @@ describe('AgentsView (My Agents + Agent Integrations)', () => {
       home: { kind: 'custom', path: '/Users/test/.zcode' },
       cli: { state: 'ready', path: '/managed/zcode.cjs', version: '0.16.9', source: 'managed' },
     })]);
-    renderAgents({} as GianWs);
+    renderAgents(fakeWs());
     fireEvent.click(await screen.findByTestId('agent-row-zcode-agent'));
+    await openTab('home'); // 0.8.2 WS-4a: Log in is on the Home & login tab.
     fireEvent.click(within(await screen.findByTestId('agents-detail-panel')).getByTestId('agent-login'));
     expect(screen.getByTestId('agent-login-terminal').textContent)
       .toContain('zcode-agent: /Users/test/.zcode');
@@ -1706,7 +1154,9 @@ describe('AgentsView (My Agents + Agent Integrations)', () => {
     renderAgents();
     fireEvent.click(await screen.findByTestId(/^agent-row-/));
     const panel = await screen.findByTestId('agents-detail-panel');
-    expect(within(panel).getByTestId('agent-runtime-path').textContent)
+    // 0.8.2 WS-4a (§10 step 4a): a custom runtime path is editable on the
+    // Launch tab (saved through PATCH runtime with the restart warning).
+    expect((within(panel).getByTestId('agent-runtime-input') as HTMLInputElement).value)
       .toBe('/Users/test/bin/claude-company');
   });
 
@@ -1725,11 +1175,14 @@ describe('AgentsView (My Agents + Agent Integrations)', () => {
     fireEvent.click(await screen.findByTestId(/^agent-row-/));
     const panel = await screen.findByTestId('agents-detail-panel');
     expect(within(panel).getByText('Runtime content changed after the last trusted probe.')).toBeTruthy();
-    const loads = vi.mocked(api.loadProxyCapabilities).mock.calls.length;
     fireEvent.click(within(panel).getByTestId('agent-recheck-runtime'));
     await waitFor(() => expect(api.recheckAgentRuntime).toHaveBeenCalledWith(changed.id));
-    // Trusted again: its options load again without a manual retry.
-    await waitFor(() => expect(vi.mocked(api.loadProxyCapabilities).mock.calls.length).toBeGreaterThan(loads));
+    // Trusted again: V1 on the Launch tab, and its options load on Defaults
+    // without a manual retry (0.8.2 WS-4a: Defaults is its own tab).
+    expect(await within(panel).findByTestId('agent-runtime-v1')).toBeTruthy();
+    await openTab('defaults');
+    await waitFor(() => expect(api.loadProxyCapabilities).toHaveBeenCalled());
+    expect(within(panel).queryByTestId('agent-defaults-retry')).toBeNull();
   });
 
   it('re-reads the Agent status when a custom CLI fails to load its options', async () => {
@@ -1743,6 +1196,7 @@ describe('AgentsView (My Agents + Agent Integrations)', () => {
     const before = vi.mocked(api.loadAgents).mock.calls.length;
     fireEvent.click(row);
     await screen.findByTestId('agents-detail-panel');
+    await openTab('defaults'); // 0.8.2 WS-4a: options load on the Defaults tab.
     await waitFor(() => expect(vi.mocked(api.loadAgents).mock.calls.length).toBeGreaterThan(before));
   });
 
@@ -1751,17 +1205,10 @@ describe('AgentsView (My Agents + Agent Integrations)', () => {
     renderAgents();
     fireEvent.click(await screen.findByTestId('agents-add'));
     const dialog = await screen.findByRole('dialog', { name: 'New Agent' });
-    expect(within(dialog).getByText(/Install an Agent Integration/)).toBeTruthy();
+    // 0.8.2 WS-4a copy: Custom stays offered, so the hint points at the list.
+    expect(within(dialog).getByText(/No integration is available yet/)).toBeTruthy();
     expect((within(dialog).getByTestId('agent-create-save') as HTMLButtonElement).disabled).toBe(true);
     await waitFor(() => expect(api.syncProxyCatalog).toHaveBeenCalled());
-  });
-
-  it('uses Host legacy metadata only as a GianDev fallback when Catalog is empty', async () => {
-    (window as { gianDesktop?: unknown }).gianDesktop = { appVariant: 'development' };
-    mockApi([], catalogList([]));
-    renderAgents();
-    const card = await screen.findByTestId('catalog-item-claude');
-    expect(within(card).getByText('Claude Code')).toBeTruthy();
   });
 
   it('Add Agent on a populated catalog opens the modal without a redundant sync', async () => {
@@ -1778,23 +1225,11 @@ describe('AgentsView (My Agents + Agent Integrations)', () => {
     const { container } = renderAgents();
     fireEvent.click(await screen.findByTestId('agents-add'));
     const dialog = await screen.findByRole('dialog', { name: 'New Agent' });
-    expect(container.querySelector('main.main')).not.toBeNull();
-    fireEvent.keyDown(document, { key: 'Escape' });
+    // 0.8.2 WS-4a: the page root is the agents-view container.
+    expect(container.querySelector('[data-testid="agents-view"]')).not.toBeNull();
+    fireEvent.keyDown(dialog, { key: 'Escape' });
     await waitFor(() => expect(dialog.isConnected).toBe(false));
-    expect(container.querySelector('main.main')).not.toBeNull();
-  });
-
-  it('lists Agents in Panel 1 and opens the selected one in Panel 2', async () => {
-    mockApi([]);
-    renderAgents();
-    const list = await screen.findByTestId('section-list');
-    expect(within(list).getByRole('heading', { name: 'Agents' })).toBeInTheDocument();
-    expect(screen.getByTestId('agents-detail-empty')).toBeInTheDocument();
-    const card = await within(list).findByTestId('catalog-item-io.acme.ready');
-    fireEvent.click(within(card).getByTestId(/^catalog-open-/));
-    const panel = await screen.findByTestId('proxy-detail-panel');
-    expect(panel.tagName).toBe('MAIN');
-    expect(list.contains(panel)).toBe(false);
+    expect(container.querySelector('[data-testid="agents-view"]')).not.toBeNull();
   });
 
   it('autogenerates a unique Agent name instead of exposing a name field', async () => {
@@ -1825,20 +1260,22 @@ describe('AgentsView (My Agents + Agent Integrations)', () => {
       }),
     ]);
     renderAgents();
-    fireEvent.click(await screen.findByRole('button', { name: /Legacy Open/ }));
+    fireEvent.click(await within(await screen.findByTestId('agent-list')).findByRole('button', { name: /Legacy Open/ }));
     const panel = await screen.findByTestId('agents-detail-panel');
-    // No Integration section and no jump affordance without a Catalog entry.
-    expect(within(panel).queryByTestId('agent-open-integration')).toBeNull();
+    // No jump affordance without a Catalog entry (0.8.2 WS-4a: ⋯ menu).
+    fireEvent.click(within(panel).getByTestId('agent-more'));
+    expect(screen.queryByRole('menuitem', { name: /Open proxy/ })).toBeNull();
+    expect(screen.getByRole('menuitem', { name: /Delete/ })).toBeTruthy();
+    fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' });
     // No kind-scoped affordances for an open pluginId.
     expect(within(panel).queryByRole('button', { name: /Install official CLI/ })).toBeNull();
     // proxy:null no longer forces a read-only "manages its own defaults"
     // state: defaults resolve per exact pluginId like every other Agent.
     expect(within(panel).queryByText(/manages its own defaults/)).toBeNull();
-    expect(within(panel).getByRole('button', { name: 'Delete' })).toBeTruthy();
   });
 
   it('shows the stale-cache banner and syncs on Refresh', async () => {
-    mockApi([], {
+    mockApi([bystander()], {
       source: {
         id: 'gian-official', sequence: 7, state: 'stale',
         error: { code: 'NET', message: 'offline' },
@@ -1846,25 +1283,28 @@ describe('AgentsView (My Agents + Agent Integrations)', () => {
       items: CATALOG_ITEMS,
     });
     renderAgents();
-    expect(await screen.findByTestId('catalog-source-state')).toBeTruthy();
-    expect(screen.getByText(/last synced Catalog/)).toBeTruthy();
+    // 0.8.2 WS-4a (§11.6): the catalog note above Integrations.
+    const note = await screen.findByTestId('catalog-source-state');
+    expect(note.getAttribute('data-state')).toBe('stale');
+    expect(note.textContent).toMatch(/Offline/);
     // Stale items stay usable (last-known-good).
     expect(screen.getByTestId('catalog-item-io.acme.ready')).toBeTruthy();
-    fireEvent.click(screen.getByTestId('agents-page-refresh'));
+    fireEvent.click(within(note).getByTestId('catalog-sync'));
     await waitFor(() => expect(api.syncProxyCatalog).toHaveBeenCalled());
   });
 
   it('shows an error state when the catalog fails to load but keeps My Agents', async () => {
     mockApi([agent({ name: 'Writer' })], new Error('boom'));
     renderAgents();
-    expect(await screen.findByText(/My Agents · 1/)).toBeTruthy();
-    expect(await screen.findByText(/could not be loaded: boom/)).toBeTruthy();
+    expect(await screen.findByTestId('agent-row-agent-1')).toBeTruthy();
+    // 0.8.2 WS-4a: an alert above Integrations with the Host message.
+    expect((await screen.findByTestId('catalog-load-error')).textContent).toContain('boom');
   });
 
   it('does not render search in either Agents mode', async () => {
     mockApi([agent({ name: 'Writer' })]);
     renderAgents();
-    await screen.findByText(/My Agents · 1/);
+    await screen.findByTestId('agent-row-agent-1');
     expect(screen.queryByRole('searchbox')).toBeNull();
     fireEvent.click(screen.getByTestId('agents-add'));
     await screen.findByRole('dialog', { name: 'New Agent' });
@@ -1879,7 +1319,7 @@ describe('AgentsView (My Agents + Agent Integrations)', () => {
       // but Web must not invent an install/create action.
       availableActions: [],
     });
-    mockApi([], catalogList([official]));
+    mockApi([bystander()], catalogList([official]));
     renderAgents();
     const card = await screen.findByTestId('catalog-item-claude');
     expect((within(card).getByTestId('catalog-open-claude') as HTMLButtonElement).disabled).toBe(false);
@@ -1894,24 +1334,21 @@ describe('AgentsView (My Agents + Agent Integrations)', () => {
       agent({ id: 'a-on', name: 'On Duty' }),
     ]);
     renderAgents();
-    expect(await screen.findByTestId('agent-disabled-badge-a-off')).toBeTruthy();
-    expect(screen.queryByTestId('agent-disabled-badge-a-on')).toBeNull();
+    // 0.8.2 WS-4a: the row's status word is "Off" (agents-page.md §3).
+    expect((await screen.findByTestId('agent-status-a-off')).textContent).toBe('Off');
+    expect(screen.getByTestId('agent-status-a-on').textContent).not.toBe('Off');
     const row = screen.getByTestId('agent-row-a-off');
     expect(row.className).not.toContain('disabled');
-    expect(row.textContent).toContain('Disabled');
   });
 
   it('toggles an Agent disabled from the detail panel footer via agent.patch', async () => {
     mockApi([agent({ id: 'a-toggle', name: 'Writer' })]);
     renderAgents();
-    fireEvent.click(await screen.findByRole('button', { name: /Writer/ }));
+    fireEvent.click(await within(await screen.findByTestId('agent-list')).findByRole('button', { name: /Writer/ }));
     const panel = await screen.findByTestId('agents-detail-panel');
-    // The Enabled switch lives in the footer, left of Delete.
-    const footer = panel.querySelector('.p2-foot') as HTMLElement;
-    expect(within(footer).getByRole('button', { name: 'Delete' })).toBeTruthy();
-    const toggle = within(footer).getByTestId('agent-enabled-toggle');
-    const input = within(toggle).getByRole('switch') as HTMLInputElement;
-    expect(input.checked).toBe(true);
+    // 0.8.2 WS-4a: the Enabled switch is in the detail header.
+    const input = within(panel).getByTestId('agent-enabled-toggle');
+    expect(input.getAttribute('aria-checked')).toBe('true');
     fireEvent.click(input);
     await waitFor(() => expect(api.updateAgent).toHaveBeenCalledWith('a-toggle', { enabled: false }));
   });
@@ -1920,31 +1357,21 @@ describe('AgentsView (My Agents + Agent Integrations)', () => {
     mockApi([agent({ id: 'a-busy', name: 'Writer' })]);
     vi.mocked(api.updateAgent).mockRejectedValue(new Error('AGENT_DISABLE_BLOCKED:2'));
     renderAgents();
-    fireEvent.click(await screen.findByRole('button', { name: /Writer/ }));
+    fireEvent.click(await within(await screen.findByTestId('agent-list')).findByRole('button', { name: /Writer/ }));
     const panel = await screen.findByTestId('agents-detail-panel');
-    fireEvent.click(within(within(panel).getByTestId('agent-enabled-toggle')).getByRole('switch'));
-    expect(await within(panel).findByText(
+    fireEvent.click(within(panel).getByTestId('agent-enabled-toggle'));
+    expect(await screen.findByText(
       'This Agent cannot be disabled while 2 session(s) are still in progress.',
     )).toBeTruthy();
-  });
-
-  it('explains HOME and Defaults with hover tooltips', async () => {
-    mockApi([agent({ id: 'a-hint', name: 'Writer' })]);
-    renderAgents();
-    fireEvent.click(await screen.findByRole('button', { name: /Writer/ }));
-    const panel = await screen.findByTestId('agents-detail-panel');
-    const tooltips = within(panel).getAllByRole('tooltip');
-    expect(tooltips).toHaveLength(2);
-    expect(tooltips[0]!.textContent).toContain('configuration and state root');
-    expect(tooltips[1]!.textContent).toContain('Defaults for new sessions');
   });
 
   it('changes the Agent HOME through the native picker and a home patch', async () => {
     mockApi([agent({ id: 'a-home', name: 'Writer' })]);
     vi.mocked(api.pickAgentHome).mockResolvedValue('/Users/test/new-home');
     renderAgents();
-    fireEvent.click(await screen.findByRole('button', { name: /Writer/ }));
+    fireEvent.click(await within(await screen.findByTestId('agent-list')).findByRole('button', { name: /Writer/ }));
     const panel = await screen.findByTestId('agents-detail-panel');
+    await openTab('home'); // 0.8.2 WS-4a: HOME is on the Home & login tab.
     fireEvent.click(within(panel).getByTestId('agent-home-change'));
     await waitFor(() => expect(api.pickAgentHome).toHaveBeenCalledWith('a-home'));
     await waitFor(() => expect(api.updateAgent).toHaveBeenCalledWith('a-home', {
@@ -1956,8 +1383,9 @@ describe('AgentsView (My Agents + Agent Integrations)', () => {
     mockApi([agent({ id: 'a-home-cancel', name: 'Writer' })]);
     vi.mocked(api.pickAgentHome).mockResolvedValue(null);
     renderAgents();
-    fireEvent.click(await screen.findByRole('button', { name: /Writer/ }));
+    fireEvent.click(await within(await screen.findByTestId('agent-list')).findByRole('button', { name: /Writer/ }));
     const panel = await screen.findByTestId('agents-detail-panel');
+    await openTab('home'); // 0.8.2 WS-4a: HOME is on the Home & login tab.
     fireEvent.click(within(panel).getByTestId('agent-home-change'));
     await waitFor(() => expect(api.pickAgentHome).toHaveBeenCalledWith('a-home-cancel'));
     expect(api.updateAgent).not.toHaveBeenCalled();
@@ -1966,15 +1394,16 @@ describe('AgentsView (My Agents + Agent Integrations)', () => {
   it('hides the HOME change entry for external-App Agents', async () => {
     mockApi([agent({ id: 'a-ext', name: 'Writer', home: null })]);
     renderAgents();
-    fireEvent.click(await screen.findByRole('button', { name: /Writer/ }));
+    fireEvent.click(await within(await screen.findByTestId('agent-list')).findByRole('button', { name: /Writer/ }));
     const panel = await screen.findByTestId('agents-detail-panel');
+    await openTab('home');
     expect(within(panel).queryByTestId('agent-home-change')).toBeNull();
   });
 
   it('renames an Agent write-through from the detail panel', async () => {
     mockApi([agent({ id: 'a-1', name: 'Writer' })]);
     renderAgents();
-    fireEvent.click(await screen.findByRole('button', { name: /Writer/ }));
+    fireEvent.click(await within(await screen.findByTestId('agent-list')).findByRole('button', { name: /Writer/ }));
     const panel = await screen.findByTestId('agents-detail-panel');
     const nameInput = within(panel).getByLabelText('Name');
     fireEvent.change(nameInput, { target: { value: 'Renamed' } });
@@ -2048,7 +1477,8 @@ describe('AgentsView (My Agents + Agent Integrations)', () => {
       home: { kind: 'custom', path: "/Users/test/DSH's home" },
     }]);
     renderAgents();
-    await user.click(await screen.findByRole('button', { name: /DSH Agent/ }));
+    await user.click(await within(await screen.findByTestId('agent-list')).findByRole('button', { name: /DSH Agent/ }));
+    await openTab('home'); // 0.8.2 WS-4a: HOME and login are on the Home & login tab.
     const row = await screen.findByTestId('dsh-official-web-command');
     const expected = `DSH_HOME='/Users/test/DSH'\\''s home' ${command} --profile web`;
     expect(row.querySelector('code')?.textContent).toBe(expected);
@@ -2063,8 +1493,9 @@ describe('AgentsView (My Agents + Agent Integrations)', () => {
       cli: { state: 'missing', path: null, version: null, source: null },
     }]);
     renderAgents();
-    fireEvent.click(await screen.findByRole('button', { name: /DSH Agent/ }));
+    fireEvent.click(await within(await screen.findByTestId('agent-list')).findByRole('button', { name: /DSH Agent/ }));
     await screen.findByTestId('agents-detail-panel');
+    await openTab('home'); // 0.8.2 WS-4a: HOME and login are on the Home & login tab.
     expect(screen.queryByTestId('dsh-official-web-command')).toBeNull();
   });
 
@@ -2089,8 +1520,9 @@ describe('AgentsView (My Agents + Agent Integrations)', () => {
       ],
     } as never);
     renderAgents();
-    fireEvent.click(await screen.findByRole('button', { name: /DSH Agent/ }));
+    fireEvent.click(await within(await screen.findByTestId('agent-list')).findByRole('button', { name: /DSH Agent/ }));
     const panel = await screen.findByTestId('agents-detail-panel');
+    await openTab('defaults'); // 0.8.2 WS-4a: defaults are on the Defaults tab.
     await within(panel).findByRole('option', { name: 'Workspace Write' });
     const mode = within(panel).getByLabelText('Mode') as HTMLSelectElement;
     const preset = within(panel).getByTestId('agent-default-option-agent_preset') as HTMLSelectElement;
@@ -2105,6 +1537,7 @@ describe('AgentsView (My Agents + Agent Integrations)', () => {
     fireEvent.change(preset, { target: { value: 'minimal' } });
     await waitFor(() => expect(preset.value).toBe('minimal'));
     expect(within(panel).getByTestId('agent-default-option-provider')).toBeTruthy();
+    await openTab('home');
     expect(within(panel).getByTestId('dsh-official-web-command')).toBeTruthy();
     expect(api.loadAgents).toHaveBeenCalledTimes(1);
     expect(api.loadProxyCapabilities).toHaveBeenCalledTimes(1);
@@ -2141,8 +1574,9 @@ describe('AgentsView (My Agents + Agent Integrations)', () => {
     mockProviderDependentResolve();
     renderAgents();
 
-    fireEvent.click(await screen.findByRole('button', { name: /DSH Agent/ }));
+    fireEvent.click(await within(await screen.findByTestId('agent-list')).findByRole('button', { name: /DSH Agent/ }));
     const dshPanel = await screen.findByTestId('agents-detail-panel');
+    await openTab('defaults'); // 0.8.2 WS-4a: defaults are on the Defaults tab.
     await waitFor(() => expect(
       within(dshPanel).getByTestId('agent-default-option-provider'),
     ).toBeTruthy());
@@ -2152,9 +1586,9 @@ describe('AgentsView (My Agents + Agent Integrations)', () => {
       (within(dshPanel).getByTestId('agent-default-option-region') as HTMLSelectElement).disabled,
     ).toBe(true);
 
-    fireEvent.click(within(dshPanel).getByRole('button', { name: 'Close' }));
-    fireEvent.click(await screen.findByRole('button', { name: /Claude Agent/ }));
+    fireEvent.click(await within(await screen.findByTestId('agent-list')).findByRole('button', { name: /Claude Agent/ }));
     const claudePanel = await screen.findByTestId('agents-detail-panel');
+    await openTab('defaults');
     await waitFor(() => expect(within(claudePanel).getByLabelText('Model')).toBeTruthy());
     expect(within(claudePanel).queryByTestId('agent-default-option-provider')).toBeNull();
   });
@@ -2165,8 +1599,9 @@ describe('AgentsView (My Agents + Agent Integrations)', () => {
     mockProviderDependentResolve();
     renderAgents();
 
-    fireEvent.click(await screen.findByRole('button', { name: /DSH Agent/ }));
+    fireEvent.click(await within(await screen.findByTestId('agent-list')).findByRole('button', { name: /DSH Agent/ }));
     const panel = await screen.findByTestId('agents-detail-panel');
+    await openTab('defaults'); // 0.8.2 WS-4a: defaults are on the Defaults tab.
     const provider = await waitFor(() => {
       const select = within(panel).getByTestId('agent-default-option-provider') as HTMLSelectElement;
       expect(select.disabled).toBe(false);
@@ -2220,8 +1655,9 @@ describe('AgentsView (My Agents + Agent Integrations)', () => {
       slashCommands: [],
     } as never);
     renderAgents();
-    fireEvent.click(await screen.findByRole('button', { name: /Antigravity Agent/ }));
+    fireEvent.click(await within(await screen.findByTestId('agent-list')).findByRole('button', { name: /Antigravity Agent/ }));
     const panel = await screen.findByTestId('agents-detail-panel');
+    await openTab('defaults'); // 0.8.2 WS-4a: defaults are on the Defaults tab.
     const permission = await waitFor(() => {
       const select = within(panel).getByTestId('agent-default-option-agy_tool_permission') as HTMLSelectElement;
       expect(select.disabled).toBe(false);
@@ -2231,7 +1667,8 @@ describe('AgentsView (My Agents + Agent Integrations)', () => {
       'Use my agy settings', 'Ask', 'Run sandboxed without asking', 'Never ask',
     ]);
     expect(permission.value).toBe('agy-settings');
-    expect(permission.title).toMatch(/asks you before it runs a command/);
+    // 0.8.2 WS-4a: the option's description is visible help on its row.
+    expect(within(panel).getByText(/asks you before it runs a command/)).toBeTruthy();
     const outside = within(panel).getByTestId('agent-default-option-agy_outside_files') as HTMLSelectElement;
     expect(outside.value).toBe('allow');
     expect([...outside.options].map(option => option.textContent)).toEqual(['Use my agy settings', 'Ask', 'Allow']);
@@ -2253,8 +1690,9 @@ describe('AgentsView (My Agents + Agent Integrations)', () => {
     mockProviderDependentResolve();
     renderAgents();
 
-    fireEvent.click(await screen.findByRole('button', { name: /DSH Agent/ }));
+    fireEvent.click(await within(await screen.findByTestId('agent-list')).findByRole('button', { name: /DSH Agent/ }));
     const panel = await screen.findByTestId('agents-detail-panel');
+    await openTab('defaults'); // 0.8.2 WS-4a: defaults are on the Defaults tab.
     await waitFor(() => expect(
       (within(panel).getByTestId('agent-default-option-region') as HTMLSelectElement).disabled,
     ).toBe(false));
@@ -2297,11 +1735,13 @@ describe('AgentsView (My Agents + Agent Integrations)', () => {
     mockApi([saved]);
     renderAgents();
 
-    fireEvent.click(await screen.findByRole('button', { name: /Claude Work/ }));
-    const panel = await screen.findByTestId('agents-detail-panel');
-    fireEvent.click(within(panel).getByRole('button', { name: 'Delete' }));
-    const deleteDialog = await screen.findByRole('alertdialog', { name: 'Delete this Agent?' });
-    fireEvent.click(within(deleteDialog).getByRole('button', { name: 'Delete' }));
+    fireEvent.click(await within(await screen.findByTestId('agent-list')).findByRole('button', { name: /Claude Work/ }));
+    await screen.findByTestId('agents-detail-panel');
+    // 0.8.2 WS-4a: Delete… is in the header ⋯ menu; the confirm is an alertdialog.
+    await agentMenu(/Delete/);
+    const deleteDialog = await screen.findByRole('alertdialog', { name: /Delete Claude Work/ });
+    expect(api.deleteAgent).not.toHaveBeenCalled();
+    fireEvent.click(within(deleteDialog).getByTestId('agents-confirm-ok'));
     await waitFor(() => expect(api.deleteAgent).toHaveBeenCalledWith('a-del'));
     // No second restart confirm, no relaunch.
     expect(screen.queryByRole('alertdialog', { name: 'Restart Gian?' })).toBeNull();
@@ -2315,8 +1755,11 @@ describe('AgentsView (My Agents + Agent Integrations)', () => {
     mockApi([saved]);
     renderAgents();
 
-    fireEvent.click(await screen.findByRole('button', { name: /Writer/ }));
+    fireEvent.click(await within(await screen.findByTestId('agent-list')).findByRole('button', { name: /Writer/ }));
     const panel = await screen.findByTestId('agents-detail-panel');
+    // 0.8.2 WS-4a: HOME is on the Home & login tab (the Launch tab shows the
+    // runtime facts, agents-page.md §10 step 4a).
+    await openTab('home');
     expect(within(panel).queryByDisplayValue('/bin/claude')).toBeNull();
     expect(panel.textContent).not.toContain('/bin/claude');
     expect(panel.textContent).not.toContain('Agent Integration');
@@ -2330,34 +1773,6 @@ describe('AgentsView (My Agents + Agent Integrations)', () => {
     expect(restartApp).not.toHaveBeenCalled();
   }, 10_000);
 
-  it('keeps Runtime verification detail out of the My Agent surface', async () => {
-    const saved = agent({
-      id: 'a-unverified',
-      name: 'Writer',
-      cli: {
-        state: 'ready', path: '/bin/claude', version: '9.9.9', source: 'path',
-      },
-      runtimeProfile: {
-        id: 'rp-1',
-        agentId: 'a-unverified',
-        pluginId: 'claude',
-        runtimeId: null,
-        path: '/bin/claude',
-        version: '9.9.9',
-        configHome: null,
-        contentFingerprint: null,
-        verifiedVersions: ['1.0.0'],
-        verification: 'unverified',
-      },
-    });
-    mockApi([saved]);
-    renderAgents();
-    fireEvent.click(await screen.findByRole('button', { name: /Writer/ }));
-    const panel = await screen.findByTestId('agents-detail-panel');
-    expect(within(panel).queryByText(/Unverified version/)).toBeNull();
-    expect(panel.textContent).not.toContain('Agent Integration');
-  });
-
   it('refetches Catalog docs when the source generation advances', async () => {
     const seqList = (sequence: number): ProxyCatalogList => ({
       source: {
@@ -2367,7 +1782,8 @@ describe('AgentsView (My Agents + Agent Integrations)', () => {
       },
       items: [READY],
     });
-    vi.mocked(api.loadAgents).mockResolvedValue([]);
+    mockProxyList();
+    vi.mocked(api.loadAgents).mockResolvedValue([bystander()]);
     vi.mocked(api.loadProxies).mockResolvedValue(LEGACY_PROXIES);
     vi.mocked(api.loadOfficialQuota).mockResolvedValue({ asOf: 0, accounts: [] });
     vi.mocked(api.loadProxyCatalog)
@@ -2386,25 +1802,29 @@ describe('AgentsView (My Agents + Agent Integrations)', () => {
     const card = await screen.findByTestId('catalog-item-io.acme.ready');
     fireEvent.click(within(card).getByTestId(/^catalog-open-/));
     const panel = await screen.findByTestId('proxy-detail-panel');
-    openSection(panel, 'guide');
-    expect(await within(panel).findByRole('heading', { level: 2, name: 'Setup v1' })).toBeTruthy();
+    // 0.8.2 WS-4a: the guide opens from its chip in a dialog.
+    fireEvent.click(within(panel).getByTestId('proxy-guide-setup'));
+    const guide = await screen.findByTestId('proxy-guide-dialog');
+    expect(await within(guide).findByRole('heading', { level: 2, name: 'Setup v1' })).toBeTruthy();
     expect(setupCalls).toBe(1);
 
     // Sync advances the Catalog generation: same doc URL, new content —
     // the cache key includes the generation, so this refetches.
-    fireEvent.click(screen.getByTestId('agents-page-refresh'));
-    expect(await within(panel).findByRole('heading', { level: 2, name: 'Setup v2' })).toBeTruthy();
+    fireEvent.click(screen.getByTestId('catalog-sync'));
+    expect(await within(guide).findByRole('heading', { level: 2, name: 'Setup v2' })).toBeTruthy();
     expect(setupCalls).toBe(2);
   });
 
   it('a successful sync recovers the full projection after an initial load failure', async () => {
+    mockProxyList();
     vi.mocked(api.loadAgents).mockResolvedValue([agent({ name: 'Writer' })]);
     vi.mocked(api.loadProxies).mockResolvedValue(LEGACY_PROXIES);
     vi.mocked(api.loadProxyCatalog).mockRejectedValueOnce(new Error('boom'));
     vi.mocked(api.syncProxyCatalog).mockResolvedValue(catalogList());
     renderAgents();
+    // 0.8.2 WS-4a: the list error is an alert above Integrations.
+    expect((await screen.findByTestId('catalog-load-error')).textContent).toContain('boom');
     fireEvent.click(await screen.findByTestId('agents-add'));
-    expect(await screen.findByText(/could not be loaded: boom/)).toBeTruthy();
     const dialog = await screen.findByRole('dialog', { name: 'New Agent' });
 
     vi.mocked(api.loadProxyCatalog).mockResolvedValue({
@@ -2412,29 +1832,15 @@ describe('AgentsView (My Agents + Agent Integrations)', () => {
       catalog: catalogList(),
     });
     await waitFor(() => expect(api.syncProxyCatalog).toHaveBeenCalled());
-    await waitFor(() => expect(screen.queryByText(/could not be loaded/)).toBeNull());
+    await waitFor(() => expect(screen.queryByTestId('catalog-load-error')).toBeNull());
     expect(await screen.findByTestId('catalog-item-io.acme.ready')).toBeTruthy();
     // My Agents recovers its legacy display data too.
     fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
-    expect(screen.getByRole('button', { name: /Writer/ }).textContent).toContain('Claude Code');
-  });
-
-  it('narrow windows (900px) render the list with the full toolbar until a detail opens', async () => {
-    mockViewport({ narrow: true, phone: false });
-    mockApi([agent({ name: 'Writer' })]);
-    const { container } = renderAgents();
-    await screen.findByText(/My Agents · 1/);
-    // List state: no panel, main list visible, toolbar intact.
-    expect(screen.queryByTestId('proxy-detail-panel')).toBeNull();
-    expect(screen.queryByTestId('agents-detail-panel')).toBeNull();
-    expect(container.querySelector('main.main')).not.toBeNull();
-    expect(screen.getByTestId('agents-add')).toBeTruthy();
-    expect(screen.getByTestId('agents-page-refresh')).toBeTruthy();
-    expect(screen.queryByRole('searchbox')).toBeNull();
+    expect(within(screen.getByTestId('agent-list')).getByRole('button', { name: /Writer/ }).textContent).toContain('Claude Code');
   });
 
   it('keyboard activation keeps Integration selection on its detail surface', async () => {
-    mockApi([]);
+    mockApi([bystander()]);
     const user = userEvent.setup();
     renderAgents();
     const card = await screen.findByTestId('catalog-item-io.acme.ready');
@@ -2452,17 +1858,6 @@ describe('AgentsView (My Agents + Agent Integrations)', () => {
     expect(dialog.textContent).not.toContain('Runtime');
     expect(dialog.textContent).not.toContain('~/.gian/runtimes');
     expect(within(dialog).queryByPlaceholderText('/absolute/path/to/cli')).toBeNull();
-  });
-
-  it('keeps Integration installation status out of My Agent details', async () => {
-    mockApi([agent({ name: 'Writer' })]);
-    renderAgents();
-    fireEvent.click(await screen.findByRole('button', { name: /Writer/ }));
-    const panel = await screen.findByTestId('agents-detail-panel');
-    expect(panel.querySelector('.p2-head .st')).toBeNull();
-    expect(panel.querySelector('[data-testid="agent-runtime-action"]')).toBeNull();
-    expect(panel.textContent).not.toContain('Agent Integration');
-    expect(panel.textContent).toContain('HOME');
   });
 
   it('shows the budget probe reason and ignores a raw provider message', async () => {
@@ -2581,7 +1976,6 @@ describe('AgentsView (My Agents + Agent Integrations)', () => {
   //  change is a prop update, not a remount. ──────────────────────────────
 
   const LEAKED = 'https://secret.example/leak';
-  const PANEL_DISPLAY = { name: 'Claude Code', tagline: '', logo: null };
 
   type ListedCapabilities = Awaited<ReturnType<typeof api.loadProxyCapabilities>>;
   type ResolvedCatalog = Awaited<ReturnType<typeof api.loadResolvedProxyCatalog>>;
@@ -2684,16 +2078,11 @@ describe('AgentsView (My Agents + Agent Integrations)', () => {
     onSetDefaults = vi.fn(async () => true),
   ) {
     const panel = (next: UserAgentStatus) => (
-      <AgentDetailPanel
+      // 0.8.2 WS-4a: the Defaults tab owns the capability load.
+      <AgentDefaultsTab
         agent={next}
-        display={PANEL_DISPLAY}
-        showBack={false}
-        errorNotice={null}
-        onRename={async () => true}
+        proxyReady
         onSetDefaults={onSetDefaults}
-        onSetEnabled={async () => true}
-        onDelete={() => undefined}
-        onClose={() => undefined}
       />
     );
     const view = renderWithOperations(panel(status));
@@ -2784,7 +2173,8 @@ describe('AgentsView (My Agents + Agent Integrations)', () => {
     mockApi([saved]);
     vi.mocked(api.loadProxyCapabilities).mockResolvedValue(nativeCatalog);
     renderAgents();
-    fireEvent.click(await screen.findByRole('button', { name: /Writer/ }));
+    fireEvent.click(await within(await screen.findByTestId('agent-list')).findByRole('button', { name: /Writer/ }));
+    await openTab('defaults'); // 0.8.2 WS-4a: defaults are on the Defaults tab.
     const mode = await screen.findByRole('combobox', { name: 'Mode' }) as HTMLSelectElement;
     await waitFor(() => expect(mode).toBeEnabled());
     expect(mode).toHaveValue(scenario.savedMode);
@@ -2954,7 +2344,8 @@ describe('AgentsView (My Agents + Agent Integrations)', () => {
     vi.mocked(api.loadProxyCapabilities).mockResolvedValue(defaultsCatalog(['model', 'thinking', 'mode']));
     vi.mocked(api.updateAgent).mockRejectedValueOnce(new Error('disk unavailable'));
     renderAgents();
-    fireEvent.click(await screen.findByRole('button', { name: /Writer/ }));
+    fireEvent.click(await within(await screen.findByTestId('agent-list')).findByRole('button', { name: /Writer/ }));
+    await openTab('defaults'); // 0.8.2 WS-4a: defaults are on the Defaults tab.
     await waitFor(() => expect(defaultDropdowns().model).toBeEnabled());
     const runtimeReads = vi.mocked(api.loadManagedRuntimeStatus).mock.calls.length;
     fireEvent.change(defaultDropdowns().model, { target: { value: 'kept-model' } });

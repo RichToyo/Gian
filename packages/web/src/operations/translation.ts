@@ -2,6 +2,7 @@ import type { ComposerDocument, ProxyCatalog, TranslationPreferences, Translatio
 import { registry } from './registry.js';
 import type { OperationDispatcher } from './dispatcher.js';
 import type { OperationDefinition } from './types.js';
+import { hostFetch } from '../api.js';
 
 type TranslationOperationName = 'translation.run' | 'translation.cancel' | 'translation.setAuto';
 interface TranslationOperationInput {
@@ -42,7 +43,7 @@ export interface TranslationState {
 }
 
 export async function translationRequest<T>(url: string, init?: RequestInit): Promise<T> {
-  const response = await fetch(url, init);
+  const response = await hostFetch(url, { cache: 'default', ...init });
   const body = await response.json();
   if (!response.ok) throw new Error(typeof body.error === 'string' ? body.error : 'Translation request failed');
   return body as T;

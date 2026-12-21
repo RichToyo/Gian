@@ -5,7 +5,7 @@
 // enforced while Node gains the exception managed JS runtimes need for their
 // upstream-adhoc-signed native addons.
 const { execFileSync } = require('node:child_process');
-const { existsSync } = require('node:fs');
+const { chmodSync, copyFileSync, existsSync, mkdirSync } = require('node:fs');
 const { join } = require('node:path');
 
 const GO_PROXIES = [
@@ -22,6 +22,26 @@ const REQUIRED_ENTITLEMENTS = [
   'com.apple.security.cs.allow-jit',
   'com.apple.security.cs.disable-library-validation',
 ];
+
+function shouldBundleGoProxies(env = process.env) {
+  return env.GIAN_BUNDLE_PROXIES === '1';
+}
+
+function stageOptInBundledGoProxies(appPath, projectDir) {
+  const sourceDir = join(projectDir, 'proxies-bin');
+  const destDir = join(appPath, 'Contents', 'Resources', 'proxies');
+  mkdirSync(destDir, { recursive: true });
+  for (const name of GO_PROXIES) {
+    const src = join(sourceDir, name);
+    if (!existsSync(src)) {
+      throw new Error(`Opt-in bundled Go proxy is missing: ${src} (set GIAN_BUNDLE_PROXIES=1 during bundle:build:go)`);
+    }
+    const dest = join(destDir, name);
+    copyFileSync(src, dest);
+    chmodSync(dest, 0o755);
+  }
+  return destDir;
+}
 
 function findDeveloperIdIdentity(keychain) {
   const args = ['find-identity', '-v', '-p', 'codesigning'];
@@ -50,14 +70,22 @@ function signBundledNode(appPath, { identity, keychain, projectDir }) {
   return node;
 }
 
-function signBundledGoBinaries(appPath, { identity, keychain }) {
+function signBundledGoBinaries(appPath, { identity, keychain, requireProxies = false }) {
   const adhoc = identity === '-' || process.env.CSC_IDENTITY_AUTO_DISCOVERY === 'false';
   const signId = adhoc ? '-' : findDeveloperIdIdentity(keychain);
   const resources = join(appPath, 'Contents', 'Resources');
+  const proxiesDir = join(resources, 'proxies');
   const targets = [
     join(resources, 'runtime', 'gian-host'),
-    ...GO_PROXIES.map(name => join(resources, 'proxies', name)),
   ];
+  if (requireProxies) {
+    targets.push(...GO_PROXIES.map(name => join(proxiesDir, name)));
+  } else if (existsSync(proxiesDir)) {
+    for (const name of GO_PROXIES) {
+      const candidate = join(proxiesDir, name);
+      if (existsSync(candidate)) targets.push(candidate);
+    }
+  }
   for (const bin of targets) {
     if (!existsSync(bin)) throw new Error(`Bundled Go binary is missing: ${bin}`);
     const args = ['--force', '--sign', signId];
@@ -77,10 +105,15 @@ function signBundledGoBinaries(appPath, { identity, keychain }) {
 module.exports = async function afterPack(context) {
   if (context.electronPlatformName !== 'darwin') return;
   const appPath = join(context.appOutDir, `${context.packager.appInfo.productFilename}.app`);
+  const bundleProxies = shouldBundleGoProxies(process.env);
+  if (bundleProxies) {
+    stageOptInBundledGoProxies(appPath, context.packager.projectDir);
+  }
   if (process.env.GIAN_ALLOW_LOCAL_GO_TEST_PACKAGE === '1') {
     signBundledGoBinaries(appPath, {
       identity: '-',
       keychain: process.env.CSC_KEYCHAIN,
+      requireProxies: bundleProxies,
     });
     return;
   }
@@ -102,9 +135,12 @@ module.exports = async function afterPack(context) {
   signBundledGoBinaries(appPath, {
     identity: context.packager.platformSpecificBuildOptions.identity,
     keychain: process.env.CSC_KEYCHAIN,
+    requireProxies: bundleProxies,
   });
 };
 module.exports.signBundledNode = signBundledNode;
 module.exports.signBundledGoBinaries = signBundledGoBinaries;
+module.exports.stageOptInBundledGoProxies = stageOptInBundledGoProxies;
+module.exports.shouldBundleGoProxies = shouldBundleGoProxies;
 module.exports.BUNDLED_NODE = BUNDLED_NODE;
 module.exports.GO_PROXIES = GO_PROXIES;

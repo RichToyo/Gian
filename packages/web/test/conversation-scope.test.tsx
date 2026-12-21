@@ -119,10 +119,10 @@ describe('failed delivery', () => {
     const pane = await screen.findByTestId('thread-pane');
     await within(pane).findByText('Build passed.');
     await user.type(within(pane).getByRole('textbox'), 'On it');
-    await user.click(within(pane).getByRole('checkbox', { name: 'Also send to channel' }));
+    await user.click(within(pane).getByRole('checkbox', { name: 'Also send to #Build' }));
     await user.click(within(pane).getByRole('button', { name: 'Send reply' }));
     await within(pane).findByRole('alert');
-    expect(within(pane).getByRole('checkbox', { name: 'Also send to channel' })).toBeChecked();
+    expect(within(pane).getByRole('checkbox', { name: 'Also send to #Build' })).toBeChecked();
     await user.click(within(pane).getByTestId('thread-retry'));
     await waitFor(() => expect(sends(adapter)).toHaveLength(1));
     expect(sends(adapter)[0]).toMatchObject({ action: 'reply', rootId: 'question', alsoSend: true, clientKey: attempts[0]!.clientKey });

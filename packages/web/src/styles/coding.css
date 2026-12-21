@@ -274,6 +274,20 @@
   background: var(--surface);
   box-shadow: 0 0 0 2px var(--accent-ring);
 }
+.composer-wrap.is-readonly .composer {
+  opacity: 0.62;
+  background: var(--surface-2);
+  box-shadow: none;
+  cursor: not-allowed;
+}
+.composer-wrap.is-readonly .composer:focus-within {
+  background: var(--surface-2);
+  box-shadow: none;
+}
+.composer-wrap.is-readonly .composer-rich-editor,
+.composer-wrap.is-readonly .composer-bar {
+  pointer-events: none;
+}
 .composer-input-wrap {
   position: relative;
   display: block;
@@ -1116,33 +1130,6 @@ button.proxy-pop-row:hover { background: var(--surface-2); }
   display: grid;
   grid-template-columns: 1fr 1fr;
   gap: 12px;
-}
-
-.theme-chip {
-  padding: 10px 8px;
-  border-radius: var(--r-2);
-  background: var(--surface-2);
-  font-size: var(--fz-11);
-  display: flex; flex-direction: column; align-items: center; gap: 6px;
-  cursor: pointer;
-  border: none;
-  color: var(--text);
-}
-.theme-chip:hover { background: var(--surface-3); }
-.theme-chip.active { box-shadow: 0 0 0 2px var(--accent-ring); }
-.accent-swatch {
-  width: 26px; height: 26px;
-  border-radius: var(--r-2);
-  position: relative;
-  cursor: pointer;
-  border: none;
-  padding: 0;
-}
-.accent-swatch.active::after {
-  content: "";
-  position: absolute; inset: -3px;
-  border-radius: var(--r-2);
-  box-shadow: 0 0 0 2px var(--accent-ring);
 }
 
 /* Two-column field pair */

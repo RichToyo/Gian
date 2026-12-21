@@ -396,6 +396,7 @@ describe('Delete action and tombstone rendering', () => {
     const { root, user } = await mountView({ harness, extras });
 
     const row = await within(root).findByTestId('post-own-msg');
+    await user.click(within(row).getByTestId('act-more-own-msg'));
     await user.click(within(row).getByTestId('act-delete-own-msg'));
     expect(within(row).getByTestId('delete-confirm-own-msg')).toHaveTextContent('Delete this message?');
 

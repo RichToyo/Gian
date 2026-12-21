@@ -629,7 +629,7 @@ describe('screenshot controller lifecycle', () => {
       assert.equal(window.options.webPreferences?.contextIsolation, true);
       assert.equal(window.options.webPreferences?.partition, 'gian-screenshot');
       assert.deepEqual(window.alwaysOnTop, [true, 'screen-saver', 1]);
-      assert.deepEqual(window.allWorkspaces, [true, { visibleOnFullScreen: true }]);
+      assert.deepEqual(window.allWorkspaces, [true, { visibleOnFullScreen: true, skipTransformProcessType: true }]);
     }
 
     const left = harness.controller.getOverlayCapture(100)!;

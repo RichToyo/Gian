@@ -1,6 +1,8 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { MarkdownText } from '@gian/chat-ui';
+import type { OpenAppPrefs } from '@gian/shared';
 import { loadFile } from '../api.js';
+import type { SheetOpenWith } from '../components/Sheet.js';
 import { useT } from '../i18n/index.js';
 import { useOperationDispatch, useOperationStore, waitForRunSettle } from '../operations/use-operations.js';
 import '../operations/files.js';
@@ -35,7 +37,20 @@ type LoadState =
  * ⌘S saves through the Host (refusing a file changed on disk since it was
  * opened, with Reload / Overwrite to choose). Nothing is saved on its own.
  */
-export function FileEditorTab({ tabId, workingTreeId, path, rootPath, line, lineNonce = 0, onEdited }: {
+export function FileEditorTab({
+  tabId,
+  workingTreeId,
+  path,
+  rootPath,
+  line,
+  lineNonce = 0,
+  onEdited,
+  externalEditors,
+  openApps,
+  installedApps,
+  onOpenWith,
+  onConfigureEditors,
+}: {
   rootPath?: string;
   tabId: string;
   workingTreeId: string;
@@ -45,6 +60,11 @@ export function FileEditorTab({ tabId, workingTreeId, path, rootPath, line, line
   lineNonce?: number;
   /** The first edit (pins a preview tab). */
   onEdited?: () => void;
+  externalEditors?: Array<{ id: string; name: string }>;
+  openApps?: OpenAppPrefs;
+  installedApps?: string[];
+  onOpenWith?: (workingTreeId: string, path: string, target: SheetOpenWith) => void;
+  onConfigureEditors?: () => void;
 }) {
   const t = useT();
   const dispatch = useOperationDispatch();
@@ -52,10 +72,35 @@ export function FileEditorTab({ tabId, workingTreeId, path, rootPath, line, line
   const isImage = IMAGE_EXT.test(path);
   const unsupported = unsupportedPreview.test(path);
   const fullPath = rootPath ? rootPath.replace(/\/$/, '') + '/' + path : path;
-  const open = (builtin: 'finder' | 'default') => {
-    dispatch('files.openExternal', { workingTreeId, path, target: { kind: 'builtin', builtin } });
-  };
-  const actions = rootPath && <PreviewActions path={fullPath} open={open} />;
+  const handleOpenTarget = useCallback((target: SheetOpenWith) => {
+    if (onOpenWith) {
+      onOpenWith(workingTreeId, path, target);
+      return;
+    }
+    if (target.kind === 'editor') {
+      dispatch('files.openExternal', { workingTreeId, path, target: { kind: 'editor', editorId: target.id } });
+      return;
+    }
+    if (target.kind === 'app') {
+      dispatch('files.openExternal', { workingTreeId, path, target: { kind: 'app', app: target.app } });
+      return;
+    }
+    if (target.name === 'browser' || target.name === 'gian-browser') {
+      window.open(`/api/working_trees/${encodeURIComponent(workingTreeId)}/raw?path=${encodeURIComponent(path)}`, '_blank', 'noopener');
+      return;
+    }
+    dispatch('files.openExternal', { workingTreeId, path, target: { kind: 'builtin', builtin: target.name } });
+  }, [dispatch, onOpenWith, path, workingTreeId]);
+  const actions = (
+    <PreviewActions
+      path={fullPath}
+      onOpenWith={handleOpenTarget}
+      externalEditors={externalEditors}
+      openApps={openApps}
+      installedApps={installedApps}
+      onConfigureEditors={onConfigureEditors}
+    />
+  );
   const [load, setLoad] = useState<LoadState>({ phase: 'loading' });
   const [text, setText] = useState<string | null>(null);
   const [mode, setMode] = useState<'source' | 'preview'>(() => (PREVIEW_EXT.test(path) ? 'preview' : 'source'));
@@ -153,7 +198,17 @@ export function FileEditorTab({ tabId, workingTreeId, path, rootPath, line, line
     return (
       <div className="doc-view file-editor">
         <div className="fhead"><span>{languageForFile(path)}</span><span className="sp" />{actions}</div>
-        <div className="doc-body"><PreviewActions fallback path={fullPath} open={open} /></div>
+        <div className="doc-body">
+          <PreviewActions
+            fallback
+            path={fullPath}
+            onOpenWith={handleOpenTarget}
+            externalEditors={externalEditors}
+            openApps={openApps}
+            installedApps={installedApps}
+            onConfigureEditors={onConfigureEditors}
+          />
+        </div>
       </div>
     );
   }

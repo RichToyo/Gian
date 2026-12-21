@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/agentlaunch"
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/catalog"
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/proxy"
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/storage"
@@ -191,6 +192,17 @@ func (m *Manager) agentToWire(ctx context.Context, ag storage.Agent) storage.Use
 	wire.Defaults = parseAgentDefaultsJSON(ag.ConfigJSON)
 	wire.Plugin.Defaults = wire.Defaults
 
+	if customRT := ExtractAgentCustomRuntimePath(ag.RuntimeJSON); customRT != "" {
+		wire.Runtime = &storage.AgentRuntimeBindingWire{Kind: "custom", Path: customRT}
+	} else {
+		wire.Runtime = &storage.AgentRuntimeBindingWire{Kind: "managed"}
+	}
+	launchCfg := agentlaunch.ParsePersistedConfig(ag.LaunchJSON)
+	wire.Launch = launchCfg.ToWire(ag.PluginID, m.secretStoreBackend())
+	if activeIDs, err := m.ActiveAgentSessionIDs(ctx, ag.ID); err == nil {
+		wire.RunningSessionCount = len(activeIDs)
+	}
+
 	installed, entryPath, version, pluginSource := m.resolvePluginInstallState(ag.PluginID)
 	if installed {
 		ep := entryPath
@@ -345,8 +357,26 @@ func (m *Manager) handleCheckAgentRuntime(w http.ResponseWriter, r *http.Request
 		return
 	}
 	status := m.agentToWire(r.Context(), ag)
-	writeJSON(w, http.StatusOK, agentMutationResponse{
-		UserAgentStatusWire: status,
-		Agent:               status,
+	rtKind, binPath := m.resolveAgentRuntimeKindAndPath(r.Context(), ag, nil)
+	ids, _ := m.ActiveAgentSessionIDs(r.Context(), ag.ID)
+	probe := agentlaunch.ProbeAgentLaunch(r.Context(), agentlaunch.ProbeInput{
+		PluginID:            ag.PluginID,
+		RuntimeKind:         rtKind,
+		BinaryPath:          binPath,
+		Launch:              agentlaunch.ParsePersistedConfig(ag.LaunchJSON),
+		RunningSessionCount: len(ids),
+		RunningSessionIDs:   ids,
+	})
+	writeJSON(w, http.StatusOK, struct {
+		agentMutationResponse
+		Probe agentlaunch.ProbeResult `json:"probe"`
+	}{
+		agentMutationResponse: agentMutationResponse{
+			UserAgentStatusWire: status,
+			Agent:               status,
+			StoppedSessions:     0,
+			StoppedSessionIDs:   []string{},
+		},
+		Probe: probe,
 	})
 }

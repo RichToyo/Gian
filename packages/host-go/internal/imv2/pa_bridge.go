@@ -421,7 +421,7 @@ func (b *PABridge) ListDirectoryItems(ctx context.Context, limit int) ([]map[str
 			}
 		}
 
-		canSendOffline := contract.IsLocalFallbackEligible(members, snap.localHostID)
+		canSendOffline := b.rt.IsLocalConversation(conv.ID) || contract.IsLocalFallbackEligible(members, snap.localHostID)
 		busy := len(b.rt.ListWorkingBar(conv.ID)) > 0
 
 		items = append(items, map[string]any{

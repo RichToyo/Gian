@@ -1,9 +1,6 @@
 import { useCallback, useContext, useEffect, useRef, useState } from 'react';
-import type { ComponentProps, ReactNode } from 'react';
 import { ArrowUp, Crop, Folder, MessageSquare, Paperclip, Plus, Search } from 'lucide-react';
 import { ICON_SIZE_SMALL } from '@gian/chat-ui';
-import { RemoteEnvironmentControl } from '../components/RemoteEnvironmentControl.js';
-import { remoteRequest, remotePickerAgents, remotePickerWorkspaces, type RemoteEnvironmentCatalog } from '../remote-environments.js';
 import { createPortal } from 'react-dom';
 import type {
   ApprovalMode,
@@ -121,8 +118,6 @@ export interface NewSessionFirstAttachment extends NewSessionScreenshotDraftAtta
 }
 
 export interface CreateSessionInput {
-  executionEnvironmentId?: string;
-  remoteSessionId?: string;
   workspaceId: string;
   name: string;
   /** Owning saved Agent — the Host resolves kind/path/defaults from it. */
@@ -435,56 +430,7 @@ function NewSessionHeader({ onCancel, creating }: { onCancel(): void; creating: 
   </div>;
 }
 
-export function NewSessionView(props: Omit<ComponentProps<typeof SessionCreateForm>, 'hostControl'>) {
-  const t = useT();
-  const [environmentId, setEnvironmentId] = useState('');
-  const [remoteCatalog, setRemoteCatalog] = useState<{ environmentId: string; catalog: RemoteEnvironmentCatalog } | null>(null);
-  const catalog = remoteCatalog?.environmentId === environmentId ? remoteCatalog.catalog : null;
-  const [error, setError] = useState(false);
-  useEffect(() => {
-    setRemoteCatalog(null); setError(false);
-    if (!environmentId) return;
-    let alive = true;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const load = () => {
-      void remoteRequest<RemoteEnvironmentCatalog>(`/environments/${environmentId}/catalog`)
-        .then(value => { if (alive) { setRemoteCatalog({ environmentId, catalog: value }); setError(false); } })
-        .catch(() => { if (alive) { setError(true); timer = setTimeout(load, 3000); } });
-    };
-    load();
-    return () => { alive = false; clearTimeout(timer); };
-  }, [environmentId]);
-  return <div className="remote-session-create">
-    <RemoteEnvironmentControl value={environmentId} onChange={setEnvironmentId} disabled={props.creating}
-      onTakeover={remote => props.onCreate({ workspaceId: remote.workspace_id,
-        agentId: `remote:${environmentId}:${remote.agent.id}`, executor: remote.agent.proxy,
-        name: remote.name ?? '', firstMessage: '', executionEnvironmentId: environmentId, remoteSessionId: remote.id })}>
-    {hostControl => environmentId && !catalog ? <main className="main">
-      <NewSessionHeader onCancel={props.onCancel} creating={props.creating} />
-      <div className="main-scroll" />
-      <div className="composer-wrap">
-        <div className="ns-agent-row" data-testid="ns-agent-row">
-          {hostControl}
-          <span className="s2-help" role="status">
-            {t(error ? 'remote.waitingForHost' : 'settings.remote.loading')}
-          </span>
-        </div>
-      </div>
-    </main> : <SessionCreateForm {...props} key={environmentId || 'local'} hostControl={hostControl}
-      executionEnvironmentId={environmentId || undefined}
-      workspaces={catalog ? remotePickerWorkspaces(catalog) : props.workspaces}
-      agentsOverride={catalog ? remotePickerAgents(environmentId, catalog) : undefined}
-      initialWorkspaceId={environmentId ? undefined : props.initialWorkspaceId}
-      initialAgentId={environmentId ? undefined : props.initialAgentId}
-      onCreate={input => props.onCreate({ ...input, ...(environmentId ? { executionEnvironmentId: environmentId } : {}) })} />}
-    </RemoteEnvironmentControl>
-  </div>;
-}
-
-function SessionCreateForm({
-  hostControl,
-  executionEnvironmentId,
-  agentsOverride,
+export function NewSessionView({
   workspaces,
   initialWorkspaceId,
   initialAgentId,
@@ -500,9 +446,6 @@ function SessionCreateForm({
   verifyingCreate = false,
   onVerifyCreate,
 }: {
-  hostControl: ReactNode;
-  executionEnvironmentId?: string;
-  agentsOverride?: UserAgentStatus[];
   workspaces: Workspace[];
   /** Preselected workspace (sidebar workspace-row "+" entry point, or the
    *  auto-return from the New Workspace sheet). */
@@ -535,15 +478,13 @@ function SessionCreateForm({
   const zoomImage = useContext(ImageZoomContext);
   const operationDispatch = useOperationDispatchOptional();
   const operationStore = useOperationStoreOptional();
-  const lastKey = executionEnvironmentId ? `${LAST_KEY}.${executionEnvironmentId}` : LAST_KEY;
-  const activeWorkspaceDraftKey = executionEnvironmentId ? `${ACTIVE_WORKSPACE_DRAFT_KEY}.${executionEnvironmentId}` : ACTIVE_WORKSPACE_DRAFT_KEY;
-  const [last] = useState(() => readJson<StoredNewSession>(lastKey));
+  const [last] = useState(() => readJson<StoredNewSession>(LAST_KEY));
   const [initial] = useState(() => {
     const usable = (id: string | undefined) =>
       id !== undefined && workspaces.some(w => w.id === id);
     let activeDraftWorkspaceId: string | undefined;
     if (draftScope?.kind !== 'task') {
-      try { activeDraftWorkspaceId = localStorage.getItem(activeWorkspaceDraftKey) ?? undefined; }
+      try { activeDraftWorkspaceId = localStorage.getItem(ACTIVE_WORKSPACE_DRAFT_KEY) ?? undefined; }
       catch { /* best-effort */ }
     }
     let workspaceId = '';
@@ -551,10 +492,9 @@ function SessionCreateForm({
     else if (usable(activeDraftWorkspaceId)) workspaceId = activeDraftWorkspaceId!;
     else if (usable(last?.workspaceId)) workspaceId = last!.workspaceId!;
     else workspaceId = workspaces.find(w => w.name !== '__gian_root__')?.id ?? '';
-    const baseOwner = draftScope?.kind === 'task'
+    const owner = draftScope?.kind === 'task'
       ? draftScope
       : workspaceId ? { kind: 'workspace' as const, id: workspaceId } : null;
-    const owner = baseOwner && executionEnvironmentId ? { ...baseOwner, environmentId: executionEnvironmentId } : baseOwner;
     const restored = readNewSessionDraft(owner) ?? takeLegacyNewSessionDraft();
     // One-shot prefill (Timer's New scheduled task CTA): seeds the composer only
     // when the restored draft carries no text of its own.
@@ -591,7 +531,7 @@ function SessionCreateForm({
   /** Which agents exist and whether they're usable — driven by the host's
    *  /api/agents install status so the picker follows Settings, not a
    *  hardcoded list. Null while loading. */
-  const [agents, setAgents] = useState<UserAgentStatus[] | null>(() => agentsOverride ?? peekAgents());
+  const [agents, setAgents] = useState<UserAgentStatus[] | null>(() => peekAgents());
   const requestedAgentId = initialAgentId ?? draft?.agentId ?? null;
   const [agentId, setAgentId] = useState<string | null>(requestedAgentId);
   const selectedAgent = agents?.find(agent => agent.id === agentId) ?? null;
@@ -650,12 +590,11 @@ function SessionCreateForm({
 
   useEffect(() => {
     let cancelled = false;
-    if (agentsOverride) { setAgents(agentsOverride); return; }
     loadAgents()
       .then(list => { if (!cancelled) setAgents(list); })
       .catch(() => { if (!cancelled) setAgents([]); });
     return () => { cancelled = true; };
-  }, [agentsOverride]);
+  }, []);
 
   // Agent default: explicit preselect (⌘J/⌘K) > restored draft > last-used
   // Agent (still ready) > legacy last-used kind's first ready Agent > the
@@ -884,9 +823,8 @@ function SessionCreateForm({
   }
 
   function activeDraftScope(workspaceId = selectedWs): NewSessionDraftScope | null {
-    const scope = draftScope?.kind === 'task' ? draftScope
+    return draftScope?.kind === 'task' ? draftScope
       : workspaceId ? { kind: 'workspace' as const, id: workspaceId } : null;
-    return scope && executionEnvironmentId ? { ...scope, environmentId: executionEnvironmentId } : scope;
   }
 
   // Persist continuously, not only during the New Workspace detour. A normal
@@ -897,7 +835,7 @@ function SessionCreateForm({
     if (owner) {
       writeJson(newSessionDraftStorageKey(owner), currentDraft());
       if (owner.kind === 'workspace') {
-        try { localStorage.setItem(activeWorkspaceDraftKey, owner.id); } catch { /* best-effort */ }
+        try { localStorage.setItem(ACTIVE_WORKSPACE_DRAFT_KEY, owner.id); } catch { /* best-effort */ }
       }
     }
   }, [
@@ -927,7 +865,7 @@ function SessionCreateForm({
   // `file` context items to once the session exists.
   const selectedWorkspaceId = selectedWorkspace?.id ?? null;
   const selectedWorkspacePath = selectedWorkspace?.path ?? null;
-  const fileMentionEnabled = !executionEnvironmentId && selectedWorkspaceId !== null
+  const fileMentionEnabled = selectedWorkspaceId !== null
     && contextItems.length < MAX_MESSAGE_CONTEXT_ITEMS;
   const handleFileQuery = useCallback(async (query: string) => {
     if (!selectedWorkspaceId || !selectedWorkspacePath) return [];
@@ -1169,8 +1107,7 @@ function SessionCreateForm({
       if (currentOwner) {
         writeJson(newSessionDraftStorageKey(currentOwner), currentDraft());
       }
-      const nextOwner = { kind: 'workspace' as const, id: nextWorkspaceId,
-        ...(executionEnvironmentId ? { environmentId: executionEnvironmentId } : {}) };
+      const nextOwner = { kind: 'workspace' as const, id: nextWorkspaceId };
       const savedNextDraft = readNewSessionDraft(nextOwner);
       // A never-opened Workspace starts with a blank goal/title but keeps the
       // current Agent/capability choices as convenient defaults. Once that
@@ -1310,7 +1247,7 @@ function SessionCreateForm({
         ? { catalogOptions: catalog.configOptions, catalogValues: values }
         : {}),
     });
-    writeJson(lastKey, {
+    writeJson(LAST_KEY, {
       workspaceId: selectedWs,
       ...(selectedAgent ? { agentId: selectedAgent.id } : {}),
       executor,
@@ -1610,10 +1547,9 @@ function SessionCreateForm({
       </div>
 
       <div className="composer-wrap">
-        {/* Host + Agent + workspace selection live ABOVE the message box (issue #57
+        {/* Agent + workspace selection live ABOVE the message box (issue #57
             v2 review); the picked agent drives the chips inside the bar. */}
           <div className="ns-agent-row" data-testid="ns-agent-row">
-          {hostControl}
           {agents === null ? (
             <span className="composer-opt" data-testid="ns-agent-loading">
               <span className="name">{t('common.loading')}</span>
@@ -1632,7 +1568,7 @@ function SessionCreateForm({
               onClick={() => agentDrop.setOpen(open => !open)}
             >
               {selectedAgent && (
-                <AgentLogo proxy={selectedAgent.proxy ?? selectedAgent.pluginId} environmentId={executionEnvironmentId} size={18} />
+                <AgentLogo proxy={selectedAgent.proxy ?? selectedAgent.pluginId} size={18} />
               )}
               <span className="name">
                 {selectedAgent ? selectedAgent.name : t('coding.new.agent.select')}
@@ -1641,7 +1577,7 @@ function SessionCreateForm({
             </button>
           ) : selectedAgent ? (
             <span className="composer-opt ns-chip-static" data-testid="ns-agent-picker">
-              <AgentLogo proxy={selectedAgent.proxy ?? selectedAgent.pluginId} environmentId={executionEnvironmentId} size={18} />
+              <AgentLogo proxy={selectedAgent.proxy ?? selectedAgent.pluginId} size={18} />
               <span className="name">{selectedAgent.name}</span>
             </span>
           ) : null}
@@ -1713,7 +1649,7 @@ function SessionCreateForm({
                   onClick={() => { setAgentId(agent.id); agentDrop.setOpen(false); }}
                 >
                   <span className="mp-check">{agentId === agent.id ? '✓' : ''}</span>
-                  <AgentLogo proxy={agent.pluginId} environmentId={executionEnvironmentId} size={24} />
+                  <AgentLogo proxy={agent.pluginId} size={24} />
                   <span className="mp-row-body">
                     <span className="mp-row-title">{agent.name}</span>
                     <span className={`mp-row-hint${agent.runtimeProfile?.verification === 'unverified' ? ' danger-text' : ''}`}>
@@ -1774,7 +1710,6 @@ function SessionCreateForm({
             <button
               type="button"
               className="ns-ws-new"
-              disabled={Boolean(executionEnvironmentId)}
               data-testid="ns-workspace-new"
               onClick={startNewWorkspace}
             >

@@ -29,8 +29,12 @@ import {
   pickAgentRuntime,
   updateAgent,
   type CreateAgentInput,
+  type IntegrationUninstallReceipt,
+  type ProxyInstallResult,
+  type ProxyProgressFrame,
   type UpdateAgentInput,
 } from '../api.js';
+import { proxiesApi } from '../agents/proxy-adapter.js';
 import { registry } from './registry.js';
 import type { OperationDefinition } from './types.js';
 
@@ -222,6 +226,72 @@ const agentSwitchProxy: OperationDefinition<SwitchAgentProxyOperationInput, User
   },
   timeoutMs: REST_TIMEOUT_MS,
 };
+
+// ── Proxies on demand (v0.8.2 WS-4a, agents-page.md §11.4) ─────────────────
+// Download-mode Proxy mutations, keyed `proxy:<pluginId>` (`proxy:sync` for
+// the catalog refresh). They call the Proxies adapter (agents/proxy-adapter.ts:
+// the Host routes, or the fixture until the download mode is on the base).
+// They replace agent.installProxy / agent.checkProxyUpdate on the Agents page.
+
+/** Entity key for one Proxy's install, update, rollback and uninstall. */
+export function proxyEntityKey(pluginId: string): string {
+  return `proxy:${pluginId}`;
+}
+
+export const PROXY_SYNC_ENTITY_KEY = 'proxy:sync';
+
+/** Downloads are small (about 2 MB), but the self-test and handshake add time. */
+const PROXY_INSTALL_TIMEOUT_MS = 5 * 60_000;
+
+export interface ProxyOperationInput {
+  pluginId: string;
+  /** Ephemeral renderer callback for NDJSON frames; never sent to the Host. */
+  onProgress?: (frame: ProxyProgressFrame) => void;
+}
+
+const proxySync: OperationDefinition<Record<string, never>, true> = {
+  policy: 'pending',
+  entityKey: () => PROXY_SYNC_ENTITY_KEY,
+  execute: async () => {
+    await proxiesApi().sync();
+    return true;
+  },
+  timeoutMs: REST_TIMEOUT_MS,
+};
+
+const proxyInstall: OperationDefinition<ProxyOperationInput, ProxyInstallResult> = {
+  policy: 'pending',
+  entityKey: input => proxyEntityKey(input.pluginId),
+  execute: input => proxiesApi().install(input.pluginId, 'install', input.onProgress),
+  timeoutMs: PROXY_INSTALL_TIMEOUT_MS,
+};
+
+const proxyUpdate: OperationDefinition<ProxyOperationInput, ProxyInstallResult> = {
+  policy: 'pending',
+  entityKey: input => proxyEntityKey(input.pluginId),
+  execute: input => proxiesApi().install(input.pluginId, 'update', input.onProgress),
+  timeoutMs: PROXY_INSTALL_TIMEOUT_MS,
+};
+
+const proxyRollback: OperationDefinition<ProxyOperationInput, { version: string | null }> = {
+  policy: 'pending',
+  entityKey: input => proxyEntityKey(input.pluginId),
+  execute: input => proxiesApi().rollback(input.pluginId),
+  timeoutMs: PROXY_INSTALL_TIMEOUT_MS,
+};
+
+const proxyUninstall: OperationDefinition<ProxyOperationInput, IntegrationUninstallReceipt> = {
+  policy: 'pending',
+  entityKey: input => proxyEntityKey(input.pluginId),
+  execute: input => proxiesApi().uninstall(input.pluginId),
+  timeoutMs: REST_TIMEOUT_MS,
+};
+
+registry.register('proxy.sync', proxySync);
+registry.register('proxy.install', proxyInstall);
+registry.register('proxy.update', proxyUpdate);
+registry.register('proxy.rollback', proxyRollback);
+registry.register('proxy.uninstall', proxyUninstall);
 
 registry.register('agent.installCli', agentInstallCli);
 registry.register('agent.installProxy', agentInstallProxy);

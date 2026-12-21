@@ -97,9 +97,9 @@ describe('receipts on a local conversation', () => {
     expect(within(root).queryByTestId('timeline-live-status')).toBeNull();
   });
 
-  it('puts chips before the reactions row and delivery lines on their own line below', async () => {
+  it('puts chips in the Seen by strip and delivery lines on their own line below', async () => {
     const root = await view(lists => { lists[0] = [{ botId: 'inbox', state: 'working' }, { botId: 'review', state: 'queued', queuePosition: 2 }]; });
-    const row = await within(root).findByTestId('rx-row-question');
+    const row = await within(root).findByTestId('receipts-question');
     const chip = within(row).getByTestId('receipt-question-inbox');
     expect(chip).toHaveAttribute('data-phase', 'working');
     expect(chip).toHaveAccessibleName('Inbox: Working');

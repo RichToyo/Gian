@@ -175,7 +175,9 @@
 .s8-folder-back svg { width: 13px; height: 13px; }
 
 /* Preview › a sent picture (Q20). */
-.p8-attachment { margin: 0; height: 100%; display: flex; flex-direction: column; gap: 8px; padding: 14px; box-sizing: border-box; }
+.p8-attachment-wrap { height: 100%; min-height: 0; display: flex; flex-direction: column; }
+.p8-attachment-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.p8-attachment { margin: 0; flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 8px; padding: 14px; box-sizing: border-box; }
 .p8-attachment-stage {
   flex: 1; min-height: 0; display: grid; place-items: center; border-radius: 10px; overflow: hidden;
   background: repeating-conic-gradient(var(--surface-2) 0 25%, var(--surface) 0 50%) 0 0 / 16px 16px;

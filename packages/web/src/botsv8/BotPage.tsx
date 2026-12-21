@@ -5,11 +5,13 @@ import { useBotActivity, useBotDetail } from '../bots/bots-store.js';
 import { BotAvatar } from '../components/AssistantAvatar.js';
 import { useContextMenu, type ContextMenuEntry } from '../components/ContextMenu.js';
 import { PanelSideDrawer, PANEL_SIDE_DEFAULT_WIDTH, PANEL_SIDE_MAX_WIDTH, PANEL_SIDE_MIN_WIDTH } from '../components/PanelSideDrawer.js';
-import { PanelSideTabs, type PanelSideTabItem } from '../components/PanelSideTabs.js';
 import { useT } from '../i18n/index.js';
+import { Chip, StatusDot, type Tone } from '../ui/index.js';
 import { TurnOriginContext, turnOriginResolver } from './turn-origins.js';
 import { BotCompanyChip } from './BotCompanyIm.js';
+import { BotHeadTabs, type BotHeadTabItem } from './BotHeadTabs.js';
 import { BotPane } from './BotPane.js';
+import { BotActivitySkeleton } from './BotSkeleton.js';
 import { setBotWorker, useBotWorker } from './bot-worker.js';
 import { lastBotView, setBotSide, useBotSide, type BotSideTab } from './bot-side.js';
 import { GearSheet } from './GearSheet.js';
@@ -19,6 +21,8 @@ import '../styles/bots-v08.css';
 export const BOT_PANE_MIN_WIDTH = PANEL_SIDE_MIN_WIDTH;
 export const BOT_PANE_DEFAULT_WIDTH = PANEL_SIDE_DEFAULT_WIDTH;
 export const BOT_PANE_MAX_WIDTH = PANEL_SIDE_MAX_WIDTH;
+
+const HEAD_TONE: Record<'paused' | 'needs' | 'running', Tone> = { paused: 'neutral', needs: 'warning', running: 'success' };
 
 /** True inside BotPage's main conversation slot: suppresses the legacy inner
  *  ChatHead and floating StatusPanel so only the unified 0.8 BotPane renders. */
@@ -94,10 +98,10 @@ export function BotPage({ bot, detail, workspaceName, workspaces, activity, rend
     { id: 'delete', label: t('bots8.menu.delete'), danger: true, onSelect: actions.delete },
   ];
 
-  const sideTabs: PanelSideTabItem<BotSideTab>[] = [
+  const sideTabs: BotHeadTabItem<BotSideTab>[] = [
     {
       key: 'task', label: t('bots8.pane.task'), icon: Zap, testId: 'bot-side-tab-task',
-      ...(needs > 0 ? { badge: <span className="tab8-n warn8" data-testid="bot-side-needs">{needs}</span> } : {}),
+      ...(needs > 0 ? { badge: <span className="b8-htab-n" data-testid="bot-side-needs">{needs}</span> } : {}),
     },
     { key: 'plugin', label: t('bots8.pane.plugin'), icon: Blocks, testId: 'bot-side-tab-plugin' },
     { key: 'memory', label: t('bots8.pane.memory'), icon: BookText, testId: 'bot-side-tab-memory' },
@@ -115,7 +119,12 @@ export function BotPage({ bot, detail, workspaceName, workspaces, activity, rend
         </button>
         <span className="bot8-crumb-sep">/</span>
         <strong>{openWorker?.title ?? t('bots8.worker')}</strong>
-        {openWorker && <span className="pill8" data-tone={openWorker.status === 'active' ? 'running' : 'done'}>{t(openWorker.status === 'active' ? 'bots8.status.running' : 'bots8.status.done')}</span>}
+        {openWorker && (
+          <span className="bot8-status" data-testid="bot-worker-status">
+            <StatusDot tone={openWorker.status === 'active' ? 'success' : 'info'} />
+            {t(openWorker.status === 'active' ? 'bots8.status.running' : 'bots8.status.done')}
+          </span>
+        )}
       </div>
       <div className="bot8-embed">{renderSession(worker)}</div>
     </div>
@@ -124,7 +133,9 @@ export function BotPage({ bot, detail, workspaceName, workspaces, activity, rend
       {/* One origin label per turn, in order (M5.5): joined on stable ids only. */}
       <TurnOriginContext.Provider value={originOf}>
         <BotPageEmbeddedContext.Provider value={true}>
-          <div className="bot8-embed">{activity}</div>
+          {/* No conversation yet and no error: it is still being set up
+              (B-04: skeleton rows, not a bare "Loading…"). */}
+          <div className="bot8-embed">{!bot.sessionId && !bot.conversationError ? <BotActivitySkeleton /> : activity}</div>
         </BotPageEmbeddedContext.Provider>
       </TurnOriginContext.Provider>
     </div>
@@ -140,11 +151,11 @@ export function BotPage({ bot, detail, workspaceName, workspaces, activity, rend
                     onClick={event => openMenu(event, menu, event.currentTarget)}>
               <span>{bot.name}</span><ChevronDown aria-hidden />
             </button>
-            {status && <span className="bot8-status"><i className="b8-dot" data-tone={status} aria-hidden />{t(`bots8.status.${status}`)}</span>}
-            <span className="pill8" data-tone="kind">{t('bots8.localBot')}</span>
+            {status && <span className="bot8-status" data-testid="bot-head-status"><StatusDot tone={HEAD_TONE[status]} />{t(`bots8.status.${status}`)}</span>}
+            <Chip tone="neutral" className="bot8-kind">{t('bots8.localBot')}</Chip>
             <BotCompanyChip bot={bot} />
             <span className="bot8-head-fill" />
-            <PanelSideTabs<BotSideTab>
+            <BotHeadTabs<BotSideTab>
               className="bot8-side-tabs"
               label={t('bots8.pane.label').replace('{bot}', bot.name)}
               testId="bot-side-tabs"

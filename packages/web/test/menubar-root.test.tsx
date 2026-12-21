@@ -108,7 +108,8 @@ describe('MenubarRoot', () => {
     expect(bridge.getAppearance).toHaveBeenCalledTimes(1);
     expect(bridge.getSnapshot).toHaveBeenCalledWith({ mode: 'calendar', period: 'day' });
     expect(document.body.dataset.theme).toBe('dark');
-    expect(document.body.dataset.accent).toBe('azure');
+    expect(document.body.dataset.skin).toBe('default-dark');
+    expect(document.body.dataset.glass).toBe('off');
     expect(document.body.style.getPropertyValue('--frame-opacity')).toBe('100');
   });
 

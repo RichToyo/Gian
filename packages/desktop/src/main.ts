@@ -356,14 +356,18 @@ function migrateDevCredentials(): Promise<void> {
   return credentialMigration;
 }
 
+function githubClientId(): string | null {
+  return resolveGitHubOAuthClientId({
+    env: process.env,
+    isPackaged: app.isPackaged,
+    resourcesPath: process.resourcesPath,
+  });
+}
+
 function getGitHubAuthService(): GitHubAuthService {
   if (githubAuthService) return githubAuthService;
   githubAuthService = new GitHubAuthService({
-    clientId: resolveGitHubOAuthClientId({
-      env: process.env,
-      isPackaged: app.isPackaged,
-      resourcesPath: process.resourcesPath,
-    }),
+    clientId: githubClientId(),
     store: new FileGitHubCredentialStore({ path: credentialPath('github-auth.json'), ...credentialSecrets }),
     fetch: net.fetch,
   });
@@ -1423,6 +1427,7 @@ async function createMainWindow(): Promise<BrowserWindow> {
       preload: preloadPath,
       additionalArguments: [
         `--gian-desktop-variant=${applicationIdentity.variant}`,
+        ...(devArtifact && githubClientId() ? ['--gian-dev-github-auth'] : []),
         `--gian-desktop-signed-release=${signedProductionRelease ? 'true' : 'false'}`,
         `--gian-desktop-version=${app.getVersion()}`,
       ],

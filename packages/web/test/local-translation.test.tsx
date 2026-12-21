@@ -61,6 +61,7 @@ describe('read translation (M1.8)', () => {
   it('shows the translation inline under the message with its pair, and hides / shows it again', async () => {
     const extras = createMockLocalImExtras();
     const { root, user } = await mount(extras);
+    await user.click(within(root).getByTestId('act-more-question'));
     await user.click(within(root).getByTestId('act-translate-question'));
     const block = await within(root).findByTestId('reading-question');
     await waitFor(() => expect(block).toHaveAttribute('data-status', 'done'));
@@ -69,6 +70,7 @@ describe('read translation (M1.8)', () => {
     expect(extras.calls).toContain('translate:read:build:question');
     await user.click(within(block).getByTestId('reading-question-hide'));
     expect(within(root).queryByTestId('reading-question')).toBeNull();
+    await user.click(within(root).getByTestId('act-more-question'));
     await user.click(within(root).getByTestId('act-translate-question'));
     expect(within(root).getByTestId('reading-question')).toHaveTextContent('Vérifier le build');
   });
@@ -83,6 +85,7 @@ describe('read translation (M1.8)', () => {
       }),
     };
     const { root, user } = await mount(extras);
+    await user.click(within(root).getByTestId('act-more-question'));
     await user.click(within(root).getByTestId('act-translate-question'));
     const block = await within(root).findByTestId('reading-question');
     await waitFor(() => expect(block).toHaveAttribute('data-status', 'done'));
@@ -96,6 +99,7 @@ describe('read translation (M1.8)', () => {
 
   it('offers Retry after a failure, and a timeout fails the same way', async () => {
     const { root, user } = await mount(createMockLocalImExtras({ translateFails: 1 }));
+    await user.click(within(root).getByTestId('act-more-question'));
     await user.click(within(root).getByTestId('act-translate-question'));
     const block = await within(root).findByTestId('reading-question');
     await waitFor(() => expect(block).toHaveAttribute('data-status', 'failed'));
@@ -107,6 +111,7 @@ describe('read translation (M1.8)', () => {
   it('times out', async () => {
     IM_TRANSLATE_TIMEOUT.ms = 30;
     const { root, user } = await mount(createMockLocalImExtras({ translateHangs: true }));
+    await user.click(within(root).getByTestId('act-more-question'));
     await user.click(within(root).getByTestId('act-translate-question'));
     await waitFor(() => expect(within(root).getByTestId('reading-question')).toHaveTextContent('The translation timed out.'));
   });
@@ -151,6 +156,8 @@ describe('pre-send translation (M1.9)', () => {
     const toggle = within(gated.root).getByTestId('main-composer-translate');
     expect(toggle).toBeDisabled();
     expect(toggle).toHaveAttribute('title', expect.stringContaining('needs an update'));
+    await gated.user.click(within(gated.root).getByTestId('act-more-question'));
+    expect(within(gated.root).getByTestId('more-menu-question')).toBeTruthy();
     expect(within(gated.root).queryByTestId('act-translate-question')).toBeNull();
   });
 
@@ -165,6 +172,7 @@ describe('re-editing a translated send (M1.7)', () => {
     const extras = createMockLocalImExtras({ originals: { build: [{ entryId: 'question', original: 'Vérifier le build', from: 'fr', to: 'en' }] } });
     const { root, user } = await mount(extras);
     expect(await within(root).findByTestId('original-question')).toHaveTextContent('Vérifier le build');
+    await user.click(within(root).getByTestId('act-more-question'));
     await user.click(within(root).getByTestId('act-edit-question'));
     const box = await within(root).findByTestId('edit-box-question-input');
     await waitFor(() => expect(box).toHaveTextContent('Vérifier le build'));

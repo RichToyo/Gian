@@ -9,8 +9,8 @@ import type {
   RuntimeProbeResponse,
   UserAgentStatus,
 } from '@gian/shared';
-import { AgentsView, __resetIntegrationInstallTerminals } from '../src/views/AgentsView.js';
-import { __resetCatalogDocCache } from '../src/agents/ProxyDetailPanel.js';
+import { AgentsView } from '../src/views/AgentsView.js';
+import { __resetCatalogDocCache } from '../src/agents/catalog-docs.js';
 import { ProxyRuntimeSetup } from '../src/agents/ProxyRuntimeSetup.js';
 import { renderWithOperations } from './operation-test-utils.js';
 import { Toaster } from '../src/components/Toaster.js';
@@ -28,6 +28,11 @@ vi.mock('../src/api.js', async () => {
     loadAgents: vi.fn(),
     loadProxies: vi.fn(),
     loadProxyCatalog: vi.fn(),
+    // 0.8.2 WS-4a: the Agents page reads the download-mode list and runs
+    // install/update through the NDJSON helper.
+    loadProxyList: vi.fn(),
+    loadProxyItem: vi.fn(),
+    runProxyInstall: vi.fn(),
     loadCatalogDocument: vi.fn(),
     loadAgentDraftDefaults: vi.fn(),
     loadManagedRuntimeStatus: vi.fn(),
@@ -112,6 +117,13 @@ function catalogList(items: ProxyCatalogItem[]): ProxyCatalogList {
     source: { id: 'gian-official', sequence: 7, state: 'ready', error: null },
     items,
   };
+}
+
+/** The download-mode list item for a Catalog entry (0.8.2 WS-4a page). */
+function asProxyItem(item: ProxyCatalogItem): api.ProxyItem {
+  const status = item.installation.updateAvailable ? 'update_available'
+    : item.installation.state === 'installed' ? 'installed' : 'available';
+  return { ...item, status } as unknown as api.ProxyItem;
 }
 
 const LEGACY_PROXIES: ProxyCatalogEntry[] = [
@@ -200,6 +212,14 @@ function mockApi(
     proxies: LEGACY_PROXIES,
     catalog: catalogList(items),
   });
+  vi.mocked(api.loadProxyList).mockResolvedValue({
+    proxies: LEGACY_PROXIES,
+    catalog: { source: catalogList(items).source, items: items.map(asProxyItem) },
+  });
+  vi.mocked(api.loadProxyItem).mockImplementation(async pluginId => {
+    const found = items.find(item => item.pluginId === pluginId);
+    return found ? asProxyItem(found) : null;
+  });
   vi.mocked(api.loadCatalogDocument).mockImplementation(async url => {
     if (url.includes('/docs/setup')) return '## Setup\n\nInstall it.';
     return null;
@@ -222,6 +242,8 @@ function mockApi(
   vi.mocked(api.probeProxyRuntime).mockImplementation(async (_pluginId, path) => probeResponse(path));
 }
 
+// 0.8.2 WS-4a: with no Agents the page is the empty state (agents-page.md
+// §3), so the specs that open an Integration seed one existing Agent.
 async function renderAgents() {
   const rendered = renderWithOperations(
     <>
@@ -253,7 +275,6 @@ describe('Proxy Runtime setup (WP6 discover/probe on the WP4 page)', () => {
     seq = 0;
     __resetFeedback();
     __resetCatalogDocCache();
-    __resetIntegrationInstallTerminals();
     delete (window as { gianDesktop?: unknown }).gianDesktop;
     runtimeSelected.mockReset();
     projectionChanged.mockReset();
@@ -283,7 +304,7 @@ describe('Proxy Runtime setup (WP6 discover/probe on the WP4 page)', () => {
   });
 
   it('does not expose the legacy Runtime path selector in the managed Proxy detail', async () => {
-    mockApi([]);
+    mockApi([agent({ id: 'agent-existing' })]);
     await renderAgents();
     const card = await screen.findByTestId(`catalog-item-${PLUGIN_ID}`);
     fireEvent.click(within(card).getByTestId(/^catalog-open-/));
@@ -388,8 +409,9 @@ describe('Proxy Runtime setup (WP6 discover/probe on the WP4 page)', () => {
     const error = await within(panel).findByTestId('runtime-probe-error');
     expect(error.textContent).toContain('canonical absolute path');
     expect(within(panel).queryByTestId('runtime-probe-result')).toBeNull();
-    // No projection reload on failure: only the initial load happened.
-    expect(vi.mocked(api.loadProxyCatalog).mock.calls.length).toBe(1);
+    // No projection reload on failure: only the initial load happened
+    // (0.8.2 WS-4a: the page reads the download-mode list, loadProxyList).
+    expect(vi.mocked(api.loadProxyList).mock.calls.length).toBe(1);
   });
 
   it('open_url renders the Host-verified https link; select_file only focuses the manual input', async () => {
@@ -460,7 +482,7 @@ describe('Proxy Runtime setup (WP6 discover/probe on the WP4 page)', () => {
       compatibility: { state: 'requires_app_update', reason: 'requires gian.proxy/2.2', protocolRange: '^2.2' },
       availableActions: [],
     });
-    mockApi([], [incompatible]);
+    mockApi([agent({ id: 'agent-existing' })], [incompatible]);
     await renderAgents();
     const panel = await openSetupTab('io.acme.needs-app');
     expect(await within(panel).findByTestId('runtime-unavailable')).toBeTruthy();
@@ -470,7 +492,8 @@ describe('Proxy Runtime setup (WP6 discover/probe on the WP4 page)', () => {
     fireEvent.click(within(card).getByTestId(/^catalog-open-/));
     const detail = await screen.findByTestId('proxy-detail-panel');
     expect(within(detail).queryByTestId('runtime-path-input')).toBeNull();
-    fireEvent.click(within(detail).getByTestId('integration-guide-toggle'));
+    // 0.8.2 WS-4a: each guide is a chip that opens it in a dialog.
+    fireEvent.click(within(detail).getByTestId('proxy-guide-setup'));
     await waitFor(() => expect(api.loadCatalogDocument)
       .toHaveBeenCalledWith('/api/proxies/io.acme.needs-app/docs/setup'));
   });
@@ -480,7 +503,7 @@ describe('Proxy Runtime setup (WP6 discover/probe on the WP4 page)', () => {
       pluginId: PLUGIN_ID,
       availableActions: ['open_setup', 'select_runtime', 'create_agent'],
     });
-    mockApi([], [both]);
+    mockApi([agent({ id: 'agent-existing' })], [both]);
     await renderAgents();
     const card = await screen.findByTestId(`catalog-item-${PLUGIN_ID}`);
     fireEvent.click(within(card).getByTestId(/^catalog-open-/));
@@ -567,8 +590,9 @@ describe('Proxy Runtime setup (WP6 discover/probe on the WP4 page)', () => {
       installation: { installedVersion: '1.0.0', latestVersion: '1.1.0', updateAvailable: true },
       availableActions: ['select_runtime', 'update_proxy', 'create_agent'],
     });
-    mockApi([], [updatable]);
-    vi.mocked(api.updateCatalogProxy).mockResolvedValue({ pluginId: PLUGIN_ID, pluginVersion: '1.1.0' });
+    mockApi([agent({ id: 'agent-existing' })], [updatable]);
+    // 0.8.2 WS-4a: Update runs `POST /api/proxies/{id}/update` (NDJSON).
+    vi.mocked(api.runProxyInstall).mockResolvedValue({ installed: true, status: 'installed', plugin: { pluginId: PLUGIN_ID, version: '1.1.0' } });
     await renderAgents();
     const card = await screen.findByTestId(`catalog-item-${PLUGIN_ID}`);
     fireEvent.click(within(card).getByTestId(/^catalog-open-/));
@@ -578,12 +602,9 @@ describe('Proxy Runtime setup (WP6 discover/probe on the WP4 page)', () => {
       installation: { installedVersion: '1.1.0', latestVersion: '1.1.0', updateAvailable: false },
       availableActions: ['select_runtime', 'create_agent'],
     });
-    vi.mocked(api.loadProxyCatalog).mockResolvedValue({
-      proxies: LEGACY_PROXIES,
-      catalog: catalogList([updated]),
-    });
+    vi.mocked(api.loadProxyItem).mockResolvedValue(asProxyItem(updated));
     fireEvent.click(within(panel).getByTestId('proxy-action-update'));
-    await waitFor(() => expect(api.updateCatalogProxy).toHaveBeenCalledWith(PLUGIN_ID));
+    await waitFor(() => expect(api.runProxyInstall).toHaveBeenCalledWith(PLUGIN_ID, 'update', expect.any(Function)));
     expect(within(panel).queryByTestId('runtime-path-input')).toBeNull();
   });
 

@@ -1,7 +1,7 @@
 /** Rev 6 copy for Settings › Company IM (design-v1 `7-settings--im*`). */
 
 export const WHO_CAN_SEE_WHAT: Array<{ icon: string; lead: string; rest: string }> = [
-  { icon: 'building', lead: 'Optional, off by default.', rest: ' One server is one company. Local IM, your bots and Remote & Devices keep working as they are.' },
+  { icon: 'building', lead: 'Optional, off by default.', rest: ' One server is one company. Local IM and your bots keep working as they are.' },
   { icon: 'users', lead: 'Everyone on the server sees you', rest: ' in the company directory, with the display name and @handle the server holds.' },
   { icon: 'bot', lead: 'Existing bots publish only when you choose.', rest: ' They stay local until you select them. While enrolled, new bots publish automatically. Everyone on the server can find a published bot.' },
   { icon: 'eye', lead: 'You see only conversations you’re in', rest: ', in IM, search, notifications and Bots & Sessions. A colleague’s private DM with your bot reaches this Mac so the bot can reply, but it stays hidden from you.' },

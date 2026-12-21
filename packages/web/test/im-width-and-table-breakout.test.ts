@@ -36,18 +36,6 @@ describe('IM utility reading columns', () => {
     expect(rule(conversations, '.cv-threads-list')).toMatch(/overflow-y:\s*auto/);
     expect(rule(conversations, '.cv-threads-list')).not.toMatch(/max-width/);
   });
-
-  it('gives company-IM Later and Drafts the same treatment', () => {
-    const source = read('src/company-im/view/Later.tsx');
-    expect(source.match(/ima-pane ima-utility-pane/g)).toHaveLength(2);
-    const company = css('src/company-im/view/company-im-view.css');
-    for (const selector of ['.ima-utility-pane > .ima-head', '.ima-home']) {
-      const body = rule(company, selector);
-      expect(body).toMatch(/width:\s*100%/);
-      expect(body).toMatch(/max-width:\s*var\(--chat-col, 760px\)/);
-      expect(body).toMatch(/margin-inline:\s*auto/);
-    }
-  });
 });
 
 describe('Markdown table breakout geometry', () => {

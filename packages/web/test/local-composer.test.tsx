@@ -130,10 +130,13 @@ describe('message action bar (M1.5) and edit (M1.7, gated on M1.H2)', () => {
     expect(bar).toHaveAccessibleName('Message actions');
     await user.click(within(bar).getByTestId('act-reply-question'));
     expect(onPane).toHaveBeenCalledWith({ kind: 'thread', rootId: 'question' });
+    await user.click(within(bar).getByTestId('act-more-question'));
     await user.click(within(bar).getByTestId('act-copy-question'));
     expect(writeText).toHaveBeenCalledWith('Check the build');
     await waitFor(() => expect(within(bar).getByTestId('act-copy-question')).toHaveAccessibleName('Copied'));
     expect(within(root).getByTestId('acts-public')).toBeInTheDocument();
+    await user.click(within(root).getByTestId('act-more-public'));
+    expect(within(root).getByTestId('more-menu-public')).toBeInTheDocument();
     expect(within(root).queryByTestId('act-edit-public')).toBeNull();
     // Never an inspect / execution action.
     expect(within(bar).queryByRole('button', { name: /inspect|execution/i })).toBeNull();
@@ -142,6 +145,7 @@ describe('message action bar (M1.5) and edit (M1.7, gated on M1.H2)', () => {
   it('edits the owner’s message inline and marks it (edited); remote bots keep the original', async () => {
     const extras = createMockLocalImExtras();
     const { root, user } = await mount(extras, { remoteReview: true });
+    await user.click(within(root).getByTestId('act-more-question'));
     await user.click(within(root).getByTestId('act-edit-question'));
     const box = await within(root).findByTestId('edit-box-question-input');
     await waitFor(() => expect(box).toHaveTextContent('Check the build'));
@@ -155,6 +159,7 @@ describe('message action bar (M1.5) and edit (M1.7, gated on M1.H2)', () => {
 
   it('keeps the editor open with the reason when the edit is refused', async () => {
     const { root, user } = await mount(createMockLocalImExtras({ editFails: 'Message changed elsewhere' }));
+    await user.click(within(root).getByTestId('act-more-question'));
     await user.click(within(root).getByTestId('act-edit-question'));
     const box = await within(root).findByTestId('edit-box-question-input');
     typeInto(box, 'Something else');
@@ -164,8 +169,10 @@ describe('message action bar (M1.5) and edit (M1.7, gated on M1.H2)', () => {
   });
 
   it('has no Edit while the Host serves no edits', async () => {
-    const { root } = await mount(createMockLocalImExtras({ without: ['edit'] }));
+    const { root, user } = await mount(createMockLocalImExtras({ without: ['edit'] }));
     expect(within(root).getByTestId('acts-question')).toBeInTheDocument();
+    await user.click(within(root).getByTestId('act-more-question'));
+    expect(within(root).getByTestId('more-menu-question')).toBeInTheDocument();
     expect(within(root).queryByTestId('act-edit-question')).toBeNull();
   });
 });

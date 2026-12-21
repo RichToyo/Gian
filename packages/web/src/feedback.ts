@@ -7,6 +7,13 @@
  *   import { toast, confirm } from './feedback.js';
  *   toast({ kind: 'error', message: 'Merge failed' });
  *   if (await confirm({ message: 'Delete this session?', danger: true })) { … }
+ *
+ * v0.8.2 (im.md §10, change #11): pane toasts. `paneToast()` shows one
+ * short note at the bottom centre of one pane (an IM conversation), with an
+ * optional Undo; a new one replaces the last, and it goes after 4 s. The
+ * pane renders it itself (`im-composer/ImPaneToast.tsx`), so it never covers
+ * the conversation head and needs no app-root mount. Inline errors stay
+ * inline: a failed send is never a toast.
  */
 
 export type ToastKind = 'info' | 'success' | 'warning' | 'error';
@@ -120,4 +127,68 @@ export function __resetFeedback(): void {
   state.confirms.forEach(c => c.resolve(false));
   state = { toasts: [], confirms: [] };
   seq = 0;
+  clearPaneToast();
+}
+
+// ── Pane toasts (v0.8.2 im.md §10) ─────────────────────────────────────────
+
+/** How long a pane toast stays (im.md §10: 4 s). */
+export const PANE_TOAST_MS = 4000;
+
+export interface PaneToastInput {
+  /** The pane that shows it (an IM conversation's channel ID). */
+  where: string;
+  message: string;
+  /** Undo where the Host allows it: runs once, then the toast goes. */
+  undo?: () => void;
+  testId?: string;
+}
+
+export interface PaneToastRecord extends PaneToastInput { id: string }
+
+let paneState: PaneToastRecord | null = null;
+let paneTimer: ReturnType<typeof setTimeout> | null = null;
+const paneListeners = new Set<() => void>();
+
+function setPane(next: PaneToastRecord | null): void {
+  paneState = next;
+  if (paneTimer) { clearTimeout(paneTimer); paneTimer = null; }
+  if (next) paneTimer = setTimeout(() => { if (paneState?.id === next.id) setPane(null); }, PANE_TOAST_MS);
+  paneListeners.forEach(listener => listener());
+}
+
+/** Shows a pane toast (replacing the one showing). Returns its id. */
+export function paneToast(input: PaneToastInput): string {
+  const id = nextId();
+  setPane({ ...input, id });
+  return id;
+}
+
+/** Closes the pane toast (all of them when `id` is absent). */
+export function dismissPaneToast(id?: string): void {
+  if (!paneState || (id && paneState.id !== id)) return;
+  setPane(null);
+}
+
+/** Runs the toast's Undo once and closes it. */
+export function undoPaneToast(id: string): void {
+  const shown = paneState;
+  if (!shown || shown.id !== id) return;
+  setPane(null);
+  shown.undo?.();
+}
+
+export function subscribePaneToast(listener: () => void): () => void {
+  paneListeners.add(listener);
+  return () => paneListeners.delete(listener);
+}
+
+export function getPaneToast(): PaneToastRecord | null {
+  return paneState;
+}
+
+function clearPaneToast(): void {
+  if (paneTimer) clearTimeout(paneTimer);
+  paneTimer = null;
+  paneState = null;
 }

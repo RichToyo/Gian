@@ -1,0 +1,206 @@
+// v0.8.2 WS-5b (im.md §7, §5, §6): the IM hover bar keeps the quick
+// reactions, Add reaction and Reply in thread on the bar and moves the rest
+// into ⋯ More. The menu is per role (your own message: Edit and Delete…;
+// a bot's: neither), works from the keyboard (arrows, Esc back to ⋯), and
+// sits over the rows like the bar, so hovering never changes a row's height.
+// The sidebar row ⋯ actions (WS-5a seam) mark a conversation read through the
+// existing reads route and leave a channel through the members route.
+import { readFileSync } from 'node:fs';
+import { act, render, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { LocaleProvider } from '../src/i18n/index.js';
+import { ConversationStore } from '../src/conversations/conversation-store.js';
+import { ConversationView, type ImSurface } from '../src/conversations/ConversationView.js';
+import { fixtureConversations, fixtureRooms } from '../src/conversations/fixture-conversations.js';
+import { leaveConversation, markConversationRead } from '../src/conversations/HostConversations.js';
+import { PANEL_SIDE_MIN_WIDTH } from '../src/components/PanelSideDrawer.js';
+import { LocalImExtrasContext } from '../src/conversations/local-im-extras.js';
+import { createMockLocalImExtras } from '../src/conversations/local-im-extras-mock.js';
+import { clearScopeMemory } from '../src/conversations/scope-memory.js';
+
+beforeAll(() => { Element.prototype.scrollIntoView ??= function scrollIntoView() {}; });
+afterEach(() => { clearScopeMemory(); vi.unstubAllGlobals(); });
+
+const surface: ImSurface = { profileOf: () => null };
+
+async function mount(options: { pane?: { kind: 'thread'; rootId: string }; im?: boolean } = {}) {
+  const adapter = fixtureConversations(fixtureRooms() as never);
+  const store = new ConversationStore(adapter);
+  await act(async () => { await store.loadDirectory(); });
+  const bots = new Map([['inbox', { id: 'inbox', name: 'Inbox' }], ['review', { id: 'review', name: 'Review' }]]);
+  const onPane = vi.fn();
+  render(
+    <LocaleProvider>
+      <LocalImExtrasContext.Provider value={createMockLocalImExtras()}>
+        <ConversationView store={store} channelId="build" bots={bots} pane={options.pane ?? null} onPane={onPane} onOpenWorker={() => undefined}
+                          im={options.im === false ? null : surface} />
+      </LocalImExtrasContext.Provider>
+    </LocaleProvider>,
+  );
+  const root = await screen.findByTestId('conversation-build');
+  await within(within(root).getByTestId('post-question')).findByText('Check the build');
+  return { root, onPane, user: userEvent.setup() };
+}
+
+const menuItems = (menu: HTMLElement) => [...menu.querySelectorAll<HTMLElement>('[role^="menuitem"]')];
+const labels = (menu: HTMLElement) => menuItems(menu).map(item => item.textContent);
+
+describe('the hover bar (im.md §7)', () => {
+  it('keeps quick reactions, Add reaction, Reply in thread and ⋯ More on the bar', async () => {
+    const { root } = await mount();
+    const bar = within(root).getByTestId('acts-question');
+    const names = within(bar).getAllByRole('button').map(button => button.getAttribute('aria-label'));
+    expect(names.slice(0, 3)).toEqual(['React with 👍', 'React with ✅', 'React with 👀']);
+    expect(names.slice(3)).toEqual(['Add reaction', 'Reply in thread', 'More actions']);
+    const more = within(bar).getByTestId('act-more-question');
+    expect(more).toHaveAttribute('aria-haspopup', 'menu');
+    expect(more).toHaveAttribute('aria-expanded', 'false');
+    // Copy, Edit, Translate, Save, Forward and Delete live in the menu, not on the bar.
+    for (const id of ['copy', 'edit', 'translate', 'save', 'forward', 'delete']) expect(within(bar).queryByTestId(`act-${id}-question`)).toBeNull();
+  });
+
+  it('offers Edit and Delete… on your own message, Delete last after a separator', async () => {
+    const { root, user } = await mount();
+    await user.click(within(root).getByTestId('act-more-question'));
+    const menu = within(root).getByTestId('more-menu-question');
+    expect(menu).toHaveAccessibleName('More actions');
+    const items = labels(menu);
+    // Translate is for others' messages; Forward needs a surface that serves it.
+    expect(items).toEqual(['Copy text', 'Edit', 'Save for later', 'Delete…']);
+    const del = within(menu).getByTestId('act-delete-question');
+    expect(del.previousElementSibling).toHaveAttribute('role', 'separator');
+    expect(within(menu).getByTestId('act-save-question')).toHaveAttribute('role', 'menuitemcheckbox');
+    expect(within(root).getByTestId('act-more-question')).toHaveAttribute('aria-expanded', 'true');
+  });
+
+  it('offers neither Edit nor Delete on a bot\'s message', async () => {
+    const { root, user } = await mount();
+    await user.click(within(root).getByTestId('act-more-public'));
+    const menu = within(root).getByTestId('more-menu-public');
+    const items = labels(menu);
+    expect(items[0]).toBe('Copy text');
+    expect(items).not.toContain('Edit');
+    expect(items).not.toContain('Delete…');
+    expect(within(menu).queryByRole('separator')).toBeNull();
+  });
+
+  it('works from the keyboard: the first item takes focus, arrows move, Esc returns to ⋯', async () => {
+    const { root, user } = await mount();
+    const more = within(root).getByTestId('act-more-question');
+    more.focus();
+    await user.keyboard('{Enter}');
+    const menu = within(root).getByTestId('more-menu-question');
+    const items = menuItems(menu);
+    expect(items[0]).toHaveFocus();
+    await user.keyboard('{ArrowDown}');
+    expect(items[1]).toHaveFocus();
+    await user.keyboard('{ArrowUp}{ArrowUp}');
+    expect(items.at(-1)).toHaveFocus();
+    await user.keyboard('{Home}');
+    expect(items[0]).toHaveFocus();
+    await user.keyboard('{Escape}');
+    expect(within(root).queryByTestId('more-menu-question')).toBeNull();
+    expect(more).toHaveFocus();
+  });
+
+  it('moves along the bar with ← / →', async () => {
+    const { root, user } = await mount();
+    const reply = within(root).getByTestId('act-reply-question');
+    reply.focus();
+    await user.keyboard('{ArrowRight}');
+    expect(within(root).getByTestId('act-more-question')).toHaveFocus();
+    await user.keyboard('{ArrowRight}');
+    expect(within(root).getByTestId('quick-question-👍')).toHaveFocus();
+    await user.keyboard('{ArrowLeft}');
+    expect(within(root).getByTestId('act-more-question')).toHaveFocus();
+  });
+
+  it('closes the menu on a click elsewhere, and runs an item once then closes', async () => {
+    const { root, user } = await mount();
+    await user.click(within(root).getByTestId('act-more-question'));
+    await user.click(within(root).getByTestId('also-sent-public'));
+    expect(within(root).queryByTestId('more-menu-question')).toBeNull();
+    await user.click(within(root).getByTestId('act-more-question'));
+    await user.click(within(root).getByTestId('act-edit-question'));
+    expect(within(root).queryByTestId('more-menu-question')).toBeNull();
+    expect(await within(root).findByTestId('edit-box-question-input')).toBeInTheDocument();
+  });
+});
+
+// The stylesheet contract behind "hovering never changes a row's height".
+// The rendered check (every row's top and height, hovered and with the menu
+// open, light and dark) is harness/check-im-hover-height.mjs.
+describe('hovering an IM row never changes its height (CSS contract)', () => {
+  const css = readFileSync('src/styles/conversations.css', 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
+  const rules = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)]
+    .map(([, selector, body]) => ({ selectors: selector!.trim().replace(/\s+/g, ' ').split(',').map(part => part.trim()), body: body! }));
+  const bodyOf = (selector: string) => rules.filter(rule => rule.selectors.includes(selector)).map(rule => rule.body).join(';');
+
+  it('positions the hover bar and its menu over the row, out of its flow', () => {
+    expect(bodyOf('.cv-acts')).toMatch(/position:\s*absolute/);
+    expect(bodyOf('.cv-more-menu')).toMatch(/position:\s*absolute/);
+    expect(bodyOf('.cv-saved-mark')).toMatch(/position:\s*absolute/);
+  });
+
+  it('keeps a continuation row\'s gutter time in place at rest (hidden, not removed)', () => {
+    expect(bodyOf('.cv-gut-time')).toMatch(/visibility:\s*hidden/);
+    expect(bodyOf('.cv-gut-time')).not.toMatch(/display:\s*none/);
+    expect(bodyOf('.cv-msg:hover .cv-gut-time')).toMatch(/^\s*visibility:\s*visible;?\s*$/);
+  });
+
+  it('changes only colours on a hovered row', () => {
+    for (const selector of ['.cv-msg:hover', '.cv-msg[data-saved="true"]:hover']) {
+      const props = bodyOf(selector).split(';').map(part => part.split(':')[0]!.trim()).filter(Boolean);
+      expect(props).toEqual(['background']);
+    }
+  });
+});
+
+describe('the IM thread pane width (im.md §8)', () => {
+  it('resizes down to 320 px in IM; other side panes keep the shared minimum', async () => {
+    await mount({ pane: { kind: 'thread', rootId: 'question' } });
+    const grip = await screen.findByTestId('pane-resize-conversation-thread');
+    expect(grip).toHaveAttribute('aria-valuemin', '320');
+    expect(PANEL_SIDE_MIN_WIDTH).toBe(260);
+  });
+
+  it('keeps the shared minimum for a non-IM conversation\'s thread pane', async () => {
+    await mount({ pane: { kind: 'thread', rootId: 'question' }, im: false });
+    const grip = await screen.findByTestId('pane-resize-conversation-thread');
+    expect(grip).toHaveAttribute('aria-valuemin', String(PANEL_SIDE_MIN_WIDTH));
+  });
+});
+
+describe('sidebar row actions (WS-5a seam)', () => {
+  it('marks a conversation read through the reads route, top-level messages only', async () => {
+    const scenes = fixtureRooms();
+    const history = (scenes[0] as unknown as { history: { readThrough: number; deliveredThrough: number } }).history;
+    history.readThrough = 0;
+    const adapter = fixtureConversations(scenes as never);
+    const store = new ConversationStore(adapter);
+    await store.loadDirectory();
+    await expect(markConversationRead(store, 'build')).resolves.toBe(true);
+    const acks = adapter.writes.filter(write => write.op === 'ack');
+    expect(acks).toHaveLength(1);
+    expect(acks[0]!.input).toMatchObject({ channelId: 'build', rootId: null });
+    expect((acks[0]!.input as { throughSeq: number }).throughSeq).toBeGreaterThan(0);
+    // Nothing left to read: no second write.
+    history.readThrough = history.deliveredThrough;
+    await expect(markConversationRead(store, 'build')).resolves.toBe(false);
+    expect(adapter.writes.filter(write => write.op === 'ack')).toHaveLength(1);
+  });
+
+  it('leaves a channel by removing the owner\'s membership, then reloads the directory', async () => {
+    const adapter = fixtureConversations(fixtureRooms() as never);
+    const store = new ConversationStore(adapter);
+    await store.loadDirectory();
+    const owner = store.entry('build')!.members.find(member => member.kind === 'owner')!;
+    const fetch = vi.fn(async () => new Response('{}', { status: 200, headers: { 'Content-Type': 'application/json' } }));
+    vi.stubGlobal('fetch', fetch);
+    const reload = vi.spyOn(store, 'loadDirectory');
+    await leaveConversation(store, 'build');
+    expect(fetch).toHaveBeenCalledWith(`/api/im/conversations/build/members/${encodeURIComponent(owner.id)}`, expect.objectContaining({ method: 'DELETE' }));
+    await waitFor(() => expect(reload).toHaveBeenCalled());
+  });
+});

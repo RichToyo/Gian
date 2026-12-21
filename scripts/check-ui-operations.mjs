@@ -107,17 +107,20 @@ export const REST_MUTATION_TO_OPERATION = {
   pickAgentCliPath: ['agent.pickCliPath'],
   pickAgentRuntime: ['agent.pickRuntime'],
   pickAgentHome: ['agent.pickHome'],
-  syncProxyCatalog: ['catalog.sync'],
+  syncProxyCatalog: ['catalog.sync', 'proxy.sync'],
   installCatalogProxy: ['catalog.installProxy'],
-  uninstallIntegration: ['catalog.uninstallProxy'],
-  connectRemoteEnvironment: ['remote.connectEnvironment'],
-  removeRemoteEnvironment: ['remote.removeEnvironment'],
   installManagedRuntime: ['catalog.installRuntime'],
   updateCatalogProxy: ['catalog.updateProxy'],
-  rollbackCatalogProxy: ['catalog.rollbackProxy'],
-  uninstallIntegration: ['catalog.uninstallProxy'],
+  rollbackCatalogProxy: ['catalog.rollbackProxy', 'proxy.rollback'],
+  uninstallIntegration: ['catalog.uninstallProxy', 'proxy.uninstall'],
   discoverProxyRuntime: ['catalog.discoverRuntime'],
   probeProxyRuntime: ['catalog.probeRuntime'],
+  // v0.8.2 WS-4a: Proxies on demand (NDJSON install and update).
+  runProxyInstall: ['proxy.install', 'proxy.update'],
+  // v0.8.2 WS-4c: the Agent launch command editor (BE-1).
+  saveAgentLaunch: ['agent.saveLaunch'],
+  previewAgentLaunch: ['agent.previewLaunch'],
+  probeAgentLaunch: ['agent.probeLaunch'],
   login: ['auth.login'],
   logout: ['auth.logout'],
   // Conversation-bound Schedules (Issue #51 / ADR-0053): Timer mutations.
@@ -149,6 +152,13 @@ export const REST_MUTATION_TO_OPERATION = {
   setPaBotReaction: ['bot.channel.react'],
   markPaBotChannelRead: ['bot.channel.read'],
   retryPaBotEntry: ['bot.channel.retry'],
+  // Slack Bridge (v0.8.2 WS-3d): every /api/slack-bridge write (operations/slack-bridge.ts).
+  updateSlackBridgeConfig: ['slackBridge.setEnabled', 'slackBridge.saveConfig', 'slackBridge.saveSharedTokens'],
+  upsertSlackBridgeBot: ['slackBridge.bindBot'],
+  deleteSlackBridgeBot: ['slackBridge.unbindBot'],
+  testSlackBridgeBot: ['slackBridge.testBot'],
+  testSlackBridgePrimary: ['slackBridge.testShared'],
+  deleteSlackBridgeChannel: ['slackBridge.unmapChannel'],
 };
 
 /** Files whose `ws.send`/`fetch` use is transport-private by design (§4.1). */

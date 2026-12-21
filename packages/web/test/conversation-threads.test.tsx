@@ -1,5 +1,5 @@
 // Threads everywhere, DMs included (SPEC §A, amendment 5): a reply stays in
-// its thread unless "Also send to channel" / "Also send to DM" is checked;
+// its thread unless "Also send to #channel" / "Also send to <DM peer>" is checked;
 // the root shows its reply count, latest reply and unread replies; thread
 // attention follows the owner's participation; reads are acknowledged only
 // for the visible scope.
@@ -150,7 +150,7 @@ describe('ConversationView threads', () => {
     const { adapter, user } = await setup('build', { kind: 'thread', rootId: 'question' });
     const pane = await screen.findByTestId('thread-pane');
     await within(pane).findByText('Build passed.');
-    const also = within(pane).getByRole('checkbox', { name: 'Also send to channel' });
+    const also = within(pane).getByRole('checkbox', { name: 'Also send to #Build' });
     expect(also).not.toBeChecked();
     await user.type(within(pane).getByRole('textbox'), 'Thanks, thread only');
     await user.click(within(pane).getByRole('button', { name: 'Send reply' }));
@@ -162,13 +162,13 @@ describe('ConversationView threads', () => {
     expect(within(screen.getByTestId('timeline')).getByTestId('view-thread-public')).toHaveTextContent('View thread · 3 replies');
 
     await user.type(within(pane).getByRole('textbox'), 'Shipping it');
-    await user.click(within(pane).getByRole('checkbox', { name: 'Also send to channel' }));
+    await user.click(within(pane).getByRole('checkbox', { name: 'Also send to #Build' }));
     await user.click(within(pane).getByRole('button', { name: 'Send reply' }));
     await waitFor(() => expect(sends(adapter)).toHaveLength(2));
     expect(sends(adapter)[1]).toMatchObject({ alsoSend: true, text: 'Shipping it' });
     await within(screen.getByTestId('timeline')).findByText('Shipping it');
     // The box starts unchecked again for the next reply.
-    expect(within(pane).getByRole('checkbox', { name: 'Also send to channel' })).not.toBeChecked();
+    expect(within(pane).getByRole('checkbox', { name: 'Also send to #Build' })).not.toBeChecked();
   });
 
   it('shows the parent reply count on broadcast view-thread links and prefers the live root', async () => {
@@ -205,11 +205,11 @@ describe('ConversationView threads', () => {
     expect(within(timeline).getByTestId('view-thread-live-override')).toHaveTextContent(/^View thread · 5 replies$/);
   });
 
-  it('offers "Also send to DM" in a DM thread', async () => {
+  it('offers "Also send to <peer>" in a DM thread', async () => {
     await setup('inbox-dm', { kind: 'thread', rootId: 'update' });
     const pane = await screen.findByTestId('thread-pane');
-    expect(within(pane).getByRole('checkbox', { name: 'Also send to DM' })).not.toBeChecked();
-    expect(within(pane).queryByRole('checkbox', { name: 'Also send to channel' })).toBeNull();
+    expect(within(pane).getByRole('checkbox', { name: 'Also send to Inbox' })).not.toBeChecked();
+    expect(within(pane).queryByRole('checkbox', { name: /Also send to #/ })).toBeNull();
   });
 
   it('posts from the main composer as a new root', async () => {

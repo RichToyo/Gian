@@ -1,36 +1,43 @@
 import { useEffect, useRef, useState } from 'react';
-import { Moon, Pencil, Settings, Sun, SunMoon } from 'lucide-react';
-import type { Accent, SystemConfig } from '@gian/shared';
+import { ChevronRight, Monitor, Moon, Pencil, Settings, Sun } from 'lucide-react';
+import type { AppearanceMode, SystemConfig } from '@gian/shared';
 import { useT } from '../../i18n/index.js';
+import { readAppearance, resolveSkin, useSystemDark, type AppearanceConfig } from '../../theme.js';
 import { CompanyImIdentityLine } from '../../company-im/settings/CompanyImLines.js';
 import { AvatarFace } from '../../settings/AvatarPicker.js';
 import { useOwnerName } from '../../settings/pages/ProfilePage.js';
-import { AVATAR_COLORS, useV08Prefs } from '../../settings/prefs-adapter.js';
+import { useV08Prefs } from '../../settings/prefs-adapter.js';
 
-/** Theme and Accent in the popover (Q5: Auto · Light · Dark; Ember plus 5). */
+/** The popover's Appearance block (v0.8.2 WS-6a, skins/settings-ux.md §1
+ *  "Avatar popover"): the rendered config and the settings writer. */
 export interface AvatarAppearance {
-  theme: SystemConfig['theme'];
-  accent: Accent;
-  /** The light theme "Light" picks (warm by default). */
-  lightTheme: 'light' | 'warm';
+  config: AppearanceConfig;
   onPatch: (patch: Partial<SystemConfig>) => void;
 }
 
-const POPOVER_ACCENTS: readonly Accent[] = ['ember', 'rose', 'plum', 'azure', 'teal', 'moss'];
+const POPOVER_MODES = [
+  ['light', Sun, 'settings.theme.light'],
+  ['dark', Moon, 'settings.theme.dark'],
+  ['system', Monitor, 'settings.theme.system'],
+] as const;
 
 /**
  * The top bar's Avatar and its Quick Popover (Rev 2 B5, mock 1 `--avatar`):
  * who you are with **Edit** (opens Settings › Profile), where this Gian runs
  * (Q6: "Local · this Mac"), the Company IM identity line while enrolled
- * (Rev 6 R6-D5, opens Settings › Company IM), **Appearance** (Theme, Accent)
- * and **Settings… ⌘,**.
+ * (Rev 6 R6-D5, opens Settings › Company IM), **Appearance** and
+ * **Settings… ⌘,**. Appearance uses the page's vocabulary (v0.8.2 WS-6a):
+ * the mode (Light, Dark, System) and one row with the skin on screen, which
+ * opens Settings › Appearance; skins are picked there, not here.
  */
-export function AvatarQuickPopover({ onOpenSettings, onOpenProfile, onOpenCompanyIm, appearance }: {
+export function AvatarQuickPopover({ onOpenSettings, onOpenProfile, onOpenCompanyIm, onOpenAppearance, appearance }: {
   onOpenSettings: () => void;
   /** Opens Settings › Profile (the Edit button). */
   onOpenProfile?: () => void;
   /** Opens Settings › Company IM (the identity line, R6-D5). */
   onOpenCompanyIm?: () => void;
+  /** Opens Settings › Appearance (the skin row); Settings otherwise. */
+  onOpenAppearance?: () => void;
   appearance?: AvatarAppearance;
 }) {
   const t = useT();
@@ -39,6 +46,7 @@ export function AvatarQuickPopover({ onOpenSettings, onOpenProfile, onOpenCompan
   const popRef = useRef<HTMLDivElement>(null);
   const prefs = useV08Prefs();
   const name = useOwnerName();
+  const systemDark = useSystemDark();
 
   useEffect(() => {
     if (!open) return;
@@ -62,7 +70,8 @@ export function AvatarQuickPopover({ onOpenSettings, onOpenProfile, onOpenCompan
     };
   }, [open]);
 
-  const themeKey = appearance ? (appearance.theme === 'system' ? 'auto' : appearance.theme === 'dark' ? 'dark' : 'light') : null;
+  const settings = appearance ? readAppearance(appearance.config) : null;
+  const shownSkin = settings ? resolveSkin(settings, systemDark) : null;
 
   return (
     <div className="tb-avatar-wrap">
@@ -105,50 +114,37 @@ export function AvatarQuickPopover({ onOpenSettings, onOpenProfile, onOpenCompan
           {appearance && (
             <div className="ap-sec" data-testid="avatar-appearance">
               <h3 className="ap-cap">{t('shell.avatar.appearance')}</h3>
-              <div className="ap-line">
-                <span className="ap-lbl">{t('shell.avatar.theme')}</span>
-                <div className="seg8 sm" role="radiogroup" aria-label={t('shell.avatar.theme')}>
-                  {([
-                    ['auto', SunMoon, 'shell.avatar.theme.auto', 'system'],
-                    ['light', Sun, 'shell.avatar.theme.light', appearance.lightTheme],
-                    ['dark', Moon, 'shell.avatar.theme.dark', 'dark'],
-                  ] as const).map(([key, Icon, label, value]) => (
+              <div className="ap-line ap-mode">
+                <div className="seg8 sm" role="radiogroup" aria-label={t('settings.appearance.mode')}>
+                  {POPOVER_MODES.map(([mode, Icon, label]) => (
                     <button
-                      key={key}
+                      key={mode}
                       type="button"
                       role="radio"
-                      aria-checked={themeKey === key}
-                      className={themeKey === key ? 'on' : ''}
-                      data-testid={`avatar-theme-${key}`}
-                      onClick={() => appearance.onPatch({ theme: value })}
+                      aria-checked={settings?.appearance_mode === mode}
+                      className={settings?.appearance_mode === mode ? 'on' : ''}
+                      data-testid={`avatar-mode-${mode}`}
+                      onClick={() => appearance.onPatch({ appearance_mode: mode as AppearanceMode })}
                     >
                       <Icon aria-hidden />{t(label)}
                     </button>
                   ))}
                 </div>
               </div>
-              <div className="ap-line">
-                <span className="ap-lbl">{t('shell.avatar.accent')}</span>
-                <div className="ap-accents" role="radiogroup" aria-label={t('shell.avatar.accent')}>
-                  {POPOVER_ACCENTS.map(accent => {
-                    const color = AVATAR_COLORS.find(item => item.key === accent)!;
-                    return (
-                      <button
-                        key={accent}
-                        type="button"
-                        role="radio"
-                        aria-checked={appearance.accent === accent}
-                        aria-label={color.name}
-                        title={color.name}
-                        className={`sw8${appearance.accent === accent ? ' on' : ''}`}
-                        style={{ background: color.css }}
-                        data-testid={`avatar-accent-${accent}`}
-                        onClick={() => appearance.onPatch({ accent })}
-                      />
-                    );
-                  })}
-                </div>
-              </div>
+              {shownSkin && (
+                <button
+                  type="button"
+                  className="ap-skin"
+                  data-testid="avatar-skin"
+                  onClick={() => { setOpen(false); (onOpenAppearance ?? onOpenSettings)(); }}
+                >
+                  <span className="ap-skin-swatch" data-skin-scope={shownSkin.id} aria-hidden>
+                    <i className="ap-skin-side" /><i className="ap-skin-island"><b /></i>
+                  </span>
+                  <span className="ap-skin-name">{t(`skins.${shownSkin.id}.name`)}</span>
+                  <span className="ap-skin-open">{t('shell.avatar.changeSkin')}<ChevronRight aria-hidden /></span>
+                </button>
+              )}
             </div>
           )}
           <div className="ap-sec ap-foot">

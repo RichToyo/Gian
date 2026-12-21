@@ -13,14 +13,14 @@ test('managed host paths keep mutable data outside the application bundle', () =
     resolveManagedHostPaths({
       hostEntry: '/Applications/Gian.app/Contents/Resources/app.asar/node_modules/@gian/host/dist/index.js',
       resourcesPath: '/Applications/Gian.app/Contents/Resources',
-      dataDir: '/Users/test/.config/gian',
+      dataDir: '/fixture/.config/gian',
     }),
     {
       hostEntry: '/Applications/Gian.app/Contents/Resources/app.asar/node_modules/@gian/host/dist/index.js',
       webDist: '/Applications/Gian.app/Contents/Resources/web',
       dshBridgePackageDir: '/Applications/Gian.app/Contents/Resources/dsh-bridge',
-      dataDir: '/Users/test/.config/gian',
-      logFile: join('/Users/test/.config/gian', 'logs', 'desktop-host.log'),
+      dataDir: '/fixture/.config/gian',
+      logFile: join('/fixture/.config/gian', 'logs', 'desktop-host.log'),
     },
   );
 });
@@ -81,7 +81,7 @@ test('packaged Dev selects its bundled source Proxies while production strips in
 });
 
 test('packaged GianDev provisions runtimes only for the Dev data directory', () => {
-  const devDataDir = '/Users/richlogic/.gian-dev';
+  const devDataDir = '/fixture/.gian-dev';
   assert.equal(shouldProvisionPackagedDevRuntimes({
     devArtifact: true,
     productionDataSelected: false,
@@ -93,7 +93,7 @@ test('packaged GianDev provisions runtimes only for the Dev data directory', () 
     devArtifact: true,
     productionDataSelected: true,
     smoke: false,
-    dataDir: '/Users/richlogic/.gian',
+    dataDir: '/fixture/.gian',
     devDataDir,
   }), false);
   assert.equal(shouldProvisionPackagedDevRuntimes({
@@ -121,7 +121,7 @@ test('managed host paths and env support direct Go Host binary and bundled Go pr
     hostBinary: '/Applications/Gian.app/Contents/Resources/runtime/gian-host',
     bundledProxiesDir: '/Applications/Gian.app/Contents/Resources/proxies',
     resourcesPath: '/Applications/Gian.app/Contents/Resources',
-    dataDir: '/Users/test/gian-0.8-test/data',
+    dataDir: '/fixture/gian-0.8-test/data',
   });
   assert.equal(paths.hostBinary, '/Applications/Gian.app/Contents/Resources/runtime/gian-host');
   assert.equal(paths.bundledProxiesDir, '/Applications/Gian.app/Contents/Resources/proxies');
@@ -139,4 +139,30 @@ test('managed host paths and env support direct Go Host binary and bundled Go pr
   assert.equal(env.GIAN_BUNDLED_PROXIES_DIR, '/Applications/Gian.app/Contents/Resources/proxies');
   assert.equal(env.GIAN_PARENT_MANAGED, '1');
   assert.equal(env.GIAN_PORT, '48080');
+});
+
+test('managed host paths and env support lightweight Go Host without bundled proxies', () => {
+  const paths = resolveManagedHostPaths({
+    hostEntry: '',
+    hostBinary: '/Applications/Gian.app/Contents/Resources/runtime/gian-host',
+    resourcesPath: '/Applications/Gian.app/Contents/Resources',
+    dataDir: '/fixture/gian-0.8-test/data',
+  });
+  assert.equal(paths.hostBinary, '/Applications/Gian.app/Contents/Resources/runtime/gian-host');
+  assert.equal(paths.bundledProxiesDir, undefined);
+  const env = buildManagedHostEnv({
+    paths,
+    host: '127.0.0.1',
+    port: 48080,
+    desktopToken: 'tok',
+    instanceId: 'inst-go-lightweight',
+    githubBrokerSocket: '/tmp/gh.sock',
+    remoteBrokerSocket: '/tmp/rm.sock',
+    browserBrokerSocket: '/tmp/br.sock',
+    computerBrokerSocket: '/tmp/cu.sock',
+    env: { PATH: '/usr/bin' },
+  });
+  assert.equal(env.GIAN_BUNDLED_PROXIES_DIR, undefined);
+  assert.equal(env.GIAN_MANAGED_PLUGINS, '1');
+  assert.equal(env.GIAN_PARENT_MANAGED, '1');
 });

@@ -21,6 +21,7 @@ import { AgentLogo } from '../components/AgentLogo.js';
 import { GitHubConnect } from '../components/GitHubConnect.js';
 import { desktopBridge } from '../desktop-bridge.js';
 import { useT } from '../i18n/index.js';
+import { Button, Card, PageHeader, StatusDot, cx, type Tone } from '../ui/index.js';
 import { useOperationDispatch, useOperationStore, waitForRunSettle } from '../operations/use-operations.js';
 import type { GianWs } from '../ws.js';
 // The guide dispatches agent.create and catalog.installRuntime itself.
@@ -30,6 +31,9 @@ import { isGitHubStepSkipped, setGettingStartedHidden, skipGitHubStep } from './
 
 type AgentRowState = 'ready' | 'checking' | 'signin' | 'setup';
 type ChoiceState = AgentRowState | 'add';
+
+/** v0.8.2 WS-6b (G-14): each Agent row's status word tone, as on the Agents page. */
+const STATE_TONE: Record<ChoiceState, Tone> = { ready: 'success', checking: 'neutral', signin: 'warning', setup: 'neutral', add: 'neutral' };
 
 const QUOTA_POLL_MS = 20_000;
 /** While the Host has not checked an account yet, ask again soon. */
@@ -128,7 +132,6 @@ export function GettingStarted({
   onAddProject,
   onNewChat,
   onOpenAgents,
-  onOpenRemoteSettings,
 }: {
   ws: GianWs | null;
   workspaces: Workspace[];
@@ -138,7 +141,6 @@ export function GettingStarted({
   onAddProject: () => void;
   onNewChat: () => void;
   onOpenAgents: () => void;
-  onOpenRemoteSettings: () => void;
 }) {
   const t = useT();
   const dispatch = useOperationDispatch();
@@ -300,21 +302,23 @@ export function GettingStarted({
 
   return (
     <section className="getting-started" data-testid="getting-started" aria-labelledby="getting-started-title">
-      <header className="gs-head">
-        <div>
-          <h1 id="getting-started-title">{t(allDone ? 'gettingStarted.doneTitle' : 'gettingStarted.title')}</h1>
-          <p>{t(allDone ? 'gettingStarted.doneIntro' : 'gettingStarted.intro')}</p>
-        </div>
-        <button className="btn ghost sm" type="button" onClick={() => setGettingStartedHidden(true)}>
-          {t('gettingStarted.hide')}
-        </button>
-      </header>
+      <PageHeader
+        className="gs-head"
+        title={<span id="getting-started-title">{t(allDone ? 'gettingStarted.doneTitle' : 'gettingStarted.title')}</span>}
+        description={t(allDone ? 'gettingStarted.doneIntro' : 'gettingStarted.intro')}
+        actions={(
+          <Button variant="ghost" size="sm" onClick={() => setGettingStartedHidden(true)}>
+            {t('gettingStarted.hide')}
+          </Button>
+        )}
+      />
       <div className="gs-progress" role="progressbar" aria-valuemin={0} aria-valuemax={steps.length} aria-valuenow={doneCount}
            aria-label={t('gettingStarted.progress').replace('{done}', String(doneCount)).replace('{total}', String(steps.length))}>
         <span style={{ width: `${(doneCount / steps.length) * 100}%` }} />
       </div>
 
-      <ol className="gs-steps">
+      <Card className="gs-steps">
+      <ol className="gs-step-list">
         {githubStep && (
           <Step index={stepNumber('github')} done={done.github} testId="getting-started-step-github"
                 title={t('gettingStarted.github.title')}
@@ -338,54 +342,53 @@ export function GettingStarted({
               catalogPending || catalogRetrying ? <p className="gs-muted">{t('gettingStarted.agents.catalogLoading')}</p> : (
                 <div className="gs-catalog-failed" role="alert">
                   <p className="gs-muted">{t('gettingStarted.agents.catalogFailed')}</p>
-                  <button className="btn sm secondary" type="button" onClick={() => void retryCatalog()}>
+                  <Button size="sm" variant="secondary" onClick={() => void retryCatalog()}>
                     {t('gettingStarted.agents.retry')}
-                  </button>
+                  </Button>
                 </div>
               )
             ) : (
-            <ul className="gs-agent-grid">
+            <ul className="gs-agent-list">
               {choices.map(choice => {
                 const state = stateOf(choice);
                 const working = Boolean(busy[choice.pluginId]);
                 const agent = choice.agent;
+                const error = errors[choice.pluginId];
                 const canLogin = Boolean(ws && agent?.home?.path
                   && CLI_LOGIN_PLUGIN_IDS.includes(agent.proxy ?? agent.pluginId));
+                const tagline = choice.tagline || (AGENT_VENDORS[choice.pluginId]
+                  ? t('gettingStarted.agents.by').replace('{vendor}', AGENT_VENDORS[choice.pluginId]!)
+                  : '');
                 return (
-                  <li key={choice.pluginId} className={`gs-agent-card ${state}`} data-state={state}
+                  <li key={choice.pluginId} className={`gs-agent-row ${state}`} data-state={state}
                       data-testid={`getting-started-agent-${choice.pluginId}`}>
-                    <div className="gs-agent-card-head">
+                    <span className="gs-agent-tile">
                       <AgentLogo proxy={choice.pluginId} {...(choice.logo ? { logo: choice.logo } : {})}
-                                 fallback={choice.name} size={28} />
-                      <strong>{choice.name}</strong>
-                    </div>
-                    <p className="gs-agent-tagline">
-                      {choice.tagline || (AGENT_VENDORS[choice.pluginId]
-                        ? t('gettingStarted.agents.by').replace('{vendor}', AGENT_VENDORS[choice.pluginId]!)
-                        : '')}
-                    </p>
-                    <div className="gs-agent-card-foot">
-                      <span className={`gs-agent-status${errors[choice.pluginId] ? ' error' : ''}`}>
-                        {errors[choice.pluginId] ?? t(`gettingStarted.agents.state.${state}`)}
-                      </span>
-                      {state === 'ready' && <span className="gs-check" aria-hidden>✓</span>}
-                      {state === 'checking' && <span className="gs-spinner" aria-hidden />}
-                      {(state === 'add' || state === 'setup') && (
-                        <button className="btn sm secondary" type="button" disabled={working}
-                                onClick={() => void setUp(choice)}>
-                          {working ? t('gettingStarted.agents.settingUp') : t('gettingStarted.agents.setUp')}
-                        </button>
-                      )}
-                      {state === 'signin' && agent && (canLogin ? (
-                        <button className="btn sm secondary" type="button" onClick={() => signIn(agent)}>
-                          {t('gettingStarted.agents.signIn')}
-                        </button>
-                      ) : (
-                        <button className="btn sm secondary" type="button" onClick={onOpenAgents}>
-                          {t('gettingStarted.agents.openAgents')}
-                        </button>
-                      ))}
-                    </div>
+                                 fallback={choice.name} size={20} />
+                    </span>
+                    <span className="gs-agent-text">
+                      <strong className="gs-agent-title">{choice.name}</strong>
+                      {tagline && <span className="gs-agent-tagline">{tagline}</span>}
+                    </span>
+                    <span className={cx('gs-agent-status', `ui-tone-${error ? 'danger' : STATE_TONE[state]}`, error && 'error')}>
+                      {state === 'checking' && !error ? <span className="gs-spinner" aria-hidden />
+                        : <StatusDot tone={error ? 'danger' : STATE_TONE[state]} size="sm" />}
+                      <span className="gs-agent-status-text">{error ?? t(`gettingStarted.agents.state.${state}`)}</span>
+                    </span>
+                    {(state === 'add' || state === 'setup') && (
+                      <Button size="sm" variant="secondary" disabled={working} onClick={() => void setUp(choice)}>
+                        {working ? t('gettingStarted.agents.settingUp') : t('gettingStarted.agents.setUp')}
+                      </Button>
+                    )}
+                    {state === 'signin' && agent && (canLogin ? (
+                      <Button size="sm" variant="secondary" onClick={() => signIn(agent)}>
+                        {t('gettingStarted.agents.signIn')}
+                      </Button>
+                    ) : (
+                      <Button size="sm" variant="secondary" onClick={onOpenAgents}>
+                        {t('gettingStarted.agents.openAgents')}
+                      </Button>
+                    ))}
                   </li>
                 );
               })}
@@ -402,35 +405,31 @@ export function GettingStarted({
                 ? t('gettingStarted.projects.done').replace('{count}', String(workspaces.length))
                 : t('gettingStarted.projects.help')}
               action={(
-                <button className={`btn sm ${done.project ? 'secondary' : 'primary'}`} type="button" onClick={onAddProject}>
+                <Button size="sm" variant={done.project ? 'secondary' : 'primary'} onClick={onAddProject}>
                   {t(done.project ? 'gettingStarted.projects.another' : 'gettingStarted.projects.add')}
-                </button>
+                </Button>
               )} />
 
         <Step index={stepNumber('chat')} done={done.chat} testId="getting-started-step-chat"
               title={t('gettingStarted.chat.title')}
               help={t(done.chat ? 'gettingStarted.chat.done' : 'gettingStarted.chat.help')}
               action={(
-                <button className={`btn sm ${done.chat ? 'secondary' : 'primary'}`} type="button" onClick={onNewChat}>
+                <Button size="sm" variant={done.chat ? 'secondary' : 'primary'} onClick={onNewChat}>
                   {t('gettingStarted.chat.new')}
-                </button>
+                </Button>
               )} />
       </ol>
+      </Card>
 
       <section className="gs-tips" aria-labelledby="getting-started-tips">
         <h2 id="getting-started-tips">{t('gettingStarted.tips.title')}</h2>
         <div className="gs-tip-grid">
           {(['approvals', 'workbench'] as const).map(tip => (
-            <article key={tip} className="gs-tip">
+            <article key={tip} className="ui-card ui-card-padded gs-tip">
               <strong>{t(`gettingStarted.tips.${tip}.title`)}</strong>
               <p>{t(`gettingStarted.tips.${tip}.body`)}</p>
             </article>
           ))}
-          <article className="gs-tip">
-            <strong>{t('gettingStarted.tips.remote.title')}</strong>
-            <p>{t('gettingStarted.tips.remote.body')}</p>
-            <button className="gs-link" type="button" onClick={onOpenRemoteSettings}>{t('gettingStarted.tips.remote.action')}</button>
-          </article>
         </div>
       </section>
 

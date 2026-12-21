@@ -240,7 +240,8 @@ describe('ConversationSidebar (local IM)', () => {
     expect([...utilities.children].map(item => item.getAttribute('data-testid'))).toEqual(['threads-entry', 'im-later-entry', 'im-drafts-entry']);
     expect(screen.queryByTestId('im-home-entry')).toBeNull();
     expect(screen.getByTestId('section-channels')).toHaveTextContent('Channels');
-    expect(screen.getByTestId('section-dms')).toHaveTextContent('DMs');
+    // v0.8.2 im.md §4: sentence-case section labels ("Direct messages", not "DMs").
+    expect(screen.getByTestId('section-dms')).toHaveTextContent('Direct messages');
     for (const gone of ['sidebar-filters', 'section-bots', 'section-sessions', 'worker:worker', 'session:cart']) expect(screen.queryByTestId(gone)).toBeNull();
   });
 
@@ -259,7 +260,10 @@ describe('ConversationSidebar (local IM)', () => {
   it('marks drafts, mentions, unread and presence; a remote bot carries its host badge', () => {
     renderSidebar();
     const build = screen.getByTestId('channel:build');
-    expect(within(build).getByRole('img', { name: 'Unsent draft' })).toBeInTheDocument();
+    // v0.8.2 im.md change #6: one trailing indicator; the mention outranks the
+    // draft, which stays on the row as data-draft.
+    expect(within(build).queryByRole('img', { name: 'Unsent draft' })).toBeNull();
+    expect(build).toHaveAttribute('data-draft', 'true');
     expect(within(build).getByTestId('channel:build:mentions')).toHaveTextContent('1');
     expect(build).toHaveAttribute('data-unread', 'true');
     expect(screen.getByTestId('channel:inbox-dm:presence')).toHaveAccessibleName('Idle');
@@ -274,10 +278,12 @@ describe('ConversationSidebar (local IM)', () => {
     const { view } = renderSidebar();
     const toggle = (id: string) => screen.getByTestId(`section-${id}-toggle`);
     fireEvent.click(toggle('channels'));
-    expect(screen.queryByTestId('channel:build')).toBeNull();
-    expect(within(toggle('channels')).getByRole('img', { name: 'Has unread' })).toBeInTheDocument();
+    // v0.8.2 im.md §4: a collapsed section keeps its unread rows and counts
+    // them in the header (was: hide every row, a dot on the header).
+    expect(screen.getByTestId('channel:build')).toBeInTheDocument();
+    expect(within(toggle('channels')).getByRole('img', { name: '1 unread conversation' })).toBeInTheDocument();
     fireEvent.click(toggle('dms'));
-    expect(screen.queryByTestId('channel:inbox-dm')).toBeNull();
+    expect(screen.queryByTestId('bot:review')).toBeNull();
     expect(JSON.parse(localStorage.getItem(SECTIONS_COLLAPSED_KEY)!)).toEqual(['channels', 'dms']);
     view.unmount();
     renderSidebar();

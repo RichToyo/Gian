@@ -87,6 +87,19 @@ type FailedMessage struct {
 	At    time.Time
 }
 
+// ReceiptEvent is published on the in-process event bus under topic "im:receipt"
+// whenever a bot receipt phase transitions, allowing embedded bridges (such as the
+// local Slack bridge) to drive live thinking/completion indicators without polling.
+type ReceiptEvent struct {
+	ConversationID string          `json:"conversation_id"`
+	MessageID      string          `json:"message_id"`
+	RootID         string          `json:"root_id,omitempty"`
+	BotMemberID    string          `json:"bot_member_id"`
+	LocalBotID     string          `json:"local_bot_id,omitempty"`
+	Phase          im.ReceiptPhase `json:"phase"`
+	StatusDetail   string          `json:"status_detail,omitempty"`
+}
+
 // WakeFunc matches im.BotWakeDriver.WakeBot so cmd/gian-host can inject
 // imBotWakeAdapter directly without introducing an import cycle.
 type WakeFunc func(ctx context.Context, req im.BotWakeRequest) (im.BotWakeResult, error)
@@ -182,9 +195,11 @@ type Runtime struct {
 	enrollmentID        string
 
 	client        sdk.Client
+	localClient   sdk.Client
 	remote        *sdk.Remote
 	companyClient *im.CompanyClient
 	localStore    *v2sqlite.Store
+	localConvs    map[string]bool
 	queue         *sqlitequeue.Queue
 	state         *syncStateStore
 
@@ -349,8 +364,9 @@ func NewRuntime(ctx context.Context, opts Options) (*Runtime, error) {
 		handle:           handle,
 		displayName:      displayName,
 		enrollmentID:     enrollmentID,
-		connState:        im.ConnDisconnected,
-		localBots:        make(map[string]LocalBot),
+		connState:             im.ConnDisconnected,
+		localConvs:            make(map[string]bool),
+		localBots:             make(map[string]LocalBot),
 		botsByID:         make(map[string]LocalBot),
 		remoteMembers:    make(map[string]RemoteMemberInfo),
 		convCache:        make(map[string]contract.Conversation),
@@ -473,6 +489,14 @@ func (r *Runtime) initRemoteLocked(
 		cc = c
 	}
 
+	if r.localDBPath != "" {
+		if err := r.openLocalStoreLocked(ctx); err != nil {
+			_ = st.Close()
+			_ = queue.Close()
+			return err
+		}
+	}
+
 	r.mode = ModeRemote
 	r.serverURL = normURL
 	r.deviceID = deviceID
@@ -484,7 +508,11 @@ func (r *Runtime) initRemoteLocked(
 	r.localHostID = localHostID
 	r.owner = contract.Actor{Kind: contract.Human, ID: ownerID, HostID: localHostID}
 	r.remote = remoteClient
-	r.client = remoteClient
+	if r.localClient != nil {
+		r.client = newSplitClient(r, r.localClient, remoteClient)
+	} else {
+		r.client = remoteClient
+	}
 	r.companyClient = cc
 	r.queue = queue
 	r.state = st
@@ -506,10 +534,83 @@ func (r *Runtime) initRemoteLocked(
 	return nil
 }
 
-func (r *Runtime) initLocalLocked(ctx context.Context) error {
+func (r *Runtime) openLocalStoreLocked(ctx context.Context) error {
+	if r.localStore != nil && r.localClient != nil {
+		if lc, err := r.localClient.ListConversations(ctx, DefaultLocalCompanyID); err == nil {
+			r.recordLocalConversationsLocked(lc)
+		}
+		return nil
+	}
 	localStore, err := v2sqlite.Open(r.localDBPath)
 	if err != nil {
 		return fmt.Errorf("imv2: open local store: %w", err)
+	}
+	if r.attachmentDir != "" {
+		_ = os.MkdirAll(r.attachmentDir, 0o700)
+	}
+	coreSvc := core.New(localStore, nil, nil)
+	localClient := sdk.NewLocal(coreSvc, sdk.LocalOptions{
+		CompanyID:     DefaultLocalCompanyID,
+		LocalHostID:   r.standaloneHostID,
+		AttachmentDir: r.attachmentDir,
+	})
+	r.localStore = localStore
+	r.localClient = localClient
+	if r.localConvs == nil {
+		r.localConvs = make(map[string]bool)
+	}
+	if lc, lErr := localClient.ListConversations(ctx, DefaultLocalCompanyID); lErr == nil {
+		r.recordLocalConversationsLocked(lc)
+	}
+	return nil
+}
+
+func (r *Runtime) recordLocalConversationsLocked(convs []contract.Conversation) {
+	if r.localConvs == nil {
+		r.localConvs = make(map[string]bool)
+	}
+	for _, c := range convs {
+		if c.ID != "" {
+			r.localConvs[c.ID] = true
+		}
+	}
+}
+
+func (r *Runtime) recordLocalConversations(convs []contract.Conversation) {
+	if len(convs) == 0 {
+		return
+	}
+	r.mu.Lock()
+	r.recordLocalConversationsLocked(convs)
+	r.mu.Unlock()
+}
+
+func (r *Runtime) markLocalConversation(convID string) {
+	cid := strings.TrimSpace(convID)
+	if cid == "" {
+		return
+	}
+	r.mu.Lock()
+	if r.localConvs == nil {
+		r.localConvs = make(map[string]bool)
+	}
+	r.localConvs[cid] = true
+	r.mu.Unlock()
+}
+
+func (r *Runtime) unmarkLocalConversation(convID string) {
+	cid := strings.TrimSpace(convID)
+	if cid == "" {
+		return
+	}
+	r.mu.Lock()
+	delete(r.localConvs, cid)
+	r.mu.Unlock()
+}
+
+func (r *Runtime) initLocalLocked(ctx context.Context) error {
+	if err := r.openLocalStoreLocked(ctx); err != nil {
+		return err
 	}
 	var st *syncStateStore
 	if r.statePath != "" {
@@ -517,10 +618,6 @@ func (r *Runtime) initLocalLocked(ctx context.Context) error {
 			st = opened
 		}
 	}
-	if r.attachmentDir != "" {
-		_ = os.MkdirAll(r.attachmentDir, 0o700)
-	}
-	coreSvc := core.New(localStore, nil, nil)
 	r.mode = ModeLocal
 	r.serverURL = ""
 	r.deviceID = ""
@@ -536,7 +633,6 @@ func (r *Runtime) initLocalLocked(ctx context.Context) error {
 		}
 		r.owner = contract.Actor{Kind: contract.Human, ID: ownerID, HostID: r.localHostID}
 	}
-	r.localStore = localStore
 	r.remote = nil
 	r.companyClient = nil
 	r.queue = nil
@@ -554,11 +650,7 @@ func (r *Runtime) initLocalLocked(ctx context.Context) error {
 	} else {
 		r.hostJoined = make(map[string]bool)
 	}
-	r.client = sdk.NewLocal(coreSvc, sdk.LocalOptions{
-		CompanyID:     r.companyID,
-		LocalHostID:   r.localHostID,
-		AttachmentDir: r.attachmentDir,
-	})
+	r.client = r.localClient
 	r.maybeAutoImportFromV1Locked(ctx)
 	return nil
 }
@@ -661,6 +753,209 @@ func (r *Runtime) Client() sdk.Client {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	return r.client
+}
+
+// LocalClient returns the strictly local SQLite IM V2 SDK client (always available
+// for local-only DMs and local channels, even when enrolled to a remote VPS).
+func (r *Runtime) LocalClient() sdk.Client {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.localClient
+}
+
+// LocalCompanyID returns the company scope used by the local SQLite plane.
+func (r *Runtime) LocalCompanyID() string {
+	return DefaultLocalCompanyID
+}
+
+// LocalOwner returns the stable local human owner actor for local-only conversations.
+func (r *Runtime) LocalOwner() contract.Actor {
+	r.mu.RLock()
+	ownerID := r.owner.ID
+	hostID := r.standaloneHostID
+	r.mu.RUnlock()
+	if !strings.HasPrefix(ownerID, "mem_local_") {
+		ownerID = DefaultLocalOwnerID
+	}
+	return contract.Actor{Kind: contract.Human, ID: ownerID, HostID: hostID}
+}
+
+// IsLocalConversation reports whether convID lives strictly in the local SQLite store
+// rather than on the remote VPS Gian-IM server.
+func (r *Runtime) IsLocalConversation(convID string) bool {
+	cid := strings.TrimSpace(convID)
+	if cid == "" {
+		return false
+	}
+	r.mu.RLock()
+	if r.mode == ModeLocal {
+		r.mu.RUnlock()
+		return true
+	}
+	if r.localConvs[cid] {
+		r.mu.RUnlock()
+		return true
+	}
+	lc := r.localClient
+	r.mu.RUnlock()
+	if lc != nil {
+		if _, err := lc.GetConversation(context.Background(), cid); err == nil {
+			r.markLocalConversation(cid)
+			return true
+		}
+	}
+	return false
+}
+
+func (r *Runtime) localActorFor(actor contract.Actor) contract.Actor {
+	if actor.ID == "" {
+		return actor
+	}
+	if r.isOwnerMemberID(actor.ID) {
+		return r.LocalOwner()
+	}
+	if bot, ok := r.lookupLocalBot(actor.ID); ok {
+		return contract.Actor{
+			Kind:   contract.Bot,
+			ID:     "bot_" + bot.ID,
+			HostID: r.standaloneHostID,
+		}
+	}
+	return actor
+}
+
+func (r *Runtime) localMemberIDFor(memberID string) string {
+	id := strings.TrimSpace(memberID)
+	if id == "" {
+		return id
+	}
+	if r.isOwnerMemberID(id) {
+		return r.LocalOwner().ID
+	}
+	if bot, ok := r.lookupLocalBot(id); ok {
+		return "bot_" + bot.ID
+	}
+	return id
+}
+
+// ListLocalBots returns a snapshot of all local PA bots registered on this host.
+func (r *Runtime) ListLocalBots() []LocalBot {
+	return r.listLocalBots()
+}
+
+// ListLocalConversations returns all conversations persisted strictly in the local SQLite store.
+func (r *Runtime) ListLocalConversations(ctx context.Context) ([]contract.Conversation, error) {
+	lc := r.LocalClient()
+	if lc == nil {
+		return nil, nil
+	}
+	convs, err := lc.ListConversations(ctx, DefaultLocalCompanyID)
+	if err != nil {
+		return nil, err
+	}
+	r.recordLocalConversations(convs)
+	return convs, nil
+}
+
+// OpenLocalDM opens or creates a strictly local 1:1 DM between the host owner and
+// a local PA bot in SQLite (never contacting VPS Gian-IM).
+func (r *Runtime) OpenLocalDM(ctx context.Context, botIDOrMemberID string) (contract.Conversation, []contract.Member, error) {
+	lc := r.LocalClient()
+	if lc == nil {
+		return contract.Conversation{}, nil, &contract.Error{Code: contract.Unavailable, Message: "local IM store unavailable"}
+	}
+	target := strings.TrimSpace(botIDOrMemberID)
+	if target == "" {
+		return contract.Conversation{}, nil, &contract.Error{Code: contract.Invalid, Message: "bot id required"}
+	}
+	var peerMemberID string
+	if bot, ok := r.lookupLocalBot(target); ok {
+		peerMemberID = "bot_" + bot.ID
+	} else {
+		// Also support resolving by local bot handle.
+		lower := strings.ToLower(strings.TrimPrefix(target, "@"))
+		for _, lb := range r.listLocalBots() {
+			if strings.ToLower(lb.Handle) == lower {
+				peerMemberID = "bot_" + lb.ID
+				break
+			}
+		}
+	}
+	if peerMemberID == "" {
+		if strings.HasPrefix(target, "bot_") {
+			peerMemberID = target
+		} else {
+			peerMemberID = "bot_" + target
+		}
+	}
+	owner := r.LocalOwner()
+	conv, err := lc.GetOrCreateDM(ctx, contract.GetOrCreateDMCmd{
+		OpID:         uuid.NewString(),
+		Actor:        owner,
+		CompanyID:    DefaultLocalCompanyID,
+		PeerMemberID: peerMemberID,
+		PeerKind:     contract.Bot,
+		PeerHostID:   r.standaloneHostID,
+	})
+	if err != nil {
+		return contract.Conversation{}, nil, err
+	}
+	r.markLocalConversation(conv.ID)
+	r.markHostJoined(ctx, conv.ID)
+	r.cacheConversation(conv)
+	members, _ := lc.ListMembers(ctx, conv.ID)
+	r.cacheMembers(conv.ID, members)
+	r.emitChanged("conversations", conv.ID)
+	return conv, members, nil
+}
+
+// CreateLocalChannel creates a strictly local-only channel in SQLite (never synced to VPS Gian-IM).
+func (r *Runtime) CreateLocalChannel(ctx context.Context, name, topic string, memberIDs []string, discoverable bool) (contract.Conversation, []contract.Member, error) {
+	lc := r.LocalClient()
+	if lc == nil {
+		return contract.Conversation{}, nil, &contract.Error{Code: contract.Unavailable, Message: "local IM store unavailable"}
+	}
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return contract.Conversation{}, nil, &contract.Error{Code: contract.Invalid, Message: "channel name required"}
+	}
+	owner := r.LocalOwner()
+	conv, err := lc.CreateConversation(ctx, contract.CreateConversationCmd{
+		OpID:         uuid.NewString(),
+		Actor:        owner,
+		CompanyID:    DefaultLocalCompanyID,
+		Kind:         contract.Channel,
+		Name:         name,
+		Topic:        topic,
+		Discoverable: discoverable,
+	})
+	if err != nil {
+		return contract.Conversation{}, nil, err
+	}
+	r.markLocalConversation(conv.ID)
+	for _, mid := range memberIDs {
+		mid = strings.TrimSpace(mid)
+		if mid == "" || r.isOwnerMemberID(mid) {
+			continue
+		}
+		member := r.memberForID(mid)
+		member.Actor = r.localActorFor(member.Actor)
+		member.HostID = member.Actor.HostID
+		if err := lc.UpsertMember(ctx, contract.UpsertMemberCmd{
+			OpID:           uuid.NewString(),
+			Actor:          owner,
+			ConversationID: conv.ID,
+			Member:         member,
+		}); err != nil {
+			return contract.Conversation{}, nil, err
+		}
+	}
+	r.markHostJoined(ctx, conv.ID)
+	r.cacheConversation(conv)
+	members, _ := lc.ListMembers(ctx, conv.ID)
+	r.cacheMembers(conv.ID, members)
+	r.emitChanged("conversations", conv.ID)
+	return conv, members, nil
 }
 
 // Remote returns the underlying *sdk.Remote client, or nil in local mode.
@@ -866,21 +1161,25 @@ func (r *Runtime) startLoopLocked() {
 		return
 	}
 	mode := r.mode
-	if mode == ModeRemote && r.held.Load() {
+	startRemote := mode == ModeRemote && !r.held.Load()
+	startLocal := r.localClient != nil
+	if !startRemote && !startLocal {
 		return
 	}
 	loopCtx, cancel := context.WithCancel(r.rootCtx)
 	r.loopCancel = cancel
-	r.loopWG.Add(1)
-	if mode == ModeRemote {
-		go func() {
-			defer r.loopWG.Done()
-			r.runRemoteSync(loopCtx)
-		}()
-	} else {
+	if startLocal {
+		r.loopWG.Add(1)
 		go func() {
 			defer r.loopWG.Done()
 			r.runLocalEvents(loopCtx)
+		}()
+	}
+	if startRemote {
+		r.loopWG.Add(1)
+		go func() {
+			defer r.loopWG.Done()
+			r.runRemoteSync(loopCtx)
 		}()
 	}
 }
@@ -946,6 +1245,7 @@ func (r *Runtime) Close(ctx context.Context) error {
 			firstErr = err
 		}
 		r.localStore = nil
+		r.localClient = nil
 	}
 	return firstErr
 }
@@ -1886,10 +2186,8 @@ func (r *Runtime) Enroll(ctx context.Context, input im.EnrollInput) (im.Status, 
 		_ = r.state.Close()
 		r.state = nil
 	}
-	if r.localStore != nil {
-		_ = r.localStore.Close()
-		r.localStore = nil
-	}
+	// Preserve r.localStore and r.localClient across enrollment so local-only DMs
+	// and channels remain accessible and local subscribers stay connected.
 	r.convListCache = nil
 	r.convListValid = false
 	r.convListFetchedAt = time.Time{}
@@ -1991,6 +2289,9 @@ func (r *Runtime) Disconnect(ctx context.Context) (im.RemovalResponse, error) {
 	r.stopLoop()
 	r.mu.Lock()
 	r.connState = im.ConnDisconnected
+	if r.started && !r.closed {
+		r.startLoopLocked()
+	}
 	r.mu.Unlock()
 	if r.imStore != nil {
 		_ = r.imStore.SetAccountHeld(ctx, true, im.ConnDisconnected)
@@ -2065,10 +2366,8 @@ func (r *Runtime) Unenroll(ctx context.Context, confirmed bool) (im.RemovalRespo
 		_ = r.state.Close()
 		r.state = nil
 	}
-	if r.localStore != nil {
-		_ = r.localStore.Close()
-		r.localStore = nil
-	}
+	// Preserve r.localStore and r.localClient across unenroll so local-only DMs
+	// and channels remain intact.
 	// Reset remote queue & state DB files cleanly on unenroll.
 	for _, base := range []string{r.queuePath, r.statePath} {
 		if strings.TrimSpace(base) == "" {
@@ -2159,7 +2458,36 @@ func (r *Runtime) UpdateReceipt(convID string, rec im.Receipt, statusDetail stri
 		}
 	}
 	byConv[key] = rec
+	rootID := ""
+	if msgs, ok := r.msgCache[convID]; ok {
+		for i := len(msgs) - 1; i >= 0; i-- {
+			if msgs[i].ID == rec.MessageID {
+				rootID = msgs[i].RootID
+				break
+			}
+		}
+	}
 	r.mu.Unlock()
+
+	if r.evBus != nil && rec.Phase != nil {
+		localBotID := ""
+		if lb, ok := r.lookupLocalBot(rec.BotMemberID); ok {
+			localBotID = lb.ID
+		}
+		r.evBus.Publish(bus.Event{
+			Topic: "im:receipt",
+			Payload: ReceiptEvent{
+				ConversationID: convID,
+				MessageID:      rec.MessageID,
+				RootID:         rootID,
+				BotMemberID:    rec.BotMemberID,
+				LocalBotID:     localBotID,
+				Phase:          *rec.Phase,
+				StatusDetail:   rec.StatusDetail,
+			},
+			Timestamp: time.Now().UTC(),
+		})
+	}
 
 	r.emitChanged("receipt", convID)
 	return rec
@@ -2296,7 +2624,10 @@ func (r *Runtime) RetryReceipt(ctx context.Context, convID, msgID, botMemberID s
 // --- Background Sync Loops ---
 
 func (r *Runtime) runLocalEvents(ctx context.Context) {
-	client := r.Client()
+	client := r.LocalClient()
+	if client == nil {
+		return
+	}
 	ch, err := client.Subscribe(ctx)
 	if err != nil {
 		if ctx.Err() == nil {
@@ -2608,6 +2939,9 @@ func (r *Runtime) handleEvent(ctx context.Context, ev contract.Event, isRemote b
 	case contract.ConversationCreated, contract.ConversationUpdated:
 		var conv contract.Conversation
 		if json.Unmarshal(ev.Payload, &conv) == nil {
+			if !isRemote {
+				r.markLocalConversation(conv.ID)
+			}
 			r.cacheConversation(conv)
 			r.broadcast("im:conversation", im.WSConversationEvent{
 				Type:         "im:conversation",
@@ -2616,6 +2950,9 @@ func (r *Runtime) handleEvent(ctx context.Context, ev contract.Event, isRemote b
 			r.emitChanged("conversation", conv.ID)
 		}
 	case contract.ConversationDeleted:
+		if !isRemote {
+			r.unmarkLocalConversation(ev.ConversationID)
+		}
 		r.unmarkHostJoined(ctx, ev.ConversationID)
 		r.deleteConvCache(ev.ConversationID)
 		r.emitChanged("conversations", ev.ConversationID)
@@ -2830,7 +3167,7 @@ func (r *Runtime) wakeForMessage(ctx context.Context, msg contract.Message, isRe
 		if memberHost == "" {
 			memberHost = strings.TrimSpace(m.Actor.HostID)
 		}
-		if memberHost != "" && memberHost != snap.localHostID {
+		if memberHost != "" && memberHost != snap.localHostID && memberHost != r.standaloneHostID {
 			continue
 		}
 		bot, isLocal := r.lookupLocalBot(m.Actor.ID)
@@ -3198,12 +3535,17 @@ func toIMConversation(conv contract.Conversation, members []contract.Member) im.
 		ts := im.FormatTimestamp(conv.UpdatedAt)
 		archivedAt = &ts
 	}
+	syncState := im.SyncStateSynced
+	if conv.CompanyID == DefaultLocalCompanyID {
+		syncState = im.SyncStateLocalOnly
+	}
 	return im.Conversation{
 		ID:         conv.ID,
 		Kind:       im.ConversationKind(conv.Kind),
 		Name:       namePtr,
 		Topic:      topicPtr,
 		DMKey:      conv.DMKey,
+		SyncState:  syncState,
 		MemberIDs:  ids,
 		CreatedAt:  im.FormatTimestamp(conv.CreatedAt),
 		ArchivedAt: archivedAt,

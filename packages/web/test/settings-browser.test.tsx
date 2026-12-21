@@ -2,13 +2,12 @@ import { fireEvent, screen, waitFor } from '@testing-library/react';
 import type { GianBrowserApi, SystemConfig } from '@gian/shared';
 import { DEFAULT_TERMINAL_PREFERENCES } from '@gian/shared';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { SettingsBody } from '../src/components/SettingsBody.js';
 import {
   __resetFeedback,
   getSnapshot,
   resolveConfirm,
 } from '../src/feedback.js';
-import { renderWithOperations } from './operation-test-utils.js';
+import { renderSettingsPage } from './settings-page-harness.js';
 
 const config: SystemConfig = {
   host: '127.0.0.1', port: 8990, workspace_root: '~/Coding',
@@ -42,20 +41,20 @@ describe('Settings Browser integration', () => {
   it.each([['system', 'Default browser'], ['gian', 'Gian Browser panel']] as const)(
     'shows the saved conversation target %s', (target, label) => {
       const stored = target === 'system' ? config : { ...config, conversation_link_target: target };
-      renderWithOperations(<SettingsBody activeSection="browser" config={stored} />);
+      renderSettingsPage('browser', stored);
       expect(screen.getByRole('combobox', { name: 'Open links in' })).toHaveDisplayValue(label);
     },
   );
 
   it('shows Browser as the default HTML opener', () => {
-    renderWithOperations(<SettingsBody activeSection="openwith" config={config} />);
+    renderSettingsPage('openwith', config);
     const webSelect = screen.getByLabelText('Web (HTML)') as HTMLSelectElement;
     expect(webSelect.value).toBe('@browser');
     expect(Array.from(webSelect.options).some(option => option.text === 'Browser')).toBe(true);
   });
 
   it('confirms and clears the isolated Browser profile through an operation', async () => {
-    renderWithOperations(<SettingsBody activeSection="browser" config={config} />);
+    renderSettingsPage('browser', config);
     fireEvent.click(screen.getByRole('button', { name: 'Clear Browser data' }));
     const record = getSnapshot().confirms.at(-1);
     expect(record?.message).toMatch(/signs Browser out/i);

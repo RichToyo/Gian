@@ -19,6 +19,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/agentlaunch"
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/catalog"
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/proxy"
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/storage"
@@ -78,6 +79,7 @@ func (m *Manager) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/proxies/{pluginId}/update", m.handleUpdateProxyPlugin)
 	mux.HandleFunc("POST /api/proxies/{pluginId}/rollback", m.handleRollbackProxyPlugin)
 	mux.HandleFunc("POST /api/proxies/{pluginId}/uninstall", m.handleUninstallProxyPlugin)
+	mux.HandleFunc("DELETE /api/proxies/{pluginId}", m.handleUninstallProxyPlugin)
 	mux.HandleFunc("GET /api/proxies/{pluginId}/draft-defaults", m.handleProxyDraftDefaults)
 	mux.HandleFunc("GET /api/proxies/{pluginId}/runtime", m.handleGetProxyRuntime)
 	mux.HandleFunc("PUT /api/proxies/{pluginId}/runtime", m.handleSelectProxyRuntime)
@@ -85,6 +87,7 @@ func (m *Manager) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/proxies/{pluginId}/runtime/discover", m.handleDiscoverProxyRuntime)
 	mux.HandleFunc("POST /api/proxies/{pluginId}/runtime/probe", m.handleProbeProxyRuntime)
 	mux.HandleFunc("POST /api/proxies/{pluginId}/runtime/install", m.handleInstallProxyRuntime)
+	mux.HandleFunc("GET /api/proxies/{pluginId}/launch-catalog", m.handleGetProxyLaunchCatalog)
 
 	mux.HandleFunc("GET /api/proxy/{executor}/models", m.handleGetProxyModels)
 	mux.HandleFunc("GET /api/proxy/{executor}/capabilities", m.handleGetProxyCapabilities)
@@ -95,10 +98,16 @@ func (m *Manager) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/agents", m.handleListAgents)
 	mux.HandleFunc("POST /api/agents", m.handleCreateAgent)
 	mux.HandleFunc("GET /api/agents/official-quota", m.handleGetOfficialQuota)
+	mux.HandleFunc("GET /api/agents/launch-catalog", m.handleListLaunchCatalogs)
 	mux.HandleFunc("GET /api/agents/{id}", m.handleGetAgent)
 	mux.HandleFunc("PATCH /api/agents/{id}", m.handleUpdateAgent)
 	mux.HandleFunc("PUT /api/agents/{id}", m.handleUpdateAgent)
 	mux.HandleFunc("DELETE /api/agents/{id}", m.handleDeleteAgent)
+	mux.HandleFunc("GET /api/agents/{id}/impact", m.handleGetAgentImpact)
+	mux.HandleFunc("GET /api/agents/{id}/launch", m.handleGetAgentLaunch)
+	mux.HandleFunc("PUT /api/agents/{id}/launch", m.handlePutAgentLaunch)
+	mux.HandleFunc("POST /api/agents/{id}/launch-preview", m.handleLaunchPreview)
+	mux.HandleFunc("POST /api/agents/{id}/probe", m.handleProbeAgent)
 	mux.HandleFunc("POST /api/agents/{id}/check-runtime", m.handleCheckAgentRuntime)
 	mux.HandleFunc("POST /api/agents/{id}/official-quota/refresh", m.handleRefreshOfficialQuota)
 	mux.HandleFunc("GET /api/agents/{agentId}/customizations", m.handleListAgentCustomizations)
@@ -1168,7 +1177,7 @@ func currentHostReleaseVersion() string {
 	if v := strings.TrimSpace(os.Getenv("GIAN_RELEASE_VERSION")); v != "" {
 		return v
 	}
-	return "0.8.1"
+	return "0.8.2"
 }
 
 func (m *Manager) buildProxyCatalogItem(
@@ -1192,16 +1201,26 @@ func (m *Manager) buildProxyCatalogItem(
 
 	installed := false
 	installedVer := ""
+	installedEntryPath := ""
+	var installedSHA256 any = nil
 	hasCatalogOverride := false
 	canRollback := false
+	var previousVersion any = nil
 	var installedReleasedAt any = nil
 
 	if active != nil {
 		if preferBundled, _ := catalog.ShouldPreferBundledProxy(active, bundledEntry, canonID); !preferBundled {
 			installed = true
 			installedVer = active.Version
+			installedEntryPath = active.EntryPath
+			if strings.TrimSpace(active.Receipt.ArchiveSHA256) != "" {
+				installedSHA256 = active.Receipt.ArchiveSHA256
+			}
 			hasCatalogOverride = true
 			canRollback = len(active.Previous) > 0
+			if len(active.Previous) > 0 && strings.TrimSpace(active.Previous[0].Version) != "" {
+				previousVersion = active.Previous[0].Version
+			}
 			if strings.TrimSpace(active.ActivatedAt) != "" {
 				installedReleasedAt = active.ActivatedAt
 			}
@@ -1209,6 +1228,7 @@ func (m *Manager) buildProxyCatalogItem(
 	}
 	if !installed && bundledEntry != "" {
 		installed = true
+		installedEntryPath = bundledEntry
 		installedVer = catalog.BundledProxyVersion(canonID)
 		if installedVer == "" {
 			installedVer = currentHostReleaseVersion()
@@ -1222,6 +1242,8 @@ func (m *Manager) buildProxyCatalogItem(
 	var latestVersion any = nil
 	var latestReleasedAt any = nil
 	var latestRuntimeVersion any = nil
+	var latestSHA256 any = nil
+	var downloadSize any = nil
 	updateAvailable := false
 	hasManagedCombination := false
 	runtimeNotRequired := false
@@ -1242,6 +1264,14 @@ func (m *Manager) buildProxyCatalogItem(
 			}
 			if catalogEntry.Stable.Runtime.Kind == "none" {
 				runtimeNotRequired = true
+			}
+		}
+		if platAsset, ok := catalogEntry.Stable.Artifacts[catalog.CurrentPlatform()]; ok {
+			if strings.TrimSpace(platAsset.SHA256) != "" {
+				latestSHA256 = platAsset.SHA256
+			}
+			if platAsset.Size > 0 {
+				downloadSize = platAsset.Size
 			}
 		}
 		if lv := strings.TrimSpace(catalogEntry.Stable.PluginVersion); lv != "" {
@@ -1294,7 +1324,7 @@ func (m *Manager) buildProxyCatalogItem(
 		if hasCatalogOverride || runtimeState == "ready" || runtimeState == "not_required" {
 			source = catalog.OfficialSourceID
 		} else {
-			// Bundled Go proxy installed locally without a discovered CLI yet:
+			// Locally present Go proxy without a discovered CLI yet:
 			// marking source as "giandev" lets 0.8 UI surface it under Installed
 			// integrations with a "Setup required" badge instead of "Not installed".
 			source = "giandev"
@@ -1322,10 +1352,56 @@ func (m *Manager) buildProxyCatalogItem(
 		actions = append(actions, "install_proxy")
 	}
 
+	// Compute unified downloadable proxy lifecycle status:
+	// "downloading" | "error" | "update_available" | "installed" | "available"
+	status := "available"
+	if installed {
+		if updateAvailable {
+			status = "update_available"
+		} else {
+			status = "installed"
+		}
+	}
+	var opSnapshot any = nil
+	var opError any = nil
+	if op, ok := m.getProxyOpState(canonID); ok {
+		opSnapshot = op
+		if op.Stage == "error" {
+			status = "error"
+			opError = map[string]any{
+				"code":    op.ErrorCode,
+				"message": op.ErrorMessage,
+			}
+		} else {
+			status = "downloading"
+		}
+	}
+
+	effectiveVersion := latestVersion
+	if installed && installedVer != "" {
+		effectiveVersion = installedVer
+	}
+	effectiveSHA256 := latestSHA256
+	if installedSHA256 != nil {
+		effectiveSHA256 = installedSHA256
+	}
+	// Native Go proxies (downloaded or local) support launch-arg pass-through; legacy JS scripts do not.
+	supportsLaunchArgs := true
+	if installedEntryPath != "" && catalog.IsLegacyJSEntry(installedEntryPath) {
+		supportsLaunchArgs = false
+	}
+
 	return map[string]any{
 		"pluginId":    meta.PluginID,
 		"displayName": displayName,
 		"tagline":     tagline,
+		"status":      status,
+		"version":     effectiveVersion,
+		"sha256":      effectiveSHA256,
+		"error":       opError,
+		"capabilities": map[string]any{
+			"launchArgs": supportsLaunchArgs,
+		},
 		"logo": map[string]string{
 			"light": fmt.Sprintf("/api/proxies/%s/logo?variant=light", meta.PluginID),
 			"dark":  fmt.Sprintf("/api/proxies/%s/logo?variant=dark", meta.PluginID),
@@ -1346,8 +1422,13 @@ func (m *Manager) buildProxyCatalogItem(
 			"state":                installState,
 			"installedVersion":     installedVersionVal,
 			"latestVersion":        latestVersion,
+			"previousVersion":      previousVersion,
 			"updateAvailable":      updateAvailable,
 			"source":               source,
+			"sha256":               installedSHA256,
+			"latestSha256":         latestSHA256,
+			"downloadSize":         downloadSize,
+			"operation":            opSnapshot,
 			"installedReleasedAt":  installedReleasedAt,
 			"latestReleasedAt":     latestReleasedAt,
 			"latestRuntimeVersion": latestRuntimeVersion,
@@ -1487,12 +1568,31 @@ func (m *Manager) buildProxyCatalogResponse(ctx context.Context) (sourceObj map[
 	sourceID := catalog.OfficialSourceID
 	sourceState := "empty"
 	var seq any = nil
+	var sourceErr any = nil
+	var lastSyncErr *catalog.SyncError
+	if m.catalogMgr != nil {
+		lastSyncErr = m.catalogMgr.LastSyncError()
+	}
 	if idx != nil {
 		if strings.TrimSpace(idx.SourceID) != "" {
 			sourceID = idx.SourceID
 		}
-		sourceState = "ready"
 		seq = idx.Sequence
+		if lastSyncErr != nil {
+			sourceState = "stale"
+			sourceErr = map[string]any{
+				"code":    lastSyncErr.Code,
+				"message": lastSyncErr.Message,
+			}
+		} else {
+			sourceState = "ready"
+		}
+	} else if lastSyncErr != nil {
+		sourceState = "error"
+		sourceErr = map[string]any{
+			"code":    lastSyncErr.Code,
+			"message": lastSyncErr.Message,
+		}
 	} else if len(catalogItems) > 0 {
 		sourceState = "ready"
 	}
@@ -1501,7 +1601,7 @@ func (m *Manager) buildProxyCatalogResponse(ctx context.Context) (sourceObj map[
 		"id":       sourceID,
 		"sequence": seq,
 		"state":    sourceState,
-		"error":    nil,
+		"error":    sourceErr,
 	}
 	return sourceObj, catalogItems, proxiesList, plugins
 }
@@ -1524,7 +1624,7 @@ func (m *Manager) handleSyncProxies(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "catalog manager unavailable"})
 		return
 	}
-	_, err := m.catalogMgr.SyncFromGitHubBroker(r.Context())
+	_, err := m.catalogMgr.SyncCatalog(r.Context())
 	if err != nil {
 		// If broker is not configured in headless/test mode, return current verified catalog projection.
 		brokerUnavailable := strings.Contains(err.Error(), "broker socket unavailable") || strings.Contains(err.Error(), "broker client not configured")
@@ -1555,7 +1655,30 @@ func (m *Manager) handleGetProxy(w http.ResponseWriter, r *http.Request) {
 		if idx != nil {
 			for _, p := range idx.Plugins {
 				if p.PluginID == pluginID || proxy.CanonicalProviderID(p.PluginID) == canonID {
-					writeJSON(w, http.StatusOK, p)
+					meta := bundledProxyMetadata{
+						PluginID:    p.PluginID,
+						LegacyID:    p.PluginID,
+						DisplayName: p.DisplayName,
+						Tagline:     p.Tagline,
+					}
+					for _, cm := range canonicalBundledProxyCatalog {
+						if proxy.CanonicalProviderID(cm.PluginID) == canonID {
+							meta = cm
+							break
+						}
+					}
+					pCopy := p
+					item := m.buildProxyCatalogItem(r.Context(), meta, &pCopy, idx)
+					writeJSON(w, http.StatusOK, map[string]any{
+						"pluginId":    p.PluginID,
+						"displayName": p.DisplayName,
+						"tagline":     p.Tagline,
+						"stable":      p.Stable,
+						"proxy":       item,
+						"status":      item["status"],
+						"version":     item["version"],
+						"sha256":      item["sha256"],
+					})
 					return
 				}
 			}
@@ -1569,6 +1692,9 @@ func (m *Manager) handleGetProxy(w http.ResponseWriter, r *http.Request) {
 					writeJSON(w, http.StatusOK, map[string]any{
 						"pluginId": meta.PluginID,
 						"proxy":    item,
+						"status":   item["status"],
+						"version":  item["version"],
+						"sha256":   item["sha256"],
 						"bundled":  true,
 					})
 					return
@@ -1621,31 +1747,175 @@ func (m *Manager) handleProxyDraftDefaults(w http.ResponseWriter, r *http.Reques
 	})
 }
 
-// P1-10: Real signed plugin lifecycle (install, update, rollback, uninstall) separate from managed runtime!
-func (m *Manager) handleInstallProxyPlugin(w http.ResponseWriter, r *http.Request) {
+func classifyProxyErrorCode(err error) string {
+	switch {
+	case err == nil:
+		return ""
+	case errors.Is(err, catalog.ErrChecksumMismatch):
+		return "CHECKSUM_MISMATCH"
+	case errors.Is(err, catalog.ErrInvalidSignature), errors.Is(err, catalog.ErrUnknownKeyID):
+		return "INVALID_SIGNATURE"
+	case errors.Is(err, catalog.ErrUntrustedURL):
+		return "UNTRUSTED_URL"
+	case errors.Is(err, catalog.ErrUpstreamRateLimited):
+		return "UPSTREAM_RATE_LIMITED"
+	case errors.Is(err, catalog.ErrNetworkUnavailable), errors.Is(err, context.DeadlineExceeded):
+		return "NETWORK_UNAVAILABLE"
+	case errors.Is(err, catalog.ErrInvalidCatalogBundle):
+		return "INVALID_CATALOG"
+	case errors.Is(err, catalog.ErrInvalidManifest), errors.Is(err, catalog.ErrInvalidReceipt):
+		return "INVALID_MANIFEST"
+	default:
+		return "PROXY_INSTALL_FAILED"
+	}
+}
+
+func (m *Manager) runProxyPluginInstall(w http.ResponseWriter, r *http.Request, operation string) {
 	if m.catalogMgr == nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "catalog manager unavailable"})
 		return
 	}
-	pluginID := r.PathValue("pluginId")
-	st, err := m.catalogMgr.InstallPluginFromCatalog(r.Context(), pluginID, catalog.CurrentPlatform())
+	pluginID := proxy.CanonicalProviderID(r.PathValue("pluginId"))
+	if !proxy.ValidatePluginID(pluginID) {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid pluginId"})
+		return
+	}
+
+	streamNDJSON := strings.Contains(strings.ToLower(r.Header.Get("Accept")), "application/x-ndjson")
+	var flusher http.Flusher
+	if streamNDJSON {
+		w.Header().Set("Content-Type", "application/x-ndjson; charset=utf-8")
+		w.Header().Set("Cache-Control", "no-cache")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.WriteHeader(http.StatusOK)
+		flusher, _ = w.(http.Flusher)
+	}
+	writeNDJSON := func(frame any) {
+		if !streamNDJSON {
+			return
+		}
+		if b, err := json.Marshal(frame); err == nil {
+			_, _ = w.Write(append(b, '\n'))
+			if flusher != nil {
+				flusher.Flush()
+			}
+		}
+	}
+
+	if m.catalogMgr.CurrentIndex() == nil {
+		m.setProxyOpState(pluginID, proxyOperationState{
+			Operation: operation,
+			Stage:     "downloading",
+			Message:   "Synchronizing signed proxy catalog",
+		})
+		writeNDJSON(map[string]any{"type": "progress", "pluginId": pluginID, "stage": "catalog", "message": "Synchronizing signed proxy catalog"})
+		if _, syncErr := m.catalogMgr.SyncCatalog(r.Context()); syncErr != nil {
+			code := classifyProxyErrorCode(syncErr)
+			m.setProxyOpState(pluginID, proxyOperationState{
+				Operation:    operation,
+				Stage:        "error",
+				ErrorCode:    code,
+				ErrorMessage: syncErr.Error(),
+			})
+			if streamNDJSON {
+				writeNDJSON(map[string]any{"type": "error", "code": code, "error": syncErr.Error()})
+				return
+			}
+			writeDomainError(w, syncErr)
+			return
+		}
+	}
+
+	onProgress := func(p catalog.InstallProgress) {
+		if p.Stage == "ready" {
+			return
+		}
+		if p.Stage == "error" {
+			m.setProxyOpState(pluginID, proxyOperationState{
+				Operation:    operation,
+				Stage:        "error",
+				Version:      p.Version,
+				ErrorCode:    "PROXY_INSTALL_FAILED",
+				ErrorMessage: p.Error,
+			})
+		} else {
+			m.setProxyOpState(pluginID, proxyOperationState{
+				Operation:       operation,
+				Stage:           p.Stage,
+				Version:         p.Version,
+				BytesDownloaded: p.BytesDownloaded,
+				TotalBytes:      p.TotalBytes,
+				Message:         p.Message,
+			})
+		}
+		writeNDJSON(map[string]any{
+			"type":            "progress",
+			"pluginId":        pluginID,
+			"stage":           p.Stage,
+			"version":         p.Version,
+			"bytesDownloaded": p.BytesDownloaded,
+			"totalBytes":      p.TotalBytes,
+			"message":         p.Message,
+		})
+	}
+
+	st, err := m.catalogMgr.InstallPluginFromCatalogWithProgress(r.Context(), pluginID, catalog.CurrentPlatform(), onProgress)
 	if err != nil {
+		code := classifyProxyErrorCode(err)
+		m.setProxyOpState(pluginID, proxyOperationState{
+			Operation:    operation,
+			Stage:        "error",
+			ErrorCode:    code,
+			ErrorMessage: err.Error(),
+		})
+		if streamNDJSON {
+			writeNDJSON(map[string]any{"type": "error", "code": code, "error": err.Error()})
+			return
+		}
 		writeDomainError(w, err)
 		return
 	}
 	if err := m.StopPluginClients(r.Context(), pluginID); err != nil {
+		code := classifyProxyErrorCode(err)
+		m.setProxyOpState(pluginID, proxyOperationState{
+			Operation:    operation,
+			Stage:        "error",
+			Version:      st.Version,
+			ErrorCode:    code,
+			ErrorMessage: err.Error(),
+		})
+		if streamNDJSON {
+			writeNDJSON(map[string]any{"type": "error", "code": code, "error": err.Error()})
+			return
+		}
 		writeDomainError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"installed": true, "plugin": st, "receipt": st.Receipt})
+	m.clearProxyOpState(pluginID, "installed", st.Version)
+	result := map[string]any{
+		"installed": true,
+		"status":    "installed",
+		"plugin":    st,
+		"receipt":   st.Receipt,
+	}
+	if streamNDJSON {
+		writeNDJSON(map[string]any{"type": "result", "installed": true, "status": "installed", "plugin": st, "receipt": st.Receipt})
+		return
+	}
+	writeJSON(w, http.StatusOK, result)
+}
+
+// P1-10: Real signed plugin lifecycle (install, update, rollback, uninstall) separate from managed runtime!
+func (m *Manager) handleInstallProxyPlugin(w http.ResponseWriter, r *http.Request) {
+	m.runProxyPluginInstall(w, r, "install")
 }
 
 func (m *Manager) handleUpdateProxyPlugin(w http.ResponseWriter, r *http.Request) {
-	m.handleInstallProxyPlugin(w, r)
+	m.runProxyPluginInstall(w, r, "update")
 }
 
 func (m *Manager) handleRollbackProxyPlugin(w http.ResponseWriter, r *http.Request) {
-	pluginID := r.PathValue("pluginId")
+	pluginID := proxy.CanonicalProviderID(r.PathValue("pluginId"))
 	if m.catalogMgr == nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "catalog manager unavailable"})
 		return
@@ -1666,23 +1936,58 @@ func (m *Manager) handleRollbackProxyPlugin(w http.ResponseWriter, r *http.Reque
 		writeDomainError(w, err)
 		return
 	}
+	m.clearProxyOpState(pluginID, "installed", st.Version)
 	writeJSON(w, http.StatusOK, map[string]any{"rolled_back": true, "plugin": st, "receipt": st.Receipt})
 }
 
 func (m *Manager) handleUninstallProxyPlugin(w http.ResponseWriter, r *http.Request) {
-	pluginID := r.PathValue("pluginId")
+	pluginID := proxy.CanonicalProviderID(r.PathValue("pluginId"))
+	if !proxy.ValidatePluginID(pluginID) {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid pluginId"})
+		return
+	}
 	// P1-02 (Round 7): Propagate reconciliation errors instead of returning 200 on partial stop!
 	if err := m.StopPluginClients(r.Context(), pluginID); err != nil {
 		writeDomainError(w, err)
 		return
 	}
+	removedProxy := false
+	removedRuntime := false
 	if m.catalogMgr != nil {
-		if err := m.catalogMgr.UninstallPlugin(r.Context(), pluginID); err != nil {
+		removed, err := m.catalogMgr.UninstallPluginWithRemoved(r.Context(), pluginID)
+		if err != nil {
 			writeDomainError(w, err)
 			return
 		}
+		removedProxy = removed
+		rtRemoved, err := m.catalogMgr.UninstallManagedRuntime(r.Context(), pluginID)
+		if err != nil {
+			writeDomainError(w, err)
+			return
+		}
+		removedRuntime = rtRemoved
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "pluginId": pluginID})
+	if m.dataDir != "" {
+		userProxyDir := filepath.Join(m.dataDir, "proxies", pluginID)
+		if _, err := os.Stat(userProxyDir); err == nil {
+			if err := os.RemoveAll(userProxyDir); err != nil {
+				writeDomainError(w, err)
+				return
+			}
+			removedProxy = true
+		}
+	}
+	m.clearProxyOpState(pluginID, "available", "")
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":          true,
+		"uninstalled": true,
+		"pluginId":    pluginID,
+		"receipt": map[string]any{
+			"removedAgents":  0,
+			"removedRuntime": removedRuntime,
+			"removedProxy":   removedProxy,
+		},
+	})
 }
 
 // handleGetProxyRuntime returns the exact packages/shared/src/managed-runtime.ts
@@ -1781,12 +2086,29 @@ func (m *Manager) handleInstallProxyRuntime(w http.ResponseWriter, r *http.Reque
 			}
 		}
 	}
-	pluginID := r.PathValue("pluginId")
+	pluginID := proxy.CanonicalProviderID(r.PathValue("pluginId"))
 	if pluginID == "" {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "pluginId is required"})
 		return
 	}
-	st, err := m.catalogMgr.InstallManagedRuntimeFromCatalog(r.Context(), pluginID, catalog.CurrentPlatform())
+	plat := catalog.CurrentPlatform()
+	if m.catalogMgr.CurrentIndex() == nil {
+		if _, syncErr := m.catalogMgr.SyncCatalog(r.Context()); syncErr != nil {
+			writeDomainError(w, syncErr)
+			return
+		}
+	}
+	if active, err := m.catalogMgr.ActivePlugin(pluginID); err != nil || active == nil {
+		if _, instErr := m.catalogMgr.InstallPluginFromCatalog(r.Context(), pluginID, plat); instErr != nil {
+			writeDomainError(w, instErr)
+			return
+		}
+		if stopErr := m.StopPluginClients(r.Context(), pluginID); stopErr != nil {
+			writeDomainError(w, stopErr)
+			return
+		}
+	}
+	st, err := m.catalogMgr.InstallManagedRuntimeFromCatalog(r.Context(), pluginID, plat)
 	if err != nil {
 		writeDomainError(w, err)
 		return
@@ -2196,26 +2518,49 @@ type agentRuntimeBindingRequest struct {
 }
 
 type agentUpsertRequest struct {
-	ID             string                      `json:"id,omitempty"`
-	Name           string                      `json:"name"`
-	DisplayName    string                      `json:"displayName,omitempty"`
-	PluginID       string                      `json:"plugin_id"`
-	PluginIDCamel  string                      `json:"pluginId,omitempty"`
-	Proxy          string                      `json:"proxy,omitempty"`
-	Executor       string                      `json:"executor,omitempty"`
-	Enabled        *bool                       `json:"enabled,omitempty"`
-	HomeMode       string                      `json:"home_mode,omitempty"`
-	HomeModeCamel  string                      `json:"homeMode,omitempty"`
-	HomePath       string                      `json:"home_path,omitempty"`
-	HomePathCamel  string                      `json:"homePath,omitempty"`
-	Home           *agentHomeBindingRequest    `json:"home,omitempty"`
-	Runtime        *agentRuntimeBindingRequest `json:"runtime,omitempty"`
-	CLIPath        *string                     `json:"cliPath,omitempty"`
-	RuntimePath    string                      `json:"runtimePath,omitempty"`
-	RuntimePathSnk string                      `json:"runtime_path,omitempty"`
-	RuntimeBin     string                      `json:"runtimeBin,omitempty"`
-	RuntimeBinSnk  string                      `json:"runtime_bin,omitempty"`
-	Defaults       map[string]any              `json:"defaults,omitempty"`
+	ID                  string                      `json:"id,omitempty"`
+	Name                string                      `json:"name"`
+	DisplayName         string                      `json:"displayName,omitempty"`
+	PluginID            string                      `json:"plugin_id"`
+	PluginIDCamel       string                      `json:"pluginId,omitempty"`
+	Proxy               string                      `json:"proxy,omitempty"`
+	Executor            string                      `json:"executor,omitempty"`
+	Enabled             *bool                       `json:"enabled,omitempty"`
+	HomeMode            string                      `json:"home_mode,omitempty"`
+	HomeModeCamel       string                      `json:"homeMode,omitempty"`
+	HomePath            string                      `json:"home_path,omitempty"`
+	HomePathCamel       string                      `json:"homePath,omitempty"`
+	Home                *agentHomeBindingRequest    `json:"home,omitempty"`
+	Runtime             *agentRuntimeBindingRequest `json:"runtime,omitempty"`
+	CLIPath             *string                     `json:"cliPath,omitempty"`
+	RuntimePath         string                      `json:"runtimePath,omitempty"`
+	RuntimePathSnk      string                      `json:"runtime_path,omitempty"`
+	RuntimeBin          string                      `json:"runtimeBin,omitempty"`
+	RuntimeBinSnk       string                      `json:"runtime_bin,omitempty"`
+	Defaults            map[string]any              `json:"defaults,omitempty"`
+	Launch              *agentLaunchPatchRequest    `json:"launch,omitempty"`
+	CustomArgs          *[]string                   `json:"customArgs,omitempty"`
+	CustomArgsText      *string                     `json:"customArgsText,omitempty"`
+	CustomEnv           map[string]*string          `json:"customEnv,omitempty"`
+	SecretEnv           map[string]*string          `json:"secretEnv,omitempty"`
+	RemoveSecretEnvKeys []string                    `json:"removeSecretEnvKeys,omitempty"`
+	RestartSessions     *bool                       `json:"restartSessions,omitempty"`
+}
+
+func (r agentUpsertRequest) effectiveLaunchPatch() *agentLaunchPatchRequest {
+	if r.Launch != nil {
+		return r.Launch
+	}
+	if r.CustomArgs != nil || r.CustomArgsText != nil || r.CustomEnv != nil || r.SecretEnv != nil || len(r.RemoveSecretEnvKeys) > 0 {
+		return &agentLaunchPatchRequest{
+			CustomArgs:          r.CustomArgs,
+			CustomArgsText:      r.CustomArgsText,
+			CustomEnv:           r.CustomEnv,
+			SecretEnv:           r.SecretEnv,
+			RemoveSecretEnvKeys: r.RemoveSecretEnvKeys,
+		}
+	}
+	return nil
 }
 
 func (r agentUpsertRequest) normalizedPluginID() string {
@@ -2305,10 +2650,13 @@ func (r agentUpsertRequest) normalizedRuntimeJSON() (string, bool, error) {
 }
 
 // agentMutationResponse embeds UserAgentStatusWire at top-level (for legacy Go
-// callers/tests) AND includes `"agent"` (required by packages/web/src/api.ts).
+// callers/tests) AND includes `"agent"` (required by packages/web/src/api.ts)
+// plus stoppedSessions / stoppedSessionIds (BE-2 / B6).
 type agentMutationResponse struct {
 	storage.UserAgentStatusWire
-	Agent storage.UserAgentStatusWire `json:"agent"`
+	Agent             storage.UserAgentStatusWire `json:"agent"`
+	StoppedSessions   int                         `json:"stoppedSessions"`
+	StoppedSessionIDs []string                    `json:"stoppedSessionIds"`
 }
 
 func (m *Manager) validateAgentHome(r *http.Request, pluginID, agentID, homeMode, homePath string, excludeAgentID string) (string, string, error) {
@@ -2424,6 +2772,25 @@ func (m *Manager) handleCreateAgent(w http.ResponseWriter, r *http.Request) {
 			configJSON = string(b)
 		}
 	}
+	launchJSON := ""
+	var launchPrep preparedLaunchMutation
+	if lp := req.effectiveLaunchPatch(); lp != nil {
+		launchPrep = prepareLaunchMutation(pluginID, agentlaunch.ParsePersistedConfig(""), lp)
+		if !launchPrep.validation.Valid {
+			writeLaunchValidationError(w, launchPrep.validation)
+			return
+		}
+		var mErr error
+		launchJSON, mErr = agentlaunch.MarshalPersistedConfig(launchPrep.nextConfig)
+		if mErr != nil {
+			writeDomainError(w, mErr)
+			return
+		}
+		if err := m.applyLaunchSecretMutation(r.Context(), agID, launchPrep); err != nil {
+			writeDomainError(w, err)
+			return
+		}
+	}
 	enabled := true
 	if req.Enabled != nil {
 		enabled = *req.Enabled
@@ -2438,8 +2805,12 @@ func (m *Manager) handleCreateAgent(w http.ResponseWriter, r *http.Request) {
 		HomePath:    homePath,
 		RuntimeJSON: runtimeJSON,
 		ConfigJSON:  configJSON,
+		LaunchJSON:  launchJSON,
 	})
 	if err != nil {
+		if len(launchPrep.secretSets) > 0 && m.secretStore != nil {
+			_ = m.secretStore.DeleteAll(r.Context(), agID, launchPrep.nextConfig.SecretEnvKeys)
+		}
 		writeDomainError(w, err)
 		return
 	}
@@ -2447,6 +2818,8 @@ func (m *Manager) handleCreateAgent(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, agentMutationResponse{
 		UserAgentStatusWire: status,
 		Agent:               status,
+		StoppedSessions:     0,
+		StoppedSessionIDs:   []string{},
 	})
 }
 
@@ -2470,7 +2843,7 @@ func (m *Manager) handleUpdateAgent(w http.ResponseWriter, r *http.Request) {
 		writeDomainError(w, err)
 		return
 	}
-	origPlugin, origExec, origMode, origPath, origEnabled, origRuntime := existing.PluginID, existing.Executor, existing.HomeMode, existing.HomePath, existing.Enabled, existing.RuntimeJSON
+	origPlugin, origExec, origMode, origPath, origEnabled, origRuntime, origLaunch := existing.PluginID, existing.Executor, existing.HomeMode, existing.HomePath, existing.Enabled, existing.RuntimeJSON, existing.LaunchJSON
 	var req agentUpsertRequest
 	if err := decodeJSON(r, &req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
@@ -2523,14 +2896,40 @@ func (m *Manager) handleUpdateAgent(w http.ResponseWriter, r *http.Request) {
 			existing.ConfigJSON = string(b)
 		}
 	}
-	// P0-01 + P1-02 (Round 7): Stop ALL clients and atomically reconcile running turns/sessions/deliveries
-	// BEFORE committing the agent update; if reconciliation fails, propagate the error (NEVER return 200
-	// on partial reconciliation!), allowing clean retry once the fault clears!
-	needsStop := existing.PluginID != origPlugin || existing.Executor != origExec ||
-		existing.HomeMode != origMode || existing.HomePath != origPath ||
-		existing.RuntimeJSON != origRuntime || (origEnabled && !existing.Enabled)
+	var launchPrep preparedLaunchMutation
+	if lp := req.effectiveLaunchPatch(); lp != nil {
+		launchPrep = prepareLaunchMutation(existing.PluginID, agentlaunch.ParsePersistedConfig(existing.LaunchJSON), lp)
+		if !launchPrep.validation.Valid {
+			writeLaunchValidationError(w, launchPrep.validation)
+			return
+		}
+		marshaled, mErr := agentlaunch.MarshalPersistedConfig(launchPrep.nextConfig)
+		if mErr != nil {
+			writeDomainError(w, mErr)
+			return
+		}
+		existing.LaunchJSON = marshaled
+	}
+	// P0-01 + P1-02 (Round 7) + BE-2 / B6: Stop ALL clients and atomically reconcile running
+	// turns/sessions/deliveries BEFORE committing the agent update; if reconciliation fails,
+	// propagate the error (NEVER return 200 on partial reconciliation!), allowing clean retry.
+	forceStop := existing.PluginID != origPlugin || existing.Executor != origExec || (origEnabled && !existing.Enabled)
+	runtimeOrLaunchChanged := existing.HomeMode != origMode || existing.HomePath != origPath ||
+		existing.RuntimeJSON != origRuntime || existing.LaunchJSON != origLaunch || launchPrep.changed
+	shouldRestart := req.RestartSessions == nil || *req.RestartSessions
+	needsStop := forceStop || (runtimeOrLaunchChanged && shouldRestart)
+
+	stoppedIDs := []string{}
 	if needsStop {
-		if err := m.StopAgentClients(r.Context(), agID); err != nil {
+		ids, sErr := m.StopAgentClientsWithReport(r.Context(), agID)
+		if sErr != nil {
+			writeDomainError(w, sErr)
+			return
+		}
+		stoppedIDs = ids
+	}
+	if len(launchPrep.secretSets) > 0 || len(launchPrep.secretDeletes) > 0 {
+		if err := m.applyLaunchSecretMutation(r.Context(), agID, launchPrep); err != nil {
 			writeDomainError(w, err)
 			return
 		}
@@ -2544,6 +2943,8 @@ func (m *Manager) handleUpdateAgent(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, agentMutationResponse{
 		UserAgentStatusWire: status,
 		Agent:               status,
+		StoppedSessions:     len(stoppedIDs),
+		StoppedSessionIDs:   stoppedIDs,
 	})
 }
 
@@ -2552,7 +2953,8 @@ func (m *Manager) handleDeleteAgent(w http.ResponseWriter, r *http.Request) {
 	unlockAgent := m.lockAgentOp(agID)
 	defer unlockAgent()
 
-	if _, err := m.db.Agents().Get(r.Context(), agID); err != nil {
+	existing, err := m.db.Agents().Get(r.Context(), agID)
+	if err != nil {
 		writeDomainError(w, err)
 		return
 	}
@@ -2564,6 +2966,12 @@ func (m *Manager) handleDeleteAgent(w http.ResponseWriter, r *http.Request) {
 	if err := m.db.Agents().Delete(r.Context(), agID); err != nil {
 		writeDomainError(w, err)
 		return
+	}
+	if m.secretStore != nil {
+		launchCfg := agentlaunch.ParsePersistedConfig(existing.LaunchJSON)
+		if len(launchCfg.SecretEnvKeys) > 0 {
+			_ = m.secretStore.DeleteAll(r.Context(), agID, launchCfg.SecretEnvKeys)
+		}
 	}
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
@@ -3013,6 +3421,11 @@ func writeDomainError(w http.ResponseWriter, err error) {
 	case errors.Is(err, catalog.ErrUpstreamRateLimited):
 		writeJSON(w, http.StatusTooManyRequests, map[string]string{
 			"code":  "UPSTREAM_RATE_LIMITED",
+			"error": err.Error(),
+		})
+	case errors.Is(err, catalog.ErrNetworkUnavailable):
+		writeJSON(w, http.StatusBadGateway, map[string]string{
+			"code":  "NETWORK_UNAVAILABLE",
 			"error": err.Error(),
 		})
 	case errors.Is(err, catalog.ErrRollbackUnavailable):

@@ -3,7 +3,7 @@ import { ArrowLeft, ArrowRight, Eye, Globe, PanelLeft, Search, SquareTerminal, t
 import { useT } from '../i18n/index.js';
 import { PANEL2_MODES, type RightPanelView, type SidebarScope } from '../workbench/use-ide-layout.js';
 
-export type Mode = 'sessions' | 'spaces' | 'agents' | 'timer' | 'custom' | 'settings';
+export type Mode = 'sessions' | 'spaces' | 'agents' | 'timer' | 'settings';
 export type ViewState = 'main' | 'both' | 'workbench';
 
 /** One step of the top bar's path: This Mac › repo › branch › conversation,

@@ -1,0 +1,220 @@
+/**
+ * Chips, row details and the Bridge card summary for Settings › Slack
+ * Bridge (slack-bridge.md §2–§3). Pure functions of the Host's status, so
+ * the tables in the spec are tested directly.
+ */
+import type {
+  SlackBridgeBot,
+  SlackBridgeChannelMapping,
+  SlackBridgePrimaryApp,
+  SlackBridgeStatus,
+  SlackBridgeStatusEvent,
+  SlackConnectionState,
+} from '../../api.js';
+import { fmt, plural, type Translate } from './copy.js';
+
+export type ChipTone = 'neutral' | 'accent' | 'success' | 'danger';
+
+export interface ChipModel {
+  labelKey: string;
+  tone: ChipTone;
+  /** A 6 px dot before the label. */
+  dot: boolean;
+  /** A spinner before the label (connecting). */
+  spinner: boolean;
+  /** Outline only (not set up). */
+  outline: boolean;
+}
+
+const CHIPS: Record<SlackConnectionState, ChipModel> = {
+  unconfigured: { labelKey: 'slackBridge.chip.unconfigured', tone: 'neutral', dot: false, spinner: false, outline: true },
+  stopped: { labelKey: 'slackBridge.chip.stopped', tone: 'neutral', dot: true, spinner: false, outline: false },
+  connecting: { labelKey: 'slackBridge.chip.connecting', tone: 'accent', dot: false, spinner: true, outline: false },
+  connected: { labelKey: 'slackBridge.chip.connected', tone: 'success', dot: true, spinner: false, outline: false },
+  error: { labelKey: 'slackBridge.chip.error', tone: 'danger', dot: true, spinner: false, outline: false },
+};
+
+/** A state the web doesn't know reads as not set up. */
+export function normalizeState(state: string | null | undefined): SlackConnectionState {
+  return state && state in CHIPS ? state as SlackConnectionState : 'unconfigured';
+}
+
+export function chipFor(state: string | null | undefined): ChipModel {
+  return CHIPS[normalizeState(state)];
+}
+
+/** 24-hour local time ("09:12"); a date first when it is not today. */
+export function formatSince(iso: string | null | undefined, now: Date = new Date()): string | null {
+  if (!iso) return null;
+  const at = new Date(iso);
+  if (Number.isNaN(at.getTime())) return null;
+  const time = `${String(at.getHours()).padStart(2, '0')}:${String(at.getMinutes()).padStart(2, '0')}`;
+  const sameDay = at.getFullYear() === now.getFullYear() && at.getMonth() === now.getMonth() && at.getDate() === now.getDate();
+  if (sameDay) return time;
+  return `${at.toLocaleDateString('en', { month: 'short', day: 'numeric' })}, ${time}`;
+}
+
+export type BotDetailKind = 'unconfigured' | 'stopped' | 'connecting' | 'connected' | 'connectedNoDm' | 'connectedDmPending' | 'dmError' | 'error';
+
+/** Which detail a bot row shows (slack-bridge.md §2, Q-SB12). */
+export function botDetailKind(bot: Pick<SlackBridgeBot, 'connectionState' | 'dmChannelId' | 'dmError'>, ownerSlackUserId: string): BotDetailKind {
+  const state = normalizeState(bot.connectionState);
+  if (state !== 'connected') return state;
+  if (bot.dmChannelId) return 'connected';
+  if (!ownerSlackUserId) return 'connectedNoDm';
+  if (bot.dmError) return 'dmError';
+  return 'connectedDmPending';
+}
+
+/** The text after `@handle · ` under a bot's name. */
+export function botDetail(t: Translate, bot: SlackBridgeBot, ownerSlackUserId: string, now?: Date): string {
+  const kind = botDetailKind(bot, ownerSlackUserId);
+  switch (kind) {
+    case 'connected': {
+      const since = formatSince(bot.connectedAt, now);
+      return since ? fmt(t, 'slackBridge.detail.connected', { time: since }) : t('slackBridge.detail.connectedNoTime');
+    }
+    case 'connectedNoDm': return t('slackBridge.detail.connectedNoDm');
+    case 'connectedDmPending': return t('slackBridge.detail.connectedDmPending');
+    case 'dmError': return t('slackBridge.detail.connectedDmError');
+    default: return t(`slackBridge.detail.${kind}`);
+  }
+}
+
+/** A row with an empty `displayName` shows the `botId` (Q-SB14). */
+export function botName(bot: Pick<SlackBridgeBot, 'botId' | 'displayName'>): string {
+  return bot.displayName?.trim() || bot.botId;
+}
+
+/** The full state line: `@handle · <detail>`. */
+export function botStateLine(t: Translate, bot: SlackBridgeBot, ownerSlackUserId: string, now?: Date): string {
+  const detail = botDetail(t, bot, ownerSlackUserId, now);
+  return bot.handle ? `@${bot.handle} · ${detail}` : detail;
+}
+
+export function secretLineKey(backend: string | null | undefined): string {
+  if (backend === 'keychain') return 'slackBridge.secret.keychain';
+  if (backend === 'host_file_aead') return 'slackBridge.secret.file';
+  return 'slackBridge.secret.other';
+}
+
+export function secretNoteKey(backend: string | null | undefined): string {
+  if (backend === 'keychain') return 'slackBridge.secretNote.keychain';
+  if (backend === 'host_file_aead') return 'slackBridge.secretNote.file';
+  return 'slackBridge.secretNote.other';
+}
+
+export type SummaryTone = 'off' | 'accent' | 'success' | 'danger';
+
+export interface BridgeSummary {
+  tone: SummaryTone;
+  title: string;
+  summary: string;
+}
+
+/** A bot has a Slack app (configured, or any live state). */
+export function isConfigured(bot: Pick<SlackBridgeBot, 'configured' | 'connectionState'>): boolean {
+  return bot.configured || normalizeState(bot.connectionState) !== 'unconfigured';
+}
+
+/** The Bridge card (slack-bridge.md §3, second table). A `dmError` alone
+ *  does not count as needing attention. */
+export function bridgeSummary(t: Translate, status: Pick<SlackBridgeStatus, 'enabled' | 'running' | 'bots' | 'primaryApp' | 'secretBackend'>): BridgeSummary {
+  const secret = t(secretLineKey(status.secretBackend));
+  const bots = status.bots;
+  const states = bots.map(bot => normalizeState(bot.connectionState));
+  if (!status.enabled) {
+    const configured = bots.some(isConfigured) || status.primaryApp.configured;
+    return { tone: 'off', title: t('slackBridge.bridge.off'), summary: t(configured ? 'slackBridge.bridge.offConfigured' : 'slackBridge.bridge.offFirst') };
+  }
+  if (bots.length === 0) {
+    return { tone: 'success', title: t('slackBridge.bridge.running'), summary: `${t('slackBridge.bridge.noBots')} · ${secret}` };
+  }
+  const connected = states.filter(state => state === 'connected').length;
+  const count = plural(t, 'slackBridge.bridge.countConnected', bots.length, { c: connected });
+  const attention = states.filter(state => state === 'error').length + (normalizeState(status.primaryApp.connectionState) === 'error' ? 1 : 0);
+  if (attention > 0) {
+    return { tone: 'danger', title: plural(t, 'slackBridge.bridge.attention', attention), summary: `${count} · ${secret}` };
+  }
+  const connecting = states.filter(state => state === 'connecting').length;
+  if (!status.running || connecting > 0) {
+    const n = connecting > 0 ? connecting : bots.filter(isConfigured).length;
+    return { tone: 'accent', title: t('slackBridge.bridge.starting'), summary: `${plural(t, 'slackBridge.bridge.connectingN', n)} · ${secret}` };
+  }
+  return { tone: 'success', title: t('slackBridge.bridge.running'), summary: `${count} · ${secret}` };
+}
+
+/** The Host's masked value (`xoxb-...1234`) as drawn: `xoxb-••••1234`. */
+export function maskedDisplay(masked: string | null | undefined): string {
+  return (masked ?? '').replace('...', '••••');
+}
+
+/** The shared app's subtitle once it is set up. */
+export function sharedTokensLine(t: Translate, primary: SlackBridgePrimaryApp): string {
+  const part = (set: boolean, masked: string | undefined, key: string, none: string) =>
+    set ? fmt(t, key, { masked: maskedDisplay(masked) || '••••' }) : t(none);
+  return [
+    part(primary.botTokenSet, primary.botTokenMasked, 'slackBridge.channels.sharedBot', 'slackBridge.channels.sharedNoBot'),
+    part(primary.appTokenSet, primary.appTokenMasked, 'slackBridge.channels.sharedApp', 'slackBridge.channels.sharedNoApp'),
+    part(primary.userTokenSet, primary.userTokenMasked, 'slackBridge.channels.sharedUser', 'slackBridge.channels.sharedNoUser'),
+  ].join(' · ');
+}
+
+/** The shared app is set up when any of its tokens is saved. */
+export function sharedConfigured(primary: SlackBridgePrimaryApp): boolean {
+  return primary.configured || primary.botTokenSet || primary.appTokenSet || primary.userTokenSet;
+}
+
+/** Relayed channels: every mapping that is not a bot's direct message. */
+export function relayedMappings(status: Pick<SlackBridgeStatus, 'localChannelMappings' | 'bots'>): SlackBridgeChannelMapping[] {
+  const dmConversations = new Set(status.bots.map(bot => bot.gianConvId).filter((id): id is string => !!id));
+  return status.localChannelMappings.filter(mapping => mapping.kind !== 'dm' && !dmConversations.has(mapping.gianConvId));
+}
+
+/** A mapped channel's name (`name`, else the `gianConvId`; Q-SB15). */
+export function channelName(channel: { gianConvId: string; name?: string }): string {
+  return channel.name?.trim() || channel.gianConvId;
+}
+
+/** Applies one `slack_bridge:status` event to the last read (§8). */
+export function applyStatusEvent(status: SlackBridgeStatus, event: SlackBridgeStatusEvent): SlackBridgeStatus {
+  const live = (previous: { connectionState: SlackConnectionState; connectedAt?: string; lastError?: string; errorCode?: string }) => {
+    if (!event.connectionState) return previous;
+    const error = event.connectionState === 'error';
+    return {
+      ...previous,
+      connectionState: event.connectionState,
+      connectedAt: event.connectedAt ?? (event.connectionState === 'connected' ? previous.connectedAt : undefined),
+      lastError: error ? event.lastError ?? previous.lastError : undefined,
+      errorCode: error ? event.errorCode ?? previous.errorCode : undefined,
+    };
+  };
+  const next: SlackBridgeStatus = { ...status, running: event.running, enabled: event.enabled };
+  if (event.target === 'bot' && event.botId) {
+    next.bots = status.bots.map(bot => {
+      if (bot.botId !== event.botId) return bot;
+      const updated = live(bot) as SlackBridgeBot;
+      // An unbind ends in `unconfigured`: the tokens are gone.
+      return event.connectionState === 'unconfigured'
+        ? { ...updated, configured: false, botTokenSet: false, appTokenSet: false, botTokenMasked: undefined, appTokenMasked: undefined }
+        : updated;
+    });
+  } else if (event.target === 'primary') {
+    next.primaryApp = live(status.primaryApp) as SlackBridgePrimaryApp;
+  }
+  return next;
+}
+
+/** Slack member IDs (the Host's check, Q-SB8). */
+export const MEMBER_ID = /^[UW][A-Z0-9_]{3,31}$/;
+/** Slack channel IDs for the relayed list (public `C…`, private `G…`). */
+export const CHANNEL_ID = /^[CG][A-Z0-9]{2,}$/;
+
+export type TokenKind = 'bot' | 'app' | 'user';
+export const TOKEN_PREFIX: Record<TokenKind, string> = { bot: 'xoxb-', app: 'xapp-', user: 'xoxp-' };
+
+/** A pasted token, trimmed; valid when it has its kind's prefix and more. */
+export function tokenValid(kind: TokenKind, value: string): boolean {
+  const trimmed = value.trim();
+  return trimmed.startsWith(TOKEN_PREFIX[kind]) && trimmed.length > TOKEN_PREFIX[kind].length;
+}

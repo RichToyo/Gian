@@ -1,0 +1,179 @@
+/* ============================================================
+   Settings › Appearance and the avatar popover's skin row (v0.8.2 WS-6a,
+   docs/releases/0.8.2/design/skins/settings-ux.md §1–5 and the
+   "Settings: Appearance" scene of preview.html). Page and group
+   primitives come from ui.css; this file adds the skin grids, the
+   translucency controls and the notes. No full-row lines: groups are
+   cards, rows keep their inset separators.
+   ============================================================ */
+
+/* ---------- One-time pointer (Q19) ---------- */
+.apr-pointer {
+  display: flex; align-items: flex-start; gap: 10px;
+  margin-top: var(--space-2);
+  padding: 12px 12px 12px 14px;
+  border-radius: var(--r-md);
+  background: var(--accent-soft);
+  color: var(--text);
+  font: var(--fw-small) var(--type-small)/var(--lh-small) var(--font-sans);
+}
+.apr-pointer p { flex: 1; min-width: 0; margin: 1px 0 0; }
+.apr-pointer-icon { flex: none; width: 16px; height: 16px; margin-top: 2px; color: var(--accent-text); }
+.apr-pointer-close {
+  flex: none; display: grid; place-items: center;
+  width: 24px; height: 24px; margin: -2px -2px 0 0;
+  border-radius: var(--r-xs); color: var(--text-2);
+}
+.apr-pointer-close:hover { background: var(--row-hover); color: var(--text); }
+.apr-pointer-close svg { width: 14px; height: 14px; }
+
+/* ---------- Skin grids ---------- */
+.apr-skins { padding: 10px var(--space-4) 12px; }
+.apr-kind + .apr-kind { margin-top: 8px; }
+.apr-kind-label {
+  display: flex; align-items: center; gap: 6px;
+  padding: 4px 2px 6px;
+  color: var(--text-3);
+  font: 650 var(--type-caption)/var(--lh-caption) var(--font-sans);
+}
+.apr-kind-label svg { width: 12px; height: 12px; }
+.apr-grid { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 8px; }
+
+.apr-thumb {
+  position: relative;
+  display: grid; gap: 6px;
+  min-width: 0;
+  padding: 5px 5px 6px;
+  border-radius: var(--r-md);
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+}
+.apr-thumb:hover { background: var(--row-hover); }
+.apr-thumb:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+
+/* The mini window: frame third (fallback colour, gradient layers over it)
+   and a content island, all from the skin's own tokens. */
+.apr-mini {
+  display: block;
+  height: 74px;
+  border-radius: var(--r-md);
+  box-shadow: 0 0 0 1px var(--hairline);
+}
+/* The ring uses the accent of the skin on screen, so it always shows. */
+.apr-thumb[aria-checked="true"] .apr-mini { box-shadow: 0 0 0 2px var(--surface-raised), 0 0 0 4px var(--accent); }
+.apr-mini-paint {
+  display: grid; grid-template-columns: 34% 1fr;
+  height: 100%;
+  border-radius: inherit;
+  overflow: hidden;
+  background-color: var(--sb-bg-solid);
+  background-image: var(--sidebar-bg-image);
+}
+.apr-mini-side { display: grid; gap: 5px; align-content: start; padding: 8px 5px; }
+.apr-mini-island {
+  display: grid; gap: 5px; align-content: start;
+  margin: 5px 5px 5px 0; padding: 7px;
+  border-radius: var(--r-xs);
+  background: var(--surface);
+}
+.apr-mini i { display: block; height: 5px; border-radius: var(--r-pill); }
+.apr-bar-fg { width: 70%; background: var(--sb-fg); opacity: 0.85; }
+.apr-mini .apr-bar-active { height: 10px; border-radius: var(--r-xs); background: var(--sb-active); }
+.apr-bar-muted { width: 55%; background: var(--sb-muted); opacity: 0.7; }
+.apr-mini .apr-bar-badge { width: 10px; height: 10px; border-radius: var(--r-pill); background: var(--sb-badge-bg); }
+.apr-bar-text { width: 80%; background: var(--text); }
+.apr-bar-text3 { width: 60%; background: var(--text-3); }
+.apr-bar-text2 { width: 70%; background: var(--text-2); }
+.apr-mini-pill { display: block; width: 26px; height: 10px; margin-top: 3px; border-radius: var(--r-pill); background: var(--accent); }
+
+.apr-cap {
+  display: grid;
+  padding: 0 2px;
+  font: 600 12.5px/1.3 var(--font-sans);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.apr-cap small {
+  color: var(--text-3);
+  font: 500 11px/1.3 var(--font-sans);
+  overflow: hidden; text-overflow: ellipsis;
+}
+.apr-tick {
+  position: absolute; top: 9px; right: 9px;
+  display: none; place-items: center;
+  width: 18px; height: 18px; border-radius: 50%;
+  background: var(--accent); color: var(--on-accent);
+  box-shadow: 0 0 0 2px var(--surface-raised);
+}
+.apr-tick svg { width: 12px; height: 12px; stroke-width: 3; }
+.apr-thumb[aria-checked="true"] .apr-tick { display: grid; }
+
+/* The stored-for-later note under a grid (polite live region). */
+.apr-note {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 4px 12px;
+  margin: 2px 2px 0;
+  color: var(--text-2);
+  font: var(--fw-small) 12.5px/1.4 var(--font-sans);
+}
+.apr-note:not(:empty) { min-height: 20px; margin-top: 10px; }
+.apr-link {
+  color: var(--link);
+  font: 600 var(--type-caption)/var(--lh-caption) var(--font-sans);
+  border-radius: var(--r-xs);
+  cursor: pointer;
+}
+.apr-link:hover { text-decoration: underline; }
+.apr-link:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+
+/* ---------- Sidebar: translucency (settings-ux.md §4.3, §4.4) ---------- */
+.apr-row-disabled .ui-row-label { color: var(--text-2); }
+.apr-why { display: flex; align-items: flex-start; gap: 6px; }
+.apr-why svg { flex: none; width: 13px; height: 13px; margin-top: 3px; color: var(--text-3); }
+/* Locked switch: focusable (aria-disabled), sunken track, no fade. */
+.ui-switch.apr-switch-locked { cursor: not-allowed; background: var(--surface-inset); box-shadow: inset 0 0 0 1.5px var(--hairline); }
+.ui-switch.apr-switch-locked .ui-switch-knob { background: var(--text-disabled); }
+
+.apr-slider { display: flex; align-items: center; gap: 10px; }
+.apr-slider input { width: 200px; margin: 0; accent-color: var(--accent); cursor: pointer; }
+.apr-slider input:disabled { cursor: not-allowed; }
+.apr-slider input:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; border-radius: var(--r-xs); }
+.apr-slider output {
+  min-width: 40px;
+  text-align: right;
+  color: var(--text);
+  font: 600 13px/1 var(--font-mono);
+}
+.apr-slider input:disabled + output { color: var(--text-disabled); }
+
+/* ---------- Avatar popover: mode and the skin row ---------- */
+/* The section caption ("Appearance") names both lines, so the mode
+   segment spans the row (Light · Dark · System). */
+.ap-sec .ap-line.ap-mode .seg8 { flex: 1; }
+.ap-sec .ap-line.ap-mode .seg8 button { flex: 1; justify-content: center; }
+.ap-skin {
+  display: flex; align-items: center; gap: 10px;
+  width: 100%; min-height: 34px;
+  margin-top: 4px; padding: 4px 6px 4px 0;
+  border-radius: var(--r-sm);
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+}
+.ap-skin:hover { background: var(--row-hover); }
+.ap-skin:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
+.ap-skin-swatch {
+  flex: none;
+  display: grid; grid-template-columns: 9px 1fr;
+  width: 30px; height: 20px;
+  border-radius: var(--r-xs);
+  overflow: hidden;
+  background-color: var(--sb-bg-solid);
+  background-image: var(--sidebar-bg-image);
+  box-shadow: 0 0 0 1px var(--hairline);
+}
+.ap-skin-swatch i { display: block; }
+.ap-skin-island { margin: 3px 3px 3px 0; border-radius: calc(var(--r-md) / 4); background: var(--surface); position: relative; }
+.ap-skin-island b { position: absolute; left: 3px; bottom: 3px; width: 8px; height: 4px; border-radius: calc(var(--r-sm) / 4); background: var(--accent); }
+.ap-skin-name { flex: 1; min-width: 0; font: 600 13px var(--font-sans); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ap-skin-open { flex: none; display: inline-flex; align-items: center; gap: 2px; color: var(--text-3); font: 500 12px var(--font-sans); }
+.ap-skin-open svg { width: 13px; height: 13px; }

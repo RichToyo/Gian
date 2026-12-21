@@ -25,6 +25,8 @@ describe('shortcut display and conflict helpers', () => {
   it('maps combo tokens to keycaps', () => {
     expect(comboDisplayParts('alt+space')).toEqual(['⌥', '␣']);
     expect(comboDisplayParts('mod+tab')).toEqual(['⌘', '⇥']);
+    expect(comboDisplayParts('alt+shift+up')).toEqual(['⌥', '⇧', '↑']);
+    expect(comboDisplayParts('alt+down')).toEqual(['⌥', '↓']);
   });
 
   it('maps Electron accelerators while keeping control distinct', () => {

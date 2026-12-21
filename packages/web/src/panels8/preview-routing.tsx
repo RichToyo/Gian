@@ -1,4 +1,6 @@
 import { createContext, useContext } from 'react';
+import { Download, ExternalLink } from 'lucide-react';
+import { useT } from '../i18n/index.js';
 
 /**
  * Where a click in a conversation goes (PRD §§4.4, 5.4, Q20; M1.12, M9.7):
@@ -71,12 +73,48 @@ export function openImLink(route: PreviewRoute | null, target: string, context: 
   return decision;
 }
 
-/** A sent picture in Preview: fit to the panel, its name under it. */
+function isSafeBrowserUrl(url: string): boolean {
+  const trimmed = url.trim();
+  return /^https?:\/\//i.test(trimmed) || trimmed.startsWith('/');
+}
+
+/** A sent picture in Preview: fit to the panel, with safe browser/download actions. */
 export function AttachmentPreviewView({ name, url }: { name: string; url: string }) {
+  const t = useT();
+  const safeUrl = isSafeBrowserUrl(url);
   return (
-    <figure className="p8-attachment" data-testid="preview-attachment">
-      <div className="p8-attachment-stage"><img src={url} alt={name} /></div>
-      <figcaption>{name}</figcaption>
-    </figure>
+    <div className="doc-view p8-attachment-wrap" data-testid="preview-attachment">
+      {safeUrl && (
+        <div className="fhead">
+          <span className="p8-attachment-title">{name}</span>
+          <span className="sp" />
+          <span className="sheet-content-actions">
+            <button
+              type="button"
+              className="sheet-tabs-act sheet-open-main"
+              title={t('sheet.openInBrowser')}
+              aria-label={t('sheet.openInBrowser')}
+              onClick={() => window.open(url, '_blank', 'noopener,noreferrer')}
+            >
+              <ExternalLink size={14} aria-hidden />
+              <span className="sheet-open-label">{t('sheet.openInBrowser')}</span>
+            </button>
+            <a
+              className="sheet-tabs-act"
+              href={url}
+              download={name}
+              title={t('sheet.download')}
+              aria-label={t('sheet.download')}
+            >
+              <Download size={14} aria-hidden />
+            </a>
+          </span>
+        </div>
+      )}
+      <figure className="p8-attachment">
+        <div className="p8-attachment-stage"><img src={url} alt={name} /></div>
+        <figcaption>{name}</figcaption>
+      </figure>
+    </div>
   );
 }

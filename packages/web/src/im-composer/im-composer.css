@@ -20,7 +20,7 @@ ul.imc-ul { list-style-type: disc; }
 li.imc-li { display: list-item; margin: 0; padding-left: 0.2em; line-height: inherit; }
 li.imc-li::marker { font-variant-numeric: tabular-nums; }
 li.imc-li:has(> :is(.imc-ol, .imc-ul):only-child) { list-style: none; }
-.imc-quote { margin: 0; padding-left: 10px; border-left: 2px solid var(--hairline-2); color: var(--text-2); }
+.imc-quote { margin: 0; padding-left: 10px; box-shadow: inset 2px 0 0 var(--hairline-2); color: var(--text-2); }
 .imc-pre, .imc-code { font-family: var(--font-mono); background: var(--surface-2); border-radius: var(--r-2); }
 .imc-pre { display: block; padding: 8px 10px; white-space: pre-wrap; }
 .imc-code { padding: 0 3px; }
@@ -88,3 +88,64 @@ button.imc-card-main:focus-visible { outline: 2px solid var(--accent); outline-o
 /* In a sent message */
 .imc-sent { display: flex; flex-direction: column; gap: 6px; margin-top: 6px; }
 .imc-sent .imc-tile { width: 120px; height: 90px; }
+
+/* ── v0.8.2 WS-5c (im.md §9–10, mockups/im.html): one IM composer ──────────
+   A soft card (surface, 16 px corners, a hairline ring): the input on top,
+   the tool row under it (+ · emoji · @ · Aa on the left; translate and Send
+   on the right). The format bar shows above the input only on demand and is
+   set off by an inset line inside the card, never a full-row divider. */
+.cv-composer.imc-v2 { padding: 10px 12px 8px; border-radius: var(--r-4); background: var(--surface);
+  box-shadow: var(--shadow-1), 0 0 0 1px var(--hairline); }
+.cv-composer.imc-v2:focus-within { box-shadow: var(--shadow-1), 0 0 0 1px var(--accent-ring, var(--hairline)); }
+.cv-composer.imc-v2 .cv-rich-editor .imc-input { min-height: 24px; max-height: 40vh; font: var(--fz-14)/1.5 var(--font-sans); }
+.cv-composer.imc-v2 .cv-rich-editor .imc-placeholder { font: var(--fz-14)/1.5 var(--font-sans); }
+.cv-composer.imc-v2 .imc-toolbar { display: flex; align-items: center; gap: 2px; margin: 0 0 6px; padding: 0 0 6px;
+  box-shadow: inset 0 -1px 0 var(--hairline-2); }
+.cv-composer.imc-v2 .imc-toolbar button { display: inline-grid; place-items: center; width: 28px; height: 28px; padding: 0; border-radius: var(--r-2);
+  color: var(--text-2); }
+.cv-composer.imc-v2 .imc-toolbar button:hover { background: var(--surface-2); color: var(--text); }
+.cv-composer.imc-v2 .imc-toolbar svg { width: 15px; height: 15px; }
+.cv-composer.imc-v2 .imc-format-separator { margin: 0 4px; color: transparent; width: 1px; height: 16px; background: var(--hairline); overflow: hidden; }
+.cv-composer.imc-v2 .imc-row { gap: 6px; margin-top: 8px; }
+.cv-composer.imc-v2 .imc-tool { color: var(--text-3); border-radius: var(--r-2); }
+.cv-composer.imc-v2 .imc-tool[aria-pressed="true"] { background: var(--accent-soft); color: var(--accent-text); }
+.cv-composer.imc-v2 .cv-send { border-radius: var(--r-2); background: var(--surface-3); color: var(--text-3); }
+.cv-composer.imc-v2 .cv-send[data-ready="true"]:not(:disabled) { background: var(--accent); color: var(--on-accent); }
+.cv-composer.imc-v2 .cv-also { flex: 0 1 auto; margin-left: 4px; }
+/* Thread pane (400 px): the tools, translate and send keep one row; "Also send
+   to …" takes its own line under them instead of pushing send onto a new row. */
+.cv-composer.imc-v2[data-mode="thread"] .cv-also { order: 1; flex: 1 0 100%; margin: 2px 0 0 4px; }
+.cv-composer.imc-v2 .imc-emoji { left: 0; bottom: 34px; }
+
+/* Inline edit: the same card in the row, with its hint and Cancel / Save. */
+.cv-composer.imc-v2.imc-edit-box { width: 100%; max-width: none; margin: 4px 0 0; box-shadow: var(--shadow-1), 0 0 0 1px var(--accent-ring, var(--hairline)); }
+.imc-edit-row .imc-hint { padding: 0 6px; color: var(--text-3); font-size: var(--fz-12); white-space: nowrap; }
+.imc-edit-btn { height: 26px; padding: 0 10px; border: 0; border-radius: var(--r-2); background: var(--surface-2); color: var(--text);
+  font: inherit; font-size: var(--fz-12); font-weight: 500; cursor: pointer; }
+.imc-edit-btn:hover:not(:disabled) { background: var(--surface-3); }
+.imc-edit-btn.primary { background: var(--accent); color: var(--on-accent); }
+.imc-edit-btn.primary:disabled { background: var(--surface-3); color: var(--text-3); cursor: default; }
+.imc-edit-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+
+/* Outbox rows (im.md §10): sending at 60 % with a small clock; a failed one keeps
+   its body and gets a red "Not sent" line with link-buttons. No borders. */
+.imc-out-body { display: flex; align-items: flex-start; gap: 6px; }
+.imc-out-text { min-width: 0; }
+.cv-msg[data-outbox="sending"] .imc-out-text, .cv-msg[data-outbox="sending"] .imc-out-parts { opacity: .6; }
+.imc-out-clock { display: inline-grid; flex: none; margin-top: 3px; color: var(--text-3); }
+.imc-out-clock svg { width: 13px; height: 13px; }
+.imc-out-parts { margin: 2px 0 0; color: var(--text-3); font-size: var(--fz-12); }
+.imc-out-fail { display: flex; align-items: center; gap: 2px; margin-top: 4px; color: var(--text-2); font-size: var(--fz-12); }
+.imc-out-dot { width: 7px; height: 7px; margin-right: 4px; border-radius: 50%; background: var(--danger); }
+.imc-out-label { margin-right: 6px; color: var(--danger); font-weight: 500; }
+.imc-out-btn { height: 24px; padding: 0 6px; border: 0; border-radius: var(--r-2); background: none; color: var(--text-2); font: inherit; cursor: pointer; }
+.imc-out-btn:hover { background: var(--surface-2); color: var(--text); }
+.imc-out-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+
+/* The pane toast (im.md §10): bottom centre of the conversation, just above the
+   composer, one at a time. A zero-height anchor keeps the layout still. */
+.imc-toast-region { position: relative; height: 0; z-index: 30; }
+.imc-toast-region > .imc-toast { position: absolute; left: 50%; bottom: 12px; transform: translateX(-50%); width: max-content; max-width: min(520px, 90%); }
+.imc-toast-undo { padding: 0 4px; border: 0; background: none; color: inherit; font: inherit; font-weight: 650; opacity: .85; cursor: pointer; }
+.imc-toast-undo:hover { opacity: 1; text-decoration: underline; }
+.imc-toast-undo:focus-visible { outline: 2px solid currentColor; outline-offset: 1px; border-radius: var(--r-1); }

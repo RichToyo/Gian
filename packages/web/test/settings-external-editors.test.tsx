@@ -1,7 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent } from '@testing-library/react';
-import { SettingsBody } from '../src/components/SettingsBody.js';
-import { renderWithOperations } from './operation-test-utils.js';
+import { renderSettingsPage } from './settings-page-harness.js';
 import * as api from '../src/api.js';
 import type { SystemConfig } from '@gian/shared';
 import { DEFAULT_TERMINAL_PREFERENCES } from '@gian/shared';
@@ -32,20 +31,16 @@ function baseConfig(overrides: Partial<SystemConfig> = {}): SystemConfig {
 
 const vscodeOpener = { id: 'e1', name: 'VS Code', command: 'open', args: ['-a', 'VS Code', '{path}'] };
 
-describe('SettingsBody "Open with" apps', () => {
+describe('Settings › Open With: apps', () => {
   beforeEach(() => { vi.clearAllMocks(); });
 
   it('renders the empty-state hint when no apps are configured', () => {
-    renderWithOperations(<SettingsBody
-        activeSection="openwith"
-        config={baseConfig()} />);
+    renderSettingsPage('openwith', baseConfig());
     expect(screen.getByText(/no apps configured/i)).toBeTruthy();
   });
 
   it('picking an installed app appends an `open -a` opener', async () => {
-    renderWithOperations(<SettingsBody
-        activeSection="openwith"
-        config={baseConfig()} apps={['VS Code', 'Sublime Text']} />);
+    renderSettingsPage('openwith', baseConfig(), { apps: ['VS Code', 'Sublime Text'] });
     const picker = screen.getByLabelText('Add application') as HTMLSelectElement;
     fireEvent.change(picker, { target: { value: 'VS Code' } });
     await new Promise(r => setTimeout(r, 600));
@@ -58,13 +53,7 @@ describe('SettingsBody "Open with" apps', () => {
   });
 
   it('a configured app shows as a row and is filtered out of the picker', () => {
-    renderWithOperations(
-      <SettingsBody
-        activeSection="openwith"
-        config={baseConfig({ external_editors: [vscodeOpener] })}
-        apps={['VS Code', 'Sublime Text']}
-      />,
-    );
+    renderSettingsPage('openwith', baseConfig({ external_editors: [vscodeOpener] }), { apps: ['VS Code', 'Sublime Text'] });
     // Configured app appears as a row (name only — no manual command/args fields).
     expect(document.querySelector('.ee-app-row .ee-app-name')?.textContent).toContain('VS Code');
     expect(screen.queryByLabelText('Args')).toBeNull();
@@ -76,13 +65,7 @@ describe('SettingsBody "Open with" apps', () => {
   });
 
   it('Remove (✕) drops the app', async () => {
-    renderWithOperations(
-      <SettingsBody
-        activeSection="openwith"
-        config={baseConfig({ external_editors: [vscodeOpener] })}
-        apps={['VS Code']}
-      />,
-    );
+    renderSettingsPage('openwith', baseConfig({ external_editors: [vscodeOpener] }), { apps: ['VS Code'] });
     fireEvent.click(screen.getByRole('button', { name: /remove editor/i }));
     await new Promise(r => setTimeout(r, 600));
     const last = (api.saveSettings as any).mock.calls.at(-1)[0] as Partial<SystemConfig>;
@@ -90,7 +73,7 @@ describe('SettingsBody "Open with" apps', () => {
   });
 });
 
-describe('SettingsBody "Default apps"', () => {
+describe('Settings › Open With: default apps', () => {
   beforeEach(() => { vi.clearAllMocks(); });
 
   function openAppOptionValues(): string[] {
@@ -99,14 +82,7 @@ describe('SettingsBody "Default apps"', () => {
   }
 
   it('offers only the system targets + the curated "Open with" apps — never the full scanned catalog', () => {
-    renderWithOperations(
-      <SettingsBody
-        activeSection="openwith"
-        config={baseConfig({ external_editors: [vscodeOpener] })}
-        // Scanned catalog includes apps the user did NOT add to "Open with".
-        apps={['VS Code', 'Photoshop', 'Xcode', 'Sublime Text']}
-      />,
-    );
+    renderSettingsPage('openwith', baseConfig({ external_editors: [vscodeOpener] }), { apps: ['VS Code', 'Photoshop', 'Xcode', 'Sublime Text'] });
     const values = openAppOptionValues();
     // Built-in system targets are always available.
     expect(values).toContain('@browser');
@@ -123,25 +99,13 @@ describe('SettingsBody "Default apps"', () => {
   it('keeps the current value selectable even when it is not in the "Open with" list', () => {
     // `code` defaults to the built-in TextEdit target; it must stay selectable
     // so the <select> has a matching option (not a blank value).
-    renderWithOperations(
-      <SettingsBody
-        activeSection="openwith"
-        config={baseConfig({ external_editors: [], open_apps: { code: 'TextEdit' } })}
-        apps={['Photoshop']}
-      />,
-    );
+    renderSettingsPage('openwith', baseConfig({ external_editors: [], open_apps: { code: 'TextEdit' } }), { apps: ['Photoshop'] });
     expect(openAppOptionValues()).toContain('TextEdit');
     expect(openAppOptionValues()).not.toContain('Photoshop');
   });
 
   it('changing a category default saves the picked app', async () => {
-    renderWithOperations(
-      <SettingsBody
-        activeSection="openwith"
-        config={baseConfig({ external_editors: [vscodeOpener] })}
-        apps={['VS Code']}
-      />,
-    );
+    renderSettingsPage('openwith', baseConfig({ external_editors: [vscodeOpener] }), { apps: ['VS Code'] });
     const selects = Array.from(document.querySelectorAll('.open-cat-row select')) as HTMLSelectElement[];
     // First row is the `code` category.
     fireEvent.change(selects[0]!, { target: { value: 'VS Code' } });

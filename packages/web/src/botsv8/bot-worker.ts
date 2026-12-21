@@ -24,6 +24,15 @@ export function botWorker(botId: string): string | null {
   return open.get(botId) ?? null;
 }
 
+/** The session currently shown inside a bot tab: its open Worker if any,
+ *  otherwise the bot's own conversation session. */
+export function visibleBotTabSessionId(
+  botId: string,
+  botSessionId: string | null | undefined,
+): string | null {
+  return botWorker(botId) ?? botSessionId ?? null;
+}
+
 export function useBotWorker(botId: string | null): string | null {
   useSyncExternalStore(subscribe, () => version, () => version);
   return botId ? botWorker(botId) : null;

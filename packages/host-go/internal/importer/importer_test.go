@@ -468,9 +468,18 @@ func TestReadOnlyImportLosslessSHA256AndIdempotency(t *testing.T) {
 	if err != nil {
 		t.Fatalf("load target settings: %v", err)
 	}
-	if cfg.Theme != "light" || cfg.Accent != "teal" || cfg.FrameOpacity != 92 || cfg.ChatFontFamily != "manrope" {
-		t.Fatalf("settings mismatch: theme=%s accent=%s opacity=%d font=%s",
-			cfg.Theme, cfg.Accent, cfg.FrameOpacity, cfg.ChatFontFamily)
+	if cfg.AppearanceMode != "light" || cfg.SkinLight != "harbor" || cfg.SkinDark != "tidewater" ||
+		cfg.Theme != "light" || cfg.ChatFontFamily != "manrope" ||
+		cfg.SidebarTranslucency == nil || *cfg.SidebarTranslucency != "on" ||
+		cfg.FrameOpacity == nil || *cfg.FrameOpacity != 92 {
+		t.Fatalf("settings mismatch: mode=%s light=%s dark=%s theme=%s accent=%s trans=%v opacity=%v font=%s",
+			cfg.AppearanceMode, cfg.SkinLight, cfg.SkinDark, cfg.Theme, cfg.Accent, cfg.SidebarTranslucency, cfg.FrameOpacity, cfg.ChatFontFamily)
+	}
+	if rawOpacity, ok, _ := targetDB.Settings().GetRaw(ctx, "frame_opacity"); !ok || rawOpacity != "92" {
+		t.Fatalf("expected raw imported frame_opacity=92, got ok=%v val=%q", ok, rawOpacity)
+	}
+	if rawAccent, ok, _ := targetDB.Settings().GetRaw(ctx, "accent"); !ok || rawAccent != "teal" {
+		t.Fatalf("expected raw imported accent=teal, got ok=%v val=%q", ok, rawAccent)
 	}
 
 	// Verify P0-07 extended lossless metadata preserved for turns, queue, schedules, bots, jobs, assignments, asks, events, connectors, quotas, inbox.
@@ -848,9 +857,13 @@ func TestP0_02_SnapshotFingerprintAndPostCommitFileCopyRetry(t *testing.T) {
 	if rep4.AlreadyImported || rep4.SourceSHA256 == rep3.SourceSHA256 {
 		t.Fatalf("changing settings.json must produce a new snapshot fingerprint")
 	}
+	rawTheme, ok, _ := targetDB.Settings().GetRaw(ctx, "theme")
+	if !ok || rawTheme != "warm" {
+		t.Fatalf("expected updated settings.json raw theme='warm', got ok=%v val=%q", ok, rawTheme)
+	}
 	cfg, _ := targetDB.Settings().Load(ctx)
-	if cfg.Theme != "warm" {
-		t.Fatalf("expected updated settings.json theme='warm', got %q", cfg.Theme)
+	if cfg.AppearanceMode != "light" || cfg.SkinLight != "harbor" {
+		t.Fatalf("expected migrated appearance_mode='light' skin_light='harbor' (from teal accent), got mode=%q light=%q", cfg.AppearanceMode, cfg.SkinLight)
 	}
 }
 

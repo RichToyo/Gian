@@ -18,6 +18,7 @@ import {
   remoteBotsListResultSchema, botExternalChannelSettingSchema, type groupOperationSchemas as Schemas, type RemoteBotSummary,
 } from '@gian/shared';
 import { define } from './bots.js';
+import { hostFetch } from '../api.js';
 
 type Op = keyof typeof groupRoutes;
 type Input<K extends Op> = ReturnType<(typeof Schemas)[K]['parse']>;
@@ -33,7 +34,7 @@ function route<K extends Op>(op: K, input: Record<string, unknown>): { method: s
 async function call<K extends Op>(op: K, input: Input<K>, signal?: AbortSignal): Promise<Result<K>> {
   const body = groupOperationSchemas[op].parse(input) as Record<string, unknown>;
   const { method, path } = route(op, body);
-  const response = await fetch(path, {
+  const response = await hostFetch(path, {
     method,
     credentials: 'same-origin',
     cache: 'no-store',
@@ -110,7 +111,7 @@ export const runUploadChannelAttachment = define(
   async input => {
     const form = new FormData();
     form.append('file', input.blob, input.filename);
-    const response = await fetch(`/api/pa/channels/${encodeURIComponent(input.channelId)}/attachments`, {
+    const response = await hostFetch(`/api/pa/channels/${encodeURIComponent(input.channelId)}/attachments`, {
       method: 'POST', credentials: 'same-origin', body: form,
     });
     const data = await response.json().catch(() => null) as (ChannelUpload & { error?: string }) | null;
@@ -124,7 +125,7 @@ export const runUploadChannelAttachment = define(
 /** Bots on the owner's other Gians (`GET /api/pa/remote-bots`): the ones
  *  that opted in (`allowExternalChannels`) may join a channel here. */
 export async function readRemoteBots(signal?: AbortSignal): Promise<RemoteBotSummary[]> {
-  const response = await fetch('/api/pa/remote-bots', { credentials: 'same-origin', cache: 'no-store', ...(signal ? { signal } : {}) });
+  const response = await hostFetch('/api/pa/remote-bots', { credentials: 'same-origin', cache: 'no-store', ...(signal ? { signal } : {}) });
   if (!response.ok) throw new Error(`Remote bots unavailable (${response.status})`);
   return remoteBotsListResultSchema.parse(await response.json()).items;
 }
@@ -136,7 +137,7 @@ export const runLinkRemoteBot = define(
   (input: { environmentId: string; remoteBotId: string }) => `remote-bot-link:${input.environmentId}:${input.remoteBotId}`,
   async input => {
     const body = remoteBotLinkRequestSchema.parse(input);
-    const response = await fetch('/api/pa/remote-bots/link', {
+    const response = await hostFetch('/api/pa/remote-bots/link', {
       method: 'POST', credentials: 'same-origin', cache: 'no-store',
       headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
     });
@@ -159,7 +160,7 @@ export interface PairedDevice {
 
 /** This Host's paired devices, not revoked (`GET /api/remote/settings`). */
 export async function readPairedDevices(signal?: AbortSignal): Promise<PairedDevice[]> {
-  const response = await fetch('/api/remote/settings', { credentials: 'same-origin', cache: 'no-store', ...(signal ? { signal } : {}) });
+  const response = await hostFetch('/api/remote/settings', { credentials: 'same-origin', cache: 'no-store', ...(signal ? { signal } : {}) });
   if (!response.ok) throw new Error(`Remote settings unavailable (${response.status})`);
   const data = await response.json() as { devices?: Array<{ id?: unknown; name?: unknown; platform?: unknown; revoke_status?: unknown;
     allow_channel_controller?: unknown; is_host_controller?: unknown }> };
@@ -174,21 +175,6 @@ export async function readPairedDevices(signal?: AbortSignal): Promise<PairedDev
     }));
 }
 
-/** "Allow remote channels" on a paired device (`allow_channel_controller`). */
-export const runSetDeviceChannelController = define(
-  'remote.channelController',
-  (input: { deviceId: string; allow: boolean }) => `remote-channel-controller:${input.deviceId}`,
-  async input => {
-    const response = await fetch(`/api/remote/devices/${encodeURIComponent(input.deviceId)}/channel-controller`, {
-      method: 'POST', credentials: 'same-origin', cache: 'no-store',
-      headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ allow: input.allow }),
-    });
-    const data = await response.json().catch(() => null) as { error?: string; allow_channel_controller?: unknown } | null;
-    if (!response.ok) throw new Error(data?.error || `Update failed (${response.status})`);
-    return { deviceId: input.deviceId, allow: data?.allow_channel_controller === true };
-  },
-);
-
 // ── A bot's opt-in to other Gians' channels ────────────────────────────────
 
 /** "Allow in other Gians' channels" (`pa_bots.allow_external_channels`,
@@ -199,7 +185,7 @@ export const runSetBotExternalChannels = define(
   (input: { botId: string; allowExternalChannels: boolean }) => `bot-external-channels:${input.botId}`,
   async input => {
     const body = botExternalChannelSettingSchema.parse({ allowExternalChannels: input.allowExternalChannels });
-    const response = await fetch(`/api/pa/bots/${encodeURIComponent(input.botId)}/external-channels`, {
+    const response = await hostFetch(`/api/pa/bots/${encodeURIComponent(input.botId)}/external-channels`, {
       method: 'PUT', credentials: 'same-origin', cache: 'no-store',
       headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
     });
@@ -238,7 +224,7 @@ function parseBotDmPolicy(raw: unknown): BotDmPolicy | null {
 
 /** Reads a bot's persisted DM visibility policy (`GET /api/im/bots/:id/dm-policy`). */
 export async function readBotDmPolicy(botId: string, signal?: AbortSignal): Promise<BotDmPolicy | null> {
-  const response = await fetch(`/api/im/bots/${encodeURIComponent(botId)}/dm-policy`, {
+  const response = await hostFetch(`/api/im/bots/${encodeURIComponent(botId)}/dm-policy`, {
     credentials: 'same-origin',
     cache: 'no-store',
     ...(signal ? { signal } : {}),
@@ -253,7 +239,7 @@ export const runSetBotDmPolicy = define(
   (input: { botId: string; visibility: BotDmVisibility; allowedMachineIds?: string[]; hostMachineId?: string }) =>
     `bot-dm-policy:${input.botId}`,
   async input => {
-    const response = await fetch(`/api/im/bots/${encodeURIComponent(input.botId)}/dm-policy`, {
+    const response = await hostFetch(`/api/im/bots/${encodeURIComponent(input.botId)}/dm-policy`, {
       method: 'PUT',
       credentials: 'same-origin',
       cache: 'no-store',
@@ -283,7 +269,7 @@ export const runSetChannelReaction = define(
     `group-reaction:${input.channelId}:${input.entryId}:${input.emoji}:${input.on ? 1 : 0}`,
   async input => {
     const path = `/api/pa/channels/${encodeURIComponent(input.channelId)}/entries/${encodeURIComponent(input.entryId)}/reactions/${encodeURIComponent(input.emoji)}`;
-    const response = await fetch(path, { method: input.on ? 'PUT' : 'DELETE', credentials: 'same-origin', cache: 'no-store' });
+    const response = await hostFetch(path, { method: input.on ? 'PUT' : 'DELETE', credentials: 'same-origin', cache: 'no-store' });
     const data = await response.json().catch(() => null) as { error?: string; reactions?: unknown } | null;
     if (!response.ok) throw new Error(data?.error || `Reaction failed (${response.status})`);
     return data;

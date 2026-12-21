@@ -13,11 +13,12 @@
 /* Persistent primary navigation from the approved 2026-08-31 sidebar. */
 @import url('./sidebar-navigation.css');
 @import url('./section-page.css');
-/* Settings v3 — left-nav scrollspy + stacked cards; loaded after V2 +
-   legacy session.css so it overrides the ee- / open-cat- rules there. */
-@import url('./settings-v3.css');
+/* Legacy Settings rules still in use: helpers the Agents page uses (the
+   hosted Appearance section went with SettingsBody in WS-6a). Moved
+   verbatim out of the deleted settings-v3.css in v0.8.2 WS-3b, in its
+   cascade position. */
+@import url('./settings-legacy-hosted.css');
 /* Settings › Remote — enrollment / pairing / devices / audit. */
-@import url('./settings-remote.css');
 @import url('./getting-started.css');
 /* Workspaces v3 — Inspector list + Workbench detail tab; loaded after V2 so
    the .ws-* list + .ws-detail-tab overrides win. */
@@ -32,8 +33,6 @@
 /* Timer / Schedules (Issue #51) — after V2 so timer rules win on the
    shared .view/.sidebar/.main-head shells. */
 @import url('./timer.css');
-/* Custom — read-only Customization Inventory page (Issue #50). */
-@import url('./custom.css');
 /* Inbox panel + topbar badge (Issue #53, 0.6.7). */
 /* Conversation find bar + highlights (Issue #168, 0.6.7). */
 @import url('./conversation-find.css');
@@ -43,8 +42,18 @@
 /* The 0.7.0 IDE shell (top bar, activity bar, panes and tabs) — last, so
    it owns the window layout over the older panel styles. */
 @import url('./ide-shell.css');
-@import url('./where-moved.css');
 @import url('./conversations.css');
+@import url('./ui.css');
+/* v0.8.2 IM sidebar (WS-5a), after the shared primitives it adjusts. */
+@import url('./im-sidebar.css');
+@import url('./slack-bridge.css');
+/* v0.8.2 Settings pages ported from SettingsBody (WS-3b). */
+@import url('./settings-pages.css');
+/* v0.8.2 theme skins (WS-6a): the 20 token maps, the frame paint and
+   frame zone, and Settings › Appearance. After tokens.css, so a skin wins. */
+@import url('./skins/skins.css');
+@import url('./skins/frame.css');
+@import url('./skins/appearance.css');
 
 * {
   box-sizing: border-box;

@@ -94,7 +94,7 @@ import {
   supportedEfforts,
 } from './composer/capabilities.js';
 import type { ProxyModel } from './composer/capabilities.js';
-import { NativeOptionDrop, useUpDrop } from './composer/option-drops.js';
+import { NativeOptionDrop, OptionChipCaret, OptionChipIcon, useUpDrop } from './composer/option-drops.js';
 import { rightAlignedPopoverLeft } from './composer/upward-popover.js';
 export { ContextUsageIndicator } from './composer/context-usage-indicator.js';
 
@@ -511,6 +511,8 @@ export function Composer({
   trailing,
   placeholder,
   busyPlaceholder,
+  readOnly = false,
+  wrapTestId,
 }: {
   session: Session;
   onSend: (
@@ -601,13 +603,20 @@ export function Composer({
    *  which mentions queueing — wrong for surfaces without a queue, e.g. the
    *  Side Chat dock whose disabled-submit behavior is 'block'). */
   busyPlaceholder?: string;
+  /** Render the composer in a greyed-out, non-editable read-only state
+   *  (e.g., bot-managed worker sessions). */
+  readOnly?: boolean;
+  /** Optional `data-testid` applied to `.composer-wrap`. */
+  wrapTestId?: string;
 }) {
   const t = useT();
   const fixed = variant !== 'full';
   const configurableSidechat = variant === 'sidechat';
   const [preparingSend, setPreparingSend] = useState(false);
   const preparingSendRef = useRef(false);
-  const hardDisabled = preparingSend || (disabled && disabledSubmitBehavior === 'block');
+  const hardDisabled = readOnly || preparingSend || (disabled && disabledSubmitBehavior === 'block');
+  /** WS-6b (B-03): the option chips never act in a read-only composer. */
+  const optionChipsDisabled = disabled || readOnly;
   const cliExecutor = usesCliCapabilitySurface(executor) ? executor : null;
   const zoomImage = useContext(ImageZoomContext);
   // Restore text AND already-uploaded attachments from the per-session draft —
@@ -1874,7 +1883,11 @@ export function Composer({
     : undefined;
 
   return (
-    <div className={`composer-wrap${oneShotBypass ? ' is-bypass' : ''}`}>
+    <div
+      className={`composer-wrap${oneShotBypass ? ' is-bypass' : ''}${readOnly ? ' is-readonly' : ''}`}
+      data-readonly={readOnly ? 'true' : undefined}
+      data-testid={wrapTestId}
+    >
       <div
         className="composer"
         style={{ position: 'relative' }}
@@ -2031,7 +2044,6 @@ export function Composer({
                 title={session.agent_name || session.executor}
               >
                 <AgentLogo
-                  environmentId={session.remote_execution?.environment_id}
                   proxy={session.executor as ProductExecutor | null}
                   fallback={session.agent_name || session.executor}
                   size={17}
@@ -2049,14 +2061,13 @@ export function Composer({
                   className={`composer-opt cmp-proxy-btn${proxyDrop.open ? ' open' : ''}`}
                   data-testid="composer-proxy-btn"
                   title={t('composer.model.section')}
-                  disabled={disabled}
+                  disabled={optionChipsDisabled}
                   onClick={() => {
                     setProxySection(null);
                     proxyDrop.setOpen(open => !open);
                   }}
                 >
                   <AgentLogo
-                    environmentId={session.remote_execution?.environment_id}
                     proxy={session.executor as ProductExecutor | null}
                     fallback={session.agent_name || session.executor}
                     size={17}
@@ -2178,7 +2189,7 @@ export function Composer({
               summary={extraTurnSummary}
               options={extraTurnOptions}
               values={configValues}
-              optionDisabled={option => disabled || !optionEnabled(option, configValues)}
+              optionDisabled={option => optionChipsDisabled || !optionEnabled(option, configValues)}
               onOptionChange={setCatalogOption}
               testId="composer-catalog-options"
             />
@@ -2200,7 +2211,7 @@ export function Composer({
             <NativeOptionDrop
               option={nativeModelOption}
               role="model"
-              disabled={disabled || !onSetNativeConfig}
+              disabled={optionChipsDisabled || !onSetNativeConfig}
               onChange={value => setNativeConfigValue(nativeModelOption.id, value)}
             />
           )}
@@ -2210,13 +2221,17 @@ export function Composer({
               <button
                 ref={modelDrop.btnRef}
                 type="button"
-                className={`composer-opt cmp-model-btn${modelDrop.open ? ' open' : ''}`}
+                className={`composer-opt cmp-chip cmp-model-btn${modelDrop.open ? ' open' : ''}`}
                 data-testid="composer-model-chip"
                 title={t('composer.model.section')}
-                disabled={disabled}
+                aria-haspopup="dialog"
+                aria-expanded={modelDrop.open}
+                disabled={optionChipsDisabled}
                 onClick={() => modelDrop.setOpen(open => !open)}
               >
+                <OptionChipIcon role="model" />
                 <span className="name cmp-model">{modelLabel(displayModels, activeModel) || activeModel}</span>
+                <OptionChipCaret />
               </button>
               {modelDrop.open && modelDrop.pos && createPortal(
                 <div
@@ -2274,7 +2289,7 @@ export function Composer({
             <NativeOptionDrop
               option={nativeEffortOption}
               role="effort"
-              disabled={disabled || !onSetNativeConfig}
+              disabled={optionChipsDisabled || !onSetNativeConfig}
               onChange={value => setNativeConfigValue(nativeEffortOption.id, value)}
             />
           )}
@@ -2284,13 +2299,17 @@ export function Composer({
               <button
                 ref={thinkDrop.btnRef}
                 type="button"
-                className={`composer-opt cmp-think-btn${thinkDrop.open ? ' open' : ''}`}
+                className={`composer-opt cmp-chip cmp-think-btn${thinkDrop.open ? ' open' : ''}`}
                 data-testid="composer-thinking-chip"
                 title={t('composer.reasoning.effort')}
-                disabled={disabled}
+                aria-haspopup="dialog"
+                aria-expanded={thinkDrop.open}
+                disabled={optionChipsDisabled}
                 onClick={() => thinkDrop.setOpen(open => !open)}
               >
+                <OptionChipIcon role="effort" />
                 <span className="name">{effortLabel(executor, thinkLevel)}</span>
+                <OptionChipCaret />
               </button>
               {thinkDrop.open && thinkDrop.pos && createPortal(
                 <div
@@ -2340,11 +2359,11 @@ export function Composer({
           {!narrowBar && fastControlInteractive && showFast && onSetServiceTier && (
             <button
               type="button"
-              className={`composer-opt cmp-fast${session.service_tier === 'fast' ? ' on' : ''}`}
+              className={`composer-opt cmp-chip cmp-fast${session.service_tier === 'fast' ? ' on' : ''}`}
               data-testid="composer-fast-chip"
               title={fastOption?.description ?? t('composer.fast.title')}
               aria-pressed={session.service_tier === 'fast'}
-              disabled={disabled || !fastEnabled}
+              disabled={optionChipsDisabled || !fastEnabled}
               onClick={() => {
                 const checked = session.service_tier !== 'fast';
                 if (fastOption) setCatalogOption(fastOption, checked);
@@ -2372,9 +2391,11 @@ export function Composer({
               <button
                 ref={approvalDrop.btnRef}
                 type="button"
-                className={`composer-opt cmp-approval-btn${approvalDrop.open ? ' open' : ''}`}
+                className={`composer-opt cmp-chip cmp-approval-btn${approvalDrop.open ? ' open' : ''}`}
                 title={t('composer.approval.title')}
-                disabled={disabled}
+                aria-haspopup="dialog"
+                aria-expanded={approvalDrop.open}
+                disabled={optionChipsDisabled}
                 onClick={() => approvalDrop.setOpen(o => !o)}
               >
                 {/* shield-plus leads the mode label (2026-09-10 owner call). */}
@@ -2394,6 +2415,7 @@ export function Composer({
                     )}
                 </span>
                 )}
+                {!narrowBar && <OptionChipCaret />}
               </button>
               {approvalDrop.open && approvalDrop.pos && createPortal(
                 <div
@@ -2483,7 +2505,7 @@ export function Composer({
             <NativeOptionDrop
               option={nativeModeOption}
               role="mode"
-              disabled={disabled || !onSetNativeConfig}
+              disabled={optionChipsDisabled || !onSetNativeConfig}
               onChange={value => setNativeConfigValue(nativeModeOption.id, value)}
             />
           )}
@@ -2582,7 +2604,7 @@ export function Composer({
           )}
 
           {/* Send / Stop */}
-          {running ? (
+          {running && !readOnly ? (
             <button
               type="button"
               className="composer-act primary danger"

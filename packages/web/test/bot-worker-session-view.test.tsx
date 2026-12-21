@@ -1,0 +1,322 @@
+import { useState } from 'react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { act, render, screen, waitFor, within } from '@testing-library/react';
+import type { EventEnvelope, Session } from '@gian/shared';
+import { sessionContractFixture } from './fixtures/ws-contract.js';
+import { LocaleProvider } from '../src/i18n/index.js';
+import { __resetBotsStoreForTests, putBot } from '../src/bots/bots-store.js';
+import {
+  __resetBotWorkersForTest,
+  setBotWorker,
+  useBotWorkersVersion,
+  visibleBotTabSessionId,
+} from '../src/botsv8/bot-worker.js';
+import { BotPage } from '../src/botsv8/BotPage.js';
+import { useTranscriptHydration } from '../src/controllers/use-transcript-hydration.js';
+import type { PlanLifecycleState } from '../src/transcript/apply.js';
+import type { TranscriptItem } from '../src/types.js';
+import { SessionMain } from '../src/views/SessionMain.js';
+import { loadSession } from '../src/api.js';
+
+vi.mock('../src/operations/use-operations.js', async importOriginal => ({
+  ...await importOriginal<typeof import('../src/operations/use-operations.js')>(),
+  useOperationDispatch: () => vi.fn(),
+}));
+
+function jsonResponse(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { 'content-type': 'application/json' },
+  });
+}
+
+function makeWorkerEvents(sessionId: string): EventEnvelope[] {
+  return [
+    {
+      session_id: sessionId,
+      turn: 1,
+      call_id: 'user-1',
+      event: 'user_message',
+      ts: 1_766_221_200_000,
+      data: { text: 'Investigate flaky worker transcript hydration' },
+    },
+    {
+      session_id: sessionId,
+      turn: 1,
+      call_id: 'cmd-1',
+      event: 'command_execution',
+      ts: 1_766_221_205_000,
+      data: {
+        command: 'pnpm --filter @gian/web test',
+        status: 'completed',
+        exitCode: 0,
+        output: 'All tests passed',
+      },
+    },
+    {
+      session_id: sessionId,
+      turn: 1,
+      call_id: 'msg-1',
+      event: 'assistant_text',
+      ts: 1_766_221_210_000,
+      data: { text: 'Root cause fixed: worker session now hydrates and streams.' },
+    },
+  ];
+}
+
+const BOT = {
+  id: 'bot-dev',
+  name: 'Dev Bot',
+  workspaceId: 'ws-1',
+  agentId: 'agent-1',
+  sessionId: 'sess-bot',
+  pausedAt: null,
+  createdAt: '2026-12-20T08:00:00.000Z',
+  updatedAt: '2026-12-20T08:00:00.000Z',
+  needsYou: 0,
+  activeWorkers: 1,
+  openTasks: 1,
+  activity: 'working',
+};
+
+describe('Bot worker session view hydration and read-only composer UX', () => {
+  const originalFetch = globalThis.fetch;
+  let fetchEventsCalls: string[] = [];
+  let workerSessionsById = new Map<string, Session>();
+
+  beforeEach(() => {
+    fetchEventsCalls = [];
+    workerSessionsById = new Map();
+    __resetBotsStoreForTests();
+    __resetBotWorkersForTest();
+    putBot(BOT);
+
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const raw = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      const path = new URL(raw, 'http://localhost').pathname;
+
+      const eventsMatch = /^\/api\/sessions\/([^/]+)\/events$/.exec(path);
+      if (eventsMatch) {
+        const sid = decodeURIComponent(eventsMatch[1]!);
+        fetchEventsCalls.push(sid);
+        return jsonResponse({ events: makeWorkerEvents(sid), hasMore: false, nextCursor: null });
+      }
+      const sessionMatch = /^\/api\/sessions\/([^/]+)$/.exec(path);
+      if (sessionMatch) {
+        const sid = decodeURIComponent(sessionMatch[1]!);
+        const found = workerSessionsById.get(sid);
+        return found ? jsonResponse(found) : jsonResponse({ error: 'not found' }, 404);
+      }
+      if (path === '/api/pa/bots') return jsonResponse({ bots: [BOT] });
+      if (path === `/api/pa/bots/${BOT.id}/detail`) {
+        return jsonResponse({
+          bot: BOT,
+          workItems: [],
+          workers: [],
+          asks: [],
+          followups: [],
+          events: [],
+          automations: [],
+          connectors: [],
+        });
+      }
+      if (path === '/api/agents') return jsonResponse([]);
+      if (path.endsWith('/translation')) {
+        return jsonResponse({ enabled: false, ready: true });
+      }
+      if (path.includes('/proxy/') && path.endsWith('/models')) return jsonResponse({ models: [] });
+      if (path.includes('/proxy/') && path.endsWith('/capabilities')) return jsonResponse({});
+      if (path.includes('/slash')) return jsonResponse({ commands: [] });
+      return jsonResponse({});
+    }) as typeof fetch;
+  });
+
+  afterEach(() => {
+    globalThis.fetch = originalFetch;
+    __resetBotsStoreForTests();
+    __resetBotWorkersForTest();
+  });
+
+  it('switches visibleBotTabSessionId between bot session and open worker session', () => {
+    expect(visibleBotTabSessionId(BOT.id, BOT.sessionId)).toBe('sess-bot');
+    setBotWorker(BOT.id, 'sess-worker-1');
+    expect(visibleBotTabSessionId(BOT.id, BOT.sessionId)).toBe('sess-worker-1');
+    setBotWorker(BOT.id, null);
+    expect(visibleBotTabSessionId(BOT.id, BOT.sessionId)).toBe('sess-bot');
+  });
+
+  it('loads archived worker sessions via loadSession without error', async () => {
+    const archivedWorker = sessionContractFixture({
+      id: 'sess-worker-archived',
+      status: 'done',
+      archived: 1,
+      type: 'subtask',
+      created_by_session_id: BOT.sessionId,
+      created_by_actor_kind: 'internal_session',
+    });
+    workerSessionsById.set(archivedWorker.id, archivedWorker);
+
+    const loaded = await loadSession(archivedWorker.id);
+    expect(loaded?.id).toBe('sess-worker-archived');
+    expect(loaded?.archived).toBe(1);
+    expect(await loadSession('missing-session')).toBeNull();
+  });
+
+  function BotWorkerHarness({ workerSession }: { workerSession: Session }) {
+    const botWorkersVersion = useBotWorkersVersion();
+    void botWorkersVersion;
+    const [itemsBySession, setItemsBySession] = useState<Record<string, TranscriptItem[]>>({});
+    const [, setPlanStateBySession] = useState<Record<string, PlanLifecycleState>>({});
+    const visibleId = visibleBotTabSessionId(BOT.id, BOT.sessionId);
+    const backgroundSessionIds = visibleId ? [visibleId] : [];
+    const botSession = sessionContractFixture({ id: BOT.sessionId, status: 'done' });
+    const sessions = [botSession, workerSession];
+
+    const { historyBySession } = useTranscriptHydration({
+      activeSessionId: null,
+      backgroundSessionIds,
+      connectionReady: true,
+      sessions,
+      itemsBySession,
+      setItemsBySession,
+      setPlanStateBySession,
+    });
+
+    return (
+      <LocaleProvider>
+        <BotPage
+          bot={BOT}
+          detail={{
+            bot: BOT,
+            workItems: [],
+            workers: [{
+              id: 'assign-1',
+              sessionId: workerSession.id,
+              jobId: 'job-1',
+              title: 'Fix worker transcript',
+              status: workerSession.status === 'running' ? 'active' : 'completed',
+              createdAt: '2026-12-20T09:00:00.000Z',
+              updatedAt: '2026-12-20T09:01:00.000Z',
+            }],
+            asks: [],
+            followups: [],
+            events: [],
+            automations: [],
+            connectors: [],
+          }}
+          workspaceName="Gian-Dev"
+          activity={<div data-testid="bot-main-stream">Bot activity stream</div>}
+          renderSession={sessionId => {
+            const target = sessions.find(candidate => candidate.id === sessionId)!;
+            return (
+              <SessionMain
+                session={target}
+                workspace={null}
+                items={itemsBySession[target.id] ?? []}
+                hydrated={historyBySession[target.id]?.phase === 'page' || historyBySession[target.id]?.phase === 'complete'}
+                history={historyBySession[target.id]}
+                pending={target.status === 'running'}
+                queue={[]}
+                onSend={() => undefined}
+                onSendSkill={() => undefined}
+                onStop={() => undefined}
+                onApprove={() => undefined}
+                onQueueAdd={() => undefined}
+                onQueueRemove={() => undefined}
+                onQueueUpdate={() => undefined}
+                onQueueClear={() => undefined}
+                onQueueSendNow={() => undefined}
+                onSteer={() => undefined}
+                onSetMode={() => undefined}
+                onSetModel={() => undefined}
+                onSetEffort={() => undefined}
+                onOpenFile={() => undefined}
+                onOpenRelativeFile={() => undefined}
+                onOpenDiff={() => undefined}
+                onOpenPlan={() => undefined}
+                onOpenChat={() => undefined}
+                fileRehype={null}
+                onShowLastTurnChanges={() => undefined}
+              />
+            );
+          }}
+          actions={{
+            openDm: () => undefined,
+            openMemory: () => undefined,
+            openSession: () => undefined,
+            editInstructions: () => undefined,
+            pause: () => undefined,
+            delete: () => undefined,
+          }}
+        />
+      </LocaleProvider>
+    );
+  }
+
+  it('hydrates and renders full transcript with a greyed-out read-only composer for a running worker', async () => {
+    const runningWorker = sessionContractFixture({
+      id: 'sess-worker-running',
+      name: 'Fix worker transcript',
+      status: 'running',
+      type: 'subtask',
+      created_by_session_id: BOT.sessionId,
+      created_by_actor_kind: 'internal_session',
+    });
+
+    render(<BotWorkerHarness workerSession={runningWorker} />);
+
+    act(() => {
+      setBotWorker(BOT.id, runningWorker.id);
+    });
+
+    await waitFor(() => {
+      expect(fetchEventsCalls).toContain(runningWorker.id);
+    });
+
+    const workerPane = screen.getByTestId('bot-worker');
+    expect(await within(workerPane).findByText('Investigate flaky worker transcript hydration')).toBeInTheDocument();
+    expect(await within(workerPane).findByText('Root cause fixed: worker session now hydrates and streams.')).toBeInTheDocument();
+
+    const composerWrap = within(workerPane).getByTestId('worker-readonly');
+    expect(composerWrap).toHaveAttribute('data-readonly', 'true');
+    expect(composerWrap).toHaveClass('is-readonly');
+    expect(composerWrap).toHaveTextContent('Read-only worker session — managed by Dev Bot');
+
+    // Even while running, the read-only composer keeps Send disabled and does not show an active Stop button.
+    const sendButton = within(composerWrap).getByRole('button', { name: 'Send' });
+    expect(sendButton).toBeDisabled();
+    expect(within(composerWrap).queryByRole('button', { name: 'Stop' })).toBeNull();
+  });
+
+  it('hydrates and renders full transcript with a greyed-out read-only composer for a completed/failed worker', async () => {
+    const failedWorker = sessionContractFixture({
+      id: 'sess-worker-failed',
+      name: 'Completed worker',
+      status: 'error',
+      archived: 1,
+      type: 'subtask',
+      created_by_session_id: BOT.sessionId,
+      created_by_actor_kind: 'internal_session',
+    });
+
+    render(<BotWorkerHarness workerSession={failedWorker} />);
+
+    act(() => {
+      setBotWorker(BOT.id, failedWorker.id);
+    });
+
+    await waitFor(() => {
+      expect(fetchEventsCalls).toContain(failedWorker.id);
+    });
+
+    const workerPane = screen.getByTestId('bot-worker');
+    expect(await within(workerPane).findByText('Investigate flaky worker transcript hydration')).toBeInTheDocument();
+    expect(await within(workerPane).findByText('Root cause fixed: worker session now hydrates and streams.')).toBeInTheDocument();
+
+    // Archived worker keeps the read-only composer and omits the unarchive "Continue" button.
+    expect(within(workerPane).queryByTestId('archived-continue')).toBeNull();
+    const composerWrap = within(workerPane).getByTestId('worker-readonly');
+    expect(composerWrap).toHaveAttribute('data-readonly', 'true');
+    expect(composerWrap).toHaveTextContent('Read-only worker session — managed by Dev Bot');
+  });
+});

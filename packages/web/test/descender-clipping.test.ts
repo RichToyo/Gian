@@ -9,7 +9,7 @@ const cases = [
   ['src/styles/section-page.css', ['.section-switcher-title,\n.section-switcher-title.static']],
   ['src/styles/shell-v2.css', ['.runner-pop-name']],
   ['src/styles/gian-v2.css', ['.changes-base-row', '.changes-base-btn', '.changes-scope-menu button']],
-  ['src/styles/settings-v3.css', ['.management-row-copy strong', '.management-row-copy span']],
+  ['src/styles/settings-pages.css', ['.management-row .ui-row-label', '.management-row .ui-row-help']],
   ['src/styles/agents-settings.css', ['.as-q-win-lbl']],
   ['src/menubar/menubar.css', ['.mb-q-win-lbl']],
 ] as const;

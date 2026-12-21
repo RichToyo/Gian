@@ -1,0 +1,165 @@
+/* v0.8.2 WS-4c: the Agent launch command editor (agents-page.md §4–7,
+   mockups/agents.html). Builds on the WS-4a Launch tab rules in
+   agents-settings.css (`.agp-card`, `.agp-argsec`, `.agp-lbl`, …) and the
+   WS-2 tokens. Soft and rounded; separators are inset hairlines drawn by a
+   pseudo-element inside the card padding, never a full-row border. */
+
+.agl-launch { position: relative; }
+
+/* ---------- Chips ---------- */
+.agl-arg {
+  display: inline-flex; align-items: center; gap: 5px;
+  height: 24px; padding: 0 8px;
+  border: 0; border-radius: var(--r-xs);
+  font: 12px/1 var(--font-mono);
+  white-space: nowrap; max-width: 100%;
+}
+.agl-arg-ic { width: 12px; height: 12px; flex: none; }
+.agl-arg.is-locked { background: var(--surface-3); color: var(--text-3); cursor: help; }
+.agl-arg.is-locked:focus-visible,
+.agl-arg.is-user:focus-visible { outline: 2px solid var(--accent-ring); outline-offset: 1px; }
+.agl-arg.is-locked.is-active { color: var(--text-2); box-shadow: inset 0 0 0 1px var(--hairline-2); }
+.agl-arg.is-user { background: var(--accent-soft); color: var(--accent-text); cursor: grab; overflow: hidden; text-overflow: ellipsis; }
+.agl-arg.is-user[draggable="false"] { cursor: default; }
+.agl-arg.is-changed { box-shadow: inset 0 0 0 1px var(--accent-ring); }
+.agl-arg.is-warned { background: var(--warn-soft); color: var(--warn-text); }
+.agl-arg.is-bad { background: var(--danger-soft); color: var(--danger); box-shadow: inset 0 0 0 1px var(--danger); }
+.agl-arg.is-dragging { opacity: 0.5; }
+.agl-arg.is-add {
+  background: transparent; color: var(--text-2);
+  box-shadow: inset 0 0 0 1px var(--hairline-2);
+  font-family: var(--font-sans); font-size: var(--type-small);
+  cursor: pointer;
+}
+.agl-arg.is-add:hover { background: var(--row-hover); color: var(--text); }
+.agl-x {
+  display: inline-grid; place-items: center;
+  width: 14px; height: 14px; padding: 0; margin-right: -3px;
+  border: 0; border-radius: var(--r-pill);
+  background: transparent; color: inherit; opacity: 0.7; cursor: pointer;
+}
+.agl-x:hover { opacity: 1; background: color-mix(in oklch, currentColor 14%, transparent); }
+.agl-x svg { width: 11px; height: 11px; }
+.agl-arg-input {
+  height: 24px; padding: 0 8px; min-width: 120px;
+  border: 0; border-radius: var(--r-xs);
+  background: var(--surface); color: var(--text);
+  box-shadow: inset 0 0 0 1px var(--accent), 0 0 0 3px var(--accent-ring);
+  font-size: 12px;
+}
+.agl-arg-input:focus-visible { outline: none; }
+
+.agl-locked { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.agl-reason { display: flex; gap: 8px; margin: 0; color: var(--text-2); font-size: var(--type-small); }
+.agl-reason .agp-mono { color: var(--text-3); }
+.agl-reserved { margin: 0; line-height: 1.6; }
+
+.agl-errs { grid-column: 2; display: flex; flex-direction: column; gap: 4px; }
+.agl-err-line { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.agl-err-line .agp-st { white-space: normal; }
+
+/* ---------- Edit as text ---------- */
+.agl-text { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.agl-textarea {
+  width: 100%; min-height: 64px; padding: 8px 10px; resize: vertical;
+  border: 0; border-radius: var(--r-sm);
+  background: var(--surface); color: var(--text);
+  box-shadow: inset 0 0 0 1px var(--border);
+  line-height: 1.6;
+}
+.agl-textarea:focus-visible { outline: 2px solid var(--accent-ring); }
+.agl-textarea.is-invalid { box-shadow: inset 0 0 0 1px var(--danger), 0 0 0 3px var(--danger-soft); }
+
+/* ---------- Environment ---------- */
+.agl-envs { display: flex; flex-direction: column; margin-top: 8px; }
+.agl-env {
+  position: relative;
+  display: grid; grid-template-columns: 220px minmax(0, 1fr) 90px 24px;
+  gap: 12px; align-items: center; min-height: 36px;
+}
+/* Inset separator between rows (inside the card padding), not a row border. */
+.agl-env + .agl-env::before {
+  content: ""; position: absolute; top: 0; left: 0; right: 0; height: 1px;
+  background: var(--hairline-2);
+}
+.agl-env-key, .agl-env-input {
+  min-width: 0; width: 100%; height: 28px; padding: 0 8px; margin-left: -8px;
+  border: 0; border-radius: var(--r-xs);
+  background: transparent; color: var(--text);
+  font-size: 12px;
+}
+.agl-env-input { color: var(--text-2); }
+.agl-env-key:hover:not([readonly]), .agl-env-input:hover:not([readonly]) { background: var(--row-hover); }
+.agl-env-key:focus-visible, .agl-env-input:focus-visible { outline: none; background: var(--surface); box-shadow: inset 0 0 0 1px var(--accent), 0 0 0 3px var(--accent-ring); }
+.agl-env-key[readonly], .agl-env-input[readonly] { cursor: default; }
+.agl-env-value { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.agl-mask { color: var(--text-2); letter-spacing: 0.08em; }
+/* A secret key kept without a value (WS-4c follow-up). */
+.agl-notset {
+  display: inline-flex; align-items: center; height: 22px; padding: 0 9px;
+  border-radius: var(--r-pill); background: var(--surface-3); color: var(--text-2);
+  font-size: var(--type-small);
+}
+.agl-env-link { font-size: var(--type-small); white-space: nowrap; }
+.agl-sec {
+  display: inline-flex; align-items: center; gap: 5px; justify-self: start;
+  height: 24px; padding: 0 8px; margin-left: -8px;
+  border: 0; border-radius: var(--r-xs);
+  background: transparent; color: var(--text-3);
+  font: inherit; font-size: var(--type-small); cursor: pointer;
+}
+.agl-sec.is-on { color: var(--text-2); }
+.agl-sec svg { width: 13px; height: 13px; }
+.agl-sec:hover:not(:disabled) { background: var(--row-hover); }
+.agl-sec:focus-visible { outline: 2px solid var(--accent-ring); }
+.agl-sec:disabled { cursor: default; }
+.agl-env-rm { color: var(--text-3); }
+.agl-env.is-changed .agl-env-key, .agl-env.is-changed .agl-env-input { color: var(--accent-text); }
+.agl-env.is-bad .agl-env-key { color: var(--danger); text-decoration: underline wavy var(--danger); text-underline-offset: 3px; }
+.agl-enote { grid-column: 1 / -1; margin: -6px 0 6px; color: var(--danger); font-size: var(--type-small); }
+.agl-enote.is-warning { color: var(--warn-text); }
+.agl-env-none { margin: 2px 0 4px; }
+.agl-gianenv { display: grid; grid-template-columns: 110px minmax(0, 1fr); gap: 10px; margin-top: 10px; }
+.agl-gianenv .agp-mono { font-size: 11.5px; line-height: 1.6; overflow-wrap: anywhere; }
+
+/* ---------- Command preview ---------- */
+.agl-cmd {
+  margin: 8px 0 0; padding: 10px 12px;
+  border-radius: var(--r-md);
+  background: var(--surface-inset); color: var(--text);
+  font: 12px/1.65 var(--font-mono);
+  white-space: pre-wrap; word-break: break-word;
+}
+.agl-cmd.is-stale { opacity: 0.6; }
+.agl-cmd-part.is-gian, .agl-cmd-part.is-command { color: var(--text-3); }
+.agl-cmd-part.is-env { color: var(--text-3); }
+.agl-cmd-note { margin: 8px 0 0; }
+
+/* ---------- V15 ---------- */
+.agl-v15 { margin: 6px 0 0; }
+
+/* ---------- Footer actions ---------- */
+.agl-foot { display: flex; gap: 6px; justify-content: flex-start; padding-top: 2px; }
+
+/* ---------- Sticky unsaved-changes bar (§4.5) ---------- */
+.agl-sticky {
+  position: sticky; bottom: var(--space-3); z-index: 2;
+  display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+  padding: 10px 12px 10px 16px;
+  border-radius: var(--r-md);
+  background: var(--surface); box-shadow: var(--shadow-2);
+}
+/* The gap under the floating bar shows the well, not the content scrolling
+   beneath it (same fill as `.agp-well`). */
+.agl-sticky::after {
+  content: ''; position: absolute; z-index: -1;
+  left: calc(-1 * var(--space-5)); right: calc(-1 * var(--space-5));
+  top: 100%; height: calc(var(--space-3) + var(--space-5) + 2px); /* the gap plus the well's bottom padding */
+  background: color-mix(in oklch, var(--surface-2) 55%, var(--surface));
+}
+.agl-sticky-error { color: var(--danger); }
+
+/* ---------- Reset confirm ---------- */
+.agl-reset { display: flex; flex-direction: column; gap: 10px; }
+.agl-reset-group { display: grid; grid-template-columns: 90px minmax(0, 1fr); gap: 10px; align-items: start; }
+.agl-reset-group .agp-args { display: flex; flex-wrap: wrap; gap: 6px; }

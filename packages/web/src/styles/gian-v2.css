@@ -439,27 +439,9 @@
   opacity: 0.8;
   pointer-events: none;
 }
-/* Row-start remote glyph: the session executes on a paired Remote Control
-   environment — globe-code while connected, globe-x once the Host reports
-   the disconnect. Same gutter geometry as .ri-schedule-badge; when both
-   badges show, the second flows inline instead of re-hanging the gutter. */
-.ri-remote-badge {
-  flex: none;
-  width: 1em;
-  margin-left: -25px;
-  margin-right: 5px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  color: var(--text-3);
-  opacity: 0.8;
-  pointer-events: none;
-}
-.ri-remote-badge.disconnected { color: var(--danger); opacity: 1; }
 /* Row-start delegation glyph (2026-10-08 owner): the session was created by
    another Gian session via the Gian MCP child-delegation tool
-   (created_by_session_id). Same gutter geometry as the remote/schedule
-   badges; whichever badge follows another flows inline instead of
+   (created_by_session_id). Same gutter geometry as the schedule badge; whichever badge follows another flows inline instead of
    re-hanging the gutter. */
 .ri-delegate-badge {
   flex: none;
@@ -473,9 +455,7 @@
   opacity: 0.8;
   pointer-events: none;
 }
-.ri-remote-badge + .ri-delegate-badge,
-.ri-delegate-badge + .ri-schedule-badge,
-.ri-remote-badge + .ri-schedule-badge { margin-left: 0; }
+.ri-delegate-badge + .ri-schedule-badge { margin-left: 0; }
 .ri-dot-sep { color: var(--text-3); opacity: 0.5; }
 .ri-age {
   font: var(--fz-10)/1 var(--font-mono);
@@ -1236,13 +1216,6 @@
   box-shadow: var(--shadow-1);
   overflow: hidden;
 }
-/* Settings rail panel 3 — section nav reuses the settings-v3 s2-* items. */
-.settings-nav-inspector .settings-nav-body {
-  flex: 1;
-  overflow-y: auto;
-  display: flex; flex-direction: column; gap: 14px;
-  padding: 4px 8px 12px;
-}
 
 .sheet-content, .sheet-term, .sheet-empty { background: var(--surface); }
 /* Keep-alive slot for host-rendered tab bodies (term/workspaces/settings):
@@ -1344,11 +1317,20 @@
   cursor: pointer;
   white-space: nowrap;
 }
-.sheet-act-item:hover { background: var(--surface-2); color: var(--text); }
+.sheet-act-item:hover,
+.sheet-act-item:focus-visible { background: var(--surface-2); color: var(--text); outline: none; }
 .sheet-act-item.app-item { display: flex; align-items: center; gap: 8px; }
 .app-icon { border-radius: var(--r-1); object-fit: contain; flex: none; vertical-align: middle; }
 .app-icon-fallback { display: inline-block; background: var(--surface-3); border-radius: var(--r-1); }
 .sheet-act-item.dim { color: var(--text-3); }
+.sheet-act-section {
+  padding: 4px 8px 2px;
+  font: 600 10.5px/1.2 var(--font-sans);
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+  color: var(--text-3);
+  user-select: none;
+}
 .sheet-act-sep { height: 1px; margin: 4px 8px; background: var(--hairline); }
 
 .sheet-content {
@@ -2254,38 +2236,6 @@
 .overlay.center { align-items: center; justify-content: center; }
 
 .settings-saved { font: 500 10.5px/1 var(--font-mono); color: var(--ok); text-transform: none; letter-spacing: 0.06em; }
-.theme-row { display: flex; gap: 6px; }
-.theme-chip {
-  flex: 1;
-  display: flex; flex-direction: column; gap: 6px;
-  padding: 8px;
-  background: var(--surface-2);
-  border-radius: var(--r-2);
-  border: 0;
-  cursor: pointer;
-  text-align: left;
-}
-.theme-chip:hover { background: var(--surface-3); }
-.theme-chip.active {
-  background: var(--accent-soft);
-  box-shadow: inset 0 0 0 1px var(--accent);
-}
-.theme-chip .swatches { display: flex; gap: 3px; }
-.theme-chip .swatches i { display: inline-block; width: 14px; height: 14px; border-radius: var(--r-1); }
-.theme-chip .name { font: 500 var(--fz-12)/1 var(--font-sans); color: var(--text); }
-
-.accent-row { display: flex; gap: 8px; }
-.accent-swatch {
-  width: 26px; height: 26px;
-  /* Square with the standard UI corner radius, not a circle. */
-  border-radius: var(--r-2);
-  border: 2px solid transparent;
-  background: transparent;
-  box-shadow: inset 0 0 0 1px oklch(0 0 0 / 0.06);
-  cursor: pointer;
-}
-.accent-swatch.active { border-color: var(--text); }
-
 /* Toggle switch row (label as just text + checkbox) */
 .switch {
   display: inline-flex; align-items: center; gap: 8px;
@@ -2503,31 +2453,6 @@
 .insp-head {
   align-items: center;
   flex-wrap: nowrap;
-}
-
-/* ---------- Accent swatch name label on hover ---------- */
-.accent-swatch {
-  position: relative;
-  overflow: visible;
-}
-.accent-name {
-  position: absolute;
-  bottom: calc(100% + 6px);
-  left: 50%;
-  transform: translateX(-50%) translateY(2px);
-  padding: 3px 6px;
-  font: 500 10px/1 var(--font-mono);
-  color: var(--text-inv);
-  background: var(--text);
-  border-radius: var(--r-1);
-  white-space: nowrap;
-  opacity: 0;
-  pointer-events: none;
-  transition: opacity 120ms var(--ease), transform 120ms var(--ease);
-}
-.accent-swatch:hover .accent-name {
-  opacity: 1;
-  transform: translateX(-50%) translateY(0);
 }
 
 /* ---------- Gian mascot ---------- */

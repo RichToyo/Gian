@@ -153,7 +153,7 @@ describe('resolveSessionNavigation (in-place jump)', () => {
   });
 
   it('reports a missing or archived session as unavailable in every surface', () => {
-    for (const mode of ['sessions', 'agents', 'timer', 'custom', 'spaces'] as const) {
+    for (const mode of ['sessions', 'agents', 'timer', 'settings', 'spaces'] as const) {
       expect(resolveSessionNavigation(
         { sessionId: 's1' },
         { mode, explicitListMode: 'sessions', session: null },
@@ -180,7 +180,7 @@ describe('resolveSessionNavigation (in-place jump)', () => {
   });
 
   it('falls back to Messages from non-conversation pages only when the list was never chosen', () => {
-    for (const mode of ['spaces', 'agents', 'timer', 'custom'] as const) {
+    for (const mode of ['spaces', 'agents', 'timer', 'settings'] as const) {
       expect(resolveSessionNavigation(
         { sessionId: 's1' },
         { mode, session: {} },
@@ -195,7 +195,7 @@ describe('resolveSessionNavigation (in-place jump)', () => {
   it('uses the explicit list choice, or a clicked list, from non-conversation pages', () => {
     expect(resolveSessionNavigation(
       { sessionId: 's1' },
-      { mode: 'custom', explicitListMode: 'sessions', session: {} },
+      { mode: 'settings', explicitListMode: 'sessions', session: {} },
     )).toEqual({ kind: 'select-in-sessions', sessionId: 's1' });
     expect(resolveSessionNavigation(
       { sessionId: 's1' },

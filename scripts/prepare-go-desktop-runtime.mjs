@@ -31,10 +31,14 @@ const GO_PROXIES = [
   'kimi-proxy',
 ];
 
+const bundleProxies = process.env.GIAN_BUNDLE_PROXIES === '1';
+
 await rm(runtimeDir, { recursive: true, force: true });
 await rm(proxiesDir, { recursive: true, force: true });
 await mkdir(runtimeDir, { recursive: true });
-await mkdir(proxiesDir, { recursive: true });
+if (bundleProxies) {
+  await mkdir(proxiesDir, { recursive: true });
+}
 
 const nodeRoot = resolve(dirname(process.execPath), '..');
 const nodeLicense = join(nodeRoot, 'LICENSE');
@@ -72,18 +76,25 @@ execFileSync('go', ['build', '-tags', 'sqlite_fts5', '-o', hostOut, './cmd/gian-
 });
 await chmod(hostOut, 0o755);
 
-for (const name of GO_PROXIES) {
-  const outPath = join(proxiesDir, name);
-  console.log(`Building Go Proxy ${name} -> ${outPath}`);
-  execFileSync('go', ['build', '-o', outPath, `./cmd/${name}`], {
-    cwd: proxiesGoDir,
-    env: { ...goEnv, CGO_ENABLED: '0' },
-    stdio: 'inherit',
-  });
-  await chmod(outPath, 0o755);
+if (bundleProxies) {
+  for (const name of GO_PROXIES) {
+    const outPath = join(proxiesDir, name);
+    console.log(`Building Go Proxy ${name} -> ${outPath}`);
+    execFileSync('go', ['build', '-o', outPath, `./cmd/${name}`], {
+      cwd: proxiesGoDir,
+      env: { ...goEnv, CGO_ENABLED: '0' },
+      stdio: 'inherit',
+    });
+    await chmod(outPath, 0o755);
+  }
 }
 
-const githubClientId = (process.env.GIAN_GITHUB_CLIENT_ID ?? '').trim();
+// Match the source dev launcher for local GianDev only. Release packaging
+// still requires its own explicitly configured OAuth application.
+const githubClientId = process.env.GIAN_GITHUB_CLIENT_ID?.trim()
+  || (process.env.GIAN_LOCAL_GO_DEV === '1'
+    ? (await import('./dev-runtime.mjs')).DEFAULT_GITHUB_CLIENT_ID
+    : '');
 if (githubClientId && !/^[A-Za-z0-9_-]{8,200}$/.test(githubClientId)) {
   throw new Error('GIAN_GITHUB_CLIENT_ID is not a valid GitHub OAuth client id.');
 }
@@ -92,4 +103,8 @@ await writeFile(
   `${JSON.stringify({ clientId: githubClientId })}\n`,
   { mode: 0o644 },
 );
-console.log(`Prepared Go Host, Node ${process.version}, and ${GO_PROXIES.length} Go proxies under ${runtimeDir} and ${proxiesDir}`);
+if (bundleProxies) {
+  console.log(`Prepared Go Host, Node ${process.version}, and ${GO_PROXIES.length} opt-in bundled Go proxies under ${runtimeDir} and ${proxiesDir}`);
+} else {
+  console.log(`Prepared Go Host and Node ${process.version} under ${runtimeDir} (downloadable Go proxy plugin mode; 0 proxies bundled)`);
+}

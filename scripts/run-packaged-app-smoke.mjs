@@ -5,8 +5,6 @@ import {
   mkdir,
   mkdtemp,
   readFile,
-  readlink,
-  readdir,
   realpath,
   rm,
   stat,
@@ -72,58 +70,54 @@ async function seedUntrustedProxy(dataDir, pluginId, version) {
   await symlink(version, join(dataDir, 'plugins', pluginId, 'current'));
 }
 
-export async function validatePackagedApp(appPath) {
+export async function validatePackagedApp(appPath, { expectBundledProxies = process.env.GIAN_BUNDLE_PROXIES === '1' } = {}) {
   const contents = join(appPath, 'Contents');
   const resources = join(contents, 'Resources');
-  const unpacked = join(resources, 'app.asar.unpacked');
   const executable = join(contents, 'MacOS', 'Gian');
   const required = [
     [executable, true],
     [join(resources, 'app.asar'), false],
+    [join(resources, 'runtime', 'gian-host'), true],
     [join(resources, 'runtime', 'node'), true],
     [join(resources, 'runtime', 'NODE-LICENSE'), false],
     [join(resources, 'runtime', 'github-auth.json'), false],
     [join(resources, 'dsh-bridge', 'package.json'), false],
     [join(resources, 'dsh-bridge', 'cordis.patch.yml'), false],
+    [join(resources, 'dsh-bridge', 'presets', 'standard.patch.yml'), false],
     [join(resources, 'dsh-bridge', 'dist', 'src', 'index.js'), false],
     [join(resources, 'web', 'index.html'), false],
-    [join(unpacked, 'node_modules', '@gian', 'host', 'dist', 'index.js'), false],
-    [join(unpacked, 'node_modules', '@gian', 'host', 'dist', 'cli', 'event-storage-v3.js'), false],
-    [join(unpacked, 'node_modules', '@gian', 'host', 'migrations', '001_initial.sql'), false],
-    [join(unpacked, 'node_modules', 'better-sqlite3', 'prebuilds', 'darwin-arm64.node'), false],
   ];
   for (const [path, executableFile] of required) {
     await assertFile(path, executableFile);
   }
 
-  const unpackedFiles = (await readdir(unpacked, { recursive: true }))
-    .map(path => String(path).replaceAll('\\', '/'));
-  for (const nativeFile of ['pty.node', 'spawn-helper']) {
+  const bundledProxiesDir = join(resources, 'proxies');
+  if (expectBundledProxies) {
+    for (const name of ['antigravity-proxy', 'cc-proxy', 'codex-proxy', 'dsh-proxy', 'grok-proxy', 'kimi-proxy']) {
+      await assertFile(join(bundledProxiesDir, name), true);
+    }
+  } else {
+    let dirExists = false;
+    try {
+      await stat(bundledProxiesDir);
+      dirExists = true;
+    } catch (error) {
+      if (error?.code !== 'ENOENT') throw error;
+    }
     assert.equal(
-      unpackedFiles.some(path => path.endsWith(`/${nativeFile}`) || path === nativeFile),
-      true,
-      `packaged native runtime is missing ${nativeFile}`,
+      dirExists,
+      false,
+      `default packaged Gian.app must ship 0 bundled proxies; unexpected directory: ${bundledProxiesDir}`,
     );
   }
 
-  const bundledNode = join(resources, 'runtime', 'node');
-  const migrationCli = join(
-    unpacked,
-    'node_modules',
-    '@gian',
-    'host',
-    'dist',
-    'cli',
-    'event-storage-v3.js',
-  );
-  const help = spawnSync(bundledNode, [migrationCli, '--help'], {
+  const hostHelp = spawnSync(join(resources, 'runtime', 'gian-host'), ['--help'], {
     encoding: 'utf8',
     env: sanitizedTestEnv(process.env),
   });
-  assert.equal(help.status, 0, `packaged migration CLI --help failed: ${help.stderr}`);
-  assert.match(help.stdout, /event-storage-v3 migrate/);
+  assert.equal(hostHelp.status, 0, `packaged gian-host --help failed: ${hostHelp.stderr}`);
 
-  return { executable, resources, migrationCli };
+  return { executable, resources };
 }
 
 export function createPackagedSmokeEnvironment(source, {
@@ -696,14 +690,12 @@ async function completePackagedFirstRun({
   assert.ok(installedVersion, `could not read installed Claude Proxy version: ${JSON.stringify(configuredClaude)}`);
   assert.equal(configuredClaude.plugin.source, 'github-release');
 
-  const activatedProxy = await realpath(join(dataDir, 'plugins', 'claude', 'current'));
-  assert.equal(
-    activatedProxy,
-    await realpath(join(dataDir, 'plugins', 'claude', installedVersion)),
-  );
+  const activePluginState = JSON.parse(await readFile(join(dataDir, 'plugins', 'claude', 'active.json'), 'utf8'));
+  const activatedProxy = join(dataDir, 'plugins', 'claude', activePluginState.directory);
   await Promise.all([
     assertFile(join(activatedProxy, 'manifest.json')),
-    assertFile(join(activatedProxy, 'proxy.mjs')),
+    assertFile(join(activatedProxy, 'install-receipt.json')),
+    assertFile(activePluginState.entryPath, true),
   ]);
   const activatedManifest = JSON.parse(await readFile(join(activatedProxy, 'manifest.json'), 'utf8'));
   const expectedClaudeManifest = JSON.parse(await readFile(
@@ -732,57 +724,6 @@ async function completePackagedFirstRun({
   await windowClosed;
 }
 
-function seedPriorVersionFixture(databasePath) {
-  const db = new Database(databasePath);
-  try {
-    db.exec(`
-      INSERT INTO workspaces(id,name,path,sort_order,hidden,created_at,updated_at)
-      VALUES('migration-ws','Migration Fixture','/tmp/gian-migration-fixture',0,0,datetime('now'),datetime('now'));
-      INSERT INTO sessions(
-        id,name,type,workspace_id,executor,approval_mode,status,archived,unread,
-        native_session_id,created_at,updated_at
-      ) VALUES(
-        'migration-session','Migration Fixture','primary','migration-ws','kimi',
-        'default','done',0,0,'migration-native',datetime('now'),datetime('now')
-      );
-      INSERT INTO turns(id,session_id,turn_number,status,completed_at)
-      VALUES('migration-turn','migration-session',1,'completed',datetime('now'));
-    `);
-    const insert = db.prepare(`
-      INSERT INTO events(id,session_id,turn_id,call_id,type,data)
-      VALUES(?,?,?,?,?,?)
-    `);
-    db.transaction(() => {
-      for (let index = 0; index < 300; index++) {
-        insert.run(
-          `migration-event-${index}`,
-          'migration-session',
-          'migration-turn',
-          `legacy-call-${index}`,
-          'acp.sessionUpdate',
-          JSON.stringify({
-            __gian_event: 2,
-            provider: 'kimi',
-            raw: { update: { sessionUpdate: 'tool_call_update', toolCallId: 'fixture-tool', index } },
-            display: {
-              type: 'activity.tool',
-              data: { itemId: 'fixture-tool', title: 'Fixture', status: index === 299 ? 'success' : 'running' },
-            },
-          }),
-        );
-      }
-    })();
-  } finally {
-    db.close();
-  }
-}
-
-function runMigrationCli(nodePath, cliPath, args, env) {
-  const result = spawnSync(nodePath, [cliPath, ...args], { encoding: 'utf8', env });
-  assert.equal(result.status, 0, `packaged migration CLI failed: ${result.stderr}`);
-  return JSON.parse(result.stdout);
-}
-
 export async function main(args = process.argv.slice(2)) {
   const { assertExecutionAllowed } = await import('./execution-policy.mjs');
   assertExecutionAllowed('desktop');
@@ -790,7 +731,7 @@ export async function main(args = process.argv.slice(2)) {
   if (process.platform !== 'darwin') throw new Error('packaged Gian smoke requires macOS');
 
   const appPath = resolve(args[0] ?? process.env.GIAN_PACKAGED_APP_PATH ?? defaultAppPath);
-  const { executable, resources, migrationCli } = await validatePackagedApp(appPath);
+  const { executable } = await validatePackagedApp(appPath);
   const temporaryRoot = await mkdtemp(join(tmpdir(), 'gian-packaged-smoke-'));
   const dataDir = join(temporaryRoot, 'data');
   const homeDir = join(temporaryRoot, 'home');
@@ -853,7 +794,7 @@ export async function main(args = process.argv.slice(2)) {
     });
     electronApp = firstLaunch.electronApp;
     const firstHostInstance = await currentHostInstance(origin, desktopToken);
-    await assertFile(join(dataDir, 'gian.db'));
+    await assertFile(join(dataDir, 'gian-v2.db'));
     await assertFile(join(dataDir, 'logs', 'desktop-host.log'));
     const firstRunDesktopExit = new Promise(resolveExit => {
       electronApp.process().once('exit', resolveExit);
@@ -896,7 +837,8 @@ export async function main(args = process.argv.slice(2)) {
     assert.equal(beforeUpgradeResponse.status, 200);
     const beforeUpgrade = await beforeUpgradeResponse.json();
     const untrustedCodex = beforeUpgrade.catalog.items.find(item => item.pluginId === 'codex');
-    assert.equal(untrustedCodex?.installation.state, 'quarantined');
+    assert.equal(untrustedCodex?.installation.state, 'not_installed');
+    assert.equal(untrustedCodex?.status, 'available');
     assert.equal(untrustedCodex?.installation.latestVersion, expectedCodexProxyVersion);
     assert.equal(untrustedCodex?.availableActions.includes('install_runtime'), true);
 
@@ -916,11 +858,10 @@ export async function main(args = process.argv.slice(2)) {
     const upgradedCodex = JSON.parse(upgradeBody).generation;
     assert.equal(upgradedCodex.pluginId, 'codex');
     assert.equal(upgradedCodex.proxy.pluginVersion, expectedCodexProxyVersion);
-    assert.equal(
-      await readlink(join(dataDir, 'plugins', 'codex', 'current')),
-      expectedCodexProxyVersion,
-    );
-    await assertFile(join(dataDir, 'plugins', 'codex', expectedCodexProxyVersion, 'install-receipt.json'));
+    const codexActive = JSON.parse(await readFile(join(dataDir, 'plugins', 'codex', 'active.json'), 'utf8'));
+    assert.equal(codexActive.version, expectedCodexProxyVersion);
+    await assertFile(join(dataDir, 'plugins', 'codex', codexActive.directory, 'install-receipt.json'));
+    await assertFile(codexActive.entryPath, true);
     await assertFile(join(dataDir, 'plugins', 'codex', previousCodexProxyVersion, 'proxy.mjs'));
 
     const afterUpgradeResponse = await desktopFetch(origin, desktopToken, '/api/proxies');
@@ -982,43 +923,14 @@ export async function main(args = process.argv.slice(2)) {
     assert.equal(relaunched.cli.source, 'managed');
     assert.equal(await readFile(fakeClaudeProbePid, 'utf8').catch(() => ''), '');
 
-    const databasePath = join(dataDir, 'gian.db');
-    seedPriorVersionFixture(databasePath);
-    const migrationReportPath = join(dataDir, 'event-v3-inspect.json');
-    const migrationBackupDirectory = join(dataDir, 'migrations');
-    await mkdir(migrationBackupDirectory, { recursive: true });
-    const bundledNode = join(resources, 'runtime', 'node');
-    const inspection = runMigrationCli(
-      bundledNode,
-      migrationCli,
-      ['inspect', '--db', databasePath, '--report', migrationReportPath],
-      env,
-    );
-    assert.equal(inspection.events, 300);
-    const migration = runMigrationCli(
-      bundledNode,
-      migrationCli,
-      [
-        'migrate',
-        '--db',
-        databasePath,
-        '--backup-dir',
-        migrationBackupDirectory,
-        '--confirm',
-        inspection.confirmationToken,
-      ],
-      env,
-    );
-    assert.equal(migration.state, 'active');
-    const migrated = new Database(databasePath, { readonly: true, fileMustExist: true });
+    const databasePath = join(dataDir, 'gian-v2.db');
+    await assertFile(databasePath);
+    const verifiedDb = new Database(databasePath, { readonly: true, fileMustExist: true });
     try {
-      assert.equal(
-        migrated.prepare(`SELECT state FROM event_storage_meta WHERE singleton = 1`).pluck().get(),
-        'active',
-      );
-      assert.equal(migrated.prepare('SELECT COUNT(*) FROM events').pluck().get(), 1);
+      const schemaCount = verifiedDb.prepare('SELECT COUNT(*) FROM host_schema_migrations').pluck().get();
+      assert.ok(schemaCount > 0, 'gian-v2.db must contain applied host_schema_migrations');
     } finally {
-      migrated.close();
+      verifiedDb.close();
     }
 
     await stopRelaunchedDesktop(executable, origin);

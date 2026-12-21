@@ -827,11 +827,8 @@ describe('WS-003: Host dispatch failure through the real Web client chain', () =
     }
   });
 
-  it('enables translation before dispatching a remote Session first message', async () => {
-    const created = sessionContractFixture({ id: 'remote-created', remote_execution: {
-      environment_id: 'remote-a', environment_name: 'Build Mac', host_id: 'host-a',
-      remote_session_id: 'remote-native', repository_id: 'remote-repo', repository_name: 'Repo',
-    } });
+  it('enables translation before dispatching a new Session first message', async () => {
+    const created = sessionContractFixture({ id: 'translated-created' });
     let finishPatch!: (response: Response) => void;
     const patch = new Promise<Response>(resolve => { finishPatch = resolve; });
     let finishTranslation!: (response: Response) => void;
@@ -852,8 +849,8 @@ describe('WS-003: Host dispatch failure through the real Web client chain', () =
     const ops = createOperationDispatcher({ store, transport: ws });
     const view = render(<ClientReducerHarness ws={ws} store={store} ops={ops}
       pendingFirstMessage={{
-        scope: { kind: 'workspace', id: 'remote-repo', environmentId: 'remote-a' },
-        text: 'first remote message', autoTranslate: true, attachments: [],
+        scope: { kind: 'workspace', id: created.workspace_id! },
+        text: 'first message', autoTranslate: true, attachments: [],
       }} />);
 
     try {
@@ -884,13 +881,13 @@ describe('WS-003: Host dispatch failure through the real Web client chain', () =
       });
       await waitFor(() => expect(fetchSpy).toHaveBeenCalledWith(
         `/api/sessions/${created.id}/translation/requests`,
-        expect.objectContaining({ method: 'POST', body: expect.stringContaining('first remote message') }),
+        expect.objectContaining({ method: 'POST', body: expect.stringContaining('first message') }),
       ));
       expect(socket.parsedSent<ClientToServerMessage>().some(frame => frame.type === 'message:send')).toBe(false);
       await act(async () => {
         finishTranslation(new Response(JSON.stringify({
           id: 'first-translation', sessionId: created.id,
-          sourceText: 'first remote message', text: 'translated first message',
+          sourceText: 'first message', text: 'translated first message',
           targetLanguage: 'en', agentId: 'agent', model: 'luna', purpose: 'send',
         }), {
           status: 200, headers: { 'Content-Type': 'application/json' },
@@ -899,7 +896,7 @@ describe('WS-003: Host dispatch failure through the real Web client chain', () =
       });
       await waitFor(() => expect(socket.parsedSent<ClientToServerMessage>()).toContainEqual(
         expect.objectContaining({ type: 'message:send', session_id: created.id,
-          text: 'first remote message', translation_id: 'first-translation' }),
+          text: 'first message', translation_id: 'first-translation' }),
       ));
       // The dispatch adopted the pre-translation echo in place.
       await waitFor(() => {
@@ -916,11 +913,8 @@ describe('WS-003: Host dispatch failure through the real Web client chain', () =
     }
   });
 
-  it('does not send a remote first message when translation setup fails', async () => {
-    const created = sessionContractFixture({ id: 'remote-translation-failed', remote_execution: {
-      environment_id: 'remote-a', environment_name: 'Build Mac', host_id: 'host-a',
-      remote_session_id: 'remote-native', repository_id: 'remote-repo', repository_name: 'Repo',
-    } });
+  it('does not send the first message when translation setup fails', async () => {
+    const created = sessionContractFixture({ id: 'translation-failed' });
     const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(
       JSON.stringify({ error: 'Translation settings unavailable' }),
       { status: 503, headers: { 'Content-Type': 'application/json' } },
@@ -930,7 +924,7 @@ describe('WS-003: Host dispatch failure through the real Web client chain', () =
     const ops = createOperationDispatcher({ store, transport: ws });
     const view = render(<ClientReducerHarness ws={ws} store={store} ops={ops}
       pendingFirstMessage={{
-        scope: { kind: 'workspace', id: 'remote-repo', environmentId: 'remote-a' },
+        scope: { kind: 'workspace', id: created.workspace_id! },
         text: 'keep the original', autoTranslate: true, attachments: [],
       }} />);
 

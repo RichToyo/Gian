@@ -2427,6 +2427,49 @@ func TestR13_P0_1_P1_1_StrictOriginJSONAndIdleDMChannelMetadata(t *testing.T) {
 	}
 }
 
+func TestSQLiteOwnerSteerRequiresMatchingOrigin(t *testing.T) {
+	ctx := context.Background()
+	engine, db, _, _ := setupPATestEnv(t)
+	drv := pa.NewSQLiteSessionDriver(db)
+	bot, err := engine.CreateBot(ctx, pa.CreateBotRequest{Name: "Isolation", AgentID: "agent-claude", WorkspaceID: "ws-1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	channel := pa.BotMessageRequest{Text: "channel", TurnSource: "channel", ChannelID: "first", Epoch: "1", OwnerIM: true, Busy: "steer"}
+	first, err := engine.SendBotMessage(ctx, bot.ID, channel)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Writer().ExecContext(ctx, `UPDATE turns SET config_json=json_set(config_json,'$.internal_event_kind','worker.approval') WHERE id=?`, first.TurnID); err != nil {
+		t.Fatal(err)
+	}
+	for _, owner := range []bool{false, true} {
+		dm, err := engine.SendBotMessage(ctx, bot.ID, pa.BotMessageRequest{
+			Text: "owner DM", TurnSource: "dm", Busy: "steer", OwnerIM: owner, AllowOwnerDMWorkerSteer: !owner,
+		})
+		if err != nil || dm.State != "queued" {
+			t.Fatalf("owner=%v delivery=%+v err=%v", owner, dm, err)
+		}
+	}
+	if got, err := pa.VerifyBotActiveTurnOriginDB(ctx, db, bot.ID); err != nil || got.TurnID != first.TurnID || got.ChannelID != channel.ChannelID {
+		t.Fatalf("channel origin changed: %+v err=%v", got, err)
+	}
+	next, err := drv.CompleteActiveTurn(ctx, bot.SessionID)
+	if err != nil || next == nil || next.TurnID == first.TurnID {
+		t.Fatalf("drain: %+v err=%v", next, err)
+	}
+	if got, err := pa.VerifyBotActiveTurnOriginDB(ctx, db, bot.ID); err != nil || got.TurnID != next.TurnID || got.Scope != pa.SearchScopeDM {
+		t.Fatalf("drained origin: %+v err=%v", got, err)
+	}
+	reverse, err := drv.SendMessage(ctx, pa.SendMessageRequest{
+		SessionID: bot.SessionID, Text: "channel", Busy: "steer", OwnerIM: true,
+		Origin: &pa.TurnOrigin{Scope: pa.SearchScopeChannel, ChannelID: channel.ChannelID, Epoch: channel.Epoch},
+	})
+	if err != nil || reverse.State != "queued" {
+		t.Fatalf("reverse delivery: %+v err=%v", reverse, err)
+	}
+}
+
 // TestR13_P1_2_DirectSteerStaleTurnIDAndDrainMalformedOrigin verifies:
 // - Direct steering rejects incoming stale TurnID;
 // - Queue drain (CompleteActiveTurn) fails closed on malformed queued origin instead of silently discarding it!

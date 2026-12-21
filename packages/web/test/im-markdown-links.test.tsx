@@ -30,39 +30,39 @@ describe('IM Markdown URL and file links', () => {
   });
 
   it('routes Markdown web and file links through their safe openers', () => {
-    const { openWebUrl, openFile } = renderMessage('[site](https://example.com) [report](file:///Users/richlogic/report.html)');
+    const { openWebUrl, openFile } = renderMessage('[site](https://example.com) [report](file:///Users/example/report.html)');
     expect(fireEvent.click(screen.getByText('site'))).toBe(false);
     expect(openWebUrl).toHaveBeenCalledWith('https://example.com', false);
     expect(fireEvent.click(screen.getByText('report'))).toBe(false);
-    expect(openFile).toHaveBeenCalledWith('/Users/richlogic/report.html', undefined);
+    expect(openFile).toHaveBeenCalledWith('/Users/example/report.html', undefined);
   });
 
   it('opens the reported file URI and decodes encoded spaces', () => {
-    const notes = '/Users/richlogic/.gian/bots/0b80624e-7da3-4583-b988-ff53a8cc4633/memory/notes/b9-integration.md';
-    const spaced = '/Users/richlogic/Library/Application Support/Gian/release notes.md';
-    const { openFile } = renderMessage(`[b9-integration.md](file://${notes}) [release notes](file://${spaced.replaceAll(' ', '%20')})`);
+    const notes = '/Users/example/.gian/bots/00000000-0000-4000-8000-000000000001/memory/notes/integration.md';
+    const spaced = '/Users/example/Library/Application Support/Gian/release notes.md';
+    const { openFile } = renderMessage(`[integration.md](file://${notes}) [release notes](file://${spaced.replaceAll(' ', '%20')})`);
 
-    fireEvent.click(screen.getByText('b9-integration.md'));
+    fireEvent.click(screen.getByText('integration.md'));
     expect(openFile).toHaveBeenCalledWith(notes, undefined);
     fireEvent.click(screen.getByText('release notes'));
     expect(openFile).toHaveBeenCalledWith(spaced, undefined);
   });
 
   it('linkifies bare web, file, and mailto URLs inside inline code', () => {
-    const { openWebUrl, openFile } = renderMessage('`https://example.com` `file:///Users/richlogic/report.html` `mailto:dev@example.com`');
+    const { openWebUrl, openFile } = renderMessage('`https://example.com` `file:///Users/example/report.html` `mailto:dev@example.com`');
     const web = screen.getByText('https://example.com');
     expect(web.closest('code')).toBeTruthy();
     fireEvent.click(web);
     expect(openWebUrl).toHaveBeenCalledWith('https://example.com', false);
-    const file = screen.getByText('file:///Users/richlogic/report.html');
+    const file = screen.getByText('file:///Users/example/report.html');
     expect(file.closest('code')).toBeTruthy();
     fireEvent.click(file);
-    expect(openFile).toHaveBeenCalledWith('/Users/richlogic/report.html', undefined);
+    expect(openFile).toHaveBeenCalledWith('/Users/example/report.html', undefined);
     expect(screen.getByText('mailto:dev@example.com').getAttribute('href')).toBe('mailto:dev@example.com');
   });
 
   it('keeps an absolute path clickable inside inline code', () => {
-    const path = '/Users/richlogic/.gian/bots/243a324b-0146-480c-8ee7-48a5c32b34d3/home/docs/tabbit-pa-push-backend-rfc-v2.html';
+    const path = '/Users/example/.gian/bots/00000000-0000-4000-8000-000000000002/home/docs/example-design-v2.html';
     const { openFile } = renderMessage(`Open \`${path}\`.`);
     const link = screen.getByText(path);
     expect(link.closest('code')).toBeTruthy();

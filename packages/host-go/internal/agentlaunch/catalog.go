@@ -1,0 +1,214 @@
+package agentlaunch
+
+import (
+	"slices"
+	"strings"
+
+	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/proxy"
+)
+
+// EnvVarCustomArgs is the reserved Gian environment variable carrying JSON-encoded
+// per-agent custom CLI arguments from Host to Proxy (never executed via a shell).
+const EnvVarCustomArgs = "GIAN_AGENT_CUSTOM_ARGS"
+
+// LockedArgSpec describes one CLI argument managed by Gian that user customArgs
+// must not override.
+type LockedArgSpec struct {
+	Flag        string   `json:"flag"`
+	Aliases     []string `json:"aliases,omitempty"`
+	TakesValue  bool     `json:"takesValue"`
+	ValueMatch  string   `json:"valueMatch,omitempty"` // optional prefix match on the flag's value (e.g. "check_for_update_on_startup=")
+	Placeholder string   `json:"placeholder,omitempty"`
+	Reason      string   `json:"reason"`
+}
+
+// SuggestedArgSpec describes one common safe user CLI argument shown in the catalog.
+type SuggestedArgSpec struct {
+	Flag        string   `json:"flag"`
+	Aliases     []string `json:"aliases,omitempty"`
+	TakesValue  bool     `json:"takesValue"`
+	ValueHint   string   `json:"valueHint,omitempty"`
+	Repeatable  bool     `json:"repeatable,omitempty"`
+	Description string   `json:"description"`
+}
+
+// LockedEnvSpec describes an environment variable or prefix managed by Gian.
+type LockedEnvSpec struct {
+	Key    string `json:"key"`
+	Prefix bool   `json:"prefix,omitempty"`
+	Reason string `json:"reason"`
+}
+
+// SuggestedEnvSpec describes a common user environment variable for a provider.
+type SuggestedEnvSpec struct {
+	Key               string `json:"key"`
+	SecretRecommended bool   `json:"secretRecommended"`
+	Description       string `json:"description"`
+}
+
+// ProviderLaunchCatalog is the machine-readable flag and environment catalog for
+// one provider plugin.
+type ProviderLaunchCatalog struct {
+	PluginID           string             `json:"pluginId"`
+	DisplayName        string             `json:"displayName"`
+	Supported          bool               `json:"supported"`
+	VerifiedVersionMin string             `json:"verifiedVersionMin,omitempty"`
+	VerifiedVersionMax string             `json:"verifiedVersionMax,omitempty"`
+	LockedArgs         []LockedArgSpec    `json:"lockedArgs"`
+	SuggestedArgs      []SuggestedArgSpec `json:"suggestedArgs"`
+	LockedEnv          []LockedEnvSpec    `json:"lockedEnv"`
+	SuggestedEnv       []SuggestedEnvSpec `json:"suggestedEnv"`
+}
+
+var claudeCatalog = ProviderLaunchCatalog{
+	PluginID:           "claude",
+	DisplayName:        "Claude Code",
+	Supported:          true,
+	VerifiedVersionMin: "2.0.0",
+	VerifiedVersionMax: "2.99.99",
+	LockedArgs: []LockedArgSpec{
+		{Flag: "-p", Aliases: []string{"--print"}, TakesValue: false, Reason: "Gian runs Claude Code in streaming print mode."},
+		{Flag: "--input-format", TakesValue: true, Placeholder: "stream-json", Reason: "Gian communicates over stream-json stdin."},
+		{Flag: "--output-format", TakesValue: true, Placeholder: "stream-json", Reason: "Gian parses stream-json stdout events."},
+		{Flag: "--verbose", TakesValue: false, Reason: "Required by Claude Code for stream-json output."},
+		{Flag: "--include-partial-messages", TakesValue: false, Reason: "Required by Gian for live token streaming."},
+		{Flag: "--replay-user-messages", TakesValue: false, Reason: "Required by Gian for turn synchronization."},
+		{Flag: "--strict-mcp-config", TakesValue: false, Reason: "Gian isolates MCP servers per session."},
+		{Flag: "--mcp-config", TakesValue: true, Placeholder: "<session file>", Reason: "Gian writes and injects the session MCP configuration."},
+		{Flag: "--permission-mode", TakesValue: true, Placeholder: "<from Defaults>", Reason: "Configured from Agent Defaults and per-session mode."},
+		{Flag: "--permission-prompt-tool", TakesValue: true, Placeholder: "stdio", Reason: "Gian handles interactive approvals over stdio."},
+		{Flag: "--dangerously-skip-permissions", TakesValue: false, Reason: "Controlled by Gian session permission mode."},
+		{Flag: "--effort", TakesValue: true, Placeholder: "<from Defaults>", Reason: "Configured from Agent Defaults and per-session effort."},
+		{Flag: "--model", TakesValue: true, Placeholder: "<from Defaults>", Reason: "Configured from Agent Defaults and per-session model."},
+		{Flag: "--session-id", TakesValue: true, Placeholder: "<per session>", Reason: "Assigned uniquely per Gian session."},
+		{Flag: "--resume", Aliases: []string{"-r"}, TakesValue: true, Placeholder: "<per session>", Reason: "Managed by Gian when resuming a session."},
+		{Flag: "--continue", Aliases: []string{"-c"}, TakesValue: false, Reason: "Conflicts with Gian session tracking."},
+		{Flag: "--name", TakesValue: true, Placeholder: "<per session>", Reason: "Set from the Gian session title."},
+		{Flag: "--add-dir", TakesValue: true, Placeholder: "<workspace roots>", Reason: "Managed by Gian workspace roots."},
+	},
+	SuggestedArgs: []SuggestedArgSpec{
+		{Flag: "--append-system-prompt", TakesValue: true, ValueHint: "text", Description: "Append extra instructions to Claude's default system prompt."},
+		{Flag: "--max-turns", TakesValue: true, ValueHint: "count", Description: "Limit the maximum number of agentic turns per invocation."},
+		{Flag: "--max-budget-usd", TakesValue: true, ValueHint: "amount", Description: "Cap API spending per run in US dollars."},
+		{Flag: "--fallback-model", TakesValue: true, ValueHint: "model", Description: "Fallback model used when the primary model is overloaded."},
+		{Flag: "--debug", TakesValue: false, Description: "Enable verbose Claude CLI diagnostic logging."},
+		{Flag: "--allowedTools", TakesValue: true, ValueHint: "tools", Repeatable: true, Description: "Allow specific tools without prompting."},
+		{Flag: "--disallowedTools", TakesValue: true, ValueHint: "tools", Repeatable: true, Description: "Prevent specific tools from being used."},
+		{Flag: "--betas", TakesValue: true, ValueHint: "beta", Repeatable: true, Description: "Enable beta API headers."},
+	},
+	LockedEnv: []LockedEnvSpec{
+		{Key: "HOME", Reason: "Managed by Gian from the Agent Home and system environment."},
+		{Key: "PATH", Reason: "Managed by Gian and the system environment."},
+		{Key: "GIAN_", Prefix: true, Reason: "Managed by Gian."},
+		{Key: "CLAUDE_CONFIG_DIR", Reason: "Managed by Gian from the Agent Home setting."},
+		{Key: "DISABLE_AUTOUPDATER", Reason: "Managed by Gian to keep runtimes reproducible."},
+		{Key: "DISABLE_UPDATES", Reason: "Managed by Gian to keep runtimes reproducible."},
+	},
+	SuggestedEnv: []SuggestedEnvSpec{
+		{Key: "ANTHROPIC_API_KEY", SecretRecommended: true, Description: "Anthropic API key for direct API billing."},
+		{Key: "ANTHROPIC_BASE_URL", SecretRecommended: false, Description: "Custom Anthropic-compatible API endpoint URL."},
+		{Key: "ANTHROPIC_AUTH_TOKEN", SecretRecommended: true, Description: "Bearer authentication token for a custom gateway."},
+		{Key: "LOG_LEVEL", SecretRecommended: false, Description: "Diagnostic log verbosity."},
+		{Key: "HTTP_PROXY", SecretRecommended: false, Description: "Outbound HTTP proxy URL."},
+		{Key: "HTTPS_PROXY", SecretRecommended: false, Description: "Outbound HTTPS proxy URL."},
+	},
+}
+
+var codexCatalog = ProviderLaunchCatalog{
+	PluginID:           "codex",
+	DisplayName:        "Codex",
+	Supported:          true,
+	VerifiedVersionMin: "0.40.0",
+	VerifiedVersionMax: "0.999.99",
+	LockedArgs: []LockedArgSpec{
+		{Flag: "app-server", TakesValue: false, Reason: "Gian connects to Codex through its app-server protocol."},
+		{Flag: "exec", TakesValue: false, Reason: "Gian manages Codex subcommands directly."},
+		{Flag: "--listen", TakesValue: true, Placeholder: "stdio://", Reason: "Gian communicates with Codex app-server over stdio."},
+		{Flag: "--json", TakesValue: false, Reason: "Managed by Gian's Codex transport."},
+		{Flag: "--sandbox", Aliases: []string{"-s"}, TakesValue: true, Placeholder: "<from Defaults>", Reason: "Configured from Agent Defaults and per-session mode."},
+		{Flag: "--model", Aliases: []string{"-m"}, TakesValue: true, Placeholder: "<from Defaults>", Reason: "Configured from Agent Defaults and per-session model."},
+		{Flag: "--cd", Aliases: []string{"-C"}, TakesValue: true, Placeholder: "<per session>", Reason: "Set from the active workspace or worktree."},
+		{Flag: "--ask-for-approval", Aliases: []string{"-a"}, TakesValue: true, Placeholder: "<from Defaults>", Reason: "Configured from Gian approval mode."},
+		{Flag: "--dangerously-bypass-approvals-and-sandbox", TakesValue: false, Reason: "Controlled by Gian full-access mode."},
+		{Flag: "-c", Aliases: []string{"--config"}, TakesValue: true, ValueMatch: "check_for_update_on_startup=", Placeholder: "check_for_update_on_startup=false", Reason: "Gian disables startup self-updates for reproducible runs."},
+	},
+	SuggestedArgs: []SuggestedArgSpec{
+		{Flag: "--config", Aliases: []string{"-c"}, TakesValue: true, ValueHint: "key=value", Repeatable: true, Description: "Override a Codex config.toml setting (e.g. profile=work)."},
+		{Flag: "--profile", Aliases: []string{"-p"}, TakesValue: true, ValueHint: "name", Description: "Select a named configuration profile from config.toml."},
+		{Flag: "--enable", TakesValue: true, ValueHint: "feature", Repeatable: true, Description: "Enable a Codex feature flag."},
+		{Flag: "--disable", TakesValue: true, ValueHint: "feature", Repeatable: true, Description: "Disable a Codex feature flag."},
+		{Flag: "--search", TakesValue: false, Description: "Enable live web search tool support."},
+		{Flag: "--oss", TakesValue: false, Description: "Use a local open-source model provider."},
+	},
+	LockedEnv: []LockedEnvSpec{
+		{Key: "HOME", Reason: "Managed by Gian from the Agent Home and system environment."},
+		{Key: "PATH", Reason: "Managed by Gian and the system environment."},
+		{Key: "GIAN_", Prefix: true, Reason: "Managed by Gian."},
+		{Key: "CODEX_HOME", Reason: "Managed by Gian from the Agent Home setting."},
+	},
+	SuggestedEnv: []SuggestedEnvSpec{
+		{Key: "OPENAI_API_KEY", SecretRecommended: true, Description: "OpenAI API key for direct API billing."},
+		{Key: "OPENAI_BASE_URL", SecretRecommended: false, Description: "Custom OpenAI-compatible API endpoint URL."},
+		{Key: "RUST_LOG", SecretRecommended: false, Description: "Codex CLI diagnostic log filter."},
+		{Key: "HTTP_PROXY", SecretRecommended: false, Description: "Outbound HTTP proxy URL."},
+		{Key: "HTTPS_PROXY", SecretRecommended: false, Description: "Outbound HTTPS proxy URL."},
+	},
+}
+
+// SupportsLaunchCustomization reports whether pluginID supports per-agent launch
+// arguments and custom environment management in v0.8.2 (Claude Code and Codex).
+func SupportsLaunchCustomization(pluginID string) bool {
+	canon := proxy.CanonicalProviderID(pluginID)
+	return canon == "claude" || canon == "codex"
+}
+
+// CatalogForProvider returns the launch catalog for pluginID. Unsupported providers
+// return a catalog with Supported: false and generic Gian-locked environment rules.
+func CatalogForProvider(pluginID string) ProviderLaunchCatalog {
+	canon := proxy.CanonicalProviderID(pluginID)
+	switch canon {
+	case "claude":
+		return cloneCatalog(claudeCatalog)
+	case "codex":
+		return cloneCatalog(codexCatalog)
+	default:
+		name := canon
+		if name == "" {
+			name = strings.TrimSpace(pluginID)
+		}
+		return ProviderLaunchCatalog{
+			PluginID:      canon,
+			DisplayName:   name,
+			Supported:     false,
+			LockedArgs:    []LockedArgSpec{},
+			SuggestedArgs: []SuggestedArgSpec{},
+			LockedEnv: []LockedEnvSpec{
+				{Key: "GIAN_", Prefix: true, Reason: "Managed by Gian."},
+			},
+			SuggestedEnv: []SuggestedEnvSpec{},
+		}
+	}
+}
+
+// AllSupportedCatalogs returns all provider catalogs with launch customization enabled.
+func AllSupportedCatalogs() []ProviderLaunchCatalog {
+	return []ProviderLaunchCatalog{
+		cloneCatalog(claudeCatalog),
+		cloneCatalog(codexCatalog),
+	}
+}
+
+func cloneCatalog(c ProviderLaunchCatalog) ProviderLaunchCatalog {
+	out := c
+	out.LockedArgs = slices.Clone(c.LockedArgs)
+	for i := range out.LockedArgs {
+		out.LockedArgs[i].Aliases = slices.Clone(out.LockedArgs[i].Aliases)
+	}
+	out.SuggestedArgs = slices.Clone(c.SuggestedArgs)
+	for i := range out.SuggestedArgs {
+		out.SuggestedArgs[i].Aliases = slices.Clone(out.SuggestedArgs[i].Aliases)
+	}
+	out.LockedEnv = slices.Clone(c.LockedEnv)
+	out.SuggestedEnv = slices.Clone(c.SuggestedEnv)
+	return out
+}

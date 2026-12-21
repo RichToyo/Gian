@@ -197,7 +197,7 @@ describe('Sheet file actions', () => {
              onOpenWith={onOpenWith} externalEditors={[{ id: 'vsc', name: 'VS Code' }]} onConfigureEditors={() => {}} />,
     );
     fireEvent.click(screen.getByRole('button', { name: 'Open with…' }));
-    const icons = Array.from(container.querySelectorAll('.sheet-act-menu .app-icon')) as HTMLImageElement[];
+    const icons = Array.from(document.querySelectorAll('.sheet-act-menu .app-icon')) as HTMLImageElement[];
     // Finder, Terminal, VS Code each get an <img> icon (404 → fallback handled at runtime).
     const srcs = icons.map(i => i.getAttribute('src') ?? '');
     expect(srcs.some(s => s.includes('name=Finder'))).toBe(true);

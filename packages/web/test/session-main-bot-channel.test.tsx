@@ -302,10 +302,13 @@ describe('bot channel capability', () => {
     expect(channel.querySelector('[data-entry-id="excerpt-electron"]')).toBeNull();
   });
 
-  it("opens a bot's Worker read-only: no composer, a note naming its bot (0.7.4)", async () => {
+  it("opens a bot's Worker with the normal session view and a read-only disabled composer naming its bot", async () => {
     renderBotSession(sessionContractFixture({ id: 'session-worker', status: 'done', created_by_session_id: 'session-bot' }));
-    expect(await screen.findByTestId('worker-readonly')).toHaveTextContent('Release captain and this Worker talk here');
-    expect(document.querySelector('.composer, [data-testid="composer-agent-icon"]')).toBeNull();
+    const readonlyComposer = await screen.findByTestId('worker-readonly');
+    expect(readonlyComposer).toHaveAttribute('data-readonly', 'true');
+    expect(readonlyComposer).toHaveClass('is-readonly');
+    expect(readonlyComposer).toHaveTextContent('Read-only worker session — managed by Release captain');
+    expect(document.querySelector('.composer')).not.toBeNull();
   });
 
   it('keeps the composer for a session the owner runs', async () => {

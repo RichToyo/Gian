@@ -173,8 +173,9 @@ describe('bot page (0.8 M5, mock 4)', () => {
     // No standalone sidebar toggle: the tabs at the head's top right open it.
     expect(screen.queryByTestId('bot-pane-toggle')).toBeNull();
     expect(screen.getByTestId('bot-side-tab-task')).toHaveAttribute('aria-pressed', 'true');
-    // The needs-you count rides on the Task tab.
-    expect(screen.getByTestId('bot-side-tab-task')).toHaveTextContent(/^1$/);
+    // The needs-you count rides on the labelled Task tab (G-05).
+    expect(screen.getByTestId('bot-side-tab-task')).toHaveTextContent(/^Task1$/);
+    expect(within(screen.getByTestId('bot-side-tab-task')).getByTestId('bot-side-needs')).toHaveTextContent('1');
     expect(within(screen.getByTestId('botpane')).queryByTestId('botpane-connectors')).toBeNull();
     await user.click(screen.getByTestId('bot-side-tab-plugin'));
     expect(within(screen.getByTestId('botpane')).getByTestId('botpane-connectors')).toHaveTextContent('CI webhooks');

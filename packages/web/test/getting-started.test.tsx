@@ -104,7 +104,6 @@ function renderGuide(props: Partial<Parameters<typeof GettingStarted>[0]> = {}) 
     onAddProject: vi.fn(),
     onNewChat: vi.fn(),
     onOpenAgents: vi.fn(),
-    onOpenRemoteSettings: vi.fn(),
   };
   const { wrapper } = createOperationHarness();
   render(
@@ -240,6 +239,23 @@ describe('GettingStarted', () => {
     const claude = await screen.findByTestId('getting-started-agent-claude');
     await waitFor(() => expect(claude).toHaveAttribute('data-state', 'checking'));
     expect(within(claude).getByText('Checking sign-in…')).toBeInTheDocument();
+  });
+
+  it('lays out Agents as Agents-page rows on the shared primitives (v0.8.2 G-14)', async () => {
+    vi.mocked(loadAgents).mockResolvedValue([agent('claude', 'Claude Code', true)]);
+    vi.mocked(loadOfficialQuota).mockResolvedValue(quota('agent-claude', 'ready'));
+    renderGuide();
+    const claude = await screen.findByTestId('getting-started-agent-claude');
+    await waitFor(() => expect(claude).toHaveAttribute('data-state', 'ready'));
+    expect(claude.tagName).toBe('LI');
+    expect(claude.closest('ul')).toHaveClass('gs-agent-list');
+    expect(claude.querySelector('.gs-agent-tile')).not.toBeNull();
+    expect(claude.querySelector('.gs-agent-status .ui-dot')).not.toBeNull();
+    for (const button of within(screen.getByTestId('getting-started-agent-kimi')).getAllByRole('button')) {
+      expect(button).toHaveClass('ui-btn');
+    }
+    expect(document.querySelector('.getting-started .ui-page-header')).not.toBeNull();
+    expect(document.querySelector('.gs-steps')).toHaveClass('ui-card');
   });
 
   it('runs the project and chat steps through the main-page actions', async () => {

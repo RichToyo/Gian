@@ -18,7 +18,6 @@
  */
 import type { Session, SessionActionAvailability } from '@gian/shared';
 
-import { isMirroredSession } from '../remote-environments.js';
 import type { CatalogActionDescriptor } from './composer/capabilities.js';
 
 export interface ActionControlState {
@@ -76,17 +75,12 @@ export function actionControlState(
   };
 }
 
-/**
- * One Action's control state for a session. A session running on another
- * Gian has no Side Chat or Fork here whatever its catalog says: the control
- * stays visible, greyed with `mirroredReason`.
- */
+/** One Action's control state for a session: its catalog descriptor and
+ *  the session's own availability. */
 export function sessionActionControlState(
-  session: Pick<Session, 'remote_execution' | 'available_actions'>,
+  session: Pick<Session, 'available_actions'>,
   catalogActions: readonly CatalogActionDescriptor[] | undefined,
   id: string,
-  mirroredReason: string,
 ): ActionControlState {
-  if (isMirroredSession(session)) return { visible: true, enabled: false, reason: mirroredReason };
   return actionControlState(catalogActions, session.available_actions, id);
 }

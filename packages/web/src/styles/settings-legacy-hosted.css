@@ -1,0 +1,75 @@
+/* ============================================================
+   Legacy Settings rules still in use (v0.8.2 WS-3b).
+   settings-v3.css was deleted with the 0.7.7 Settings pages. These rules
+   are moved from it verbatim, unchanged, for the place that still renders
+   its markup. Nothing new goes in this file.
+
+   1. (Removed in WS-6a with components/SettingsBody.tsx: the hosted
+      Appearance section and its two full-row borders, .s2-card and the
+      .kv-grid border-top. Settings › Appearance is AppearancePage now.)
+   2. Helpers the Agents page and its dialogs still use (.s2-help,
+      .s2-subhead, .exec-default*, .exec-name-input, .catalog*,
+      .confirm-modal.wide) and .danger-text (Slack Bridge, New session).
+      WS-4a's Agents page drops most of them.
+   ============================================================ */
+
+/* ---------- 2. Shared helpers (Agents until WS-4a; .danger-text) ---------- */
+.s2-help {
+  margin: 0 0 13px;
+  font: var(--fz-12)/1.5 var(--font-sans);
+  color: var(--text-3);
+}
+.s2-subhead {
+  font: 600 10.5px/1 var(--font-mono);
+  letter-spacing: 0.06em;
+  color: var(--text-3);
+  margin: 2px 0 9px;
+}
+.exec-defaults { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 160px), 1fr)); gap: 8px; }
+.exec-default { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.exec-default:only-child { grid-column: 1 / -1; }
+.exec-default .lbl {
+  font: 500 10.5px/1.2 var(--font-sans);
+  color: var(--text-3);
+}
+.exec-default .select { width: 100%; text-overflow: ellipsis; }
+.exec-name-input {
+  width: 180px; height: 22px;
+  background: transparent; border: 0; outline: 0;
+  font: 500 13px/1 var(--font-sans); color: var(--text);
+  padding: 0 4px; margin: 0 -4px; border-radius: var(--r-1);
+}
+.exec-name-input:hover { background: var(--surface-2); }
+.exec-name-input:focus { background: var(--surface-2); box-shadow: 0 0 0 2px var(--accent-ring); }
+.exec-name-input.bad { box-shadow: 0 0 0 2px oklch(from var(--danger) l c h / 0.45); }
+.confirm-modal.wide { width: min(460px, 100%); }
+.catalog { display: flex; flex-direction: column; gap: 4px; margin: 12px 0 4px; }
+.catalog-item {
+  display: flex; align-items: center; gap: 10px;
+  width: 100%; text-align: left;
+  padding: 9px 10px; border: 0; border-radius: var(--r-2);
+  background: transparent; color: var(--text); cursor: pointer;
+}
+.catalog-item:hover { background: var(--surface-2); }
+.catalog-item.active,
+.catalog-item.active:hover {
+  background: var(--surface-2);
+  box-shadow: inset 3px 0 0 0 var(--accent);
+}
+.catalog-name { font: 500 13px/1.2 var(--font-sans); }
+.catalog-sub { font: 12px/1.3 var(--font-sans); color: var(--text-3); margin-top: 2px; }
+.s2-card .hint.danger-hint,
+.danger-text { color: var(--danger); }
+.s2-subhead {
+  margin: 4px 0 8px;
+  font: 600 var(--fz-12)/1.3 var(--font-sans);
+  letter-spacing: 0;
+  color: var(--text-2);
+}
+.s2-help {
+  margin: 0 0 12px;
+  font: var(--fz-12)/1.5 var(--font-sans);
+  color: var(--text-3);
+  overflow-wrap: break-word;
+  word-break: normal;
+}

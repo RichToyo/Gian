@@ -1,7 +1,8 @@
 /**
- * Settings › Company IM (Rev 6, M10): enrollment, connection, bots on
- * company IM, leaving, and "Who can see what". Reads and writes only
- * through the company IM adapter hooks.
+ * Settings › Company IM (Rev 6, M10; v0.8.2 WS-3c re-skin on the WS-2
+ * primitives): enrollment, connection, bots on company IM, "Who can see
+ * what" as a disclosure, and leaving in a danger zone last (audit S-15).
+ * Reads and writes only through the company IM adapter hooks.
  *
  * States (design-v1 `7-settings--im*`): disabled (R6-D1), not enrolled,
  * enroll form with the as-you-type address check (R6-D4), enrolling, code
@@ -10,8 +11,9 @@
  */
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
-  Bot, Building2, CircleAlert, Eye, EyeOff, History, KeyRound, LoaderCircle, Lock, MessageSquareText, RefreshCw, Users, WifiOff,
+  Bot, Building2, ChevronRight, CircleAlert, Eye, EyeOff, History, KeyRound, LoaderCircle, Lock, MessageSquareText, RefreshCw, Users, WifiOff,
 } from 'lucide-react';
+import { Button, Card, Chip, Row as UiRow, Section, type Tone } from '../../ui/index.js';
 import { useBots } from '../../bots/bots-store.js';
 import {
   ACCESS_ENDED_TITLE, CONNECTION_LABEL, IM_UNAVAILABLE_MESSAGE, checkServerAddress, failureMessage,
@@ -27,31 +29,40 @@ const VIS_ICONS: Record<string, ReactNode> = {
   message: <MessageSquareText />, key: <KeyRound />,
 };
 
-export function WhoCanSeeWhat() {
+/** "Who can see what" (S-15): one closed disclosure, so it no longer fills the page. */
+export function WhoCanSeeWhat({ defaultOpen = false }: { defaultOpen?: boolean }) {
   return (
-    <section className="coim-group" data-testid="coim-visibility">
-      <div className="coim-k">Who can see what</div>
-      <ul className="coim-vis">
-        {WHO_CAN_SEE_WHAT.map(line => (
-          <li key={line.lead}><span className="coim-vis-ic" aria-hidden>{VIS_ICONS[line.icon]}</span>
-            <span><b>{line.lead}</b>{line.rest}</span></li>
-        ))}
-      </ul>
-    </section>
+    <Card className="coim-disclosure-card">
+      <details className="coim-disclosure" data-testid="coim-visibility" open={defaultOpen || undefined}>
+        <summary className="coim-disclosure-summary">
+          <ChevronRight className="coim-disclosure-chevron" aria-hidden />
+          <span className="coim-disclosure-text">
+            <b>Who can see what</b>
+            <span>What colleagues on the server see, and what stays on this Mac.</span>
+          </span>
+        </summary>
+        <ul className="coim-vis">
+          {WHO_CAN_SEE_WHAT.map(line => (
+            <li key={line.lead}><span className="coim-vis-ic" aria-hidden>{VIS_ICONS[line.icon]}</span>
+              <span><b>{line.lead}</b>{line.rest}</span></li>
+          ))}
+        </ul>
+      </details>
+    </Card>
   );
 }
 
+/** A grouped row (the WS-2 Row primitive): title + hint left, value or control right. */
 function Row({ title, hint, children, testId }: { title: ReactNode; hint?: ReactNode; children?: ReactNode; testId?: string }) {
-  return (
-    <div className="coim-row" data-testid={testId}>
-      <div className="coim-row-t"><div className="coim-row-title">{title}</div>{hint && <div className="coim-row-hint">{hint}</div>}</div>
-      {children !== undefined && <div className="coim-row-v">{children}</div>}
-    </div>
-  );
+  return <UiRow className="coim-row" data-testid={testId} label={title} help={hint} control={children} />;
 }
+
+const PILL_TONE: Record<'ok' | 'off' | 'fail' | 'warn' | 'busy', Tone> = {
+  ok: 'success', off: 'neutral', fail: 'danger', warn: 'warning', busy: 'accent',
+};
 
 function Pill({ tone, children }: { tone: 'ok' | 'off' | 'fail' | 'warn' | 'busy'; children: ReactNode }) {
-  return <span className="coim-pill" data-tone={tone}><span className="dot" aria-hidden />{children}</span>;
+  return <Chip tone={PILL_TONE[tone]} dot className="coim-pill" data-tone={tone}>{children}</Chip>;
 }
 
 function Banner({ icon, title, children }: { icon: ReactNode; title: ReactNode; children?: ReactNode }) {
@@ -80,10 +91,10 @@ export function CompanyImSettingsPage({ defaultDeviceLabel = 'My Mac' }: { defau
         {status.error
           ? <Banner icon={<WifiOff />} title="Company IM status isn’t available.">
               <div>{IM_UNAVAILABLE_MESSAGE}</div>
-              <div className="coim-actions"><button type="button" className="btn sm secondary" onClick={status.reload}>Try again</button></div>
+              <div className="coim-actions"><Button size="sm" onClick={status.reload}>Try again</Button></div>
             </Banner>
           : <div className="coim-loading"><LoaderCircle className="spin" aria-hidden />Loading…</div>}
-        <WhoCanSeeWhat />
+        <Section className="coim-disclosure-section"><WhoCanSeeWhat /></Section>
       </div>
     );
   }
@@ -94,17 +105,18 @@ export function CompanyImSettingsPage({ defaultDeviceLabel = 'My Mac' }: { defau
   const disabled = value.state === 'disabled';
   return (
     <div className="coim" data-testid="coim-page" data-state={value.state}>
-      <section className="coim-group">
-        <div className="coim-k">This Mac</div>
-        <Row title="Status" hint={disabled ? 'Not available in this build.' : 'Not enrolled in a company IM server.'} testId="coim-status">
-          <Pill tone="off">{disabled ? 'Not available' : 'Off'}</Pill>
-        </Row>
-        <Row title="Enroll this Mac" hint="Your server admin gives you the server address and a one-time enrollment code.">
-          <button type="button" className="btn sm primary" disabled={disabled} data-testid="coim-setup"
-                  title={disabled ? 'Not available in this build' : undefined} onClick={() => setFormOpen(true)}>Set up…</button>
-        </Row>
-      </section>
-      <WhoCanSeeWhat />
+      <Section title="This Mac">
+        <Card>
+          <Row title="Status" hint={disabled ? 'Not available in this build.' : 'Not enrolled in a company IM server.'} testId="coim-status">
+            <Pill tone="off">{disabled ? 'Not available' : 'Off'}</Pill>
+          </Row>
+          <Row title="Enroll this Mac" hint="Your server admin gives you the server address and a one-time enrollment code.">
+            <Button variant="primary" size="sm" disabled={disabled} data-testid="coim-setup"
+                    title={disabled ? 'Not available in this build' : undefined} onClick={() => setFormOpen(true)}>Set up…</Button>
+          </Row>
+        </Card>
+      </Section>
+      <Section className="coim-disclosure-section"><WhoCanSeeWhat /></Section>
     </div>
   );
 }
@@ -149,8 +161,8 @@ function EnrollForm({ defaultDeviceLabel, onCancel, onDone }: { defaultDeviceLab
             </Banner>
           : <Banner icon={<CircleAlert />} title={failureMessage(otherError)} />
       )}
-      <form className="coim-group" onSubmit={event => { void submit(event); }} data-testid="coim-form" noValidate>
-        <div className="coim-k">Enroll this Mac</div>
+      <Section title="Enroll this Mac">
+      <form className="ui-card ui-card-padded coim-form" onSubmit={event => { void submit(event); }} data-testid="coim-form" noValidate>
         <label className={`coim-field${addressError ? ' err' : ''}`}>
           <span className="coim-field-l"><b>Server address</b><span>From your admin, like https://im.example.com</span></span>
           <input className="input mono" value={address} readOnly={busy} placeholder="https://" spellCheck={false} autoComplete="off"
@@ -177,11 +189,12 @@ function EnrollForm({ defaultDeviceLabel, onCancel, onDone }: { defaultDeviceLab
           <span className="coim-muted">{busy
             ? <><LoaderCircle className="spin" aria-hidden />Checking the code with {host}…</>
             : 'By enrolling you agree to “Who can see what” below.'}</span>
-          <button type="button" className="btn sm secondary" disabled={busy} onClick={onCancel}>Cancel</button>
-          <button type="submit" className="btn sm primary" disabled={!ready} data-testid="coim-enroll">{busy ? 'Enrolling…' : 'Agree and enroll'}</button>
+          <Button size="sm" disabled={busy} onClick={onCancel}>Cancel</Button>
+          <Button type="submit" variant="primary" size="sm" disabled={!ready} data-testid="coim-enroll">{busy ? 'Enrolling…' : 'Agree and enroll'}</Button>
         </div>
       </form>
-      <WhoCanSeeWhat />
+      </Section>
+      <Section className="coim-disclosure-section"><WhoCanSeeWhat defaultOpen /></Section>
     </div>
   );
 }
@@ -227,74 +240,79 @@ function EnrolledView({ status, onRetry }: { status: ImEnrolledStatus; onRetry: 
         <Banner icon={<CircleAlert />} title={`${host} ended this Mac’s access.`}>
           <div>This device was revoked or your account was offboarded. Your bots stopped replying in company rooms. Local IM and bots keep working.</div>
           <div className="coim-actions">
-            <button type="button" className="btn sm secondary" onClick={onRetry} data-testid="coim-retry"><RefreshCw aria-hidden />Try again</button>
-            <button type="button" className="btn sm danger" onClick={() => setRemoving(true)} data-testid="coim-remove-revoked">Remove from this Mac…</button>
+            <Button size="sm" icon={<RefreshCw />} onClick={onRetry} data-testid="coim-retry">Try again</Button>
+            <Button variant="danger-soft" size="sm" onClick={() => setRemoving(true)} data-testid="coim-remove-revoked">Remove from this Mac…</Button>
           </div>
         </Banner>
       )}
-      <section className="coim-group">
-        <div className="coim-k">Enrolled</div>
-        <Row title="Server" hint="One server is one company."><span className="coim-code">{status.server_url}</span></Row>
-        <Row title="You on this server" hint="From the company directory. Separate from your local profile." testId="coim-me">
-          <span className="coim-me"><span className="av-mono coim-av" aria-hidden>{initial}</span><b>{status.member.display_name}</b>
-            <span className="coim-muted">@{status.member.handle}</span></span>
-        </Row>
-        <Row title="This device" hint="The label colleagues see for this Mac."><b>{status.device_label}</b></Row>
-        <Row title="Connection" hint={CONNECTION_HINT[status.connectionState]} testId="coim-connection">{connectionPill(status)}</Row>
-      </section>
+      <Section title="Enrolled">
+        <Card>
+          <Row title="Server" hint="One server is one company."><span className="coim-code">{status.server_url}</span></Row>
+          <Row title="You on this server" hint="From the company directory. Separate from your local profile." testId="coim-me">
+            <span className="coim-me"><span className="av-mono coim-av" aria-hidden>{initial}</span><b>{status.member.display_name}</b>
+              <span className="coim-muted">@{status.member.handle}</span></span>
+          </Row>
+          <Row title="This device" hint="The label colleagues see for this Mac."><b className="coim-value">{status.device_label}</b></Row>
+          <Row title="Connection" hint={CONNECTION_HINT[status.connectionState]} testId="coim-connection">{connectionPill(status)}</Row>
+        </Card>
+      </Section>
 
       {!revoked && (
-        <section className="coim-group" data-testid="coim-bots">
-          <div className="coim-k">Bots on company IM</div>
-          <Row title="Published bots" hint={bots.error ? failureMessage(bots.error)
-            : `${published.length} published · ${localOnly.length} local only. Each bot’s Gear sheet shows its status.`}>
-            <button type="button" className="btn sm secondary" disabled={!bots.data || localOnly.length === 0}
-                    onClick={() => setPublishing(true)} data-testid="coim-publish">Publish bots…</button>
-          </Row>
-          {published.map(bot => (
-            <PublishedBotRow key={bot.local_bot_id} bot={bot} name={labelOf(bot)} />
-          ))}
-          {refused.map(bot => (
-            <BotStateRow key={bot.local_bot_id} bot={bot} name={labelOf(bot)} host={host} pending={retryPublish.pending}
-                         onRun={() => void retryPublish.call([bot.local_bot_id])} />
-          ))}
-          {unsure.map(bot => (
-            <BotStateRow key={bot.local_bot_id} bot={bot} name={labelOf(bot)} host={host} pending={reconcile.pending}
-                         onRun={() => void reconcile.call([bot.local_bot_id])} />
-          ))}
-          {failedRemovals.map(bot => (
-            <BotStateRow key={bot.local_bot_id} bot={bot} name={labelOf(bot)} host={host} pending={reconcile.pending}
-                         onRun={() => void reconcile.call([bot.local_bot_id])} />
-          ))}
+        <Section title="Bots on company IM" data-testid="coim-bots">
+          <Card>
+            <Row title="Published bots" hint={bots.error ? failureMessage(bots.error)
+              : `${published.length} published · ${localOnly.length} local only. Each bot’s Gear sheet shows its status.`}>
+              <Button size="sm" disabled={!bots.data || localOnly.length === 0}
+                      onClick={() => setPublishing(true)} data-testid="coim-publish">Publish bots…</Button>
+            </Row>
+            {published.map(bot => (
+              <PublishedBotRow key={bot.local_bot_id} bot={bot} name={labelOf(bot)} />
+            ))}
+            {refused.map(bot => (
+              <BotStateRow key={bot.local_bot_id} bot={bot} name={labelOf(bot)} host={host} pending={retryPublish.pending}
+                           onRun={() => void retryPublish.call([bot.local_bot_id])} />
+            ))}
+            {unsure.map(bot => (
+              <BotStateRow key={bot.local_bot_id} bot={bot} name={labelOf(bot)} host={host} pending={reconcile.pending}
+                           onRun={() => void reconcile.call([bot.local_bot_id])} />
+            ))}
+            {failedRemovals.map(bot => (
+              <BotStateRow key={bot.local_bot_id} bot={bot} name={labelOf(bot)} host={host} pending={reconcile.pending}
+                           onRun={() => void reconcile.call([bot.local_bot_id])} />
+            ))}
+          </Card>
           {(reconcile.error ?? retryPublish.error) && <p className="coim-error" role="alert">{failureMessage((reconcile.error ?? retryPublish.error)!)}</p>}
-        </section>
+        </Section>
       )}
 
-      <section className="coim-group">
-        <div className="coim-k">Leave</div>
-        {!revoked && (
-          status.connectionState === 'disconnected' ? (
-            <Row title="Reconnect" hint="Resume company IM on this Mac and sync any queued offline messages.">
-              <button type="button" className="btn sm primary" disabled={reconnect.pending}
-                      onClick={() => void reconnect.call()} data-testid="coim-reconnect">
-                {reconnect.pending ? 'Reconnecting…' : 'Reconnect'}
-              </button>
-            </Row>
-          ) : (
-            <Row title="Disconnect" hint="Pause company IM on this Mac. Your identity, bots and pending removals stay.">
-              <button type="button" className="btn sm secondary" disabled={disconnect.pending}
-                      onClick={() => void disconnect.call()} data-testid="coim-disconnect">
-                Disconnect
-              </button>
-            </Row>
-          )
-        )}
-        <Row title="Remove this Mac" hint="Removes your published bots from the server, then clears this Mac’s key and company data.">
-          <button type="button" className="btn sm danger" onClick={() => setRemoving(true)} data-testid="coim-remove">Remove…</button>
-        </Row>
+      <Section className="coim-disclosure-section"><WhoCanSeeWhat /></Section>
+
+      {/* The danger zone, last (S-15): pause, resume or leave the server. */}
+      <Section title="Leave" className="coim-danger" data-testid="coim-danger-zone">
+        <Card>
+          {!revoked && (
+            status.connectionState === 'disconnected' ? (
+              <Row title="Reconnect" hint="Resume company IM on this Mac and sync any queued offline messages.">
+                <Button variant="primary" size="sm" disabled={reconnect.pending}
+                        onClick={() => void reconnect.call()} data-testid="coim-reconnect">
+                  {reconnect.pending ? 'Reconnecting…' : 'Reconnect'}
+                </Button>
+              </Row>
+            ) : (
+              <Row title="Disconnect" hint="Pause company IM on this Mac. Your identity, bots and pending removals stay.">
+                <Button size="sm" disabled={disconnect.pending}
+                        onClick={() => void disconnect.call()} data-testid="coim-disconnect">
+                  Disconnect
+                </Button>
+              </Row>
+            )
+          )}
+          <Row title="Remove this Mac" hint="Removes your published bots from the server, then clears this Mac’s key and company data.">
+            <Button variant="danger-soft" size="sm" onClick={() => setRemoving(true)} data-testid="coim-remove">Remove…</Button>
+          </Row>
+        </Card>
         {(disconnect.error ?? reconnect.error) && <p className="coim-error" role="alert">{failureMessage((disconnect.error ?? reconnect.error)!)}</p>}
-      </section>
-      <WhoCanSeeWhat />
+      </Section>
       {publishing && <PublishBotsDialog host={host} bots={localOnly} local={local} onClose={() => setPublishing(false)} />}
       {removing && <RemoveMacDialog host={host} published={[...published, ...unsure].map(labelOf)}
                                     onClose={() => setRemoving(false)} />}
@@ -361,10 +379,11 @@ function PublishedBotRow({ bot, name }: { bot: ImBotSync; name: string }) {
       }
     >
       <div className="coim-dmsync-controls">
-        <label className="switch coim-dmsync-toggle">
+        <label className="coim-dmsync-toggle">
           <input
             type="checkbox"
             role="switch"
+            className="coim-switch"
             checked={enabled}
             disabled={toggleDmSync.pending}
             aria-label={`Sync private DM to Remote Web for ${name}`}
@@ -374,15 +393,15 @@ function PublishedBotRow({ bot, name }: { bot: ImBotSync; name: string }) {
           <span>Sync private DM to Remote Web</span>
         </label>
         {enabled && (
-          <button
-            type="button"
-            className="btn sm secondary"
+          <Button
+            size="sm"
+            icon={backfill.pending ? <LoaderCircle className="spin" /> : <History />}
             disabled={backfill.pending || toggleDmSync.pending || !effectiveConvId}
             data-testid={`coim-backfill-${bot.local_bot_id}`}
             onClick={() => { void onBackfill(); }}
           >
-            {backfill.pending ? <><LoaderCircle className="spin" aria-hidden />Backfilling...</> : <><History aria-hidden />Backfill history</>}
-          </button>
+            {backfill.pending ? 'Backfilling…' : 'Backfill history'}
+          </Button>
         )}
       </div>
     </Row>
@@ -404,9 +423,9 @@ function BotStateRow({ bot, name, host, pending, onRun }: {
            ? `Deleted here and stopped replying, but ${host} hasn’t confirmed its removal. Gian retries with backoff and after reconnect.`
            : refused ? publishFailureText(refused, host)
            : `Publishing didn’t finish, so Gian can’t tell yet whether ${host} has it. It takes no company messages until this is settled. Reconcile checks the server first and never publishes twice.`}>
-      <button type="button" className="btn sm secondary" disabled={pending} onClick={onRun}>
-        <RefreshCw aria-hidden />{kind === 'reconcile' ? 'Reconcile' : 'Retry'}
-      </button>
+      <Button size="sm" icon={<RefreshCw />} disabled={pending} onClick={onRun}>
+        {kind === 'reconcile' ? 'Reconcile' : 'Retry'}
+      </Button>
     </Row>
   );
 }

@@ -1,8 +1,9 @@
 /**
- * 0.8 Settings full view (M10, mock 7) and the Avatar popover items
- * (mock 1 `--avatar`): the navigation-only sidebar, the section pages, the
- * 0.7.7 pages carried over, the section slots, and Theme / Accent / Edit
- * (without Agent usage, which lives in the toolbar).
+ * Settings full view (v0.8.2 WS-3a, mockups/settings-shell.html) and the
+ * Avatar popover items (mock 1 `--avatar`): the flat grouped sidebar with
+ * the profile row, the Form header contract, the 0.7.7 pages carried over
+ * under their new items, and Theme / Accent / Edit (without Agent usage,
+ * which lives in the toolbar).
  */
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { render, screen, within } from '@testing-library/react';
@@ -13,13 +14,9 @@ import { AvatarQuickPopover } from '../src/components/shell/AvatarQuickPopover.j
 import { ContextMenuProvider } from '../src/components/ContextMenu.js';
 import type { TabDescription } from '../src/components/shell/Workbench.js';
 import { LocaleProvider } from '../src/i18n/index.js';
-import { SettingsNav, SettingsView } from '../src/settings/SettingsView.js';
-import {
-  generalMorePages,
-  locationForLegacy,
-  registerSettingsPage,
-  type SettingsLocation,
-} from '../src/settings/registry.js';
+import { SettingsHeaderActions, SettingsNav, SettingsView } from '../src/settings/SettingsView.js';
+import { registerSettingsPage, type SettingsLocation } from '../src/settings/registry.js';
+import type { SettingsHost } from '../src/settings/host.js';
 import { getV08Prefs, resetV08Prefs } from '../src/settings/prefs-adapter.js';
 import { IdeShell } from '../src/workbench/IdeShell.js';
 import { useIdeLayout } from '../src/workbench/use-ide-layout.js';
@@ -30,47 +27,104 @@ function inApp(node: ReactNode) {
 
 const config = { workspace_root: '/Users/owner/Workspace', theme: 'warm', accent: 'ember' } as unknown as SystemConfig;
 
-function Settings({ initial = { section: 'general', legacy: null } as SettingsLocation, renderConnectors }: {
+const host: SettingsHost = {
+  renderAgents: () => <div data-testid="agents-page">agents</div>,
+  renderAutomations: () => <div data-testid="automations-page">automations</div>,
+  renderConnectors: () => <div data-testid="connectors-page">MCP servers</div>,
+};
+
+function Settings({ initial = { section: 'general' } as SettingsLocation, extraHost }: {
   initial?: SettingsLocation;
-  renderConnectors?: () => ReactNode;
+  extraHost?: Partial<SettingsHost>;
 }) {
   const [location, setLocation] = useState<SettingsLocation>(initial);
   return (
     <>
-      <SettingsNav active={location.section} onSelect={section => setLocation({ section, legacy: null })} />
+      <SettingsNav active={location.section} onSelect={section => setLocation({ section })} />
       <SettingsView
         location={location}
         config={config}
         patch={vi.fn()}
         onNavigate={setLocation}
-        renderLegacy={key => <div data-testid={`legacy-${key}`}>legacy {key}</div>}
-        renderAgents={() => <div data-testid="agents-page">agents</div>}
-        {...(renderConnectors ? { renderConnectors } : {})}
+        host={{ ...host, ...extraHost }}
       />
     </>
   );
 }
 
+const NAV_ORDER = [
+  'Settings',
+  'Profile & Account',
+  'App', 'General', 'Appearance', 'Notifications', 'Shortcuts',
+  'Conversations', 'Chat', 'Translation', 'Company IM',
+  'Agents', 'Agents', 'Automations', 'Connectors',
+  'Workbench', 'Files & Git', 'Browser', 'Terminal', 'Open With',
+  'Data', 'Archive', 'Updates & About',
+];
+
+/** The sidebar read top to bottom: title, profile row, group labels and items. */
+function navOutline(nav: HTMLElement): string[] {
+  return [...nav.querySelectorAll('.set-nav-title, [data-testid="settings8-nav-profile"], .set-nav-label, .set-nav-item')]
+    .map(node => (node.getAttribute('data-testid') === 'settings8-nav-profile' ? 'Profile & Account' : node.textContent ?? ''));
+}
+
 afterEach(() => { resetV08Prefs(); });
 
-describe('Settings full view (0.8 M10)', () => {
-  it('lists the mock-7 sections in order, navigation only, and titles the main area', async () => {
+describe('Settings full view (v0.8.2 flat sidebar)', () => {
+  it('says "Local · this Mac" on the profile row of the desktop app', () => {
+    (window as { gianDesktop?: unknown }).gianDesktop = {};
+    try {
+      render(inApp(<Settings />));
+      expect(screen.getByTestId('settings8-nav-profile')).toHaveTextContent('Local · this Mac');
+    } finally {
+      delete (window as { gianDesktop?: unknown }).gianDesktop;
+    }
+  });
+
+  it('lists the profile row and five groups with 16 items, navigation only, and titles the main area', async () => {
     const user = userEvent.setup();
     render(inApp(<Settings />));
     const nav = screen.getByTestId('settings8-nav');
-    expect(within(nav).getAllByRole('button').map(button => button.textContent)).toEqual([
-      'General', 'Appearance', 'Chat', 'Agents & Usage', 'Automations', 'Connectors & MCP', 'Remote & Devices', 'Company IM', 'Profile',
-    ]);
+    expect(navOutline(nav)).toEqual(NAV_ORDER);
+    expect(within(nav).getAllByRole('group').map(group => group.getAttribute('aria-labelledby'))).toHaveLength(5);
+    // jsdom is a browser session: the row says who is signed in.
+    expect(screen.getByTestId('settings8-nav-profile')).toHaveTextContent('Signed in');
     expect(screen.getByTestId('settings8-nav-general')).toHaveAttribute('aria-current', 'page');
     expect(screen.getByTestId('settings-page')).toHaveAttribute('data-section', 'general');
+    expect(screen.getByRole('heading', { level: 1, name: 'General' })).toBeInTheDocument();
     await user.click(screen.getByTestId('settings8-nav-chat'));
-    expect(screen.getByTestId('settings-page')).toHaveTextContent('Chat');
-    // Chat carries the 0.7.7 Chat page (I7 translation pair + botExchangeCap).
-    expect(screen.getByTestId('legacy-chat')).toBeInTheDocument();
-    await user.click(screen.getByTestId('settings8-nav-remote'));
-    expect(screen.getByTestId('legacy-remote')).toBeInTheDocument();
+    expect(screen.getByRole('heading', { level: 1, name: 'Chat' })).toBeInTheDocument();
+    // Chat shows the Chat section only; Translation is its own item. v0.8.2
+    // WS-3b: both are registry pages now, not hosted 0.7.7 sections.
+    expect(screen.getByTestId('settings8-chat')).toHaveAttribute('data-sections', 'chat');
+    expect(screen.queryByTestId('legacy-chat')).toBeNull();
+    await user.click(screen.getByTestId('settings8-nav-translation'));
+    expect(screen.getByTestId('settings8-translation')).toHaveAttribute('data-sections', 'translation');
     await user.click(screen.getByTestId('settings8-nav-agents'));
     expect(screen.getByTestId('agents-page')).toBeInTheDocument();
+    await user.click(screen.getByTestId('settings8-nav-profile'));
+    expect(screen.getByTestId('settings8-nav-profile')).toHaveAttribute('aria-current', 'page');
+    expect(screen.getByRole('heading', { level: 1, name: 'Profile & Account' })).toBeInTheDocument();
+  });
+
+  it('draws one Form header (title + description) and puts page actions on its title row', async () => {
+    const user = userEvent.setup();
+    function WithAction() {
+      return (
+        <>
+          <SettingsHeaderActions><button type="button" data-testid="page-action">Run</button></SettingsHeaderActions>
+          <p>body</p>
+        </>
+      );
+    }
+    registerSettingsPage('browser', WithAction);
+    render(inApp(<Settings />));
+    expect(screen.getByTestId('settings-page')).toHaveAttribute('data-header', 'form');
+    expect(screen.getByText('Where Gian starts and which folders it offers first.')).toBeInTheDocument();
+    await user.click(screen.getByTestId('settings8-nav-browser'));
+    const header = screen.getByRole('heading', { level: 1, name: 'Browser' }).closest('header')!;
+    expect(within(header).getByTestId('page-action')).toBeInTheDocument();
+    expect(screen.getAllByRole('heading', { level: 1 })).toHaveLength(1);
   });
 
   it('General: Default Workspace (from the Host config, changeable) and pinned folders, typed in a browser', async () => {
@@ -90,38 +144,33 @@ describe('Settings full view (0.8 M10)', () => {
     expect(getV08Prefs().pinnedFolders).toEqual([]);
   });
 
-  it('keeps every other 0.7.7 page under General › More with a breadcrumb back', async () => {
+  it('has no More card, no breadcrumb and no second-level page: every page is one sidebar click', async () => {
     const user = userEvent.setup();
-    const more = generalMorePages().map(page => page.key);
-    expect(more).toEqual(expect.arrayContaining(['files', 'browser', 'openwith', 'keymap', 'notifications', 'account', 'archive']));
-    expect(more).not.toContain('appearance');
-    expect(more).not.toContain('remote');
     render(inApp(<Settings />));
-    await user.click(screen.getByTestId('settings8-more-keymap'));
-    expect(screen.getByTestId('legacy-keymap')).toBeInTheDocument();
-    expect(screen.getByTestId('settings-page')).toHaveTextContent('General');
-    await user.click(screen.getByTestId('settings8-crumb'));
-    expect(screen.getByTestId('settings8-general')).toBeInTheDocument();
+    expect(screen.queryByText('More')).toBeNull();
+    expect(document.querySelector('[data-testid^="settings8-more-"]')).toBeNull();
+    // Language is hidden while English is the only locale (Q5).
+    expect(screen.queryByRole('combobox', { name: 'Language' })).toBeNull();
+    for (const key of ['shortcuts', 'notifications', 'updates', 'archive', 'files', 'browser', 'terminal', 'openwith'] as const) {
+      await user.click(screen.getByTestId(`settings8-nav-${key}`));
+      expect(screen.getByTestId('settings-page')).toHaveAttribute('data-section', key);
+      expect(screen.queryByTestId('settings8-crumb')).toBeNull();
+      expect(screen.getAllByRole('heading', { level: 1 })).toHaveLength(1);
+    }
   });
 
-  it('maps 0.7.7 deep links onto the 0.8 sections', () => {
-    expect(locationForLegacy('translation')).toEqual({ section: 'chat', legacy: 'translation' });
-    expect(locationForLegacy('remote')).toEqual({ section: 'remote', legacy: 'remote' });
-    expect(locationForLegacy('updates')).toEqual({ section: 'general', legacy: 'updates' });
-  });
-
-  it('shows the Automations slot, lane 1\'s Company IM page (not the slot), today\'s MCP page under Connectors, and registered pages over both', async () => {
+  it('shows Automations, Connectors and registered pages without exposing Slack Bridge', async () => {
     const user = userEvent.setup();
-    render(inApp(<Settings renderConnectors={() => <div>MCP servers</div>} />));
+    render(inApp(<Settings />));
     await user.click(screen.getByTestId('settings8-nav-automations'));
-    expect(screen.getByTestId('settings8-slot-automations')).toBeInTheDocument();
-    await user.click(screen.getByTestId('settings8-nav-company-im'));
-    // 0.8 integration: SettingsBody registers `companyIm` (lane 1), so the
-    // M10 view renders that page in the Company IM section instead of the slot.
-    expect(screen.queryByTestId('settings8-slot-company-im')).not.toBeInTheDocument();
-    expect(screen.getByTestId('legacy-companyIm')).toBeInTheDocument();
+    expect(screen.getByTestId('automations-page')).toBeInTheDocument();
+    // v0.8.2 WS-3c: the shell draws the title row (no `ownHeader` any more).
+    expect(screen.getByRole('heading', { level: 1, name: 'Automations' })).toBeInTheDocument();
+    expect(screen.getByTestId('settings-page')).toHaveAttribute('data-header', 'list-detail');
     await user.click(screen.getByTestId('settings8-nav-connectors'));
-    expect(screen.getByTestId('settings8-connectors-legacy')).toHaveTextContent('MCP servers');
+    expect(screen.getByTestId('connectors-page')).toHaveTextContent('MCP servers');
+    expect(screen.queryByTestId('settings8-nav-slack-bridge')).toBeNull();
+    expect(screen.getByTestId('connectors-page')).not.toHaveTextContent('Slack Bridge');
     registerSettingsPage('company-im', () => <div data-testid="lane1-company-im">enroll</div>);
     await user.click(screen.getByTestId('settings8-nav-company-im'));
     expect(screen.getByTestId('lane1-company-im')).toBeInTheDocument();
@@ -129,7 +178,7 @@ describe('Settings full view (0.8 M10)', () => {
 
   it('Profile: display name and the compact Upload | Letter picker with 8 colours', async () => {
     const user = userEvent.setup();
-    render(inApp(<Settings initial={{ section: 'profile', legacy: null }} />));
+    render(inApp(<Settings initial={{ section: 'profile' }} />));
     const picker = screen.getByTestId('avatar-picker');
     expect(within(picker).getByTestId('avatar-mode-letter')).toHaveAttribute('aria-checked', 'true');
     expect(within(picker).getAllByRole('radio').filter(node => node.classList.contains('sw8'))).toHaveLength(8);
@@ -184,27 +233,44 @@ describe('IdeShell full view (Settings)', () => {
 });
 
 describe('Avatar popover items (mock 1 --avatar)', () => {
-  it('changes Theme and Accent through settings.save, omits Agent usage, and jumps to Profile on Edit', async () => {
+  // v0.8.2 WS-6a (settings-ux.md §3): the theme row is the Light / Dark /
+  // System mode plus the skin on screen, which opens Settings › Appearance;
+  // the accent dots went (no accent picker with integrated skins), so the
+  // Theme/Accent assertions became mode and skin-row assertions.
+  it('changes the mode through settings.save, opens Appearance from the skin row, omits Agent usage, and jumps to Profile on Edit', async () => {
     const user = userEvent.setup();
     const onPatch = vi.fn();
     const onOpenSettings = vi.fn();
     const onOpenProfile = vi.fn();
+    const onOpenAppearance = vi.fn();
+    const { unmount } = render(inApp(
+      <AvatarQuickPopover
+        onOpenSettings={onOpenSettings}
+        onOpenProfile={onOpenProfile}
+        onOpenAppearance={onOpenAppearance}
+        appearance={{ config: { appearance_mode: 'light', skin_light: 'harbor', skin_dark: 'nocturne' }, onPatch }}
+      />,
+    ));
+    await user.click(screen.getByTestId('topbar-avatar'));
+    expect(screen.getByTestId('avatar-mode-light')).toHaveAttribute('aria-checked', 'true');
+    await user.click(screen.getByTestId('avatar-mode-dark'));
+    expect(onPatch).toHaveBeenLastCalledWith({ appearance_mode: 'dark' });
+    await user.click(screen.getByTestId('avatar-mode-system'));
+    expect(onPatch).toHaveBeenLastCalledWith({ appearance_mode: 'system' });
+    expect(screen.queryByTestId('avatar-accent-teal')).toBeNull();
+    expect(screen.getByTestId('avatar-skin')).toHaveTextContent('Harbor');
+    await user.click(screen.getByTestId('avatar-skin'));
+    expect(onOpenAppearance).toHaveBeenCalledTimes(1);
+    expect(onOpenSettings).not.toHaveBeenCalled();
+    unmount();
     render(inApp(
       <AvatarQuickPopover
         onOpenSettings={onOpenSettings}
         onOpenProfile={onOpenProfile}
-        appearance={{ theme: 'warm', accent: 'ember', lightTheme: 'warm', onPatch }}
+        appearance={{ config: { appearance_mode: 'light', skin_light: 'harbor', skin_dark: 'nocturne' }, onPatch }}
       />,
     ));
     await user.click(screen.getByTestId('topbar-avatar'));
-    expect(screen.getByTestId('avatar-theme-light')).toHaveAttribute('aria-checked', 'true');
-    await user.click(screen.getByTestId('avatar-theme-dark'));
-    expect(onPatch).toHaveBeenLastCalledWith({ theme: 'dark' });
-    await user.click(screen.getByTestId('avatar-theme-auto'));
-    expect(onPatch).toHaveBeenLastCalledWith({ theme: 'system' });
-    expect(screen.getByTestId('avatar-accent-ember')).toHaveAttribute('aria-checked', 'true');
-    await user.click(screen.getByTestId('avatar-accent-teal'));
-    expect(onPatch).toHaveBeenLastCalledWith({ accent: 'teal' });
     expect(screen.queryByTestId('avatar-usage')).toBeNull();
     expect(screen.queryByTestId('avatar-usage-empty')).toBeNull();
     expect(screen.getByTestId('avatar-popover')).not.toHaveTextContent(/Agent usage/i);
@@ -218,7 +284,7 @@ describe('Avatar popover items (mock 1 --avatar)', () => {
   it('closes the popover and opens Settings directly on Profile even when another Settings tab was previously active', async () => {
     function Harness() {
       const [settingsOpen, setSettingsOpen] = useState(false);
-      const [location, setLocation] = useState<SettingsLocation>({ section: 'chat', legacy: 'chat' });
+      const [location, setLocation] = useState<SettingsLocation>({ section: 'chat' });
       const navigateSettings = (next: SettingsLocation) => {
         setLocation(next);
         setSettingsOpen(true);
@@ -227,18 +293,17 @@ describe('Avatar popover items (mock 1 --avatar)', () => {
         <>
           <AvatarQuickPopover
             onOpenSettings={() => setSettingsOpen(true)}
-            onOpenProfile={() => navigateSettings({ section: 'profile', legacy: null })}
+            onOpenProfile={() => navigateSettings({ section: 'profile' })}
           />
           {settingsOpen && (
             <>
-              <SettingsNav active={location.section} onSelect={section => navigateSettings({ section, legacy: null })} />
+              <SettingsNav active={location.section} onSelect={section => navigateSettings({ section })} />
               <SettingsView
                 location={location}
                 config={config}
                 patch={vi.fn()}
                 onNavigate={navigateSettings}
-                renderLegacy={key => <div data-testid={`legacy-${key}`}>legacy {key}</div>}
-                renderAgents={() => <div data-testid="agents-page">agents</div>}
+                host={host}
               />
             </>
           )}

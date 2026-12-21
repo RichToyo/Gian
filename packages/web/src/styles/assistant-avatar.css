@@ -95,4 +95,29 @@
   font-size: 12.5px; color: var(--text-2);
 }
 .bot-agent-notice svg { flex: none; color: var(--danger, #b94141); }
-.bot-ask .needs-you-top { display: flex; align-items: center; gap: 6px; }
+/* Above a bot's composer: the bot's open question (WS-7, on the WS-2 card,
+   chip and buttons; sentence case, no eyebrow, no side stripe). */
+.bot-ask {
+  flex: none;
+  width: calc(100% - 32px); max-width: var(--chat-col);
+  margin: 0 auto var(--space-2);
+  border-radius: var(--r-lg);
+}
+.bot-ask-head { display: flex; align-items: center; gap: var(--space-2); min-width: 0; }
+.bot-ask-worker {
+  min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  color: var(--text-2);
+  font: var(--fw-small) var(--type-small)/var(--lh-small) var(--font-sans);
+}
+.bot-ask-question { margin-top: var(--space-2); color: var(--text); font: var(--fw-body) var(--type-body)/var(--lh-body) var(--font-sans); }
+.bot-ask-options { display: flex; flex-wrap: wrap; gap: var(--space-2); margin-top: var(--space-3); }
+.bot-ask-answer { display: flex; align-items: center; gap: var(--space-2); margin-top: var(--space-3); }
+.bot-ask-input {
+  flex: 1; min-width: 0;
+  height: var(--ctl-h-sm); padding: 0 10px;
+  border: 0; border-radius: var(--r-sm);
+  background: var(--surface-2); color: var(--text);
+  font: var(--fw-body) var(--type-small)/1 var(--font-sans);
+}
+.bot-ask-input::placeholder { color: var(--text-3); }
+.bot-ask-input:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 1px; }

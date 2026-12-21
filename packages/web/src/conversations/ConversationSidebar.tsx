@@ -1,23 +1,38 @@
 /**
- * The 0.8 local IM sidebar (PRD §4.2; im-sidebar-model.ts): Threads, Later and
- * Drafts, then the collapsible Channels and one DMs section for local and
- * remote bots. No session filters, repositories or Worker trees (those live
- * in Bots & Sessions). Rows carry unread counts, a Needs-you dot, owner
- * @mention pills and a pencil for an unsent draft; a DM row has its bot's
- * presence dot, and a remote bot's row its host badge (offline: dimmed with
- * the host's wifi-off badge). Sections fold and stay folded
- * (section-collapse.ts).
+ * The local IM sidebar (0.8 PRD §4.2; v0.8.2 im.md §4): Threads, Later and
+ * Drafts, then the collapsible Channels and Direct messages sections for
+ * local and remote bots. No session filters, repositories or Worker trees
+ * (those live in Bots & Sessions).
+ *
+ * v0.8.2 (WS-5a) makes it quiet (im.md changes #6, #9's Unreads view, #10):
+ * - one trailing indicator per row, by priority: @mention (accent pill) >
+ *   Needs you (warning dot) > unread count (neutral pill) > draft pencil;
+ * - unread rows are semibold, read rows regular in `--text-2`;
+ * - a collapsed section keeps its unread and open rows, counts its unread
+ *   conversations in the header and ends with "N more";
+ * - an Unreads view (⌘⇧A, stored, see section-collapse.ts) lists only the
+ *   rows that want the owner; there is no toggle row on screen (owner
+ *   decision 2026-12-21), and a new DM starts from the Direct messages "+";
+ * - a remote bot's host is a muted "@ host" suffix; offline dims the row;
+ * - no divider lines anywhere (styles/im-sidebar.css).
  */
-import type { ReactNode } from 'react';
-import { AtSign, Bookmark, ChevronDown, ChevronRight, FilePenLine, Hash, MessagesSquare, Monitor, Pencil, Plus, Shield, WifiOff } from 'lucide-react';
+import { type MouseEvent, type ReactNode } from 'react';
+import { Bookmark, ChevronDown, ChevronRight, FilePenLine, Hash, MessagesSquare, Monitor, MoreHorizontal, Pencil, Plus, Shield, WifiOff } from 'lucide-react';
 import { BotAvatar } from '../components/AssistantAvatar.js';
+import { useAnchoredMenu, useContextMenu, type ContextMenuEntry } from '../components/ContextMenu.js';
 import { useT } from '../i18n/index.js';
+import { StatusDot } from '../ui/index.js';
 import { Slot, useGroupSlots } from './group-slots.js';
-import { useCollapsedSections, type SidebarSectionId } from './section-collapse.js';
-import type { ImChannelRow, ImDmRow, ImSidebarModel } from './im-sidebar-model.js';
+import { useCollapsedSections, useImSidebarView, type SidebarSectionId } from './section-collapse.js';
+import {
+  isActiveRow, isUnreadRow, rowIndicator, sectionView,
+  type ImChannelRow, type ImDmRow, type ImSidebarModel, type ImSidebarRow,
+} from './im-sidebar-model.js';
 
 const fill = (template: string, values: Record<string, string | number>) =>
   Object.entries(values).reduce((text, [key, value]) => text.split(`{${key}}`).join(String(value)), template);
+/** A count string from a `<key>.one` / `<key>.many` pair (the en.ts pattern). */
+const count = (t: (key: string) => string, key: string, n: number) => (n === 1 ? t(`${key}.one`) : fill(t(`${key}.many`), { n }));
 
 export interface SidebarActions {
   openChannel(channelId: string): void;
@@ -26,15 +41,29 @@ export interface SidebarActions {
   startDm?(): void;
 }
 
+/**
+ * The row ⋯ menu (im.md §4 "Hover"). Each item shows only when its action is
+ * wired; with none wired the row has no ⋯ button. Mute and Move to section
+ * wait for Host support (Mute has no directory field; user sections are
+ * deferred, Q13).
+ */
+export interface SidebarRowActions {
+  /** Mark the conversation read (shown on unread rows). */
+  markRead?(row: ImSidebarRow): void;
+  /** Leave a channel. */
+  leave?(row: ImChannelRow): void;
+}
+
 /** A utility entry: whether it is open and its count. */
 export interface UtilityEntry { count: number; active: boolean; onOpen: () => void }
-/** The Threads entry: followed threads with unread replies. Absent until a followed-threads source exists. */
+/** The Threads entry: followed threads with unread replies (0 without a followed-threads source). */
 export interface ThreadsEntry { unread: number; active: boolean; onOpen: () => void }
 
-export function ConversationSidebar({ model, activeKey, actions, threads, later, drafts }: {
+export function ConversationSidebar({ model, activeKey, actions, rowActions, threads, later, drafts }: {
   model: ImSidebarModel;
   activeKey: string | null;
   actions: SidebarActions;
+  rowActions?: SidebarRowActions;
   threads?: ThreadsEntry;
   /** Saved messages (M4.2), when the Host serves them. */
   later?: UtilityEntry;
@@ -44,141 +73,198 @@ export function ConversationSidebar({ model, activeKey, actions, threads, later,
   const t = useT();
   const slots = useGroupSlots();
   const [collapsed, setCollapsed] = useCollapsedSections();
-  const attention = (rows: ReadonlyArray<ImChannelRow | ImDmRow>) => rows.some(row => row.unread > 0 || row.needsYou > 0 || row.mentions > 0);
+  // The Unreads view (⌘⇧A, see use-app-shortcuts.ts) has no toggle on screen.
+  const [view] = useImSidebarView();
+  const channels = sectionView(model.channels, { collapsed: collapsed.has('channels'), view, activeKey });
+  const dms = sectionView(model.dms, { collapsed: collapsed.has('dms'), view, activeKey });
+  const caughtUp = view === 'unreads' && channels.rows.length + dms.rows.length === 0;
 
   return (
-    <nav className="cv-side" aria-label={t('conversations.sidebar.label')} data-testid="conversation-sidebar">
-      <div className="cv-utils" data-testid="im-utilities">
+    <nav className="ims" aria-label={t('conversations.sidebar.label')} data-testid="conversation-sidebar" data-view={view}>
+      <div className="ims-utils" data-testid="im-utilities">
         {threads && (
-          <button type="button" className="cv-row cv-util cv-threads-entry" aria-current={threads.active ? 'page' : undefined}
+          <button type="button" className="ims-row ims-util" aria-current={threads.active ? 'page' : undefined}
                   data-testid="threads-entry" data-unread={threads.unread > 0 ? 'true' : undefined} onClick={threads.onOpen}>
-            <MessagesSquare className="cv-ch-hash" aria-hidden />
-            <span className="cv-row-main"><span className="cv-row-title">{t('conversations.threads.title')}</span></span>
+            <MessagesSquare className="ims-ic" aria-hidden />
+            <span className="ims-name"><span className="ims-title">{t('conversations.threads.title')}</span></span>
             {threads.unread > 0 && (
-              <span className="cv-badges">
-                <span className="cv-dot" data-tone="unread" role="img" data-testid="threads-entry-dot"
-                      aria-label={fill(t('conversations.threads.unreadN'), { n: threads.unread })} />
-              </span>
+              <span className="ims-count ims-trail" data-testid="threads-entry-count"
+                    aria-label={fill(t('conversations.threads.unreadN'), { n: threads.unread })}>{threads.unread}</span>
             )}
           </button>
         )}
-        {later && <Utility id="later" icon={<Bookmark className="cv-ch-hash" aria-hidden />} label={t('im.saved.later')} entry={later} />}
-        {drafts && <Utility id="drafts" icon={<FilePenLine className="cv-ch-hash" aria-hidden />} label={t('im.drafts.title')} entry={drafts} />}
+        {later && <Utility id="later" icon={<Bookmark className="ims-ic" aria-hidden />} label={t('im.saved.later')} entry={later} />}
+        {drafts && <Utility id="drafts" icon={<FilePenLine className="ims-ic" aria-hidden />} label={t('im.drafts.title')} entry={drafts} />}
       </div>
 
-      <section className="cv-sec" aria-labelledby="cv-sec-channels" data-testid="section-channels"
-               data-collapsed={collapsed.has('channels') ? 'true' : undefined}>
-        <SectionHeader id="channels" label={t('conversations.section.channels')} collapsed={collapsed.has('channels')}
-                       onCollapse={setCollapsed} attention={attention(model.channels)}>
-          {/* Group track: channel creation. Inert until groups are negotiated. */}
-          <Slot component={slots.channelCreate} />
-        </SectionHeader>
-        {!collapsed.has('channels') && model.channels.map(row => (
-          <button key={row.key} type="button" className="cv-row cv-ch" aria-current={activeKey === row.key ? 'page' : undefined}
-                  data-testid={row.key} data-unread={row.unread > 0 ? 'true' : undefined} onClick={() => actions.openChannel(row.entry.channelId)}>
-            <Hash className="cv-ch-hash" aria-hidden />
-            <span className="cv-row-main"><span className="cv-row-title">{row.entry.title}</span></span>
-            <Markers row={row} />
-          </button>
+      <Section id="channels" label={t('conversations.section.channels')} collapsed={collapsed.has('channels')}
+               onCollapse={setCollapsed} section={channels}
+               empty={view === 'all' && model.channels.length === 0 ? t('conversations.channels.none') : null}
+               add={<Slot component={slots.channelCreate} />}>
+        {channels.rows.map(row => (
+          <SidebarItem key={row.key} row={row} active={isActiveRow(row, activeKey)} rowActions={rowActions}
+                       onOpen={() => actions.openChannel(row.entry.channelId)} />
         ))}
-        {!collapsed.has('channels') && model.channels.length === 0 && <p className="cv-empty-line">{t('conversations.channels.none')}</p>}
-      </section>
+      </Section>
 
-      <section className="cv-sec" aria-labelledby="cv-sec-dms" data-testid="section-dms"
-               data-collapsed={collapsed.has('dms') ? 'true' : undefined}>
-        <SectionHeader id="dms" label={t('im.section.dms')} collapsed={collapsed.has('dms')} onCollapse={setCollapsed} attention={attention(model.dms)}>
-          {actions.startDm && (
-            <button type="button" className="cv-add" aria-label={t('im.startDm.title')} title={t('im.startDm.title')}
-                    data-testid="bot-add" onClick={actions.startDm}><Plus aria-hidden /></button>
-          )}
-        </SectionHeader>
-        {!collapsed.has('dms') && model.dms.map(row => (
-          <DmEntry key={row.key} row={row} active={activeKey === row.key || (row.bot !== null && activeKey === `bot:${row.bot.id}`)}
-                   onOpen={() => (row.channelId ? actions.openChannel(row.channelId) : row.bot && actions.openBot(row.bot.id))} />
+      <Section id="dms" label={t('im.sidebar.section.dms')} collapsed={collapsed.has('dms')} onCollapse={setCollapsed} section={dms}
+               empty={view === 'all' && model.dms.length === 0 ? t('im.dms.none') : null}
+               add={actions.startDm && (
+                 <button type="button" className="ims-add" aria-label={t('im.startDm.title')} title={t('im.startDm.title')}
+                         data-testid="bot-add" onClick={actions.startDm}><Plus aria-hidden /></button>
+               )}>
+        {dms.rows.map(row => (
+          <SidebarItem key={row.key} row={row} active={isActiveRow(row, activeKey)} rowActions={rowActions}
+                       onOpen={() => (row.channelId ? actions.openChannel(row.channelId) : row.bot && actions.openBot(row.bot.id))} />
         ))}
-        {!collapsed.has('dms') && model.dms.length === 0 && <p className="cv-empty-line">{t('im.dms.none')}</p>}
-      </section>
+      </Section>
+
+      {caughtUp && <p className="ims-empty" data-testid="im-sidebar-caught-up">{t('im.sidebar.caughtUp')}</p>}
     </nav>
   );
 }
 
 function Utility({ id, icon, label, entry }: { id: string; icon: ReactNode; label: string; entry: UtilityEntry }) {
   return (
-    <button type="button" className="cv-row cv-util" aria-current={entry.active ? 'page' : undefined} data-testid={`im-${id}-entry`} onClick={entry.onOpen}>
+    <button type="button" className="ims-row ims-util" aria-current={entry.active ? 'page' : undefined} data-testid={`im-${id}-entry`} onClick={entry.onOpen}>
       {icon}
-      <span className="cv-row-main"><span className="cv-row-title">{label}</span></span>
-      {entry.count > 0 && <span className="cv-badges"><span className="cv-util-n" data-testid={`im-${id}-count`}>{entry.count}</span></span>}
+      <span className="ims-name"><span className="ims-title">{label}</span></span>
+      {entry.count > 0 && <span className="ims-count ims-trail" data-tone="quiet" data-testid={`im-${id}-count`}>{entry.count}</span>}
     </button>
   );
 }
 
-/** A section header that folds its section. The fold is remembered; a
- *  folded section with unread, Needs-you or mentioned rows keeps a dot on its header. */
-function SectionHeader({ id, label, collapsed, onCollapse, attention, children }: {
+/**
+ * A section: a divider-free, sentence-case header that folds it (remembered),
+ * with its "+" on hover; folded, it counts the conversations that want the
+ * owner and ends with "N more" (which unfolds it).
+ */
+function Section({ id, label, collapsed, onCollapse, section, empty, add, children }: {
   id: SidebarSectionId;
   label: string;
   collapsed: boolean;
   onCollapse: (id: SidebarSectionId, collapsed: boolean) => void;
-  attention: boolean;
-  children?: ReactNode;
+  section: { hidden: number; attention: number };
+  empty: string | null;
+  add?: ReactNode;
+  children: ReactNode;
 }) {
   const t = useT();
   return (
-    <header className="cv-sec-hd">
-      <h3 id={`cv-sec-${id}`}>
-        <button type="button" className="cv-sec-toggle" aria-expanded={!collapsed} data-testid={`section-${id}-toggle`}
-                onClick={() => onCollapse(id, !collapsed)}>
-          {collapsed ? <ChevronRight aria-hidden /> : <ChevronDown aria-hidden />}
-          {label}
-          {collapsed && attention && <i className="cv-dot" data-tone="unread" role="img" aria-label={t('conversations.section.hasUnread')} />}
-        </button>
-      </h3>
+    <section className="ims-sec" aria-labelledby={`cv-sec-${id}`} data-testid={`section-${id}`} data-collapsed={collapsed ? 'true' : undefined}>
+      <header className="ims-sec-hd">
+        <h3 id={`cv-sec-${id}`}>
+          <button type="button" className="ims-sec-toggle" aria-expanded={!collapsed} data-testid={`section-${id}-toggle`}
+                  onClick={() => onCollapse(id, !collapsed)}>
+            <span className="ims-sec-label">{label}</span>
+            {collapsed ? <ChevronRight className="ims-chev" aria-hidden /> : <ChevronDown className="ims-chev" aria-hidden />}
+            {collapsed && section.attention > 0 && (
+              <span className="ims-count" data-tone="quiet" role="img" data-testid={`section-${id}-count`}
+                    aria-label={count(t, 'im.sidebar.section.unread', section.attention)}>{section.attention}</span>
+            )}
+          </button>
+        </h3>
+        {add && <span className="ims-sec-add">{add}</span>}
+      </header>
       {children}
-    </header>
+      {collapsed && section.hidden > 0 && (
+        <button type="button" className="ims-more-line" data-testid={`section-${id}-more`} onClick={() => onCollapse(id, false)}>
+          {fill(t('im.sidebar.section.moreN'), { n: section.hidden })}
+        </button>
+      )}
+      {!collapsed && empty && <p className="ims-empty">{empty}</p>}
+    </section>
   );
 }
 
-/** Draft pencil, Needs-you dot, @mention pill, unread count (in that order, as drawn). */
-function Markers({ row }: { row: ImChannelRow | ImDmRow }) {
+/** One conversation row (and its ⋯ menu when row actions are wired). */
+function SidebarItem({ row, active, rowActions, onOpen }: {
+  row: ImSidebarRow;
+  active: boolean;
+  rowActions: SidebarRowActions | undefined;
+  onOpen: () => void;
+}) {
   const t = useT();
-  if (!row.draft && !row.needsYou && !row.mentions && !row.unread) return null;
+  const openAt = useContextMenu();
+  const openUnder = useAnchoredMenu();
+  const entries: ContextMenuEntry[] = [];
+  if (rowActions?.markRead && isUnreadRow(row)) entries.push({ id: 'read', label: t('im.sidebar.row.markRead'), onSelect: () => rowActions.markRead!(row) });
+  if (rowActions?.leave && row.kind === 'channel') entries.push({ id: 'leave', label: t('im.sidebar.row.leave'), danger: true, onSelect: () => rowActions.leave!(row) });
+  const title = row.kind === 'channel' ? row.entry.title : row.title;
+  const offline = row.kind === 'dm' && row.host !== null && !row.host.connected;
   return (
-    <span className="cv-badges">
-      {row.draft && <Pencil className="cv-draft" role="img" aria-label={t('im.row.draft')} data-testid={`${row.key}:draft`} />}
-      {row.needsYou > 0 && <i className="cv-dot" data-tone="need" role="img" aria-label={t('conversations.badge.needs')} />}
-      {row.mentions > 0 && (
-        <span className="cv-mention" aria-label={fill(t('im.row.mentionsN'), { n: row.mentions })} data-testid={`${row.key}:mentions`}>
-          <AtSign aria-hidden />{row.mentions}
+    <div className="ims-item" data-active={active ? 'true' : undefined}
+         onContextMenu={entries.length ? (event: MouseEvent) => openAt(event, entries) : undefined}>
+      <button type="button" className="ims-row" aria-current={active ? 'page' : undefined} data-testid={row.key}
+              data-unread={isUnreadRow(row) ? 'true' : undefined} data-draft={row.draft ? 'true' : undefined}
+              data-presence={row.kind === 'dm' ? row.presence : undefined} data-offline={offline ? 'true' : undefined}
+              onClick={onOpen}>
+        {row.kind === 'channel' ? <Hash className="ims-ic ims-hash" aria-hidden /> : <DmAvatar row={row} />}
+        <span className="ims-name">
+          <span className="ims-title">{title}</span>
+          {row.kind === 'dm' && row.host && <HostSuffix host={row.host} />}
         </span>
+        <Indicator row={row} />
+      </button>
+      {entries.length > 0 && (
+        <button type="button" className="ims-more" aria-label={fill(t('im.sidebar.row.more'), { name: title })} aria-haspopup="menu"
+                data-testid={`${row.key}:more`} onClick={event => openUnder(event.currentTarget, entries)}>
+          <MoreHorizontal aria-hidden />
+        </button>
       )}
-      {row.unread > 0 && <span className="cv-count" aria-label={fill(t('conversations.badge.unreadN'), { n: row.unread })}>{row.unread}</span>}
+    </div>
+  );
+}
+
+/** The row's one trailing indicator (mention > Needs you > unread > draft). */
+function Indicator({ row }: { row: ImSidebarRow }) {
+  const t = useT();
+  const indicator = rowIndicator(row);
+  if (!indicator) return null;
+  switch (indicator.kind) {
+    case 'mention':
+      return (
+        <span className="ims-count ims-trail" data-tone="mention" role="img" data-testid={`${row.key}:mentions`}
+              aria-label={count(t, 'im.sidebar.row.mentions', indicator.n)}>@{indicator.n}</span>
+      );
+    case 'needs':
+      return <StatusDot tone="warning" className="ims-trail" data-testid={`${row.key}:needs`} label={t('conversations.badge.needs')} />;
+    case 'unread':
+      return (
+        <span className="ims-count ims-trail" role="img" data-testid={`${row.key}:count`}
+              aria-label={fill(t('conversations.badge.unreadN'), { n: indicator.n })}>{indicator.n}</span>
+      );
+    case 'draft':
+      return <Pencil className="ims-draft ims-trail" role="img" aria-label={t('im.row.draft')} data-testid={`${row.key}:draft`} />;
+  }
+}
+
+function DmAvatar({ row }: { row: ImDmRow }) {
+  const t = useT();
+  const look = row.bot ?? { id: row.member?.id ?? row.key, name: row.title };
+  return (
+    <span className="ims-av">
+      {row.security ? <Shield size={16} aria-hidden /> : <BotAvatar bot={look} size={20} />}
+      {!row.security && (
+        <i className="ims-presence" data-presence={row.presence} role="img" aria-label={t(`im.presence.${row.presence}`)}
+           data-testid={`${row.key}:presence`} />
+      )}
     </span>
   );
 }
 
-function DmEntry({ row, active, onOpen }: { row: ImDmRow; active: boolean; onOpen: () => void }) {
+/** A remote bot's host as a quiet "@ host" suffix (im.md change #10). */
+function HostSuffix({ host }: { host: { name: string; connected: boolean } }) {
   const t = useT();
-  const look = row.bot ?? { id: row.member?.id ?? row.key, name: row.title };
+  const label = host.connected ? `@ ${host.name}` : fill(t('groups.host.offline'), { host: host.name });
   return (
-    <button type="button" className="cv-row cv-dm" aria-current={active ? 'page' : undefined} data-testid={row.key}
-            data-presence={row.presence} data-unread={row.unread > 0 ? 'true' : undefined} onClick={onOpen}>
-      <span className="cv-dm-av">
-        {row.security ? <Shield size={16} aria-hidden /> : <BotAvatar bot={look} size={20} />}
-        {!row.security && (
-          <i className="cv-presence" data-presence={row.presence} role="img" aria-label={t(`im.presence.${row.presence}`)}
-             data-testid={`${row.key}:presence`} />
-        )}
-      </span>
-      <span className="cv-row-main">
-        <span className="cv-row-title">{row.title}</span>
-      </span>
-      {row.host && <HostBadge host={row.host} />}
-      <Markers row={row} />
-    </button>
+    <span className="ims-host" data-off={host.connected ? undefined : 'true'} title={label} data-testid="host-badge">@ {host.name}</span>
   );
 }
 
-/** A remote bot's host (`@ Mac mini`); offline: the wifi-off badge, dimmed. */
+/** A remote bot's host badge (`@ Mac mini`; offline: the wifi-off badge,
+ *  dimmed). The conversation head and the bot profile use it; the sidebar
+ *  draws the quieter suffix above. */
 export function HostBadge({ host }: { host: { name: string; connected: boolean } }) {
   const t = useT();
   const label = host.connected ? `@ ${host.name}` : fill(t('groups.host.offline'), { host: host.name });

@@ -4,7 +4,7 @@
  * with the 0.7.3 Messages list, which already folds `bots` and `repos` (its
  * Sessions header), so a section keeps its state across both sidebars.
  */
-import { useCallback, useState } from 'react';
+import { useCallback, useState, useSyncExternalStore } from 'react';
 
 export type SidebarSectionId = 'channels' | 'bots' | 'repos' | 'dms';
 
@@ -37,4 +37,40 @@ export function useCollapsedSections(): [ReadonlySet<string>, (id: SidebarSectio
     });
   }, []);
   return [collapsed, set];
+}
+
+/**
+ * v0.8.2 IM sidebar view (im.md §4, change #9 "Unreads view"): `all` lists
+ * every conversation, `unreads` only those that are unread or need the owner.
+ * One stored value, shared by every mounted toggle (the sidebar's own and a
+ * shell header's), so they never disagree.
+ */
+export type ImSidebarView = 'all' | 'unreads';
+
+export const IM_SIDEBAR_VIEW_KEY = 'gian.im.sidebar.view';
+
+const viewListeners = new Set<() => void>();
+
+export function loadImSidebarView(): ImSidebarView {
+  try {
+    return globalThis.localStorage?.getItem(IM_SIDEBAR_VIEW_KEY) === 'unreads' ? 'unreads' : 'all';
+  } catch {
+    return 'all';
+  }
+}
+
+export function saveImSidebarView(view: ImSidebarView): void {
+  try { globalThis.localStorage?.setItem(IM_SIDEBAR_VIEW_KEY, view); } catch { /* not essential */ }
+  for (const listener of [...viewListeners]) listener();
+}
+
+function subscribeImSidebarView(listener: () => void): () => void {
+  viewListeners.add(listener);
+  return () => { viewListeners.delete(listener); };
+}
+
+/** The IM sidebar view and its setter (persisted, live across toggles). */
+export function useImSidebarView(): [ImSidebarView, (view: ImSidebarView) => void] {
+  const view = useSyncExternalStore(subscribeImSidebarView, loadImSidebarView, () => 'all' as const);
+  return [view, saveImSidebarView];
 }

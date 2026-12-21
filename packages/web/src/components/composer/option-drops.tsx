@@ -1,11 +1,33 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { Brain, ChevronDown, Cpu, ShieldPlus } from 'lucide-react';
 import type { NativeConfigOption, NativeConfigValue } from '@gian/shared';
 import {
   nativeChoiceDisplayLabel,
   nativeChoiceLabel,
 } from './capabilities.js';
 import type { NativeOptionRole } from './capabilities.js';
+import './option-chips.css';
+
+/**
+ * v0.8.2 WS-6b (audit B-03): the session composer's model, effort and
+ * permission controls are bordered option chips: a leading icon, the value,
+ * and a caret that says "this opens a menu". The read-only composer
+ * (`Composer readOnly`) keeps the chips but disables them and drops the
+ * caret, so nothing there looks or acts like a control.
+ */
+const CHIP_ICONS: Record<NativeOptionRole, typeof Cpu> = { model: Cpu, effort: Brain, mode: ShieldPlus };
+
+/** The leading icon of an option chip. */
+export function OptionChipIcon({ role }: { role: NativeOptionRole }) {
+  const Icon = CHIP_ICONS[role];
+  return <span className="cmp-chip-ico" aria-hidden="true"><Icon /></span>;
+}
+
+/** The caret after an option chip's value (hidden while read-only). */
+export function OptionChipCaret() {
+  return <ChevronDown className="cmp-chip-caret" aria-hidden="true" />;
+}
 
 export function useUpDrop(popoverWidth: number, options: { align?: 'left' | 'right' } = {}) {
   const [open, setOpen] = useState(false);
@@ -76,12 +98,16 @@ export function NativeOptionDrop({
       <button
         ref={drop.btnRef}
         type="button"
-        className={`composer-opt ${specialClass} cmp-native-${role}${drop.open ? ' open' : ''}`}
+        className={`composer-opt cmp-chip ${specialClass} cmp-native-${role}${drop.open ? ' open' : ''}`}
         title={option.description ?? option.name}
+        aria-haspopup="dialog"
+        aria-expanded={drop.open}
         disabled={disabled}
         onClick={() => drop.setOpen(open => !open)}
       >
+        <OptionChipIcon role={role} />
         <span className="name">{currentLabel}</span>
+        <OptionChipCaret />
       </button>
       {drop.open && drop.pos && createPortal(
         <div

@@ -24,7 +24,7 @@ import type {
 import { useT } from '../i18n/index.js';
 import { EN } from '../i18n/en.js';
 import { SearchApiError, searchGlobal } from '../api.js';
-import type { NavKey } from './SettingsBody.js';
+import type { NavKey } from '../settings/aliases.js';
 import {
   COMMANDS_SEARCH_REGISTRY,
   SETTINGS_SEARCH_REGISTRY,

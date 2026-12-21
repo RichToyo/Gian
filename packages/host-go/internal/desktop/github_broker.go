@@ -16,13 +16,9 @@ const (
 	gitHubBrokerMaxCatalogBytes = 16 * 1024 * 1024
 	gitHubBrokerMaxReleaseBytes = 64 * 1024 * 1024
 
-	// Operation-specific timeouts matching packages/host/src/agents/github-release-fetch.ts
-	// and packages/host/src/catalog/broker-client.ts (P1-17):
-	// - list / tag metadata: 2s
-	// - latest-catalog AND catalog-asset: 4s
-	// - release-asset (large binary archives): 30s
+	// Leave headroom above Desktop's 20s catalog fetch for UDS delivery.
 	GitHubTimeoutMetadata = 2 * time.Second
-	GitHubTimeoutCatalog  = 4 * time.Second
+	GitHubTimeoutCatalog  = 25 * time.Second
 	GitHubTimeoutRelease  = 30 * time.Second
 )
 
@@ -84,8 +80,7 @@ func TimeoutForOperation(op string) time.Duration {
 }
 
 // Fetch sends a release-metadata request over the Desktop Unix domain socket
-// using operation-specific timeouts (2s metadata, 4s latest-catalog & catalog-asset,
-// 30s release-asset) and validates JSON syntax for metadata responses (P1-17).
+// using operation-specific timeouts and validates JSON metadata responses.
 func (c *GitHubBrokerClient) Fetch(ctx context.Context, req GitHubReleaseRequest) (GitHubReleaseResponse, error) {
 	if c == nil {
 		return GitHubReleaseResponse{}, ErrBrokerUnavailable

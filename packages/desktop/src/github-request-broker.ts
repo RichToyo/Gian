@@ -10,6 +10,7 @@ export const GITHUB_RELEASE_BROKER_SOCKET_ENV = 'GIAN_DESKTOP_GITHUB_BROKER_SOCK
 const BROKER_PATH = '/v1/release-metadata';
 const MAX_REQUEST_BYTES = 8 * 1024;
 const MAX_RESPONSE_BYTES = 512 * 1024;
+const CATALOG_FETCH_MS = 20_000;
 
 export interface GitHubReleaseMetadataBrokerOptions {
   socketPath: string;
@@ -87,6 +88,7 @@ export class GitHubReleaseMetadataBroker {
 
   private async handle(request: IncomingMessage, response: ServerResponse): Promise<void> {
     const controller = new AbortController();
+    let deadline: ReturnType<typeof setTimeout> | undefined;
     const abort = () => controller.abort();
     request.once('aborted', abort);
     response.once('close', abort);
@@ -106,11 +108,22 @@ export class GitHubReleaseMetadataBroker {
         return;
       }
 
+      // Host owns the retry budget. Abort the whole upstream operation,
+      // including redirects and body reads, before the 25s UDS deadline.
+      const catalog = releaseRequest.operation === 'latest-catalog'
+        || releaseRequest.operation === 'catalog-asset';
+      if (catalog) deadline = setTimeout(abort, CATALOG_FETCH_MS);
       const upstream = await this.options.fetchReleaseMetadata(
         releaseRequest,
         controller.signal,
       );
       if (response.destroyed) return;
+      if (catalog && (upstream.status === 403 || upstream.status === 429)) {
+        // An empty or stalled error body must not turn a limit into a 502.
+        void upstream.body?.cancel().catch(() => undefined);
+        sendJson(response, upstream.status, { error: 'github_rate_limited' });
+        return;
+      }
       if (upstream.status === 304) {
         response.statusCode = 304;
         const etag = upstream.headers.get('etag');
@@ -139,11 +152,12 @@ export class GitHubReleaseMetadataBroker {
       response.end(body);
     } catch {
       if (!response.headersSent && !response.destroyed) {
-        sendJson(response, 502, { error: 'github_request_failed' });
+        sendJson(response, controller.signal.aborted ? 504 : 502, { error: 'github_request_failed' });
       } else if (!response.destroyed) {
         response.end();
       }
     } finally {
+      clearTimeout(deadline);
       request.off('aborted', abort);
       response.off('close', abort);
     }

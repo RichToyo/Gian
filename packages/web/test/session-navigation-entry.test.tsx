@@ -33,7 +33,6 @@ import { sessionContractFixture, stateSyncFixture } from './fixtures/ws-contract
 import { makeRun, makeSchedule } from './schedule-fixtures.js';
 import { getMockWebSockets, mockFetch, resetMockWebSockets } from './setup.js';
 import { IDE_LAYOUT_STORAGE_KEY } from '../src/workbench/use-ide-layout.js';
-import { WHERE_MOVED_SEEN_KEY } from '../src/onboarding/where-things-moved.js';
 
 /** 0.8 M8: the 0.7 Messages list no longer stands in for IM, so a session's
  *  row is in Bots & Sessions, under its repo folder (folded at first). */
@@ -48,8 +47,6 @@ async function sessionRow(id: string): Promise<HTMLElement> {
 /** The sidebar starts on Bots & Sessions (top bar IM | Bots, M5). */
 function startOnBots(): void {
   localStorage.setItem(IDE_LAYOUT_STORAGE_KEY, JSON.stringify({ sidebar: { view: 'messages', scope: 'bots' } }));
-  // A stored 0.7 layout would offer "Where things moved" (M8); seen already.
-  localStorage.setItem(WHERE_MOVED_SEEN_KEY, '1');
 }
 
 const workspace: Workspace = {
@@ -1577,7 +1574,6 @@ describe('P1a session navigation entries', () => {
   async function waitForNavigationTrees(): Promise<void> {
     await waitFor(() => {
       expect(requests.some(item => item.url === '/api/working_trees' || item.url.startsWith('/api/working_trees?'))).toBe(true);
-      expect(requests.some(item => item.url === '/api/remote/working-trees')).toBe(true);
     });
     await act(async () => { await Promise.resolve(); });
   }
@@ -1869,27 +1865,30 @@ describe('P1a session navigation entries', () => {
     }
   });
 
-  it('Settings (0.8 M10) lists Connectors & MCP and opens the MCP management there', async () => {
+  it('Settings (v0.8.2 flat sidebar) lists Connectors and opens the MCP management there', async () => {
     const user = userEvent.setup();
     const navigation = installNavigation(null);
     await boot(navigation);
     await deliverSync();
     await openSection(user, 'settings');
     const nav = await screen.findByTestId('settings8-nav');
-    expect([...nav.querySelectorAll('button')].map(node => node.textContent)).toEqual([
-      'General', 'Appearance', 'Chat', 'Agents & Usage', 'Automations', 'Connectors & MCP', 'Remote & Devices', 'Company IM', 'Profile',
+    expect([...nav.querySelectorAll('.set-nav-item')].map(node => node.textContent)).toEqual([
+      'General', 'Appearance', 'Notifications', 'Shortcuts',
+      'Chat', 'Translation', 'Company IM',
+      'Agents', 'Automations', 'Connectors',
+      'Files & Git', 'Browser', 'Terminal', 'Open With',
+      'Archive', 'Updates & About',
     ]);
     const mcp = screen.getByTestId('settings8-nav-connectors');
     await user.click(mcp);
     await waitFor(() => expect(mcp).toHaveAttribute('aria-current', 'page'));
-    // The 0.8 registry (M7, mock 6); agent customizations stay one click away.
-    await waitFor(() => expect(screen.getByTestId('conn8-settings')).toHaveTextContent('Official · Built-in'));
+    // The 0.8 registry (M7, mock 6). The legacy agent customizations view
+    // was removed in v0.8.2 (WS-1b): no link out of the registry.
+    // v0.8.2 WS-3c (audit S-17): sentence-case group labels without middots.
+    await waitFor(() => expect(screen.getByTestId('conn8-group-builtin')).toHaveTextContent(/^Built-in/));
     expect(screen.getByTestId('conn8-detail')).toHaveTextContent('Gian Built-in MCP');
-    await user.click(screen.getByTestId('conn8-open-customizations'));
-    // I3: skills, hooks and rules only; no per-agent MCP inventory to switch to.
-    await waitFor(() => expect(screen.getByTestId('settings-page')).toHaveTextContent('Skills & rules'));
+    expect(screen.queryByTestId('conn8-open-customizations')).toBeNull();
     expect(screen.queryByTestId('open-connectors')).toBeNull();
-    expect(screen.getByTestId('settings-page')).not.toHaveTextContent('MCP servers');
     await user.click(screen.getByTestId('settings-back'));
     expect(screen.queryByTestId('sidebar-more')).toBeNull();
   });
@@ -1959,9 +1958,10 @@ describe('P1a session navigation entries', () => {
       await user.type(archivePalette, 'Archive');
       await user.click(await screen.findByText('Archive', { selector: '.pal-row-label' }));
       await waitFor(() => {
-        expect(screen.getByTestId('settings8-legacy-archive')).toBeInTheDocument();
+        expect(screen.getByTestId('settings8-archive')).toBeInTheDocument();
       });
-      expect(screen.getByTestId('settings-page')).toHaveTextContent('General');
+      // Archive is its own Settings item in v0.8.2 (was General › Archive).
+      expect(screen.getByTestId('settings-page')).toHaveAttribute('data-section', 'archive');
       blockFont = false;
       await user.click(settingsNavItem('Chat'));
       await act(async () => { await new Promise(resolve => setTimeout(resolve, 400)); });

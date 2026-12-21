@@ -6,10 +6,10 @@ The Settings full view (`SettingsView.tsx`, `SettingsNav`) is UI-only. It uses t
 
 | UI | Endpoint |
 |---|---|
-| Appearance, Chat (I7 translation pair, `botExchangeCap`), General › More pages | The 0.7.7 `SettingsBody` pages: `settings.save` operation (`PATCH /api/settings`), translation and group-settings routes, unchanged |
-| Avatar popover › Theme, Accent | `settings.save` with `{ theme }` / `{ accent }` |
+| Appearance (v0.8.2 WS-6a: mode, light and dark skins, sidebar translucency) | `settings.save` (`PATCH /api/settings`) with `appearance_mode`, `skin_light`, `skin_dark`, `sidebar_translucency`, `frame_opacity` (null clears a key; gradient skins never send the last two) |
+| Chat (I7 translation pair, `botExchangeCap`) and the other pages ported from the 0.7.7 `SettingsBody` (WS-3b) | `settings.save` operation (`PATCH /api/settings`), translation and group-settings routes, unchanged |
+| Avatar popover › Appearance | `settings.save` with `{ appearance_mode }`; the skin row opens Settings › Appearance |
 | Avatar popover › Agent usage, Settings › Agents & Usage | `GET /api/agents/official-quota` (`loadOfficialQuota`), the AgentsView settings layout |
-| Remote & Devices | The 0.7.7 `SettingsRemotePage` (remote settings controller) |
 | Default Workspace (read) | `SystemConfig.workspace_root` |
 
 ## Stubbed (local only, `prefs-adapter.ts`)
@@ -25,6 +25,5 @@ The Settings full view (`SettingsView.tsx`, `SettingsNav`) is UI-only. It uses t
 
 `registry.ts` lists the sections. `registerSettingsPage(key, Component)` fills a section; the last registration wins.
 
-- **Company IM** (lane 1): register a page for `'company-im'`, or add a SettingsBody page keyed `companyIm` (it maps to this section through `LEGACY_SECTION_HOME`). Until then the slot shows one line.
+- **Company IM** (lane 1): register a page for `'company-im'`. Until then the slot shows one line.
 - **Automations** (M6) and **Connectors & MCP** (M7): filled by the `feat/0.8-ui-automations-connectors` step. Until then, Automations shows a slot that opens today's Automations view, and Connectors & MCP shows today's MCP servers page.
-- Any other 0.7.7 SettingsBody page with no 0.8 section is listed under **General › More**.

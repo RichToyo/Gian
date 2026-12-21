@@ -33,7 +33,28 @@ type PlatformActionRunner interface {
 	Open(ctx context.Context, absPath string, app string) error
 }
 
+// PlatformCommandRunner is an optional extension to PlatformActionRunner for
+// launching configured external editor commands with argument lists.
+type PlatformCommandRunner interface {
+	RunCommand(ctx context.Context, command string, args []string) error
+}
+
 type defaultPlatformRunner struct{}
+
+func formatExecFailure(prefix string, out []byte, err error) error {
+	detail := strings.TrimSpace(string(out))
+	if detail == "" {
+		return errors.New(prefix)
+	}
+	// Keep only the first line and cap length so toast messages stay readable.
+	if nl := strings.IndexAny(detail, "\r\n"); nl >= 0 {
+		detail = strings.TrimSpace(detail[:nl])
+	}
+	if len(detail) > 200 {
+		detail = detail[:200] + "..."
+	}
+	return fmt.Errorf("%s: %s", prefix, detail)
+}
 
 func (defaultPlatformRunner) PickFolder(ctx context.Context) (string, bool, error) {
 	if runtime.GOOS != "darwin" {
@@ -61,8 +82,8 @@ func (defaultPlatformRunner) Reveal(ctx context.Context, absPath string) error {
 	}
 	cmd := exec.CommandContext(ctx, "open", "-R", absPath)
 	cmd.Env = config.SanitizeChildEnv(os.Environ())
-	if err := cmd.Run(); err != nil {
-		return errors.New("failed to reveal path")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		return formatExecFailure("failed to reveal path", out, err)
 	}
 	return nil
 }
@@ -72,16 +93,38 @@ func (defaultPlatformRunner) Open(ctx context.Context, absPath string, app strin
 		return fmt.Errorf("%w: open only available on macOS", ErrInvalid)
 	}
 	args := []string{absPath}
-	if strings.TrimSpace(app) != "" {
-		if strings.ContainsAny(app, "/\\\x00") || strings.HasPrefix(app, "-") {
+	trimmedApp := strings.TrimSpace(app)
+	if trimmedApp != "" {
+		if strings.ContainsAny(trimmedApp, "/\\\x00") || strings.HasPrefix(trimmedApp, "-") {
 			return fmt.Errorf("%w: invalid application name", ErrInvalid)
 		}
-		args = []string{"-a", strings.TrimSpace(app), absPath}
+		args = []string{"-a", trimmedApp, absPath}
 	}
 	cmd := exec.CommandContext(ctx, "open", args...)
 	cmd.Env = config.SanitizeChildEnv(os.Environ())
-	if err := cmd.Run(); err != nil {
-		return errors.New("failed to open path")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		return formatExecFailure("failed to open path", out, err)
+	}
+	return nil
+}
+
+func (defaultPlatformRunner) RunCommand(ctx context.Context, command string, args []string) error {
+	if runtime.GOOS != "darwin" {
+		return fmt.Errorf("%w: external editor open only available on macOS", ErrInvalid)
+	}
+	trimmedCmd := strings.TrimSpace(command)
+	if trimmedCmd == "" || strings.ContainsRune(trimmedCmd, '\x00') {
+		return fmt.Errorf("%w: invalid editor command", ErrInvalid)
+	}
+	for _, arg := range args {
+		if strings.ContainsRune(arg, '\x00') {
+			return fmt.Errorf("%w: invalid editor argument", ErrInvalid)
+		}
+	}
+	cmd := exec.CommandContext(ctx, trimmedCmd, args...)
+	cmd.Env = config.SanitizeChildEnv(os.Environ())
+	if out, err := cmd.CombinedOutput(); err != nil {
+		return formatExecFailure("failed to launch editor", out, err)
 	}
 	return nil
 }

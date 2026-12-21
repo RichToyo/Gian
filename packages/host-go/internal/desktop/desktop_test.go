@@ -117,8 +117,8 @@ func TestGitHubBrokerTimeoutsControlCharsAndJSONValidation(t *testing.T) {
 	// Verify normative timeouts per P1-17: 2s metadata, 4s latest-catalog AND catalog-asset, 30s release-asset.
 	if desktop.TimeoutForOperation("list") != 2*time.Second ||
 		desktop.TimeoutForOperation("tag") != 2*time.Second ||
-		desktop.TimeoutForOperation("latest-catalog") != 4*time.Second ||
-		desktop.TimeoutForOperation("catalog-asset") != 4*time.Second ||
+		desktop.TimeoutForOperation("latest-catalog") != 25*time.Second ||
+		desktop.TimeoutForOperation("catalog-asset") != 25*time.Second ||
 		desktop.TimeoutForOperation("release-asset") != 30*time.Second {
 		t.Fatalf("unexpected GitHub broker operation timeouts")
 	}

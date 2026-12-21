@@ -115,10 +115,14 @@ var (
 	keymapSingleRe = regexp.MustCompile("^[a-z0-9`\\[\\],.;=/\\-]$")
 )
 
-// EditableSettingsKeys matches the exact 23-key whitelist in packages/host/src/web/routes/settings.ts.
+// EditableSettingsKeys whitelists all PATCH /api/settings keys (including v0.8.2 BE-3 skin keys).
 var EditableSettingsKeys = map[string]bool{
 	"translation":              true,
 	"port":                     true,
+	"appearance_mode":          true,
+	"skin_light":               true,
+	"skin_dark":                true,
+	"sidebar_translucency":     true,
 	"theme":                    true,
 	"accent":                   true,
 	"conversation_link_target": true,
@@ -210,22 +214,81 @@ func (r *SettingsRepo) loadFrom(ctx context.Context, q queryContext) (storage.Sy
 	if v, ok := kv["workspace_root"]; ok && strings.TrimSpace(v) != "" {
 		cfg.WorkspaceRoot = v
 	}
-	if v, ok := kv["theme"]; ok && validThemes[v] {
-		cfg.Theme = v
+
+	// BE-3 (Q22-Q25): Resolve canonical v0.8.2 appearance settings (appearance_mode,
+	// skin_light, skin_dark, optional sidebar_translucency, optional frame_opacity),
+	// migrating legacy v0.8.1 theme/accent/frame_opacity rows idempotently whenever
+	// skin_light is absent, and deriving read-only deprecated keys on read.
+	_, hasSkinLight := kv["skin_light"]
+	_, hasSkinDark := kv["skin_dark"]
+	_, hasAppMode := kv["appearance_mode"]
+	_, hasSidebarTrans := kv["sidebar_translucency"]
+	_, hasLegacyTheme := kv["theme"]
+	_, hasLegacyAccent := kv["accent"]
+	_, hasLegacySysLight := kv["system_light_theme"]
+	rawFrameOpacity, hasFrameOpacity := kv["frame_opacity"]
+
+	hasAnyNewAppearance := hasSkinLight || hasSkinDark || hasAppMode || hasSidebarTrans
+	hasAnyLegacyAppearance := hasLegacyTheme || hasLegacyAccent || hasLegacySysLight || hasFrameOpacity
+
+	if !hasSkinLight && hasAnyLegacyAppearance {
+		oldTheme := "warm"
+		if v, ok := kv["theme"]; ok && validThemes[v] {
+			oldTheme = v
+		}
+		oldSysLight := "warm"
+		if v, ok := kv["system_light_theme"]; ok && validSystemLightThemes[v] {
+			oldSysLight = v
+		}
+		oldAccent := "plum"
+		if v, ok := kv["accent"]; ok && validAccents[v] {
+			oldAccent = v
+		}
+		var oldOpacityPtr *int
+		if hasFrameOpacity {
+			if n, err := strconv.Atoi(rawFrameOpacity); err == nil && n >= storage.FrameOpacityMin && n <= storage.FrameOpacityMax {
+				oldOpacityPtr = &n
+			}
+		}
+		cfg.AppearanceMode, cfg.SkinLight, cfg.SkinDark, cfg.SidebarTranslucency, cfg.FrameOpacity =
+			storage.MigrateLegacyAppearance(oldTheme, oldSysLight, oldAccent, oldOpacityPtr)
+		// Preserve any explicitly stored v0.8.2 keys alongside partial legacy state.
+		if v, ok := kv["appearance_mode"]; ok && storage.IsValidAppearanceMode(v) {
+			cfg.AppearanceMode = v
+		}
+		if v, ok := kv["skin_dark"]; ok && storage.IsValidDarkSkinID(v) {
+			cfg.SkinDark = v
+		}
+		if v, ok := kv["sidebar_translucency"]; ok && storage.IsValidSidebarTranslucency(v) {
+			cp := v
+			cfg.SidebarTranslucency = &cp
+		}
+	} else if hasAnyNewAppearance {
+		if v, ok := kv["appearance_mode"]; ok && storage.IsValidAppearanceMode(v) {
+			cfg.AppearanceMode = v
+		}
+		if v, ok := kv["skin_light"]; ok && storage.IsValidLightSkinID(v) {
+			cfg.SkinLight = v
+		}
+		if v, ok := kv["skin_dark"]; ok && storage.IsValidDarkSkinID(v) {
+			cfg.SkinDark = v
+		}
+		if v, ok := kv["sidebar_translucency"]; ok && storage.IsValidSidebarTranslucency(v) {
+			cp := v
+			cfg.SidebarTranslucency = &cp
+		}
+		if hasFrameOpacity {
+			if n, err := strconv.Atoi(rawFrameOpacity); err == nil && n >= storage.FrameOpacityMin && n <= storage.FrameOpacityMax {
+				cfg.FrameOpacity = &n
+			}
+		}
 	}
-	if v, ok := kv["accent"]; ok && validAccents[v] {
-		cfg.Accent = v
-	}
-	if v, ok := kv["system_light_theme"]; ok && validSystemLightThemes[v] {
-		cfg.SystemLightTheme = v
-	}
+
+	cfg.Theme, cfg.Accent, cfg.SystemLightTheme =
+		storage.DeriveDeprecatedAppearance(cfg.AppearanceMode, cfg.SkinLight, cfg.SkinDark)
+
 	if v, ok := kv["conversation_link_target"]; ok && validLinkTargets[v] {
 		cfg.ConversationLinkTarget = v
-	}
-	if v, ok := kv["frame_opacity"]; ok {
-		if n, err := strconv.Atoi(v); err == nil && n >= 20 && n <= 100 {
-			cfg.FrameOpacity = n
-		}
 	}
 	if v, ok := kv["assistants_enabled"]; ok {
 		cfg.AssistantsEnabled = v != "false"
@@ -330,9 +393,16 @@ func (r *SettingsRepo) PatchWithHook(ctx context.Context, updates map[string]any
 	}
 
 	validated := make(map[string]string, len(updates))
+	deleted := make(map[string]bool)
+	appearanceTouched := false
 	for key, raw := range updates {
 		if !EditableSettingsKeys[key] {
 			return storage.SystemConfig{}, fmt.Errorf("%w: setting %s is not editable", storage.ErrInvalid, key)
+		}
+		if raw == nil && (key == "sidebar_translucency" || key == "frame_opacity") {
+			deleted[key] = true
+			appearanceTouched = true
+			continue
 		}
 		encoded, persist, err := validateAndEncodeSetting(key, raw)
 		if err != nil {
@@ -341,10 +411,32 @@ func (r *SettingsRepo) PatchWithHook(ctx context.Context, updates map[string]any
 		if persist {
 			validated[key] = encoded
 		}
+		if isAppearanceSettingKey(key) {
+			appearanceTouched = true
+		}
 	}
 
-	if len(validated) > 0 || hook != nil {
+	if len(validated) > 0 || len(deleted) > 0 || hook != nil {
 		err := r.db.withWriteTx(ctx, func(tx *sql.Tx) error {
+			if appearanceTouched {
+				cur, err := r.loadFrom(ctx, tx)
+				if err != nil {
+					return err
+				}
+				applyAppearancePatchToValidated(cur, validated, deleted)
+			}
+			if len(deleted) > 0 {
+				delStmt, err := tx.PrepareContext(ctx, `DELETE FROM config WHERE key = ?`)
+				if err != nil {
+					return err
+				}
+				defer delStmt.Close()
+				for k := range deleted {
+					if _, err := delStmt.ExecContext(ctx, k); err != nil {
+						return err
+					}
+				}
+			}
 			if len(validated) > 0 {
 				stmt, err := tx.PrepareContext(ctx, `
 					INSERT INTO config (key, value, updated_at)
@@ -385,6 +477,34 @@ func validateAndEncodeSetting(key string, raw any) (string, bool, error) {
 		}
 		return strconv.Itoa(n), true, nil
 
+	case "appearance_mode":
+		s, ok := raw.(string)
+		if !ok || !storage.IsValidAppearanceMode(s) {
+			return "", false, fmt.Errorf("appearance_mode must be one of: light, dark, system")
+		}
+		return s, true, nil
+
+	case "skin_light":
+		s, ok := raw.(string)
+		if !ok || !storage.IsValidLightSkinID(s) {
+			return "", false, fmt.Errorf("skin_light must be a valid light skin id")
+		}
+		return s, true, nil
+
+	case "skin_dark":
+		s, ok := raw.(string)
+		if !ok || !storage.IsValidDarkSkinID(s) {
+			return "", false, fmt.Errorf("skin_dark must be a valid dark skin id")
+		}
+		return s, true, nil
+
+	case "sidebar_translucency":
+		s, ok := raw.(string)
+		if !ok || !storage.IsValidSidebarTranslucency(s) {
+			return "", false, fmt.Errorf("sidebar_translucency must be one of: on, off (or null to use skin default)")
+		}
+		return s, true, nil
+
 	case "theme":
 		s, ok := raw.(string)
 		if !ok || !validThemes[s] {
@@ -422,8 +542,8 @@ func validateAndEncodeSetting(key string, raw any) (string, bool, error) {
 
 	case "frame_opacity":
 		n, ok := asInt(raw)
-		if !ok || n < 20 || n > 100 {
-			return "", false, fmt.Errorf("frame_opacity must be an integer between 20 and 100")
+		if !ok || n < storage.FrameOpacityMin || n > storage.FrameOpacityMax {
+			return "", false, fmt.Errorf("frame_opacity must be an integer between 20 and 100 (or null to use skin default)")
 		}
 		return strconv.Itoa(n), true, nil
 
@@ -994,4 +1114,179 @@ func asInt(v any) (int, bool) {
 	default:
 		return 0, false
 	}
+}
+
+func isAppearanceSettingKey(key string) bool {
+	switch key {
+	case "appearance_mode", "skin_light", "skin_dark", "sidebar_translucency",
+		"theme", "accent", "system_light_theme", "frame_opacity":
+		return true
+	default:
+		return false
+	}
+}
+
+// applyAppearancePatchToValidated translates legacy appearance writes (theme,
+// accent, system_light_theme, frame_opacity) into the canonical v0.8.2 keys per
+// skins/settings-ux.md Section 6.6 while letting explicit new keys take precedence.
+// Gradient skins never overwrite or clear stored sidebar_translucency / frame_opacity.
+func applyAppearancePatchToValidated(cur storage.SystemConfig, validated map[string]string, deleted map[string]bool) {
+	mode := cur.AppearanceMode
+	if !storage.IsValidAppearanceMode(mode) {
+		mode = storage.DefaultAppearanceMode
+	}
+	skinLight := cur.SkinLight
+	if !storage.IsValidLightSkinID(skinLight) {
+		skinLight = storage.DefaultLightSkin
+	}
+	skinDark := cur.SkinDark
+	if !storage.IsValidDarkSkinID(skinDark) {
+		skinDark = storage.DefaultDarkSkin
+	}
+	var sidebarTrans *string
+	if cur.SidebarTranslucency != nil && storage.IsValidSidebarTranslucency(*cur.SidebarTranslucency) {
+		cp := *cur.SidebarTranslucency
+		sidebarTrans = &cp
+	}
+	var frameOpacity *int
+	if cur.FrameOpacity != nil && *cur.FrameOpacity >= storage.FrameOpacityMin && *cur.FrameOpacity <= storage.FrameOpacityMax {
+		cp := *cur.FrameOpacity
+		frameOpacity = &cp
+	}
+
+	_, hasNewMode := validated["appearance_mode"]
+	_, hasNewLight := validated["skin_light"]
+	_, hasNewDark := validated["skin_dark"]
+	newSidebarTrans, hasNewSidebarTrans := validated["sidebar_translucency"]
+	delSidebarTrans := deleted["sidebar_translucency"]
+	oldTheme, hasOldTheme := validated["theme"]
+	oldAccent, hasOldAccent := validated["accent"]
+	oldSysLight, hasOldSysLight := validated["system_light_theme"]
+	opacityStr, hasOpacity := validated["frame_opacity"]
+	delOpacity := deleted["frame_opacity"]
+
+	// Determine effective light base when legacy keys are written.
+	lightBase := cur.SystemLightTheme
+	if hasOldSysLight {
+		lightBase = oldSysLight
+	}
+	if hasOldTheme && (oldTheme == "light" || oldTheme == "warm") {
+		lightBase = oldTheme
+	}
+	baseLightSkin := storage.DefaultLightSkin
+	if lightBase == "light" {
+		baseLightSkin = "porcelain"
+	}
+
+	if hasOldTheme && !hasNewMode {
+		switch oldTheme {
+		case "light", "warm":
+			mode = "light"
+		case "dark":
+			mode = "dark"
+		case "system":
+			mode = "system"
+		}
+		if !hasNewLight && !hasOldAccent {
+			if oldTheme == "light" {
+				if spec, ok := storage.LookupSkin(skinLight); ok && spec.Warm {
+					skinLight = "porcelain"
+				}
+			} else if oldTheme == "warm" {
+				if spec, ok := storage.LookupSkin(skinLight); ok && !spec.Warm {
+					skinLight = storage.DefaultLightSkin
+				}
+			}
+		}
+	}
+
+	if hasOldSysLight && !hasNewLight && !hasOldAccent {
+		if oldSysLight == "light" {
+			if spec, ok := storage.LookupSkin(skinLight); ok && spec.Warm {
+				skinLight = "porcelain"
+			}
+		} else if oldSysLight == "warm" {
+			if spec, ok := storage.LookupSkin(skinLight); ok && !spec.Warm {
+				skinLight = storage.DefaultLightSkin
+			}
+		}
+	}
+
+	if hasOldAccent {
+		mappedLight, mappedDark := storage.MapLegacyAccentToSkins(oldAccent, baseLightSkin)
+		if !hasNewLight {
+			skinLight = mappedLight
+		}
+		if !hasNewDark {
+			skinDark = mappedDark
+		}
+	}
+
+	// Explicit v0.8.2 mode and skin keys always take precedence.
+	if hasNewMode {
+		mode = validated["appearance_mode"]
+	}
+	if hasNewLight {
+		skinLight = validated["skin_light"]
+	}
+	if hasNewDark {
+		skinDark = validated["skin_dark"]
+	}
+
+	// Apply translucency and opacity updates (Q22-Q25 / settings-ux.md §4.2, §6.4, §6.6).
+	if delSidebarTrans {
+		sidebarTrans = nil
+	} else if hasNewSidebarTrans {
+		cp := newSidebarTrans
+		sidebarTrans = &cp
+	}
+
+	if delOpacity {
+		frameOpacity = nil
+	} else if hasOpacity {
+		if n, err := strconv.Atoi(opacityStr); err == nil {
+			if !hasNewSidebarTrans && !delSidebarTrans {
+				if n >= storage.FrameOpacityMax {
+					off := storage.SidebarTranslucencyOff
+					sidebarTrans = &off
+					frameOpacity = nil
+				} else {
+					on := storage.SidebarTranslucencyOn
+					sidebarTrans = &on
+					cp := n
+					frameOpacity = &cp
+				}
+			} else {
+				cp := n
+				frameOpacity = &cp
+			}
+		}
+	}
+
+	// Persist canonical v0.8.2 keys; omit/delete optional translucency/opacity keys when absent.
+	validated["appearance_mode"] = mode
+	validated["skin_light"] = skinLight
+	validated["skin_dark"] = skinDark
+
+	if sidebarTrans != nil {
+		validated["sidebar_translucency"] = *sidebarTrans
+		delete(deleted, "sidebar_translucency")
+	} else {
+		delete(validated, "sidebar_translucency")
+		deleted["sidebar_translucency"] = true
+	}
+
+	if frameOpacity != nil {
+		validated["frame_opacity"] = strconv.Itoa(*frameOpacity)
+		delete(deleted, "frame_opacity")
+	} else {
+		delete(validated, "frame_opacity")
+		deleted["frame_opacity"] = true
+	}
+
+	derivedTheme, derivedAccent, derivedSysLight :=
+		storage.DeriveDeprecatedAppearance(mode, skinLight, skinDark)
+	validated["theme"] = derivedTheme
+	validated["accent"] = derivedAccent
+	validated["system_light_theme"] = derivedSysLight
 }

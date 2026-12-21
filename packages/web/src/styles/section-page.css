@@ -29,14 +29,7 @@
   padding: 0 6px 12px;
 }
 
-/* Settings: Panel 1 lists the pages, Panel 2 shows the selected one. */
-.section-list .settings-nav-body {
-  display: flex;
-  flex-direction: column;
-  gap: 18px;
-  padding-top: 4px;
-}
-.section-list .s2-navitem { width: 100%; }
+/* Settings: the host lists the pages, the body shows the selected one. */
 .settings-page { min-width: 0; }
 .settings2.in-section .settings2-frame {
   grid-template-columns: minmax(0, 1fr);
@@ -47,15 +40,6 @@
   margin: 0 auto;
   padding: 22px 28px 40px;
 }
-/* Panel 1 rows look and select like conversation rows. */
-.section-list .s2-navitem:hover { background: var(--row-hover); color: var(--text); }
-.section-list .s2-navitem.active,
-.section-list .s2-navitem.active:hover {
-  background: var(--row-active);
-  color: var(--text);
-  box-shadow: inset 3px 0 0 0 var(--accent);
-}
-
 /* Panel 2 when nothing in the list is selected yet. */
 .section-empty {
   flex: 1;

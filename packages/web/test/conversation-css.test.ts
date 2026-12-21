@@ -41,24 +41,6 @@ describe('conversation typography follows the chat font size', () => {
   });
 });
 
-describe('sidebar filters stay on one row', () => {
-  const css = rules(read('conversations.css'));
-  const rule = (selector: string) => css.find(item => item.selector === selector)!.body;
-
-  it('never wraps the row; it scrolls sideways when the chips cannot fit', () => {
-    expect(rule('.cv-filters')).toMatch(/flex-wrap:\s*nowrap/);
-    expect(rule('.cv-filters')).toMatch(/overflow-x:\s*auto/);
-  });
-
-  it('keeps every chip whole: no shrinking, no wrapped or clipped label, a usable target', () => {
-    const chip = rule('.cv-filter');
-    expect(chip).toMatch(/flex:\s*none/);
-    expect(chip).toMatch(/white-space:\s*nowrap/);
-    expect(chip).not.toMatch(/text-overflow|overflow:\s*hidden/);
-    expect(Number(chip.match(/height:\s*(\d+)px/)![1])).toBeGreaterThanOrEqual(24);
-  });
-});
-
 describe('DM presence dots', () => {
   const css = rules(read('conversations.css'));
   const rule = (selector: string) => css.find(item => item.selector.split(',').map(part => part.trim()).includes(selector))!.body;
@@ -89,10 +71,13 @@ describe('hovering a conversation row never moves the layout', () => {
     expect(moving).toEqual([]);
   });
 
-  it('keeps the thread hint in the row at rest (hidden, not removed)', () => {
+  // v0.8.2 WS-5b: "View thread ›" shows at rest, as in the mockup (im.md §6);
+  // it is never hidden or removed, so hovering cannot move the line.
+  it('shows the thread hint at rest (never hidden or removed)', () => {
     const css = rules(read('conversations.css'));
     const hint = css.find(rule => rule.selector === '.cv-tl-go')!;
-    expect(hint.body).toMatch(/visibility:\s*hidden/);
+    expect(hint.body).not.toMatch(/visibility:\s*hidden/);
     expect(hint.body).not.toMatch(/display:\s*none/);
+    expect(hint.body).not.toMatch(/opacity:\s*0/);
   });
 });

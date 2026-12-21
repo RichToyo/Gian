@@ -1,6 +1,6 @@
 /**
  * The local IM composer's WYSIWYG box (PRD §4.9, M1.10): lane 1's Lexical
- * setup (markdown shortcuts and the same transformers as ImRichComposer),
+ * setup (markdown shortcuts and its transformers),
  * bound to the scope draft's markdown so drafts, client keys, @ picks and
  * the existing paste / upload rules keep working.
  *
@@ -11,6 +11,11 @@
  * - A paste goes to `onPaste` first (images, files, paths, large text fold
  *   into chips); plain text the composer leaves inline goes to Lexical.
  * - Dropped files bubble to the composer form (its drop rules).
+ * - v0.8.2 (im.md §9, §11, D-09): the same box edits a sent message
+ *   (`submitOn: 'mod-enter'`: Enter is a new line, ⌘↵ saves, Esc cancels),
+ *   so there is one IM editor. ↑ in an empty box asks to edit your last
+ *   message (`onArrowUpEmpty`), and a non-empty selection is reported
+ *   (`onSelectionChange`) so the format toolbar can show for it.
  */
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef } from 'react';
 import { LexicalComposer } from '@lexical/react/LexicalComposer';
@@ -34,7 +39,7 @@ import {
 } from '@lexical/markdown';
 import {
   $createParagraphNode, $getRoot, $getSelection, $isRangeSelection, $isTextNode, $selectAll, COMMAND_PRIORITY_HIGH, DROP_COMMAND, FORMAT_TEXT_COMMAND,
-  INSERT_PARAGRAPH_COMMAND, KEY_ENTER_COMMAND, PASTE_COMMAND, type LexicalEditor, type TextFormatType,
+  INSERT_PARAGRAPH_COMMAND, KEY_ARROW_UP_COMMAND, KEY_ENTER_COMMAND, KEY_ESCAPE_COMMAND, PASTE_COMMAND, type LexicalEditor, type TextFormatType,
 } from 'lexical';
 
 export const RICH_TRANSFORMERS: Transformer[] = [
@@ -59,6 +64,14 @@ export interface RichTextBoxProps {
   placeholder: string;
   disabled?: boolean;
   testId: string;
+  /** `enter` (compose, thread): Enter sends. `mod-enter` (edit): only ⌘↵ / Ctrl+↵ saves; Enter is a new line. */
+  submitOn?: 'enter' | 'mod-enter';
+  /** Esc in the box; true when it was used (an edit cancelled). */
+  onEscape?: () => boolean;
+  /** ↑ with no modifier in an empty box; true when it was used (your last message opens for edit). */
+  onArrowUpEmpty?: () => boolean;
+  /** Whether a non-empty range is selected (the format toolbar shows for it). */
+  onSelectionChange?: (selected: boolean) => void;
 }
 
 function inList(): boolean {
@@ -93,12 +106,16 @@ function Bridge({ onReady, value, emitted }: { onReady: (editor: LexicalEditor) 
   return null;
 }
 
-function KeysPlugin({ submit, paste }: { submit: () => void; paste: (event: ClipboardEvent) => boolean }) {
+function KeysPlugin({ submit, paste, submitOn, escape, arrowUpEmpty, selection }: {
+  submit: () => void; paste: (event: ClipboardEvent) => boolean; submitOn: 'enter' | 'mod-enter';
+  escape?: () => boolean; arrowUpEmpty?: () => boolean; selection?: (selected: boolean) => void;
+}) {
   const [editor] = useLexicalComposerContext();
   useEffect(() => {
     const offEnter = editor.registerCommand(KEY_ENTER_COMMAND, event => {
       if (!event || event.isComposing) return false;
       if (event.metaKey || event.ctrlKey) { event.preventDefault(); submit(); return true; }
+      if (submitOn === 'mod-enter') return false;
       if (event.shiftKey && inList()) {
         event.preventDefault();
         return editor.dispatchCommand(INSERT_PARAGRAPH_COMMAND, undefined);
@@ -111,12 +128,32 @@ function KeysPlugin({ submit, paste }: { submit: () => void; paste: (event: Clip
     const offPaste = editor.registerCommand(PASTE_COMMAND, event => ('clipboardData' in event ? paste(event as ClipboardEvent) : false), COMMAND_PRIORITY_HIGH);
     // Files dropped on the box go to the composer's drop rules (the form).
     const offDrop = editor.registerCommand(DROP_COMMAND, event => Boolean(event.dataTransfer?.types?.includes('Files')), COMMAND_PRIORITY_HIGH);
-    return () => { offEnter(); offPaste(); offDrop(); };
-  }, [editor, submit, paste]);
+    const offEscape = editor.registerCommand(KEY_ESCAPE_COMMAND, event => {
+      if (!escape?.()) return false;
+      event.preventDefault();
+      return true;
+    }, COMMAND_PRIORITY_HIGH);
+    const offUp = editor.registerCommand(KEY_ARROW_UP_COMMAND, event => {
+      if (!arrowUpEmpty || event.altKey || event.metaKey || event.ctrlKey || event.shiftKey || event.isComposing) return false;
+      const empty = editor.getEditorState().read(() => $getRoot().getTextContent().trim() === '');
+      if (!empty || !arrowUpEmpty()) return false;
+      event.preventDefault();
+      return true;
+    }, COMMAND_PRIORITY_HIGH);
+    const offSelection = selection ? editor.registerUpdateListener(({ editorState }) => {
+      editorState.read(() => {
+        const current = $getSelection();
+        selection($isRangeSelection(current) && !current.isCollapsed() && current.getTextContent().trim() !== '');
+      });
+    }) : () => undefined;
+    return () => { offEnter(); offPaste(); offDrop(); offEscape(); offUp(); offSelection(); };
+  }, [editor, submit, paste, submitOn, escape, arrowUpEmpty, selection]);
   return null;
 }
 
-export const RichTextBox = forwardRef<RichTextBoxHandle, RichTextBoxProps>(function RichTextBox({ value, onChange, onSubmit, onPaste, placeholder, disabled = false, testId }, ref) {
+export const RichTextBox = forwardRef<RichTextBoxHandle, RichTextBoxProps>(function RichTextBox({
+  value, onChange, onSubmit, onPaste, placeholder, disabled = false, testId, submitOn = 'enter', onEscape, onArrowUpEmpty, onSelectionChange,
+}, ref) {
   const editorRef = useRef<LexicalEditor | null>(null);
   const emitted = useRef(value);
   const onReady = useCallback((editor: LexicalEditor) => { editorRef.current = editor; }, []);
@@ -206,7 +243,7 @@ export const RichTextBox = forwardRef<RichTextBoxHandle, RichTextBoxProps>(funct
           onChange(markdown);
         });
       }} />
-      <KeysPlugin submit={onSubmit} paste={onPaste} />
+      <KeysPlugin submit={onSubmit} paste={onPaste} submitOn={submitOn} escape={onEscape} arrowUpEmpty={onArrowUpEmpty} selection={onSelectionChange} />
     </LexicalComposer>
   );
 });

@@ -148,7 +148,7 @@ export function makeBridge(overrides: Partial<GianMenubarBridge> = {}): FakeBrid
       selection: { mode: 'calendar', period: 'day' } as UsageSelection,
     })),
     setPreferences: vi.fn(async (preferences: MenubarPreferences) => preferences),
-    getAppearance: vi.fn(async () => ({ theme: 'dark' as const, accent: 'azure' as const, frameOpacity: 100 })),
+    getAppearance: vi.fn(async () => ({ skin: 'default-dark' as const, glass: false, opacity: 100 })),
     navigate: vi.fn(async () => true),
     clearUsage: vi.fn(async () => ({ generation: 2 })),
     hide: vi.fn(async () => {}),

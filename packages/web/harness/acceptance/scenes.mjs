@@ -1,0 +1,276 @@
+// 0.8.2 acceptance scene registry (WS-0). One line per scene.
+//
+// Fields:
+//   id       unique, kebab-case; file names are `<id>-light.png` / `<id>-dark.png`
+//   surface  the audit.md §4 surface it covers (the README's master list)
+//   query    extra harness parameters after `?host=channels&theme=…`
+//            (see the header of harness/app-conversations.tsx)
+//   steps    walk from the loaded App to the state (helpers in steps.mjs)
+//   mockup   `<mockup file without .html>#<state>` for the spec mockups, or
+//            `skins#<scene>` for the skins preview in the default skin;
+//            omit it for a baseline-only scene
+//   host     `today` plays a Host without conversations (default `channels`)
+//   keepMouse  keep the pointer where the last step left it (hover states)
+//   settle   extra wait in ms before the shot (default 900)
+//   skip     a reason; the scene is listed but never shot
+//
+// To add a scene: append one line, then run
+//   node packages/web/harness/acceptance/shoot.mjs --only <id> --probe
+// and check the shot and its page errors before you commit it.
+import { botPage, cartSession, channel, click, clickFirst, composer, fill, hover, hoverMessage, imUtility, key, openThread, palette, pause, scope, scrollSettingsTo, scrollTo, settings, text, type, waitFor } from './steps.mjs';
+
+const IM = '&im=rich&reactions=1&receipts=full';
+// v0.8.2 WS-5b: #Build with today's times and the mockup's grouping (harness `&grouped=1`).
+const IM_GROUPED = `${IM}&grouped=1`;
+// Settings › Slack Bridge (WS-3d): `&slack=<scenario>` seeds the fixture Host (slack-bridge-seed.ts).
+const includeSlackBridge = false;
+const SB = settings('slack-bridge');
+const SB_PAGE = waitFor('slack-bridge-page');
+const SB_SURFACE = 'Settings › Slack Bridge';
+const sbConnect = [SB, SB_PAGE, click('sb-bot-connect-bot-03'), click('sb-connect-next'), fill('sb-connect-bot-token', 'xoxb-EXAMPLE-0000-0000'), fill('sb-connect-app-token', 'xapp-EXAMPLE-0000-0000')];
+// v0.8.2 WS-6a: theme skins (acceptance/skins-seed.ts). `&glass=mac` plays the
+// macOS app, so Settings › Appearance shows the translucency controls.
+const MAC = '&glass=mac';
+const APPEARANCE = settings('appearance');
+const APR_SURFACE = 'Settings › Appearance';
+/** Picks a skin in the grid of the mode that is not showing (Q18). */
+const pickOtherMode = async page => {
+  const dark = await page.evaluate(() => document.body.dataset.theme === 'dark');
+  await click(`appearance-skin-${dark ? 'harbor' : 'tidewater'}`)(page);
+  await page.waitForSelector(`[data-testid="appearance-preview-${dark ? 'light' : 'dark'}"]`);
+  await scrollSettingsTo(dark ? 'appearance-skins-light' : 'appearance-skins-dark')(page);
+};
+const sbDirty = [SB, SB_PAGE, fill('sb-reaction-thinking-input', 'hourglass_flowing_sand'), click('sb-reaction-done-switch'),
+  click('sb-relay-open'), click('sb-relay-pick-ch-standup'), fill('sb-relay-slack-id', 'C0EXAMPLE03'), click('sb-relay-add'), scrollSettingsTo('sb-reactions')];
+// v0.8.2 WS-5c: the grouped #Build with an empty composer (harness `&draft=0`).
+const IM_COMPOSE = `${IM_GROUPED}&draft=0`;
+
+// v0.8.2 WS-4c: walks in the Launch tab's editor (launch-seed.ts answers its routes).
+const previewReady = waitFor('[data-testid="agent-preview-card"][data-state="ready"]');
+const envRow = name => `[data-testid="agent-env-row"][data-key="${name}"]`;
+const launchDirty = [
+  settings('agents'), click('agent-row-ag-claude'), previewReady,
+  click('agent-args-text-toggle'), click('agent-args-text'), key('Meta+a'), type('--append-system-prompt "Answer briefly." --max-turns 60 --debug'), click('agent-args-text-toggle'),
+  click(`${envRow('LOG_LEVEL')} [data-testid="agent-env-value"]`), key('Meta+a'), type('debug'),
+  click('agent-env-add'), type('PROXY_REGION'), key('Tab'), type('eu-west'), pause(500),
+];
+
+const BOTS = 'Bots & Sessions sidebar, bot page, Task drawer';
+
+export const SCENES = [
+  // Shell and global surfaces
+  { id: 'shell-im', surface: 'Shell: top bar, scope switch, sidebar, tabs', query: IM, steps: [] },
+  { id: 'shell-session-tabs', surface: 'Shell: top bar, scope switch, sidebar, tabs', query: '&panels=1', steps: [cartSession] },
+  { id: 'avatar-popover', surface: 'Avatar popover', query: '', keepMouse: true, steps: [click('topbar-avatar')] },
+  { id: 'command-palette', surface: 'Command palette ⌘K', query: '&im=rich', keepMouse: true, steps: [palette] },
+  { id: 'empty-main', surface: 'Empty main ("No open tabs")', query: '', steps: [scope('bots')] },
+  { id: 'toast', surface: 'Toasts', query: `${IM}&toast=1`, steps: [channel('build'), waitFor('.ui-toast-region .ui-toast-message')] },
+
+  // IM
+  { id: 'im-channel', surface: 'IM sidebar, DM, channel, thread pane', query: IM, steps: [channel('build')], mockup: 'im#default' },
+  { id: 'im-dm', surface: 'IM sidebar, DM, channel, thread pane', query: IM, steps: [channel('inbox-dm')] },
+  { id: 'im-thread', surface: 'IM sidebar, DM, channel, thread pane', query: IM_GROUPED, steps: [channel('build'), click('thread-link-question'), waitFor('thread-pane')], mockup: 'im#thread', note: 'WS-5b: "Thread in #Build" head with Following, the parent, one "3 replies" label, grouped replies.' },
+  { id: 'im-timeline', surface: 'IM sidebar, DM, channel, thread pane', query: IM_GROUPED, steps: [channel('build')], mockup: 'im#default', note: 'WS-5b: 5-minute grouping, date chip, saved rows, the one-line thread summary, "New" on the right, the labelled head.' },
+  { id: 'im-unreads', surface: 'IM sidebar, DM, channel, thread pane', query: IM, steps: [channel('build'), key('ControlOrMeta+Shift+a'), click('section-dms-toggle')], mockup: 'im#unreads', note: 'WS-5a: the Unreads view (⌘⇧A; WS-7 removed the on-screen toggle) with Direct messages collapsed.' },
+  { id: 'im-sidebar-default', surface: 'IM sidebar, DM, channel, thread pane', query: IM, steps: [channel('build')], mockup: 'im#default', note: 'WS-5a: the quiet sidebar (All view) with Build open.' },
+  { id: 'im-sidebar-unread', surface: 'IM sidebar, DM, channel, thread pane', query: IM, steps: [], mockup: 'im#default', note: 'WS-5a: nothing open; unread rows are semibold with neutral counts.' },
+  { id: 'im-sidebar-mention', surface: 'IM sidebar, DM, channel, thread pane', query: IM, steps: [channel('inbox-dm')], mockup: 'im#default', note: 'WS-5a: Inbox open; Build has a mention, Needs you, unread and a draft; only the @ pill shows.' },
+  { id: 'im-sidebar-collapsed', surface: 'IM sidebar, DM, channel, thread pane', query: IM, steps: [channel('build'), click('section-dms-toggle')], mockup: 'im#unreads', note: 'WS-5a: Direct messages collapsed in the All view; the mockup draws a collapsed section only inside the Unreads view, so compare its header and "N more" line.' },
+  { id: 'im-composing', surface: 'IM sidebar, DM, channel, thread pane', query: IM, keepMouse: true, steps: [channel('build'), click('main-composer-format'), composer, type(' today?')], mockup: 'im#composing' },
+  { id: 'im-failed', surface: 'IM sidebar, DM, channel, thread pane', query: `${IM}&fail=1`, steps: [channel('build'), composer, key('Enter'), pause(800)], mockup: 'im#failed' },
+  { id: 'im-composer-idle', surface: 'IM sidebar, DM, channel, thread pane', query: IM_COMPOSE, steps: [channel('build')], mockup: 'im#default', note: 'WS-5c: the one composer at rest: + · emoji · @ · Aa on the left, translate and a neutral Send on the right.' },
+  { id: 'im-composer-typing', surface: 'IM sidebar, DM, channel, thread pane', query: IM_COMPOSE, keepMouse: true, steps: [channel('build'), composer, click('main-composer-format'), type('Ship at 18:00 and post the release notes in #release')], mockup: 'im#composing', note: 'WS-5c: typing with Aa on: the format bar above the input (inset line), Send in accent.' },
+  { id: 'im-composer-toolbar', surface: 'IM sidebar, DM, channel, thread pane', query: IM_COMPOSE, keepMouse: true, steps: [channel('build'), composer, type('Ship at 18:00 and post the release notes'), key('Shift+Home')], mockup: 'im#composing', note: 'WS-5c: a selection shows the format bar (Aa stays off).' },
+  { id: 'im-composer-failed', surface: 'IM sidebar, DM, channel, thread pane', query: `${IM_COMPOSE}&fail=hang`, steps: [channel('build'), composer, type('Great, ship it at 18:00.'), key('Enter'), waitFor('[data-outbox="failed"]'), type('And post the notes in #release.'), key('Enter'), waitFor('[data-outbox="sending"]'), pause(300)], mockup: 'im#failed', note: 'WS-5c: a failed send with Not sent · Retry · Edit · Delete, then one still sending (60 %, clock).' },
+  { id: 'im-composer-deleted', surface: 'Toasts', query: `${IM_COMPOSE}&fail=hang`, steps: [channel('build'), composer, type('Great, ship it at 18:00.'), key('Enter'), waitFor('[data-outbox="failed"]'), clickFirst('[data-testid^="outbox-delete-"]'), waitFor('im-toast')], mockup: 'im#failed', note: 'WS-5c: Delete on a failed send: the pane toast "Message deleted · Undo" above the composer.' },
+  { id: 'im-composer-edit', surface: 'IM sidebar, DM, channel, thread pane', query: IM_COMPOSE, keepMouse: true, steps: [channel('build'), hover('[data-testid="post-question"]'), click('act-more-question'), click('act-edit-question'), waitFor('edit-box-question-input')], mockup: 'im#composing', note: 'WS-5c: inline edit is the same composer card in the row ("Esc to cancel · ⌘↵ to save"). The mockup has no edit state: compare the card.' },
+  { id: 'im-hover-bar', surface: 'IM hover bar + emoji picker', query: IM_GROUPED, keepMouse: true, steps: [channel('build'), hover('[data-testid="post-g-review"]')], mockup: 'im#hover', note: 'WS-5b: 👍 ✅ 👀 | add reaction, reply in thread, ⋯ More over the row\'s top edge.' },
+  { id: 'im-hover-more', surface: 'IM hover bar + emoji picker', query: IM_GROUPED, keepMouse: true, steps: [channel('build'), hover('[data-testid="post-g-review"]'), click('act-more-g-review')], mockup: 'im#more', note: 'WS-5b: the More menu open (bot message: no Edit or Delete).' },
+  { id: 'im-hover-more-own', surface: 'IM hover bar + emoji picker', query: IM_GROUPED, keepMouse: true, steps: [channel('build'), hover('[data-testid="post-question"]'), click('act-more-question')], mockup: 'im#more', note: 'WS-5b: the More menu on your own message: Edit, then Delete… after an inset separator.' },
+  { id: 'im-emoji-picker', surface: 'IM hover bar + emoji picker', query: IM, keepMouse: true, steps: [channel('build'), hoverMessage('build'), click('react-question')] },
+  { id: 'im-home', surface: 'IM Later, Drafts, Home, Threads view', skip: 'HomeView is only rendered by HostHomeTab, which has no caller at 12801858 (unreachable in the App).' },
+  { id: 'im-later', surface: 'IM Later, Drafts, Home, Threads view', query: IM, steps: [imUtility('later')] },
+  { id: 'im-drafts', surface: 'IM Later, Drafts, Home, Threads view', query: IM, steps: [imUtility('drafts')] },
+  { id: 'im-threads', surface: 'IM Later, Drafts, Home, Threads view', query: IM, steps: [imUtility('threads')] },
+  { id: 'im-forward', surface: 'IM forward dialog', query: IM, keepMouse: true, steps: [channel('build'), hoverMessage('build'), click('act-more-question'), click('act-forward-question')] },
+  { id: 'im-start-dm', surface: 'Start DM dialog', query: IM, keepMouse: true, steps: [click('bot-add')] },
+  { id: 'im-unavailable', surface: 'IM unavailable', host: 'today', query: '', steps: [] },
+
+  // Bots & Sessions
+  { id: 'bots-sidebar', surface: 'Bots & Sessions sidebar, bot page, Task drawer', query: '&sidebar=busy', steps: [scope('bots')] },
+  { id: 'bot-page', surface: 'Bots & Sessions sidebar, bot page, Task drawer', query: '', steps: [botPage], note: 'The Task drawer is the right pane of the bot page.' },
+  { id: 'bot-page-menu', surface: 'Bots & Sessions sidebar, bot page, Task drawer', query: '', keepMouse: true, steps: [botPage, click('bot-title-menu')] },
+  { id: 'session-view', surface: 'Session view + composer', query: '&panels=1', steps: [cartSession] },
+  // v0.8.2 WS-6b: Bots & Sessions chrome (`mock08` names the 0.8.0 mock 4 / 4c shot the WS-6b compare sheets use).
+  { id: 'ws6b-bot-page-wide', surface: BOTS, query: '&bots6=work', steps: [botPage, waitFor('botpane-job-j-ship')], mock08: '4-bots-sessions-workbench', note: 'G-05 labelled head tabs; B-01 drawer with work.' },
+  { id: 'ws6b-bot-page-narrow', surface: BOTS, query: '&bots6=work&botpane=600', keepMouse: true, steps: [botPage, waitFor('botpane-job-j-ship'), hover('[data-testid="bot-side-tab-plugin"]')], mock08: '4-bots-sessions-workbench', note: 'G-05 icons with a tooltip when the main column is narrow.' },
+  { id: 'ws6b-bots-filters', surface: BOTS, query: '&sidebar=busy', steps: [scope('bots')], mock08: '4-bots-sessions-workbench', note: 'G-06 one-row filters at the default sidebar width.' },
+  { id: 'ws6b-bots-filters-narrow', surface: BOTS, query: '&sidebar=busy&sidebarw=224', steps: [scope('bots')], mock08: '4-bots-sessions-workbench', note: 'G-06 at the narrowest sidebar: Running and Unread fold into More.' },
+  { id: 'ws6b-drawer-work', surface: BOTS, query: '&bots6=work', steps: [botPage, waitFor('botpane-job-j-ship'), click('[data-testid="botpane-completed-section"] .bp8-section-toggle')], mock08: '4-bots-sessions-workbench', note: 'B-01 Task drawer: needs you, in progress, completed.' },
+  { id: 'ws6b-drawer-empty', surface: BOTS, query: '&bots6=empty', steps: [botPage, waitFor('botpane-empty')], mock08: '4-bots-sessions-workbench', note: 'B-01 designed empty state.' },
+  { id: 'ws6b-worker-rows', surface: BOTS, query: '&bots6=work', steps: [botPage, click('bots8-bot:inbox:fold')], mock08: '4-bots-sessions-workbench', note: 'B-02 Worker rows: dot + tooltip, a chip only for Needs you / Failed.' },
+  { id: 'ws6b-session-composer', surface: 'Session view + composer', query: '&panels=1', steps: [cartSession], mock08: '4c-standalone-session', note: 'B-03 bordered option chips with carets.' },
+  { id: 'ws6b-worker-readonly', surface: BOTS, query: '&bots6=work', steps: [botPage, click('[data-testid="botpane-worker-w-checkout"] .bp8-worker-open'), waitFor('worker-readonly')], mock08: '4-bots-sessions-workbench--worker', note: 'B-03 read-only Worker composer: chips without carets, nothing acts.' },
+  { id: 'ws6b-bots-loading', surface: BOTS, query: '&bots6=loading', steps: [botPage, waitFor('botpane-skeleton')], mock08: '4-bots-sessions-workbench', note: 'B-04 skeleton rows in the main pane and the drawer.' },
+  { id: 'ws6b-getting-started', surface: 'Getting Started guide', query: '&agents=seed&guide=1', steps: [scope('bots'), pause(800)], note: 'G-14 on the shared primitives; no 0.8.0 mock (before / after only).' },
+  { id: 'panels-preview', surface: 'Panels (Browser, Terminal, Preview)', query: '&panels=1&preview=file', settle: 2500, steps: [cartSession, click('topbar-mode-preview')], note: 'Browser and Terminal are desktop-only; the harness shows them disabled.' },
+  { id: 'panels-files', surface: 'Panels (Browser, Terminal, Preview)', query: '&panels=1&preview=file', settle: 2500, steps: [cartSession, click('session-side-tab-file')] },
+  { id: 'panels-git', surface: 'Panels (Browser, Terminal, Preview)', query: '&panels=1&preview=file', settle: 2500, steps: [cartSession, click('session-side-tab-git')] },
+
+  // Settings
+  // v0.8.2 WS-3a: one scene per flat item (no General › More). The shell is
+  // shot with each group active: App (General), Conversations (Chat),
+  // Agents (Automations), Workbench (Files & Git), Data (Archive), and the
+  // profile row (Profile & Account).
+  { id: 'settings-general', surface: 'Settings › General', query: '&folders=1', steps: [settings('general')], mockup: 'settings-shell#general' },
+  { id: 'settings-profile', surface: 'Settings › Profile', query: '', steps: [settings('profile')], note: 'Profile & Account: Profile merged with General › Account.' },
+  { id: 'settings-appearance', surface: 'Settings › Appearance', query: '', steps: [settings('appearance')], mockup: 'skins#settings', note: 'WS-6a: in a browser (no vibrancy) the translucency controls are hidden; Zoom stays.' },
+  { id: 'appearance-mac', surface: APR_SURFACE, query: `${MAC}&trans=off`, steps: [APPEARANCE], mockup: 'skins#settings', note: 'WS-6a: the macOS app with translucency off (the mockup\'s opaque state): mode, both skin grids, Sidebar group.' },
+  { id: 'appearance-sidebar', surface: APR_SURFACE, query: MAC, steps: [APPEARANCE, scrollSettingsTo('appearance-skins-dark')], mockup: 'skins#settings', note: 'WS-6a: skin defaults (Default Light / Default Dark start translucent); no "Use skin default".' },
+  { id: 'appearance-gradient-locked', surface: APR_SURFACE, query: `${MAC}&lightskin=opaline&darkskin=nocturne&trans=on&op=60`, steps: [APPEARANCE, scrollSettingsTo('appearance-skins-dark')], note: 'WS-6a: a gradient skin on screen (Opaline / Nocturne): switch off and locked with its reason, slider disabled at 100%; the stored on/60% is kept.' },
+  { id: 'appearance-inactive-pick', surface: APR_SURFACE, query: MAC, steps: [APPEARANCE, pickOtherMode], note: 'WS-6a Q18: a skin picked for the other mode is only stored; the note offers Preview and Undo, the window keeps its skin.' },
+  { id: 'appearance-opacity', surface: APR_SURFACE, query: `${MAC}&trans=on&op=70`, steps: [APPEARANCE, scrollSettingsTo('appearance-skins-dark')], note: 'WS-6a: translucency on at the stored 70% (slider and value), "Use skin default" in the group title.' },
+  { id: 'appearance-opacity-clamped', surface: APR_SURFACE, query: `${MAC}&lightskin=harbor&darkskin=tidewater&trans=on&op=55`, steps: [APPEARANCE, scrollSettingsTo('appearance-skins-dark')], note: 'WS-6a: Harbor allows 80% to 95%, so the stored 55% paints as 80% ("Raised to 80%…"); Tidewater (dark) paints 55%.' },
+  { id: 'appearance-popover', surface: 'Avatar popover', query: '&lightskin=harbor&darkskin=nocturne', keepMouse: true, steps: [click('topbar-avatar')], note: 'WS-6a: the theme row: Light / Dark / System and the skin on screen (Harbor, Nocturne), which opens Settings › Appearance.' },
+  { id: 'settings-notifications', surface: 'Settings › General › Notifications & Updates', query: '', steps: [settings('notifications')], note: 'NotificationsPage (WS-3b): Notify me about, On this device.' },
+  { id: 'settings-shortcuts', surface: 'Settings › General › Shortcuts', query: '', steps: [settings('shortcuts')], mockup: 'settings-shell#shortcuts', note: 'ShortcutsPage (WS-3b): one-line rows in groups.' },
+  { id: 'settings-shortcuts-search', surface: 'Settings › General › Shortcuts', query: '', steps: [settings('shortcuts'), fill('settings8-shortcuts-search', 'session')], note: 'Header search filters rows by label (WS-3b).' },
+  { id: 'settings-shortcuts-recording', surface: 'Settings › General › Shortcuts', query: '', keepMouse: true, steps: [settings('shortcuts'), click('.shortcut-capture[aria-label="New session"]')], note: 'Recording a binding (WS-3b).' },
+  { id: 'settings-chat', surface: 'Settings › Chat (+ Translation)', query: '', steps: [settings('chat')], note: 'ChatPage (WS-3b); Run bots is not here (owner decision Q6).' },
+  { id: 'settings-translation', surface: 'Settings › Chat (+ Translation)', query: '', steps: [settings('translation')], note: 'TranslationPage (WS-3b).' },
+  { id: 'settings-company-im', surface: 'Settings › Company IM', query: '&companyim=enrolled&cobots=published', steps: [settings('company-im')] },
+  { id: 'settings-company-im-unenrolled', surface: 'Settings › Company IM', query: '&companyim=unenrolled', steps: [settings('company-im')] },
+  // v0.8.2 WS-3c: Company IM states on the WS-2 primitives (explainer as a disclosure, danger zone last).
+  { id: 'settings-company-im-disclosure', surface: 'Settings › Company IM', query: '&companyim=unenrolled', steps: [settings('company-im'), click('[data-testid="coim-visibility"] summary')], note: 'WS-3c: "Who can see what" opened.' },
+  { id: 'settings-company-im-form', surface: 'Settings › Company IM', query: '&companyim=unenrolled', steps: [settings('company-im'), click('coim-setup'), fill('coim-address', 'https://im.example.com')], note: 'WS-3c: the enroll form with the disclosure open under it.' },
+  { id: 'settings-company-im-bots', surface: 'Settings › Company IM', query: '&companyim=enrolled&cobots=mixed', steps: [settings('company-im'), scrollSettingsTo('coim-danger-zone')], note: 'WS-3c: needs-reconcile and removal-failed rows, then the danger zone last.' },
+  { id: 'settings-company-im-revoked', surface: 'Settings › Company IM', query: '&companyim=auth_failed', steps: [settings('company-im')], note: 'WS-3c: Access ended banner.' },
+  // Keep the fixtures for 0.8.3, but do not navigate to a hidden page in 0.8.2.
+  ...(includeSlackBridge ? [
+  { id: 'settings-slack-bridge', surface: SB_SURFACE, query: '&slack=connected', steps: [SB, SB_PAGE] },
+  { id: 'slack-bridge-setup', surface: SB_SURFACE, query: '&slack=setup', steps: [SB, SB_PAGE], mockup: 'slack-bridge#setup' },
+  { id: 'slack-bridge-empty', surface: SB_SURFACE, query: '&slack=empty', steps: [SB, SB_PAGE], mockup: 'slack-bridge#empty' },
+  { id: 'slack-bridge-connected', surface: SB_SURFACE, query: '&slack=connected', steps: [SB, SB_PAGE], mockup: 'slack-bridge#connected' },
+  { id: 'slack-bridge-connecting', surface: SB_SURFACE, query: '&slack=connecting', steps: [SB, SB_PAGE], mockup: 'slack-bridge#connecting', note: 'Spinners are frozen by the shot.' },
+  { id: 'slack-bridge-error', surface: SB_SURFACE, query: '&slack=error', steps: [SB, SB_PAGE], mockup: 'slack-bridge#error' },
+  { id: 'slack-bridge-stopped', surface: SB_SURFACE, query: '&slack=stopped', steps: [SB, SB_PAGE], mockup: 'slack-bridge#stopped' },
+  { id: 'slack-bridge-dm-error', surface: SB_SURFACE, query: '&slack=dm-error', steps: [SB, SB_PAGE], mockup: 'slack-bridge#dm-error' },
+  { id: 'slack-bridge-menu', surface: SB_SURFACE, query: '&slack=connected', keepMouse: true, steps: [SB, SB_PAGE, click('sb-bot-more-bot-01'), waitFor('[role="menu"]')], mockup: 'slack-bridge#menu' },
+  { id: 'slack-bridge-test-ok', surface: SB_SURFACE, query: '&slack=connected', steps: [SB, SB_PAGE, click('sb-bot-test-button-bot-01'), waitFor('sb-bot-test-bot-01')], mockup: 'slack-bridge#test-ok' },
+  { id: 'slack-bridge-test-fail', surface: SB_SURFACE, query: '&slack=error', steps: [SB, SB_PAGE, click('sb-bot-test-button-bot-02'), waitFor('sb-bot-test-bot-02')], mockup: 'slack-bridge#test-fail' },
+  { id: 'slack-bridge-bind-manifest', surface: SB_SURFACE, query: '&slack=connected', steps: [SB, SB_PAGE, click('sb-bot-connect-bot-03'), click('sb-connect-show-manifest'), waitFor('sb-connect-manifest')], mockup: 'slack-bridge#bind-manifest' },
+  { id: 'slack-bridge-bind-tokens', surface: SB_SURFACE, query: '&slack=connected', steps: sbConnect, mockup: 'slack-bridge#bind-tokens' },
+  { id: 'slack-bridge-bind-checking', surface: SB_SURFACE, query: '&slack=connected&slackhang=bind', steps: [...sbConnect, click('sb-connect-submit')], mockup: 'slack-bridge#bind-checking' },
+  { id: 'slack-bridge-bind-failed', surface: SB_SURFACE, query: '&slack=connected&slackbind=fail', steps: [...sbConnect, click('sb-connect-submit'), waitFor('sb-connect-failed')], mockup: 'slack-bridge#bind-failed' },
+  { id: 'slack-bridge-replace', surface: SB_SURFACE, query: '&slack=error', steps: [SB, SB_PAGE, click('[data-testid="sb-bot-error-bot-02"] button'), fill('sb-replace-app-token', 'xapp-EXAMPLE-0000-0000')], mockup: 'slack-bridge#replace' },
+  { id: 'slack-bridge-primary', surface: SB_SURFACE, query: '&slack=connected', steps: [SB, SB_PAGE, scrollSettingsTo('sb-channels'), click('sb-shared-more'), click('[role="menuitem"]:has-text("Replace tokens…")'),
+    click('sb-shared-replace-user'), fill('sb-shared-user-token', 'xoxp-EXAMPLE-0000-0000'), click('sb-shared-check'), waitFor('sb-shared-result')], mockup: 'slack-bridge#primary' },
+  { id: 'slack-bridge-primary-test', surface: SB_SURFACE, query: '&slack=connected', steps: [SB, SB_PAGE, click('sb-shared-test-button'), waitFor('sb-shared-test'), scrollSettingsTo('sb-channels')], mockup: 'slack-bridge#primary-test' },
+  { id: 'slack-bridge-unmap', surface: SB_SURFACE, query: '&slack=connected', steps: [SB, SB_PAGE, scrollSettingsTo('sb-channels'), click('sb-map-ch-release-notes-remove'), waitFor('.ui-toast')], mockup: 'slack-bridge#unmap' },
+  { id: 'slack-bridge-dirty', surface: SB_SURFACE, query: '&slack=connected', steps: sbDirty, mockup: 'slack-bridge#dirty', note: 'Two reactions and one channel; the mockup also turns on automatic channels.' },
+  { id: 'slack-bridge-saving', surface: SB_SURFACE, query: '&slack=connected&slackhang=config', steps: [...sbDirty, click('sb-save')], mockup: 'slack-bridge#saving' },
+  { id: 'slack-bridge-unbind', surface: SB_SURFACE, query: '&slack=connected', steps: [SB, SB_PAGE, click('sb-bot-more-bot-01'), click('[role="menuitem"]:has-text("Disconnect from Slack…")'), waitFor('sb-unbind-dialog')], mockup: 'slack-bridge#unbind' },
+  { id: 'slack-bridge-unavailable-unsupported', surface: SB_SURFACE, query: '&slack=unavailable-unsupported', steps: [SB, waitFor('sb-unavailable')], mockup: 'slack-bridge#unavailable-unsupported' },
+  { id: 'slack-bridge-unavailable-im', surface: SB_SURFACE, query: '&slack=unavailable-im', steps: [SB, waitFor('sb-unavailable')], mockup: 'slack-bridge#unavailable-im' },
+  ] : []),
+  { id: 'settings-automations', surface: 'Settings › Automations', query: '&automations=1', steps: [settings('automations')], mockup: 'settings-shell#automations' },
+  // v0.8.2 WS-3c: the List-detail states (shared title row; the list, a detail, the empty state, the actions menu).
+  { id: 'settings-automations-session', surface: 'Settings › Automations', query: '&automations=1', steps: [settings('automations'), click('auto8-row-bump'), waitFor('auto8-when')], note: 'WS-3c: a Session target in the detail.' },
+  { id: 'settings-automations-menu', surface: 'Settings › Automations', query: '&automations=1&caps=mock', keepMouse: true, steps: [settings('automations'), waitFor('auto8-when'), click('auto8-title-menu')], note: 'WS-3c: the ⋯ actions menu.' },
+  { id: 'settings-automations-filter', surface: 'Settings › Automations', query: '&automations=1', steps: [settings('automations'), click('auto8-filter-session'), waitFor('auto8-when')], note: 'WS-3c: the Session filter on the title row.' },
+  { id: 'settings-automations-empty', surface: 'Settings › Automations', query: '&automations=1&schedules=none&caps=mock', steps: [settings('automations'), waitFor('auto8-empty')], note: 'WS-3c: no automations yet (empty state with New).' },
+  { id: 'settings-automations-new', surface: 'Settings › Automations', query: '&automations=1&caps=mock', steps: [settings('automations'), click('auto8-new-button')], note: 'WS-3c: the New automation sheet over the page.' },
+  { id: 'settings-connectors', surface: 'Settings › Connectors & MCP', query: '&automations=1', steps: [settings('connectors')] },
+  { id: 'settings-connectors-builtin', surface: 'Settings › Connectors & MCP', query: '&automations=1', steps: [settings('connectors'), click('[data-testid="conn8-row-gian-builtin"]')], note: 'WS-3c: Gian Built-in MCP (always on).' },
+  { id: 'settings-connectors-filter', surface: 'Settings › Connectors & MCP', query: '&automations=1', steps: [settings('connectors'), click('conn8-filter-inbound'), click('[data-testid="conn8-row-inbound:ci webhooks"]'), waitFor('conn8-inbound')], note: 'WS-3c: the Inbound filter on the title row; an inbound connector with its connected bot and the flattened configuration card.' },
+  { id: 'settings-connectors-empty', surface: 'Settings › Connectors & MCP', query: '', steps: [settings('connectors')], note: 'WS-3c: nothing registered yet (built-ins only).' },
+  { id: 'settings-connectors-add', surface: 'Settings › Connectors & MCP', query: '&automations=1', steps: [settings('connectors'), click('conn8-add-button')], note: 'WS-3c: the Add dialog.' },
+  { id: 'settings-files', surface: 'Settings › General › Workbench', query: '', steps: [settings('files')], mockup: 'settings-shell#files', note: 'FilesGitPage (WS-3b): Files, Diffs, History, Side Chat.' },
+  { id: 'settings-browser', surface: 'Settings › General › Browser & Terminal', query: '', steps: [settings('browser')], note: 'BrowserPage (WS-3b); clearing Browser data is desktop-only.' },
+  { id: 'settings-terminal', surface: 'Settings › General › Browser & Terminal', query: '', steps: [settings('terminal')], note: 'TerminalPage (WS-3b); Reset defaults in the header.' },
+  { id: 'settings-openwith', surface: 'Settings › General › Open with', query: '', steps: [settings('openwith')], note: 'OpenWithPage (WS-3b).' },
+  { id: 'settings-archive', surface: 'Settings › General › Archive', query: '', steps: [settings('archive')], note: 'ArchivePage (WS-3b): list rows grouped by Repo.' },
+  { id: 'settings-updates', surface: 'Settings › General › Notifications & Updates', query: '', steps: [settings('updates')], note: 'UpdatesPage (WS-3b); automatic updates are desktop-only.' },
+
+  // Agents (v0.8.2 WS-4a): `&agents=seed` + the fixture Proxies seed (harness/acceptance/proxies-seed.ts):
+  // `&proxies=<scenario>` sets the Claude Code proxy state, `&agentstate=v3|v6` the Codex runtime, `&launch=off` V15.
+  { id: 'agents-list', surface: 'Settings › Agents & Usage', query: '&agents=seed', steps: [settings('agents')], mockup: 'skins#agents' },
+  { id: 'agents-ready', surface: 'Settings › Agents & Usage', query: '&agents=seed', steps: [settings('agents'), click('agent-row-ag-claude'), previewReady], mockup: 'agents#ready', note: 'V1 Ready, managed runtime; the Launch editor with locked and own arguments, environment and preview (WS-4c).' },
+  { id: 'agents-tab-defaults', surface: 'Settings › Agents & Usage', query: '&agents=seed', steps: [settings('agents'), click('agent-row-ag-claude'), click('agent-tab-defaults')] },
+  { id: 'agents-tab-usage', surface: 'Settings › Agents & Usage', query: '&agents=seed', steps: [settings('agents'), click('agent-row-ag-claude'), click('agent-tab-usage')] },
+  { id: 'agents-tab-home', surface: 'Settings › Agents & Usage', query: '&agents=seed', steps: [settings('agents'), click('agent-row-ag-claude'), click('agent-tab-home')] },
+  { id: 'agents-unverified', surface: 'Settings › Agents & Usage', query: '&agents=seed&agentstate=v2', steps: [settings('agents'), click('agent-row-ag-codex'), previewReady], mockup: 'agents#unverified', note: 'V2 Unverified: the saved custom runtime reports 0.53.0 (WS-4c).' },
+  { id: 'agents-unverified-probe', surface: 'Settings › Agents & Usage', query: '&agents=seed', keepMouse: true, steps: [settings('agents'), click('agent-row-ag-claude'), click('agent-runtime-kind-custom'), click('agent-runtime-input'), type('/opt/tools/claude-next'), click('agent-recheck-runtime'), waitFor('agent-runtime-v2')], mockup: 'agents#unverified', note: 'V2 from the probe of an unsaved custom path, with Use anyway (WS-4c).' },
+  { id: 'agents-missing', surface: 'Settings › Agents & Usage', query: '&agents=seed', steps: [settings('agents'), click('agent-row-ag-codex')], mockup: 'agents#missing', note: 'V4 Not found (custom path).' },
+  { id: 'agents-checking', surface: 'Settings › Agents & Usage', query: '&agents=seed&agentstate=v6', steps: [settings('agents'), click('agent-row-ag-codex'), click('agent-recheck-runtime'), pause(300)], mockup: 'agents#checking', note: 'V6 Checking.' },
+  { id: 'agents-args-error', surface: 'Settings › Agents & Usage', query: '&agents=seed&agentstate=ok', keepMouse: true, steps: [settings('agents'), click('agent-row-ag-codex'), previewReady, click('agent-arg-add'), type('--json'), key('Enter'), type('--note "unfinished'), key('Enter'), click('agent-env-add'), type('GIAN_HOST_BINDING_KEY'), click(`${envRow('GIAN_HOST_BINDING_KEY')} [data-testid="agent-env-secret"]`), click(`${envRow('GIAN_HOST_BINDING_KEY')} [data-testid="agent-env-value"]`), type('abc'), pause(400)], mockup: 'agents#args-error', note: 'V8/V9/V11: a locked flag, an unclosed quote and a Gian key (WS-4c).' },
+  { id: 'agents-dirty', surface: 'Settings › Agents & Usage', query: '&agents=seed', keepMouse: true, steps: launchDirty, mockup: 'agents#dirty', note: 'V12 Unsaved arguments and variables with the sticky bar (WS-4c).' },
+  { id: 'agents-restart', surface: 'Settings › Agents & Usage', query: '&agents=seed', keepMouse: true, steps: [...launchDirty, click('agent-launch-save'), waitFor('agents-confirm-ok')], mockup: 'agents#restart', note: 'V13 Save stops the running session: the count comes from the impact route (WS-4c).' },
+  { id: 'agents-locked-reason', surface: 'Settings › Agents & Usage', query: '&agents=seed', keepMouse: true, steps: [settings('agents'), click('agent-row-ag-claude'), previewReady, click('[data-testid="agent-arg-locked"][aria-label^="--permission-mode"]')], note: 'Q12: a Set by Gian chip shows why it is locked (WS-4c).' },
+  { id: 'agents-preview', surface: 'Settings › Agents & Usage', query: '&agents=seed', steps: [settings('agents'), click('agent-row-ag-claude'), previewReady, scrollTo('agent-preview-card')], note: 'Command preview, secrets masked by the Host (WS-4c).' },
+  // WS-4c follow-up (Host 45cd3f12): Not set secrets, Duplicate, the install date, the unsaved guard.
+  { id: 'agents-not-set', surface: 'Settings › Agents & Usage', query: '&agents=seed&launchstate=notset', steps: [settings('agents'), click('agent-row-ag-claude'), previewReady, scrollTo('agent-preview-not-set')], note: 'A saved secret without a value: Not set with Add value; the preview leaves it out and says so (WS-4c follow-up).' },
+  { id: 'agents-not-set-add', surface: 'Settings › Agents & Usage', query: '&agents=seed&launchstate=notset', keepMouse: true, steps: [settings('agents'), click('agent-row-ag-claude'), previewReady, scrollTo('agent-env-card'), click('agent-env-add-value'), pause(300)], note: 'Add value opens the write-only field, with Leave not set (WS-4c follow-up).' },
+  { id: 'agents-duplicate', surface: 'Settings › Agents & Usage', query: '&agents=seed', steps: [settings('agents'), click('agent-row-ag-claude'), previewReady, click('agent-launch-duplicate'), waitFor('[data-testid="agent-row-ag-claude-copy"][aria-current="true"]'), previewReady, waitFor('.ui-toast-region .ui-toast-message'), scrollTo('agent-env-card')], note: 'Duplicate: the copy is listed and selected, its secret key came over as Not set, and the toast says so (WS-4c follow-up).' },
+  { id: 'agents-duplicate-copy', surface: 'Settings › Agents & Usage', query: '&agents=seed', steps: [settings('agents'), click('agent-row-ag-claude'), previewReady, click('agent-launch-duplicate'), waitFor('[data-testid="agent-row-ag-claude-copy"][aria-current="true"]'), previewReady, click('.ui-toast-region .ui-toast-dismiss'), waitFor('agent-env-not-set'), scrollTo('agent-preview-not-set')], note: 'The copy after the toast: MY_API_TOKEN is Not set, left out of the preview until a value is saved (WS-4c follow-up).' },
+  { id: 'agents-installed', surface: 'Settings › Agents & Usage', query: '&agents=seed', steps: [settings('agents'), click('agent-row-ag-claude'), previewReady, waitFor('agent-runtime-installed')], mockup: 'agents#ready', note: 'The managed Runtime card names the install date from runtimeInstalledAt (WS-4c follow-up).' },
+  { id: 'agents-unsaved', surface: 'Settings › Agents & Usage', query: '&agents=seed', keepMouse: true, steps: [...launchDirty, click('agent-row-ag-codex'), waitFor('agent-launch-unsaved')], mockup: 'agents#dirty', note: 'Switching Agent with unsaved launch changes asks Discard / Keep editing (WS-4c follow-up).' },
+  { id: 'agents-launch-q11', surface: 'Settings › Agents & Usage', query: '&agents=seed', steps: [settings('agents'), click('agent-row-ag-antigravity')], note: 'Q11: Agents other than Claude Code and Codex keep the read-only summary.' },
+  { id: 'agents-unsupported', surface: 'Settings › Agents & Usage', query: '&agents=seed&launch=off', steps: [settings('agents'), click('agent-row-ag-claude')], mockup: 'agents#unsupported', note: 'V15: the Host has no launch support.' },
+  { id: 'agents-empty', surface: 'Settings › Agents & Usage', query: '&agents=empty', steps: [settings('agents')], mockup: 'agents#empty' },
+  { id: 'agents-add-dialog', surface: 'Add Agent dialog', query: '&agents=seed&proxies=available', keepMouse: true, steps: [settings('agents'), click('agents-add')] },
+  { id: 'agents-integration', surface: 'Integration detail, runtime setup', query: '&agents=seed', steps: [settings('agents'), click('catalog-open-claude')] },
+  { id: 'agents-px-available', surface: 'Settings › Agents & Usage', query: '&agents=seed&proxies=available', steps: [settings('agents'), click('agent-row-ag-claude')], mockup: 'agents#px-available' },
+  { id: 'agents-px-downloading', surface: 'Settings › Agents & Usage', query: '&agents=seed&proxies=downloading', steps: [settings('agents'), click('agent-row-ag-claude')], mockup: 'agents#px-downloading' },
+  { id: 'agents-px-verifying', surface: 'Settings › Agents & Usage', query: '&agents=seed&proxies=verifying', steps: [settings('agents'), click('agent-row-ag-claude')], mockup: 'agents#px-verifying' },
+  { id: 'agents-px-installed', surface: 'Settings › Agents & Usage', query: '&agents=seed&proxies=installed', steps: [settings('agents'), click('catalog-open-claude')], mockup: 'agents#px-installed' },
+  { id: 'agents-px-update', surface: 'Settings › Agents & Usage', query: '&agents=seed&proxies=update', steps: [settings('agents'), click('catalog-open-claude')], mockup: 'agents#px-update' },
+  { id: 'agents-px-updating', surface: 'Settings › Agents & Usage', query: '&agents=seed&proxies=updating', steps: [settings('agents'), click('catalog-open-claude')], mockup: 'agents#px-updating' },
+  { id: 'agents-px-error-checksum', surface: 'Settings › Agents & Usage', query: '&agents=seed&proxies=error-checksum', steps: [settings('agents'), click('agent-row-ag-claude')], mockup: 'agents#px-error-checksum' },
+  { id: 'agents-px-error-offline', surface: 'Settings › Agents & Usage', query: '&agents=seed&proxies=error-offline', steps: [settings('agents'), click('agent-row-ag-claude')], mockup: 'agents#px-error-offline' },
+  { id: 'agents-px-incompatible', surface: 'Settings › Agents & Usage', query: '&agents=seed&proxies=incompatible', steps: [settings('agents'), click('agent-row-ag-claude')], mockup: 'agents#px-incompatible' },
+  { id: 'agents-px-noargs', surface: 'Settings › Agents & Usage', query: '&agents=seed&proxies=noargs', steps: [settings('agents'), click('agent-row-ag-claude')], mockup: 'agents#px-noargs' },
+  { id: 'agents-px-rollback', surface: 'Settings › Agents & Usage', query: '&agents=seed&proxies=rollback', keepMouse: true, steps: [settings('agents'), click('catalog-open-claude'), click('proxy-action-rollback')], mockup: 'agents#px-rollback' },
+  { id: 'agents-px-uninstall', surface: 'Settings › Agents & Usage', query: '&agents=seed&proxies=installed', keepMouse: true, steps: [settings('agents'), click('catalog-open-claude'), click('proxy-action-uninstall')], mockup: 'agents#px-uninstall' },
+  { id: 'agents-px-uninstalling', surface: 'Settings › Agents & Usage', query: '&agents=seed&proxies=uninstalling', keepMouse: true, steps: [settings('agents'), click('catalog-open-claude'), click('proxy-action-uninstall'), click('agents-confirm-ok'), pause(300)], mockup: 'agents#px-uninstalling' },
+  { id: 'agents-px-catalog-stale', surface: 'Settings › Agents & Usage', query: '&agents=seed&proxies=catalog-stale', steps: [settings('agents'), click('agent-row-ag-claude')], mockup: 'agents#px-catalog-stale' },
+  { id: 'agents-px-catalog-error', surface: 'Settings › Agents & Usage', query: '&agents=seed&proxies=catalog-error', steps: [settings('agents'), click('agent-row-ag-claude')], mockup: 'agents#px-catalog-error' },
+  { id: 'ws7-agents-github-hint', surface: 'Settings › Agents & Usage', query: '&agents=seed&proxies=catalog-rate-limited&github=signedout', steps: [settings('agents'), click('agent-row-ag-claude')], note: 'WS-7: a rate-limited catalog sync while signed out of GitHub offers Sign in with GitHub (opens Profile & Account).' },
+  { id: 'ws7-agents-github-account', surface: 'Settings › Profile & Account', query: '&agents=seed&proxies=catalog-rate-limited&github=signedout', steps: [settings('agents'), click('catalog-github-signin'), pause(200)], note: 'WS-7: the hint\'s link lands on Profile & Account, where GitHub sign-in lives.' },
+
+  // v0.8.2 WS-7: final acceptance fixes (Settings search, the IM keys in Shortcuts).
+  { id: 'ws7-search-run-bots', surface: 'Command palette ⌘K', query: '', keepMouse: true, steps: [palette, type('run bots'), pause(300)], note: 'WS-7: Settings search finds Run bots in the Agents page header.' },
+  { id: 'ws7-search-theme', surface: 'Command palette ⌘K', query: '', keepMouse: true, steps: [palette, type('theme'), pause(300)], note: 'WS-7: the Appearance entries in the 0.8.2 words; theme stays an alias.' },
+  { id: 'ws7-shortcuts-im', surface: 'Settings › General › Shortcuts', query: '', steps: [settings('shortcuts'), scrollSettingsTo('settings8-shortcuts-conversations')], note: 'WS-7: the fixed IM keys in their own card under Conversations.' },
+
+  // First run, sign-in, dialogs
+  { id: 'getting-started', surface: 'Getting Started guide', query: '&agents=seed&guide=1', steps: [scope('bots'), pause(800)] },
+  { id: 'where-things-moved', surface: 'Where things moved sheet', query: '&moved=1', steps: [pause(600)] },
+  { id: 'login', surface: 'Login view', query: '&auth=signedout', ready: 'form', steps: [] },
+  { id: 'dialog-delete-agent', surface: 'Unsaved changes, delete confirms, workspace dialog', query: '&agents=seed', keepMouse: true, steps: [settings('agents'), click('agent-row-ag-codex'), click('agent-more'), text('Delete…')] },
+  { id: 'menubar', surface: 'Menu-bar app', skip: 'Out of scope for 0.8.2 (audit.md §4); separate menubar.html entry with the desktop bridge.' },
+
+  // Skins preview scenes (default skin) without a closer build surface yet
+  { id: 'skins-im', surface: 'IM sidebar, DM, channel, thread pane', query: IM, steps: [channel('build'), openThread], mockup: 'skins#im' },
+  { id: 'skins-bots', surface: 'Bots & Sessions sidebar, bot page, Task drawer', query: '', keepMouse: true, steps: [botPage, click('bot-title-menu')], mockup: 'skins#bots' },
+  { id: 'skins-dialog', surface: 'Unsaved changes, delete confirms, workspace dialog', query: '&agents=seed', keepMouse: true, steps: [settings('agents'), click('agent-row-ag-codex'), click('agent-more'), text('Delete…')], mockup: 'skins#dialog' },
+  { id: 'skins-empty', surface: 'Empty main ("No open tabs")', query: '', steps: [scope('bots')], mockup: 'skins#empty' },
+];
+
+/** Scenes that are not skipped, optionally filtered by id prefixes. */
+export function selectScenes(only = []) {
+  return SCENES.filter(scene => !scene.skip && (only.length === 0 || only.some(prefix => scene.id === prefix || scene.id.startsWith(prefix))));
+}
+
+/** Throws on duplicate ids or malformed entries, so a bad line fails fast. */
+export function validateScenes() {
+  const seen = new Set();
+  for (const scene of SCENES) {
+    if (!/^[a-z0-9]+(-[a-z0-9]+)*$/.test(scene.id ?? '')) throw new Error(`Bad scene id: ${scene.id}`);
+    if (seen.has(scene.id)) throw new Error(`Duplicate scene id: ${scene.id}`);
+    seen.add(scene.id);
+    if (!scene.surface) throw new Error(`Scene ${scene.id} has no surface`);
+    if (scene.mockup && !/^[a-z0-9-]+#[a-z0-9-]+$/.test(scene.mockup)) throw new Error(`Scene ${scene.id}: mockup must be "<file>#<state>"`);
+    if (!scene.skip && !Array.isArray(scene.steps)) throw new Error(`Scene ${scene.id} has no steps array`);
+  }
+}

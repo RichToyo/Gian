@@ -138,12 +138,71 @@ function renderPanel(visible = true, contextTargetSessionId: string | null = nul
 
 async function openBrowserMenu(): Promise<void> {
   fireEvent.click(screen.getByRole('button', { name: 'More Browser actions' }));
-  // The menu overlays a captured freeze frame, so it opens after the
-  // captureFrame round-trip resolves.
   await screen.findByRole('menu', { name: 'More Browser actions' });
 }
 
+function overlayFixture() {
+  const original = HTMLElement.prototype.getBoundingClientRect;
+  vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function () {
+    if (this.classList.contains('browser-viewport')) return new DOMRect(300, 20, 400, 300);
+    return original.call(this);
+  });
+  const panel = renderPanel(true);
+  const overlay = document.createElement('div');
+  overlay.getBoundingClientRect = () => new DOMRect(500, 50, 250, 200);
+  return { panel, overlay };
+}
+
 describe('BrowserPanel', () => {
+  it.each([
+    ['avatar-pop', 'dialog'], ['pal-overlay', ''], ['ctx-menu', 'menu'],
+    ['ui-scrim', ''], ['confirm-overlay', ''], ['ws-dialog-backdrop', ''],
+    ['custom-portal', 'menu'], ['popover', ''], ['cmp-file-pop', 'listbox'],
+  ])('freezes only while %s overlaps the native viewport', async (name, role) => {
+    const { overlay } = overlayFixture();
+    overlay.className = name;
+    if (role) overlay.setAttribute('role', role);
+    const bounds = { x: 300, y: 20, width: 400, height: 300 };
+    try {
+      document.body.append(overlay);
+      await waitFor(() => expect(document.querySelector('.browser-freeze')).not.toBeNull());
+      expect(browser.setLayout).toHaveBeenLastCalledWith(TAB_ID, bounds, false);
+      expect(browser.captureFrame).toHaveBeenCalledTimes(1);
+    } finally {
+      overlay.remove();
+    }
+    await waitFor(() => expect(browser.setLayout).toHaveBeenLastCalledWith(TAB_ID, bounds, true));
+    expect(document.querySelector('.browser-freeze')).toBeNull();
+  });
+
+  it('ignores permanent lists and distant menus, and rejects late captures on reopen', async () => {
+    const { overlay, panel } = overlayFixture();
+    const slow = Promise.withResolvers<string>();
+    vi.mocked(browser.captureFrame).mockReturnValueOnce(slow.promise);
+    overlay.className = 'h-list';
+    overlay.setAttribute('role', 'listbox');
+    try {
+      await act(async () => { document.body.append(overlay); });
+      expect(browser.captureFrame).not.toHaveBeenCalled();
+      overlay.getBoundingClientRect = () => new DOMRect(10, 20, 290, 80);
+      await act(async () => { overlay.setAttribute('role', 'menu'); });
+      expect(browser.captureFrame).not.toHaveBeenCalled();
+      overlay.getBoundingClientRect = () => new DOMRect(11, 20, 290, 80);
+      await waitFor(() => expect(browser.setLayout).toHaveBeenLastCalledWith(TAB_ID, expect.anything(), false));
+      await act(async () => { overlay.remove(); });
+      expect(browser.setLayout).toHaveBeenLastCalledWith(TAB_ID, expect.anything(), true);
+      await act(async () => { document.body.append(overlay); });
+      await act(async () => { slow.resolve('stale'); });
+      expect(document.querySelector('.browser-freeze')?.getAttribute('src')).toBe('data:image/png;base64,Zm9vZQ==');
+      expect(browser.captureFrame).toHaveBeenCalledTimes(2);
+      panel.unmount();
+      overlay.remove();
+      expect(browser.setLayout).toHaveBeenLastCalledWith(TAB_ID, expect.anything(), false);
+    } finally {
+      overlay.remove();
+    }
+  });
+
   it('keeps navigation, element selection, and external open visible while moving utilities into More', async () => {
     renderPanel(true, 'session-browser-menu');
     await screen.findByDisplayValue('https://example.com/');

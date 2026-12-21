@@ -21,13 +21,16 @@ import { readPane, writePane } from './scope-memory.js';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactElement, type RefObject } from 'react';
 import { Bookmark, FilePenLine, Hash, MessagesSquare, Shield } from 'lucide-react';
 import { StartDmDialog } from './StartDmDialog.js';
+import { useImShortcuts } from '../controllers/use-app-shortcuts.js';
 import type { BotView } from '../bots/bots-client.js';
 import type { TranslationPreferences } from '@gian/shared';
 import { BotAvatar } from '../components/AssistantAvatar.js';
 import { PeerAvatar } from '../bots/channel/avatars.js';
 import { useT } from '../i18n/index.js';
 import type { BotLook } from './ConversationMessages.js';
-import { ConversationSidebar } from './ConversationSidebar.js';
+import { ConversationSidebar, type SidebarRowActions } from './ConversationSidebar.js';
+import { imRequest } from '../api.js';
+import { timelineItems, visibleReadAck } from './thread-model.js';
 import { ConversationView, type FocusRequest, type ImSurface, type RightPane } from './ConversationView.js';
 import { ConversationStore } from './conversation-store.js';
 import type { FollowControl } from './ConversationThreadPane.js';
@@ -251,6 +254,29 @@ function useFollowed(runtime: HostConversationsRuntime) {
 
 const NO_THREADS: readonly FollowedThread[] = [];
 
+/**
+ * Mark a conversation read from the sidebar (v0.8.2 WS-5b): read its latest
+ * page and acknowledge every top-level message the Host delivered, through
+ * the same read route the open conversation uses (`PUT
+ * /api/pa/channels/:channelId/reads`). Thread replies keep their own reads.
+ */
+export async function markConversationRead(store: ConversationStore, channelId: string): Promise<boolean> {
+  const history = await store.loadHistory(channelId);
+  if (!history) return false;
+  const seqs = timelineItems(history).flatMap(item => (item.type === 'post' || item.type === 'also-sent' ? [item.message.seq] : []));
+  const acked = await store.ack(visibleReadAck(history, { rootId: null, epoch: history.epoch }, seqs));
+  if (acked) await store.loadDirectory().catch(() => undefined);
+  return acked;
+}
+
+/** Leave a channel: the owner's membership goes (the same route as Conversation info › Leave). */
+export async function leaveConversation(store: ConversationStore, channelId: string): Promise<void> {
+  const owner = store.entry(channelId)?.members.find(member => member.kind === 'owner');
+  if (!owner) throw new Error('Not a member');
+  await imRequest(`conversations/${encodeURIComponent(channelId)}/members/${encodeURIComponent(owner.id)}`, 'DELETE');
+  await store.loadDirectory().catch(() => undefined);
+}
+
 /** Local IM (0.8 PRD §4.2): Threads, Later, Drafts, Channels and one DMs section. */
 export function HostConversationsSidebar({ runtime, bots, activeKey, actions }: {
   runtime: HostConversationsRuntime;
@@ -269,15 +295,27 @@ export function HostConversationsSidebar({ runtime, bots, activeKey, actions }: 
   const laterCount = later.items.filter(item => !item.done).length;
   const { items } = useHomeItems(runtime.store, followed?.threads ?? NO_THREADS, extras);
   const [startDm, setStartDm] = useState(false);
+  // v0.8.2 WS-5c (im.md §11): ⌥↑ / ⌥↓, ⌥⇧↑ / ⌥⇧↓ and ⌘⇧A while the IM sidebar shows.
+  const sideRef = useRef<HTMLElement>(null);
+  useImShortcuts({ enabled: !startDm, sidebar: sideRef });
+  // The row ⋯ menu (WS-5a seam, im.md §4): Mark as read and Leave channel.
+  const rowActions = useMemo<SidebarRowActions>(() => ({
+    markRead: row => {
+      const channelId = row.kind === 'channel' ? row.entry.channelId : row.channelId;
+      if (channelId) void markConversationRead(runtime.store, channelId).catch(error => console.warn('Could not mark the conversation read', channelId, error));
+    },
+    leave: row => { void leaveConversation(runtime.store, row.entry.channelId).catch(error => console.warn('Could not leave the channel', row.entry.channelId, error)); },
+  }), [runtime]);
   const model = useMemo(() => buildImSidebar({ directory: snapshot.directory, bots, activeKey,
     drafts: new Set(draftsKey ? draftsKey.split('\n') : []), mentions: mentionsByChannel(items) }),
   [snapshot.directory, bots, activeKey, draftsKey, items]);
   return (
-    <aside className="sidebar messages-list cv-host-side" aria-label={t('conversations.sidebar.label')} data-testid="host-conversations-sidebar">
+    <aside ref={sideRef} className="sidebar messages-list cv-host-side" aria-label={t('conversations.sidebar.label')} data-testid="host-conversations-sidebar">
       <ConversationSidebar
         model={model}
         activeKey={activeKey}
-        {...(followed ? { threads: { unread: followed.unreadThreadCount, active: activeKey === 'threads', onOpen: actions.openThreads } } : {})}
+        rowActions={rowActions}
+        threads={{ unread: followed?.unreadThreadCount ?? 0, active: activeKey === 'threads', onOpen: actions.openThreads }}
         {...(actions.openLater && later.served ? { later: { count: laterCount, active: activeKey === 'im-later', onOpen: actions.openLater } } : {})}
         {...(actions.openDrafts ? { drafts: { count: draftCount, active: activeKey === 'im-drafts', onOpen: actions.openDrafts } } : {})}
         actions={{
@@ -509,6 +547,7 @@ export function HostConversationTab({ runtime, channelId, active = true, bots, a
     profileOf: author => botProfile(runtime, bots, author),
     openInBots: onOpenInBots,
     forwardTargets: () => forwardTargets(runtime, bots),
+    leave: (id: string) => leaveConversation(runtime.store, id),
     ...(onMessageBot ? { message: onMessageBot } : {}),
   } : null), [runtime, bots, onOpenInBots, onMessageBot]);
 
@@ -554,7 +593,6 @@ export function HostThreadsTab({ runtime, bots, onOpen }: {
   bots: readonly BotView[];
   onOpen: (thread: FollowedThread) => void;
 }) {
-  const t = useT();
   const followedStore = runtime.followed;
   const followed = useSyncExternalStore(
     useCallback((listener: () => void) => followedStore?.subscribe(listener) ?? (() => {}), [followedStore]),
@@ -562,7 +600,15 @@ export function HostThreadsTab({ runtime, bots, onOpen }: {
   );
   const [unreadOnly, setUnreadOnly] = useState(loadThreadsUnreadOnly);
   const looks = useMemo(() => botLooks(bots), [bots]);
-  if (!followedStore || !followed) return <div className="pane-note"><p>{t('ide.chat.unavailable')}</p></div>;
+  // Without a followed-threads source the view is an honest empty list.
+  if (!followedStore || !followed) {
+    return (
+      <div className="cv-host-tab">
+        <FollowedThreadsView threads={NO_THREADS} loaded error={null} unreadOnly={unreadOnly} onUnreadOnly={setUnreadOnly}
+                             unreadThreadCount={0} bots={looks} onOpen={onOpen} onUnfollow={() => undefined} />
+      </div>
+    );
+  }
   return (
     <div className="cv-host-tab">
       <FollowedThreadsView threads={followed.threads} loaded={followed.loaded} error={followed.error}

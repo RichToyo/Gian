@@ -514,10 +514,20 @@ func (r *Runtime) warmDirectoryData(ctx context.Context, needUnread bool, limit 
 	if snap.mode == ModeRemote && r.isAuthBlocked() {
 		r.mu.RLock()
 		fallback := make([]contract.Conversation, 0, len(r.convCache))
+		seen := make(map[string]struct{}, len(r.convCache))
 		for _, c := range r.convCache {
 			fallback = append(fallback, c)
+			seen[c.ID] = struct{}{}
 		}
 		r.mu.RUnlock()
+		if localConvs, lErr := r.ListLocalConversations(ctx); lErr == nil {
+			for _, lc := range localConvs {
+				if _, ok := seen[lc.ID]; !ok {
+					fallback = append(fallback, lc)
+					seen[lc.ID] = struct{}{}
+				}
+			}
+		}
 		if len(fallback) > 0 {
 			return r.filterHostJoined(fallback), nil
 		}
@@ -616,13 +626,14 @@ func (r *Runtime) fetchConvDetailsParallel(ctx context.Context, convs []contract
 		return
 	}
 	snap := r.snapshot()
-	if snap.mode == ModeRemote && (r.isAuthBlocked() || r.isHeld()) {
-		return
-	}
+	remoteBlocked := snap.mode == ModeRemote && (r.isAuthBlocked() || r.isHeld())
 	ops := make([]convFetchOp, 0, len(convs)*3)
 
 	r.mu.RLock()
 	for _, c := range convs {
+		if remoteBlocked && !r.localConvs[c.ID] {
+			continue
+		}
 		if !skipWarm {
 			ops = append(ops, convFetchOp{convID: c.ID, kind: 0})
 			if needUnread {
@@ -650,10 +661,10 @@ func (r *Runtime) fetchConvDetailsParallel(ctx context.Context, convs []contract
 	}
 
 	runBounded(ctx, len(ops), directoryFanoutConcurrency, func(workCtx context.Context, idx int) {
-		if snap.mode == ModeRemote && (r.isAuthBlocked() || r.isHeld()) {
+		op := ops[idx]
+		if snap.mode == ModeRemote && (r.isAuthBlocked() || r.isHeld()) && !r.IsLocalConversation(op.convID) {
 			return
 		}
-		op := ops[idx]
 		callCtx, cancel := r.withWANTimeout(workCtx, wanRequestTimeout)
 		defer cancel()
 		switch op.kind {

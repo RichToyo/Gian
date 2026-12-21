@@ -1,8 +1,6 @@
 import { act, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { LocaleProvider } from '../src/i18n/index.js';
-import { createRemoteSettingsController } from '../src/remote-settings/production.js';
-import { SettingsRemotePage } from '../src/components/SettingsRemotePage.js';
 import { HistoryCommitBody } from '../src/components/HistoryCommitBody.js';
 import { ConversationStore } from '../src/conversations/conversation-store.js';
 import { ConversationView } from '../src/conversations/ConversationView.js';
@@ -19,40 +17,6 @@ describe('Phase 1 Round 2 UI regressions', () => {
   afterEach(() => {
     unmarkScheduleDeleting('sched-del-1');
     vi.unstubAllGlobals();
-  });
-
-  it('P1R2-BUG-02: Settings -> Remote & Devices renders not-enrolled state cleanly with Go Host snapshot', async () => {
-    const goHostSnapshot = {
-      enrolled: false,
-      account: null,
-      host_id: null,
-      host_name: null,
-      server_url: null,
-      public_url: null,
-      connection: 'offline',
-      last_heartbeat_at: null,
-      server_identity_fingerprint: null,
-      pending_identity_fingerprint: null,
-      identity_changed_at: null,
-      pairing: null,
-      pending_pairings: [],
-      devices: [],
-    };
-    const controller = createRemoteSettingsController({
-      pollIntervalMs: 60_000,
-      fetchFn: vi.fn(async () => new Response(JSON.stringify(goHostSnapshot), { status: 200 })),
-    });
-    const view = render(<LocaleProvider><SettingsRemotePage controller={controller} /></LocaleProvider>);
-    try {
-      await screen.findByText('Connect Remote Server');
-      expect(screen.queryByText(/Local connection status is unavailable/)).toBeNull();
-      expect(screen.queryByText(/Loading Remote connection status/)).toBeNull();
-      expect(controller.getState().error ?? null).toBeNull();
-      expect(controller.getState().enrollment.kind).toBe('not-enrolled');
-    } finally {
-      view.unmount();
-      controller.dispose?.();
-    }
   });
 
   it('P1R2-BUG-03: Git History commit diff viewer renders real author, date, +N -M, and added badge', async () => {

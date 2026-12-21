@@ -139,6 +139,10 @@ export function comboDisplayParts(combo: string): string[] {
       case 'escape': return '⎋';
       case 'tab': return '⇥';
       case 'space': return '␣';
+      case 'up': return '↑';
+      case 'down': return '↓';
+      case 'left': return '←';
+      case 'right': return '→';
       default: return part.toUpperCase();
     }
   });

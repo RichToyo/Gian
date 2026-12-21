@@ -1,6 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { isMenubarAppearance, isMenubarChange, isMenubarNavigation, isMenubarPending, isMenubarPreferences, isOfficialQuotaData, isOfficialQuotaSnapshot, isUsageClearRequest, isUsageSelection, sessionNeedsAttention } from '../dist/index.js';
+import { GRADIENT_SKIN_IDS, SOLID_SKIN_IDS, isMenubarAppearance, isMenubarChange, isMenubarNavigation, isMenubarPending, isMenubarPreferences, isOfficialQuotaData, isOfficialQuotaSnapshot, isUsageClearRequest, isUsageSelection, sessionNeedsAttention } from '../dist/index.js';
 
 describe('menubar request contract', () => {
   it('accepts six ranges and rejects unknown keys and modes', () => {
@@ -17,18 +17,31 @@ describe('menubar request contract', () => {
     assert.equal(isUsageClearRequest({ generation: 1, idempotencyKey: 'clear-1' }), true);
     assert.equal(isUsageClearRequest({ generation: Number.MAX_SAFE_INTEGER + 1, idempotencyKey: 'clear-1' }), false);
   });
-  it('requires the existing SystemConfig accent in getter and change appearance', () => {
-    for (const accent of ['rose', 'ember', 'citron', 'moss', 'teal', 'azure', 'ink', 'plum']) {
-      const appearance = { theme: 'dark', accent, frameOpacity: 20 };
-      assert.equal(isMenubarAppearance(appearance), true);
-      assert.equal(isMenubarChange({ type: 'appearance', appearance }), true);
+  it('validates skin-based MenubarAppearance and rejects glass: true for gradient skins', () => {
+    for (const skin of SOLID_SKIN_IDS) {
+      for (const glass of [true, false]) {
+        const appearance = { skin, glass, opacity: glass ? 65 : 100 };
+        assert.equal(isMenubarAppearance(appearance), true);
+        assert.equal(isMenubarChange({ type: 'appearance', appearance }), true);
+      }
+    }
+    for (const skin of GRADIENT_SKIN_IDS) {
+      const opaque = { skin, glass: false, opacity: 100 };
+      assert.equal(isMenubarAppearance(opaque), true);
+      assert.equal(isMenubarChange({ type: 'appearance', appearance: opaque }), true);
+
+      const glassOn = { skin, glass: true, opacity: 80 };
+      assert.equal(isMenubarAppearance(glassOn), false);
+      assert.equal(isMenubarChange({ type: 'appearance', appearance: glassOn }), false);
     }
     for (const appearance of [
-      { theme: 'dark', frameOpacity: 100 },
-      { theme: 'dark', accent: 'blue', frameOpacity: 100 },
-      { theme: 'dark', accent: 'plum', frameOpacity: 19 },
-      { theme: 'dark', accent: 'plum', frameOpacity: 101 },
-      { theme: 'dark', accent: 'plum', frameOpacity: 20, token: 'forbidden' },
+      { skin: 'unknown-skin', glass: false, opacity: 100 },
+      { skin: 'default-light', glass: 'yes', opacity: 62 },
+      { skin: 'default-light', glass: true, opacity: 19 },
+      { skin: 'default-light', glass: true, opacity: 101 },
+      { skin: 'default-light', glass: true, opacity: 62.5 },
+      { skin: 'default-light', glass: true, opacity: 62, token: 'forbidden' },
+      { theme: 'dark', accent: 'plum', frameOpacity: 20 },
     ]) {
       assert.equal(isMenubarAppearance(appearance), false);
       assert.equal(isMenubarChange({ type: 'appearance', appearance }), false);

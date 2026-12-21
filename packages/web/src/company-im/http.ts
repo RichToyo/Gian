@@ -8,6 +8,7 @@
 import { UNSUPPORTED_OPERATIONS, isEntityId, normalizePage, validBotSelection, type CompanyImApi } from './api.js';
 import { fail, isHostErrorCode, ok, unsupported, type ImResult } from './errors.js';
 import type { ImPage, ImReaction } from './types.js';
+import { hostFetch } from '../api.js';
 
 type Fetch = typeof fetch;
 
@@ -28,7 +29,7 @@ function pageQuery(page: Required<Pick<ImPage, 'limit'>> & ImPage): string {
 
 export function createHttpCompanyImApi(options: HttpCompanyImOptions = {}): CompanyImApi {
   const base = options.base ?? '';
-  const doFetch: Fetch = options.fetch ?? ((input, init) => globalThis.fetch(input, init));
+  const doFetch: Fetch = options.fetch ?? hostFetch;
 
   async function call<T>(method: 'GET' | 'POST', path: string, body?: unknown, signal?: AbortSignal,
     check?: (value: unknown) => boolean): Promise<ImResult<T>> {

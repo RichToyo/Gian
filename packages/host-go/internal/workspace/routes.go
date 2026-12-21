@@ -1,10 +1,14 @@
 package workspace
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
+	"os"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -65,6 +69,7 @@ func (s *Service) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/working_trees/{id}/fetch", s.handleWorkingTreeFetch)
 	mux.HandleFunc("POST /api/working_trees/{id}/reveal", s.handleWorkingTreeReveal)
 	mux.HandleFunc("POST /api/working_trees/{id}/open", s.handleWorkingTreeOpen)
+	mux.HandleFunc("POST /api/files/open", s.handleAbsoluteFileOpen)
 	mux.HandleFunc("GET /api/working_trees/{id}/history", s.handleWorkingTreeHistory)
 	mux.HandleFunc("GET /api/working_trees/{id}/history/{sha}", s.handleWorkingTreeCommitDetail)
 	mux.HandleFunc("GET /api/working_trees/{id}/history/{sha}/reachability", s.handleWorkingTreeCommitReachability)
@@ -765,29 +770,123 @@ func (s *Service) handleWorkingTreeReveal(w http.ResponseWriter, r *http.Request
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
+type openFileRequest struct {
+	Path     string `json:"path"`
+	EditorID string `json:"editor_id"`
+	App      string `json:"app"`
+	Builtin  string `json:"builtin"`
+}
+
+func buildEditorArgs(templateArgs []string, target string) []string {
+	out := make([]string, 0, len(templateArgs)+1)
+	replaced := false
+	for _, arg := range templateArgs {
+		if strings.Contains(arg, "{path}") {
+			out = append(out, strings.ReplaceAll(arg, "{path}", target))
+			replaced = true
+		} else {
+			out = append(out, arg)
+		}
+	}
+	if !replaced {
+		out = append(out, target)
+	}
+	return out
+}
+
+func (s *Service) openTargetPath(ctx context.Context, target string, body openFileRequest) error {
+	info, err := os.Stat(target)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("%w: file not found", ErrNotFound)
+		}
+		return err
+	}
+
+	if editorID := strings.TrimSpace(body.EditorID); editorID != "" {
+		if s.store == nil {
+			return fmt.Errorf("%w: editor configuration unavailable", ErrInvalid)
+		}
+		cfg, err := s.store.Settings().Load(ctx)
+		if err != nil {
+			return fmt.Errorf("load settings: %w", err)
+		}
+		var found *storage.ExternalEditor
+		for i := range cfg.ExternalEditors {
+			if cfg.ExternalEditors[i].ID == editorID {
+				found = &cfg.ExternalEditors[i]
+				break
+			}
+		}
+		if found == nil {
+			return fmt.Errorf("%w: unknown external editor %q", ErrNotFound, editorID)
+		}
+		args := buildEditorArgs(found.Args, target)
+		if cmdRunner, ok := s.platform.(PlatformCommandRunner); ok {
+			return cmdRunner.RunCommand(ctx, found.Command, args)
+		}
+		// Fallback for mock platforms that only implement Open.
+		if found.Command == "open" && len(args) == 3 && args[0] == "-a" {
+			return s.platform.Open(ctx, args[2], args[1])
+		}
+		return s.platform.Open(ctx, target, found.Name)
+	}
+
+	if appName := strings.TrimSpace(body.App); appName != "" {
+		return s.platform.Open(ctx, target, appName)
+	}
+
+	switch strings.ToLower(strings.TrimSpace(body.Builtin)) {
+	case "", "default":
+		return s.platform.Open(ctx, target, "")
+	case "finder":
+		return s.platform.Reveal(ctx, target)
+	case "terminal":
+		dir := target
+		if !info.IsDir() {
+			dir = filepath.Dir(target)
+		}
+		return s.platform.Open(ctx, dir, "Terminal")
+	default:
+		return fmt.Errorf("%w: unsupported builtin opener %q", ErrInvalid, body.Builtin)
+	}
+}
+
 func (s *Service) handleWorkingTreeOpen(w http.ResponseWriter, r *http.Request) {
 	repoPath, _, err := s.ResolveWorkingTree(r.Context(), r.PathValue("id"))
 	if err != nil {
 		writeError(w, err)
 		return
 	}
-	var body struct {
-		Path     string `json:"path"`
-		EditorID string `json:"editor_id"`
-		App      string `json:"app"`
-		Builtin  string `json:"builtin"`
+	var body openFileRequest
+	if err := decodeJSON(r, &body); err != nil && !errors.Is(err, io.EOF) {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
 	}
-	_ = decodeJSON(r, &body)
 	target, err := ResolveWithin(repoPath, body.Path)
 	if err != nil {
 		writeError(w, err)
 		return
 	}
-	appName := body.App
-	if appName == "" {
-		appName = body.Builtin
+	if err := s.openTargetPath(r.Context(), target, body); err != nil {
+		writeError(w, err)
+		return
 	}
-	if err := s.platform.Open(r.Context(), target, appName); err != nil {
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+func (s *Service) handleAbsoluteFileOpen(w http.ResponseWriter, r *http.Request) {
+	var body openFileRequest
+	if err := decodeJSON(r, &body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	if body.Path == "" || strings.TrimSpace(body.Path) == "" || strings.ContainsRune(body.Path, '\x00') || !filepath.IsAbs(body.Path) {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "path must be a non-empty absolute path"})
+		return
+	}
+	target := filepath.Clean(body.Path)
+	if err := s.openTargetPath(r.Context(), target, body); err != nil {
 		writeError(w, err)
 		return
 	}

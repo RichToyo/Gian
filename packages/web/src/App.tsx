@@ -21,6 +21,7 @@ import {
   loadSettings,
   loadTerminalOptions,
   loadAgents,
+  loadSession,
   loadSessions,
   loadArchivedSessions,
   loadWorkspaces,
@@ -63,14 +64,11 @@ import { Topbar } from './components/Topbar.js';
 import type { Mode } from './components/Topbar.js';
 import { Toaster } from './components/Toaster.js';
 import { confirm as confirmDialog, getSnapshot as getFeedbackSnapshot, subscribe as subscribeFeedback, toast } from './feedback.js';
-import { SettingsBody, settingsSectionHasAnchor } from './components/SettingsBody.js';
+import { connectSlackBridgeApp } from './settings/slack-bridge/app-bridge.js';
 import { elementIsLayoutHidden } from './components/sheet-model.js';
 import type { SheetGroup, SheetTab } from './components/sheet-model.js';
 import { BrowserPanel } from './components/BrowserPanel.js';
-import type { NavKey } from './components/SettingsBody.js';
-import { createRemoteSettingsController } from './remote-settings/production.js';
-import { GitHubAuthorizationHost } from './components/GitHubAuthorizationHost.js';
-import type { RemoteSettingsController } from './remote-settings/types.js';
+import type { NavKey } from './settings/aliases.js';
 import { makeWorkbenchWire } from './components/terminal-wire.js';
 import { WorkspaceDialog } from './views/workspace-dialog.js';
 import { RemindAtDialog } from './components/RemindAtDialog.js';
@@ -88,7 +86,7 @@ import { parseHostTimestampMs } from './views/session-list-status.js';
 import type { SystemConfig } from '@gian/shared';
 import type { QueueEntry, TranscriptItem } from './types.js';
 import { applyGianIconAppearance } from './brand-icon.js';
-import { resolveTheme, useSystemDark } from './theme.js';
+import { applyAppearance, useSystemDark } from './theme.js';
 import { decideWorktreeViewRequest, readWtAutoApplied, worktreeDisplayName, writeWtAutoApplied } from './presentation/wt-view.js';
 import { useSessionCommands } from './controllers/use-session-commands.js';
 import { reloadFailedSessionMetadata } from './controllers/session-failure-reload.js';
@@ -106,8 +104,6 @@ import {
   useHostTabUnreadSignature,
 } from './conversations/HostConversations.js';
 import { ImUnavailable } from './conversations/ImUnavailable.js';
-import { WhereThingsMovedSheet } from './onboarding/WhereThingsMoved.js';
-import { openWhereThingsMoved, shouldOfferWhereThingsMoved } from './onboarding/where-things-moved.js';
 import { GroupSlotsProvider, requestCreateChannel, type GroupRuntime } from './bots/groups/GroupSlotsProvider.js';
 import { useCatalogActions } from './controllers/use-catalog-actions.js';
 import { useTranscriptHydration } from './controllers/use-transcript-hydration.js';
@@ -118,7 +114,6 @@ import { useSessionSelection } from './controllers/use-session-selection.js';
 import { useViewNav } from './controllers/use-view-nav.js';
 import { useWorkingTrees } from './controllers/use-working-trees.js';
 import { sessionActionControlState } from './components/action-gating.js';
-import { isMirroredSession, MIRRORED_SESSION_UNAVAILABLE } from './remote-environments.js';
 import { fetchCatalogCached, getCatalogCached, peekSteerCached, queueSendNowEnabled } from './components/composer/capabilities.js';
 import { dispatchHeadFork, useForkRunSettledToast } from './components/ForkControls.js';
 import {
@@ -186,13 +181,16 @@ import { ConversationTab } from './views/ConversationTab.js';
 import { PanelTab } from './views/PanelTab.js';
 import { SettingsNav, SettingsView } from './settings/SettingsView.js';
 import { BotsNewButton, BotsSidebarHost, botsNeedsYouCount } from './botsv8/BotsSidebar.js';
-import { botWorker, setBotWorker, useBotWorker, useBotWorkersVersion } from './botsv8/bot-worker.js';
+import { botWorker, setBotWorker, useBotWorker, useBotWorkersVersion, visibleBotTabSessionId } from './botsv8/bot-worker.js';
 import { BotPageTab } from './botsv8/BotPage.js';
+import { BotActivitySkeleton } from './botsv8/BotSkeleton.js';
 import { BotDeleteHost, deleteBotWithConfirm } from './botsv8/BotCompanyIm.js';
 import { AutomationsSettingsPage, NewAutomationSheet, type AutomationLinks } from './automations8/AutomationsV8.js';
 import { automationsApi } from './automations8/automations-adapter.js';
 import { ConnectorsSettingsPage, type ConnectorLinks } from './connectors8/ConnectorsV8.js';
-import { locationForLegacy, type SettingsLocation } from './settings/registry.js';
+import type { SettingsItemKey, SettingsLocation } from './settings/registry.js';
+import { resolveSettingsLink, type SettingsLinkTarget } from './settings/aliases.js';
+import { takeRemoteRemovedNotice } from './settings/removed-sections.js';
 import { pickWorkspaceFolder } from './api.js';
 import { useV08Prefs } from './settings/prefs-adapter.js';
 import type { ChatPanelRequest } from './presentation/chat-panel.js';
@@ -205,7 +203,7 @@ import {
   desktopBridge,
   type GianDesktopNavigationTarget,
 } from './desktop-bridge.js';
-import { resolveSessionNavigation, subscribeDesktopNavigation } from './desktop-navigation.js';
+import { resolveSessionNavigation, settingsLinkForDesktopTarget, subscribeDesktopNavigation } from './desktop-navigation.js';
 import { channelEntryOf, dmChannelForBot, landBotNotification, notificationDmChannel, requestChannelEntry, resolveBotDm } from './conversations/notification-target.js';
 import { panesVersion, readPane, subscribePanes } from './conversations/scope-memory.js';
 import { peekSessionReveal, requestSessionReveal, retireSessionReveal, subscribeSessionReveal } from './presentation/session-reveal.js';
@@ -273,8 +271,6 @@ import { applyHostProfileUpdated, configureIdentityApi, hostIdentityApi, hydrate
 // any of these after a click suspended it and unmounted everything (Topbar,
 // Dock, sidebar) in favor of an unstyled empty fallback — the full-screen
 // flash. Local boundaries confine the fallback to the surface that's loading.
-const CustomView = lazy(() =>
-  import('./views/CustomView.js').then(module => ({ default: module.CustomView })));
 const CommandPalette = lazy(() =>
   import('./components/CommandPalette.js').then(module => ({ default: module.CommandPalette })));
 const AutomationPage = lazy(() =>
@@ -452,13 +448,11 @@ function AppContent() {
   const [mode, setMode] = useState<Mode>('sessions');
   const modeRef = useRef(mode);
   modeRef.current = mode;
-  // "Where things moved" (M8, screen 0): decided on the first render, before
-  // the 0.8 layout is stored, so only a 0.7 user's layout counts.
-  const [offerWhereMoved] = useState(() => shouldOfferWhereThingsMoved());
   // The IDE workbench (0.7.0 Track A): panes, tabs, sidebar and right panel,
   // persisted. Every explicit navigation bumps navSeq so the focused pane
   // shows its target even when the target did not change.
   const ide = useIdeLayout();
+  useEffect(() => connectSlackBridgeApp({ events: ws, openBots: () => ide.setSidebarScope('bots') }), [ws, ide.setSidebarScope]);
   const [navSeq, setNavSeq] = useState(0);
   const bumpNavSeq = useCallback(() => setNavSeq(value => value + 1), []);
   const activeSessionId = selectedSessionId;
@@ -479,25 +473,22 @@ function AppContent() {
   const refreshWorkingTrees = useCallback(() => {
     reloadWorkingTrees({ force: true });
   }, [reloadWorkingTrees]);
-  // Active Settings section — owned here (controlled into SettingsBody +
-  // internal Settings directory) so it survives rail collapse/restore.
-  const [settingsSection, setSettingsSectionKey] = useState<NavKey>('appearance');
-  // The 0.8 Settings view's place (M10): a section, and the 0.7.7 page it
-  // shows if any. Deep links by 0.7.7 key land on the section hosting it.
-  const [settingsLocation, setSettingsLocation] = useState<SettingsLocation>({ section: 'general', legacy: null });
-  const setSettingsSection = useCallback((key: NavKey) => {
-    setSettingsSectionKey(key);
-    setSettingsLocation(locationForLegacy(key));
+  // Where Settings is (v0.8.2 WS-3a): one item of the flat registry, owned
+  // here so it survives rail collapse/restore. Deep links by any old key
+  // (0.7.7 NavKeys, `remote`, 0.8.1 sections) go through the alias table.
+  const [settingsLocation, setSettingsLocation] = useState<SettingsLocation>({ section: 'general' });
+  const setSettingsLink = useCallback((link: string | SettingsLinkTarget): SettingsLinkTarget => {
+    const target = typeof link === 'string' ? resolveSettingsLink(link) : link;
+    setSettingsLocation({ section: target.section });
+    // Remote & Devices was removed in 0.8.2 (Q3): an old deep link to it
+    // opens General, with a toast the first time on this install.
+    if (target.notice === 'remote-removed' && takeRemoteRemovedNotice()) {
+      toast({ kind: 'info', message: EN['settings.remoteRemoved']! });
+    }
+    return target;
   }, []);
   // Where Settings' "← Back" returns to ("IM · Dev Bot").
   const settingsBackToRef = useRef<string | null>(null);
-  // Both GianDev and packaged Desktop use the same local Host adapter.
-  const [remoteController, setRemoteController] = useState<RemoteSettingsController | null>(null);
-  useEffect(() => {
-    const controller = createRemoteSettingsController();
-    setRemoteController(controller);
-    return () => controller.dispose?.();
-  }, []);
   const [systemConfig, setSystemConfig] = useState<SystemConfig | null>(null);
 
   const rememberExplicitListMode = useCallback((next: ConversationListMode) => {
@@ -852,12 +843,9 @@ function AppContent() {
   // theme resolves against the live OS preference here, not at write time.
   useEffect(() => {
     if (!displayConfig) return;
-    const resolvedTheme = resolveTheme(
-      displayConfig.theme,
-      systemDark,
-      displayConfig.system_light_theme ?? 'warm',
-    );
-    document.body.setAttribute('data-theme', resolvedTheme);
+    // Mode, skin and frame (theme.ts, v0.8.2 WS-6a): data-theme, data-skin,
+    // data-glass and --frame-opacity on body.
+    const { mode: resolvedTheme } = applyAppearance(document.body, displayConfig, systemDark);
     document.body.setAttribute('data-accent', displayConfig.accent);
     document.body.setAttribute('data-density', 'cozy');
     document.body.setAttribute('data-scale-chrome', 'md');
@@ -866,15 +854,11 @@ function AppContent() {
     // (base chat font is 14px) and the family fills --chat-font-family.
     const chatScale = displayConfig.chat_font_size / CHAT_FONT_BASE_PX;
     document.body.style.setProperty('--chat-zone-scale', String(chatScale));
+    // 'system' is the UI's own --font-sans (tokens.css); the shared stack
+    // names the same faces (test/ui-font-ws7.test.ts keeps them equal).
     document.body.style.setProperty(
       '--chat-font-family',
-      CHAT_FONT_FAMILY_STACKS[displayConfig.chat_font_family],
-    );
-    // Frame glass transparency (percent); the tokens mix --bg against
-    // transparent at this ratio (default 100 = fully opaque).
-    document.body.style.setProperty(
-      '--frame-opacity',
-      String(displayConfig.frame_opacity ?? 100),
+      displayConfig.chat_font_family === 'system' ? 'var(--font-sans)' : CHAT_FONT_FAMILY_STACKS[displayConfig.chat_font_family],
     );
     document.documentElement.setAttribute('lang', 'en');
     // The brand mark is theme-adjusted but accent-fixed (Plum gradient,
@@ -890,6 +874,8 @@ function AppContent() {
     setKeymapPreferences(displayConfig.keymap);
   }, [displayConfig?.theme, displayConfig?.system_light_theme, systemDark,
       displayConfig?.accent, displayConfig?.frame_opacity,
+      displayConfig?.appearance_mode, displayConfig?.skin_light, displayConfig?.skin_dark,
+      displayConfig?.sidebar_translucency,
       displayConfig?.chat_font_size, displayConfig?.chat_font_family,
       displayConfig?.keymap]);
 
@@ -920,24 +906,83 @@ function AppContent() {
     ws.send({ type: 'events:subscribe', session_id: activeSessionId });
   }, [activeSessionId, runtimeAuthStatus, ws]);
 
-  // Conversations on screen in a pane other than the focused one: hydrated
-  // and refreshed beside the active conversation.
-  const backgroundSessionIds = useMemo(() => {
+  // Conversations on screen in a pane other than the focused one (plus bot
+  // pages and any Worker opened inside them): hydrated and followed beside
+  // the active conversation.
+  const botWorkersVersion = useBotWorkersVersion();
+  const [fetchedWorkerSessions, setFetchedWorkerSessions] = useState<Record<string, Session>>({});
+  const fetchedWorkerSessionsRef = useRef(fetchedWorkerSessions);
+  fetchedWorkerSessionsRef.current = fetchedWorkerSessions;
+  const fetchingWorkerSessionsRef = useRef(new Set<string>());
+  const openBotWorkerIds = useMemo(() => {
+    void botWorkersVersion;
     const ids: string[] = [];
     for (const pane of ide.layout.workbench.panes) {
       const tab = pane.tabs.find(candidate => candidate.id === pane.activeTabId);
-      if (tab?.ref.kind === 'chat' && tab.ref.sessionId !== activeSessionId) ids.push(tab.ref.sessionId);
-      if (tab?.ref.kind === 'panel' && tab.ref.sessionId !== activeSessionId) ids.push(tab.ref.sessionId);
-      // A bot page's Activity is its own conversation's stream (M5.5): load and
-      // follow it like any other visible conversation.
+      if (tab?.ref.kind !== 'bot') continue;
+      const workerId = botWorker(tab.ref.botId);
+      if (workerId && !ids.includes(workerId)) ids.push(workerId);
+    }
+    return ids;
+  }, [ide.layout.workbench.panes, botWorkersVersion]);
+  const openBotWorkerKey = openBotWorkerIds.join('\n');
+  useEffect(() => {
+    if (!(wsState === 'open' && authed)) return;
+    let cancelled = false;
+    for (const workerId of openBotWorkerIds) {
+      if (sessionsRef.current.some(candidate => candidate.id === workerId)) continue;
+      if (fetchedWorkerSessionsRef.current[workerId]) continue;
+      if (fetchingWorkerSessionsRef.current.has(workerId)) continue;
+      fetchingWorkerSessionsRef.current.add(workerId);
+      void loadSession(workerId).then(loaded => {
+        if (cancelled || !loaded) return;
+        setFetchedWorkerSessions(previous => (
+          previous[loaded.id]?.updated_at === loaded.updated_at && previous[loaded.id]?.status === loaded.status
+            ? previous
+            : { ...previous, [loaded.id]: loaded }
+        ));
+      }).catch(() => undefined).finally(() => {
+        fetchingWorkerSessionsRef.current.delete(workerId);
+      });
+    }
+    return () => { cancelled = true; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [openBotWorkerKey, wsState, authed, sessions]);
+  const backgroundSessionIds = useMemo(() => {
+    void botWorkersVersion;
+    const ids: string[] = [];
+    const pushUnique = (id: string | null | undefined) => {
+      if (id && id !== activeSessionId && !ids.includes(id)) ids.push(id);
+    };
+    for (const pane of ide.layout.workbench.panes) {
+      const tab = pane.tabs.find(candidate => candidate.id === pane.activeTabId);
+      if (tab?.ref.kind === 'chat') pushUnique(tab.ref.sessionId);
+      if (tab?.ref.kind === 'panel') pushUnique(tab.ref.sessionId);
+      // A bot page renders either its open Worker or the bot's own Activity
+      // stream (M5.5 / M5.10): hydrate and follow whichever session is shown.
       if (tab?.ref.kind === 'bot') {
         const botId = tab.ref.botId;
-        const sessionId = bots?.find(candidate => candidate.id === botId)?.sessionId;
-        if (sessionId && sessionId !== activeSessionId) ids.push(sessionId);
+        const botSessionId = bots?.find(candidate => candidate.id === botId)?.sessionId;
+        pushUnique(visibleBotTabSessionId(botId, botSessionId));
       }
     }
     return ids;
-  }, [ide.layout.workbench.panes, activeSessionId, bots]);
+  }, [ide.layout.workbench.panes, activeSessionId, bots, botWorkersVersion]);
+  const hydrationSessions = useMemo(() => {
+    const extra: Session[] = [];
+    const seen = new Set(sessions.map(session => session.id));
+    if (readOnlySession && !seen.has(readOnlySession.id)) {
+      extra.push(readOnlySession);
+      seen.add(readOnlySession.id);
+    }
+    for (const workerSession of Object.values(fetchedWorkerSessions)) {
+      if (!seen.has(workerSession.id)) {
+        extra.push(workerSession);
+        seen.add(workerSession.id);
+      }
+    }
+    return extra.length > 0 ? [...extra, ...sessions] : sessions;
+  }, [fetchedWorkerSessions, readOnlySession, sessions]);
   // Active-session transcript hydration effect. (The returned hydrate
   // callback was only consumed by the retired per-Task Manager mount.)
   const {
@@ -954,11 +999,9 @@ function AppContent() {
     activeSessionId,
     backgroundSessionIds,
     connectionReady: wsState === 'open' && authed,
-    // The archived read-only row is explicit hydrator input — its real
-    // executor resolves hydration/context loads, never a 'claude' guess.
-    sessions: readOnlySession && !sessions.some(s => s.id === readOnlySession.id)
-      ? [readOnlySession, ...sessions]
-      : sessions,
+    // Archived read-only rows and on-demand bot Worker rows are explicit
+    // hydrator inputs — their real executor resolves hydration/context loads.
+    sessions: hydrationSessions,
     itemsBySession,
     setItemsBySession,
     setPlanStateBySession,
@@ -979,11 +1022,13 @@ function AppContent() {
     textRevision?: string;
   }) => {
     const executor = sessionsRef.current.find(session => session.id === sessionId)?.executor
+      ?? fetchedWorkerSessionsRef.current[sessionId]?.executor
       ?? (readOnlySession?.id === sessionId ? readOnlySession.executor : 'claude');
     return loadContextWindow(sessionId, executor, focus);
   }, [loadContextWindow, readOnlySession]);
   const returnSessionToLatest = useCallback((sessionId: string) => {
     const executor = sessionsRef.current.find(session => session.id === sessionId)?.executor
+      ?? fetchedWorkerSessionsRef.current[sessionId]?.executor
       ?? (readOnlySession?.id === sessionId ? readOnlySession.executor : 'claude');
     returnToLatest(sessionId, executor);
   }, [returnToLatest, readOnlySession]);
@@ -1002,24 +1047,20 @@ function AppContent() {
     [sideChats, activeSessionId],
   );
   const catalogActions = useCatalogActions(activeSession?.executor ?? null, activeSession?.agent_id ?? null);
-  // A session running on another Gian has none of these here: greyed with
-  // that reason (sessionActionControlState).
-  const mirroredReason = EN[MIRRORED_SESSION_UNAVAILABLE]!;
-  const activeSessionMirrored = isMirroredSession(activeSession);
   const sideChatControl = useMemo(
     () => activeSession
-      ? sessionActionControlState(activeSession, catalogActions, 'sidechat.create', mirroredReason)
+      ? sessionActionControlState(activeSession, catalogActions, 'sidechat.create')
       : null,
-    [catalogActions, activeSession, mirroredReason],
+    [catalogActions, activeSession],
   );
   // Session Fork standard controls (proposal §10.6): head fork and the
   // per-turn affordance are gated independently — atTurn additionally
   // requires plain fork at both layers (handled inside actionControlState).
   const forkControl = useMemo(
     () => activeSession
-      ? sessionActionControlState(activeSession, catalogActions, 'session.fork', mirroredReason)
+      ? sessionActionControlState(activeSession, catalogActions, 'session.fork')
       : null,
-    [catalogActions, activeSession, mirroredReason],
+    [catalogActions, activeSession],
   );
   const handleSideChatClosed = useCallback((sidechatId: string) => {
     // A confirmed sidechat.close means the Host permanently deleted the
@@ -1162,6 +1203,7 @@ function AppContent() {
     sheetActions,
     viewedWorkingTreeId,
     handleOpenWith,
+    openWorkingTreeFileWith,
     activateRail,
     openFileInSheet,
     openWorkspaceInSheet,
@@ -1173,7 +1215,6 @@ function AppContent() {
     openCommitInSheet,
     revalidateHistoryTabs,
     addTerminalTab,
-    terminalUnavailable,
     addBrowserTab,
   } = useWorkbench({
     authStatus: runtimeAuthStatus,
@@ -1821,8 +1862,8 @@ function AppContent() {
     }
     if (target.type === 'settings') {
       cancelNavigationIntent();
-      setSettingsSection(target.section);
-      chooseMode('settings');
+      const link = setSettingsLink(settingsLinkForDesktopTarget(target));
+      chooseMode(link.section === 'agents' ? 'agents' : 'settings');
       return 'settled';
     }
     if (target.type === 'schedule') {
@@ -1929,7 +1970,7 @@ function AppContent() {
         if (target.repair === 'schedule') {
           startTransition(() => setMode('timer'));
         } else if (target.repair === 'account') {
-          setSettingsSection('account');
+          setSettingsLink('account');
           chooseMode('settings');
         } else {
           startTransition(() => setMode('agents'));
@@ -1954,14 +1995,15 @@ function AppContent() {
         return;
       }
       case 'pairing':
+        // Remote & Devices was removed in 0.8.2: General, with the notice.
         cancelNavigationIntent();
-        setSettingsSection('remote');
+        setSettingsLink('remote');
         chooseMode('settings');
         return;
       case 'update':
         cancelNavigationIntent();
         if (target.product === 'gian') {
-          setSettingsSection('updates');
+          setSettingsLink('updates');
           chooseMode('settings');
         } else {
           startTransition(() => setMode('agents'));
@@ -2077,8 +2119,8 @@ function AppContent() {
   // (archive) render their own page: select, never scroll-spin.
   const settingsScrollTimerRef = useRef<number | null>(null);
   const settingsScrollRequestRef = useRef(0);
-  const settingsSectionRef = useRef(settingsSection);
-  settingsSectionRef.current = settingsSection;
+  const settingsItemRef = useRef<SettingsItemKey>(settingsLocation.section);
+  settingsItemRef.current = settingsLocation.section;
   const retireSettingsScroll = () => {
     settingsScrollRequestRef.current += 1;
     if (settingsScrollTimerRef.current !== null) {
@@ -2087,27 +2129,28 @@ function AppContent() {
     }
   };
   retireSettingsScrollRef.current = retireSettingsScroll;
-  const openSettingsSection = useCallback((key: NavKey, anchorId?: string | null) => {
+  const openSettingsSection = useCallback((key: NavKey | SettingsItemKey, anchorId?: string | null) => {
     // Drop any previous scroll before this command's own reveal. Archive
     // has no anchor; it must still clear a font-size timer.
     retireSettingsScrollRef.current();
     setPaletteOpen(false);
-    setSettingsSection(key);
-    chooseMode('settings');
+    const link = setSettingsLink(key);
+    chooseMode(link.section === 'agents' ? 'agents' : 'settings');
     // Rail activation and a mode hop both retire surface/navigation commands.
     // Arm only after those calls so this request is not cancelled by the
     // reveal that belongs to it.
-    if (!settingsSectionHasAnchor(key)) return;
+    if (link.anchor === false) return;
+    const targetId = anchorId ?? link.anchor;
+    if (!targetId) return;
     const request = settingsScrollRequestRef.current + 1;
     settingsScrollRequestRef.current = request;
-    const targetId = anchorId ?? `settings-section-${key}`;
     // Settings is a section of its own (0.7.0): the request belongs to it.
-    const ownerMode: Mode = 'settings';
+    const ownerMode: Mode = link.section === 'agents' ? 'agents' : 'settings';
     let attempts = 0;
     let arrived = modeRef.current === ownerMode;
     const tryScroll = () => {
       if (settingsScrollRequestRef.current !== request) return;
-      if (settingsSectionRef.current !== key) {
+      if (settingsItemRef.current !== link.section) {
         if (settingsScrollTimerRef.current !== null) {
           window.clearTimeout(settingsScrollTimerRef.current);
           settingsScrollTimerRef.current = null;
@@ -2141,7 +2184,7 @@ function AppContent() {
       } else settingsScrollTimerRef.current = null;
     };
     settingsScrollTimerRef.current = window.setTimeout(tryScroll, 0);
-  }, [chooseMode]);
+  }, [chooseMode, setSettingsLink]);
   useEffect(() => () => {
     retireSettingsScrollRef.current();
   }, []);
@@ -2267,8 +2310,7 @@ function AppContent() {
     ? workingTrees.find(t => t.id === viewedWorkingTreeId(activeSession))
     : null;
   const activeWorktreeName = activeWtForSession
-    ? activeSession?.remote_execution ? (activeSession.remote_execution.worktree_root?.split('/').filter(Boolean).at(-1) ?? activeWtForSession.label)
-      : worktreeDisplayName(activeWtForSession)
+    ? worktreeDisplayName(activeWtForSession)
     : null;
   const {
     pathSegments,
@@ -2322,8 +2364,10 @@ function AppContent() {
   const focusedBotWorker = useBotWorker(focusedTab?.ref.kind === 'bot' ? focusedTab.ref.botId : null);
   const sessionById = useMemo(() => new Map(displaySessions.map(session => [session.id, session])), [displaySessions]);
   const findSession = useCallback((sessionId: string): Session | undefined =>
-    sessionById.get(sessionId) ?? (readOnlySession?.id === sessionId ? readOnlySession : undefined),
-  [readOnlySession, sessionById]);
+    sessionById.get(sessionId)
+    ?? fetchedWorkerSessions[sessionId]
+    ?? (readOnlySession?.id === sessionId ? readOnlySession : undefined),
+  [fetchedWorkerSessions, readOnlySession, sessionById]);
   const sessionViewActive = focusedTab?.ref.kind === 'chat' && focusedTab.ref.sessionId === activeSessionId;
   // A bot's own conversation shows the bot in the top bar (bots have no
   // workspace) and has the bot's entries in its menu.
@@ -2389,7 +2433,7 @@ function AppContent() {
 
   // Automation names title their tabs (the sidebar list reports them).
   const [scheduleNames, setScheduleNames] = useState<Record<string, string>>({});
-  const navTarget: TabRef | null = mode === 'settings' || mode === 'agents' || mode === 'custom' ? { kind: 'settings' }
+  const navTarget: TabRef | null = mode === 'settings' || mode === 'agents' ? { kind: 'settings' }
     : mode === 'timer' ? (timerScheduleId
       ? { kind: 'automations', scheduleId: timerScheduleId, ...(scheduleNames[timerScheduleId] ? { name: scheduleNames[timerScheduleId] } : {}) }
       : { kind: 'automations' })
@@ -2445,7 +2489,7 @@ function AppContent() {
         openExistingSession({ sessionId: ref.sessionId, allowArchivedReadOnly: true });
         return;
       case 'settings':
-        if (modeRef.current !== 'settings' && modeRef.current !== 'agents' && modeRef.current !== 'custom') chooseMode('settings');
+        if (modeRef.current !== 'settings' && modeRef.current !== 'agents') chooseMode('settings');
         return;
       case 'automations':
         setTimerScheduleId(ref.scheduleId ?? null);
@@ -2485,8 +2529,6 @@ function AppContent() {
 
   // Viewing a tab marks its conversation read (the other pane too), including
   // a bot tab when it is showing the bot's own conversation (not a Worker).
-  const botWorkersVersion = useBotWorkersVersion();
-  void botWorkersVersion;
   const visibleChatIds = wb.panes
     .map(pane => activeTab(pane))
     .flatMap(tab => {
@@ -2506,10 +2548,6 @@ function AppContent() {
   // not repeated for the same update of the conversation (until it changes
   // or the connection comes back), so a refusal cannot loop either.
   const markReadTries = useRef(new Map<string, { runId: string; updatedAt: string }>());
-  // Opens once the app is signed in, not over the login page.
-  useEffect(() => {
-    if (offerWhereMoved && authed) openWhereThingsMoved();
-  }, [offerWhereMoved, authed]);
   const markReadReady = wsState === 'open' && authed;
   useEffect(() => {
     if (!markReadReady) {
@@ -2540,7 +2578,8 @@ function AppContent() {
   }, [backgroundKey, wsState, authed, ws]);
   useEffect(() => onSessionsFollowed(sessionIds => {
     for (const sessionId of sessionIds) {
-      const session = sessionsRef.current.find(candidate => candidate.id === sessionId);
+      const session = sessionsRef.current.find(candidate => candidate.id === sessionId)
+        ?? fetchedWorkerSessionsRef.current[sessionId];
       if (session) resyncTranscript(sessionId, session.executor);
     }
   }), [resyncTranscript]);
@@ -2550,22 +2589,26 @@ function AppContent() {
   // while it is working.
   const polledSessionIds = backgroundSessionIds.filter(id => !followedSessions.has(id));
   const backgroundSignature = polledSessionIds
-    .map(id => { const session = sessionById.get(id); return session ? `${id}:${session.status}:${session.updated_at}` : id; })
+    .map(id => {
+      const session = sessionById.get(id) ?? fetchedWorkerSessions[id];
+      return session ? `${id}:${session.status}:${session.updated_at}` : id;
+    })
     .join('\n');
   useEffect(() => {
     if (!(wsState === 'open' && authed)) return;
     for (const sessionId of polledSessionIds) {
-      const session = sessionById.get(sessionId);
+      const session = sessionById.get(sessionId) ?? fetchedWorkerSessions[sessionId];
       if (session) refreshTranscript(sessionId, session.executor);
     }
     const working = polledSessionIds.filter(id => {
-      const status = sessionById.get(id)?.status;
+      const status = (sessionById.get(id) ?? fetchedWorkerSessions[id])?.status;
       return status === 'running' || status === 'pending';
     });
     if (working.length === 0) return;
     const timer = window.setInterval(() => {
       for (const sessionId of working) {
-        const session = sessionsRef.current.find(candidate => candidate.id === sessionId);
+        const session = sessionsRef.current.find(candidate => candidate.id === sessionId)
+          ?? fetchedWorkerSessionsRef.current[sessionId];
         if (session) refreshTranscript(sessionId, session.executor);
       }
     }, 4_000);
@@ -2897,12 +2940,6 @@ function AppContent() {
     bumpNavSeq();
   }, [bumpNavSeq, cancelNavigationIntent, navGo]);
 
-  /** Settings' own section list. */
-  function onSettingsNavSelect(key: NavKey): void {
-    chooseMode('settings');
-    setSettingsSection(key);
-  }
-
   const openNewChatTab = useCallback(() => {
     if (modeRef.current !== 'sessions') chooseMode('sessions');
     ide.updateWorkbench(state => openTab(state, { kind: 'new-chat' }));
@@ -2914,13 +2951,12 @@ function AppContent() {
       ide.setRightView(null);
       return;
     }
-    if (view === 'terminal' && terminalUnavailable && !wbTabs.some(tab => tab.group === 'term')) return;
     ide.setRightView(view);
     // Browser and Terminal reopen their last-used tab, or open a new one
     // when they have none (R5-D2). Preview has no tab infrastructure yet
     // (M9): it shows its own empty state.
     if (view !== 'preview') activateRail(view);
-  }, [activateRail, ide, terminalUnavailable, wbTabs]);
+  }, [activateRail, ide]);
 
   // ⌘-toggle of Panel 2 (layout.togglePanel2) reopens the mode used last
   // (Terminal at first).
@@ -3108,7 +3144,6 @@ function AppContent() {
       onAddProject={() => setWsDialog({ kind: 'create' })}
       onNewChat={() => handleKeymapCommand('session.new')}
       onOpenAgents={() => { cancelNavigationIntent(); startTransition(() => { setMode('agents'); bumpNavSeq(); }); }}
-      onOpenRemoteSettings={() => onSettingsNavSelect('remote')}
     />
   );
 
@@ -3170,11 +3205,11 @@ function AppContent() {
     const cached = getCatalogCached(session.executor, session.agent_id ?? null);
     if (!cached) {
       void fetchCatalogCached(session.executor, session.agent_id ?? null).catch(() => undefined);
-      if (!isMirroredSession(session) && session.available_actions?.['session.fork']?.enabled === true) {
+      if (session.available_actions?.['session.fork']?.enabled === true) {
         return { visible: true as const, enabled: true };
       }
     }
-    return sessionActionControlState(session, cached?.actions, 'session.fork', mirroredReason);
+    return sessionActionControlState(session, cached?.actions, 'session.fork');
   };
   const forkEntryForSession = (session: Session) => {
     const control = forkControlForSession(session);
@@ -3234,10 +3269,8 @@ function AppContent() {
             onCopyName: () => {
               try { void navigator.clipboard?.writeText(session.name || ''); } catch { /* ignore */ }
             },
-            ...(isMirroredSession(session) ? {} : {
-              onForceRecover: () => ops.dispatch('session.recover', { sessionId: session.id }),
-              recovering: pendingRuns.some(run => run.name === 'session.recover' && run.entityKey === sessionEntityKey(session.id)),
-            }),
+            onForceRecover: () => ops.dispatch('session.recover', { sessionId: session.id }),
+            recovering: pendingRuns.some(run => run.name === 'session.recover' && run.entityKey === sessionEntityKey(session.id)),
             ...(canMarkUnread(session) ? {
               onMarkUnread: () => ops.dispatch('session.setUnread', { sessionId: session.id, unread: true }),
             } : {}),
@@ -3505,8 +3538,7 @@ function AppContent() {
     // its header and its own sidebar; its files, diffs and commits open in
     // Panel 2 › Preview. Bot conversations keep the plain chat.
     const isNonBotSession = !botBySession.has(session.id);
-    const codingSession = isNonBotSession && !session.remote_execution;
-    const treeId = codingSession ? viewedWorkingTreeId(session) : null;
+    const treeId = isNonBotSession ? viewedWorkingTreeId(session) : null;
     const tree = treeId ? workingTrees.find(candidate => candidate.id === treeId) ?? null : null;
     const conversation = (
         <ConversationTab
@@ -3669,22 +3701,7 @@ function AppContent() {
         ...(connectorName ? { attach: connectorName } : {}),
       }, { preview: false }));
     },
-    renderCustomizations: () => mcpSettingsBody,
   };
-  // Agent customizations (skills, hooks, rules), one click from Settings ›
-  // Connectors & MCP. I3: no per-agent MCP inventory here any more; the
-  // registry is the only MCP home and agent-local MCPs are ignored.
-  const mcpSettingsBody = (
-      <Suspense fallback={null}>
-        <CustomView
-          key="customizations"
-          workspaces={displayWorkspaces}
-          kinds={['skill', 'hook', 'rule']}
-          title={appT('connectors.customizationsShort')}
-          onOpenAgents={() => chooseMode('agents')}
-        />
-      </Suspense>
-  );
   const renderAgentsSettings = () => (
     <Suspense fallback={null}>
       <AgentsView
@@ -3695,31 +3712,12 @@ function AppContent() {
       />
     </Suspense>
   );
-  const renderLegacySettings = (key: NavKey) => (
-    <SettingsBody
-      listInPanel1
-      pageTitleShown
-      config={displayConfig}
-      apps={apps}
-      terminalOptions={terminalOptions}
-      activeSection={key}
-      onSectionChange={setSettingsSection}
-      workspaces={displayWorkspaces}
-      identity={identity}
-      onSignOut={signOut}
-      onOpenAgentsPage={() => chooseMode('agents')}
-      remoteController={remoteController}
-    />
-  );
-  const effectiveSettingsLocation: SettingsLocation = mode === 'agents' ? { section: 'agents', legacy: null }
-    : mode === 'custom' ? { section: 'connectors', legacy: null }
+  const effectiveSettingsLocation: SettingsLocation = mode === 'agents' ? { section: 'agents' }
     : settingsLocation;
   const navigateSettings = (next: SettingsLocation) => {
     retireSettingsScrollRef.current();
     setSettingsLocation(next);
-    if (next.legacy) setSettingsSectionKey(next.legacy);
     if (next.section === 'agents') chooseMode('agents');
-    else if (next.section === 'connectors') chooseMode('custom');
     else chooseMode('settings');
   };
   const patchSettings = (patch: Partial<SystemConfig>) => { ops.dispatch('settings.save', { patch }); };
@@ -3843,6 +3841,7 @@ function AppContent() {
             renderTab={renderSheetSlot}
             externalEditors={displayConfig?.external_editors ?? []}
             openApps={displayConfig?.open_apps}
+            installedApps={apps}
             onOpenWith={handleOpenWith}
             onConfigureEditors={() => openSettingsSection('openwith')}
           />
@@ -3868,10 +3867,16 @@ function AppContent() {
           <FileEditorTab
             key={tab.id}
             tabId={tab.id}
+            rootPath={workingTrees.find(tree => tree.id === ref.workingTreeId)?.path}
             workingTreeId={ref.workingTreeId}
             path={ref.path}
             line={null}
             lineNonce={0}
+            externalEditors={displayConfig?.external_editors ?? []}
+            openApps={displayConfig?.open_apps}
+            installedApps={apps}
+            onOpenWith={openWorkingTreeFileWith}
+            onConfigureEditors={() => openSettingsSection('openwith')}
             onEdited={() => ide.updateWorkbench(state => pinTab(state, tab.id))}
           />
         );
@@ -3933,7 +3938,9 @@ function AppContent() {
         const bot = bots?.find(candidate => candidate.id === ref.botId);
         if (!bot) return <div className="pane-note" data-testid="bot-unavailable"><p>{appT('bots8.unavailable')}</p></div>;
         const botSession = bot.sessionId ? findSession(bot.sessionId) : null;
-        const sessionNote = <div className="pane-note"><p>{appT(bot.conversationError ? 'bots8.noConversation' : 'sheet.loading')}</p></div>;
+        const sessionNote = bot.conversationError
+          ? <div className="pane-note"><p>{appT('bots8.noConversation')}</p></div>
+          : <BotActivitySkeleton />;
         const openMemory = (path: string, mode?: 'preview' | 'source') => ide.updateWorkbench(state => openTab(state, {
           kind: 'memory', botId: bot.id, path: path || BOT_MEMORY_CORE, ...(mode ? { mode } : {}),
         }, { target: 'other', relativeTo: pane.id, preview: false }));
@@ -3956,8 +3963,8 @@ function AppContent() {
               pause: () => { void pauseBot(bot.id, !bot.pausedAt).then(next => { putBot(next); invalidateBot(next.id); })
                 .catch(err => toast({ kind: 'error', message: err instanceof Error ? err.message : String(err) })); },
               delete: () => { void deleteBotWithConfirm(bot, () => closeTabWithEffects(tab)); },
-              openAutomationsSettings: () => navigateSettings({ section: 'automations', legacy: null }),
-              openConnectorsSettings: () => navigateSettings({ section: 'connectors', legacy: null }),
+              openAutomationsSettings: () => navigateSettings({ section: 'automations' }),
+              openConnectorsSettings: () => navigateSettings({ section: 'connectors' }),
               openCompanyIm: () => openSettingsSection('companyIm'),
             }}
           />
@@ -4057,9 +4064,8 @@ function AppContent() {
               // First message rides the dormant pendingFirstMessage channel:
               // the session:created socket handler consumes it and dispatches
               // the send once the session exists (use-app-socket.ts).
-              pendingFirstMessageRef.current = input.remoteSessionId ? null : {
-                scope: { kind: 'workspace', id: input.workspaceId,
-                  ...(input.executionEnvironmentId ? { environmentId: input.executionEnvironmentId } : {}) },
+              pendingFirstMessageRef.current = {
+                scope: { kind: 'workspace', id: input.workspaceId },
                 text: input.firstMessage,
                 ...(input.autoTranslate ? { autoTranslate: true } : {}),
                 attachments: input.firstAttachments ?? [],
@@ -4069,8 +4075,6 @@ function AppContent() {
                 ...(input.composerDocument ? { composerDocument: input.composerDocument } : {}),
               };
               const run = ops.dispatch('session.create', {
-                executionEnvironmentId: input.executionEnvironmentId,
-                remoteSessionId: input.remoteSessionId,
                 workspaceId: input.workspaceId,
                 ...(input.agentId ? { agentId: input.agentId } : {}),
                 executor: input.executor,
@@ -4301,6 +4305,11 @@ function AppContent() {
             path={ref.path}
             line={ref.line ?? null}
             lineNonce={0}
+            externalEditors={displayConfig?.external_editors ?? []}
+            openApps={displayConfig?.open_apps}
+            installedApps={apps}
+            onOpenWith={openWorkingTreeFileWith}
+            onConfigureEditors={() => openSettingsSection('openwith')}
             onEdited={() => updatePreview(state => openPreview(state, ref, { pin: true }))}
           />
         );
@@ -4315,6 +4324,7 @@ function AppContent() {
               renderTab={renderSheetSlot}
               externalEditors={displayConfig?.external_editors ?? []}
               openApps={displayConfig?.open_apps}
+              installedApps={apps}
               onOpenWith={handleOpenWith}
               onConfigureEditors={() => openSettingsSection('openwith')}
             />
@@ -4361,7 +4371,6 @@ function AppContent() {
           if (group === 'term') addTerminalTab();
           if (group === 'browser') addBrowserTab();
         }}
-        {...(terminalUnavailable ? { terminalUnavailableReason: mirroredReason } : {})}
         hidden={rightView !== 'browser' && rightView !== 'terminal'}
         renderTab={(sheetTab) => {
           if (sheetTab.kind === 'browser') {
@@ -4421,7 +4430,8 @@ function AppContent() {
     sidebar: (
       <SettingsNav
         active={effectiveSettingsLocation.section}
-        onSelect={section => navigateSettings({ section, legacy: null })}
+        onSelect={section => navigateSettings({ section })}
+        identity={identity}
       />
     ),
     main: (
@@ -4430,10 +4440,14 @@ function AppContent() {
         config={displayConfig}
         patch={patchSettings}
         onNavigate={navigateSettings}
-        renderLegacy={renderLegacySettings}
-        renderAgents={renderAgentsSettings}
-        renderAutomations={() => <AutomationsSettingsPage bots={bots ?? []} sessions={displaySessions} links={automationLinks} />}
-        renderConnectorsPage={() => <ConnectorsSettingsPage bots={bots} sessions={displaySessions} links={connectorLinks} />}
+        host={{
+          appData: { apps, terminalOptions, workspaces: displayWorkspaces },
+          renderAgents: renderAgentsSettings,
+          renderAutomations: () => <AutomationsSettingsPage bots={bots ?? []} sessions={displaySessions} links={automationLinks} />,
+          renderConnectors: () => <ConnectorsSettingsPage bots={bots} sessions={displaySessions} links={connectorLinks} />,
+          identity,
+          onSignOut: signOut,
+        }}
       />
     ),
   } : null;
@@ -4497,22 +4511,15 @@ function AppContent() {
         avatar={(
           <AvatarQuickPopover
             onOpenSettings={() => chooseMode('settings')}
-            onOpenProfile={() => navigateSettings({ section: 'profile', legacy: null })}
+            onOpenProfile={() => navigateSettings({ section: 'profile' })}
             onOpenCompanyIm={() => openSettingsSection('companyIm')}
-            {...(displayConfig ? {
-              appearance: {
-                theme: displayConfig.theme,
-                accent: displayConfig.accent,
-                lightTheme: displayConfig.system_light_theme ?? 'warm',
-                onPatch: patchSettings,
-              },
-            } : {})}
+            onOpenAppearance={() => navigateSettings({ section: 'appearance' })}
+            {...(displayConfig ? { appearance: { config: displayConfig, onPatch: patchSettings } } : {})}
           />
         )}
         panel2View={rightView}
         onSelectPanel2={toggleRight}
         browserAvailable={!!window.gianDesktop?.browser}
-        {...(terminalUnavailable ? { terminalUnavailableReason: mirroredReason } : {})}
       />
       <ImageLightbox image={zoomImage} onClose={() => setZoomImage(null)} />
       {unsavedClose && (
@@ -4573,7 +4580,6 @@ function AppContent() {
           })}
         />
       )}
-      <WhereThingsMovedSheet />
       <BotDeleteHost />
       {scheduleSession && (
         <div className="a8-sheet-layer" data-testid="schedule-session-layer"
@@ -4600,7 +4606,6 @@ function AppContent() {
           canGoForward,
           inspectorAvailable: !!activeSessionId,
           browserAvailable: !!window.gianDesktop?.browser,
-          activeSessionMirrored: sessionViewActive && activeSessionMirrored,
           channelCreateAvailable: hostConversations !== null,
         }}
         onNavigate={openSearchTarget}
@@ -4642,8 +4647,6 @@ function AppContent() {
         </div>
       )}
       <ScheduleConfirmationHost />
-      <GitHubAuthorizationHost key={identity?.provider === 'github' ? identity.user.id : 'host'}
-        login={identity?.provider === 'github' ? identity.user.login : undefined} />
       <Toaster />
     </div>
     </ChatRowActionsContext.Provider>

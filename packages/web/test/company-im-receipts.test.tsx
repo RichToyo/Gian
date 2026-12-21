@@ -1,18 +1,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { CompanyImProvider, createMockCompanyImApi, type ImReceipt, type MockCompanyImOptions } from '../src/company-im/index.js';
-import { CompanyImView } from '../src/company-im/view/CompanyImView.js';
-import { WorkingBar } from '../src/company-im/view/Receipts.js';
-import { FIXTURE_MEMBERS } from '../src/company-im/fixtures.js';
-import { memberMap } from '../src/company-im/view/model.js';
+import { createMockCompanyImApi } from '../src/company-im/index.js';
 
+// The pre-IM-V2 company IM view (and its receipt cases) was removed in
+// v0.8.2 WS-1b; the mock adapter it ran on is still live.
 afterEach(() => { vi.useRealTimers(); });
-
-function mount(options: MockCompanyImOptions, id: string) {
-  const api = createMockCompanyImApi(options);
-  render(<CompanyImProvider api={api}><CompanyImView initialSelection={{ kind: 'conversation', id }} /></CompanyImProvider>);
-  return api;
-}
 
 describe('M2 receipts in the mock', () => {
   it('walks the local ladder 👀 🤔 🔨 ✅ for a mentioned local Bot', async () => {
@@ -55,40 +46,5 @@ describe('M2 receipts in the mock', () => {
     const dm = await api.send('d-devbot', { body: 'hello' });
     const after = await api.receipts('d-devbot');
     expect(after.ok && after.value.some(x => dm.ok && x.message_id === dm.value.message.id && x.phase === 'picked_up')).toBe(true);
-  });
-});
-
-describe('M2 receipts in the view', () => {
-  it('shows one chip per Bot, the remote dispatch line and the working bar', async () => {
-    mount({ receiptDemo: true, receiptTickMs: 0 }, 'c-release');
-    const chips = await screen.findAllByTestId('im-receipt');
-    expect(chips.map(c => c.getAttribute('aria-label'))).toEqual(expect.arrayContaining(['Dev Bot: Working', 'Dev Bot: Done']));
-    expect(screen.getByTestId('im-dispatch')).toHaveTextContent("Triage @ Priya's Mac mini · Queued (#2)");
-    expect(screen.getByTestId('im-working-bar')).toHaveTextContent('Dev Bot is working');
-  });
-
-  it('says "is waiting for you" on 🙋 and offers Retry when the host is offline', async () => {
-    mount({ receiptDemo: true, receiptTickMs: 0 }, 'd-devbot');
-    expect(await screen.findByTestId('im-working-bar')).toHaveTextContent('Dev Bot is waiting for you');
-  });
-
-  it('retries an offline remote Bot', async () => {
-    const api = mount({ receiptDemo: true, receiptTickMs: 0 }, 'd-triage');
-    const retry = vi.spyOn(api, 'retryDispatch');
-    const line = await screen.findByTestId('im-dispatch');
-    expect(line).toHaveTextContent('Offline');
-    fireEvent.click(within(line).getByTestId('im-dispatch-retry'));
-    await waitFor(() => expect(retry).toHaveBeenCalled());
-    await waitFor(() => expect(screen.getByTestId('im-dispatch')).toHaveTextContent('Queued (#1)'));
-  });
-
-  it('hides the bar once every Bot is done or failed, and combines names', () => {
-    const members = memberMap(FIXTURE_MEMBERS);
-    const r = (bot: string, phase: ImReceipt['phase']): ImReceipt =>
-      ({ message_id: 'm', bot_member_id: bot, phase, dispatch: null, queue_position: null, updated_at: '2026-12-12T10:00:00Z' });
-    const { rerender, container } = render(<WorkingBar receipts={[r('b-devbot', 'done'), r('b-review', 'failed')]} members={members} />);
-    expect(container).toBeEmptyDOMElement();
-    rerender(<WorkingBar receipts={[r('b-devbot', 'working'), r('b-review', 'thinking')]} members={members} />);
-    expect(screen.getByTestId('im-working-bar')).toHaveTextContent('Dev Bot and Review are working');
   });
 });

@@ -3,6 +3,7 @@ import type {
   GianDesktopNavigationTarget,
 } from './desktop-bridge.js';
 import type { Mode } from './components/Topbar.js';
+import { resolveSettingsLink, type SettingsLinkTarget } from './settings/aliases.js';
 
 /**
  * `settled` — the target was applied, or it is confirmed missing/archived.
@@ -84,6 +85,17 @@ export function subscribeDesktopNavigation(
     if (retry && retry.retry === retryPending) retry.retry = null;
     unsubscribe();
   };
+}
+
+/**
+ * A desktop Settings target (menu bar, update notification) opens the item
+ * the Settings alias table names for its key, so keys the desktop app sends
+ * keep working after the v0.8.2 Settings flattening (WS-3a).
+ */
+export function settingsLinkForDesktopTarget(
+  target: Extract<GianDesktopNavigationTarget, { type: 'settings' }>,
+): SettingsLinkTarget {
+  return resolveSettingsLink(target.section);
 }
 
 /** The conversation list (Messages, mode `sessions`). The Tasks list is

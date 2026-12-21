@@ -209,9 +209,6 @@
 .side-back svg { width: 15px; height: 15px; }
 .side-back:hover { background: oklch(from var(--text) l c h / 0.06); color: var(--text); }
 .side-back:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
-.ide-sidebar[data-scope="im"] .cv-sec[aria-labelledby="cv-sec-repos"],
-.ide-sidebar[data-scope="bots"] .cv-sec[aria-labelledby="cv-sec-channels"],
-.ide-sidebar[data-scope="bots"] .cv-threads-entry { display: none; }
 .ide-sidebar {
   width: var(--side-w, 280px);
   flex: none;
@@ -354,7 +351,6 @@ body.pane-resizing, body.pane-resizing * { cursor: col-resize !important; user-s
 .pane-body > .main,
 .pane-body > .view,
 .pane-body > .view > .main,
-.pane-body .settings-tab > .main,
 .pane-body .panel-tab > .chat-context-panel {
   margin: 0 !important;
   border-radius: 0 !important;
@@ -564,17 +560,6 @@ body.tab-dragging .tab:not(.dotted) .tab-x { visibility: hidden; }
 .view.view-tab > * { flex: 1; min-width: 0; }
 .panel-tab { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .panel-tab > .chat-context-panel { flex: 1; width: auto !important; max-width: none !important; min-height: 0; }
-
-.settings-tab { flex: 1; min-height: 0; display: flex; container-type: inline-size; }
-.settings-tab > .set-nav {
-  width: 220px;
-  flex: none;
-  padding: 14px 10px;
-  overflow-y: auto;
-  border-right: 1px solid var(--hairline-2);
-}
-.settings-tab > .main { flex: 1; overflow: auto; }
-@container (max-width: 760px) { .settings-tab > .set-nav { width: 172px; padding: 12px 8px; } }
 
 /* Documents: a slim header (language · lines, Source | Preview, actions);
    the top bar shows the path. */

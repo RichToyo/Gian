@@ -11,27 +11,46 @@
  * position — restored on return, else the latest messages. "Show earlier
  * messages" pages back and keeps the rows on screen where they were.
  * Closing the thread pane returns focus to the thread link it came from.
+ *
+ * v0.8.2 head (im.md §5, change #7): `#` or avatar, the title with a ▾
+ * conversation menu, the member summary (opens Members), then labelled ghost
+ * buttons Members, Search and Threads (icons only under 720 px), and the
+ * "N need you" pill. No divider under the head.
+ *
+ * v0.8.2 WS-5c (im.md §9–11): the main composer is `ImComposer` below and
+ * the thread's is in ConversationThreadPane; inline edit is the same
+ * composer in edit mode (`ImEditComposer` in the row). In IM, a send shows at
+ * once in the outbox rows at the end of the timeline and a failed one stays
+ * there ("Not sent": Retry · Edit · Delete); undoable actions raise a pane
+ * toast. Keys: ↑ in the empty composer edits your last message; on a focused
+ * row R replies in thread and E edits your own; Esc (when nothing else took
+ * it) closes the thread.
  */
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from 'react';
-import { Bookmark, BookmarkCheck, Forward, Hash, Info, MessagesSquare, PanelRight, Search, Shield, X } from 'lucide-react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentType, type CSSProperties, type ReactNode } from 'react';
+import { ArrowUpRight, Bookmark, ChevronDown, Forward, Hash, Info, Languages, LogOut, MessagesSquare, PanelRight, Search, Shield, Users, X } from 'lucide-react';
 import { useT } from '../i18n/index.js';
 import { ReactionsContext, useReactionsState } from './reactions.js';
-import { AuthorProfileContext, botLookFor, ForwardCardsContext, MessageActionsContext, MessageDeliveryOverridesContext, MessageRetryContext, MessageSelectionContext, type ForwardCards, type MessageActions, type MessageDeliveryOverride, type MessageSelection, DecideContext, DecidedContext, DeliveryRetryContext, LiveDeliveryIndicator, ReceiptMembersContext, ReceiptPhasesContext, type ReceiptMember, TimelineRows, type BotLook, type DecisionCardState, type DecisionHandlers } from './ConversationMessages.js';
+import { AuthorAvatar, AuthorProfileContext, botLookFor, ForwardCardsContext, ImActionMenu, MessageActionsContext, type ImMenuEntry, type MessageMenuItem, MessageDeliveryOverridesContext, MessageRetryContext, MessageSelectionContext, type ForwardCards, type MessageActions, type MessageDeliveryOverride, type MessageSelection, DecideContext, DecidedContext, DeliveryRetryContext, LiveDeliveryIndicator, ReceiptMembersContext, ReceiptPhasesContext, type ReceiptMember, TimelineRows, type BotLook, type DecisionCardState, type DecisionHandlers } from './ConversationMessages.js';
 import { isTransientImStatus, TRANSIENT_STATUS_POLL_MS, useImResource } from '../company-im/provider.js';
 import { extractLiveMessagePatch, shouldRefreshConversation, subscribeImLiveRefresh } from './im-live-refresh.js';
 import type { DecisionTarget } from './decision-answers.js';
-import { ConversationThreadPane, type FollowControl, type ThreadSend } from './ConversationThreadPane.js';
+import { ConversationThreadPane, ThreadHead, type FollowControl, type ThreadSend } from './ConversationThreadPane.js';
 import { TasksSection, type TaskActions } from './TasksSection.js';
 import { Slot, useGroupSlots } from './group-slots.js';
-import { ownerPost, ownerReply, timelineItems, visibleReadAck } from './thread-model.js';
+import { messageTitle, ownerPost, ownerReply, rootSummary, timelineItems, visibleReadAck } from './thread-model.js';
 import type { FollowedThread } from './followed-threads.js';
 import { observeRead, readFollowed } from './thread-reads.js';
-import { nextClientKey, readScroll, scopeKey, sentMentions, useScopeComposer, writeScroll } from './scope-memory.js';
+import { nextClientKey, readScroll, scopeKey, sentMentions, useScopeComposer, writeScroll, type ScopeSend } from './scope-memory.js';
 import { runResolveGroupTask, runRetryGroupDispatch } from '../operations/groups.js';
 import { imRequest } from '../api.js';
 import { runRetryChannelMessage } from '../operations/conversations.js';
 import { useChannelUploader } from '../im-composer/uploaders.js';
 import { ImComposer, type ImUploader } from '../im-composer/ImComposer.js';
+import { holdInComposer, useImOutbox } from '../im-composer/outbox.js';
+import { ImOutboxRows } from '../im-composer/ImOutbox.js';
+import { ImPaneToast } from '../im-composer/ImPaneToast.js';
+import { lastEditable, ownRunEnd, rowKey } from '../im-composer/keys.js';
+import { paneToast } from '../feedback.js';
 import { buildPayload, ownerSendFields } from '../im-composer/model.js';
 import { rememberSent } from '../im-composer/sent.js';
 import { taskFromProjection, type TaskView } from './tasks-model.js';
@@ -45,7 +64,8 @@ import { useLater } from './later-model.js';
 import { ForwardDialog, MAX_FORWARD, type ForwardTarget } from './ForwardDialog.js';
 import { ForwardedCardBody, ForwardedRow, forwardNote as cleanForwardNote } from './ForwardedCard.js';
 import { phaseKey } from './receipts-model.js';
-import { ReadTranslateAction, SendTranslateToggle, TranslationBlock, translateWithin, useImTranslation } from './ImTranslation.js';
+import { SendTranslateToggle, TranslationBlock, translateWithin, useImTranslation } from './ImTranslation.js';
+import { formatTime } from '@gian/chat-ui';
 import type { TranslationPreferences } from '@gian/shared';
 import { BotAvatar } from '../components/AssistantAvatar.js';
 import { PeerAvatar } from '../bots/channel/avatars.js';
@@ -58,7 +78,7 @@ import { ConversationSidebarContent, type ConversationSearchResult } from './Con
 const fill = (template: string, values: Record<string, string | number>) =>
   Object.entries(values).reduce((text, [key, value]) => text.split(`{${key}}`).join(String(value)), template);
 
-export type RightPane = { kind: 'thread'; rootId: string; focusEntryId?: string } | { kind: 'status' } | { kind: 'info' } | { kind: 'search' } | null;
+export type RightPane = { kind: 'thread'; rootId: string; focusEntryId?: string } | { kind: 'status' } | { kind: 'info' } | { kind: 'search' } | { kind: 'threads' } | null;
 /** The open thread: its root, and the reply to show. */
 export interface ThreadRef { rootId: string; focusEntryId?: string }
 /** One top-level entry to show in the timeline (R-UI4: a notification about
@@ -68,6 +88,11 @@ export interface FocusRequest { entryId: string; nonce: number }
 const FOCUS_PAGES = 5;
 
 const NONE: ReadonlyMap<string, DecisionCardState> = new Map();
+
+/** The thread pane's default width (im.md §8: 400 px). */
+export const THREAD_PANE_DEFAULT_WIDTH = 400;
+/** The IM thread pane's narrowest width (im.md §8); other side panes keep PANEL_SIDE_MIN_WIDTH. */
+export const THREAD_PANE_MIN_WIDTH = 320;
 
 /** Bounds for the IM right-hand thread / status sidebar. */
 export const CONVERSATION_PANE_WIDTH = 380;
@@ -87,6 +112,8 @@ export interface ImSurface {
   forwardTargets?(): ForwardTarget[];
   /** After a forward was sent (opens nothing by itself). */
   onForwarded?(target: ForwardTarget): void;
+  /** Leaves a channel (the title menu's Leave). Absent: no Leave item. */
+  leave?(channelId: string): Promise<unknown>;
 }
 
 export function ConversationView({ store, channelId, bots: botLooks, pane, onPane, focus = null, onOpenWorker, onDecide, decided = NONE, onTarget, follow, followedThreads, extraStatus, mode = 'side', agentOf, upload = null, im = null, translation = null }: {
@@ -221,7 +248,10 @@ export function ConversationView({ store, channelId, bots: botLooks, pane, onPan
   }, [extras, channelId, canForward, cardsRevision]);
   const [selecting, setSelecting] = useState<ReadonlyMap<string, ForwardedMessage> | null>(null);
   const [forwarding, setForwarding] = useState<{ messages: ForwardedMessage[]; single: boolean } | null>(null);
-  const [forwardNote, setForwardNote] = useState<string | null>(null);
+  // ↑ / E (im.md §11): the row whose edit opens.
+  const [editRequest, setEditRequest] = useState<{ id: string; nonce: number } | null>(null);
+  // The rows see a request in their own effects (children first); then it is spent.
+  useEffect(() => { if (editRequest) setEditRequest(null); }, [editRequest]);
   const asForwarded = (message: ConversationMessage, text: string): ForwardedMessage => ({ entryId: message.id, author: message.author, at: message.createdAt, text });
   const selection = useMemo<MessageSelection | null>(() => (selecting ? {
     selected: new Set(selecting.keys()),
@@ -261,37 +291,32 @@ export function ConversationView({ store, channelId, bots: botLooks, pane, onPan
       const reloads: Array<Promise<unknown>> = [store.loadHistory(channelId)];
       if (threadRootRef.current) reloads.push(store.loadThread(channelId, threadRootRef.current));
       void Promise.all(reloads).catch(() => undefined);
+      // change #11: a toast; no Undo (the Host keeps no way to restore a deleted message).
+      paneToast({ where: channelId, message: t('im.toast.deleted'), testId: 'im-toast' });
     } } : {}),
+    editRequest,
     editText: message => tr.originals.get(message.id)?.original ?? null,
-    more: message => {
+    menu: (message, text) => {
       const saved = canSave ? later.savedFor(channelId, message.id) : null;
-      const text = edits.get(message.id)?.text ?? message.text;
-      return (
-        <>
-          {tr.available && (
-            <ReadTranslateAction testId={`act-translate-${message.id}`} active={Boolean(tr.readings.get(message.id) && !tr.readings.get(message.id)!.hidden)}
-                                 onTranslate={() => tr.toggleRead(message, text)} />
-          )}
-          {canSave && (
-            <button type="button" aria-pressed={Boolean(saved)} data-testid={`act-save-${message.id}`}
-                    aria-label={t(saved ? 'im.saved.unsave' : 'im.saved.save')} title={t(saved ? 'im.saved.unsave' : 'im.saved.save')}
-                    onClick={() => { void (saved ? later.remove(saved.id) : later.save({ channelId, rootId: message.kind === 'reply' ? message.rootId : null,
-                      entryId: message.id, author: message.author, at: message.createdAt, text })); }}>
-              {saved ? <BookmarkCheck aria-hidden /> : <Bookmark aria-hidden />}
-            </button>
-          )}
-          {canForward && (
-            <button type="button" data-testid={`act-forward-${message.id}`} aria-label={t('im.forward.action')} title={t('im.forward.action')}
-                    onClick={() => setForwarding({ messages: [asForwarded(message, text)], single: true })}>
-              <Forward aria-hidden />
-            </button>
-          )}
-        </>
-      );
+      const reading = tr.readings.get(message.id);
+      const items: MessageMenuItem[] = [];
+      if (tr.available) items.push({ id: 'translate', label: t('im.translate.read'), icon: Languages, checked: Boolean(reading && !reading.hidden),
+        onSelect: () => tr.toggleRead(message, text) });
+      if (canSave) items.push({ id: 'save', label: t(saved ? 'im.saved.unsave' : 'im.saved.save'), icon: Bookmark, checked: Boolean(saved),
+        onSelect: () => {
+          if (saved) { void later.remove(saved.id); return; }
+          // change #11: "Saved for later" with Undo (removes it again).
+          void later.save({ channelId, rootId: message.kind === 'reply' ? message.rootId : null,
+            entryId: message.id, author: message.author, at: message.createdAt, text }).then(() => paneToast({
+            where: channelId, message: t('im.toast.saved'), testId: 'im-toast',
+            undo: () => { const item = later.savedFor(channelId, message.id); if (item) void later.remove(item.id); },
+          }), () => undefined);
+        } });
+      if (canForward) items.push({ id: 'forward', label: t('im.acts.forwardMenu'), icon: Forward,
+        onSelect: () => setForwarding({ messages: [asForwarded(message, text)], single: true }) });
+      return items;
     },
-    above: message => (canSave && later.savedFor(channelId, message.id) ? (
-      <span className="cv-saved" data-testid={`saved-${message.id}`}><Bookmark aria-hidden />{t('im.saved.mark')}</span>
-    ) : null),
+    saved: message => canSave && Boolean(later.savedFor(channelId, message.id)),
     below: (message, text) => {
       const original = tr.originals.get(message.id);
       const reading = tr.readings.get(message.id);
@@ -306,7 +331,7 @@ export function ConversationView({ store, channelId, bots: botLooks, pane, onPan
         </>
       );
     },
-  } : null), [im, edits, deleted, remoteBots, canEdit, canDelete, extras, channelId, store, tr, canSave, later, canForward, t]);
+  } : null), [im, edits, deleted, remoteBots, canEdit, canDelete, extras, channelId, store, tr, canSave, later, canForward, t, editRequest]);
   /** A failed translated send: why, and Send original. */
   const translateFailure = useCallback((scope: string) => (composer: { submit(): Promise<boolean> }) => {
     const failure = tr.sendFailure.get(scope);
@@ -328,6 +353,10 @@ export function ConversationView({ store, channelId, bots: botLooks, pane, onPan
   const statusOpen = pane?.kind === 'status';
   const threadRef: ThreadRef | null = pane?.kind === 'thread' ? pane : null;
   const sideKind = pane?.kind === 'info' || pane?.kind === 'search' ? pane.kind : null;
+  const threadsOpen = pane?.kind === 'threads';
+  const [titleMenu, setTitleMenu] = useState(false);
+  const titleRef = useRef<HTMLButtonElement>(null);
+  const [headNote, setHeadNote] = useState<string | null>(null);
   const showStatus = (open: boolean) => onPane(open ? { kind: 'status' } : null);
   const showThread = useCallback((next: ThreadRef | null) => onPane(next ? { kind: 'thread', ...next } : null), [onPane]);
   // Legacy 0.7 Status pane width (only used when `!im && statusOpen`).
@@ -515,21 +544,36 @@ export function ConversationView({ store, channelId, bots: botLooks, pane, onPan
   // or local bots before session initialization) stores clipboard images in its channel Host store.
   const channelUpload = useChannelUploader(upload ? null : channelId);
   const composerUpload = upload ?? channelUpload;
-  const composer = useScopeComposer(scope, useCallback(async input => {
+  const deliverPost = useCallback(async (input: ScopeSend) => {
     if (!epoch) throw new Error('Not loaded');
     // Translated first when the toggle is on: the bots receive the translation (I7).
-    const prepared = await tr.prepare(input.text, scope);
+    // A failed translation goes back to the composer (Send original), not the outbox.
+    const prepared = await tr.prepare(input.text, scope).catch(error => { throw holdInComposer(error); });
     const receipt = await store.send(ownerPost({ channelId, epoch, text: prepared.text, clientKey: input.clientKey,
       mentionedBotIds: sentMentions(input.text, input.mentionedBotIds, memberName), ...ownerSendFields(buildPayload(prepared.text, input.parts)) }));
     rememberSent(receipt.entryId, input.parts);
     if (prepared.original) tr.record(receipt.entryId, prepared.original);
     await store.ensureHistoryRevision(channelId, receipt.revision, receipt.entryId).catch(() => undefined);
     if (scrollRef.current) scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
-  }, [store, channelId, epoch, memberName, tr, scope]));
+  }, [store, channelId, epoch, memberName, tr, scope]);
+  // IM (im.md §10): the send shows at once; a failure stays in the timeline.
+  const outbox = useImOutbox(scope, deliverPost, Boolean(im));
+  const composer = useScopeComposer(scope, outbox.deliver);
+  const outboxCount = outbox.items.length;
+  useLayoutEffect(() => {
+    if (outboxCount > 0 && scrollRef.current) scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
+  }, [outboxCount]);
+  // ↑ in the empty composer: your last message in the timeline that you can edit.
+  const editLast = useCallback(() => {
+    const id = canEdit ? lastEditable(history?.items ?? [], deleted) : null;
+    if (!id) return false;
+    setEditRequest({ id, nonce: Date.now() });
+    return true;
+  }, [canEdit, history, deleted]);
 
   const reply = async (input: ThreadSend) => {
     if (!thread) return;
-    const prepared = await tr.prepare(input.text, scopeKey(channelId, thread.root.id));
+    const prepared = await tr.prepare(input.text, scopeKey(channelId, thread.root.id)).catch(error => { throw holdInComposer(error); });
     const receipt = await store.send(ownerReply({ channelId, epoch: thread.epoch, rootId: thread.root.id, text: prepared.text, alsoSend: input.alsoSend,
       mentionedBotIds: sentMentions(input.text, input.mentionedBotIds, memberName),
       clientKey: input.clientKey, ...ownerSendFields(buildPayload(prepared.text, input.parts)) }));
@@ -657,18 +701,21 @@ export function ConversationView({ store, channelId, bots: botLooks, pane, onPan
   const securityDm = isSecurityConversation(entry);
   const dmBot = kind === 'dm' ? entry?.members.find(member => member.kind === 'bot') ?? null : null;
   const dmPeer = kind === 'dm' && !dmBot && !securityDm ? entry?.members.find(member => member.kind !== 'owner') ?? null : null;
-  const threadTitle = thread ? `${t('channel.thread.title')}: ${(thread.root.deletedAt ? 'This message was deleted' : thread.root.text) || t('channel.thread.title')}` : t('channel.thread.title');
+  const threadTitle = thread ? `${t('channel.thread.title')}: ${(thread.root.deletedAt ? t('im.timeline.deleted') : thread.root.text) || t('channel.thread.title')}` : t('channel.thread.title');
+  const threadParent = kind === 'group' ? `#${entry?.title ?? channelId}` : entry?.title ?? channelId;
   const threadPane = threadRef && thread ? (
     <PanelSideDrawer
       hostRef={viewRef}
       storageId="conversation-thread"
       scope="conversation-thread"
-      defaultWidth={PANEL_SIDE_DEFAULT_WIDTH}
+      defaultWidth={im ? THREAD_PANE_DEFAULT_WIDTH : PANEL_SIDE_DEFAULT_WIDTH}
+      {...(im ? { minWidth: THREAD_PANE_MIN_WIDTH } : {})}
       ariaLabel={threadTitle}
       testId="thread-pane"
       className="cv-thread-drawer"
       title={t('channel.thread.title')}
       titleTestId="thread-title"
+      headerActions={<ThreadHead parent={threadParent} title={threadTitle} follow={follow?.(thread) ?? null} />}
       closeLabel={t('channel.thread.close')}
       closeTestId="thread-close"
       onClose={() => showThread(null)}
@@ -680,7 +727,7 @@ export function ConversationView({ store, channelId, bots: botLooks, pane, onPan
         bots={bots}
         mode={mode}
         embedded
-        parent={kind === 'group' ? `#${entry?.title ?? channelId}` : entry?.title ?? channelId}
+        parent={threadParent}
         {...(threadRef.focusEntryId ? { focusEntryId: threadRef.focusEntryId } : {})}
         follow={follow?.(thread) ?? null}
         onEarlier={() => { if (thread.nextCursor) void store.loadThread(channelId, thread.root.id, { cursor: thread.nextCursor }).catch(() => undefined); }}
@@ -708,6 +755,36 @@ export function ConversationView({ store, channelId, bots: botLooks, pane, onPan
                                 onChanged={() => { void store.loadDirectory(); void store.loadHistory(channelId); }} />
   ) : null;
 
+  // This conversation's threads (the head's Threads button): roots with
+  // replies in the loaded history, latest reply first.
+  const threadRoots = [...roots.values()].filter(root => rootSummary(root) !== null && !(root.deletedAt != null && root.deletedAt > 0))
+    .sort((a, b) => (b.summary.latestReply?.at ?? b.createdAt) - (a.summary.latestReply?.at ?? a.createdAt));
+  const threadsPane = threadsOpen ? (
+    <PanelSideDrawer hostRef={viewRef} storageId="conversation-threads" scope="conversation-threads" defaultWidth={THREAD_PANE_DEFAULT_WIDTH} minWidth={THREAD_PANE_MIN_WIDTH}
+                     ariaLabel={t('im.head.threads')} testId="threads-pane" className="cv-thread-drawer" title={t('im.head.threads')}
+                     closeLabel={t('common.close')} onClose={() => onPane(null)}>
+      <div className="cv-pane-body cv-threads-list-pane" data-testid="conversation-threads">
+        {threadRoots.length === 0 ? <p className="cv-side-empty cv-threads-none">{t('im.head.threadsNone')}</p> : threadRoots.map(root => {
+          const summary = rootSummary(root)!;
+          return (
+            <button key={root.id} type="button" className="cv-thread-item" data-unread={summary.unread ? 'true' : undefined}
+                    data-testid={`conversation-thread-${root.id}`} onClick={() => openThread(root.id)}>
+              <AuthorAvatar author={root.author} bots={bots} size={24} />
+              <span className="cv-thread-item-main">
+                <span className="cv-thread-item-title">{messageTitle(root, t('channel.thread.title'))}</span>
+                <span className="cv-thread-item-sub">
+                  {fill(t(summary.replyCount === 1 ? 'channel.replies.one' : 'channel.replies.many'), { n: summary.replyCount })}
+                  {summary.latest && ` · ${fill(t('channel.lastReply'), { time: formatTime(summary.latest.at) })}`}
+                </span>
+              </span>
+              {summary.unread && <i className="cv-dot" data-tone="unread" role="img" aria-label={t('conversations.thread.unread')} />}
+            </button>
+          );
+        })}
+      </div>
+    </PanelSideDrawer>
+  ) : null;
+
   const placeholder = kind === 'group' ? fill(t('conversations.composer.channel'), { title: entry?.title ?? '' })
     : fill(t('conversations.composer.dm'), { bot: dmBot?.name ?? entry?.title ?? '' });
   const needs = entry?.needsYou ?? 0;
@@ -719,6 +796,22 @@ export function ConversationView({ store, channelId, bots: botLooks, pane, onPan
       else onTarget?.({ kind: 'channel_entry', channelId: at, epoch: entry?.epoch ?? '', rootId: thread.rootId, entryId: thread.focusEntryId ?? thread.rootId });
     } else if (dmBot && im?.openInBots && !dmBot.remote && im.profileOf(dmBot)?.local) im.openInBots(dmBot.id);
   };
+
+  // The title's ▾ menu (im.md §5). Copy link and Mute wait for Host support
+  // (no message or conversation link format, no mute field).
+  const localBot = dmBot && im?.openInBots && !dmBot.remote && im.profileOf(dmBot)?.local ? dmBot : null;
+  const headMenu: ImMenuEntry[] = im ? [
+    { id: 'details', label: t('im.head.details'), icon: Info, testId: 'head-menu-details', onSelect: () => { setTitleMenu(false); onPane({ kind: 'info' }); } },
+    ...(localBot ? [{ id: 'bots', label: t('im.head.openInBots'), icon: ArrowUpRight, testId: 'head-menu-open-in-bots',
+      onSelect: () => { setTitleMenu(false); im!.openInBots!(localBot.id); } }] : []),
+    ...(kind === 'group' && im.leave ? [{ separator: true as const, id: 'sep-leave' }, {
+      id: 'leave', label: t('im.sidebar.row.leave'), icon: LogOut, danger: true, testId: 'head-menu-leave',
+      onSelect: () => {
+        setTitleMenu(false);
+        void im.leave!(channelId).catch(error => setHeadNote(fill(t('im.head.leaveFailed'), { reason: error instanceof Error ? error.message : String(error) })));
+      },
+    }] : []),
+  ] : [];
 
   return (
     <ReactionsContext.Provider value={reactions}>
@@ -733,45 +826,60 @@ export function ConversationView({ store, channelId, bots: botLooks, pane, onPan
     <MessageRetryContext.Provider value={retryMessage}>
     <DecideContext.Provider value={onDecide ?? null}>
     <DecidedContext.Provider value={decided}>
-      <div className="cv-view" ref={viewRef} data-kind={kind} data-pane={statusOpen || threadRef || sideKind ? mode : undefined} data-testid={`conversation-${channelId}`}
+      <div className="cv-view" ref={viewRef} data-kind={kind} data-pane={statusOpen || threadRef || sideKind || threadsOpen ? mode : undefined} data-testid={`conversation-${channelId}`}
            style={{ '--cv-pane-width': `${paneWidth.width}px` } as CSSProperties}>
         <div className="cv-col">
-          <header className="cv-head">
+          <header className="cv-head" data-im={im ? 'true' : undefined}>
             {kind === 'group' ? <Hash className="cv-head-hash" aria-hidden />
               : securityDm ? <Shield className="cv-head-hash" aria-hidden />
               : dmBot ? <BotAvatar bot={botLookFor(bots, dmBot.id) ?? { id: dmBot.id, name: dmBot.name }} size={20} />
               : dmPeer ? <PeerAvatar id={dmPeer.id} name={dmPeer.name} size={20} />
               : null}
-            <h2>{entry?.title ?? channelId}</h2>
+            {im && headMenu.length > 0 ? (
+              <span className="cv-head-title-wrap">
+                <button ref={titleRef} type="button" className="cv-head-title" aria-haspopup="menu" aria-expanded={titleMenu}
+                        data-testid="head-title-menu" onClick={() => setTitleMenu(open => !open)}>
+                  <h2>{entry?.title ?? channelId}</h2>
+                  <ChevronDown className="cv-head-caret" aria-hidden />
+                </button>
+                {titleMenu && (
+                  <ImActionMenu label={fill(t('im.head.menu'), { title: entry?.title ?? channelId })} entries={headMenu} testId="head-menu"
+                                className="cv-head-menu" returnTo={titleRef} onClose={refocus => { setTitleMenu(false); if (refocus) titleRef.current?.focus(); }} />
+                )}
+              </span>
+            ) : <h2>{entry?.title ?? channelId}</h2>}
             {im && dmBot?.remote && <HostBadge host={{ name: dmBot.remote.environmentName, connected: dmBot.remote.connected }} />}
             {kind === 'group' && entry && (() => {
               const botCount = entry.members.filter(member => member.kind === 'bot').length;
-              return (
-                <span className="cv-head-sub">
-                  {botCount === 1 ? t('conversations.members.one') : fill(t('conversations.members'), { n: botCount })}
-                </span>
-              );
+              const summary = botCount === 1 ? t('conversations.members.one') : fill(t('conversations.members'), { n: botCount });
+              // The member summary opens Members (im.md §5).
+              return im ? (
+                <button type="button" className="cv-head-btn cv-head-sub" data-testid="head-member-summary" onClick={() => onPane(sideKind === 'info' ? null : { kind: 'info' })}>
+                  <Users aria-hidden />{summary}
+                </button>
+              ) : <span className="cv-head-sub">{summary}</span>;
             })()}
             {/* Group track: membership. Inert until groups are negotiated. */}
             {kind === 'group' && <Slot component={slots.membership} channelId={channelId} />}
             <span className="cv-head-fill" />
-            {(im || threadPane) && (
-              <PanelSideTabs<'thread' | 'info' | 'search'>
+            {headNote && <span className="cv-head-note" role="status" data-testid="head-note">{headNote}</span>}
+            {im ? (
+              <span className="cv-head-actions" role="group" aria-label={t('im.head.actions')}>
+                <HeadButton icon={Users} label={t('im.head.members')} pressed={sideKind === 'info'} testId="head-members"
+                            onClick={() => onPane(sideKind === 'info' ? null : { kind: 'info' })} />
+                <HeadButton icon={Search} label={t('im.head.search')} pressed={sideKind === 'search'} testId="head-search"
+                            onClick={() => onPane(sideKind === 'search' ? null : { kind: 'search' })} />
+                <HeadButton icon={MessagesSquare} label={t('im.head.threads')} pressed={threadsOpen} testId="head-threads"
+                            onClick={() => onPane(threadsOpen ? null : { kind: 'threads' })} />
+              </span>
+            ) : threadPane && (
+              <PanelSideTabs<'thread'>
                 className="cv-side-tabs"
                 label={t('im.sidebars.info.title')}
                 testId="conversation-side-tabs"
-                active={threadRef ? 'thread' : sideKind}
-                onSelect={next => {
-                  if (next === 'thread') return;
-                  onPane(next ? { kind: next } : null);
-                }}
-                items={[
-                  ...(im ? [
-                    { key: 'info' as const, label: t('im.sidebars.info.title'), icon: Info, testId: 'conversation-side-tab-info' },
-                    { key: 'search' as const, label: t('im.sidebars.search.title'), icon: Search, testId: 'conversation-side-tab-search' },
-                  ] : []),
-                  ...(threadRef ? [{ key: 'thread' as const, label: t('channel.thread.title'), icon: MessagesSquare, title: t('channel.thread.close'), testId: 'conversation-side-tab-thread' }] : []),
-                ]}
+                active={threadRef ? 'thread' : null}
+                onSelect={next => { if (next === null) onPane(null); }}
+                items={[{ key: 'thread' as const, label: t('channel.thread.title'), icon: MessagesSquare, title: t('channel.thread.close'), testId: 'conversation-side-tab-thread' }]}
               />
             )}
             {im ? (needs > 0 && (
@@ -788,7 +896,8 @@ export function ConversationView({ store, channelId, bots: botLooks, pane, onPan
               </button>
             )}
           </header>
-          <div className="cv-scroll" ref={scrollRef} onScroll={event => writeScroll(scope, event.currentTarget.scrollTop)}>
+          <div className="cv-scroll" ref={scrollRef} onScroll={event => writeScroll(scope, event.currentTarget.scrollTop)}
+               onKeyDown={im ? event => rowKey(event, { canEdit, onReply: openThread, onEdit: id => setEditRequest({ id, nonce: Date.now() }) }) : undefined}>
             {history?.nextCursor && (
               <div className="cv-earlier-row">
                 <button type="button" className="cv-earlier" data-testid="history-earlier" disabled={earlier === 'loading'} onClick={showEarlier}>
@@ -802,10 +911,12 @@ export function ConversationView({ store, channelId, bots: botLooks, pane, onPan
             {history?.historyTruncated && <p className="cv-truncated" role="note" data-testid="history-truncated">{t('groups.history.truncated')}</p>}
             {history && <TimelineRows items={items} roots={roots} bots={bots} channelId={channelId}
                                       activeRootId={threadRoot} onOpenThread={openThread} extra={forwardRows} />}
+            {history && im && <ImOutboxRows outbox={outbox} composer={composer} where={channelId} nameOf={memberName} className="cv-rows"
+                                            continues={ownRunEnd(history.items)} />}
           </div>
+          {im && <ImPaneToast where={channelId} />}
           {/* The ephemeral working bar above the composer (PRD §4.5 B). */}
           {history && <LiveDeliveryIndicator messages={history.items} bots={bots} testId="timeline-live-status" />}
-          {forwardNote && <p className="cv-forward-done" role="status" data-testid="forward-sent">{forwardNote}</p>}
           {selecting ? (
             <div className="cv-selbar" role="toolbar" aria-label={t('im.forward.selecting')} data-testid="forward-selbar">
               <b>{fill(t('im.forward.selected'), { n: selecting.size })}</b>
@@ -825,7 +936,7 @@ export function ConversationView({ store, channelId, bots: botLooks, pane, onPan
               {offlineNotice}
               <ImComposer composer={composer} upload={composerUpload} placeholder={placeholder} testId="main-composer" retryTestId="main-retry"
                           className="cv-main-composer" disabled={!history || offlineReadOnly}
-                      {...(im ? { rich: true, capture: captureFor(null), hideMentionButton: kind === 'group' && Boolean(slots.mentionPicker),
+                      {...(im ? { rich: true, capture: captureFor(null), hideMentionButton: kind === 'group' && Boolean(slots.mentionPicker), onEditLast: editLast,
                         tools: <SendTranslateToggle translation={tr} testId="main-composer" />,
                         failure: translateFailure(scope) } : {})}
                       failedLabel={t('channel.failed')} sendLabel={t('conversations.composer.send')} retryLabel={t('conversations.composer.retry')}
@@ -837,6 +948,7 @@ export function ConversationView({ store, channelId, bots: botLooks, pane, onPan
           )}
         </div>
         {threadPane}
+        {threadsPane}
         {infoPane}
         {forwarding && im?.forwardTargets && (
           <ForwardDialog extras={extras} bots={bots} messages={forwarding.messages}
@@ -850,8 +962,8 @@ export function ConversationView({ store, channelId, bots: botLooks, pane, onPan
                          onSent={(card, target) => {
                            setForwarding(null);
                            setSelecting(null);
-                           setForwardNote(fill(t('im.forward.sent'), { where: target.kind === 'group' ? `#${target.title}` : target.title }));
-                           setTimeout(() => setForwardNote(null), 4000);
+                           // change #11: a pane toast (4 s); the Host has no way to take a forward back, so no Undo.
+                           paneToast({ where: channelId, message: fill(t('im.forward.sent'), { where: target.kind === 'group' ? `#${target.title}` : target.title }), testId: 'forward-sent' });
                            if (card.target.channelId === channelId) setCardsRevision(value => value + 1);
                            im.onForwarded?.(target);
                          }} />
@@ -890,5 +1002,17 @@ export function ConversationView({ store, channelId, bots: botLooks, pane, onPan
     </ReceiptMembersContext.Provider>
     </AuthorProfileContext.Provider>
     </ReactionsContext.Provider>
+  );
+}
+
+/** A labelled ghost button in the conversation head; under 720 px of main
+ *  column it shows its icon only, with the label as its tooltip (im.md §5). */
+function HeadButton({ icon: Icon, label, pressed, testId, onClick }: {
+  icon: ComponentType<{ 'aria-hidden'?: boolean }>; label: string; pressed: boolean; testId: string; onClick: () => void;
+}) {
+  return (
+    <button type="button" className="cv-head-btn" aria-pressed={pressed} aria-label={label} title={label} data-testid={testId} onClick={onClick}>
+      <Icon aria-hidden /><span className="cv-head-btn-label">{label}</span>
+    </button>
   );
 }

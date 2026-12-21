@@ -5,9 +5,10 @@
   align-items: center;
   justify-content: center;
 }
-.main.guide-main p {
+/* A note on the empty page without the guide (never the guide's own text). */
+.main.guide-main:not(.has-guide) > p {
   margin: 0;
-  font: var(--fz-13)/1.5 var(--font-sans);
+  font: var(--type-body)/1.5 var(--font-sans);
   color: var(--text-3);
 }
 .main.guide-main.has-guide {
@@ -19,33 +20,21 @@
   container-type: inline-size;
 }
 
+/* v0.8.2 WS-6b (G-14): the guide on the shared primitives: a management
+   page header (Display title, description, Hide as a ghost button), the
+   steps in one group card with inset separators, Agent rows that match the
+   Agents page rows (32 px tile, name, tagline, status word, one action),
+   and the tips as padded cards. Tokens only; no full-width rules. */
 .getting-started {
-  width: min(720px, calc(100% - 48px));
-  margin: 40px auto 48px;
+  width: min(var(--page-max-form), calc(100% - 2 * var(--page-pad-x)));
+  margin: var(--space-2) auto var(--space-8);
   color: var(--text);
   font-family: var(--font-sans);
 }
 
-.gs-head {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: var(--sp-4);
-}
-.gs-head h1 {
-  margin: 0;
-  font: 600 var(--fz-20)/1.25 var(--font-sans);
-}
-.gs-head p {
-  margin: 6px 0 0;
-  max-width: 560px;
-  color: var(--text-2);
-  font: var(--fz-14)/1.55 var(--font-sans);
-}
-
 .gs-progress {
   height: 4px;
-  margin: 20px 0 8px;
+  margin: var(--space-4) 0 var(--space-3);
   overflow: hidden;
   border-radius: var(--r-pill);
   background: var(--surface-3);
@@ -55,159 +44,154 @@
   height: 100%;
   border-radius: inherit;
   background: var(--accent);
-  transition: width var(--dur-med) var(--ease);
+  transition: width var(--dur-med) var(--ease-soft);
 }
 
-.gs-steps {
-  margin: 0;
-  padding: 0;
-  list-style: none;
-  border: 1px solid var(--hairline);
-  border-radius: var(--r-3);
-  background: var(--surface);
-}
+.gs-step-list { margin: 0; padding: 0; list-style: none; }
 .gs-step {
+  position: relative;
   display: grid;
-  grid-template-columns: 28px minmax(0, 1fr);
-  gap: var(--sp-3);
-  padding: 18px 20px;
+  grid-template-columns: 26px minmax(0, 1fr);
+  gap: var(--space-3);
+  padding: 18px var(--space-5);
 }
-.gs-step + .gs-step { border-top: 1px solid var(--hairline); }
+.gs-step + .gs-step::before {
+  content: "";
+  position: absolute; top: 0; left: var(--space-4); right: var(--space-4);
+  height: 1px;
+  background: var(--hairline-2);
+}
 .gs-step-mark {
   display: inline-grid;
   place-items: center;
   width: 26px;
   height: 26px;
-  border: 1px solid var(--hairline-2);
   border-radius: 50%;
+  background: var(--surface-2);
   color: var(--text-2);
-  font: 600 var(--fz-12)/1 var(--font-sans);
+  font: 650 var(--type-caption)/1 var(--font-sans);
+  font-variant-numeric: tabular-nums;
 }
-.gs-step.done .gs-step-mark {
-  border-color: transparent;
-  background: var(--ok-soft);
-  color: var(--ok);
-}
+.gs-step.done .gs-step-mark { background: var(--ok-soft); color: var(--ok); }
 .gs-step-head {
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
-  gap: var(--sp-4);
+  gap: var(--space-4);
 }
 .gs-step-head h3 {
   margin: 3px 0 0;
-  font: 600 var(--fz-15)/1.3 var(--font-sans);
+  font: var(--fw-heading) var(--type-heading)/var(--lh-heading) var(--font-sans);
 }
 .gs-step.done .gs-step-head h3 { color: var(--text-2); }
 .gs-step-head p {
-  margin: 4px 0 0;
+  margin: 2px 0 0;
   color: var(--text-2);
-  font: var(--fz-13)/1.5 var(--font-sans);
+  font: var(--fw-small) var(--type-small)/var(--lh-small) var(--font-sans);
 }
-.gs-step-head > .btn { flex: none; margin-top: 2px; }
+.gs-step-head > .ui-btn { flex: none; margin-top: 2px; }
 
-/* Choose your Agent: every Agent on equal footing, one card each. */
-.gs-agent-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(190px, 1fr));
-  gap: 10px;
-  margin: 14px 0 0;
+/* Choose your Agent: rows like the Agents page (agents-page.md list rows). */
+.gs-agent-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: var(--space-3) 0 0 calc(-1 * var(--space-3));
   padding: 0;
   list-style: none;
 }
-.gs-agent-card {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  min-height: 112px;
-  padding: 12px 14px;
-  border: 1px solid var(--hairline);
-  border-radius: var(--r-2);
-  background: var(--surface);
-}
-.gs-agent-card.ready { border-color: color-mix(in srgb, var(--ok) 45%, var(--hairline)); }
-.gs-agent-card-head { display: flex; align-items: center; gap: 10px; min-width: 0; }
-.gs-agent-card-head strong {
-  overflow: hidden;
-  font: 600 var(--fz-13)/1.3 var(--font-sans);
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.gs-agent-tagline {
-  flex: 1;
-  margin: 0;
-  color: var(--text-3);
-  font: var(--fz-12)/1.45 var(--font-sans);
-}
-.gs-agent-card-foot {
+.gs-agent-row {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  min-height: 28px;
+  gap: var(--space-3);
+  min-height: 56px;
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--r-md);
 }
-.gs-agent-status { color: var(--text-2); font: var(--fz-12)/1.35 var(--font-sans); }
-.gs-agent-status.error { color: var(--danger); }
+.gs-agent-row:hover { background: var(--row-hover); }
+.gs-agent-tile {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border-radius: var(--r-sm);
+  background: var(--surface-2);
+}
+.gs-agent-text { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.gs-agent-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font: 550 var(--type-body)/var(--lh-body) var(--font-sans);
+}
+.gs-agent-tagline {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-3);
+  font: var(--fw-caption) var(--type-caption)/var(--lh-caption) var(--font-sans);
+}
+.gs-agent-status {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 45%;
+  color: var(--text-2);
+  font: 550 var(--type-caption)/var(--lh-caption) var(--font-sans);
+}
+.gs-agent-status.ui-tone-success { color: var(--text-2); }
+.gs-agent-status.ui-tone-warning,
+.gs-agent-status.error { color: var(--ui-tone-fg); }
+.gs-agent-status-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.gs-agent-row .ui-btn { flex: none; }
 .gs-github-actions { display: flex; flex-direction: column; align-items: flex-end; gap: 6px; flex: none; }
 
 .gs-spinner {
-  width: 16px;
-  height: 16px;
-  border: 2px solid var(--hairline-2);
+  width: 12px;
+  height: 12px;
+  border: 2px solid var(--surface-3);
   border-top-color: var(--accent);
   border-radius: 50%;
   animation: gs-spin 0.9s linear infinite;
 }
 @keyframes gs-spin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { .gs-spinner { animation: none; } }
-.gs-check {
-  display: inline-grid;
-  place-items: center;
-  width: 22px;
-  height: 22px;
-  border-radius: 50%;
-  background: var(--ok-soft);
-  color: var(--ok);
-  font: 700 var(--fz-12)/1 var(--font-sans);
-}
 
-.gs-links { display: flex; flex-wrap: wrap; gap: var(--sp-4); margin-top: 10px; }
+.gs-links { display: flex; flex-wrap: wrap; gap: var(--space-4); margin-top: var(--space-2); }
 .gs-link {
   padding: 0;
   border: 0;
   background: none;
-  color: var(--accent-text, var(--accent));
-  font: 500 var(--fz-12)/1.4 var(--font-sans);
+  color: var(--accent-text);
+  font: 600 var(--type-caption)/1.4 var(--font-sans);
   cursor: pointer;
 }
 .gs-link:hover { text-decoration: underline; }
+.gs-link:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; border-radius: var(--r-xs); }
 
-.gs-muted { margin: 12px 0 0; color: var(--text-3); font: var(--fz-12)/1.4 var(--font-sans); }
-.gs-catalog-failed { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-top: 12px; }
+.gs-muted { margin: var(--space-3) 0 0; color: var(--text-3); font: var(--type-caption)/1.4 var(--font-sans); }
+.gs-catalog-failed { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-top: var(--space-3); }
 .gs-catalog-failed .gs-muted { margin: 0; }
 
-.gs-tips { margin-top: 28px; }
+.gs-tips { margin-top: var(--section-gap); }
 .gs-tips h2 {
-  margin: 0 0 10px;
+  margin: 0;
+  padding: 0 var(--space-1) var(--space-2);
   color: var(--text-2);
-  font: 600 var(--fz-13)/1.3 var(--font-sans);
+  font: 650 var(--type-caption)/var(--lh-caption) var(--font-sans);
 }
 .gs-tip-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: var(--sp-3);
+  gap: var(--space-3);
 }
-.gs-tip {
-  padding: 14px 16px;
-  border: 1px solid var(--hairline);
-  border-radius: var(--r-2);
-  background: var(--surface);
-}
-.gs-tip strong { font: 600 var(--fz-13)/1.35 var(--font-sans); }
+.gs-tip strong { font: var(--fw-heading) var(--type-heading)/var(--lh-heading) var(--font-sans); }
 .gs-tip p {
-  margin: 4px 0 6px;
+  margin: 4px 0 0;
   color: var(--text-2);
-  font: var(--fz-12)/1.5 var(--font-sans);
+  font: var(--fw-small) var(--type-small)/var(--lh-small) var(--font-sans);
 }
 
 .github-connect { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; }
@@ -231,18 +215,19 @@
 
 /* Narrow main column: stack step actions under their text. */
 @container (max-width: 560px) {
-  .getting-started { width: calc(100% - 28px); margin: 20px auto 28px; }
-  .gs-head { flex-direction: column; gap: var(--sp-2); }
-  .gs-step { padding: 14px; grid-template-columns: 22px minmax(0, 1fr); gap: var(--sp-2); }
-  .gs-step-head { flex-direction: column; gap: var(--sp-2); }
+  .getting-started { width: calc(100% - 28px); margin: var(--space-4) auto var(--space-6); }
+  .gs-head .ui-page-title { font-size: var(--type-title); }
+  .gs-step { padding: 14px; grid-template-columns: 22px minmax(0, 1fr); gap: var(--space-2); }
+  .gs-step-head { flex-direction: column; gap: var(--space-2); }
   .gs-github-actions { align-items: flex-start; }
+  .gs-agent-row { flex-wrap: wrap; }
   .gs-tip-grid { grid-template-columns: 1fr; }
 }
 
 /* A sliver beside a wide panel: keep only the title and progress. */
 @container (max-width: 360px) {
-  .gs-head p, .gs-steps, .gs-tips { display: none; }
-  .gs-head h1 { font-size: var(--fz-15); }
+  .gs-head .ui-page-description, .gs-steps, .gs-tips { display: none; }
+  .gs-head .ui-page-title { font-size: var(--type-heading); }
 }
 
 /* Too narrow to read (a wide workbench panel beside it): step aside. */

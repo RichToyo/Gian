@@ -74,9 +74,12 @@ describe('Save for later (M4.2)', () => {
   it('saves from the hover bar and marks the message; the bookmark takes it back', async () => {
     const extras = createMockLocalImExtras();
     const { root, user } = await conversation(extras);
+    await user.click(within(root).getByTestId('act-more-question'));
     await user.click(within(root).getByTestId('act-save-question'));
     expect(await within(root).findByTestId('saved-question')).toHaveTextContent('Saved for later');
-    expect(within(root).getByTestId('act-save-question')).toHaveAttribute('aria-pressed', 'true');
+    // v0.8.2 WS-5b: Save is a checkable item in the More menu (aria-checked, not aria-pressed).
+    await user.click(within(root).getByTestId('act-more-question'));
+    expect(within(root).getByTestId('act-save-question')).toHaveAttribute('aria-checked', 'true');
     await user.click(within(root).getByTestId('act-save-question'));
     await waitFor(() => expect(within(root).queryByTestId('saved-question')).toBeNull());
     expect(extras.calls).toEqual(expect.arrayContaining(['saveLater:build:question', 'removeLater:later-build-question']));
@@ -290,7 +293,9 @@ describe('Drafts (M4.3, M1.3)', () => {
     );
     expect(await screen.findByTestId('im-later-count')).toHaveTextContent('2');
     expect(screen.getByTestId('im-drafts-count')).toHaveTextContent('1');
-    expect(screen.getByTestId('channel:inbox-dm:draft')).toBeInTheDocument();
+    // v0.8.2 im.md change #6: the unread count outranks the pencil; the
+    // draft stays on the row as data-draft.
+    expect(screen.getByTestId('channel:inbox-dm')).toHaveAttribute('data-draft', 'true');
     view.unmount();
     render(
       <LocaleProvider>
@@ -307,6 +312,7 @@ describe('Drafts (M4.3, M1.3)', () => {
 describe('Forward and merged forward (M4.1)', () => {
   it('portals above the file preview and closes with Escape or the backdrop', async () => {
     const { root, user } = await conversation(createMockLocalImExtras());
+    await user.click(within(root).getByTestId('act-more-question'));
     await user.click(within(root).getByTestId('act-forward-question'));
     const dialog = await screen.findByTestId('forward-dialog');
     const backdrop = dialog.parentElement;
@@ -322,6 +328,7 @@ describe('Forward and merged forward (M4.1)', () => {
 
     await user.keyboard('{Escape}');
     expect(screen.queryByTestId('forward-dialog')).toBeNull();
+    await user.click(within(root).getByTestId('act-more-question'));
     await user.click(within(root).getByTestId('act-forward-question'));
     const reopened = await screen.findByTestId('forward-dialog');
     await user.click(reopened.parentElement!);
@@ -332,6 +339,7 @@ describe('Forward and merged forward (M4.1)', () => {
     const extras = createMockLocalImExtras();
     const forward = vi.spyOn(extras, 'forward');
     const { root, user } = await conversation(extras);
+    await user.click(within(root).getByTestId('act-more-question'));
     await user.click(within(root).getByTestId('act-forward-question'));
     const dialog = await screen.findByTestId('forward-dialog');
     expect(within(dialog).getByTestId('forward-preview')).toHaveTextContent('#Build1 message');
@@ -352,6 +360,7 @@ describe('Forward and merged forward (M4.1)', () => {
   it('switches to Select messages, merges two and forwards them as one card into a DM', async () => {
     const extras = createMockLocalImExtras();
     const { root, user } = await conversation(extras);
+    await user.click(within(root).getByTestId('act-more-question'));
     await user.click(within(root).getByTestId('act-forward-question'));
     await user.click(within(await screen.findByTestId('forward-dialog')).getByTestId('forward-select-multiple'));
     const bar = await within(root).findByTestId('forward-selbar');

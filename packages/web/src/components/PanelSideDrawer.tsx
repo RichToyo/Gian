@@ -77,6 +77,7 @@ export function PanelSideDrawer({
   storageId,
   scope,
   defaultWidth = PANEL_SIDE_DEFAULT_WIDTH,
+  minWidth = PANEL_SIDE_MIN_WIDTH,
   ariaLabel,
   testId,
   className = '',
@@ -95,6 +96,8 @@ export function PanelSideDrawer({
   /** Test-id suffix (`pane-resize-<scope>`). */
   scope: string;
   defaultWidth?: number;
+  /** The narrowest drag width (default: the shared PANEL_SIDE_MIN_WIDTH). */
+  minWidth?: number;
   ariaLabel: string;
   testId?: string;
   className?: string;
@@ -119,7 +122,7 @@ export function PanelSideDrawer({
   const hostWidth = useHostWidth(hostRef);
   const paneWidth = usePaneWidth({
     id: storageId,
-    min: PANEL_SIDE_MIN_WIDTH,
+    min: minWidth,
     defaultWidth,
     max: () => {
       const currentHost = hostRef.current?.clientWidth || hostWidth;
@@ -127,10 +130,10 @@ export function PanelSideDrawer({
       // When wide enough to dock, cap at the docked ceiling so dragging stays docked;
       // when already narrow (overlay), leave at least 48px of Panel 1 visible.
       const dockedRoom = currentHost - PANEL_MAIN_MIN_WIDTH;
-      if (dockedRoom >= PANEL_SIDE_MIN_WIDTH) {
+      if (dockedRoom >= minWidth) {
         return Math.min(PANEL_SIDE_MAX_WIDTH, dockedRoom);
       }
-      return Math.min(PANEL_SIDE_MAX_WIDTH, Math.max(PANEL_SIDE_MIN_WIDTH, currentHost - 48));
+      return Math.min(PANEL_SIDE_MAX_WIDTH, Math.max(minWidth, currentHost - 48));
     },
     target: hostRef,
     cssVar: '--psd-width',

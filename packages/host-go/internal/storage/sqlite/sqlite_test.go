@@ -442,7 +442,10 @@ func TestSettingsRepoStrictValidationAndPersistedPort(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Load defaults: %v", err)
 	}
-	if cfg.Theme != "warm" || cfg.Accent != "plum" || cfg.ChatFontSize != 17.5 || cfg.Port != 8990 {
+	if cfg.AppearanceMode != "system" || cfg.SkinLight != "default-light" || cfg.SkinDark != "default-dark" ||
+		cfg.SidebarTranslucency != nil || cfg.FrameOpacity != nil ||
+		cfg.Theme != "system" || cfg.Accent != "ember" || cfg.SystemLightTheme != "warm" ||
+		cfg.ChatFontSize != 17.5 || cfg.Port != 8990 {
 		t.Fatalf("unexpected defaults: %+v", cfg)
 	}
 

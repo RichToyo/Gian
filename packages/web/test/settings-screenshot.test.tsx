@@ -2,8 +2,7 @@ import { fireEvent, screen, waitFor } from '@testing-library/react';
 import type { GianScreenshotApi, SystemConfig } from '@gian/shared';
 import { DEFAULT_TERMINAL_PREFERENCES } from '@gian/shared';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { SettingsBody } from '../src/components/SettingsBody.js';
-import { renderWithOperations } from './operation-test-utils.js';
+import { renderSettingsPage } from './settings-page-harness.js';
 
 const config: SystemConfig = {
   host: '127.0.0.1', port: 8990, workspace_root: '~/Coding',
@@ -56,20 +55,20 @@ afterEach(() => {
 describe('Settings screenshot behavior', () => {
   it('loads and reflects the persisted hide-window preference', async () => {
     getPreferences.mockResolvedValue({ hideMainWindowDuringCapture: true, shortcut: null });
-    renderWithOperations(<SettingsBody activeSection="keymap" config={config} />);
+    renderSettingsPage('shortcuts', config);
     await waitFor(() => expect(getPreferences).toHaveBeenCalledTimes(1));
-    const toggle = await screen.findByRole('checkbox', {
+    const toggle = await screen.findByRole('switch', {
       name: /hide the window while capturing/i,
-    }) as HTMLInputElement;
-    expect(toggle.checked).toBe(true);
+    });
+    await waitFor(() => expect(toggle).toBeChecked());
   });
 
   it('persists the toggle through setPreferences', async () => {
-    renderWithOperations(<SettingsBody activeSection="keymap" config={config} />);
-    const toggle = await screen.findByRole('checkbox', {
+    renderSettingsPage('shortcuts', config);
+    const toggle = await screen.findByRole('switch', {
       name: /hide the window while capturing/i,
-    }) as HTMLInputElement;
-    expect(toggle.checked).toBe(false);
+    });
+    expect(toggle).not.toBeChecked();
     fireEvent.click(toggle);
     await waitFor(() => expect(setPreferences).toHaveBeenCalledTimes(1));
     expect(setPreferences).toHaveBeenCalledWith({
@@ -79,7 +78,7 @@ describe('Settings screenshot behavior', () => {
   });
 
   it('shows the active global shortcut as keycaps', async () => {
-    renderWithOperations(<SettingsBody activeSection="keymap" config={config} />);
+    renderSettingsPage('shortcuts', config);
     const capture = await screen.findByRole('button', { name: 'Global screenshot' });
     await waitFor(() => {
       // "Control+Command+A" renders with the ⌃/⌘ distinction preserved.
@@ -87,26 +86,25 @@ describe('Settings screenshot behavior', () => {
     });
   });
 
-  it('keeps the long hide-window hint out of the auto-sized keycap column', async () => {
-    // Layout regression: the hint sentence used to sit in the same dd as the
-    // toggle, and as the widest cell it inflated the grid's auto track to
-    // ~490px, squeezing every shortcut label to ~67px (broken layout report).
-    renderWithOperations(<SettingsBody activeSection="keymap" config={config} />);
-    const toggle = await screen.findByRole('checkbox', {
+  it('keeps the long hide-window hint out of the keycap column', async () => {
+    // Layout regression: the hint sentence used to sit next to the toggle,
+    // and as the widest cell it squeezed every shortcut label (broken layout
+    // report). v0.8.2 WS-3b: rows are label + help on the left, controls on
+    // the right, so the hint is the row's help text, never in its controls.
+    renderSettingsPage('shortcuts', config);
+    const toggle = await screen.findByRole('switch', {
       name: /hide the window while capturing/i,
     });
-    const toggleDd = toggle.closest('dd');
-    expect(toggleDd).toBeTruthy();
-    expect(toggleDd!.textContent).not.toContain('temporarily hidden');
+    const controls = toggle.closest('.ui-row-control');
+    expect(controls).toBeTruthy();
+    expect(controls!.textContent).not.toContain('temporarily hidden');
 
     const hint = screen.getByText(/temporarily hidden/);
-    const hintDd = hint.closest('dd');
-    expect(hintDd).toBeTruthy();
-    expect(hintDd!.className).toContain('shortcut-hint');
+    expect(hint.closest('.ui-row-help')).toBeTruthy();
   });
 
   it('remaps the global shortcut by capturing the next keydown', async () => {
-    renderWithOperations(<SettingsBody activeSection="keymap" config={config} />);
+    renderSettingsPage('shortcuts', config);
     const capture = await screen.findByRole('button', { name: 'Global screenshot' });
     fireEvent.click(capture);
     fireEvent.keyDown(window, { key: 's', metaKey: true, shiftKey: true });
@@ -118,7 +116,7 @@ describe('Settings screenshot behavior', () => {
   });
 
   it('rejects a bare letter as a global shortcut', async () => {
-    renderWithOperations(<SettingsBody activeSection="keymap" config={config} />);
+    renderSettingsPage('shortcuts', config);
     const capture = await screen.findByRole('button', { name: 'Global screenshot' });
     fireEvent.click(capture);
     fireEvent.keyDown(window, { key: 's' });
@@ -136,7 +134,7 @@ describe('Settings screenshot behavior', () => {
       hideMainWindowDuringCapture: false,
       shortcut: 'CommandOrControl+Shift+S',
     });
-    renderWithOperations(<SettingsBody activeSection="keymap" config={config} />);
+    renderSettingsPage('shortcuts', config);
     const reset = await screen.findByRole('button', { name: 'Reset to default' });
     fireEvent.click(reset);
     await waitFor(() => expect(setPreferences).toHaveBeenCalledTimes(1));

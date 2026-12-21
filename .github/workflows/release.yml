@@ -190,11 +190,16 @@ jobs:
           test -x "${GO_HOST}"
           file "${GO_HOST}" | grep -q 'Mach-O 64-bit executable arm64'
           codesign --verify --strict "${GO_HOST}"
-          for PROXY in antigravity-proxy cc-proxy codex-proxy dsh-proxy grok-proxy kimi-proxy; do
-            PROXY_PATH="${APP}/Contents/Resources/proxies/${PROXY}"
-            test -x "${PROXY_PATH}"
-            codesign --verify --strict "${PROXY_PATH}"
-          done
+          if [ "${GIAN_BUNDLE_PROXIES:-0}" = "1" ]; then
+            for PROXY in antigravity-proxy cc-proxy codex-proxy dsh-proxy grok-proxy kimi-proxy; do
+              PROXY_PATH="${APP}/Contents/Resources/proxies/${PROXY}"
+              test -x "${PROXY_PATH}"
+              codesign --verify --strict "${PROXY_PATH}"
+            done
+          elif [ -d "${APP}/Contents/Resources/proxies" ]; then
+            echo "Unexpected bundled proxies directory in default downloadable-proxy Gian.app"
+            exit 1
+          fi
           test -d "${APP}/Contents/Resources/dsh-bridge/presets"
           test -f "${APP}/Contents/Resources/dsh-bridge/presets/standard.patch.yml"
           test -x packages/desktop/release/mac-arm64/Gian.app/Contents/Resources/runtime/node

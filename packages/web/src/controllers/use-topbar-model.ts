@@ -13,7 +13,6 @@ import { canMarkUnread } from '../workbench/tab-status.js';
 import type { OperationDispatcher } from '../operations/dispatcher.js';
 import { sideChatParentCascadeSuffix } from '../presentation/sidechat.js';
 import { worktreeDisplayName } from '../presentation/wt-view.js';
-import { isMirroredSession } from '../remote-environments.js';
 
 interface TopbarModelInput {
   mode: Mode;
@@ -84,13 +83,12 @@ export function useTopbarModel(input: TopbarModelInput): TopbarModel {
       const segments: PathSegment[] = [];
       segments.push({
         kind: 'environment',
-        label: activeSession.remote_execution?.environment_name ?? t('remote.local'),
-        ...(activeSession.remote_execution ? { remote: true } : {}),
+        label: t('remote.local'),
       });
       segments.push({
         kind: 'workspace',
-        label: activeSession.remote_execution?.repository_name ?? activeWorkspace?.name ?? activeSession.workspace_id ?? t('coding.sidebar.section.unfiled'),
-        copyHint: `${t('common.copy')} "${activeSession.remote_execution?.repository_name ?? activeWorkspace?.name ?? activeSession.workspace_id ?? t('coding.sidebar.section.unfiled')}"`,
+        label: activeWorkspace?.name ?? activeSession.workspace_id ?? t('coding.sidebar.section.unfiled'),
+        copyHint: `${t('common.copy')} "${activeWorkspace?.name ?? activeSession.workspace_id ?? t('coding.sidebar.section.unfiled')}"`,
       });
       segments.push({
         kind: 'session',
@@ -135,12 +133,8 @@ export function useTopbarModel(input: TopbarModelInput): TopbarModel {
       onCopyName: () => {
         try { void navigator.clipboard?.writeText(activeSession.name || ''); } catch { /* ignore */ }
       },
-      // Recovering restarts a local agent process: a session running on
-      // another Gian has none here.
-      ...(isMirroredSession(activeSession) ? {} : {
-        onForceRecover: () => ops.dispatch('session.recover', { sessionId: activeSession.id }),
-        recovering: activeSessionRecovering,
-      }),
+      onForceRecover: () => ops.dispatch('session.recover', { sessionId: activeSession.id }),
+      recovering: activeSessionRecovering,
       // Only a Done conversation can be put back to unread (owner 2026-12-05).
       ...(canMarkUnread(activeSession) ? {
         onMarkUnread: () => ops.dispatch('session.setUnread', { sessionId: activeSession.id, unread: true }),

@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -53,15 +54,19 @@ type PluginBootstrapGate func(ctx context.Context, entryPath string, pluginID st
 type RuntimeInstallPlanGate func(ctx context.Context, pluginID string, params proxy.RuntimeInstallPlanParams) (proxy.RuntimeInstallPlanResult, error)
 
 type ManagerOptions struct {
-	DataDir             string
-	Verifier            *Verifier
-	GitHubBroker        *desktop.GitHubBrokerClient
-	Fetcher             ArtifactFetcher
-	HTTPClient          *http.Client
-	SelfTestGate        PluginSelfTestGate
-	BootstrapGate       PluginBootstrapGate
-	InstallPlanGate     RuntimeInstallPlanGate
-	BundledProxyEntries map[string]string
+	DataDir                  string
+	Verifier                 *Verifier
+	GitHubBroker             *desktop.GitHubBrokerClient
+	Fetcher                  ArtifactFetcher
+	HTTPClient               *http.Client
+	AllowAnonymousSync       bool
+	AnonymousAPIBaseURL      string
+	AnonymousDownloadBaseURL string
+	AnonymousHTTPClient      *http.Client
+	SelfTestGate             PluginSelfTestGate
+	BootstrapGate            PluginBootstrapGate
+	InstallPlanGate          RuntimeInstallPlanGate
+	BundledProxyEntries      map[string]string
 }
 
 type CatalogPointerState struct {
@@ -222,15 +227,19 @@ type catalogWatermarkState struct {
 // Manager coordinates Ed25519 Catalog verification, immutable generations, anti-rollback,
 // GitHub Broker sync, content-addressed Managed Runtime & Plugin lifecycle, and Proxy runtime orchestration.
 type Manager struct {
-	dataDir            string
-	verifier           *Verifier
-	githubBroker       *desktop.GitHubBrokerClient
-	fetcher            ArtifactFetcher
-	selfTestGate        PluginSelfTestGate
-	bootstrapGate       PluginBootstrapGate
-	installPlanGate     RuntimeInstallPlanGate
-	bundledProxyEntries map[string]string
-	quotaIdentityNonce  string // stable per Host lifetime (P1-19)
+	dataDir                  string
+	verifier                 *Verifier
+	githubBroker             *desktop.GitHubBrokerClient
+	fetcher                  ArtifactFetcher
+	allowAnonymousSync       bool
+	anonymousAPIBaseURL      string
+	anonymousDownloadBaseURL string
+	anonymousHTTPClient      *http.Client
+	selfTestGate             PluginSelfTestGate
+	bootstrapGate            PluginBootstrapGate
+	installPlanGate          RuntimeInstallPlanGate
+	bundledProxyEntries      map[string]string
+	quotaIdentityNonce       string // stable per Host lifetime (P1-19)
 
 	mu            sync.RWMutex
 	installMu     sync.Mutex
@@ -238,6 +247,7 @@ type Manager struct {
 	providerLocks map[string]*sync.Mutex
 	current       *CatalogIndexV1
 	etag          string
+	lastSyncErr   *SyncError
 }
 
 func NewManager(opts ManagerOptions) *Manager {
@@ -263,16 +273,20 @@ func NewManager(opts ManagerOptions) *Manager {
 		}
 	}
 	m := &Manager{
-		dataDir:             opts.DataDir,
-		verifier:            v,
-		githubBroker:        opts.GitHubBroker,
-		fetcher:             fetcher,
-		selfTestGate:        opts.SelfTestGate,
-		bootstrapGate:       opts.BootstrapGate,
-		installPlanGate:     opts.InstallPlanGate,
-		bundledProxyEntries: bundled,
-		quotaIdentityNonce:  hex.EncodeToString(nonceBytes),
-		providerLocks:       make(map[string]*sync.Mutex),
+		dataDir:                  opts.DataDir,
+		verifier:                 v,
+		githubBroker:             opts.GitHubBroker,
+		fetcher:                  fetcher,
+		allowAnonymousSync:       opts.AllowAnonymousSync,
+		anonymousAPIBaseURL:      opts.AnonymousAPIBaseURL,
+		anonymousDownloadBaseURL: opts.AnonymousDownloadBaseURL,
+		anonymousHTTPClient:      opts.AnonymousHTTPClient,
+		selfTestGate:             opts.SelfTestGate,
+		bootstrapGate:            opts.BootstrapGate,
+		installPlanGate:          opts.InstallPlanGate,
+		bundledProxyEntries:      bundled,
+		quotaIdentityNonce:       hex.EncodeToString(nonceBytes),
+		providerLocks:            make(map[string]*sync.Mutex),
 	}
 	// P1-06: Wire real production self-test, bootstrap handshake, and install-plan gates by default!
 	if m.selfTestGate == nil {
@@ -465,15 +479,21 @@ func makeHardenedHTTPFetcher(base *http.Client, allowRuntimePrefixes bool) Artif
 		}
 		resp, err := client.Do(req)
 		if err != nil {
-			return nil, err
+			if errors.Is(err, ErrUntrustedURL) {
+				return nil, err
+			}
+			return nil, fmt.Errorf("%w: %v", ErrNetworkUnavailable, err)
 		}
 		defer resp.Body.Close()
+		if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode == http.StatusForbidden {
+			return nil, fmt.Errorf("%w: download %s returned HTTP %d", ErrUpstreamRateLimited, rawURL, resp.StatusCode)
+		}
 		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-			return nil, fmt.Errorf("catalog: download %s returned HTTP %d", rawURL, resp.StatusCode)
+			return nil, fmt.Errorf("%w: download %s returned HTTP %d", ErrNetworkUnavailable, rawURL, resp.StatusCode)
 		}
 		raw, err := io.ReadAll(io.LimitReader(resp.Body, maxBytes+1))
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("%w: read %s: %v", ErrNetworkUnavailable, rawURL, err)
 		}
 		if int64(len(raw)) > maxBytes {
 			return nil, fmt.Errorf("%w: downloaded artifact exceeds %d bytes", ErrArchiveLimit, maxBytes)
@@ -676,6 +696,7 @@ func (m *Manager) VerifyAndApplyCatalogWithETag(sigBytes, assetsManifestBytes []
 
 	m.current = index
 	m.etag = etag
+	m.lastSyncErr = nil
 	return index, nil
 }
 
@@ -771,13 +792,31 @@ func (m *Manager) SyncFromGitHubBroker(ctx context.Context) (*CatalogIndexV1, er
 	curIdx := m.current
 	m.mu.RUnlock()
 
-	relResp, err := m.githubBroker.Fetch(ctx, desktop.GitHubReleaseRequest{
+	// Retry only the failed operation, not the entire signed bundle. One
+	// retry per sync also bounds amplification on large catalogs.
+	retried := false
+	fetch := func(req desktop.GitHubReleaseRequest) (desktop.GitHubReleaseResponse, error) {
+		res, err := m.githubBroker.Fetch(ctx, req)
+		err = classifyGitHubBrokerError(err)
+		if retried || !errors.Is(err, ErrNetworkUnavailable) || ctx.Err() != nil {
+			return res, err
+		}
+		retried = true
+		select {
+		case <-ctx.Done():
+			return res, err
+		case <-time.After(250 * time.Millisecond):
+		}
+		res, err = m.githubBroker.Fetch(ctx, req)
+		return res, classifyGitHubBrokerError(err)
+	}
+	relResp, err := fetch(desktop.GitHubReleaseRequest{
 		Operation:   "latest-catalog",
 		Repository:  OfficialCatalogRepository,
 		IfNoneMatch: curETag,
 	})
 	if err != nil {
-		return nil, classifyGitHubBrokerError(err)
+		return nil, err
 	}
 	if relResp.NotModified && curIdx != nil {
 		return curIdx, nil
@@ -821,14 +860,14 @@ func (m *Manager) SyncFromGitHubBroker(ctx context.Context) (*CatalogIndexV1, er
 	}
 
 	fetchAsset := func(assetName string) ([]byte, error) {
-		r, err := m.githubBroker.Fetch(ctx, desktop.GitHubReleaseRequest{
+		r, err := fetch(desktop.GitHubReleaseRequest{
 			Operation:  "catalog-asset",
 			Repository: OfficialCatalogRepository,
 			Tag:        release.Tag,
 			Asset:      assetName,
 		})
 		if err != nil {
-			return nil, classifyGitHubBrokerError(err)
+			return nil, err
 		}
 		return r.Body, nil
 	}
@@ -882,6 +921,15 @@ func classifyGitHubBrokerError(err error) error {
 			(bErr.StatusCode == http.StatusForbidden && bErr.Broker == "github") {
 			return fmt.Errorf("%w: %v", ErrUpstreamRateLimited, err)
 		}
+		switch bErr.StatusCode {
+		case http.StatusRequestTimeout, http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
+			return fmt.Errorf("%w: %w", ErrNetworkUnavailable, err)
+		}
+	}
+	var opErr *net.OpError
+	if errors.Is(err, context.DeadlineExceeded) || errors.As(err, &opErr) ||
+		errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+		return fmt.Errorf("%w: %w", ErrNetworkUnavailable, err)
 	}
 	return err
 }
@@ -1944,6 +1992,22 @@ func (m *Manager) ManagedRuntimeStatusForPlugin(pluginID string) ManagedRuntimeS
 // InstallPluginFromCatalog downloads, verifies, extracts, generates a strict 12-key receipt,
 // records rollback history, and activates a signed plugin from the verified Catalog (P1-10).
 func (m *Manager) InstallPluginFromCatalog(ctx context.Context, pluginID string, platform PlatformID) (*PluginInstallState, error) {
+	return m.InstallPluginFromCatalogWithProgress(ctx, pluginID, platform, nil)
+}
+
+// InstallPluginFromCatalogWithProgress runs the full signed plugin install/update pipeline
+// while invoking onProgress at each stage transition.
+func (m *Manager) InstallPluginFromCatalogWithProgress(
+	ctx context.Context,
+	pluginID string,
+	platform PlatformID,
+	onProgress InstallProgressCallback,
+) (*PluginInstallState, error) {
+	emit := func(p InstallProgress) {
+		if onProgress != nil {
+			onProgress(p)
+		}
+	}
 	if !proxy.ValidatePluginID(pluginID) {
 		return nil, fmt.Errorf("%w: invalid pluginId %q", ErrInvalidManifest, pluginID)
 	}
@@ -1984,11 +2048,28 @@ func (m *Manager) InstallPluginFromCatalog(ctx context.Context, pluginID string,
 	if err := ValidateDownloadURL(asset.URL, false); err != nil {
 		return nil, err
 	}
+	emit(InstallProgress{
+		PluginID:   pluginID,
+		Version:    entry.Stable.PluginVersion,
+		Stage:      "downloading",
+		TotalBytes: asset.Size,
+		Message:    fmt.Sprintf("Downloading %s %s", pluginID, entry.Stable.PluginVersion),
+	})
 	archiveBytes, err := m.fetcher(ctx, asset.URL, MaxPluginArchiveBytes)
 	if err != nil {
+		emit(InstallProgress{PluginID: pluginID, Version: entry.Stable.PluginVersion, Stage: "error", Error: err.Error()})
 		return nil, fmt.Errorf("catalog: fetch plugin archive: %w", err)
 	}
+	emit(InstallProgress{
+		PluginID:        pluginID,
+		Version:         entry.Stable.PluginVersion,
+		Stage:           "verifying",
+		BytesDownloaded: int64(len(archiveBytes)),
+		TotalBytes:      int64(len(archiveBytes)),
+		Message:         "Verifying archive SHA-256 checksum",
+	})
 	if err := VerifySHA256(archiveBytes, asset.SHA256); err != nil {
+		emit(InstallProgress{PluginID: pluginID, Version: entry.Stable.PluginVersion, Stage: "error", Error: err.Error()})
 		return nil, err
 	}
 
@@ -2005,8 +2086,17 @@ func (m *Manager) InstallPluginFromCatalog(ctx context.Context, pluginID string,
 	defer func() { _ = os.RemoveAll(stageDir) }()
 	_ = os.Chmod(stageDir, 0o700)
 
+	emit(InstallProgress{
+		PluginID:        pluginID,
+		Version:         entry.Stable.PluginVersion,
+		Stage:           "extracting",
+		BytesDownloaded: int64(len(archiveBytes)),
+		TotalBytes:      int64(len(archiveBytes)),
+		Message:         "Extracting plugin archive",
+	})
 	files, err := ExtractPluginArchive(archiveBytes, stageDir)
 	if err != nil {
+		emit(InstallProgress{PluginID: pluginID, Version: entry.Stable.PluginVersion, Stage: "error", Error: err.Error()})
 		return nil, err
 	}
 	manifestBytes, err := os.ReadFile(filepath.Join(stageDir, "manifest.json"))
@@ -2033,13 +2123,21 @@ func (m *Manager) InstallPluginFromCatalog(ctx context.Context, pluginID string,
 	if m.selfTestGate == nil || m.bootstrapGate == nil {
 		return nil, fmt.Errorf("%w: plugin activation gates are not configured", ErrInvalidManifest)
 	}
+	emit(InstallProgress{
+		PluginID: pluginID,
+		Version:  manifest.PluginVersion,
+		Stage:    "testing",
+		Message:  "Running plugin self-test and bootstrap handshake",
+	})
 	stagedEntry := filepath.Join(stageDir, filepath.FromSlash(manifest.Entry))
 	negotiatedProtocol, err := m.selfTestGate(ctx, stagedEntry, manifest)
 	if err != nil {
+		emit(InstallProgress{PluginID: pluginID, Version: manifest.PluginVersion, Stage: "error", Error: err.Error()})
 		return nil, fmt.Errorf("catalog: plugin self-test gate failed: %w", err)
 	}
 	bootProto, err := m.bootstrapGate(ctx, stagedEntry, pluginID)
 	if err != nil {
+		emit(InstallProgress{PluginID: pluginID, Version: manifest.PluginVersion, Stage: "error", Error: err.Error()})
 		return nil, fmt.Errorf("catalog: plugin bootstrap gate failed: %w", err)
 	}
 	if bootProto != "" {
@@ -2049,6 +2147,12 @@ func (m *Manager) InstallPluginFromCatalog(ctx context.Context, pluginID string,
 		return nil, fmt.Errorf("%w: bootstrap handshake did not return a negotiated protocol version", proxy.ErrProtocolViolation)
 	}
 
+	emit(InstallProgress{
+		PluginID: pluginID,
+		Version:  manifest.PluginVersion,
+		Stage:    "activating",
+		Message:  "Activating verified plugin generation",
+	})
 	slices.SortFunc(files, func(a, b ReceiptFileEntry) int { return strings.Compare(a.Path, b.Path) })
 	nowStr := time.Now().UTC().Format(time.RFC3339)
 	receipt := InstallReceiptV1{
@@ -2123,6 +2227,14 @@ func (m *Manager) InstallPluginFromCatalog(ctx context.Context, pluginID string,
 	if err := atomicWriteFile(filepath.Join(pluginRoot, "active.json"), stateBytes, 0o600); err != nil {
 		return nil, err
 	}
+	emit(InstallProgress{
+		PluginID:        pluginID,
+		Version:         manifest.PluginVersion,
+		Stage:           "ready",
+		BytesDownloaded: int64(len(archiveBytes)),
+		TotalBytes:      int64(len(archiveBytes)),
+		Message:         fmt.Sprintf("Installed %s %s", pluginID, manifest.PluginVersion),
+	})
 	return state, nil
 }
 

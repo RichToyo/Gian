@@ -1,0 +1,45 @@
+/* v0.8.2 WS-6b (audit B-03): the session composer's option chips (model,
+   effort, permission) as bordered chips with a leading icon and a caret,
+   as in the 0.8.0 mock 4 / 4c composer. The ring is an inset hairline (no
+   `border`); tokens only. Read-only composers keep the chips, disabled and
+   without the caret, so nothing reads as a control. */
+.composer-bar .composer-opt.cmp-chip {
+  gap: 6px;
+  height: 28px;
+  padding: 0 8px 0 9px;
+  border-radius: var(--r-md);
+  background: transparent;
+  box-shadow: inset 0 0 0 1px var(--hairline);
+  color: var(--text);
+  font: 600 var(--type-small)/1 var(--font-sans);
+}
+.composer-bar .composer-opt.cmp-chip:hover:not(:disabled),
+.composer-bar .composer-opt.cmp-chip.open {
+  background: var(--surface-2);
+  box-shadow: inset 0 0 0 1px var(--line-control);
+}
+.composer-bar .composer-opt.cmp-chip:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+.composer-bar .composer-opt.cmp-chip:disabled {
+  opacity: 1;
+  color: var(--text-disabled);
+  cursor: not-allowed;
+}
+.cmp-chip-ico { display: inline-flex; flex: none; color: var(--text-3); }
+.cmp-chip-ico svg { width: 14px; height: 14px; }
+.composer-opt.cmp-chip .cmp-approval-ico svg { width: 14px; height: 14px; }
+.composer-opt.cmp-chip .cmp-chip-caret { width: 13px; height: 13px; flex: none; margin-left: -1px; color: var(--text-3); }
+.composer-opt.cmp-chip:disabled .cmp-chip-ico,
+.composer-opt.cmp-chip:disabled .cmp-chip-caret { color: var(--text-disabled); }
+/* Fast is a toggle: the same ring, no caret, accent while on. */
+.composer-bar .composer-opt.cmp-chip.cmp-fast { padding: 0 9px; }
+.composer-bar .composer-opt.cmp-chip.cmp-fast.on,
+.composer-bar .composer-opt.cmp-chip.cmp-fast.on:hover:not(:disabled) {
+  background: var(--accent-soft);
+  box-shadow: inset 0 0 0 1px var(--accent-ring);
+}
+/* Read-only (bot Worker sessions): no caret, no hover. */
+.composer-wrap.is-readonly .composer-opt.cmp-chip .cmp-chip-caret { display: none; }
+.composer-wrap.is-readonly .composer-opt.cmp-chip { box-shadow: inset 0 0 0 1px var(--hairline-2); }

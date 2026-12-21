@@ -7,6 +7,23 @@ not listed.
 Releases through 0.5.5 were unsigned macOS Apple Silicon beta builds. Version
 0.6.0 establishes the Developer ID signed and Apple-notarized stable channel.
 
+## [0.8.2] - 2026-12-21
+
+### Changed
+
+- **Appearance.** Choose from 20 curated, all-in-one theme skins in Settings > Appearance. Pick Light and Dark skins independently and let System switch between them. Gian migrates existing accent choices automatically.
+- **Settings.** Search a flat list of top-level pages or open them directly with deep links. The obsolete Remote & Devices page and the legacy Skills and MCP screens under Connectors have been removed.
+- **Agents.** Edit launch commands and environment variables with placeholders for secrets. Proxies now download on demand instead of shipping in the app by default. Check installation dates and roll back to a previous version from the same page.
+- **Chat and IM.** App controls and chat now use the native system font. Threads is back in the streamlined IM sidebar, with grouped messages and a simpler hover toolbar. Bots and Sessions share a common layout, and worker transcripts open in a read-only view.
+- **File Preview.** The redesigned Open in menu offers the default app, Finder, Terminal, and configured editors without clipping the menu.
+
+### Fixed
+
+- **macOS menu bar.** A non-activating `NSPanel` and corrected `skipTransformProcessType` handling preserve the Dock indicator and Mission Control grouping while opening the panel on the active Space.
+- **Browser.** The embedded `WebContentsView` no longer covers menus, popovers, or dialogs.
+- **Personal Assistant.** Direct messages and channel turns now retain separate origins so replies stay in the right conversation.
+- **GitHub.** Catalog requests through the GitHub broker now use longer timeouts, retry transient failures once, and fall back to direct HTTPS. GitHub Connect is optional in GianDev.
+
 ## [0.8.1] - 2026-12-20
 
 ### Added

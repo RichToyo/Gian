@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -16,7 +17,9 @@ import (
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/config"
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/httpapi"
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/im"
+	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/mcp"
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/pa"
+	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/session"
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/storage"
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/storage/sqlite"
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/ws"
@@ -484,7 +487,7 @@ func TestP2BUG09_CrossConversationOverlapQueuesAndIsolatesReplies(t *testing.T) 
 	t.Run("channel_active_then_overlapping_dm", func(t *testing.T) {
 		ctx := context.Background()
 		gateDir := t.TempDir()
-		db, _, rt := bootGatedPhase2RuntimeWithSteer(t, gateDir, false)
+		db, _, rt := bootGatedPhase2Runtime(t, gateDir)
 		bot := createGatedTestBot(t, ctx, db, rt, "CrossIsoBot")
 		botMemberID := "bot_" + bot.ID
 
@@ -932,6 +935,130 @@ func waitForGatedDeliveryState(t *testing.T, ctx context.Context, db *sqlite.DB,
 	t.Fatalf("timed out waiting for delivery state %q", state)
 }
 
+func TestOwnerDMChannelTurnIsolation(t *testing.T) {
+	for _, scenario := range []string{"channel_message_then_dm", "channel_approval_then_dm", "dm_then_channel_approval"} {
+		t.Run(scenario, func(t *testing.T) {
+			ctx := context.Background()
+			gate := t.TempDir()
+			db, host, rt := bootGatedPhase2Runtime(t, gate)
+			bot := createGatedTestBot(t, ctx, db, rt, "IsolationBot")
+			member := "bot_" + bot.ID
+			dm, err := rt.IM.OpenDM(ctx, member)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ch, err := rt.IM.CreateChannel(ctx, im.CreateChannelInput{Name: "isolation", MemberIDs: []string{member}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			cred, err := rt.Creds.IssueInternalSessionCredential(ctx, mcp.InternalCredentialOptions{
+				SessionID: bot.SessionID, BotID: bot.ID, Role: mcp.RolePABot,
+				ChannelEpochReady: true, SearchScope: pa.SearchScopeDM,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			wake := func(channel bool) {
+				t.Helper()
+				if !channel {
+					_, err = rt.IM.SendMessage(ctx, dm.ID, im.SendInput{Body: "owner DM"})
+				} else if scenario == "channel_message_then_dm" {
+					_, err = rt.IM.SendMessage(ctx, ch.ID, im.SendInput{Body: "@isolationbot start", Mentions: []string{member}})
+				} else {
+					// Seed only the assignment; use the actual approval routing and delivery path.
+					if _, err := db.Writer().ExecContext(ctx, `INSERT INTO sessions (id, executor, status, session_type)
+						VALUES ('worker', 'claude', 'running', 'coding')`); err != nil {
+						t.Fatal(err)
+					}
+					if _, err := db.Writer().ExecContext(ctx, `INSERT INTO pa_assignments (id, bot_id, session_id, title)
+						VALUES ('assignment', ?, 'worker', 'Review')`, bot.ID); err != nil {
+						t.Fatal(err)
+					}
+					raw, _ := json.Marshal(pa.TurnOrigin{Scope: pa.SearchScopeChannel, ChannelID: ch.ID, Epoch: "1"})
+					if err := db.Settings().SetRaw(ctx, "pa.assignment_origin.assignment", string(raw)); err != nil {
+						t.Fatal(err)
+					}
+					routed, err := rt.PA.RouteWorkerInteraction(ctx, pa.WorkerInteractionRequest{SessionID: "worker", InteractionID: "approval", Kind: "approval"})
+					if err != nil || !routed {
+						t.Fatalf("route approval: routed=%v err=%v", routed, err)
+					}
+					return
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			check := func(id string, channel bool) {
+				t.Helper()
+				want := pa.TurnOrigin{TurnID: id, Scope: pa.SearchScopeDM}
+				target := dm.ID
+				if channel {
+					want.Scope, want.ChannelID, want.Epoch = pa.SearchScopeChannel, ch.ID, "1"
+					target = ch.ID
+				}
+				active, running, err := rt.PA.ActiveRunningTurnOrigin(ctx, bot.ID)
+				if err != nil || !running || active != want {
+					t.Fatalf("live origin=%+v running=%v want=%+v err=%v", active, running, want, err)
+				}
+				if verified, err := pa.VerifyBotActiveTurnOriginDB(ctx, db, bot.ID); err != nil || verified != want {
+					t.Fatalf("verified origin=%+v want=%+v err=%v", verified, want, err)
+				}
+				// The verifiers can fall back to a single record for legacy turns.
+				// New reservations must already have both records at provider start.
+				var embedded, stored string
+				if err := db.Reader().QueryRowContext(ctx, `
+					SELECT json_extract(t.config_json, '$.turn_origin'), c.value
+					FROM turns t JOIN config c ON c.key = ?
+					WHERE t.id = ? AND t.status = 'running'`, "pa.active_origin."+bot.ID, id).Scan(&embedded, &stored); err != nil {
+					t.Fatal(err)
+				}
+				if persisted, err := pa.ParseTurnOriginStrict(stored); err != nil || persisted != want {
+					t.Fatalf("stored binding=%+v want=%+v err=%v", persisted, want, err)
+				}
+				config, err := pa.ParseTurnOriginStrict(embedded)
+				if config.TurnID == "" {
+					config.TurnID = id
+				}
+				if err != nil || config != want {
+					t.Fatalf("embedded origin=%+v want=%+v err=%v", config, want, err)
+				}
+				actor, err := rt.Creds.AuthenticateBearer(ctx, "Bearer "+cred.Token)
+				if err != nil {
+					t.Fatal(err)
+				}
+				send := func(conv string) mcp.ToolResult {
+					key := id + "-" + conv
+					return rt.Dispatcher.Dispatch(ctx, actor, key, "im.messages.send", map[string]any{"conversation_id": conv, "text": "reply"}, key)
+				}
+				if channel {
+					if denied := send(dm.ID); denied.OK || denied.Error == nil || denied.Error.Code != mcp.ErrCodePermissionDenied || !strings.Contains(denied.Error.Message, "channel turns cannot access a different conversation") {
+						t.Fatalf("channel confinement: %+v", denied)
+					}
+				}
+				if sent := send(target); !sent.OK || sent.Data.(im.SendResult).Message.ConversationID != target {
+					t.Fatalf("send to %s: %+v", target, sent)
+				}
+			}
+			channelFirst := scenario != "dm_then_channel_approval"
+			wake(channelFirst)
+			first := waitForGateFile(t, filepath.Join(gate, "turn-1.started"), 8*time.Second)
+			wake(!channelFirst)
+			waitForGatedDeliveryState(t, ctx, db, bot.SessionID, "queued")
+			if _, _, _, err := host.Sessions.SendQueueNow(ctx, bot.SessionID, nil); !errors.Is(err, session.ErrSessionBusy) {
+				t.Fatalf("manual dispatch must leave the PA wake queued: %v", err)
+			}
+			check(first, channelFirst)
+			releaseGateTurn(t, gate, 1)
+			second := waitForGateFile(t, filepath.Join(gate, "turn-2.started"), 8*time.Second)
+			if second == first {
+				t.Fatal("queue drain reused the prior turn")
+			}
+			check(second, !channelFirst)
+			releaseGateTurn(t, gate, 2)
+		})
+	}
+}
+
 func TestOwnerDMCanSteerWorkerEventTurn(t *testing.T) {
 	for _, tc := range []struct {
 		name      string
@@ -940,7 +1067,7 @@ func TestOwnerDMCanSteerWorkerEventTurn(t *testing.T) {
 		wantState string
 	}{
 		{name: "dm_worker_steers", origin: "dm", steerable: true, wantState: "steered"},
-		{name: "channel_worker_steers_without_rebinding_origin", origin: "channel", steerable: true, wantState: "steered"},
+		{name: "channel_worker_queues", origin: "channel", steerable: true, wantState: "queued"},
 		{name: "without_steer_capability_queues", origin: "dm", steerable: false, wantState: "queued"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -983,7 +1110,7 @@ func TestOwnerDMCanSteerWorkerEventTurn(t *testing.T) {
 				t.Fatalf("active origin: %+v running=%v err=%v", active, running, err)
 			}
 			if tc.origin == "channel" && (active.Scope != pa.SearchScopeChannel || active.ChannelID != startConv.ID) {
-				t.Fatalf("worker origin was rebound after owner DM steer: %+v", active)
+				t.Fatalf("worker origin was rebound after owner DM delivery: %+v", active)
 			}
 			if tc.origin == "dm" && active.Scope != pa.SearchScopeDM {
 				t.Fatalf("worker DM origin was rebound: %+v", active)
@@ -1003,7 +1130,7 @@ func TestWakeReceiptDispatch(t *testing.T) {
 }
 
 func TestWorkerEventTurnSteerIsolation(t *testing.T) {
-	t.Run("owner_different_channel_steers", func(t *testing.T) {
+	t.Run("owner_different_channel_queues", func(t *testing.T) {
 		ctx := context.Background()
 		gateDir := t.TempDir()
 		db, _, rt := bootGatedPhase2Runtime(t, gateDir)
@@ -1023,21 +1150,35 @@ func TestWorkerEventTurnSteerIsolation(t *testing.T) {
 		}
 		turnID := waitForGateFile(t, filepath.Join(gateDir, "turn-1.started"), 8*time.Second)
 		markGatedTurnAsWorker(t, ctx, db, turnID, "worker.approval")
-		if _, err := rt.IM.SendMessage(ctx, second.ID, im.SendInput{Body: "@workerisolationbot follow up", Mentions: []string{botMemberID}}); err != nil {
+		follow, err := rt.IM.SendMessage(ctx, second.ID, im.SendInput{Body: "@workerisolationbot follow up", Mentions: []string{botMemberID}})
+		if err != nil {
 			t.Fatal(err)
 		}
-		waitForGatedDeliveryState(t, ctx, db, bot.SessionID, "steered")
+		waitForGatedDeliveryState(t, ctx, db, bot.SessionID, "queued")
 		releaseGateTurn(t, gateDir, 1)
+		secondTurn := waitForGateFile(t, filepath.Join(gateDir, "turn-2.started"), 8*time.Second)
+		if got, err := pa.VerifyBotActiveTurnOriginDB(ctx, db, bot.ID); err != nil || got.TurnID != secondTurn || got.ChannelID != second.ID {
+			t.Fatalf("second channel origin: %+v err=%v", got, err)
+		}
+		releaseGateTurn(t, gateDir, 2)
 		waitForReceiptPhase(t, ctx, rt.IM, first.ID, start.Message.ID, botMemberID, im.PhaseDone)
-		for _, id := range []string{first.ID, second.ID} {
+		waitForReceiptPhase(t, ctx, rt.IM, second.ID, follow.Message.ID, botMemberID, im.PhaseDone)
+		for i, id := range []string{first.ID, second.ID} {
 			page, err := rt.IM.ListMessages(ctx, id, im.Page{Limit: 50})
 			if err != nil {
 				t.Fatal(err)
 			}
+			found := false
 			for _, msg := range page.Messages {
 				if msg.SenderMemberID == botMemberID {
-					t.Fatal("mixed turn auto-posted", id)
+					if !strings.Contains(msg.Body, fmt.Sprintf("TURN_%d_REPLY:", i+1)) {
+						t.Fatal("reply crossed channels", id)
+					}
+					found = true
 				}
+			}
+			if !found {
+				t.Fatal("missing channel reply", id)
 			}
 		}
 	})

@@ -30,7 +30,8 @@
  * `failed` (Review refused once) and `offboard` (a deleted Scribe whose
  * removal failed, named from this Mac's note).
  * `&automations=1` (0.8 M6/M7) serves schedules with runs, inbound bindings
- * per bot and a sample MCP registry ("Team chat bridge", R6-D11). On its own
+ * per bot and a sample MCP registry ("Team chat bridge", R6-D11); with
+ * `&schedules=none` (v0.8.2 WS-3c) it serves no schedules. On its own
  * it plays today's Host: Create, Delete, mounts, health and Test are gated.
  * `&caps=mock` swaps in the fixture adapters that can do them (S02): New
  * creates into the served list, Delete removes from it, registered MCPs
@@ -38,9 +39,23 @@
  * `&folders=1` (0.8 S12) seeds Settings › General's Default Workspace and a
  * Pinned folder, a Recent folder and a second Gian Workspace for the File
  * folder switcher; with `&caps=mock` those folders list from a fixture tree.
- * `&moved=1` (0.8 M8) opens "Where things moved" as on a 0.7 user's first run.
  * `&im=rich` (0.8 lane B): remote and offline DMs, presence, an owner
  * mention and a draft for the local IM sidebar and Home (see below).
+ * 0.8.2 acceptance (WS-0, harness/acceptance/): `&agents=seed` serves three
+ * fictional Agents, the Proxy catalog and quota (`&agents=empty`: no Agents);
+ * `&auth=signedout` answers /api/auth/me 401 (the Login view); `&guide=1`
+ * leaves the Getting Started guide visible; `&toast=1` raises three sticky
+ * sample toasts (success, warning, error) through feedback.ts once mounted.
+ * v0.8.2 WS-5b: `&grouped=1` gives #Build today's times and the mockup's
+ * shape (two messages from you a minute apart, two from Review, an also-sent
+ * reply, then Inbox after the "New" line) and its thread a continuation
+ * reply, so the timeline shows 5-minute grouping (im.md §6).
+ * v0.8.2 WS-5c: `&draft=0` leaves #Build's composer empty (no seeded draft);
+ * `&fail=hang` refuses the first channel send and never answers the next
+ * ones (a failed send, then one still sending: im.md §10).
+ * v0.8.2 WS-6b: `&bots6=work|empty|loading` seeds Inbox's work, Workers and
+ * Task drawer (acceptance/bots-seed.ts); `&botpane=<px>` starts the bot
+ * sidebar that wide; `&sidebarw=<px>` starts the app sidebar that wide.
  */
 import { StrictMode } from 'react';
 import { DEFAULT_TRANSLATION_PREFERENCES } from '@gian/shared';
@@ -63,12 +78,20 @@ import { configureAutomationsApi, createMockAutomationsApi } from '../src/automa
 import { configureConnectorsApi, createMockConnectorsApi } from '../src/connectors8/connectors-adapter.js';
 import type { Schedule } from '@gian/shared';
 import { configureFolderApi, createMockFolderApi } from '../src/panels8/folder-nav.js';
+import { agentsSeedResponse } from './acceptance/agents-seed.js';
+import { applyBotsSeed, botsSeedResponse, botsSeedScenario } from './acceptance/bots-seed.js';
+import { createSlackBridgeFakeHost } from './acceptance/slack-bridge-seed.js';
+import { setUpProxiesSeed } from './acceptance/proxies-seed.js';
+import { patchHarnessSettings, seedSkins } from './acceptance/skins-seed.js';
+import { toast } from '../src/feedback.js';
 import '../src/styles/index.css';
 
 const params = new URLSearchParams(window.location.search);
 const theme = (params.get('theme') ?? 'warm') as 'warm' | 'dark' | 'light';
 const paged = params.get('paged') === '1';
 const failSends = params.get('fail') === '1';
+const hangSends = params.get('fail') === 'hang';
+let hangSeen = 0;
 const decision = params.get('decision') === '1' || params.get('decision') === 'inputs';
 const withInputs = params.get('decision') === 'inputs';
 const answerFails = params.get('answerfail') === '1';
@@ -83,6 +106,41 @@ const lengthen = (page: { items: Array<Record<string, unknown>>; root: { summary
     text: i % 5 === 4 ? `Reply ${i + 1}: a longer note that wraps over more than one line, to show the list grows and scrolls while the box stays put.` : `Reply ${i + 1}`,
   }));
   return { ...page, items: [...page.items, ...extra], root: { ...page.root, summary: { ...page.root.summary, replyCount: page.items.length + extra.length } } };
+};
+// v0.8.2 WS-5b: `&grouped=1` (im.md §6, the mockup's #Build at 15:58–16:04 today).
+const grouped = params.get('grouped') === '1';
+const at = (hour: number, minute: number, second = 0) => { const day = new Date(); day.setHours(hour, minute, second, 0); return day.getTime(); };
+const groupHistory = (page: { items: Array<Record<string, unknown>>; readThrough?: number }) => {
+  const sample = page.items.find(item => item.id === 'question');
+  const review = page.items.find(item => item.id === 'public');
+  if (!sample || !review) return page;
+  const author = (id: string, name: string) => ({ id, kind: 'bot', name });
+  const post = (id: string, seq: number, createdAt: number, from: unknown, text: string) => ({
+    ...sample, id, seq, createdAt, author: from, text, deliveries: undefined, summary: { replyCount: 0, latestReply: null, hasUnreadReplies: false },
+  });
+  const items = [
+    post('g-first', 1, at(15, 58), sample.author, 'Can we check the build before tonight’s release?'),
+    { ...sample, seq: 2, createdAt: at(15, 59), text: 'Also the Windows runner, please. It was slow yesterday.',
+      summary: { ...(sample.summary as object), latestReply: { id: 'public', at: at(16, 0), author: author('review', 'Review') } } },
+    post('g-review', 3, at(16, 0), author('review', 'Review'), 'Reviewed. Two flaky tests in checkout; both pass on retry.'),
+    post('g-review-2', 4, at(16, 0, 30), author('review', 'Review'), 'I opened a Worker to pin the Windows runner to the previous image.'),
+    { ...review, seq: 5, createdAt: at(16, 1) },
+    post('g-inbox', 6, at(16, 4), author('inbox', 'Inbox'), 'Build passed on all three runners. Ready when you are.'),
+  ];
+  return { ...page, items, readThrough: 5, deliveredThrough: 6, revision: 6 };
+};
+const groupThread = (page: { items: Array<Record<string, unknown>>; root: Record<string, unknown> }) => {
+  const first = page.items.find(item => item.id === 'private-thread');
+  const second = page.items.find(item => item.id === 'public');
+  if (!first || !second) return page;
+  const items = [
+    { ...first, createdAt: at(15, 59, 30), text: 'Running it now on all runners.', decision: undefined },
+    { ...first, id: 'g-thread-cont', seq: 3, createdAt: at(16, 0), text: 'Build passed. Windows took 14 min.', decision: undefined },
+    { ...second, seq: 4, createdAt: at(16, 0, 30), text: 'Two flaky tests; both pass on retry.' },
+  ];
+  return { ...page, items, readThrough: 4, deliveredThrough: 4,
+    root: { ...page.root, createdAt: at(15, 59), text: 'Also the Windows runner, please. It was slow yesterday.',
+      summary: { ...(page.root.summary as object), replyCount: 3, hasUnreadReplies: false } } };
 };
 const longHistory = Number(params.get('longhistory') ?? 0);
 const lengthenHistory = (page: { items: Array<Record<string, unknown>>; readThrough?: number }) => {
@@ -140,6 +198,8 @@ const tamper = (url: string, body: unknown): unknown => {
       remoteDm('ops-dm', 'ops', 'Ops', 'Studio', false),
     ] };
   }
+  if (grouped && url.endsWith('/build/history')) body = groupHistory(body as Parameters<typeof groupHistory>[0]);
+  if (grouped && url.endsWith('/build/threads/question')) body = groupThread(body as Parameters<typeof groupThread>[0]);
   if (longThread > 0 && url.includes('/threads/')) body = lengthen(body as Parameters<typeof lengthen>[0]);
   if (longHistory > 0 && url.endsWith('/history')) body = lengthenHistory(body as Parameters<typeof lengthenHistory>[0]);
   if (files && url.endsWith('/build/history')) {
@@ -201,6 +261,18 @@ if (params.get('desktop') === '1') {
     },
   };
 }
+// `&github=signedout` (WS-7): the desktop's GitHub bridge, signed out, so
+// Profile & Account draws its GitHub row (production desktops only).
+if (params.get('github') === 'signedout') {
+  const w = window as unknown as { gianDesktop?: Record<string, unknown> };
+  w.gianDesktop = { ...(w.gianDesktop ?? {}), githubAuth: {
+    getState: async () => ({ status: 'signed_out' }),
+    start: async () => ({ ok: false, error: 'network' }),
+    finish: async () => ({ ok: false, error: 'network' }),
+    cancel: async () => undefined,
+    signOut: async () => undefined,
+  } };
+}
 const automations = params.get('automations') === '1';
 // `&sidebar=busy` (S08): a full Bots & Sessions list — Inbox with 7 Workers,
 // Review asking something, Scout with no conversation, two repos with 14
@@ -222,7 +294,7 @@ if (imRich) {
     ...(params.get('translate') === 'fail' ? { translateFails: 1 } : {}), ...(params.get('translate') === 'hang' ? { translateHangs: true } : {}),
     ...(params.get('translate') === 'sent' ? { originals: { build: [{ entryId: 'question', original: 'Vérifier le build', from: 'fr', to: 'en' }] } } : {}) }));
   if (params.get('translate') === 'hang') IM_TRANSLATE_TIMEOUT.ms = 1500;
-  writeDraft(scopeKey('build', null), { text: 'Can we pin the Windows runner before tonight?', also: false, parts: NO_PARTS, key: null, mentionedBotIds: [] });
+  if (params.get('draft') !== '0') writeDraft(scopeKey('build', null), { text: 'Can we pin the Windows runner before tonight?', also: false, parts: NO_PARTS, key: null, mentionedBotIds: [] });
   // S07: a thread draft and a DM draft too (Drafts lists every root).
   writeDraft(scopeKey('build', 'question'), { text: 'Also mention that rollback means restoring a backup.', also: false, parts: NO_PARTS, key: null, mentionedBotIds: [] });
   writeDraft(scopeKey('inbox-dm', null), { text: 'Summarise today’s support emails, but skip anything already answered.', also: false, parts: NO_PARTS, key: null, mentionedBotIds: [] });
@@ -235,7 +307,7 @@ const schedule = (id: string, name: string, extra: Record<string, unknown>) => (
   creator_kind: 'internal_session', creator_actor_id: null, created_at: '2026-12-01T08:00:00.000Z', updated_at: '2026-12-01T08:00:00.000Z',
   archived_at: null, revision: 1, ...extra,
 });
-const schedules = [
+const schedules = params.get('schedules') === 'none' ? [] : [
   schedule('nightly', 'Nightly e2e', {}),
   schedule('bump', 'Weekly dependency bump', { control_session_id: 'cart', control_session_title: 'Refactor the cart store', trigger: { kind: 'cron', expression: '0 9 * * 1' }, timezone: 'UTC', prompt: 'Run pnpm audit and open a PR for any patch-level fixes.' }),
   schedule('digest', 'Weekly release digest', { trigger: { kind: 'cron', expression: '0 16 * * 5' }, misfire_policy: 'skip' }),
@@ -286,6 +358,8 @@ const workspace = { id: 'acme', name: 'acme-web', path: '/tmp/acme-web', sort_or
 const sync = stateSyncFixture();
 sync.config.locale = 'en';
 (sync.config as { theme: string }).theme = theme;
+// v0.8.2 WS-6a: `&lightskin`, `&darkskin`, `&mode`, `&trans`, `&op`, `&glass=mac` (acceptance/skins-seed.ts).
+seedSkins(params, sync.config);
 // 0.8 lane B (S06): the rich IM scene has the Settings › Chat language pair set up (I7).
 if (imRich) sync.config.translation = { sending_language: 'en', reading_language: 'fr', agent_id: 'gian:openai-translation', model: 'gpt-5-mini' };
 const folders = params.get('folders') === '1';
@@ -342,7 +416,20 @@ if (botSession) {
   sync.sessions.push(sessionContractFixture({ id: 'inbox-session', name: 'Inbox', workspace_id: 'acme', executor: 'claude', updated_at: '2026-12-08T07:00:00.000Z',
     model: 'claude-opus', thinking_effort: 'high', approval_mode: 'ask' } as Parameters<typeof sessionContractFixture>[0]));
 }
-localStorage.setItem('gian.gettingStarted.hidden', '1');
+// v0.8.2 WS-6b (acceptance/bots-seed.ts).
+const botsSeed = botsSeedScenario(params.get('bots6'));
+if (botsSeed) applyBotsSeed(botsSeed, bots as unknown as Parameters<typeof applyBotsSeed>[1], sync);
+if (params.get('botpane')) localStorage.setItem('gian.pane.width.panel-side-bot', params.get('botpane')!);
+if (params.get('sidebarw')) localStorage.setItem('gian.ide.layout.v1', JSON.stringify({ sidebar: { width: Number(params.get('sidebarw')) } }));
+if (params.get('guide') === '1') localStorage.removeItem('gian.gettingStarted.hidden');
+else localStorage.setItem('gian.gettingStarted.hidden', '1');
+const agentsSeed = params.get('agents');
+// `&slack=<scenario>` (WS-3d): the Slack Bridge fixture adapter; its request log (with each caller's stack) is `window.__slackBridgeNetLog`.
+const slackHost = params.get('slack') ? createSlackBridgeFakeHost({ scenario: params.get('slack'), hang: params.get('slackhang'), bind: params.get('slackbind') }) : null;
+if (slackHost) (window as unknown as { __slackBridgeNetLog?: unknown }).__slackBridgeNetLog = slackHost.requests;
+// `&proxies=<scenario>` / `&agentstate=v3|v6` (0.8.2 WS-4a): see acceptance/proxies-seed.ts.
+const proxiesSeed = setUpProxiesSeed(params, agentsSeed);
+const signedOut = params.get('auth') === 'signedout';
 // `&looks=1` (S09): an uploaded image for Inbox, a Letter look for Review, and
 // the owner's profile (name + Letter colour) — one look on every surface.
 if (params.get('looks') === '1') {
@@ -350,14 +437,6 @@ if (params.get('looks') === '1') {
   storeBotLook('inbox', { kind: 'image', dataUrl: robot, color: 'rose' });
   storeBotLook('review', { kind: 'letter', color: 'citron' });
   updateV08Prefs(prefs => ({ ...prefs, owner: { name: 'Sam Rivera', avatar: { kind: 'letter', color: 'moss' } } }));
-}
-// "Where things moved" (0.8 M8) stays out of the shots unless `&moved=1`,
-// which plays a 0.7 user's first run (a stored layout, never closed).
-if (params.get('moved') === '1') {
-  localStorage.removeItem('gian.v08.whereThingsMoved.seen');
-  if (!localStorage.getItem('gian.ide.layout.v1')) localStorage.setItem('gian.ide.layout.v1', JSON.stringify({ sidebar: { view: 'messages', scope: 'im' } }));
-} else {
-  localStorage.setItem('gian.v08.whereThingsMoved.seen', '1');
 }
 localStorage.setItem('gian.messages.open', JSON.stringify(['repo:acme']));
 
@@ -469,6 +548,23 @@ if (panels) {
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
 window.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+  if (slackHost) {
+    const answer = slackHost.handle(url, init, new Error().stack);
+    if (answer) return answer.then(result => json(result.body, result.status));
+  }
+  const proxied = proxiesSeed?.respond(url, init);
+  if (proxied) return proxied;
+  if (agentsSeed) {
+    const seeded = agentsSeedResponse(agentsSeed, url, init);
+    if (seeded) return typeof seeded.body === 'string'
+      ? new Response(seeded.body, { status: seeded.status ?? 200, headers: { 'content-type': 'text/markdown' } })
+      : json(seeded.body, seeded.status);
+  }
+  if (signedOut && url === '/api/auth/me') return json({ error: 'Sign in required' }, 401);
+  if (botsSeed) {
+    const seeded = botsSeedResponse(botsSeed, url, init, bots as unknown as Parameters<typeof botsSeedResponse>[3], sync.sessions);
+    if (seeded) return seeded instanceof Promise ? seeded : json(seeded.body, seeded.status);
+  }
   if (url === '/api/pa/bots') return json({ bots, agents: botCfg ? [
     { id: 'claude', name: 'Claude Code', canRunBots: 'yes' }, { id: 'codex', name: 'Codex', canRunBots: 'yes' },
     { id: 'gemini', name: 'Gemini CLI', canRunBots: 'yes' }, { id: 'plain', name: 'Plain shell agent', canRunBots: 'no' },
@@ -509,6 +605,11 @@ window.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   if (url.startsWith('/api/pa/decisions/') && answerFails) return json({ error: 'The Worker went offline before your answer arrived.' }, 409);
   if (url.startsWith('/api/pa/channels') || url.startsWith('/api/pa/bots/') || url.startsWith('/api/pa/followed-threads') || url.startsWith('/api/pa/decisions/')) {
     if (failSends && init?.method === 'POST') return json({ error: 'Host unavailable' }, 503);
+    if (hangSends && init?.method === 'POST' && url.startsWith('/api/pa/channels/')) {
+      hangSeen += 1;
+      if (hangSeen === 1) return json({ error: 'Host unavailable' }, 503);
+      return new Promise<Response>(() => undefined);
+    }
     return host ? host.fn(input, init) : json({ error: 'Not found' }, 404);
   }
   if (botSession && /^\/api\/sessions\/[^/]+\/attachments$/.test(url) && init?.method === 'POST') {
@@ -532,7 +633,7 @@ window.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
       { session_id: 'inbox-session', turn: index + 1, call_id: `a${index}`, event: 'assistant_text', ts: start + index * 40 * 60_000 + 30_000, data: { text: answer, itemId: `a${index}` } },
     ]));
   }
-  if ((botSession && url.startsWith('/api/proxy/claude/')) || (panels && /^\/api\/proxy\/(claude|codex)\//.test(url))) {
+  if ((botSession && url.startsWith('/api/proxy/claude/')) || ((panels || botsSeed) && /^\/api\/proxy\/(claude|codex)\//.test(url))) {
     const models = [
       { id: 'claude-opus', model: 'claude-opus', displayName: 'Claude Opus', description: 'Most capable', hidden: false, isDefault: true, defaultEffort: 'high', supportedEfforts: ['low', 'medium', 'high', 'max'] },
       { id: 'claude-sonnet', model: 'claude-sonnet', displayName: 'Claude Sonnet', description: 'Fast and capable', hidden: false, isDefault: false, defaultEffort: 'medium', supportedEfforts: ['low', 'medium', 'high'] },
@@ -541,7 +642,7 @@ window.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   }
   if (url === '/api/auth/me') return json({ user: 'owner' });
   if (url === '/api/auth/ws-token') return json({ token: 'harness' });
-  if (url === '/api/settings') return json(sync.config);
+  if (url === '/api/settings') return json(init?.method === 'PATCH' ? patchHarnessSettings(sync.config, init.body) : sync.config);
   if (url.startsWith('/api/agents')) return json({ agents: [] });
   if (url === '/api/apps') return json({ apps: [] });
   if (url === '/api/workspaces') return json(sync.workspaces);
@@ -625,6 +726,15 @@ class HarnessSocket extends EventTarget {
 }
 (window as unknown as { WebSocket: unknown }).WebSocket = HarnessSocket;
 
+if (params.get('toast') === '1') {
+  setTimeout(() => {
+    toast({ kind: 'success', message: 'Saved. New sessions use these defaults.', duration: 0 });
+    toast({ kind: 'warning', message: 'The change may not have been applied. Check again in a moment.', duration: 0 });
+    toast({ kind: 'error', title: 'Could not remove the connector', message: 'The Host refused the request (sample error).', duration: 0 });
+  }, 1200);
+}
+
+if (params.get('gallery') === '1') void import('./ui-gallery.js').then(m => m.mountGallery()); else
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
     <GianIconProvider>

@@ -217,11 +217,15 @@ type SystemConfig struct {
 	Host                   string                  `json:"host"`
 	Port                   int                     `json:"port"`
 	WorkspaceRoot          string                  `json:"workspace_root"`
+	AppearanceMode         string                  `json:"appearance_mode"`
+	SkinLight              string                  `json:"skin_light"`
+	SkinDark               string                  `json:"skin_dark"`
+	SidebarTranslucency    *string                 `json:"sidebar_translucency,omitempty"`
 	Theme                  string                  `json:"theme"`
 	Accent                 string                  `json:"accent"`
 	SystemLightTheme       string                  `json:"system_light_theme"`
 	ConversationLinkTarget string                  `json:"conversation_link_target"`
-	FrameOpacity           int                     `json:"frame_opacity"`
+	FrameOpacity           *int                    `json:"frame_opacity,omitempty"`
 	AssistantsEnabled      bool                    `json:"assistants_enabled"`
 	Density                string                  `json:"density"`
 	FontScaleChrome        string                  `json:"font_scale_chrome"`
@@ -263,11 +267,15 @@ func DefaultSystemConfig(host string, port int) SystemConfig {
 		Host:                   host,
 		Port:                   port,
 		WorkspaceRoot:          "~/Coding",
-		Theme:                  "warm",
-		Accent:                 "plum",
+		AppearanceMode:         DefaultAppearanceMode,
+		SkinLight:              DefaultLightSkin,
+		SkinDark:               DefaultDarkSkin,
+		SidebarTranslucency:    nil,
+		Theme:                  "system",
+		Accent:                 "ember",
 		SystemLightTheme:       "warm",
 		ConversationLinkTarget: "system",
-		FrameOpacity:           100,
+		FrameOpacity:           nil,
 		AssistantsEnabled:      true,
 		Density:                "cozy",
 		FontScaleChrome:        "md",
@@ -404,6 +412,7 @@ type Agent struct {
 	HomePath    string
 	RuntimeJSON string
 	ConfigJSON  string
+	LaunchJSON  string
 	SortOrder   int
 	CreatedAt   string
 	UpdatedAt   string
@@ -440,23 +449,52 @@ type AgentHomeBindingWire struct {
 	Path string `json:"path"`
 }
 
+// AgentRuntimeBindingWire matches @gian/shared AgentRuntimeBinding.
+type AgentRuntimeBindingWire struct {
+	Kind string `json:"kind"`
+	Path string `json:"path,omitempty"`
+}
+
+// AgentLaunchEnvEntryWire describes one user-configured environment variable in
+// GET responses. Secret entries report HasValue instead of Value.
+type AgentLaunchEnvEntryWire struct {
+	Key      string `json:"key"`
+	Value    string `json:"value,omitempty"`
+	Secret   bool   `json:"secret"`
+	HasValue *bool  `json:"hasValue,omitempty"`
+}
+
+// AgentLaunchConfigWire is the redacted public view of an agent's custom launch
+// arguments and environment variables (BE-1).
+type AgentLaunchConfigWire struct {
+	Supported     bool                      `json:"supported"`
+	CustomArgs    []string                  `json:"customArgs"`
+	Env           []AgentLaunchEnvEntryWire `json:"env"`
+	CustomEnv     map[string]string         `json:"customEnv"`
+	SecretEnvKeys []string                  `json:"secretEnvKeys"`
+	SecretBackend string                    `json:"secretBackend,omitempty"`
+}
+
 // UserAgentStatusWire matches @gian/shared UserAgentStatus (agents.ts:91)
-// and intentionally strips internal runtime_json / config_json persistence columns.
+// and intentionally strips internal runtime_json / config_json / launch_json persistence columns.
 type UserAgentStatusWire struct {
-	ID                 string                 `json:"id"`
-	Name               string                 `json:"name"`
-	PluginID           string                 `json:"pluginId"`
-	Proxy              *string                `json:"proxy"`
-	Enabled            bool                   `json:"enabled"`
-	Home               *AgentHomeBindingWire  `json:"home"`
-	CLIPath            *string                `json:"cliPath"`
-	Defaults           AgentProxyDefaultsWire `json:"defaults"`
-	ProxyName          string                 `json:"proxyName"`
-	Ready              bool                   `json:"ready"`
-	CLI                AgentCliStatusWire     `json:"cli"`
-	Plugin             AgentProxyStatusWire   `json:"plugin"`
-	RuntimeProfile     any                    `json:"runtimeProfile"`
-	OfficialInstallURL string                 `json:"officialInstallUrl"`
+	ID                  string                   `json:"id"`
+	Name                string                   `json:"name"`
+	PluginID            string                   `json:"pluginId"`
+	Proxy               *string                  `json:"proxy"`
+	Enabled             bool                     `json:"enabled"`
+	Home                *AgentHomeBindingWire    `json:"home"`
+	Runtime             *AgentRuntimeBindingWire `json:"runtime,omitempty"`
+	CLIPath             *string                  `json:"cliPath"`
+	Defaults            AgentProxyDefaultsWire   `json:"defaults"`
+	Launch              *AgentLaunchConfigWire   `json:"launch,omitempty"`
+	RunningSessionCount int                      `json:"runningSessionCount"`
+	ProxyName           string                   `json:"proxyName"`
+	Ready               bool                     `json:"ready"`
+	CLI                 AgentCliStatusWire       `json:"cli"`
+	Plugin              AgentProxyStatusWire     `json:"plugin"`
+	RuntimeProfile      any                      `json:"runtimeProfile"`
+	OfficialInstallURL  string                   `json:"officialInstallUrl"`
 }
 
 // Product executor display metadata for all bundled proxies.

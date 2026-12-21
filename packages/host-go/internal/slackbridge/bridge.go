@@ -1,0 +1,2936 @@
+package slackbridge
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/url"
+	"path/filepath"
+	"slices"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/im"
+	c "github.com/RichToyo/Gian-IM/pkg/contract"
+)
+
+// ValidationError marks caller input validation errors (mapped to HTTP 400).
+type ValidationError struct {
+	Message string
+}
+
+func (e *ValidationError) Error() string { return e.Message }
+
+// NotFoundError marks missing resource errors (mapped to HTTP 404).
+type NotFoundError struct {
+	Message string
+}
+
+func (e *NotFoundError) Error() string { return e.Message }
+
+// VerificationError marks failed live Slack verification on PUT /bots/{botId} (mapped to HTTP 422).
+type VerificationError struct {
+	Result BotTestResult
+}
+
+func (e *VerificationError) Error() string {
+	return "slack credential verification failed"
+}
+
+// ManagerOptions configures an embedded local Slack Bridge Manager.
+type ManagerOptions struct {
+	DataDir         string
+	StorePath       string // Optional override (e.g. ":memory:" for tests)
+	Host            HostAdapter
+	Secrets         *SecretStore            // Optional override (for tests)
+	KeyVault        im.KeyVault             // Optional KeyVault override (for tests)
+	SlackAPIBaseURL string                  // Optional override (for mock Slack API tests)
+	HTTPClient      *http.Client            // Optional HTTP client override
+	OnStatusChange  func(StatusChangeEvent) // Optional live status event callback (bus/WS)
+	Logger          *slog.Logger
+}
+
+type liveConnStatus struct {
+	state       ConnectionState
+	lastError   string
+	errorCode   string
+	connectedAt string
+}
+
+type botAppRuntime struct {
+	cfg    BotAppConfig
+	client *SlackClient
+
+	mu          sync.Mutex
+	status      liveConnStatus
+	dmError     string
+	dmErrorCode string
+	cancel      context.CancelFunc
+	done        chan struct{}
+}
+
+// Manager owns the embedded Local Gian Host Direct-to-Slack Bridge lifecycle,
+// configuration, secret storage, per-bot Socket Mode runners, and bidirectional sync engine.
+type Manager struct {
+	host           HostAdapter
+	store          *Store
+	secrets        *SecretStore
+	apiBaseURL     string
+	httpClient     *http.Client
+	onStatusChange func(StatusChangeEvent)
+	logger         *slog.Logger
+
+	mu               sync.RWMutex
+	cfg              BridgeConfig
+	tokens           TokenBundle
+	primary          *SlackClient
+	primaryBotUserID string
+	primaryBotID     string
+	primaryStatus    liveConnStatus
+	primaryCancel    context.CancelFunc
+	primaryDone      chan struct{}
+
+	botAppsMu       sync.RWMutex
+	botAppsByBotID  map[string]*botAppRuntime // keyed by local PA bot ID
+	botAppsByGianID map[string]*botAppRuntime // keyed by "bot_<id>"
+	botAppsByUserID map[string]*botAppRuntime // keyed by Slack bot user ID (U...)
+	botAppsBySlkBot map[string]*botAppRuntime // keyed by Slack bot ID (B...)
+	botAppsByDMChan map[string]*botAppRuntime // keyed by Slack native DM channel ID (D...)
+
+	chanLocksMu sync.Mutex
+	chanLocks   map[string]*sync.Mutex
+
+	invitedMu   sync.Mutex
+	invitedBots map[string]bool
+
+	slackDedupMu sync.Mutex
+	slackDedup   map[string]time.Time
+
+	thinkingMu      sync.Mutex
+	thinkingActive  map[thinkingKey]*thinkingEntry
+	latestOwnerMsgs map[ownerMsgScopeKey]ownerSlackMsg
+	convMetaCache   map[string]convMetaCacheEntry
+	thinkingTTL     time.Duration
+	thinkingGen     uint64
+
+	lifecycleMu sync.Mutex
+	rootCtx     context.Context
+	runCancel   context.CancelFunc
+	runWG       sync.WaitGroup
+	running     bool
+	closed      bool
+}
+
+// NewManager initializes the embedded Slack bridge manager, opening its dedicated SQLite
+// mapping database and encrypted SecretStore without starting any network connections yet.
+func NewManager(opts ManagerOptions) (*Manager, error) {
+	if opts.Host == nil {
+		return nil, errors.New("slackbridge: HostAdapter is required")
+	}
+	logger := opts.Logger
+	if logger == nil {
+		logger = slog.Default()
+	}
+	storePath := strings.TrimSpace(opts.StorePath)
+	if storePath == "" {
+		if strings.TrimSpace(opts.DataDir) == "" {
+			return nil, errors.New("slackbridge: DataDir or StorePath is required")
+		}
+		storePath = filepath.Join(opts.DataDir, "slack-bridge.db")
+	}
+	st, err := OpenStore(storePath)
+	if err != nil {
+		return nil, err
+	}
+
+	secrets := opts.Secrets
+	if secrets == nil {
+		dataDir := strings.TrimSpace(opts.DataDir)
+		if dataDir == "" {
+			dataDir = filepath.Dir(storePath)
+		}
+		secrets, err = NewSecretStore(SecretStoreOptions{
+			DataDir:  dataDir,
+			Keychain: opts.KeyVault,
+		})
+		if err != nil {
+			_ = st.Close()
+			return nil, err
+		}
+	}
+
+	apiBase := strings.TrimRight(strings.TrimSpace(opts.SlackAPIBaseURL), "/")
+	if apiBase == "" {
+		apiBase = DefaultSlackAPIBaseURL
+	}
+	httpClient := opts.HTTPClient
+	if httpClient == nil {
+		httpClient = &http.Client{Timeout: 30 * time.Second}
+	}
+
+	cfg, err := st.LoadConfig()
+	if err != nil {
+		_ = st.Close()
+		return nil, err
+	}
+	tokens, err := secrets.Load()
+	if err != nil {
+		logger.Warn("slackbridge: failed to load sealed tokens on startup; starting with empty token bundle", "error", SanitizeError(err))
+		tokens = TokenBundle{Bots: make(map[string]BotTokens)}
+	}
+	bindings, err := st.ListBotBindings()
+	if err != nil {
+		_ = st.Close()
+		return nil, err
+	}
+
+	m := &Manager{
+		host:            opts.Host,
+		store:           st,
+		secrets:         secrets,
+		apiBaseURL:      apiBase,
+		httpClient:      httpClient,
+		onStatusChange:  opts.OnStatusChange,
+		logger:          logger,
+		cfg:             cfg,
+		tokens:          tokens,
+		primary:         NewSlackClient(apiBase, tokens.PrimaryBotToken, tokens.PrimaryAppToken, tokens.PrimaryUserToken, httpClient),
+		primaryStatus:   liveConnStatus{state: ConnStateUnconfigured},
+		botAppsByBotID:  make(map[string]*botAppRuntime),
+		botAppsByGianID: make(map[string]*botAppRuntime),
+		botAppsByUserID: make(map[string]*botAppRuntime),
+		botAppsBySlkBot: make(map[string]*botAppRuntime),
+		botAppsByDMChan: make(map[string]*botAppRuntime),
+		chanLocks:       make(map[string]*sync.Mutex),
+		invitedBots:     make(map[string]bool),
+		slackDedup:      make(map[string]time.Time),
+		thinkingActive:  make(map[thinkingKey]*thinkingEntry),
+		latestOwnerMsgs: make(map[ownerMsgScopeKey]ownerSlackMsg),
+		convMetaCache:   make(map[string]convMetaCacheEntry),
+		thinkingTTL:     DefaultThinkingTTL,
+	}
+	if m.primary.HasBotToken() && m.primary.HasAppToken() {
+		m.primaryStatus.state = ConnStateStopped
+	}
+
+	for _, b := range bindings {
+		bt := tokens.Bots[b.BotID]
+		appCfg := BotAppConfig{
+			BotID:            b.BotID,
+			GianMemberID:     b.GianMemberID,
+			DisplayName:      b.DisplayName,
+			SlackAppID:       b.SlackAppID,
+			SlackBotUserID:   b.SlackBotUserID,
+			SlackBotID:       b.SlackBotID,
+			SlackDMChannelID: b.SlackDMChannelID,
+			SlackBotToken:    bt.BotToken,
+			SlackAppToken:    bt.AppToken,
+		}
+		state := ConnStateUnconfigured
+		if appCfg.SlackBotToken != "" && appCfg.SlackAppToken != "" {
+			state = ConnStateStopped
+		}
+		rt := &botAppRuntime{
+			cfg:    appCfg,
+			client: NewSlackClient(apiBase, appCfg.SlackBotToken, appCfg.SlackAppToken, "", httpClient),
+			status: liveConnStatus{state: state},
+		}
+		m.botAppsByBotID[b.BotID] = rt
+	}
+	m.rebuildBotAppIndexesLocked()
+	return m, nil
+}
+
+// Store returns the underlying SQLite mapping store (primarily for tests).
+func (m *Manager) Store() *Store { return m.store }
+
+// Start attaches rootCtx to the manager and starts background bridge loops if enabled.
+// It returns immediately and never blocks gian-host startup.
+func (m *Manager) Start(ctx context.Context) {
+	m.lifecycleMu.Lock()
+	if m.closed {
+		m.lifecycleMu.Unlock()
+		return
+	}
+	m.rootCtx = ctx
+	m.mu.RLock()
+	enabled := m.cfg.Enabled
+	m.mu.RUnlock()
+	if enabled && !m.running {
+		m.startLocked()
+	}
+	m.lifecycleMu.Unlock()
+}
+
+// Close gracefully stops all Socket Mode streams, local event loops, thinking timers,
+// and closes the SQLite mapping store.
+func (m *Manager) Close(ctx context.Context) error {
+	m.lifecycleMu.Lock()
+	if m.closed {
+		m.lifecycleMu.Unlock()
+		return nil
+	}
+	m.closed = true
+	m.stopLocked(ctx)
+	m.lifecycleMu.Unlock()
+
+	m.stopAllThinkingTimers()
+	if m.store != nil {
+		return m.store.Close()
+	}
+	return nil
+}
+
+func (m *Manager) startLocked() {
+	if m.running || m.closed || m.rootCtx == nil {
+		return
+	}
+	runCtx, cancel := context.WithCancel(m.rootCtx)
+	m.runCancel = cancel
+	m.running = true
+
+	// 1. Bootstrap bot metadata & channel mappings asynchronously so host startup is never blocked.
+	m.runWG.Add(1)
+	go func() {
+		defer m.runWG.Done()
+		initCtx, initCancel := context.WithTimeout(runCtx, 20*time.Second)
+		defer initCancel()
+		m.initBotApps(initCtx)
+		if err := m.EnsureChannels(initCtx); err != nil && runCtx.Err() == nil {
+			m.logger.Warn("slackbridge initial channel ensure failed", "error", SanitizeError(err))
+		}
+	}()
+
+	// 2. Local IM V2 event stream (strictly local SQLite plane).
+	m.runWG.Add(1)
+	go func() {
+		defer m.runWG.Done()
+		m.runLocalIMLoop(runCtx)
+	}()
+
+	// 3. Local host bot receipt / working-status stream.
+	m.runWG.Add(1)
+	go func() {
+		defer m.runWG.Done()
+		m.runReceiptLoop(runCtx)
+	}()
+
+	// 4. Optional primary Socket Mode stream (only if primary bot+app tokens are configured).
+	m.startPrimaryRunnerLocked(runCtx)
+
+	// 5. Independent Socket Mode stream per configured local bot.
+	m.botAppsMu.RLock()
+	apps := make([]*botAppRuntime, 0, len(m.botAppsByBotID))
+	for _, ba := range m.botAppsByBotID {
+		apps = append(apps, ba)
+	}
+	m.botAppsMu.RUnlock()
+	for _, ba := range apps {
+		m.startBotRunner(runCtx, ba)
+	}
+
+	m.mu.RLock()
+	enabled := m.cfg.Enabled
+	m.mu.RUnlock()
+	m.emitStatusChangeAsync("bridge", "", liveConnStatus{}, true, enabled)
+}
+
+func (m *Manager) stopLocked(waitCtx context.Context) {
+	if !m.running {
+		return
+	}
+	cancel := m.runCancel
+	m.runCancel = nil
+	m.running = false
+	if cancel != nil {
+		cancel()
+	}
+
+	m.stopPrimaryRunner()
+	m.botAppsMu.RLock()
+	apps := make([]*botAppRuntime, 0, len(m.botAppsByBotID))
+	for _, ba := range m.botAppsByBotID {
+		apps = append(apps, ba)
+	}
+	m.botAppsMu.RUnlock()
+	for _, ba := range apps {
+		m.stopBotRunner(ba)
+	}
+
+	done := make(chan struct{})
+	go func() {
+		m.runWG.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-waitCtx.Done():
+	}
+
+	m.mu.RLock()
+	enabled := m.cfg.Enabled
+	m.mu.RUnlock()
+	m.emitStatusChangeAsync("bridge", "", liveConnStatus{}, false, enabled)
+}
+
+func (m *Manager) emitStatusChange(target, botID string, st liveConnStatus, running, enabled bool) {
+	if m.onStatusChange == nil {
+		return
+	}
+	m.onStatusChange(StatusChangeEvent{
+		Type:            EventTopicStatus,
+		Target:          target,
+		BotID:           botID,
+		ConnectionState: st.state,
+		LastError:       st.lastError,
+		ErrorCode:       st.errorCode,
+		ConnectedAt:     st.connectedAt,
+		Running:         running,
+		Enabled:         enabled,
+	})
+}
+
+func (m *Manager) emitStatusChangeAsync(target, botID string, st liveConnStatus, running, enabled bool) {
+	if m.onStatusChange == nil {
+		return
+	}
+	go m.emitStatusChange(target, botID, st, running, enabled)
+}
+
+func (m *Manager) startPrimaryRunnerLocked(parentCtx context.Context) {
+	m.mu.Lock()
+	primary := m.primary
+	enabled := m.cfg.Enabled
+	if !primary.HasBotToken() || !primary.HasAppToken() {
+		changed := m.primaryStatus.state != ConnStateUnconfigured
+		m.primaryStatus = liveConnStatus{state: ConnStateUnconfigured}
+		m.mu.Unlock()
+		if changed {
+			m.emitStatusChangeAsync("primary", "", liveConnStatus{state: ConnStateUnconfigured}, true, enabled)
+		}
+		return
+	}
+	if m.primaryCancel != nil {
+		m.primaryCancel()
+	}
+	pCtx, pCancel := context.WithCancel(parentCtx)
+	pDone := make(chan struct{})
+	m.primaryCancel = pCancel
+	m.primaryDone = pDone
+	m.primaryStatus = liveConnStatus{state: ConnStateConnecting}
+	m.mu.Unlock()
+	m.emitStatusChangeAsync("primary", "", liveConnStatus{state: ConnStateConnecting}, true, enabled)
+
+	go func() {
+		defer close(pDone)
+		runner := NewSocketModeRunner("slack-primary", primary, m.logger, m.handleSlackEvent, func(st ConnectionState, lastErr string, errCode string) {
+			m.mu.Lock()
+			prev := m.primaryStatus
+			m.primaryStatus.state = st
+			m.primaryStatus.lastError = lastErr
+			m.primaryStatus.errorCode = errCode
+			if st == ConnStateConnected {
+				m.primaryStatus.connectedAt = time.Now().UTC().Format(time.RFC3339)
+			}
+			next := m.primaryStatus
+			enabledNow := m.cfg.Enabled
+			m.mu.Unlock()
+			if prev.state != next.state || prev.lastError != next.lastError || prev.errorCode != next.errorCode {
+				m.lifecycleMu.Lock()
+				runningNow := m.running
+				m.lifecycleMu.Unlock()
+				m.emitStatusChange("primary", "", next, runningNow, enabledNow)
+			}
+		})
+		_ = runner.Run(pCtx)
+	}()
+}
+
+func (m *Manager) stopPrimaryRunner() {
+	m.mu.Lock()
+	cancel := m.primaryCancel
+	done := m.primaryDone
+	m.primaryCancel = nil
+	m.primaryDone = nil
+	prev := m.primaryStatus
+	if m.primary.HasBotToken() && m.primary.HasAppToken() {
+		m.primaryStatus.state = ConnStateStopped
+		m.primaryStatus.lastError = ""
+		m.primaryStatus.errorCode = ""
+	} else {
+		m.primaryStatus = liveConnStatus{state: ConnStateUnconfigured}
+	}
+	next := m.primaryStatus
+	enabledNow := m.cfg.Enabled
+	m.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	if done != nil {
+		select {
+		case <-done:
+		case <-time.After(2 * time.Second):
+		}
+	}
+	if prev.state != next.state {
+		m.emitStatusChangeAsync("primary", "", next, false, enabledNow)
+	}
+}
+
+func (m *Manager) startBotRunner(parentCtx context.Context, ba *botAppRuntime) {
+	m.mu.RLock()
+	enabledNow := m.cfg.Enabled
+	m.mu.RUnlock()
+	if ba == nil || ba.client == nil || !ba.client.HasBotToken() || !ba.client.HasAppToken() {
+		if ba != nil {
+			ba.mu.Lock()
+			prev := ba.status
+			ba.status = liveConnStatus{state: ConnStateUnconfigured}
+			botID := ba.cfg.BotID
+			ba.mu.Unlock()
+			if prev.state != ConnStateUnconfigured {
+				m.emitStatusChangeAsync("bot", botID, liveConnStatus{state: ConnStateUnconfigured}, true, enabledNow)
+			}
+		}
+		return
+	}
+	ba.mu.Lock()
+	if ba.cancel != nil {
+		ba.cancel()
+	}
+	bCtx, bCancel := context.WithCancel(parentCtx)
+	bDone := make(chan struct{})
+	ba.cancel = bCancel
+	ba.done = bDone
+	ba.status = liveConnStatus{state: ConnStateConnecting}
+	botID := ba.cfg.BotID
+	label := "slack-bot:" + botID
+	client := ba.client
+	ba.mu.Unlock()
+	m.emitStatusChangeAsync("bot", botID, liveConnStatus{state: ConnStateConnecting}, true, enabledNow)
+
+	go func() {
+		defer close(bDone)
+		runner := NewSocketModeRunner(label, client, m.logger, m.handleSlackEvent, func(st ConnectionState, lastErr string, errCode string) {
+			ba.mu.Lock()
+			prev := ba.status
+			ba.status.state = st
+			ba.status.lastError = lastErr
+			ba.status.errorCode = errCode
+			if st == ConnStateConnected {
+				ba.status.connectedAt = time.Now().UTC().Format(time.RFC3339)
+			}
+			next := ba.status
+			ba.mu.Unlock()
+			if prev.state != next.state || prev.lastError != next.lastError || prev.errorCode != next.errorCode {
+				m.mu.RLock()
+				en := m.cfg.Enabled
+				m.mu.RUnlock()
+				m.lifecycleMu.Lock()
+				rn := m.running
+				m.lifecycleMu.Unlock()
+				m.emitStatusChange("bot", botID, next, rn, en)
+			}
+		})
+		_ = runner.Run(bCtx)
+	}()
+}
+
+func (m *Manager) stopBotRunner(ba *botAppRuntime) {
+	if ba == nil {
+		return
+	}
+	ba.mu.Lock()
+	cancel := ba.cancel
+	done := ba.done
+	ba.cancel = nil
+	ba.done = nil
+	prev := ba.status
+	botID := ba.cfg.BotID
+	if ba.client != nil && ba.client.HasBotToken() && ba.client.HasAppToken() {
+		ba.status.state = ConnStateStopped
+		ba.status.lastError = ""
+		ba.status.errorCode = ""
+	} else {
+		ba.status = liveConnStatus{state: ConnStateUnconfigured}
+	}
+	next := ba.status
+	ba.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	if done != nil {
+		select {
+		case <-done:
+		case <-time.After(2 * time.Second):
+		}
+	}
+	if prev.state != next.state {
+		m.mu.RLock()
+		en := m.cfg.Enabled
+		m.mu.RUnlock()
+		m.emitStatusChangeAsync("bot", botID, next, false, en)
+	}
+}
+
+// --- Configuration, Bot Bindings, Verification & Status APIs ---
+
+// Status returns a 100% redacted live snapshot for GET /api/slack-bridge/status.
+func (m *Manager) Status(ctx context.Context) BridgeStatus {
+	m.lifecycleMu.Lock()
+	running := m.running
+	m.lifecycleMu.Unlock()
+
+	m.mu.RLock()
+	cfg := m.cfg
+	toks := cloneTokenBundle(m.tokens)
+	pUserID := m.primaryBotUserID
+	pBotID := m.primaryBotID
+	pStatus := m.primaryStatus
+	m.mu.RUnlock()
+
+	primaryConfigured := toks.PrimaryBotToken != "" && toks.PrimaryAppToken != ""
+	pConnState := pStatus.state
+	if !primaryConfigured {
+		pConnState = ConnStateUnconfigured
+	} else if !running && (pConnState == "" || pConnState == ConnStateConnecting || pConnState == ConnStateConnected) {
+		pConnState = ConnStateStopped
+	}
+
+	// Build bot status list merging all local PA bots with any stored bindings.
+	localBots := m.host.ListLocalBots()
+	localByID := make(map[string]LocalBotInfo, len(localBots))
+	for _, lb := range localBots {
+		localByID[lb.ID] = lb
+	}
+
+	channelMaps, _ := m.store.ListChannelMaps()
+	gianBySlack := make(map[string]string, len(channelMaps))
+	for _, cm := range channelMaps {
+		gianBySlack[cm.SlackChannelID] = cm.GianConvID
+	}
+
+	seenBots := make(map[string]struct{})
+	botsOut := make([]BotStatus, 0, len(localBots))
+
+	buildBotStatus := func(botID string, lb *LocalBotInfo, ba *botAppRuntime) BotStatus {
+		memberID := "bot_" + botID
+		displayName := botID
+		handle := ""
+		if lb != nil {
+			if lb.MemberID != "" {
+				memberID = lb.MemberID
+			}
+			if lb.DisplayName != "" {
+				displayName = lb.DisplayName
+			}
+			handle = lb.Handle
+		}
+		bt := toks.Bots[botID]
+		st := BotStatus{
+			BotID:           botID,
+			MemberID:        memberID,
+			DisplayName:     displayName,
+			Handle:          handle,
+			BotTokenSet:     bt.BotToken != "",
+			BotTokenMasked:  RedactToken(bt.BotToken),
+			AppTokenSet:     bt.AppToken != "",
+			AppTokenMasked:  RedactToken(bt.AppToken),
+			ConnectionState: ConnStateUnconfigured,
+		}
+		if ba != nil {
+			ba.mu.Lock()
+			bCfg := ba.cfg
+			bLive := ba.status
+			dmErr := ba.dmError
+			dmErrCode := ba.dmErrorCode
+			ba.mu.Unlock()
+			st.SlackAppID = bCfg.SlackAppID
+			st.SlackBotUserID = bCfg.SlackBotUserID
+			st.SlackBotID = bCfg.SlackBotID
+			st.DMChannelID = bCfg.SlackDMChannelID
+			if st.DMChannelID == "" {
+				st.DMError = dmErr
+				st.DMErrorCode = dmErrCode
+			}
+			if st.DMChannelID != "" {
+				st.GianConvID = gianBySlack[st.DMChannelID]
+			}
+			if st.DisplayName == botID && bCfg.DisplayName != "" {
+				st.DisplayName = bCfg.DisplayName
+			}
+			st.Configured = st.BotTokenSet && st.AppTokenSet
+			if st.Configured {
+				if running {
+					st.ConnectionState = bLive.state
+				} else {
+					st.ConnectionState = ConnStateStopped
+				}
+				st.LastError = bLive.lastError
+				st.ErrorCode = bLive.errorCode
+				st.ConnectedAt = bLive.connectedAt
+			}
+		}
+		return st
+	}
+
+	m.botAppsMu.RLock()
+	for _, lb := range localBots {
+		seenBots[lb.ID] = struct{}{}
+		lbCopy := lb
+		botsOut = append(botsOut, buildBotStatus(lb.ID, &lbCopy, m.botAppsByBotID[lb.ID]))
+	}
+	for botID, ba := range m.botAppsByBotID {
+		if _, ok := seenBots[botID]; ok {
+			continue
+		}
+		seenBots[botID] = struct{}{}
+		botsOut = append(botsOut, buildBotStatus(botID, nil, ba))
+	}
+	m.botAppsMu.RUnlock()
+
+	sort.Slice(botsOut, func(i, j int) bool {
+		return botsOut[i].BotID < botsOut[j].BotID
+	})
+
+	// Build local channel mapping list and unmapped local channel picker list.
+	convMeta := make(map[string]c.Conversation)
+	if lc := m.host.LocalClient(); lc != nil {
+		if convs, err := lc.ListConversations(ctx, m.host.LocalCompanyID()); err == nil {
+			for _, conv := range convs {
+				convMeta[conv.ID] = conv
+			}
+		}
+	}
+	mappedGian := make(map[string]bool, len(channelMaps))
+	localMaps := make([]LocalChannelMappingStatus, 0, len(channelMaps))
+	for _, cm := range channelMaps {
+		mappedGian[cm.GianConvID] = true
+		item := LocalChannelMappingStatus{
+			GianConvID:     cm.GianConvID,
+			SlackChannelID: cm.SlackChannelID,
+		}
+		if conv, ok := convMeta[cm.GianConvID]; ok {
+			item.Name = conv.Name
+			item.Kind = string(conv.Kind)
+		}
+		localMaps = append(localMaps, item)
+	}
+	unmappedChannels := make([]LocalChannelInfo, 0)
+	for _, conv := range convMeta {
+		if conv.Archived || conv.Kind == c.DM || mappedGian[conv.ID] {
+			continue
+		}
+		unmappedChannels = append(unmappedChannels, LocalChannelInfo{
+			GianConvID: conv.ID,
+			Name:       conv.Name,
+			Kind:       string(conv.Kind),
+		})
+	}
+	sort.Slice(unmappedChannels, func(i, j int) bool {
+		if unmappedChannels[i].Name != unmappedChannels[j].Name {
+			return unmappedChannels[i].Name < unmappedChannels[j].Name
+		}
+		return unmappedChannels[i].GianConvID < unmappedChannels[j].GianConvID
+	})
+
+	return BridgeStatus{
+		Enabled:          cfg.Enabled,
+		Running:          running,
+		OwnerSlackUserID: cfg.OwnerSlackUserID,
+		ThinkingEmoji:    NormalizeThinkingEmoji(cfg.ThinkingEmoji),
+		DoneEmoji:        NormalizeDoneEmoji(cfg.DoneEmoji),
+		AutoChannels:     cfg.AutoChannels,
+		SecretBackend:    m.secrets.Backend(),
+		PrimaryApp: PrimaryAppStatus{
+			Configured:      primaryConfigured,
+			BotTokenSet:     toks.PrimaryBotToken != "",
+			BotTokenMasked:  RedactToken(toks.PrimaryBotToken),
+			AppTokenSet:     toks.PrimaryAppToken != "",
+			AppTokenMasked:  RedactToken(toks.PrimaryAppToken),
+			UserTokenSet:    toks.PrimaryUserToken != "",
+			UserTokenMasked: RedactToken(toks.PrimaryUserToken),
+			SlackBotUserID:  pUserID,
+			SlackBotID:      pBotID,
+			ConnectionState: pConnState,
+			LastError:       pStatus.lastError,
+			ErrorCode:       pStatus.errorCode,
+			ConnectedAt:     pStatus.connectedAt,
+		},
+		Bots:                  botsOut,
+		LocalChannelMappings:  localMaps,
+		UnmappedLocalChannels: unmappedChannels,
+	}
+}
+
+// UpdateConfig validates, persists, and live-reloads global bridge configuration and optional primary tokens.
+func (m *Manager) UpdateConfig(ctx context.Context, req ConfigUpdateRequest) (BridgeStatus, error) {
+	if req.OwnerSlackUserID != nil {
+		if err := ValidateOwnerSlackUserID(*req.OwnerSlackUserID); err != nil {
+			return BridgeStatus{}, err
+		}
+	}
+	if req.PrimaryBotToken != nil {
+		if err := validateOptionalTokenPrefix("primaryBotToken", *req.PrimaryBotToken, "xoxb-"); err != nil {
+			return BridgeStatus{}, err
+		}
+	}
+	if req.PrimaryAppToken != nil {
+		if err := validateOptionalTokenPrefix("primaryAppToken", *req.PrimaryAppToken, "xapp-"); err != nil {
+			return BridgeStatus{}, err
+		}
+	}
+	if req.PrimaryUserToken != nil {
+		if err := validateOptionalTokenPrefix("primaryUserToken", *req.PrimaryUserToken, "xoxp-"); err != nil {
+			return BridgeStatus{}, err
+		}
+	}
+
+	m.mu.RLock()
+	prevOwnerID := m.cfg.OwnerSlackUserID
+	nextCfg := m.cfg
+	nextCfg.ChannelMap = copyStringMap(m.cfg.ChannelMap)
+	m.mu.RUnlock()
+
+	if req.Enabled != nil {
+		nextCfg.Enabled = *req.Enabled
+	}
+	if req.OwnerSlackUserID != nil {
+		nextCfg.OwnerSlackUserID = strings.TrimSpace(*req.OwnerSlackUserID)
+	}
+	ownerChanged := nextCfg.OwnerSlackUserID != prevOwnerID
+	if req.ThinkingEmoji != nil {
+		nextCfg.ThinkingEmoji = NormalizeThinkingEmoji(*req.ThinkingEmoji)
+	}
+	if req.DoneEmoji != nil {
+		nextCfg.DoneEmoji = NormalizeDoneEmoji(*req.DoneEmoji)
+	}
+	if req.AutoChannels != nil {
+		nextCfg.AutoChannels = *req.AutoChannels
+	}
+	if req.ChannelMap != nil {
+		cleaned := make(map[string]string, len(req.ChannelMap))
+		for k, v := range req.ChannelMap {
+			gk := strings.TrimSpace(k)
+			sv := strings.TrimSpace(v)
+			if gk != "" && sv != "" {
+				cleaned[gk] = sv
+			}
+		}
+		nextCfg.ChannelMap = cleaned
+	}
+
+	tokensChanged := req.PrimaryBotToken != nil || req.PrimaryAppToken != nil || req.PrimaryUserToken != nil
+	var nextTokens TokenBundle
+	if tokensChanged {
+		var err error
+		nextTokens, err = m.secrets.Update(func(b *TokenBundle) error {
+			if req.PrimaryBotToken != nil {
+				b.PrimaryBotToken = strings.TrimSpace(*req.PrimaryBotToken)
+			}
+			if req.PrimaryAppToken != nil {
+				b.PrimaryAppToken = strings.TrimSpace(*req.PrimaryAppToken)
+			}
+			if req.PrimaryUserToken != nil {
+				b.PrimaryUserToken = strings.TrimSpace(*req.PrimaryUserToken)
+			}
+			return nil
+		})
+		if err != nil {
+			return BridgeStatus{}, err
+		}
+	}
+
+	if err := m.store.SaveConfig(nextCfg); err != nil {
+		return BridgeStatus{}, err
+	}
+	if req.ChannelMap != nil {
+		// channelMap is the authoritative full map of non-DM local channel mappings:
+		// delete any non-DM channel_map row that was omitted or set to "".
+		protectedDMGian, protectedDMSlack := m.protectedDMMappings(ctx)
+		existingMaps, err := m.store.ListChannelMaps()
+		if err != nil {
+			return BridgeStatus{}, err
+		}
+		for _, cm := range existingMaps {
+			if protectedDMGian[cm.GianConvID] || protectedDMSlack[cm.SlackChannelID] {
+				continue
+			}
+			if _, keep := nextCfg.ChannelMap[cm.GianConvID]; !keep {
+				if err := m.store.DeleteChannelMapByGianConv(cm.GianConvID); err != nil {
+					return BridgeStatus{}, err
+				}
+			}
+		}
+		for gianID, slackID := range nextCfg.ChannelMap {
+			if err := m.store.SetChannelMap(gianID, slackID); err != nil {
+				return BridgeStatus{}, err
+			}
+		}
+	}
+
+	m.mu.Lock()
+	m.cfg = nextCfg
+	if tokensChanged {
+		m.tokens = nextTokens
+		m.primary = NewSlackClient(m.apiBaseURL, nextTokens.PrimaryBotToken, nextTokens.PrimaryAppToken, nextTokens.PrimaryUserToken, m.httpClient)
+		m.primaryBotUserID = ""
+		m.primaryBotID = ""
+	}
+	m.mu.Unlock()
+
+	// Apply live start / stop / primary reload / owner DM re-resolution.
+	m.lifecycleMu.Lock()
+	if !m.closed && m.rootCtx != nil {
+		if nextCfg.Enabled && !m.running {
+			m.startLocked()
+		} else if !nextCfg.Enabled && m.running {
+			stopCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+			m.stopLocked(stopCtx)
+			cancel()
+		} else if nextCfg.Enabled && m.running {
+			if tokensChanged {
+				m.stopPrimaryRunner()
+				m.startPrimaryRunnerLocked(m.rootCtx)
+			}
+			if ownerChanged && nextCfg.OwnerSlackUserID != "" {
+				ownerID := nextCfg.OwnerSlackUserID
+				runCtx := m.rootCtx
+				m.runWG.Add(1)
+				go func() {
+					defer m.runWG.Done()
+					resolveCtx, cancel := context.WithTimeout(runCtx, 20*time.Second)
+					defer cancel()
+					m.reResolveBotDMs(resolveCtx, ownerID)
+				}()
+			}
+		}
+	}
+	m.lifecycleMu.Unlock()
+
+	return m.Status(ctx), nil
+}
+
+// DeleteChannelMapping removes a single non-DM local channel mapping from SQLite and config.
+func (m *Manager) DeleteChannelMapping(ctx context.Context, gianConvID string) error {
+	gianConvID = strings.TrimSpace(gianConvID)
+	if gianConvID == "" {
+		return &ValidationError{Message: "gianConvId is required"}
+	}
+	protectedDMGian, protectedDMSlack := m.protectedDMMappings(ctx)
+	if protectedDMGian[gianConvID] {
+		return &ValidationError{Message: "DM channel mappings are managed by bot bindings; unbind the bot to remove its DM mapping"}
+	}
+	if slackID, ok, err := m.store.SlackChannelForGian(gianConvID); err == nil && ok && protectedDMSlack[slackID] {
+		return &ValidationError{Message: "DM channel mappings are managed by bot bindings; unbind the bot to remove its DM mapping"}
+	}
+
+	if err := m.store.DeleteChannelMapByGianConv(gianConvID); err != nil {
+		return err
+	}
+
+	m.mu.Lock()
+	nextCfg := m.cfg
+	nextCfg.ChannelMap = copyStringMap(m.cfg.ChannelMap)
+	delete(nextCfg.ChannelMap, gianConvID)
+	m.cfg = nextCfg
+	m.mu.Unlock()
+
+	return m.store.SaveConfig(nextCfg)
+}
+
+func (m *Manager) protectedDMMappings(ctx context.Context) (map[string]bool, map[string]bool) {
+	dmGian := make(map[string]bool)
+	dmSlack := make(map[string]bool)
+
+	m.botAppsMu.RLock()
+	for _, ba := range m.botAppsByBotID {
+		ba.mu.Lock()
+		if ba.cfg.SlackDMChannelID != "" {
+			dmSlack[ba.cfg.SlackDMChannelID] = true
+		}
+		ba.mu.Unlock()
+	}
+	m.botAppsMu.RUnlock()
+
+	if lc := m.host.LocalClient(); lc != nil {
+		if convs, err := lc.ListConversations(ctx, m.host.LocalCompanyID()); err == nil {
+			for _, conv := range convs {
+				if conv.Kind == c.DM {
+					dmGian[conv.ID] = true
+				}
+			}
+		}
+	}
+	return dmGian, dmSlack
+}
+
+// UpsertBot binds or updates a local Gian bot to its dedicated native Slack App,
+// optionally verifying live Slack API connectivity before persisting, and hot-reloads
+// that bot's Socket Mode stream if the bridge is running.
+func (m *Manager) UpsertBot(ctx context.Context, botID string, req BotUpsertRequest) (BotStatus, *BotTestResult, error) {
+	botID = strings.TrimSpace(botID)
+	if botID == "" {
+		return BotStatus{}, nil, &ValidationError{Message: "botId is required"}
+	}
+	lb, exists := m.host.LookupLocalBot(botID)
+	if !exists {
+		return BotStatus{}, nil, &NotFoundError{Message: fmt.Sprintf("local bot %q not found", botID)}
+	}
+	botID = lb.ID
+
+	if req.BotToken != nil {
+		if err := validateOptionalTokenPrefix("botToken", *req.BotToken, "xoxb-"); err != nil {
+			return BotStatus{}, nil, err
+		}
+	}
+	if req.AppToken != nil {
+		if err := validateOptionalTokenPrefix("appToken", *req.AppToken, "xapp-"); err != nil {
+			return BotStatus{}, nil, err
+		}
+	}
+
+	existingBinding, _, err := m.store.GetBotBinding(botID)
+	if err != nil {
+		return BotStatus{}, nil, err
+	}
+	m.mu.RLock()
+	existingToks := m.tokens.Bots[botID]
+	ownerSlackUserID := m.cfg.OwnerSlackUserID
+	m.mu.RUnlock()
+
+	botToken := existingToks.BotToken
+	if req.BotToken != nil {
+		botToken = strings.TrimSpace(*req.BotToken)
+	}
+	appToken := existingToks.AppToken
+	if req.AppToken != nil {
+		appToken = strings.TrimSpace(*req.AppToken)
+	}
+	if botToken == "" {
+		return BotStatus{}, nil, &ValidationError{Message: "botToken is required"}
+	}
+	if appToken == "" {
+		return BotStatus{}, nil, &ValidationError{Message: "appToken is required"}
+	}
+
+	slackAppID := existingBinding.SlackAppID
+	if req.SlackAppID != nil {
+		slackAppID = strings.TrimSpace(*req.SlackAppID)
+	}
+	dmChannelID := existingBinding.SlackDMChannelID
+	if req.DMChannelID != nil {
+		dmChannelID = strings.TrimSpace(*req.DMChannelID)
+	}
+	slackBotUserID := existingBinding.SlackBotUserID
+	slackBotID := existingBinding.SlackBotID
+
+	var verifyRes *BotTestResult
+	if req.Verify {
+		res := m.verifyCredentials(ctx, botID, botToken, appToken, ownerSlackUserID)
+		verifyRes = &res
+		if !res.OK {
+			return BotStatus{}, verifyRes, &VerificationError{Result: res}
+		}
+		if res.SlackBotUserID != "" {
+			slackBotUserID = res.SlackBotUserID
+		}
+		if res.SlackBotID != "" {
+			slackBotID = res.SlackBotID
+		}
+		if req.DMChannelID == nil && res.DMChannelID != "" {
+			dmChannelID = res.DMChannelID
+		}
+	}
+
+	// Store tokens strictly in SecretStore (NEVER SQLite).
+	nextTokens, err := m.secrets.Update(func(b *TokenBundle) error {
+		b.Bots[botID] = BotTokens{
+			BotToken: botToken,
+			AppToken: appToken,
+		}
+		return nil
+	})
+	if err != nil {
+		return BotStatus{}, verifyRes, err
+	}
+
+	binding := BotBinding{
+		BotID:            botID,
+		GianMemberID:     "bot_" + botID,
+		DisplayName:      lb.DisplayName,
+		SlackAppID:       slackAppID,
+		SlackBotUserID:   slackBotUserID,
+		SlackBotID:       slackBotID,
+		SlackDMChannelID: dmChannelID,
+	}
+	if err := m.store.UpsertBotBinding(binding); err != nil {
+		return BotStatus{}, verifyRes, err
+	}
+
+	// If DM channel changed (e.g., ownerSlackUserId changed and re-resolved), clear stale mapping.
+	if existingBinding.SlackDMChannelID != "" && existingBinding.SlackDMChannelID != dmChannelID {
+		_ = m.store.DeleteChannelMapBySlackChannel(existingBinding.SlackDMChannelID)
+	}
+	// Map local DM conversation to Slack native DM channel immediately if known.
+	if dmChannelID != "" {
+		if conv, dmErr := m.host.OpenLocalDM(ctx, botID); dmErr == nil && conv.ID != "" {
+			_ = m.store.SetChannelMap(conv.ID, dmChannelID)
+		}
+	}
+
+	// Stop previous runner for this bot, install updated runtime, and hot-reload if running.
+	newRT := &botAppRuntime{
+		cfg: BotAppConfig{
+			BotID:            binding.BotID,
+			GianMemberID:     binding.GianMemberID,
+			DisplayName:      binding.DisplayName,
+			SlackAppID:       binding.SlackAppID,
+			SlackBotUserID:   binding.SlackBotUserID,
+			SlackBotID:       binding.SlackBotID,
+			SlackDMChannelID: binding.SlackDMChannelID,
+			SlackBotToken:    botToken,
+			SlackAppToken:    appToken,
+		},
+		client: NewSlackClient(m.apiBaseURL, botToken, appToken, "", m.httpClient),
+		status: liveConnStatus{state: ConnStateStopped},
+	}
+
+	m.mu.Lock()
+	m.tokens = nextTokens
+	m.mu.Unlock()
+
+	m.botAppsMu.Lock()
+	oldRT := m.botAppsByBotID[botID]
+	m.botAppsByBotID[botID] = newRT
+	m.rebuildBotAppIndexesLocked()
+	m.botAppsMu.Unlock()
+
+	if oldRT != nil {
+		m.stopBotRunner(oldRT)
+	}
+
+	m.lifecycleMu.Lock()
+	if m.running && !m.closed && m.rootCtx != nil {
+		m.startBotRunner(m.rootCtx, newRT)
+	}
+	m.lifecycleMu.Unlock()
+
+	// Find updated redacted BotStatus.
+	st := m.Status(ctx)
+	for _, bs := range st.Bots {
+		if bs.BotID == botID {
+			return bs, verifyRes, nil
+		}
+	}
+	return BotStatus{BotID: botID}, verifyRes, nil
+}
+
+// DeleteBot unbinds a local Gian bot from Slack, stops its Socket Mode stream,
+// purges its tokens from SecretStore, and removes its binding from SQLite.
+func (m *Manager) DeleteBot(ctx context.Context, botID string) error {
+	botID = strings.TrimSpace(botID)
+	if botID == "" {
+		return &ValidationError{Message: "botId is required"}
+	}
+	if lb, ok := m.host.LookupLocalBot(botID); ok {
+		botID = lb.ID
+	}
+
+	m.botAppsMu.Lock()
+	oldRT := m.botAppsByBotID[botID]
+	delete(m.botAppsByBotID, botID)
+	m.rebuildBotAppIndexesLocked()
+	m.botAppsMu.Unlock()
+
+	if oldRT != nil {
+		m.stopBotRunner(oldRT)
+		if oldRT.cfg.SlackDMChannelID != "" {
+			_ = m.store.DeleteChannelMapBySlackChannel(oldRT.cfg.SlackDMChannelID)
+		}
+	}
+
+	nextTokens, err := m.secrets.Update(func(b *TokenBundle) error {
+		delete(b.Bots, botID)
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	m.mu.Lock()
+	m.tokens = nextTokens
+	enabledNow := m.cfg.Enabled
+	m.mu.Unlock()
+
+	if err := m.store.DeleteBotBinding(botID); err != nil {
+		return err
+	}
+	m.lifecycleMu.Lock()
+	runningNow := m.running
+	m.lifecycleMu.Unlock()
+	m.emitStatusChangeAsync("bot", botID, liveConnStatus{state: ConnStateUnconfigured}, runningNow, enabledNow)
+	return nil
+}
+
+// TestBot runs live Slack API connectivity verification (auth.test, apps.connections.open,
+// and optional conversations.open) for a configured bot without leaking tokens or WSS URLs.
+func (m *Manager) TestBot(ctx context.Context, botID string, req BotTestRequest) (BotTestResult, error) {
+	botID = strings.TrimSpace(botID)
+	if botID == "" {
+		return BotTestResult{}, &ValidationError{Message: "botId is required"}
+	}
+	if strings.TrimSpace(req.OwnerSlackUserID) != "" {
+		if err := ValidateOwnerSlackUserID(req.OwnerSlackUserID); err != nil {
+			return BotTestResult{}, err
+		}
+	}
+	if lb, ok := m.host.LookupLocalBot(botID); ok {
+		botID = lb.ID
+	}
+
+	m.mu.RLock()
+	storedToks := m.tokens.Bots[botID]
+	ownerID := m.cfg.OwnerSlackUserID
+	m.mu.RUnlock()
+
+	botToken := strings.TrimSpace(req.BotToken)
+	if botToken == "" {
+		botToken = storedToks.BotToken
+	}
+	appToken := strings.TrimSpace(req.AppToken)
+	if appToken == "" {
+		appToken = storedToks.AppToken
+	}
+	if strings.TrimSpace(req.OwnerSlackUserID) != "" {
+		ownerID = strings.TrimSpace(req.OwnerSlackUserID)
+	}
+	if botToken == "" && appToken == "" {
+		return BotTestResult{}, &NotFoundError{Message: fmt.Sprintf("slack credentials not configured for bot %q", botID)}
+	}
+	if botToken != "" {
+		if err := validateOptionalTokenPrefix("botToken", botToken, "xoxb-"); err != nil {
+			return BotTestResult{}, err
+		}
+	}
+	if appToken != "" {
+		if err := validateOptionalTokenPrefix("appToken", appToken, "xapp-"); err != nil {
+			return BotTestResult{}, err
+		}
+	}
+	return m.verifyCredentials(ctx, botID, botToken, appToken, ownerID), nil
+}
+
+// TestPrimary runs live Slack API connectivity verification (auth.test, apps.connections.open,
+// and optional user-token auth.test) for the shared/primary Slack App without leaking secrets or WSS URLs.
+func (m *Manager) TestPrimary(ctx context.Context, req PrimaryTestRequest) (PrimaryTestResult, error) {
+	m.mu.RLock()
+	storedBot := m.tokens.PrimaryBotToken
+	storedApp := m.tokens.PrimaryAppToken
+	storedUser := m.tokens.PrimaryUserToken
+	m.mu.RUnlock()
+
+	botToken := strings.TrimSpace(req.BotToken)
+	if botToken == "" {
+		botToken = storedBot
+	}
+	appToken := strings.TrimSpace(req.AppToken)
+	if appToken == "" {
+		appToken = storedApp
+	}
+	userToken := strings.TrimSpace(req.UserToken)
+	if userToken == "" {
+		userToken = storedUser
+	}
+	if botToken == "" && appToken == "" && userToken == "" {
+		return PrimaryTestResult{}, &NotFoundError{Message: "primary slack app credentials not configured"}
+	}
+	if botToken != "" {
+		if err := validateOptionalTokenPrefix("botToken", botToken, "xoxb-"); err != nil {
+			return PrimaryTestResult{}, err
+		}
+	}
+	if appToken != "" {
+		if err := validateOptionalTokenPrefix("appToken", appToken, "xapp-"); err != nil {
+			return PrimaryTestResult{}, err
+		}
+	}
+	if userToken != "" {
+		if err := validateOptionalTokenPrefix("userToken", userToken, "xoxp-"); err != nil {
+			return PrimaryTestResult{}, err
+		}
+	}
+
+	res := PrimaryTestResult{}
+	client := NewSlackClient(m.apiBaseURL, botToken, appToken, userToken, m.httpClient)
+
+	auth, authErr := client.AuthTest(ctx)
+	if authErr != nil {
+		res.AuthTest = VerificationStepResult{OK: false, Error: SanitizeError(authErr), ErrorCode: ClassifyErrorCode(authErr)}
+	} else {
+		res.AuthTest = VerificationStepResult{OK: true}
+		res.Team = auth.Team
+		res.TeamID = auth.TeamID
+		res.BotUser = auth.User
+		res.SlackBotUserID = strings.TrimSpace(auth.UserID)
+		res.SlackBotID = strings.TrimSpace(auth.BotID)
+	}
+
+	if _, smErr := client.OpenSocketModeConnection(ctx); smErr != nil {
+		res.SocketMode = VerificationStepResult{OK: false, Error: SanitizeError(smErr), ErrorCode: ClassifyErrorCode(smErr)}
+	} else {
+		res.SocketMode = VerificationStepResult{OK: true}
+	}
+
+	if userToken == "" {
+		res.UserAuth = VerificationStepResult{OK: true, Skipped: true}
+	} else if uAuth, uErr := client.UserAuthTest(ctx); uErr != nil {
+		res.UserAuth = VerificationStepResult{OK: false, Error: SanitizeError(uErr), ErrorCode: ClassifyErrorCode(uErr)}
+	} else {
+		res.UserAuth = VerificationStepResult{OK: true}
+		res.UserDisplay = uAuth.User
+		res.UserID = strings.TrimSpace(uAuth.UserID)
+	}
+
+	res.OK = res.AuthTest.OK && res.SocketMode.OK && (res.UserAuth.OK || res.UserAuth.Skipped)
+	return res, nil
+}
+
+// GenerateManifest produces a ready-to-paste Slack App Manifest for a local Gian bot.
+func (m *Manager) GenerateManifest(botID string) (ManifestResponse, error) {
+	botID = strings.TrimSpace(botID)
+	if botID == "" {
+		return ManifestResponse{}, &ValidationError{Message: "botId is required"}
+	}
+	lb, ok := m.host.LookupLocalBot(botID)
+	if !ok {
+		return ManifestResponse{}, &NotFoundError{Message: fmt.Sprintf("local bot %q not found", botID)}
+	}
+	return GenerateBotManifest(lb)
+}
+
+// GeneratePrimaryManifest produces a ready-to-paste Slack App Manifest for the shared/primary app.
+func (m *Manager) GeneratePrimaryManifest() (ManifestResponse, error) {
+	return GeneratePrimaryManifest()
+}
+
+func (m *Manager) verifyCredentials(ctx context.Context, botID, botToken, appToken, ownerSlackUserID string) BotTestResult {
+	res := BotTestResult{BotID: botID}
+	client := NewSlackClient(m.apiBaseURL, botToken, appToken, "", m.httpClient)
+
+	auth, authErr := client.AuthTest(ctx)
+	if authErr != nil {
+		res.AuthTest = VerificationStepResult{OK: false, Error: SanitizeError(authErr), ErrorCode: ClassifyErrorCode(authErr)}
+	} else {
+		res.AuthTest = VerificationStepResult{OK: true}
+		res.Team = auth.Team
+		res.TeamID = auth.TeamID
+		res.BotUser = auth.User
+		res.SlackBotUserID = strings.TrimSpace(auth.UserID)
+		res.SlackBotID = strings.TrimSpace(auth.BotID)
+	}
+
+	if _, smErr := client.OpenSocketModeConnection(ctx); smErr != nil {
+		res.SocketMode = VerificationStepResult{OK: false, Error: SanitizeError(smErr), ErrorCode: ClassifyErrorCode(smErr)}
+	} else {
+		// Deliberately discard the WSS URL so it is never exposed in API responses or logs.
+		res.SocketMode = VerificationStepResult{OK: true}
+	}
+
+	if strings.TrimSpace(ownerSlackUserID) == "" {
+		res.DMOpen = VerificationStepResult{OK: true, Skipped: true}
+	} else if !res.AuthTest.OK {
+		res.DMOpen = VerificationStepResult{OK: false, Skipped: true, Error: "skipped because auth.test failed", ErrorCode: ErrCodeAuthFailed}
+	} else {
+		dmID, dmErr := client.OpenDMConversation(ctx, ownerSlackUserID)
+		if dmErr != nil {
+			res.DMOpen = VerificationStepResult{OK: false, Error: SanitizeError(dmErr), ErrorCode: ClassifyErrorCode(dmErr)}
+		} else {
+			res.DMOpen = VerificationStepResult{OK: true}
+			res.DMChannelID = dmID
+		}
+	}
+
+	res.OK = res.AuthTest.OK && res.SocketMode.OK && (res.DMOpen.OK || res.DMOpen.Skipped)
+	return res
+}
+
+func validateOptionalTokenPrefix(field, val, prefix string) error {
+	v := strings.TrimSpace(val)
+	if v == "" {
+		return nil
+	}
+	if !strings.HasPrefix(v, prefix) {
+		return &ValidationError{Message: fmt.Sprintf("%s must start with %q", field, prefix)}
+	}
+	return nil
+}
+
+func copyStringMap(in map[string]string) map[string]string {
+	out := make(map[string]string, len(in))
+	for k, v := range in {
+		out[k] = v
+	}
+	return out
+}
+
+// --- Internal Helpers & Bot Indexing ---
+
+func (m *Manager) primaryClient() *SlackClient {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.primary
+}
+
+func (m *Manager) ownerSlackUserID() string {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.cfg.OwnerSlackUserID
+}
+
+func (m *Manager) channelLock(slackChannelID string) *sync.Mutex {
+	m.chanLocksMu.Lock()
+	defer m.chanLocksMu.Unlock()
+	mu, ok := m.chanLocks[slackChannelID]
+	if !ok {
+		mu = &sync.Mutex{}
+		m.chanLocks[slackChannelID] = mu
+	}
+	return mu
+}
+
+func (m *Manager) canonicalLocalBotMemberID(idOrMemberID string) string {
+	if lb, ok := m.host.LookupLocalBot(idOrMemberID); ok {
+		return "bot_" + lb.ID
+	}
+	return idOrMemberID
+}
+
+func (m *Manager) rebuildBotAppIndexesLocked() {
+	m.botAppsByGianID = make(map[string]*botAppRuntime, len(m.botAppsByBotID))
+	m.botAppsByUserID = make(map[string]*botAppRuntime, len(m.botAppsByBotID))
+	m.botAppsBySlkBot = make(map[string]*botAppRuntime, len(m.botAppsByBotID))
+	m.botAppsByDMChan = make(map[string]*botAppRuntime, len(m.botAppsByBotID))
+	for _, ba := range m.botAppsByBotID {
+		ba.mu.Lock()
+		cfg := ba.cfg
+		ba.mu.Unlock()
+		if cfg.GianMemberID != "" {
+			m.botAppsByGianID[cfg.GianMemberID] = ba
+		}
+		if cfg.SlackBotUserID != "" {
+			m.botAppsByUserID[cfg.SlackBotUserID] = ba
+		}
+		if cfg.SlackBotID != "" {
+			m.botAppsBySlkBot[cfg.SlackBotID] = ba
+		}
+		if cfg.SlackDMChannelID != "" {
+			m.botAppsByDMChan[cfg.SlackDMChannelID] = ba
+		}
+	}
+}
+
+func (m *Manager) botAppByMemberOrBotID(id string) *botAppRuntime {
+	if id == "" {
+		return nil
+	}
+	m.botAppsMu.RLock()
+	defer m.botAppsMu.RUnlock()
+	if ba, ok := m.botAppsByGianID[id]; ok {
+		return ba
+	}
+	if ba, ok := m.botAppsByBotID[id]; ok {
+		return ba
+	}
+	if trimmed, had := strings.CutPrefix(id, "bot_"); had {
+		if ba, ok := m.botAppsByBotID[trimmed]; ok {
+			return ba
+		}
+	}
+	return nil
+}
+
+func (m *Manager) botAppByDMChannel(slackChannelID string) *botAppRuntime {
+	if slackChannelID == "" {
+		return nil
+	}
+	m.botAppsMu.RLock()
+	defer m.botAppsMu.RUnlock()
+	return m.botAppsByDMChan[slackChannelID]
+}
+
+func (m *Manager) botAppConfigs() []BotAppConfig {
+	m.botAppsMu.RLock()
+	defer m.botAppsMu.RUnlock()
+	out := make([]BotAppConfig, 0, len(m.botAppsByBotID))
+	for _, ba := range m.botAppsByBotID {
+		ba.mu.Lock()
+		out = append(out, ba.cfg)
+		ba.mu.Unlock()
+	}
+	return out
+}
+
+func (m *Manager) allMembers() []MemberProfile {
+	bots := m.host.ListLocalBots()
+	out := make([]MemberProfile, 0, len(bots)+1)
+	owner := m.host.OwnerProfile()
+	if owner.ID != "" {
+		out = append(out, owner)
+	}
+	for _, lb := range bots {
+		out = append(out, MemberProfile{
+			ID:          "bot_" + lb.ID,
+			Kind:        c.Bot,
+			Handle:      lb.Handle,
+			DisplayName: lb.DisplayName,
+			AvatarURL:   lb.AvatarURL,
+		})
+	}
+	return out
+}
+
+func (m *Manager) resolveMember(memberID string) (MemberProfile, bool) {
+	owner := m.host.OwnerProfile()
+	if memberID == owner.ID || memberID == m.host.LocalOwner().ID {
+		return owner, true
+	}
+	if lb, ok := m.host.LookupLocalBot(memberID); ok {
+		return MemberProfile{
+			ID:          "bot_" + lb.ID,
+			Kind:        c.Bot,
+			Handle:      lb.Handle,
+			DisplayName: lb.DisplayName,
+			AvatarURL:   lb.AvatarURL,
+		}, true
+	}
+	return MemberProfile{}, false
+}
+
+func (m *Manager) isOwnBotSender(userID, botID string) bool {
+	if botID != "" {
+		return true
+	}
+	if userID == "" {
+		return false
+	}
+	m.mu.RLock()
+	pUserID := m.primaryBotUserID
+	m.mu.RUnlock()
+	if pUserID != "" && userID == pUserID {
+		return true
+	}
+	m.botAppsMu.RLock()
+	defer m.botAppsMu.RUnlock()
+	_, ok := m.botAppsByUserID[userID]
+	return ok
+}
+
+func (m *Manager) clientAndUseUserForTokenKind(tokenKind string) (*SlackClient, bool) {
+	primary := m.primaryClient()
+	if tokenKind == TokenKindUser {
+		return primary, true
+	}
+	if strings.HasPrefix(tokenKind, TokenKindBotAppPrefix) {
+		memberID := strings.TrimPrefix(tokenKind, TokenKindBotAppPrefix)
+		if ba := m.botAppByMemberOrBotID(memberID); ba != nil && ba.client != nil {
+			return ba.client, false
+		}
+	}
+	return primary, false
+}
+
+func (m *Manager) ensureBotInvited(ctx context.Context, slackChannelID, botUserID string) {
+	primary := m.primaryClient()
+	if slackChannelID == "" || botUserID == "" || !primary.HasBotToken() {
+		return
+	}
+	key := slackChannelID + ":" + botUserID
+	m.invitedMu.Lock()
+	already := m.invitedBots[key]
+	m.invitedMu.Unlock()
+	if already {
+		return
+	}
+	if err := primary.InviteToConversation(ctx, slackChannelID, botUserID); err != nil {
+		m.logger.Warn("invite bot to slack channel failed", "bot_user_id", botUserID, "channel", slackChannelID, "error", SanitizeError(err))
+		return
+	}
+	m.invitedMu.Lock()
+	m.invitedBots[key] = true
+	m.invitedMu.Unlock()
+}
+
+func (m *Manager) claimSlackEvent(key string) bool {
+	if key == "" {
+		return true
+	}
+	now := time.Now()
+	const ttl = 10 * time.Minute
+	m.slackDedupMu.Lock()
+	defer m.slackDedupMu.Unlock()
+	if len(m.slackDedup) > 4096 {
+		for k, ts := range m.slackDedup {
+			if now.Sub(ts) > ttl {
+				delete(m.slackDedup, k)
+			}
+		}
+	}
+	if ts, ok := m.slackDedup[key]; ok && now.Sub(ts) < ttl {
+		return false
+	}
+	m.slackDedup[key] = now
+	return true
+}
+
+func (m *Manager) releaseSlackEvent(key string) {
+	if key == "" {
+		return
+	}
+	m.slackDedupMu.Lock()
+	delete(m.slackDedup, key)
+	m.slackDedupMu.Unlock()
+}
+
+// --- Bot Init & Channel Mapping ---
+
+func (m *Manager) initBotApps(ctx context.Context) {
+	if primary := m.primaryClient(); primary.HasBotToken() {
+		if auth, err := primary.AuthTest(ctx); err == nil {
+			m.mu.Lock()
+			m.primaryBotUserID = strings.TrimSpace(auth.UserID)
+			m.primaryBotID = strings.TrimSpace(auth.BotID)
+			m.mu.Unlock()
+		}
+	}
+
+	ownerSlackID := m.ownerSlackUserID()
+
+	m.botAppsMu.RLock()
+	apps := make([]*botAppRuntime, 0, len(m.botAppsByBotID))
+	for _, ba := range m.botAppsByBotID {
+		apps = append(apps, ba)
+	}
+	m.botAppsMu.RUnlock()
+
+	for _, ba := range apps {
+		ba.mu.Lock()
+		cfg := ba.cfg
+		client := ba.client
+		ba.mu.Unlock()
+		if !client.HasBotToken() {
+			continue
+		}
+
+		changed := false
+		if cfg.SlackBotUserID == "" || cfg.SlackBotID == "" {
+			if auth, err := client.AuthTest(ctx); err == nil {
+				if cfg.SlackBotUserID == "" && strings.TrimSpace(auth.UserID) != "" {
+					cfg.SlackBotUserID = strings.TrimSpace(auth.UserID)
+					changed = true
+				}
+				if cfg.SlackBotID == "" && strings.TrimSpace(auth.BotID) != "" {
+					cfg.SlackBotID = strings.TrimSpace(auth.BotID)
+					changed = true
+				}
+			} else {
+				m.logger.Warn("slack auth.test failed for local bot", "bot_id", cfg.BotID, "error", SanitizeError(err))
+			}
+		}
+
+		if cfg.SlackDMChannelID == "" && ownerSlackID != "" {
+			if opened, err := client.OpenDMConversation(ctx, ownerSlackID); err == nil && opened != "" {
+				cfg.SlackDMChannelID = opened
+				changed = true
+				ba.mu.Lock()
+				ba.dmError = ""
+				ba.dmErrorCode = ""
+				ba.mu.Unlock()
+			} else if err != nil {
+				ba.mu.Lock()
+				ba.dmError = SanitizeError(err)
+				ba.dmErrorCode = ClassifyErrorCode(err)
+				ba.mu.Unlock()
+				m.logger.Warn("slack conversations.open failed for local bot", "bot_id", cfg.BotID, "error", SanitizeError(err))
+			}
+		}
+
+		if changed {
+			ba.mu.Lock()
+			ba.cfg = cfg
+			ba.mu.Unlock()
+			m.botAppsMu.Lock()
+			m.rebuildBotAppIndexesLocked()
+			m.botAppsMu.Unlock()
+			_ = m.store.UpsertBotBinding(BotBinding{
+				BotID:            cfg.BotID,
+				GianMemberID:     cfg.GianMemberID,
+				DisplayName:      cfg.DisplayName,
+				SlackAppID:       cfg.SlackAppID,
+				SlackBotUserID:   cfg.SlackBotUserID,
+				SlackBotID:       cfg.SlackBotID,
+				SlackDMChannelID: cfg.SlackDMChannelID,
+			})
+		}
+	}
+}
+
+// reResolveBotDMs re-runs conversations.open for every configured bot when ownerSlackUserId changes.
+func (m *Manager) reResolveBotDMs(ctx context.Context, ownerSlackID string) {
+	ownerSlackID = strings.TrimSpace(ownerSlackID)
+	if ownerSlackID == "" {
+		return
+	}
+	m.botAppsMu.RLock()
+	apps := make([]*botAppRuntime, 0, len(m.botAppsByBotID))
+	for _, ba := range m.botAppsByBotID {
+		apps = append(apps, ba)
+	}
+	m.botAppsMu.RUnlock()
+
+	for _, ba := range apps {
+		ba.mu.Lock()
+		cfg := ba.cfg
+		client := ba.client
+		ba.mu.Unlock()
+		if !client.HasBotToken() {
+			continue
+		}
+		opened, err := client.OpenDMConversation(ctx, ownerSlackID)
+		if err != nil {
+			ba.mu.Lock()
+			ba.dmError = SanitizeError(err)
+			ba.dmErrorCode = ClassifyErrorCode(err)
+			ba.mu.Unlock()
+			m.logger.Warn("slack conversations.open failed while re-resolving owner DM", "bot_id", cfg.BotID, "error", SanitizeError(err))
+			continue
+		}
+		if opened == "" {
+			continue
+		}
+		oldDM := cfg.SlackDMChannelID
+		cfg.SlackDMChannelID = opened
+		ba.mu.Lock()
+		ba.cfg = cfg
+		ba.dmError = ""
+		ba.dmErrorCode = ""
+		ba.mu.Unlock()
+
+		if oldDM != "" && oldDM != opened {
+			_ = m.store.DeleteChannelMapBySlackChannel(oldDM)
+		}
+		m.botAppsMu.Lock()
+		m.rebuildBotAppIndexesLocked()
+		m.botAppsMu.Unlock()
+		_ = m.store.UpsertBotBinding(BotBinding{
+			BotID:            cfg.BotID,
+			GianMemberID:     cfg.GianMemberID,
+			DisplayName:      cfg.DisplayName,
+			SlackAppID:       cfg.SlackAppID,
+			SlackBotUserID:   cfg.SlackBotUserID,
+			SlackBotID:       cfg.SlackBotID,
+			SlackDMChannelID: cfg.SlackDMChannelID,
+		})
+		if conv, dmErr := m.host.OpenLocalDM(ctx, cfg.BotID); dmErr == nil && conv.ID != "" {
+			_ = m.store.SetChannelMap(conv.ID, opened)
+		}
+	}
+}
+
+// EnsureChannels persists explicit local channel mappings, binds local bot DMs to their
+// native Slack DM channels (D...), and optionally auto-creates private Slack channels for
+// local-only Gian channels when autoChannels is enabled and a primary Slack bot token is set.
+func (m *Manager) EnsureChannels(ctx context.Context) error {
+	m.mu.RLock()
+	cfg := m.cfg
+	m.mu.RUnlock()
+
+	for gianID, slackID := range cfg.ChannelMap {
+		if err := m.store.SetChannelMap(gianID, slackID); err != nil {
+			return fmt.Errorf("persist channel map %s=%s: %w", gianID, slackID, err)
+		}
+	}
+
+	lc := m.host.LocalClient()
+	if lc == nil {
+		return nil
+	}
+	convs, err := lc.ListConversations(ctx, m.host.LocalCompanyID())
+	if err != nil {
+		return fmt.Errorf("list local gian conversations: %w", err)
+	}
+
+	primary := m.primaryClient()
+	var byName map[string]SlackChannel
+	if cfg.AutoChannels && primary.HasBotToken() {
+		slackChans, err := primary.ListConversations(ctx)
+		if err != nil {
+			return fmt.Errorf("list slack channels: %w", err)
+		}
+		byName = make(map[string]SlackChannel, len(slackChans))
+		for _, ch := range slackChans {
+			byName[strings.ToLower(ch.Name)] = ch
+		}
+	}
+
+	for _, conv := range convs {
+		if conv.Archived {
+			continue
+		}
+		if conv.Kind == c.DM {
+			if peerID := m.dmPeerBotID(ctx, conv.ID); peerID != "" {
+				if ba := m.botAppByMemberOrBotID(peerID); ba != nil {
+					ba.mu.Lock()
+					dmChanID := ba.cfg.SlackDMChannelID
+					ba.mu.Unlock()
+					if dmChanID != "" {
+						prevSlackID, mapped, err := m.store.SlackChannelForGian(conv.ID)
+						if err != nil {
+							return err
+						}
+						if !mapped || prevSlackID != dmChanID {
+							if err := m.store.SetChannelMap(conv.ID, dmChanID); err != nil {
+								return err
+							}
+						}
+						continue
+					}
+				}
+			}
+			continue
+		}
+
+		if !cfg.AutoChannels || !primary.HasBotToken() {
+			continue
+		}
+		if _, mapped, err := m.store.SlackChannelForGian(conv.ID); err != nil {
+			return err
+		} else if mapped {
+			continue
+		}
+
+		slug := sanitizeSlackChannelName(conv.Name)
+		if slug == "" {
+			slug = sanitizeSlackChannelName(conv.ID)
+		}
+		if slug == "" {
+			continue
+		}
+		ch, exists := byName[slug]
+		if !exists {
+			created, err := primary.CreateConversation(ctx, slug, true)
+			if err != nil {
+				return fmt.Errorf("create slack channel %q for %s: %w", slug, conv.ID, err)
+			}
+			ch = created
+			byName[slug] = ch
+		}
+		if cfg.OwnerSlackUserID != "" {
+			_ = primary.InviteToConversation(ctx, ch.ID, cfg.OwnerSlackUserID)
+		}
+		if err := m.store.SetChannelMap(conv.ID, ch.ID); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func sanitizeSlackChannelName(raw string) string {
+	raw = strings.ToLower(strings.TrimSpace(raw))
+	var sb strings.Builder
+	lastDash := false
+	for _, r := range raw {
+		switch {
+		case (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '_':
+			sb.WriteRune(r)
+			lastDash = false
+		case r == '-' || r == '.' || r == ' ' || r == '/':
+			if sb.Len() > 0 && !lastDash {
+				sb.WriteByte('-')
+				lastDash = true
+			}
+		}
+		if sb.Len() >= 80 {
+			break
+		}
+	}
+	out := strings.Trim(sb.String(), "-")
+	if len(out) > 80 {
+		out = strings.TrimRight(out[:80], "-")
+	}
+	return out
+}
+
+// --- Background Loops: Local IM V2 + Host Receipts ---
+
+func (m *Manager) runReceiptLoop(ctx context.Context) {
+	ch, unsub := m.host.SubscribeReceipts(128)
+	if unsub != nil {
+		defer unsub()
+	}
+	if ch == nil {
+		return
+	}
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case ev, ok := <-ch:
+			if !ok {
+				return
+			}
+			m.HandleWorkingStatus(ctx, ev)
+		}
+	}
+}
+
+func (m *Manager) runLocalIMLoop(ctx context.Context) {
+	lc := m.host.LocalClient()
+	if lc == nil {
+		return
+	}
+	companyID := m.host.LocalCompanyID()
+
+	// Initialize last_event_seq on first run so historical messages are not unexpectedly replayed.
+	lastSeq, err := m.store.GetLastEventSeq()
+	if err == nil && lastSeq == 0 {
+		if latest, lErr := lc.LatestSeq(ctx, companyID); lErr == nil && latest > 0 {
+			_ = m.store.SetLastEventSeq(latest)
+			lastSeq = latest
+		}
+	}
+
+	backoff := time.Second
+	const maxBackoff = 15 * time.Second
+	for {
+		if ctx.Err() != nil {
+			return
+		}
+		subCtx, cancelSub := context.WithCancel(ctx)
+		rawCh, err := lc.Subscribe(subCtx)
+		if err != nil {
+			cancelSub()
+			if ctx.Err() != nil {
+				return
+			}
+			m.logger.Warn("slackbridge local IM subscribe failed", "error", SanitizeError(err))
+			timer := time.NewTimer(backoff)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return
+			case <-timer.C:
+			}
+			backoff = min(backoff*2, maxBackoff)
+			continue
+		}
+		backoff = time.Second
+
+		// Catch up any missed local events since last_event_seq.
+		if curSeq, sErr := m.store.GetLastEventSeq(); sErr == nil {
+			lastSeq = curSeq
+		}
+		if lastSeq > 0 {
+			const page = 100
+			for {
+				batch, lErr := lc.ListEvents(subCtx, companyID, lastSeq, page)
+				if lErr != nil {
+					break
+				}
+				for _, ev := range batch {
+					if ev.Seq <= lastSeq {
+						continue
+					}
+					if hErr := m.HandleGianEvent(subCtx, ev); hErr != nil {
+						m.logger.Warn("slackbridge catch-up event error", "seq", ev.Seq, "type", ev.Type, "error", SanitizeError(hErr))
+					}
+					lastSeq = ev.Seq
+					_ = m.store.SetLastEventSeq(lastSeq)
+				}
+				if len(batch) < page {
+					break
+				}
+			}
+		}
+
+		for {
+			select {
+			case <-ctx.Done():
+				cancelSub()
+				return
+			case ev, ok := <-rawCh:
+				if !ok {
+					cancelSub()
+					goto reconnect
+				}
+				if ev.Seq > 0 && ev.Seq <= lastSeq {
+					continue
+				}
+				if hErr := m.HandleGianEvent(ctx, ev); hErr != nil {
+					m.logger.Warn("slackbridge local IM event error", "seq", ev.Seq, "type", ev.Type, "error", SanitizeError(hErr))
+				}
+				if ev.Seq > lastSeq {
+					lastSeq = ev.Seq
+					_ = m.store.SetLastEventSeq(lastSeq)
+				}
+			}
+		}
+	reconnect:
+	}
+}
+
+// --- Gian-IM (Local SQLite) -> Slack Mirroring ---
+
+// HandleGianEvent processes a single Gian-IM V2 event (exported for direct unit testing).
+// It enforces the local-only boundary: shared multi-host conversations are ignored.
+func (m *Manager) HandleGianEvent(ctx context.Context, ev c.Event) error {
+	if ev.ConversationID != "" && !m.host.IsLocalConversation(ev.ConversationID) {
+		return nil
+	}
+	switch ev.Type {
+	case c.MessageCreated:
+		var msg c.Message
+		if err := json.Unmarshal(ev.Payload, &msg); err != nil {
+			return err
+		}
+		return m.mirrorGianMessage(ctx, msg, true)
+	case c.MessageUpdated:
+		var msg c.Message
+		if err := json.Unmarshal(ev.Payload, &msg); err != nil {
+			return err
+		}
+		return m.handleGianMessageUpdated(ctx, msg)
+	case c.MessageDeleted:
+		var msg c.Message
+		if err := json.Unmarshal(ev.Payload, &msg); err != nil {
+			return err
+		}
+		return m.handleGianMessageDeleted(ctx, msg)
+	case c.ReactionUpdated:
+		var msg c.Message
+		if err := json.Unmarshal(ev.Payload, &msg); err != nil {
+			return err
+		}
+		return m.handleGianReactionUpdated(ctx, msg)
+	case c.ConversationCreated:
+		_ = m.EnsureChannels(ctx)
+		return nil
+	default:
+		return nil
+	}
+}
+
+func (m *Manager) mirrorGianMessage(ctx context.Context, msg c.Message, live bool) error {
+	if msg.ID == "" || msg.DeletedAt != nil {
+		return nil
+	}
+	if !m.host.IsLocalConversation(msg.ConversationID) {
+		return nil
+	}
+
+	slackChannelID, mapped, err := m.store.SlackChannelForGian(msg.ConversationID)
+	if err != nil {
+		return err
+	}
+	if !mapped {
+		// Lazily bind local DM if the peer bot has a configured native Slack DM channel.
+		if peerID := m.dmPeerBotID(ctx, msg.ConversationID); peerID != "" {
+			if ba := m.botAppByMemberOrBotID(peerID); ba != nil {
+				ba.mu.Lock()
+				dmChan := ba.cfg.SlackDMChannelID
+				ba.mu.Unlock()
+				if dmChan != "" {
+					if err := m.store.SetChannelMap(msg.ConversationID, dmChan); err == nil {
+						slackChannelID = dmChan
+						mapped = true
+					}
+				}
+			}
+		}
+	}
+	if !mapped {
+		return nil
+	}
+
+	lc := m.host.LocalClient()
+	// Lazily mirror missing thread root message first.
+	if msg.RootID != "" {
+		if _, rootMapped, err := m.store.GetMessageByGianIDInChannel(msg.RootID, slackChannelID); err != nil {
+			return err
+		} else if !rootMapped && lc != nil {
+			if rootMsg, err := lc.GetMessage(ctx, msg.ConversationID, msg.RootID); err == nil && rootMsg.DeletedAt == nil {
+				if err := m.mirrorGianMessage(ctx, rootMsg, false); err != nil {
+					m.logger.Warn("failed to lazily mirror root message", "root_id", msg.RootID, "error", SanitizeError(err))
+				}
+			}
+		}
+	}
+
+	mu := m.channelLock(slackChannelID)
+	mu.Lock()
+	defer mu.Unlock()
+
+	// 100% loop prevention: skip if already mapped in the current Slack channel.
+	if _, exists, err := m.store.GetMessageByGianIDInChannel(msg.ID, slackChannelID); err != nil || exists {
+		return err
+	}
+
+	// Resolve Slack thread_ts for Gian thread replies.
+	// Assistant app thread fix: prefer rootMap.SlackThreadTS if non-empty so replies
+	// inside an unmapped Slack assistant_app_thread always target the real Slack thread root
+	// instead of a child reply TS!
+	threadTS := ""
+	replyBroadcast := false
+	if msg.RootID != "" {
+		if rootMap, ok, err := m.store.GetMessageByGianIDInChannel(msg.RootID, slackChannelID); err == nil && ok {
+			threadTS = rootMap.SlackTS
+			if rootMap.SlackThreadTS != "" {
+				threadTS = rootMap.SlackThreadTS
+			}
+			replyBroadcast = msg.AlsoSend
+		}
+	}
+
+	slackTS, tokenKind, uploadClient, err := m.postGianMessageToSlack(ctx, slackChannelID, threadTS, replyBroadcast, msg)
+	if err != nil {
+		return fmt.Errorf("slack chat.postMessage for %s: %w", msg.ID, err)
+	}
+
+	mapping := MessageMapping{
+		GianMsgID:      msg.ID,
+		GianConvID:     msg.ConversationID,
+		GianRootID:     msg.RootID,
+		SlackChannelID: slackChannelID,
+		SlackTS:        slackTS,
+		SlackThreadTS:  threadTS,
+		Origin:         OriginGian,
+		SlackTokenKind: tokenKind,
+		LastBody:       msg.Body,
+	}
+	if err := m.store.PutMessageMap(mapping); err != nil {
+		return fmt.Errorf("persist message_map for %s: %w", msg.ID, err)
+	}
+
+	// Mirror attachments via Slack v2 external upload flow.
+	if lc != nil && uploadClient != nil && uploadClient.HasBotToken() {
+		for _, att := range msg.Attachments {
+			ref, rc, err := lc.DownloadAttachment(ctx, msg.ConversationID, att.ID)
+			if err != nil {
+				m.logger.Warn("download local gian attachment failed", "att_id", att.ID, "error", SanitizeError(err))
+				continue
+			}
+			data, readErr := io.ReadAll(io.LimitReader(rc, maxAttachmentDownloadBytes))
+			_ = rc.Close()
+			if readErr != nil {
+				continue
+			}
+			name := strings.TrimSpace(att.Name)
+			if name == "" {
+				name = strings.TrimSpace(ref.Name)
+			}
+			if name == "" {
+				name = att.ID
+			}
+			if _, err := uploadClient.UploadFile(ctx, slackChannelID, threadTS, name, data); err != nil {
+				m.logger.Warn("upload attachment to slack failed", "name", name, "error", SanitizeError(err))
+			}
+		}
+	}
+
+	if len(msg.Reactions) > 0 {
+		if err := m.syncGianReactionsLocked(ctx, mapping, msg.Reactions); err != nil {
+			m.logger.Warn("sync initial reactions failed", "msg_id", msg.ID, "error", SanitizeError(err))
+		}
+	}
+
+	if live {
+		ownerID := m.host.LocalOwner().ID
+		isOwner := msg.Sender.Kind == c.Human && ownerID != "" && msg.Sender.ID == ownerID
+		if isOwner {
+			m.onOwnerMessageMirrored(ctx, msg.ConversationID, msg.ID, msg.RootID, slackChannelID, slackTS, threadTS, msg.Mentions)
+		} else if msg.Sender.Kind == c.Bot || (msg.Sender.ID != "" && msg.Sender.ID != ownerID) {
+			m.stopThinking(ctx, msg.ConversationID, msg.RootID, msg.Sender.ID, true)
+		}
+	}
+	return nil
+}
+
+func (m *Manager) prepareOutboundSlackText(msg c.Message) string {
+	text := msg.Body
+	if strings.TrimSpace(text) == "" && len(msg.Attachments) > 0 {
+		names := make([]string, 0, len(msg.Attachments))
+		for _, a := range msg.Attachments {
+			if strings.TrimSpace(a.Name) != "" {
+				names = append(names, a.Name)
+			} else {
+				names = append(names, a.ID)
+			}
+		}
+		text = "Shared attachment: " + strings.Join(names, ", ")
+	}
+	return RewriteGianMentionsForSlack(text, m.allMembers(), m.botAppConfigs())
+}
+
+func formatOwnerDMFallbackText(text string) string {
+	if strings.Contains(text, "\n") {
+		return "> *You (via Gian Desktop):*\n" + text
+	}
+	return "> *You (via Gian Desktop):* " + text
+}
+
+func isSlackUserTokenFallbackError(err error) bool {
+	var apiErr *SlackAPIError
+	if !errors.As(err, &apiErr) {
+		return false
+	}
+	switch apiErr.Code {
+	case "missing_scope", "channel_not_found", "not_in_channel", "not_allowed_token_type", "account_inactive", "invalid_auth":
+		return true
+	}
+	return false
+}
+
+func (m *Manager) postGianMessageToSlack(ctx context.Context, slackChannelID, threadTS string, replyBroadcast bool, msg c.Message) (string, string, *SlackClient, error) {
+	outText := m.prepareOutboundSlackText(msg)
+	ownerID := m.host.LocalOwner().ID
+	isOwner := msg.Sender.Kind == c.Human && ownerID != "" && msg.Sender.ID == ownerID
+	primary := m.primaryClient()
+
+	// Case 1: Native per-bot Slack DM (D...).
+	if dmBotApp := m.botAppByDMChannel(slackChannelID); dmBotApp != nil {
+		dmBotApp.mu.Lock()
+		botMemberID := dmBotApp.cfg.GianMemberID
+		botClient := dmBotApp.client
+		dmBotApp.mu.Unlock()
+		botTokenKind := TokenKindBotAppPrefix + botMemberID
+
+		if m.canonicalLocalBotMemberID(msg.Sender.ID) == botMemberID {
+			ts, _, err := botClient.PostMessage(ctx, PostMessageRequest{
+				Channel:        slackChannelID,
+				Text:           outText,
+				ThreadTS:       threadTS,
+				ReplyBroadcast: replyBroadcast,
+			})
+			return ts, botTokenKind, botClient, err
+		}
+		if isOwner {
+			if primary.HasUserToken() {
+				ts, tokKind, err := primary.PostMessage(ctx, PostMessageRequest{
+					Channel:        slackChannelID,
+					Text:           outText,
+					ThreadTS:       threadTS,
+					ReplyBroadcast: replyBroadcast,
+					UseUserToken:   true,
+				})
+				if err == nil {
+					return ts, tokKind, botClient, nil
+				}
+				if !isSlackUserTokenFallbackError(err) {
+					return "", tokKind, botClient, err
+				}
+			}
+			ts, _, err := botClient.PostMessage(ctx, PostMessageRequest{
+				Channel:        slackChannelID,
+				Text:           formatOwnerDMFallbackText(outText),
+				ThreadTS:       threadTS,
+				ReplyBroadcast: replyBroadcast,
+			})
+			return ts, botTokenKind, botClient, err
+		}
+		req := m.buildSlackPostRequest(slackChannelID, threadTS, replyBroadcast, msg, outText)
+		req.UseUserToken = false
+		ts, _, err := botClient.PostMessage(ctx, req)
+		return ts, botTokenKind, botClient, err
+	}
+
+	// Case 2: Local channel with a configured per-bot native Slack App sender.
+	if senderBotApp := m.botAppByMemberOrBotID(msg.Sender.ID); senderBotApp != nil {
+		senderBotApp.mu.Lock()
+		botMemberID := senderBotApp.cfg.GianMemberID
+		botSlackUserID := senderBotApp.cfg.SlackBotUserID
+		botClient := senderBotApp.client
+		senderBotApp.mu.Unlock()
+		botTokenKind := TokenKindBotAppPrefix + botMemberID
+
+		if botSlackUserID != "" {
+			m.ensureBotInvited(ctx, slackChannelID, botSlackUserID)
+		}
+		postReq := PostMessageRequest{
+			Channel:        slackChannelID,
+			Text:           outText,
+			ThreadTS:       threadTS,
+			ReplyBroadcast: replyBroadcast,
+		}
+		ts, _, err := botClient.PostMessage(ctx, postReq)
+		if err != nil && botSlackUserID != "" && primary.HasBotToken() {
+			var apiErr *SlackAPIError
+			if errors.As(err, &apiErr) && apiErr.Code == "not_in_channel" {
+				if invErr := primary.InviteToConversation(ctx, slackChannelID, botSlackUserID); invErr == nil {
+					ts, _, err = botClient.PostMessage(ctx, postReq)
+				}
+			}
+		}
+		return ts, botTokenKind, botClient, err
+	}
+
+	// Case 3: Local channel via primary app (or user token).
+	if !primary.HasBotToken() && !primary.HasUserToken() {
+		return "", TokenKindBot, primary, errors.New("primary slack app not configured for local channel posting")
+	}
+	postReq := m.buildSlackPostRequest(slackChannelID, threadTS, replyBroadcast, msg, outText)
+	ts, tokenKind, err := primary.PostMessage(ctx, postReq)
+	return ts, tokenKind, primary, err
+}
+
+func (m *Manager) buildSlackPostRequest(slackChannelID, threadTS string, replyBroadcast bool, msg c.Message, text string) PostMessageRequest {
+	req := PostMessageRequest{
+		Channel:        slackChannelID,
+		Text:           text,
+		ThreadTS:       threadTS,
+		ReplyBroadcast: replyBroadcast,
+	}
+
+	prof, hasProf := m.resolveMember(msg.Sender.ID)
+	displayName := strings.TrimSpace(prof.DisplayName)
+	if displayName == "" {
+		displayName = strings.TrimSpace(prof.Handle)
+	}
+	if displayName == "" {
+		displayName = msg.Sender.ID
+	}
+
+	ownerID := m.host.LocalOwner().ID
+	isOwner := msg.Sender.Kind == c.Human && ownerID != "" && msg.Sender.ID == ownerID
+	if isOwner && m.primaryClient().HasUserToken() {
+		req.UseUserToken = true
+		return req
+	}
+
+	req.Username = displayName
+	if hasProf && isPublicHTTPSURL(prof.AvatarURL) {
+		req.IconURL = prof.AvatarURL
+	} else if msg.Sender.Kind == c.Human {
+		req.IconEmoji = ":bust_in_silhouette:"
+	} else {
+		req.IconEmoji = DeterministicBotEmoji(msg.Sender.ID)
+	}
+	return req
+}
+
+func isPublicHTTPSURL(raw string) bool {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return false
+	}
+	u, err := url.Parse(raw)
+	if err != nil || !strings.EqualFold(u.Scheme, "https") || u.Host == "" {
+		return false
+	}
+	host := strings.ToLower(u.Hostname())
+	if host == "localhost" || host == "127.0.0.1" || host == "::1" {
+		return false
+	}
+	return true
+}
+
+func (m *Manager) handleGianMessageUpdated(ctx context.Context, msg c.Message) error {
+	if !m.host.IsLocalConversation(msg.ConversationID) {
+		return nil
+	}
+	slackChannelID, mapped, err := m.store.SlackChannelForGian(msg.ConversationID)
+	if err != nil || !mapped {
+		return err
+	}
+	mu := m.channelLock(slackChannelID)
+	mu.Lock()
+	defer mu.Unlock()
+
+	mapping, ok, err := m.store.GetMessageByGianIDInChannel(msg.ID, slackChannelID)
+	if err != nil || !ok || mapping.Deleted {
+		return err
+	}
+	if mapping.LastBody == msg.Body {
+		return nil
+	}
+	outText := RewriteGianMentionsForSlack(msg.Body, m.allMembers(), m.botAppConfigs())
+	ownerID := m.host.LocalOwner().ID
+	isOwner := msg.Sender.Kind == c.Human && ownerID != "" && msg.Sender.ID == ownerID
+	if m.botAppByDMChannel(mapping.SlackChannelID) != nil && isOwner && mapping.SlackTokenKind != TokenKindUser {
+		outText = formatOwnerDMFallbackText(outText)
+	}
+	client, useUser := m.clientAndUseUserForTokenKind(mapping.SlackTokenKind)
+	if err := client.UpdateMessage(ctx, UpdateMessageRequest{
+		Channel:      mapping.SlackChannelID,
+		TS:           mapping.SlackTS,
+		Text:         outText,
+		UseUserToken: useUser,
+	}); err != nil {
+		return err
+	}
+	return m.store.UpdateMessageBody(msg.ID, msg.Body)
+}
+
+func (m *Manager) handleGianMessageDeleted(ctx context.Context, msg c.Message) error {
+	if !m.host.IsLocalConversation(msg.ConversationID) {
+		return nil
+	}
+	slackChannelID, mapped, err := m.store.SlackChannelForGian(msg.ConversationID)
+	if err != nil || !mapped {
+		return err
+	}
+	mu := m.channelLock(slackChannelID)
+	mu.Lock()
+	defer mu.Unlock()
+
+	mapping, ok, err := m.store.GetMessageByGianIDInChannel(msg.ID, slackChannelID)
+	if err != nil || !ok || mapping.Deleted {
+		return err
+	}
+	client, useUser := m.clientAndUseUserForTokenKind(mapping.SlackTokenKind)
+	if err := client.DeleteMessage(ctx, DeleteMessageRequest{
+		Channel:      mapping.SlackChannelID,
+		TS:           mapping.SlackTS,
+		UseUserToken: useUser,
+	}); err != nil {
+		return err
+	}
+	return m.store.MarkMessageDeleted(msg.ID)
+}
+
+func (m *Manager) handleGianReactionUpdated(ctx context.Context, msg c.Message) error {
+	if !m.host.IsLocalConversation(msg.ConversationID) {
+		return nil
+	}
+	slackChannelID, mapped, err := m.store.SlackChannelForGian(msg.ConversationID)
+	if err != nil || !mapped {
+		return err
+	}
+	mu := m.channelLock(slackChannelID)
+	mu.Lock()
+	defer mu.Unlock()
+
+	mapping, ok, err := m.store.GetMessageByGianIDInChannel(msg.ID, slackChannelID)
+	if err != nil || !ok || mapping.Deleted {
+		return err
+	}
+	return m.syncGianReactionsLocked(ctx, mapping, msg.Reactions)
+}
+
+func (m *Manager) syncGianReactionsLocked(ctx context.Context, mapping MessageMapping, reactions []c.Reaction) error {
+	ownerID := m.host.LocalOwner().ID
+	desired := make(map[string]bool, len(reactions))
+	for _, r := range reactions {
+		if r.Count <= 0 || strings.TrimSpace(r.Emoji) == "" {
+			continue
+		}
+		ownerReacted := ownerID != "" && slices.Contains(r.MemberIDs, ownerID)
+		desired[r.Emoji] = ownerReacted
+	}
+	synced, err := m.store.GetSyncedReactions(mapping.GianMsgID)
+	if err != nil {
+		return err
+	}
+
+	dmBotApp := m.botAppByDMChannel(mapping.SlackChannelID)
+	primary := m.primaryClient()
+
+	for emoji, ownerReacted := range desired {
+		if _, already := synced[emoji]; already {
+			continue
+		}
+		sc := UnicodeToSlackShortcode(emoji)
+		if sc == "" {
+			continue
+		}
+		useUser := ownerReacted && primary.HasUserToken()
+		var tokenKind string
+		if dmBotApp != nil {
+			dmBotApp.mu.Lock()
+			botMemberID := dmBotApp.cfg.GianMemberID
+			botClient := dmBotApp.client
+			dmBotApp.mu.Unlock()
+			botTokenKind := TokenKindBotAppPrefix + botMemberID
+			if useUser {
+				if err := primary.AddReaction(ctx, mapping.SlackChannelID, mapping.SlackTS, sc, true); err != nil {
+					if !isSlackUserTokenFallbackError(err) {
+						return err
+					}
+					if fbErr := botClient.AddReaction(ctx, mapping.SlackChannelID, mapping.SlackTS, sc, false); fbErr != nil {
+						return fbErr
+					}
+					tokenKind = botTokenKind
+				} else {
+					tokenKind = TokenKindUser
+				}
+			} else {
+				if err := botClient.AddReaction(ctx, mapping.SlackChannelID, mapping.SlackTS, sc, false); err != nil {
+					return err
+				}
+				tokenKind = botTokenKind
+			}
+		} else {
+			tokenKind = TokenKindBot
+			if useUser {
+				tokenKind = TokenKindUser
+			}
+			if err := primary.AddReaction(ctx, mapping.SlackChannelID, mapping.SlackTS, sc, useUser); err != nil {
+				return err
+			}
+		}
+		if err := m.store.SetSyncedReaction(mapping.GianMsgID, emoji, tokenKind); err != nil {
+			return err
+		}
+	}
+
+	for emoji, tokenKind := range synced {
+		if _, stillPresent := desired[emoji]; stillPresent {
+			continue
+		}
+		sc := UnicodeToSlackShortcode(emoji)
+		if sc == "" {
+			continue
+		}
+		client, useUser := m.clientAndUseUserForTokenKind(tokenKind)
+		if err := client.RemoveReaction(ctx, mapping.SlackChannelID, mapping.SlackTS, sc, useUser); err != nil {
+			return err
+		}
+		if err := m.store.DeleteSyncedReaction(mapping.GianMsgID, emoji); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// --- Slack -> Local Gian-IM Mirroring ---
+
+// HandleSlackEvent processes a single Slack Events API event (exported for direct unit testing).
+func (m *Manager) HandleSlackEvent(ctx context.Context, ev SlackEvent) {
+	m.handleSlackEvent(ctx, ev)
+}
+
+func (m *Manager) handleSlackEvent(ctx context.Context, ev SlackEvent) {
+	switch ev.Type {
+	case "message":
+		switch ev.Subtype {
+		case "", "file_share", "thread_broadcast":
+			if err := m.handleSlackMessageCreated(ctx, ev); err != nil {
+				m.logger.Warn("handle slack message error", "channel", ev.Channel, "ts", ev.TS, "error", SanitizeError(err))
+			}
+		case "message_changed":
+			if err := m.handleSlackMessageChanged(ctx, ev); err != nil {
+				m.logger.Warn("handle slack message_changed error", "channel", ev.Channel, "error", SanitizeError(err))
+			}
+		case "message_deleted":
+			if err := m.handleSlackMessageDeleted(ctx, ev); err != nil {
+				m.logger.Warn("handle slack message_deleted error", "channel", ev.Channel, "error", SanitizeError(err))
+			}
+		}
+	case "reaction_added":
+		if err := m.handleSlackReaction(ctx, ev, true); err != nil {
+			m.logger.Warn("handle slack reaction_added error", "error", SanitizeError(err))
+		}
+	case "reaction_removed":
+		if err := m.handleSlackReaction(ctx, ev, false); err != nil {
+			m.logger.Warn("handle slack reaction_removed error", "error", SanitizeError(err))
+		}
+	}
+}
+
+func (m *Manager) handleSlackMessageCreated(ctx context.Context, ev SlackEvent) error {
+	if ev.ChannelType != "" && ev.ChannelType != "channel" && ev.ChannelType != "group" && ev.ChannelType != "im" {
+		return nil
+	}
+	if m.isOwnBotSender(ev.User, ev.BotID) {
+		return nil
+	}
+	ownerSlackID := m.ownerSlackUserID()
+	if ev.User == "" || ownerSlackID == "" || ev.User != ownerSlackID {
+		return nil
+	}
+	if ev.Channel == "" || ev.TS == "" {
+		return nil
+	}
+
+	gianConvID, mapped, err := m.store.GianConvForSlack(ev.Channel)
+	if err != nil {
+		return err
+	}
+	if !mapped {
+		// Lazily open a strictly local DM if this Slack channel is a bound per-bot native DM (D...).
+		if dmBotApp := m.botAppByDMChannel(ev.Channel); dmBotApp != nil {
+			dmBotApp.mu.Lock()
+			botID := dmBotApp.cfg.BotID
+			dmBotApp.mu.Unlock()
+			conv, dmErr := m.host.OpenLocalDM(ctx, botID)
+			if dmErr != nil {
+				return dmErr
+			}
+			if err := m.store.SetChannelMap(conv.ID, ev.Channel); err != nil {
+				return err
+			}
+			gianConvID = conv.ID
+			mapped = true
+		}
+	}
+	if !mapped || !m.host.IsLocalConversation(gianConvID) {
+		return nil
+	}
+
+	dedupKey := "msg:" + ev.Channel + ":" + ev.TS
+	if !m.claimSlackEvent(dedupKey) {
+		return nil
+	}
+	succeeded := false
+	defer func() {
+		if !succeeded {
+			m.releaseSlackEvent(dedupKey)
+		}
+	}()
+
+	mu := m.channelLock(ev.Channel)
+	mu.Lock()
+	defer mu.Unlock()
+
+	if _, exists, err := m.store.GetMessageBySlackTS(ev.Channel, ev.TS); err != nil || exists {
+		succeeded = err == nil
+		return err
+	}
+
+	gianRootID := ""
+	if ev.ThreadTS != "" && ev.ThreadTS != ev.TS {
+		if parent, ok, err := m.store.GetMessageBySlackTS(ev.Channel, ev.ThreadTS); err == nil && ok {
+			gianRootID = parent.GianMsgID
+			if parent.GianRootID != "" {
+				gianRootID = parent.GianRootID
+			}
+		}
+	}
+	alsoSend := ev.Subtype == "thread_broadcast" && gianRootID != ""
+
+	dlClient := m.primaryClient()
+	if dmBotApp := m.botAppByDMChannel(ev.Channel); dmBotApp != nil && dmBotApp.client != nil {
+		dlClient = dmBotApp.client
+	}
+
+	lc := m.host.LocalClient()
+	if lc == nil {
+		return errors.New("local IM client unavailable")
+	}
+
+	var attachments []c.AttachmentRef
+	for _, f := range ev.Files {
+		dlURL := strings.TrimSpace(f.URLPrivateDownload)
+		if dlURL == "" {
+			dlURL = strings.TrimSpace(f.URLPrivate)
+		}
+		if dlURL == "" || !dlClient.HasBotToken() {
+			continue
+		}
+		data, err := dlClient.DownloadFile(ctx, dlURL)
+		if err != nil {
+			m.logger.Warn("download slack file failed", "name", f.Name, "error", SanitizeError(err))
+			continue
+		}
+		name := strings.TrimSpace(f.Name)
+		if name == "" {
+			name = f.ID
+		}
+		ref, err := lc.UploadAttachment(ctx, gianConvID, name, bytes.NewReader(data))
+		if err != nil {
+			m.logger.Warn("upload slack attachment to local gian-im failed", "name", name, "error", SanitizeError(err))
+			continue
+		}
+		attachments = append(attachments, ref)
+	}
+
+	if strings.TrimSpace(ev.Text) == "" && len(attachments) == 0 {
+		succeeded = true
+		return nil
+	}
+
+	body, mentions := ResolveSlackMentions(ev.Text, m.allMembers(), m.botAppConfigs())
+	clientMsgID := buildSlackClientMsgID(ev.Channel, ev.TS)
+
+	sent, err := lc.SendMessage(ctx, c.SendMessageCmd{
+		ClientMsgID:    clientMsgID,
+		Actor:          m.host.LocalOwner(),
+		ConversationID: gianConvID,
+		Body:           body,
+		RootID:         gianRootID,
+		AlsoSend:       alsoSend,
+		Mentions:       mentions,
+		Attachments:    attachments,
+	})
+	if err != nil {
+		return fmt.Errorf("local gian SendMessage: %w", err)
+	}
+
+	if err := m.store.PutMessageMap(MessageMapping{
+		GianMsgID:      sent.ID,
+		GianConvID:     gianConvID,
+		GianRootID:     gianRootID,
+		SlackChannelID: ev.Channel,
+		SlackTS:        ev.TS,
+		SlackThreadTS:  ev.ThreadTS,
+		Origin:         OriginSlack,
+		SlackTokenKind: TokenKindUser,
+		LastBody:       body,
+	}); err != nil {
+		return err
+	}
+	m.onOwnerMessageMirrored(ctx, gianConvID, sent.ID, gianRootID, ev.Channel, ev.TS, ev.ThreadTS, mentions)
+	succeeded = true
+	return nil
+}
+
+func (m *Manager) handleSlackMessageChanged(ctx context.Context, ev SlackEvent) error {
+	if ev.Message == nil {
+		return nil
+	}
+	if m.isOwnBotSender(ev.Message.User, ev.Message.BotID) {
+		return nil
+	}
+	if ev.Message.User != m.ownerSlackUserID() {
+		return nil
+	}
+	if gianConvID, mapped, err := m.store.GianConvForSlack(ev.Channel); err != nil || !mapped || !m.host.IsLocalConversation(gianConvID) {
+		return err
+	}
+
+	dedupKey := "edit:" + ev.Channel + ":" + ev.Message.TS + ":" + ev.Message.Text
+	if !m.claimSlackEvent(dedupKey) {
+		return nil
+	}
+	succeeded := false
+	defer func() {
+		if !succeeded {
+			m.releaseSlackEvent(dedupKey)
+		}
+	}()
+
+	mu := m.channelLock(ev.Channel)
+	mu.Lock()
+	defer mu.Unlock()
+
+	mapping, ok, err := m.store.GetMessageBySlackTS(ev.Channel, ev.Message.TS)
+	if err != nil || !ok || mapping.Deleted {
+		succeeded = err == nil
+		return err
+	}
+	body, _ := ResolveSlackMentions(ev.Message.Text, m.allMembers(), m.botAppConfigs())
+	if mapping.LastBody == body {
+		succeeded = true
+		return nil
+	}
+
+	lc := m.host.LocalClient()
+	if lc == nil {
+		return errors.New("local IM client unavailable")
+	}
+	if err := lc.EditMessage(ctx, c.EditMessageCmd{
+		OpID:           newOpID("slk-edit"),
+		Actor:          m.host.LocalOwner(),
+		ConversationID: mapping.GianConvID,
+		MessageID:      mapping.GianMsgID,
+		Body:           body,
+	}); err != nil {
+		return err
+	}
+	if err := m.store.UpdateMessageBody(mapping.GianMsgID, body); err != nil {
+		return err
+	}
+	succeeded = true
+	return nil
+}
+
+func (m *Manager) handleSlackMessageDeleted(ctx context.Context, ev SlackEvent) error {
+	deletedTS := ev.DeletedTS
+	if deletedTS == "" && ev.PreviousMessage != nil {
+		deletedTS = ev.PreviousMessage.TS
+	}
+	if deletedTS == "" {
+		return nil
+	}
+	if ev.PreviousMessage != nil {
+		if m.isOwnBotSender(ev.PreviousMessage.User, ev.PreviousMessage.BotID) {
+			return nil
+		}
+		if ev.PreviousMessage.User != "" && ev.PreviousMessage.User != m.ownerSlackUserID() {
+			return nil
+		}
+	}
+	if gianConvID, mapped, err := m.store.GianConvForSlack(ev.Channel); err != nil || !mapped || !m.host.IsLocalConversation(gianConvID) {
+		return err
+	}
+
+	dedupKey := "del:" + ev.Channel + ":" + deletedTS
+	if !m.claimSlackEvent(dedupKey) {
+		return nil
+	}
+	succeeded := false
+	defer func() {
+		if !succeeded {
+			m.releaseSlackEvent(dedupKey)
+		}
+	}()
+
+	mu := m.channelLock(ev.Channel)
+	mu.Lock()
+	defer mu.Unlock()
+
+	mapping, ok, err := m.store.GetMessageBySlackTS(ev.Channel, deletedTS)
+	if err != nil || !ok || mapping.Deleted {
+		succeeded = err == nil
+		return err
+	}
+
+	lc := m.host.LocalClient()
+	if lc == nil {
+		return errors.New("local IM client unavailable")
+	}
+	if err := lc.DeleteMessage(ctx, c.DeleteMessageCmd{
+		OpID:           newOpID("slk-del"),
+		Actor:          m.host.LocalOwner(),
+		ConversationID: mapping.GianConvID,
+		MessageID:      mapping.GianMsgID,
+	}); err != nil {
+		return err
+	}
+	if err := m.store.MarkMessageDeleted(mapping.GianMsgID); err != nil {
+		return err
+	}
+	succeeded = true
+	return nil
+}
+
+func (m *Manager) handleSlackReaction(ctx context.Context, ev SlackEvent, added bool) error {
+	if m.isOwnBotSender(ev.User, ev.BotID) {
+		return nil
+	}
+	if ev.User == "" || ev.User != m.ownerSlackUserID() {
+		return nil
+	}
+	if ev.Item == nil || ev.Item.Type != "message" || ev.Item.Channel == "" || ev.Item.TS == "" {
+		return nil
+	}
+	if m.isManagedThinkingReaction(ev.Item.Channel, ev.Item.TS, ev.Reaction) {
+		return nil
+	}
+	if gianConvID, mapped, err := m.store.GianConvForSlack(ev.Item.Channel); err != nil || !mapped || !m.host.IsLocalConversation(gianConvID) {
+		return err
+	}
+	emoji := SlackShortcodeToUnicode(ev.Reaction)
+	if emoji == "" {
+		return nil
+	}
+
+	dedupKey := ""
+	if ev.EventTS != "" {
+		dedupKey = "react:" + ev.Type + ":" + ev.Item.Channel + ":" + ev.Item.TS + ":" + ev.User + ":" + ev.Reaction + ":" + ev.EventTS
+		if !m.claimSlackEvent(dedupKey) {
+			return nil
+		}
+	}
+	succeeded := false
+	defer func() {
+		if dedupKey != "" && !succeeded {
+			m.releaseSlackEvent(dedupKey)
+		}
+	}()
+
+	mu := m.channelLock(ev.Item.Channel)
+	mu.Lock()
+	defer mu.Unlock()
+
+	mapping, ok, err := m.store.GetMessageBySlackTS(ev.Item.Channel, ev.Item.TS)
+	if err != nil || !ok || mapping.Deleted {
+		succeeded = err == nil
+		return err
+	}
+
+	lc := m.host.LocalClient()
+	if lc == nil {
+		return errors.New("local IM client unavailable")
+	}
+	gianMsg, err := lc.GetMessage(ctx, mapping.GianConvID, mapping.GianMsgID)
+	if err != nil {
+		return err
+	}
+	ownerID := m.host.LocalOwner().ID
+	ownerHas := false
+	othersHave := false
+	for _, r := range gianMsg.Reactions {
+		if r.Emoji != emoji {
+			continue
+		}
+		for _, mid := range r.MemberIDs {
+			if mid == ownerID {
+				ownerHas = true
+			} else {
+				othersHave = true
+			}
+		}
+	}
+
+	if added && ownerHas {
+		succeeded = true
+		return nil
+	}
+	if !added && !ownerHas {
+		succeeded = true
+		return nil
+	}
+
+	if added {
+		if err := m.store.SetSyncedReaction(mapping.GianMsgID, emoji, TokenKindUser); err != nil {
+			return err
+		}
+	} else if !othersHave {
+		if err := m.store.DeleteSyncedReaction(mapping.GianMsgID, emoji); err != nil {
+			return err
+		}
+	}
+
+	if err := lc.ToggleReaction(ctx, c.ToggleReactionCmd{
+		OpID:           newOpID("slk-react"),
+		Actor:          m.host.LocalOwner(),
+		ConversationID: mapping.GianConvID,
+		MessageID:      mapping.GianMsgID,
+		Emoji:          emoji,
+	}); err != nil {
+		return err
+	}
+	succeeded = true
+	return nil
+}
+
+func buildSlackClientMsgID(channelID, slackTS string) string {
+	raw := "slk-" + channelID + "-" + slackTS
+	var sb strings.Builder
+	for _, r := range raw {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '.' || r == '_' || r == '~' || r == '-' {
+			sb.WriteRune(r)
+		} else {
+			sb.WriteByte('_')
+		}
+	}
+	out := sb.String()
+	if len(out) > 64 {
+		out = out[:64]
+	}
+	return out
+}
+
+func newOpID(prefix string) string {
+	var raw [8]byte
+	_, _ = rand.Read(raw[:])
+	return prefix + "-" + hex.EncodeToString(raw[:])
+}

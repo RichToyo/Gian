@@ -91,16 +91,15 @@
   font: 550 var(--fz-13)/1.3 var(--font-sans);
   color: var(--text);
 }
-/* Remote / delegation / timer markers sit right after the title, never in
+/* Delegation / timer markers sit right after the title, never in
    the avatar column (owner 2026-12-03: they smudged the avatar and shifted
    the title). */
-:is(.sidebar, .b8-side) .session-row :is(.ri-remote-badge, .ri-delegate-badge, .ri-schedule-badge, .ri-pin-badge) {
+:is(.sidebar, .b8-side) .session-row :is(.ri-delegate-badge, .ri-schedule-badge, .ri-pin-badge) {
   width: auto;
   margin: 0;
   opacity: 1;
   color: var(--text-3);
 }
-:is(.sidebar, .b8-side) .session-row .ri-remote-badge.disconnected { color: var(--danger); }
 :is(.sidebar, .b8-side) .rail-item.session-row.active .ri-title { font-weight: 600; }
 :is(.sidebar, .b8-side) .session-row.unread .ri-title { font-weight: 700; }
 :is(.sidebar, .b8-side) .session-row.unread .ri-title::after {

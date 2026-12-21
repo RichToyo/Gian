@@ -17,7 +17,6 @@ import type { GianDesktopNavigationTarget } from '../src/desktop-bridge.js';
 import { fixtureHost } from './fixtures/conversation-host.js';
 import { sessionContractFixture, stateSyncFixture } from './fixtures/ws-contract.js';
 import { getMockWebSockets, mockFetch } from './setup.js';
-import { WHERE_MOVED_SEEN_KEY } from '../src/onboarding/where-things-moved.js';
 
 const workspace: Workspace = {
   id: 'workspace-nj', name: 'Notification workspace', path: '/tmp/notification-workspace', sort_order: 0, hidden: 0, pinned: 0,
@@ -87,8 +86,6 @@ async function boot({ native = false, layout }: BootOptions = {}) {
   reviewDmMade = false;
   ensureCalls.length = 0;
   if (layout) localStorage.setItem('gian.ide.layout.v1', JSON.stringify(layout));
-  // A stored 0.7 layout would offer "Where things moved" (M8); seen already.
-  if (layout) localStorage.setItem(WHERE_MOVED_SEEN_KEY, '1');
   const navigation = installNavigation();
   const notifications = installNotifications();
   window.gianDesktop = { navigation: navigation.api, ...(native ? { notifications: notifications.api as never } : {}) };

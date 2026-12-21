@@ -464,18 +464,6 @@ func (d *SQLiteSessionDriver) MoveSessionWorkspace(ctx context.Context, sessionI
 
 var errSteerOrigin = fmt.Errorf("%w: cannot steer message with mismatched conversation origin", ErrConflict)
 
-func workerEventKindFromTurnConfig(raw string) string {
-	var cfg map[string]any
-	if json.Unmarshal([]byte(raw), &cfg) != nil {
-		return ""
-	}
-	kind, _ := cfg["internal_event_kind"].(string)
-	if !strings.HasPrefix(kind, "worker.") {
-		return ""
-	}
-	return kind
-}
-
 func (d *SQLiteSessionDriver) SendMessage(ctx context.Context, req SendMessageRequest) (DeliveryResult, error) {
 	if d == nil || d.db == nil {
 		return DeliveryResult{}, fmt.Errorf("%w: storage unavailable", ErrConflict)
@@ -572,7 +560,7 @@ func (d *SQLiteSessionDriver) SendMessage(ctx context.Context, req SendMessageRe
 		if busy == "fail" {
 			return DeliveryResult{}, fmt.Errorf("%w: session is busy", ErrConflict)
 		}
-		if busy == "queue" {
+		enqueue := func() (DeliveryResult, error) {
 			queueID := uuid.NewString()
 			deliveryID := reqDeliveryID
 			if deliveryID == "" {
@@ -630,6 +618,9 @@ func (d *SQLiteSessionDriver) SendMessage(ctx context.Context, req SendMessageRe
 				SessionID:  req.SessionID,
 				QueueID:    queueID,
 			}, nil
+		}
+		if busy == "queue" {
+			return enqueue()
 		}
 		if busy == "steer" {
 			// P1-3 & R12-P1-1: Steer the EXISTING active running turn — NEVER launch a second concurrent running turn,
@@ -704,13 +695,16 @@ func (d *SQLiteSessionDriver) SendMessage(ctx context.Context, req SendMessageRe
 					}
 				}
 				if activeOrigin != nil && req.Origin != nil {
-					originMismatch := activeOrigin.Scope != req.Origin.Scope ||
-						activeOrigin.ChannelID != req.Origin.ChannelID ||
-						activeOrigin.Epoch != req.Origin.Epoch ||
+					if activeOrigin.Scope != req.Origin.Scope || activeOrigin.ChannelID != req.Origin.ChannelID {
+						// A turn-specific steer cannot be replayed against a fresh turn.
+						if req.Origin.TurnID != "" {
+							return DeliveryResult{}, errSteerOrigin
+						}
+						return enqueue()
+					}
+					if activeOrigin.Epoch != req.Origin.Epoch ||
 						activeOrigin.RootID != req.Origin.RootID ||
-						activeOrigin.MembershipGeneration != req.Origin.MembershipGeneration
-					ownerDMWorkerSteer := req.AllowOwnerDMWorkerSteer && req.Origin.Scope == SearchScopeDM && workerEventKindFromTurnConfig(activeCfgStr) != ""
-					if originMismatch && !ownerDMWorkerSteer && !req.OwnerIM {
+						activeOrigin.MembershipGeneration != req.Origin.MembershipGeneration {
 						return DeliveryResult{}, errSteerOrigin
 					}
 				} else if (activeOrigin != nil) != (req.Origin != nil) {
@@ -845,10 +839,9 @@ func (d *SQLiteSessionDriver) SendMessage(ctx context.Context, req SendMessageRe
 	if err := d.appendOwnerEvent(ctx, tx, req.SessionID, turnID, req.Text, req.Items, req.ContextItems, req.ComposerDocument, false, deliveryID, req.DisplayOrigin); err != nil {
 		return DeliveryResult{}, err
 	}
-	state := "started"
-	if status == "running" && busy == "steer" {
-		state = "steered"
-	}
+	// Only the existing-turn update above is a steer. Session status can
+	// still be running after the last turn ended; this new turn needs a binding.
+	const state = "started"
 	dInsRes, err := tx.ExecContext(ctx, `
 		INSERT INTO tool_deliveries (id, session_id, turn_id, turn_number, state, config_snapshot_json)
 		VALUES (?, ?, ?, ?, ?, ?)

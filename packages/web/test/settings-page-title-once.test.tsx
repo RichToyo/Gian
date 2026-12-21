@@ -2,8 +2,7 @@ import { screen } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
 import type { SystemConfig } from '@gian/shared';
 import { DEFAULT_TERMINAL_PREFERENCES } from '@gian/shared';
-import { SettingsBody, type NavKey } from '../src/components/SettingsBody.js';
-import { renderWithOperations } from './operation-test-utils.js';
+import { renderSettingsPage } from './settings-page-harness.js';
 
 // 0.8 M8 cleanup: the M10 Settings view prints the page title itself, so a
 // carried-over 0.7.7 page drops the heading of its first section (one title,
@@ -37,26 +36,20 @@ const visibleTitles = (section: string) => {
 };
 
 describe('Settings page title shows once (M8)', () => {
-  it.each<[NavKey, string]>([
-    ['remote', 'remote'],
-    ['companyIm', 'companyIm'],
-    ['appearance', 'appearance'],
-    ['chat', 'chat'],
-    ['notifications', 'notifications'],
-  ])('drops the first section heading of %s inside the 0.8 view', (active, section) => {
-    renderWithOperations(<SettingsBody config={config()} activeSection={active} listInPanel1 pageTitleShown />);
-    expect(screen.getByTestId('settings-body')).toBeInTheDocument();
-    expect(visibleTitles(section)).toEqual([]);
-  });
-
-  it('keeps later sections as sub-headings', () => {
-    renderWithOperations(<SettingsBody config={config()} activeSection="notifications" listInPanel1 pageTitleShown />);
-    expect(visibleTitles('notifications')).toEqual([]);
-    expect(visibleTitles('updates')).toEqual(['Updates']);
-  });
-
-  it('keeps every heading in the 0.7.7 Settings (no page title above)', () => {
-    renderWithOperations(<SettingsBody config={config()} activeSection="remote" listInPanel1 />);
-    expect(visibleTitles('remote')).toHaveLength(1);
+  // v0.8.2 WS-3b: SettingsBody hosted Appearance only, so the other cases
+  // left with their sections: Account moved to Profile & Account, Company IM
+  // is the registry's own Company IM page, and Chat, Notifications and
+  // Updates are registry pages whose first section has no heading of its
+  // own (SettingsView prints the title once). "Keeps later sections as
+  // sub-headings" checked Updates under Notifications; they are two pages
+  // now (Notifications in App, Updates & About in Data).
+  // v0.8.2 WS-6a: Appearance is a registry page too, so the last two cases
+  // ("drops the first section heading of appearance inside the 0.8 view",
+  // "keeps every heading in the 0.7.7 Settings") went with SettingsBody.
+  // The page prints its title once and no 0.7.7 section heading.
+  it('prints the Appearance title once, with no 0.7.7 section heading', () => {
+    renderSettingsPage('appearance', config());
+    expect(screen.getAllByRole('heading', { name: 'Appearance' })).toHaveLength(1);
+    expect(visibleTitles('appearance')).toEqual([]);
   });
 });

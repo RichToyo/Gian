@@ -1,21 +1,14 @@
 /**
- * 0.7.7 Remote settings for channels: a paired Host controller's "Allow
- * remote channels" (`allow_channel_controller`, off by default, never on a
- * phone or browser), the opted-in bots of each connected Gian (read-only),
- * and a bot's "Allow in other Gians' channels" (explicit opt-in; hidden
- * while the Host doesn't report it). The Host is a fetch stub.
+ * A bot's "Allow in other Gians' channels" (explicit opt-in; hidden while
+ * the Host doesn't report it). The Host is a fetch stub. (The 0.7.7
+ * Settings › Remote cases left with Remote & Devices in 0.8.2.)
  */
 import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { SettingsRemotePage } from '../src/components/SettingsRemotePage.js';
 import { ExternalChannelsToggle } from '../src/botsv8/GearRuntime.js';
 import { LocaleProvider } from '../src/i18n/index.js';
 import { __resetFeedback } from '../src/feedback.js';
-import { __resetRemoteEnvironmentsForTest } from '../src/controllers/use-remote-environments.js';
-import { createRemoteSettingsFixture } from '../src/remote-settings/fixture.js';
-import type { RemoteDeviceInfo } from '../src/remote-settings/types.js';
-import { renderWithOperations } from './operation-test-utils.js';
 
 type Call = { method: string; path: string; body: unknown };
 
@@ -31,61 +24,8 @@ function stubHost(handler: (call: Call) => unknown) {
   return calls;
 }
 
-const device = (id: string, name: string): RemoteDeviceInfo => ({
-  id, name, platform: '', createdAt: Date.UTC(2026, 11, 1), lastSeenAt: null, activeConnections: 0, revokeStatus: 'active',
-});
-
-beforeEach(() => { __resetFeedback(); __resetRemoteEnvironmentsForTest(); });
+beforeEach(() => { __resetFeedback(); });
 afterEach(() => { vi.unstubAllGlobals(); });
-
-describe('Settings › Remote for channels', () => {
-  it('offers "Allow remote channels" on a Host controller only, off by default, and saves it', async () => {
-    let allow = false;
-    const calls = stubHost(({ method, path, body }) => {
-      if (path === '/api/remote/environments') return { environments: [] };
-      if (path === '/api/pa/remote-bots') return { items: [] };
-      if (path === '/api/remote/settings') {
-        return { devices: [
-          { id: 'mac', name: 'Studio Mac', revoke_status: 'active', is_host_controller: true, allow_channel_controller: allow },
-          { id: 'phone', name: 'iPhone', revoke_status: 'active', is_host_controller: false, allow_channel_controller: false },
-        ] };
-      }
-      if (method === 'POST' && path === '/api/remote/devices/mac/channel-controller') {
-        allow = (body as { allow: boolean }).allow;
-        return { id: 'mac', allow_channel_controller: allow, revision: 2 };
-      }
-      return undefined;
-    });
-    renderWithOperations(<SettingsRemotePage controller={createRemoteSettingsFixture({ enrolled: true, devices: [device('mac', 'Studio Mac'), device('phone', 'iPhone')] })} />);
-    const toggle = await screen.findByTestId('remote-device-channels-mac');
-    expect(within(toggle).getByRole('checkbox', { name: 'Allow remote channels' })).not.toBeChecked();
-    expect(screen.queryByTestId('remote-device-channels-phone')).toBeNull();
-    await userEvent.setup().click(within(toggle).getByRole('checkbox'));
-    await waitFor(() => expect(within(screen.getByTestId('remote-device-channels-mac')).getByRole('checkbox')).toBeChecked());
-    expect(calls.find(call => call.path.endsWith('/channel-controller'))!.body).toEqual({ allow: true });
-  });
-
-  it('lists each connected Gian’s bots that opted in to your channels', async () => {
-    stubHost(({ path }) => {
-      if (path === '/api/remote/environments') {
-        return { environments: [{ id: 'env-studio', name: 'Studio', host_id: 'h', server_origin: 'https://remote.example.com', pending: false,
-          connected: true, status: 'connected', removed_at: null, last_seen_at: null }] };
-      }
-      if (path === '/api/remote/settings') return { devices: [] };
-      if (path === '/api/pa/remote-bots') {
-        const bot = { memberId: null, environmentId: 'env-studio', environmentName: 'Studio', icon: 'bot', color: 'green', connected: true, status: 'idle' };
-        return { items: [
-          { ...bot, remoteBotId: 'scout', name: 'Scout', allowExternalChannels: true },
-          { ...bot, remoteBotId: 'writer', name: 'Writer', allowExternalChannels: true },
-          { ...bot, remoteBotId: 'quiet', name: 'Quiet', allowExternalChannels: false },
-        ] };
-      }
-      return undefined;
-    });
-    renderWithOperations(<SettingsRemotePage controller={createRemoteSettingsFixture({ enrolled: true })} />);
-    expect(await screen.findByTestId('remote-environment-bots-env-studio')).toHaveTextContent('Bots that can join your channels: Scout, Writer');
-  });
-});
 
 describe("a bot's opt-in to other Gians' channels", () => {
   // Gear › How it runs (M5.8); Gear shows it only while the Host reports the setting (bot-config.test.tsx).

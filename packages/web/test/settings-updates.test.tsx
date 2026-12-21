@@ -1,15 +1,14 @@
-import { fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { SystemConfig } from '@gian/shared';
 import { DEFAULT_TERMINAL_PREFERENCES } from '@gian/shared';
-import { SettingsBody } from '../src/components/SettingsBody.js';
 import { Toaster } from '../src/components/Toaster.js';
 import type {
   GianDesktopUpdateState,
   GianDesktopUpdaterApi,
 } from '../src/desktop-bridge.js';
 import { __resetFeedback } from '../src/feedback.js';
-import { renderWithOperations } from './operation-test-utils.js';
+import { renderSettingsPage } from './settings-page-harness.js';
 
 function config(): SystemConfig {
   return {
@@ -52,7 +51,7 @@ function installUpdater(initial: GianDesktopUpdateState) {
   return { updater, emit: (next: GianDesktopUpdateState) => listener?.(next) };
 }
 
-describe('SettingsBody Updates', () => {
+describe('Settings › Updates & About page', () => {
   beforeEach(() => {
     delete window.gianDesktop;
   });
@@ -64,7 +63,7 @@ describe('SettingsBody Updates', () => {
 
   it('checks the stable App update channel only after a user action', async () => {
     const { updater } = installUpdater(state('idle'));
-    renderWithOperations(<SettingsBody config={config()} activeSection="updates" />);
+    renderSettingsPage('updates', config());
 
     expect(screen.getByText('Installed version')).toBeInTheDocument();
     expect(screen.getByText('v0.4.3')).toBeInTheDocument();
@@ -77,12 +76,8 @@ describe('SettingsBody Updates', () => {
 
   it('warns that managed CLI work stops before restart-and-install', async () => {
     const { updater } = installUpdater(state('downloaded', '0.4.4'));
-    renderWithOperations(
-      <>
-        <SettingsBody config={config()} activeSection="updates" />
-        <Toaster />
-      </>,
-    );
+    renderSettingsPage('updates', config());
+    render(<Toaster />);
 
     fireEvent.click(await screen.findByRole('button', { name: 'Restart and install' }));
     expect(await screen.findByText(/every CLI session managed by this App/)).toBeInTheDocument();

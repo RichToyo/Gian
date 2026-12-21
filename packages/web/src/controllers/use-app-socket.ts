@@ -21,10 +21,6 @@ import { applyInboxItemChanged, applyInboxSyncSnapshot, invalidateInbox } from '
 import { syncPendingApprovals, upsertPendingApproval } from './pending-approvals.js';
 import { notifyScheduleChanged, notifyScheduleResync } from '../presentation/schedule-sync.js';
 import {
-  applyRemoteEnvironmentsSnapshot,
-  refreshRemoteEnvironments,
-} from './use-remote-environments.js';
-import {
   invalidateComposerCatalogCache,
   invalidateSlashCacheForWorkspace,
   SLASH_CACHE_INVALIDATED_EVENT,
@@ -585,9 +581,6 @@ export function useAppSocket(input: UseAppSocketInput): void {
           // state_sync is the reconnect authority — schedule views re-pull
           // their REST state even if schedule:changed frames were missed.
           notifyScheduleResync();
-          // Same authority for remote-environment connectivity: a reconnect
-          // may have missed `remote:environments` pushes.
-          void refreshRemoteEnvironments();
           // A reconnect may have missed workspace:git-updated broadcasts.
           // Force a fresh scan whenever the Host sends authoritative state.
           current.refreshWorkingTrees?.();
@@ -896,9 +889,7 @@ export function useAppSocket(input: UseAppSocketInput): void {
           upsertScheduleConfirmation(message.confirmation);
           return;
         case 'remote:environments':
-          // Full connectivity snapshot (dedup'd Host-side) — the remote
-          // session badges flip globe-code ↔ globe-x from it.
-          applyRemoteEnvironmentsSnapshot(message.environments);
+          // Remote & Devices was removed in 0.8.2: nothing listens for it.
           return;
         case 'events:subscribed':
           applyEventsSubscribed(message);

@@ -1029,6 +1029,7 @@ func runMigrations(ctx context.Context, writer *sql.DB, logWriter io.Writer) err
 		{"proxy_interaction_responses", "occurrence_key", "TEXT NOT NULL DEFAULT ''"},
 		{"pa_bots", "workspace_id", "TEXT"},
 		{"pa_bots", "home_workspace_id", "TEXT"},
+		{"agents", "launch_json", "TEXT"},
 	} {
 		if err := ensureIdempotentColumn(ctx, writer, ext.table, ext.column, ext.colType); err != nil {
 			return err

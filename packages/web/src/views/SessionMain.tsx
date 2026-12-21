@@ -17,7 +17,6 @@ import {
   discardComposerDraft,
 } from '../components/Composer.js';
 import { loadAgents } from '../api.js';
-import { remoteRequest } from '../remote-environments.js';
 import { DeletedAgentDialog } from '../components/DeletedAgentDialog.js';
 import { ApprovalCard } from '../transcript/items.js';
 import { ChatStatus } from '../components/ChatStatus.js';
@@ -189,22 +188,6 @@ export interface SessionMainProps {
   onReturnToLatest?: () => void;
 }
 
-/** Copy for a remote execution that is not ready, by Host state and cause. */
-function remoteExecutionNoticeKey(status: string, reason: string | undefined): string {
-  if (status === 'auth_required') {
-    return reason === 'server_identity' ? 'remote.execution.authRequired.serverIdentity'
-      : reason === 'host_key' ? 'remote.execution.authRequired.hostKey' : 'remote.execution.authRequired';
-  }
-  if (status === 'unavailable') {
-    return reason === 'not_found' ? 'remote.execution.unavailable.notFound'
-      : reason === 'unsupported' ? 'remote.execution.unavailable.unsupported'
-        : reason === 'removed' ? 'remote.execution.unavailable.removed' : 'remote.execution.unavailable';
-  }
-  if (status === 'history_reset') return 'remote.execution.historyReset';
-  if (status === 'reconnecting') return 'remote.execution.reconnecting';
-  return status === 'connecting' ? 'remote.execution.connecting' : 'remote.execution.offline';
-}
-
 export function SessionMain({
   session,
   workspace,
@@ -272,17 +255,6 @@ export function SessionMain({
   // input — the composer blocks and a banner explains how to reopen. The host
   // enforces the same rule in `sendMessage` and the queue drain.
   const sessionCompleted = session.completed_at != null;
-  const [remoteStatus, setRemoteStatus] = useState('connecting');
-  const [remoteReason, setRemoteReason] = useState<string | undefined>();
-  // Counts the times this mirrored session's Host link became ready. A read
-  // of its Agent's capabilities that failed while the Host was unreachable
-  // (a chat restored before the link was up, a Host asleep or restarting)
-  // is read again then; a successful read stays cached.
-  const [remoteReadyEpoch, setRemoteReadyEpoch] = useState(0);
-  const mirrored = !!session.remote_execution;
-  useEffect(() => {
-    if (mirrored && remoteStatus === 'ready') setRemoteReadyEpoch(epoch => epoch + 1);
-  }, [mirrored, remoteStatus]);
   const [advertisedSteer, setAdvertisedSteer] = useState<boolean | undefined>(() => (
     peekSteerCached(session.executor, session.agent_id)
   ));
@@ -293,25 +265,7 @@ export function SessionMain({
       .then(advertised => { if (alive) setAdvertisedSteer(advertised); })
       .catch(() => { if (alive) setAdvertisedSteer(undefined); });
     return () => { alive = false; };
-  }, [session.executor, session.agent_id, remoteReadyEpoch]);
-  useEffect(() => {
-    if (!session.remote_execution) return;
-    let alive = true;
-    setRemoteStatus('connecting');
-    setRemoteReason(undefined);
-    const refresh = () => {
-      void remoteRequest<{ status: string; reason?: string }>(`/sessions/${session.id}/status`)
-        .then(result => { if (alive) { setRemoteStatus(result.status); setRemoteReason(result.reason); } })
-        .catch(() => { if (alive) { setRemoteStatus('offline'); setRemoteReason(undefined); } });
-    };
-    refresh();
-    const timer = setInterval(refresh, 3000);
-    return () => { alive = false; clearInterval(timer); };
-  }, [session.id, session.remote_execution?.environment_id]);
-  // A link that dropped moments ago and is being restored keeps the
-  // composer: the Host lets a send wait (bounded) for the reconnect.
-  const remoteReconnecting = !!session.remote_execution && remoteStatus === 'reconnecting';
-  const remoteUnavailable = !!session.remote_execution && remoteStatus !== 'ready' && !remoteReconnecting;
+  }, [session.executor, session.agent_id]);
   const [knownAgents, setKnownAgents] = useState<UserAgentStatus[] | null>(null);
   const [verifiedMissingAgentId, setVerifiedMissingAgentId] = useState<string | null>(null);
   const [agentRepairRunId, setAgentRepairRunId] = useState<string>();
@@ -321,7 +275,7 @@ export function SessionMain({
     && agentRepairRun.phase !== 'timed-out';
   const [agentRepairError, setAgentRepairError] = useState('');
   const [agentRepairDismissed, setAgentRepairDismissed] = useState(false);
-  const localAgentId = !session.remote_execution && session.agent_id ? session.agent_id : null;
+  const localAgentId = session.agent_id || null;
   const knownHasLocalAgent = !!localAgentId && !!knownAgents?.some(agent => agent.id === localAgentId);
   const needsAgentRefresh = knownAgents === null
     || (!!localAgentId && !knownHasLocalAgent && verifiedMissingAgentId !== localAgentId);
@@ -397,7 +351,23 @@ export function SessionMain({
   // Archived sessions open read-only (Issue #168): never unarchive, never
   // enable send/queue/approval affordances.
   const archivedReadOnly = session.archived === 1;
-  const transcriptReadOnly = sessionCompleted || agentDeleted || agentDisabled || archivedReadOnly;
+  // A bot's conversation (0.7 bots): what the owner types goes to the bot's
+  // queue (never the normal send), and its deliveries read as the owner's
+  // words and one-line event notes instead of instruction blocks.
+  const bots = useBots();
+  const bot = bots?.find(candidate => candidate.sessionId === session.id) ?? null;
+  const botDetail = useBotDetail(bot?.id ?? null);
+  const isBot = bot !== null;
+  // The "[From …]" of a Worker a bot started (the Worker's parent is the
+  // bot's conversation).
+  const parentSessionId = isBot ? null : session.created_by_session_id ?? null;
+  const parentBot = parentSessionId
+    ? bots?.find(candidate => candidate.sessionId === parentSessionId) ?? null
+    : null;
+  const parentBotName = parentBot?.name ?? null;
+  const workerReadOnly = parentBot !== null
+    || (!isBot && session.type === 'subtask' && session.created_by_actor_kind === 'internal_session');
+  const transcriptReadOnly = sessionCompleted || agentDeleted || agentDisabled || archivedReadOnly || workerReadOnly;
   const selectionCreatePending = selectionCreateRun?.phase === 'pending'
     || selectionCreateRun?.phase === 'optimistic';
   const askSelectionEnabled = !transcriptReadOnly
@@ -439,13 +409,6 @@ export function SessionMain({
     }
   }
   const running = pending || session.status === 'running' || session.status === 'pending';
-  // A bot's conversation (0.7 bots): what the owner types goes to the bot's
-  // queue (never the normal send), and its deliveries read as the owner's
-  // words and one-line event notes instead of instruction blocks.
-  const bots = useBots();
-  const bot = bots?.find(candidate => candidate.sessionId === session.id) ?? null;
-  const botDetail = useBotDetail(bot?.id ?? null);
-  const isBot = bot !== null;
   const turnRunning = isTurnRunning(session.status, pending);
   const embeddedInBotPage = useBotPageEmbedded();
   const embeddedInSessionFrame = useSessionSideEmbedded();
@@ -476,13 +439,6 @@ export function SessionMain({
   const showLegacyStatus = !suppressLegacyStatus && statusPanel.shown;
   // A task card's "Timeline ›" opens the panel at that task.
   useActivityFocus(suppressLegacyStatus ? null : (bot?.id ?? null), statusPanel.show);
-  // The "[From …]" of a Worker a bot started (the Worker's parent is the
-  // bot's conversation).
-  const parentSessionId = isBot ? null : session.created_by_session_id ?? null;
-  const parentBot = parentSessionId
-    ? bots?.find(candidate => candidate.sessionId === parentSessionId) ?? null
-    : null;
-  const parentBotName = parentBot?.name ?? null;
   const workerLookup = useCallback((sessionId: string) => {
     const worker = directory?.find(sessionId);
     return worker ? { name: worker.name ?? undefined, proxy: worker.proxy_plugin_id ?? null } : undefined;
@@ -749,7 +705,7 @@ export function SessionMain({
               <span className="session-banner-spacer" />
               {/* A conversation is only a record: archiving never ends it
                   (owner 2026-12-04). Continuing restores it in place. */}
-              {dispatch && (
+              {dispatch && !workerReadOnly && (
                 <button
                   type="button"
                   className="btn xs secondary"
@@ -761,10 +717,6 @@ export function SessionMain({
               )}
             </div>
           )}
-          {(remoteUnavailable || remoteReconnecting) && <div className="session-banner" role="status" data-testid="remote-execution-banner">
-            <span>{t(remoteExecutionNoticeKey(remoteStatus, remoteReason))
-              .replace(/\{name\}/g, session.remote_execution?.environment_name ?? '')}</span>
-          </div>}
           {agentDisabled && !agentDeleted && (
             <div className="session-banner agent-disabled-banner" role="status"
                  data-testid="agent-disabled-banner">
@@ -869,16 +821,15 @@ export function SessionMain({
           <QueueList
             sessionId={session.id}
             queue={queue}
-            onRemove={sessionCompleted || remoteUnavailable || archivedReadOnly ? undefined : onQueueRemove}
-            onUpdate={sessionCompleted || remoteUnavailable || archivedReadOnly ? undefined : onQueueUpdate}
-            onClear={sessionCompleted || remoteUnavailable || archivedReadOnly ? undefined : onQueueClear}
+            onRemove={sessionCompleted || archivedReadOnly || workerReadOnly ? undefined : onQueueRemove}
+            onUpdate={sessionCompleted || archivedReadOnly || workerReadOnly ? undefined : onQueueUpdate}
+            onClear={sessionCompleted || archivedReadOnly || workerReadOnly ? undefined : onQueueClear}
             onSendNow={queueSendNowEnabled({
               executor: session.executor,
               steerAdvertised: advertisedSteer,
-              completed: sessionCompleted || archivedReadOnly,
-              remoteUnavailable,
+              completed: sessionCompleted || archivedReadOnly || workerReadOnly,
             }) ? onQueueSendNow : undefined}
-            readOnly={sessionCompleted || remoteUnavailable || archivedReadOnly}
+            readOnly={sessionCompleted || archivedReadOnly || workerReadOnly}
           />
           {/* Nothing sits above the composer (owner 2026-12-03); scrolled up, a
               button floats back down. */}
@@ -897,110 +848,110 @@ export function SessionMain({
               onOpenWorker={directory ? sessionId => directory.open(sessionId) : undefined}
             />
           )}
-          {/* 0.7.4 (amendment 4): a bot's Worker opens as its internal,
-              read-only conversation; the bot brings its questions and
-              approvals to the thread where the work started. */}
-          {parentBot ? (
-            <p className="worker-readonly-note" role="note" data-testid="worker-readonly">
-              {t('conversations.worker.note').split('{bot}').join(parentBot.name)}
-            </p>
-          ) : (
-            <Composer
-              session={session}
-              remoteReadyEpoch={remoteReadyEpoch}
-              // The control row (owner 2026-12-05): Agent · effort · fast · context
-              // ring (no percentage, owner 2026-12-05) on the left; Translate, mode,
-              // + and Send on the right; nothing under the composer.
-              trailing={!isBot && (
-                <AutoTranslationChip
-                  on={translation.state.enabled}
-                  title={t('translation.auto')}
-                  label={t('translation.autoShort')}
-                  testId="composer-translate"
-                  disabled={!translation.ready || translation.saving || !!translation.sending}
-                  onClick={() => void translation.toggle(!translation.state.enabled)}
-                />
-              )}
-              onSend={(text, options) => {
-                if (isBot) {
-                  sendOwnerMessage(text, options);
-                  for (const file of options?.attachments ?? []) URL.revokeObjectURL(file.previewUrl);
-                  return;
-                }
-                if (!translation.state.enabled || !text.trim()) {
-                  onSend(text, options);
-                  return;
-                }
-                const prepared = translation.prepareSend(text, options?.composerDocument);
-                if (!prepared) {
-                  // Settings still loading / unconfigured / another translated
-                  // send in flight: keep the composer's blocking contract so it
-                  // retains the draft instead of showing a half-sent bubble.
-                  return Promise.reject(new Error('Translation is not ready.'));
-                }
-                // Optimistic up-screen: the bubble renders now with an inline
-                // Translating row and the composer clears immediately (the
-                // handler returns undefined); the wire dispatch still waits for
-                // the translation (the Host validates translationId against the
-                // original text). 'original' = the user skipped translation.
-                const echo = beginTranslationEcho({
-                  sessionId: session.id,
-                  text,
-                  exec: session.executor,
-                  ...(options?.attachments ? { attachments: options.attachments } : {}),
-                  ...(options?.contextItems ? { contextItems: options.contextItems } : {}),
-                  ...(options?.composerDocument ? { composerDocument: options.composerDocument } : {}),
-                });
-                void prepared.then(outcome => {
-                  onSend(text, {
-                    ...options,
-                    translationId: outcome === 'original' ? 'original' : outcome.id,
-                    ...(echo ? { echoId: echo.id } : {}),
-                    ...(outcome !== 'original' ? { translation: outcome } : {}),
-                  });
-                }).catch(() => {
-                  // Abandoned before dispatch (unmount / session switch): the
-                  // never-sent bubble must not linger.
-                  if (echo) removeTranslationEcho(session.id, echo.id);
-                });
+          {/* Bot-managed Worker sessions render the exact normal Session view
+              with a greyed-out, read-only composer so scrolling, copying,
+              expanding tool calls, and inspecting diffs remain fully functional. */}
+          <Composer
+            session={session}
+            readOnly={workerReadOnly}
+            wrapTestId={workerReadOnly ? 'worker-readonly' : undefined}
+            // The control row (owner 2026-12-05): Agent · effort · fast · context
+            // ring (no percentage, owner 2026-12-05) on the left; Translate, mode,
+            // + and Send on the right; nothing under the composer.
+            trailing={!isBot && (
+              <AutoTranslationChip
+                on={translation.state.enabled}
+                title={t('translation.auto')}
+                label={t('translation.autoShort')}
+                testId="composer-translate"
+                disabled={workerReadOnly || !translation.ready || translation.saving || !!translation.sending}
+                onClick={() => void translation.toggle(!translation.state.enabled)}
+              />
+            )}
+            onSend={(text, options) => {
+              if (workerReadOnly) return;
+              if (isBot) {
+                sendOwnerMessage(text, options);
+                for (const file of options?.attachments ?? []) URL.revokeObjectURL(file.previewUrl);
                 return;
-              }}
-              onSendSkill={onSendSkill}
-              onStop={onStop}
-              onQueueAdd={isBot ? (text, attachments, contextItems, composerDocument) =>
-                sendOwnerMessage(text, { attachments, contextItems, composerDocument }) : onQueueAdd}
-              onSteer={isBot ? sendOwnerMessage : onSteer}
-              onSetMode={onSetMode}
-              onSetModel={onSetModel}
-              onSetEffort={onSetEffort}
-              onSetServiceTier={onSetServiceTier}
-              onSetNativeConfig={onSetNativeConfig}
-              onSetTurnConfig={onSetTurnConfig}
-              // Queue mode routes Enter / Ctrl+Enter without locking the editor or Stop.
-              disabled={(isBot ? turnRunning : pending) || sessionCompleted || agentDeleted || agentDisabled || remoteUnavailable || archivedReadOnly}
-              // Blocked for a reason other than a running turn: never say "queued".
-              {...(archivedReadOnly
+              }
+              if (!translation.state.enabled || !text.trim()) {
+                onSend(text, options);
+                return;
+              }
+              const prepared = translation.prepareSend(text, options?.composerDocument);
+              if (!prepared) {
+                // Settings still loading / unconfigured / another translated
+                // send in flight: keep the composer's blocking contract so it
+                // retains the draft instead of showing a half-sent bubble.
+                return Promise.reject(new Error('Translation is not ready.'));
+              }
+              // Optimistic up-screen: the bubble renders now with an inline
+              // Translating row and the composer clears immediately (the
+              // handler returns undefined); the wire dispatch still waits for
+              // the translation (the Host validates translationId against the
+              // original text). 'original' = the user skipped translation.
+              const echo = beginTranslationEcho({
+                sessionId: session.id,
+                text,
+                exec: session.executor,
+                ...(options?.attachments ? { attachments: options.attachments } : {}),
+                ...(options?.contextItems ? { contextItems: options.contextItems } : {}),
+                ...(options?.composerDocument ? { composerDocument: options.composerDocument } : {}),
+              });
+              void prepared.then(outcome => {
+                onSend(text, {
+                  ...options,
+                  translationId: outcome === 'original' ? 'original' : outcome.id,
+                  ...(echo ? { echoId: echo.id } : {}),
+                  ...(outcome !== 'original' ? { translation: outcome } : {}),
+                });
+              }).catch(() => {
+                // Abandoned before dispatch (unmount / session switch): the
+                // never-sent bubble must not linger.
+                if (echo) removeTranslationEcho(session.id, echo.id);
+              });
+              return;
+            }}
+            onSendSkill={onSendSkill}
+            onStop={onStop}
+            onQueueAdd={isBot ? (text, attachments, contextItems, composerDocument) =>
+              sendOwnerMessage(text, { attachments, contextItems, composerDocument }) : onQueueAdd}
+            onSteer={isBot ? sendOwnerMessage : onSteer}
+            onSetMode={onSetMode}
+            onSetModel={onSetModel}
+            onSetEffort={onSetEffort}
+            onSetServiceTier={onSetServiceTier}
+            onSetNativeConfig={onSetNativeConfig}
+            onSetTurnConfig={onSetTurnConfig}
+            // Queue mode routes Enter / Ctrl+Enter without locking the editor or Stop.
+            disabled={workerReadOnly || (isBot ? turnRunning : pending) || sessionCompleted || agentDeleted || agentDisabled || archivedReadOnly}
+            // Blocked for a reason other than a running turn: never say "queued".
+            {...(workerReadOnly
+              ? {
+                  busyPlaceholder: parentBot
+                    ? t('composer.placeholder.workerReadOnly').split('{bot}').join(parentBot.name)
+                    : t('composer.placeholder.workerReadOnlyGeneric'),
+                }
+              : archivedReadOnly
                 ? { busyPlaceholder: t('composer.placeholder.archived') }
                 : sessionCompleted
-                ? { busyPlaceholder: t('composer.placeholder.completed') }
-                : agentDeleted || agentDisabled || remoteUnavailable
-                  ? { busyPlaceholder: t('composer.placeholder.unavailable') }
-                  : {})}
-              running={turnRunning}
-              disabledSubmitBehavior={sessionCompleted || (isBot && (agentDeleted || agentDisabled)) || remoteUnavailable || archivedReadOnly ? 'block' : 'queue'}
-              executor={session.executor}
-              agentId={session.agent_id ?? null}
-              workspaceId={workspace?.id}
-              workingTree={session.remote_execution ? {
-                id: `remote:${session.id}`, path: session.remote_execution.worktree_root ?? '',
-              } : workspace
-                ? {
-                    id: session.worktree_path ? `wt:${session.id}` : `ws:${session.workspace_id}`,
-                    path: session.worktree_path ?? workspace.path,
-                  }
-                : null}
-            />
-          )}
+                  ? { busyPlaceholder: t('composer.placeholder.completed') }
+                  : agentDeleted || agentDisabled
+                    ? { busyPlaceholder: t('composer.placeholder.unavailable') }
+                    : {})}
+            running={turnRunning}
+            disabledSubmitBehavior={workerReadOnly || sessionCompleted || (isBot && (agentDeleted || agentDisabled)) || archivedReadOnly ? 'block' : 'queue'}
+            executor={session.executor}
+            agentId={session.agent_id ?? null}
+            workspaceId={workspace?.id}
+            workingTree={workspace
+              ? {
+                  id: session.worktree_path ? `wt:${session.id}` : `ws:${session.workspace_id}`,
+                  path: session.worktree_path ?? workspace.path,
+                }
+              : null}
+          />
         </div>
         {!suppressLegacyStatus && channelOn && statusPanel.mode === 'side' && (channel.thread || showLegacyStatus) && (
           <PaneResizeHandle control={botPaneWidth} scope={channel.thread ? 'bot-thread' : 'bot-status'} />

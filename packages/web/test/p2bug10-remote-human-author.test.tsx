@@ -1,4 +1,4 @@
-import { render, screen, within } from '@testing-library/react';
+import { fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { LocaleProvider } from '../src/i18n/index.js';
 import {
@@ -107,6 +107,8 @@ describe('P2-BUG-10: remote human peer author rendering', () => {
     expect(selfRow.getAttribute('data-author')).toBe('owner');
     expect(within(selfRow).getByText('You')).toBeTruthy();
     expect(within(selfRow).queryByText('BOT')).toBeNull();
+    // v0.8.2 WS-5b: Edit lives in the hover bar's More menu.
+    fireEvent.click(within(selfRow).getByTestId('act-more-msg-self'));
     expect(within(selfRow).getByTestId('act-edit-msg-self')).toBeTruthy();
 
     // 2. Remote human peer (Alice R2) renders real display name & "A" avatar, NOT "You", NO BOT tag, NOT editable.
@@ -116,6 +118,8 @@ describe('P2-BUG-10: remote human peer author rendering', () => {
     expect(within(aliceRow).queryByText('You')).toBeNull();
     expect(within(aliceRow).queryByText('BOT')).toBeNull();
     expect(within(aliceRow).getByTestId('identity-face').textContent).toBe('A');
+    // v0.8.2 WS-5b: Edit lives in the hover bar's More menu.
+    fireEvent.click(within(aliceRow).getByTestId('act-more-msg-alice'));
     expect(within(aliceRow).queryByTestId('act-edit-msg-alice')).toBeNull();
 
     // 3. Handle-only remote human peer renders "@bob_r2", NOT "You", NO BOT tag.
@@ -124,6 +128,8 @@ describe('P2-BUG-10: remote human peer author rendering', () => {
     expect(within(bobRow).getByText('@bob_r2')).toBeTruthy();
     expect(within(bobRow).queryByText('You')).toBeNull();
     expect(within(bobRow).queryByText('BOT')).toBeNull();
+    // v0.8.2 WS-5b: Edit lives in the hover bar's More menu.
+    fireEvent.click(within(bobRow).getByTestId('act-more-msg-bob'));
     expect(within(bobRow).queryByTestId('act-edit-msg-bob')).toBeNull();
 
     // 4. Remote bot renders bot name + host label + BOT badge.

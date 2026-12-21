@@ -20,8 +20,6 @@ import { candidates, GroupSlotsProvider, type GroupRuntime } from '../src/bots/g
 import type { BotView } from '../src/bots/bots-client.js';
 import { invalidateCompanyIm, invalidateCompanyImDirectory } from '../src/company-im/provider.js';
 import { __resetBotLooksForTest, storeBotLook } from '../src/identity/looks.js';
-import { MemberAvatar } from '../src/company-im/view/parts.js';
-import type { ImMember } from '../src/company-im/types.js';
 
 type Call = { method: string; path: string; body: unknown };
 type Handler = (call: Call) => unknown;
@@ -585,29 +583,5 @@ describe('Members popover avatars, inactive filtering, and inline error visibili
     expect(alert.textContent).toContain('must be published to Company IM');
     // Placed before the first heading so it stays visible without scrolling down a long list.
     expect(pop.firstElementChild).toBe(alert);
-  });
-
-  it('renders custom metadata.look image in company-im MemberAvatar and prefers metadata over stale cache', () => {
-    storeBotLook('local-meta', { kind: 'image', color: 'rose', dataUrl: STALE_IMG });
-    const withImage: ImMember = {
-      id: 'bot_local-meta',
-      kind: 'bot',
-      status: 'active',
-      handle: 'local-meta',
-      display_name: 'Local Meta',
-      host_label: 'This Mac',
-      is_local: true,
-      metadata: { look: { kind: 'image', color: 'azure', dataUrl: CUSTOM_IMG } },
-    };
-    const { container, rerender } = render(<MemberAvatar member={withImage} size={24} />);
-    expect(container.querySelector('img')?.getAttribute('src')).toBe(CUSTOM_IMG);
-
-    const resetToLetter: ImMember = {
-      ...withImage,
-      metadata: { look: { kind: 'letter', color: 'moss' } },
-    };
-    rerender(<MemberAvatar member={resetToLetter} size={24} />);
-    expect(container.querySelector('img')).toBeNull();
-    expect(container.textContent).toBe('L');
   });
 });

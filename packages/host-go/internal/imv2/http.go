@@ -1452,6 +1452,8 @@ func (r *Runtime) handleCreateChannel(w http.ResponseWriter, req *http.Request) 
 		Topic        string   `json:"topic,omitempty"`
 		MemberIDs    []string `json:"member_ids,omitempty"`
 		Discoverable *bool    `json:"discoverable,omitempty"`
+		Scope        string   `json:"scope,omitempty"`
+		LocalOnly    bool     `json:"local_only,omitempty"`
 	}
 	if err := decodeStrictJSON(req, defaultBodyCapBytes, &body); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"code": string(im.HostErrInvalidArgument)})
@@ -1465,9 +1467,26 @@ func (r *Runtime) handleCreateChannel(w http.ResponseWriter, req *http.Request) 
 		writeJSON(w, http.StatusBadRequest, map[string]string{"code": string(im.HostErrInvalidArgument)})
 		return
 	}
+	scope := strings.ToLower(strings.TrimSpace(body.Scope))
+	if scope != "" && scope != "local" && scope != "shared" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"code": string(im.HostErrInvalidArgument), "message": "scope must be local or shared"})
+		return
+	}
 	discoverable := true
 	if body.Discoverable != nil {
 		discoverable = *body.Discoverable
+	}
+	if body.LocalOnly || scope == "local" || r.Mode() == ModeLocal {
+		conv, members, err := r.CreateLocalChannel(req.Context(), body.Name, body.Topic, body.MemberIDs, discoverable)
+		if err != nil {
+			writeSDKError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusCreated, map[string]any{
+			"conversation": toIMConversation(conv, members),
+			"scope":        "local",
+		})
+		return
 	}
 	snap := r.snapshot()
 	conv, err := snap.client.CreateConversation(req.Context(), contract.CreateConversationCmd{
@@ -1504,6 +1523,7 @@ func (r *Runtime) handleCreateChannel(w http.ResponseWriter, req *http.Request) 
 	r.emitChanged("conversations", conv.ID)
 	writeJSON(w, http.StatusCreated, map[string]any{
 		"conversation": toIMConversation(conv, members),
+		"scope":        "shared",
 	})
 }
 
@@ -2080,24 +2100,32 @@ func (r *Runtime) handleSearchConversations(w http.ResponseWriter, req *http.Req
 
 func (r *Runtime) handleOpenDM(w http.ResponseWriter, req *http.Request) {
 	var body struct {
-		Peer     string `json:"peer_member_id,omitempty"`
-		Bot      string `json:"bot_id,omitempty"`
-		MemberID string `json:"member_id,omitempty"`
-		Handle   string `json:"handle,omitempty"`
-		ConvID   string `json:"conversation_id,omitempty"`
+		Peer      string `json:"peer_member_id,omitempty"`
+		Bot       string `json:"bot_id,omitempty"`
+		MemberID  string `json:"member_id,omitempty"`
+		Handle    string `json:"handle,omitempty"`
+		ConvID    string `json:"conversation_id,omitempty"`
+		Scope     string `json:"scope,omitempty"`
+		LocalOnly bool   `json:"local_only,omitempty"`
 	}
 	if err := decodeStrictJSON(req, defaultBodyCapBytes, &body); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"code": string(im.HostErrInvalidArgument)})
 		return
 	}
+	scope := strings.ToLower(strings.TrimSpace(body.Scope))
+	if scope != "" && scope != "local" && scope != "shared" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"code": string(im.HostErrInvalidArgument), "message": "scope must be local or shared"})
+		return
+	}
 	if body.ConvID != "" {
-		if r.Mode() == ModeRemote && r.isAuthBlocked() {
+		isLocal := r.IsLocalConversation(body.ConvID)
+		if !isLocal && r.Mode() == ModeRemote && r.isAuthBlocked() {
 			writeSDKError(w, r.authBlockedError())
 			return
 		}
 		conv, err := r.Client().GetConversation(req.Context(), body.ConvID)
 		if err != nil {
-			if r.Mode() == ModeRemote && isRemoteAuthFailure(err) {
+			if !isLocal && r.Mode() == ModeRemote && isRemoteAuthFailure(err) {
 				r.tripAuthFailure(err)
 				writeSDKError(w, r.authBlockedError())
 				return
@@ -2106,7 +2134,7 @@ func (r *Runtime) handleOpenDM(w http.ResponseWriter, req *http.Request) {
 			return
 		}
 		members, _ := r.RefreshMembers(req.Context(), conv.ID)
-		if conv.Kind == contract.DM {
+		if !isLocal && conv.Kind == contract.DM {
 			snap := r.snapshot()
 			for _, m := range members {
 				if m.Actor.ID != snap.owner.ID && m.Actor.Kind == contract.Bot {
@@ -2121,7 +2149,22 @@ func (r *Runtime) handleOpenDM(w http.ResponseWriter, req *http.Request) {
 		r.cacheConversation(conv)
 		r.emitChanged("conversations", conv.ID)
 		imConv := toIMConversation(conv, members)
-		writeJSON(w, http.StatusOK, map[string]any{"conversation": imConv, "id": imConv.ID, "channelId": imConv.ID})
+		respScope := "shared"
+		if isLocal {
+			respScope = "local"
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"conversation": imConv, "id": imConv.ID, "channelId": imConv.ID, "scope": respScope})
+		return
+	}
+	if body.LocalOnly || scope == "local" {
+		target := firstNonEmpty(body.Bot, body.Peer, body.MemberID, body.Handle)
+		conv, members, err := r.OpenLocalDM(req.Context(), target)
+		if err != nil {
+			writeSDKError(w, err)
+			return
+		}
+		imConv := toIMConversation(conv, members)
+		writeJSON(w, http.StatusOK, map[string]any{"conversation": imConv, "id": imConv.ID, "channelId": imConv.ID, "scope": "local"})
 		return
 	}
 	if r.Mode() == ModeRemote && r.isAuthBlocked() {
@@ -2144,7 +2187,11 @@ func (r *Runtime) handleOpenDM(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	imConv := toIMConversation(conv, members)
-	writeJSON(w, http.StatusOK, map[string]any{"conversation": imConv, "id": imConv.ID, "channelId": imConv.ID})
+	respScope := "shared"
+	if r.IsLocalConversation(conv.ID) {
+		respScope = "local"
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"conversation": imConv, "id": imConv.ID, "channelId": imConv.ID, "scope": respScope})
 }
 
 // --- Message, Search, Thread, Reaction & Pin Handlers ---

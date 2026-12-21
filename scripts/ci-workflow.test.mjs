@@ -238,7 +238,9 @@ test('release and desktop packaging fail closed before expensive builds', async 
   assert.match(releaseWorkflow, /go-version: 1\.26\.4/);
   assert.match(releaseWorkflow, /CGO_ENABLED: '1'/);
   assert.match(releaseWorkflow, /runtime\/gian-host/);
+  assert.match(releaseWorkflow, /GIAN_BUNDLE_PROXIES:-0/);
   assert.match(releaseWorkflow, /for PROXY in antigravity-proxy cc-proxy codex-proxy dsh-proxy grok-proxy kimi-proxy/);
+  assert.match(releaseWorkflow, /Unexpected bundled proxies directory/);
   assert.match(releaseWorkflow, /dsh-bridge\/presets\/standard\.patch\.yml/);
   assert.match(releaseWorkflow, /codesign --verify --deep --strict/);
   assert.match(releaseWorkflow, /runtime\/node\)"\n\s*echo "\$\{NODE_ENTITLEMENTS\}" \| grep -q 'com\.apple\.security\.cs\.disable-library-validation'/);

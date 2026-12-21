@@ -54,6 +54,14 @@ test('packaging wires the Node signing hook as the bundled Node\'s only signer',
     'grok-proxy',
     'kimi-proxy',
   ]);
+  const extraResources = desktopPackage.build.extraResources ?? [];
+  assert.equal(
+    extraResources.some((entry) => entry?.from === 'proxies-bin' || entry?.to === 'proxies'),
+    false,
+    'Gian.app must not bundle Go proxies by default',
+  );
+  assert.equal(hook.shouldBundleGoProxies({}), false);
+  assert.equal(hook.shouldBundleGoProxies({ GIAN_BUNDLE_PROXIES: '1' }), true);
 });
 
 test('afterPack ignores non-macOS packaging', async () => {
@@ -92,7 +100,22 @@ test('hook rejects a missing bundled Node instead of shipping an unsigned runtim
   }
 });
 
-test('hook signs the Go Host and all six Go proxies', { skip: !darwin }, () => {
+test('hook signs Go Host cleanly with zero bundled proxies by default', { skip: !darwin }, () => {
+  const root = mkdtempSync(join(tmpdir(), 'gian-go-sign-lightweight-'));
+  try {
+    const appPath = join(root, 'Fixture.app');
+    const resources = join(appPath, 'Contents', 'Resources');
+    mkdirSync(join(resources, 'runtime'), { recursive: true });
+    copyFileSync('/usr/bin/true', join(resources, 'runtime', 'gian-host'));
+    const signed = hook.signBundledGoBinaries(appPath, { identity: '-' });
+    assert.equal(signed.length, 1);
+    execFileSync('codesign', ['--verify', '--strict', signed[0]]);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('hook signs the Go Host and all six Go proxies when bundled', { skip: !darwin }, () => {
   const root = mkdtempSync(join(tmpdir(), 'gian-go-sign-'));
   try {
     const appPath = join(root, 'Fixture.app');
@@ -101,7 +124,7 @@ test('hook signs the Go Host and all six Go proxies', { skip: !darwin }, () => {
     mkdirSync(join(resources, 'proxies'), { recursive: true });
     copyFileSync('/usr/bin/true', join(resources, 'runtime', 'gian-host'));
     for (const name of hook.GO_PROXIES) copyFileSync('/usr/bin/true', join(resources, 'proxies', name));
-    const signed = hook.signBundledGoBinaries(appPath, { identity: '-' });
+    const signed = hook.signBundledGoBinaries(appPath, { identity: '-', requireProxies: true });
     assert.equal(signed.length, 7);
     for (const binary of signed) execFileSync('codesign', ['--verify', '--strict', binary]);
   } finally {
@@ -109,12 +132,19 @@ test('hook signs the Go Host and all six Go proxies', { skip: !darwin }, () => {
   }
 });
 
-test('hook rejects a missing Go proxy instead of shipping an incomplete runtime', () => {
+test('hook rejects a missing Go Host or missing opt-in bundled Go proxy', () => {
   const root = mkdtempSync(join(tmpdir(), 'gian-go-sign-missing-'));
   try {
     assert.throws(
       () => hook.signBundledGoBinaries(join(root, 'Fixture.app'), { identity: '-' }),
       /runtime[\\/]gian-host/,
+    );
+    const partialApp = join(root, 'Partial.app');
+    mkdirSync(join(partialApp, 'Contents', 'Resources', 'runtime'), { recursive: true });
+    copyFileSync('/usr/bin/true', join(partialApp, 'Contents', 'Resources', 'runtime', 'gian-host'));
+    assert.throws(
+      () => hook.signBundledGoBinaries(partialApp, { identity: '-', requireProxies: true }),
+      /proxies[\\/]antigravity-proxy/,
     );
   } finally {
     rmSync(root, { recursive: true, force: true });

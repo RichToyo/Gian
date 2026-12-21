@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { getSkinEntry } from '@gian/shared';
 import type {
   GianMenubarBridge,
   MenubarAppearance,
@@ -62,9 +63,13 @@ export function MenubarRoot({ bridge }: { bridge: GianMenubarBridge }) {
 
   useEffect(() => {
     if (!appearance) return;
-    document.body.dataset.theme = appearance.theme;
-    document.body.dataset.accent = appearance.accent;
-    document.body.style.setProperty('--frame-opacity', String(appearance.frameOpacity));
+    const skin = getSkinEntry(appearance.skin);
+    document.body.dataset.theme = skin.mode === 'dark' ? 'dark' : 'warm';
+    document.body.dataset.skin = skin.id;
+    document.body.dataset.sidebarKind = skin.kind;
+    document.body.dataset.sidebarTranslucency = skin.translucency.adjustable ? 'adjustable' : 'locked';
+    document.body.dataset.glass = appearance.glass ? 'on' : 'off';
+    document.body.style.setProperty('--frame-opacity', String(appearance.opacity));
   }, [appearance]);
 
   const fetchSnapshot = useCallback(async (sel: UsageSelection) => {

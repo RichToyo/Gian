@@ -6,7 +6,6 @@ import { App } from '../src/App.js';
 import { sessionContractFixture, stateSyncFixture } from './fixtures/ws-contract.js';
 import { getMockWebSockets, mockFetch } from './setup.js';
 import { IDE_LAYOUT_STORAGE_KEY } from '../src/workbench/use-ide-layout.js';
-import { WHERE_MOVED_SEEN_KEY } from '../src/onboarding/where-things-moved.js';
 
 /** 0.8 M8: the 0.7 Messages list no longer stands in for IM, so a session's
  *  row is in Bots & Sessions, under its repo folder (folded at first). */
@@ -21,8 +20,6 @@ async function sessionRow(id: string): Promise<HTMLElement> {
 /** The sidebar starts on Bots & Sessions (top bar IM | Bots, M5). */
 function startOnBots(): void {
   localStorage.setItem(IDE_LAYOUT_STORAGE_KEY, JSON.stringify({ sidebar: { view: 'messages', scope: 'bots' } }));
-  // A stored 0.7 layout would offer "Where things moved" (M8); seen already.
-  localStorage.setItem(WHERE_MOVED_SEEN_KEY, '1');
 }
 
 const workspace: Workspace = {
@@ -120,7 +117,10 @@ describe('BILLING-001: read-only App navigation', () => {
         return json({
           proxies: [],
           catalog: {
-            source: { id: null, sequence: null, state: 'empty', error: null },
+            // 0.8.2 WS-4a: a `ready` catalog. An `empty` one makes the Agents
+            // page sync it once on open (agents-page.md Q-PD15), a catalog
+            // write that is not a provider turn but is not a GET either.
+            source: { id: 'gian-official', sequence: 1, state: 'ready', error: null },
             items: [],
           },
         });
@@ -155,9 +155,9 @@ describe('BILLING-001: read-only App navigation', () => {
     // Agents & Usage is a Settings section (0.8 M10)
     // (read-only GET loads: agents + proxy catalog).
     await user.click(screen.getByTestId('settings8-nav-agents'));
-    const mine = await screen.findByTestId('agents-group-mine');
-    expect(mine).toHaveTextContent('My Agents');
-    expect(mine).toHaveTextContent('1');
+    // 0.8.2 WS-4a: the unified Agents list ("Your agents", one row per Agent).
+    await screen.findByTestId('agent-row-agent-claude-1');
+    expect(screen.getByTestId('agent-list').querySelectorAll('[data-agp-row]')).toHaveLength(1);
     // The saved Agent card renders its name and its bound Proxy's name.
     expect((await screen.findAllByText('Claude Code')).length).toBeGreaterThan(0);
 

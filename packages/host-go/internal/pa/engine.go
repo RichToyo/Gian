@@ -1479,10 +1479,7 @@ func (e *Engine) SendBotMessage(ctx context.Context, botID string, req BotMessag
 			return false
 		}
 		active.TurnID = ""
-		if req.OwnerIM || active == origin {
-			return true
-		}
-		return req.AllowOwnerDMWorkerSteer && origin.Scope == SearchScopeDM && e.isWorkerEventTurn(ctx, botID, turnID)
+		return active == origin
 	}}
 	if origin.Scope == SearchScopeDM && turnSource == "dm" {
 		if mem, err := ReadMemory(e.dataDir, botID, "MEMORY.md", 1, 0, 8192); err == nil {
@@ -1499,8 +1496,8 @@ func (e *Engine) SendBotMessage(ctx context.Context, botID string, req BotMessag
 	if err != nil {
 		return DeliveryResult{}, err
 	}
-	// Never overwrite a newer reservation after a fast live turn completes.
-	if (deliv.State == "started" && !deliv.OriginBound) || (deliv.State == "steered" && !req.OwnerIM && !(req.AllowOwnerDMWorkerSteer && e.isWorkerEventTurn(ctx, botID, deliv.TurnID))) {
+	// A steer inherits its turn's binding. A late ACK must not overwrite the next reservation.
+	if deliv.State == "started" && !deliv.OriginBound {
 		activeOrigin := origin
 		activeOrigin.TurnID = deliv.TurnID
 		if err := e.SetActiveTurnOrigin(ctx, botID, activeOrigin); err != nil {
@@ -3914,7 +3911,7 @@ func (e *Engine) WakeBot(ctx context.Context, botID string, ev WakeEvent) (strin
 		deliveryID = deliv.DeliveryID
 		deliveryState = deliv.State
 		turnID = deliv.TurnID
-		if (deliv.State == "started" && !deliv.OriginBound) || deliv.State == "steered" {
+		if deliv.State == "started" && !deliv.OriginBound {
 			activeOrigin := wakeOrigin
 			activeOrigin.TurnID = deliv.TurnID
 			if err := e.SetActiveTurnOrigin(ctx, botID, activeOrigin); err != nil {
@@ -4735,17 +4732,6 @@ func (e *Engine) isExternalGroupDelegation(_ context.Context, origin TurnOrigin,
 	return strings.EqualFold(strings.TrimSpace(string(origin.Scope)), "external_group")
 }
 
-func (e *Engine) isWorkerEventTurn(ctx context.Context, botID, turnID string) bool {
-	var cfg string
-	err := e.db.Reader().QueryRowContext(ctx, `
-		SELECT COALESCE(t.config_json, '')
-		FROM turns t
-		JOIN pa_bots b ON b.session_id = t.session_id
-		WHERE b.id = ? AND b.deleted_at IS NULL AND t.id = ? AND t.status = 'running'
-	`, botID, turnID).Scan(&cfg)
-	return err == nil && workerEventKindFromTurnConfig(cfg) != ""
-}
-
 // isBackgroundTurnSource reports whether a normalized turn_source comes from
 // an automated or external wake that must not mark a bot unread in Bots view.
 func isBackgroundTurnSource(turnSource string) bool {
@@ -4797,7 +4783,7 @@ func (e *Engine) deliverBotEvent(ctx context.Context, bot Bot, origin TurnOrigin
 	if sendErr != nil {
 		return DeliveryResult{}, sendErr
 	}
-	if (deliv.State == "started" && !deliv.OriginBound) || deliv.State == "steered" {
+	if deliv.State == "started" && !deliv.OriginBound {
 		activeOrigin := effectiveOrigin
 		activeOrigin.TurnID = deliv.TurnID
 		if err := e.SetActiveTurnOrigin(ctx, bot.ID, activeOrigin); err != nil {

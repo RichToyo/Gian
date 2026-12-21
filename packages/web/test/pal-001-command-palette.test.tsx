@@ -220,6 +220,17 @@ describe('PAL-001: global search palette', () => {
     expect(calls).toBe(2);
   });
 
+  it('names the scopes with the 0.8 surfaces: IM and Automations (D-10)', () => {
+    openPalette();
+    const labels = [...document.querySelectorAll<HTMLButtonElement>('.pal-filters .pal-chip:not([data-testid="pal-filter-archived"])')]
+      .map(chip => chip.textContent);
+    expect(labels).toEqual(['All', 'Sessions', 'IM', 'Agents', 'Automations', 'Inbox', 'Settings', 'Commands']);
+    expect(screen.getByTestId('pal-filter-message')).toHaveTextContent('IM');
+    expect(screen.getByTestId('pal-filter-schedule')).toHaveTextContent('Automations');
+    expect(labels).not.toContain('Messages');
+    expect(labels).not.toContain('Timer');
+  });
+
   it('the settings filter skips the remote search entirely', async () => {
     let searched = 0;
     mockFetch(async () => {

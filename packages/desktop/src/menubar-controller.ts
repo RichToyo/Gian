@@ -1,8 +1,10 @@
 import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, nativeTheme, powerMonitor, screen, session, Tray } from 'electron';
 import {
-  DEFAULT_ACCENT, FRAME_OPACITY_DEFAULT, isAttentionNavigationTarget, isMenubarAppearance, isMenubarId,
-  isMenubarNavigation, isMenubarPending, isMenubarPreferences, isMenubarSnapshot, isOfficialQuotaSnapshot, isUsageClearRequest, isUsageSelection,
-  type MenubarAppearance, type MenubarChange, type MenubarPreferences,
+  DEFAULT_DARK_SKIN, DEFAULT_LIGHT_SKIN, isAppearanceMode, isAttentionNavigationTarget, isDarkSkinId,
+  isLightSkinId, isMenubarAppearance, isMenubarId, isMenubarNavigation, isMenubarPending,
+  isMenubarPreferences, isMenubarSnapshot, isOfficialQuotaSnapshot, isSidebarTranslucency,
+  isUsageClearRequest, isUsageSelection, lookupSkin, resolveSkinFrameState,
+  type MenubarAppearance, type MenubarChange, type MenubarPreferences, type SkinId,
 } from '@gian/shared';
 import { FileMenubarPreferences, formatTrayTitle, isMenubarResource, menubarBounds, MenubarPanelAnchor, MENUBAR_MAX_HEIGHT, MENUBAR_WIDTH } from './menubar-state.js';
 
@@ -23,10 +25,11 @@ export class MenubarController {
   private lastPanelMinute = 0;
   private lastTitle = '';
   private preferences: MenubarPreferences;
-  private appearance: MenubarAppearance = { theme: 'light', accent: DEFAULT_ACCENT, frameOpacity: FRAME_OPACITY_DEFAULT };
+  private appearance: MenubarAppearance = { skin: DEFAULT_LIGHT_SKIN, glass: false, opacity: 100 };
   private readonly entry: URL;
   private readonly partition: Electron.Session;
   private readonly panelAnchor = new MenubarPanelAnchor();
+  private opening: { display: number | null } | null = null;
   private readonly resumed = () => { void this.refreshLocal(); };
   private readonly displayChanged = () => { if (this.panel?.isVisible()) this.positionPanel(); };
 
@@ -77,7 +80,16 @@ export class MenubarController {
     icon.setTemplateImage(true);
     this.tray = new Tray(icon);
     this.tray.setToolTip('Gian');
-    this.tray.on('click', (_event, bounds) => { void this.toggle(bounds); });
+    // macOS can blur the panel between the tray press and the click on release.
+    let pressedDisplay: number | undefined;
+    if (process.platform === 'darwin') {
+      this.tray.setIgnoreDoubleClickEvents(true);
+      this.tray.on('mouse-down', () => { pressedDisplay = this.visiblePanelDisplay(); });
+    }
+    this.tray.on('click', (_event, bounds) => {
+      void this.toggle(bounds, pressedDisplay);
+      pressedDisplay = undefined;
+    });
     this.tray.on('right-click', () => this.tray.popUpContextMenu(Menu.buildFromTemplate([
       { label: 'Show Today Tokens', type: 'checkbox', checked: this.preferences.showTokens,
         click: item => { this.preferences.showTokens = item.checked; store.save(this.preferences); void this.refreshLocal(); } },
@@ -142,6 +154,7 @@ export class MenubarController {
   pause(): void {
     this.lifecycleRevision++;
     this.suspended = true;
+    if (this.opening) this.opening.display = null;
     if (this.timer) clearInterval(this.timer);
     this.timer = null;
     this.panel?.hide();
@@ -175,23 +188,46 @@ export class MenubarController {
     return value;
   }
 
-  private async toggle(clickedBounds: Electron.Rectangle): Promise<void> {
+  private visiblePanelDisplay(): number | undefined {
+    const panel = this.panel;
+    if (!panel || panel.isDestroyed() || !panel.isVisible()) return undefined;
+    if (process.platform === 'darwin' && !panel.isFocused()) return undefined;
+    return screen.getDisplayMatching(panel.getBounds()).id;
+  }
+
+  private async toggle(clickedBounds: Electron.Rectangle, pressedDisplay?: number): Promise<void> {
     if (this.suspended || this.disposed) return;
-    if (this.panel?.isVisible()) { this.panel.hide(); return; }
-    if (this.panel && !this.panel.isDestroyed() && this.panel.webContents.isLoading()) return;
+    const display = screen.getDisplayMatching(clickedBounds).id;
+    if (this.opening) {
+      // A second click can cancel or retarget the initial load.
+      this.opening.display = this.opening.display === display ? null : display;
+      this.panelAnchor.capture(clickedBounds);
+      return;
+    }
+    if ((pressedDisplay ?? this.visiblePanelDisplay()) === display) {
+      this.panel?.hide();
+      return;
+    }
     this.panelAnchor.capture(clickedBounds);
     if (!this.panel || this.panel.isDestroyed()) {
+      const initialVibrancy = this.appearance.glass ? lookupSkin(this.appearance.skin)?.vibrancy ?? null : null;
       const panel = new BrowserWindow({ width: MENUBAR_WIDTH, height: MENUBAR_MAX_HEIGHT, show: false, frame: false, resizable: false,
         minimizable: false, maximizable: false, skipTaskbar: true, fullscreenable: false, transparent: true,
-        ...(process.platform === 'darwin' ? { vibrancy: this.appearance.theme === 'dark' ? 'sidebar' as const : 'under-window' as const } : {}),
+        ...(process.platform === 'darwin' ? { type: 'panel', hiddenInMissionControl: true, hasShadow: true } : {}),
+        ...(process.platform === 'darwin' && initialVibrancy ? { vibrancy: initialVibrancy } : {}),
         webPreferences: { preload: this.options.preloadPath, session: this.partition, contextIsolation: true,
           sandbox: true, nodeIntegration: false, webSecurity: true, enablePreferredSizeMode: true, devTools: !app.isPackaged } });
       this.panel = panel;
       this.panelMaxHeight = 0;
       this.panelLimitStyle = null;
       panel.webContents.on('dom-ready', () => { this.panelMaxHeight = 0; this.positionPanel(); });
-      panel.on('closed', () => { if (this.panel === panel) this.panel = null; });
-      panel.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+      panel.on('closed', () => {
+        if (this.panel === panel) {
+          this.panel = null;
+          this.opening = null;
+        }
+      });
+      panel.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true, skipTransformProcessType: true });
       panel.setAlwaysOnTop(true, 'pop-up-menu');
       panel.webContents.on('preferred-size-changed', (_event, size) => {
         if (this.panel !== panel || panel.isDestroyed() || !Number.isFinite(size.height)) return;
@@ -204,12 +240,23 @@ export class MenubarController {
       panel.webContents.on('will-attach-webview', event => event.preventDefault());
       panel.webContents.on('before-input-event', (event, input) => { if (input.key === 'Escape') { event.preventDefault(); panel.hide(); } });
       panel.on('blur', () => { if (!panel.isDestroyed()) panel.hide(); });
-      try { await panel.loadURL(this.entry.href); } catch { panel.destroy(); this.panel = null; return; }
+      this.opening = { display };
+      try {
+        await panel.loadURL(this.entry.href);
+        if (this.panel !== panel || this.opening.display === null) return;
+      } catch {
+        if (!panel.isDestroyed()) panel.destroy();
+        return;
+      } finally {
+        if (this.panel === panel) this.opening = null;
+      }
     }
     if (this.disposed || this.suspended || !this.panel) return;
     this.positionPanel();
+    // Electron 43 makes an NSPanel key without activating the app. showInactive()
+    // would leave Escape and the next blur with the previously focused window.
     this.panel.show();
-    this.panel.focus();
+    if (process.platform !== 'darwin') this.panel.focus();
     this.changed({ type: 'opened' });
     void this.refreshLocal();
   }
@@ -258,13 +305,38 @@ export class MenubarController {
         this.lastPanelMinute = minute;
       }
       this.lastLocalKey = localKey;
-      const settings = await this.options.request('/api/settings') as { theme: string; accent: string; frame_opacity: number; system_light_theme: string };
+      const settings = await this.options.request('/api/settings') as {
+        appearance_mode?: unknown;
+        skin_light?: unknown;
+        skin_dark?: unknown;
+        sidebar_translucency?: unknown;
+        frame_opacity?: unknown;
+        theme?: unknown;
+      };
       if (this.disposed || this.suspended || revision !== this.lifecycleRevision) return;
-      const theme = settings.theme === 'system' ? nativeTheme.shouldUseDarkColors ? 'dark' : settings.system_light_theme : settings.theme;
-      const next = { theme, accent: settings.accent, frameOpacity: settings.frame_opacity };
+      const mode = isAppearanceMode(settings.appearance_mode)
+        ? settings.appearance_mode
+        : settings.theme === 'dark'
+          ? 'dark'
+          : settings.theme === 'light' || settings.theme === 'warm'
+            ? 'light'
+            : 'system';
+      const resolvedDark = mode === 'dark' || (mode === 'system' && nativeTheme.shouldUseDarkColors);
+      const skin: SkinId = resolvedDark
+        ? (isDarkSkinId(settings.skin_dark) ? settings.skin_dark : DEFAULT_DARK_SKIN)
+        : (isLightSkinId(settings.skin_light) ? settings.skin_light : DEFAULT_LIGHT_SKIN);
+      const storedTrans = isSidebarTranslucency(settings.sidebar_translucency)
+        ? settings.sidebar_translucency
+        : undefined;
+      const storedOpacity = typeof settings.frame_opacity === 'number' && Number.isInteger(settings.frame_opacity)
+        ? settings.frame_opacity
+        : undefined;
+      const frame = resolveSkinFrameState(skin, storedTrans, storedOpacity);
+      const glass = process.platform === 'darwin' && frame.glass;
+      const next: MenubarAppearance = { skin, glass, opacity: glass ? frame.opacity : 100 };
       if (isMenubarAppearance(next) && JSON.stringify(next) !== JSON.stringify(this.appearance)) {
         this.appearance = next;
-        if (process.platform === 'darwin') this.panel?.setVibrancy(theme === 'dark' ? 'sidebar' : 'under-window');
+        if (process.platform === 'darwin') this.panel?.setVibrancy(glass ? frame.vibrancy : null);
         this.changed({ type: 'appearance', appearance: { ...next } });
       }
     } catch {

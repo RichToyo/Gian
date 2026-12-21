@@ -144,7 +144,7 @@ func LoadFromEnv(lookup func(string) (string, bool)) (Config, error) {
 
 	releaseVersion := getVal(EnvReleaseVersion)
 	if releaseVersion == "" {
-		releaseVersion = "0.8.1"
+		releaseVersion = "0.8.2"
 	}
 
 	releaseRepo := getVal(EnvReleaseRepository)
@@ -280,6 +280,7 @@ var strippedChildEnvExact = map[string]bool{
 	EnvHostBindingKey:       true,
 	EnvDevProxyEntries:      true,
 	EnvDevRuntimeBins:       true,
+	"GIAN_AGENT_CUSTOM_ARGS": true,
 	"CLAUDE_CONFIG_DIR":     true,
 }
 
@@ -376,7 +377,7 @@ func ProxyChildEnvironment(baseEnv []string, opts ProxyChildEnvOptions) ([]strin
 	}
 
 	for k, v := range opts.Overrides {
-		if strings.HasPrefix(k, "GIAN_TOOL_") || strippedChildEnvExact[k] && k != "CLAUDE_CONFIG_DIR" {
+		if strings.HasPrefix(k, "GIAN_TOOL_") || (strippedChildEnvExact[k] && k != "CLAUDE_CONFIG_DIR" && k != "GIAN_AGENT_CUSTOM_ARGS") {
 			continue
 		}
 		set(k, v)

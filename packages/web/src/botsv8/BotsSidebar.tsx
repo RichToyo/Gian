@@ -1,5 +1,5 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
-import { Bot as BotIcon, ChevronDown, ChevronRight, ChevronUp, Folder, FolderOpen, Plus, SquarePen, SquareTerminal } from 'lucide-react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent, type ReactNode } from 'react';
+import { Bot as BotIcon, ChevronDown, ChevronRight, ChevronUp, Folder, FolderOpen, MoreHorizontal, Plus, SquarePen, SquareTerminal } from 'lucide-react';
 import type { Session } from '@gian/shared';
 import type { BotView } from '../bots/bots-client.js';
 import { putBot, refreshBots, useBotAgentName, useBotAgents, useBotHistory } from '../bots/bots-store.js';
@@ -19,9 +19,9 @@ import {
   type RepoGroup,
   type SidebarFilter,
   type SidebarModel,
-  type WorkerRow,
 } from '../conversations/sidebar-model.js';
 import { useT } from '../i18n/index.js';
+import { cx } from '../ui/index.js';
 import {
   consumeSessionReveal,
   peekSessionReveal,
@@ -30,6 +30,7 @@ import {
 } from '../presentation/session-reveal.js';
 import { BotRemovalRows } from './BotCompanyIm.js';
 import { SessionRow } from './SessionRow.js';
+import { StatusPill, WorkerStatus } from './status.js';
 import { delegatedCallerIds } from '../session-routing.js';
 import '../styles/bots-v08.css';
 
@@ -94,17 +95,6 @@ export interface BotsSidebarActions {
   renameBot?(bot: BotView): void;
   pinSession?(sessionId: string, pinned: boolean): void;
   archiveSession?(sessionId: string): void;
-}
-
-type PillStatus = BotStatus | 'waiting' | 'stopped';
-
-function StatusPill({ status }: { status: PillStatus }) {
-  const t = useT();
-  return <span className="pill8" data-tone={status} data-testid="status-pill">{t(`bots8.status.${status}`)}</span>;
-}
-
-function workerStatus(state: WorkerRow['state']): PillStatus {
-  return state === 'working' ? 'running' : state;
 }
 
 /** Where a row is in All, so a reveal can unfold and page to it. */
@@ -243,7 +233,7 @@ function BotEntry({ row, open, onFold, activeKey, history, workerCap, onMoreWork
                       data-testid={`bots8-${worker.key}`} onClick={() => actions.openWorker(worker.sessionId, row.bot.id)}>
                 <AgentLogo proxy={worker.agent} fallback={worker.title} size={16} />
                 <span className="b8-title">{worker.title}</span>
-                <StatusPill status={workerStatus(worker.state)} />
+                <WorkerStatus state={worker.state} />
               </button>
             </li>
           ))}
@@ -405,13 +395,99 @@ function FlatBot({ row, activeKey, showWorkers, open, onFold, actions }: {
                       data-testid={`bots8-${worker.key}`} onClick={() => actions.openWorker(worker.sessionId, row.bot.id)}>
                 <AgentLogo proxy={worker.agent} fallback={worker.title} size={16} />
                 <span className="b8-title">{worker.title}</span>
-                <StatusPill status={workerStatus(worker.state)} />
+                <WorkerStatus state={worker.state} />
               </button>
             </li>
           ))}
         </ul>
       )}
     </li>
+  );
+}
+
+/** Filters that fold into "More" in the narrowest sidebar: All and Needs you always stay. */
+const OVERFLOW_FILTERS: readonly SidebarFilter[] = ['running', 'unread'];
+
+/**
+ * The sidebar filters (audit G-06): one segmented control on one row. At
+ * the default sidebar width every filter shows with its count; narrower,
+ * Running and Unread drop their counts (they stay in each tab's name); at
+ * the narrowest, Unread folds into a "More" segment. "Needs you" and its
+ * count never wrap or fold. The breakpoints are container queries on the
+ * sidebar (bots-v08.css). One tab stop; arrows, Home and End move.
+ */
+export function BotsFilterBar({ filter, counts, onFilter }: {
+  filter: SidebarFilter;
+  counts: SidebarModel['counts'];
+  onFilter: (filter: SidebarFilter) => void;
+}) {
+  const t = useT();
+  const openMenu = useAnchoredMenu();
+  const refs = useRef<Partial<Record<SidebarFilter, HTMLButtonElement | null>>>({});
+  const countOf = (key: SidebarFilter) => (key === 'all' ? 0 : counts[key]);
+  const name = (key: SidebarFilter) => {
+    const count = countOf(key);
+    return count > 0 ? `${t(`conversations.filter.${key}`)} (${count})` : t(`conversations.filter.${key}`);
+  };
+  const move = (event: KeyboardEvent<HTMLButtonElement>, from: SidebarFilter) => {
+    // Only the segments on screen take part (a folded one is display: none).
+    const shown = (element: HTMLButtonElement | null | undefined) => !!element && getComputedStyle(element).display !== 'none';
+    const keys = SIDEBAR_FILTERS.filter(key => key === from || shown(refs.current[key]));
+    const at = keys.indexOf(from);
+    let next: SidebarFilter | undefined;
+    if (event.key === 'ArrowRight' || event.key === 'ArrowDown') next = keys[(at + 1) % keys.length];
+    else if (event.key === 'ArrowLeft' || event.key === 'ArrowUp') next = keys[(at - 1 + keys.length) % keys.length];
+    else if (event.key === 'Home') next = keys[0];
+    else if (event.key === 'End') next = keys[keys.length - 1];
+    if (!next) return;
+    event.preventDefault();
+    refs.current[next]?.focus();
+    onFilter(next);
+  };
+  const folded = OVERFLOW_FILTERS.includes(filter) ? filter : null;
+  return (
+    <div className="b8-filters">
+      <div className="ui-seg ui-seg-sm b8-seg" role="tablist" aria-label={t('bots8.filters')} data-testid="bots8-filters">
+        {SIDEBAR_FILTERS.map(key => {
+          const count = countOf(key);
+          const selected = filter === key;
+          return (
+            <button
+              key={key}
+              ref={element => { refs.current[key] = element; }}
+              type="button"
+              role="tab"
+              aria-selected={selected}
+              aria-label={name(key)}
+              tabIndex={selected ? 0 : -1}
+              className={cx('ui-seg-item b8-seg-item', selected && 'is-selected on', OVERFLOW_FILTERS.includes(key) && 'b8-seg-foldable')}
+              data-filter={key}
+              data-testid={`bots8-filter-${key}`}
+              onClick={() => { if (!selected) onFilter(key); }}
+              onKeyDown={event => move(event, key)}
+            >
+              <span className="b8-seg-label" aria-hidden>{t(`conversations.filter.${key}`)}</span>
+              {count > 0 && <span className={cx('b8-seg-n', key === 'needs' && 'is-needs')} aria-hidden>{count}</span>}
+            </button>
+          );
+        })}
+        <button
+          type="button"
+          className={cx('ui-seg-item b8-seg-item b8-seg-more', folded && 'is-selected on')}
+          aria-haspopup="menu"
+          aria-label={folded ? `${t('bots8.filters.more')}: ${name(folded)}` : t('bots8.filters.more')}
+          data-testid="bots8-filter-more"
+          onClick={event => openMenu(event.currentTarget, OVERFLOW_FILTERS.map(key => ({
+            id: key, label: t(`conversations.filter.${key}`), checked: filter === key,
+            ...(countOf(key) > 0 ? { hint: String(countOf(key)) } : {}),
+            onSelect: () => onFilter(key),
+          })))}
+        >
+          {folded ? <span className="b8-seg-label" aria-hidden>{t(`conversations.filter.${folded}`)}</span> : <MoreHorizontal aria-hidden />}
+          {folded && countOf(folded) > 0 && <span className="b8-seg-n" aria-hidden>{countOf(folded)}</span>}
+        </button>
+      </div>
+    </div>
   );
 }
 
@@ -563,17 +639,7 @@ export function BotsSidebar({ model, filter, onFilter, activeKey, history, actio
   const empty = filter !== 'all' && shown.bots.length === 0 && flat.length === 0;
   return (
     <nav className="b8-side" aria-label={t('shell.scope.botsTitle')} data-testid="bots8-sidebar" data-filter={filter}>
-      <div className="b8-chips" role="tablist" aria-label={t('bots8.filters')}>
-        {SIDEBAR_FILTERS.map(key => {
-          const count = key === 'all' ? 0 : model.counts[key];
-          return (
-            <button key={key} type="button" role="tab" aria-selected={filter === key} className={filter === key ? 'on' : ''}
-                    data-testid={`bots8-filter-${key}`} onClick={() => onFilter(key)}>
-              {t(`conversations.filter.${key}`)}{count > 0 && <span className="b8-chip-n">{count}</span>}
-            </button>
-          );
-        })}
-      </div>
+      <BotsFilterBar filter={filter} counts={model.counts} onFilter={onFilter} />
       <div className="b8-scroll" ref={scrollRef}>
         {filter === 'all' ? (
           <>

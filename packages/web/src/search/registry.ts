@@ -10,7 +10,7 @@
  * the shared dispatcher actually executes are listed.
  */
 import { KEYMAP_COMMANDS, type KeymapCommand } from '@gian/shared';
-import type { NavKey } from '../components/SettingsBody.js';
+import type { NavKey } from '../settings/aliases.js';
 
 export interface SearchPaletteContext {
   hasActiveSession: boolean;
@@ -30,7 +30,10 @@ export interface SearchPaletteContext {
 export interface SettingSearchEntry {
   /** Stable registry id (`navKey` for sections, `section.control` for controls). */
   id: string;
-  /** Real Settings section the entry deep-links into. */
+  /** The Settings section (a 0.7.7 key) the entry deep-links into. The App
+   *  opens it through the Settings alias table (settings/aliases.ts), so
+   *  `keymap` lands on Shortcuts, `account` on Profile & Account, `diffs`
+   *  on Files & Git, and so on. */
   navKey: NavKey;
   /** Control-level DOM anchor (`settings-control-<control>`), rendered with
    *  the control itself. Absent → the section anchor is the target. */
@@ -57,21 +60,26 @@ const SECTION_ENTRIES: readonly SettingSearchEntry[] = [
   { id: 'notifications', navKey: 'notifications', titleKey: 'settings.section.notifications', aliases: ['alerts'] },
   { id: 'updates', navKey: 'updates', titleKey: 'settings.section.updates', aliases: ['upgrade'] },
   { id: 'account', navKey: 'account', titleKey: 'settings.section.account', aliases: ['sign in', 'login'] },
-  { id: 'remote', navKey: 'remote', titleKey: 'settings.section.remote', aliases: ['devices', 'pairing'] },
 ];
 
 /** Control-level entries: every `control` is a real `settings-control-*`
- *  anchor rendered with the control (SettingsBody / SettingsPreferencePages)
+ *  anchor rendered with the control (the pages in settings/pages/)
  *  — never an i18n-dictionary guess. */
 const CONTROL_ENTRIES: readonly SettingSearchEntry[] = [
-  { id: 'appearance.theme', navKey: 'appearance', control: 'appearance.theme', titleKey: 'settings.appearance.theme', aliases: ['theme', 'dark mode', 'light mode'] },
-  { id: 'appearance.accent', navKey: 'appearance', control: 'appearance.accent', titleKey: 'settings.appearance.accent', aliases: ['accent color'] },
+  // 0.8.2 Appearance vocabulary (WS-6a); the 0.8.1 words stay as aliases.
+  // The anchors keep their 0.8.1 ids (`appearance.theme` is the mode row,
+  // `appearance.frameOpacity` the translucency switch).
+  { id: 'appearance.mode', navKey: 'appearance', control: 'appearance.theme', titleKey: 'settings.appearance.mode', aliases: ['theme', 'dark mode', 'light mode', 'system'] },
+  { id: 'appearance.lightSkin', navKey: 'appearance', control: 'appearance.lightSkin', titleKey: 'settings.appearance.lightSkin', aliases: ['skin', 'theme', 'accent', 'accent color', 'colors'] },
+  { id: 'appearance.darkSkin', navKey: 'appearance', control: 'appearance.darkSkin', titleKey: 'settings.appearance.darkSkin', aliases: ['skin', 'theme', 'dark theme', 'accent', 'accent color'] },
+  { id: 'appearance.sidebarTranslucency', navKey: 'appearance', control: 'appearance.frameOpacity', titleKey: 'settings.appearance.sidebarTranslucency', aliases: ['frame transparency', 'transparency', 'vibrancy', 'translucency'] },
+  { id: 'appearance.sidebarOpacity', navKey: 'appearance', control: 'appearance.sidebarOpacity', titleKey: 'settings.appearance.sidebarOpacity', aliases: ['opacity', 'frame opacity', 'transparency'] },
   { id: 'appearance.zoom', navKey: 'appearance', control: 'appearance.zoom', titleKey: 'settings.appearance.zoom', aliases: ['zoom', 'scale'] },
-  { id: 'appearance.frameOpacity', navKey: 'appearance', control: 'appearance.frameOpacity', titleKey: 'settings.appearance.frameOpacity', aliases: ['transparency', 'opacity'] },
+  // Run bots lives in the Agents page header since 0.8.2 (was chat.bots).
+  { id: 'agents.bots', navKey: 'executors', control: 'agents.bots', titleKey: 'agents.page.runBots', aliases: ['bots', 'assistants', 'run bots'] },
   { id: 'chat.fontSize', navKey: 'chat', control: 'chat.fontSize', titleKey: 'settings.chat.fontSize', aliases: ['font size'] },
   { id: 'chat.fontFamily', navKey: 'chat', control: 'chat.fontFamily', titleKey: 'settings.chat.fontFamily', aliases: ['font family'] },
   { id: 'chat.minimap', navKey: 'chat', control: 'chat.minimap', titleKey: 'settings.display.minimap.hint', aliases: ['minimap'] },
-  { id: 'chat.bots', navKey: 'chat', control: 'chat.bots', titleKey: 'settings.chat.bots', aliases: ['bots', 'assistants'] },
   { id: 'files.openOn', navKey: 'files', control: 'files.openOn', titleKey: 'settings.tool.files.openOn', aliases: ['open files in'] },
   { id: 'diffs.layout', navKey: 'diffs', control: 'diffs.layout', titleKey: 'settings.tool.diffs.layout', aliases: ['diff layout', 'split diff'] },
 ];

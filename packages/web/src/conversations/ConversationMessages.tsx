@@ -1,13 +1,17 @@
 /**
- * Channel and DM rows (0.7.4): left-aligned plain rows for everyone — a
- * bot's several short messages are ordinary rows, each with its own header
- * (amendment 6; no bubbles, no turn grouping). A post shows its thread line
- * (reply count, latest reply, unread replies); a reply also sent to the
- * timeline says which thread it came from. Worker traffic never reaches
- * these rows: the models drop it before rendering.
+ * Channel and DM rows: left-aligned plain rows for everyone, no bubbles.
+ * v0.8.2 (im.md §6–7): consecutive messages from one author within 5
+ * minutes form a group (thread-model.ts `continuesGroup`); a continuation
+ * row has no avatar and no name, and shows its time in the gutter on hover.
+ * The hover action bar holds 3 quick reactions, Add reaction, Reply in
+ * thread and ⋯ More; everything else is in the More menu. The bar and the
+ * menu are positioned over the row, so hovering never changes its height.
+ * A post shows its thread summary on one line; a reply also sent to the
+ * timeline says which thread it came from, on one muted line above the name.
+ * Worker traffic never reaches these rows: the models drop it before rendering.
  */
-import { createContext, Fragment, useContext, useState, type MouseEvent, type ReactNode } from 'react';
-import { Check, ChevronRight, Copy, MessageSquareReply, Pencil, Shield, Trash2 } from 'lucide-react';
+import { createContext, Fragment, useContext, useEffect, useLayoutEffect, useRef, useState, type ComponentType, type KeyboardEvent, type MouseEvent, type ReactNode, type RefObject } from 'react';
+import { Bookmark, Check, ChevronRight, Copy, MessageSquareReply, MoreHorizontal, Pencil, Shield, Trash2 } from 'lucide-react';
 import type { ConversationDeliveryState } from '@gian/shared';
 import { formatTime, MarkdownText } from '@gian/chat-ui';
 import { BotAvatar } from '../components/AssistantAvatar.js';
@@ -20,11 +24,11 @@ import { paChannelAttachmentUrl } from '../api.js';
 import { Slot, useGroupSlots } from './group-slots.js';
 import { ReactionAction, ReactionChips, type PickerFrom } from './MessageReactions.js';
 import { useConversationReactions, type ReactionEmoji } from './reactions.js';
-import { ImRichComposer } from '../company-im/view/ImRichComposer.js';
+import { ImEditComposer } from '../im-composer/ImComposer.js';
 import { deriveScopePendingStatus } from './delivery-status.js';
 import { messageReceipts, scopeActivity, type DeliveryLineView, type PhaseMap } from './receipts-model.js';
-import { ReceiptChip } from '../company-im/view/Receipts.js';
-import '../company-im/view/company-im-view.css';
+import { ReceiptChip, SeenBy } from './Receipts.js';
+import './company-im-view.css';
 import { rootSummary, type ThreadItem, type TimelineItem } from './thread-model.js';
 import '../styles/bot-channel.css';
 import '../bots/groups/groups.css';
@@ -58,9 +62,23 @@ export function botLookFor(bots: ReadonlyMap<string, BotLook>, id: string): BotL
   return bots.get(id) ?? bots.get(id.replace(/^bot_/, ''));
 }
 
-/** The 0.8 IM message action bar (PRD §4.6; M1.5, M1.7): quick reactions,
- *  the picker, Reply in thread, Copy and (the owner's own, when the Host
- *  serves edits, M1.H2) Edit. Absent: the 0.7 reaction button alone. */
+/** One entry of a message's More menu (im.md §7). */
+export interface MessageMenuItem {
+  id: string;
+  label: string;
+  icon: ComponentType<{ 'aria-hidden'?: boolean }>;
+  onSelect: () => void;
+  /** A toggle (Save for later): shown as a checked menu item. */
+  checked?: boolean;
+  /** Quiet right-aligned hint, e.g. a shortcut. */
+  shortcut?: string;
+  testId?: string;
+}
+
+/** The 0.8 IM message actions (im.md §7): the hover bar (quick reactions,
+ *  the picker, Reply in thread, More) and its More menu (Copy text, Edit for
+ *  the owner's own when the Host serves edits, the view's items, Delete).
+ *  Absent: the 0.7 reaction button alone. */
 export interface MessageActions {
   /** Saved edits by entry (shown with "(edited)"). */
   edits: ReadonlyMap<string, { text: string; editedAt: number }>;
@@ -72,14 +90,17 @@ export interface MessageActions {
   delete?: (message: ConversationMessage) => Promise<unknown>;
   /** The conversation has bots on another Gian: they keep the original (I5). */
   remoteBots: boolean;
-  /** More actions for a message (Translate, Save, Forward). */
-  more?: (message: ConversationMessage) => ReactNode;
+  /** The view's More menu items for a message, in menu order (Translate,
+   *  Save for later, Forward…, Mark unread). Copy, Edit and Delete are the row's. */
+  menu?: (message: ConversationMessage, text: string) => MessageMenuItem[];
   /** Shown right under the body (a reading translation, a translated send's Original). */
   below?: (message: ConversationMessage, text: string) => ReactNode;
   /** The words an edit starts from (a translated send: the original). */
   editText?: (message: ConversationMessage) => string | null;
-  /** Above the header (the "Saved for later" mark). */
-  above?: (message: ConversationMessage) => ReactNode;
+  /** Saved for later: a bookmark in the gutter and a faint row tint (im.md §6). */
+  saved?: (message: ConversationMessage) => boolean;
+  /** v0.8.2 WS-5c (im.md §11): ↑ in the empty composer or E on a focused row opens this message's edit. */
+  editRequest?: { id: string; nonce: number } | null;
 }
 export const MessageActionsContext = createContext<MessageActions | null>(null);
 
@@ -125,30 +146,37 @@ function authorName(author: ConversationActor, t: (key: string) => string): stri
   return author.kind === 'owner' ? t('channel.you') : author.name;
 }
 
+/** A date chip: centred, no rule lines on either side (im.md §6, divider-free). */
 export function DayLine({ at }: { at: number }) {
   const t = useT();
   const today = new Date();
   const date = new Date(at);
   const same = today.toDateString() === date.toDateString();
   const label = same ? t('channel.day.today') : date.toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric' });
-  return <div className="cv-day" role="separator"><span>{label}</span></div>;
+  return <div className="cv-day" role="separator" aria-label={label}><span>{label}</span></div>;
 }
 
+/** "New": a short rule on the right only (im.md §6). */
 export function NewLine() {
   const t = useT();
   return <div className="cv-new" role="separator" aria-label={t('channel.newDivider')}><span>{t('channel.newDivider')}</span></div>;
 }
 
-function MessageRow({ message, bots, children, via, testId, channelId, hint, onReply }: {
+const validTime = (at: number) => Number.isFinite(new Date(at).getTime());
+
+function MessageRow({ message, bots, children, via, testId, channelId, hint, onReply, continued = false }: {
   message: ConversationMessage;
   bots: ReadonlyMap<string, BotLook>;
   children?: ReactNode;
+  /** One muted context line above the name (an also-sent reply's thread). */
   via?: ReactNode;
   testId: string;
   channelId: string;
   hint: boolean;
   /** Reply in thread (a top-level post). */
   onReply?: () => void;
+  /** Continues the group above: no avatar, no name; the time shows on hover in the gutter. */
+  continued?: boolean;
 }) {
   const t = useT();
   const slots = useGroupSlots();
@@ -173,6 +201,10 @@ function MessageRow({ message, bots, children, via, testId, channelId, hint, onR
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const canEdit = !isDeleted && Boolean(acts?.edit) && message.author.kind === 'owner';
   const canDelete = !isDeleted && Boolean(acts?.delete) && message.author.kind === 'owner';
+  const editRequest = acts?.editRequest ?? null;
+  useEffect(() => {
+    if (editRequest?.id === message.id && canEdit) { setEditing(true); setEditError(null); setConfirmingDelete(false); }
+  }, [editRequest, message.id, canEdit]);
   const deliveryOverride = deliveryOverrides.get(message.id);
   const deliveryState = deliveryOverride?.state ?? message.deliveryState;
   const deliveryError = deliveryOverride !== undefined ? (deliveryOverride.error ?? undefined) : (message.deliveryError ?? undefined);
@@ -180,9 +212,19 @@ function MessageRow({ message, bots, children, via, testId, channelId, hint, onR
   const chosen = selection?.selected.has(message.id) ?? false;
   const profile = useContext(AuthorProfileContext);
   const openProfile = bot && profile ? (event: MouseEvent<HTMLElement>) => profile(message.author, event.currentTarget) : null;
+  const saved = !isDeleted && (acts?.saved?.(message) ?? false);
+  // A row with an edit, an error or a context line keeps its header (its
+  // name and time say what the line is about).
+  const grouped = continued && !via && !editing;
   const avatar = <AuthorAvatar author={message.author} bots={bots} size={32} />;
+  const time = validTime(message.createdAt) ? (
+    <time dateTime={new Date(message.createdAt).toISOString()}>{formatTime(message.createdAt)}</time>
+  ) : null;
+  const edited = isEdited && <span className="cv-edited" data-testid={`edited-${message.id}`}>{t('im.edit.edited')}</span>;
+  const editHint = isEdited && acts?.remoteBots && <span className="cv-edit-hint" data-testid={`edit-hint-${message.id}`}>{t('im.edit.remoteHint')}</span>;
   return (
     <article className="cv-msg" data-entry-id={message.id} data-testid={testId} data-author={message.author.kind}
+             data-continued={grouped ? 'true' : undefined} data-saved={saved ? 'true' : undefined}
              data-deleted={isDeleted ? 'true' : undefined}
              data-picker={picker ? 'true' : undefined} data-selecting={selection ? 'true' : undefined} data-selected={chosen ? 'true' : undefined}
              onClick={selection ? event => { if (!(event.target as HTMLElement).closest('button, a, input')) selection.toggle(message); } : undefined}>
@@ -190,37 +232,47 @@ function MessageRow({ message, bots, children, via, testId, channelId, hint, onR
         <input type="checkbox" className="cv-select" checked={chosen} onChange={() => selection.toggle(message)}
                aria-label={fill(t('im.forward.selectOne'), { who: authorName(message.author, t) })} data-testid={`select-${message.id}`} />
       )}
-      <div className="cv-gut">{openProfile
-        ? <button type="button" className="cv-author-av" tabIndex={-1} aria-hidden onClick={openProfile}>{avatar}</button> : avatar}</div>
+      {saved && (
+        <span className="cv-saved-mark" title={t('im.saved.mark')} data-testid={`saved-${message.id}`}>
+          <Bookmark aria-hidden />
+          <span className="visually-hidden">{t('im.saved.mark')}</span>
+        </span>
+      )}
+      <div className="cv-gut">
+        {grouped ? <span className="cv-gut-time" data-testid={`gutter-time-${message.id}`}>{time}</span>
+          : openProfile ? <button type="button" className="cv-author-av" tabIndex={-1} aria-hidden onClick={openProfile}>{avatar}</button> : avatar}
+      </div>
       <div className="cv-main">
-        {via}
-        {!isDeleted && acts?.above?.(message)}
-        <header className="cv-hd">
-          {openProfile
-            ? <button type="button" className="cv-author" data-testid={`author-${message.id}`} aria-haspopup="dialog"
-                      onClick={openProfile}><b>{authorName(message.author, t)}</b></button>
-            : <b>{authorName(message.author, t)}</b>}
-          {/* A bot on another of the owner's Gians (0.7.7): which one. */}
-          {message.author.remote && <span className="cv-remote" data-offline={message.author.remote.connected ? undefined : 'true'}
-                                          data-testid={`remote-author-${message.id}`}>· {message.author.remote.environmentName}</span>}
-          {bot && <span className="cv-tag">{t('channel.botTag')}</span>}
-          {Number.isFinite(new Date(message.createdAt).getTime()) && (
-            <time dateTime={new Date(message.createdAt).toISOString()}>{formatTime(message.createdAt)}</time>
-          )}
-          {isEdited && <span className="cv-edited" data-testid={`edited-${message.id}`}>{t('im.edit.edited')}</span>}
-          {isEdited && acts?.remoteBots && <span className="cv-edit-hint" data-testid={`edit-hint-${message.id}`}>{t('im.edit.remoteHint')}</span>}
-        </header>
+        {!grouped && via}
+        {grouped ? (
+          // Screen readers still hear who wrote it.
+          <span className="visually-hidden">{authorName(message.author, t)}</span>
+        ) : (
+          <header className="cv-hd">
+            {openProfile
+              ? <button type="button" className="cv-author" data-testid={`author-${message.id}`} aria-haspopup="dialog"
+                        onClick={openProfile}><b>{authorName(message.author, t)}</b></button>
+              : <b>{authorName(message.author, t)}</b>}
+            {/* A bot on another of the owner's Gians (0.7.7): which one. */}
+            {message.author.remote && <span className="cv-remote" data-offline={message.author.remote.connected ? undefined : 'true'}
+                                            data-testid={`remote-author-${message.id}`}>@ {message.author.remote.environmentName}</span>}
+            {bot && <span className="cv-tag">{t('channel.botTag')}</span>}
+            {time}
+            {edited}
+            {editHint}
+          </header>
+        )}
         {isDeleted ? (
           <div className="cv-bd cv-tombstone" data-testid={`tombstone-${message.id}`}>
-            This message was deleted
+            {t('im.timeline.deleted')}
           </div>
         ) : (
           <>
             {editing && acts?.edit ? (
               <div className="cv-edit" data-testid={`edit-${message.id}`}>
-                <ImRichComposer mode="edit" initialMarkdown={acts.editText?.(message) ?? text} placeholder={t('im.edit.placeholder')} testId={`edit-box-${message.id}`}
+                <ImEditComposer initialMarkdown={acts.editText?.(message) ?? text} placeholder={t('im.edit.placeholder')} testId={`edit-box-${message.id}`}
                                 onCancel={() => { setEditing(false); setEditError(null); }}
-                                onSubmit={async markdown => {
+                                onSave={async markdown => {
                                   if (markdown === (acts.editText?.(message) ?? text)) { setEditing(false); return true; }
                                   try {
                                     await acts.edit!(message, markdown);
@@ -238,6 +290,7 @@ function MessageRow({ message, bots, children, via, testId, channelId, hint, onR
               /* The session transcript's Markdown classes: same typography as a Worker session (t076-md). */
               <div className="cv-bd msg-text md"><MarkdownText softBreaks>{text}</MarkdownText></div>
             ) : null}
+            {grouped && (edited || editHint) && <div className="cv-cont-meta">{edited}{editHint}</div>}
             {forward && forwards!.render(forward)}
             {!editing && acts?.below?.(message, text)}
             <SentAttachments entryId={message.id} attachments={message.attachments} testId={`attachments-${message.id}`}
@@ -245,8 +298,8 @@ function MessageRow({ message, bots, children, via, testId, channelId, hint, onR
                              attachmentUrl={ref => paChannelAttachmentUrl(channelId, message.id, ref)} />
             {message.decision && <DecisionCard card={message.decision} />}
             {confirmingDelete && acts?.delete && (
-              <div className="cv-delete-confirm" role="alertdialog" aria-label="Confirm delete message" data-testid={`delete-confirm-${message.id}`}>
-                <span>Delete this message?</span>
+              <div className="cv-delete-confirm" role="alertdialog" aria-label={t('im.timeline.deleteConfirmLabel')} data-testid={`delete-confirm-${message.id}`}>
+                <span>{t('im.timeline.deleteConfirm')}</span>
                 <span className="cv-delete-confirm-actions">
                   <button type="button" className="cv-li-btn" disabled={deleting} data-testid={`cancel-delete-${message.id}`}
                           onClick={() => { setConfirmingDelete(false); setDeleteError(null); }}>
@@ -264,18 +317,16 @@ function MessageRow({ message, bots, children, via, testId, channelId, hint, onR
                               },
                             );
                           }}>
-                    {deleting ? 'Deleting…' : 'Delete'}
+                    {t(deleting ? 'im.timeline.deleting' : 'im.timeline.delete')}
                   </button>
                 </span>
                 {deleteError && <p className="cv-fail" role="alert" data-testid={`delete-error-${message.id}`}>{deleteError}</p>}
               </div>
             )}
             <MessageDeliveryStatus message={message} state={deliveryState} error={deliveryError} />
-            {/* R4: receipt chips → reactions → +, then delivery lines on their own line. */}
-            <div className="cv-rx-row" data-testid={`rx-row-${message.id}`}>
-              <ReceiptChipsRow message={message} bots={bots} />
-              <ReactionChips entryId={message.id} picker={picker} setPicker={setPicker} />
-            </div>
+            {/* change #8: reactions under the message; receipts on their own "Seen by" strip after them. */}
+            <ReactionChips entryId={message.id} picker={picker} setPicker={setPicker} />
+            <ReceiptStrip message={message} bots={bots} />
             {message.deliveries && <Deliveries message={message} bots={bots} />}
             {/* Group track: the no-@ hint under an owner message. Inert otherwise. */}
             {hint && message.author.kind === 'owner' && (
@@ -289,7 +340,7 @@ function MessageRow({ message, bots, children, via, testId, channelId, hint, onR
         <ImMessageActions message={message} text={text} picker={picker} setPicker={setPicker} {...(onReply ? { onReply } : {})}
                           {...(canEdit ? { onEdit: () => { setEditing(true); setEditError(null); setConfirmingDelete(false); } } : {})}
                           {...(canDelete ? { onDelete: () => { setConfirmingDelete(true); setDeleteError(null); setEditing(false); } } : {})}
-                          more={acts.more?.(message)} />
+                          items={acts.menu?.(message, text) ?? []} />
       ) : <ReactionAction entryId={message.id} picker={picker} setPicker={setPicker} />}
     </article>
   );
@@ -341,52 +392,146 @@ function MessageDeliveryStatus({ message, state, error }: {
   return null;
 }
 
-/** The hover action bar (PRD §4.6): 👍 ✅ 👀, the picker, Reply in thread,
- *  Copy (with a brief "Copied"), Edit and Delete for the owner's own; no inspect action. */
-function ImMessageActions({ message, text, picker, setPicker, onReply, onEdit, onDelete, more }: {
+/** Focus moves along a toolbar or menu with the arrow keys (and Home / End). */
+function moveFocus(event: KeyboardEvent<HTMLElement>, items: HTMLElement[], keys: { prev: string; next: string }) {
+  const index = items.indexOf(document.activeElement as HTMLElement);
+  let next: number | null = null;
+  if (event.key === keys.next) next = index < 0 ? 0 : (index + 1) % items.length;
+  else if (event.key === keys.prev) next = index < 0 ? items.length - 1 : (index - 1 + items.length) % items.length;
+  else if (event.key === 'Home') next = 0;
+  else if (event.key === 'End') next = items.length - 1;
+  if (next === null || items.length === 0) return;
+  event.preventDefault();
+  items[next]!.focus();
+}
+
+/** An action menu entry: an item (with its test id) or an inset separator. */
+export type ImMenuEntry = (MessageMenuItem & { testId: string; danger?: boolean; active?: boolean }) | { separator: true; id: string };
+
+/**
+ * A small action menu under its button (the hover bar's More menu, im.md §7;
+ * the conversation title's ▾ menu, §5). It renders in place, inside the row
+ * or head, so it scrolls with it and needs no portal, and opens upward when
+ * there is no room below in its scroll area. ↑ / ↓ move, Enter picks, Esc
+ * closes and returns focus to the button; a click elsewhere closes.
+ */
+export function ImActionMenu({ label, entries, onClose, returnTo, testId, className = '' }: {
+  label: string;
+  entries: readonly ImMenuEntry[];
+  onClose: (refocus: boolean) => void;
+  returnTo: RefObject<HTMLButtonElement | null>;
+  testId: string;
+  className?: string;
+}) {
+  const ref = useRef<HTMLDivElement>(null);
+  const [place, setPlace] = useState<'below' | 'above'>('below');
+  useLayoutEffect(() => {
+    const menu = ref.current;
+    if (!menu) return;
+    const scroller = menu.closest('.cv-scroll, .cv-pane-body') ?? document.documentElement;
+    const room = scroller.getBoundingClientRect();
+    const rect = menu.getBoundingClientRect();
+    if (rect.height > 0 && rect.bottom > room.bottom && rect.top - rect.height - 40 > room.top) setPlace('above');
+    menu.querySelector<HTMLElement>('[role^="menuitem"]')?.focus({ preventScroll: true });
+  }, []);
+  useEffect(() => {
+    const onDown = (event: PointerEvent) => {
+      if (ref.current?.contains(event.target as Node) || returnTo.current?.contains(event.target as Node)) return;
+      onClose(false);
+    };
+    document.addEventListener('pointerdown', onDown);
+    return () => document.removeEventListener('pointerdown', onDown);
+  }, [onClose, returnTo]);
+  const items = () => [...(ref.current?.querySelectorAll<HTMLElement>('[role^="menuitem"]') ?? [])];
+  return (
+    <div ref={ref} className={`cv-more-menu${className ? ` ${className}` : ''}`} role="menu" aria-label={label} data-place={place} data-testid={testId}
+         onKeyDown={event => {
+           if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); onClose(true); return; }
+           if (event.key === 'Tab') { onClose(false); return; }
+           moveFocus(event, items(), { prev: 'ArrowUp', next: 'ArrowDown' });
+         }}>
+      {entries.map(entry => {
+        if ('separator' in entry) return <div key={entry.id} className="cv-more-sep" role="separator" />;
+        const Icon = entry.icon;
+        const toggle = entry.checked !== undefined;
+        return (
+          <button key={entry.id} type="button" role={toggle ? 'menuitemcheckbox' : 'menuitem'} tabIndex={-1}
+                  aria-checked={toggle ? entry.checked : undefined}
+                  className={`cv-more-item${entry.danger ? ' danger' : ''}`} data-active={entry.active ? 'true' : undefined}
+                  data-testid={entry.testId} onClick={entry.onSelect}>
+            <Icon aria-hidden />
+            <span className="cv-more-label">{entry.label}</span>
+            {entry.shortcut && <kbd className="cv-more-kbd">{entry.shortcut}</kbd>}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+/**
+ * The hover action bar (im.md §7): 👍 ✅ 👀, Add reaction, Reply in thread
+ * and ⋯ More. It sits over the row's top-right corner (absolutely
+ * positioned: it never changes the row's layout) and stays while its menu or
+ * the emoji picker is open. Tab into the row shows it; ← / → move along it.
+ */
+function ImMessageActions({ message, text, picker, setPicker, onReply, onEdit, onDelete, items }: {
   message: ConversationMessage; text: string; picker: PickerFrom; setPicker: (from: PickerFrom) => void;
-  onReply?: () => void; onEdit?: () => void; onDelete?: () => void; more?: ReactNode;
+  onReply?: () => void; onEdit?: () => void; onDelete?: () => void; items: readonly MessageMenuItem[];
 }) {
   const t = useT();
   const reactions = useConversationReactions();
   const entry = reactions?.of(message.id) ?? null;
+  const [menu, setMenu] = useState(false);
   const [copied, setCopied] = useState(false);
+  const moreRef = useRef<HTMLButtonElement>(null);
+  const barRef = useRef<HTMLDivElement>(null);
+  const copyTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => () => { if (copyTimer.current) clearTimeout(copyTimer.current); }, []);
   const mine = new Set((entry?.reactions ?? []).filter(item => item.actorId === reactions?.viewerId).map(item => item.emoji));
+  const close = (refocus: boolean) => {
+    setMenu(false);
+    if (refocus) moreRef.current?.focus();
+  };
+  const pick = (run: () => void) => () => { setMenu(false); run(); };
   const copy = () => {
     void navigator.clipboard?.writeText(text).then(() => {
+      // The item reads "Copied" for 1.5 s, then the menu closes.
       setCopied(true);
-      setTimeout(() => setCopied(false), 1500);
+      copyTimer.current = setTimeout(() => { setCopied(false); setMenu(false); }, 1500);
     }, () => undefined);
   };
+  const id = message.id;
+  const entries: ImMenuEntry[] = [
+    { id: 'copy', label: t(copied ? 'im.acts.copied' : 'im.acts.copyText'), icon: copied ? Check : Copy, onSelect: copy, active: copied, testId: `act-copy-${id}` },
+    ...(onEdit ? [{ id: 'edit', label: t('im.acts.edit'), icon: Pencil, onSelect: pick(onEdit), testId: `act-edit-${id}` }] : []),
+    ...items.map(item => ({ ...item, onSelect: pick(item.onSelect), testId: item.testId ?? `act-${item.id}-${id}` })),
+    ...(onDelete ? [{ separator: true as const, id: 'sep-delete' },
+      { id: 'delete', label: t('im.acts.deleteMenu'), icon: Trash2, onSelect: pick(onDelete), danger: true, testId: `act-delete-${id}` }] : []),
+  ];
+  const buttons = () => [...(barRef.current?.querySelectorAll<HTMLElement>(':scope > button') ?? [])];
   return (
-    <div className="cv-acts cv-acts-im" role="toolbar" aria-label={t('im.acts.label')} data-open={picker === 'actions' ? 'true' : undefined}
-         data-testid={`acts-${message.id}`}>
+    <div ref={barRef} className="cv-acts cv-acts-im" role="toolbar" aria-label={t('im.acts.label')}
+         data-open={picker === 'actions' || menu ? 'true' : undefined} data-testid={`acts-${message.id}`}
+         onKeyDown={event => { if (event.target instanceof HTMLElement && event.target.parentElement === barRef.current) moveFocus(event, buttons(), { prev: 'ArrowLeft', next: 'ArrowRight' }); }}>
       {entry?.reactable && QUICK_REACTIONS.map(emoji => (
         <button key={emoji} type="button" className="cv-act-emoji" aria-pressed={mine.has(emoji)} data-testid={`quick-${message.id}-${emoji}`}
                 aria-label={fill(t('im.acts.react'), { emoji })} title={fill(t('im.acts.react'), { emoji })}
                 onClick={() => reactions!.toggle(message.id, emoji)}>{emoji}</button>
       ))}
+      {entry?.reactable && <i className="cv-acts-sep" aria-hidden />}
       <ReactionAction entryId={message.id} picker={picker} setPicker={setPicker} bare />
       {onReply && (
         <button type="button" aria-label={t('im.acts.reply')} title={t('im.acts.reply')} data-testid={`act-reply-${message.id}`} onClick={onReply}>
           <MessageSquareReply aria-hidden />
         </button>
       )}
-      <button type="button" aria-label={t(copied ? 'im.acts.copied' : 'im.acts.copy')} title={t(copied ? 'im.acts.copied' : 'im.acts.copy')}
-              data-testid={`act-copy-${message.id}`} data-copied={copied ? 'true' : undefined} onClick={copy}>
-        {copied ? <Check aria-hidden /> : <Copy aria-hidden />}
+      <button ref={moreRef} type="button" className="cv-act-more" aria-label={t('im.acts.more')} title={t('im.acts.more')}
+              aria-haspopup="menu" aria-expanded={menu} data-testid={`act-more-${message.id}`}
+              onClick={() => { setPicker(null); setMenu(open => !open); }}>
+        <MoreHorizontal aria-hidden />
       </button>
-      {onEdit && (
-        <button type="button" aria-label={t('im.acts.edit')} title={t('im.acts.edit')} data-testid={`act-edit-${message.id}`} onClick={onEdit}>
-          <Pencil aria-hidden />
-        </button>
-      )}
-      {onDelete && (
-        <button type="button" className="danger" aria-label="Delete" title="Delete" data-testid={`act-delete-${message.id}`} onClick={onDelete}>
-          <Trash2 aria-hidden />
-        </button>
-      )}
-      {more}
+      {menu && <ImActionMenu label={t('im.acts.more')} entries={entries} onClose={close} returnTo={moreRef} testId={`more-menu-${id}`} />}
     </div>
   );
 }
@@ -416,27 +561,34 @@ function useReceiptName(bots: ReadonlyMap<string, BotLook>) {
   };
 }
 
-/** The bot-attributed receipt chips under a message (lane 1's chip, 14 px avatar). */
-function ReceiptChipsRow({ message, bots }: { message: ConversationMessage; bots: ReadonlyMap<string, BotLook> }) {
+/** The bot-attributed receipts under a message, after its reactions: a
+ *  separate muted "Seen by" strip (im.md change #8), so they never read as
+ *  reactions. Each bot keeps its phase (emoji, name and host on hover). */
+function ReceiptStrip({ message, bots }: { message: ConversationMessage; bots: ReadonlyMap<string, BotLook> }) {
   const t = useT();
   const phases = useContext(ReceiptPhasesContext);
   const who = useReceiptName(bots);
   const { chips } = messageReceipts(message, phases);
   if (chips.length === 0) return null;
   return (
-    <span className="ima-receipts cv-receipts" data-testid={`receipts-${message.id}`}>
+    <SeenBy label={t('im.timeline.seenBy')} testId={`receipts-${message.id}`}>
       {chips.map(chip => {
         const { name, host } = who(chip.botId);
         const label = t(`im.receipt.${chip.phase}`);
         return (
           <ReceiptChip key={chip.botId} testId={`receipt-${message.id}-${chip.botId}`} phase={chip.phase} name={name} label={label}
                        title={`${name}${host ? ` @ ${host}` : ''} · ${label}`}
-                       avatar={<BotAvatar bot={botLookFor(bots, chip.botId) ?? { id: chip.botId, name }} size={14} />} />
+                       avatar={<BotAvatar bot={botLookFor(bots, chip.botId) ?? { id: chip.botId, name }} size={16} />} />
         );
       })}
-    </span>
+    </SeenBy>
   );
 }
+
+/** A delivery line's dot: neutral text, the state in colour (change #8). */
+const DELIVERY_TONE: Partial<Record<Delivery['state'], string>> = {
+  queued: 'stopped', offline: 'offline', paused: 'need', cancelled: 'stopped', failed: 'failed',
+};
 
 /** Where a message stands with each bot that is not on a chip: one plain
  *  line each (`Queued (#2)`, `Offline · Retry`, `· Paused`, `· Cancelled`),
@@ -473,6 +625,7 @@ function Deliveries({ message, bots }: { message: ConversationMessage; bots: Rea
         return (
           <span key={delivery.botId} className="cv-delivery" data-state={delivery.state} title={delivery.error}
                 data-testid={`delivery-${message.id}-${delivery.botId}`}>
+            <i className="cv-dot" data-tone={DELIVERY_TONE[delivery.state] ?? 'stopped'} aria-hidden />
             {fill(t(key), { name, n: delivery.queuePosition ?? 0 })}
             {onRetry && (
               <DeliveryRetry
@@ -570,8 +723,10 @@ export function LiveDeliveryIndicator({ messages, bots, testId = 'live-delivery-
   if (activity.working.length > 0) {
     state = 'working';
     lead = activity.working[0]!;
+    // im.md §10 (WS-5c): "Inbox and Review are working…"; over two names, "3 bots are working…".
     text = activity.working.length === 1 ? fill(t('conversations.live.working'), { name: label(lead) })
-      : fill(t('conversations.live.workingMany'), { names: join(activity.working) });
+      : activity.working.length === 2 ? fill(t('im.live.workingTwo'), { a: label(activity.working[0]!), b: label(activity.working[1]!) })
+        : fill(t('im.live.working.many'), { n: activity.working.length });
   } else if (activity.waiting.length > 0) {
     state = 'waiting';
     lead = activity.waiting[0]!;
@@ -593,7 +748,9 @@ export function LiveDeliveryIndicator({ messages, bots, testId = 'live-delivery-
   }
   return (
     <div className="cv-live-status" role="status" aria-live="polite" data-state={state} data-testid={testId}>
-      {lead && <BotAvatar bot={botLookFor(bots, lead) ?? { id: lead, name: who(lead).name }} size={16} />}
+      {(state === 'working' ? activity.working.slice(0, 2) : lead ? [lead] : []).map(id => (
+        <BotAvatar key={id} bot={botLookFor(bots, id) ?? { id, name: who(id).name }} size={16} />
+      ))}
       <span>{text}</span>
       {state === 'working' && <span className="cv-typing" aria-hidden><i /><i /><i /></span>}
     </div>
@@ -610,13 +767,20 @@ function threadExcerpt(text: string) {
     .replace(/\s+/g, ' ').trim().slice(0, 120);
 }
 
+/**
+ * The thread summary under a root (im.md §6): participant avatars, "2
+ * replies", "Last reply 16:00", all on one line, and the whole line is one
+ * button. "View thread ›" appears on hover (its space is kept at rest).
+ */
 function ThreadLine({ root, bots, onOpen, active }: { root: ConversationRoot; bots: ReadonlyMap<string, BotLook>; onOpen: (event: MouseEvent) => void; active: boolean }) {
   const t = useT();
   const acts = useContext(MessageActionsContext);
   const isDeleted = (root.deletedAt != null && root.deletedAt > 0) || (acts?.deleted?.has(root.id) ?? false);
   const summary = rootSummary(root);
   if (!summary) {
-    if (isDeleted) return null;
+    // IM (im.md §6–§7): a root with no replies shows no line at rest;
+    // Reply in thread is on the hover bar (and R on a focused row).
+    if (isDeleted || acts) return null;
     return (
       <div className="cv-tl" data-empty="true">
         <button type="button" className="cv-reply" onClick={onOpen} data-testid={`reply-in-thread-${root.id}`}>
@@ -626,17 +790,24 @@ function ThreadLine({ root, bots, onOpen, active }: { root: ConversationRoot; bo
     );
   }
   const latest = summary.latest;
+  // The Host's summary names the latest replier; the root's author joins
+  // them when they differ (the people in the thread, most recent first).
+  const people = latest ? [latest.author, ...(latest.author.id !== root.author.id ? [root.author] : [])] : [];
   return (
     <div className="cv-tl" data-active={active ? 'true' : undefined}>
       <button type="button" className="cv-threadlink" onClick={onOpen} data-testid={`thread-link-${root.id}`}
               data-unread={summary.unread ? 'true' : undefined}>
         {summary.unread && <i className="cv-dot" data-tone="unread" role="img" aria-label={t('conversations.thread.unread')} />}
-        {latest && <AuthorAvatar author={latest.author} bots={bots} size={16} />}
+        {people.length > 0 && (
+          <span className="cv-tl-avs" aria-hidden>
+            {people.map(person => <AuthorAvatar key={`${person.kind}:${person.id}`} author={person} bots={bots} size={16} />)}
+          </span>
+        )}
         <b>{fill(t(summary.replyCount === 1 ? 'channel.replies.one' : 'channel.replies.many'), { n: summary.replyCount })}</b>
-        {latest && <span className="cv-tl-who">· {fill(t('conversations.thread.latest'), { name: authorName(latest.author, t) })}</span>}
+        {latest && <span className="visually-hidden">{fill(t('conversations.thread.latest'), { name: authorName(latest.author, t) })}</span>}
+        {latest && <span className="cv-tl-sub">{fill(t('channel.lastReply'), { time: formatTime(latest.at) })}</span>}
+        <span className="cv-tl-go" aria-hidden>{t('im.timeline.viewThread')}<ChevronRight /></span>
       </button>
-      {latest && <span className="cv-tl-sub">{fill(t('channel.lastReply'), { time: formatTime(latest.at) })}</span>}
-      <span className="cv-tl-go" aria-hidden>{t('channel.openThread')}<ChevronRight /></span>
     </div>
   );
 }
@@ -669,24 +840,28 @@ export function TimelineRows({ items, roots, bots, channelId, activeRootId, onOp
   };
   return (
     <div className="cv-rows" data-testid="timeline">
-      {items.flatMap(item => [...(before(itemAt(item)) ?? []), timelineRow(item)])}
+      {items.flatMap(item => {
+        const inserted = before(itemAt(item)) ?? [];
+        // A merged forward between two rows ends the group above it.
+        return [...inserted, timelineRow(item, inserted.length > 0)];
+      })}
       {pending.map(row => <Fragment key={`extra-${row.key}`}>{row.node}</Fragment>)}
     </div>
   );
-  function timelineRow(item: TimelineItem) {
+  function timelineRow(item: TimelineItem, afterExtra: boolean) {
         if (item.type === 'day') return <DayLine key={item.key} at={item.at} />;
         if (item.type === 'new') return <NewLine key={item.key} />;
         if (item.type === 'post') {
           return (
             <MessageRow key={item.key} message={item.message} bots={bots} testId={`post-${item.message.id}`} channelId={channelId} hint
-                        onReply={() => onOpenThread(item.message.id)}>
+                        continued={item.continued === true && !afterExtra} onReply={() => onOpenThread(item.message.id)}>
               <ThreadLine root={item.message} bots={bots} active={activeRootId === item.message.id}
                           onOpen={() => onOpenThread(item.message.id)} />
             </MessageRow>
           );
         }
         const root = roots.get(item.message.rootId);
-        const excerpt = threadExcerpt(item.message.rootExcerpt ?? (root?.deletedAt ? 'This message was deleted' : root?.text) ?? '');
+        const excerpt = threadExcerpt(item.message.rootExcerpt ?? (root?.deletedAt ? t('im.timeline.deleted') : root?.text) ?? '');
         const replyCount = root?.summary.replyCount ?? item.message.rootReplyCount ?? 0;
         const viewThreadLabel = replyCount > 0
           ? `${t('conversations.alsoSent.viewThread')} · ${fill(t(replyCount === 1 ? 'channel.replies.one' : 'channel.replies.many'), { n: replyCount })}`
@@ -721,7 +896,8 @@ export function ThreadRows({ items, bots, channelId }: { items: readonly ThreadI
         if (item.type === 'day') return <DayLine key={item.key} at={item.at} />;
         if (item.type === 'new') return <NewLine key={item.key} />;
         return (
-          <MessageRow key={item.key} message={item.message} bots={bots} testId={`reply-${item.message.id}`} channelId={channelId} hint>
+          <MessageRow key={item.key} message={item.message} bots={bots} testId={`reply-${item.message.id}`} channelId={channelId} hint
+                      continued={item.continued === true}>
             {item.message.alsoSend && <span className="cv-also-tag">{t('conversations.alsoSent.tag')}</span>}
           </MessageRow>
         );

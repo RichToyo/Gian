@@ -19,6 +19,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/agentlaunch"
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/bus"
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/catalog"
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/proxy"
@@ -82,6 +83,7 @@ type ManagerOptions struct {
 	AutoSpawnOnInspect bool
 	InteractionTimeout time.Duration
 	DataDir            string
+	SecretStore        agentlaunch.SecretStore
 }
 
 type liveSession struct {
@@ -117,13 +119,14 @@ type clientBindingMeta struct {
 }
 
 func agentBindingFingerprint(ag storage.Agent) string {
-	return fmt.Sprintf("enabled=%v|plugin=%s|exec=%s|mode=%s|home=%s|runtime=%s",
+	return fmt.Sprintf("enabled=%v|plugin=%s|exec=%s|mode=%s|home=%s|runtime=%s|launch=%s",
 		ag.Enabled,
 		proxy.CanonicalProviderID(ag.PluginID),
 		proxy.CanonicalProviderID(ag.Executor),
 		ag.HomeMode,
 		ag.HomePath,
 		ag.RuntimeJSON,
+		ag.LaunchJSON,
 	)
 }
 
@@ -141,6 +144,20 @@ func bootstrapSupervisorKey(executor string) string {
 
 func sessionSupervisorKey(sessionID string) string {
 	return "session:" + sessionID
+}
+
+type proxyOperationState struct {
+	Kind            string `json:"kind"`      // "install" | "update" | "uninstall" | "rollback"
+	Operation       string `json:"operation"` // alias of kind for backward compatibility
+	Stage           string `json:"stage"`     // "downloading" | "verifying" | "extracting" | "testing" | "activating" | "error"
+	Version         string `json:"version,omitempty"`
+	BytesDownloaded int64  `json:"bytesDownloaded,omitempty"`
+	TotalBytes      int64  `json:"totalBytes,omitempty"`
+	Message         string `json:"message,omitempty"`
+	ErrorCode       string `json:"errorCode,omitempty"`
+	ErrorMessage    string `json:"errorMessage,omitempty"`
+	StartedAt       string `json:"startedAt,omitempty"`
+	UpdatedAt       string `json:"updatedAt"`
 }
 
 // Manager orchestrates sessions, turns, Event Storage v3, durable queues/steering,
@@ -164,6 +181,7 @@ type Manager struct {
 	autoSpawnOnInspect      bool
 	interactionTimeout      time.Duration
 	dataDir                 string
+	secretStore             agentlaunch.SecretStore
 
 	writeMu sync.Mutex
 	events  *EventStore
@@ -187,6 +205,8 @@ type Manager struct {
 	sessionOps         map[string]*sync.Mutex // serializes per-session lifecycle/worktree/patch mutations (P0-02, P1-01)
 	agentOpMu          sync.Mutex
 	agentOps           map[string]*sync.Mutex // serializes per-agent HOME/enable/delete/attach publication (P0-01)
+	proxyOpsMu         sync.RWMutex
+	proxyOps           map[string]proxyOperationState // tracks in-flight/failed proxy download/install operations for GET /api/proxies
 	bgCtx              context.Context
 	bgCancel           context.CancelFunc
 	bgWG               sync.WaitGroup
@@ -201,6 +221,12 @@ func NewManager(ctx context.Context, opts ManagerOptions) (*Manager, error) {
 		sup = proxy.NewSupervisor()
 	}
 	bgCtx, bgCancel := context.WithCancel(context.Background())
+	secStore := opts.SecretStore
+	if secStore == nil && strings.TrimSpace(opts.DataDir) != "" {
+		if fs, fsErr := agentlaunch.NewEncryptedFileSecretStore(opts.DataDir); fsErr == nil {
+			secStore = fs
+		}
+	}
 	m := &Manager{
 		db:                 opts.DB,
 		bus:                opts.Bus,
@@ -214,6 +240,7 @@ func NewManager(ctx context.Context, opts ManagerOptions) (*Manager, error) {
 		autoSpawnOnInspect: opts.AutoSpawnOnInspect,
 		interactionTimeout: opts.InteractionTimeout,
 		dataDir:            opts.DataDir,
+		secretStore:        secStore,
 		live:               make(map[string]*liveSession),
 		clientMeta:         make(map[*proxy.Client]clientBindingMeta),
 		clientAttachRefs:   make(map[*proxy.Client]int),
@@ -227,6 +254,7 @@ func NewManager(ctx context.Context, opts ManagerOptions) (*Manager, error) {
 		attachOps:          make(map[string]*sync.Mutex),
 		sessionOps:         make(map[string]*sync.Mutex),
 		agentOps:           make(map[string]*sync.Mutex),
+		proxyOps:           make(map[string]proxyOperationState),
 		bgCtx:              bgCtx,
 		bgCancel:           bgCancel,
 	}
@@ -244,6 +272,75 @@ func NewManager(ctx context.Context, opts ManagerOptions) (*Manager, error) {
 		return nil, fmt.Errorf("session: startup reconciliation failed: %w", err)
 	}
 	return m, nil
+}
+
+func (m *Manager) setProxyOpState(pluginID string, st proxyOperationState) {
+	canon := proxy.CanonicalProviderID(pluginID)
+	if st.Kind == "" {
+		st.Kind = st.Operation
+	}
+	if st.Operation == "" {
+		st.Operation = st.Kind
+	}
+	now := time.Now().UTC().Format(time.RFC3339)
+	if st.UpdatedAt == "" {
+		st.UpdatedAt = now
+	}
+	m.proxyOpsMu.Lock()
+	if m.proxyOps == nil {
+		m.proxyOps = make(map[string]proxyOperationState)
+	}
+	if prev, ok := m.proxyOps[canon]; ok && prev.Kind == st.Kind && prev.Stage != "error" && prev.StartedAt != "" && st.StartedAt == "" {
+		st.StartedAt = prev.StartedAt
+	}
+	if st.StartedAt == "" {
+		st.StartedAt = st.UpdatedAt
+	}
+	m.proxyOps[canon] = st
+	m.proxyOpsMu.Unlock()
+
+	status := "downloading"
+	if st.Stage == "error" {
+		status = "error"
+	}
+	m.emit("proxy:status", "", map[string]any{
+		"pluginId":        canon,
+		"status":          status,
+		"kind":            st.Kind,
+		"operation":       st.Operation,
+		"stage":           st.Stage,
+		"version":         st.Version,
+		"bytesDownloaded": st.BytesDownloaded,
+		"totalBytes":      st.TotalBytes,
+		"message":         st.Message,
+		"errorCode":       st.ErrorCode,
+		"error":           st.ErrorMessage,
+		"startedAt":       st.StartedAt,
+		"updatedAt":       st.UpdatedAt,
+	})
+}
+
+func (m *Manager) clearProxyOpState(pluginID, finalStatus, version string) {
+	canon := proxy.CanonicalProviderID(pluginID)
+	m.proxyOpsMu.Lock()
+	delete(m.proxyOps, canon)
+	m.proxyOpsMu.Unlock()
+	if finalStatus != "" {
+		m.emit("proxy:status", "", map[string]any{
+			"pluginId":  canon,
+			"status":    finalStatus,
+			"version":   version,
+			"updatedAt": time.Now().UTC().Format(time.RFC3339),
+		})
+	}
+}
+
+func (m *Manager) getProxyOpState(pluginID string) (proxyOperationState, bool) {
+	canon := proxy.CanonicalProviderID(pluginID)
+	m.proxyOpsMu.RLock()
+	defer m.proxyOpsMu.RUnlock()
+	st, ok := m.proxyOps[canon]
+	return st, ok
 }
 
 // lockSessionAttach serializes proxy attach/recovery ownership per session (P1-01 Round 9).
@@ -2008,26 +2105,79 @@ func (m *Manager) reconcileSessionsOnIntentionalStop(ctx context.Context, sessio
 	return firstErr
 }
 
+// ActiveAgentSessionIDs returns the deduplicated sorted list of session IDs
+// currently active/running for agentID (combining in-memory live sessions and
+// persisted DB active turns/deliveries/interactions/sidechats).
+func (m *Manager) ActiveAgentSessionIDs(ctx context.Context, agentID string) ([]string, error) {
+	if agentID == "" {
+		return []string{}, nil
+	}
+	seen := map[string]struct{}{}
+	m.liveMu.RLock()
+	for sid, ls := range m.live {
+		if ls != nil && ls.agentID == agentID {
+			seen[sid] = struct{}{}
+		}
+	}
+	m.liveMu.RUnlock()
+
+	rows, err := m.db.Reader().QueryContext(context.WithoutCancel(ctx), `
+		SELECT DISTINCT s.id FROM sessions s
+		LEFT JOIN turns t ON t.session_id = s.id AND t.status IN ('running', 'waiting_interaction')
+		LEFT JOIN tool_deliveries td ON td.session_id = s.id AND td.state IN ('running', 'dispatching')
+		LEFT JOIN proxy_interactions pi ON pi.session_id = s.id AND pi.status IN ('pending', 'resolving')
+		LEFT JOIN sidechat_transients sc ON sc.parent_session_id = s.id AND (sc.state <> 'closed' OR sc.stream_id IS NOT NULL)
+		WHERE s.agent_id = ? AND (s.status IN ('running', 'pending') OR t.id IS NOT NULL OR td.id IS NOT NULL OR pi.id IS NOT NULL OR sc.id IS NOT NULL)
+	`, agentID)
+	if err != nil {
+		return nil, fmt.Errorf("session: query active sessions for agent %q: %w", agentID, err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var sid string
+		if sErr := rows.Scan(&sid); sErr != nil {
+			return nil, fmt.Errorf("session: scan active session for agent %q: %w", agentID, sErr)
+		}
+		seen[sid] = struct{}{}
+	}
+	if rErr := rows.Err(); rErr != nil {
+		return nil, fmt.Errorf("session: iterate active sessions for agent %q: %w", agentID, rErr)
+	}
+	out := make([]string, 0, len(seen))
+	for sid := range seen {
+		out = append(out, sid)
+	}
+	slices.Sort(out)
+	return out, nil
+}
+
 // StopAgentClients terminates EVERY supervisor client associated with agentID — both the shared
 // `agent:<id>` client (even when idle/cached!) AND every `session:<sid>` client & SideChat owned
 // by that agent — and atomically reconciles SQLite state, returning any reconciliation error (P1-02).
 func (m *Manager) StopAgentClients(ctx context.Context, agentID string) error {
+	_, err := m.StopAgentClientsWithReport(ctx, agentID)
+	return err
+}
+
+// StopAgentClientsWithReport performs StopAgentClients and returns the deduplicated
+// sorted list of affected running session IDs (BE-2 / B6).
+func (m *Manager) StopAgentClientsWithReport(ctx context.Context, agentID string) ([]string, error) {
 	if agentID == "" {
-		return nil
+		return []string{}, nil
 	}
 	m.bumpAgentGen(agentID)
 	keysToStop := map[string]struct{}{
 		agentSupervisorKey(agentID): {},
 	}
 	var stoppedClients []*proxy.Client
-	var affectedSessionIDs []string
+	seenSessions := map[string]struct{}{}
 
 	m.liveMu.Lock()
 	for sid, ls := range m.live {
 		if ls == nil || ls.agentID != agentID {
 			continue
 		}
-		affectedSessionIDs = append(affectedSessionIDs, sid)
+		seenSessions[sid] = struct{}{}
 		if ls.supervisorKey != "" {
 			keysToStop[ls.supervisorKey] = struct{}{}
 		}
@@ -2068,13 +2218,19 @@ func (m *Manager) StopAgentClients(ctx context.Context, agentID string) error {
 				discoveryErr = fmt.Errorf("session: scan session for agent %q stop: %w", agentID, sErr)
 				break
 			}
-			affectedSessionIDs = append(affectedSessionIDs, sid)
+			seenSessions[sid] = struct{}{}
 		}
 		if rErr := rows.Err(); rErr != nil && discoveryErr == nil {
 			discoveryErr = fmt.Errorf("session: iterate sessions for agent %q stop: %w", agentID, rErr)
 		}
 		_ = rows.Close()
 	}
+
+	affectedSessionIDs := make([]string, 0, len(seenSessions))
+	for sid := range seenSessions {
+		affectedSessionIDs = append(affectedSessionIDs, sid)
+	}
+	slices.Sort(affectedSessionIDs)
 
 	if m.supervisor != nil {
 		for key := range keysToStop {
@@ -2099,9 +2255,9 @@ func (m *Manager) StopAgentClients(ctx context.Context, agentID string) error {
 	}
 	reconcileErr := m.reconcileSessionsOnIntentionalStop(ctx, affectedSessionIDs, "agent runtime stopped")
 	if discoveryErr != nil {
-		return discoveryErr
+		return affectedSessionIDs, discoveryErr
 	}
-	return reconcileErr
+	return affectedSessionIDs, reconcileErr
 }
 
 // StopPluginClients terminates ALL supervisor clients (executor, agent, and session scoped —
@@ -4154,15 +4310,22 @@ func (m *Manager) SendMessage(ctx context.Context, in SendMessageInput) (Deliver
 	m.liveMu.Unlock()
 
 	if isBusy {
+		// Owner attention policy never overrides PA conversation isolation.
+		// A restored queue snapshot has no live verifier and needs a fresh turn.
+		if d := dispatchContext(ctx, in.SessionID); busyPolicy == "steer" {
+			if d.Origin != nil && d.CanSteer == nil {
+				return DeliveryReceipt{}, ErrSessionBusy
+			}
+			if d.CanSteer != nil && !d.CanSteer(ctx, activeTurnID) {
+				busyPolicy = "queue"
+			}
+		}
 		switch busyPolicy {
 		case "fail":
 			return DeliveryReceipt{}, ErrSessionBusy
 
 		case "steer":
 			// P1-15: Reject unsupported steer instead of faking "steered"!
-			if d := dispatchContext(ctx, in.SessionID); d.CanSteer != nil && !d.CanSteer(ctx, activeTurnID) {
-				return DeliveryReceipt{}, ErrSessionBusy
-			}
 			if !client.HasCapability(proxy.CapTurnSteer) {
 				return DeliveryReceipt{}, fmt.Errorf("%w: %s", ErrCapabilityUnsupported, proxy.CapTurnSteer)
 			}
@@ -5248,6 +5411,11 @@ func (m *Manager) drainNextQueuedTurn(sessionID string) {
 			return
 		default:
 		}
+		// A send that saw the finishing turn as busy may still be committing
+		// its queue entry. Wait for it before reading the head; SendMessage
+		// takes this lock again during dispatch.
+		unlock := m.lockSessionOp(sessionID)
+		unlock()
 		// P1-02: Unified claim/dispatch/finalization path respects queue_entry_claims!
 		_, _, _, _ = m.claimAndDispatchQueueHead(m.bgCtx, sessionID, nil, "fail")
 	}()

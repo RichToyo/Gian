@@ -193,7 +193,7 @@ describe('translation surfaces', () => {
     await waitFor(() => expect(translationRequest).toHaveBeenCalledWith('/api/translation/openai/key'));
     fireEvent.change(screen.getByLabelText('Translation API key'), { target: { value: 'test-secret' } });
     fireEvent.click(screen.getByRole('button', { name: 'Save key Translation API key' }));
-    await waitFor(() => expect(within(screen.getByLabelText('Translation API key').closest('dd')!).getByText('Key configured')).toBeTruthy());
+    await waitFor(() => expect(within(screen.getByLabelText('Translation API key').closest('.ui-row')!).getByText('Key configured')).toBeTruthy());
     expect(screen.getByLabelText('Translation API key')).toHaveValue('');
     expect(onPatch).not.toHaveBeenCalled();
     expect(translationRequest).toHaveBeenCalledWith('/api/translation/openai/key', expect.objectContaining({ method: 'PUT' }));

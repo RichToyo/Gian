@@ -1,5 +1,4 @@
 import { useEffect, useRef, useState } from 'react';
-import { createPortal } from 'react-dom';
 import {
   productExecutorForPluginId,
   type ProxyCatalogItem,
@@ -8,7 +7,10 @@ import {
 import { loadAgentDraftDefaults } from '../api.js';
 import { AgentLogo } from '../components/AgentLogo.js';
 import { useT } from '../i18n/index.js';
-import { DialogShell } from './workspace-dialog.js';
+import { Button, Dialog } from '../ui/index.js';
+
+/** What the dialog reads from a catalog item (download-mode items included). */
+export type AgentDialogIntegration = Pick<ProxyCatalogItem, 'pluginId' | 'displayName' | 'tagline' | 'logo' | 'runtime'>;
 
 export interface CreateAgentDialogInput {
   pluginId: string;
@@ -17,6 +19,9 @@ export interface CreateAgentDialogInput {
   /** ADR-0102: present only for Custom integrations; the Host probes the path
    *  before persisting the Agent. */
   runtime?: { kind: 'custom'; path: string };
+  /** v0.8.2 (Q29): the integration's Proxy is not installed yet; the page
+   *  installs it right after the Agent is created. */
+  installProxy?: boolean;
 }
 
 /** Sentinel value of the Integration <select> for the Custom mode (ADR-0102):
@@ -50,6 +55,8 @@ function nextAgentName(base: string, agents: UserAgentStatus[]): string {
 
 export function AgentDialog({
   integrations,
+  installable = [],
+  installHints = {},
   customIntegrations = integrations,
   agents,
   initialPluginId,
@@ -61,8 +68,12 @@ export function AgentDialog({
   onSubmit,
   onClose,
 }: {
-  integrations: ProxyCatalogItem[];
-  customIntegrations?: ProxyCatalogItem[];
+  integrations: AgentDialogIntegration[];
+  /** Integrations whose Proxy downloads when the Agent is created (§11.2). */
+  installable?: AgentDialogIntegration[];
+  /** "Gian downloads the *Name* proxy (*size*) when you create this agent." per pluginId. */
+  installHints?: Record<string, string>;
+  customIntegrations?: AgentDialogIntegration[];
   agents: UserAgentStatus[];
   initialPluginId?: string;
   busy: boolean;
@@ -74,10 +85,11 @@ export function AgentDialog({
   onClose: () => void;
 }) {
   const t = useT();
+  const offered = [...integrations, ...installable];
   const initial = initialPluginId === CUSTOM_INTEGRATION
-    || integrations.some(item => item.pluginId === initialPluginId)
+    || offered.some(item => item.pluginId === initialPluginId)
     ? initialPluginId!
-    : integrations[0]?.pluginId ?? CUSTOM_INTEGRATION;
+    : offered[0]?.pluginId ?? CUSTOM_INTEGRATION;
   const [pluginId, setPluginId] = useState(initial);
   const [homeMode, setHomeMode] = useState<'default' | 'managed' | 'custom'>('managed');
   const [customHome, setCustomHome] = useState('');
@@ -105,9 +117,9 @@ export function AgentDialog({
 
   useEffect(() => {
     if (pluginId === CUSTOM_INTEGRATION) return;
-    if (integrations.some(item => item.pluginId === pluginId)) return;
-    setPluginId(integrations[0]?.pluginId ?? CUSTOM_INTEGRATION);
-  }, [integrations, pluginId]);
+    if (offered.some(item => item.pluginId === pluginId)) return;
+    setPluginId(offered[0]?.pluginId ?? CUSTOM_INTEGRATION);
+  }, [offered.map(item => item.pluginId).join('\0'), pluginId]);
 
   useEffect(() => {
     if (customProxyId && customIntegrations.some(item => item.pluginId === customProxyId)) return;
@@ -118,7 +130,7 @@ export function AgentDialog({
   // must not refetch; a ready runtime whose path or version changed must.
   const runtimeReadiness = isCustom
     ? 'custom'
-    : runtimeRefreshKey(integrations.find(item => item.pluginId === pluginId)?.runtime);
+    : runtimeRefreshKey(offered.find(item => item.pluginId === pluginId)?.runtime);
 
   useEffect(() => {
     let alive = true;
@@ -193,7 +205,8 @@ export function AgentDialog({
 
   const selected = isCustom
     ? customIntegrations.find(item => item.pluginId === customProxyId) ?? null
-    : integrations.find(item => item.pluginId === pluginId) ?? null;
+    : offered.find(item => item.pluginId === pluginId) ?? null;
+  const installsProxy = !isCustom && installable.some(item => item.pluginId === pluginId);
   const customRuntimeValid = runtimePath.trim().startsWith('/');
   const customHomeValid = customHome.trim().startsWith('/');
   const customValid = homeMode !== 'custom' || customHome.trim().length > 0;
@@ -201,6 +214,14 @@ export function AgentDialog({
   const createDisabled = busy || checkingHome || !selected || !customValid
     || (isCustom && (!customRuntimeValid || !customHomeValid))
     || (!isCustom && homeMode === 'default' && (!defaultHome || defaultHomeInUse));
+  // Say why Create is disabled (WS-4a), except while saving or checking.
+  const disabledReason = busy || checkingHome ? null
+    : !selected ? t(isCustom ? 'agents.add.why.customProxy' : 'agents.add.why.integration')
+      : isCustom && !customRuntimeValid ? t('agents.add.why.runtime')
+        : (isCustom ? !customHomeValid : homeMode === 'custom' && !customHome.trim()) ? t('agents.add.why.home')
+          : !isCustom && homeMode === 'default' && defaultHomeInUse ? t('agents.add.why.defaultInUse')
+            : !isCustom && homeMode === 'default' && !defaultHome ? t('agents.add.why.defaultMissing')
+              : null;
 
   function create() {
     if (createDisabled || !selected) return;
@@ -216,6 +237,7 @@ export function AgentDialog({
     onSubmit({
       pluginId: selected.pluginId,
       name: nextAgentName(selected.displayName, agents),
+      ...(installsProxy ? { installProxy: true } : {}),
       ...(homeSupported
         ? homeMode === 'default'
           ? { home: { kind: 'default' as const, expectedPath: defaultHome } }
@@ -226,17 +248,34 @@ export function AgentDialog({
     });
   }
 
-  return createPortal(
-    <DialogShell title={t('agents.add.dialog.title')} busy={busy} onClose={onClose}>
-      <div className="wsn-form" data-testid="agent-create-dialog">
+  return (
+    <Dialog
+      open
+      size="md"
+      className="agp-dialog agp-dialog-md"
+      title={t('agents.add.dialog.title')}
+      onClose={() => { if (!busy) onClose(); }}
+      dismissOnScrim={!busy}
+      footer={(
+        <div className="agp-add-foot">
+          {disabledReason && <span className="agp-muted agp-small agp-add-why" id="agent-create-why" data-testid="agent-create-why">{disabledReason}</span>}
+          <Button variant="secondary" disabled={busy} onClick={onClose}>{t('common.cancel')}</Button>
+          <Button variant="primary" data-testid="agent-create-save" disabled={createDisabled}
+                  aria-describedby={disabledReason ? 'agent-create-why' : undefined} onClick={create}>
+            {busy ? t('agents.add.dialog.creating') : t('agents.add.dialog.create')}
+          </Button>
+        </div>
+      )}
+    >
+      <div className="wsn-form agp-add" data-testid="agent-create-dialog">
         <div className="field">
           <div className="field-lbl">
             <span>{t('agents.integration')}</span>
             <span className="field-hint">{t(isCustom
               ? 'agents.add.dialog.customHint'
-              : 'agents.add.dialog.installedOnly')}</span>
+              : 'agents.add.dialog.integrationHint')}</span>
           </div>
-          {integrations.length > 0 || customIntegrations.length > 0 ? (
+          {offered.length > 0 || customIntegrations.length > 0 ? (
             <select
               className="select"
               aria-label={t('agents.integration')}
@@ -248,16 +287,26 @@ export function AgentDialog({
               {integrations.map(item => (
                 <option key={item.pluginId} value={item.pluginId}>{item.displayName}</option>
               ))}
+              {installable.length > 0 && (
+                <optgroup label={t('agents.add.dialog.downloads')}>
+                  {installable.map(item => (
+                    <option key={item.pluginId} value={item.pluginId}>{item.displayName}</option>
+                  ))}
+                </optgroup>
+              )}
               <option value={CUSTOM_INTEGRATION}>{t('agents.add.dialog.custom')}</option>
             </select>
           ) : (
-            <p className="s2-help">{t('agents.add.dialog.noneInstalled')}</p>
+            <p className="s2-help">{t('agents.add.dialog.noneAvailable')}</p>
           )}
           {selected && (
             <span className="rt-line">
               <AgentLogo proxy={null} logo={selected.logo} fallback={selected.displayName} size={20} />
               <span className="hint">{selected.tagline}</span>
             </span>
+          )}
+          {installsProxy && installHints[pluginId] && (
+            <p className="agp-add-hint" data-testid="agent-create-download-hint">{installHints[pluginId]}</p>
           )}
         </div>
 
@@ -394,17 +443,7 @@ export function AgentDialog({
         )}
 
         {error && <p className="spaces-error" role="alert">{error}</p>}
-        <div className="wsn-actions">
-          <button type="button" className="btn sm ghost" disabled={busy} onClick={onClose}>
-            {t('common.cancel')}
-          </button>
-          <button type="button" className="btn sm primary" data-testid="agent-create-save"
-                  disabled={createDisabled} onClick={create}>
-            {busy ? t('agents.add.dialog.creating') : t('agents.add.dialog.create')}
-          </button>
-        </div>
       </div>
-    </DialogShell>,
-    document.body,
+    </Dialog>
   );
 }

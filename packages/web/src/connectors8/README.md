@@ -42,8 +42,8 @@ can do them, to exercise the intended behaviour.
 | Gian Built-in MCP tool list | the Host's built-in MCP manifest | A fixed sample list for the config tab. | `connectors8/connectors-adapter.ts` |
 
 I3 also removed the per-agent MCP inventory (the old Settings › MCP servers
-view) from Settings › Connectors & MCP › Agent customizations: it lists
-skills, hooks and rules only.
+view). v0.8.2 (WS-1b) removed the legacy Agent customizations view (skills,
+hooks and rules) and its link from this page.
 
 ## How entries combine
 

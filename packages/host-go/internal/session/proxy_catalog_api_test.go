@@ -587,3 +587,252 @@ func TestProxyCatalogAPI_SortedAlphabeticallyByDisplayName(t *testing.T) {
 		}
 	}
 }
+
+func TestProxyDownloadMode_StatusSHA256CapabilitiesNDJSONErrorAndDelete(t *testing.T) {
+	ctx := context.Background()
+	dataDir := t.TempDir()
+	db, err := sqlite.Open(ctx, sqlite.Options{Path: filepath.Join(dataDir, "gian-v2.db")})
+	if err != nil {
+		t.Fatalf("sqlite.Open: %v", err)
+	}
+	defer db.Close()
+	evBus := bus.New()
+	defer evBus.Close()
+
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatalf("ed25519.GenerateKey: %v", err)
+	}
+
+	tar081, mf081 := buildSignedPluginTarGz(t, "codex", "0.8.1", "codex-proxy")
+	tar082, mf082 := buildSignedPluginTarGz(t, "codex", "0.8.2", "codex-proxy")
+	sha081 := catalog.ComputeSHA256Hex(tar081)
+	sha082 := catalog.ComputeSHA256Hex(tar082)
+	url081 := "https://github.com/RichToyo/Gian-Proxies/releases/download/proxy-codex-v0.8.1/gian-proxy-codex-0.8.1-darwin-arm64.tar.gz"
+	url082 := "https://github.com/RichToyo/Gian-Proxies/releases/download/proxy-codex-v0.8.2/gian-proxy-codex-0.8.2-darwin-arm64.tar.gz"
+	mfURL081 := url081 + ".manifest.json"
+	mfURL082 := url082 + ".manifest.json"
+	plat := catalog.CurrentPlatform()
+
+	failDownload := false
+	catMgr := catalog.NewManager(catalog.ManagerOptions{
+		DataDir:  dataDir,
+		Verifier: catalog.NewVerifier(catalog.WithTrustedKeys(map[string]ed25519.PublicKey{catalog.OfficialKeyID: pub})),
+		Fetcher: func(_ context.Context, rawURL string, _ int64) ([]byte, error) {
+			if failDownload {
+				return nil, catalog.ErrNetworkUnavailable
+			}
+			switch rawURL {
+			case url081:
+				return tar081, nil
+			case url082:
+				return tar082, nil
+			default:
+				return nil, catalog.ErrNetworkUnavailable
+			}
+		},
+		SelfTestGate:  func(_ context.Context, _ string, _ *catalog.ManifestV4) (string, error) { return "2.3", nil },
+		BootstrapGate: func(_ context.Context, _ string, _ string) (string, error) { return "2.3", nil },
+	})
+
+	// Seed signed catalog with 0 bundled local proxies.
+	applySignedCatalogIndex(t, catMgr, priv, catalog.CatalogIndexV1{
+		SchemaVersion: 1,
+		SourceID:      catalog.OfficialSourceID,
+		Sequence:      1,
+		IssuedAt:      "2026-12-21T00:00:00Z",
+		Plugins: []catalog.CompiledCatalogEntryV1{{
+			PluginID:    "codex",
+			DisplayName: "Codex",
+			Tagline:     "OpenAI Codex sessions in Gian.",
+			Stable: catalog.CatalogChannelEntry{
+				PluginVersion: "0.8.1",
+				ProtocolRange: ">=2.2 <3.0",
+				ProcessScope:  "shared",
+				Runtime:       &catalog.RuntimeRequirement{Kind: "none"},
+				Manifest:      &catalog.DownloadAsset{URL: mfURL081, SHA256: catalog.ComputeSHA256Hex(mf081), Size: int64(len(mf081))},
+				Artifacts: map[catalog.PlatformID]catalog.DownloadAsset{
+					plat: {URL: url081, SHA256: sha081, Size: int64(len(tar081))},
+				},
+			},
+		}},
+	})
+
+	mgr, err := NewManager(ctx, ManagerOptions{
+		DB:         db,
+		Bus:        evBus,
+		Supervisor: proxy.NewSupervisor(),
+		Catalog:    catMgr,
+		DataDir:    dataDir,
+	})
+	if err != nil {
+		t.Fatalf("NewManager: %v", err)
+	}
+	defer mgr.Close(ctx)
+
+	mux := http.NewServeMux()
+	mgr.RegisterRoutes(mux)
+
+	type itemDTO struct {
+		PluginID     string         `json:"pluginId"`
+		Status       string         `json:"status"`
+		Version      *string        `json:"version"`
+		SHA256       *string        `json:"sha256"`
+		Error        map[string]any `json:"error"`
+		Capabilities struct {
+			LaunchArgs bool `json:"launchArgs"`
+		} `json:"capabilities"`
+		Installation struct {
+			State           string         `json:"state"`
+			PreviousVersion *string        `json:"previousVersion"`
+			SHA256          *string        `json:"sha256"`
+			LatestSHA256    *string        `json:"latestSha256"`
+			Operation       map[string]any `json:"operation"`
+		} `json:"installation"`
+	}
+	fetchItem := func() itemDTO {
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/proxies", nil))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET /api/proxies status=%d body=%s", rec.Code, rec.Body.String())
+		}
+		var resp struct {
+			Catalog struct {
+				Items []itemDTO `json:"items"`
+			} `json:"catalog"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+			t.Fatalf("decode GET /api/proxies: %v", err)
+		}
+		if len(resp.Catalog.Items) != 1 {
+			t.Fatalf("expected 1 catalog item, got %d", len(resp.Catalog.Items))
+		}
+		return resp.Catalog.Items[0]
+	}
+
+	// 1. Before install: status=available, sha256=remote sha, launchArgs=true.
+	it := fetchItem()
+	if it.Status != "available" || it.Version == nil || *it.Version != "0.8.1" {
+		t.Fatalf("expected status=available version=0.8.1, got %+v", it)
+	}
+	if it.SHA256 == nil || *it.SHA256 != sha081 || !it.Capabilities.LaunchArgs {
+		t.Fatalf("expected sha256=%s launchArgs=true, got %+v", sha081, it)
+	}
+
+	// 2. Network error during install sets status=error with structured error code.
+	failDownload = true
+	errRec := httptest.NewRecorder()
+	mux.ServeHTTP(errRec, httptest.NewRequest(http.MethodPost, "/api/proxies/codex/install", nil))
+	if errRec.Code != http.StatusBadGateway {
+		t.Fatalf("expected HTTP 502 on offline install failure, got %d body=%s", errRec.Code, errRec.Body.String())
+	}
+	itErr := fetchItem()
+	if itErr.Status != "error" || itErr.Error == nil || itErr.Error["code"] != "NETWORK_UNAVAILABLE" {
+		t.Fatalf("expected status=error NETWORK_UNAVAILABLE, got %+v", itErr)
+	}
+	if itErr.Installation.Operation == nil || itErr.Installation.Operation["kind"] != "install" || itErr.Installation.Operation["startedAt"] == "" {
+		t.Fatalf("expected operation.kind=install and non-empty startedAt, got %+v", itErr.Installation.Operation)
+	}
+
+	// 3. Install with NDJSON progress streaming succeeds and clears error state.
+	failDownload = false
+	subCh, unsub := evBus.Subscribe("proxy:status", 32)
+	defer unsub()
+
+	ndReq := httptest.NewRequest(http.MethodPost, "/api/proxies/codex/install", nil)
+	ndReq.Header.Set("Accept", "application/x-ndjson")
+	ndRec := httptest.NewRecorder()
+	mux.ServeHTTP(ndRec, ndReq)
+	if ndRec.Code != http.StatusOK {
+		t.Fatalf("NDJSON install status=%d body=%s", ndRec.Code, ndRec.Body.String())
+	}
+	lines := bytes.Split(bytes.TrimSpace(ndRec.Body.Bytes()), []byte("\n"))
+	if len(lines) < 3 {
+		t.Fatalf("expected multiple NDJSON progress+result frames, got %d: %s", len(lines), ndRec.Body.String())
+	}
+	var lastFrame map[string]any
+	if err := json.Unmarshal(lines[len(lines)-1], &lastFrame); err != nil || lastFrame["type"] != "result" || lastFrame["status"] != "installed" {
+		t.Fatalf("expected final NDJSON result frame, got %s", string(lines[len(lines)-1]))
+	}
+	// Verify at least one proxy:status bus event was emitted.
+	gotStatusEvent := false
+	for len(subCh) > 0 {
+		ev := <-subCh
+		if ev.Topic == "proxy:status" {
+			gotStatusEvent = true
+		}
+	}
+	if !gotStatusEvent {
+		t.Fatal("expected proxy:status event emitted on event bus during install")
+	}
+
+	itInstalled := fetchItem()
+	if itInstalled.Status != "installed" || itInstalled.Version == nil || *itInstalled.Version != "0.8.1" {
+		t.Fatalf("expected status=installed 0.8.1, got %+v", itInstalled)
+	}
+	if itInstalled.Installation.SHA256 == nil || *itInstalled.Installation.SHA256 != sha081 {
+		t.Fatalf("expected installation.sha256=%s, got %+v", sha081, itInstalled.Installation)
+	}
+
+	// 4. Advance catalog to 0.8.2 -> status becomes update_available with new latestSha256.
+	applySignedCatalogIndex(t, catMgr, priv, catalog.CatalogIndexV1{
+		SchemaVersion: 1,
+		SourceID:      catalog.OfficialSourceID,
+		Sequence:      2,
+		IssuedAt:      "2026-12-21T01:00:00Z",
+		Plugins: []catalog.CompiledCatalogEntryV1{{
+			PluginID:    "codex",
+			DisplayName: "Codex",
+			Tagline:     "OpenAI Codex sessions in Gian.",
+			Stable: catalog.CatalogChannelEntry{
+				PluginVersion: "0.8.2",
+				ProtocolRange: ">=2.2 <3.0",
+				ProcessScope:  "shared",
+				Runtime:       &catalog.RuntimeRequirement{Kind: "none"},
+				Manifest:      &catalog.DownloadAsset{URL: mfURL082, SHA256: catalog.ComputeSHA256Hex(mf082), Size: int64(len(mf082))},
+				Artifacts: map[catalog.PlatformID]catalog.DownloadAsset{
+					plat: {URL: url082, SHA256: sha082, Size: int64(len(tar082))},
+				},
+			},
+		}},
+	})
+	itUpdAvail := fetchItem()
+	if itUpdAvail.Status != "update_available" || itUpdAvail.Installation.LatestSHA256 == nil || *itUpdAvail.Installation.LatestSHA256 != sha082 {
+		t.Fatalf("expected status=update_available latestSha256=%s, got %+v", sha082, itUpdAvail)
+	}
+
+	// 5. Update to 0.8.2 via POST /api/proxies/codex/update.
+	updRec := httptest.NewRecorder()
+	mux.ServeHTTP(updRec, httptest.NewRequest(http.MethodPost, "/api/proxies/codex/update", nil))
+	if updRec.Code != http.StatusOK {
+		t.Fatalf("POST /api/proxies/codex/update status=%d body=%s", updRec.Code, updRec.Body.String())
+	}
+	itUpd := fetchItem()
+	if itUpd.Status != "installed" || itUpd.Version == nil || *itUpd.Version != "0.8.2" || itUpd.SHA256 == nil || *itUpd.SHA256 != sha082 {
+		t.Fatalf("expected installed 0.8.2 with sha256=%s, got %+v", sha082, itUpd)
+	}
+	if itUpd.Installation.PreviousVersion == nil || *itUpd.Installation.PreviousVersion != "0.8.1" {
+		t.Fatalf("expected previousVersion=0.8.1 after update, got %+v", itUpd.Installation.PreviousVersion)
+	}
+
+	// 6. DELETE /api/proxies/codex cleanly uninstalls and returns structured receipt.
+	delRec := httptest.NewRecorder()
+	mux.ServeHTTP(delRec, httptest.NewRequest(http.MethodDelete, "/api/proxies/codex", nil))
+	if delRec.Code != http.StatusOK {
+		t.Fatalf("DELETE /api/proxies/codex status=%d body=%s", delRec.Code, delRec.Body.String())
+	}
+	var delResp struct {
+		OK          bool `json:"ok"`
+		Uninstalled bool `json:"uninstalled"`
+		Receipt     struct {
+			RemovedProxy bool `json:"removedProxy"`
+		} `json:"receipt"`
+	}
+	if err := json.Unmarshal(delRec.Body.Bytes(), &delResp); err != nil || !delResp.OK || !delResp.Uninstalled || !delResp.Receipt.RemovedProxy {
+		t.Fatalf("unexpected DELETE /api/proxies/codex body: %s", delRec.Body.String())
+	}
+	itAfterDel := fetchItem()
+	if itAfterDel.Status != "available" || itAfterDel.Installation.State != "not_installed" {
+		t.Fatalf("expected status=available after DELETE, got %+v", itAfterDel)
+	}
+}
