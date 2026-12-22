@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"os"
@@ -24,7 +25,7 @@ const (
 	defaultGitHubDownloadBaseURL = "https://github.com"
 	anonymousCatalogPageSize     = 5
 	anonymousCatalogMaxPages     = 10
-	anonymousCatalogMaxMetaBytes = 512 * 1024
+	anonymousCatalogMaxMetaBytes = 2 * 1024 * 1024
 	anonymousCatalogAPIVersion   = "2022-11-28"
 	anonymousCatalogUserAgent    = "Gian"
 )
@@ -85,6 +86,8 @@ func classifySyncErrorCode(err error) string {
 	switch {
 	case err == nil:
 		return ""
+	case errors.Is(err, ErrUpstreamForbidden):
+		return "UPSTREAM_FORBIDDEN"
 	case errors.Is(err, ErrUpstreamRateLimited):
 		return "UPSTREAM_RATE_LIMITED"
 	case errors.Is(err, ErrInvalidSignature), errors.Is(err, ErrUnknownKeyID),
@@ -118,19 +121,25 @@ func (m *Manager) SyncCatalog(ctx context.Context) (*CatalogIndexV1, error) {
 	// server's 90s write deadline. Reserve time for direct HTTPS recovery.
 	ctx, cancel := context.WithTimeout(ctx, 80*time.Second)
 	defer cancel()
+	var brokerErr error
 	if m.githubBroker != nil && m.githubBroker.Available() {
 		brokerCtx, stop := context.WithTimeout(ctx, 55*time.Second)
 		idx, err := m.SyncFromGitHubBroker(brokerCtx)
 		stop()
-		if !m.allowAnonymousSync || ctx.Err() != nil || !errors.Is(err, ErrNetworkUnavailable) {
+		if !m.allowAnonymousSync || ctx.Err() != nil || (!errors.Is(err, ErrNetworkUnavailable) && !errors.Is(err, context.DeadlineExceeded)) {
 			m.setLastSyncError(err)
 			return idx, err
 		}
+		brokerErr = err
+		slog.Warn("catalog broker failed; retrying anonymously", "error", err)
 	}
 	if !m.allowAnonymousSync {
 		return nil, desktop.ErrBrokerUnavailable
 	}
 	idx, err := m.SyncFromAnonymousGitHub(ctx)
+	if err != nil && brokerErr != nil {
+		err = fmt.Errorf("broker: %v; anonymous: %w", brokerErr, err)
+	}
 	m.setLastSyncError(err)
 	return idx, err
 }
@@ -150,7 +159,7 @@ func (m *Manager) SyncFromAnonymousGitHub(ctx context.Context) (*CatalogIndexV1,
 
 	httpClient := m.anonymousHTTPClient
 	if httpClient == nil {
-		httpClient = &http.Client{Timeout: 20 * time.Second}
+		httpClient = &http.Client{Timeout: 20 * time.Second, Transport: catalogTransport}
 	}
 	metaClient := *httpClient
 	metaClient.CheckRedirect = func(*http.Request, []*http.Request) error {
@@ -224,16 +233,14 @@ func (m *Manager) SyncFromAnonymousGitHub(ctx context.Context) (*CatalogIndexV1,
 			page = 0
 			continue
 		}
+		if err := githubResponseError(resp); err != nil {
+			_ = resp.Body.Close()
+			return nil, fmt.Errorf("GitHub catalog lookup: %w", err)
+		}
 		rawBody, readErr := io.ReadAll(io.LimitReader(resp.Body, anonymousCatalogMaxMetaBytes+1))
 		_ = resp.Body.Close()
 		if readErr != nil {
 			return nil, fmt.Errorf("%w: read catalog release list: %v", ErrNetworkUnavailable, readErr)
-		}
-		if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode == http.StatusForbidden {
-			return nil, fmt.Errorf("%w: GitHub API returned HTTP %d", ErrUpstreamRateLimited, resp.StatusCode)
-		}
-		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-			return nil, fmt.Errorf("%w: GitHub catalog lookup returned HTTP %d", ErrNetworkUnavailable, resp.StatusCode)
 		}
 		if int64(len(rawBody)) > anonymousCatalogMaxMetaBytes {
 			return nil, fmt.Errorf("%w: catalog release metadata exceeded %d bytes", ErrInvalidCatalogBundle, anonymousCatalogMaxMetaBytes)
@@ -282,7 +289,7 @@ func (m *Manager) SyncFromAnonymousGitHub(ctx context.Context) (*CatalogIndexV1,
 		return nil, fmt.Errorf("%w: invalid catalog release asset count %d", ErrInvalidCatalogBundle, len(selectedAssets))
 	}
 
-	downloadAsset := func(relPath string, maxBytes int64) ([]byte, error) {
+	downloadAsset := func(ctx context.Context, relPath string, maxBytes int64) ([]byte, error) {
 		canon, err := ValidateCanonicalRelPath(relPath)
 		if err != nil {
 			return nil, err
@@ -307,11 +314,8 @@ func (m *Manager) SyncFromAnonymousGitHub(ctx context.Context) (*CatalogIndexV1,
 			return nil, fmt.Errorf("%w: download catalog asset %q: %v", ErrNetworkUnavailable, canon, err)
 		}
 		defer resp.Body.Close()
-		if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode == http.StatusForbidden {
-			return nil, fmt.Errorf("%w: catalog asset %q returned HTTP %d", ErrUpstreamRateLimited, canon, resp.StatusCode)
-		}
-		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-			return nil, fmt.Errorf("%w: catalog asset %q returned HTTP %d", ErrNetworkUnavailable, canon, resp.StatusCode)
+		if err := githubResponseError(resp); err != nil {
+			return nil, fmt.Errorf("catalog asset %q: %w", canon, err)
 		}
 		raw, err := io.ReadAll(io.LimitReader(resp.Body, maxBytes+1))
 		if err != nil {
@@ -323,11 +327,11 @@ func (m *Manager) SyncFromAnonymousGitHub(ctx context.Context) (*CatalogIndexV1,
 		return raw, nil
 	}
 
-	sigBytes, err := downloadAsset(CatalogSignatureAssetName, MaxCatalogBundleBytes)
+	sigBytes, err := downloadAsset(ctx, CatalogSignatureAssetName, MaxCatalogBundleBytes)
 	if err != nil {
 		return nil, err
 	}
-	assetsBytes, err := downloadAsset(OfficialSignedAssetName, MaxCatalogBundleBytes)
+	assetsBytes, err := downloadAsset(ctx, OfficialSignedAssetName, MaxCatalogBundleBytes)
 	if err != nil {
 		return nil, err
 	}
@@ -338,17 +342,9 @@ func (m *Manager) SyncFromAnonymousGitHub(ctx context.Context) (*CatalogIndexV1,
 	if err := json.Unmarshal(assetsBytes, &manifest); err != nil {
 		return nil, fmt.Errorf("%w: parse catalog assets manifest: %v", ErrInvalidCatalogBundle, err)
 	}
-	files := make(map[string][]byte, len(manifest.Files))
-	for _, f := range manifest.Files {
-		limit := f.Size
-		if limit < 1 || limit > MaxCatalogBundleBytes {
-			limit = MaxCatalogBundleBytes
-		}
-		raw, err := downloadAsset(f.Path, limit)
-		if err != nil {
-			return nil, err
-		}
-		files[f.Path] = raw
+	files, err := fetchCatalogFiles(ctx, manifest.Files, downloadAsset)
+	if err != nil {
+		return nil, err
 	}
 	if rawIdx, ok := files[CatalogIndexAssetName]; ok {
 		var seqPeek struct {

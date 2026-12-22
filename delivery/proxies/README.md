@@ -20,12 +20,12 @@ source export, not a copy of private Git history.
 
 ## Build and release
 
-Use Node 24.14.0 and the pinned pnpm version. `pnpm install --frozen-lockfile` followed
+Use Node 24.24.0 and the pinned pnpm version. `pnpm install --frozen-lockfile` followed
 by `pnpm build` builds the standalone product. No Provider credentials are needed.
 
 `release-selection.json` explicitly selects the Proxies to build, qualify and
 publish, plus the signed base Catalog repository and tag. The current pin is
-`RichToyo/Gian-Proxies` at the signed `catalog-v1.92.0` base.
+`RichToyo/Gian-Proxies` at the signed `catalog-v1.91.0` base.
 Publication stays on `RichToyo/Gian-Proxies`. The base is verified against the
 existing pinned key; its artifact URLs, digests and certificate stay as signed.
 Unselected Proxies retain their complete immutable executable and certificate
@@ -36,8 +36,8 @@ has complete Catalog source, and matches actual PASS-qualified artifacts and
 shipping metadata. A failed or NOT_RUN qualification cannot admit an addition.
 Update the selection in GianDev before exporting source.
 
-This batch selects Codex Proxy 0.4.6 with Codex CLI 0.177.4 and Grok Proxy
-0.4.4 with Grok CLI 1.0.112. The signed base supplies every other Proxy.
+The selection covers all six active Proxies. Read each source Manifest for its
+managed Runtime target. A source target is not a published combination.
 
 1. Dispatch **Qualify Proxy Artifacts** on main. The hosted macOS ARM64 workflow
    audits production dependencies, verifies source provenance, compiles, exercises Proxy contracts with fake

@@ -30,8 +30,8 @@ export interface ProxiesState {
   /** Proxies whose rollback answered 409 ROLLBACK_UNAVAILABLE (Q-PD4). */
   rollbackUnavailable: ReadonlySet<string>;
   view(pluginId: string): ProxyView | null;
-  refresh(): Promise<void>;
-  sync(options?: { quiet?: boolean; pluginId?: string }): Promise<ProxyActionResult>;
+  refresh(): Promise<ProxyItem[] | null>;
+  sync(options?: { quiet?: boolean; pluginId?: string }): Promise<ProxyItem[] | null>;
   install(pluginId: string, mode: 'install' | 'update'): Promise<ProxyActionResult>;
   rollback(pluginId: string): Promise<ProxyActionResult>;
   uninstall(pluginId: string): Promise<ProxyActionResult>;
@@ -79,8 +79,10 @@ export function useProxies({ ws, onChanged }: { ws?: GianWs | null; onChanged?: 
       setSource(body.catalog.source);
       setLegacy(body.proxies);
       setLoadError(null);
+      return body.catalog.source.state === 'error' ? null : body.catalog.items;
     } catch (error) {
       setLoadError(error instanceof Error ? error.message : String(error));
+      return null;
     } finally {
       setLoaded(true);
     }
@@ -191,18 +193,18 @@ export function useProxies({ ws, onChanged }: { ws?: GianWs | null; onChanged?: 
     return 'failed';
   }, [dispatch, store, refetchItem]);
 
-  const sync = useCallback(async (options: { quiet?: boolean; pluginId?: string } = {}): Promise<ProxyActionResult> => {
+  const sync = useCallback(async (options: { quiet?: boolean; pluginId?: string } = {}): Promise<ProxyItem[] | null> => {
     const settled = await waitForRunSettle(store, dispatch('proxy.sync', {}).id);
-    await refresh();
+    const fresh = await refresh();
     onChangedRef.current?.();
-    if (settled.phase !== 'confirmed') return settled.phase === 'timed-out' ? 'unknown' : 'failed';
+    if (settled.phase !== 'confirmed' || !fresh) return null;
     if (!options.quiet && options.pluginId) {
-      const item = itemsRef.current.find(candidate => candidate.pluginId === options.pluginId);
+      const item = fresh.find(candidate => candidate.pluginId === options.pluginId);
       if (item && item.status !== 'update_available') {
         toast({ kind: 'success', message: fill('agents.proxy.toast.upToDate', { name: item.displayName }) });
       }
     }
-    return 'ok';
+    return fresh;
   }, [dispatch, store, refresh]);
 
   const rollback = useCallback(async (pluginId: string): Promise<ProxyActionResult> => {

@@ -119,9 +119,13 @@ export class GitHubReleaseMetadataBroker {
       );
       if (response.destroyed) return;
       if (catalog && (upstream.status === 403 || upstream.status === 429)) {
-        // An empty or stalled error body must not turn a limit into a 502.
+        let limited = upstream.status === 429 || upstream.headers.get('x-ratelimit-remaining') === '0';
+        if (!limited) {
+          const body = await readLimitedResponse(upstream, 8192).catch(() => null);
+          limited = /rate limit exceeded|secondary rate limit/i.test(body?.toString('utf8') ?? '');
+        }
         void upstream.body?.cancel().catch(() => undefined);
-        sendJson(response, upstream.status, { error: 'github_rate_limited' });
+        sendJson(response, upstream.status, { error: limited ? 'github_rate_limited' : 'github_forbidden' });
         return;
       }
       if (upstream.status === 304) {

@@ -8,14 +8,7 @@ const { execFileSync } = require('node:child_process');
 const { chmodSync, copyFileSync, existsSync, mkdirSync } = require('node:fs');
 const { join } = require('node:path');
 
-const GO_PROXIES = [
-  'antigravity-proxy',
-  'cc-proxy',
-  'codex-proxy',
-  'dsh-proxy',
-  'grok-proxy',
-  'kimi-proxy',
-];
+const { GO_PROXIES, shouldBundleGoProxies } = require('../../scripts/build-proxies.cjs');
 const NODE_ENTITLEMENTS = join('resources', 'entitlements.mac.node.plist');
 const BUNDLED_NODE = join('Contents', 'Resources', 'runtime', 'node');
 const REQUIRED_ENTITLEMENTS = [
@@ -23,18 +16,14 @@ const REQUIRED_ENTITLEMENTS = [
   'com.apple.security.cs.disable-library-validation',
 ];
 
-function shouldBundleGoProxies(env = process.env) {
-  return env.GIAN_BUNDLE_PROXIES === '1';
-}
-
-function stageOptInBundledGoProxies(appPath, projectDir) {
+function stageBundledGoProxies(appPath, projectDir) {
   const sourceDir = join(projectDir, 'proxies-bin');
   const destDir = join(appPath, 'Contents', 'Resources', 'proxies');
   mkdirSync(destDir, { recursive: true });
   for (const name of GO_PROXIES) {
     const src = join(sourceDir, name);
     if (!existsSync(src)) {
-      throw new Error(`Opt-in bundled Go proxy is missing: ${src} (set GIAN_BUNDLE_PROXIES=1 during bundle:build:go)`);
+      throw new Error(`Bundled Go proxy is missing: ${src}`);
     }
     const dest = join(destDir, name);
     copyFileSync(src, dest);
@@ -70,7 +59,7 @@ function signBundledNode(appPath, { identity, keychain, projectDir }) {
   return node;
 }
 
-function signBundledGoBinaries(appPath, { identity, keychain, requireProxies = false }) {
+function signBundledGoBinaries(appPath, { identity, keychain, requireProxies = true }) {
   const adhoc = identity === '-' || process.env.CSC_IDENTITY_AUTO_DISCOVERY === 'false';
   const signId = adhoc ? '-' : findDeveloperIdIdentity(keychain);
   const resources = join(appPath, 'Contents', 'Resources');
@@ -107,7 +96,7 @@ module.exports = async function afterPack(context) {
   const appPath = join(context.appOutDir, `${context.packager.appInfo.productFilename}.app`);
   const bundleProxies = shouldBundleGoProxies(process.env);
   if (bundleProxies) {
-    stageOptInBundledGoProxies(appPath, context.packager.projectDir);
+    stageBundledGoProxies(appPath, context.packager.projectDir);
   }
   if (process.env.GIAN_ALLOW_LOCAL_GO_TEST_PACKAGE === '1') {
     signBundledGoBinaries(appPath, {
@@ -140,7 +129,7 @@ module.exports = async function afterPack(context) {
 };
 module.exports.signBundledNode = signBundledNode;
 module.exports.signBundledGoBinaries = signBundledGoBinaries;
-module.exports.stageOptInBundledGoProxies = stageOptInBundledGoProxies;
+module.exports.stageBundledGoProxies = stageBundledGoProxies;
 module.exports.shouldBundleGoProxies = shouldBundleGoProxies;
 module.exports.BUNDLED_NODE = BUNDLED_NODE;
 module.exports.GO_PROXIES = GO_PROXIES;

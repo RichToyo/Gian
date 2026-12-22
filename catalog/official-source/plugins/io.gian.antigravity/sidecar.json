@@ -10,7 +10,7 @@
     "kind": "external",
     "id": "antigravity-acp",
     "displayName": "Antigravity ACP Server",
-    "verifiedVersions": ["1.5.30"]
+    "verifiedVersions": ["1.6.1"]
   },
   "branding": {
     "logo": {

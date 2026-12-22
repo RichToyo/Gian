@@ -23,12 +23,12 @@ test('the real standalone verifier imports without Host and retains the package-
 test('the 0.8.2 selection ships six proxies and removes ZCode on signed RichToyo Catalog 91', () => {
   const selection = JSON.parse(readFileSync(new URL('../release-selection.json', import.meta.url), 'utf8'));
   const cliVersions = {
-    antigravity: '1.5.30',
-    claude: '2.1.346',
-    codex: '0.177.4',
-    dsh: '0.3.0-rc.3',
-    grok: '1.0.112',
-    kimi: '2.10.0',
+    antigravity: '1.6.1',
+    claude: '2.1.354',
+    codex: '0.179.0',
+    dsh: '0.3.0-rc.4',
+    grok: '1.0.116',
+    kimi: '2.10.2',
   };
   const providers = Object.keys(cliVersions);
   assert.deepEqual(selection, {
@@ -56,7 +56,7 @@ test('no selected Proxy reuses a withdrawn version', () => {
 
 test('Runtime publication derives its URL and preserves actual candidate digest/size, not invented evidence', () => {
   // Synthetic candidate only; no Runtime, archive, certificate or release is produced.
-  const candidate = { provider: 'antigravity', version: '1.5.30', asset: {
+  const candidate = { provider: 'antigravity', version: '1.6.1', asset: {
     name: 'runtime-fixture.tar.gz', path: '/fixture/runtime.tar.gz', size: 123, sha256: 'a'.repeat(64), publish: false,
   } };
   const result = withPublishedRuntimeAsset(candidate);

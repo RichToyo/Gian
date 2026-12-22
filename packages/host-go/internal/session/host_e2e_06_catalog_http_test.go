@@ -66,7 +66,14 @@ func TestHostE2E06_CatalogRollbackAndGitHubRateLimitStatusMapping(t *testing.T) 
 		name       string
 		statusCode int
 		respBody   string
+		forbidden  bool
 	}{
+		{
+			name:       "ordinary github 403 remains forbidden",
+			statusCode: http.StatusForbidden,
+			respBody:   `{"message":"Access denied"}`,
+			forbidden:  true,
+		},
 		{
 			name:       "github 403 rate limit maps to 429",
 			statusCode: http.StatusForbidden,
@@ -115,15 +122,19 @@ func TestHostE2E06_CatalogRollbackAndGitHubRateLimitStatusMapping(t *testing.T) 
 
 			rec := httptest.NewRecorder()
 			mux.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/proxies/sync", nil))
-			if rec.Code != http.StatusTooManyRequests {
-				t.Fatalf("%s: expected HTTP 429 Too Many Requests, got %d body=%s", tc.name, rec.Code, rec.Body.String())
+			status, code := http.StatusTooManyRequests, "UPSTREAM_RATE_LIMITED"
+			if tc.forbidden {
+				status, code = http.StatusForbidden, "UPSTREAM_FORBIDDEN"
+			}
+			if rec.Code != status {
+				t.Fatalf("%s: expected HTTP %d, got %d body=%s", tc.name, status, rec.Code, rec.Body.String())
 			}
 			var body map[string]string
 			if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
 				t.Fatalf("unmarshal error payload: %v", err)
 			}
-			if body["code"] != "UPSTREAM_RATE_LIMITED" || body["error"] == "" {
-				t.Fatalf("%s: expected structured UPSTREAM_RATE_LIMITED payload, got %+v", tc.name, body)
+			if body["code"] != code || body["error"] == "" {
+				t.Fatalf("%s: expected structured %s payload, got %+v", tc.name, code, body)
 			}
 		})
 	}

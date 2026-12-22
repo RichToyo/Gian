@@ -79,6 +79,7 @@ type ManagerOptions struct {
 	ProxySpawner       ProxySpawnResolver
 	HostServices       HostServiceIssuer
 	LocalProxies       map[string]string
+	BundledProxies     map[string]string
 	DevRuntimeBins     map[string]string
 	AutoSpawnOnInspect bool
 	InteractionTimeout time.Duration
@@ -177,6 +178,7 @@ type Manager struct {
 	paOpenWorkProvider      PAOpenWorkItemsProvider
 	paNativeContextProvider PANativeContextProvider
 	localProxies            map[string]string
+	bundledProxies          map[string]string
 	devRuntimeBins          map[string]string
 	autoSpawnOnInspect      bool
 	interactionTimeout      time.Duration
@@ -236,6 +238,7 @@ func NewManager(ctx context.Context, opts ManagerOptions) (*Manager, error) {
 		proxySpawner:       opts.ProxySpawner,
 		hostServices:       opts.HostServices,
 		localProxies:       cloneStringMap(opts.LocalProxies),
+		bundledProxies:     cloneStringMap(opts.BundledProxies),
 		devRuntimeBins:     cloneStringMap(opts.DevRuntimeBins),
 		autoSpawnOnInspect: opts.AutoSpawnOnInspect,
 		interactionTimeout: opts.InteractionTimeout,

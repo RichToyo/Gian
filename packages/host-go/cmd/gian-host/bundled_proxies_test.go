@@ -101,6 +101,12 @@ func TestBundledProxiesDiscoveredUnderManagedPlugins(t *testing.T) {
 	if len(payload.Catalog.Items) != 6 {
 		t.Fatalf("expected 6 bundled proxies in catalog.items, got %d", len(payload.Catalog.Items))
 	}
+	for _, item := range payload.Catalog.Items {
+		installation := item["installation"].(map[string]any)
+		if item["status"] != "installed" || installation["bundled"] != true || installation["source"] != "gian-official" || installation["installedVersion"] == nil {
+			t.Fatalf("expected offline bundled proxy: %+v", item)
+		}
+	}
 	if payload.Catalog.Source["state"] != "ready" {
 		t.Fatalf("expected catalog.source.state=ready, got %v", payload.Catalog.Source["state"])
 	}

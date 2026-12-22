@@ -322,7 +322,24 @@ test('latest Catalog lookup selects the highest catalog-v1 sequence and honors 3
   });
   assert.equal(cached.status, 304);
   assert.equal(calls.length, 2);
-  assert.ok(calls.every(call => call.url === 'https://api.github.com/repos/RichLogic/Gian-Proxies/releases?per_page=100'));
+  assert.ok(calls.every(call => call.url === 'https://api.github.com/repos/RichLogic/Gian-Proxies/releases?per_page=10'));
+});
+
+test('catalog discovery widens the page only when recent releases contain no catalog', async () => {
+  const sizes: string[] = [];
+  const service = new GitHubAuthService({
+    clientId: null,
+    store: memoryStore(),
+    fetch: (async input => {
+      sizes.push(new URL(String(input)).searchParams.get('per_page')!);
+      return Response.json(sizes.length === 1
+        ? Array(10).fill({ tag_name: 'proxy-only' })
+        : [{ tag_name: 'catalog-v1.7.0', assets: [] }]);
+    }) as typeof fetch,
+  });
+  const response = await service.fetchReleaseMetadata({ repository: 'RichToyo/Gian-Proxies', operation: 'latest-catalog' });
+  assert.equal(response.status, 200);
+  assert.deepEqual(sizes, ['10', '100']);
 });
 
 test('catalog asset download refuses unapproved redirects and never forwards Authorization', async () => {

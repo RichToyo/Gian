@@ -1314,6 +1314,7 @@ func (m *Manager) buildProxyCatalogItem(
 		}
 	}
 
+	bundled := !hasCatalogOverride && bundledEntry != "" && m.bundledProxies[canonID] == bundledEntry
 	installState := "not_installed"
 	var installedVersionVal any = nil
 	var source any = nil
@@ -1321,7 +1322,7 @@ func (m *Manager) buildProxyCatalogItem(
 	if installed {
 		installState = "installed"
 		installedVersionVal = installedVer
-		if hasCatalogOverride || runtimeState == "ready" || runtimeState == "not_required" {
+		if bundled || hasCatalogOverride || runtimeState == "ready" || runtimeState == "not_required" {
 			source = catalog.OfficialSourceID
 		} else {
 			// Locally present Go proxy without a discovered CLI yet:
@@ -1382,7 +1383,7 @@ func (m *Manager) buildProxyCatalogItem(
 		effectiveVersion = installedVer
 	}
 	effectiveSHA256 := latestSHA256
-	if installedSHA256 != nil {
+	if installed {
 		effectiveSHA256 = installedSHA256
 	}
 	// Native Go proxies (downloaded or local) support launch-arg pass-through; legacy JS scripts do not.
@@ -1421,6 +1422,7 @@ func (m *Manager) buildProxyCatalogItem(
 		"installation": map[string]any{
 			"state":                installState,
 			"installedVersion":     installedVersionVal,
+			"bundled":              bundled,
 			"latestVersion":        latestVersion,
 			"previousVersion":      previousVersion,
 			"updateAvailable":      updateAvailable,
@@ -1695,7 +1697,7 @@ func (m *Manager) handleGetProxy(w http.ResponseWriter, r *http.Request) {
 						"status":   item["status"],
 						"version":  item["version"],
 						"sha256":   item["sha256"],
-						"bundled":  true,
+						"bundled":  item["installation"].(map[string]any)["bundled"],
 					})
 					return
 				}
@@ -1757,6 +1759,8 @@ func classifyProxyErrorCode(err error) string {
 		return "INVALID_SIGNATURE"
 	case errors.Is(err, catalog.ErrUntrustedURL):
 		return "UNTRUSTED_URL"
+	case errors.Is(err, catalog.ErrUpstreamForbidden):
+		return "UPSTREAM_FORBIDDEN"
 	case errors.Is(err, catalog.ErrUpstreamRateLimited):
 		return "UPSTREAM_RATE_LIMITED"
 	case errors.Is(err, catalog.ErrNetworkUnavailable), errors.Is(err, context.DeadlineExceeded):
@@ -3418,6 +3422,8 @@ func writeDomainError(w http.ResponseWriter, err error) {
 		writeJSON(w, http.StatusNotImplemented, map[string]string{"code": "CAPABILITY_NOT_SUPPORTED", "error": err.Error()})
 	case errors.Is(err, ErrProxyNotReady):
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"code": "PROXY_NOT_READY", "error": err.Error()})
+	case errors.Is(err, catalog.ErrUpstreamForbidden):
+		writeJSON(w, http.StatusForbidden, map[string]string{"code": "UPSTREAM_FORBIDDEN", "error": err.Error()})
 	case errors.Is(err, catalog.ErrUpstreamRateLimited):
 		writeJSON(w, http.StatusTooManyRequests, map[string]string{
 			"code":  "UPSTREAM_RATE_LIMITED",

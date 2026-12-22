@@ -7,13 +7,14 @@ not listed.
 Releases through 0.5.5 were unsigned macOS Apple Silicon beta builds. Version
 0.6.0 establishes the Developer ID signed and Apple-notarized stable channel.
 
-## [0.8.2] - 2026-12-21
+## [0.8.2] - 2026-12-22
 
 ### Changed
 
+- **Managed runtimes.** Updated Claude Code to 2.1.354, Codex to 0.179.0, Kimi to 2.10.2, Grok to 1.0.116, DeepSeek Harness (DSH) to 0.3.0-rc.4 with Bridge 0.1.15, and Antigravity to 1.6.1.
 - **Appearance.** Choose from 20 curated, all-in-one theme skins in Settings > Appearance. Pick Light and Dark skins independently and let System switch between them. Gian migrates existing accent choices automatically.
 - **Settings.** Search a flat list of top-level pages or open them directly with deep links. The obsolete Remote & Devices page and the legacy Skills and MCP screens under Connectors have been removed.
-- **Agents.** Edit launch commands and environment variables with placeholders for secrets. Proxies now download on demand instead of shipping in the app by default. Check installation dates and roll back to a previous version from the same page.
+- **Agents.** Edit launch commands and environment variables with placeholders for secrets. All six Go proxies (Antigravity, Claude Code, Codex, DeepSeek, Grok, and Kimi) remain bundled and available offline. ZCode is removed. Agents can install verified updates from Gian-Proxies. Check installation dates and roll back to a previous version from the same page.
 - **Chat and IM.** App controls and chat now use the native system font. Threads is back in the streamlined IM sidebar, with grouped messages and a simpler hover toolbar. Bots and Sessions share a common layout, and worker transcripts open in a read-only view.
 - **File Preview.** The redesigned Open in menu offers the default app, Finder, Terminal, and configured editors without clipping the menu.
 
@@ -22,7 +23,8 @@ Releases through 0.5.5 were unsigned macOS Apple Silicon beta builds. Version
 - **macOS menu bar.** A non-activating `NSPanel` and corrected `skipTransformProcessType` handling preserve the Dock indicator and Mission Control grouping while opening the panel on the active Space.
 - **Browser.** The embedded `WebContentsView` no longer covers menus, popovers, or dialogs.
 - **Personal Assistant.** Direct messages and channel turns now retain separate origins so replies stay in the right conversation.
-- **GitHub.** Catalog requests through the GitHub broker now use longer timeouts, retry transient failures once, and fall back to direct HTTPS. GitHub Connect is optional in GianDev.
+- **GitHub.** Catalog sync checks recent releases first and downloads up to eight assets at once. It preserves broker errors on fallback and no longer treats every HTTP 403 as a rate limit. Direct downloads respect macOS system proxy settings. Agents allows 90 seconds for sync and retries installs with the refreshed catalog. GitHub Connect is optional in GianDev.
+- **Runtime installation.** The Go Host now handles PAX and GNU tar metadata when extracting runtime archives.
 
 ## [0.8.1] - 2026-12-20
 

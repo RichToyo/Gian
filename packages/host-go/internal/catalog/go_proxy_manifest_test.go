@@ -391,7 +391,7 @@ func TestBuildProxyArtifactsScript_PassesCatalogValidatorEndToEnd(t *testing.T) 
 					Kind:             "external",
 					ID:               "codex",
 					DisplayName:      "Codex CLI",
-					VerifiedVersions: []string{"0.177.4"},
+					VerifiedVersions: []string{"0.179.0"},
 				},
 				Manifest: &DownloadAsset{URL: dlURL + ".manifest.json", SHA256: ComputeSHA256Hex(manifestBytes), Size: int64(len(manifestBytes))},
 				Artifacts: map[PlatformID]DownloadAsset{

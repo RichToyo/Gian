@@ -25,7 +25,7 @@ func TestKimiTraceMetadataOnly(t *testing.T) {
 }
 
 func TestKimiACPInputParity(t *testing.T) {
-	if !slices.Contains(SupportedKimiVersions, "2.10.1") {
+	if ManagedKimiVersion != "2.10.2" || !slices.Contains(SupportedKimiVersions, ManagedKimiVersion) || !slices.Contains(SupportedKimiVersions, "2.10.1") {
 		t.Fatal("missing compatibility baseline")
 	}
 	dir := t.TempDir()

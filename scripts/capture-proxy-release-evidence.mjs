@@ -33,7 +33,7 @@ export const proxyReleaseNotes = {
   },
   antigravity: {
     id: 'io.gian.antigravity', directory: 'io.gian.antigravity',
-    text: 'Upgrade the managed Antigravity CLI Runtime from agy 1.5.29 to official agy 1.5.30 with pinned archive bytes, isolated per-session workers, and private MCP discovery. Retain bounded session.create within the host timeout budget, clean orphan worker recovery without false CONFLICT errors, hardened catalog.resolve stale-cache fallback, advertised Gemini and Claude models and Thinking levels, the three permission options (Terminal sandbox, Tool permission, Files outside the project), never-ask bot lanes, Side Chat relay approval, and 32-session LRU idle hibernation. Use Proxy Protocol SDK 1.0.5. Exact artifacts pass hosted qualification; real account, Provider and Desktop acceptance are not claimed.',
+    text: 'Upgrade the managed Antigravity CLI Runtime from agy 1.5.30 to official agy 1.6.1 with pinned archive bytes, isolated per-session workers, and private MCP discovery. The authenticated gianTools scenario passed 23/23 checks on Gemini Helium (Low). Retain bounded session.create within the host timeout budget, clean orphan worker recovery without false CONFLICT errors, hardened catalog.resolve stale-cache fallback, advertised Gemini and Claude models and Thinking levels, the three permission options (Terminal sandbox, Tool permission, Files outside the project), never-ask bot lanes, Side Chat relay approval, and 32-session LRU idle hibernation. Use Proxy Protocol SDK 1.0.5. Exact artifacts pass hosted qualification; real account, Provider and Desktop acceptance are not claimed.',
   },
 };
 

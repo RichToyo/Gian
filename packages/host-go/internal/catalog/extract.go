@@ -13,6 +13,7 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
+	"sync"
 )
 
 const (
@@ -23,6 +24,10 @@ const (
 	MaxRuntimeArchiveBytes = 512 * 1024 * 1024 // 512 MiB
 	MaxRuntimeUnpacked     = 768 * 1024 * 1024 // 768 MiB
 	MaxRuntimeEntries      = 100_000
+
+	// Only these reviewed darwin-arm64 archives need non-USTAR metadata.
+	codexPAXMtimeSHA256 = "f5ddaf7d46079c0129c96a7f338aaa45720dc01ff0c27354c211e7beeecc9333"
+	kimiGNUTarSHA256    = "4dd93fc378c358e1f166b3b81e364999255fd48bb3ece71b584b81b06e562221"
 )
 
 var (
@@ -61,7 +66,7 @@ func ExtractPluginArchive(archiveBytes []byte, destDir string) ([]ReceiptFileEnt
 		maxUnpackedBytes: MaxPluginUnpackedBytes,
 		maxSingleFile:    MaxPluginSingleFile,
 		maxEntries:       MaxPluginEntries,
-		allowPAXPath:     false,
+		runtimeArchive:   false,
 		preserveExecBit:  true,
 		forbidFiles:      map[string]bool{"install-receipt.json": true},
 		rejectDangerous:  true,
@@ -76,7 +81,7 @@ func ExtractManagedRuntimeArchive(archiveBytes []byte, destDir string) ([]Receip
 		maxUnpackedBytes: MaxRuntimeUnpacked,
 		maxSingleFile:    MaxRuntimeArchiveBytes,
 		maxEntries:       MaxRuntimeEntries,
-		allowPAXPath:     true,
+		runtimeArchive:   true,
 		preserveExecBit:  true,
 		forbidFiles:      map[string]bool{".gian-runtime-artifact.json": true},
 		rejectDangerous:  false,
@@ -87,7 +92,7 @@ type extractPolicy struct {
 	maxUnpackedBytes int64
 	maxSingleFile    int64
 	maxEntries       int
-	allowPAXPath     bool
+	runtimeArchive   bool
 	preserveExecBit  bool
 	forbidFiles      map[string]bool
 	rejectDangerous  bool
@@ -247,7 +252,7 @@ func ExtractTarGzInRoot(baseRoot *os.Root, relDest string, archiveBytes []byte, 
 		maxUnpackedBytes: MaxPluginUnpackedBytes,
 		maxSingleFile:    MaxPluginSingleFile,
 		maxEntries:       MaxPluginEntries,
-		allowPAXPath:     false,
+		runtimeArchive:   false,
 		preserveExecBit:  true,
 		forbidFiles:      map[string]bool{"install-receipt.json": true},
 		rejectDangerous:  true,
@@ -257,7 +262,7 @@ func ExtractTarGzInRoot(baseRoot *os.Root, relDest string, archiveBytes []byte, 
 			maxUnpackedBytes: MaxRuntimeUnpacked,
 			maxSingleFile:    MaxRuntimeArchiveBytes,
 			maxEntries:       MaxRuntimeEntries,
-			allowPAXPath:     true,
+			runtimeArchive:   true,
 			preserveExecBit:  true,
 			forbidFiles:      map[string]bool{".gian-runtime-artifact.json": true},
 			rejectDangerous:  false,
@@ -276,6 +281,9 @@ func extractTarGzIntoRoot(archiveBytes []byte, root *os.Root, pol extractPolicy)
 
 	limitedStream := io.LimitReader(gzr, pol.maxUnpackedBytes+1024*1024)
 	tr := tar.NewReader(limitedStream)
+	// Hash only on a format exception. Never trust the requested runtime ID
+	// or a filename as authority to extend the archive policy.
+	archiveSHA := sync.OnceValue(func() string { return ComputeSHA256Hex(archiveBytes) })
 
 	seenPaths := map[string]bool{}
 	var totalUnpacked int64
@@ -319,18 +327,19 @@ func extractTarGzIntoRoot(archiveBytes []byte, root *os.Root, pol extractPolicy)
 			return nil, fmt.Errorf("%w: entry count exceeds %d", ErrArchiveLimit, pol.maxEntries)
 		}
 
-		if hdr.Format == tar.FormatGNU {
+		if hdr.Format == tar.FormatGNU && !(pol.runtimeArchive && hdr.Name == "kimi" && hdr.Typeflag == tar.TypeReg && archiveSHA() == kimiGNUTarSHA256) {
 			return nil, fmt.Errorf("%w: GNU tar extensions are forbidden", ErrPathTraversal)
 		}
 		if hdr.Linkname != "" {
 			return nil, fmt.Errorf("%w: non-empty linkname %q is forbidden", ErrPathTraversal, hdr.Linkname)
 		}
 		if len(hdr.PAXRecords) > 0 {
-			if !pol.allowPAXPath {
+			if !pol.runtimeArchive {
 				return nil, fmt.Errorf("%w: PAX headers forbidden in plugin archives", ErrPathTraversal)
 			}
 			for k := range hdr.PAXRecords {
-				if k != "path" {
+				// Codex records fractional timestamps. No timestamps are restored.
+				if k != "path" && !(k == "mtime" && archiveSHA() == codexPAXMtimeSHA256) {
 					return nil, fmt.Errorf("%w: PAX header key %q is forbidden", ErrPathTraversal, k)
 				}
 			}

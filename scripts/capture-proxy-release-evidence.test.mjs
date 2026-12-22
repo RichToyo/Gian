@@ -26,7 +26,7 @@ test('capture authors English RichToyo release notes without rewriting historica
   assert.match(proxyReleaseNotes.kimi.text, /Kimi Code Runtime from 2\.9\.1 to 2\.10\.0/);
   assert.match(proxyReleaseNotes.grok.text, /Grok CLI Runtime from 1\.0\.109 to official 1\.0\.112/);
   assert.match(proxyReleaseNotes.antigravity.text, /never-ask bot lanes/);
-  assert.match(proxyReleaseNotes.antigravity.text, /agy 1\.5\.29 to official agy 1\.5\.30/);
+  assert.match(proxyReleaseNotes.antigravity.text, /agy 1\.5\.30 to official agy 1\.6\.1/);
   assert.match(proxyReleaseNotes.antigravity.text, /session\.create/);
   assert.match(proxyReleaseNotes.antigravity.text, /CONFLICT/);
   assert.match(proxyReleaseNotes.antigravity.text, /catalog\.resolve/);

@@ -256,7 +256,7 @@ const proxySync: OperationDefinition<Record<string, never>, true> = {
     await proxiesApi().sync();
     return true;
   },
-  timeoutMs: REST_TIMEOUT_MS,
+  timeoutMs: 90_000,
 };
 
 const proxyInstall: OperationDefinition<ProxyOperationInput, ProxyInstallResult> = {

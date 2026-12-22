@@ -119,6 +119,9 @@ func (c *GitHubBrokerClient) Fetch(ctx context.Context, req GitHubReleaseRequest
 		}, nil
 	}
 	if res.StatusCode < 200 || res.StatusCode >= 300 {
+		if res.StatusCode == http.StatusForbidden && GitHubRateLimited(res.Header, res.Body) {
+			return GitHubReleaseResponse{}, &BrokerError{Broker: "github", StatusCode: res.StatusCode, Code: "github_rate_limited"}
+		}
 		return GitHubReleaseResponse{}, parseSimpleBrokerError("github", res.StatusCode, res.Body)
 	}
 	if isJSONMetadata && !json.Valid(res.Body) {
@@ -168,4 +171,14 @@ func validateGitHubRequest(req GitHubReleaseRequest) error {
 		return fmt.Errorf("%w: unsupported github broker operation %q", errInvalidArgument, req.Operation)
 	}
 	return nil
+}
+
+// GitHubRateLimited checks evidence on a 403 from GitHub or an older broker.
+// Keep raw response bodies out of diagnostics.
+func GitHubRateLimited(headers http.Header, body []byte) bool {
+	if headers.Get("X-RateLimit-Remaining") == "0" {
+		return true
+	}
+	message := strings.ToLower(string(body[:min(len(body), 8192)]))
+	return strings.Contains(message, "rate limit exceeded") || strings.Contains(message, "secondary rate limit")
 }

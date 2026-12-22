@@ -95,6 +95,7 @@ func newM2Runtime(
 		Catalog:            catMgr,
 		ProxySpawner:       spawner,
 		LocalProxies:       localProxies,
+		BundledProxies:     bundledEntries,
 		DevRuntimeBins:     devRuntimes,
 		AutoSpawnOnInspect: true,
 		DataDir:            cfg.DataDir,

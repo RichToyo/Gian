@@ -81,7 +81,8 @@ export function ProxyDetail({
   const size = formatSize(view.downloadSize);
   const sha = shortSha(view.sha256);
   const canRollback = rollbackOffered && installed && !running;
-  const canUninstall = installed && !running;
+  const removable = installed && !item.installation.bundled;
+  const canUninstall = removable && !running;
   const canCheck = !running && !view.localBuild && (state === 'installed' || state === 'update' || state === 'update-failed');
   const busyReason = running ? t(state === 'removing' ? 'agents.proxy.busy.removing' : 'agents.proxy.busy.installing') : null;
 
@@ -89,7 +90,7 @@ export function ProxyDetail({
     openMenu(anchor, [
       { id: 'check', label: t('agents.proxy.action.check'), icon: RefreshCw, disabled: !canCheck || syncing, onSelect: onCheck },
       ...(rollbackOffered && installed ? [{ id: 'rollback', label: t('agents.proxy.action.rollback'), icon: RotateCcw, disabled: !canRollback, onSelect: onRollback }] : []),
-      ...(installed ? [{ id: 'uninstall', label: t('agents.proxy.action.uninstall'), icon: Trash2, danger: true, disabled: !canUninstall, onSelect: onUninstall }] : []),
+      ...(removable ? [{ id: 'uninstall', label: t('agents.proxy.action.uninstall'), icon: Trash2, danger: true, disabled: !canUninstall, onSelect: onUninstall }] : []),
     ]);
   }
 
@@ -234,11 +235,13 @@ export function ProxyDetail({
             <div className="agp-kv">
               <dt>{t('agents.proxy.detail.verifiedLabel')}</dt>
               <dd>
-                {view.localBuild
-                  ? <StatusWord tone="neutral">{t('agents.proxy.row.localBuild')}</StatusWord>
-                  : installed && sha
-                    ? <StatusWord tone="success">{fill(t('agents.proxy.detail.verified'), { short: sha })}</StatusWord>
-                    : <span className="agp-muted">{t('agents.proxy.detail.verifiedOnInstall')}</span>}
+                {item.installation.bundled
+                  ? <StatusWord tone="success">{t('agents.proxy.row.bundled')}</StatusWord>
+                  : view.localBuild
+                    ? <StatusWord tone="neutral">{t('agents.proxy.row.localBuild')}</StatusWord>
+                    : installed && sha
+                      ? <StatusWord tone="success">{fill(t('agents.proxy.detail.verified'), { short: sha })}</StatusWord>
+                      : <span className="agp-muted">{t('agents.proxy.detail.verifiedOnInstall')}</span>}
               </dd>
             </div>
             {worksWith && (
@@ -308,7 +311,7 @@ export function ProxyDetail({
           </div>
         </Card>
 
-        {(canRollback || canUninstall || running) && installed && (
+        {removable && (
           <div className="agp-dz" data-testid="proxy-actions">
             {rollbackOffered && (
               <Button variant="ghost" size="sm" icon={<RotateCcw />} data-testid="proxy-action-rollback" disabled={!canRollback}

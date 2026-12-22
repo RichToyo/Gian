@@ -117,7 +117,7 @@ export function previousVersionOf(item: ProxyItem): string | null {
  *  409 ROLLBACK_UNAVAILABLE is still handled: the item then hides Roll back
  *  until the next update. */
 export function rollbackOffered(item: ProxyItem, unavailable: ReadonlySet<string>): boolean {
-  if (!item.installation.installedVersion || isLocalBuild(item) || unavailable.has(item.pluginId)) return false;
+  if (!item.installation.installedVersion || item.installation.bundled || isLocalBuild(item) || unavailable.has(item.pluginId)) return false;
   return item.installation.previousVersion === undefined || previousVersionOf(item) !== null;
 }
 
@@ -142,7 +142,7 @@ export function shouldPollProxies(runningOps: number, socketLive: boolean): bool
 /** Q-PD9: an installed Proxy whose `installation.source` is not the signed
  *  catalog is a local build: no Update or Roll back, Uninstall allowed. */
 export function isLocalBuild(item: ProxyItem): boolean {
-  return Boolean(item.installation.installedVersion) && item.installation.source !== 'gian-official';
+  return Boolean(item.installation.installedVersion) && !item.installation.bundled && item.installation.source !== 'gian-official';
 }
 
 /** Q-PD11: an Agent belongs to the catalog item with its `pluginId`, else to

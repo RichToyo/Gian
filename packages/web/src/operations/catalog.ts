@@ -66,7 +66,7 @@ const catalogSync: OperationDefinition<Record<string, never>, ProxyCatalogList> 
   policy: 'pending',
   entityKey: () => CATALOG_SYNC_ENTITY_KEY,
   execute: () => syncProxyCatalog(),
-  timeoutMs: REST_TIMEOUT_MS,
+  timeoutMs: 90_000,
 };
 
 const catalogInstallProxy: OperationDefinition<CatalogPluginInput, CatalogMutationReceipt> = {

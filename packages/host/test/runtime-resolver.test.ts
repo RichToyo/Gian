@@ -1,6 +1,6 @@
 import { strict as assert } from 'node:assert';
 import { spawn } from 'node:child_process';
-import { appendFile, chmod, lstat, mkdir, mkdtemp, open, readFile, readdir, symlink, writeFile } from 'node:fs/promises';
+import { appendFile, chmod, lstat, mkdir, mkdtemp, open, readFile, readdir, realpath, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -35,7 +35,8 @@ const repoRoot = join(here, '..', '..', '..');
 const PLUGIN_ID = parseProxyPluginId('io.gian.fixture');
 
 async function tempRoot(t: { after: (fn: () => Promise<void>) => void }): Promise<string> {
-  const root = await mkdtemp(join(tmpdir(), 'gian-runtime-resolver-'));
+  // Keep macOS temporary directory aliases out of the symlink checks under test.
+  const root = await mkdtemp(join(await realpath(tmpdir()), 'gian-runtime-resolver-'));
   t.after(async () => {
     await import('node:fs/promises').then(({ rm }) => rm(root, { recursive: true, force: true }));
   });

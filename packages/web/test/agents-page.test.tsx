@@ -4,7 +4,7 @@ import type { SystemConfig, UserAgentStatus } from '@gian/shared';
 import { DEFAULT_TERMINAL_PREFERENCES } from '@gian/shared';
 import { AgentsPageChromeProvider } from '../src/agents/agents-page-context.js';
 import { configureProxiesApi } from '../src/agents/proxy-adapter.js';
-import { createFixtureProxiesApi, type FixtureProxiesOptions } from '../src/agents/proxy-fixtures.js';
+import { createFixtureProxiesApi, fixtureCatalog, type FixtureProxiesOptions } from '../src/agents/proxy-fixtures.js';
 import { invalidateAgentCache } from '../src/api.js';
 import * as bots from '../src/bots/bots-store.js';
 import { __resetFeedback, getSnapshot } from '../src/feedback.js';
@@ -159,7 +159,7 @@ describe('Settings › Agents (v0.8.2 WS-4a)', () => {
     const integrations = await screen.findByTestId('agent-integrations-list');
     await waitFor(() => expect(within(integrations).getAllByRole('button')).toHaveLength(4));
     expect(screen.getByTestId('catalog-open-grok').getAttribute('aria-label')).toBe('Grok, Proxy · not used, Not installed, 1.5 MB');
-    expect(screen.getByText('Proxies download on demand from the signed Gian-Proxies catalog.')).toBeTruthy();
+    expect(screen.getByText('Gian includes six proxies. Updates come from the signed Gian-Proxies catalog.')).toBeTruthy();
     const detail = screen.getByTestId('agents-detail-panel');
     expect(within(detail).getByRole('tab', { name: 'Launch' }).getAttribute('aria-selected')).toBe('true');
     expect(within(detail).getByTestId('agent-runtime-v1').textContent).toContain('Found · 2.1.40 · verified for this Gian');
@@ -178,6 +178,33 @@ describe('Settings › Agents (v0.8.2 WS-4a)', () => {
     await waitFor(() => expect(fixture.calls).toContain('install:claude'));
     await waitFor(() => expect(within(screen.getByTestId('agent-row-ag-claude')).getByText('Ready')).toBeTruthy());
     await waitFor(() => expect(toasts()).toContain('Claude Code proxy installed.'));
+  });
+
+  it('installs from the refreshed list after a catalog error without another click', async () => {
+    routes.agents = [agent({ plugin: { state: 'missing', version: null, path: null, source: null, defaults: { model: '', thinking: '', mode: '', options: {} } } })];
+    renderPage(routes, { scenario: 'catalog-error' });
+    const button = await screen.findByTestId('agent-proxy-install');
+    const sync = fixture.sync;
+    fixture.sync = async () => {
+      await sync();
+      fixture.setItem(fixtureCatalog('available').items.find(item => item.pluginId === 'claude')!);
+    };
+    fireEvent.click(button);
+    await waitFor(() => expect(fixture.calls).toContain('install:claude'));
+    expect(fixture.calls.slice(fixture.calls.indexOf('sync'), fixture.calls.indexOf('install:claude') + 1))
+      .toEqual(['sync', 'list', 'install:claude']);
+    await waitFor(() => expect(within(screen.getByTestId('agent-row-ag-claude')).getByText('Ready')).toBeTruthy());
+  });
+
+  it('offers updates but not uninstall for an app-bundled proxy', async () => {
+    const catalog = fixtureCatalog('update');
+    const claude = catalog.items.find(item => item.pluginId === 'claude')!;
+    claude.installation.bundled = true;
+    renderPage(routes, { catalog });
+    fireEvent.click(await screen.findByTestId('catalog-open-claude'));
+    expect(await screen.findByText('Bundled with Gian')).toBeTruthy();
+    expect(screen.getByTestId('proxy-action-update')).toBeTruthy();
+    expect(screen.queryByTestId('proxy-action-uninstall')).toBeNull();
   });
 
   it('renders the five steps with the current one marked while installing (P2)', async () => {

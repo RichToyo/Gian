@@ -335,7 +335,7 @@ export function AgentsView({ ws, terminalPreferences, focusAgent }: {
   async function sync(pluginId?: string) {
     setSyncing(true);
     try {
-      await proxies.sync(pluginId ? { pluginId } : { quiet: true });
+      return await proxies.sync(pluginId ? { pluginId } : { quiet: true });
     } finally {
       setSyncing(false);
     }
@@ -411,9 +411,12 @@ export function AgentsView({ ws, terminalPreferences, focusAgent }: {
     if (!item) {
       // Catalog error: the install loads the list first (§11.1).
       void (async () => {
-        await sync();
-        const fresh = itemForAgent(agent, proxies.items);
-        if (fresh) void proxies.install(fresh.pluginId, 'install');
+        const refreshed = await sync();
+        const fresh = refreshed && itemForAgent(agent, refreshed);
+        if (fresh && !fresh.installation.installedVersion && fresh.compatibility.state === 'compatible'
+          && (fresh.status === 'available' || fresh.status === 'error' || !fresh.status)) {
+          void proxies.install(fresh.pluginId, 'install');
+        }
       })();
       return;
     }

@@ -70,7 +70,7 @@ async function seedUntrustedProxy(dataDir, pluginId, version) {
   await symlink(version, join(dataDir, 'plugins', pluginId, 'current'));
 }
 
-export async function validatePackagedApp(appPath, { expectBundledProxies = process.env.GIAN_BUNDLE_PROXIES === '1' } = {}) {
+export async function validatePackagedApp(appPath, { expectBundledProxies = process.env.GIAN_BUNDLE_PROXIES !== '0' } = {}) {
   const contents = join(appPath, 'Contents');
   const resources = join(contents, 'Resources');
   const executable = join(contents, 'MacOS', 'Gian');
@@ -92,6 +92,7 @@ export async function validatePackagedApp(appPath, { expectBundledProxies = proc
   }
 
   const bundledProxiesDir = join(resources, 'proxies');
+  await assert.rejects(stat(join(bundledProxiesDir, 'zcode-proxy')), { code: 'ENOENT' });
   if (expectBundledProxies) {
     for (const name of ['antigravity-proxy', 'cc-proxy', 'codex-proxy', 'dsh-proxy', 'grok-proxy', 'kimi-proxy']) {
       await assertFile(join(bundledProxiesDir, name), true);
@@ -107,7 +108,7 @@ export async function validatePackagedApp(appPath, { expectBundledProxies = proc
     assert.equal(
       dirExists,
       false,
-      `default packaged Gian.app must ship 0 bundled proxies; unexpected directory: ${bundledProxiesDir}`,
+      `opt-out packaged Gian.app must ship 0 bundled proxies; unexpected directory: ${bundledProxiesDir}`,
     );
   }
 
@@ -837,8 +838,14 @@ export async function main(args = process.argv.slice(2)) {
     assert.equal(beforeUpgradeResponse.status, 200);
     const beforeUpgrade = await beforeUpgradeResponse.json();
     const untrustedCodex = beforeUpgrade.catalog.items.find(item => item.pluginId === 'codex');
-    assert.equal(untrustedCodex?.installation.state, 'not_installed');
-    assert.equal(untrustedCodex?.status, 'available');
+    if (process.env.GIAN_BUNDLE_PROXIES === '0') {
+      assert.equal(untrustedCodex?.installation.state, 'not_installed');
+      assert.equal(untrustedCodex?.status, 'available');
+    } else {
+      assert.equal(untrustedCodex?.installation.bundled, true);
+      assert.equal(untrustedCodex?.installation.state, 'installed');
+      assert.ok(['installed', 'update_available'].includes(untrustedCodex?.status));
+    }
     assert.equal(untrustedCodex?.installation.latestVersion, expectedCodexProxyVersion);
     assert.equal(untrustedCodex?.availableActions.includes('install_runtime'), true);
 

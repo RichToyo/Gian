@@ -291,7 +291,15 @@ export class GitHubAuthService {
     request: GitHubReleaseMetadataRequest,
     signal?: AbortSignal,
   ): Promise<Response> {
-    const url = releaseMetadataUrl({ repository: request.repository });
+    return this.fetchCatalogPage(request, signal, 10);
+  }
+
+  private async fetchCatalogPage(
+    request: GitHubReleaseMetadataRequest,
+    signal: AbortSignal | undefined,
+    pageSize: 10 | 100,
+  ): Promise<Response> {
+    const url = releaseMetadataUrl({ repository: request.repository }, pageSize);
     const response = await this.githubJson(
       url,
       signal,
@@ -321,6 +329,9 @@ export class GitHubAuthService {
       if (!selected || sequence > selected.sequence) {
         selected = { tag: item.tag_name, sequence, assets };
       }
+    }
+    if (!selected && pageSize === 10 && parsed.length >= pageSize) {
+      return this.fetchCatalogPage(request, signal, 100);
     }
     if (!selected) {
       return new Response(JSON.stringify({ error: 'catalog_release_not_found' }), { status: 404 });
@@ -486,7 +497,7 @@ function validClientId(value: unknown): string | null {
   return /^[A-Za-z0-9_-]{8,200}$/.test(trimmed) ? trimmed : null;
 }
 
-function releaseMetadataUrl(request: GitHubReleaseMetadataRequest): string {
+function releaseMetadataUrl(request: GitHubReleaseMetadataRequest, pageSize = 100): string {
   if (!isGitHubRepository(request.repository)) {
     throw new Error('invalid GitHub release repository');
   }
@@ -495,7 +506,7 @@ function releaseMetadataUrl(request: GitHubReleaseMetadataRequest): string {
     .map(segment => encodeURIComponent(segment))
     .join('/');
   if (request.tag === undefined) {
-    return `https://api.github.com/repos/${repository}/releases?per_page=100`;
+    return `https://api.github.com/repos/${repository}/releases?per_page=${pageSize}`;
   }
   if (
     request.tag.length === 0

@@ -282,12 +282,14 @@ test('catalog broker preserves definitive limits and aborts stalled requests aft
   const repository = officialCatalogSourcePolicy().repository;
   const started = Promise.withResolvers<AbortSignal>();
   let status = 403;
+  let message: string | null = null;
+  const headers = new Headers();
   const broker = new GitHubReleaseMetadataBroker({
     socketPath,
     allowedRepository: OFFICIAL_APP_REPOSITORY,
     allowedCatalogRepository: repository,
     async fetchReleaseMetadata(_, signal) {
-      if (status) return new Response(null, { status });
+      if (status) return new Response(message, { status, headers });
       started.resolve(signal);
       return new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason)));
     },
@@ -296,8 +298,16 @@ test('catalog broker preserves definitive limits and aborts stalled requests aft
   await broker.start();
   const body = { repository, operation: 'latest-catalog' };
   for (status of [403, 429]) {
-    assert.equal((await requestBroker({ socketPath, body })).status, status);
+    const result = await requestBroker({ socketPath, body });
+    assert.equal(result.status, status);
+    assert.equal(JSON.parse(result.body).error, status === 403 ? 'github_forbidden' : 'github_rate_limited');
   }
+  status = 403;
+  message = 'API rate limit exceeded';
+  assert.equal(JSON.parse((await requestBroker({ socketPath, body })).body).error, 'github_rate_limited');
+  message = null;
+  headers.set('x-ratelimit-remaining', '0');
+  assert.equal(JSON.parse((await requestBroker({ socketPath, body })).body).error, 'github_rate_limited');
   status = 0;
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const pending = requestBroker({ socketPath, body });

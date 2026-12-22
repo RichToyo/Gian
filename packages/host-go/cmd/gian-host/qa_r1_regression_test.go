@@ -284,7 +284,7 @@ func TestQAR1_Case3_Case4_Case5_ProxiesAgentsReadinessAndZero404s(t *testing.T) 
 
 	// Verify Case #3 runtime selection persistence endpoint + Case #4 GET /api/agents readiness
 	customClaude := filepath.Join(fakeHome, "custom-claude")
-	if err := os.WriteFile(customClaude, []byte("#!/bin/sh\necho 2.1.346\n"), 0o755); err != nil {
+	if err := os.WriteFile(customClaude, []byte("#!/bin/sh\necho 2.1.354\n"), 0o755); err != nil {
 		t.Fatalf("write custom claude: %v", err)
 	}
 	selRec := httptest.NewRecorder()

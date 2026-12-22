@@ -10,6 +10,20 @@ import (
 	"github.com/RichToyo/gian-proxies-go/pkg/proxysdk"
 )
 
+func TestAgy161RelayAndWorkerQualification(t *testing.T) {
+	const digest = "dac8e7543ff4327494157505beac2f0ceb9f4f36c8a2040a7508da451c3c202f"
+	if !DefaultIsolatedWorkerDigests[digest] || subscriptionOnlyDigests[digest] {
+		t.Fatal("agy 1.6.1 is qualified for isolated workers, not subscription-only billing")
+	}
+	for _, build := range DefaultRelayQualifiedBuilds {
+		if build.SHA256 == digest && build.ArchiveVersion == "1.6.1" && build.ACPVersion == "1.6.1" &&
+			build.Platform == "darwin-arm64" && build.QualifiedOn == "2026-12-22" {
+			return
+		}
+	}
+	t.Fatal("missing agy 1.6.1 relay qualification")
+}
+
 func TestQualifyRelayBuild_CapabilityAndSemverRelaxation(t *testing.T) {
 	fakeBin := makeFakeAgyScript(t)
 	goodCaps := &ACPAgentCapabilities{

@@ -2,6 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { chmod, copyFile, mkdir, rm, stat, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import packaging from './build-proxies.cjs';
 import { assertPortableMacNodeRuntime } from './desktop-runtime-portability.mjs';
 
 if (process.platform !== 'darwin' || process.arch !== 'arm64') {
@@ -22,23 +23,12 @@ const proxiesDir = join(root, 'packages', 'desktop', 'proxies-bin');
 const hostGoDir = join(root, 'packages', 'host-go');
 const proxiesGoDir = join(root, 'packages', 'proxies-go');
 
-const GO_PROXIES = [
-  'antigravity-proxy',
-  'cc-proxy',
-  'codex-proxy',
-  'dsh-proxy',
-  'grok-proxy',
-  'kimi-proxy',
-];
-
-const bundleProxies = process.env.GIAN_BUNDLE_PROXIES === '1';
+const { GO_PROXIES } = packaging;
+const bundleProxies = packaging.shouldBundleGoProxies();
 
 await rm(runtimeDir, { recursive: true, force: true });
 await rm(proxiesDir, { recursive: true, force: true });
 await mkdir(runtimeDir, { recursive: true });
-if (bundleProxies) {
-  await mkdir(proxiesDir, { recursive: true });
-}
 
 const nodeRoot = resolve(dirname(process.execPath), '..');
 const nodeLicense = join(nodeRoot, 'LICENSE');
@@ -76,18 +66,7 @@ execFileSync('go', ['build', '-tags', 'sqlite_fts5', '-o', hostOut, './cmd/gian-
 });
 await chmod(hostOut, 0o755);
 
-if (bundleProxies) {
-  for (const name of GO_PROXIES) {
-    const outPath = join(proxiesDir, name);
-    console.log(`Building Go Proxy ${name} -> ${outPath}`);
-    execFileSync('go', ['build', '-o', outPath, `./cmd/${name}`], {
-      cwd: proxiesGoDir,
-      env: { ...goEnv, CGO_ENABLED: '0' },
-      stdio: 'inherit',
-    });
-    await chmod(outPath, 0o755);
-  }
-}
+packaging.buildGoProxies(proxiesGoDir, proxiesDir, goEnv);
 
 // Match the source dev launcher for local GianDev only. Release packaging
 // still requires its own explicitly configured OAuth application.
@@ -104,7 +83,7 @@ await writeFile(
   { mode: 0o644 },
 );
 if (bundleProxies) {
-  console.log(`Prepared Go Host, Node ${process.version}, and ${GO_PROXIES.length} opt-in bundled Go proxies under ${runtimeDir} and ${proxiesDir}`);
+  console.log(`Prepared Go Host, Node ${process.version}, and ${GO_PROXIES.length} bundled Go proxies under ${runtimeDir} and ${proxiesDir}`);
 } else {
   console.log(`Prepared Go Host and Node ${process.version} under ${runtimeDir} (downloadable Go proxy plugin mode; 0 proxies bundled)`);
 }

@@ -10,14 +10,18 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/desktop"
 )
@@ -58,12 +62,18 @@ func TestCatalogBrokerRecovery(t *testing.T) {
 				AllowAnonymousSync: true, AnonymousAPIBaseURL: api.URL,
 			})
 			_, err = m.SyncCatalog(context.Background())
-			if status == 403 || status == 429 {
+			if status == 403 {
+				if attempts.Load() != 1 || direct.Load() != 0 || !errors.Is(err, ErrUpstreamForbidden) || !strings.Contains(err.Error(), "403") {
+					t.Fatalf("ordinary 403 must remain forbidden: %v", err)
+				}
+			} else if status == 429 {
 				if attempts.Load() != 1 || direct.Load() != 0 || !errors.Is(err, ErrUpstreamRateLimited) {
 					t.Fatalf("rate limit must stop sync: %v", err)
 				}
 			} else if attempts.Load() != 2 || direct.Load() != 1 || !errors.Is(err, ErrNetworkUnavailable) {
 				t.Fatalf("expected one retry then direct recovery: %v", err)
+			} else if !strings.Contains(m.LastSyncError().Message, fmt.Sprintf("status=%d", status)) || !strings.Contains(err.Error(), "503") {
+				t.Fatalf("lost broker or anonymous failure: %v", err)
 			}
 		})
 	}
@@ -176,8 +186,8 @@ func TestAnonymousCatalogSync_VerifyETagOfflineAndAssetRead(t *testing.T) {
 	}
 
 	files := map[string][]byte{
-		CatalogIndexAssetName:         idxBytes,
-		"docs/claude/overview.md":     overviewMD,
+		CatalogIndexAssetName:          idxBytes,
+		"docs/claude/overview.md":      overviewMD,
 		"assets/claude/logo-light.png": logoPNG,
 	}
 	manifestFiles := []CatalogAssetEntry{
@@ -201,9 +211,9 @@ func TestAnonymousCatalogSync_VerifyETagOfflineAndAssetRead(t *testing.T) {
 	}
 
 	encodedAssets := map[string][]byte{
-		CatalogSignatureAssetName:                           sigBytes,
-		OfficialSignedAssetName:                             assetsBytes,
-		EncodeGitHubCatalogAssetName(CatalogIndexAssetName): idxBytes,
+		CatalogSignatureAssetName:                                    sigBytes,
+		OfficialSignedAssetName:                                      assetsBytes,
+		EncodeGitHubCatalogAssetName(CatalogIndexAssetName):          idxBytes,
 		EncodeGitHubCatalogAssetName("docs/claude/overview.md"):      overviewMD,
 		EncodeGitHubCatalogAssetName("assets/claude/logo-light.png"): logoPNG,
 	}
@@ -437,5 +447,112 @@ func TestInstallPluginFromCatalog_RejectsBadSHA256AndEmitsErrorStage(t *testing.
 	}
 	if _, activeErr := mgr.ActivePlugin("claude"); !errors.Is(activeErr, os.ErrNotExist) {
 		t.Fatalf("tampered install must not activate plugin; ActivePlugin err=%v", activeErr)
+	}
+}
+
+func TestCatalogFetchConcurrency(t *testing.T) {
+	entries := make([]CatalogAssetEntry, 88)
+	for i := range entries {
+		entries[i] = CatalogAssetEntry{Path: fmt.Sprintf("asset-%02d", i), Size: 1}
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	var active, peak atomic.Int32
+	full := make(chan struct{})
+	var started atomic.Int32
+	files, err := fetchCatalogFiles(ctx, entries, func(ctx context.Context, path string, limit int64) ([]byte, error) {
+		n := active.Add(1)
+		defer active.Add(-1)
+		for old := peak.Load(); n > old && !peak.CompareAndSwap(old, n); old = peak.Load() {
+		}
+		if started.Add(1) == catalogWorkers {
+			close(full)
+		}
+		select {
+		case <-full:
+			return []byte{path[len(path)-1]}, nil
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	})
+	if err != nil || len(files) != len(entries) || peak.Load() != catalogWorkers {
+		t.Fatalf("files=%d peak=%d err=%v", len(files), peak.Load(), err)
+	}
+	for _, entry := range entries {
+		if files[entry.Path][0] != entry.Path[len(entry.Path)-1] {
+			t.Fatal("out-of-order results")
+		}
+	}
+	started.Store(0)
+	files, err = fetchCatalogFiles(ctx, entries, func(ctx context.Context, path string, limit int64) ([]byte, error) {
+		if started.Add(1) == catalogWorkers {
+			return nil, ErrChecksumMismatch
+		}
+		<-ctx.Done()
+		return nil, ctx.Err()
+	})
+	if files != nil || !errors.Is(err, ErrChecksumMismatch) || started.Load() != catalogWorkers {
+		t.Fatalf("expected cancellation without partial results: %v", err)
+	}
+}
+
+func TestGitHubForbiddenEvidence(t *testing.T) {
+	for _, tc := range []struct {
+		remaining, message string
+		limited            bool
+	}{
+		{"", "access denied", false},
+		{"1", "Forbidden", false},
+		{"0", "", true},
+		{"", "API rate limit exceeded", true},
+		{"", "You have exceeded a secondary rate limit", true},
+	} {
+		rec := httptest.NewRecorder()
+		rec.Header().Set("X-RateLimit-Remaining", tc.remaining)
+		rec.WriteHeader(403)
+		rec.WriteString(tc.message)
+		err := githubResponseError(rec.Result())
+		if errors.Is(err, ErrUpstreamRateLimited) != tc.limited || errors.Is(err, ErrUpstreamForbidden) == tc.limited {
+			t.Errorf("wrong classification: %+v", tc)
+		}
+	}
+	err := classifyGitHubBrokerError(&desktop.BrokerError{Broker: "github", StatusCode: 403, Code: "github_rate_limited"})
+	if !errors.Is(err, ErrUpstreamRateLimited) {
+		t.Fatal(err)
+	}
+}
+
+func TestCatalogSystemProxy(t *testing.T) {
+	for _, key := range []string{"HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"} {
+		t.Setenv(key, "")
+	}
+	want := &url.URL{Scheme: "http", Host: "proxy.example:8080"}
+	calls := 0
+	lookup := func(origin string) *url.URL {
+		calls++
+		if origin == "https://excluded.example" {
+			return nil
+		}
+		return want
+	}
+	resolve := catalogProxy(lookup)
+	for _, host := range []string{"localhost", "127.0.0.2", "[::1]", "excluded.example", "excluded.example"} {
+		if got, err := resolve(httptest.NewRequest("GET", "https://"+host, nil)); got != nil || err != nil {
+			t.Fatalf("expected direct connection for %s", host)
+		}
+	}
+	for _, path := range []string{"/one", "/two"} {
+		if got, _ := resolve(httptest.NewRequest("GET", "https://github.com"+path, nil)); got != want {
+			t.Fatal("system proxy was ignored")
+		}
+	}
+	if calls != 2 {
+		t.Fatalf("expected cached decisions and loopback bypass, got %d lookups", calls)
+	}
+	t.Setenv("https_proxy", "http://env.example:8080")
+	req := httptest.NewRequest("GET", "https://github.com", nil)
+	_, _ = catalogProxy(lookup)(req)
+	if calls != 2 {
+		t.Fatal("explicit environment must bypass system lookup")
 	}
 }

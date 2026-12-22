@@ -23,6 +23,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/desktop"
@@ -453,7 +454,7 @@ func makeHardenedHTTPFetcher(base *http.Client, allowRuntimePrefixes bool) Artif
 	if base != nil {
 		client = *base
 	} else {
-		client = http.Client{Timeout: 2 * time.Minute}
+		client = http.Client{Timeout: 2 * time.Minute, Transport: catalogTransport}
 	}
 	origRedirect := client.CheckRedirect
 	client.CheckRedirect = func(req *http.Request, via []*http.Request) error {
@@ -485,11 +486,8 @@ func makeHardenedHTTPFetcher(base *http.Client, allowRuntimePrefixes bool) Artif
 			return nil, fmt.Errorf("%w: %v", ErrNetworkUnavailable, err)
 		}
 		defer resp.Body.Close()
-		if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode == http.StatusForbidden {
-			return nil, fmt.Errorf("%w: download %s returned HTTP %d", ErrUpstreamRateLimited, rawURL, resp.StatusCode)
-		}
-		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-			return nil, fmt.Errorf("%w: download %s returned HTTP %d", ErrNetworkUnavailable, rawURL, resp.StatusCode)
+		if err := githubResponseError(resp); err != nil {
+			return nil, fmt.Errorf("download %s: %w", rawURL, err)
 		}
 		raw, err := io.ReadAll(io.LimitReader(resp.Body, maxBytes+1))
 		if err != nil {
@@ -794,14 +792,13 @@ func (m *Manager) SyncFromGitHubBroker(ctx context.Context) (*CatalogIndexV1, er
 
 	// Retry only the failed operation, not the entire signed bundle. One
 	// retry per sync also bounds amplification on large catalogs.
-	retried := false
-	fetch := func(req desktop.GitHubReleaseRequest) (desktop.GitHubReleaseResponse, error) {
+	var retried atomic.Bool
+	fetch := func(ctx context.Context, req desktop.GitHubReleaseRequest) (desktop.GitHubReleaseResponse, error) {
 		res, err := m.githubBroker.Fetch(ctx, req)
 		err = classifyGitHubBrokerError(err)
-		if retried || !errors.Is(err, ErrNetworkUnavailable) || ctx.Err() != nil {
+		if !errors.Is(err, ErrNetworkUnavailable) || ctx.Err() != nil || !retried.CompareAndSwap(false, true) {
 			return res, err
 		}
-		retried = true
 		select {
 		case <-ctx.Done():
 			return res, err
@@ -810,7 +807,7 @@ func (m *Manager) SyncFromGitHubBroker(ctx context.Context) (*CatalogIndexV1, er
 		res, err = m.githubBroker.Fetch(ctx, req)
 		return res, classifyGitHubBrokerError(err)
 	}
-	relResp, err := fetch(desktop.GitHubReleaseRequest{
+	relResp, err := fetch(ctx, desktop.GitHubReleaseRequest{
 		Operation:   "latest-catalog",
 		Repository:  OfficialCatalogRepository,
 		IfNoneMatch: curETag,
@@ -859,8 +856,8 @@ func (m *Manager) SyncFromGitHubBroker(ctx context.Context) (*CatalogIndexV1, er
 		assetSizes[canon] = a.Size
 	}
 
-	fetchAsset := func(assetName string) ([]byte, error) {
-		r, err := fetch(desktop.GitHubReleaseRequest{
+	fetchAsset := func(ctx context.Context, assetName string, _ int64) ([]byte, error) {
+		r, err := fetch(ctx, desktop.GitHubReleaseRequest{
 			Operation:  "catalog-asset",
 			Repository: OfficialCatalogRepository,
 			Tag:        release.Tag,
@@ -872,11 +869,11 @@ func (m *Manager) SyncFromGitHubBroker(ctx context.Context) (*CatalogIndexV1, er
 		return r.Body, nil
 	}
 
-	sigBytes, err := fetchAsset(CatalogSignatureAssetName)
+	sigBytes, err := fetchAsset(ctx, CatalogSignatureAssetName, MaxCatalogBundleBytes)
 	if err != nil {
 		return nil, err
 	}
-	assetsBytes, err := fetchAsset(OfficialSignedAssetName)
+	assetsBytes, err := fetchAsset(ctx, OfficialSignedAssetName, MaxCatalogBundleBytes)
 	if err != nil {
 		return nil, err
 	}
@@ -887,13 +884,9 @@ func (m *Manager) SyncFromGitHubBroker(ctx context.Context) (*CatalogIndexV1, er
 	if err := json.Unmarshal(assetsBytes, &manifest); err != nil {
 		return nil, fmt.Errorf("%w: parse broker assets manifest: %v", ErrInvalidCatalogBundle, err)
 	}
-	files := make(map[string][]byte, len(manifest.Files))
-	for _, f := range manifest.Files {
-		raw, err := fetchAsset(f.Path)
-		if err != nil {
-			return nil, err
-		}
-		files[f.Path] = raw
+	files, err := fetchCatalogFiles(ctx, manifest.Files, fetchAsset)
+	if err != nil {
+		return nil, err
 	}
 	// Verify release sequence binding BEFORE applying (P1-06).
 	if rawIdx, ok := files[CatalogIndexAssetName]; ok {
@@ -918,10 +911,12 @@ func classifyGitHubBrokerError(err error) error {
 	var bErr *desktop.BrokerError
 	if errors.As(err, &bErr) {
 		if bErr.StatusCode == http.StatusTooManyRequests ||
-			(bErr.StatusCode == http.StatusForbidden && bErr.Broker == "github") {
+			(bErr.StatusCode == http.StatusForbidden && bErr.Broker == "github" && bErr.Code == "github_rate_limited") {
 			return fmt.Errorf("%w: %v", ErrUpstreamRateLimited, err)
 		}
 		switch bErr.StatusCode {
+		case http.StatusForbidden:
+			return fmt.Errorf("%w: %w", ErrUpstreamForbidden, err)
 		case http.StatusRequestTimeout, http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
 			return fmt.Errorf("%w: %w", ErrNetworkUnavailable, err)
 		}
