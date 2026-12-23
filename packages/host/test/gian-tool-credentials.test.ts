@@ -88,9 +88,10 @@ test('credential roles have closed default Tool catalogs', () => {
   for (const role of ['admin', 'standard'] as const) {
     assert.equal(defaultGianToolGrants(role).some(method => method.startsWith('pa.connectors.')), false);
     assert.equal(defaultGianToolGrants(role).some(method => method.startsWith('im.')), false);
+    assert.equal(defaultGianToolGrants(role).some(method => method.startsWith('computer.') || method.startsWith('cua_')), false);
   }
-  assert.equal(defaultGianToolGrants('admin').length, 69);
-  assert.equal(defaultInternalSessionGrants('admin').length, 63);
+  assert.equal(defaultGianToolGrants('admin').length, 63);
+  assert.equal(defaultInternalSessionGrants('admin').length, 57);
 });
 
 test('provisional internal identity permits discovery but denies calls until atomic activation', async () => {

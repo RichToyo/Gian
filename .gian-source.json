@@ -3,7 +3,7 @@
   "product": "Gian",
   "repository": "RichToyo/Gian",
   "sourceRepository": "RichToyo/Gian-Dev",
-  "sourceCommit": "2de62bddc5e9d8b518f5d1799a3aad2ea1612013",
+  "sourceCommit": "af35edf4e7c8a546397bb4495b83f7db45a2e364",
   "workingTree": false,
   "files": [
     {
@@ -6324,7 +6324,7 @@
     {
       "path": "packages/host/test/gian-tool-credentials.test.ts",
       "mode": 420,
-      "sha256": "9620cf10e4b093488dd00e8669878340c1ef4954308f0cb2ae1f48cbc1c5d229"
+      "sha256": "9bb11a004abd034c3f9b5f97c7ff32299a9303ab3ef0c08f8fe0a3f9924cccf2"
     },
     {
       "path": "packages/host/test/gian-tool-environment.test.ts",
@@ -8719,7 +8719,7 @@
     {
       "path": "packages/proxies/antigravity-proxy/test/protocol.test.ts",
       "mode": 420,
-      "sha256": "f3e1c82061c2772b6f127228d18fe464e88d1fde729ee4cf9e0ee169457a2921"
+      "sha256": "77d25a84780bea7b3697c59005cee57e4233c2d51ed7f192337cc6b419a657ba"
     },
     {
       "path": "packages/proxies/antigravity-proxy/test/runtime-acp-client.test.ts",
@@ -17919,7 +17919,7 @@
     {
       "path": "scripts/check-ui-operations.test.mjs",
       "mode": 420,
-      "sha256": "5350761be340b7a85eb9701a83f206205eed96332a9e868a263e2d7357aa8615"
+      "sha256": "ea02c6d97b52859f5dbf64458c28e7e15651e9ae14ef9f6ab989ec8a92c4af70"
     },
     {
       "path": "scripts/check-version-consistency.mjs",

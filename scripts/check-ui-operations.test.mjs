@@ -188,9 +188,9 @@ test('the current tree has no unallowlisted violations in warn mode', () => {
   assert.deepEqual(REST_MUTATION_TO_OPERATION.saveSettings, ['settings.save']);
   assert.equal(Object.hasOwn(REST_MUTATION_TO_OPERATION, 'connectRemoteEnvironment'), false);
   assert.equal(Object.hasOwn(REST_MUTATION_TO_OPERATION, 'removeRemoteEnvironment'), false);
-  // The hidden Slack Bridge still routes writes through registered operations.
+  // All Slack Bridge config writes go through registered operations.
   assert.deepEqual(REST_MUTATION_TO_OPERATION.updateSlackBridgeConfig, [
-    'slackBridge.setEnabled', 'slackBridge.saveConfig', 'slackBridge.saveSharedTokens',
+    'slackBridge.setEnabled', 'slackBridge.saveConfig', 'slackBridge.saveSharedTokens', 'slackBridge.saveOwnerToken',
   ]);
   const { violations, suppressed } = runChecks(rootDir);
   assert.deepEqual(violations, []);
