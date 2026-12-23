@@ -355,6 +355,21 @@ describe('Settings › Agents (v0.8.2 WS-4a)', () => {
     expect(await screen.findByTestId('catalog-github-hint')).toBeInTheDocument();
   });
 
+  it('keeps failed update checks quiet with a ready bundled proxy', async () => {
+    const catalog = fixtureCatalog('update');
+    catalog.source = fixtureCatalog('catalog-error').source;
+    catalog.items = catalog.items.filter(item => item.pluginId === 'claude');
+    catalog.items[0]!.installation.bundled = true;
+    routes.agents = [agent()];
+    renderPage(routes, { catalog });
+    const note = await screen.findByTestId('catalog-source-state');
+    expect(note).toHaveAttribute('role', 'status');
+    expect(note).not.toHaveClass('tone-danger');
+    expect(note.textContent).toContain('Local proxies are ready');
+    fireEvent.click(within(note).getByTestId('catalog-sync'));
+    await waitFor(() => expect(fixture.calls).toContain('sync'));
+  });
+
   it('shows the catalog notes: stale (status) and error (alert, Try again syncs)', async () => {
     const view = renderPage(routes, { scenario: 'catalog-stale' });
     const stale = await screen.findByTestId('catalog-source-state');

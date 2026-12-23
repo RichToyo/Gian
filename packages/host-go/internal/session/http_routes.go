@@ -1177,7 +1177,7 @@ func currentHostReleaseVersion() string {
 	if v := strings.TrimSpace(os.Getenv("GIAN_RELEASE_VERSION")); v != "" {
 		return v
 	}
-	return "0.8.2"
+	return "0.8.3"
 }
 
 func (m *Manager) buildProxyCatalogItem(
@@ -1403,16 +1403,7 @@ func (m *Manager) buildProxyCatalogItem(
 		"capabilities": map[string]any{
 			"launchArgs": supportsLaunchArgs,
 		},
-		"logo": map[string]string{
-			"light": fmt.Sprintf("/api/proxies/%s/logo?variant=light", meta.PluginID),
-			"dark":  fmt.Sprintf("/api/proxies/%s/logo?variant=dark", meta.PluginID),
-		},
-		"documentation": map[string]string{
-			"overview":        fmt.Sprintf("/api/proxies/%s/docs/overview", meta.PluginID),
-			"setup":           fmt.Sprintf("/api/proxies/%s/docs/setup", meta.PluginID),
-			"usage":           fmt.Sprintf("/api/proxies/%s/docs/usage", meta.PluginID),
-			"troubleshooting": fmt.Sprintf("/api/proxies/%s/docs/troubleshooting", meta.PluginID),
-		},
+		"documentation": map[string]string{},
 		"compatibility": map[string]any{
 			"state":         "compatible",
 			"hostVersions":  []string{currentHostReleaseVersion()},
@@ -1509,12 +1500,8 @@ func (m *Manager) buildProxyCatalogResponse(ctx context.Context) (sourceObj map[
 			pluginID:    meta.PluginID,
 			displayName: displayName,
 			proxyEntry: map[string]any{
-				"id":   meta.LegacyID,
-				"name": displayName,
-				"logo": map[string]string{
-					"light": fmt.Sprintf("/api/proxies/%s/logo?variant=light", meta.PluginID),
-					"dark":  fmt.Sprintf("/api/proxies/%s/logo?variant=dark", meta.PluginID),
-				},
+				"id":                 meta.LegacyID,
+				"name":               displayName,
 				"tagline":            tagline,
 				"officialInstallUrl": meta.OfficialInstallURL,
 			},
@@ -2981,8 +2968,7 @@ func (m *Manager) handleDeleteAgent(w http.ResponseWriter, r *http.Request) {
 }
 
 func (m *Manager) handleGetOfficialQuota(w http.ResponseWriter, r *http.Request) {
-	// Ensure every enabled ready agent that supports account.quota.read gets an initial
-	// snapshot on first load so Settings -> Agents & Usage renders Official Quota cleanly.
+	// Cache reads never launch providers or bypass refresh backoff.
 	agents, listErr := m.db.Agents().List(r.Context())
 	snap, err := m.usage.ListOfficialQuotaSnapshots(r.Context())
 	if err != nil {
@@ -2994,50 +2980,6 @@ func (m *Manager) handleGetOfficialQuota(w http.ResponseWriter, r *http.Request)
 		for _, acc := range snap.Accounts {
 			for _, id := range acc.AgentIDs {
 				covered[id] = true
-			}
-		}
-		probedAny := false
-		for _, ag := range agents {
-			if !ag.Enabled || covered[ag.ID] {
-				continue
-			}
-			wire := m.agentToWire(r.Context(), ag)
-			if !wire.Ready || m.catalogMgr == nil {
-				continue
-			}
-			probeCtx, cancel := context.WithTimeout(r.Context(), 4*time.Second)
-			client, cErr := m.EnsureAgentProxy(probeCtx, ag)
-			if cErr == nil && client != nil {
-				info, _ := client.ServerInfo()
-				if info.Capabilities[proxy.CapAccountQuotaRead] > 0 {
-					defaults := parseAgentDefaultsJSON(ag.ConfigJSON)
-					var modelPtr, providerPtr *string
-					if mStr := strings.TrimSpace(defaults.Model); mStr != "" {
-						modelPtr = &mStr
-					}
-					if rawProv, ok := defaults.Options["provider"].(string); ok && strings.TrimSpace(rawProv) != "" {
-						pStr := strings.TrimSpace(rawProv)
-						providerPtr = &pStr
-					}
-					if res, qErr := m.catalogMgr.ReadAccountQuota(probeCtx, client, modelPtr, providerPtr); qErr == nil {
-						if err := m.usage.SaveOfficialQuotaSnapshot(r.Context(), ag.ID, res); err == nil {
-							probedAny = true
-							covered[ag.ID] = true
-						}
-					}
-				}
-			}
-			cancel()
-		}
-		if probedAny {
-			if refreshed, rErr := m.usage.ListOfficialQuotaSnapshots(r.Context()); rErr == nil {
-				snap = refreshed
-				covered = map[string]bool{}
-				for _, acc := range snap.Accounts {
-					for _, id := range acc.AgentIDs {
-						covered[id] = true
-					}
-				}
 			}
 		}
 		// Include an unverified account entry for enabled ready agents whose quota hasn't been read yet
@@ -3076,22 +3018,18 @@ func (m *Manager) handleRefreshOfficialQuota(w http.ResponseWriter, r *http.Requ
 		writeDomainError(w, err)
 		return
 	}
-	// P0-04: Strictly require THIS agent's bound proxy client; NEVER substitute another agent!
+	if _, busy := m.quotaBusy.LoadOrStore(ag.ID, true); busy {
+		writeJSON(w, http.StatusConflict, map[string]string{"error": "quota refresh in progress"})
+		return
+	}
+	defer m.quotaBusy.Delete(ag.ID)
+	// Require this agent's bound client, never a different account.
 	client, err := m.EnsureAgentProxy(r.Context(), ag)
 	if err != nil || client == nil || m.catalogMgr == nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "agent proxy not connected"})
 		return
 	}
-	defaults := parseAgentDefaultsJSON(ag.ConfigJSON)
-	var modelPtr, providerPtr *string
-	if mStr := strings.TrimSpace(defaults.Model); mStr != "" {
-		modelPtr = &mStr
-	}
-	if rawProv, ok := defaults.Options["provider"].(string); ok && strings.TrimSpace(rawProv) != "" {
-		pStr := strings.TrimSpace(rawProv)
-		providerPtr = &pStr
-	}
-	res, err := m.catalogMgr.ReadAccountQuota(r.Context(), client, modelPtr, providerPtr)
+	res, err := m.readQuota(r.Context(), client, ag)
 	if err != nil {
 		writeDomainError(w, err)
 		return
@@ -3273,6 +3211,9 @@ func (m *Manager) handleGetAgentCustomizationDetail(w http.ResponseWriter, r *ht
 func parseStrictUsageQuery(r *http.Request) (string, string, error) {
 	q := r.URL.Query()
 	for k := range q {
+		if k == "version" && len(q[k]) == 1 && q.Get(k) == "2" {
+			continue
+		}
 		if k != "mode" && k != "period" {
 			return "", "", ErrInvalidArgument
 		}
@@ -3298,6 +3239,9 @@ func (m *Manager) handleUsageSummary(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		writeDomainError(w, err)
 		return
+	}
+	if r.URL.Query().Get("version") == "2" {
+		summary.includeActiveUsage()
 	}
 	writeJSON(w, http.StatusOK, summary)
 }
@@ -3340,6 +3284,19 @@ func (m *Manager) handleMenubarSnapshot(w http.ResponseWriter, r *http.Request) 
 	snap, err := m.MenubarSnapshot(r.Context(), mode, period)
 	if err != nil {
 		writeDomainError(w, err)
+		return
+	}
+	if r.URL.Query().Get("version") == "2" {
+		quota, err := m.usage.ListOfficialQuotaSnapshots(r.Context())
+		if err != nil {
+			writeDomainError(w, err)
+			return
+		}
+		snap.Today.includeActiveUsage()
+		snap.SelectedRange.includeActiveUsage()
+		writeJSON(w, http.StatusOK, map[string]any{
+			"asOf": snap.AsOf, "today": snap.Today, "selectedRange": snap.SelectedRange, "officialQuota": quota,
+		})
 		return
 	}
 	writeJSON(w, http.StatusOK, snap)

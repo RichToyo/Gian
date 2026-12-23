@@ -52,7 +52,7 @@ export const hostIdentityApi: IdentityApi = {
 export async function hydrateHostIdentity(signal?: AbortSignal): Promise<void> {
   const host = await profileRequest('GET', undefined, signal);
   const local = getV08Prefs().owner;
-  if (!host.persisted && (local.name || local.avatar.kind === 'image' || local.avatar.color !== 'ember')) {
+  if (!host.persisted && (local.name || local.avatar.dataUrl || local.avatar.color !== 'ember')) {
     await hostIdentityApi.saveOwner(local);
     return;
   }

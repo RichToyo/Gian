@@ -3,6 +3,7 @@ package slackbridge
 import (
 	"encoding/json"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -26,11 +27,15 @@ func TestGenerateBotManifestASCIIAndNonASCII(t *testing.T) {
 	if !asciiResp.Manifest.Settings.SocketModeEnabled {
 		t.Fatalf("expected socket_mode_enabled=true")
 	}
-	if !slices.Contains(asciiResp.Manifest.OAuthConfig.Scopes.Bot, "assistant:write") {
-		t.Fatalf("expected assistant:write scope in %+v", asciiResp.Manifest.OAuthConfig.Scopes.Bot)
+	home := asciiResp.Manifest.Features.AppHome
+	if !slices.Contains(asciiResp.Manifest.OAuthConfig.Scopes.Bot, "groups:write") {
+		t.Fatal("missing private channel scope")
 	}
-	if !slices.Contains(asciiResp.Manifest.Settings.EventSubscriptions.BotEvents, "assistant_thread_started") {
-		t.Fatalf("expected assistant_thread_started event in %+v", asciiResp.Manifest.Settings.EventSubscriptions.BotEvents)
+	if !home.MessagesTabEnabled || home.MessagesTabReadOnlyEnabled || strings.Contains(asciiResp.ManifestJSON, "assistant_") || strings.Contains(asciiResp.ManifestJSON, "assistant:") {
+		t.Fatal("expected traditional Messages mode")
+	}
+	if !slices.Contains(asciiResp.Manifest.Settings.EventSubscriptions.BotEvents, "member_joined_channel") {
+		t.Fatal("missing channel discovery")
 	}
 	if !slices.Contains(asciiResp.Manifest.Settings.EventSubscriptions.BotEvents, "message.im") {
 		t.Fatalf("expected message.im event")

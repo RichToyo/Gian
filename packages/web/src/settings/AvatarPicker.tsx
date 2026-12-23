@@ -79,7 +79,10 @@ export function AvatarPicker({ name, value, onChange, shape = 'tile', note, disa
             onClick={() => {
               setMode(option);
               setError(null);
-              if (option === 'letter' && value.kind === 'image') onChange({ kind: 'letter', color: value.color });
+              if (option === 'letter' && value.kind === 'image') onChange({ ...value, kind: 'letter' });
+              if (option === 'upload' && value.kind === 'letter' && value.dataUrl) {
+                onChange({ kind: 'image', dataUrl: value.dataUrl, color: value.color });
+              }
             }}
           >
             {t(option === 'upload' ? 'settings8.avatar.upload' : 'settings8.avatar.letter')}
@@ -115,7 +118,7 @@ export function AvatarPicker({ name, value, onChange, shape = 'tile', note, disa
               style={{ background: color.css }}
               data-testid={`avatar-color-${color.key}`}
               disabled={disabled}
-              onClick={() => onChange({ kind: 'letter', color: color.key as Accent })}
+              onClick={() => onChange({ ...value, kind: 'letter', color: color.key as Accent })}
             />
           ))}
         </div>

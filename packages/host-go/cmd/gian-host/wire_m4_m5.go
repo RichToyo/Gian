@@ -401,6 +401,7 @@ func newM4M5Runtime(
 			_ = udsSrv.Close(ctx)
 			return nil, fmt.Errorf("init local slack bridge: %w", err)
 		}
+		imv2Rt.SetSlackSoloResolver(slackMgr.SoloTarget)
 	}
 
 	bgCtx, bgCancel := context.WithCancel(ctx)
@@ -852,6 +853,9 @@ func (r *m4m5Runtime) RegisterIMRoutes(mux *http.ServeMux) {
 func (r *m4m5Runtime) Close(ctx context.Context) error {
 	if r == nil {
 		return nil
+	}
+	if r.Dispatcher != nil {
+		r.Dispatcher.StopComputerUse()
 	}
 	if r.unsubPA != nil {
 		r.unsubPA()

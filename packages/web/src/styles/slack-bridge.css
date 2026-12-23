@@ -293,3 +293,60 @@
 .slb-picker-item:hover { background: var(--surface-3); }
 .slb-picker-item.is-on { background: var(--accent-soft); color: var(--accent-text); }
 .slb-picker-item:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: -2px; }
+
+/* ---------- 0.8.3 WS-4: discovery, credentials, app management ---------- */
+/* Rows keep the inset hairlines above; text blocks inside a card sit in the
+   same inset rhythm without a rule of their own. */
+.slb-card > .slb-card-text::before,
+.slb-card > .slb-card-foot::before { display: none; }
+.slb-card-text {
+  margin: 0; padding: 0 0 12px;
+  color: var(--text-3); font-size: var(--type-caption); line-height: var(--lh-caption);
+}
+.slb-card-foot {
+  display: flex; align-items: flex-start; gap: 8px;
+  margin: 0; padding: 10px 0 12px;
+  color: var(--text-3); font-size: var(--type-caption); line-height: var(--lh-caption);
+}
+.slb-card-foot svg { flex: none; width: 14px; height: 14px; margin-top: 1px; }
+/* The Messages-mode line follows the bot rows with an inset hairline. */
+.slb-card > .slb-card-foot::before {
+  display: block; content: ""; position: absolute; top: 0; left: 40px; right: 0;
+  height: 1px; background: var(--hairline-2);
+}
+.slb-row-icon { flex: none; width: 16px; height: 16px; color: var(--text-3); }
+.slb-chan { min-height: 52px; }
+.slb-chan-ids { display: inline-flex; flex-wrap: wrap; align-items: baseline; gap: 6px; }
+.slb-chan-ids .slb-mono { color: var(--text-2); }
+.slb-channels-empty { min-height: 60px; }
+.slb-row-text > span .slb-spin { vertical-align: -2px; }
+
+/* App created / updated: a soft panel under the bot row. */
+.slb-app-created.slb-note { background: var(--surface-2); }
+.slb-app-created .slb-note-text { gap: 6px; }
+.slb-app-steps {
+  margin: 2px 0 0; padding: 0; list-style: none; counter-reset: slb-app;
+  display: flex; flex-direction: column; gap: 6px;
+}
+.slb-app-steps li {
+  counter-increment: slb-app;
+  display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px;
+  color: var(--text-2);
+}
+.slb-app-steps li > span:first-child { flex: 1 1 260px; min-width: 0; }
+.slb-app-steps li > span:first-child::before {
+  content: counter(slb-app) ". "; color: var(--text-3); font-variant-numeric: tabular-nums;
+}
+.slb-link-btn.ui-btn { text-decoration: none; }
+.slb-link-btn.ui-btn:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+
+/* Narrow Settings column (about 720 px windows): a row's controls wrap under
+   its text instead of running past the card. Measured on the page itself, so
+   the Settings nav width does not matter. */
+.slb-page { container: slb-page / inline-size; }
+@container slb-page (max-width: 520px) {
+  .slb-row { flex-wrap: wrap; row-gap: 8px; }
+  .slb-row > .slb-row-text { flex: 1 1 220px; }
+  .slb-row > .slb-row-controls { flex: 0 1 auto; flex-wrap: wrap; margin-left: auto; justify-content: flex-end; }
+  .slb-bot-row > .slb-row-controls { margin-left: 40px; justify-content: flex-start; }
+}

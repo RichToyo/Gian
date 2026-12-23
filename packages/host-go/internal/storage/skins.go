@@ -21,12 +21,13 @@ const (
 	FrameOpacityMin = 20
 	FrameOpacityMax = 100
 
-	// GradientTranslucencyReason matches docs/releases/0.8.2/design/skins/skins.json verbatim.
+	// GradientTranslucencyReason matches the skin catalog (packages/web/src/styles/skins/skins.json) verbatim.
 	GradientTranslucencyReason = "Gradient skins keep the sidebar opaque so the gradient looks the same on every wallpaper and text stays readable."
 )
 
 // SkinTranslucency holds per-skin translucency metadata copied verbatim from
-// docs/releases/0.8.2/design/skins/skins.json.
+// the skin catalog, packages/web/src/styles/skins/skins.json (the 0.8.2 design
+// spec plus the 0.8.3 gradient skins, docs/releases/0.8.3/skins.md).
 type SkinTranslucency struct {
 	Adjustable     bool    `json:"adjustable"`
 	Locked         bool    `json:"locked"`
@@ -39,7 +40,7 @@ type SkinTranslucency struct {
 }
 
 // SkinSpec holds the non-color catalog metadata for one curated theme skin,
-// matching docs/releases/0.8.2/design/skins/skins.json.
+// matching the skin catalog, packages/web/src/styles/skins/skins.json.
 type SkinSpec struct {
 	ID           string
 	Name         string
@@ -185,6 +186,80 @@ var skinCatalogList = []SkinSpec{
 		Kind: SkinKindGradient, Material: SkinMaterialGradient, Vibrancy: "",
 		Translucency: gradientLockedTranslucency,
 		AccentHue: 265, AccentChroma: 0.11, Partner: "opaline", Warm: false,
+	},
+	// 7 gradient light skins (v0.8.3)
+	{
+		ID: "peony-mist", Name: "Peony Mist", Mode: "light",
+		Kind: SkinKindGradient, Material: SkinMaterialGradient, Vibrancy: "",
+		Translucency: gradientLockedTranslucency,
+		AccentHue: 330, AccentChroma: 0.17, Partner: "indigo-slate", Warm: false,
+	},
+	{
+		ID: "apricot-glow", Name: "Apricot Glow", Mode: "light",
+		Kind: SkinKindGradient, Material: SkinMaterialGradient, Vibrancy: "",
+		Translucency: gradientLockedTranslucency,
+		AccentHue: 55, AccentChroma: 0.12, Partner: "chestnut-gold", Warm: true,
+	},
+	{
+		ID: "meadow-sky", Name: "Meadow Sky", Mode: "light",
+		Kind: SkinKindGradient, Material: SkinMaterialGradient, Vibrancy: "",
+		Translucency: gradientLockedTranslucency,
+		AccentHue: 268, AccentChroma: 0.16, Partner: "amber-canopy", Warm: false,
+	},
+	{
+		ID: "almond-rose", Name: "Almond Rose", Mode: "light",
+		Kind: SkinKindGradient, Material: SkinMaterialGradient, Vibrancy: "",
+		Translucency: gradientLockedTranslucency,
+		AccentHue: 5, AccentChroma: 0.13, Partner: "olive-grove", Warm: true,
+	},
+	{
+		ID: "sky-blush", Name: "Sky Blush", Mode: "light",
+		Kind: SkinKindGradient, Material: SkinMaterialGradient, Vibrancy: "",
+		Translucency: gradientLockedTranslucency,
+		AccentHue: 240, AccentChroma: 0.14, Partner: "indigo-slate", Warm: false,
+	},
+	{
+		ID: "lagoon-iris", Name: "Lagoon Iris", Mode: "light",
+		Kind: SkinKindGradient, Material: SkinMaterialGradient, Vibrancy: "",
+		Translucency: gradientLockedTranslucency,
+		AccentHue: 305, AccentChroma: 0.16, Partner: "emerald-tide", Warm: false,
+	},
+	{
+		ID: "coral-silk", Name: "Coral Silk", Mode: "light",
+		Kind: SkinKindGradient, Material: SkinMaterialGradient, Vibrancy: "",
+		Translucency: gradientLockedTranslucency,
+		AccentHue: 200, AccentChroma: 0.1, Partner: "chestnut-gold", Warm: true,
+	},
+	// 5 gradient dark skins (v0.8.3)
+	{
+		ID: "indigo-slate", Name: "Indigo Slate", Mode: "dark",
+		Kind: SkinKindGradient, Material: SkinMaterialGradient, Vibrancy: "",
+		Translucency: gradientLockedTranslucency,
+		AccentHue: 75, AccentChroma: 0.13, Partner: "sky-blush", Warm: false,
+	},
+	{
+		ID: "emerald-tide", Name: "Emerald Tide", Mode: "dark",
+		Kind: SkinKindGradient, Material: SkinMaterialGradient, Vibrancy: "",
+		Translucency: gradientLockedTranslucency,
+		AccentHue: 155, AccentChroma: 0.14, Partner: "lagoon-iris", Warm: false,
+	},
+	{
+		ID: "olive-grove", Name: "Olive Grove", Mode: "dark",
+		Kind: SkinKindGradient, Material: SkinMaterialGradient, Vibrancy: "",
+		Translucency: gradientLockedTranslucency,
+		AccentHue: 125, AccentChroma: 0.12, Partner: "almond-rose", Warm: true,
+	},
+	{
+		ID: "amber-canopy", Name: "Amber Canopy", Mode: "dark",
+		Kind: SkinKindGradient, Material: SkinMaterialGradient, Vibrancy: "",
+		Translucency: gradientLockedTranslucency,
+		AccentHue: 90, AccentChroma: 0.13, Partner: "meadow-sky", Warm: true,
+	},
+	{
+		ID: "chestnut-gold", Name: "Chestnut Gold", Mode: "dark",
+		Kind: SkinKindGradient, Material: SkinMaterialGradient, Vibrancy: "",
+		Translucency: gradientLockedTranslucency,
+		AccentHue: 55, AccentChroma: 0.12, Partner: "apricot-glow", Warm: true,
 	},
 }
 

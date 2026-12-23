@@ -930,7 +930,7 @@ func (s *Service) CheckExternalHealth(ctx context.Context, id string) (Connector
 		}
 		probeCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 		defer cancel()
-		initBody := `{"jsonrpc":"2.0","id":"health-probe","method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"gian-host-probe","version":"0.8.2"}}}`
+		initBody := `{"jsonrpc":"2.0","id":"health-probe","method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"gian-host-probe","version":"0.8.3"}}}`
 		req, err := http.NewRequestWithContext(probeCtx, http.MethodPost, c.URL, strings.NewReader(initBody))
 		if err != nil {
 			return ConnectorHealth{ID: c.ID, Status: "misconfigured", Detail: err.Error(), CheckedAt: nowStr}, nil

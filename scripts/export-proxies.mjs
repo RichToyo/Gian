@@ -29,8 +29,12 @@ export function proxiesExportPath(path) {
   }
   if (path === 'packages/host/src/runtime/dev-runtime-coordinates.json') return 'support/runtime-extractor/dev-runtime-coordinates.json';
   if (common.has(path) || path.startsWith('patches/') || path.startsWith('runtimes/deepseek-harness/')) return path;
+  // The legacy contract tests still exercise the original official-source fixtures.
+  if (path === 'catalog/slim.mjs') return path;
+  // Qualification checks withdrawn versions and the DSH baseline locally.
+  if (/^catalog\/proxy-information\/[^/]+\/changelog\.json$/.test(path)
+    || path === 'catalog/proxy-information/evidence/current-combinations.json') return path;
   if (path.startsWith('catalog/official-source/')) return /\/(dist|node_modules)\//.test(path) ? null : path;
-  if (path.startsWith('catalog/proxy-information/')) return /\/(dist|node_modules)\//.test(path) ? null : path;
   if (path.startsWith('packages/proxies-go/')) {
     if (/^packages\/proxies-go\/(?:bin|dist|output|coverage)\//.test(path)
       || path === 'packages/proxies-go/coverage.txt'

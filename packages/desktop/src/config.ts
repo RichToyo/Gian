@@ -152,6 +152,56 @@ export function isSafeExternalUrl(candidate: string): boolean {
   }
 }
 
+// Option-click on a web link (0.8.3 WS-1): the renderer asks the main
+// process to open an http(s) URL in the OS default browser. The renderer
+// already filters the scheme, but the main process never trusts it: the URL
+// is parsed again here and only http: and https: reach shell.openExternal.
+// mailto:, file:, javascript:, data:, custom app schemes and relative or
+// malformed input are refused (unlike isSafeExternalUrl, mailto: is out).
+
+/** Longest URL handed to the OS; longer input is refused. */
+export const MAX_EXTERNAL_URL_LENGTH = 32 * 1024;
+
+/** The canonical http(s) URL, or null when the candidate is not allowed. */
+export function parseExternalWebUrl(candidate: unknown): string | null {
+  if (typeof candidate !== 'string') return null;
+  if (!candidate || candidate.length > MAX_EXTERNAL_URL_LENGTH) return null;
+  let parsed: URL;
+  try {
+    parsed = new URL(candidate);
+  } catch {
+    return null;
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+  if (!parsed.hostname) return null;
+  return parsed.href;
+}
+
+export interface OpenExternalLinkDeps<Sender> {
+  /** True only for the main Gian window's renderer. */
+  isTrustedSender: (sender: Sender) => boolean;
+  /** shell.openExternal in production. */
+  openExternal: (url: string) => Promise<void>;
+  onError?: (error: unknown) => void;
+}
+
+/** The `desktop:open-external-url` IPC handler: true when the URL was
+ *  handed to the OS, false when it was refused or the OS call failed. */
+export function createOpenExternalLinkHandler<Sender>(deps: OpenExternalLinkDeps<Sender>) {
+  return async (event: { sender: Sender }, candidate: unknown): Promise<boolean> => {
+    if (!deps.isTrustedSender(event.sender)) return false;
+    const url = parseExternalWebUrl(candidate);
+    if (!url) return false;
+    try {
+      await deps.openExternal(url);
+      return true;
+    } catch (error) {
+      deps.onError?.(error);
+      return false;
+    }
+  };
+}
+
 export function resolveDesktopWindowChrome(
   platform: NodeJS.Platform,
 ): DesktopWindowChrome {

@@ -32,8 +32,18 @@ const ZOOM_OPTIONS: readonly number[] = (() => {
   return options;
 })();
 
-/** Thumbnails per row in a skin grid (Up/Down move by one row). */
+/** Thumbnails per row in a skin grid (Up/Down move by one row). A narrow
+ *  grid (appearance.css container query) shows half as many; both divide
+ *  the six solid skins, so every kind still starts a new row. */
 const GRID_COLUMNS = 6;
+const NARROW_GRID_COLUMNS = 3;
+
+/** The columns the grid of `thumb` is laid out in right now. */
+function gridColumns(thumb: HTMLElement): number {
+  const grid = thumb.closest('.apr-grid');
+  const tracks = grid ? getComputedStyle(grid).gridTemplateColumns.trim().split(/\s+/).filter(track => /px$/.test(track)).length : 0;
+  return tracks === NARROW_GRID_COLUMNS ? NARROW_GRID_COLUMNS : GRID_COLUMNS;
+}
 
 /** "Use skin default" clears both app-wide keys; the Host deletes a key
  *  sent as null (settings-ux.md §4.2). SystemConfig types them without
@@ -244,11 +254,12 @@ function SkinGrid({ mode, value, onPick }: { mode: SkinMode; value: SkinId; onPi
 
   const onKeyDown = (event: KeyboardEvent<HTMLButtonElement>, index: number) => {
     const last = ordered.length - 1;
+    const columns = gridColumns(event.currentTarget);
     const target = {
       ArrowRight: index + 1,
       ArrowLeft: index - 1,
-      ArrowDown: index + GRID_COLUMNS,
-      ArrowUp: index - GRID_COLUMNS,
+      ArrowDown: index + columns,
+      ArrowUp: index - columns,
       Home: 0,
       End: last,
     }[event.key];

@@ -1,11 +1,10 @@
 import {
   useCallback,
   useRef,
-  useState,
+  memo,
   type PointerEvent as ReactPointerEvent,
   type ReactNode,
 } from 'react';
-import { createPortal } from 'react-dom';
 import { useT } from '../../i18n/index.js';
 import {
   focusPane,
@@ -20,7 +19,8 @@ import {
   type WorkbenchState,
 } from '../../workbench/model.js';
 import { useContextMenu, type ContextMenuEntry } from '../ContextMenu.js';
-import { TabItem, useStripMeasure, type TabFace } from './TabStrip.js';
+import { measureTabs, useTabDrag, type DropTarget, type DragState } from './useTabDrag.js';
+import { TabGhost, TabItem, useStripMeasure, type TabFace } from './TabStrip.js';
 
 /** A main-pane tab's title, icon and status dot ('dirty' when unsaved). */
 export type TabDescription = TabFace;
@@ -39,22 +39,6 @@ interface WorkbenchProps {
   onStripDoubleClick?: (pane: Pane) => void;
 }
 
-type DropTarget =
-  | { kind: 'strip'; paneId: string; index: number }
-  | { kind: 'pane'; paneId: string }
-  | { kind: 'split'; side: 'left' | 'right' };
-
-interface DragState {
-  tabId: string;
-  fromPaneId: string;
-  width: number;
-  offsetX: number;
-  offsetY: number;
-  x: number;
-  y: number;
-  over: DropTarget | null;
-}
-
 /**
  * The main area: one or two panes, each a card with a folder-tab strip
  * (style B). Tabs drag to reorder (the others slide aside to open a gap),
@@ -63,60 +47,17 @@ interface DragState {
 export function Workbench(props: WorkbenchProps) {
   const { state, update } = props;
   const rootRef = useRef<HTMLDivElement>(null);
-  const [drag, setDrag] = useState<DragState | null>(null);
-  const dragRef = useRef<DragState | null>(null);
-  dragRef.current = drag;
-  const suppressClickRef = useRef(false);
+  const { drag, ghost, start, suppressClick } = useTabDrag();
 
-  const startDrag = useCallback((event: ReactPointerEvent<HTMLElement>, tab: Tab, pane: Pane) => {
-    if (event.button !== 0 || isPinnedImUtility(tab)) return;
-    const element = event.currentTarget;
-    const rect = element.getBoundingClientRect();
-    const startX = event.clientX;
-    const startY = event.clientY;
-    let active = false;
-    const onMove = (move: PointerEvent) => {
-      if (!active) {
-        if (Math.hypot(move.clientX - startX, move.clientY - startY) < 5) return;
-        active = true;
-        document.body.classList.add('tab-dragging');
-      }
-      const over = dropTargetAt(rootRef.current, move.clientX, move.clientY, tab.id, pane.id);
-      setDrag({
-        tabId: tab.id,
-        fromPaneId: pane.id,
-        width: rect.width,
-        offsetX: startX - rect.left,
-        offsetY: startY - rect.top,
-        x: move.clientX,
-        y: move.clientY,
-        over,
-      });
-    };
-    const finish = () => {
-      window.removeEventListener('pointermove', onMove);
-      window.removeEventListener('pointerup', onUp);
-      window.removeEventListener('pointercancel', onCancel);
-      document.body.classList.remove('tab-dragging');
-    };
-    const onUp = () => {
-      finish();
-      const current = dragRef.current;
-      setDrag(null);
-      if (!active || !current) return;
-      suppressClickRef.current = true;
-      window.setTimeout(() => { suppressClickRef.current = false; }, 0);
-      const over = current.over;
-      if (!over) return;
-      if (over.kind === 'strip') update(s => moveTab(s, current.tabId, over.paneId, over.index));
-      else if (over.kind === 'pane') update(s => moveTab(s, current.tabId, over.paneId));
-      else update(s => moveTabToNewPane(s, current.tabId, over.side));
-    };
-    const onCancel = () => { finish(); setDrag(null); };
-    window.addEventListener('pointermove', onMove);
-    window.addEventListener('pointerup', onUp);
-    window.addEventListener('pointercancel', onCancel);
-  }, [update]);
+  const startDrag = (event: ReactPointerEvent<HTMLElement>, tab: Tab, pane: Pane) => {
+    const root = rootRef.current;
+    if (!root || isPinnedImUtility(tab)) return;
+    start(event, tab.id, root, () => measurePanes(root, tab.id, pane.id), over => {
+      if (over.kind === 'strip') update(s => moveTab(s, tab.id, over.paneId, over.index));
+      else if (over.kind === 'pane') update(s => moveTab(s, tab.id, over.paneId));
+      else update(s => moveTabToNewPane(s, tab.id, over.side));
+    });
+  };
 
   const sashDrag = useCallback((event: ReactPointerEvent<HTMLElement>) => {
     const root = rootRef.current;
@@ -139,8 +80,7 @@ export function Workbench(props: WorkbenchProps) {
     window.addEventListener('pointerup', onUp);
   }, [update]);
 
-  const draggedTab = drag ? state.panes.flatMap(pane => pane.tabs).find(tab => tab.id === drag.tabId) : undefined;
-  const dropZone = drag?.over && drag.over.kind !== 'strip' ? drag.over : null;
+  const draggedTab = drag ? state.panes.flatMap(pane => pane.tabs).find(tab => tab.id === drag.id) : undefined;
 
   return (
     <div className="wb-main" ref={rootRef} data-testid="workbench" data-panes={state.panes.length}>
@@ -155,94 +95,53 @@ export function Workbench(props: WorkbenchProps) {
             : undefined}
           drag={drag}
           onTabPointerDown={startDrag}
-          suppressClickRef={suppressClickRef}
+          suppressClickRef={suppressClick}
           sash={index === 1 ? <div className="sash" role="separator" aria-orientation="vertical" onPointerDown={sashDrag} /> : null}
         />
       ))}
-      {dropZone && (
-        <DropZoneOverlay root={rootRef.current} zone={dropZone} />
-      )}
-      {drag && draggedTab && createPortal(
-        <TabGhost drag={drag} tab={draggedTab} description={props.describe(draggedTab)} />,
-        document.body,
+      {drag && draggedTab && (
+        <TabGhost ghost={ghost} width={drag.width} preview={draggedTab.preview} face={props.describe(draggedTab)} />
       )}
     </div>
   );
 }
 
-function dropTargetAt(root: HTMLElement | null, x: number, y: number, tabId: string, fromPaneId: string): DropTarget | null {
-  if (!root) return null;
-  const panes = Array.from(root.querySelectorAll<HTMLElement>('[data-pane-id]'));
-  for (const paneElement of panes) {
-    const paneId = paneElement.dataset.paneId!;
-    const strip = paneElement.querySelector<HTMLElement>('.strip');
-    const tabsElement = paneElement.querySelector<HTMLElement>('.tabs');
-    if (strip) {
-      const rect = strip.getBoundingClientRect();
-      if (x >= rect.left && x <= rect.right && y >= rect.top - 8 && y <= rect.bottom + 6) {
-        const base = tabsElement?.getBoundingClientRect().left ?? rect.left;
-        const tabs = Array.from(tabsElement?.querySelectorAll<HTMLElement>('.tab') ?? [])
-          .filter(element => element.dataset.tabId !== tabId);
-        let index = 0;
-        for (const element of tabs) {
-          if (base + element.offsetLeft + element.offsetWidth / 2 < x) index += 1;
-        }
-        return { kind: 'strip', paneId, index };
-      }
-    }
-    const rect = paneElement.getBoundingClientRect();
-    if (x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom) {
-      if (panes.length === 2 && paneId !== fromPaneId) return { kind: 'pane', paneId };
-      if (panes.length === 1) {
-        const tabCount = paneElement.querySelectorAll('.tab').length;
-        if (tabCount > 1 && x > rect.left + rect.width * 0.6) return { kind: 'split', side: 'right' };
-      }
-      return null;
-    }
-  }
-  return null;
-}
-
-function DropZoneOverlay({ root, zone }: { root: HTMLElement | null; zone: Exclude<DropTarget, { kind: 'strip' }> }) {
-  const t = useT();
-  if (!root) return null;
-  const rootRect = root.getBoundingClientRect();
-  let style: React.CSSProperties;
-  if (zone.kind === 'pane') {
-    const pane = root.querySelector<HTMLElement>(`[data-pane-id="${zone.paneId}"] .pane-card`);
-    if (!pane) return null;
-    const rect = pane.getBoundingClientRect();
-    style = { left: rect.left - rootRect.left, top: rect.top - rootRect.top, width: rect.width, height: rect.height };
-  } else {
-    const pane = root.querySelector<HTMLElement>('[data-pane-id] .pane-card');
-    if (!pane) return null;
-    const rect = pane.getBoundingClientRect();
-    style = {
-      left: rect.left - rootRect.left + rect.width / 2,
-      top: rect.top - rootRect.top,
-      width: rect.width / 2,
-      height: rect.height,
+function measurePanes(root: HTMLElement, id: string, from: string) {
+  const panes = Array.from(root.querySelectorAll<HTMLElement>(':scope > [data-pane-id]'), pane => {
+    const strip = pane.querySelector<HTMLElement>(':scope > .pane-card > .strip')!;
+    const tabs = strip.querySelector<HTMLElement>(':scope > .tabs')!;
+    return {
+      paneId: pane.dataset.paneId!,
+      rect: pane.getBoundingClientRect(),
+      bar: strip.getBoundingClientRect(),
+      indexAt: measureTabs(tabs, id),
+      canSplit: tabs.children.length > 1,
     };
-  }
-  return (
-    <div className="drop show" style={style} data-testid="tab-drop-zone">
-      {zone.kind === 'pane' ? t('tabs.moveHere') : t('tabs.openInSplit')}
-    </div>
-  );
+  });
+  return (x: number, y: number): DropTarget | null => {
+    for (const { paneId, rect, bar, indexAt, canSplit } of panes) {
+      if (x >= bar.left && x <= bar.right && y >= bar.top - 8 && y <= bar.bottom + 6) {
+        return { kind: 'strip', paneId, index: indexAt(x) };
+      }
+      if (x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom) {
+        if (panes.length === 2 && paneId !== from) return { kind: 'pane', paneId };
+        if (panes.length === 1 && canSplit && x > rect.left + rect.width * 0.6) return { kind: 'split', side: 'right' };
+        return null;
+      }
+    }
+    return null;
+  };
 }
 
-function TabGhost({ drag, tab, description }: { drag: DragState; tab: Tab; description: TabDescription }) {
+const PaneContent = memo(function PaneContent({ pane, focused, renderTab, renderEmpty }:
+  Pick<WorkbenchProps, 'renderTab' | 'renderEmpty'> & { pane: Pane; focused: boolean }) {
+  const active = pane.tabs.find(tab => tab.id === pane.activeTabId);
   return (
-    <div
-      className={`tab-ghost lift${tab.preview ? ' preview' : ''}`}
-      style={{ left: drag.x - drag.offsetX, top: drag.y - drag.offsetY, width: drag.width }}
-      aria-hidden
-    >
-      <span className="tl">{description.icon}</span>
-      <span className="tt">{description.title}</span>
+    <div className="pane-body">
+      {active ? renderTab(active, pane, focused) : renderEmpty(pane)}
     </div>
   );
-}
+});
 
 function PaneView({
   pane,
@@ -273,7 +172,6 @@ function PaneView({
   const openMenu = useContextMenu();
   const stripRef = useRef<HTMLDivElement>(null);
   const tabsRef = useRef<HTMLDivElement>(null);
-  const active = pane.tabs.find(tab => tab.id === pane.activeTabId);
   useStripMeasure(stripRef, tabsRef, pane.tabs);
 
   const gap = drag && drag.over?.kind === 'strip' && drag.over.paneId === pane.id ? drag.over : null;
@@ -302,7 +200,7 @@ function PaneView({
           >
             <div className={`tabs${drag ? ' sliding' : ''}`} ref={tabsRef} role="tablist" aria-label={t('tabs.strip')}>
               {pane.tabs.map(tab => {
-                const dragging = drag?.tabId === tab.id;
+                const dragging = drag?.id === tab.id;
                 const index = dragging ? -1 : visibleIndex++;
                 const shift = gap && !dragging && index >= gap.index ? drag!.width + 4 : 0;
                 return (
@@ -329,9 +227,12 @@ function PaneView({
               })}
             </div>
           </div>
-          <div className="pane-body">
-            {active ? renderTab(active, pane, focused) : renderEmpty(pane)}
-          </div>
+          <PaneContent pane={pane} focused={focused} renderTab={renderTab} renderEmpty={renderEmpty} />
+          {(drag?.over?.kind === 'split' || (drag?.over?.kind === 'pane' && drag.over.paneId === pane.id)) && (
+            <div className="drop show" style={{ inset: 0, left: drag.over.kind === 'split' ? '50%' : 0 }} data-testid="tab-drop-zone">
+              {drag.over.kind === 'pane' ? t('tabs.moveHere') : t('tabs.openInSplit')}
+            </div>
+          )}
         </div>
       </section>
     </>

@@ -610,30 +610,59 @@ func (m *Manager) VerifyAndApplyCatalog(sigBytes, assetsManifestBytes []byte, fi
 }
 
 func (m *Manager) VerifyAndApplyCatalogWithETag(sigBytes, assetsManifestBytes []byte, files map[string][]byte, etag string) (*CatalogIndexV1, error) {
+	bundle := make(map[string][]byte, len(files)+2)
+	for k, b := range files {
+		bundle[k] = b
+	}
+	bundle[CatalogSignatureAssetName] = sigBytes
+	bundle[OfficialSignedAssetName] = assetsManifestBytes
+	return m.commitGeneration(bundle, etag, 0, true)
+}
+
+func (m *Manager) applyGeneration(bundleMap map[string][]byte, etag string, releaseSeq int) (*CatalogIndexV1, error) {
+	return m.commitGeneration(bundleMap, etag, releaseSeq, false)
+}
+
+func (m *Manager) commitGeneration(bundleMap map[string][]byte, etag string, releaseSeq int, complete bool) (*CatalogIndexV1, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-
 	watermark, err := m.LoadWatermark()
 	if err != nil {
 		return nil, err
 	}
-	index, err := m.verifier.VerifyBundle(sigBytes, assetsManifestBytes, files, watermark)
+	if m.current != nil {
+		watermark = max(watermark, m.current.Sequence)
+	}
+	var index *CatalogIndexV1
+	if complete {
+		// Direct callers supply a complete legacy bundle, never an index-only download.
+		index, err = m.verifier.VerifyBundle(bundleMap[CatalogSignatureAssetName], bundleMap[OfficialSignedAssetName], bundleMap, watermark)
+	} else {
+		index, err = m.verifier.verifyGeneration(bundleMap, watermark)
+	}
 	if err != nil {
 		return nil, err
 	}
-
+	if releaseSeq != 0 && index.Sequence != releaseSeq {
+		return nil, fmt.Errorf("%w: catalog sequence %d != release sequence %d", ErrInvalidCatalogBundle, index.Sequence, releaseSeq)
+	}
+	stripPresentation(index)
 	if m.dataDir != "" {
 		genDir := filepath.Join(m.dataDir, "catalog", "generations", strconv.Itoa(index.Sequence))
-		bundleMap := make(map[string][]byte, len(files)+2)
-		for k, v := range files {
-			bundleMap[k] = v
-		}
-		bundleMap[CatalogSignatureAssetName] = sigBytes
-		bundleMap[OfficialSignedAssetName] = assetsManifestBytes
-
 		if _, statErr := os.Stat(genDir); statErr == nil {
 			// Generation already exists on disk: verify identical content or reject CATALOG_SEQUENCE_CONFLICT (P1-09).
 			existingFiles, readErr := readContainedGenerationFiles(genDir)
+			// A pre-upgrade v1 cache can also contain the full signed inventory.
+			if readErr == nil && !complete && index.SchemaVersion == 1 && len(existingFiles) > 3 {
+				if _, err := m.verifier.verifyGeneration(existingFiles, watermark); err != nil {
+					return nil, err
+				}
+				for name := range existingFiles {
+					if _, ok := bundleMap[name]; !ok {
+						delete(existingFiles, name)
+					}
+				}
+			}
 			if readErr != nil || !sameByteMaps(existingFiles, bundleMap) {
 				return nil, fmt.Errorf("%w: generation %d already exists with different content", ErrSequenceConflict, index.Sequence)
 			}
@@ -713,19 +742,7 @@ func (m *Manager) verifyCatalogGenerationDir(seq int, minWatermark int) (*Catalo
 	if err != nil {
 		return nil, fmt.Errorf("%w: read generation %d: %v", ErrInvalidCatalogBundle, seq, err)
 	}
-	sigBytes, okSig := allFiles[CatalogSignatureAssetName]
-	assetsBytes, okAssets := allFiles[OfficialSignedAssetName]
-	if !okSig || !okAssets {
-		return nil, fmt.Errorf("%w: generation %d missing signature or assets manifest", ErrInvalidCatalogBundle, seq)
-	}
-	contentFiles := make(map[string][]byte, len(allFiles))
-	for k, v := range allFiles {
-		if k == CatalogSignatureAssetName || k == OfficialSignedAssetName {
-			continue
-		}
-		contentFiles[k] = v
-	}
-	idx, err := m.verifier.VerifyBundle(sigBytes, assetsBytes, contentFiles, minWatermark)
+	idx, err := m.verifier.verifyGeneration(allFiles, minWatermark)
 	if err != nil {
 		return nil, err
 	}
@@ -807,6 +824,19 @@ func (m *Manager) SyncFromGitHubBroker(ctx context.Context) (*CatalogIndexV1, er
 		res, err = m.githubBroker.Fetch(ctx, req)
 		return res, classifyGitHubBrokerError(err)
 	}
+	latest := func(ctx context.Context, name string, _ int64) ([]byte, error) {
+		res, err := fetch(ctx, desktop.GitHubReleaseRequest{
+			Operation: "catalog-asset", Repository: OfficialCatalogRepository, Tag: "latest", Asset: name,
+		})
+		var brokerErr *desktop.BrokerError
+		if errors.As(err, &brokerErr) && brokerErr.StatusCode == http.StatusNotFound {
+			return nil, errLatestMissing
+		}
+		return res.Body, err
+	}
+	if idx, err := m.syncLatest(ctx, latest); !errors.Is(err, errLatestMissing) {
+		return idx, err
+	}
 	relResp, err := fetch(ctx, desktop.GitHubReleaseRequest{
 		Operation:   "latest-catalog",
 		Repository:  OfficialCatalogRepository,
@@ -869,39 +899,11 @@ func (m *Manager) SyncFromGitHubBroker(ctx context.Context) (*CatalogIndexV1, er
 		return r.Body, nil
 	}
 
-	sigBytes, err := fetchAsset(ctx, CatalogSignatureAssetName, MaxCatalogBundleBytes)
-	if err != nil {
-		return nil, err
-	}
-	assetsBytes, err := fetchAsset(ctx, OfficialSignedAssetName, MaxCatalogBundleBytes)
-	if err != nil {
-		return nil, err
-	}
-	if _, err := m.verifier.VerifyAssetsSignature(sigBytes, assetsBytes); err != nil {
-		return nil, err
-	}
-	var manifest CatalogAssetManifestV1
-	if err := json.Unmarshal(assetsBytes, &manifest); err != nil {
-		return nil, fmt.Errorf("%w: parse broker assets manifest: %v", ErrInvalidCatalogBundle, err)
-	}
-	files, err := fetchCatalogFiles(ctx, manifest.Files, fetchAsset)
-	if err != nil {
-		return nil, err
-	}
-	// Verify release sequence binding BEFORE applying (P1-06).
-	if rawIdx, ok := files[CatalogIndexAssetName]; ok {
-		var seqPeek struct {
-			Sequence int `json:"sequence"`
-		}
-		if json.Unmarshal(rawIdx, &seqPeek) != nil || seqPeek.Sequence != release.Sequence {
-			return nil, fmt.Errorf("%w: catalog-v1.json sequence %d != release sequence %d", ErrInvalidCatalogBundle, seqPeek.Sequence, release.Sequence)
-		}
-	}
 	etag := release.ETag
 	if etag == "" {
 		etag = relResp.ETag
 	}
-	return m.VerifyAndApplyCatalogWithETag(sigBytes, assetsBytes, files, etag)
+	return m.syncRelease(ctx, release.Sequence, etag, assetSizes, fetchAsset)
 }
 
 func classifyGitHubBrokerError(err error) error {
@@ -2106,6 +2108,9 @@ func (m *Manager) InstallPluginFromCatalogWithProgress(
 	manifest, err := ParseAndValidateManifestV4(manifestBytes, entry)
 	if err != nil {
 		return nil, err
+	}
+	if idx.SchemaVersion == 2 && manifest.Entry != asset.EntryPath {
+		return nil, fmt.Errorf("%w: catalog entry path differs from manifest", ErrInvalidManifest)
 	}
 	if err := VerifyPluginFilesAgainstManifest(files, manifest); err != nil {
 		return nil, err

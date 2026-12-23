@@ -3,21 +3,19 @@ import type {
   MenubarChange,
   MenubarPreferences,
   MenubarSnapshot,
-  MenubarTodo,
   OfficialQuotaAccount,
+  OfficialQuotaSnapshot,
   UsageBucket,
   UsageSelection,
   UsageSummary,
 } from '@gian/shared';
 import { vi } from 'vitest';
+import type { ActiveGroup, MenubarBridgeV2, MenubarSnapshotV2, UsageSummaryV2 } from '../src/menubar/v2-types.js';
 
 /* Shared fixtures for the menubar panel tests. Fixed local clock:
  * 2026-10-21 17:37 (a Wednesday), matching the approved design preview. */
 
 export const DEMO_NOW = new Date(2026, 9, 21, 17, 37, 0).getTime();
-export const USER_AUTHORED_TITLE = String.fromCodePoint(
-  0x6570, 0x636e, 0x5e93, 0x8fc1, 0x79fb, 0x9700, 0x8981, 0x786e, 0x8ba4,
-);
 
 export function localMidnight(ms: number): number {
   const d = new Date(ms);
@@ -84,18 +82,6 @@ export function makeSummary(
   };
 }
 
-export function makeTodo(overrides: Partial<MenubarTodo> = {}): MenubarTodo {
-  return {
-    sessionId: 's-1',
-    revision: 'r1',
-    title: USER_AUTHORED_TITLE,
-    agentId: 'codex',
-    pluginId: 'codex',
-    reason: 'approval',
-    ...overrides,
-  };
-}
-
 export function makeQuotaAccount(overrides: Partial<OfficialQuotaAccount> = {}): OfficialQuotaAccount {
   return {
     accountKey: 'acct-codex',
@@ -135,6 +121,8 @@ export interface FakeBridge {
   emit: (change: MenubarChange) => void;
 }
 
+/** A v1 (pre-0.8.3) bridge: no getSnapshotV2. Its snapshot still carries the
+ * retired Todo fields, which the panel must ignore. */
 export function makeBridge(overrides: Partial<GianMenubarBridge> = {}): FakeBridge {
   const listeners = new Set<(change: MenubarChange) => void>();
   const bridge: GianMenubarBridge = {
@@ -162,6 +150,76 @@ export function makeBridge(overrides: Partial<GianMenubarBridge> = {}): FakeBrid
     bridge,
     emit: change => listeners.forEach(listener => listener(change)),
   };
+}
+
+// ---------- V2 (0.8.3) ----------
+
+export function makeGroupV2(overrides: Partial<ActiveGroup> & Pick<ActiveGroup, 'totalTokens'>): ActiveGroup {
+  const base = {
+    id: 'codex', label: 'Codex', pluginId: 'codex',
+    inputTokens: null, outputTokens: null, cacheReadTokens: null, cacheWriteTokens: null, reasoningTokens: null,
+    ...overrides,
+  };
+  return { ...base, activeTokens: overrides.activeTokens ?? Math.max(0, base.totalTokens - (base.cacheReadTokens ?? 0)) };
+}
+
+/** 99 input (96 reads, 2 writes) + 1 output = 100 total, 4 active: the
+ * contract's worked example, scaled per agent. */
+export function makeSummaryV2(selection: UsageSelection, overrides: Partial<UsageSummaryV2> = {}): UsageSummaryV2 {
+  const v1 = makeSummary(selection);
+  const byAgent = overrides.byAgent ?? [
+    makeGroupV2({ id: 'codex', label: 'Codex', pluginId: 'codex', totalTokens: 100_000, inputTokens: 99_000, outputTokens: 1_000,
+      cacheReadTokens: 96_000, cacheWriteTokens: 2_000 }),
+    makeGroupV2({ id: 'claude-main', label: 'Claude Code', pluginId: 'claude', totalTokens: 71_000, cacheReadTokens: null }),
+  ];
+  const totalTokens = overrides.totalTokens ?? v1.totalTokens;
+  const cacheReadTokens = overrides.cacheReadTokens !== undefined ? overrides.cacheReadTokens : 96_000;
+  return {
+    ...v1,
+    totalTokens,
+    inputTokens: null,
+    outputTokens: null,
+    cacheReadTokens,
+    cacheWriteTokens: null,
+    reasoningTokens: null,
+    activeTokens: Math.max(0, totalTokens - (cacheReadTokens ?? 0)),
+    byProvider: [],
+    byAgent,
+    byModel: [],
+    ...overrides,
+  };
+}
+
+export function makeSnapshotV2(selection: UsageSelection, overrides: Partial<MenubarSnapshotV2> = {}): MenubarSnapshotV2 {
+  return {
+    asOf: DEMO_NOW,
+    today: makeSummaryV2({ mode: 'calendar', period: 'day' }),
+    selectedRange: makeSummaryV2(selection),
+    // Older than the getQuota default, so tests that seed getQuota win.
+    officialQuota: { asOf: 0, accounts: [] },
+    ...overrides,
+  };
+}
+
+export interface FakeBridgeV2 {
+  bridge: MenubarBridgeV2;
+  emit: (change: MenubarChange) => void;
+}
+
+export function makeBridgeV2(overrides: Partial<MenubarBridgeV2> = {}): FakeBridgeV2 {
+  const { bridge, emit } = makeBridge(overrides);
+  return {
+    bridge: {
+      ...bridge,
+      getSnapshotV2: vi.fn(async (selection: UsageSelection) => makeSnapshotV2(selection)),
+      ...overrides,
+    } as MenubarBridgeV2,
+    emit,
+  };
+}
+
+export function quotaOf(...accounts: OfficialQuotaAccount[]): OfficialQuotaSnapshot {
+  return { asOf: DEMO_NOW, accounts };
 }
 
 /** A promise with manual resolution, for late-response ordering tests. */

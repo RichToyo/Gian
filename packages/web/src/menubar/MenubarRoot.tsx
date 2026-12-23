@@ -1,34 +1,42 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { getSkinEntry } from '@gian/shared';
 import type {
   GianMenubarBridge,
   MenubarAppearance,
   MenubarPreferences,
-  MenubarSnapshot,
-  MenubarTodo,
-  OfficialQuotaAccount,
   OfficialQuotaSnapshot,
   UsageSelection,
 } from '@gian/shared';
 import { MenubarApp } from './MenubarApp.js';
 import { quotaRefreshKey } from './quota-row.js';
 import type { QuotaLoadState } from './QuotaSection.js';
+import {
+  canRefreshQuota,
+  hasSnapshotV2,
+  isRefreshInFlightError,
+  usageViewFromV1,
+  usageViewFromV2,
+  type MenubarBridgeVersion,
+  type MenubarUsageView,
+} from './v2-types.js';
 
 const DEFAULT_SELECTION: UsageSelection = { mode: 'calendar', period: 'day' };
 
 /** Bridge-bound container: owns all data flow between window.gianMenubar and
  * the purely presentational MenubarApp. Late responses for a superseded
- * selection are discarded. Accounts owns its loading/error/retry state,
- * independently of local Token/Todo connectivity. Only an explicit row refresh
- * queries an account here; scheduled refreshes belong to the Host. */
+ * selection are discarded. An 0.8.3 bridge (getSnapshotV2) supplies active
+ * tokens and the Official Quota cache in one read; an older bridge falls back
+ * to the v1 snapshot, mapped into the same view, with quota read-only. The v1
+ * Todo fields are ignored. Official Quota owns its loading/error/retry state,
+ * independently of local token connectivity. Only an explicit row Refresh
+ * queries an account; scheduled refreshes belong to the Host. */
 export function MenubarRoot({ bridge }: { bridge: GianMenubarBridge }) {
+  const source = useMemo<MenubarBridgeVersion>(() => (hasSnapshotV2(bridge) ? 'v2' : 'v1'), [bridge]);
+  const refreshAllowed = useMemo(() => canRefreshQuota(bridge), [bridge]);
   const [appearance, setAppearance] = useState<MenubarAppearance | null>(null);
   const [preferences, setPreferences] = useState<MenubarPreferences | null>(null);
   const [selection, setSelection] = useState<UsageSelection>(DEFAULT_SELECTION);
-  const [snapshot, setSnapshot] = useState<MenubarSnapshot | null>(null);
-  const [todos, setTodos] = useState<readonly MenubarTodo[]>([]);
-  const [pendingTotal, setPendingTotal] = useState(0);
-  const [todoExpanded, setTodoExpanded] = useState(false);
+  const [usage, setUsage] = useState<MenubarUsageView | null>(null);
   const [quota, setQuota] = useState<OfficialQuotaSnapshot | null>(null);
   const [quotaExpanded, setQuotaExpanded] = useState(true);
   const [quotaRefreshing, setQuotaRefreshing] = useState<ReadonlySet<string>>(new Set());
@@ -39,12 +47,10 @@ export function MenubarRoot({ bridge }: { bridge: GianMenubarBridge }) {
 
   const selectionRef = useRef(selection);
   selectionRef.current = selection;
-  const todoExpandedRef = useRef(todoExpanded);
-  todoExpandedRef.current = todoExpanded;
   const quotaExpandedRef = useRef(quotaExpanded);
   quotaExpandedRef.current = quotaExpanded;
-  const snapshotRef = useRef(snapshot);
-  snapshotRef.current = snapshot;
+  const usageRef = useRef(usage);
+  usageRef.current = usage;
   const preferencesRef = useRef(preferences);
   preferencesRef.current = preferences;
   const snapshotSeq = useRef(0);
@@ -64,7 +70,9 @@ export function MenubarRoot({ bridge }: { bridge: GianMenubarBridge }) {
   useEffect(() => {
     if (!appearance) return;
     const skin = getSkinEntry(appearance.skin);
-    document.body.dataset.theme = skin.mode === 'dark' ? 'dark' : 'warm';
+    // As in the app (theme.ts skinAttributes): the skin's own mode, so the
+    // legacy warm palette never mixes into a skin's tokens.
+    document.body.dataset.theme = skin.mode;
     document.body.dataset.skin = skin.id;
     document.body.dataset.sidebarKind = skin.kind;
     document.body.dataset.sidebarTranslucency = skin.translucency.adjustable ? 'adjustable' : 'locked';
@@ -75,53 +83,22 @@ export function MenubarRoot({ bridge }: { bridge: GianMenubarBridge }) {
   const fetchSnapshot = useCallback(async (sel: UsageSelection) => {
     const seq = ++snapshotSeq.current;
     try {
-      const next = await bridge.getSnapshot(sel);
-      if (seq !== snapshotSeq.current) return;
-      setSnapshot(next);
-      setPendingTotal(next.pendingTotal);
-      if (!todoExpandedRef.current) setTodos(next.pending);
-      setDisconnected(false);
-    } catch {
-      if (seq !== snapshotSeq.current) return;
-      setDisconnected(true);
-    }
-  }, [bridge]);
-
-  const fetchAllPending = useCallback(async () => {
-    try {
-      const next = await bridge.getPending();
-      if (!todoExpandedRef.current) return;
-      setTodos(next.pending);
-      setPendingTotal(next.pendingTotal);
-      setDisconnected(false);
-    } catch {
-      setDisconnected(true);
-    }
-  }, [bridge]);
-
-  const refreshAccount = useCallback(async (account: OfficialQuotaAccount) => {
-    if (!['eligible', 'unverified', 'auth_required'].includes(account.eligibility)) return;
-    const key = quotaRefreshKey(account);
-    if (quotaFlights.current.has(key)) return;
-    quotaFlights.current.add(key);
-    setQuotaRefreshing(prev => new Set(prev).add(key));
-    try {
-      const next = await bridge.refreshQuota(key);
-      acceptQuota(next);
-      setQuotaRefreshErrors(previous => {
-        const nextErrors = new Set(previous); nextErrors.delete(key); return nextErrors;
-      });
-    } catch {
-      if (quotaRef.current?.accounts.some(item => quotaRefreshKey(item) === key)) {
-        setQuotaRefreshErrors(previous => new Set(previous).add(key));
+      if (hasSnapshotV2(bridge)) {
+        const next = await bridge.getSnapshotV2(sel);
+        if (seq !== snapshotSeq.current) return;
+        setUsage(usageViewFromV2(next));
+        // The snapshot carries its own Official Quota cache read; the newer
+        // asOf wins against getQuota results.
+        if (acceptQuota(next.officialQuota)) setQuotaLoadState(state => (state === 'loading' ? state : 'ready'));
+      } else {
+        const next = await bridge.getSnapshot(sel);
+        if (seq !== snapshotSeq.current) return;
+        setUsage(usageViewFromV1(next));
       }
-    } finally {
-      quotaFlights.current.delete(key);
-      setQuotaRefreshing(prev => {
-        const next = new Set(prev);
-        next.delete(key);
-        return next;
-      });
+      setDisconnected(false);
+    } catch {
+      if (seq !== snapshotSeq.current) return;
+      setDisconnected(true);
     }
   }, [bridge, acceptQuota]);
 
@@ -137,6 +114,40 @@ export function MenubarRoot({ bridge }: { bridge: GianMenubarBridge }) {
       if (seq === quotaReadSeq.current) setQuotaLoadState('error');
     }
   }, [bridge, acceptQuota]);
+
+  /** Explicit owner action only: never called on a timer or a change event.
+   * A 409 means the Host already has this refresh in flight; it is not an
+   * error, so the panel re-reads the cache once instead of retrying. */
+  const refreshAgent = useCallback(async (agentId: string) => {
+    if (!refreshAllowed) return;
+    const account = quotaRef.current?.accounts.find(item => item.agentIds.includes(agentId));
+    if (!account || !['eligible', 'unverified', 'auth_required'].includes(account.eligibility)) return;
+    if (quotaFlights.current.has(agentId)) return;
+    quotaFlights.current.add(agentId);
+    setQuotaRefreshing(prev => new Set(prev).add(agentId));
+    const clearError = () => setQuotaRefreshErrors(previous => {
+      const nextErrors = new Set(previous); nextErrors.delete(agentId); return nextErrors;
+    });
+    try {
+      const next = await bridge.refreshQuota(agentId);
+      acceptQuota(next);
+      clearError();
+    } catch (error) {
+      if (isRefreshInFlightError(error)) {
+        clearError();
+        void loadQuota();
+      } else if (quotaRef.current?.accounts.some(item => quotaRefreshKey(item) === agentId)) {
+        setQuotaRefreshErrors(previous => new Set(previous).add(agentId));
+      }
+    } finally {
+      quotaFlights.current.delete(agentId);
+      setQuotaRefreshing(prev => {
+        const next = new Set(prev);
+        next.delete(agentId);
+        return next;
+      });
+    }
+  }, [bridge, acceptQuota, loadQuota, refreshAllowed]);
 
   useEffect(() => { void loadQuota(); }, [loadQuota]);
 
@@ -167,14 +178,10 @@ export function MenubarRoot({ bridge }: { bridge: GianMenubarBridge }) {
       setAppearance(change.appearance);
     } else if (change.type === 'local') {
       void fetchSnapshot(selectionRef.current);
-      if (todoExpandedRef.current) void fetchAllPending();
       if (quotaExpandedRef.current) void loadQuota();
     } else if (change.type === 'quota') {
-      if (quotaExpandedRef.current) {
-        void loadQuota();
-      }
+      if (quotaExpandedRef.current) void loadQuota();
     } else if (change.type === 'opened') {
-      setTodoExpanded(false);
       setQuotaExpanded(true);
       quotaExpandedRef.current = true;
       quotaReadSeq.current++;
@@ -183,7 +190,7 @@ export function MenubarRoot({ bridge }: { bridge: GianMenubarBridge }) {
       void fetchSnapshot(selectionRef.current);
       void loadQuota();
     }
-  }), [bridge, fetchSnapshot, fetchAllPending, loadQuota]);
+  }), [bridge, fetchSnapshot, loadQuota]);
 
   useEffect(() => () => { quotaReadSeq.current++; }, [bridge]);
 
@@ -199,35 +206,20 @@ export function MenubarRoot({ bridge }: { bridge: GianMenubarBridge }) {
     }
   }, [bridge, fetchSnapshot]);
 
-  const onTodoExpandedChange = useCallback((expanded: boolean) => {
-    setTodoExpanded(expanded);
-    if (expanded) {
-      void fetchAllPending();
-    } else if (snapshotRef.current) {
-      setTodos(snapshotRef.current.pending);
-      setPendingTotal(snapshotRef.current.pendingTotal);
-    }
-  }, [fetchAllPending]);
-
   const onQuotaExpandedChange = useCallback((expanded: boolean) => {
     quotaExpandedRef.current = expanded;
     setQuotaExpanded(expanded);
     if (expanded) void loadQuota();
   }, [loadQuota]);
 
-  const onTodoNavigate = useCallback((todo: MenubarTodo) => {
-    void bridge.navigate({ sessionId: todo.sessionId, revision: todo.revision }).then(valid => {
-      if (!valid) void fetchSnapshot(selectionRef.current);
-    }, () => setDisconnected(true));
-  }, [bridge, fetchSnapshot]);
-
+  // showTodoCount is retired: it passes through unchanged and nothing reads it.
   const onPreferencesChange = useCallback((next: MenubarPreferences) => {
     setPreferences(next);
     void bridge.setPreferences(next).then(setPreferences, () => {});
   }, [bridge]);
 
   const onClearStats = useCallback(() => {
-    const generation = snapshotRef.current?.today.generation;
+    const generation = usageRef.current?.today.generation;
     if (generation == null) return;
     void bridge.clearUsage({ generation, idempotencyKey: crypto.randomUUID() })
       .then(() => fetchSnapshot(selectionRef.current), () => setDisconnected(true));
@@ -239,24 +231,21 @@ export function MenubarRoot({ bridge }: { bridge: GianMenubarBridge }) {
 
   return (
     <MenubarApp
-      summary={snapshot ? snapshot.selectedRange : null}
+      usage={usage}
+      source={source}
       selection={selection}
-      todos={todos}
-      pendingTotal={pendingTotal}
-      todoExpanded={todoExpanded}
       quota={quota}
       quotaExpanded={quotaExpanded}
       quotaRefreshing={quotaRefreshing}
       quotaLoadState={quotaLoadState}
       quotaRefreshFailed={quotaRefreshErrors.size > 0}
+      canRefreshQuota={refreshAllowed}
       preferences={preferences}
       disconnected={disconnected}
       openedTick={openedTick}
       onSelectSelection={onSelectSelection}
-      onTodoNavigate={onTodoNavigate}
-      onTodoExpandedChange={onTodoExpandedChange}
       onQuotaExpandedChange={onQuotaExpandedChange}
-      onQuotaRefresh={refreshAccount}
+      onQuotaRefresh={agentId => { void refreshAgent(agentId); }}
       onQuotaRetry={() => { void loadQuota(); }}
       onPreferencesChange={onPreferencesChange}
       onClearStats={onClearStats}

@@ -1,0 +1,642 @@
+package slackbridge
+
+import (
+	"context"
+	"errors"
+	"net/url"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	c "github.com/RichToyo/Gian-IM/pkg/contract"
+)
+
+// A manager represents one workspace. Publish complete directory snapshots so
+// live events never observe half a users.list pagination pass.
+type workspaceState struct {
+	sync.RWMutex
+	directory  map[string]slackPerson
+	expires    time.Time
+	channels   map[string][]string
+	creators   map[string]string
+	rosters    map[string]channelRoster
+	generation map[string]uint64
+	errCode    string
+	syncing    bool
+	lastSync   string
+}
+type slackPerson struct {
+	MemberProfile
+	verified      bool
+	deleted       bool
+	userID, botID string
+}
+type slackUser struct {
+	ID       string `json:"id"`
+	Name     string `json:"name"`
+	RealName string `json:"real_name"`
+	IsBot    bool   `json:"is_bot"`
+	Deleted  bool   `json:"deleted"`
+	Profile  struct {
+		BotID   string `json:"bot_id"`
+		Display string `json:"display_name"`
+		Real    string `json:"real_name"`
+		Image   string `json:"image_192"`
+		Small   string `json:"image_72"`
+	} `json:"profile"`
+}
+
+type pageMetadata struct {
+	Next string `json:"next_cursor"`
+}
+
+func firstText(values ...string) string {
+	for _, v := range values {
+		if s := strings.TrimSpace(v); s != "" {
+			return s
+		}
+	}
+	return ""
+}
+
+func (m *Manager) syncStatus() (bool, string, string) {
+	m.workspace.RLock()
+	defer m.workspace.RUnlock()
+	return m.workspace.syncing, m.workspace.lastSync, m.workspace.errCode
+}
+
+func (m *Manager) requestSync() {
+	select {
+	case m.syncCh <- struct{}{}:
+	default:
+	}
+}
+
+func (m *Manager) runWorkspaceSync(ctx context.Context) {
+	timer := time.NewTicker(5 * time.Minute)
+	defer timer.Stop()
+	m.requestSync()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-timer.C:
+		case <-m.syncCh:
+		}
+		if ctx.Err() != nil {
+			return
+		}
+		m.workspace.Lock()
+		m.workspace.syncing = true
+		m.workspace.Unlock()
+		pass, cancel := context.WithTimeout(ctx, 4*time.Minute)
+		err := m.reconcile(pass)
+		cancel()
+		m.workspace.Lock()
+		m.workspace.syncing = false
+		m.workspace.lastSync = time.Now().UTC().Format(time.RFC3339Nano)
+		m.workspace.errCode = ClassifyErrorCode(err)
+		m.workspace.Unlock()
+		if err != nil && ctx.Err() == nil {
+			m.logger.Warn("Slack workspace sync incomplete", "code", ClassifyErrorCode(err))
+		}
+	}
+}
+
+func (m *Manager) refreshDirectory(ctx context.Context, client *SlackClient) error {
+	m.workspace.RLock()
+	fresh := time.Now().Before(m.workspace.expires)
+	m.workspace.RUnlock()
+	if fresh {
+		return nil
+	}
+	people := make(map[string]slackPerson)
+	q := url.Values{"limit": {"200"}}
+	for {
+		var page struct {
+			Members  []slackUser  `json:"members"`
+			Metadata pageMetadata `json:"response_metadata"`
+		}
+		if err := client.callGet(ctx, "users.list", client.botToken, q, &page); err != nil {
+			return err
+		}
+		if page.Members == nil {
+			return errors.New("missing Slack directory members")
+		}
+		for _, u := range page.Members {
+			if u.ID == "" {
+				continue
+			}
+			p := slackPerson{userID: u.ID, botID: u.Profile.BotID, verified: true, deleted: u.Deleted}
+			p.ID = "slack_" + u.ID
+			p.Kind = c.Human
+			if u.IsBot || p.botID != "" {
+				p.Kind = c.Bot
+			}
+			p.Handle = u.Name
+			p.DisplayName = firstText(u.Profile.Display, u.Profile.Real, u.RealName, u.Name, "Slack member")
+			p.AvatarURL = firstText(u.Profile.Image, u.Profile.Small)
+			people[u.ID] = p
+			if p.botID != "" {
+				people[p.botID] = p
+			}
+		}
+		if page.Metadata.Next == "" {
+			break
+		}
+		q.Set("cursor", page.Metadata.Next)
+	}
+	m.workspace.Lock()
+	m.workspace.directory = people
+	m.workspace.expires = time.Now().Add(10 * time.Minute)
+	m.workspace.Unlock()
+	return nil
+}
+
+type channelRoster struct {
+	users   map[string]bool
+	expires time.Time
+}
+
+// Caller holds the workspace write lock.
+func (w *workspaceState) invalidateRoster(id string) {
+	if w.generation == nil {
+		w.generation = make(map[string]uint64)
+	}
+	w.generation[id]++
+	delete(w.rosters, id)
+}
+
+// A join or leave also invalidates any pagination already in flight.
+func (m *Manager) channelUsers(ctx context.Context, id string, client *SlackClient) (map[string]bool, uint64) {
+	w := &m.workspace
+	w.RLock()
+	entry, gen := w.rosters[id], w.generation[id]
+	w.RUnlock()
+	if time.Now().Before(entry.expires) {
+		return entry.users, gen
+	}
+	users := map[string]bool{}
+	q := url.Values{"channel": {id}, "limit": {"200"}}
+	for {
+		var page struct {
+			Members  []string     `json:"members"`
+			Metadata pageMetadata `json:"response_metadata"`
+		}
+		if err := client.callGet(ctx, "conversations.members", client.botToken, q, &page); err != nil || page.Members == nil {
+			return nil, gen
+		}
+		for _, uid := range page.Members {
+			if uid != "USLACKBOT" {
+				users[uid] = true
+			}
+		}
+		if page.Metadata.Next == "" {
+			break
+		}
+		q.Set("cursor", page.Metadata.Next)
+	}
+	w.Lock()
+	defer w.Unlock()
+	if gen != w.generation[id] {
+		return nil, gen
+	}
+	if w.rosters == nil {
+		w.rosters = map[string]channelRoster{}
+	}
+	w.rosters[id] = channelRoster{users, time.Now().Add(time.Minute)}
+	return users, gen
+}
+
+// SoloTarget never falls back to the additive IM mirror for mapped channels.
+func (m *Manager) SoloTarget(ctx context.Context, msg c.Message) (string, bool) {
+	id, mapped, err := m.store.SlackChannelForGian(msg.ConversationID)
+	if err != nil {
+		return "", true
+	}
+	if !mapped {
+		return "", false
+	}
+	m.mu.RLock()
+	enabled := m.cfg.Enabled
+	m.mu.RUnlock()
+	if !enabled || !isChannel(id) || msg.Sender.Kind != c.Human || strings.Contains(msg.Body, "<@") {
+		return "", true
+	}
+	client, _ := m.channelClient(id)
+	if client == nil || !client.HasBotToken() {
+		return "", true
+	}
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	users, gen := m.channelUsers(ctx, id, client)
+	if len(users) == 0 || m.refreshDirectory(ctx, client) != nil {
+		return "", true
+	}
+	apps := m.botAppConfigs()
+	owner := m.host.LocalOwner()
+	w := &m.workspace
+	w.RLock()
+	defer w.RUnlock()
+	if gen != w.generation[id] {
+		return "", true
+	}
+	human := msg.Sender.ID == owner.ID
+	var bot string
+	for uid := range users {
+		p := w.directory[uid]
+		if !p.verified {
+			return "", true
+		}
+		if p.Kind == c.Bot {
+			if bot != "" {
+				return "", true
+			}
+			bot = uid
+		} else if p.ID == msg.Sender.ID {
+			human = true
+		}
+	}
+	if human && bot != "" {
+		for _, app := range apps {
+			if app.SlackBotUserID == bot {
+				return app.GianMemberID, true
+			}
+		}
+	}
+	return "", true
+}
+
+func (m *Manager) channelClient(id string) (*SlackClient, string) {
+	m.workspace.RLock()
+	bots := m.workspace.channels[id]
+	if len(bots) == 0 && m.workspace.creators[id] != "" {
+		bots = []string{m.workspace.creators[id]}
+	}
+	m.workspace.RUnlock()
+	for _, bot := range bots {
+		if app := m.botAppByMemberOrBotID(bot); app != nil && app.client.HasBotToken() {
+			return app.client, TokenKindBotAppPrefix + bot
+		}
+	}
+	return m.primaryClient(), TokenKindBot
+}
+
+func (m *Manager) mentionDirectory() ([]MemberProfile, []BotAppConfig) {
+	members, apps := m.allMembers(), m.botAppConfigs()
+	local := map[string]bool{}
+	for _, a := range apps {
+		local[a.SlackBotUserID] = true
+	}
+	if id := m.ownerSlackUserID(); id != "" {
+		local[id] = true
+		apps = append(apps, BotAppConfig{GianMemberID: m.host.LocalOwner().ID, SlackBotUserID: id})
+	}
+	m.workspace.RLock()
+	for id, p := range m.workspace.directory {
+		if id != p.userID || local[id] || p.deleted {
+			continue
+		}
+		members = append(members, p.MemberProfile)
+		if strings.HasPrefix(id, "U") || strings.HasPrefix(id, "W") {
+			apps = append(apps, BotAppConfig{GianMemberID: p.ID, SlackBotUserID: id, DisplayName: p.DisplayName})
+		}
+	}
+	m.workspace.RUnlock()
+	sort.SliceStable(apps, func(i, j int) bool { return apps[i].GianMemberID < apps[j].GianMemberID })
+	return members, apps
+}
+
+func (m *Manager) sender(ev SlackEvent) c.Actor {
+	automated := ev.User == "USLACKBOT" || ev.Subtype == "bot_message" || ev.BotID != "" || ev.AppID != "" || ev.BotProfile.Name != ""
+	if !automated && ev.User != "" && ev.User == m.ownerSlackUserID() {
+		return m.host.LocalOwner()
+	}
+	for _, app := range m.botAppConfigs() {
+		if (ev.User != "" && ev.User == app.SlackBotUserID) || (ev.BotID != "" && ev.BotID == app.SlackBotID) {
+			return c.Actor{Kind: c.Bot, ID: app.GianMemberID, HostID: m.host.LocalOwner().HostID}
+		}
+	}
+	m.workspace.RLock()
+	p, ok := m.workspace.directory[ev.User]
+	if !ok {
+		p, ok = m.workspace.directory[ev.BotID]
+	}
+	m.workspace.RUnlock()
+	if !ok {
+		p.ID = "slack_" + firstText(ev.User, ev.BotID)
+		p.Kind = c.Human
+		if automated {
+			p.Kind = c.Bot
+		}
+		p.DisplayName = firstText(ev.BotProfile.Name, ev.Username, "Slack member")
+		p.Handle = ev.Username
+		p.userID = firstText(ev.User, ev.BotID)
+		p.botID = ev.BotID
+		m.workspace.Lock()
+		if m.workspace.directory == nil {
+			m.workspace.directory = map[string]slackPerson{}
+		}
+		if _, exists := m.workspace.directory[p.userID]; !exists {
+			m.workspace.directory[p.userID] = p
+		}
+		m.workspace.Unlock()
+		members, _ := m.mentionDirectory()
+		m.host.SetSlackDirectory(members)
+	}
+	actor := p.Actor()
+	if automated {
+		actor.Kind = c.Bot
+	}
+	actor.HostID = "slack"
+	return actor
+}
+
+// Gather all local memberships before importing anything: a history item can
+// mention multiple local apps even when only the first one received the event.
+func (m *Manager) reconcile(ctx context.Context) error {
+	apps := m.botAppConfigs()
+	for _, app := range apps {
+		if app.SlackBotUserID == "" {
+			m.initBotApps(ctx)
+			apps = m.botAppConfigs()
+			break
+		}
+	}
+	sort.Slice(apps, func(i, j int) bool { return apps[i].BotID < apps[j].BotID })
+	channels := map[string][]string{}
+	names := map[string]string{}
+	var failures []error
+	var directoryErr error
+	for _, app := range apps {
+		ba := m.botAppByMemberOrBotID(app.BotID)
+		if ba == nil || !ba.client.HasBotToken() {
+			continue
+		}
+		directoryErr = m.refreshDirectory(ctx, ba.client)
+		list, err := ba.client.listChannels(ctx, "users.conversations")
+		if err != nil {
+			failures = append(failures, err)
+			continue
+		}
+		for _, ch := range list {
+			if ch.Archived || ch.IsMPIM || !isChannel(ch.ID) {
+				continue
+			}
+			channels[ch.ID] = append(channels[ch.ID], app.GianMemberID)
+			names[ch.ID] = firstText(ch.Name, ch.ID)
+		}
+	}
+	m.workspace.Lock()
+	m.workspace.channels = channels
+	for id := range channels {
+		delete(m.workspace.creators, id)
+	}
+	m.workspace.Unlock()
+	members, _ := m.mentionDirectory()
+	m.host.SetSlackDirectory(members)
+	for id, bots := range channels {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		convID, err := m.bindChannel(ctx, id, names[id], bots)
+		if err == nil && convID != "" {
+			client, _ := m.channelClient(id)
+			err = m.backfill(ctx, client, id)
+			// History needs its original senders, including bots that have since left.
+			if directoryErr == nil {
+				err = errors.Join(err, m.syncRemoteBots(ctx, client, id, convID))
+			}
+		}
+		if err != nil {
+			failures = append(failures, err)
+		}
+	}
+	return errors.Join(append(failures, directoryErr)...)
+}
+
+func (m *Manager) syncRemoteBots(ctx context.Context, client *SlackClient, id, cid string) error {
+	users, generation := m.channelUsers(ctx, id, client)
+	if users == nil {
+		return errors.New("incomplete Slack channel roster")
+	}
+	lock := m.channelLock(id)
+	lock.Lock()
+	defer lock.Unlock()
+	if current, ok, err := m.store.GianConvForSlack(id); err != nil || !ok || current != cid {
+		return err
+	}
+	m.mu.RLock()
+	local := map[string]bool{m.primaryBotUserID: true, m.primaryBotID: true}
+	m.mu.RUnlock()
+	for _, app := range m.botAppConfigs() {
+		local[app.SlackBotUserID] = true
+		local[app.SlackBotID] = true
+	}
+	delete(local, "")
+	w := &m.workspace
+	w.RLock()
+	if generation != w.generation[id] {
+		w.RUnlock()
+		return nil
+	}
+	wanted := make(map[string]bool)
+	var actors []c.Actor
+	for uid := range users {
+		p := w.directory[uid]
+		if local[uid] || local[p.botID] || p.deleted {
+			continue
+		}
+		if !p.verified {
+			// Never drop a live sender just because users.list is behind.
+			wanted["slack_"+uid] = true
+			continue
+		}
+		if p.Kind == c.Bot {
+			wanted[p.ID] = true
+			actors = append(actors, c.Actor{Kind: c.Bot, ID: p.ID, HostID: "slack"})
+		}
+	}
+	w.RUnlock()
+	lc := m.host.LocalClient()
+	conv, err := lc.GetConversation(ctx, cid)
+	if err != nil || conv.Archived || conv.Kind != c.Channel {
+		return err
+	}
+	members, err := lc.ListMembers(ctx, cid)
+	if err != nil {
+		return err
+	}
+	for _, member := range members {
+		if member.HostID == "slack" && member.Actor.Kind == c.Bot && strings.HasPrefix(member.Actor.ID, "slack_") && !wanted[member.Actor.ID] {
+			if err := lc.RemoveMember(ctx, c.RemoveMemberCmd{OpID: newOpID("slack-leave"), Actor: m.host.LocalOwner(), ConversationID: cid, MemberID: member.Actor.ID}); err != nil {
+				return err
+			}
+		}
+	}
+	if err := m.addMissingMembers(ctx, cid, members, actors); err != nil {
+		return err
+	}
+	m.host.SlackChannelReady(ctx, conv)
+	return nil
+}
+
+func isChannel(id string) bool { return strings.HasPrefix(id, "C") || strings.HasPrefix(id, "G") }
+
+func (m *Manager) bindChannel(ctx context.Context, id, name string, bots []string) (string, error) {
+	m.bindingMu.Lock()
+	defer m.bindingMu.Unlock()
+	lock := m.channelLock(id)
+	lock.Lock()
+	defer lock.Unlock()
+	lc := m.host.LocalClient()
+	if lc == nil {
+		return "", errors.New("local IM unavailable")
+	}
+	if paused, err := m.store.paused(id); err != nil || paused {
+		return "", err
+	}
+	cid, ok, err := m.store.GianConvForSlack(id)
+	if err != nil {
+		return "", err
+	}
+	if !ok {
+		conv, err := lc.CreateConversation(ctx, c.CreateConversationCmd{OpID: "slack-channel-" + id, Actor: m.host.LocalOwner(), CompanyID: m.host.LocalCompanyID(), Kind: c.Channel, Name: name})
+		if err != nil {
+			return "", err
+		}
+		cid = conv.ID
+		if err = m.store.SetChannelMap(cid, id); err != nil {
+			return "", err
+		}
+	}
+	conv, err := lc.GetConversation(ctx, cid)
+	if err != nil || conv.Kind != c.Channel || conv.Archived {
+		return "", err
+	}
+	actors := make([]c.Actor, 0, len(bots))
+	for _, bot := range bots {
+		actors = append(actors, c.Actor{Kind: c.Bot, ID: bot, HostID: m.host.LocalOwner().HostID})
+	}
+	if err = m.ensureMembers(ctx, cid, actors); err != nil {
+		return "", err
+	}
+	m.host.SlackChannelReady(ctx, conv)
+	return cid, nil
+}
+
+func (m *Manager) ensureMembers(ctx context.Context, cid string, actors []c.Actor) error {
+	members, err := m.host.LocalClient().ListMembers(ctx, cid)
+	if err != nil {
+		return err
+	}
+	return m.addMissingMembers(ctx, cid, members, actors)
+}
+
+func (m *Manager) addMissingMembers(ctx context.Context, cid string, members []c.Member, actors []c.Actor) error {
+	lc := m.host.LocalClient()
+	seen := map[string]bool{}
+	for _, member := range members {
+		seen[member.Actor.ID] = true
+	}
+	for _, actor := range actors {
+		if seen[actor.ID] {
+			continue
+		}
+		err := lc.UpsertMember(ctx, c.UpsertMemberCmd{OpID: newOpID("slack-member"), Actor: m.host.LocalOwner(), ConversationID: cid, Member: c.Member{Actor: actor, HostID: actor.HostID, Role: c.Participant}})
+		if err != nil {
+			return err
+		}
+		seen[actor.ID] = true
+	}
+	return nil
+}
+
+func (m *Manager) readTimeline(ctx context.Context, client *SlackClient, id, root string) ([]SlackEvent, error) {
+	method := "conversations.history"
+	q := url.Values{"channel": {id}, "limit": {"100"}}
+	if root != "" {
+		method = "conversations.replies"
+		q.Set("ts", root)
+	}
+	token := client.botToken
+	var messages []SlackEvent
+	for {
+		var page struct {
+			Messages []SlackEvent `json:"messages"`
+			Metadata pageMetadata `json:"response_metadata"`
+		}
+		err := client.callGet(ctx, method, token, q, &page)
+		if err != nil && root != "" && isSlackUserTokenFallbackError(err) && m.primaryClient().HasUserToken() && token == client.botToken {
+			token = m.primaryClient().userToken
+			continue
+		}
+		if err != nil {
+			return messages, err
+		}
+		messages = append(messages, page.Messages...)
+		if page.Metadata.Next == "" || (root == "" && len(messages) >= 100) {
+			break
+		}
+		q.Set("cursor", page.Metadata.Next)
+	}
+	return messages, nil
+}
+
+func (m *Manager) backfill(ctx context.Context, client *SlackClient, id string) error {
+	timeline, err := m.readTimeline(ctx, client, id, "")
+	var failures []error
+	if err != nil {
+		failures = append(failures, err)
+	}
+	for _, root := range timeline {
+		if root.ReplyCount < 1 || root.TS == "" {
+			continue
+		}
+		replies, err := m.readTimeline(ctx, client, id, root.TS)
+		if err != nil {
+			failures = append(failures, err)
+		}
+		timeline = append(timeline, replies...)
+	}
+	// Slack returns history newest first, but replies oldest first. Import in
+	// timestamp order so parent mappings exist before their children.
+	sort.SliceStable(timeline, func(i, j int) bool {
+		a, _, _ := strings.Cut(timeline[i].TS, ".")
+		b, _, _ := strings.Cut(timeline[j].TS, ".")
+		if len(a) != len(b) {
+			return len(a) < len(b)
+		}
+		return timeline[i].TS < timeline[j].TS
+	})
+	for _, ev := range timeline {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		ev.Channel = id
+		ev.history = true
+		if supportedMessage(ev.Subtype) {
+			if err := m.handleSlackMessageCreated(ctx, ev); err != nil {
+				failures = append(failures, err)
+			}
+		}
+	}
+	return errors.Join(failures...)
+}
+
+// Preserve historical mentions without executing old requests on first import.
+func staleHistory(ts string) bool {
+	seconds, _, _ := strings.Cut(ts, ".")
+	n, err := strconv.ParseInt(seconds, 10, 64)
+	return err != nil || time.Since(time.Unix(n, 0)) > 5*time.Minute
+}
+
+func supportedMessage(subtype string) bool {
+	switch subtype {
+	case "", "file_share", "thread_broadcast", "bot_message":
+		return true
+	}
+	return false
+}

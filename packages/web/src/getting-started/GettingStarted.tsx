@@ -17,7 +17,7 @@ import {
 import { AgentLoginTerminal } from '../agents/AgentLoginTerminal.js';
 import { sortCatalogItems } from '../agents/catalog-model.js';
 import { CLI_LOGIN_PLUGIN_IDS } from '../agents/login-support.js';
-import { AgentLogo } from '../components/AgentLogo.js';
+import { AgentLogo, NO_AGENT_LOGO, builtInAgentLogo } from '../components/AgentLogo.js';
 import { GitHubConnect } from '../components/GitHubConnect.js';
 import { desktopBridge } from '../desktop-bridge.js';
 import { useT } from '../i18n/index.js';
@@ -101,13 +101,13 @@ export function agentChoices(items: ProxyCatalogItem[], agents: UserAgentStatus[
     pluginId: item.pluginId,
     name: item.displayName,
     tagline: item.tagline,
-    logo: item.logo,
+    logo: builtInAgentLogo(item.pluginId) ?? NO_AGENT_LOGO,
     agent: representativeAgent(agents, item.pluginId),
   }));
   for (const agent of agents) {
     if (choices.some(choice => choice.agent?.id === agent.id)) continue;
     if (choices.some(choice => choice.pluginId === agent.pluginId)) continue;
-    choices.push({ pluginId: agent.pluginId, name: agent.name, tagline: agent.proxyName, agent });
+    choices.push({ pluginId: agent.pluginId, name: agent.name, tagline: agent.proxyName, logo: builtInAgentLogo(agent.pluginId) ?? NO_AGENT_LOGO, agent });
   }
   return choices;
 }

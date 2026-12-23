@@ -149,20 +149,78 @@ export function maskedDisplay(masked: string | null | undefined): string {
   return (masked ?? '').replace('...', '••••');
 }
 
-/** The shared app's subtitle once it is set up. */
+/** The legacy shared app's subtitle once it is set up. 0.8.3: the owner
+ *  token is not part of it (see `hasUserToken`). */
 export function sharedTokensLine(t: Translate, primary: SlackBridgePrimaryApp): string {
   const part = (set: boolean, masked: string | undefined, key: string, none: string) =>
     set ? fmt(t, key, { masked: maskedDisplay(masked) || '••••' }) : t(none);
   return [
     part(primary.botTokenSet, primary.botTokenMasked, 'slackBridge.channels.sharedBot', 'slackBridge.channels.sharedNoBot'),
     part(primary.appTokenSet, primary.appTokenMasked, 'slackBridge.channels.sharedApp', 'slackBridge.channels.sharedNoApp'),
-    part(primary.userTokenSet, primary.userTokenMasked, 'slackBridge.channels.sharedUser', 'slackBridge.channels.sharedNoUser'),
   ].join(' · ');
 }
 
-/** The shared app is set up when any of its tokens is saved. */
+/** The legacy shared app is set up when its bot or app-level token is saved. */
 export function sharedConfigured(primary: SlackBridgePrimaryApp): boolean {
-  return primary.configured || primary.botTokenSet || primary.appTokenSet || primary.userTokenSet;
+  return primary.configured || primary.botTokenSet || primary.appTokenSet;
+}
+
+// ── 0.8.3: channel discovery, the owner token and app management ─────────
+
+export type RelayState = 'relaying' | 'paused';
+
+/** A discovered channel relays while the bridge runs; otherwise it waits. */
+export function relayState(status: Pick<SlackBridgeStatus, 'running'>): RelayState {
+  return status.running ? 'relaying' : 'paused';
+}
+
+export type SyncPhase = 'syncing' | 'error' | 'synced' | 'never' | 'stopped';
+
+export interface SyncSummary {
+  phase: SyncPhase;
+  /** "Syncing…", "Last synced 09:40", "Not synced yet", "Turn on the bridge to sync". */
+  text: string;
+}
+
+/** The line next to Sync now. A failed pass still names its time. */
+export function syncSummary(t: Translate, status: Pick<SlackBridgeStatus, 'running' | 'syncing' | 'lastSyncAt' | 'syncErrorCode'>, now?: Date): SyncSummary {
+  if (status.syncing) return { phase: 'syncing', text: t('slackBridge.sync.syncing') };
+  const at = formatSince(status.lastSyncAt, now);
+  if (status.syncErrorCode) return { phase: 'error', text: at ? fmt(t, 'slackBridge.sync.failedAt', { time: at }) : t('slackBridge.sync.failed') };
+  if (!status.running) return { phase: 'stopped', text: at ? fmt(t, 'slackBridge.sync.lastStopped', { time: at }) : t('slackBridge.sync.stopped') };
+  if (at) return { phase: 'synced', text: fmt(t, 'slackBridge.sync.last', { time: at }) };
+  return { phase: 'never', text: t('slackBridge.sync.never') };
+}
+
+export type PairState = 'saved' | 'partial' | 'none';
+
+/** The app management token pair, from the two presence flags only. */
+export function managementPair(status: Pick<SlackBridgeStatus, 'hasConfigurationToken' | 'hasRefreshToken'>): PairState {
+  const config = !!status.hasConfigurationToken;
+  const refresh = !!status.hasRefreshToken;
+  if (config && refresh) return 'saved';
+  return config || refresh ? 'partial' : 'none';
+}
+
+/** Create, Update and Delete Slack app need the whole pair. */
+export function canManageApps(status: Pick<SlackBridgeStatus, 'hasConfigurationToken' | 'hasRefreshToken'>): boolean {
+  return managementPair(status) === 'saved';
+}
+
+/** Slack app IDs (the Host's check for update and delete). */
+export const APP_ID = /^A[A-Z0-9_]{2,31}$/;
+
+/** Only https links on slack.com hosts are offered as Install / app token links. */
+export function slackLink(url: string | null | undefined): string | null {
+  if (!url) return null;
+  try {
+    const parsed = new URL(url);
+    if (parsed.protocol !== 'https:' || parsed.username || parsed.password) return null;
+    if (parsed.hostname !== 'slack.com' && !parsed.hostname.endsWith('.slack.com')) return null;
+    return parsed.toString();
+  } catch {
+    return null;
+  }
 }
 
 /** Relayed channels: every mapping that is not a bot's direct message. */
@@ -210,8 +268,12 @@ export const MEMBER_ID = /^[UW][A-Z0-9_]{3,31}$/;
 /** Slack channel IDs for the relayed list (public `C…`, private `G…`). */
 export const CHANNEL_ID = /^[CG][A-Z0-9]{2,}$/;
 
-export type TokenKind = 'bot' | 'app' | 'user';
-export const TOKEN_PREFIX: Record<TokenKind, string> = { bot: 'xoxb-', app: 'xapp-', user: 'xoxp-' };
+export type TokenKind = 'bot' | 'app' | 'user' | 'configuration' | 'refresh';
+export const TOKEN_PREFIX: Record<TokenKind, string> = {
+  bot: 'xoxb-', app: 'xapp-', user: 'xoxp-',
+  // The app management pair (Slack › Your App Configuration Tokens).
+  configuration: 'xoxe.xoxp-', refresh: 'xoxe-',
+};
 
 /** A pasted token, trimmed; valid when it has its kind's prefix and more. */
 export function tokenValid(kind: TokenKind, value: string): boolean {

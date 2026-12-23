@@ -141,7 +141,7 @@ export function assertNextCatalogSequence({ sequence, issuedAt, baseSequence, pu
 }
 
 export function catalogDocumentationReleaseNotes(sequence, baseRepository, baseTag) {
-  return `Signed Catalog sequence ${sequence}: English Proxy descriptions, tutorials, and version histories. Legacy locale keys remain only for wire compatibility. Executable and certification coordinates are unchanged from ${baseRepository}@${baseTag}; no Proxy or App release. Older clients retain the original v1 documents.`;
+  return `Signed Catalog sequence ${sequence}: signed catalog.json and catalog.sig. Executable and certification coordinates are unchanged from ${baseRepository}@${baseTag}; no Proxy or App release.`;
 }
 
 export function selectReleaseDefinitions(definitions, selection) {

@@ -6,15 +6,21 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"time"
 )
 
 const maxRequestBodyBytes = 64 * 1024
 
-// RegisterRoutes mounts the v0.8.2 Local Slack Bridge REST API under /api/slack-bridge/*.
+// RegisterRoutes mounts the Local Slack Bridge REST API under /api/slack-bridge/*.
 // Outer Desktop/Web auth middleware is enforced by httpapi.NewHandler.
 func (m *Manager) RegisterRoutes(mux *http.ServeMux) {
 	if m == nil || mux == nil {
 		return
+	}
+	mux.HandleFunc("POST /api/slack-bridge/sync", m.handleSync)
+	mux.HandleFunc("PUT /api/slack-bridge/apps/tokens", m.handleAppTokens)
+	for _, action := range []string{"create", "update", "delete"} {
+		mux.HandleFunc("POST /api/slack-bridge/apps/"+action, func(w http.ResponseWriter, r *http.Request) { m.handleManifestAction(w, r, action) })
 	}
 	mux.HandleFunc("GET /api/slack-bridge/status", m.handleGetStatus)
 	mux.HandleFunc("PUT /api/slack-bridge/config", m.handlePutConfig)
@@ -96,6 +102,20 @@ func (m *Manager) writeAPIError(w http.ResponseWriter, err error) {
 		"code":  "INTERNAL_ERROR",
 		"error": "internal server error",
 	})
+}
+
+func (m *Manager) handleSync(w http.ResponseWriter, req *http.Request) {
+	m.lifecycleMu.Lock()
+	defer m.lifecycleMu.Unlock()
+	if !m.running {
+		writeJSONResponse(w, 409, map[string]string{"code": "BRIDGE_STOPPED", "error": "enable the Slack bridge first"})
+		return
+	}
+	m.workspace.Lock()
+	m.workspace.expires = time.Time{}
+	m.workspace.Unlock()
+	m.requestSync()
+	writeJSONResponse(w, 202, map[string]bool{"queued": true})
 }
 
 func (m *Manager) handleGetStatus(w http.ResponseWriter, req *http.Request) {

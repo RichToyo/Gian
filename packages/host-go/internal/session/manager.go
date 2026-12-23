@@ -82,6 +82,7 @@ type ManagerOptions struct {
 	BundledProxies     map[string]string
 	DevRuntimeBins     map[string]string
 	AutoSpawnOnInspect bool
+	BackgroundQuota    bool
 	InteractionTimeout time.Duration
 	DataDir            string
 	SecretStore        agentlaunch.SecretStore
@@ -185,9 +186,10 @@ type Manager struct {
 	dataDir                 string
 	secretStore             agentlaunch.SecretStore
 
-	writeMu sync.Mutex
-	events  *EventStore
-	usage   *UsageStore
+	writeMu   sync.Mutex
+	events    *EventStore
+	usage     *UsageStore
+	quotaBusy sync.Map
 
 	liveMu             sync.RWMutex
 	closed             bool
@@ -273,6 +275,15 @@ func NewManager(ctx context.Context, opts ManagerOptions) (*Manager, error) {
 	if err := m.reconcileOrphanedStateOnBoot(ctx); err != nil {
 		bgCancel()
 		return nil, fmt.Errorf("session: startup reconciliation failed: %w", err)
+	}
+	if opts.BackgroundQuota && m.autoSpawnOnInspect && m.proxySpawner != nil && m.catalogMgr != nil {
+		m.bgWG.Go(func() {
+			runCtx, cancel := context.WithCancel(m.bgCtx)
+			defer cancel()
+			stop := context.AfterFunc(ctx, cancel)
+			defer stop()
+			m.runQuotaRefresh(runCtx)
+		})
 	}
 	return m, nil
 }
@@ -6315,6 +6326,13 @@ func (m *Manager) handleProxyNotification(n *proxy.Notification) {
 
 	// P1-15: Check if this notification targets an active live SideChat stream first!
 	if sc, scErr := m.getSidechatInternal(ctx, sessID); scErr == nil {
+		if usage, ok := n.Data.(proxy.UsageUpdatedData); ok && usage.Conversation != nil {
+			// A sidechat inherits the agent, not the parent's cumulative cursor.
+			if parent, err := m.GetSession(ctx, sc.ParentSessionID); err == nil {
+				source := m.resolveUsageSourceKey(ctx, parent, proxy.CanonicalProviderID(parent.Executor), "sidechat:"+sc.ID)
+				m.recordProxyUsage(ctx, parent, n, usage, source, activeTurnStarted)
+			}
+		}
 		m.handleSidechatNotification(ctx, sc, n)
 		return
 	}
@@ -6498,7 +6516,7 @@ func (m *Manager) recordProxyUsage(ctx context.Context, sess storage.Session, n 
 		// P2-02: Always resolve HOME consistently on fallback path!
 		sourceKey = m.resolveUsageSourceKey(ctx, sess, pluginID, nativeID)
 	}
-	_ = m.usage.RecordSample(ctx, UsageSample{
+	err := m.usage.RecordSample(ctx, UsageSample{
 		SourceKey:     sourceKey,
 		SampleKey:     n.EventID,
 		AgentID:       sess.AgentID,
@@ -6512,12 +6530,17 @@ func (m *Manager) recordProxyUsage(ctx context.Context, sess storage.Session, n 
 		ObservedAt:    nowMs,
 		TimeBasis:     "provider",
 		Totals: UsageTotals{
-			TotalTokens:     total,
-			InputTokens:     d.Conversation.InputTokens,
-			OutputTokens:    d.Conversation.OutputTokens,
-			CacheReadTokens: d.Conversation.CachedInputTokens,
+			TotalTokens:      total,
+			InputTokens:      d.Conversation.InputTokens,
+			OutputTokens:     d.Conversation.OutputTokens,
+			CacheReadTokens:  d.Conversation.CachedInputTokens,
+			CacheWriteTokens: d.Conversation.CacheWriteTokens,
+			ReasoningTokens:  d.Conversation.ReasoningTokens,
 		},
 	})
+	if err != nil {
+		slog.Warn("session: usage sample not recorded", "plugin", pluginID, "error", err)
+	}
 }
 
 // handleInteractionRequested returns false if interactionId already exists (P0-04: never overwrite resolved state!).
@@ -7966,6 +7989,7 @@ func (m *Manager) sendSidechatMessage(ctx context.Context, sc sidechatRecord, in
 		return DeliveryReceipt{}, ErrSessionBusy
 	}
 	ls.activeTurnID = turnID
+	ls.activeTurnStarted = time.Now().UnixMilli()
 	client := ls.client
 	streamID := ls.streamID
 	m.liveMu.Unlock()
@@ -8063,6 +8087,7 @@ func (m *Manager) handleSidechatNotification(ctx context.Context, sc sidechatRec
 		m.liveMu.Lock()
 		if ls := m.live[sc.ID]; ls != nil && ls.activeTurnID == n.TurnID {
 			ls.activeTurnID = ""
+			ls.activeTurnStarted = 0
 		}
 		m.liveMu.Unlock()
 	}
@@ -8494,16 +8519,11 @@ func (m *Manager) MenubarSnapshot(ctx context.Context, mode, period string) (Men
 	if err != nil {
 		return MenubarSnapshot{}, err
 	}
-	pending, total, err := m.PendingItems(ctx, 3)
-	if err != nil {
-		return MenubarSnapshot{}, err
-	}
 	return MenubarSnapshot{
 		AsOf:          today.AsOf,
 		Today:         today,
 		SelectedRange: selected,
-		PendingTotal:  total,
-		Pending:       pending,
+		Pending:       []MenubarTodo{}, // Legacy guard requires both empty pending fields.
 	}, nil
 }
 

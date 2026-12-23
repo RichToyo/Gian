@@ -43,12 +43,38 @@ CREATE TABLE IF NOT EXISTS channel_map (
 	created_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS uploaded_files (
+	slack_channel_id TEXT NOT NULL,
+	file_id TEXT NOT NULL,
+	PRIMARY KEY(slack_channel_id,file_id)
+);
+
+CREATE TABLE IF NOT EXISTS paused_channels (slack_channel_id TEXT PRIMARY KEY, gian_conv_id TEXT NOT NULL);
+
+CREATE TRIGGER IF NOT EXISTS pause_channel AFTER DELETE ON channel_map
+WHEN OLD.slack_channel_id NOT LIKE 'D%'
+BEGIN
+	INSERT OR IGNORE INTO paused_channels VALUES(OLD.slack_channel_id,OLD.gian_conv_id);
+END;
+
+CREATE TRIGGER IF NOT EXISTS resume_channel AFTER INSERT ON channel_map
+BEGIN
+	DELETE FROM paused_channels WHERE slack_channel_id=NEW.slack_channel_id;
+END;
+
+CREATE TRIGGER IF NOT EXISTS remap_channel AFTER UPDATE OF slack_channel_id ON channel_map
+WHEN OLD.slack_channel_id != NEW.slack_channel_id
+BEGIN
+	INSERT OR IGNORE INTO paused_channels VALUES(OLD.slack_channel_id,OLD.gian_conv_id);
+	DELETE FROM paused_channels WHERE slack_channel_id=NEW.slack_channel_id;
+END;
+
 CREATE TABLE IF NOT EXISTS message_map (
 	gian_msg_id TEXT PRIMARY KEY,
 	gian_conv_id TEXT NOT NULL,
 	gian_root_id TEXT NOT NULL DEFAULT '',
 	slack_channel_id TEXT NOT NULL,
-	slack_ts TEXT NOT NULL UNIQUE,
+	slack_ts TEXT NOT NULL,
 	slack_thread_ts TEXT NOT NULL DEFAULT '',
 	origin TEXT NOT NULL,
 	slack_token_kind TEXT NOT NULL DEFAULT 'bot',
@@ -57,7 +83,7 @@ CREATE TABLE IF NOT EXISTS message_map (
 	created_at TEXT NOT NULL
 );
 
-CREATE INDEX IF NOT EXISTS idx_message_map_slack_chan_ts
+CREATE UNIQUE INDEX IF NOT EXISTS message_channel_timestamp
 	ON message_map(slack_channel_id, slack_ts);
 
 CREATE INDEX IF NOT EXISTS idx_message_map_gian_conv
@@ -136,6 +162,10 @@ func OpenStore(path string) (*Store, error) {
 		_ = db.Close()
 		return nil, fmt.Errorf("slackbridge: init schema: %w", err)
 	}
+	if err := migrateMessageMap(db); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
 	if isFile {
 		if err := os.Chmod(path, 0o600); err != nil {
 			_ = db.Close()
@@ -143,6 +173,68 @@ func OpenStore(path string) (*Store, error) {
 		}
 	}
 	return &Store{db: db}, nil
+}
+
+// Earlier releases enforced unique timestamps across unrelated channels.
+// Rebuild only that legacy table, preserving mapping and reaction IDs.
+func migrateMessageMap(db *sql.DB) error {
+	var legacy bool
+	if err := db.QueryRow(`SELECT EXISTS(SELECT 1 FROM pragma_index_list('message_map') WHERE origin='u')`).Scan(&legacy); err != nil || !legacy {
+		return err
+	}
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	_, err = tx.Exec(`ALTER TABLE message_map RENAME TO message_map_legacy;
+DROP INDEX message_channel_timestamp;
+DROP INDEX idx_message_map_gian_conv;` + bridgeSchema + `
+INSERT INTO message_map SELECT * FROM message_map_legacy;
+DROP TABLE message_map_legacy;`)
+	if err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func (s *Store) pausedLocal(id string) (bool, error) {
+	var paused bool
+	err := s.db.QueryRow("SELECT EXISTS(SELECT 1 FROM paused_channels WHERE gian_conv_id=?)", id).Scan(&paused)
+	return paused, err
+}
+
+func (s *Store) paused(channel string) (bool, error) {
+	var paused bool
+	err := s.db.QueryRow("SELECT EXISTS(SELECT 1 FROM paused_channels WHERE slack_channel_id=?)", channel).Scan(&paused)
+	return paused, err
+}
+
+const pendingFilePrefix = "file:"
+
+func (s *Store) resolveFileShare(ev SlackEvent) (bool, error) {
+	for _, file := range ev.Files {
+		result, err := s.db.Exec("UPDATE message_map SET slack_ts=? WHERE slack_channel_id=? AND slack_ts=?",
+			ev.TS, ev.Channel, pendingFilePrefix+file.ID)
+		if err != nil {
+			return false, err
+		}
+		if n, err := result.RowsAffected(); n != 0 || err != nil {
+			return n != 0, err
+		}
+	}
+	return false, nil
+}
+
+func (s *Store) recordUpload(channel, file string) error {
+	_, err := s.db.Exec("INSERT OR IGNORE INTO uploaded_files VALUES(?,?)", channel, file)
+	return err
+}
+
+func (s *Store) uploaded(channel, file string) (bool, error) {
+	var found bool
+	err := s.db.QueryRow("SELECT EXISTS(SELECT 1 FROM uploaded_files WHERE slack_channel_id=? AND file_id=?)", channel, file).Scan(&found)
+	return found, err
 }
 
 // Close closes the underlying SQLite connection.
@@ -443,6 +535,10 @@ func scanMessageMapping(row *sql.Row) (MessageMapping, bool, error) {
 		return MessageMapping{}, false, err
 	}
 	m.Deleted = deletedInt != 0
+	// A pending upload deduplicates replays but is not a Slack API timestamp.
+	if strings.HasPrefix(m.SlackTS, pendingFilePrefix) {
+		m.SlackTS = ""
+	}
 	return m, true, nil
 }
 

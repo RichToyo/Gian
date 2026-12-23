@@ -7,6 +7,7 @@
 .cv-composer-row.imc-row { gap: 4px; min-width: 0; flex-wrap: wrap; row-gap: 4px; }
 .imc-fill { flex: 1 1 0; min-width: 0; }
 .imc-editor { position: relative; }
+.imc-editor .imc-bot-menu { bottom: calc(100% + 4px); max-width: 100%; max-height: min(32vh, 280px); overflow-y: auto; }
 .imc-b { font-weight: 700; }
 .imc-i { font-style: italic; }
 .imc-s { text-decoration: line-through; }

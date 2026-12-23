@@ -217,6 +217,20 @@ function FollowedCard({ thread: followed, bots, failed, store, onOpen, onUnfollo
   const near = useNearViewport(cardRef);
   const { thread, status, retry, loadEarlier, markRead } = useInlineThread(store, followed, near);
   const [expanded, setExpanded] = useState(false);
+  useLayoutEffect(() => {
+    if (expanded || !cardRef.current) return;
+    const bodies = cardRef.current.querySelectorAll<HTMLElement>('.cv-bd');
+    const measure = () => bodies.forEach(body => {
+      body.toggleAttribute('data-overflow', body.scrollHeight > body.clientHeight);
+    });
+    measure();
+    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(measure);
+    bodies.forEach(body => {
+      observer?.observe(body);
+      for (const block of Array.from(body.children)) observer?.observe(block);
+    });
+    return () => observer?.disconnect();
+  }, [expanded, thread, followed]);
   const { root } = followed;
   const { unreadReplyCount, latestReply } = root.summary;
   const unread = isUnreadThread(followed);

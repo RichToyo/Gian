@@ -1,0 +1,41 @@
+/**
+ * Menubar harness (0.8.3 WS-3): the real panel entry (src/menubar/main.tsx)
+ * on a seeded fake window.gianMenubar, so no Host is involved.
+ *
+ *   ?menubar=<seed>   normal | mixed | quota-states | refresh | v1 | empty |
+ *                     live | near-limit (acceptance/menubar-seed.ts)
+ *   &theme=warm|dark  the appearance the bridge reports
+ *   &skin=<id>        (WS-3b) report this catalog skin instead of the
+ *                     theme's default skin; when its mode differs from
+ *                     &theme, its partner skin (Opaline <-> Moonstone)
+ *   &glass=on         (WS-3b) report a translucent frame at the skin's default
+ *                     opacity. The browser has no native window material, so
+ *                     the harness paints a flat stand-in for it behind the
+ *                     panel (light or dark by the skin's mode). Harness only.
+ *
+ * Shoot it at the real panel width (392 px); the Desktop sizes the window to
+ * the panel's preferred height, up to 640 px.
+ */
+import { getSkinEntry, isSkinId } from '@gian/shared';
+import { createSeedBridge, isMenubarSeed } from './acceptance/menubar-seed.js';
+
+const params = new URLSearchParams(location.search);
+const requested = params.get('menubar');
+const seed = isMenubarSeed(requested) ? requested : 'normal';
+const requestedTheme = params.get('theme') === 'dark' ? 'dark' : 'warm';
+const requestedSkin = params.get('skin');
+const named = isSkinId(requestedSkin) ? getSkinEntry(requestedSkin) : null;
+const skin = named ? ((named.mode === 'dark') === (requestedTheme === 'dark') ? named.id : named.partner) : undefined;
+const theme = skin ? (getSkinEntry(skin).mode === 'dark' ? 'dark' : 'warm') : requestedTheme;
+const glass = params.get('glass') === 'on';
+
+window.gianMenubar = createSeedBridge(seed, theme, { skin, glass });
+document.body.dataset.theme = theme;
+if (glass) {
+  // Stand-in for the macOS window material under a translucent panel: a flat
+  // neutral fill clipped to the panel's rounded rectangle.
+  const style = document.createElement('style');
+  style.textContent = `#root { border-radius: 12px; overflow: hidden; background: ${theme === 'dark' ? 'rgb(44 44 48)' : 'rgb(226 226 230)'}; }`;
+  document.head.append(style);
+}
+void import('../src/menubar/main.js');

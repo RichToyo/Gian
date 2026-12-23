@@ -91,9 +91,10 @@ func TestSessionProxyHelperProcess(t *testing.T) {
 	}
 
 	type activeTurn struct {
-		sessionID string
-		streamID  string
-		turnID    string
+		sessionID      string
+		streamID       string
+		turnID         string
+		holdAfterSteer bool
 	}
 	activeBySession := map[string]*activeTurn{}
 
@@ -511,6 +512,10 @@ func TestSessionProxyHelperProcess(t *testing.T) {
 			case strings.HasPrefix(text, "crash:"):
 				os.Exit(1)
 
+			case text == "hold:through-steer":
+				// Let the caller inspect the acknowledged delivery before completion drains the queue.
+				activeBySession[p.SessionID].holdAfterSteer = true
+
 			case strings.HasPrefix(text, "hold:"):
 				// Hold turn open until interrupted, steered, or spoofed.
 
@@ -556,6 +561,9 @@ func TestSessionProxyHelperProcess(t *testing.T) {
 				notifyTurn("content.delta", cur.sessionID, cur.streamID, cur.turnID, map[string]any{
 					"contentId": "steer-1", "kind": "text", "delta": "steered",
 				})
+				if cur.holdAfterSteer {
+					continue
+				}
 				notifyTurn("turn.completed", cur.sessionID, cur.streamID, cur.turnID, map[string]any{
 					"stopReason": "completed",
 				})
@@ -1323,7 +1331,8 @@ func TestPAQueuePriorityAndOriginalDelivery(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = mgr.SendMessage(ctx, SendMessageInput{SessionID: sess.ID, Text: "hold:q"}); err != nil {
+	turn, err := mgr.SendMessage(ctx, SendMessageInput{SessionID: sess.ID, Text: "hold:through-steer"})
+	if err != nil {
 		t.Fatal(err)
 	}
 	for _, kind := range []string{"worker.completed", "schedule", "worker.question", "owner", "worker.approval"} {
@@ -1348,8 +1357,12 @@ func TestPAQueuePriorityAndOriginalDelivery(t *testing.T) {
 		t.Fatal(err)
 	}
 	var n int
-	if err = db.Reader().QueryRowContext(ctx, `SELECT count(*) FROM tool_deliveries WHERE session_id=? AND ((id='owner' AND state='steered' AND turn_id IS NOT NULL) OR state='stopped')`, sess.ID).Scan(&n); err != nil || n != 5 {
-		t.Fatal(n, err)
+	if err = db.Reader().QueryRowContext(ctx, `
+		SELECT count(*) FROM tool_deliveries WHERE session_id=? AND (
+			(id='owner' AND state='steered' AND turn_id=?) OR
+			(id IN ('worker.question','worker.approval','worker.completed','schedule') AND state='stopped')
+		)`, sess.ID, turn.TurnID).Scan(&n); err != nil || n != 5 {
+		t.Fatalf("expected one original owner delivery steered into %s and four stopped deliveries, matched %d: %v", turn.TurnID, n, err)
 	}
 }
 

@@ -287,6 +287,34 @@ describe('bot Activity (by task)', () => {
     expect(panel.textContent).not.toMatch(/undefined|null|NaN/);
   });
 
+  // 0.8.3 WS-1: a result chip's URL takes the shared Option-click path to
+  // the default browser; a plain click keeps the Activity route.
+  it('opens a result chip URL in the default browser on Option-click only', async () => {
+    const openExternalUrl = vi.fn().mockResolvedValue(true);
+    window.gianDesktop = { openExternalUrl };
+    const openUrl = vi.fn();
+    try {
+      render(
+        <LocaleProvider locale="en">
+          <ActivityActionsContext.Provider value={{ openUrl } as ActivityActions}>
+            <BotActivityView bot={bot} variant="panel" view={view()} />
+          </ActivityActionsContext.Provider>
+        </LocaleProvider>,
+      );
+      const chip = [...screen.getByTestId('activity-done').querySelectorAll<HTMLButtonElement>('button.av-chip')]
+        .find(button => button.textContent?.includes('PR #231'))!;
+      expect(chip).toBeTruthy();
+      expect(fireEvent.click(chip, { altKey: true })).toBe(false);
+      await waitFor(() => expect(openExternalUrl).toHaveBeenCalledWith('https://github.com/x/y/pull/231'));
+      expect(openUrl).not.toHaveBeenCalled();
+      fireEvent.click(chip);
+      expect(openUrl).toHaveBeenCalledWith('https://github.com/x/y/pull/231', false);
+      expect(openExternalUrl).toHaveBeenCalledTimes(1);
+    } finally {
+      delete window.gianDesktop;
+    }
+  });
+
   it("lists the bot's Workers and what each is doing", async () => {
     installHost(host, {
       workers: [

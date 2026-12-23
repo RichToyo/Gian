@@ -17,10 +17,12 @@ import (
 // TokenBundle holds all Slack API tokens in memory only.
 // It is NEVER persisted to SQLite, logged, or returned over HTTP APIs.
 type TokenBundle struct {
-	PrimaryBotToken  string               `json:"primary_bot_token,omitempty"`
-	PrimaryAppToken  string               `json:"primary_app_token,omitempty"`
-	PrimaryUserToken string               `json:"primary_user_token,omitempty"`
-	Bots             map[string]BotTokens `json:"bots,omitempty"`
+	ConfigurationToken string               `json:"configuration_token,omitempty"`
+	RefreshToken       string               `json:"refresh_token,omitempty"`
+	PrimaryBotToken    string               `json:"primary_bot_token,omitempty"`
+	PrimaryAppToken    string               `json:"primary_app_token,omitempty"`
+	PrimaryUserToken   string               `json:"primary_user_token,omitempty"`
+	Bots               map[string]BotTokens `json:"bots,omitempty"`
 }
 
 // BotTokens holds a single local bot's Slack Bot + App tokens in memory only.
@@ -133,12 +135,8 @@ func (s *SecretStore) Update(fn func(*TokenBundle) error) (TokenBundle, error) {
 }
 
 func cloneTokenBundle(b TokenBundle) TokenBundle {
-	out := TokenBundle{
-		PrimaryBotToken:  b.PrimaryBotToken,
-		PrimaryAppToken:  b.PrimaryAppToken,
-		PrimaryUserToken: b.PrimaryUserToken,
-		Bots:             make(map[string]BotTokens, len(b.Bots)),
-	}
+	out := b
+	out.Bots = make(map[string]BotTokens, len(b.Bots))
 	for k, v := range b.Bots {
 		out.Bots[k] = v
 	}
@@ -206,9 +204,16 @@ func (s *SecretStore) saveLocked(bundle TokenBundle) error {
 
 	var ct []byte
 	usedBackend := s.backend
+	if usedBackend == "host_file_aead" {
+		usedBackend = "keychain"
+	}
+	requiresVault := bundle.ConfigurationToken != "" || bundle.RefreshToken != "" || bundle.PrimaryUserToken != ""
 	if s.keychain != nil {
 		ct, err = s.keychain.Seal(s.profileID, plain)
 		if err != nil && errors.Is(err, im.ErrVaultUnavailable) {
+			if requiresVault {
+				return im.ErrVaultUnavailable
+			}
 			// Clean fallback to 0600 host-local AEAD key when macOS Keychain is unavailable.
 			v, vErr := s.openHostFileVault(true)
 			if vErr != nil {
@@ -218,6 +223,9 @@ func (s *SecretStore) saveLocked(bundle TokenBundle) error {
 			usedBackend = "host_file_aead"
 		}
 	} else {
+		if requiresVault {
+			return im.ErrVaultUnavailable
+		}
 		v, vErr := s.openHostFileVault(true)
 		if vErr != nil {
 			return vErr

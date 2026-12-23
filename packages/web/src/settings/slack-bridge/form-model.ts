@@ -127,9 +127,9 @@ export function hasProblems(problems: DraftProblems): boolean {
  * Q-SB2/Q-SB3): the last read's non-DM mappings with their edits, plus the
  * added rows. Direct messages are never in it.
  */
-export function savePatch(status: SlackBridgeStatus, draft: SlackBridgeDraft): Omit<SlackBridgeConfigPatch, 'enabled' | 'primaryBotToken' | 'primaryAppToken' | 'primaryUserToken'> {
+export function savePatch(status: SlackBridgeStatus, draft: SlackBridgeDraft): Omit<SlackBridgeConfigPatch, 'enabled' | 'primaryBotToken' | 'primaryAppToken' | 'userToken'> {
   const changes = draftChanges(status, draft);
-  const patch: Omit<SlackBridgeConfigPatch, 'enabled' | 'primaryBotToken' | 'primaryAppToken' | 'primaryUserToken'> = {};
+  const patch: Omit<SlackBridgeConfigPatch, 'enabled' | 'primaryBotToken' | 'primaryAppToken' | 'userToken'> = {};
   if (changes.owner) patch.ownerSlackUserId = draft.owner.trim();
   if (changes.thinking) patch.thinkingEmoji = reactionValue(draft.thinking, DEFAULT_THINKING);
   if (changes.done) patch.doneEmoji = reactionValue(draft.done, DEFAULT_DONE);

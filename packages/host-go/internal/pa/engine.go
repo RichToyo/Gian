@@ -848,6 +848,13 @@ func (e *Engine) GetBot(ctx context.Context, botID string) (Bot, error) {
 	return b, err
 }
 
+// CanAutoWake excludes unavailable bots rather than queueing implicit turns for resume.
+func (e *Engine) CanAutoWake(ctx context.Context, id string) bool {
+	var active bool
+	err := e.db.Reader().QueryRowContext(ctx, "SELECT paused = 0 AND deleted_at IS NULL FROM pa_bots WHERE id = ?", id).Scan(&active)
+	return err == nil && active
+}
+
 // GetBotBySessionID looks up an active bot by its primary session_id.
 func (e *Engine) GetBotBySessionID(ctx context.Context, sessionID string) (Bot, error) {
 	if strings.TrimSpace(sessionID) == "" {
@@ -1771,22 +1778,28 @@ func (e *Engine) FinishWorkWithOrigin(ctx context.Context, botID, jobID, summary
 	var awaitingTitle string
 	awaitingErr := tx.QueryRowContext(ctx, `
 		SELECT a.title FROM pa_assignments a
-		WHERE a.bot_id = ? AND a.job_id = ? AND EXISTS (
-			SELECT 1 FROM pa_events ev WHERE ev.assignment_id = a.id AND ev.kind = 'worker.completed'
-			AND json_extract(ev.payload_json, '$.awaiting_reply') = 1
-		) AND NOT EXISTS (
+		WHERE a.bot_id = ? AND a.job_id = ? AND a.id = (
+			SELECT latest.id FROM pa_assignments latest
+			WHERE latest.session_id = a.session_id AND latest.bot_id = a.bot_id AND latest.job_id = a.job_id
+			ORDER BY latest.created_at DESC, latest.rowid DESC LIMIT 1
+		) AND (
+			SELECT COALESCE(json_extract(ev.payload_json, '$.awaitingReply'), json_extract(ev.payload_json, '$.awaiting_reply'))
+			FROM pa_events ev WHERE ev.assignment_id = a.id AND ev.kind = 'worker.completed'
+			ORDER BY ev.created_at DESC, ev.rowid DESC LIMIT 1
+		) = 1 AND NOT EXISTS (
 			SELECT 1 FROM pa_events timer WHERE timer.bot_id = a.bot_id AND timer.kind = 'deadline.scheduled'
 			AND timer.assignment_id = a.id
+			AND julianday(json_extract(timer.payload_json, '$.due_at')) > julianday(?)
 			AND NOT EXISTS (SELECT 1 FROM pa_events stopped WHERE stopped.bot_id = timer.bot_id AND stopped.kind = 'deadline.cancelled'
 				AND json_extract(stopped.payload_json, '$.timer_id') = json_extract(timer.payload_json, '$.timer_id'))
 		) ORDER BY a.created_at, a.rowid LIMIT 1
-	`, botID, targetID).Scan(&awaitingTitle)
+	`, botID, targetID, now).Scan(&awaitingTitle)
 	if awaitingErr != nil && !errors.Is(awaitingErr, sql.ErrNoRows) {
 		_ = tx.Rollback()
 		e.writeMu.Unlock()
 		return Job{}, awaitingErr
 	}
-	if awaitingTitle != "" {
+	if awaitingErr == nil {
 		_ = tx.Rollback()
 		e.writeMu.Unlock()
 		return Job{}, fmt.Errorf("%w: Worker %q ended by asking something and waits for a reply", ErrConflict, awaitingTitle)
@@ -2821,7 +2834,7 @@ func (e *Engine) GetAssignmentBySessionID(ctx context.Context, sessionID string)
 	if strings.TrimSpace(sessionID) == "" {
 		return Assignment{}, ErrNotFound
 	}
-	row := e.db.Reader().QueryRowContext(ctx, assignmentSelectSQL+` WHERE a.session_id = ? ORDER BY a.created_at DESC LIMIT 1`, sessionID)
+	row := e.db.Reader().QueryRowContext(ctx, assignmentSelectSQL+` WHERE a.session_id = ? ORDER BY a.created_at DESC, a.rowid DESC LIMIT 1`, sessionID)
 	a, err := scanAssignment(row)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Assignment{}, ErrNotFound

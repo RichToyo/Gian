@@ -119,7 +119,8 @@ describe('Bridge card summary', () => {
 describe('masked tokens, relayed channels and validation', () => {
   it('draws masked values with dots and lists the shared app tokens', () => {
     expect(maskedDisplay('xoxb-...4444')).toBe('xoxb-••••4444');
-    expect(sharedTokensLine(t, seedStatus('connected').primaryApp)).toBe('Bot token xoxb-•••• · App-level token xapp-•••• · No user token');
+    // 0.8.3: the owner token is reported by `hasUserToken`, not by the shared app.
+    expect(sharedTokensLine(t, seedStatus('connected').primaryApp)).toBe('Bot token xoxb-•••• · App-level token xapp-••••');
   });
 
   it('never lists a direct message as a relayed channel', () => {

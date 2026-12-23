@@ -95,8 +95,16 @@
 .c8-card { padding: 14px 18px; display: flex; flex-direction: column; gap: 8px; }
 .c8-card .cap8 { display: flex; align-items: center; gap: 7px; }
 .c8-card .cap8 svg { width: 14px; height: 14px; }
-.c8-card-head { display: flex; align-items: center; justify-content: space-between; }
-.c8-health-line { display: flex; align-items: center; gap: 10px; color: var(--text-3); font: var(--fw-small) var(--type-small)/1.4 var(--font-sans); }
+.a8-detail.c8-detail, .c8-card, .c8-line, .c8-detail .a8-note, .c8-health-line > * {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+.c8-tools { display: flex; flex-wrap: wrap; gap: 6px; min-width: 0; }
+.c8-tools code { max-width: 100%; box-sizing: border-box; overflow-wrap: anywhere; min-width: 0; white-space: normal; padding: 3px 7px; border-radius: 6px; background: var(--surface-2, #8882); }
+.c8-card-head > :last-child { flex-shrink: 0; }
+.c8-card-head { flex-wrap: wrap; gap: 6px; display: flex; align-items: center; justify-content: space-between; }
+.c8-health-line { flex-wrap: wrap; display: flex; align-items: center; gap: 10px; color: var(--text-3); font: var(--fw-small) var(--type-small)/1.4 var(--font-sans); }
 .c8-detail > .c8-card { margin-top: var(--section-gap); }
 .c8-row-icon { width: 17px; height: 17px; color: var(--text-3); flex: none; }
 .c8-mount { gap: 12px; }

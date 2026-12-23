@@ -16,7 +16,7 @@ export type StartView = 'im' | 'bots' | 'last';
 
 export interface OwnerProfile {
   name: string;
-  avatar: { kind: 'letter'; color: Accent } | { kind: 'image'; dataUrl: string; color: Accent };
+  avatar: { kind: 'letter'; dataUrl?: string; color: Accent } | { kind: 'image'; dataUrl: string; color: Accent };
 }
 
 export interface V08Prefs {

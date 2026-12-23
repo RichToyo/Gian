@@ -341,6 +341,7 @@ type UsageSelection struct {
 }
 
 type UsageTotals struct {
+	ActiveTokens     *int64 `json:"activeTokens,omitempty"`
 	TotalTokens      int64  `json:"totalTokens"`
 	InputTokens      *int64 `json:"inputTokens"`
 	OutputTokens     *int64 `json:"outputTokens"`
@@ -366,6 +367,7 @@ type UsageBucket struct {
 // UsageSummary matches @gian/shared isUsageSummary exact 20 keys verbatim!
 type UsageSummary struct {
 	UsageTotals
+	ByProvider        *[]UsageGroup  `json:"byProvider,omitempty"`
 	Selection         UsageSelection `json:"selection"`
 	From              int64          `json:"from"`
 	To                int64          `json:"to"`

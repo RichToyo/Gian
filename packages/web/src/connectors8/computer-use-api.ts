@@ -4,12 +4,17 @@ export interface ComputerUseStatus {
   enabled: boolean;
   emergency_stopped: boolean;
   platform: string;
+  permission_bundle?: string | null;
   permissions: {
     screen_recording: string;
     accessibility: boolean;
   };
-  permission_instructions?: string;
-  displays: Array<{ id: number; width: number; height: number; scale_factor: number; primary: boolean }>;
+  installed: boolean;
+  binary_path: string | null;
+  version: string | null;
+  daemon_running: boolean | null;
+  tools?: string[] | null;
+  install_url: string;
 }
 
 export interface ComputerUseConnector {

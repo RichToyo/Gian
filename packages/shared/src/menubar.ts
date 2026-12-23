@@ -69,6 +69,26 @@ export interface MenubarSnapshot extends MenubarPending {
   selectedRange: UsageSummary;
 }
 
+/** Active tokens exclude cache reads. Bucket counts remain total tokens. */
+export type ActiveGroup = UsageGroup & { activeTokens: number };
+export interface UsageSummaryV2 extends UsageSummary {
+  activeTokens: number;
+  byAgent: ActiveGroup[];
+  byModel: ActiveGroup[];
+  byProvider: ActiveGroup[];
+}
+
+export interface MenubarSnapshotV2 {
+  asOf: number;
+  today: UsageSummaryV2;
+  selectedRange: UsageSummaryV2;
+  officialQuota: OfficialQuotaSnapshot;
+}
+
+export interface MenubarBridgeV2 extends GianMenubarBridge {
+  getSnapshotV2(selection: UsageSelection): Promise<MenubarSnapshotV2>;
+}
+
 /** Whole Host refresh budget, including waiting for a query slot. */
 export const OFFICIAL_QUOTA_REFRESH_TIMEOUT_MS = 35_000;
 

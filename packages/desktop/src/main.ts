@@ -40,6 +40,7 @@ import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
+  createOpenExternalLinkHandler,
   desktopRequestBoundaryUrls,
   isIsolatedMultiInstanceMode,
   isSafeExternalUrl,
@@ -60,6 +61,7 @@ import {
 import {
   FileGitHubCredentialStore,
   GitHubAuthService,
+  isApprovedAssetUrl,
   resolveGitHubOAuthClientId,
 } from './github-auth.js';
 import {
@@ -366,7 +368,13 @@ function githubClientId(): string | null {
 
 function getGitHubAuthService(): GitHubAuthService {
   if (githubAuthService) return githubAuthService;
+  // Keep redirect checks isolated from OAuth and renderer requests.
+  const assets = session.fromPartition('github-release-assets', { cache: false });
+  assets.webRequest.onBeforeRequest((details, callback) => {
+    callback({ cancel: !isApprovedAssetUrl(details.url) });
+  });
   githubAuthService = new GitHubAuthService({
+    assetFetch: (input, init) => assets.fetch(input, init),
     clientId: githubClientId(),
     store: new FileGitHubCredentialStore({ path: credentialPath('github-auth.json'), ...credentialSecrets }),
     fetch: net.fetch,
@@ -487,12 +495,18 @@ function computerUseBrokerSocketPath(): string {
 async function ensureComputerUseBroker(): Promise<void> {
   if (computerUseBroker) return;
   try {
-    computerUseController ??= new ComputerUseController({
-      artifactDirectory: join(app.getPath('userData'), 'computer-use-artifacts'),
-      electron: { desktopCapturer, screen, systemPreferences },
-    });
+    computerUseController ??= new ComputerUseController();
     if (!isIsolatedMultiInstanceMode(process.env)) {
-      globalShortcut.register('CommandOrControl+Shift+Escape', () => computerUseController?.emergencyStop());
+      globalShortcut.register('CommandOrControl+Shift+Escape', () => {
+        computerUseController?.emergencyStop();
+        // Revocation wakes the broker immediately, even if persistence fails.
+        if (isLocalMenubarOrigin(targets.hostUrl)) {
+          void session.defaultSession.fetch(new URL('/api/connectors/computer-use', targets.hostUrl).href, {
+            method: 'PUT', headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ enabled: false }),
+          }).catch(() => undefined);
+        }
+      });
     }
     const broker = new ComputerUseBroker({
       socketPath: computerUseBrokerSocketPath(),
@@ -1640,6 +1654,14 @@ ipcMain.handle('desktop:open-logs', async event => {
   return shell.openPath(logDirectory());
 });
 
+// Option-click on a web link (0.8.3 WS-1). The handler parses the URL again
+// and hands only http(s) to the OS; everything else is refused.
+ipcMain.handle('desktop:open-external-url', createOpenExternalLinkHandler({
+  isTrustedSender: isMainWindowSender,
+  openExternal: url => shell.openExternal(url),
+  onError: error => console.error('[desktop] failed to open a link in the default browser', error),
+}));
+
 // Quick Look (0.7.0): the macOS previewer shows documents the app cannot
 // render itself (spreadsheets, slides, PDFs, media). Only an existing local
 // regular file is ever handed over; nothing else is opened or executed.
@@ -1681,15 +1703,13 @@ ipcMain.handle('desktop:zoom:set', (event, percent: unknown) => {
 });
 
 const computerUsePermissionDependencies = {
-  desktopCapturer,
-  systemPreferences,
   openSettings: (pane: 'Privacy_ScreenCapture' | 'Privacy_Accessibility') =>
     shell.openExternal(`x-apple.systempreferences:com.apple.preference.security?${pane}`),
 };
 
 ipcMain.handle('desktop:computer-use:request-permissions', event => {
   if (!isMainWindowSender(event.sender)) return { supported: false };
-  return requestComputerUsePermissions(computerUsePermissionDependencies);
+  return requestComputerUsePermissions();
 });
 
 ipcMain.handle('desktop:computer-use:open-permission-settings', event => {

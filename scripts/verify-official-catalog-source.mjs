@@ -9,10 +9,15 @@ import {
   verifyOfficialCatalogSource,
 } from '../packages/proxy-catalog-contract/dist/src/index.js';
 
+import { loadSlimSource } from '../catalog/slim.mjs';
+
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const sourceRoot = join(root, 'catalog', 'official-source');
 
+const sources = await loadSlimSource(sourceRoot);
+// Legacy fixtures remain covered while new publications require real certification.
 const plugins = await loadOfficialCatalogSource(sourceRoot);
+if (sources.length !== plugins.length) throw new Error('Slim and legacy source inventories differ.');
 verifyOfficialCatalogSource(plugins);
 const signingKey = ephemeralCatalogSigningKey();
 const first = await compileOfficialCatalogSource({
@@ -39,5 +44,5 @@ for (const [path, bytes] of first.files) {
 if (plugins.some((plugin) => plugin.entry.pluginId === 'io.gian.fixture')) {
   throw new Error('Official Catalog source still contains the test fixture.');
 }
-console.log(`official Catalog source verified (${plugins.length} plugins, reproducible compile)`);
+console.log(`official Catalog source verified (${plugins.length} plugins, slim inputs and reproducible legacy fixtures)`);
 console.log('Publication remains an external gate: the pinned public key must correspond to a protected private key owned outside this repository.');

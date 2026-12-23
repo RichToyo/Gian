@@ -197,7 +197,7 @@ type BrowserRuntime interface {
 	CallBrowser(ctx context.Context, method string, params map[string]any, callerID, sessionID string) (json.RawMessage, error)
 }
 
-// ComputerRuntime decouples computer.* MCP tools from Desktop's ComputerBrokerClient.
+// ComputerRuntime decouples Cua Driver access checks from Desktop's ComputerBrokerClient.
 type ComputerRuntime interface {
 	CallComputer(ctx context.Context, method string, params map[string]any, callerID, sessionID string) (json.RawMessage, error)
 }

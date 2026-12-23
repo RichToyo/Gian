@@ -395,12 +395,6 @@ export class GianToolService {
       case 'schedule.archive': return this.scheduleState(params, 'archive');
       case 'workspace.list':
       case 'session.fork':
-      case 'computer.status':
-      case 'computer.screenshot':
-      case 'computer.mouse':
-      case 'computer.keyboard':
-      case 'computer.windows':
-      case 'computer.wait':
       case 'pa.bot.update':
       case 'pa.bots.list':
       case 'pa.job.cancel':

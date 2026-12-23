@@ -145,6 +145,7 @@ type runtimeSnapshot struct {
 	enrollmentID  string
 	client        sdk.Client
 	remote        *sdk.Remote
+	historyEvents *sdk.Remote
 	companyClient *im.CompanyClient
 	state         *syncStateStore
 	connState     im.ConnectionState
@@ -156,6 +157,7 @@ type runtimeSnapshot struct {
 // standalone local mode or enrolled remote mode, including background event
 // synchronization, offline queue replay, WS broadcasting, and PA bot wakes.
 type Runtime struct {
+	channelInitMu    sync.RWMutex
 	dataDir          string
 	standaloneHostID string
 	queuePath        string
@@ -172,6 +174,7 @@ type Runtime struct {
 	wsHub          im.WSBroadcaster
 	evBus          im.EventPublisher
 	wakeFn         WakeFunc
+	slackSolo      func(context.Context, contract.Message) (string, bool)
 	onExplicitPost func(botID, convID, rootID string)
 	onDelivered    func(contract.Message)
 	onFailed       func(contract.SendMessageCmd, *contract.Error)
@@ -197,9 +200,12 @@ type Runtime struct {
 	client        sdk.Client
 	localClient   sdk.Client
 	remote        *sdk.Remote
+	historyEvents *sdk.Remote
 	companyClient *im.CompanyClient
 	localStore    *v2sqlite.Store
-	localConvs    map[string]bool
+	localConvs    map[string]bool // presence means verified; false is a local store miss
+	routeEpoch    uint64
+	routePending  map[string]chan struct{}
 	queue         *sqlitequeue.Queue
 	state         *syncStateStore
 
@@ -211,6 +217,8 @@ type Runtime struct {
 	held                   atomic.Bool
 	localBots           map[string]LocalBot                // keyed by MemberID ("bot_<id>" or remote ID)
 	botsByID            map[string]LocalBot                // keyed by PA bot ID ("<id>")
+	slackMembers        map[string]RemoteMemberInfo
+	slackChannels       map[string]bool
 	remoteMembers       map[string]RemoteMemberInfo        // keyed by MemberID
 	lastRemoteSyncAt    time.Time
 	lastRemoteAttemptAt time.Time
@@ -508,6 +516,11 @@ func (r *Runtime) initRemoteLocked(
 	r.localHostID = localHostID
 	r.owner = contract.Actor{Kind: contract.Human, ID: ownerID, HostID: localHostID}
 	r.remote = remoteClient
+	// The SDK observes membership events during replay. Keep historical reads
+	// separate so they cannot invalidate live offline-send permissions.
+	r.historyEvents, _ = sdk.NewRemote(sdk.RemoteConfig{
+		BaseURL: normURL, SignRequest: signFn, HTTPClient: remoteHTTP, LocalHostID: localHostID,
+	})
 	if r.localClient != nil {
 		r.client = newSplitClient(r, r.localClient, remoteClient)
 	} else {
@@ -535,6 +548,7 @@ func (r *Runtime) initRemoteLocked(
 }
 
 func (r *Runtime) openLocalStoreLocked(ctx context.Context) error {
+	r.resetRoutesLocked()
 	if r.localStore != nil && r.localClient != nil {
 		if lc, err := r.localClient.ListConversations(ctx, DefaultLocalCompanyID); err == nil {
 			r.recordLocalConversationsLocked(lc)
@@ -556,9 +570,6 @@ func (r *Runtime) openLocalStoreLocked(ctx context.Context) error {
 	})
 	r.localStore = localStore
 	r.localClient = localClient
-	if r.localConvs == nil {
-		r.localConvs = make(map[string]bool)
-	}
 	if lc, lErr := localClient.ListConversations(ctx, DefaultLocalCompanyID); lErr == nil {
 		r.recordLocalConversationsLocked(lc)
 	}
@@ -576,13 +587,41 @@ func (r *Runtime) recordLocalConversationsLocked(convs []contract.Conversation) 
 	}
 }
 
-func (r *Runtime) recordLocalConversations(convs []contract.Conversation) {
-	if len(convs) == 0 {
+func (r *Runtime) resetRoutesLocked() {
+	r.routeEpoch++
+	r.localConvs = make(map[string]bool)
+	r.routePending = nil
+}
+
+func (r *Runtime) routeVersion() uint64 {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.routeEpoch
+}
+
+// Only a complete local catalog can prove that a remote ID is absent locally.
+// Never publish a snapshot that raced a mutation or a profile switch.
+func (r *Runtime) recordRoutes(epoch uint64, local, remote []contract.Conversation) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if epoch != r.routeEpoch {
 		return
 	}
-	r.mu.Lock()
-	r.recordLocalConversationsLocked(convs)
-	r.mu.Unlock()
+	r.routeEpoch++
+	if r.localConvs == nil {
+		r.localConvs = make(map[string]bool)
+	}
+	for id, wasLocal := range r.localConvs {
+		if wasLocal {
+			delete(r.localConvs, id)
+		}
+	}
+	for _, c := range remote {
+		if c.ID != "" {
+			r.localConvs[c.ID] = false
+		}
+	}
+	r.recordLocalConversationsLocked(local)
 }
 
 func (r *Runtime) markLocalConversation(convID string) {
@@ -594,6 +633,7 @@ func (r *Runtime) markLocalConversation(convID string) {
 	if r.localConvs == nil {
 		r.localConvs = make(map[string]bool)
 	}
+	r.routeEpoch++
 	r.localConvs[cid] = true
 	r.mu.Unlock()
 }
@@ -604,6 +644,7 @@ func (r *Runtime) unmarkLocalConversation(convID string) {
 		return
 	}
 	r.mu.Lock()
+	r.routeEpoch++
 	delete(r.localConvs, cid)
 	r.mu.Unlock()
 }
@@ -634,6 +675,7 @@ func (r *Runtime) initLocalLocked(ctx context.Context) error {
 		r.owner = contract.Actor{Kind: contract.Human, ID: ownerID, HostID: r.localHostID}
 	}
 	r.remote = nil
+	r.historyEvents = nil
 	r.companyClient = nil
 	r.queue = nil
 	r.state = st
@@ -712,6 +754,7 @@ func (r *Runtime) snapshot() runtimeSnapshot {
 		enrollmentID:  r.enrollmentID,
 		client:        r.client,
 		remote:        r.remote,
+		historyEvents: r.historyEvents,
 		companyClient: r.companyClient,
 		state:         r.state,
 		connState:     r.connState,
@@ -783,28 +826,80 @@ func (r *Runtime) LocalOwner() contract.Actor {
 // IsLocalConversation reports whether convID lives strictly in the local SQLite store
 // rather than on the remote VPS Gian-IM server.
 func (r *Runtime) IsLocalConversation(convID string) bool {
+	// Compatibility for callers without a request (the Slack event adapter).
+	return r.isLocalConversation(context.Background(), convID)
+}
+
+func (r *Runtime) isLocalConversation(ctx context.Context, convID string) bool {
+	local, _ := r.resolveRoute(ctx, convID)
+	return local
+}
+
+func (r *Runtime) resolveRoute(ctx context.Context, convID string) (bool, error) {
 	cid := strings.TrimSpace(convID)
 	if cid == "" {
-		return false
+		return false, nil
 	}
 	r.mu.RLock()
-	if r.mode == ModeLocal {
-		r.mu.RUnlock()
-		return true
-	}
-	if r.localConvs[cid] {
-		r.mu.RUnlock()
-		return true
-	}
-	lc := r.localClient
+	local, cached := r.localConvs[cid]
+	localOnly := r.mode == ModeLocal
 	r.mu.RUnlock()
-	if lc != nil {
-		if _, err := lc.GetConversation(context.Background(), cid); err == nil {
-			r.markLocalConversation(cid)
-			return true
-		}
+	if cached || localOnly {
+		return localOnly || local, nil
 	}
-	return false
+	for {
+		r.mu.Lock()
+		if r.mode == ModeLocal {
+			r.mu.Unlock()
+			return true, nil
+		}
+		if local, ok := r.localConvs[cid]; ok || r.localClient == nil {
+			r.mu.Unlock()
+			return local, nil
+		}
+		// Members and messages may arrive concurrently on a cold history read.
+		if pending := r.routePending[cid]; pending != nil {
+			r.mu.Unlock()
+			select {
+			case <-ctx.Done():
+				return false, ctx.Err()
+			case <-pending:
+				continue
+			}
+		}
+		if r.routePending == nil {
+			r.routePending = make(map[string]chan struct{})
+		}
+		done := make(chan struct{})
+		r.routePending[cid] = done
+		lc, epoch := r.localClient, r.routeEpoch
+		r.mu.Unlock()
+
+		_, err := lc.GetConversation(ctx, cid)
+		local := err == nil
+		var ce *contract.Error
+		if errors.As(err, &ce) && ce.Code == contract.NotFound {
+			err = nil
+		}
+
+		r.mu.Lock()
+		if r.routePending[cid] == done {
+			delete(r.routePending, cid)
+		}
+		close(done)
+		if err == nil && epoch != r.routeEpoch {
+			r.mu.Unlock()
+			continue
+		}
+		if err == nil {
+			if r.localConvs == nil {
+				r.localConvs = make(map[string]bool)
+			}
+			r.localConvs[cid] = local
+		}
+		r.mu.Unlock()
+		return local, err
+	}
 }
 
 func (r *Runtime) localActorFor(actor contract.Actor) contract.Actor {
@@ -845,7 +940,9 @@ func (r *Runtime) ListLocalBots() []LocalBot {
 
 // ListLocalConversations returns all conversations persisted strictly in the local SQLite store.
 func (r *Runtime) ListLocalConversations(ctx context.Context) ([]contract.Conversation, error) {
-	lc := r.LocalClient()
+	r.mu.RLock()
+	lc, epoch := r.localClient, r.routeEpoch
+	r.mu.RUnlock()
 	if lc == nil {
 		return nil, nil
 	}
@@ -853,7 +950,7 @@ func (r *Runtime) ListLocalConversations(ctx context.Context) ([]contract.Conver
 	if err != nil {
 		return nil, err
 	}
-	r.recordLocalConversations(convs)
+	r.recordRoutes(epoch, convs, nil)
 	return convs, nil
 }
 
@@ -920,6 +1017,8 @@ func (r *Runtime) CreateLocalChannel(ctx context.Context, name, topic string, me
 		return contract.Conversation{}, nil, &contract.Error{Code: contract.Invalid, Message: "channel name required"}
 	}
 	owner := r.LocalOwner()
+	r.channelInitMu.RLock()
+	defer r.channelInitMu.RUnlock()
 	conv, err := lc.CreateConversation(ctx, contract.CreateConversationCmd{
 		OpID:         uuid.NewString(),
 		Actor:        owner,
@@ -956,6 +1055,15 @@ func (r *Runtime) CreateLocalChannel(ctx context.Context, name, topic string, me
 	r.cacheMembers(conv.ID, members)
 	r.emitChanged("conversations", conv.ID)
 	return conv, members, nil
+}
+
+// LocalChannelMembers waits for initial member writes. The SDK publishes
+// conversation.created before the caller can issue its first UpsertMember.
+// Concurrent creators share the read lock; no Slack I/O holds either lock.
+func (r *Runtime) LocalChannelMembers(ctx context.Context, id string) ([]contract.Member, error) {
+	r.channelInitMu.Lock()
+	r.channelInitMu.Unlock()
+	return r.LocalClient().ListMembers(ctx, id)
 }
 
 // Remote returns the underlying *sdk.Remote client, or nil in local mode.
@@ -1246,6 +1354,7 @@ func (r *Runtime) Close(ctx context.Context) error {
 		}
 		r.localStore = nil
 		r.localClient = nil
+		r.resetRoutesLocked()
 	}
 	return firstErr
 }
@@ -1490,10 +1599,39 @@ func (r *Runtime) lookupLocalBot(memberID string) (LocalBot, bool) {
 	return LocalBot{}, false
 }
 
+// Slack peers only enrich the local plane. Never merge them into the
+// enrolled company's directory or its persistent refresh snapshots.
+func (r *Runtime) SetSlackDirectory(members map[string]RemoteMemberInfo) {
+	r.mu.Lock()
+	r.slackMembers = members
+	r.mu.Unlock()
+}
+
+func (r *Runtime) SlackChannelReady(ctx context.Context, conv contract.Conversation) {
+	r.markLocalConversation(conv.ID)
+	r.mu.Lock()
+	if r.slackChannels == nil {
+		r.slackChannels = map[string]bool{}
+	}
+	r.slackChannels[conv.ID] = true
+	r.mu.Unlock()
+	if !r.isHostJoined(conv.ID) {
+		r.markHostJoined(ctx, conv.ID)
+	}
+	r.cacheConversation(conv)
+	if members, err := r.LocalClient().ListMembers(ctx, conv.ID); err == nil {
+		r.cacheMembers(conv.ID, members)
+	}
+	r.emitChanged("member", conv.ID)
+}
+
 func (r *Runtime) lookupRemoteMember(memberID string) (RemoteMemberInfo, bool) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	m, ok := r.remoteMembers[memberID]
+	if !ok {
+		m, ok = r.slackMembers[memberID]
+	}
 	return m, ok
 }
 
@@ -1772,6 +1910,9 @@ func (r *Runtime) ensureRemoteMembersForMembers(_ context.Context, members []con
 			continue
 		}
 		if _, isLocal := r.localBots[id]; isLocal {
+			continue
+		}
+		if m.HostID == "slack" {
 			continue
 		}
 		if _, known := r.remoteMembers[id]; !known {
@@ -2672,6 +2813,12 @@ func (r *Runtime) refreshCompanyIDFromMe(ctx context.Context) {
 	r.companyID = cid
 	r.companyIDAuth = true
 	if prev != cid {
+		r.routeEpoch++
+		for id, local := range r.localConvs {
+			if !local {
+				delete(r.localConvs, id)
+			}
+		}
 		r.convListValid = false
 		r.convListCache = nil
 	}
@@ -3125,8 +3272,39 @@ func (r *Runtime) claimWakeKey(convID, clientMsgID, msgID string) bool {
 	return true
 }
 
+// SetSlackSoloResolver supplies authoritative membership for mirrored channels.
+func (r *Runtime) SetSlackSoloResolver(resolve func(context.Context, contract.Message) (string, bool)) {
+	r.mu.Lock()
+	r.slackSolo = resolve
+	r.mu.Unlock()
+}
+
+func (r *Runtime) soloTarget(ctx context.Context, msg contract.Message, members []contract.Member) string {
+	r.mu.RLock()
+	resolve := r.slackSolo
+	r.mu.RUnlock()
+	if resolve != nil {
+		if id, mapped := resolve(ctx, msg); mapped {
+			return id
+		}
+	}
+	if strings.HasPrefix(msg.ClientMsgID, "slk-") || msg.Sender.HostID == "slack" {
+		return ""
+	}
+	var sole string
+	for _, member := range members {
+		if member.Actor.Kind == contract.Bot {
+			if sole != "" {
+				return ""
+			}
+			sole = member.Actor.ID
+		}
+	}
+	return sole
+}
+
 func (r *Runtime) wakeForMessage(ctx context.Context, msg contract.Message, isRemote bool) {
-	if r.wakeFn == nil || msg.DeletedAt != nil {
+	if r.wakeFn == nil || msg.DeletedAt != nil || strings.HasPrefix(msg.ClientMsgID, "slk-history-") {
 		return
 	}
 	if !r.claimWakeKey(msg.ConversationID, msg.ClientMsgID, msg.ID) {
@@ -3135,6 +3313,10 @@ func (r *Runtime) wakeForMessage(ctx context.Context, msg contract.Message, isRe
 
 	snap := r.snapshot()
 	conv, members, ok := r.cachedConvAndMembers(msg.ConversationID)
+	freshMembers := false
+	if strings.HasPrefix(msg.ClientMsgID, "slk-") && !isRemote {
+		ok = false
+	}
 	if !ok && !msg.Pending {
 		if fetchedConv, err := snap.client.GetConversation(ctx, msg.ConversationID); err == nil {
 			conv = fetchedConv
@@ -3142,6 +3324,7 @@ func (r *Runtime) wakeForMessage(ctx context.Context, msg contract.Message, isRe
 			if fetchedMembers, mErr := snap.client.ListMembers(ctx, msg.ConversationID); mErr == nil {
 				members = fetchedMembers
 				r.cacheMembers(msg.ConversationID, members)
+				freshMembers = true
 				ok = true
 			}
 		}
@@ -3151,12 +3334,27 @@ func (r *Runtime) wakeForMessage(ctx context.Context, msg contract.Message, isRe
 	}
 
 	mentionSet := make(map[string]struct{}, len(msg.Mentions))
+	explicit := false
 	for _, a := range msg.Mentions {
 		mentionSet[a.ID] = struct{}{}
+		explicit = explicit || a.Kind != contract.Human
 	}
 	bodyLower := strings.ToLower(msg.Body)
+	solo := ""
+	if conv.Kind == contract.Channel && !conv.Archived && !explicit && msg.Sender.Kind == contract.Human && msg.Sender.ID != "" {
+		// Membership events may lag the send, including optimistic pending sends.
+		if !freshMembers {
+			if current, err := snap.client.ListMembers(ctx, msg.ConversationID); err == nil {
+				members, freshMembers = current, true
+			}
+		}
+		if freshMembers {
+			solo = r.soloTarget(ctx, msg, members)
+		}
+	}
 
 	var targets []LocalBot
+	var implicit LocalBot
 	for _, m := range members {
 		if m.Actor.Kind != contract.Bot || m.Actor.ID == msg.Sender.ID {
 			continue
@@ -3182,12 +3380,17 @@ func (r *Runtime) wakeForMessage(ctx context.Context, msg contract.Message, isRe
 		if !mentioned && bot.ID != "" {
 			_, mentioned = mentionSet[bot.ID]
 		}
-		if !mentioned && bot.Handle != "" && strings.Contains(bodyLower, "@"+strings.ToLower(bot.Handle)) {
+		if !explicit && !mentioned && !strings.HasPrefix(msg.ClientMsgID, "slk-") && bot.Handle != "" && strings.Contains(bodyLower, "@"+strings.ToLower(bot.Handle)) {
 			mentioned = true
 		}
 		if mentioned {
 			targets = append(targets, bot)
+		} else if solo != "" && solo == m.Actor.ID {
+			implicit = bot
 		}
+	}
+	if len(targets) == 0 && implicit.ID != "" && (r.paEngine == nil || r.paEngine.CanAutoWake(ctx, implicit.ID)) {
+		targets = append(targets, implicit)
 	}
 	if len(targets) == 0 {
 		return

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { ProxyCatalogEntry } from '@gian/shared';
-import { INTEGRATION_UNINSTALL_BLOCKED_PREFIX, type ProxyCatalogSource, type ProxyItem, type ProxyProgressFrame, type ProxyStatusEvent } from '../api.js';
+import { INTEGRATION_UNINSTALL_BLOCKED_PREFIX, type ProxyCatalogSource, type ProxyItem, type ProxyPluginEntry, type ProxyProgressFrame, type ProxyStatusEvent } from '../api.js';
 import { toast } from '../feedback.js';
 import { useT } from '../i18n/index.js';
 import { useOperationDispatch, useOperationStore, waitForRunSettle } from '../operations/use-operations.js';
@@ -25,8 +25,10 @@ export interface ProxiesState {
   loadError: string | null;
   source: ProxyCatalogSource | null;
   items: ProxyItem[];
-  /** The legacy static kind list (`proxies`), for logos and names. */
+  /** The legacy static kind list (`proxies`), for names and the fallback homepage. */
   legacy: ProxyCatalogEntry[];
+  /** The signed catalog's `plugins[]` (homepage links). */
+  plugins: ProxyPluginEntry[];
   /** Proxies whose rollback answered 409 ROLLBACK_UNAVAILABLE (Q-PD4). */
   rollbackUnavailable: ReadonlySet<string>;
   view(pluginId: string): ProxyView | null;
@@ -59,6 +61,7 @@ export function useProxies({ ws, onChanged }: { ws?: GianWs | null; onChanged?: 
   const [source, setSource] = useState<ProxyCatalogSource | null>(null);
   const [items, setItems] = useState<ProxyItem[]>([]);
   const [legacy, setLegacy] = useState<ProxyCatalogEntry[]>([]);
+  const [plugins, setPlugins] = useState<ProxyPluginEntry[]>([]);
   const [live, setLive] = useState<Record<string, LiveProxyOp>>({});
   const [errors, setErrors] = useState<Record<string, { code: string; message: string }>>({});
   const [rollbackUnavailable, setRollbackUnavailable] = useState<ReadonlySet<string>>(() => new Set());
@@ -78,6 +81,7 @@ export function useProxies({ ws, onChanged }: { ws?: GianWs | null; onChanged?: 
       setItems(body.catalog.items);
       setSource(body.catalog.source);
       setLegacy(body.proxies);
+      setPlugins(body.plugins ?? []);
       setLoadError(null);
       return body.catalog.source.state === 'error' ? null : body.catalog.items;
     } catch (error) {
@@ -271,6 +275,7 @@ export function useProxies({ ws, onChanged }: { ws?: GianWs | null; onChanged?: 
     source,
     items,
     legacy,
+    plugins,
     rollbackUnavailable,
     view: pluginId => views.get(pluginId) ?? null,
     refresh,

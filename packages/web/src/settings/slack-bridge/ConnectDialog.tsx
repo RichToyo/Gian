@@ -27,7 +27,7 @@ export interface ConnectOutcome {
   result?: SlackBridgeBotUpsertResult;
 }
 
-export function ConnectDialog({ t, bot, ownerSet, secretBackend, dispatch, onClose, onDone }: {
+export function ConnectDialog({ t, bot, ownerSet, secretBackend, dispatch, onClose, onDone, startAtTokens = false, appId }: {
   t: Translate;
   bot: SlackBridgeBot;
   ownerSet: boolean;
@@ -35,9 +35,14 @@ export function ConnectDialog({ t, bot, ownerSet, secretBackend, dispatch, onClo
   dispatch: SlackBridgeDispatch | null;
   onClose: () => void;
   onDone: (outcome: ConnectOutcome) => void;
+  /** 0.8.3: the app was created through the manifest API, so the dialog
+   *  opens on Paste tokens (Back still shows the manual steps). */
+  startAtTokens?: boolean;
+  /** 0.8.3: the created app's ID, prefilled in the App ID field. */
+  appId?: string;
 }) {
   const name = botName(bot);
-  const [view, setView] = useState<View>('manifest');
+  const [view, setView] = useState<View>(startAtTokens ? 'tokens' : 'manifest');
   const [manifest, setManifest] = useState<{ json: string } | { error: true } | null>(null);
   const [showManifest, setShowManifest] = useState(false);
   const [copied, setCopied] = useState(false);
@@ -274,7 +279,7 @@ export function ConnectDialog({ t, bot, ownerSet, secretBackend, dispatch, onClo
               {t('slackBridge.field.appId')} <span className="slb-quiet-inline">{t('slackBridge.field.optional')}</span>
             </label>
             <span className="slb-input-wrap">
-              <input ref={appIdRef} id={`slb-appid-${bot.botId}`} className="slb-input slb-mono" autoComplete="off" spellCheck={false}
+              <input ref={appIdRef} id={`slb-appid-${bot.botId}`} className="slb-input slb-mono" autoComplete="off" spellCheck={false} defaultValue={appId}
                 placeholder={t('slackBridge.field.appIdPlaceholder')} aria-describedby={`slb-appid-${bot.botId}-hint`} disabled={busy}
                 data-testid="sb-connect-app-id" />
             </span>

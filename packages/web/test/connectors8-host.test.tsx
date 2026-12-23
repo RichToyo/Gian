@@ -75,7 +75,7 @@ describe('connectors8 Host adapter', () => {
     const computer = buildRegistry([], [], null).find(entry => entry.id === 'computer-use')!;
     expect(computer.reserved).toBeUndefined();
     expect(computer.enabled).toBe(false);
-    expect(computer.mcp?.tools).toHaveLength(6);
+    expect(computer.mcp?.tools).toHaveLength(0);
     await act(() => setBrowserUseEnabled(false));
     await waitFor(() => expect(result.current?.enabled).toBe(false));
   });

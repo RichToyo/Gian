@@ -340,13 +340,13 @@ describe('Threads view', () => {
 });
 
 /** The build thread with `extra` more replies (seq after the fixture's own). */
-function adapterWithReplies(extra: number) {
+function adapterWithReplies(extra: number, preview?: string) {
   const adapter = fixtureConversations();
   const room = adapter.scenes.find(scene => scene.directory.items[0]!.channelId === 'build')!;
   const thread = room.thread as unknown as ConversationThread;
   const base = thread.items[0]!;
   for (let index = 1; index <= extra; index += 1) {
-    thread.items.push({ ...base, id: `more-${index}`, seq: base.seq + index * 10, createdAt: base.createdAt + index, text: `Follow-up ${index}` });
+    thread.items.push({ ...base, id: `more-${index}`, seq: base.seq + index * 10, createdAt: base.createdAt + index, text: preview ?? `Follow-up ${index}` });
   }
   thread.root.summary = { ...thread.root.summary, replyCount: thread.items.length };
   return { adapter, total: thread.items.length };
@@ -459,6 +459,18 @@ describe('Threads view: inline replies', () => {
     await readFollowed(new ConversationStore(adapter), withGroups.find(row => row.channelId === 'build')!,
       { id: 'mirror', createdAt: 2001 });
     expect(adapter.writes).toEqual([expect.objectContaining({ op: 'ack', input: expect.objectContaining({ rootId: 'question', throughSeq: 2 }) })]);
+  });
+
+  it('keeps list markers, inline code and trailing paragraphs in compact Markdown replies', async () => {
+    const { adapter } = adapterWithReplies(1, 'Steps:\n\n1. Run `build`\n2. Verify\n\n- Publish\n\nFinal note');
+    render(<InlineApp adapter={adapter} threads={withGroups.filter(row => row.channelId === 'build')} />);
+    const card = screen.getByTestId('followed-build-question');
+    const body = (await within(card).findByText('Final note')).closest('.cv-bd')!;
+    expect(card).toHaveAttribute('data-compact');
+    expect(body.querySelectorAll('ol > li')).toHaveLength(2);
+    expect(body.querySelector('li code')).toHaveTextContent('build');
+    expect(body.querySelector('ul > li')).toHaveTextContent('Publish');
+    expect(body).not.toHaveAttribute('data-overflow');
   });
 
   it('shows the latest two replies under the root, with View N more replies that expands and folds again', async () => {

@@ -132,7 +132,7 @@ func main() {
 		case "--version", "-v":
 			ver := strings.TrimSpace(os.Getenv(config.EnvReleaseVersion))
 			if ver == "" {
-				ver = "0.8.2"
+				ver = "0.8.3"
 			}
 			_, _ = fmt.Fprintln(os.Stdout, ver)
 			return
@@ -367,7 +367,7 @@ func run(parentCtx context.Context, opts runtimeOptions) error {
 		m45.Computer = computerBroker
 		m45.Dispatcher.SetComputerClient(computerBroker)
 		if enabled, enabledErr := mcp.ComputerUseEnabled(ctx, m45.Dispatcher); enabledErr == nil && enabled {
-			if _, configureErr := computerBroker.Call(ctx, "computer.configure", map[string]any{"enabled": true}, desktop.ComputerActor{
+			if _, configureErr := computerBroker.Call(ctx, "computer.configure", map[string]any{"enabled": true, "restore": true}, desktop.ComputerActor{
 				CallerID: "internal-session:settings-computer-use", SessionID: "settings-computer-use",
 			}); configureErr != nil {
 				logger.Warn("failed to restore Computer Use enablement; disabling it", "error", configureErr)

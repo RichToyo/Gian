@@ -19,8 +19,7 @@ const (
 )
 
 var allowedComputerMethods = map[string]bool{
-	"computer.status": true, "computer.screenshot": true, "computer.mouse": true,
-	"computer.keyboard": true, "computer.windows": true, "computer.wait": true,
+	"computer.status": true, "computer.lease": true, "computer.watch": true,
 	"computer.configure": true,
 }
 

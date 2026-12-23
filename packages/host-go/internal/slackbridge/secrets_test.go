@@ -79,7 +79,11 @@ func TestSecretStoreAEADAndHostFallbackZeroPlaintextOnDisk(t *testing.T) {
 	}
 	if err := fbStore.Save(TokenBundle{
 		PrimaryUserToken: "xoxp-111-222-333-userSecret9999",
-		Bots:             map[string]BotTokens{"bot-fb": {BotToken: secretBot, AppToken: secretApp}},
+	}); !errors.Is(err, im.ErrVaultUnavailable) {
+		t.Fatal("owner credentials require Keychain")
+	}
+	if err := fbStore.Save(TokenBundle{
+		Bots: map[string]BotTokens{"bot-fb": {BotToken: secretBot, AppToken: secretApp}},
 	}); err != nil {
 		t.Fatalf("fallback Save: %v", err)
 	}

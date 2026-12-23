@@ -1622,7 +1622,7 @@ func parseResultUsage(ev map[string]any, contextUsed *int64, currentModel string
 				}
 			}
 		}
-		var inTot, outTot, cacheTot int64
+		var inTot, outTot, cacheTot, writeTot int64
 		var sawTokens bool
 		for _, v := range mu {
 			m, ok := v.(map[string]any)
@@ -1639,7 +1639,8 @@ func parseResultUsage(ev map[string]any, contextUsed *int64, currentModel string
 			cached := cr + cc
 			inTot += inV + cached
 			outTot += outV
-			cacheTot += cached
+			cacheTot += cr
+			writeTot += cc
 			sawTokens = true
 		}
 		if sawTokens {
@@ -1649,6 +1650,7 @@ func parseResultUsage(ev map[string]any, contextUsed *int64, currentModel string
 				InputTokens:       &inTot,
 				OutputTokens:      &outTot,
 				CachedInputTokens: &cacheTot,
+				CacheWriteTokens:  &writeTot,
 				TotalTokens:       &tot,
 			}
 		}
@@ -1668,7 +1670,8 @@ func parseResultUsage(ev map[string]any, contextUsed *int64, currentModel string
 					Mode:              "delta",
 					InputTokens:       &inTot,
 					OutputTokens:      &outV,
-					CachedInputTokens: &cached,
+					CachedInputTokens: &cr,
+					CacheWriteTokens:  &cc,
 					TotalTokens:       &tot,
 				}
 			}

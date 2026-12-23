@@ -4,7 +4,7 @@
  * rows, a failed direct message and test results expand in place.
  */
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import { Copy, KeyRound, MoreHorizontal, Plug, Stethoscope, Unplug } from 'lucide-react';
+import { Copy, KeyRound, MoreHorizontal, Plug, RefreshCw, Sparkles, Stethoscope, Trash2, Unplug } from 'lucide-react';
 import { SlackBridgeRequestError, type SlackBridgeBot, type SlackBridgeBotUpsertResult, type SlackBridgeVerification } from '../../api.js';
 import { useAnchoredMenu } from '../../components/ContextMenu.js';
 import { IdentityFace } from '../../identity/IdentityFace.js';
@@ -16,6 +16,7 @@ import { isTokenErrorCode, rowErrorLeadKey, stepErrorLeadKey } from './error-cop
 import { botChecks, CheckList, failureCauses, Note, Spinner, StatusChip } from './parts.js';
 import { botDetail, botDetailKind, botName, botStateLine, chipFor, isConfigured, normalizeState } from './status-model.js';
 import { pickSteps } from './ConnectDialog.js';
+import { AppCreatedPanel, type CreatedApp } from './AppDialogs.js';
 
 type TestOutcome =
   | { kind: 'result'; result: SlackBridgeVerification }
@@ -28,15 +29,28 @@ export interface BotRowActions {
   copyManifest: (bot: SlackBridgeBot) => void;
   /** The direct message's Try again answered (the page applies the bot). */
   dmRetried: (result: SlackBridgeBotUpsertResult) => void;
+  /** 0.8.3 app management (only offered with the app management pair). */
+  createApp?: (bot: SlackBridgeBot) => void;
+  updateApp?: (bot: SlackBridgeBot, appId: string) => void;
+  deleteApp?: (bot: SlackBridgeBot, appId: string) => void;
+  /** After create/update: Connect… opens on Paste tokens with the app ID. */
+  connectCreated?: (bot: SlackBridgeBot, app: CreatedApp) => void;
+  dismissCreated?: (bot: SlackBridgeBot) => void;
 }
 
-export function BotRow({ t, bot, ownerSlackUserId, dispatch, actions, now }: {
+export function BotRow({ t, bot, ownerSlackUserId, dispatch, actions, now, canManageApps = false, created = null, creating = false }: {
   t: Translate;
   bot: SlackBridgeBot;
   ownerSlackUserId: string;
   dispatch: SlackBridgeDispatch | null;
   actions: BotRowActions;
   now?: Date;
+  /** The app management pair is saved (Create / Update / Delete Slack app). */
+  canManageApps?: boolean;
+  /** The app this page created or updated for the bot (until dismissed). */
+  created?: CreatedApp | null;
+  /** Create Slack app is running for this bot. */
+  creating?: boolean;
 }) {
   const name = botName(bot);
   const look = useBotLook({ id: bot.botId });
@@ -93,12 +107,16 @@ export function BotRow({ t, bot, ownerSlackUserId, dispatch, actions, now }: {
     };
     document.addEventListener('keydown', onKey, true);
     const then = (run: () => void) => () => { document.removeEventListener('keydown', onKey, true); button.focus(); run(); };
+    const appId = bot.slackAppId ?? created?.appId;
+    const manage = canManageApps && !!appId;
     openMenu(button, [
       { id: 'test', label: t('slackBridge.menu.test'), icon: Stethoscope, onSelect: then(runTest) },
       { id: 'manifest', label: t('slackBridge.menu.manifest'), icon: Copy, onSelect: then(() => actions.copyManifest(bot)) },
+      ...(manage && actions.updateApp ? [{ id: 'update-app', label: t('slackBridge.menu.updateApp'), icon: RefreshCw, onSelect: then(() => actions.updateApp!(bot, appId!)) }] : []),
       { id: 'replace', label: t('slackBridge.menu.replace'), icon: KeyRound, onSelect: then(() => actions.replace(bot)) },
       { kind: 'separator', id: 'sep' },
       { id: 'disconnect', label: t('slackBridge.menu.disconnect'), icon: Unplug, danger: true, onSelect: then(() => actions.disconnect(bot)) },
+      ...(manage && actions.deleteApp ? [{ id: 'delete-app', label: t('slackBridge.menu.deleteApp'), icon: Trash2, danger: true, onSelect: then(() => actions.deleteApp!(bot, appId!)) }] : []),
     ]);
   };
 
@@ -163,7 +181,7 @@ export function BotRow({ t, bot, ownerSlackUserId, dispatch, actions, now }: {
   }
 
   return (
-    <div className={note ? 'slb-brow has-note' : 'slb-brow'} role="group" aria-label={accessibleName} data-testid={`sb-bot-${bot.botId}`} data-state={state}>
+    <div className={note || created ? 'slb-brow has-note' : 'slb-brow'} role="group" aria-label={accessibleName} data-testid={`sb-bot-${bot.botId}`} data-state={state}>
       <div className="slb-row slb-bot-row">
         <IdentityFace name={name} look={look} size={28} shape="tile" />
         <div className="slb-row-text">
@@ -173,9 +191,17 @@ export function BotRow({ t, bot, ownerSlackUserId, dispatch, actions, now }: {
         <div className="slb-row-controls">
           <StatusChip state={state} t={t} />
           {!configured ? (
-            <Button size="sm" icon={<Plug />} onClick={() => actions.connect(bot)} data-testid={`sb-bot-connect-${bot.botId}`}>
-              {t('slackBridge.action.connect')}
-            </Button>
+            <>
+              {canManageApps && actions.createApp && !created && (
+                <Button size="sm" icon={creating ? <Spinner /> : <Sparkles />} onClick={() => actions.createApp!(bot)} disabled={creating}
+                  aria-busy={creating || undefined} data-testid={`sb-bot-create-app-${bot.botId}`}>
+                  {creating ? t('slackBridge.action.creatingApp') : t('slackBridge.action.createApp')}
+                </Button>
+              )}
+              <Button size="sm" variant={canManageApps ? 'ghost' : 'secondary'} icon={<Plug />} onClick={() => actions.connect(bot)} data-testid={`sb-bot-connect-${bot.botId}`}>
+                {t(canManageApps ? 'slackBridge.action.connectManual' : 'slackBridge.action.connect')}
+              </Button>
+            </>
           ) : (
             <>
               <Button size="sm" variant="ghost" onClick={runTest} disabled={testing} aria-busy={testing || undefined} data-testid={`sb-bot-test-button-${bot.botId}`}>
@@ -195,6 +221,19 @@ export function BotRow({ t, bot, ownerSlackUserId, dispatch, actions, now }: {
         </div>
       </div>
       {note && <div className="slb-brow-note" aria-live="polite">{note}</div>}
+      {created && (
+        <div className="slb-brow-note">
+          <AppCreatedPanel
+            t={t}
+            bot={bot}
+            app={created}
+            bound={configured}
+            onConnect={() => (configured ? actions.replace(bot) : actions.connectCreated?.(bot, created))}
+            onDismiss={() => actions.dismissCreated?.(bot)}
+            {...(!configured && canManageApps && actions.deleteApp ? { onDelete: () => actions.deleteApp!(bot, created.appId) } : {})}
+          />
+        </div>
+      )}
     </div>
   );
 }

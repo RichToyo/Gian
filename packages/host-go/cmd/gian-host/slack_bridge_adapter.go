@@ -2,6 +2,9 @@ package main
 
 import (
 	"context"
+	"encoding/json"
+	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/im"
+	"strings"
 
 	"github.com/RichToyo/Gian-IM/pkg/contract"
 	"github.com/RichToyo/Gian-IM/pkg/sdk"
@@ -19,6 +22,26 @@ type imv2SlackBridgeAdapter struct {
 }
 
 var _ slackbridge.HostAdapter = (*imv2SlackBridgeAdapter)(nil)
+
+func (a *imv2SlackBridgeAdapter) SetSlackDirectory(profiles []slackbridge.MemberProfile) {
+	members := map[string]imv2.RemoteMemberInfo{}
+	for _, p := range profiles {
+		if !strings.HasPrefix(p.ID, "slack_") {
+			continue
+		}
+		metadata, _ := json.Marshal(map[string]string{"avatar_url": p.AvatarURL})
+		members[p.ID] = imv2.RemoteMemberInfo{ID: p.ID, Handle: p.Handle, DisplayName: p.DisplayName, Kind: im.MemberKind(p.Kind), Metadata: metadata, AvatarURL: p.AvatarURL, HostDeviceID: "slack", HostLabel: "Slack"}
+	}
+	a.rt.SetSlackDirectory(members)
+}
+
+func (a *imv2SlackBridgeAdapter) SlackChannelReady(ctx context.Context, conv contract.Conversation) {
+	a.rt.SlackChannelReady(ctx, conv)
+}
+
+func (a *imv2SlackBridgeAdapter) LocalChannelMembers(ctx context.Context, id string) ([]contract.Member, error) {
+	return a.rt.LocalChannelMembers(ctx, id)
+}
 
 func (a *imv2SlackBridgeAdapter) LocalClient() sdk.Client {
 	if a == nil || a.rt == nil {

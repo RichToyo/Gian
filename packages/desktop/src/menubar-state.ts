@@ -1,9 +1,34 @@
 import { readFileSync, mkdirSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
-import { isMenubarPreferences, OFFICIAL_QUOTA_REFRESH_TIMEOUT_MS, type MenubarPreferences } from '@gian/shared';
+import {
+  isMenubarPreferences, isMenubarSnapshot, isOfficialQuotaSnapshot, OFFICIAL_QUOTA_REFRESH_TIMEOUT_MS,
+  type MenubarPreferences, type MenubarSnapshotV2,
+} from '@gian/shared';
+
+// Reuse the exact v1 guards after validating the added counters and projecting
+// all three group arrays into the same validated shape.
+export function isMenubarSnapshotV2(value: unknown): value is MenubarSnapshotV2 {
+  const record = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
+  const stripActive = (v: unknown) => {
+    if (!record(v)) return null;
+    const { activeTokens, ...rest } = v;
+    const reads = rest.cacheReadTokens ?? 0;
+    return typeof rest.totalTokens === 'number' && typeof reads === 'number' && Number.isSafeInteger(activeTokens)
+      && activeTokens === Math.max(0, rest.totalTokens - reads) ? rest : null;
+  };
+  const project = (summary: unknown) => {
+    const base = stripActive(summary);
+    if (!base || !Array.isArray(base.byAgent) || !Array.isArray(base.byProvider) || !Array.isArray(base.byModel)) return null;
+    const { byProvider, byModel, byAgent, ...rest } = base;
+    return { ...rest, byAgent: [...byAgent, ...byProvider].map(stripActive), byModel: byModel.map(stripActive) };
+  };
+  return record(value) && Object.keys(value).length === 4 && isOfficialQuotaSnapshot(value.officialQuota)
+    && isMenubarSnapshot({ asOf: value.asOf, today: project(value.today), selectedRange: project(value.selectedRange),
+      pending: [], pendingTotal: 0 });
+}
 
 export const DEFAULT_MENUBAR_PREFERENCES: MenubarPreferences = {
-  showTokens: true, showTodoCount: true, selection: { mode: 'calendar', period: 'day' },
+  showTokens: true, showTodoCount: false, selection: { mode: 'calendar', period: 'day' },
 };
 
 export const MENUBAR_WIDTH = 392;
@@ -34,11 +59,8 @@ export function formatTrayTokens(value: number): string {
   return new Intl.NumberFormat('en', { notation: 'compact', maximumFractionDigits: 1 }).format(value);
 }
 
-export function formatTrayTitle(tokens: number, pendingTotal: number, preferences: MenubarPreferences): string {
-  return [
-    preferences.showTokens ? formatTrayTokens(tokens) : '',
-    preferences.showTodoCount && pendingTotal > 0 ? String(pendingTotal) : '',
-  ].filter(Boolean).join(' \u00b7 ');
+export function formatTrayTitle(tokens: number, preferences: MenubarPreferences): string {
+  return preferences.showTokens ? formatTrayTokens(tokens) : '';
 }
 
 export function menubarBounds(tray: { x: number; y: number; width: number; height: number },

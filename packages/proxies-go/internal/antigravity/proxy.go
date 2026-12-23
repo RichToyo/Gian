@@ -99,6 +99,7 @@ type agyToolActivity struct {
 }
 
 type agyActiveTurn struct {
+	usage            *proxysdk.ConversationUsage
 	turnID           string
 	sourceTurnID     string
 	gen              int64
@@ -4847,7 +4848,7 @@ func (p *Proxy) settlePromptResult(sess *agySession, at *agyActiveTurn, seq int6
 		StopReason string `json:"stopReason"`
 	}
 	_ = json.Unmarshal(raw, &resp)
-	p.finishTurnCompleted(sess, at, mapACPStopReason(resp.StopReason, cancelled))
+	p.finishTurnCompleted(sess, at, mapACPStopReason(resp.StopReason, cancelled), proxysdk.PromptUsage(raw))
 }
 
 // refuseSteer hands the active turn back to the prompt a refused steer would
@@ -4876,7 +4877,7 @@ func (p *Proxy) refuseSteer(sess *agySession, at *agyActiveTurn, previous, seq i
 		StopReason string `json:"stopReason"`
 	}
 	_ = json.Unmarshal(ended.raw, &resp)
-	p.finishTurnCompleted(sess, at, mapACPStopReason(resp.StopReason, cancelled))
+	p.finishTurnCompleted(sess, at, mapACPStopReason(resp.StopReason, cancelled), proxysdk.PromptUsage(ended.raw))
 }
 
 func (p *Proxy) handleTurnSteer(ctx context.Context, raw json.RawMessage) (proxysdk.AcceptedTurnResult, error) {
@@ -5564,6 +5565,15 @@ func (p *Proxy) onSessionUpdate(laneKey string, n ACPSessionNotification) {
 		}
 
 	case "usage_update":
+		// Keep the latest turn snapshot only as a fallback for an ACP result
+		// without usage. The context "used" gauge is never consumption.
+		if at != nil {
+			if usage := proxysdk.PromptUsage(n.Update); usage != nil {
+				p.mu.Lock()
+				at.usage = usage
+				p.mu.Unlock()
+			}
+		}
 		usedFloat, hasUsed := upd["used"].(float64)
 		if !hasUsed {
 			return
@@ -5655,8 +5665,11 @@ func (p *Proxy) closeTurnResources(
 	}
 }
 
-func (p *Proxy) finishTurnCompleted(sess *agySession, at *agyActiveTurn, stopReason string) {
+func (p *Proxy) finishTurnCompleted(sess *agySession, at *agyActiveTurn, stopReason string, usage *proxysdk.ConversationUsage) {
 	p.mu.Lock()
+	if usage == nil {
+		usage = at.usage
+	}
 	if at.finished || at.terminating {
 		p.mu.Unlock()
 		return
@@ -5714,6 +5727,9 @@ func (p *Proxy) finishTurnCompleted(sess *agySession, at *agyActiveTurn, stopRea
 		actStatus = "cancelled"
 	}
 	p.closeTurnResources(scope, openContent, contentText, openActs, activities, openPerms, actStatus)
+	if usage != nil {
+		p.notifier.TurnUsageUpdated(scope, proxysdk.UsageUpdatedData{Conversation: usage})
+	}
 	p.notifier.TurnCompleted(scope, stopReason)
 	if emitSessionUpd {
 		p.notifier.SessionUpdated(sScope, updData)

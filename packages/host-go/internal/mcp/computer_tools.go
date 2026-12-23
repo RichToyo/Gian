@@ -3,12 +3,13 @@ package mcp
 import (
 	"context"
 	"encoding/json"
-	"errors"
-	"strings"
+	"path/filepath"
 
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/desktop"
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/pa"
 )
+
+const cuaGrant = "cua_*"
 
 const ComputerUseEnabledConfigKey = "computer_use_enabled"
 
@@ -24,47 +25,55 @@ func SetComputerUseEnabled(ctx context.Context, d *Dispatcher, enabled bool) err
 	value := "false"
 	if enabled {
 		value = "true"
+	} else {
+		d.StopComputerUse()
 	}
 	return d.db.Settings().SetRaw(ctx, ComputerUseEnabledConfigKey, value)
-}
-
-func (d *Dispatcher) execComputer(ctx context.Context, actor Actor, reqID, method string, params map[string]any) ToolResult {
-	if actor.Kind != ActorInternalSession || actor.SessionID == "" {
-		return errResult(reqID, ErrCodePermissionDenied, "computer.* tools require an internal session caller")
-	}
-	if (method != "computer.status" && method != "computer.wait") && actor.SearchScope != pa.SearchScopeDM {
-		return errResult(reqID, ErrCodePermissionDenied, "computer screenshots and desktop actions are allowed only in private DM sessions")
-	}
-	enabled, err := ComputerUseEnabled(ctx, d)
-	if err != nil {
-		return errResult(reqID, ErrCodeInternalError, "failed to read Computer Use setting")
-	}
-	if !enabled {
-		return errResult(reqID, ErrCodePermissionDenied, "Computer Use is disabled. Enable it in Settings before using computer tools.")
-	}
-	if d.computer == nil {
-		return errResult(reqID, ErrCodeExecutorNotReady, "desktop computer broker is not available")
-	}
-	raw, err := d.computer.CallComputer(ctx, method, params, "internal-session:"+actor.SessionID, actor.SessionID)
-	if err != nil {
-		if errors.Is(err, desktop.ErrBrokerUnavailable) {
-			return errResult(reqID, ErrCodeExecutorNotReady, "desktop computer broker is not available")
-		}
-		var brokerErr *desktop.BrokerError
-		if errors.As(err, &brokerErr) {
-			return ToolResult{OK: false, RequestID: reqID, Error: &ToolError{Code: brokerErr.Code, Message: brokerErr.Message, Retryable: brokerErr.Retryable, Details: brokerErr.Details}}
-		}
-		return errResult(reqID, ErrCodeInternalError, err.Error())
-	}
-	var parsed any
-	if err := json.Unmarshal(raw, &parsed); err != nil {
-		return errResult(reqID, ErrCodeInternalError, "invalid computer broker JSON response")
-	}
-	return okResult(reqID, parsed)
 }
 
 func (d *Dispatcher) SetComputerClient(client *desktop.ComputerBrokerClient) {
 	d.computer = desktopComputerAdapter{client: client}
 }
 
-func IsComputerUseMethod(method string) bool { return strings.HasPrefix(method, "computer.") }
+type computerLease struct {
+	Enabled   bool   `json:"enabled"`
+	Stopped   *bool  `json:"emergency_stopped"`
+	Installed bool   `json:"installed"`
+	Path      string `json:"path"`
+	Epoch     string `json:"epoch"`
+}
+
+func (l computerLease) active() bool {
+	return l.Enabled && l.Stopped != nil && !*l.Stopped && l.Epoch != ""
+}
+
+func (d *Dispatcher) computerState(ctx context.Context, session, method, epoch string) computerLease {
+	var state computerLease
+	raw, err := d.computer.CallComputer(ctx, method, map[string]any{"epoch": epoch}, "internal-session:"+session, session)
+	if err != nil || json.Unmarshal(raw, &state) != nil {
+		return computerLease{}
+	}
+	return state
+}
+
+func (d *Dispatcher) cuaLease(ctx context.Context, a Actor) (computerLease, bool) {
+	if d.computer == nil || !a.HasGrant(cuaGrant) || a.Kind != ActorInternalSession || a.Role != RolePABot ||
+		a.SessionID == "" || a.BotID == "" || a.SearchScope != pa.SearchScopeDM {
+		return computerLease{}, false
+	}
+	// Providers may list tools during session creation before the lease
+	// activates. Verify origin and worker status even on that path.
+	worker, err := d.Credentials().lookupWorkerSessionDB(ctx, a.SessionID)
+	if err != nil || worker {
+		return computerLease{}, false
+	}
+	origin, err := pa.VerifyBotActiveTurnOriginDB(ctx, d.db, a.BotID)
+	if err != nil || origin.Scope != pa.SearchScopeDM {
+		return computerLease{}, false
+	}
+	if on, err := ComputerUseEnabled(ctx, d); err != nil || !on {
+		return computerLease{}, false
+	}
+	state := d.computerState(ctx, a.SessionID, "computer.lease", "")
+	return state, state.active() && state.Installed && filepath.IsAbs(state.Path)
+}

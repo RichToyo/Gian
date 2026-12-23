@@ -38,7 +38,7 @@ import {
   type RegistryRecord,
   type ToolPermissionRow,
 } from './connectors-adapter.js';
-import { ComputerUseCard } from './computer-use-card.js';
+import { ComputerUsePanel, useComputerUse } from './computer-use-card.js';
 import { ListDetailHeaderActions } from '../automations8/settings-frame.js';
 import {
   Button, Card, Chip, IconButton, ListDetail, ListRow, Row, Section, Segmented, StatusDot, Switch, cx, type Tone,
@@ -120,13 +120,13 @@ function useSetOptOut() {
   };
 }
 
-function useRegistry(bots: readonly BotView[] | null) {
+function useRegistry(bots: readonly BotView[] | null, computer?: ReturnType<typeof useComputerUse>['state']) {
   useBotMcpOptOuts(bots ?? []);
   useBrowserUseStatus();
   const records = useMcpRegistry();
   const bindings = useInboundBindings(bots);
   useMcpOptOutRevision();
-  return { entries: buildRegistry(records, bots ?? [], bindings), loading: bindings === null };
+  return { entries: buildRegistry(records, bots ?? [], bindings, computer), loading: bindings === null };
 }
 
 type CatalogFilter = 'all' | 'inbound' | 'mcp' | 'builtin';
@@ -163,6 +163,12 @@ function CapChips({ entry }: { entry: ConnectorEntry }) {
   );
 }
 
+function computerLabel(entry: ConnectorEntry, t: ReturnType<typeof useT>) {
+  if (entry.emergencyStopped) return t('conn8.emergencyStop');
+  if (entry.notInstalled) return t('conn8.notInstalled');
+  return entry.health.state === 'unchecked' ? 'Unknown' : t(entry.enabled ? 'conn8.enabled' : 'conn8.disabled');
+}
+
 function EntryRow({ entry, selected, onSelect }: { entry: ConnectorEntry; selected: boolean; onSelect: () => void }) {
   const t = useT();
   const last = lastEventAt(entry);
@@ -179,7 +185,9 @@ function EntryRow({ entry, selected, onSelect }: { entry: ConnectorEntry; select
       leading={<EntryIcon entry={entry} />}
       title={entry.name}
       subtitle={<span className="c8-row-sub"><CapChips entry={entry} />{meta && <span className="c8-meta">· {meta}</span>}</span>}
-      trailing={(entry.caps.mcp || entry.reserved) ? (isConfiguredOnly(entry) ? <ConfiguredChip /> : <HealthChip health={entry.health} />) : undefined}
+      trailing={entry.id === 'computer-use'
+        ? <Chip dot tone={entry.emergencyStopped ? 'danger' : entry.enabled ? 'success' : 'neutral'}>{computerLabel(entry, t)}</Chip>
+        : (entry.caps.mcp || entry.reserved) ? (isConfiguredOnly(entry) ? <ConfiguredChip /> : <HealthChip health={entry.health} />) : undefined}
       onClick={onSelect}
     />
   );
@@ -473,7 +481,8 @@ function ConfigSection({ entry }: { entry: ConnectorEntry }) {
   );
 }
 
-function EntryDetail({ entry, bots, sessions, links, onChanged, onEdit }: {
+function EntryDetail({ entry, bots, sessions, links, onChanged, onEdit, computer }: {
+  computer: ReturnType<typeof useComputerUse>;
   entry: ConnectorEntry;
   bots: readonly BotView[];
   sessions: readonly Session[];
@@ -520,11 +529,11 @@ function EntryDetail({ entry, bots, sessions, links, onChanged, onEdit }: {
       },
     ] : []),
   ];
-  const status = entry.alwaysOn ? t('conn8.alwaysOn') : entry.reserved ? t('conn8.comingSoon')
+  const status = entry.id === 'computer-use' ? computerLabel(entry, t) : entry.alwaysOn ? t('conn8.alwaysOn') : entry.reserved ? t('conn8.comingSoon')
     : entry.id === BROWSER_USE_ID && browserStatus
       ? `${browserStatus.driver} · ${t(entry.enabled ? 'conn8.enabled' : 'conn8.disabled')}`
       : isConfiguredOnly(entry) ? t('conn8.configuredNotMounted') : t(entry.enabled ? 'conn8.enabled' : 'conn8.disabled');
-  const live = entry.enabled && !isConfiguredOnly(entry);
+  const live = !entry.emergencyStopped && entry.enabled && !isConfiguredOnly(entry);
   return (
     <div className="a8-detail c8-detail" data-testid="conn8-detail" data-entry={entry.id}>
       <header className="a8-dh">
@@ -539,7 +548,7 @@ function EntryDetail({ entry, bots, sessions, links, onChanged, onEdit }: {
         </span>
       </header>
       <p className="c8-desc">{entry.description || t(entry.id === BUILTIN_ID ? 'conn8.builtin.desc' : entry.reserved ? 'conn8.reserved.desc' : 'conn8.desc.default')}</p>
-      {entry.id === 'computer-use' ? <ComputerUseCard /> : entry.reserved ? null : (
+      {entry.id === 'computer-use' ? <ComputerUsePanel model={computer} /> : entry.reserved ? null : (
         <>
           {entry.caps.mcp && <HealthSection entry={entry} onChanged={onChanged} />}
           {entry.caps.mcp && <McpCoverageSection entry={entry} bots={bots} sessions={sessions} />}
@@ -708,7 +717,8 @@ export function ConnectorsSettingsPage({ bots, sessions, links }: {
   links: ConnectorLinks;
 }) {
   const t = useT();
-  const { entries, loading } = useRegistry(bots);
+  const computer = useComputerUse();
+  const { entries, loading } = useRegistry(bots, computer.state);
   const records = useMcpRegistry();
   const [editingId, setEditingId] = useState<string | null>(null);
   const editingRecord = editingId ? records.find(record => record.id === editingId) ?? null : null;
@@ -757,7 +767,7 @@ export function ConnectorsSettingsPage({ bots, sessions, links }: {
             )}
           </>
         )}
-        detail={<EntryDetail entry={current} bots={bots ?? []} sessions={sessions} links={links} onChanged={() => setTick(n => n + 1)} onEdit={setEditingId} />}
+        detail={<EntryDetail computer={computer} entry={current} bots={bots ?? []} sessions={sessions} links={links} onChanged={() => setTick(n => n + 1)} onEdit={setEditingId} />}
       />
       {adding && <AddConnectorDialog bots={bots ?? []} links={links} onClose={() => setAdding(false)} onAdded={setSelected} />}
       {editingRecord && (

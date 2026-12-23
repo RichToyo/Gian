@@ -41,45 +41,6 @@ func (m *Manager) serveProxyLogo(w http.ResponseWriter, r *http.Request, rawPlug
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "logo not found"})
 		return
 	}
-	// Prefer verified signed catalog branding asset when present so remote catalog plugins work seamlessly.
-	if m.catalogMgr != nil {
-		if idx := m.catalogMgr.CurrentIndex(); idx != nil {
-			for _, p := range idx.Plugins {
-				if p.PluginID == rawPluginID || proxy.CanonicalProviderID(p.PluginID) == canonID {
-					var relPath, mediaType string
-					if p.Branding != nil {
-						if v == "dark" {
-							relPath, mediaType = p.Branding.Dark.Path, p.Branding.Dark.MediaType
-						} else {
-							relPath, mediaType = p.Branding.Light.Path, p.Branding.Light.MediaType
-						}
-					} else if p.Logos != nil {
-						relPath = p.Logos[v]
-						mediaType = "image/png"
-						if strings.HasSuffix(strings.ToLower(relPath), ".webp") {
-							mediaType = "image/webp"
-						}
-					}
-					if relPath != "" {
-						if data, err := m.catalogMgr.ReadCatalogAsset(relPath); err == nil && len(data) > 0 {
-							if mediaType == "" {
-								mediaType = "image/png"
-							}
-							sum := sha256.Sum256(data)
-							w.Header().Set("Content-Type", mediaType)
-							w.Header().Set("Cache-Control", "private, max-age=300")
-							w.Header().Set("ETag", `"`+hex.EncodeToString(sum[:])+`"`)
-							w.Header().Set("X-Content-Type-Options", "nosniff")
-							w.WriteHeader(http.StatusOK)
-							_, _ = w.Write(data)
-							return
-						}
-					}
-					break
-				}
-			}
-		}
-	}
 	base, ok := proxyLogoFileBase[canonID]
 	if !ok && m.db != nil {
 		// Defensive fallback: if a caller passes an agent UUID, resolve its pluginId.
@@ -115,77 +76,7 @@ func (m *Manager) handleGetProxyLogoVariant(w http.ResponseWriter, r *http.Reque
 }
 
 func (m *Manager) handleGetProxyDoc(w http.ResponseWriter, r *http.Request) {
-	rawPluginID := r.PathValue("pluginId")
-	canonID := proxy.CanonicalProviderID(rawPluginID)
-	docKey := strings.ToLower(strings.TrimSpace(r.PathValue("document")))
-	if m.catalogMgr != nil {
-		if idx := m.catalogMgr.CurrentIndex(); idx != nil {
-			for _, p := range idx.Plugins {
-				if p.PluginID == rawPluginID || proxy.CanonicalProviderID(p.PluginID) == canonID {
-					var relPath string
-					if p.Documentation != nil {
-						switch docKey {
-						case "overview":
-							relPath = p.Documentation.Overview.Path
-						case "setup":
-							relPath = p.Documentation.Setup.Path
-						case "usage":
-							relPath = p.Documentation.Usage.Path
-						case "troubleshooting":
-							relPath = p.Documentation.Troubleshooting.Path
-						}
-					} else if p.Docs != nil {
-						relPath = p.Docs[docKey]
-					}
-					if relPath != "" {
-						if data, err := m.catalogMgr.ReadCatalogAsset(relPath); err == nil && len(data) > 0 {
-							w.Header().Set("Content-Type", "text/markdown; charset=utf-8")
-							w.Header().Set("Cache-Control", "private, max-age=300")
-							w.Header().Set("X-Content-Type-Options", "nosniff")
-							w.WriteHeader(http.StatusOK)
-							_, _ = w.Write(data)
-							return
-						}
-					}
-					break
-				}
-			}
-		}
-	}
-	var meta *bundledProxyMetadata
-	for i := range canonicalBundledProxyCatalog {
-		if proxy.CanonicalProviderID(canonicalBundledProxyCatalog[i].PluginID) == canonID {
-			meta = &canonicalBundledProxyCatalog[i]
-			break
-		}
-	}
-	if meta == nil {
-		writeJSON(w, http.StatusNotFound, map[string]string{"error": "documentation not found"})
-		return
-	}
-	var content string
-	switch docKey {
-	case "overview":
-		content = fmt.Sprintf("# %s\n\n%s.\n\n- **Plugin ID**: `%s`\n- **Runtime**: %s\n- **Official Install**: %s\n",
-			meta.DisplayName, meta.Tagline, meta.PluginID, meta.RuntimeDisplayName, meta.OfficialInstallURL)
-	case "setup":
-		content = fmt.Sprintf("# %s Setup\n\n1. Install %s from %s.\n2. Ensure the CLI executable is installed in your PATH or standard user bin directory, or choose its absolute path in Gian Settings.\n3. Sign in to the CLI in your terminal before starting a session.\n",
-			meta.DisplayName, meta.RuntimeDisplayName, meta.OfficialInstallURL)
-	case "usage":
-		content = fmt.Sprintf("# %s Usage\n\nCreate an agent backed by `%s` and start a new coding session in any workspace. Gian streams live turns, tool approvals, diffs, and usage automatically.\n",
-			meta.DisplayName, meta.PluginID)
-	case "troubleshooting":
-		content = fmt.Sprintf("# %s Troubleshooting\n\n- **CLI not found**: Verify %s is installed and executable, then use Settings -> Agents -> Check runtime or select its binary path.\n- **Authentication error**: Sign in with the %s CLI in a terminal and retry.\n",
-			meta.DisplayName, meta.RuntimeDisplayName, meta.RuntimeDisplayName)
-	default:
-		writeJSON(w, http.StatusNotFound, map[string]string{"error": "documentation not found"})
-		return
-	}
-	w.Header().Set("Content-Type", "text/markdown; charset=utf-8")
-	w.Header().Set("Cache-Control", "private, max-age=300")
-	w.Header().Set("X-Content-Type-Options", "nosniff")
-	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write([]byte(content))
+	writeJSON(w, http.StatusNotFound, map[string]string{"error": "documentation not found"})
 }
 
 func (m *Manager) handleListApps(w http.ResponseWriter, r *http.Request) {

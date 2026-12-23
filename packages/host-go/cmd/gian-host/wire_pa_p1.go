@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"time"
 
@@ -40,8 +41,48 @@ func (s *memoryReviewScheduler) EnsureMemoryReview(ctx context.Context, req pa.M
 
 type sessionRouteAdvisor struct{ sessMgr *session.Manager }
 
-func (a *sessionRouteAdvisor) RouteQuota(_ context.Context, _ storage.Agent, _ time.Time) (pa.RouteQuota, error) {
-	return pa.RouteQuota{State: "unknown", Windows: []pa.RouteQuotaWindow{}}, nil
+func (a *sessionRouteAdvisor) RouteQuota(ctx context.Context, agent storage.Agent, now time.Time) (pa.RouteQuota, error) {
+	snapshot, err := a.sessMgr.Usage().ListOfficialQuotaSnapshots(ctx)
+	q := pa.RouteQuota{State: "unknown", Windows: []pa.RouteQuotaWindow{}}
+	if err != nil {
+		return q, err
+	}
+	for _, account := range snapshot.Accounts {
+		if !slices.Contains(account.AgentIDs, agent.ID) {
+			continue
+		}
+		q.Source = account.Source
+		q.FetchedAt = account.FetchedAt
+		if account.Error != nil {
+			q.Error = *account.Error
+		}
+		if q.FetchedAt != nil {
+			age := max(0, (now.UnixMilli()-*q.FetchedAt)/1000)
+			q.AgeSeconds = &age
+		}
+		if account.Status != "ready" && account.Status != "stale" {
+			break
+		}
+		for _, w := range account.Windows {
+			// A previously exhausted window cannot veto routing after its reset.
+			if w.UsedRatio == nil || (w.ResetAt != nil && *w.ResetAt <= now.UnixMilli()) {
+				continue
+			}
+			window := pa.RouteQuotaWindow{UsedRatio: w.UsedRatio, ResetAt: w.ResetAt}
+			if w.ResetAt != nil {
+				minutes := int(max(0, *w.ResetAt-now.UnixMilli()+59999) / 60000)
+				window.ResetsInMinutes = &minutes
+			}
+			q.Windows = append(q.Windows, window)
+			remaining := max(0, min(1, 1-*w.UsedRatio))
+			if q.RemainingRatio == nil || remaining < *q.RemainingRatio {
+				q.RemainingRatio, q.ResetAt = &remaining, w.ResetAt
+				q.State = account.Freshness
+			}
+		}
+		break
+	}
+	return q, nil
 }
 
 func (a *sessionRouteAdvisor) RouteCatalog(ctx context.Context, agent storage.Agent) (pa.RouteCatalog, error) {

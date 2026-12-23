@@ -236,8 +236,9 @@ function parseReleaseRequest(
     && allowedCatalogRepository
     && candidate.repository === allowedCatalogRepository
     && typeof candidate.tag === 'string'
-    && /^catalog-v1\.[1-9]\d*\.0$/.test(candidate.tag)
     && typeof candidate.asset === 'string'
+    && (/^catalog-v1\.[1-9]\d*\.0$/.test(candidate.tag)
+      || (candidate.tag === 'latest' && ['catalog.json', 'catalog.sig', 'catalog-v1.json', 'catalog-assets-v1.json', 'catalog-v1.sig'].includes(candidate.asset)))
     && candidate.asset.length > 0
     && candidate.asset.length <= 256
     && !candidate.asset.includes('\\')

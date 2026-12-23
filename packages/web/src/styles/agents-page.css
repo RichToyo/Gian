@@ -337,14 +337,6 @@ button.catalog-item .grow { flex: 1; min-width: 0; display: flex; flex-direction
 .whats-new-cli { margin: 0 0 6px; font: 600 var(--fz-12)/1.3 var(--font-sans); color: var(--text); }
 .whats-new-note + .whats-new-note { margin-top: 10px; }
 .whats-new-day { color: var(--text-3); font-size: var(--fz-11); margin-bottom: 2px; }
-.whats-new .catalog-doc h3 {
-  margin: 4px 0 2px;
-  font: 600 var(--fz-11)/1.3 var(--font-sans);
-  color: var(--text-2);
-}
-.proxy-doc-part + .proxy-doc-part { margin-top: 14px; }
-.catalog-doc { font-size: var(--fz-12); }
-.catalog-doc-img-placeholder { color: var(--text-3); font-style: italic; }
 .p2 .ag-runtime { display: flex; flex-direction: column; gap: 8px; }
 .p2 .ag-runtime-actions { display: flex; flex-wrap: wrap; gap: 6px; }
 .p2 .ag-runtime-candidates { display: flex; flex-direction: column; gap: 6px; }

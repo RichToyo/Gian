@@ -231,7 +231,7 @@ func (s *Server) handleInternalMCP(w http.ResponseWriter, r *http.Request) {
 			},
 			"serverInfo": map[string]any{
 				"name":    "gian-host-mcp",
-				"version": "0.8.2",
+				"version": "0.8.3",
 			},
 			"instructions": instructions,
 		})
@@ -240,15 +240,31 @@ func (s *Server) handleInternalMCP(w http.ResponseWriter, r *http.Request) {
 		writeJSONRPCResult(w, trimmedID, map[string]any{})
 
 	case "tools/list":
-		tools := make([]ToolDefinition, 0, len(actor.Grants)+1)
+		native, _, _ := s.dispatcher.cuaRequest(r.Context(), actor, "", nil)
+		tools := make([]any, 0, len(actor.Grants)+2+len(native))
 		for _, g := range actor.Grants {
 			if def, ok := LookupTool(g); ok {
 				tools = append(tools, def)
 			}
 		}
-		tools = append(tools, BuildGianCallTool(actor.Grants))
+		for _, tool := range native {
+			tools = append(tools, tool)
+		}
+		dispatch := BuildGianCallTool(actor.Grants)
+		if len(native) > 0 {
+			props := dispatch.InputSchema["properties"].(map[string]any)
+			method := props["method"].(map[string]any)
+			values := method["enum"].([]any)
+			for _, tool := range native {
+				values = append(values, tool.Name)
+			}
+			method["enum"] = values
+			dispatch.Description += " For cua_ tools, pass native arguments in params. Results are native MCP content; calls are not deduplicated."
+			dispatch.Annotations.IdempotentHint = false
+		}
+		tools = append(tools, dispatch)
 		if bot {
-			alias := BuildGianCallTool(actor.Grants)
+			alias := dispatch
 			alias.Name = botCall
 			alias.Signature = strings.Replace(alias.Signature, "gian_call", botCall, 1)
 			alias.Description = "Session-bound PA bot dispatcher. " + alias.Description
@@ -265,6 +281,27 @@ func (s *Server) handleInternalMCP(w http.ResponseWriter, r *http.Request) {
 		}
 		if err := json.Unmarshal(rpcReq.Params, &callParams); err != nil || strings.TrimSpace(callParams.Name) == "" {
 			writeJSONRPCError(w, trimmedID, -32602, "invalid tools/call params")
+			return
+		}
+
+		name, args := callParams.Name, callParams.Arguments
+		if name == "gian_call" || (bot && name == botCall) {
+			name, _ = args["method"].(string)
+			if strings.HasPrefix(name, "cua_") {
+				var ok bool
+				if args, ok = args["params"].(map[string]any); !ok || len(callParams.Arguments) != 2 {
+					writeJSONRPCError(w, trimmedID, -32602, "expected method and native params")
+					return
+				}
+			}
+		}
+		if strings.HasPrefix(name, "cua_") {
+			_, raw, err := s.dispatcher.cuaRequest(r.Context(), actor, name, args)
+			if err != nil {
+				writeJSONRPCError(w, trimmedID, -32602, err.Error())
+				return
+			}
+			writeJSONRPCResult(w, trimmedID, raw)
 			return
 		}
 

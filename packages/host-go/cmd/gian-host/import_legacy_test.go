@@ -466,7 +466,7 @@ func TestR9_01_CLIRejectsWhitespaceDataDirAndDBPathEnvBeforeTouchingDB(t *testin
 
 	// End-to-end built binary probe matching Codex's exact sibling "case" vs "case " reproduction!
 	binPath := filepath.Join(t.TempDir(), "gian-host")
-	buildCmd := exec.Command("go", "build", "-tags", "sqlite_fts5", "-o", binPath, ".")
+	buildCmd := exec.Command("go", "build", "-tags", "sqlite_fts5,gian_test_keychain", "-o", binPath, ".")
 	if out, err := buildCmd.CombinedOutput(); err != nil {
 		t.Fatalf("build gian-host binary: %v\n%s", err, string(out))
 	}

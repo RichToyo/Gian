@@ -34,7 +34,7 @@ func InternalOnlyMethod(method string) bool {
 	return strings.HasPrefix(method, "pa.") ||
 		strings.HasPrefix(method, "im.") ||
 		strings.HasPrefix(method, "browser.") ||
-		strings.HasPrefix(method, "computer.") ||
+		strings.HasPrefix(method, "cua_") ||
 		strings.HasPrefix(method, "schedule.")
 }
 
@@ -131,12 +131,6 @@ func PABotToolGrants(channelEpochReady bool) []string {
 		"im.messages.manage",
 		"im.conversations.list",
 		"im.conversations.manage",
-		"computer.status",
-		"computer.screenshot",
-		"computer.mouse",
-		"computer.keyboard",
-		"computer.windows",
-		"computer.wait",
 	}
 	for _, tool := range AllCanonicalTools() {
 		if strings.HasPrefix(tool.Name, "browser.") {

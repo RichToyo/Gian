@@ -14,6 +14,29 @@ import (
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/storage"
 )
 
+func TestMemoryKeychainAcrossStores(t *testing.T) {
+	if os.Getenv("GIAN_TEST_OS_KEYCHAIN") == "1" {
+		t.Skip("memory backend only")
+	}
+	ctx := context.Background()
+	dir := t.TempDir()
+	first, second := NewKeychainSecretStore(dir), NewKeychainSecretStore(dir)
+	for _, value := range []string{"first", "second with spaces"} {
+		if err := first.Set(ctx, "agent", "key", value); err != nil {
+			t.Fatal(err)
+		}
+		if got, ok, err := second.Get(ctx, "agent", "key"); err != nil || !ok || got != value {
+			t.Fatal("missing updated value", err)
+		}
+	}
+	if err := second.Delete(ctx, "agent", "key"); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, err := first.Get(ctx, "agent", "key"); err != nil || ok {
+		t.Fatal("expected missing item", err)
+	}
+}
+
 func TestParseArgsText(t *testing.T) {
 	args, issue := ParseArgsText(`--append-system-prompt "Answer briefly." --max-turns 40 --config 'profile=work'`)
 	if issue != nil {

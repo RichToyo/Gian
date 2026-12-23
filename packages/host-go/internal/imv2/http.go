@@ -19,9 +19,9 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/im"
 	"github.com/RichToyo/Gian-IM/pkg/contract"
 	"github.com/RichToyo/Gian-IM/pkg/sdk"
-	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/im"
 )
 
 const (
@@ -2118,7 +2118,7 @@ func (r *Runtime) handleOpenDM(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	if body.ConvID != "" {
-		isLocal := r.IsLocalConversation(body.ConvID)
+		isLocal := r.isLocalConversation(req.Context(), body.ConvID)
 		if !isLocal && r.Mode() == ModeRemote && r.isAuthBlocked() {
 			writeSDKError(w, r.authBlockedError())
 			return
@@ -2188,7 +2188,7 @@ func (r *Runtime) handleOpenDM(w http.ResponseWriter, req *http.Request) {
 	}
 	imConv := toIMConversation(conv, members)
 	respScope := "shared"
-	if r.IsLocalConversation(conv.ID) {
+	if r.isLocalConversation(req.Context(), conv.ID) {
 		respScope = "local"
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"conversation": imConv, "id": imConv.ID, "channelId": imConv.ID, "scope": respScope})
@@ -2277,6 +2277,7 @@ func (r *Runtime) handleSendMessage(w http.ResponseWriter, req *http.Request) {
 		Body              string                   `json:"body"`
 		RootID            *string                  `json:"root_id,omitempty"`
 		Mentions          []string                 `json:"mentions,omitempty"`
+		MentionedBotIDs   []string                 `json:"mentioned_bot_ids,omitempty"`
 		Attachments       []contract.AttachmentRef `json:"attachments,omitempty"`
 		AlsoSendToChannel bool                     `json:"also_send_to_channel,omitempty"`
 		AlsoSend          bool                     `json:"also_send,omitempty"`
@@ -2307,7 +2308,7 @@ func (r *Runtime) handleSendMessage(w http.ResponseWriter, req *http.Request) {
 		Body:           body.Body,
 		RootID:         rootID,
 		AlsoSend:       body.AlsoSendToChannel || body.AlsoSend,
-		Mentions:       r.buildMentions(body.Mentions),
+		Mentions:       r.buildMentions(append(body.Mentions, body.MentionedBotIDs...)),
 		Attachments:    body.Attachments,
 	})
 	if err != nil {
@@ -2698,6 +2699,18 @@ func (r *Runtime) handleSearchMentions(w http.ResponseWriter, req *http.Request)
 		}
 	}
 	all := r.allDirectoryMembers(req.Context())
+	if convID != "" && r.IsLocalConversation(convID) {
+		r.mu.RLock()
+		if r.slackChannels[convID] {
+			for _, p := range r.slackMembers {
+				if p.Kind == im.MemberKindBot && !convMemberSet[p.ID] {
+					continue
+				}
+				all = append(all, im.Member{ID: p.ID, Kind: p.Kind, Status: im.MemberStatusActive, DisplayName: p.DisplayName, Handle: p.Handle, Metadata: p.Metadata})
+			}
+		}
+		r.mu.RUnlock()
+	}
 	candidates := make([]im.MentionCandidate, 0, len(all))
 	for _, m := range all {
 		if qLower != "" {

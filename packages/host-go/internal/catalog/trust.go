@@ -28,6 +28,8 @@ const (
 	OfficialSignedAssetName   = "catalog-assets-v1.json"
 	CatalogSignatureAssetName = "catalog-v1.sig"
 	CatalogIndexAssetName     = "catalog-v1.json"
+	SlimIndex                 = "catalog.json"
+	SlimSignature             = "catalog.sig"
 
 	MaxCatalogBundleBytes = 16 * 1024 * 1024 // 16 MiB
 	MaxCatalogIndexBytes  = 1 * 1024 * 1024  // 1 MiB
@@ -206,6 +208,7 @@ type CompiledCatalogEntryV1 struct {
 	PluginID      string                 `json:"pluginId"`
 	DisplayName   string                 `json:"displayName"`
 	Tagline       string                 `json:"tagline,omitempty"`
+	HomepageURL   string                 `json:"homepageUrl,omitempty"`
 	Summary       string                 `json:"summary,omitempty"`
 	FeaturedOrder int                    `json:"featuredOrder,omitempty"`
 	Documentation *CompiledDocumentation `json:"documentation,omitempty"`
@@ -280,13 +283,17 @@ func NewVerifier(opts ...VerifierOption) *Verifier {
 }
 
 func (v *Verifier) VerifyAssetsSignature(sigBytes, assetsManifestBytes []byte) (*CatalogSignatureEnvelopeV1, error) {
+	return v.verifySignature(sigBytes, assetsManifestBytes, OfficialSignedAssetName)
+}
+
+func (v *Verifier) verifySignature(sigBytes, assetsManifestBytes []byte, name string) (*CatalogSignatureEnvelopeV1, error) {
 	var env CatalogSignatureEnvelopeV1
 	dec := json.NewDecoder(bytes.NewReader(sigBytes))
 	dec.DisallowUnknownFields()
-	if err := dec.Decode(&env); err != nil {
-		return nil, fmt.Errorf("%w: parse catalog-v1.sig: %v", ErrInvalidSignature, err)
+	if err := dec.Decode(&env); err != nil || !json.Valid(sigBytes) {
+		return nil, fmt.Errorf("%w: parse catalog signature: %v", ErrInvalidSignature, err)
 	}
-	if env.SchemaVersion != 1 || env.Algorithm != "Ed25519" || env.SignedAsset != OfficialSignedAssetName {
+	if env.SchemaVersion != 1 || env.Algorithm != "Ed25519" || env.SignedAsset != name {
 		return nil, fmt.Errorf("%w: invalid signature envelope metadata", ErrInvalidSignature)
 	}
 	pub, ok := v.keys[env.KeyID]
@@ -313,6 +320,10 @@ func (v *Verifier) VerifyAssetsSignature(sigBytes, assetsManifestBytes []byte) (
 // - Complete plugin entry, artifact URL/SHA-256, doc/logo size & magic, and combination validation
 // - Sequence monotonicity check against watermark.
 func (v *Verifier) VerifyBundle(sigBytes, assetsManifestBytes []byte, files map[string][]byte, watermark int) (*CatalogIndexV1, error) {
+	return v.verifyLegacy(sigBytes, assetsManifestBytes, files, watermark, false)
+}
+
+func (v *Verifier) verifyLegacy(sigBytes, assetsManifestBytes []byte, files map[string][]byte, watermark int, indexOnly bool) (*CatalogIndexV1, error) {
 	if _, err := v.VerifyAssetsSignature(sigBytes, assetsManifestBytes); err != nil {
 		return nil, err
 	}
@@ -320,7 +331,7 @@ func (v *Verifier) VerifyBundle(sigBytes, assetsManifestBytes []byte, files map[
 	var manifest CatalogAssetManifestV1
 	dec := json.NewDecoder(bytes.NewReader(assetsManifestBytes))
 	dec.DisallowUnknownFields()
-	if err := dec.Decode(&manifest); err != nil {
+	if err := dec.Decode(&manifest); err != nil || !json.Valid(assetsManifestBytes) {
 		return nil, fmt.Errorf("%w: parse catalog-assets-v1.json: %v", ErrInvalidCatalogBundle, err)
 	}
 	if manifest.SchemaVersion != 1 || len(manifest.Files) < 1 || len(manifest.Files) > MaxCatalogFiles {
@@ -347,11 +358,14 @@ func (v *Verifier) VerifyBundle(sigBytes, assetsManifestBytes []byte, files map[
 		if entry.Size < 0 {
 			return nil, fmt.Errorf("%w: negative file size for %q", ErrInvalidCatalogBundle, canonPath)
 		}
-		totalBytes += entry.Size
-		if totalBytes > MaxCatalogBundleBytes {
+		if entry.Size > MaxCatalogBundleBytes-totalBytes {
 			return nil, fmt.Errorf("%w: catalog bundle exceeds %d bytes", ErrInvalidCatalogBundle, MaxCatalogBundleBytes)
 		}
 
+		totalBytes += entry.Size
+		if indexOnly && canonPath != CatalogIndexAssetName {
+			continue
+		}
 		raw, ok := files[canonPath]
 		if !ok {
 			return nil, fmt.Errorf("%w: missing asset file %q", ErrInvalidCatalogBundle, canonPath)
@@ -389,7 +403,25 @@ func (v *Verifier) VerifyBundle(sigBytes, assetsManifestBytes []byte, files map[
 	if err := json.Unmarshal(indexBytes, &index); err != nil {
 		return nil, fmt.Errorf("%w: parse catalog-v1.json: %v", ErrInvalidCatalogBundle, err)
 	}
-	if index.SchemaVersion != 1 || index.SourceID == "" || index.Sequence < 1 || index.IssuedAt == "" {
+	if index.SchemaVersion != 1 {
+		return nil, ErrInvalidCatalogBundle
+	}
+	if indexOnly {
+		stripPresentation(&index)
+	}
+	return v.validateIndex(index, files, watermark)
+}
+
+func stripPresentation(index *CatalogIndexV1) {
+	for i := range index.Plugins {
+		p := &index.Plugins[i]
+		p.Docs, p.Logos, p.Documentation, p.Branding = nil, nil, nil, nil
+		p.Summary = ""
+	}
+}
+
+func (v *Verifier) validateIndex(index CatalogIndexV1, files map[string][]byte, watermark int) (*CatalogIndexV1, error) {
+	if index.SourceID == "" || index.Sequence < 1 || index.IssuedAt == "" {
 		return nil, fmt.Errorf("%w: invalid catalog index header", ErrInvalidCatalogBundle)
 	}
 	if v.expectedSourceID != "" && index.SourceID != v.expectedSourceID {

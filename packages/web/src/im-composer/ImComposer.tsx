@@ -39,6 +39,7 @@ import {
   AtSign, Bold, Code, Italic, Link2, List, ListOrdered, Plus, Quote, RemoveFormatting, Scissors, SendHorizontal, Smile, SquareCode, Strikethrough, Type, ImagePlus, Paperclip,
 } from 'lucide-react';
 import { RichTextBox, type RichFormat, type RichTextBoxHandle } from './RichTextBox.js';
+import type { ConversationActor } from '../conversations/shared-types.js';
 import { ImageZoomContext } from '@gian/chat-ui';
 import { MAX_MESSAGE_CONTEXT_ITEMS } from '@gian/shared';
 import { MAX_FILE_BYTES, dedupeAttachmentName, isNativeImageMime } from '../attachments.js';
@@ -119,6 +120,7 @@ export interface ImComposerProps {
   capture?: (() => Promise<File | null>) | null;
   /** Typing `@` (the toolbar button): the caller's mention picker opens. */
   onMention?: () => void;
+  mentionBots?: readonly ConversationActor[];
   /** Hide the rich toolbar's plain `@` button when the caller provides its own mention picker in `extra`. */
   hideMentionButton?: boolean;
   /** More controls in the rich footer, after the emoji (the translate toggle). */
@@ -150,7 +152,7 @@ const FORMATS: Array<{ kind: RichFormat; icon: ReactNode; label: string }> = [
 
 export function ImComposer({
   composer, upload, placeholder, testId, retryTestId, failedLabel, sendLabel, retryLabel, inputRef, rows = 1, extra, className: extraClass = '', onSent, disabled = false,
-  rich = false, capture, onMention, hideMentionButton = false, tools, failure, mode = 'compose', onEditLast, onCancel,
+  rich = false, capture, onMention, mentionBots = [], hideMentionButton = false, tools, failure, mode = 'compose', onEditLast, onCancel,
 }: ImComposerProps) {
   const editing = rich && mode === 'edit';
   // The v0.8.2 IM card (im-composer.css `.imc-v2`) for the rich box.
@@ -415,6 +417,7 @@ export function ImComposer({
       )}
       {rich ? (
         <RichTextBox ref={box} value={composer.text} onChange={text => composer.edit({ text })} onSubmit={() => { void submit(); }}
+                     mentionBots={mentionBots} onPick={composer.mention}
                      onPaste={takePaste} placeholder={placeholder} disabled={disabled} testId={testId}
                      submitOn={editing ? 'mod-enter' : 'enter'} onEscape={onEscape} onSelectionChange={setSelected}
                      {...(onEditLast && !editing ? { onArrowUpEmpty: onEditLast } : {})} />

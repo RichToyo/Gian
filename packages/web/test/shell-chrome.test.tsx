@@ -5,9 +5,9 @@
  * status dots, and right-click menus.
  */
 import { describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { useState, type ReactNode } from 'react';
+import { Profiler, useState, type ReactNode } from 'react';
 import { AvatarQuickPopover } from '../src/components/shell/AvatarQuickPopover.js';
 import { PreviewEmptyState } from '../src/components/shell/PreviewEmptyState.js';
 import { Sheet, type SheetTab } from '../src/components/Sheet.js';
@@ -412,8 +412,9 @@ function chat(sessionId: string) {
   return { kind: 'chat' as const, sessionId };
 }
 
-function Harness({ initial, dots = {}, onClose }: {
+function Harness({ initial, dots = {}, onClose, onRender }: {
   initial: WorkbenchState;
+  onRender?: () => void;
   dots?: Record<string, TabDescription['dot']>;
   onClose?: (tab: Tab) => void;
 }) {
@@ -423,7 +424,7 @@ function Harness({ initial, dots = {}, onClose }: {
       state={state}
       update={change => setState(previous => change(previous))}
       describe={tab => ({ title: tab.id.replace('chat:', 'Chat '), icon: null, dot: dots[tab.id] ?? null })}
-      renderTab={tab => <div data-testid="content">{tab.id}</div>}
+      renderTab={tab => { onRender?.(); return <div data-testid="content">{tab.id}</div>; }}
       renderEmpty={() => <div data-testid="empty">empty</div>}
       tabMenu={tab => [{ id: 'close', label: 'Close', onSelect: () => onClose?.(tab) }]}
       stripMenu={() => [{ id: 'new-chat', label: 'New chat', onSelect: () => {} }]}
@@ -433,6 +434,92 @@ function Harness({ initial, dots = {}, onClose }: {
 }
 
 describe('panes and folder tabs', () => {
+  it('isolates drag frames, cancels with Escape and commits reorder, split and cross-pane drops', () => {
+    vi.stubGlobal('PointerEvent', MouseEvent);
+    vi.useFakeTimers();
+    try {
+      let state = openTab(initialWorkbench(), chat('a'));
+      state = openTab(state, chat('b'));
+      state = openTab(state, chat('c'));
+      const renderBody = vi.fn();
+      const commits = vi.fn();
+      render(inApp(<Profiler id="drag" onRender={commits}><Harness initial={state} onRender={renderBody} /></Profiler>));
+      const workbench = screen.getByTestId('workbench');
+      const geometry = () => {
+        const panes = workbench.querySelectorAll<HTMLElement>('[data-pane-id]');
+        const width = 800 / panes.length;
+        return Array.from(panes, (pane, i) => {
+          const left = i * width;
+          const read = vi.spyOn(pane, 'getBoundingClientRect').mockReturnValue(new DOMRect(left, 0, width, 500));
+          for (const el of pane.querySelectorAll<HTMLElement>('.strip, .tabs')) {
+            vi.spyOn(el, 'getBoundingClientRect').mockReturnValue(new DOMRect(left, 0, width, 32));
+          }
+          pane.querySelectorAll<HTMLElement>('.tab').forEach(tab => {
+            Object.defineProperties(tab, {
+              offsetWidth: { configurable: true, value: 100 },
+              offsetLeft: { configurable: true, get: () => Array.from(pane.querySelectorAll('.tab:not(.drag-src)')).indexOf(tab) * 104 },
+            });
+          });
+          return read;
+        });
+      };
+      const down = (id: string) => fireEvent.pointerDown(screen.getByTestId(`tab-chat:${id}`), { button: 0, clientX: 10, clientY: 10 });
+      const move = (clientX: number, clientY: number) => {
+        fireEvent.pointerMove(window, { clientX, clientY });
+        act(() => vi.advanceTimersToNextFrame());
+      };
+      const up = (clientX: number, clientY: number) => fireEvent.pointerUp(window, { clientX, clientY });
+      const order = () => screen.getAllByRole('tab').map(tab => tab.dataset.tabId);
+      const [read] = geometry();
+      down('a');
+      renderBody.mockClear();
+      move(60, 10);
+      const ghost = document.querySelector<HTMLElement>('.tab-ghost')!;
+      expect(ghost.style.getPropertyValue('--drag-position')).toContain('translate3d');
+      const reads = read!.mock.calls.length;
+      commits.mockClear();
+      for (let x = 61; x <= 90; x++) move(x, 10);
+      expect(read).toHaveBeenCalledTimes(reads);
+      expect(commits).not.toHaveBeenCalled();
+      fireEvent.resize(window);
+      move(90, 10);
+      expect(read).toHaveBeenCalledTimes(reads + 1);
+      expect(commits).not.toHaveBeenCalled();
+      expect(ghost.style.getPropertyValue('--drag-position')).toContain('80px');
+      move(700, 200);
+      expect(screen.getByTestId('tab-drop-zone')).toBeInTheDocument();
+      expect(renderBody).not.toHaveBeenCalled();
+      fireEvent.keyDown(window, { key: 'Escape' });
+      up(700, 200);
+      expect(document.querySelector('.tab-ghost')).toBeNull();
+      expect(document.body).not.toHaveClass('tab-dragging');
+      expect(order()).toEqual(['chat:a', 'chat:b', 'chat:c']);
+
+      down('a');
+      move(60, 10);
+      up(60, 10);
+      expect(order()).toEqual(['chat:b', 'chat:a', 'chat:c']);
+      down('b');
+      move(700, 200);
+      up(700, 200);
+      expect(workbench).toHaveAttribute('data-panes', '2');
+      geometry();
+      down('a');
+      renderBody.mockClear();
+      move(550, 200);
+      move(560, 200);
+      expect(renderBody).not.toHaveBeenCalled();
+      expect(screen.getByTestId('tab-drop-zone')).toBeInTheDocument();
+      up(560, 200);
+      expect(order()).toEqual(['chat:c', 'chat:b', 'chat:a']);
+      expect(screen.getByTestId('tab-chat:a').closest('.pane')).toBe(screen.getByTestId('tab-chat:b').closest('.pane'));
+    } finally {
+      vi.restoreAllMocks();
+      vi.useRealTimers();
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('shows the active tab, switches on click and pins on double-click', async () => {
     const user = userEvent.setup();
     let state = openTab(initialWorkbench(), chat('a'));

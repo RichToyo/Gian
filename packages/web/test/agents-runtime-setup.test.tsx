@@ -10,7 +10,6 @@ import type {
   UserAgentStatus,
 } from '@gian/shared';
 import { AgentsView } from '../src/views/AgentsView.js';
-import { __resetCatalogDocCache } from '../src/agents/catalog-docs.js';
 import { ProxyRuntimeSetup } from '../src/agents/ProxyRuntimeSetup.js';
 import { renderWithOperations } from './operation-test-utils.js';
 import { Toaster } from '../src/components/Toaster.js';
@@ -33,7 +32,6 @@ vi.mock('../src/api.js', async () => {
     loadProxyList: vi.fn(),
     loadProxyItem: vi.fn(),
     runProxyInstall: vi.fn(),
-    loadCatalogDocument: vi.fn(),
     loadAgentDraftDefaults: vi.fn(),
     loadManagedRuntimeStatus: vi.fn(),
     loadProxyCapabilities: vi.fn(),
@@ -220,10 +218,6 @@ function mockApi(
     const found = items.find(item => item.pluginId === pluginId);
     return found ? asProxyItem(found) : null;
   });
-  vi.mocked(api.loadCatalogDocument).mockImplementation(async url => {
-    if (url.includes('/docs/setup')) return '## Setup\n\nInstall it.';
-    return null;
-  });
   vi.mocked(api.loadAgentDraftDefaults).mockResolvedValue({ name: 'Acme External', cliPath: null });
   vi.mocked(api.loadManagedRuntimeStatus).mockImplementation(async pluginId => ({
     pluginId,
@@ -274,7 +268,6 @@ describe('Proxy Runtime setup (WP6 discover/probe on the WP4 page)', () => {
     vi.clearAllMocks();
     seq = 0;
     __resetFeedback();
-    __resetCatalogDocCache();
     delete (window as { gianDesktop?: unknown }).gianDesktop;
     runtimeSelected.mockReset();
     projectionChanged.mockReset();
@@ -476,7 +469,7 @@ describe('Proxy Runtime setup (WP6 discover/probe on the WP4 page)', () => {
     expect(api.probeProxyRuntime).not.toHaveBeenCalled();
   });
 
-  it('items without a Host setup action stay documentation-only (no discover/probe)', async () => {
+  it('items without a Host setup action offer no runtime setup (no discover/probe)', async () => {
     const incompatible = catalogItem({
       pluginId: 'io.acme.needs-app',
       compatibility: { state: 'requires_app_update', reason: 'requires gian.proxy/2.2', protocolRange: '^2.2' },
@@ -487,15 +480,13 @@ describe('Proxy Runtime setup (WP6 discover/probe on the WP4 page)', () => {
     const panel = await openSetupTab('io.acme.needs-app');
     expect(await within(panel).findByTestId('runtime-unavailable')).toBeTruthy();
     expect(api.discoverProxyRuntime).not.toHaveBeenCalled();
-    // The product detail remains documentation-only.
+    // The product detail offers no runtime input either; 0.8.3 WS-2: and
+    // no guides (the slim catalog has no documents).
     const card = await screen.findByTestId('catalog-item-io.acme.needs-app');
     fireEvent.click(within(card).getByTestId(/^catalog-open-/));
     const detail = await screen.findByTestId('proxy-detail-panel');
     expect(within(detail).queryByTestId('runtime-path-input')).toBeNull();
-    // 0.8.2 WS-4a: each guide is a chip that opens it in a dialog.
-    fireEvent.click(within(detail).getByTestId('proxy-guide-setup'));
-    await waitFor(() => expect(api.loadCatalogDocument)
-      .toHaveBeenCalledWith('/api/proxies/io.acme.needs-app/docs/setup'));
+    expect(within(detail).queryByTestId('proxy-guides')).toBeNull();
   });
 
   it('keeps open_setup and select_runtime out of the managed product surface', async () => {

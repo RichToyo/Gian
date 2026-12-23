@@ -24,6 +24,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/testkeychain"
 )
 
 // Canonical Gian-IM v0.1 authentication and idempotency HTTP headers.
@@ -296,6 +298,10 @@ type KeychainCommandRunner func(name string, args []string, stdin string) (stdou
 const macOSSecurityItemNotFoundExitCode = 44 // errSecItemNotFound
 
 func defaultKeychainRunner(name string, args []string, stdin string) ([]byte, int, error) {
+	if testkeychain.Enabled() {
+		out, code, err := testkeychain.Run(args, stdin)
+		return []byte(out), code, err
+	}
 	cmd := exec.Command(name, args...)
 	if stdin != "" {
 		cmd.Stdin = strings.NewReader(stdin)

@@ -25,9 +25,10 @@ import { useT } from '../i18n/index.js';
 import { EN } from '../i18n/en.js';
 import { SearchApiError, searchGlobal } from '../api.js';
 import type { NavKey } from '../settings/aliases.js';
+import { useSlackBridgeCapability } from '../settings/slack-bridge/capability.js';
 import {
   COMMANDS_SEARCH_REGISTRY,
-  SETTINGS_SEARCH_REGISTRY,
+  availableSettingEntries,
   matchRegistryEntries,
   settingAnchorId,
   type CommandSearchEntry,
@@ -118,6 +119,8 @@ export function CommandPalette({
   initialQuery?: string;
 }) {
   const t = useT();
+  // Slack Bridge entries are offered only when the Host reports the bridge.
+  const slackBridge = useSlackBridgeCapability(open);
   const [query, setQuery] = useState('');
   const [idx, setIdx] = useState(0);
   const [kindFilter, setKindFilter] = useState<KindFilter>('all');
@@ -255,7 +258,7 @@ export function CommandPalette({
       }
     }
     if (kindFilter === 'all' || kindFilter === 'setting') {
-      const rows = matchRegistryEntries(SETTINGS_SEARCH_REGISTRY, q, registryTitles)
+      const rows = matchRegistryEntries(availableSettingEntries({ slackBridge: slackBridge === 'available' }), q, registryTitles)
         .map(({ entry }) => ({ kind: 'setting' as const, id: `setting:${entry.id}`, entry }));
       if (rows.length > 0) out.push({ key: 'setting', label: t('palette.group.setting'), rows });
     }
@@ -268,7 +271,7 @@ export function CommandPalette({
       if (rows.length > 0) out.push({ key: 'command', label: t('palette.group.command'), rows });
     }
     return out;
-  }, [query, remote.page, sessions, context, kindFilter, t]);
+  }, [query, remote.page, sessions, context, kindFilter, t, slackBridge]);
 
   const flatRows = useMemo(() => groups.flatMap(group => group.rows), [groups]);
 

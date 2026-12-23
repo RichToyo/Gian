@@ -38,6 +38,13 @@
 }
 .apr-kind-label svg { width: 12px; height: 12px; }
 .apr-grid { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 8px; }
+/* Narrow pages (a 720 px window): three per row keeps the thumbnails and
+   names readable. Three divides the six solid skins, so the keyboard's
+   row arithmetic (AppearancePage gridColumns) holds. */
+.apr-grid-group { container: apr-skins / inline-size; }
+@container apr-skins (max-width: 639px) {
+  .apr-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
 
 .apr-thumb {
   position: relative;

@@ -1,9 +1,13 @@
 /**
- * Shared app tokens (slack-bridge.md §5): one row per token with its masked
- * value, Replace… (a write-only field) and Remove (an inline confirm, then
- * `""` for that token). Check with Slack sends the typed tokens to
- * `POST /primary/test`; Save sends only the changed token fields, applied at
- * once, so no secret ever sits in the page form.
+ * The legacy shared app's tokens (slack-bridge.md §5): one row per token with
+ * its masked value, Replace… (a write-only field) and Remove (an inline
+ * confirm, then `""` for that token). Check with Slack sends the typed tokens
+ * to `POST /primary/test`; Save sends only the changed token fields, applied
+ * at once, so no secret ever sits in the page form.
+ *
+ * 0.8.3: the owner `xoxp-` token is no longer part of the shared app. It has
+ * its own row under You on Slack (`PUT /config` `userToken`), so this dialog
+ * never sends `primaryUserToken`.
  */
 import { useEffect, useRef, useState } from 'react';
 import { Copy, ShieldCheck, Stethoscope } from 'lucide-react';
@@ -23,38 +27,34 @@ import { maskedDisplay, secretNoteKey, TOKEN_PREFIX, tokenValid, type TokenKind 
 
 type Mode = 'idle' | 'replace' | 'confirmRemove' | 'removed';
 
-const KINDS: TokenKind[] = ['bot', 'app', 'user'];
+type SharedKind = Extract<TokenKind, 'bot' | 'app'>;
 
-const LABEL: Record<TokenKind, string> = {
+const KINDS: SharedKind[] = ['bot', 'app'];
+
+const LABEL: Record<SharedKind, string> = {
   bot: 'slackBridge.field.botToken',
   app: 'slackBridge.field.appToken',
-  user: 'slackBridge.field.userToken',
 };
-const HINT: Record<TokenKind, string> = {
+const HINT: Record<SharedKind, string> = {
   bot: 'slackBridge.field.botTokenHint',
   app: 'slackBridge.field.appTokenHint',
-  user: 'slackBridge.field.userTokenHint',
 };
-const PREFIX_ERROR: Record<TokenKind, string> = {
+const PREFIX_ERROR: Record<SharedKind, string> = {
   bot: 'slackBridge.field.prefixBot',
   app: 'slackBridge.field.prefixApp',
-  user: 'slackBridge.field.prefixUser',
 };
-const NAME: Record<TokenKind, string> = {
+const NAME: Record<SharedKind, string> = {
   bot: 'slackBridge.shared.tokenBot',
   app: 'slackBridge.shared.tokenApp',
-  user: 'slackBridge.shared.tokenUser',
 };
-const PATCH_KEY: Record<TokenKind, 'primaryBotToken' | 'primaryAppToken' | 'primaryUserToken'> = {
+const PATCH_KEY: Record<SharedKind, 'primaryBotToken' | 'primaryAppToken'> = {
   bot: 'primaryBotToken',
   app: 'primaryAppToken',
-  user: 'primaryUserToken',
 };
 
-function savedState(primary: SlackBridgePrimaryApp, kind: TokenKind): { set: boolean; masked: string | undefined } {
+function savedState(primary: SlackBridgePrimaryApp, kind: SharedKind): { set: boolean; masked: string | undefined } {
   if (kind === 'bot') return { set: primary.botTokenSet, masked: primary.botTokenMasked };
-  if (kind === 'app') return { set: primary.appTokenSet, masked: primary.appTokenMasked };
-  return { set: primary.userTokenSet, masked: primary.userTokenMasked };
+  return { set: primary.appTokenSet, masked: primary.appTokenMasked };
 }
 
 export function SharedAppDialog({ t, primary, secretBackend, dispatch, onClose, onSaved }: {
@@ -65,11 +65,11 @@ export function SharedAppDialog({ t, primary, secretBackend, dispatch, onClose, 
   onClose: () => void;
   onSaved: (status: SlackBridgeStatus) => void;
 }) {
-  const refs = { bot: useRef<HTMLInputElement>(null), app: useRef<HTMLInputElement>(null), user: useRef<HTMLInputElement>(null) };
-  const [modes, setModes] = useState<Record<TokenKind, Mode>>({ bot: 'idle', app: 'idle', user: 'idle' });
-  const [typed, setTyped] = useState<Record<TokenKind, boolean>>({ bot: false, app: false, user: false });
-  const [valid, setValid] = useState<Record<TokenKind, boolean>>({ bot: true, app: true, user: true });
-  const [errors, setErrors] = useState<Partial<Record<TokenKind | 'top', string | null>>>({});
+  const refs = { bot: useRef<HTMLInputElement>(null), app: useRef<HTMLInputElement>(null) };
+  const [modes, setModes] = useState<Record<SharedKind, Mode>>({ bot: 'idle', app: 'idle' });
+  const [typed, setTyped] = useState<Record<SharedKind, boolean>>({ bot: false, app: false });
+  const [valid, setValid] = useState<Record<SharedKind, boolean>>({ bot: true, app: true });
+  const [errors, setErrors] = useState<Partial<Record<SharedKind | 'top', string | null>>>({});
   const [busy, setBusy] = useState<'check' | 'save' | null>(null);
   const [result, setResult] = useState<SlackBridgePrimaryTestResult | null>(null);
   const [copied, setCopied] = useState(false);
@@ -86,20 +86,20 @@ export function SharedAppDialog({ t, primary, secretBackend, dispatch, onClose, 
     return () => clearTimeout(timer);
   }, [copied]);
 
-  const valueOf = (kind: TokenKind) => (modes[kind] === 'replace' ? refs[kind].current?.value.trim() ?? '' : '');
+  const valueOf = (kind: SharedKind) => (modes[kind] === 'replace' ? refs[kind].current?.value.trim() ?? '' : '');
 
-  const read = (kind: TokenKind) => {
+  const read = (kind: SharedKind) => {
     const value = refs[kind].current?.value ?? '';
     setTyped(current => ({ ...current, [kind]: value.trim() !== '' }));
     setValid(current => ({ ...current, [kind]: value.trim() === '' || tokenValid(kind, value) }));
     setResult(null);
   };
-  const blur = (kind: TokenKind) => {
+  const blur = (kind: SharedKind) => {
     const value = refs[kind].current?.value ?? '';
     const ok = value.trim() === '' || tokenValid(kind, value);
     setErrors(current => ({ ...current, [kind]: ok ? null : t(PREFIX_ERROR[kind]) }));
   };
-  const setMode = (kind: TokenKind, mode: Mode) => {
+  const setMode = (kind: SharedKind, mode: Mode) => {
     setModes(current => ({ ...current, [kind]: mode }));
     if (mode !== 'replace') {
       if (refs[kind].current) refs[kind].current.value = '';
@@ -132,10 +132,10 @@ export function SharedAppDialog({ t, primary, secretBackend, dispatch, onClose, 
     setErrors(current => ({ ...current, top: null }));
     setResult(null);
     // Only typed values travel; the Host falls back to the saved ones.
-    const body: { botToken?: string; appToken?: string; userToken?: string } = {};
+    const body: { botToken?: string; appToken?: string } = {};
     for (const kind of KINDS) {
       const value = valueOf(kind);
-      if (value) body[`${kind}Token` as 'botToken' | 'appToken' | 'userToken'] = value;
+      if (value) body[`${kind}Token` as 'botToken' | 'appToken'] = value;
     }
     testSlackBridgeShared(dispatch, body).then(
       answer => { setBusy(null); setResult(answer); },
@@ -151,7 +151,7 @@ export function SharedAppDialog({ t, primary, secretBackend, dispatch, onClose, 
     if (!canSave) return;
     setBusy('save');
     setErrors(current => ({ ...current, top: null }));
-    const patch: Pick<SlackBridgeConfigPatch, 'primaryBotToken' | 'primaryAppToken' | 'primaryUserToken'> = {};
+    const patch: Pick<SlackBridgeConfigPatch, 'primaryBotToken' | 'primaryAppToken'> = {};
     for (const kind of KINDS) {
       if (modes[kind] === 'removed') patch[PATCH_KEY[kind]] = '';
       else {
@@ -219,14 +219,9 @@ export function SharedAppDialog({ t, primary, secretBackend, dispatch, onClose, 
             <div key={kind} className="slb-token-group" data-token={kind}>
               <div className={`slb-tokrow${mode === 'replace' ? ' is-open' : ''}`} data-testid={`sb-shared-row-${kind}`}>
                 <div className="slb-tokrow-text">
-                  <strong>
-                    {t(LABEL[kind])}
-                    {kind === 'user' && <> <span className="slb-quiet-inline">{t('slackBridge.field.optional')}</span></>}
-                  </strong>
+                  <strong>{t(LABEL[kind])}</strong>
                   {mode === 'removed' ? (
                     <span className="slb-tokrow-sub">{t('slackBridge.shared.removed')}</span>
-                  ) : mode === 'replace' && kind === 'user' ? (
-                    <span className="slb-tokrow-sub">{t('slackBridge.shared.userHint')}</span>
                   ) : (
                     <span className={saved.set ? 'slb-tokrow-sub slb-mono' : 'slb-tokrow-sub'}>{shownMask}</span>
                   )}

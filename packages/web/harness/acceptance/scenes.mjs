@@ -23,7 +23,8 @@ const IM = '&im=rich&reactions=1&receipts=full';
 // v0.8.2 WS-5b: #Build with today's times and the mockup's grouping (harness `&grouped=1`).
 const IM_GROUPED = `${IM}&grouped=1`;
 // Settings › Slack Bridge (WS-3d): `&slack=<scenario>` seeds the fixture Host (slack-bridge-seed.ts).
-const includeSlackBridge = false;
+// 0.8.3 WS-4 shows the page again, behind `features.slackBridge`.
+const includeSlackBridge = true;
 const SB = settings('slack-bridge');
 const SB_PAGE = waitFor('slack-bridge-page');
 const SB_SURFACE = 'Settings › Slack Bridge';
@@ -56,6 +57,30 @@ const launchDirty = [
 ];
 
 const BOTS = 'Bots & Sessions sidebar, bot page, Task drawer';
+
+// v0.8.3 WS-3: menubar scenes. `&menubar=<seed>` picks a fake bridge
+// (acceptance/menubar-seed.ts); 392 x 640 is the Desktop panel window.
+const MB = { page: 'menubar.html', steps: [], viewport: { width: 392, height: 640 }, ready: '.mb-panel', shot: '.mb-panel', surface: 'Menu-bar app' };
+const MENUBAR_SCENES = [
+  { ...MB, id: 'menubar-normal', query: '&menubar=normal', note: 'WS-3: active tokens first, cache reads secondary, per-agent list, Official Quota fresh.' },
+  { ...MB, id: 'menubar-mixed', query: '&menubar=mixed', note: 'WS-3: mixed providers with null cache detail (not reported), third-party monogram, unknown agent; Rolling 7d with Today beside it.' },
+  { ...MB, id: 'menubar-mixed-all', query: '&menubar=mixed', steps: [text('Show all 7')], note: 'WS-3: the full per-agent list.' },
+  { ...MB, id: 'menubar-quota-states', query: '&menubar=quota-states', note: 'WS-3: Official Quota fresh / stale / unknown / error; never unlimited.' },
+  { ...MB, id: 'menubar-quota-states-end', query: '&menubar=quota-states', steps: [scrollTo('[data-quota-row="acct-grok"]')], note: 'WS-3: the rest of the quota states (scrolled to the end).' },
+  { ...MB, id: 'menubar-refresh', query: '&menubar=refresh', steps: [click('[aria-label="Refresh ChatGPT Plus"]'), scrollTo('[data-quota-row="acct-kimi"]'), pause(200)], note: 'WS-3: an explicit refresh in flight (disabled, Refreshing…) and a Host-side check.' },
+  { ...MB, id: 'menubar-v1', query: '&menubar=v1', note: 'WS-3: a pre-0.8.3 bridge (no getSnapshotV2): v1 totals in the same view, quota read-only, no Todo.' },
+  { ...MB, id: 'menubar-detail', query: '&menubar=normal', steps: [click('[data-testid="mb-range-total"]')], note: 'WS-3: token details by agent and model in active tokens.' },
+  { ...MB, id: 'menubar-settings', query: '&menubar=normal', keepMouse: true, steps: [click('[aria-label="Settings"]')], note: 'WS-3: the settings menu without the Todo count toggle.' },
+  // WS-3b: the owner's live panel shapes (fictional labels), the warning
+  // palette, a translucent frame and a gradient skin.
+  { ...MB, id: 'menubar-empty', query: '&menubar=empty', note: 'WS-3b: an empty range is one compact line inside the Tokens card.' },
+  { ...MB, id: 'menubar-live', query: '&menubar=live', note: 'WS-3b: four windows incl. Monthly; four long labels split into name + duration tag; quiet healthy rows.' },
+  { ...MB, id: 'menubar-live-end', query: '&menubar=live', steps: [scrollTo('.mb-q-unavail')], note: 'WS-3b: a single-window account and one compact footer for sign-in required / not supported.' },
+  { ...MB, id: 'menubar-near-limit', query: '&menubar=near-limit', steps: [scrollTo('[data-quota-row="acct-claude"]')], note: 'WS-3b: one neutral bar fill; amber from 80% used, red from 95%.' },
+  { ...MB, id: 'menubar-near-limit-end', query: '&menubar=near-limit', steps: [scrollTo('.mb-q-unavail')], note: 'WS-3b: Stale and Error keep their coloured pills.' },
+  { ...MB, id: 'menubar-glass', query: '&menubar=live&glass=on', note: 'WS-3b: translucent frame over a stand-in for the native material; cards share the material.' },
+  { ...MB, id: 'menubar-skin-gradient', query: '&menubar=live&skin=opaline', note: 'WS-3b: a gradient skin paints the panel frame; content stays on cards.' },
+];
 
 export const SCENES = [
   // Shell and global surfaces
@@ -145,7 +170,7 @@ export const SCENES = [
   { id: 'settings-company-im-form', surface: 'Settings › Company IM', query: '&companyim=unenrolled', steps: [settings('company-im'), click('coim-setup'), fill('coim-address', 'https://im.example.com')], note: 'WS-3c: the enroll form with the disclosure open under it.' },
   { id: 'settings-company-im-bots', surface: 'Settings › Company IM', query: '&companyim=enrolled&cobots=mixed', steps: [settings('company-im'), scrollSettingsTo('coim-danger-zone')], note: 'WS-3c: needs-reconcile and removal-failed rows, then the danger zone last.' },
   { id: 'settings-company-im-revoked', surface: 'Settings › Company IM', query: '&companyim=auth_failed', steps: [settings('company-im')], note: 'WS-3c: Access ended banner.' },
-  // Keep the fixtures for 0.8.3, but do not navigate to a hidden page in 0.8.2.
+  // Settings › Slack Bridge (0.8.2 WS-3d states, then the 0.8.3 WS-4 ones).
   ...(includeSlackBridge ? [
   { id: 'settings-slack-bridge', surface: SB_SURFACE, query: '&slack=connected', steps: [SB, SB_PAGE] },
   { id: 'slack-bridge-setup', surface: SB_SURFACE, query: '&slack=setup', steps: [SB, SB_PAGE], mockup: 'slack-bridge#setup' },
@@ -163,15 +188,26 @@ export const SCENES = [
   { id: 'slack-bridge-bind-checking', surface: SB_SURFACE, query: '&slack=connected&slackhang=bind', steps: [...sbConnect, click('sb-connect-submit')], mockup: 'slack-bridge#bind-checking' },
   { id: 'slack-bridge-bind-failed', surface: SB_SURFACE, query: '&slack=connected&slackbind=fail', steps: [...sbConnect, click('sb-connect-submit'), waitFor('sb-connect-failed')], mockup: 'slack-bridge#bind-failed' },
   { id: 'slack-bridge-replace', surface: SB_SURFACE, query: '&slack=error', steps: [SB, SB_PAGE, click('[data-testid="sb-bot-error-bot-02"] button'), fill('sb-replace-app-token', 'xapp-EXAMPLE-0000-0000')], mockup: 'slack-bridge#replace' },
-  { id: 'slack-bridge-primary', surface: SB_SURFACE, query: '&slack=connected', steps: [SB, SB_PAGE, scrollSettingsTo('sb-channels'), click('sb-shared-more'), click('[role="menuitem"]:has-text("Replace tokens…")'),
-    click('sb-shared-replace-user'), fill('sb-shared-user-token', 'xoxp-EXAMPLE-0000-0000'), click('sb-shared-check'), waitFor('sb-shared-result')], mockup: 'slack-bridge#primary' },
-  { id: 'slack-bridge-primary-test', surface: SB_SURFACE, query: '&slack=connected', steps: [SB, SB_PAGE, click('sb-shared-test-button'), waitFor('sb-shared-test'), scrollSettingsTo('sb-channels')], mockup: 'slack-bridge#primary-test' },
-  { id: 'slack-bridge-unmap', surface: SB_SURFACE, query: '&slack=connected', steps: [SB, SB_PAGE, scrollSettingsTo('sb-channels'), click('sb-map-ch-release-notes-remove'), waitFor('.ui-toast')], mockup: 'slack-bridge#unmap' },
+  { id: 'slack-bridge-primary', surface: SB_SURFACE, query: '&slack=connected', steps: [SB, SB_PAGE, scrollSettingsTo('sb-legacy'), click('sb-shared-more'), click('[role="menuitem"]:has-text("Replace tokens…")'),
+    click('sb-shared-replace-app'), fill('sb-shared-app-token', 'xapp-EXAMPLE-0000-0000'), click('sb-shared-check'), waitFor('sb-shared-result')], mockup: 'slack-bridge#primary', note: '0.8.3: the owner token left the shared app (its own row under You on Slack).' },
+  { id: 'slack-bridge-primary-test', surface: SB_SURFACE, query: '&slack=connected', steps: [SB, SB_PAGE, click('sb-shared-test-button'), waitFor('sb-shared-test'), scrollSettingsTo('sb-legacy')], mockup: 'slack-bridge#primary-test' },
+  { id: 'slack-bridge-unmap', surface: SB_SURFACE, query: '&slack=connected', steps: [SB, SB_PAGE, scrollSettingsTo('sb-channels'), click('sb-channel-stop-ch-release-notes'), click('sb-stop-confirm'), waitFor('.ui-toast')], mockup: 'slack-bridge#unmap', note: '0.8.3: Stop relaying asks first (sb-stop-dialog).' },
   { id: 'slack-bridge-dirty', surface: SB_SURFACE, query: '&slack=connected', steps: sbDirty, mockup: 'slack-bridge#dirty', note: 'Two reactions and one channel; the mockup also turns on automatic channels.' },
   { id: 'slack-bridge-saving', surface: SB_SURFACE, query: '&slack=connected&slackhang=config', steps: [...sbDirty, click('sb-save')], mockup: 'slack-bridge#saving' },
   { id: 'slack-bridge-unbind', surface: SB_SURFACE, query: '&slack=connected', steps: [SB, SB_PAGE, click('sb-bot-more-bot-01'), click('[role="menuitem"]:has-text("Disconnect from Slack…")'), waitFor('sb-unbind-dialog')], mockup: 'slack-bridge#unbind' },
-  { id: 'slack-bridge-unavailable-unsupported', surface: SB_SURFACE, query: '&slack=unavailable-unsupported', steps: [SB, waitFor('sb-unavailable')], mockup: 'slack-bridge#unavailable-unsupported' },
-  { id: 'slack-bridge-unavailable-im', surface: SB_SURFACE, query: '&slack=unavailable-im', steps: [SB, waitFor('sb-unavailable')], mockup: 'slack-bridge#unavailable-im' },
+  // 0.8.3: without `features.slackBridge` the item is hidden (no unavailable page to open from the nav).
+  { id: 'slack-bridge-no-capability', surface: SB_SURFACE, query: '&slack=no-capability', steps: [settings('company-im'), pause(600)], note: '0.8.3 WS-4: features.slackBridge false; Conversations lists no Slack Bridge.' },
+  { id: 'slack-bridge-discovery', surface: SB_SURFACE, query: '&slack=discovery', steps: [SB, SB_PAGE], note: '0.8.3 WS-4: running, owner token and app management pair saved, three discovered channels.' },
+  { id: 'slack-bridge-discovery-channels', surface: SB_SURFACE, query: '&slack=discovery', steps: [SB, SB_PAGE, scrollSettingsTo('sb-channels')], note: '0.8.3 WS-4: Channels with Slack/Gian ids, relay state, last sync and Sync now.' },
+  { id: 'slack-bridge-syncing', surface: SB_SURFACE, query: '&slack=syncing', steps: [SB, SB_PAGE, scrollSettingsTo('sb-channels')], note: '0.8.3 WS-4: a discovery pass running (status polled every 2 s only now).' },
+  { id: 'slack-bridge-sync-error', surface: SB_SURFACE, query: '&slack=sync-error', steps: [SB, SB_PAGE, scrollSettingsTo('sb-channels')], note: '0.8.3 WS-4: syncErrorCode missing_scope.' },
+  { id: 'slack-bridge-stop-relay', surface: SB_SURFACE, query: '&slack=discovery', steps: [SB, SB_PAGE, scrollSettingsTo('sb-channels'), click('sb-channel-stop-ch-launch-plan'), waitFor('sb-stop-dialog')], note: '0.8.3 WS-4: Stop relaying confirm (local history is kept).' },
+  { id: 'slack-bridge-owner-token', surface: SB_SURFACE, query: '&slack=connected', steps: [SB, SB_PAGE, click('sb-owner-token-set'), waitFor('sb-owner-token-dialog'), fill('sb-owner-token-input', 'xoxp-EXAMPLE-0000-0000')], note: '0.8.3 WS-4: optional owner token (masked field).' },
+  { id: 'slack-bridge-app-tokens', surface: SB_SURFACE, query: '&slack=connected', steps: [SB, SB_PAGE, scrollSettingsTo('sb-apps'), click('sb-app-tokens-set'), waitFor('sb-app-tokens-dialog')], note: '0.8.3 WS-4: the app management token pair.' },
+  { id: 'slack-bridge-app-created', surface: SB_SURFACE, query: '&slack=apps', steps: [SB, SB_PAGE, click('sb-bot-create-app-bot-03'), waitFor('sb-app-created-bot-03'), scrollSettingsTo('sb-bot-bot-02')], note: '0.8.3 WS-4: Create Slack app answered install_required; Install in Slack / Generate app token, then Connect.' },
+  { id: 'slack-bridge-app-connect', surface: SB_SURFACE, query: '&slack=apps', steps: [SB, SB_PAGE, click('sb-bot-create-app-bot-03'), click('sb-app-connect-bot-03'), waitFor('sb-connect-dialog')], note: '0.8.3 WS-4: bind + verify opens on Paste tokens with the new app ID.' },
+  { id: 'slack-bridge-app-update', surface: SB_SURFACE, query: '&slack=apps', keepMouse: true, steps: [SB, SB_PAGE, click('sb-bot-more-bot-01'), click('[role="menuitem"]:has-text("Update Slack app…")'), waitFor('sb-app-update-dialog')], note: '0.8.3 WS-4: Update replaces the manifest (warning).' },
+  { id: 'slack-bridge-app-delete', surface: SB_SURFACE, query: '&slack=apps', steps: [SB, SB_PAGE, click('sb-bot-more-bot-01'), click('[role="menuitem"]:has-text("Delete Slack app…")'), fill('sb-app-delete-input', 'A0EXAMPLE0')], note: '0.8.3 WS-4: Delete needs the exact app ID (partly typed: Delete stays disabled).' },
   ] : []),
   { id: 'settings-automations', surface: 'Settings › Automations', query: '&automations=1', steps: [settings('automations')], mockup: 'settings-shell#automations' },
   // v0.8.2 WS-3c: the List-detail states (shared title row; the list, a detail, the empty state, the actions menu).
@@ -233,6 +269,7 @@ export const SCENES = [
   { id: 'agents-px-rollback', surface: 'Settings › Agents & Usage', query: '&agents=seed&proxies=rollback', keepMouse: true, steps: [settings('agents'), click('catalog-open-claude'), click('proxy-action-rollback')], mockup: 'agents#px-rollback' },
   { id: 'agents-px-uninstall', surface: 'Settings › Agents & Usage', query: '&agents=seed&proxies=installed', keepMouse: true, steps: [settings('agents'), click('catalog-open-claude'), click('proxy-action-uninstall')], mockup: 'agents#px-uninstall' },
   { id: 'agents-px-uninstalling', surface: 'Settings › Agents & Usage', query: '&agents=seed&proxies=uninstalling', keepMouse: true, steps: [settings('agents'), click('catalog-open-claude'), click('proxy-action-uninstall'), click('agents-confirm-ok'), pause(300)], mockup: 'agents#px-uninstalling' },
+  { id: 'agents-px-third-party', surface: 'Settings › Agents & Usage', query: '&agents=seed&proxies=third-party', steps: [settings('agents'), click('catalog-open-io.acme.relay')], note: 'v0.8.3 WS-2: a Proxy the app ships no logo for (neutral icon) and with no homepage link.' },
   { id: 'agents-px-catalog-stale', surface: 'Settings › Agents & Usage', query: '&agents=seed&proxies=catalog-stale', steps: [settings('agents'), click('agent-row-ag-claude')], mockup: 'agents#px-catalog-stale' },
   { id: 'agents-px-catalog-error', surface: 'Settings › Agents & Usage', query: '&agents=seed&proxies=catalog-error', steps: [settings('agents'), click('agent-row-ag-claude')], mockup: 'agents#px-catalog-error' },
   { id: 'ws7-agents-github-hint', surface: 'Settings › Agents & Usage', query: '&agents=seed&proxies=catalog-rate-limited&github=signedout', steps: [settings('agents'), click('agent-row-ag-claude')], note: 'WS-7: a rate-limited catalog sync while signed out of GitHub offers Sign in with GitHub (opens Profile & Account).' },
@@ -248,7 +285,10 @@ export const SCENES = [
   { id: 'where-things-moved', surface: 'Where things moved sheet', query: '&moved=1', steps: [pause(600)] },
   { id: 'login', surface: 'Login view', query: '&auth=signedout', ready: 'form', steps: [] },
   { id: 'dialog-delete-agent', surface: 'Unsaved changes, delete confirms, workspace dialog', query: '&agents=seed', keepMouse: true, steps: [settings('agents'), click('agent-row-ag-codex'), click('agent-more'), text('Delete…')] },
-  { id: 'menubar', surface: 'Menu-bar app', skip: 'Out of scope for 0.8.2 (audit.md §4); separate menubar.html entry with the desktop bridge.' },
+
+  // v0.8.3 WS-3: the menubar panel (harness/menubar.html, seeds in menubar-seed.ts)
+  // at its real width; the shot is the panel at its preferred height (max 640).
+  ...MENUBAR_SCENES,
 
   // Skins preview scenes (default skin) without a closer build surface yet
   { id: 'skins-im', surface: 'IM sidebar, DM, channel, thread pane', query: IM, steps: [channel('build'), openThread], mockup: 'skins#im' },

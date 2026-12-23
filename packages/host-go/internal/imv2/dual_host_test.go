@@ -3788,3 +3788,74 @@ func TestDualHostBotRenameSyncPropagatesToCompanyIM(t *testing.T) {
 		t.Fatalf("Host B ListRemoteBots missing bot_a: %+v", remoteBots)
 	}
 }
+
+func TestRemoteHistoryReadBudget(t *testing.T) {
+	ctx := t.Context()
+	server := newDualHostServer(t, "history-company")
+	var timelines, threads, events atomic.Int32
+	var eventsUnavailable atomic.Bool
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		switch req.URL.Path {
+		case "/v2/messages":
+			if req.Method == http.MethodGet {
+				if req.URL.Query().Get("root_id") == "" {
+					timelines.Add(1)
+				} else {
+					threads.Add(1)
+				}
+			}
+		case "/v2/events":
+			events.Add(1)
+			if eventsUnavailable.Load() {
+				http.Error(w, "unavailable", http.StatusServiceUnavailable)
+				return
+			}
+		}
+		server.handler.ServeHTTP(w, req)
+	}))
+	t.Cleanup(proxy.Close)
+	server.addr = proxy.Listener.Addr().String()
+	host := newTestHostNode(t, server, "history-device", "Host", "owner", "owner", "Owner", "", "", "", "")
+	owner := host.rt.Owner()
+	conv, err := server.coreSvc.CreateConversation(ctx, contract.CreateConversationCmd{
+		Actor: owner, OpID: uuid.NewString(), CompanyID: server.companyID, Kind: contract.Channel, Name: "history",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	send := func(root string) string {
+		msg, err := server.coreSvc.SendMessage(ctx, contract.SendMessageCmd{
+			Actor: owner, ConversationID: conv.ID, ClientMsgID: uuid.NewString(), Body: "test", RootID: root,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return msg.ID
+	}
+	root := send("")
+	for range 9 {
+		send("")
+	}
+	check := func(wantReads int32, wantReplies int) {
+		t.Helper()
+		page, err := host.bridge.GetHistory(ctx, conv.ID, "", 50)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if timelines.Load() != 1 || events.Load() != 1 || threads.Load() != wantReads {
+			t.Fatalf("timeline=%d events=%d threads=%d, want 1/1/%d", timelines.Load(), events.Load(), threads.Load(), wantReads)
+		}
+		timelines.Store(0)
+		events.Store(0)
+		threads.Store(0)
+		items := page["items"].([]map[string]any)
+		if len(items) != 10 || items[0]["summary"].(map[string]any)["replyCount"] != wantReplies {
+			t.Fatalf("incorrect thread-only reply count, want %d", wantReplies)
+		}
+	}
+	check(0, 0)
+	send(root)
+	check(1, 1)
+	eventsUnavailable.Store(true)
+	check(10, 1)
+}

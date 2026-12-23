@@ -24,6 +24,10 @@
  *             them on the title row. App data a page needs beyond the props
  *             (identity, sign-out, today's views) comes from
  *             `useSettingsHost()` (host.tsx).
+ * - `capability` (optional) a Host feature the item needs. While the Host
+ *             does not report it, the item is left out of the sidebar and
+ *             search, and a deep link to it opens General (0.8.3: Slack
+ *             Bridge, gated on `features.slackBridge`).
  * - `ownHeader` (transitional) the page still draws its own title and
  *             layout from before 0.8.2; the shell gives it the whole area.
  *             Drop it when the page is ported (WS-3c, WS-4a).
@@ -53,6 +57,7 @@ import {
   SlidersHorizontal,
   SquareTerminal,
   User,
+  Waypoints,
   type LucideIcon,
 } from 'lucide-react';
 import type { SystemConfig } from '@gian/shared';
@@ -66,6 +71,7 @@ import { NotificationsPage } from './pages/NotificationsPage.js';
 import { OpenWithPage } from './pages/OpenWithPage.js';
 import { ProfilePage } from './pages/ProfilePage.js';
 import { ShortcutsPage } from './pages/ShortcutsPage.js';
+import { SlackBridgePage } from './pages/SlackBridgePage.js';
 import { TerminalPage } from './pages/TerminalPage.js';
 import { TranslationPage } from './pages/TranslationPage.js';
 import { UpdatesPage } from './pages/UpdatesPage.js';
@@ -83,6 +89,7 @@ export type SettingsItemKey =
   | 'chat'
   | 'translation'
   | 'company-im'
+  | 'slack-bridge'
   | 'agents'
   | 'automations'
   | 'connectors'
@@ -96,6 +103,9 @@ export type SettingsItemKey =
 export type SettingsGroupKey = 'app' | 'conversations' | 'agents' | 'workbench' | 'data';
 
 export type SettingsHeaderKind = 'form' | 'list-detail';
+
+/** A Host feature an item needs (`features.<name>` on `/api/capabilities`). */
+export type SettingsCapability = 'slackBridge';
 
 /** What every Settings page receives. */
 export interface SettingsPageProps {
@@ -117,6 +127,7 @@ export interface SettingsItemDef {
   icon: LucideIcon;
   header: SettingsHeaderKind;
   page: ComponentType<SettingsPageProps>;
+  capability?: SettingsCapability;
   ownHeader?: boolean;
 }
 
@@ -138,6 +149,7 @@ export const SETTINGS_ITEMS: readonly SettingsItemDef[] = [
   { key: 'chat', group: 'conversations', labelKey: 'settings8.nav.chat', descriptionKey: 'settings8.desc.chat', icon: MessagesSquare, header: 'form', page: ChatPage },
   { key: 'translation', group: 'conversations', labelKey: 'settings8.nav.translation', descriptionKey: 'settings8.desc.translation', icon: Languages, header: 'form', page: TranslationPage },
   { key: 'company-im', group: 'conversations', labelKey: 'settings8.nav.companyIm', descriptionKey: 'settings8.desc.companyIm', icon: Building2, header: 'form', page: CompanyImSettingsItem },
+  { key: 'slack-bridge', group: 'conversations', labelKey: 'settings8.nav.slackBridge', descriptionKey: 'slackBridge.subtitle', icon: Waypoints, header: 'form', page: SlackBridgePage, capability: 'slackBridge' },
   { key: 'agents', group: 'agents', labelKey: 'settings8.nav.agents', descriptionKey: 'agents.page.description', icon: Bot, header: 'list-detail', page: AgentsPage },
   { key: 'automations', group: 'agents', labelKey: 'settings8.nav.automations', descriptionKey: 'settings8.desc.automations', icon: CalendarClock, header: 'list-detail', page: AutomationsSettingsItem },
   { key: 'connectors', group: 'agents', labelKey: 'settings8.nav.connectors', descriptionKey: 'settings8.desc.connectors', icon: Plug, header: 'list-detail', page: ConnectorsSettingsItem },
@@ -157,9 +169,14 @@ export function settingsItem(key: SettingsItemKey): SettingsItemDef {
   return SETTINGS_ITEMS.find(item => item.key === key) ?? SETTINGS_ITEMS[1]!;
 }
 
-/** The items of one sidebar group, in order. */
+/** The items of one sidebar group, in order (gated items included). */
 export function settingsGroupItems(group: SettingsGroupKey): SettingsItemDef[] {
   return SETTINGS_ITEMS.filter(item => item.group === group);
+}
+
+/** Whether an item is shown, given which Host features are available. */
+export function settingsItemShown(item: Pick<SettingsItemDef, 'capability'>, available: ReadonlySet<SettingsCapability>): boolean {
+  return !item.capability || available.has(item.capability);
 }
 
 /** Where Settings is: one item. There are no second-level pages. */

@@ -8,6 +8,9 @@
  * and installed Claude Code names `installation.previousVersion` (0.7.4, or
  * 0.8.0 for `rollback`); Codex has none, so it offers no Roll back.
  *
+ * `&proxies=third-party` (0.8.3 WS-2) adds an installed Proxy the app ships
+ * no logo for, with no homepage.
+ *
  * `&launch=off` answers `/api/capabilities` without launch support (V15).
  * `&agentstate=v3|v6` sets the seeded Codex (work) runtime to V3 (too old) or
  * makes its "Check" hang (V6). WS-4c: `&agentstate=v2` finds it at an

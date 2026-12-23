@@ -1,17 +1,16 @@
-import { useState } from 'react';
 import {
-  AlertTriangle, BookOpen, ChevronLeft, Download, MoreHorizontal, Package, RefreshCw, RotateCcw, Trash2, Wrench,
+  AlertTriangle, ChevronLeft, Download, ExternalLink, MoreHorizontal, Package, RefreshCw, RotateCcw, Trash2, Wrench,
 } from 'lucide-react';
 import type { UserAgentStatus } from '@gian/shared';
 import type { ProxyItem } from '../api.js';
-import { AgentLogo } from '../components/AgentLogo.js';
+import { AgentLogo, builtInAgentLogo } from '../components/AgentLogo.js';
 import { useAnchoredMenu } from '../components/ContextMenu.js';
 import { useT } from '../i18n/index.js';
-import { Button, Card, Chip, Dialog, IconButton, cx, type Tone } from '../ui/index.js';
+import { Button, Card, Chip, IconButton, cx, type Tone } from '../ui/index.js';
 import { ProxyBar, ProxySteps, Spinner, StatusWord, fill, stageLabel } from './ProxyProgress.js';
-import { CatalogDocBody } from './catalog-docs.js';
 import {
   formatSize,
+  homepageLabel,
   proxyErrorSlug,
   shortDate,
   shortSha,
@@ -27,9 +26,6 @@ export interface ProxyUser {
   running: number;
 }
 
-type GuideKey = 'overview' | 'setup' | 'usage' | 'troubleshooting';
-const GUIDES: GuideKey[] = ['overview', 'setup', 'usage', 'troubleshooting'];
-
 const PILL: Record<ProxyUiState, { key: string; tone: Tone; busy?: boolean }> = {
   'not-installed': { key: 'agents.proxy.pill.notInstalled', tone: 'neutral' },
   installing: { key: 'agents.proxy.pill.installing', tone: 'accent', busy: true },
@@ -43,21 +39,26 @@ const PILL: Record<ProxyUiState, { key: string; tone: Tone; busy?: boolean }> = 
 };
 
 /**
- * A Proxy (agents-page.md §11.3): header with its state and ⋯ menu, the
- * Proxy card (version, verification, compatibility, certified runtime,
- * launch arguments; its one button follows the state; the five steps and
- * "Removing…" show inside), About *latest* in P4, Used by, Guides, and the
- * quiet Roll back… / Uninstall… at the bottom.
+ * A Proxy (agents-page.md §11.3, slimmed in 0.8.3 WS-2 for the 2-file signed
+ * catalog): a divider-free header with the built-in logo, its state, the
+ * product's external homepage link (only when the data has one) and the ⋯
+ * menu; then one column of soft cards: the Proxy card (version,
+ * verification, compatibility, certified runtime, launch arguments; its one
+ * button follows the state; the five steps and "Removing…" show inside),
+ * About *latest* in P4, Used by, and the quiet Roll back… / Uninstall… at the
+ * bottom. The slim catalog has no guide documents and no logo assets, so the
+ * page reads neither.
  */
 export function ProxyDetail({
-  item, view, users, rollbackOffered, docGeneration, syncing, showBack, onBack, canOpenUpdates,
+  item, view, users, homepage, rollbackOffered, syncing, showBack, onBack, canOpenUpdates,
   onInstall, onRetry, onCheck, onRollback, onUninstall, onGianUpdates, onOpenAgent,
 }: {
   item: ProxyItem;
   view: ProxyView;
   users: ProxyUser[];
+  /** The product's https homepage or docs link; null hides it. */
+  homepage: string | null;
   rollbackOffered: boolean;
-  docGeneration: number | null;
   syncing: boolean;
   showBack: boolean;
   onBack: () => void;
@@ -72,7 +73,6 @@ export function ProxyDetail({
 }) {
   const t = useT();
   const openMenu = useAnchoredMenu();
-  const [guide, setGuide] = useState<GuideKey | null>(null);
   const name = view.name;
   const state = view.state;
   const running = state === 'installing' || state === 'updating' || state === 'removing';
@@ -159,17 +159,25 @@ export function ProxyDetail({
   ].filter(Boolean).join(' · ');
   const runtimeVersion = item.installation.latestRuntimeVersion;
   const released = shortDate(item.installation.latestReleasedAt);
+  const logo = builtInAgentLogo(item.pluginId);
 
   return (
     <div className="agp-detail" data-testid="proxy-detail-panel" data-proxy={item.pluginId} data-state={state}>
       <div className="agp-dh">
         {showBack && <IconButton label={t('agents.detail.back')} icon={<ChevronLeft />} size="sm" data-testid="proxy-detail-back" onClick={onBack} />}
-        <span className="agp-tile is-large is-proxy">
-          {item.logo ? <AgentLogo proxy={null} logo={item.logo} fallback={name} size={24} /> : <Package aria-hidden />}
+        <span className="agp-tile is-large is-proxy" data-testid="proxy-logo" data-logo={logo ? 'built-in' : 'fallback'}>
+          {logo ? <AgentLogo proxy={null} logo={logo} fallback={name} size={24} /> : <Package aria-hidden />}
         </span>
         <div className="agp-dt">
           <h2 className="agp-title">{fill(t('agents.proxy.detail.title'), { name })}</h2>
           <small>{fill(t('agents.proxy.detail.subtitle'), { name })}</small>
+          {homepage && (
+            <a className="agp-home" href={homepage} target="_blank" rel="noopener noreferrer" data-testid="proxy-homepage"
+               title={fill(t('agents.proxy.detail.homepage'), { name })}>
+              <span className="agp-home-text">{homepageLabel(homepage)}</span>
+              <ExternalLink aria-hidden className="agp-home-ic" />
+            </a>
+          )}
         </div>
         <Chip tone={pill.tone} dot={!pill.busy} icon={pill.busy ? <Spinner /> : undefined} data-testid="proxy-status-pill">
           {t(pill.key)}
@@ -240,7 +248,11 @@ export function ProxyDetail({
                   : view.localBuild
                     ? <StatusWord tone="neutral">{t('agents.proxy.row.localBuild')}</StatusWord>
                     : installed && sha
-                      ? <StatusWord tone="success">{fill(t('agents.proxy.detail.verified'), { short: sha })}</StatusWord>
+                      ? (
+                        <StatusWord tone="success" title={fill(t('agents.proxy.detail.verified'), { short: sha })} data-testid="proxy-verified">
+                          {fill(t('agents.proxy.detail.verified'), { short: sha })}
+                        </StatusWord>
+                      )
                       : <span className="agp-muted">{t('agents.proxy.detail.verifiedOnInstall')}</span>}
               </dd>
             </div>
@@ -297,20 +309,6 @@ export function ProxyDetail({
           )}
         </Card>
 
-        <Card variant="padded" className="agp-card" data-testid="proxy-guides">
-          <div className="agp-card-head">
-            <strong>{t('agents.proxy.detail.guides')}</strong>
-            <span className="agp-muted agp-small">{t('agents.proxy.detail.guidesNote')}</span>
-          </div>
-          <div className="agp-docs">
-            {GUIDES.map(key => (
-              <button key={key} type="button" className="agp-doc-chip" data-testid={`proxy-guide-${key}`} onClick={() => setGuide(key)}>
-                <BookOpen aria-hidden />{t(`agents.proxy.guide.${key}`)}
-              </button>
-            ))}
-          </div>
-        </Card>
-
         {removable && (
           <div className="agp-dz" data-testid="proxy-actions">
             {rollbackOffered && (
@@ -327,18 +325,6 @@ export function ProxyDetail({
           </div>
         )}
       </div>
-
-      <Dialog
-        open={guide !== null}
-        onClose={() => setGuide(null)}
-        title={guide ? `${name} · ${t(`agents.proxy.guide.${guide}`)}` : ''}
-        description={t('agents.proxy.detail.guidesNote')}
-        size="md"
-        className="agp-dialog agp-dialog-md"
-        data-testid="proxy-guide-dialog"
-      >
-        {guide && <CatalogDocBody url={item.documentation[guide]} generation={docGeneration} />}
-      </Dialog>
     </div>
   );
 }

@@ -58,3 +58,95 @@ export function failedFieldForStep(step: SlackCheckStep, code: string | null | u
   if (step === 'dmOpen' && (code ?? '') === 'user_not_found') return 'member';
   return null;
 }
+
+// ── 0.8.3: request errors and sync errors ───────────────────────────────
+//
+// Every failed `/api/slack-bridge/*` request is `{ code, error }` with
+// 400 `INVALID_ARGUMENT`, 404 `NOT_FOUND`, 409 `BRIDGE_STOPPED`,
+// 422 `VERIFICATION_FAILED`, 500 `INTERNAL_ERROR` or 502 `SLACK_API_ERROR`
+// (plus a detail `errorCode`). Each maps to one plain sentence here; the
+// Host's own text (already scrubbed of tokens) is only added for 400s, where
+// it names the field.
+
+/** Where a request was made, for the few sentences that differ. */
+export type RequestContext = 'default' | 'apps' | 'appTokens' | 'sync' | 'channel' | 'ownerToken';
+
+/** Slack detail codes (`errorCode`, `syncErrorCode`) → their lead. */
+const DETAIL: Record<string, string> = {
+  invalid_auth: 'slackBridge.error.detail.invalidAuth',
+  auth_failed: 'slackBridge.error.detail.invalidAuth',
+  missing_scope: 'slackBridge.error.scope',
+  user_not_found: 'slackBridge.error.member',
+  channel_not_found: 'slackBridge.error.channel',
+  rate_limited: 'slackBridge.error.rateLimited',
+  network: 'slackBridge.error.network',
+  http_error: 'slackBridge.error.network',
+  missing_token: 'slackBridge.error.missingToken',
+  slack_error: 'slackBridge.error.detail.slack',
+  unknown: 'slackBridge.error.detail.slack',
+};
+
+/** The lead for a Slack detail code; unknown codes read as a Slack error. */
+export function detailLeadKey(code: string | null | undefined, context: RequestContext = 'default'): string {
+  const value = (code ?? '').trim();
+  if (context === 'apps' && (value === 'invalid_auth' || value === 'auth_failed')) return 'slackBridge.error.detail.appsAuth';
+  return DETAIL[value] ?? 'slackBridge.error.detail.slack';
+}
+
+/** The lead for a failed or partial discovery pass (`syncErrorCode`). */
+export function syncErrorLeadKey(code: string | null | undefined): string {
+  const value = (code ?? '').trim();
+  if (value === 'invalid_auth' || value === 'auth_failed') return 'slackBridge.sync.error.auth';
+  if (value === 'missing_scope') return 'slackBridge.sync.error.scope';
+  if (value === 'channel_not_found') return 'slackBridge.sync.error.channel';
+  return DETAIL[value] ?? 'slackBridge.sync.error.generic';
+}
+
+interface RequestFailure {
+  status: number;
+  code: string;
+  error: string;
+  errorCode?: string;
+}
+
+function asFailure(error: unknown): RequestFailure | null {
+  const value = error as Partial<RequestFailure> | null;
+  if (!value || typeof value !== 'object' || typeof value.status !== 'number' || typeof value.code !== 'string') return null;
+  return { status: value.status, code: value.code, error: typeof value.error === 'string' ? value.error : '', ...(typeof value.errorCode === 'string' ? { errorCode: value.errorCode } : {}) };
+}
+
+/** The i18n key(s) a failed request reads as: a lead, plus an optional
+ *  follow-up sentence and the Host's text for a 400. */
+export function requestErrorKeys(error: unknown, context: RequestContext = 'default'): { lead: string; follow?: string; detail?: string } {
+  const failure = asFailure(error);
+  if (!failure) return { lead: 'slackBridge.common.unknownError' };
+  const code = failure.code.toUpperCase();
+  if (failure.status === 0 || code === 'NETWORK') return { lead: 'slackBridge.loadError.network' };
+  if (code === 'BRIDGE_STOPPED' || failure.status === 409) return { lead: 'slackBridge.error.request.stopped' };
+  if (code === 'NOT_FOUND' || failure.status === 404) return { lead: context === 'channel' ? 'slackBridge.error.request.channelGone' : 'slackBridge.error.request.notFound' };
+  if (code === 'VERIFICATION_FAILED' || failure.status === 422) return { lead: 'slackBridge.error.request.verification' };
+  if (code === 'SLACK_API_ERROR' || failure.status === 502) {
+    const lead = detailLeadKey(failure.errorCode, context);
+    // A create or delete that timed out may still have happened in Slack.
+    const ambiguous = context === 'apps' && ['network', 'http_error', 'slack_error', 'unknown', ''].includes(failure.errorCode ?? '');
+    return ambiguous ? { lead, follow: 'slackBridge.error.request.checkSlack' } : { lead };
+  }
+  if (code === 'INVALID_ARGUMENT' || failure.status === 400) {
+    const text = failure.error.trim();
+    if (/configuration token required|management/i.test(text)) return { lead: 'slackBridge.error.request.needPair' };
+    if (/confirmAppId|deletion requires/i.test(text)) return { lead: 'slackBridge.error.request.confirmMismatch' };
+    if (/configuration token pair|supply both/i.test(text)) return { lead: 'slackBridge.error.request.pairInvalid' };
+    if (/managed by bot bindings|DM channel/i.test(text)) return { lead: 'slackBridge.error.request.dmChannel' };
+    if (/userToken|primaryUserToken|xoxp/i.test(text)) return { lead: 'slackBridge.error.request.ownerToken' };
+    return text ? { lead: 'slackBridge.error.request.invalid', detail: text } : { lead: 'slackBridge.error.request.invalid' };
+  }
+  if (code === 'INTERNAL_ERROR' || failure.status >= 500) return { lead: 'slackBridge.error.request.internal' };
+  return failure.error.trim() ? { lead: 'slackBridge.error.request.invalid', detail: failure.error.trim() } : { lead: 'slackBridge.common.unknownError' };
+}
+
+/** A failed request as one or two plain sentences (never a request value). */
+export function requestErrorText(t: (key: string) => string, error: unknown, context: RequestContext = 'default'): string {
+  const keys = requestErrorKeys(error, context);
+  const lead = t(keys.lead).replace('{error}', keys.detail ?? '').replace(/:\s*$/, '.').trim();
+  return keys.follow ? `${lead} ${t(keys.follow)}` : lead;
+}

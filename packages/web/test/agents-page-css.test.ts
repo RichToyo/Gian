@@ -62,3 +62,32 @@ describe('agents-page.css', () => {
     expect(output).toMatch(/font:\s*500 var\(--fz-12\).*var\(--font-mono\)/);
   });
 });
+
+// v0.8.3 WS-2: ProxyDetail key-value rows keep long one-line values (the
+// Verified status word) inside the card at narrow widths. jsdom has no
+// layout, so the rules are pinned here; the harness shots measure them.
+describe('agents-settings.css ProxyDetail key-value rows', () => {
+  const css = readFileSync('src/styles/agents-settings.css', 'utf8');
+  const rule = (selector: string) => {
+    const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    return css.match(new RegExp(`(?:^|\\n)${escaped}\\s*\\{([^}]*)\\}`))?.[1] ?? '';
+  };
+
+  it('lets the value column shrink below its content', () => {
+    expect(rule('.agp-kv')).toMatch(/grid-template-columns:\s*150px minmax\(0, 1fr\)/);
+    expect(rule('.agp-kv dd')).toMatch(/min-width:\s*0/);
+  });
+
+  it('lets a status word value shrink and ellipsize', () => {
+    const word = rule('.agp-kv dd > .agp-st');
+    expect(word).toMatch(/flex:\s*0 1 auto/);
+    expect(word).toMatch(/min-width:\s*0/);
+    expect(word).toMatch(/max-width:\s*100%/);
+    expect(rule('.agp-kv dd > .agp-st .agp-st-text')).toMatch(/min-width:\s*0/);
+    expect(rule('.agp-st-text')).toMatch(/text-overflow:\s*ellipsis/);
+  });
+
+  it('narrows the label column on the narrow page', () => {
+    expect(rule('.agp.is-narrow .agp-kv')).toMatch(/grid-template-columns:\s*112px minmax\(0, 1fr\)/);
+  });
+});

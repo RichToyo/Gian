@@ -73,8 +73,7 @@ function setup(options: SlackFakeHostOptions & { override?: Override } = {}) {
       <LocaleProvider locale="en">
         <ContextMenuProvider>
           <button type="button" data-testid="settings8-nav-general" onClick={leave}>General</button>
-          {/* Mount the deferred page directly without registering a Settings route. */}
-          <SlackBridgePage item="general" config={null} patch={vi.fn()} navigate={navigate} />
+          <SlackBridgePage item="slack-bridge" config={null} patch={vi.fn()} navigate={navigate} />
         </ContextMenuProvider>
       </LocaleProvider>
     </Wrapper>,
@@ -139,8 +138,8 @@ describe('capability gating', () => {
         if (path === '/api/capabilities') {
           capabilityReads += 1;
           return capabilityReads === 1
-            ? json({ features: { slackBridgeStatus: { available: true } } })
-            : json({ features: { slackBridgeStatus: { available: false, reason: 'im_unavailable' } } });
+            ? json({ features: { slackBridge: true, slackBridgeStatus: { available: true } } })
+            : json({ features: { slackBridge: false, slackBridgeStatus: { available: false, reason: 'im_unavailable' } } });
         }
         if (path === '/api/slack-bridge/status') return json({ code: 'NOT_FOUND', error: 'gone' }, 404);
         return null;
@@ -163,7 +162,10 @@ describe('the connected page', () => {
     const relayed = screen.getByTestId('sb-relayed');
     expect(within(relayed).getByText('design-review')).toBeInTheDocument();
     expect(within(relayed).queryByText('Gian Ops')).toBeNull();
-    expect(screen.getByTestId('sb-shared-row')).toHaveTextContent('Bot token xoxb-•••• · App-level token xapp-•••• · No user token');
+    // 0.8.3: the owner token is its own row; the legacy shared app lists bot and app-level tokens only.
+    expect(screen.getByTestId('sb-shared-row')).toHaveTextContent('Bot token xoxb-•••• · App-level token xapp-••••');
+    expect(screen.getByTestId('sb-shared-row')).not.toHaveTextContent('user token');
+    expect(screen.getByTestId('sb-owner-token-state')).toHaveTextContent('Not set');
   });
 
   it('shows the error note with Replace tokens…, and the direct message note with Try again', async () => {
@@ -267,30 +269,30 @@ describe('tokens are write-only', () => {
     expectNowhere(APP_TOKEN, storeSpies);
   });
 
-  it('Shared app: Check with Slack sends the typed token, Save sends only the changed fields ("" removes)', async () => {
+  it('Shared app: Check with Slack sends the typed token, Save sends only the changed fields ("" removes), never a user token', async () => {
     const { user, sent, storeSpies } = setup({ scenario: 'connected' });
     await page();
     await user.click(screen.getByTestId('sb-shared-more'));
     await user.click(await screen.findByRole('menuitem', { name: 'Replace tokens…' }));
     const dialog = await screen.findByTestId('sb-shared-dialog');
-    expect(screen.getByTestId('sb-shared-row-user')).toHaveTextContent('Not set');
-    await user.click(screen.getByTestId('sb-shared-replace-user'));
-    await user.type(screen.getByTestId('sb-shared-user-token'), USER_TOKEN);
+    // 0.8.3: the owner token is not part of the shared app any more.
+    expect(screen.queryByTestId('sb-shared-row-user')).toBeNull();
+    await user.click(screen.getByTestId('sb-shared-replace-app'));
+    await user.type(screen.getByTestId('sb-shared-app-token'), APP_TOKEN);
     await user.click(screen.getByTestId('sb-shared-check'));
     const result = await screen.findByTestId('sb-shared-result');
     expect(result).toHaveTextContent('Connection works');
-    expect(result).toHaveTextContent('Signed in as @morgan');
-    expect(sent('POST', '/api/slack-bridge/primary/test').map(request => request.body)).toEqual([{ userToken: USER_TOKEN }]);
+    expect(sent('POST', '/api/slack-bridge/primary/test').map(request => request.body)).toEqual([{ appToken: APP_TOKEN }]);
     await user.click(screen.getByTestId('sb-shared-remove-bot'));
     expect(within(dialog).getByRole('group', { name: 'Remove the bot token?' })).toBeInTheDocument();
     await user.click(screen.getByTestId('sb-shared-remove-yes-bot'));
     expect(screen.getByTestId('sb-shared-row-bot')).toHaveTextContent('Removed when you save.');
     await user.click(screen.getByTestId('sb-shared-save'));
     await waitFor(() => expect(screen.queryByTestId('sb-shared-dialog')).toBeNull());
-    expect(sent('PUT', '/api/slack-bridge/config').map(request => request.body)).toEqual([{ primaryBotToken: '', primaryUserToken: USER_TOKEN }]);
-    expect(screen.getByTestId('sb-shared-row')).toHaveTextContent('No bot token · App-level token xapp-•••• · User token xoxp-••••');
+    expect(sent('PUT', '/api/slack-bridge/config').map(request => request.body)).toEqual([{ primaryBotToken: '', primaryAppToken: APP_TOKEN }]);
+    expect(screen.getByTestId('sb-shared-row')).toHaveTextContent('No bot token · App-level token xapp-••••');
     expect(lastToast()).toBe('Shared app tokens saved.');
-    expectNowhere(USER_TOKEN, storeSpies);
+    expectNowhere(APP_TOKEN, storeSpies);
   });
 });
 
@@ -310,7 +312,8 @@ describe('the save bar', () => {
     expect(request?.body).toEqual({ channelMap: { 'ch-design-review': 'C0EXAMPLE01', 'ch-release-notes': 'C0EXAMPLE02', 'ch-standup': 'C0EXAMPLE03' } });
     const dms = host.status.localChannelMappings.filter(mapping => mapping.kind === 'dm').map(mapping => mapping.gianConvId);
     for (const id of dms) expect((request?.body as { channelMap: Record<string, string> }).channelMap).not.toHaveProperty(id);
-    expect(screen.getByTestId('sb-map-ch-standup')).toBeInTheDocument();
+    // Saved, it is a relayed channel like the discovered ones.
+    expect(await screen.findByTestId('sb-channel-ch-standup')).toBeInTheDocument();
   });
 
   it('sends only the changed reactions and summarizes them', async () => {
@@ -345,12 +348,13 @@ describe('the save bar', () => {
     await user.type(owner, 'U0EXAMPLE02');
     await user.click(screen.getByTestId('sb-save'));
     await waitFor(() => expect(owner).toHaveAttribute('aria-invalid', 'true'));
-    expect(screen.getByText('ownerSlackUserId must be a Slack member ID')).toBeInTheDocument();
+    expect(screen.getByText('Member IDs start with U or W.')).toBeInTheDocument();
     fail = 'server';
     await user.click(screen.getByTestId('sb-save'));
     const bar = screen.getByTestId('sb-savebar');
     await waitFor(() => expect(bar).toHaveAttribute('data-state', 'failed'));
-    expect(within(bar).getByRole('alert')).toHaveTextContent('Couldn’t save. disk full');
+    // 0.8.3: a 500 reads as its friendly sentence, never the Host's raw text.
+    expect(within(bar).getByRole('alert')).toHaveTextContent('Couldn’t save. Gian couldn’t save this on this Mac. Try again.');
     expect(screen.getByTestId('sb-save')).toHaveTextContent('Try again');
     expect(owner).toHaveValue('U0EXAMPLE02');
   });
@@ -371,11 +375,17 @@ describe('the save bar', () => {
 });
 
 describe('applies at once', () => {
-  it('Stop relaying sends DELETE /channels/{gianConvId} and the row leaves', async () => {
+  it('Stop relaying asks first (local history is kept), then sends DELETE /channels/{gianConvId} and the row leaves', async () => {
     const { user, sent } = setup({ scenario: 'connected' });
     await page();
-    await user.click(screen.getByTestId('sb-map-ch-release-notes-remove'));
-    await waitFor(() => expect(screen.queryByTestId('sb-map-ch-release-notes')).toBeNull());
+    await user.click(screen.getByTestId('sb-channel-stop-ch-release-notes'));
+    const dialog = await screen.findByTestId('sb-stop-dialog');
+    expect(dialog).toHaveTextContent('Stop relaying #release-notes?');
+    expect(dialog).toHaveTextContent('The channel and its history stay in Gian on this Mac.');
+    expect(screen.getByTestId('sb-stop-cancel')).toHaveFocus();
+    expect(sent('DELETE', '/api/slack-bridge/channels/ch-release-notes')).toHaveLength(0);
+    await user.click(screen.getByTestId('sb-stop-confirm'));
+    await waitFor(() => expect(screen.queryByTestId('sb-channel-ch-release-notes')).toBeNull());
     expect(sent('DELETE', '/api/slack-bridge/channels/ch-release-notes')).toHaveLength(1);
     expect(lastToast()).toBe('Stopped relaying #release-notes.');
   });
@@ -389,7 +399,7 @@ describe('applies at once', () => {
     const toggle = screen.getByTestId('sb-bridge-switch');
     expect(toggle).toHaveAttribute('aria-checked', 'true');
     await user.click(toggle);
-    await waitFor(() => expect(lastToast()).toBe('Couldn’t turn the bridge off. boom'));
+    await waitFor(() => expect(lastToast()).toBe('Couldn’t turn the bridge off. Gian couldn’t save this on this Mac. Try again.'));
     expect(toggle).toHaveAttribute('aria-checked', 'true');
   });
 
@@ -422,7 +432,7 @@ describe('applies at once', () => {
 });
 
 describe('live status', () => {
-  it('refreshes after 15 seconds when an open socket receives no events', async () => {
+  it('does not poll while no discovery pass runs (0.8.3: poll only while syncing)', async () => {
     disconnectApp = connectSlackBridgeApp({ events: {
       onMessage: () => () => {},
       onState: listener => { listener('open', 0); return () => {}; },
@@ -433,8 +443,8 @@ describe('live status', () => {
       await act(async () => { await vi.advanceTimersByTimeAsync(0); });
       expect(screen.getByTestId('slack-bridge-page')).toBeInTheDocument();
       expect(sent('GET', '/api/slack-bridge/status')).toHaveLength(1);
-      await act(async () => { await vi.advanceTimersByTimeAsync(15_000); });
-      expect(sent('GET', '/api/slack-bridge/status')).toHaveLength(2);
+      await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+      expect(sent('GET', '/api/slack-bridge/status')).toHaveLength(1);
     } finally {
       vi.useRealTimers();
     }

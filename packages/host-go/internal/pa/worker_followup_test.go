@@ -2,11 +2,96 @@ package pa_test
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/pa"
 )
+
+func TestFinishWorkAfterWorkerReply(t *testing.T) {
+	ctx := context.Background()
+	engine, db, _, _ := setupPATestEnv(t)
+	bot, err := engine.CreateBot(ctx, pa.CreateBotRequest{Name: "Supervisor", AgentID: "agent-claude"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	job, err := engine.OpenWork(ctx, bot.ID, "Worker reply", "Verify the answer")
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, err := engine.Delegate(ctx, bot.ID, pa.DelegateRequest{
+		RouteRequest: pa.RouteRequest{Difficulty: "standard", AgentID: "agent-codex"},
+		JobID:        job.ID, Title: "Reviewer", Spec: "Review the change", Reason: "Check the tests",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := engine.CompleteAssignment(ctx, first.AssignmentID, "completed", "Should I run the tests?"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := engine.FinishWork(ctx, bot.ID, job.ID, "Too soon", "succeeded"); !errors.Is(err, pa.ErrConflict) || !strings.Contains(err.Error(), "waits for a reply") {
+		t.Fatalf("expected a pending question, got %v", err)
+	}
+	driver := pa.NewSQLiteSessionDriver(db)
+	for _, id := range []string{first.SessionID, bot.SessionID} {
+		if _, err := driver.CompleteActiveTurn(ctx, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	worker, err := db.Sessions().Get(ctx, first.SessionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := engine.SendWorkerFollowup(ctx, bot.SessionID, worker, pa.SendMessageRequest{Text: "Yes, run them."}); err != nil {
+		t.Fatal(err)
+	}
+	next, err := engine.GetAssignmentBySessionID(ctx, worker.ID)
+	if err != nil || next.JobID != job.ID || next.ID == first.AssignmentID {
+		t.Fatalf("expected a new assignment for the same job: %+v, %v", next, err)
+	}
+	if _, _, err := engine.CompleteAssignment(ctx, next.ID, "completed", "All tests passed."); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := engine.FinishWork(ctx, bot.ID, job.ID, "Reviewed", "succeeded"); err != nil {
+		t.Fatalf("answered question must not block finish: %v", err)
+	}
+}
+
+func TestFinishWorkUsesLatestCompletion(t *testing.T) {
+	ctx := context.Background()
+	engine, db, _, _ := setupPATestEnv(t)
+	bot, err := engine.CreateBot(ctx, pa.CreateBotRequest{Name: "Supervisor", AgentID: "agent-claude"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	job, err := engine.OpenWork(ctx, bot.ID, "Completion history", "Check event ordering")
+	if err != nil {
+		t.Fatal(err)
+	}
+	worker, err := engine.Delegate(ctx, bot.ID, pa.DelegateRequest{
+		RouteRequest: pa.RouteRequest{Difficulty: "standard", AgentID: "agent-codex"},
+		JobID:        job.ID, Title: "Reviewer", Spec: "Review", Reason: "Check the tests",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := engine.CompleteAssignment(ctx, worker.AssignmentID, "completed", "Review complete."); err != nil {
+		t.Fatal(err)
+	}
+	for i, payload := range []string{`{"awaitingReply":true}`, `{}`} {
+		if _, err := db.Writer().ExecContext(ctx, `
+			INSERT INTO pa_events(id, bot_id, job_id, assignment_id, kind, turn_source, payload_json, created_at)
+			VALUES (?, ?, ?, ?, 'worker.completed', 'dm', ?, '2099-01-01T00:00:00Z')
+		`, i, bot.ID, job.ID, worker.AssignmentID, payload); err != nil {
+			t.Fatal(err)
+		}
+		_, err := engine.FinishWork(ctx, bot.ID, job.ID, "Reviewed", "succeeded")
+		if (i == 0 && !errors.Is(err, pa.ErrConflict)) || (i == 1 && err != nil) {
+			t.Fatalf("unexpected finish result for latest payload %s: %v", payload, err)
+		}
+	}
+}
 
 func TestWorkerFollowupKeepsRoutingToOwningBot(t *testing.T) {
 	ctx := context.Background()

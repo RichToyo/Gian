@@ -147,6 +147,18 @@ func TestBotFullWorkflowLocksLosslessDetailPagingAndGuards(t *testing.T) {
 		t.Fatalf("CreateBot: %v", err)
 	}
 
+	const upload = "data:image/png;base64,iVBORw0KGgo="
+	for _, kind := range []string{"image", "letter", "image"} {
+		look := &pa.BotLook{Kind: kind, Color: "plum", DataURL: upload}
+		if _, err := engine.UpdateBot(ctx, bot.ID, pa.UpdateBotRequest{Look: look}); err != nil {
+			t.Fatal(err)
+		}
+		reloaded, err := engine.GetBot(ctx, bot.ID)
+		if err != nil || reloaded.Look == nil || *reloaded.Look != *look {
+			t.Fatalf("failed to persist %s look: %+v, %v", kind, reloaded.Look, err)
+		}
+	}
+
 	// Open two work items to verify P1-12 ambiguous pa.finish rejection when job_id omitted.
 	job1, err := engine.OpenWork(ctx, bot.ID, "Implement M4", "Ship PA + Schedule + Connector + MCP")
 	if err != nil {

@@ -102,7 +102,7 @@ func TestRESTAPIContractRedactionAndZeroTokensInSQLite(t *testing.T) {
 	_ = json.Unmarshal(cfgRec.Body.Bytes(), &cfgStatus)
 	if !cfgStatus.PrimaryApp.BotTokenSet || cfgStatus.PrimaryApp.BotTokenMasked != "xoxb-...1111" ||
 		!cfgStatus.PrimaryApp.AppTokenSet || cfgStatus.PrimaryApp.AppTokenMasked != "xapp-...2222" ||
-		!cfgStatus.PrimaryApp.UserTokenSet || cfgStatus.PrimaryApp.UserTokenMasked != "xoxp-...3333" {
+		!cfgStatus.HasUserToken || strings.Contains(cfgBody, "xoxp-") {
 		t.Fatalf("unexpected redacted primary status: %+v", cfgStatus.PrimaryApp)
 	}
 

@@ -39,8 +39,10 @@
 /* ---------- Shortcuts: one line per row (audit S-09) ---------- */
 .set-shortcuts > .ui-section:first-child { margin-top: var(--space-2); }
 .set-shortcut { min-height: 44px; padding-block: 6px; }
-/* The fixed IM keys: their own card under Conversations (WS-7). */
-.set-shortcuts .ui-card + .set-shortcuts-im { margin-top: var(--space-3); }
+/* The fixed IM keys: their own card under Conversations (WS-7). The fixed
+   Option-click link row does the same under Navigation (0.8.3 WS-1). */
+.set-shortcuts .ui-card + .set-shortcuts-im,
+.set-shortcuts .ui-card + .set-shortcuts-links { margin-top: var(--space-3); }
 .set-shortcut .ui-row-label { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; line-height: 1.3; }
 .keycap-combo { display: inline-flex; gap: 3px; }
 .keycap-combo kbd {

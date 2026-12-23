@@ -1,7 +1,8 @@
 const { contextBridge, ipcRenderer } = require('electron') as typeof import('electron');
-import type { GianMenubarBridge, MenubarChange } from '@gian/shared';
+import type { MenubarBridgeV2, MenubarChange } from '@gian/shared';
 
-const bridge: GianMenubarBridge = {
+const bridge: MenubarBridgeV2 = {
+  getSnapshotV2: selection => ipcRenderer.invoke('menubar:snapshot-v2', selection),
   getSnapshot: selection => ipcRenderer.invoke('menubar:snapshot', selection),
   getPending: () => ipcRenderer.invoke('menubar:pending'),
   getQuota: () => ipcRenderer.invoke('menubar:quota'),

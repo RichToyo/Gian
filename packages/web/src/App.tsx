@@ -42,6 +42,7 @@ import {
   ScheduleOpenContext,
 } from './transcript/items.js';
 import { LinkBehaviorProvider } from './links/LinkBehaviorProvider.js';
+import { installLinkClickHandler } from './links/external-link-click.js';
 import { ScheduleConfirmationHost } from './components/ScheduleConfirmations.js';
 import {
   focusScheduleConfirmation,
@@ -380,6 +381,9 @@ export function App() {
 
 function AppContent() {
   useAppZoom();
+  // Option-click on any http(s) link opens the OS default browser (one
+  // capture-phase handler for every surface; plain clicks are untouched).
+  useEffect(() => installLinkClickHandler(), []);
   // useAppAuth needs the operation dispatcher (auth.logout), which is created
   // below — bind it lazily through a ref. The dispatch is only ever invoked
   // from user actions (sign-out click), long after the dispatcher exists.

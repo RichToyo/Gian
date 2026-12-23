@@ -382,6 +382,19 @@ func TestLocalModeCoreParityHTTPAndMCP(t *testing.T) {
 		t.Fatalf("decode /api/im/working: %v", err)
 	}
 
+	waitUntil(t, 2*time.Second, "both unmentioned owner replies wake in thread scope", func() bool {
+		wakeMu.Lock()
+		defer wakeMu.Unlock()
+		return len(wakes) >= 3
+	})
+	wakeMu.Lock()
+	for _, wake := range wakes[1:] {
+		if wake.Message.RootID == nil || *wake.Message.RootID != rootID || wake.LocalBotID != "helper" {
+			wakeMu.Unlock()
+			t.Fatalf("wrong solo thread wake: %+v", wake)
+		}
+	}
+	wakeMu.Unlock()
 	// 14. MCP CallIM send + read + edit.
 	if _, err := drv.CallIM(ctx, "helper", "", "im.messages.send", map[string]any{
 		"conversation_id": convID,
@@ -392,7 +405,7 @@ func TestLocalModeCoreParityHTTPAndMCP(t *testing.T) {
 	// Bot self-authored message must not wake itself.
 	time.Sleep(50 * time.Millisecond)
 	wakeMu.Lock()
-	if len(wakes) != 1 {
+	if len(wakes) != 3 {
 		t.Fatalf("self-authored bot message triggered unexpected wake: %d", len(wakes))
 	}
 	wakeMu.Unlock()

@@ -1,6 +1,7 @@
 // Generates skins.css (the per-skin token maps) from skins.json, the skin
-// catalog of the 0.8.2 design spec (docs/releases/0.8.2/design/skins/
-// skins.json, copied here verbatim). One rule per skin sets every token's
+// catalog: the 0.8.2 design spec's 20 skins (copied verbatim, frozen) and
+// the 0.8.3 gradient skins, which catalog/build-catalog.mjs generates from
+// catalog/skins-0.8.3.mjs (docs/releases/0.8.3/skins.md). One rule per skin sets every token's
 // CSS variable to the skin's value, plus --accent-h / --accent-c and the
 // --content-* copies the frame zone resets overlays to (implementation.md
 // §2.1–2.3). The same rule also matches `[data-skin-scope="<id>"]`, so a
@@ -51,7 +52,7 @@ export function renderSkinsCss(data) {
     '/* ============================================================',
     `   Theme skin token maps, generated from skins.json (${data.version}).`,
     `   ${data.skins.length} skins x ${data.tokens.length} tokens. Do not edit by hand: change the`,
-    '   catalog in the design spec, copy its skins.json here and run',
+    '   0.8.3 skins in catalog/skins-0.8.3.mjs, run catalog/build-catalog.mjs, then',
     '   node packages/web/src/styles/skins/build-skins.mjs',
     '   ============================================================ */',
   ];

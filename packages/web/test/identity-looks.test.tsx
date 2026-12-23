@@ -83,6 +83,15 @@ describe('crop math (I2: square, covered, centred)', () => {
 });
 
 describe('the Upload | Letter picker and its crop modal (PRD §8)', () => {
+  it('does not save an empty image when switching tabs without an upload', () => {
+    const onChange = vi.fn();
+    render(inApp(<Picker initial={{ kind: 'letter', color: 'teal' }} onChange={onChange} />));
+    fireEvent.click(screen.getByTestId('avatar-mode-upload'));
+    expect(screen.getByTestId('avatar-file')).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('avatar-mode-letter'));
+    expect(onChange).not.toHaveBeenCalled();
+  });
+
   it('refuses a wrong type or an image over 5 MB before any crop', async () => {
     render(inApp(<Picker initial={{ kind: 'letter', color: 'teal' }} />));
     fireEvent.click(screen.getByTestId('avatar-mode-upload'));
@@ -132,12 +141,26 @@ describe('the Upload | Letter picker and its crop modal (PRD §8)', () => {
     expect(onClose).toHaveBeenCalled();
   });
 
-  it('Letter offers the 8 colours and drops the image', () => {
+  it('retains the upload through Letter, recoloring and reopening, then allows replacement', async () => {
     const onChange = vi.fn();
-    render(inApp(<Picker initial={{ kind: 'image', dataUrl: IMAGE, color: 'rose' }} onChange={onChange} />));
+    const old = 'data:image/png;base64,YQ==';
+    const picker = render(inApp(<Picker initial={{ kind: 'image', dataUrl: old, color: 'rose' }} onChange={onChange} />));
     fireEvent.click(screen.getByTestId('avatar-mode-letter'));
-    expect(onChange).toHaveBeenLastCalledWith({ kind: 'letter', color: 'rose' });
+    expect(screen.getByTestId('identity-face')).toHaveAttribute('data-look', 'letter');
     expect(screen.getAllByRole('radio', { name: /Ember|Rose|Plum|Ink|Azure|Teal|Moss|Citron/ })).toHaveLength(8);
+    fireEvent.click(screen.getByTestId('avatar-color-teal'));
+    expect(onChange).toHaveBeenLastCalledWith({ kind: 'letter', color: 'teal', dataUrl: old });
+    picker.unmount();
+    render(inApp(<Picker initial={onChange.mock.lastCall![0]} onChange={onChange} />));
+    fireEvent.click(screen.getByTestId('avatar-mode-upload'));
+    expect(onChange).toHaveBeenLastCalledWith({ kind: 'image', color: 'teal', dataUrl: old });
+    expect(screen.getByTestId('identity-face')).toHaveAttribute('data-look', 'image');
+    fireEvent.click(screen.getByTestId('avatar-choose'));
+    fireEvent.change(screen.getByTestId('avatar-file'), { target: { files: [pngFile()] } });
+    const useCrop = await screen.findByTestId('avatar-crop-use');
+    await waitFor(() => expect(useCrop).toBeEnabled());
+    fireEvent.click(useCrop);
+    await waitFor(() => expect(onChange).toHaveBeenLastCalledWith({ kind: 'image', color: 'teal', dataUrl: expect.not.stringMatching(/YQ==$/) }));
   });
 });
 
@@ -149,6 +172,8 @@ describe('one look everywhere (M0.6)', () => {
     expect(faces()[0]).toHaveTextContent('D');
     act(() => storeBotLook('b1', { kind: 'image', dataUrl: IMAGE, color: 'azure' }));
     expect(faces().map(face => face.getAttribute('data-look'))).toEqual(['image', 'image']);
+    act(() => storeBotLook('b1', { kind: 'letter', dataUrl: IMAGE, color: 'azure' }));
+    expect(faces()[0]).toHaveAttribute('data-look', 'letter');
     act(() => forgetBotLook('b1'));
     expect(faces()[0]).toHaveAttribute('data-look', 'letter');
   });

@@ -38,7 +38,7 @@ type UsageSample struct {
 }
 
 // UsageStore implements packages/host/src/usage/recorder.ts + @gian/shared/src/menubar.ts
-// backed by migration 0002_usage_and_queue.sql and official_quota_snapshots (P1-23, P1-24, P2-04).
+// backed by migration 0005_usage_and_queue.sql and official_quota_snapshots (P1-23, P1-24, P2-04).
 type UsageStore struct {
 	db              *sqlite.DB
 	writeMu         *sync.Mutex
@@ -506,6 +506,8 @@ func (u *UsageStore) summaryInTx(ctx context.Context, tx *sql.Tx, mode, period s
 			agIDPtr = &v
 		}
 		agLabel := agentLabel
+		// Never merge agentless usage across providers.
+		agKey = pluginID.String + ":" + agKey
 		if agLabel == "" {
 			agLabel = "Unknown Agent"
 		}
@@ -531,6 +533,7 @@ func (u *UsageStore) summaryInTx(ctx context.Context, tx *sql.Tx, mode, period s
 			mIDPtr = &v
 			mLabel = modelID.String
 		}
+		mKey = pluginID.String + ":" + mKey
 		mg, ok := modelGroups[mKey]
 		if !ok {
 			mg = &UsageGroup{ID: mIDPtr, Label: mLabel, PluginID: plugPtr}
@@ -600,6 +603,58 @@ func (u *UsageStore) summaryInTx(ctx context.Context, tx *sql.Tx, mode, period s
 		ByModel:           byModel,
 		Buckets:           buckets,
 	}, nil
+}
+
+// includeActiveUsage is an opt-in wire projection. The v1 guards enforce
+// exact keys, and cumulative cursor JSON must keep native counters only.
+func (s *UsageSummary) includeActiveUsage() {
+	active := func(t *UsageTotals) {
+		n := t.TotalTokens
+		if t.CacheReadTokens != nil {
+			n = max(0, n-*t.CacheReadTokens)
+		}
+		t.ActiveTokens = &n
+	}
+	add := func(dst **int64, src *int64) {
+		if src == nil {
+			return
+		}
+		if *dst == nil {
+			*dst = new(int64)
+		}
+		**dst += *src
+	}
+	active(&s.UsageTotals)
+	for i := range s.ByModel {
+		active(&s.ByModel[i].UsageTotals)
+	}
+	groups := make(map[string]*UsageGroup)
+	for i := range s.ByAgent {
+		g := &s.ByAgent[i]
+		active(&g.UsageTotals)
+		key := "unknown"
+		if g.PluginID != nil {
+			key = *g.PluginID
+		}
+		p := groups[key]
+		if p == nil {
+			p = &UsageGroup{ID: g.PluginID, PluginID: g.PluginID, Label: key}
+			groups[key] = p
+		}
+		p.TotalTokens += g.TotalTokens
+		add(&p.InputTokens, g.InputTokens)
+		add(&p.OutputTokens, g.OutputTokens)
+		add(&p.CacheReadTokens, g.CacheReadTokens)
+		add(&p.CacheWriteTokens, g.CacheWriteTokens)
+		add(&p.ReasoningTokens, g.ReasoningTokens)
+		add(&p.ActiveTokens, g.ActiveTokens)
+	}
+	providers := make([]UsageGroup, 0, len(groups))
+	for _, g := range groups {
+		providers = append(providers, *g)
+	}
+	slices.SortFunc(providers, func(a, b UsageGroup) int { return strings.Compare(a.Label, b.Label) })
+	s.ByProvider = &providers
 }
 
 // buildLocalWindowAndBuckets generates Host-local calendar or rolling start time
@@ -828,7 +883,7 @@ func (u *UsageStore) ListOfficialQuotaSnapshots(ctx context.Context) (OfficialQu
 	rows, err := u.db.Reader().QueryContext(ctx, `
 		SELECT agent_id, status, auth_revision, error_code, windows_json, balances_json, observed_at
 		FROM official_quota_snapshots
-		ORDER BY agent_id ASC
+		ORDER BY observed_at DESC, agent_id ASC
 	`)
 	if err != nil {
 		return OfficialQuotaSnapshot{}, err
@@ -849,12 +904,10 @@ func (u *UsageStore) ListOfficialQuotaSnapshots(ctx context.Context) (OfficialQu
 			continue
 		}
 		ag, exists := agentByID[agentID]
-		pluginID := "codex"
-		label := agentID
-		if exists {
-			pluginID = ag.PluginID
-			label = ag.Name
+		if !exists || !ag.Enabled {
+			continue
 		}
+		pluginID, label := ag.PluginID, ag.Name
 
 		// Group agents sharing the same (pluginId, authRevision) into one aggregated OfficialQuotaAccount.
 		accountKey := pluginID + ":" + agentID
@@ -933,7 +986,7 @@ func (u *UsageStore) ListOfficialQuotaSnapshots(ctx context.Context) (OfficialQu
 		// P1-19: Reconcile persisted quota freshness against snapshot age AND Host restart boundary.
 		// Note: observedAt is RFC3339 (second precision), so compare at second granularity for restart check.
 		hostStartSecMs := (u.hostStartedAtMs / 1000) * 1000
-		if status == "ready" && (nowMs-fetchedMs > officialQuotaFreshTTL.Milliseconds() || fetchedMs <= 0 || fetchedMs < hostStartSecMs) {
+		if status == "ready" && (nowMs-fetchedMs >= officialQuotaFreshTTL.Milliseconds() || fetchedMs <= 0 || fetchedMs > nowMs || fetchedMs < hostStartSecMs) {
 			status = "stale"
 			freshness = "stale"
 		}
@@ -949,6 +1002,9 @@ func (u *UsageStore) ListOfficialQuotaSnapshots(ctx context.Context) (OfficialQu
 			Error:       errPtr,
 			Windows:     windows,
 			Balances:    balances,
+		}
+		if proxy.CanonicalProviderID(pluginID) == "io.gian.antigravity" {
+			acc.Source = "cli"
 		}
 		byAccount[accountKey] = acc
 		accountOrder = append(accountOrder, accountKey)

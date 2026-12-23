@@ -235,7 +235,7 @@ describe('Catalog source (§11.1)', () => {
       update: 'update-available', updating: 'proxy-updating', 'error-checksum': 'proxy-failed', 'error-offline': 'proxy-failed',
       incompatible: 'proxy-incompatible', noargs: 'update-available', rollback: 'ready', uninstall: 'ready', uninstalling: 'ready',
       'catalog-stale': 'proxy-missing', 'catalog-error': 'no-item', 'catalog-empty': 'proxy-missing',
-      'catalog-rate-limited': 'proxy-missing',
+      'catalog-rate-limited': 'proxy-missing', 'third-party': 'ready',
     };
     expect(item ? agentStatus(agent(), proxyView(item)).kind : 'no-item').toBe(expected[scenario]);
   });

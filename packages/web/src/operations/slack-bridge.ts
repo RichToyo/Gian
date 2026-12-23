@@ -9,18 +9,28 @@
  * hands the Host's answer straight to its caller), so masked values and
  * test results stay out of the store too.
  *
- * Entity keys (slack-bridge.md §10): `slack-bridge:config` (settings and the
- * shared app tokens), `slack-bridge:bot:{botId}` (connect, replace, test and
- * disconnect of one bot), `slack-bridge:primary` (the shared app test) and
- * `slack-bridge:channel:{gianConvId}` (Stop relaying).
+ * Entity keys (slack-bridge.md §10): `slack-bridge:config` (settings, the
+ * shared app tokens and the owner token), `slack-bridge:bot:{botId}` (connect,
+ * replace, test and disconnect of one bot, and its Slack app's create and
+ * update), `slack-bridge:primary` (the shared app test),
+ * `slack-bridge:channel:{gianConvId}` (Stop relaying). 0.8.3 adds
+ * `slack-bridge:sync` (Sync now), `slack-bridge:app-tokens` (the app
+ * management pair) and `slack-bridge:app:{appId}` (Delete Slack app).
  */
 import {
+  createSlackBridgeApp,
+  deleteSlackBridgeApp,
   deleteSlackBridgeBot,
   deleteSlackBridgeChannel,
+  saveSlackBridgeAppTokens,
+  syncSlackBridge,
+  updateSlackBridgeApp,
   testSlackBridgeBot,
   testSlackBridgePrimary,
   updateSlackBridgeConfig,
   upsertSlackBridgeBot,
+  type SlackBridgeAppResult,
+  type SlackBridgeAppTokens,
   type SlackBridgeBotTestBody,
   type SlackBridgeBotUpsert,
   type SlackBridgeBotUpsertResult,
@@ -72,6 +82,12 @@ const POLICIES: Record<SlackBridgeOperationName, OperationPolicy> = {
   'slackBridge.testBot': 'pending',
   'slackBridge.testShared': 'pending',
   'slackBridge.unmapChannel': 'pending',
+  'slackBridge.sync': 'pending',
+  'slackBridge.saveOwnerToken': 'pending',
+  'slackBridge.saveAppTokens': 'pending',
+  'slackBridge.createApp': 'pending',
+  'slackBridge.updateApp': 'pending',
+  'slackBridge.deleteApp': 'pending',
 };
 for (const [name, policy] of Object.entries(POLICIES) as Array<[SlackBridgeOperationName, OperationPolicy]>) {
   registry.register(name, definition(policy));
@@ -111,6 +127,9 @@ export const SLACK_BRIDGE_CONFIG_KEY = 'slack-bridge:config';
 export const SLACK_BRIDGE_PRIMARY_KEY = 'slack-bridge:primary';
 export const slackBridgeBotKey = (botId: string) => `slack-bridge:bot:${botId}`;
 export const slackBridgeChannelKey = (gianConvId: string) => `slack-bridge:channel:${gianConvId}`;
+export const SLACK_BRIDGE_SYNC_KEY = 'slack-bridge:sync';
+export const SLACK_BRIDGE_APP_TOKENS_KEY = 'slack-bridge:app-tokens';
+export const slackBridgeAppKey = (appId: string) => `slack-bridge:app:${appId}`;
 
 /** The overall switch (applies at once). */
 export function setSlackBridgeEnabled(dispatch: SlackBridgeDispatch | null | undefined, enabled: boolean): Promise<SlackBridgeStatus> {
@@ -118,16 +137,51 @@ export function setSlackBridgeEnabled(dispatch: SlackBridgeDispatch | null | und
     [{ field: 'enabled', value: enabled }]);
 }
 
-/** The save bar: member ID, reactions, auto channels and the channel map. */
+/** The save bar: member ID, reactions, auto channels and (only when
+ *  channels were added) the full channel map. Never a token. */
 export function saveSlackBridgeConfig(dispatch: SlackBridgeDispatch | null | undefined,
-  patch: Omit<SlackBridgeConfigPatch, 'enabled' | 'primaryBotToken' | 'primaryAppToken' | 'primaryUserToken'>): Promise<SlackBridgeStatus> {
+  patch: Omit<SlackBridgeConfigPatch, 'enabled' | 'primaryBotToken' | 'primaryAppToken' | 'userToken'>): Promise<SlackBridgeStatus> {
   return perform(dispatch, 'slackBridge.saveConfig', SLACK_BRIDGE_CONFIG_KEY, () => updateSlackBridgeConfig(patch));
 }
 
-/** The shared app tokens (applies at once; `""` removes one). */
+/** The legacy shared app tokens (applies at once; `""` removes one). */
 export function saveSlackBridgeSharedTokens(dispatch: SlackBridgeDispatch | null | undefined,
-  tokens: Pick<SlackBridgeConfigPatch, 'primaryBotToken' | 'primaryAppToken' | 'primaryUserToken'>): Promise<SlackBridgeStatus> {
-  return perform(dispatch, 'slackBridge.saveSharedTokens', SLACK_BRIDGE_CONFIG_KEY, () => updateSlackBridgeConfig(tokens));
+  tokens: Pick<SlackBridgeConfigPatch, 'primaryBotToken' | 'primaryAppToken'>): Promise<SlackBridgeStatus> {
+  return perform(dispatch, 'slackBridge.saveSharedTokens', SLACK_BRIDGE_CONFIG_KEY,
+    () => updateSlackBridgeConfig({ primaryBotToken: tokens.primaryBotToken, primaryAppToken: tokens.primaryAppToken }));
+}
+
+/** 0.8.3: the optional owner `xoxp-` token (`""` clears it). The body is
+ *  `{ userToken }` only: no other field, never `primaryUserToken`. */
+export function saveSlackBridgeOwnerToken(dispatch: SlackBridgeDispatch | null | undefined, userToken: string): Promise<SlackBridgeStatus> {
+  return perform(dispatch, 'slackBridge.saveOwnerToken', SLACK_BRIDGE_CONFIG_KEY, () => updateSlackBridgeConfig({ userToken }));
+}
+
+/** 0.8.3: Sync now (`POST /sync`, 202; 409 when the bridge is stopped). */
+export function requestSlackBridgeSync(dispatch: SlackBridgeDispatch | null | undefined): Promise<{ queued: boolean }> {
+  return perform(dispatch, 'slackBridge.sync', SLACK_BRIDGE_SYNC_KEY, () => syncSlackBridge());
+}
+
+/** 0.8.3: the app management token pair (both values; two `""` clear it). */
+export function saveSlackBridgeManagementTokens(dispatch: SlackBridgeDispatch | null | undefined,
+  tokens: SlackBridgeAppTokens): Promise<SlackBridgeStatus> {
+  return perform(dispatch, 'slackBridge.saveAppTokens', SLACK_BRIDGE_APP_TOKENS_KEY, () => saveSlackBridgeAppTokens(tokens));
+}
+
+/** 0.8.3: Create Slack app for a local bot (not installed, bound or started). */
+export function createSlackBridgeBotApp(dispatch: SlackBridgeDispatch | null | undefined, botId: string): Promise<SlackBridgeAppResult> {
+  return perform(dispatch, 'slackBridge.createApp', slackBridgeBotKey(botId), () => createSlackBridgeApp(botId));
+}
+
+/** 0.8.3: Update app (replaces the manifest in Slack). */
+export function updateSlackBridgeBotApp(dispatch: SlackBridgeDispatch | null | undefined, botId: string, appId: string): Promise<SlackBridgeAppResult> {
+  return perform(dispatch, 'slackBridge.updateApp', slackBridgeBotKey(botId), () => updateSlackBridgeApp(botId, appId));
+}
+
+/** 0.8.3: Delete Slack app. `typedAppId` is the owner's typed confirmation;
+ *  the Host refuses unless it equals `appId`. Never a local disconnect. */
+export function deleteSlackBridgeBotApp(dispatch: SlackBridgeDispatch | null | undefined, appId: string, typedAppId: string): Promise<SlackBridgeAppResult> {
+  return perform(dispatch, 'slackBridge.deleteApp', slackBridgeAppKey(appId), () => deleteSlackBridgeApp(appId, typedAppId));
 }
 
 /** Connect, Replace tokens and the direct message's Try again (`{ verify: true }`). */

@@ -14,10 +14,7 @@ import type {
   UserAgentStatus,
 } from '@gian/shared';
 import { releaseDayLabel } from '@gian/shared';
-
-/** Catalog document keys served by `GET /api/proxies/:pluginId/docs/:doc`. */
-export const CATALOG_DOC_KEYS = ['overview', 'setup', 'usage', 'troubleshooting'] as const;
-export type CatalogDocKey = (typeof CATALOG_DOC_KEYS)[number];
+import { builtInAgentLogo } from '../components/agent-logos.js';
 
 export function localizeCatalogItem(item: ProxyCatalogItem, locale: 'en' | 'zh-CN'): ProxyCatalogItem {
   const translation = item.localizations?.[locale];
@@ -132,14 +129,16 @@ export function agentProxyDisplay(
   catalog: ProxyCatalogItem[],
   legacyProxies: ProxyCatalogEntry[],
 ): ProxyLogoDisplay {
+  // 0.8.3 WS-2: logos are the built-in ones; catalog items carry none.
+  const logo = builtInAgentLogo(agent.pluginId) ?? builtInAgentLogo(agent.proxy);
   const item = catalog.find(candidate => candidate.pluginId === agent.pluginId);
-  if (item) return { name: item.displayName, tagline: item.tagline, logo: item.logo };
+  if (item) return { name: item.displayName, tagline: item.tagline, logo };
   const legacy = agent.proxy
     ? legacyProxies.find(candidate => candidate.id === agent.proxy)
     : undefined;
-  if (legacy) return { name: legacy.name, tagline: legacy.tagline, logo: legacy.logo };
+  if (legacy) return { name: legacy.name, tagline: legacy.tagline, logo };
   // Pre-v4 legacy data may lack pluginId entirely — degrade to proxyName.
-  return { name: agent.proxyName || String(agent.pluginId ?? ''), tagline: '', logo: null };
+  return { name: agent.proxyName || String(agent.pluginId ?? ''), tagline: '', logo };
 }
 
 /** Draft name validation (ported from the Settings Agents block): trimmed,

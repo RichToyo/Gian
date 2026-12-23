@@ -40,6 +40,33 @@ function selectText(input: HTMLElement, text: string, collapsed = false) {
 }
 
 describe('Lexical Markdown round-trip contract', () => {
+  it.each([undefined, 'https://example.org/avatar.png'])('renders and selects a remote Slack bot with avatar %s', async avatarUrl => {
+    const ref = createRef<RichTextBoxHandle>();
+    const onChange = vi.fn<(markdown: string) => void>();
+    const onPick = vi.fn();
+    const onSubmit = vi.fn();
+    const remote = { environmentId: 'slack', environmentName: 'Slack', remoteBotId: 'slack_U_REMOTE', connected: true };
+    render(<RichTextBox ref={ref} value="" onChange={onChange} onSubmit={onSubmit} onPaste={() => false}
+      placeholder="Message" testId="channel" onPick={onPick}
+      mentionBots={[{ kind: 'bot', name: 'Remote Helper', id: remote.remoteBotId, remote, avatarUrl }]} />);
+    await append(ref, 'Hey @');
+    const option = await screen.findByRole('option');
+    expect(option).toHaveTextContent('@Remote Helper');
+    expect(option).toHaveTextContent('Slack');
+    if (avatarUrl) {
+      const image = option.querySelector('img');
+      expect(image).toHaveAttribute('src', avatarUrl);
+      fireEvent.error(image!);
+    }
+    expect(option.querySelector('img')).toBeNull();
+    expect(option.querySelector('.id8')).toHaveTextContent('R');
+    await append(ref, 'Rem');
+    fireEvent.keyDown(screen.getByTestId('channel-input'), { key: 'Enter' });
+    await waitFor(() => expect(onPick).toHaveBeenCalledWith('slack_U_REMOTE', 'Remote Helper'));
+    expect(latest(onChange).trim()).toBe('Hey @Remote Helper');
+    expect(onSubmit).not.toHaveBeenCalled();
+  });
+
   it('preserves a single newline through export and IM rendering', async () => {
     const { ref, onChange } = await mount('first\nsecond');
     await append(ref);

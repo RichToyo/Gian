@@ -323,7 +323,9 @@ func (s *CredentialStore) resolveTrustedSessionRoleAndGrants(ctx context.Context
 			if s.paEngine != nil && botID != "" && s.paEngine.IsChannelEpochReady(ctx, botID) {
 				epochReady = true
 			}
-			grants = PABotToolGrants(epochReady)
+			// Dynamic desktop tools are not canonical methods and must not
+			// leak into explicitly narrowed session credentials.
+			grants = append(PABotToolGrants(epochReady), cuaGrant)
 		default:
 			grants = DefaultInternalSessionGrants()
 		}

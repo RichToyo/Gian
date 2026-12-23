@@ -2,13 +2,16 @@ package imv2
 
 import (
 	"context"
+	"errors"
 	"net/http"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 
 	"github.com/RichToyo/Gian-IM/pkg/contract"
+	"github.com/RichToyo/Gian-IM/pkg/sdk"
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/bus"
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/im"
 )
@@ -632,5 +635,151 @@ func TestReadCursorCacheMonotonicAndMainTimelineFilter(t *testing.T) {
 	}
 	if len(cached) != 2 || cached[0].ID != "m1" || cached[1].ID != "m3" {
 		t.Fatalf("unexpected cached main-timeline messages: %+v (want [m1, m3])", cached)
+	}
+}
+
+type historyProbe struct {
+	sdk.Client
+	fullEventPage                       bool
+	lookupErr                           error
+	lookupCtx                           context.Context
+	catalog                             []contract.Conversation
+	lookups, timelines, threads, events atomic.Int32
+}
+
+func (p *historyProbe) GetConversation(ctx context.Context, id string) (contract.Conversation, error) {
+	p.lookups.Add(1)
+	p.lookupCtx = ctx
+	return contract.Conversation{ID: id}, p.lookupErr
+}
+
+func (p *historyProbe) ListConversations(context.Context, string) ([]contract.Conversation, error) {
+	return p.catalog, nil
+}
+
+func (p *historyProbe) ListMessages(ctx context.Context, id, root string) ([]contract.Message, error) {
+	if root == "" {
+		p.timelines.Add(1)
+	} else {
+		p.threads.Add(1)
+	}
+	if p.Client == nil {
+		return nil, nil
+	}
+	return p.Client.ListMessages(ctx, id, root)
+}
+
+func (p *historyProbe) ListEvents(ctx context.Context, company string, after int64, limit int) ([]contract.Event, error) {
+	p.events.Add(1)
+	events, err := p.Client.ListEvents(ctx, company, after, limit)
+	if p.fullEventPage {
+		// Simulate a page ending before the thread-only reply was sent.
+		page := make([]contract.Event, limit)
+		copy(page, events[:50])
+		return page, nil
+	}
+	return events, err
+}
+
+func TestSplitRouteCache(t *testing.T) {
+	ctx := t.Context()
+	busy := errors.New("store busy")
+	local := &historyProbe{lookupErr: busy}
+	remote := &historyProbe{catalog: []contract.Conversation{{ID: "listed"}}}
+	rt := &Runtime{mode: ModeRemote, localClient: local}
+	client := newSplitClient(rt, local, remote)
+	if _, err := client.ListMessages(ctx, "remote", ""); !errors.Is(err, busy) || remote.timelines.Load() != 0 {
+		t.Fatalf("unverified route: %v", err)
+	}
+	local.lookupErr = &contract.Error{Code: contract.NotFound}
+	for range 50 {
+		if _, err := client.ListMessages(ctx, "remote", ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if local.lookups.Load() != 2 || local.lookupCtx != ctx || remote.timelines.Load() != 50 {
+		t.Fatalf("lookups=%d remote=%d", local.lookups.Load(), remote.timelines.Load())
+	}
+	if _, err := client.ListConversations(ctx, "company"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.ListMessages(ctx, "listed", ""); err != nil || local.lookups.Load() != 2 {
+		t.Fatal("catalog miss")
+	}
+	rt.markLocalConversation("listed")
+	if _, err := client.ListMessages(ctx, "listed", ""); err != nil || local.timelines.Load() != 1 {
+		t.Fatal("creation did not replace miss")
+	}
+	rt.unmarkLocalConversation("listed")
+	if _, err := client.ListMessages(ctx, "listed", ""); err != nil || local.lookups.Load() != 3 {
+		t.Fatal("delete did not evict route")
+	}
+	rt.resetRoutesLocked()
+	local.lookupErr = nil
+	for range 2 {
+		if _, err := client.ListMessages(ctx, "remote", ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if local.lookups.Load() != 4 || local.timelines.Load() != 3 {
+		t.Fatal("stale route after reset")
+	}
+}
+
+func TestHistoryThreadReadBudget(t *testing.T) {
+	ctx := t.Context()
+	rt, err := NewRuntime(ctx, Options{DataDir: t.TempDir(), LocalHostID: "test-host"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rt.Close(ctx)
+	probe := &historyProbe{Client: rt.Client()}
+	rt.client = probe
+	owner := rt.Owner()
+	conv, err := probe.CreateConversation(ctx, contract.CreateConversationCmd{
+		Actor: owner, OpID: uuid.NewString(), CompanyID: rt.CompanyID(), Kind: contract.Channel, Name: "history",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	send := func(root string, also bool) string {
+		msg, err := probe.SendMessage(ctx, contract.SendMessageCmd{
+			Actor: owner, ConversationID: conv.ID, ClientMsgID: uuid.NewString(), Body: "test", RootID: root, AlsoSend: also,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return msg.ID
+	}
+	hidden, shared := send("", false), send("", false)
+	for range 48 {
+		send("", false)
+	}
+	bridge := rt.NewPABridge()
+	read := func(want int32) map[string]any {
+		page, err := bridge.GetHistory(ctx, conv.ID, "", 100)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if probe.timelines.Swap(0) != 1 || probe.events.Swap(0) != 1 || probe.threads.Load() != want {
+			t.Fatalf("expected one timeline, one event page and %d threads, got %d threads", want, probe.threads.Load())
+		}
+		probe.threads.Store(0)
+		return page
+	}
+	read(0)
+	latest := send(hidden, false)
+	send(shared, false)
+	reply := send(shared, true)
+	page := read(2)
+	summary := findHistoryPost(t, page, hidden)["summary"].(map[string]any)
+	if summary["replyCount"] != 1 || summary["latestReply"].(map[string]any)["id"] != latest ||
+		findHistoryPost(t, page, reply)["rootReplyCount"] != 2 {
+		t.Fatalf("missing replies: %v", summary)
+	}
+	probe.fullEventPage = true
+	page = read(50)
+	if findHistoryPost(t, page, hidden)["summary"].(map[string]any)["replyCount"] != 1 {
+		t.Fatal("a full event page cannot prove the absence of replies")
 	}
 }

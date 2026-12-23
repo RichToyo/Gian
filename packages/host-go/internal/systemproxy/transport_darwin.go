@@ -1,4 +1,4 @@
-package catalog
+package systemproxy
 
 /*
 #cgo LDFLAGS: -framework CoreFoundation -framework CFNetwork
@@ -42,7 +42,7 @@ import (
 )
 
 func init() {
-	catalogTransport.Proxy = catalogProxy(systemProxy)
+	platformLookup = systemProxy
 }
 
 func systemProxy(origin string) *url.URL {

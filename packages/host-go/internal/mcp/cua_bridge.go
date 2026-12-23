@@ -1,0 +1,340 @@
+package mcp
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"os"
+	"os/exec"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+)
+
+// Only native desktop operations. No browser, scripts, batches, recording,
+// process termination, installers or driver administration.
+var cuaAllowed = []string{
+	"agent_display",
+	"bring_to_front",
+	"check_permissions",
+	"click",
+	"clipboard_read",
+	"clipboard_write",
+	"double_click",
+	"drag",
+	"get_cursor_position",
+	"get_desktop_state",
+	"get_screen_size",
+	"get_window_state",
+	"hotkey",
+	"invoke_menu",
+	"launch_app",
+	"list_apps",
+	"list_windows",
+	"move_cursor",
+	"parse_visual_regions",
+	"press_key",
+	"right_click",
+	"scroll",
+	"set_value",
+	"set_window_frame",
+	"type_text",
+	"verify_state",
+	"zoom",
+}
+
+var errCUA = errors.New("Cua Driver unavailable or access denied")
+
+type cuaTool struct {
+	Name        string          `json:"name"`
+	Description string          `json:"description"`
+	InputSchema map[string]any  `json:"inputSchema"`
+	Annotations json.RawMessage `json:"annotations,omitempty"`
+}
+
+type cuaBridge struct {
+	mu       sync.Mutex
+	sessions map[string]*cuaClient
+}
+
+// Keep window references and capture tokens on their originating transport.
+type cuaClient struct {
+	epoch  string
+	cmd    *exec.Cmd
+	stdin  io.WriteCloser
+	lines  *bufio.Scanner
+	done   chan struct{}
+	cancel context.CancelFunc
+	once   sync.Once
+	busy   sync.Mutex
+	idle   *time.Timer
+	id     int
+	tools  []cuaTool
+}
+
+func (c *cuaClient) expire() {
+	// Give an idle driver a chance to exit on EOF. Revocation bypasses
+	// this grace period and always stops the process immediately.
+	if !c.busy.TryLock() {
+		return
+	}
+	defer c.busy.Unlock()
+	_ = c.stdin.Close()
+	select {
+	case <-c.done:
+	case <-time.After(time.Second):
+		c.stop()
+	}
+}
+
+func (c *cuaClient) stop() {
+	c.once.Do(func() {
+		c.cancel()
+		_ = c.cmd.Process.Kill()
+		_ = c.stdin.Close()
+		<-c.done
+	})
+}
+
+func (d *Dispatcher) StopComputerUse() {
+	b := &d.cua
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for id, c := range b.sessions {
+		c.stop()
+		delete(b.sessions, id)
+	}
+}
+
+func (d *Dispatcher) ComputerToolNames() []string {
+	b := &d.cua
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	var names []string
+	for _, c := range b.sessions {
+		if len(c.tools) > 0 {
+			for _, t := range c.tools {
+				names = append(names, t.Name)
+			}
+			break
+		}
+	}
+	return names
+}
+
+func (d *Dispatcher) openCUA(session string, l computerLease) (*cuaClient, error) {
+	b := &d.cua
+	if b.sessions == nil {
+		b.sessions = make(map[string]*cuaClient)
+	}
+	if c := b.sessions[session]; c != nil {
+		select {
+		case <-c.done:
+		default:
+			if c.epoch == l.Epoch && c.cmd.Path == l.Path {
+				return c, nil
+			}
+			c.stop()
+		}
+		delete(b.sessions, session)
+	}
+	if len(b.sessions) >= 4 {
+		return nil, errCUA
+	}
+	cmd := exec.Command(l.Path, "mcp")
+	cmd.Env = []string{}
+	for _, key := range []string{"HOME", "PATH", "USER", "TMPDIR", "TMP", "TEMP", "LANG", "USERPROFILE", "LOCALAPPDATA", "APPDATA", "SystemRoot", "DISPLAY", "WAYLAND_DISPLAY", "XDG_RUNTIME_DIR", "XDG_CONFIG_HOME", "DBUS_SESSION_BUS_ADDRESS"} {
+		if value, ok := os.LookupEnv(key); ok {
+			cmd.Env = append(cmd.Env, key+"="+value)
+		}
+	}
+	in, err := cmd.StdinPipe()
+	if err != nil {
+		return nil, errCUA
+	}
+	out, err := cmd.StdoutPipe()
+	if err != nil {
+		in.Close()
+		return nil, errCUA
+	}
+	if cmd.Start() != nil {
+		in.Close()
+		out.Close()
+		return nil, errCUA
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	c := &cuaClient{epoch: l.Epoch, cmd: cmd, stdin: in, lines: bufio.NewScanner(out), done: make(chan struct{}), cancel: cancel}
+	c.lines.Buffer(make([]byte, 65536), 16<<20)
+	b.sessions[session] = c
+	c.idle = time.AfterFunc(2*time.Minute, c.expire)
+	go func() {
+		_ = cmd.Wait()
+		close(c.done)
+		cancel()
+		b.mu.Lock()
+		defer b.mu.Unlock()
+		c.idle.Stop()
+		if b.sessions[session] == c {
+			delete(b.sessions, session)
+		}
+	}()
+	// A held broker request wakes on stop or disable. Losing Desktop also
+	// revokes the lease; a rapid off/on cycle cannot revive an old epoch.
+	go func() {
+		defer c.stop()
+		for ctx.Err() == nil {
+			state := d.computerState(ctx, session, "computer.watch", l.Epoch)
+			if !state.active() || state.Epoch != l.Epoch {
+				return
+			}
+		}
+	}()
+	return c, nil
+}
+
+func (c *cuaClient) rpc(method string, params any, result any) error {
+	req := map[string]any{"jsonrpc": "2.0", "method": method, "params": params}
+	if result != nil {
+		c.id++
+		req["id"] = c.id
+	}
+	if json.NewEncoder(c.stdin).Encode(req) != nil {
+		return errCUA
+	}
+	if result == nil {
+		return nil
+	}
+	for c.lines.Scan() {
+		var frame struct {
+			JSONRPC string          `json:"jsonrpc"`
+			ID      *int            `json:"id"`
+			Method  string          `json:"method"`
+			Result  json.RawMessage `json:"result"`
+			Error   json.RawMessage `json:"error"`
+		}
+		if json.Unmarshal(c.lines.Bytes(), &frame) != nil || frame.JSONRPC != "2.0" {
+			return errCUA
+		}
+		if frame.ID == nil && strings.HasPrefix(frame.Method, "notifications/") {
+			continue
+		}
+		if frame.ID == nil || *frame.ID != c.id || len(frame.Error) > 0 || json.Unmarshal(frame.Result, result) != nil {
+			return errCUA
+		}
+		return nil
+	}
+	return errCUA
+}
+
+func (c *cuaClient) initialize() ([]cuaTool, error) {
+	var init struct {
+		ProtocolVersion string `json:"protocolVersion"`
+	}
+	if c.rpc("initialize", map[string]any{
+		"protocolVersion": "2025-06-18", "capabilities": map[string]any{},
+		"clientInfo": map[string]string{"name": "Gian", "version": "0.8.3"},
+	}, &init) != nil || init.ProtocolVersion == "" || c.rpc("notifications/initialized", struct{}{}, nil) != nil {
+		return nil, errCUA
+	}
+	var tools []cuaTool
+	params := map[string]string{}
+	seen := map[string]bool{}
+	for page := 0; page < 8; page++ {
+		var list struct {
+			Tools []cuaTool `json:"tools"`
+			Next  string    `json:"nextCursor"`
+		}
+		if c.rpc("tools/list", params, &list) != nil {
+			return nil, errCUA
+		}
+		for _, t := range list.Tools {
+			if !slices.Contains(cuaAllowed, t.Name) || seen[t.Name] || t.InputSchema["type"] != "object" || strings.HasPrefix(strings.ToUpper(t.Description), "DEPRECATED") {
+				continue
+			}
+			seen[t.Name] = true
+			if t.Name == "check_permissions" {
+				props, _ := t.InputSchema["properties"].(map[string]any)
+				delete(props, "prompt")
+				delete(props, "probe_direct_capture")
+			}
+			t.Name = "cua_" + t.Name
+			tools = append(tools, t)
+		}
+		if list.Next == "" && len(tools) > 0 {
+			return tools, nil
+		}
+		if list.Next == "" {
+			break
+		}
+		params["cursor"] = list.Next
+	}
+	return nil, errCUA
+}
+
+// A single outstanding request per session avoids queuing stale desktop
+// actions. Kill on timeout or transport failure; never retry an action.
+func (d *Dispatcher) cuaRequest(ctx context.Context, a Actor, name string, args map[string]any) ([]cuaTool, json.RawMessage, error) {
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	if name != "" && (a.Provisional || !slices.Contains(cuaAllowed, strings.TrimPrefix(name, "cua_"))) {
+		return nil, nil, errCUA
+	}
+	if name == "cua_check_permissions" && (len(args) > 1 || len(args) == 1 && args["session"] == nil) {
+		return nil, nil, errCUA
+	}
+	l, ok := d.cuaLease(ctx, a)
+	if !ok {
+		return nil, nil, errCUA
+	}
+	b := &d.cua
+	b.mu.Lock()
+	c, err := d.openCUA(a.SessionID, l)
+	if err == nil && name == "" && len(c.tools) > 0 {
+		b.mu.Unlock()
+		return c.tools, nil, nil
+	}
+	if err != nil || !c.busy.TryLock() {
+		b.mu.Unlock()
+		return nil, nil, errCUA
+	}
+	c.idle.Reset(2 * time.Minute)
+	b.mu.Unlock()
+	defer c.busy.Unlock()
+	stop := context.AfterFunc(ctx, c.stop)
+	defer stop()
+	if c.tools == nil {
+		tools, err := c.initialize()
+		if err != nil {
+			c.stop()
+			return nil, nil, errCUA
+		}
+		b.mu.Lock()
+		c.tools = tools
+		b.mu.Unlock()
+	}
+	// Initialization can take seconds. Never carry a stale authorization
+	// across that delay or a concurrent disable/re-enable.
+	current, active := d.cuaLease(ctx, a)
+	if !active || current.Epoch != l.Epoch || current.Path != l.Path || ctx.Err() != nil {
+		c.stop()
+		return nil, nil, errCUA
+	}
+	if name == "" {
+		return c.tools, nil, nil
+	}
+	if !slices.ContainsFunc(c.tools, func(t cuaTool) bool { return t.Name == name }) {
+		return nil, nil, errCUA
+	}
+	if args == nil {
+		args = map[string]any{}
+	}
+	var raw json.RawMessage
+	if c.rpc("tools/call", map[string]any{"name": strings.TrimPrefix(name, "cua_"), "arguments": args}, &raw) != nil || ctx.Err() != nil {
+		c.stop()
+		return nil, nil, errCUA
+	}
+	return nil, raw, nil
+}

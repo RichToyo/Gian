@@ -662,7 +662,7 @@ func (r *Runtime) fetchConvDetailsParallel(ctx context.Context, convs []contract
 
 	runBounded(ctx, len(ops), directoryFanoutConcurrency, func(workCtx context.Context, idx int) {
 		op := ops[idx]
-		if snap.mode == ModeRemote && (r.isAuthBlocked() || r.isHeld()) && !r.IsLocalConversation(op.convID) {
+		if snap.mode == ModeRemote && (r.isAuthBlocked() || r.isHeld()) && !r.isLocalConversation(workCtx, op.convID) {
 			return
 		}
 		callCtx, cancel := r.withWANTimeout(workCtx, wanRequestTimeout)

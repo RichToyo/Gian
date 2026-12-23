@@ -46,9 +46,10 @@ export const seededAgents = (): UserAgentStatus[] => [
   },
 ] as unknown as UserAgentStatus[];
 
-const doc = (name: string) => ({ overview: `/harness/catalog/${name}/overview.md`, setup: `/harness/catalog/${name}/setup.md`, usage: `/harness/catalog/${name}/usage.md`, troubleshooting: `/harness/catalog/${name}/troubleshooting.md` });
+// The slim signed catalog (0.8.3) ships no guide documents or logo assets.
+const NO_DOCUMENTS = { overview: '', setup: '', usage: '', troubleshooting: '' };
 const item = (pluginId: string, displayName: string, tagline: string, runtime: ProxyCatalogItem['runtime'], installed: boolean): ProxyCatalogItem => ({
-  pluginId, displayName, tagline, logo: { light: '', dark: '' }, documentation: doc(pluginId),
+  pluginId, displayName, tagline, logo: { light: '', dark: '' }, documentation: NO_DOCUMENTS,
   compatibility: { state: 'compatible', hostVersions: ['0.8.1'], protocolRange: '^1', reason: null },
   installation: {
     state: installed ? 'installed' : 'not_installed', installedVersion: installed ? '0.8.1' : null, latestVersion: '0.8.1', updateAvailable: false,
@@ -112,7 +113,6 @@ export function agentsSeedResponse(scene: string, url: string, init?: RequestIni
   if (method === 'GET' && path === '/api/agents') return { body: { agents } };
   if (method === 'GET' && path === '/api/agents/official-quota') return { body: quota() };
   if (method === 'GET' && path === '/api/proxies') return { body: { proxies: [], catalog: seededCatalog() } };
-  if (method === 'GET' && path.startsWith('/harness/catalog/')) return { body: '# Overview\n\nSample catalog document (harness).' };
   const inventory = /^\/api\/agents\/([^/]+)\/customizations$/.exec(path);
   if (method === 'GET' && inventory) return { body: customizations(decodeURIComponent(inventory[1]!)) };
   const detail = /^\/api\/agents\/[^/]+\/customizations\/([a-z]+)\/items\/([^/]+)$/.exec(path);

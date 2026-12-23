@@ -40,6 +40,8 @@ export function StatusWord({ tone, busy, children, className, ...rest }: {
   busy?: boolean;
   children: React.ReactNode;
   className?: string;
+  /** The full text, for a value that may be cut short at narrow widths. */
+  title?: string;
   'data-testid'?: string;
 }) {
   return (

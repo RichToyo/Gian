@@ -80,6 +80,7 @@ import {
   useActivityActions,
   useActivityUi,
 } from './activity-ui.js';
+import { handleUrlClick } from '../links/external-link-click.js';
 import '../styles/chat-status.css';
 import '../styles/bot-activity.css';
 
@@ -671,7 +672,12 @@ function Chips({ chips, className, onLeave, onOpenFiles }: {
           : chip.tone === 'bad' ? <CircleX size={ICON_SIZE_SMALL} aria-hidden />
           : <CircleCheck size={ICON_SIZE_SMALL} aria-hidden />;
         const onClick = chip.url
-          ? (event: React.MouseEvent) => { onLeave(); if (actions?.openUrl) actions.openUrl(chip.url!, event.metaKey); else window.open(chip.url, '_blank', 'noopener'); }
+          ? (event: React.MouseEvent) => {
+            onLeave();
+            // Option-click: the OS default browser (links/external-link-click.ts).
+            if (handleUrlClick(event.nativeEvent, chip.url)) return;
+            if (actions?.openUrl) actions.openUrl(chip.url!, event.metaKey); else window.open(chip.url, '_blank', 'noopener');
+          }
           : chip.kind === 'files' && onOpenFiles ? onOpenFiles : undefined;
         return onClick ? (
           <button key={chip.key} type="button" className="av-chip" data-tone={chip.tone} title={chip.title} onClick={onClick}>

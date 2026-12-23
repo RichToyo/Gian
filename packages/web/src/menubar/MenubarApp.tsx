@@ -1,11 +1,8 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type {
   MenubarPreferences,
-  MenubarTodo,
-  OfficialQuotaAccount,
   OfficialQuotaSnapshot,
   UsageSelection,
-  UsageSummary,
 } from '@gian/shared';
 import { DetailView } from './DetailView.js';
 import { PERIOD_LABELS } from './format.js';
@@ -13,36 +10,41 @@ import { GianMark } from './GianMark.js';
 import { ICON, SvgIcon } from './icons.js';
 import { QuotaSection, type QuotaLoadState } from './QuotaSection.js';
 import { ConfirmClearDialog, SettingsMenu } from './SettingsMenu.js';
-import { TodoSection } from './TodoSection.js';
 import { TokensSection } from './TokensSection.js';
+import type { MenubarBridgeVersion, MenubarUsageView, UsageSummaryV2 } from './v2-types.js';
 
 export interface MenubarAppProps {
-  /** Summary for the current selection; null until the first load. */
-  summary: UsageSummary | null;
+  /** Today plus the selected range; null until the first load. */
+  usage: MenubarUsageView | null;
+  /** Bridge generation that produced `usage` (v1 is the pre-0.8.3 fallback). */
+  source: MenubarBridgeVersion;
   selection: UsageSelection;
-  todos: readonly MenubarTodo[];
-  pendingTotal: number;
-  todoExpanded: boolean;
   quota: OfficialQuotaSnapshot | null;
   quotaExpanded: boolean;
-  /** Refresh keys currently in flight (quotaRefreshKey). */
+  /** Agent ids whose explicit refresh is in flight. */
   quotaRefreshing: ReadonlySet<string>;
   quotaLoadState: QuotaLoadState;
   quotaRefreshFailed: boolean;
+  /** Explicit refresh is offered on a V2 bridge only. */
+  canRefreshQuota: boolean;
   preferences: MenubarPreferences | null;
   /** Last local call failed; retained data stays visible. */
   disconnected: boolean;
-  /** Increments on every `opened` change: resets view, Todo and Quota. */
+  /** Increments on every `opened` change: resets the view and Official Quota. */
   openedTick: number;
   onSelectSelection: (selection: UsageSelection) => void;
-  onTodoNavigate: (todo: MenubarTodo) => void;
-  onTodoExpandedChange: (expanded: boolean) => void;
   onQuotaExpandedChange: (expanded: boolean) => void;
-  onQuotaRefresh: (account: OfficialQuotaAccount) => void;
+  onQuotaRefresh: (agentId: string) => void;
   onQuotaRetry: () => void;
   onPreferencesChange: (preferences: MenubarPreferences) => void;
   onClearStats: () => void;
   onHide: () => void;
+}
+
+function matches(summary: UsageSummaryV2 | undefined, selection: UsageSelection): UsageSummaryV2 | null {
+  return summary && summary.selection.mode === selection.mode && summary.selection.period === selection.period
+    ? summary
+    : null;
 }
 
 /** The panel shell. Purely props/callback driven — the bridge-bound container
@@ -89,11 +91,16 @@ export function MenubarApp(props: MenubarAppProps) {
   const periodLabel = PERIOD_LABELS[props.selection.mode][props.selection.period];
   // A summary whose selection no longer matches is stale: show loading
   // skeletons until the matching summary arrives.
-  const summary = props.summary
-    && props.summary.selection.mode === props.selection.mode
-    && props.summary.selection.period === props.selection.period
-    ? props.summary
-    : null;
+  const summary = matches(props.usage?.selectedRange, props.selection);
+  const today = props.usage?.today ?? null;
+  // Official Quota rows match local Agents by agentIds, never by label.
+  const agentLabels = useMemo(() => {
+    const labels = new Map<string, string>();
+    for (const group of [...(today?.byAgent ?? []), ...(props.usage?.selectedRange.byAgent ?? [])]) {
+      if (group.id !== null && !labels.has(group.id)) labels.set(group.id, group.label);
+    }
+    return labels;
+  }, [today, props.usage]);
 
   return (
     <div className="mb-panel" ref={panelRef} tabIndex={-1}>
@@ -128,26 +135,20 @@ export function MenubarApp(props: MenubarAppProps) {
             )}
             <TokensSection
               summary={summary}
+              today={today}
               selection={props.selection}
+              source={props.source}
               onSelectSelection={props.onSelectSelection}
               onOpenDetail={() => setView('detail')}
             />
-            <hr className="mb-rule" />
-            <TodoSection
-              items={props.todos}
-              total={props.pendingTotal}
-              expanded={props.todoExpanded}
-              loading={summary == null && !props.disconnected}
-              onExpandedChange={props.onTodoExpandedChange}
-              onNavigate={props.onTodoNavigate}
-            />
-            <hr className="mb-rule" />
             <QuotaSection
               quota={props.quota}
               expanded={props.quotaExpanded}
               refreshing={props.quotaRefreshing}
               loadState={props.quotaLoadState}
               refreshFailed={props.quotaRefreshFailed}
+              canRefresh={props.canRefreshQuota}
+              agentLabels={agentLabels}
               onExpandedChange={props.onQuotaExpandedChange}
               onRefresh={props.onQuotaRefresh}
               onRetry={props.onQuotaRetry}
@@ -169,6 +170,7 @@ export function MenubarApp(props: MenubarAppProps) {
         <DetailView
           summary={summary}
           periodLabel={periodLabel}
+          source={props.source}
           onBack={() => setView('main')}
         />
       )}

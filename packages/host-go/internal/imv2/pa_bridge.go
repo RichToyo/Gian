@@ -22,6 +22,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/RichToyo/Gian-IM/pkg/contract"
+	"github.com/RichToyo/Gian-IM/pkg/sdk"
 
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/im"
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/pa"
@@ -404,7 +405,13 @@ func (b *PABridge) ListDirectoryItems(ctx context.Context, limit int) ([]map[str
 
 		projectedMembers := make([]map[string]any, 0, len(members))
 		for _, m := range members {
-			projectedMembers = append(projectedMembers, b.memberToPAActor(m, snap))
+			actor := b.memberToPAActor(m, snap)
+			if actor["remote"] != nil {
+				if rm, ok := b.rt.lookupRemoteMember(m.Actor.ID); ok && rm.HostDeviceID == "slack" && strings.HasPrefix(rm.AvatarURL, "https://") && len(rm.AvatarURL) <= 2048 {
+					actor["avatarUrl"] = rm.AvatarURL
+				}
+			}
+			projectedMembers = append(projectedMembers, actor)
 		}
 
 		unread := 0
@@ -421,7 +428,7 @@ func (b *PABridge) ListDirectoryItems(ctx context.Context, limit int) ([]map[str
 			}
 		}
 
-		canSendOffline := b.rt.IsLocalConversation(conv.ID) || contract.IsLocalFallbackEligible(members, snap.localHostID)
+		canSendOffline := b.rt.isLocalConversation(ctx, conv.ID) || contract.IsLocalFallbackEligible(members, snap.localHostID)
 		busy := len(b.rt.ListWorkingBar(conv.ID)) > 0
 
 		items = append(items, map[string]any{
@@ -613,6 +620,10 @@ func (b *PABridge) CreateChannel(ctx context.Context, title string, initialMembe
 		seen[mid] = true
 		resolvedMembers = append(resolvedMembers, mid)
 	}
+	if snap.companyID == DefaultLocalCompanyID {
+		b.rt.channelInitMu.RLock()
+		defer b.rt.channelInitMu.RUnlock()
+	}
 	conv, err := snap.client.CreateConversation(ctx, contract.CreateConversationCmd{
 		OpID:         uuid.NewString(),
 		Actor:        snap.owner,
@@ -774,6 +785,89 @@ func (b *PABridge) buildBaseMessageItem(
 	return item
 }
 
+// Neither SDK store includes thread-only rows or reply counts in the main
+// timeline. SendMessage atomically appends MessageCreated at the message's
+// sequence. Only a complete event suffix including a root's creation proves
+// it has no replies. Never infer emptiness from a missing alsoSend row.
+func emptyHistoryThreads(ctx context.Context, snap runtimeSnapshot, channelID string, roots map[string]int64) map[string]bool {
+	var first int64
+	for _, seq := range roots {
+		if seq > 0 && (first == 0 || seq < first) {
+			first = seq
+		}
+	}
+	if first == 0 {
+		return nil
+	}
+	client, company := snap.client, snap.companyID
+	if split, ok := client.(*splitClient); ok {
+		local, err := split.isLocal(ctx, channelID)
+		if err != nil {
+			return nil
+		}
+		if local {
+			client, company = split.local, DefaultLocalCompanyID
+		} else {
+			client = split.remote
+		}
+	}
+	if remote, ok := client.(*sdk.Remote); ok {
+		if remote != snap.remote || snap.historyEvents == nil {
+			return nil
+		}
+		client = snap.historyEvents
+	}
+	const eventLimit = 256
+	events, err := client.ListEvents(ctx, company, first-1, eventLimit)
+	if err != nil || len(events) >= eventLimit {
+		return nil
+	}
+	empty := make(map[string]bool)
+	for _, event := range events {
+		if event.Type != contract.MessageCreated || event.ConversationID != channelID {
+			continue
+		}
+		var msg contract.Message
+		if json.Unmarshal(event.Payload, &msg) != nil || msg.ID == "" || msg.Seq != event.Seq {
+			return nil
+		}
+		if msg.RootID != "" {
+			delete(empty, msg.RootID)
+		} else if roots[msg.ID] == event.Seq {
+			empty[msg.ID] = true
+		}
+	}
+	return empty
+}
+
+func historyReplies(ctx context.Context, snap runtimeSnapshot, channelID string, roots map[string]int64) map[string][]contract.Message {
+	empty := emptyHistoryThreads(ctx, snap, channelID, roots)
+	ids := make([]string, 0, len(roots))
+	for id := range roots {
+		if !empty[id] {
+			ids = append(ids, id)
+		}
+	}
+	const maxThreadReads = 4
+	results := make([][]contract.Message, len(ids))
+	runBounded(ctx, len(ids), maxThreadReads, func(ctx context.Context, i int) {
+		all, err := snap.client.ListMessages(ctx, channelID, ids[i])
+		if err != nil {
+			return
+		}
+		for _, m := range all {
+			if m.ID != ids[i] {
+				results[i] = append(results[i], m)
+			}
+		}
+	})
+	replies := make(map[string][]contract.Message, len(ids))
+	for i, id := range ids {
+		replies[id] = results[i]
+	}
+	return replies
+}
+
 // GetHistory returns the V2 main channel timeline (root posts + single-row alsoSend replies, ZERO mirror rows).
 func (b *PABridge) GetHistory(ctx context.Context, channelID, cursor string, limit int) (map[string]any, error) {
 	if limit <= 0 || limit > 100 {
@@ -914,26 +1008,19 @@ func (b *PABridge) GetHistory(ctx context.Context, channelID, cursor string, lim
 		}
 	}
 
-	// Cache thread replies per root within this request.
-	threadCache := make(map[string][]contract.Message)
-	getThreadReplies := func(rootID string) []contract.Message {
-		if list, ok := threadCache[rootID]; ok {
-			return list
-		}
-		all, tErr := snap.client.ListMessages(ctx, channelID, rootID)
-		if tErr != nil {
-			threadCache[rootID] = nil
-			return nil
-		}
-		var reps []contract.Message
-		for _, tm := range all {
-			if tm.ID != rootID {
-				reps = append(reps, tm)
+	// An alsoSend row requires its thread even when the root is off-page.
+	rootSeq := make(map[string]int64)
+	for _, e := range page {
+		m := e.msg
+		if m.RootID != "" {
+			rootSeq[m.RootID] = 0
+		} else if m.ID != "" && e.deliveryState == "sent" {
+			if _, seen := rootSeq[m.ID]; !seen {
+				rootSeq[m.ID] = m.Seq
 			}
 		}
-		threadCache[rootID] = reps
-		return reps
 	}
+	replies := historyReplies(ctx, snap, channelID, rootSeq)
 
 	items := make([]map[string]any, 0, len(page))
 	lastSeq := 0
@@ -971,12 +1058,12 @@ func (b *PABridge) GetHistory(ctx context.Context, channelID, cursor string, lim
 					item["rootExcerpt"] = excerpt
 				}
 			}
-			if reps := getThreadReplies(m.RootID); len(reps) > 0 {
+			if reps := replies[m.RootID]; len(reps) > 0 {
 				item["rootReplyCount"] = len(reps)
 			}
 		} else {
 			item["kind"] = "post"
-			reps := getThreadReplies(m.ID)
+			reps := replies[m.ID]
 			var latestReply any
 			hasUnread := false
 			if len(reps) > 0 {

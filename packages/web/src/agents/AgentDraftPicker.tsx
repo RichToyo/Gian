@@ -1,7 +1,7 @@
 import { ChevronLeft, X } from 'lucide-react';
 import type { ProxyCatalogItem } from '@gian/shared';
 import { useT } from '../i18n/index.js';
-import { AgentLogo } from '../components/AgentLogo.js';
+import { AgentLogo, NO_AGENT_LOGO, builtInAgentLogo } from '../components/AgentLogo.js';
 
 /**
  * Panel-2 first step of a new Agent draft (2026-09-07 owner call): "Add
@@ -52,7 +52,7 @@ export function AgentDraftPicker({
               data-testid={`agent-draft-pick-${item.pluginId}`}
               onClick={() => onPick(item)}
             >
-              <AgentLogo proxy={null} logo={item.logo} fallback={item.displayName} size={28} />
+              <AgentLogo proxy={null} logo={builtInAgentLogo(item.pluginId) ?? NO_AGENT_LOGO} fallback={item.displayName} size={28} />
               <span className="grow">
                 <span className="catalog-name">{item.displayName}</span>
                 <span className="catalog-sub ellip" title={item.tagline}>{item.tagline}</span>

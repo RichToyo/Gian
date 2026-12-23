@@ -62,7 +62,7 @@ type DispatcherOptions struct {
 	BlockOnSchedCard     bool
 }
 
-// Dispatcher validates, authorizes, deduplicates, and executes all 84 canonical
+// Dispatcher validates, authorizes, deduplicates, and executes all canonical
 // Gian Tool methods plus the `gian_call` unified compatibility dispatcher.
 type Dispatcher struct {
 	hydrateAgent         func(context.Context, storage.Agent) storage.UserAgentStatusWire
@@ -74,6 +74,7 @@ type Dispatcher struct {
 	creds                *CredentialStore
 	ledger               *Ledger
 	browser              BrowserRuntime
+	cua                  cuaBridge
 	computer             ComputerRuntime
 	channel              ChannelRuntime
 	im                   IMRuntime
@@ -1022,7 +1023,7 @@ func (a desktopComputerAdapter) CallComputer(ctx context.Context, method string,
 	return a.client.Call(ctx, method, params, desktop.ComputerActor{CallerID: callerID, SessionID: sessionID})
 }
 
-// NewDispatcher constructs a Dispatcher binding all 84 canonical methods.
+// NewDispatcher constructs a Dispatcher binding all canonical methods.
 func NewDispatcher(opts DispatcherOptions) (*Dispatcher, error) {
 	if opts.DB == nil {
 		return nil, errors.New("mcp: sqlite db is required")
@@ -1445,8 +1446,6 @@ func (d *Dispatcher) execute(ctx context.Context, actor Actor, reqID, method str
 		return d.execQueue(ctx, actor, reqID, method, params)
 	case strings.HasPrefix(method, "browser."):
 		return d.execBrowser(ctx, actor, reqID, method, params)
-	case strings.HasPrefix(method, "computer."):
-		return d.execComputer(ctx, actor, reqID, method, params)
 	case strings.HasPrefix(method, "interaction."):
 		return d.execInteraction(ctx, actor, reqID, method, params)
 	case strings.HasPrefix(method, "im."):

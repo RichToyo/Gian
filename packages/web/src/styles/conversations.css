@@ -352,9 +352,18 @@
 .cv-threads-hd h2 .cv-dot { margin-left: 8px; vertical-align: middle; }
 .cv-threads-hd .cv-followed-jump:disabled { opacity: .45; cursor: default; }
 .cv-followed[data-compact] .cv-bd {
-  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2;
-  max-height: 3.2em; overflow: hidden; overflow-wrap: anywhere;
+  display: flow-root; max-height: 5lh; overflow: hidden; overflow-wrap: anywhere;
+  line-height: 1.6; padding-block: 2px; box-sizing: content-box;
 }
+.cv-followed[data-compact] .cv-bd[data-overflow] {
+  mask-image: linear-gradient(to bottom, black 72%, transparent);
+}
+.cv-followed[data-compact] .cv-bd.md :is(ol, ul) {
+  padding-inline-start: 2.2em; list-style-position: outside;
+}
+.cv-followed[data-compact] .cv-bd.md :is(p, ol, ul, li) { margin-block: 0; line-height: inherit; }
+.cv-followed[data-compact] .cv-bd.md > * + * { margin-block-start: .25em; }
+.cv-followed[data-compact] .cv-bd.md :not(pre) > code { padding-block: .1em; line-height: inherit; }
 .cv-threads { display: flex; flex-direction: column; flex: 1; min-width: 0; min-height: 0; background: var(--surface); }
 .cv-seg { display: inline-flex; gap: 2px; padding: 2px; border-radius: var(--r-pill); background: var(--surface-2); }
 .cv-seg button { display: inline-flex; align-items: center; gap: 4px; height: 24px; padding: 0 10px; border: 0; border-radius: var(--r-pill);
@@ -409,7 +418,7 @@
   border-radius: var(--r-pill); background: none; box-shadow: inset 0 0 0 1px var(--hairline); color: var(--accent-text); font: inherit;
   font-size: var(--fz-12); font-weight: 600; line-height: 1.35; cursor: pointer; }
 .cv-followed-more:hover, .cv-followed-more:focus-visible { background: var(--surface-2); }
-.cv-followed-reply { margin: 8px 6px 0; }
+.cv-followed-reply { margin: 10px 6px 0; }
 .cv-followed-reply-stub { display: flex; align-items: center; width: 100%; min-height: 38px; padding: 0 12px; border: 0; border-radius: var(--r-3);
   background: var(--surface-2); box-shadow: inset 0 0 0 1px var(--hairline-2); color: var(--text-3); font: var(--fz-14)/1.45 var(--font-sans);
   text-align: left; cursor: text; }

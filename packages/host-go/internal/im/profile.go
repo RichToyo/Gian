@@ -78,9 +78,11 @@ func normalizeOwnerProfile(displayName string, look json.RawMessage) (OwnerProfi
 	}
 	switch parsed.Kind {
 	case "letter":
-		if parsed.DataURL != "" {
-			return OwnerProfile{}, NewHostError(HostErrInvalidArgument, errors.New("letter look cannot contain image data"))
+		if parsed.DataURL == "" {
+			break
 		}
+		// A retained upload must pass the same checks as an active image.
+		fallthrough
 	case "image":
 		parts := strings.SplitN(parsed.DataURL, ",", 2)
 		if len(parts) != 2 || !strings.HasPrefix(parts[0], "data:image/") || !strings.HasSuffix(parts[0], ";base64") {

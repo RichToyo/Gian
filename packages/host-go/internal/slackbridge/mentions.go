@@ -187,7 +187,15 @@ func RewriteSlackUserMentions(text string, members []MemberProfile, botApps []Bo
 func ResolveSlackMentions(slackText string, members []MemberProfile, botApps []BotAppConfig) (string, []c.Actor) {
 	rewritten, nativeActors := RewriteSlackUserMentions(slackText, members, botApps)
 	body := SlackMrkdwnToMarkdown(rewritten)
-	textActors := ParseMentions(body, members)
+	// Resolve plain names before expanding native tags: a remote display
+	// name can collide with a local bot, and code must never trigger a wake.
+	var textActors []c.Actor
+	for _, seg := range parseFencedSegments(slackText) {
+		if !seg.isCode {
+			plain := protectInlineCode(seg.text, newPlaceholderStore(seg.text))
+			textActors = append(textActors, ParseMentions(reSlackUserMention.ReplaceAllString(plain, " "), members)...)
+		}
+	}
 	return body, mergeActors(nativeActors, textActors)
 }
 
@@ -286,7 +294,6 @@ func RewriteGianMentionsForSlack(text string, members []MemberProfile, botApps [
 }
 
 func rewriteNormalMentionsForSlack(s string, candidates []outboundMentionCandidate) string {
-	lowerText := strings.ToLower(s)
 	var out strings.Builder
 	out.Grow(len(s))
 
@@ -305,7 +312,7 @@ func rewriteNormalMentionsForSlack(s string, candidates []outboundMentionCandida
 				continue
 			}
 		}
-		restLower := lowerText[i+1:]
+		restLower := strings.ToLower(s[i+1:])
 		matched := false
 		for _, cand := range candidates {
 			if !strings.HasPrefix(restLower, cand.lower) {

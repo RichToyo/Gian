@@ -477,3 +477,21 @@ test('a missing conventional download falls back to the Releases API lookup', as
     'https://release-assets.githubusercontent.com/github-production-release-asset/1/catalog-v1.json',
   ]);
 });
+
+test('latest catalog probes return 404 without REST lookup or authorization', async () => {
+  const service = new GitHubAuthService({
+    clientId: 'Ov23liExampleClient',
+    store: memoryStore(),
+    fetch: async () => { throw new Error('unexpected REST call'); },
+    assetFetch: async (url, init) => {
+      assert.equal(url, 'https://github.com/RichToyo/Gian-Proxies/releases/latest/download/catalog.json');
+      assert.equal(init?.redirect, 'follow');
+      assert.equal(new Headers(init?.headers).has('authorization'), false);
+      return new Response(null, { status: 404 });
+    },
+  });
+  const response = await service.fetchReleaseMetadata({
+    repository: 'RichToyo/Gian-Proxies', operation: 'catalog-asset', tag: 'latest', asset: 'catalog.json',
+  });
+  assert.equal(response.status, 404);
+});

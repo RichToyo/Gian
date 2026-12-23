@@ -1,6 +1,7 @@
 package workspace
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -69,6 +70,8 @@ func (s *Service) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/working_trees/{id}/fetch", s.handleWorkingTreeFetch)
 	mux.HandleFunc("POST /api/working_trees/{id}/reveal", s.handleWorkingTreeReveal)
 	mux.HandleFunc("POST /api/working_trees/{id}/open", s.handleWorkingTreeOpen)
+	mux.HandleFunc("GET /api/files/content", absolutePreview(false))
+	mux.HandleFunc("GET /api/files/raw", absolutePreview(true))
 	mux.HandleFunc("POST /api/files/open", s.handleAbsoluteFileOpen)
 	mux.HandleFunc("GET /api/working_trees/{id}/history", s.handleWorkingTreeHistory)
 	mux.HandleFunc("GET /api/working_trees/{id}/history/{sha}", s.handleWorkingTreeCommitDetail)
@@ -513,6 +516,51 @@ func (s *Service) handleWorkingTreeRawFile(w http.ResponseWriter, r *http.Reques
 		writeError(w, err)
 		return
 	}
+	writeRawPreview(w, raw)
+}
+
+func absolutePreview(raw bool) http.HandlerFunc {
+	limit := DefaultTextReadMaxBytes
+	if raw {
+		limit = RawPreviewMaxBytes
+	}
+	return func(w http.ResponseWriter, r *http.Request) {
+		path := r.URL.Query().Get("path")
+		if !filepath.IsAbs(path) || strings.ContainsRune(path, 0) {
+			writeError(w, ErrInvalid)
+			return
+		}
+		path = filepath.Clean(path)
+		// Reject devices and FIFOs before opening; ReadRawFile checks the opened file again.
+		info, err := os.Stat(path)
+		if err != nil {
+			writeError(w, mapRootErr(err))
+			return
+		}
+		if !info.Mode().IsRegular() {
+			writeError(w, ErrInvalid)
+			return
+		}
+		file, err := ReadRawFile(filepath.Dir(path), filepath.Base(path), limit)
+		if err != nil {
+			writeError(w, err)
+			return
+		}
+		if raw {
+			writeRawPreview(w, file)
+			return
+		}
+		if IsLikelyBinary(file.Data) || bytes.IndexByte(file.Data, 0) >= 0 {
+			writeError(w, ErrBinaryFile)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"path": path, "size": len(file.Data), "content": string(file.Data),
+		})
+	}
+}
+
+func writeRawPreview(w http.ResponseWriter, raw RawFile) {
 	// Apply exact preview-headers.ts security headers (CSP sandbox, X-Frame-Options: DENY, Referrer-Policy, nosniff).
 	for k, v := range raw.Headers {
 		w.Header().Set(k, v)

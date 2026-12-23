@@ -59,7 +59,10 @@ test('Proxy product excludes App and private protocol source and reuses the exac
   assert.equal(proxiesExportPath('packages/host/src/runtime/safe-extract.ts'), 'support/runtime-extractor/src/safe-extract.ts');
   assert.equal(proxiesExportPath('delivery/proxies/.github/workflows/catalog.yml'), '.github/workflows/catalog.yml');
   assert.equal(proxiesExportPath('scripts/check-node.js'), 'scripts/check-node.cjs');
-  assert.equal(proxiesExportPath('catalog/proxy-information/claude/tutorial.md'), 'catalog/proxy-information/claude/tutorial.md');
+  assert.equal(proxiesExportPath('catalog/proxy-information/claude/tutorial.md'), null);
+  assert.equal(proxiesExportPath('catalog/proxy-information/claude/changelog.json'), 'catalog/proxy-information/claude/changelog.json');
+  assert.equal(proxiesExportPath('catalog/official-source/plugins/claude/entry.json'), 'catalog/official-source/plugins/claude/entry.json');
+  assert.equal(proxiesExportPath('catalog/slim.mjs'), 'catalog/slim.mjs');
   assert.equal(proxiesExportPath('packages/proxies/zcode-proxy/evidence/wp0/raw/g0-methods.ndjson'), null);
   assert.equal(proxiesExportPath('packages/proxies/cc-proxy/evidence/README.md'), null);
   assert.equal(proxiesExportPath('packages/proxies/zcode-proxy/probes/wp0/probe-g0-methods.mjs'), 'packages/proxies/zcode-proxy/probes/wp0/probe-g0-methods.mjs');

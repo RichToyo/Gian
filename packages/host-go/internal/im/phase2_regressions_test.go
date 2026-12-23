@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
@@ -48,7 +49,7 @@ func TestP2BUG01_DeriveDataDirProfileIDIsolation(t *testing.T) {
 	}
 }
 
-func TestP2BUG01_MacOSKeychainVaultRealProbeNonInteractive(t *testing.T) {
+func TestP2BUG01_MacOSKeychainVaultNonInteractive(t *testing.T) {
 	if runtime.GOOS != "darwin" {
 		t.Skip("macOS Keychain probe only runs on darwin")
 	}
@@ -57,9 +58,11 @@ func TestP2BUG01_MacOSKeychainVaultRealProbeNonInteractive(t *testing.T) {
 	serviceName := "io.gian.host.company-im.unit-test"
 	account := "profile:" + profileID
 
-	t.Cleanup(func() {
-		_ = exec.Command("/usr/bin/security", "delete-generic-password", "-s", serviceName, "-a", account).Run()
-	})
+	if os.Getenv("GIAN_TEST_OS_KEYCHAIN") == "1" {
+		t.Cleanup(func() {
+			_ = exec.Command("/usr/bin/security", "delete-generic-password", "-s", serviceName, "-a", account).Run()
+		})
+	}
 
 	ks := im.NewFileKeyStoreWithOptions(im.FileKeyStoreOptions{
 		Path:        filepath.Join(dataDir, "im", "device-key.sealed"),
@@ -69,17 +72,17 @@ func TestP2BUG01_MacOSKeychainVaultRealProbeNonInteractive(t *testing.T) {
 	})
 
 	if err := ks.CheckReady(); err != nil {
-		t.Fatalf("real macOS Keychain CheckReady failed: %v", err)
+		t.Fatalf("Keychain CheckReady failed: %v", err)
 	}
 	pair, err := im.GenerateIdentityKeyPair()
 	if err != nil {
 		t.Fatalf("GenerateIdentityKeyPair: %v", err)
 	}
 	if err := ks.Save(pair); err != nil {
-		t.Fatalf("real macOS Keychain Save failed: %v", err)
+		t.Fatalf("Keychain Save failed: %v", err)
 	}
 
-	// Open with a fresh vault instance (empty in-memory cache) to prove real Keychain find-generic-password works non-interactively.
+	// Reopen without the vault instance cache to exercise the lookup path.
 	ksReload := im.NewFileKeyStoreWithOptions(im.FileKeyStoreOptions{
 		Path:        filepath.Join(dataDir, "im", "device-key.sealed"),
 		ProfileID:   profileID,
@@ -88,7 +91,7 @@ func TestP2BUG01_MacOSKeychainVaultRealProbeNonInteractive(t *testing.T) {
 	})
 	loaded, err := ksReload.Load()
 	if err != nil {
-		t.Fatalf("real macOS Keychain Load failed: %v", err)
+		t.Fatalf("Keychain Load failed: %v", err)
 	}
 	if loaded.PublicKeyBase64URL() != pair.PublicKeyBase64URL() {
 		t.Fatalf("loaded pubkey mismatch: got %q want %q", loaded.PublicKeyBase64URL(), pair.PublicKeyBase64URL())

@@ -14,7 +14,6 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -59,7 +58,7 @@ func TestCatalogBrokerRecovery(t *testing.T) {
 			defer api.Close()
 			m := NewManager(ManagerOptions{
 				DataDir: t.TempDir(), GitHubBroker: desktop.NewGitHubBrokerClient(path),
-				AllowAnonymousSync: true, AnonymousAPIBaseURL: api.URL,
+				AllowAnonymousSync: true, AnonymousAPIBaseURL: api.URL, AnonymousDownloadBaseURL: api.URL,
 			})
 			_, err = m.SyncCatalog(context.Background())
 			if status == 403 {
@@ -218,6 +217,8 @@ func TestAnonymousCatalogSync_VerifyETagOfflineAndAssetRead(t *testing.T) {
 		EncodeGitHubCatalogAssetName("assets/claude/logo-light.png"): logoPNG,
 	}
 
+	var downloads atomic.Int32
+	var apiCalls, probes atomic.Int32
 	var mode atomic.Int32 // 0=ok, 1=rate-limit, 2=offline-503
 	const testETag = `"catalog-95-etag"`
 
@@ -231,7 +232,19 @@ func TestAnonymousCatalogSync_VerifyETagOfflineAndAssetRead(t *testing.T) {
 			w.WriteHeader(http.StatusServiceUnavailable)
 			return
 		}
+		if strings.HasPrefix(r.URL.Path, "/"+OfficialCatalogRepository+"/releases/latest/download/") {
+			probes.Add(1)
+			if mode.Load() == 3 {
+				if body, ok := encodedAssets[filepath.Base(r.URL.Path)]; ok {
+					_, _ = w.Write(body)
+					return
+				}
+			}
+			http.NotFound(w, r)
+			return
+		}
 		if r.URL.Path == "/repos/"+OfficialCatalogRepository+"/releases" {
+			apiCalls.Add(1)
 			if r.Header.Get("If-None-Match") == testETag {
 				w.Header().Set("ETag", testETag)
 				w.WriteHeader(http.StatusNotModified)
@@ -253,6 +266,7 @@ func TestAnonymousCatalogSync_VerifyETagOfflineAndAssetRead(t *testing.T) {
 		}
 		prefix := "/" + OfficialCatalogRepository + "/releases/download/catalog-v1.95.0/"
 		if len(r.URL.Path) > len(prefix) && r.URL.Path[:len(prefix)] == prefix {
+			downloads.Add(1)
 			assetName := r.URL.Path[len(prefix):]
 			if body, ok := encodedAssets[assetName]; ok {
 				w.Header().Set("Content-Type", "application/octet-stream")
@@ -291,22 +305,48 @@ func TestAnonymousCatalogSync_VerifyETagOfflineAndAssetRead(t *testing.T) {
 		t.Fatalf("expected nil LastSyncError after sync, got %+v", mgr.LastSyncError())
 	}
 
-	// 2. ReadCatalogAsset serves verified docs/logos from the immutable generation dir.
-	gotMD, err := mgr.ReadCatalogAsset("docs/claude/overview.md")
-	if err != nil || !bytes.Equal(gotMD, overviewMD) {
-		t.Fatalf("ReadCatalogAsset overview mismatch: err=%v body=%q", err, string(gotMD))
+	// Only the signed index, manifest and signature are fetched or persisted.
+	if probes.Load() != 2 || apiCalls.Load() != 1 || downloads.Load() != 3 || idx.Plugins[0].Docs != nil || idx.Plugins[0].Logos != nil {
+		t.Fatal("legacy presentation assets escaped the fast path")
 	}
-	gotLogo, err := mgr.ReadCatalogAsset("assets/claude/logo-light.png")
-	if err != nil || !bytes.Equal(gotLogo, logoPNG) {
-		t.Fatalf("ReadCatalogAsset logo mismatch: err=%v", err)
+	for name := range files {
+		if name == CatalogIndexAssetName {
+			continue
+		}
+		if _, err := mgr.ReadCatalogAsset(name); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("unexpected cached asset %q: %v", name, err)
+		}
 	}
-	_ = files
+	if _, err := mgr.VerifyAndApplyCatalog(sigBytes, assetsBytes, files); !errors.Is(err, ErrSequenceConflict) {
+		t.Fatalf("replacing a reduced generation must fail: %v", err)
+	}
+
+	// A pre-upgrade full cache remains usable at the same signed sequence.
+	old := NewManager(ManagerOptions{DataDir: t.TempDir(), Verifier: mgr.verifier})
+	if _, err := old.VerifyAndApplyCatalog(sigBytes, assetsBytes, files); err != nil {
+		t.Fatal(err)
+	}
+	reduced := map[string][]byte{CatalogSignatureAssetName: sigBytes, OfficialSignedAssetName: assetsBytes, CatalogIndexAssetName: idxBytes}
+	if _, err := old.applyGeneration(reduced, "", 95); err != nil {
+		t.Fatal(err)
+	}
+	reduced[CatalogIndexAssetName] = bytes.Repeat([]byte{'x'}, len(idxBytes))
+	if _, err := old.applyGeneration(reduced, "", 95); !errors.Is(err, ErrChecksumMismatch) {
+		t.Fatalf("legacy tamper: %v", err)
+	}
 
 	// 3. Second sync hits ETag 304 cleanly without re-downloading.
 	idx304, err := mgr.SyncCatalog(ctx)
 	if err != nil || idx304.Sequence != 95 {
 		t.Fatalf("expected 304 Not Modified to preserve catalog seq 95, got idx=%+v err=%v", idx304, err)
 	}
+
+	mode.Store(3)
+	before, hits := apiCalls.Load(), probes.Load()
+	if idx, err := mgr.SyncCatalog(ctx); err != nil || idx.Sequence != 95 || apiCalls.Load() != before || probes.Load()-hits != 4 {
+		t.Fatalf("direct legacy sync: %v", err)
+	}
+	mode.Store(0)
 
 	// A disconnected broker recovers through the same verified direct path.
 	mgr.githubBroker = desktop.NewGitHubBrokerClient(filepath.Join(dataDir, "missing.sock"))
@@ -522,37 +562,112 @@ func TestGitHubForbiddenEvidence(t *testing.T) {
 	}
 }
 
-func TestCatalogSystemProxy(t *testing.T) {
-	for _, key := range []string{"HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"} {
-		t.Setenv(key, "")
+func TestSlimCatalogSync(t *testing.T) {
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
 	}
-	want := &url.URL{Scheme: "http", Host: "proxy.example:8080"}
-	calls := 0
-	lookup := func(origin string) *url.URL {
-		calls++
-		if origin == "https://excluded.example" {
-			return nil
+	archive, manifest := buildTestGoProxyTarGz(t, "claude", "0.8.2", "cc-proxy")
+	asset := func(name string, raw []byte) DownloadAsset {
+		return DownloadAsset{URL: "https://github.com/RichToyo/Gian-Proxies/releases/download/test/" + name,
+			Size: int64(len(raw)), SHA256: ComputeSHA256Hex(raw)}
+	}
+	mf := asset("manifest.json", manifest)
+	proxy := asset("proxy.tar.gz", archive)
+	proxy.Format, proxy.EntryPath = "tar.gz", "cc-proxy"
+	doc := slimCatalog{SchemaVersion: 2, SourceID: OfficialSourceID, Sequence: 96, PublishedAt: "2026-12-22T00:00:00Z",
+		Plugins: []slimPlugin{{ID: "claude", DisplayName: "Claude Code", ProxyVersion: "0.8.2", ProcessScope: "session",
+			ProtocolRange: ">=2.2 <3.0", Manifest: &mf, Platforms: map[PlatformID]slimPlatform{CurrentPlatform(): {ProxyAsset: proxy}},
+			RuntimeRequirement: &RuntimeRequirement{Kind: "none"}, GenerationID: "test", Certificate: ManagedRuntimeCertificate{ID: "test", SHA256: ComputeSHA256Hex(manifest)}}}}
+	sign := func() map[string][]byte {
+		raw, _ := json.Marshal(doc)
+		sig, _ := json.Marshal(CatalogSignatureEnvelopeV1{SchemaVersion: 1, Algorithm: "Ed25519", KeyID: OfficialKeyID, SignedAsset: SlimIndex,
+			Signature: base64.StdEncoding.EncodeToString(ed25519.Sign(priv, raw))})
+		return map[string][]byte{SlimIndex: raw, SlimSignature: sig}
+	}
+	files := sign()
+	var downloads atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/"+OfficialCatalogRepository+"/releases/latest/download/"+filepath.Base(r.URL.Path) {
+			t.Errorf("unexpected discovery: %s", r.URL.Path)
+			http.NotFound(w, r)
+			return
 		}
-		return want
+		downloads.Add(1)
+		_, _ = w.Write(files[filepath.Base(r.URL.Path)])
+	}))
+	defer srv.Close()
+	opts := ManagerOptions{DataDir: t.TempDir(), Verifier: NewVerifier(WithTrustedKeys(map[string]ed25519.PublicKey{OfficialKeyID: pub})),
+		AllowAnonymousSync: true, AnonymousAPIBaseURL: srv.URL, AnonymousDownloadBaseURL: srv.URL, AnonymousHTTPClient: srv.Client(),
+		Fetcher:       func(context.Context, string, int64) ([]byte, error) { return archive, nil },
+		SelfTestGate:  func(context.Context, string, *ManifestV4) (string, error) { return "2.3", nil },
+		BootstrapGate: func(context.Context, string, string) (string, error) { return "2.3", nil }}
+	m := NewManager(opts)
+	start := time.Now()
+	idx, err := m.SyncCatalog(context.Background())
+	if err != nil || downloads.Load() != 2 || idx.Sequence != 96 || idx.SchemaVersion != 2 {
+		t.Fatalf("sync: %+v %v", idx, err)
 	}
-	resolve := catalogProxy(lookup)
-	for _, host := range []string{"localhost", "127.0.0.2", "[::1]", "excluded.example", "excluded.example"} {
-		if got, err := resolve(httptest.NewRequest("GET", "https://"+host, nil)); got != nil || err != nil {
-			t.Fatalf("expected direct connection for %s", host)
+	t.Logf("loopback sync: %d asset downloads in %s", downloads.Load(), time.Since(start))
+	m = NewManager(opts)
+	if _, err := m.LoadVerifiedCatalog(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.InstallPluginFromCatalog(context.Background(), "claude", CurrentPlatform()); err != nil {
+		t.Fatal(err)
+	}
+	reject := func(bundle map[string][]byte, seq int, want error) {
+		t.Helper()
+		if _, err := m.applyGeneration(bundle, "", seq); !errors.Is(err, want) || m.CurrentIndex().Sequence != 96 {
+			t.Fatalf("expected %v, got %v", want, err)
 		}
 	}
-	for _, path := range []string{"/one", "/two"} {
-		if got, _ := resolve(httptest.NewRequest("GET", "https://github.com"+path, nil)); got != want {
-			t.Fatal("system proxy was ignored")
+	rejectLatest := func(bundle map[string][]byte, want error) {
+		t.Helper()
+		_, err := m.syncLatest(context.Background(), func(_ context.Context, name string, _ int64) ([]byte, error) {
+			if data, ok := bundle[name]; ok {
+				return data, nil
+			}
+			return nil, errLatestMissing
+		})
+		if !errors.Is(err, want) || m.CurrentIndex().Sequence != 96 {
+			t.Fatalf("direct sync expected %v, got %v", want, err)
 		}
 	}
-	if calls != 2 {
-		t.Fatalf("expected cached decisions and loopback bypass, got %d lookups", calls)
+	rejectLatest(map[string][]byte{SlimIndex: files[SlimIndex]}, ErrInvalidCatalogBundle)
+	forged := sign()
+	_, attacker, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
 	}
-	t.Setenv("https_proxy", "http://env.example:8080")
-	req := httptest.NewRequest("GET", "https://github.com", nil)
-	_, _ = catalogProxy(lookup)(req)
-	if calls != 2 {
-		t.Fatal("explicit environment must bypass system lookup")
+	forged[SlimSignature], _ = json.Marshal(CatalogSignatureEnvelopeV1{SchemaVersion: 1, Algorithm: "Ed25519", KeyID: OfficialKeyID, SignedAsset: SlimIndex,
+		Signature: base64.StdEncoding.EncodeToString(ed25519.Sign(attacker, forged[SlimIndex]))})
+	rejectLatest(forged, ErrInvalidSignature)
+	bad := sign()
+	bad[SlimIndex] = append(bad[SlimIndex], ' ')
+	rejectLatest(bad, ErrInvalidSignature)
+	reject(files, 97, ErrInvalidCatalogBundle)
+	doc.Plugins[0].Tagline = "changed"
+	reject(sign(), 96, ErrSequenceConflict)
+	doc.Sequence = 95
+	rejectLatest(sign(), ErrSequenceRollback)
+	doc.Sequence = 97
+	runtime := asset("runtime", []byte("runtime"))
+	runtime.Format, runtime.EntryPath = "raw", "bin/runtime"
+	doc.Plugins[0].RuntimeRequirement = &RuntimeRequirement{Kind: "external", ID: "claude", DisplayName: "Claude", VerifiedVersions: []string{"1.0.0"}}
+	doc.Plugins[0].Runtime = &ManagedRuntimeDistribution{Kind: "native-binary", RuntimeID: "claude", Version: "1.0.0", Asset: &runtime}
+	if idx, err := m.applyGeneration(sign(), "", 97); err != nil || idx.Plugins[0].Stable.Combination.Runtime.EntryRelativePath != "bin/runtime" {
+		t.Fatalf("runtime: %v", err)
+	}
+	runtime.URL = "https://untrusted.invalid/runtime"
+	if _, err := m.applyGeneration(sign(), "", 97); !errors.Is(err, ErrInvalidCatalogBundle) {
+		t.Fatalf("unsafe runtime: %v", err)
+	}
+	path := filepath.Join(opts.DataDir, "catalog", "generations", "97", SlimIndex)
+	if err := os.WriteFile(path, files[SlimIndex], 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.LoadVerifiedCatalog(); !errors.Is(err, ErrInvalidSignature) {
+		t.Fatalf("disk tamper: %v", err)
 	}
 }

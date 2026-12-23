@@ -50,6 +50,14 @@ function keymapLabel(command: KeymapCommand, t: T): string {
   return t(`settings.keymap.command.${command}`);
 }
 
+/** Option-click on a web link (0.8.3 WS-1, links/external-link-click.ts):
+ *  fixed, read-only, under Navigation. The search also finds it by the
+ *  modifier and click words. */
+const LINK_CLICK_SHORTCUT = {
+  label: 'settings8.shortcuts.openLinkExternally',
+  terms: 'option alt click link browser',
+} as const;
+
 function matches(label: string, query: string): boolean {
   const needle = query.trim().toLocaleLowerCase();
   return !needle || label.toLocaleLowerCase().includes(needle);
@@ -79,11 +87,14 @@ function ShortcutsBody({ config, patch }: { config: SystemConfig; patch: Setting
   // The IM keys (im.md §11) are fixed: their own card, read-only, under
   // Conversations (WS-7).
   const imKeys = IM_SHORTCUTS.filter(key => matches(t(key.label), query));
+  const showLinkClick = matches(t(LINK_CLICK_SHORTCUT.label), query) || matches(LINK_CLICK_SHORTCUT.terms, query);
   const groups = GROUPS.map((group, index) => ({
     ...group,
     commands: [...group.commands, ...(index === GROUPS.length - 1 ? UNGROUPED : [])]
       .filter(command => matches(keymapLabel(command, t), query)),
-  })).filter(group => group.commands.length > 0 || (group.key === 'conversations' && imKeys.length > 0));
+  })).filter(group => group.commands.length > 0
+    || (group.key === 'conversations' && imKeys.length > 0)
+    || (group.key === 'navigation' && showLinkClick));
   const showScreenshot = screenshotAvailable
     && (matches(t('settings.shortcuts.screenshot'), query) || matches(t('settings.screenshot.hideWindow'), query));
 
@@ -111,6 +122,20 @@ function ShortcutsBody({ config, patch }: { config: SystemConfig; patch: Setting
                 {group.commands.map(command => (
                   <KeymapRow key={command} command={command} preferences={config.keymap} onPatch={patch} />
                 ))}
+              </Card>
+            )}
+            {group.key === 'navigation' && showLinkClick && (
+              <Card className="set-shortcuts-links" data-testid="settings8-shortcuts-links">
+                <Row
+                  className="set-shortcut"
+                  label={t(LINK_CLICK_SHORTCUT.label)}
+                  control={(
+                    <span className="keycap-combo">
+                      <kbd>⌥</kbd>
+                      <kbd>{t('settings8.shortcuts.click')}</kbd>
+                    </span>
+                  )}
+                />
               </Card>
             )}
             {group.key === 'conversations' && imKeys.length > 0 && (

@@ -81,7 +81,7 @@ test('hosted qualification and Catalog workflows execute the new regression surf
   assert.match(qualifyWorkflow, /go test -count=1 \.\/\.\.\./);
   for (const name of ['scripts/build-managed-runtime-candidates.test.mjs', 'scripts/proxy-release-metadata.test.mjs',
     'scripts/catalog-docs-policy.test.mjs', 'scripts/runtime-qualification.test.mjs']) assert.ok(product.includes(name));
-  for (const name of ['catalog/proxy-information/project.test.mjs', 'scripts/catalog-docs-policy.test.mjs', 'scripts/runtime-qualification.test.mjs']) {
+  for (const name of ['scripts/catalog-docs-policy.test.mjs', 'scripts/runtime-qualification.test.mjs']) {
     assert.ok(workflow.includes(name));
   }
   assert.ok(product.includes('expectedProxyManifest('));
@@ -89,7 +89,9 @@ test('hosted qualification and Catalog workflows execute the new regression surf
   assert.ok(!product.includes("assertProxySelfTest(join(temporary, 'proxy.mjs')"));
   assert.ok(product.includes('assertQualifiedRuntime(record, definition, certificate)'));
   assert.ok(product.includes('if (proof) assertSelectedCatalogPlan(previous, sequence, proof)'));
-  assert.ok(product.includes('selectedCatalogRecords(inherited.previous, certificate.proxies)'));
+  assert.ok(product.includes('compileSlimCatalog('));
+  assert.ok(product.includes("publishRelease(tag, ['catalog.json', 'catalog.sig']"));
+  assert.ok(!product.includes('projectInformation('));
   // Full release lists outgrew the gh output buffer; read only the fields the sequence check uses.
   assert.ok(!product.includes("'--slurp'"));
   assert.ok(product.includes("'--jq', '.[] | {tag_name, draft, prerelease}'"));

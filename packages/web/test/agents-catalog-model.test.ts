@@ -192,20 +192,29 @@ describe('agentProxyDisplay (legacy adapter)', () => {
     { id: 'claude' as ProductExecutor, name: 'Claude Code', logo: { light: '/l.png', dark: '/d.png' }, tagline: 'Legacy kind', officialInstallUrl: 'https://example.invalid' },
   ];
 
-  it('prefers the Catalog entry matching the open pluginId', () => {
+  it('prefers the Catalog entry matching the open pluginId, without its catalog logo', () => {
     const catalogItem = item({ pluginId: 'io.acme.tool', displayName: 'Acme Tool' });
     const display = agentProxyDisplay(agent({ pluginId: 'io.acme.tool' }), [catalogItem], []);
     expect(display.name).toBe('Acme Tool');
-    expect(display.logo).toEqual(catalogItem.logo);
+    // 0.8.3 WS-2: the app ships no logo for this pluginId, and catalog logo
+    // URLs are never used.
+    expect(display.logo).toBeNull();
   });
 
-  it('falls back to legacy kind metadata for pre-migration Agents', () => {
+  it('uses the built-in logo for a catalog item the app ships a logo for', () => {
+    const catalogItem = item({ pluginId: 'codex', displayName: 'Codex' });
+    const display = agentProxyDisplay(agent({ pluginId: 'codex' }), [catalogItem], []);
+    expect(display.logo).toEqual({ light: '/api/proxies/codex/logo/light', dark: '/api/proxies/codex/logo/dark' });
+  });
+
+  it('falls back to legacy kind metadata for pre-migration Agents, with the built-in logo', () => {
     const display = agentProxyDisplay(
       agent({ pluginId: 'claude', proxy: 'claude' as ProductExecutor }),
       [],
       legacyProxies,
     );
     expect(display.name).toBe('Claude Code');
+    expect(display.logo).toEqual({ light: '/api/proxies/claude/logo/light', dark: '/api/proxies/claude/logo/dark' });
   });
 
   it('falls back to proxyName/pluginId when nothing else matches', () => {

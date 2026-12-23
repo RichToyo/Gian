@@ -3,9 +3,22 @@ import { describe, it } from 'node:test';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { DEFAULT_MENUBAR_PREFERENCES, FileMenubarPreferences, formatTrayTitle, formatTrayTokens, isLocalMenubarOrigin, isMenubarResource, menubarBounds, MenubarPanelAnchor, menubarRequestTimeout, MENUBAR_MAX_HEIGHT, MENUBAR_WIDTH } from '../src/menubar-state.js';
+import { DEFAULT_MENUBAR_PREFERENCES, FileMenubarPreferences, formatTrayTitle, formatTrayTokens, isLocalMenubarOrigin, isMenubarResource, isMenubarSnapshotV2, menubarBounds, MenubarPanelAnchor, menubarRequestTimeout, MENUBAR_MAX_HEIGHT, MENUBAR_WIDTH } from '../src/menubar-state.js';
 
 describe('menubar Desktop local policy', () => {
+  it('checks the active breakdown and rejects unexpected snapshot fields', () => {
+    const totals = { inputTokens: 99, outputTokens: 1, cacheReadTokens: 96, cacheWriteTokens: 2,
+      reasoningTokens: null, totalTokens: 100, activeTokens: 4 };
+    const row = { ...totals, id: 'kimi', pluginId: 'kimi', label: 'Kimi' };
+    const today = { ...totals, selection: DEFAULT_MENUBAR_PREFERENCES.selection, from: 1, to: 2, asOf: 2,
+      timezone: 'UTC', trackingStartedAt: 1, generation: 1, revision: 1, coverage: 'complete',
+      byAgent: [row], byModel: [], byProvider: [row], buckets: [{ from: 1, to: 2, tokens: 100, coverage: 'complete' }] };
+    const snapshot = { asOf: 2, today, selectedRange: today, officialQuota: { asOf: 2, accounts: [] } };
+    assert.ok(isMenubarSnapshotV2(snapshot));
+    assert.equal(isMenubarSnapshotV2({ ...snapshot, pendingTotal: 1 }), false);
+    assert.equal(isMenubarSnapshotV2({ ...snapshot, today: { ...today, activeTokens: 100 } }), false);
+    assert.equal(isMenubarSnapshotV2({ ...snapshot, today: { ...today, byProvider: [{ ...row, extra: true }] } }), false);
+  });
   it('lets quota refresh finish its Host budget without slowing local snapshot failures', () => {
     assert.equal(menubarRequestTimeout('/api/agents/saved-codex/official-quota/refresh', 'POST'), 40_000);
     assert.equal(menubarRequestTimeout('/api/agents/saved-codex/official-quota/refresh', 'GET'), 12_000);
@@ -46,13 +59,11 @@ describe('menubar Desktop local policy', () => {
     assert.equal(MENUBAR_WIDTH, 392);
     assert.equal(menubarBounds({ x: -800, y: 0, width: 20, height: 24 }, area, Number.NaN).height, 640);
   });
-  it('uses tokens and a bare Todo count separated by the approved middle dot', () => {
-    assert.equal(formatTrayTitle(12_800_000, 8, DEFAULT_MENUBAR_PREFERENCES), '12.8M \u00b7 8');
-    assert.equal(formatTrayTitle(0, 2, DEFAULT_MENUBAR_PREFERENCES), '0 \u00b7 2');
-    assert.equal(formatTrayTitle(12_800_000, 0, DEFAULT_MENUBAR_PREFERENCES), '12.8M');
-    assert.equal(formatTrayTitle(12_800_000, 8, { ...DEFAULT_MENUBAR_PREFERENCES, showTokens: false }), '8');
-    assert.equal(formatTrayTitle(12_800_000, 8, { ...DEFAULT_MENUBAR_PREFERENCES, showTodoCount: false }), '12.8M');
-    assert.equal(formatTrayTitle(12_800_000, 8, { ...DEFAULT_MENUBAR_PREFERENCES, showTokens: false, showTodoCount: false }), '');
+  it('ignores the retired badge preference even for existing profiles', () => {
+    const legacy = { ...DEFAULT_MENUBAR_PREFERENCES, showTodoCount: true };
+    assert.equal(formatTrayTitle(12_800_000, legacy), '12.8M');
+    assert.equal(formatTrayTitle(0, DEFAULT_MENUBAR_PREFERENCES), '0');
+    assert.equal(formatTrayTitle(12_800_000, { ...legacy, showTokens: false }), '');
   });
   it('ships the dedicated 20pt and Retina template PNGs with the Desktop', () => {
     for (const scale of [1, 2]) {

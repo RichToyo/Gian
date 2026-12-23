@@ -1,16 +1,19 @@
 /**
  * The Slack Bridge page's data (slack-bridge.md §8, §11):
  *
- * 1. Capability gating: `features.slackBridgeStatus` first. When it is not
- *    available (each `reason`, or a 404 on `/api/capabilities`), no other
- *    Slack Bridge call is made.
+ * 1. Capability gating: `features.slackBridge` first (0.8.3 contract). When
+ *    it is absent or false (or `/api/capabilities` is a 404), no other Slack
+ *    Bridge call is made. What the page learns also updates the Settings
+ *    nav/search gate (capability.ts).
  * 2. One `GET /status` on open. A 404 there reads the flag again and shows
  *    the variant for its reason (`unsupported` if it still says available).
  * 3. Live status: each `slack_bridge:status` event from the app socket is
  *    applied at once, then one status read follows, debounced to 500 ms.
- * 4. A read every 15 s while visible; one read when the socket comes back.
- *    Nothing is read while the page is
- *    hidden; one read when it is shown again.
+ *    One read when the socket comes back, and one when the page is shown
+ *    again. Nothing is read while the page is hidden.
+ * 4. Polling only while a channel discovery pass runs (0.8.3): every 2 s
+ *    while `syncing` is true and the page is visible; it stops as soon as a
+ *    read says the pass is over. There is no other timer.
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
@@ -21,6 +24,7 @@ import {
   type SlackBridgeStatusEvent,
 } from '../../api.js';
 import { parseSlackBridgeEvent, useSlackBridgeApp, type SlackBridgeSocketState } from './app-bridge.js';
+import { noteSlackBridgeCapability } from './capability.js';
 import { applyStatusEvent } from './status-model.js';
 
 export type SlackBridgePhase =
@@ -30,7 +34,8 @@ export type SlackBridgePhase =
   | { kind: 'ready'; status: SlackBridgeStatus };
 
 export const EVENT_READ_DEBOUNCE_MS = 500;
-export const FALLBACK_READ_MS = 15_000;
+/** 0.8.3: the status read interval while `syncing` is true (and only then). */
+export const SYNC_POLL_MS = 2_000;
 
 function pageVisible(): boolean {
   return typeof document === 'undefined' || document.visibilityState !== 'hidden';
@@ -44,6 +49,9 @@ export interface SlackBridgeStatusModel {
   refresh: () => Promise<void>;
   /** Replaces the page state with a status the Host returned. */
   replace: (status: SlackBridgeStatus) => void;
+  /** After `POST /sync` was queued: shows the pass as running, which starts
+   *  the sync polling until a read says it is over. */
+  markSyncing: () => void;
   /** Called with each live event the page applied (for announcements). */
   lastEvent: SlackBridgeStatusEvent | null;
 }
@@ -62,6 +70,7 @@ export function useSlackBridgeStatus(): SlackBridgeStatusModel {
     try {
       const flag = await loadSlackBridgeAvailability();
       if (gen !== generation.current || !mounted.current) return;
+      noteSlackBridgeCapability(false);
       setPhase({ kind: 'unavailable', reason: flag.available ? 'unsupported' : String(flag.reason ?? 'unsupported') });
     } catch (error) {
       if (gen !== generation.current || !mounted.current) return;
@@ -90,6 +99,7 @@ export function useSlackBridgeStatus(): SlackBridgeStatusModel {
       try {
         const flag = await loadSlackBridgeAvailability();
         if (gen !== generation.current || !mounted.current) return;
+        noteSlackBridgeCapability(flag.available);
         if (!flag.available) { setPhase({ kind: 'unavailable', reason: String(flag.reason ?? 'unsupported') }); return; }
       } catch (error) {
         if (gen !== generation.current || !mounted.current) return;
@@ -107,6 +117,10 @@ export function useSlackBridgeStatus(): SlackBridgeStatusModel {
 
   const replace = useCallback((status: SlackBridgeStatus) => {
     setPhase({ kind: 'ready', status });
+  }, []);
+
+  const markSyncing = useCallback(() => {
+    setPhase(current => (current.kind === 'ready' ? { kind: 'ready', status: { ...current.status, syncing: true } } : current));
   }, []);
 
   useEffect(() => {
@@ -152,13 +166,14 @@ export function useSlackBridgeStatus(): SlackBridgeStatusModel {
     };
   }, [app.events, refresh]);
 
-  // The periodic read also covers a socket that receives no status events.
-  const ready = phase.kind === 'ready';
+  // Poll only while a discovery pass runs; a read with `syncing: false`
+  // (or a hidden page) stops it.
+  const syncing = phase.kind === 'ready' && phase.status.syncing === true;
   useEffect(() => {
-    if (!ready || !visible) return;
-    const timer = setInterval(() => { void refresh(); }, FALLBACK_READ_MS);
+    if (!syncing || !visible) return;
+    const timer = setInterval(() => { void refresh(); }, SYNC_POLL_MS);
     return () => clearInterval(timer);
-  }, [ready, visible, refresh]);
+  }, [syncing, visible, refresh]);
 
-  return { phase, reload, refresh, replace, lastEvent };
+  return { phase, reload, refresh, replace, markSyncing, lastEvent };
 }

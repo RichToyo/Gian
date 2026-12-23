@@ -189,7 +189,14 @@ export type OperationName =
   | 'slackBridge.unbindBot'
   | 'slackBridge.testBot'
   | 'slackBridge.testShared'
-  | 'slackBridge.unmapChannel';
+  | 'slackBridge.unmapChannel'
+  // Slack Bridge (v0.8.3 WS-4): channel discovery, owner token, app management
+  | 'slackBridge.sync'
+  | 'slackBridge.saveOwnerToken'
+  | 'slackBridge.saveAppTokens'
+  | 'slackBridge.createApp'
+  | 'slackBridge.updateApp'
+  | 'slackBridge.deleteApp';
 
 /**
  * The policy table — the Phase 0 source of truth. `optimistic` renders the
@@ -365,6 +372,12 @@ export const OPERATION_POLICIES = {
   'slackBridge.testBot': 'pending',
   'slackBridge.testShared': 'pending',
   'slackBridge.unmapChannel': 'pending',
+  'slackBridge.sync': 'pending',
+  'slackBridge.saveOwnerToken': 'pending',
+  'slackBridge.saveAppTokens': 'pending',
+  'slackBridge.createApp': 'pending',
+  'slackBridge.updateApp': 'pending',
+  'slackBridge.deleteApp': 'pending',
 } satisfies Record<OperationName, OperationPolicy>;
 
 /**

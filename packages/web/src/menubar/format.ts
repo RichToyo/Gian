@@ -6,10 +6,13 @@ import type { UsageBucket, UsageSelection } from '@gian/shared';
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 
-/** Compact token count: 892 / 36.2K / 12.8M — one decimal, trailing .0 trimmed. */
+/** Compact token count: 892 / 36.2K / 12.8M / 1.4B — one decimal, trailing
+ * .0 trimmed. A value that would round up to the next unit uses that unit
+ * (999,960 is 1M, not 1000K). */
 export function formatTokens(n: number): string {
   const trim = (x: number) => x.toFixed(1).replace(/\.0$/, '');
-  if (n >= 1e6) return `${trim(n / 1e6)}M`;
+  if (n >= 999_950_000) return `${trim(n / 1e9)}B`;
+  if (n >= 999_950) return `${trim(n / 1e6)}M`;
   if (n >= 1e3) return `${trim(n / 1e3)}K`;
   return String(Math.round(n));
 }

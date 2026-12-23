@@ -1,10 +1,12 @@
 import type { UsageBucket, UsageSelection } from '@gian/shared';
 import { bucketRangeLabel, formatExact, formatTokens, ongoingBucketIndex } from './format.js';
 
-/* Compact trend: each bar is the tokens newly consumed inside its time bucket
- * (not cumulative, never quota). Buckets with null tokens are not painted —
+/* Compact trend: each bar is the total tokens newly consumed inside its time
+ * bucket (not cumulative, never quota; bucket tokens are total, not active). Buckets with null tokens are not painted —
  * no-data is a gap, not a fake zero. Bar tooltips give the exact range and
  * thousands-separated value. */
+const MAX_BAR = 14;
+
 export function Sparkline({
   buckets,
   asOf,
@@ -20,15 +22,19 @@ export function Sparkline({
 }) {
   const gap = 1.5;
   const n = buckets.length;
-  const barWidth = n > 0 ? (width - (n - 1) * gap) / n : 0;
+  // Bars never grow past MAX_BAR, so a range with one or two buckets so far
+  // (a Monday in "This Week") is a slim bar, not a solid block; the chart
+  // is then only as wide as its bars, so the axis labels stay under them.
+  const barWidth = n > 0 ? Math.min(MAX_BAR, (width - (n - 1) * gap) / n) : 0;
+  const drawnWidth = n > 0 ? Math.round((n * barWidth + (n - 1) * gap) * 100) / 100 : width;
   const max = Math.max(1, ...buckets.map(b => b.tokens ?? 0));
   const current = ongoingBucketIndex(buckets, asOf);
   return (
-    <svg className="mb-spark" width={width} height={height} role="img" aria-label="Tokens added per time bucket">
+    <svg className="mb-spark" width={drawnWidth} height={height} role="img" aria-label="Total tokens added per time bucket">
       {buckets.map((bucket, i) => {
         if (bucket.tokens == null) return null;
         const h = bucket.tokens <= 0 ? 1.5 : Math.max(1.5, (bucket.tokens / max) * (height - 3));
-        const label = `${bucketRangeLabel(bucket, i === current, selection)} · ${formatExact(bucket.tokens)} tokens (${formatTokens(bucket.tokens)})`;
+        const label = `${bucketRangeLabel(bucket, i === current, selection)} · ${formatExact(bucket.tokens)} total tokens (${formatTokens(bucket.tokens)})`;
         return (
           <rect
             key={bucket.from}

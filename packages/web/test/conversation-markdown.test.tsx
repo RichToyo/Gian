@@ -74,13 +74,19 @@ const rules = (css: string) => [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)]
   .map(([, selector, body]) => ({ selector: selector!.trim().replace(/\s+/g, ' '), body: body! }));
 
 describe('conversation Markdown CSS guard', () => {
-  it('conversations.css never restyles the Markdown under .cv-bd (the session rules own it)', () => {
+  it('limits Markdown layout overrides to compact Threads previews', () => {
     const cv = rules(read('src/styles/conversations.css')).filter(rule => /\.cv-bd\b/.test(rule.selector));
-    // Only the body's own gap under the author line and compact card line-clamping;
-    // no element rules (`.cv-bd p`, `.cv-bd ul`…) and no type on the body itself.
-    expect(cv.map(rule => rule.selector)).toEqual(['.cv-bd', '.cv-followed[data-compact] .cv-bd']);
+    const preview = '.cv-followed[data-compact] .cv-bd';
+    expect(cv.map(rule => rule.selector)).toEqual([
+      '.cv-bd', preview, preview + '[data-overflow]', preview + '.md :is(ol, ul)',
+      preview + '.md :is(p, ol, ul, li)', preview + '.md > * + *', preview + '.md :not(pre) > code',
+    ]);
+    expect(cv[1]!.body).not.toContain('line-clamp');
+    expect(cv[2]!.body).toContain('mask-image');
+    expect(cv[3]!.body).toContain('padding-inline-start: 2.2em');
     for (const rule of cv) {
-      expect(rule.body).not.toMatch(/(^|;|\s)(font[\w-]*|line-height|letter-spacing|word-spacing|color)\s*:/);
+      if (rule.selector === '.cv-bd') expect(rule.body).not.toContain('line-height');
+      expect(rule.body).not.toMatch(/(^|;|\s)(font[\w-]*|letter-spacing|word-spacing|color)\s*:/);
     }
   });
 

@@ -1,11 +1,7 @@
 // Package slackbridge implements the embedded Local Gian Host Direct-to-Slack Bridge.
 //
-// Under the v0.8.2 Split-Boundary architecture:
-//   - Local DMs and local-only channels stay strictly local in SQLite on this host and
-//     bridge directly from local gian-host to Slack via per-bot native Slack Apps
-//     (plus optional primary app support for local channels).
-//   - Shared multi-host channels continue syncing through VPS Gian-IM (and are NOT
-//     bridged by the local host bridge, preventing duplicate messages and Socket Mode contention).
+// Per-bot Slack apps connect local SQLite conversations across hosts.
+// The legacy remote IM plane is never mirrored.
 package slackbridge
 
 import (
@@ -97,7 +93,10 @@ type WorkingStatusEvent struct {
 // HostAdapter binds the embedded Slack bridge directly to gian-host's local IM V2 plane
 // and receipt/working-status stream without any loopback HTTP hop or VPS enrollment.
 type HostAdapter interface {
+	SetSlackDirectory([]MemberProfile)
+	SlackChannelReady(context.Context, c.Conversation)
 	LocalClient() sdk.Client
+	LocalChannelMembers(context.Context, string) ([]c.Member, error)
 	LocalCompanyID() string
 	LocalOwner() c.Actor
 	OwnerProfile() MemberProfile
@@ -154,8 +153,6 @@ type PrimaryAppStatus struct {
 	BotTokenMasked  string          `json:"botTokenMasked,omitempty"`
 	AppTokenSet     bool            `json:"appTokenSet"`
 	AppTokenMasked  string          `json:"appTokenMasked,omitempty"`
-	UserTokenSet    bool            `json:"userTokenSet"`
-	UserTokenMasked string          `json:"userTokenMasked,omitempty"`
 	SlackBotUserID  string          `json:"slackBotUserId,omitempty"`
 	SlackBotID      string          `json:"slackBotId,omitempty"`
 	ConnectionState ConnectionState `json:"connectionState"`
@@ -205,6 +202,12 @@ type LocalChannelInfo struct {
 
 // BridgeStatus is the redacted JSON response for GET /api/slack-bridge/status.
 type BridgeStatus struct {
+	Syncing               bool                        `json:"syncing"`
+	LastSyncAt            string                      `json:"lastSyncAt,omitempty"`
+	HasUserToken          bool                        `json:"hasUserToken"`
+	HasConfigurationToken bool                        `json:"hasConfigurationToken"`
+	HasRefreshToken       bool                        `json:"hasRefreshToken"`
+	SyncErrorCode         string                      `json:"syncErrorCode,omitempty"`
 	Enabled               bool                        `json:"enabled"`
 	Running               bool                        `json:"running"`
 	OwnerSlackUserID      string                      `json:"ownerSlackUserId"`
@@ -234,6 +237,7 @@ type StatusChangeEvent struct {
 
 // ConfigUpdateRequest is the request payload for PUT /api/slack-bridge/config.
 type ConfigUpdateRequest struct {
+	UserToken        *string           `json:"userToken,omitempty"`
 	Enabled          *bool             `json:"enabled,omitempty"`
 	OwnerSlackUserID *string           `json:"ownerSlackUserId,omitempty"`
 	PrimaryBotToken  *string           `json:"primaryBotToken,omitempty"`
@@ -350,7 +354,7 @@ func RedactToken(tok string) string {
 }
 
 var (
-	reSlackSecretToken = regexp.MustCompile(`\b(?:xox[baprs]-[A-Za-z0-9-]+|xapp-[A-Za-z0-9-]+)\b`)
+	reSlackSecretToken = regexp.MustCompile(`\b(?:xox[baprse]-[A-Za-z0-9_-]+|xapp-[A-Za-z0-9-]+)\b`)
 	reSlackWSSURL      = regexp.MustCompile(`wss://[^\s"'<>]+`)
 	reSlackMemberID    = regexp.MustCompile(`^[UW][A-Z0-9_]{3,31}$`)
 )

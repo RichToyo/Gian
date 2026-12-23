@@ -8,6 +8,7 @@ import {
   type RefObject,
 } from 'react';
 import { createPortal } from 'react-dom';
+import { measureTabs, useTabDrag } from './useTabDrag.js';
 import { X } from 'lucide-react';
 import { useT } from '../../i18n/index.js';
 import type { TabDot } from '../../workbench/tab-status.js';
@@ -193,6 +194,21 @@ export function useStripMeasure(
   }, [stripRef, tabsRef, key]);
 }
 
+export function TabGhost({ ghost, width, preview, face }: {
+  ghost: RefObject<HTMLDivElement | null>;
+  width: number;
+  preview: boolean | undefined;
+  face: TabFace;
+}) {
+  return createPortal(
+    <div ref={ghost} className={`tab-ghost lift${preview ? ' preview' : ''}`} style={{ width }} aria-hidden>
+      <span className="tl">{face.icon}</span>
+      <span className="tt">{face.title}</span>
+    </div>,
+    document.body,
+  );
+}
+
 export interface StripTab {
   id: string;
   face: TabFace;
@@ -204,16 +220,6 @@ export interface StripTab {
   extraClass?: string;
   /** Extra content after the title. */
   after?: ReactNode;
-}
-
-interface StripDrag {
-  id: string;
-  width: number;
-  offsetX: number;
-  offsetY: number;
-  x: number;
-  y: number;
-  index: number;
 }
 
 /**
@@ -259,65 +265,19 @@ export function TabStrip({
   const openMenu = useContextMenu();
   const stripRef = useRef<HTMLDivElement>(null);
   const tabsRef = useRef<HTMLDivElement>(null);
-  const [drag, setDrag] = useState<StripDrag | null>(null);
-  const dragRef = useRef<StripDrag | null>(null);
-  dragRef.current = drag;
-  const suppressClick = useRef(false);
+  const { drag, ghost, suppressClick, start } = useTabDrag();
   useStripMeasure(stripRef, tabsRef, tabs.map(tab => `${tab.id}:${tab.face.title}`).join('\n'));
 
   const startDrag = (event: ReactPointerEvent<HTMLDivElement>, id: string) => {
-    if (event.button !== 0 || !onReorder || renamingId) return;
-    const element = event.currentTarget;
-    const rect = element.getBoundingClientRect();
-    const startX = event.clientX;
-    const startY = event.clientY;
-    let active = false;
-    const indexAt = (x: number) => {
-      const container = tabsRef.current;
-      if (!container) return 0;
-      const base = container.getBoundingClientRect().left;
-      let index = 0;
-      for (const tab of Array.from(container.querySelectorAll<HTMLElement>('.tab'))) {
-        if (tab.dataset.tabId === id) continue;
-        if (base + tab.offsetLeft + tab.offsetWidth / 2 < x) index += 1;
-      }
-      return index;
-    };
-    const onMove = (move: PointerEvent) => {
-      if (!active) {
-        if (Math.hypot(move.clientX - startX, move.clientY - startY) < 5) return;
-        active = true;
-        document.body.classList.add('tab-dragging');
-      }
-      setDrag({
-        id,
-        width: rect.width,
-        offsetX: startX - rect.left,
-        offsetY: startY - rect.top,
-        x: move.clientX,
-        y: move.clientY,
-        index: indexAt(move.clientX),
-      });
-    };
-    const finish = () => {
-      window.removeEventListener('pointermove', onMove);
-      window.removeEventListener('pointerup', onUp);
-      window.removeEventListener('pointercancel', onCancel);
-      document.body.classList.remove('tab-dragging');
-    };
-    const onUp = () => {
-      finish();
-      const current = dragRef.current;
-      setDrag(null);
-      if (!active || !current) return;
-      suppressClick.current = true;
-      window.setTimeout(() => { suppressClick.current = false; }, 0);
-      onReorder(current.id, current.index);
-    };
-    const onCancel = () => { finish(); setDrag(null); };
-    window.addEventListener('pointermove', onMove);
-    window.addEventListener('pointerup', onUp);
-    window.addEventListener('pointercancel', onCancel);
+    const strip = stripRef.current;
+    const container = tabsRef.current;
+    if (!onReorder || renamingId || !strip || !container) return;
+    start(event, id, strip, () => {
+      const indexAt = measureTabs(container, id);
+      return x => ({ kind: 'strip', paneId: '', index: indexAt(x) });
+    }, target => {
+      if (target.kind === 'strip') onReorder(id, target.index);
+    });
   };
 
   const dragged = drag ? tabs.find(tab => tab.id === drag.id) : undefined;
@@ -336,7 +296,7 @@ export function TabStrip({
         {tabs.map(tab => {
           const dragging = drag?.id === tab.id;
           const index = dragging ? -1 : visibleIndex++;
-          const shift = drag && !dragging && index >= drag.index ? drag.width + 4 : 0;
+          const shift = drag?.over?.kind === 'strip' && !dragging && index >= drag.over.index ? drag.width + 4 : 0;
           return (
             <TabItem
               key={tab.id}
@@ -366,17 +326,7 @@ export function TabStrip({
       </div>
       <span className="strip-fill" />
       {actions && <div className="strip-acts">{actions}</div>}
-      {drag && dragged && createPortal(
-        <div
-          className={`tab-ghost lift${dragged.preview ? ' preview' : ''}`}
-          style={{ left: drag.x - drag.offsetX, top: drag.y - drag.offsetY, width: drag.width }}
-          aria-hidden
-        >
-          <span className="tl">{dragged.face.icon}</span>
-          <span className="tt">{dragged.face.title}</span>
-        </div>,
-        document.body,
-      )}
+      {drag && dragged && <TabGhost ghost={ghost} width={drag.width} preview={dragged.preview} face={dragged.face} />}
     </div>
   );
 }

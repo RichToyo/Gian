@@ -57,6 +57,8 @@ export interface ConnectorEntry {
   caps: { inbound: boolean; mcp: boolean };
   icon: ConnectorIcon;
   /** Gian Built-in MCP: on for every agent, no opt-out. */
+  emergencyStopped?: boolean;
+  notInstalled?: boolean;
   alwaysOn?: boolean;
   /** Reserved built-in slots shown as Coming soon. */
   reserved?: boolean;
@@ -117,7 +119,7 @@ const BUILTIN_TOOLS = [
   'pa_progress', 'pa_ask', 'pa_send', 'schedule_create', 'schedule_list', 'schedule_update', 'memory_read', 'memory_write',
 ];
 
-function builtinEntries(): ConnectorEntry[] {
+function builtinEntries(computer?: import('./computer-use-api.js').ComputerUseConnector | null): ConnectorEntry[] {
   return [
     {
       id: BUILTIN_ID, name: 'Gian Built-in MCP', description: '', group: 'builtin', caps: { inbound: false, mcp: true }, icon: 'builtin',
@@ -136,9 +138,11 @@ function builtinEntries(): ConnectorEntry[] {
       inbound: [], mounted: browserUseStatus?.enabled ?? true,
     },
     {
-      id: 'computer-use', name: 'Computer Use', description: 'Control macOS apps with native Computer Use primitives.', group: 'builtin', caps: { inbound: false, mcp: true }, icon: 'computer',
-      enabled: false, health: { state: 'unchecked', checkedAt: null },
-      mcp: { transport: 'stdio', command: 'gian computer-use', envKeys: [], tools: ['computer.status', 'computer.screenshot', 'computer.mouse', 'computer.keyboard', 'computer.windows', 'computer.wait'] },
+      id: 'computer-use', name: 'Computer Use', description: 'Use Cua Driver to control desktop apps in private bot conversations.', group: 'builtin', caps: { inbound: false, mcp: true }, icon: 'computer',
+      notInstalled: computer?.status?.installed === false,
+      enabled: computer?.enabled ?? false, emergencyStopped: computer?.status?.emergency_stopped ?? false,
+      health: { state: !computer ? 'unchecked' : computer.status?.emergency_stopped || !computer.enabled ? 'disabled' : 'alive', checkedAt: null },
+      mcp: { transport: 'stdio', command: 'cua-driver mcp', envKeys: [], tools: computer?.status?.tools ?? [] },
       inbound: [], mounted: true,
     },
   ];
@@ -505,6 +509,7 @@ export function buildRegistry(
   records: readonly RegistryRecord[],
   bots: readonly BotView[],
   bindings: Record<string, BotConnector[]> | null,
+  computer?: import('./computer-use-api.js').ComputerUseConnector | null,
 ): ConnectorEntry[] {
   const canProbe = connectorsApi().capabilities.health;
   const registered: ConnectorEntry[] = records.map(record => ({
@@ -546,7 +551,7 @@ export function buildRegistry(
   for (const entry of registered) {
     if (entry.caps.inbound && entry.icon === 'plug') entry.icon = entry.caps.mcp ? 'chat' : 'webhook';
   }
-  return [...builtinEntries(), ...registered];
+  return [...builtinEntries(computer), ...registered];
 }
 
 /**

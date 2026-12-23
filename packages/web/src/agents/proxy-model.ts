@@ -1,5 +1,6 @@
-import { productExecutorForPluginId, type UserAgentStatus } from '@gian/shared';
-import type { ProxyCatalogSource, ProxyItem, ProxyStage, ProxyStatusEvent } from '../api.js';
+import { productExecutorForPluginId, type ProxyCatalogEntry, type UserAgentStatus } from '@gian/shared';
+import { canonicalAgentPluginId } from '../components/agent-logos.js';
+import type { ProxyCatalogSource, ProxyItem, ProxyPluginEntry, ProxyStage, ProxyStatusEvent } from '../api.js';
 import type { Tone } from '../ui/index.js';
 
 /**
@@ -156,6 +157,46 @@ export function itemForAgent<T extends { pluginId: string }>(agent: Pick<UserAge
   return items.find(item => productExecutorForPluginId(item.pluginId) === product) ?? null;
 }
 
+function httpsUrl(value: string | null | undefined): string | null {
+  const url = value?.trim() ?? '';
+  if (!/^https:\/\//i.test(url)) return null;
+  try {
+    return new URL(url).href;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * 0.8.3 WS-2: the external homepage or docs link of a Proxy's product, or
+ * null when there is none (slim-catalog-contract.md, Frontend handoff).
+ * Prefers the signed catalog's optional `plugins[].homepageUrl`; only when
+ * that entry carries no homepageUrl (older Hosts) falls back to the Host's
+ * `officialInstallUrl` on the legacy `proxies[]` entry. Both are matched by
+ * canonical pluginId. Only `https:` URLs count, so the page never renders
+ * another scheme as a link.
+ */
+export function proxyHomepage(
+  item: Pick<ProxyItem, 'pluginId'>,
+  plugins: readonly ProxyPluginEntry[],
+  legacy: readonly ProxyCatalogEntry[],
+): string | null {
+  const id = canonicalAgentPluginId(item.pluginId);
+  const plugin = plugins.find(candidate => canonicalAgentPluginId(candidate.pluginId) === id);
+  if (plugin?.homepageUrl?.trim()) return httpsUrl(plugin.homepageUrl);
+  const entry = legacy.find(candidate => canonicalAgentPluginId(String(candidate.id)) === id);
+  return httpsUrl(entry?.officialInstallUrl);
+}
+
+/** The host name a homepage link shows ("docs.example.com"). */
+export function homepageLabel(url: string): string {
+  try {
+    return new URL(url).hostname.replace(/^www\./, '');
+  } catch {
+    return url;
+  }
+}
+
 /** Q-PD12: `runtime.state` only decides whether Add agent offers the runtime
  *  install; the Runtime card reads `UserAgentStatus.cli`. */
 export function offersRuntimeInstall(item: ProxyItem): boolean {
@@ -301,6 +342,14 @@ export function proxyErrorSlug(code: string | null | undefined): string {
 // ── Catalog source (§11.1) ─────────────────────────────────────────────────
 
 export type CatalogNote = 'stale' | 'error' | 'empty' | null;
+
+export function localProxiesReady(agents: UserAgentStatus[], items: ProxyItem[]): boolean {
+  return items.length > 0 && agents.length > 0 && agents.every(agent => {
+    const item = itemForAgent(agent, items);
+    return agent.plugin.state === 'ready' && Boolean(item?.installation.installedVersion)
+      && (item?.status === 'installed' || item?.status === 'update_available');
+  });
+}
 
 export function catalogNote(source: ProxyCatalogSource | null): CatalogNote {
   switch (source?.state) {

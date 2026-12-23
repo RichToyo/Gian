@@ -2,7 +2,7 @@
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { loadOfficialCatalogSource } from '../packages/proxy-catalog-contract/dist/src/index.js';
+import { loadSlimSource } from '../catalog/slim.mjs';
 import { proxyDefinitions } from './build-proxy-artifacts.mjs';
 
 const rootDir = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -31,7 +31,7 @@ export function releaseSourceIssues(plugins) {
 }
 
 export async function verifyOfficialCatalogReleaseSource(sourceRoot = join(rootDir, 'catalog/official-source')) {
-  const plugins = await loadOfficialCatalogSource(sourceRoot);
+  const plugins = await loadSlimSource(sourceRoot);
   const issues = releaseSourceIssues(plugins);
   if (issues.length > 0) throw new Error(`Catalog release source rejected:\n- ${issues.join('\n- ')}`);
   return plugins.length;

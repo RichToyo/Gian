@@ -10,8 +10,8 @@ import {
 } from '../dist/tool.js';
 
 test('Gian Tool contract exposes a closed method and error surface', () => {
-  assert.equal(new Set(GIAN_TOOL_METHODS).size, 84);
-  assert.equal(new Set(GIAN_TOOL_MUTATION_METHODS).size, 50);
+  assert.equal(new Set(GIAN_TOOL_METHODS).size, 78);
+  assert.equal(new Set(GIAN_TOOL_MUTATION_METHODS).size, 47);
   assert.ok(GIAN_TOOL_ERROR_CODES.includes('IDEMPOTENCY_CONFLICT'));
   assert.ok(GIAN_TOOL_ERROR_CODES.includes('AGENT_DELETED'));
   assert.ok(GIAN_TOOL_ERROR_CODES.includes('PERMISSION_DENIED'));
@@ -45,9 +45,6 @@ test('every mutation requires a stable idempotency key', () => {
     'browser.go_back': { tab_id: 'tab-1' },
     'browser.reload': { tab_id: 'tab-1' },
     'browser.close': { tab_id: 'tab-1' },
-    'computer.mouse': { action: 'click', x: 10, y: 10 },
-    'computer.keyboard': { action: 'type', text: 'hello' },
-    'computer.windows': { action: 'list' },
     'interaction.respond': { session_id: 'session-1', interaction_id: 'interaction-1', decision: 'decline' },
     'pa.delegate': {title:'Investigate',spec:'Read logs',reason:'Query only',difficulty:'simple'},
     'pa.progress': {note:'Found the failing check'},

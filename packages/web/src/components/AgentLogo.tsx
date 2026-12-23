@@ -1,23 +1,17 @@
 import { useEffect, useState } from 'react';
+import { NO_AGENT_LOGO, proxyLogoSource, type AgentLogoSource } from './agent-logos.js';
 
-export interface AgentLogoSource {
-  light: string;
-  dark: string;
-}
-
-/** `proxy` accepts any Agent identity string — the live `pluginId` or the
- *  legacy official-kind alias; the Host logo route resolves both (signed
- *  Catalog first, installed Proxy second). */
-export function proxyLogoSource(proxy: string): AgentLogoSource {
-  return {
-    light: `/api/proxies/${proxy}/logo/light`,
-    dark: `/api/proxies/${proxy}/logo/dark`,
-  };
-}
+export {
+  NO_AGENT_LOGO,
+  builtInAgentLogo,
+  canonicalAgentPluginId,
+  proxyLogoSource,
+  type AgentLogoSource,
+} from './agent-logos.js';
 
 export function AgentLogo({
   proxy,
-  logo = proxy ? proxyLogoSource(proxy) : { light: '', dark: '' },
+  logo = proxy ? proxyLogoSource(proxy) : NO_AGENT_LOGO,
   fallback,
   size = 24,
   className = '',

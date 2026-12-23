@@ -1244,6 +1244,9 @@ func (e *Engine) handlePostPAChannelMessage(w http.ResponseWriter, r *http.Reque
 			memberSet[bid] = true
 		}
 		wakeTargets := map[string]bool{}
+		if len(mentioned) == 0 && len(botIDsCopy) == 1 && e.CanAutoWake(r.Context(), botIDsCopy[0]) {
+			wakeTargets[botIDsCopy[0]] = true
+		}
 		for _, bid := range mentioned {
 			if memberSet[bid] {
 				wakeTargets[bid] = true
@@ -1273,6 +1276,7 @@ func (e *Engine) handlePostPAChannelMessage(w http.ResponseWriter, r *http.Reque
 			}
 			if _, wakeErr := e.SendBotMessage(r.Context(), bid, BotMessageRequest{
 				IMWake: true,
+				OwnerIM: true,
 				Text:   req.Text, Key: req.Key, Items: req.Items, ContextItems: req.ContextItems, ComposerDocument: req.ComposerDocument,
 				TurnSource:           turnSrc,
 				ChannelID:            chID,

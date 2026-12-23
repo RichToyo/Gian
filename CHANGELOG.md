@@ -7,6 +7,27 @@ not listed.
 Releases through 0.5.5 were unsigned macOS Apple Silicon beta builds. Version
 0.6.0 establishes the Developer ID signed and Apple-notarized stable channel.
 
+## [0.8.3] - 2026-12-23
+
+### Added
+
+- **Slack across hosts.** Manage per-bot Slack apps in traditional Messages mode from Settings > Slack Bridge, now visible by default. The Manifest API manages app setup with `groups:write`. Gian discovers Slack channels, backfills history and threads, and creates private channels in either direction with automatic invitations.
+- **Slack conversations.** A lone bot responds without an @mention. With two or more bots, mention the one you want. Remote Slack bots appear in autocomplete with their avatars. Gian deduplicates events across bots and uploads files as the owner (`xoxp-`) with HTTP/1.1 retries and bot-token (`xoxb-`) fallback. Image-only sends no longer post a redundant text message.
+- **Computer Use.** The native `cua-driver` MCP server replaces custom JXA automation. Gian's MCP Gateway offers 27 curated `cua_*` desktop tools in private DMs only. Press Cmd+Shift+Esc to abort immediately.
+- **Appearance and links.** Choose from 32 skins, including 12 new Slack-inspired gradients such as Sky Blush. Option+Click opens links externally. File Preview now supports absolute paths outside the workspace through `GET /api/files/content` and `/raw`.
+
+### Changed
+
+- **Menu bar.** Simplified the panel and removed Todo and the tray badge. Official Quota refreshes periodically for the menu bar and `pa.routes`.
+- **Proxy Catalog.** The signed Catalog now needs only `catalog.json` and `catalog.sig`. Backward-compatible sync downloads directly from `releases/latest/download` to avoid GitHub API rate limits. An offline notice confirms when bundled proxies are ready. The simpler ProxyDetail view includes built-in agent logos.
+- **Performance.** Improved IM history loading and tab drag reordering for smoother 60 fps interaction.
+
+### Fixed
+
+- **Usage and tasks.** Multi-agent totals now distinguish active tokens from cache reads. A stale `awaiting_reply` state no longer blocks `pa.finish` after a worker replies.
+- **Avatars and Threads.** Switching between Upload and Letter preserves the uploaded avatar. Five-line thread previews fade at the bottom without clipping list numbers.
+- **Testing and security.** Go tests share an in-memory Keychain mock. Updated `es-toolkit` to 1.54.0 for GHSA-mc5p-3gj7-h877.
+
 ## [0.8.2] - 2026-12-22
 
 ### Changed

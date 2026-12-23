@@ -136,6 +136,19 @@
 .agp-dh { display: flex; align-items: center; gap: var(--space-3); padding: var(--space-4) 0 10px; }
 .agp-dt { min-width: 0; display: flex; flex-direction: column; }
 .agp-dt small { color: var(--text-3); font-size: var(--type-small); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* 0.8.3 WS-2: the product's external homepage under the Proxy subtitle. */
+.agp-home {
+  align-self: flex-start; max-width: 100%;
+  display: inline-flex; align-items: center; gap: 4px;
+  margin: 3px 0 0 -6px; padding: 2px 6px;
+  border-radius: var(--r-pill);
+  color: var(--accent-text); text-decoration: none;
+  font: 550 var(--type-caption)/var(--lh-caption) var(--font-sans);
+}
+.agp-home:hover { background: var(--accent-soft); }
+.agp-home:focus-visible { outline: 2px solid var(--accent-ring); outline-offset: 1px; }
+.agp-home-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.agp-home-ic { flex: none; width: 12px; height: 12px; }
 .agp-title { margin: 0; font: 600 var(--type-title)/var(--lh-title) var(--font-sans); }
 .agp-name-edit { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; }
 .agp-name-input {
@@ -204,20 +217,17 @@
 /* Proxy detail */
 .agp-upd { display: flex; flex-direction: column; gap: 6px; margin: 8px 0 2px; font-size: var(--type-small); }
 .agp-kvs { display: flex; flex-direction: column; margin: 6px 0 0; }
-.agp-kv { position: relative; display: grid; grid-template-columns: 150px 1fr; gap: 12px; align-items: center; min-height: 34px; }
+.agp-kv { position: relative; display: grid; grid-template-columns: 150px minmax(0, 1fr); gap: 12px; align-items: center; min-height: 34px; }
 .agp-kv + .agp-kv::before { content: ""; position: absolute; top: 0; left: 0; right: 0; height: 1px; background: var(--hairline-2); }
 .agp-kv dt { color: var(--text-3); font-size: var(--type-small); }
 .agp-kv dd { margin: 0; display: inline-flex; align-items: center; gap: 4px; flex-wrap: wrap; min-width: 0; }
-.agp-docs { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 8px; }
-.agp-doc-chip {
-  display: inline-flex; align-items: center; gap: 6px;
-  height: 28px; padding: 0 11px;
-  border: 0; border-radius: var(--r-pill);
-  background: var(--surface-2); color: var(--text-2);
-  font: 600 var(--type-small)/1 var(--font-sans); cursor: pointer;
-}
-.agp-doc-chip:hover { background: var(--surface-3); color: var(--text); }
-.agp-doc-chip svg { width: 13px; height: 13px; }
+/* 0.8.3 WS-2: a long one-line value (a status word such as "Signed catalog ·
+   SHA-256 …") shrinks and ellipsizes inside the card instead of running past
+   its edge; the narrow page gives the label column less room. */
+.agp-kv dd > .agp-st { flex: 0 1 auto; min-width: 0; max-width: 100%; }
+.agp-kv dd > .agp-st .agp-st-text { min-width: 0; }
+.agp-kv dt { min-width: 0; overflow-wrap: anywhere; }
+.agp.is-narrow .agp-kv { grid-template-columns: 112px minmax(0, 1fr); gap: 10px; }
 .agp-dz { display: flex; align-items: center; gap: 6px; padding: 4px 0; flex-wrap: wrap; }
 
 /* Empty state and Add dialog */

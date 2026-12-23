@@ -39,11 +39,32 @@ export const SOLID_LIGHT_SKIN_IDS = [
   'terracotta',
 ] as const;
 
+/** Gradient skins added in 0.8.3. The catalog is append-only: SKIN_IDS keeps
+ *  the 20 skins of 0.8.2 first, in their 0.8.2 order, then these. */
+export const GRADIENT_LIGHT_SKIN_IDS_083 = [
+  'peony-mist',
+  'apricot-glow',
+  'meadow-sky',
+  'almond-rose',
+  'sky-blush',
+  'lagoon-iris',
+  'coral-silk',
+] as const;
+
+export const GRADIENT_DARK_SKIN_IDS_083 = [
+  'indigo-slate',
+  'emerald-tide',
+  'olive-grove',
+  'amber-canopy',
+  'chestnut-gold',
+] as const;
+
 export const GRADIENT_LIGHT_SKIN_IDS = [
   'opaline',
   'celadon',
   'marmalade',
   'kingfisher',
+  ...GRADIENT_LIGHT_SKIN_IDS_083,
 ] as const;
 
 export const LIGHT_SKIN_IDS = [
@@ -65,6 +86,7 @@ export const GRADIENT_DARK_SKIN_IDS = [
   'abyssal',
   'cinder',
   'moonstone',
+  ...GRADIENT_DARK_SKIN_IDS_083,
 ] as const;
 
 export const DARK_SKIN_IDS = [
@@ -83,8 +105,18 @@ export const GRADIENT_SKIN_IDS = [
 ] as const;
 
 export const SKIN_IDS = [
-  ...LIGHT_SKIN_IDS,
-  ...DARK_SKIN_IDS,
+  ...SOLID_LIGHT_SKIN_IDS,
+  'opaline',
+  'celadon',
+  'marmalade',
+  'kingfisher',
+  ...SOLID_DARK_SKIN_IDS,
+  'nocturne',
+  'abyssal',
+  'cinder',
+  'moonstone',
+  ...GRADIENT_LIGHT_SKIN_IDS_083,
+  ...GRADIENT_DARK_SKIN_IDS_083,
 ] as const;
 
 export type LightSkinId = (typeof LIGHT_SKIN_IDS)[number];
@@ -453,6 +485,152 @@ export const SKIN_CATALOG: readonly SkinCatalogEntry[] = [
     accentHue: 265,
     accentChroma: 0.11,
     partner: 'opaline',
+  },
+  // 0.8.3 gradient light skins
+  {
+    id: 'peony-mist',
+    name: 'Peony Mist',
+    mode: 'light',
+    kind: 'gradient',
+    material: 'gradient',
+    vibrancy: null,
+    translucency: GRADIENT_LOCKED_TRANSLUCENCY,
+    accentHue: 330,
+    accentChroma: 0.17,
+    partner: 'indigo-slate',
+  },
+  {
+    id: 'apricot-glow',
+    name: 'Apricot Glow',
+    mode: 'light',
+    kind: 'gradient',
+    material: 'gradient',
+    vibrancy: null,
+    translucency: GRADIENT_LOCKED_TRANSLUCENCY,
+    accentHue: 55,
+    accentChroma: 0.12,
+    partner: 'chestnut-gold',
+  },
+  {
+    id: 'meadow-sky',
+    name: 'Meadow Sky',
+    mode: 'light',
+    kind: 'gradient',
+    material: 'gradient',
+    vibrancy: null,
+    translucency: GRADIENT_LOCKED_TRANSLUCENCY,
+    accentHue: 268,
+    accentChroma: 0.16,
+    partner: 'amber-canopy',
+  },
+  {
+    id: 'almond-rose',
+    name: 'Almond Rose',
+    mode: 'light',
+    kind: 'gradient',
+    material: 'gradient',
+    vibrancy: null,
+    translucency: GRADIENT_LOCKED_TRANSLUCENCY,
+    accentHue: 5,
+    accentChroma: 0.13,
+    partner: 'olive-grove',
+  },
+  {
+    id: 'sky-blush',
+    name: 'Sky Blush',
+    mode: 'light',
+    kind: 'gradient',
+    material: 'gradient',
+    vibrancy: null,
+    translucency: GRADIENT_LOCKED_TRANSLUCENCY,
+    accentHue: 240,
+    accentChroma: 0.14,
+    partner: 'indigo-slate',
+  },
+  {
+    id: 'lagoon-iris',
+    name: 'Lagoon Iris',
+    mode: 'light',
+    kind: 'gradient',
+    material: 'gradient',
+    vibrancy: null,
+    translucency: GRADIENT_LOCKED_TRANSLUCENCY,
+    accentHue: 305,
+    accentChroma: 0.16,
+    partner: 'emerald-tide',
+  },
+  {
+    id: 'coral-silk',
+    name: 'Coral Silk',
+    mode: 'light',
+    kind: 'gradient',
+    material: 'gradient',
+    vibrancy: null,
+    translucency: GRADIENT_LOCKED_TRANSLUCENCY,
+    accentHue: 200,
+    accentChroma: 0.1,
+    partner: 'chestnut-gold',
+  },
+  // 0.8.3 gradient dark skins
+  {
+    id: 'indigo-slate',
+    name: 'Indigo Slate',
+    mode: 'dark',
+    kind: 'gradient',
+    material: 'gradient',
+    vibrancy: null,
+    translucency: GRADIENT_LOCKED_TRANSLUCENCY,
+    accentHue: 75,
+    accentChroma: 0.13,
+    partner: 'sky-blush',
+  },
+  {
+    id: 'emerald-tide',
+    name: 'Emerald Tide',
+    mode: 'dark',
+    kind: 'gradient',
+    material: 'gradient',
+    vibrancy: null,
+    translucency: GRADIENT_LOCKED_TRANSLUCENCY,
+    accentHue: 155,
+    accentChroma: 0.14,
+    partner: 'lagoon-iris',
+  },
+  {
+    id: 'olive-grove',
+    name: 'Olive Grove',
+    mode: 'dark',
+    kind: 'gradient',
+    material: 'gradient',
+    vibrancy: null,
+    translucency: GRADIENT_LOCKED_TRANSLUCENCY,
+    accentHue: 125,
+    accentChroma: 0.12,
+    partner: 'almond-rose',
+  },
+  {
+    id: 'amber-canopy',
+    name: 'Amber Canopy',
+    mode: 'dark',
+    kind: 'gradient',
+    material: 'gradient',
+    vibrancy: null,
+    translucency: GRADIENT_LOCKED_TRANSLUCENCY,
+    accentHue: 90,
+    accentChroma: 0.13,
+    partner: 'meadow-sky',
+  },
+  {
+    id: 'chestnut-gold',
+    name: 'Chestnut Gold',
+    mode: 'dark',
+    kind: 'gradient',
+    material: 'gradient',
+    vibrancy: null,
+    translucency: GRADIENT_LOCKED_TRANSLUCENCY,
+    accentHue: 55,
+    accentChroma: 0.12,
+    partner: 'apricot-glow',
   },
 ];
 

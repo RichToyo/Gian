@@ -22,25 +22,14 @@ type ManifestDisplayInfo struct {
 }
 
 type ManifestFeatures struct {
-	AppHome       ManifestAppHome       `json:"app_home"`
-	AssistantView ManifestAssistantView `json:"assistant_view"`
-	BotUser       ManifestBotUser       `json:"bot_user"`
+	AppHome ManifestAppHome `json:"app_home"`
+	BotUser ManifestBotUser `json:"bot_user"`
 }
 
 type ManifestAppHome struct {
 	HomeTabEnabled             bool `json:"home_tab_enabled"`
 	MessagesTabEnabled         bool `json:"messages_tab_enabled"`
 	MessagesTabReadOnlyEnabled bool `json:"messages_tab_read_only_enabled"`
-}
-
-type ManifestAssistantView struct {
-	AssistantDescription string                   `json:"assistant_description"`
-	SuggestedPrompts     []ManifestSuggestedEntry `json:"suggested_prompts"`
-}
-
-type ManifestSuggestedEntry struct {
-	Title   string `json:"title"`
-	Message string `json:"message"`
 }
 
 type ManifestBotUser struct {
@@ -102,15 +91,6 @@ func GenerateBotManifest(bot LocalBotInfo) (ManifestResponse, error) {
 				MessagesTabEnabled:         true,
 				MessagesTabReadOnlyEnabled: false,
 			},
-			AssistantView: ManifestAssistantView{
-				AssistantDescription: "Personal AI assistant powered by local Gian Host",
-				SuggestedPrompts: []ManifestSuggestedEntry{
-					{
-						Title:   "Quick status check",
-						Message: "What are you currently working on?",
-					},
-				},
-			},
 			BotUser: ManifestBotUser{
 				DisplayName:  asciiBotName,
 				AlwaysOnline: true,
@@ -119,7 +99,7 @@ func GenerateBotManifest(bot LocalBotInfo) (ManifestResponse, error) {
 		OAuthConfig: ManifestOAuthConfig{
 			Scopes: ManifestScopes{
 				Bot: []string{
-					"assistant:write",
+					"app_mentions:read",
 					"channels:history",
 					"channels:read",
 					"chat:write",
@@ -128,6 +108,7 @@ func GenerateBotManifest(bot LocalBotInfo) (ManifestResponse, error) {
 					"files:write",
 					"groups:history",
 					"groups:read",
+					"groups:write",
 					"im:history",
 					"im:read",
 					"im:write",
@@ -140,8 +121,9 @@ func GenerateBotManifest(bot LocalBotInfo) (ManifestResponse, error) {
 		Settings: ManifestSettings{
 			EventSubscriptions: ManifestEventSubscriptions{
 				BotEvents: []string{
-					"assistant_thread_context_changed",
-					"assistant_thread_started",
+					"app_mention",
+					"member_left_channel",
+					"member_joined_channel",
 					"message.channels",
 					"message.groups",
 					"message.im",
@@ -186,15 +168,6 @@ func GeneratePrimaryManifest() (ManifestResponse, error) {
 				MessagesTabEnabled:         true,
 				MessagesTabReadOnlyEnabled: false,
 			},
-			AssistantView: ManifestAssistantView{
-				AssistantDescription: "Local Gian Host shared channel bridge",
-				SuggestedPrompts: []ManifestSuggestedEntry{
-					{
-						Title:   "Bridge status",
-						Message: "List active local channels bridged to Slack",
-					},
-				},
-			},
 			BotUser: ManifestBotUser{
 				DisplayName:  "gian-bridge",
 				AlwaysOnline: true,
@@ -203,6 +176,7 @@ func GeneratePrimaryManifest() (ManifestResponse, error) {
 		OAuthConfig: ManifestOAuthConfig{
 			Scopes: ManifestScopes{
 				Bot: []string{
+					"app_mentions:read",
 					"channels:history",
 					"channels:manage",
 					"channels:read",
@@ -221,6 +195,7 @@ func GeneratePrimaryManifest() (ManifestResponse, error) {
 					"users:read",
 				},
 				User: []string{
+					"files:write",
 					"chat:write",
 					"reactions:write",
 				},
@@ -229,6 +204,9 @@ func GeneratePrimaryManifest() (ManifestResponse, error) {
 		Settings: ManifestSettings{
 			EventSubscriptions: ManifestEventSubscriptions{
 				BotEvents: []string{
+					"app_mention",
+					"member_left_channel",
+					"member_joined_channel",
 					"message.channels",
 					"message.groups",
 					"message.im",

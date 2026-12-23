@@ -269,6 +269,7 @@ export function MentionPicker({ members, picked, onPick, onUnpick }: {
             {options.map((bot, i) => (
               <li key={bot.id} id={`${id}-${i}`} role="option" aria-selected={i === active} data-testid={`mention-option-${bot.id}`}
                   onMouseDown={event => event.preventDefault()} onClick={() => choose(bot)}>
+                <BotAvatar bot={bot} remote={bot.remote ? { avatarUrl: bot.avatarUrl } : undefined} />
                 <span className="grp-name">@{bot.name}</span>
                 {bot.remote && <HostPill name={bot.remote.environmentName} connected={bot.remote.connected} />}
               </li>

@@ -13,19 +13,6 @@ import (
 // can never remain stuck indefinitely if a bot fails to reply or emit done.
 const DefaultThinkingTTL = 5 * time.Minute
 
-const (
-	thinkingModeAssistantStatus = "assistant_status"
-	thinkingModeReaction        = "reaction"
-
-	defaultAssistantStatus = "is thinking..."
-)
-
-var defaultAssistantLoadingMessages = []string{
-	"Thinking...",
-	"Working on it...",
-	"Putting the reply together...",
-}
-
 type thinkingKey struct {
 	GianConvID  string
 	ThreadScope string
@@ -33,12 +20,10 @@ type thinkingKey struct {
 }
 
 type thinkingEntry struct {
-	Mode           string // "assistant_status" or "reaction"
 	SlackChannelID string
 	SlackTS        string
 	SlackThreadTS  string
 	EmojiName      string
-	StatusText     string
 	BotMemberID    string
 	StartedAt      time.Time
 	cancelTimer    *time.Timer
@@ -217,8 +202,8 @@ func (m *Manager) dmPeerBotID(ctx context.Context, convID string) string {
 }
 
 func (m *Manager) resolveTargetBotsForOwnerMessage(ctx context.Context, convID, slackChannelID string, mentions []c.Actor) []string {
-	if ba := m.botAppByDMChannel(slackChannelID); ba != nil && ba.cfg.GianMemberID != "" {
-		return []string{ba.cfg.GianMemberID}
+	if ba := m.botAppByDMChannel(slackChannelID); ba != nil && ba.config().GianMemberID != "" {
+		return []string{ba.config().GianMemberID}
 	}
 
 	meta, ok := m.resolveConvMeta(ctx, convID)
@@ -240,6 +225,9 @@ func (m *Manager) resolveTargetBotsForOwnerMessage(ctx context.Context, convID, 
 	targets := make([]string, 0, len(mentions))
 	for _, actor := range mentions {
 		if actor.ID == "" || actor.ID == ownerID {
+			continue
+		}
+		if actor.HostID == "slack" || strings.HasPrefix(actor.ID, "slack_") {
 			continue
 		}
 		isBot := actor.Kind == c.Bot
@@ -279,11 +267,11 @@ func (m *Manager) onOwnerMessageMirrored(ctx context.Context, convID, msgID, roo
 		isRoot = true
 	}
 	for _, botMemberID := range targets {
-		m.startThinking(ctx, convID, threadScope, botMemberID, slackChannelID, slackTS, slackThreadTS, "", isRoot)
+		m.startThinking(ctx, convID, threadScope, botMemberID, slackChannelID, slackTS, slackThreadTS, isRoot)
 	}
 }
 
-func (m *Manager) startThinking(ctx context.Context, convID, threadScope, botMemberID, slackChannelID, slackTS, slackThreadTS, statusLabel string, isRootMsg bool) {
+func (m *Manager) startThinking(ctx context.Context, convID, threadScope, botMemberID, slackChannelID, slackTS, slackThreadTS string, isRootMsg bool) {
 	if m.thinkingEmoji() == "" || convID == "" || botMemberID == "" || slackChannelID == "" || slackTS == "" {
 		return
 	}
@@ -292,15 +280,6 @@ func (m *Manager) startThinking(ctx context.Context, convID, threadScope, botMem
 	if effectiveThreadTS == "" {
 		effectiveThreadTS = strings.TrimSpace(slackTS)
 	}
-	trimmedLabel := strings.TrimSpace(statusLabel)
-	statusText := trimmedLabel
-	if statusText == "" {
-		statusText = defaultAssistantStatus
-	}
-
-	ba := m.botAppByMemberOrBotID(botMemberID)
-	hasNativeBotApp := ba != nil && ba.client != nil && ba.client.HasBotToken()
-
 	key := thinkingKey{
 		GianConvID:  convID,
 		ThreadScope: threadScope,
@@ -324,21 +303,7 @@ func (m *Manager) startThinking(ctx context.Context, convID, threadScope, botMem
 			existing.cancelTimer = time.AfterFunc(ttl, func() {
 				m.expireThinking(keyCopy, gen)
 			})
-			updateStatus := false
-			targetThreadTS := existing.SlackThreadTS
-			if targetThreadTS == "" {
-				targetThreadTS = effectiveThreadTS
-			}
-			if existing.Mode == thinkingModeAssistantStatus && trimmedLabel != "" && trimmedLabel != existing.StatusText {
-				existing.StatusText = trimmedLabel
-				updateStatus = true
-			}
 			m.thinkingMu.Unlock()
-			if updateStatus && hasNativeBotApp && targetThreadTS != "" {
-				if err := ba.client.SetAssistantThreadStatus(ctx, existing.SlackChannelID, targetThreadTS, trimmedLabel, defaultAssistantLoadingMessages); err != nil {
-					m.logger.Warn("update slack assistant thread status failed", "bot", botMemberID, "channel", existing.SlackChannelID, "error", SanitizeError(err))
-				}
-			}
 			return
 		}
 	}
@@ -357,32 +322,10 @@ func (m *Manager) startThinking(ctx context.Context, convID, threadScope, botMem
 		m.clearThinkingIndicator(ctx, staleEntry)
 	}
 
-	mode := thinkingModeReaction
-	actualEmoji := ""
-	activeStatus := ""
-
-	if hasNativeBotApp && effectiveThreadTS != "" {
-		if err := ba.client.SetAssistantThreadStatus(ctx, slackChannelID, effectiveThreadTS, statusText, defaultAssistantLoadingMessages); err == nil {
-			mode = thinkingModeAssistantStatus
-			activeStatus = statusText
-		} else {
-			m.logger.Debug("assistant.threads.setStatus failed, falling back to reaction", "bot", botMemberID, "error", SanitizeError(err))
-		}
+	actualEmoji, err := m.addThinkingReaction(ctx, botMemberID, slackChannelID, slackTS)
+	if err != nil || actualEmoji == "" {
+		return
 	}
-
-	if m.thinkingEmoji() != "" {
-		var err error
-		actualEmoji, err = m.addThinkingReaction(ctx, botMemberID, slackChannelID, slackTS)
-		if err != nil {
-			m.logger.Warn("add thinking reaction failed", "bot", botMemberID, "channel", slackChannelID, "error", SanitizeError(err))
-			if mode == thinkingModeReaction {
-				return
-			}
-		} else if actualEmoji == "" && mode == thinkingModeReaction {
-			return
-		}
-	}
-
 	m.thinkingMu.Lock()
 	if prev, ok := m.thinkingActive[key]; ok && prev.cancelTimer != nil {
 		prev.cancelTimer.Stop()
@@ -390,12 +333,10 @@ func (m *Manager) startThinking(ctx context.Context, convID, threadScope, botMem
 	m.thinkingGen++
 	gen := m.thinkingGen
 	entry := &thinkingEntry{
-		Mode:           mode,
 		SlackChannelID: slackChannelID,
 		SlackTS:        slackTS,
 		SlackThreadTS:  effectiveThreadTS,
 		EmojiName:      actualEmoji,
-		StatusText:     activeStatus,
 		BotMemberID:    botMemberID,
 		StartedAt:      time.Now(),
 		gen:            gen,
@@ -421,8 +362,8 @@ func (m *Manager) addThinkingReaction(ctx context.Context, botMemberID, slackCha
 	if err != nil {
 		var apiErr *SlackAPIError
 		if errors.As(err, &apiErr) && apiErr.Code == "not_in_channel" {
-			if ba := m.botAppByMemberOrBotID(botMemberID); ba != nil && ba.cfg.SlackBotUserID != "" {
-				m.ensureBotInvited(ctx, slackChannelID, ba.cfg.SlackBotUserID)
+			if ba := m.botAppByMemberOrBotID(botMemberID); ba != nil && ba.config().SlackBotUserID != "" {
+				m.ensureBotInvited(ctx, slackChannelID, ba.config().SlackBotUserID)
 				err = client.AddReaction(ctx, slackChannelID, slackTS, emoji, false)
 			}
 		}
@@ -443,23 +384,6 @@ func (m *Manager) addThinkingReaction(ctx context.Context, botMemberID, slackCha
 
 func (m *Manager) clearThinkingIndicator(ctx context.Context, entry *thinkingEntry) {
 	if entry == nil || entry.SlackChannelID == "" {
-		return
-	}
-	if entry.Mode == thinkingModeAssistantStatus {
-		threadTS := entry.SlackThreadTS
-		if threadTS == "" {
-			threadTS = entry.SlackTS
-		}
-		if threadTS != "" {
-			if client := m.slackClientForBot(entry.BotMemberID); client.HasBotToken() {
-				if err := client.SetAssistantThreadStatus(ctx, entry.SlackChannelID, threadTS, "", nil); err != nil {
-					m.logger.Warn("clear slack assistant thread status failed", "bot", entry.BotMemberID, "error", SanitizeError(err))
-				}
-			}
-		}
-		if entry.EmojiName != "" {
-			m.removeThinkingReaction(ctx, entry)
-		}
 		return
 	}
 	m.removeThinkingReaction(ctx, entry)
@@ -491,8 +415,8 @@ func (m *Manager) addDoneReaction(ctx context.Context, entry *thinkingEntry) {
 	if err != nil {
 		var apiErr *SlackAPIError
 		if errors.As(err, &apiErr) && apiErr.Code == "not_in_channel" {
-			if ba := m.botAppByMemberOrBotID(entry.BotMemberID); ba != nil && ba.cfg.SlackBotUserID != "" {
-				m.ensureBotInvited(ctx, entry.SlackChannelID, ba.cfg.SlackBotUserID)
+			if ba := m.botAppByMemberOrBotID(entry.BotMemberID); ba != nil && ba.config().SlackBotUserID != "" {
+				m.ensureBotInvited(ctx, entry.SlackChannelID, ba.config().SlackBotUserID)
 				err = client.AddReaction(ctx, entry.SlackChannelID, entry.SlackTS, emoji, false)
 			}
 		}
@@ -595,22 +519,13 @@ func (m *Manager) HandleWorkingStatus(ctx context.Context, ev WorkingStatusEvent
 		if !ok {
 			return
 		}
-		label := defaultAssistantStatus
-		switch phase {
-		case "working":
-			label = "is working..."
-		case "delegating":
-			label = "is delegating..."
-		case "needs_you":
-			label = "is waiting for your input..."
-		}
 		threadScope := rootID
 		isRoot := false
 		if threadScope == "" {
 			threadScope = target.GianMsgID
 			isRoot = true
 		}
-		m.startThinking(ctx, convID, threadScope, botMemberID, target.SlackChannelID, target.SlackTS, target.SlackThreadTS, label, isRoot)
+		m.startThinking(ctx, convID, threadScope, botMemberID, target.SlackChannelID, target.SlackTS, target.SlackThreadTS, isRoot)
 	case "done":
 		m.stopThinking(ctx, convID, rootID, botMemberID, true)
 	case "failed":

@@ -230,10 +230,10 @@ test('Gian Tool credentials distinguish external callers and revoke without expo
       role: 'admin',
       ttlMs: 60_000,
     });
-    for (const prefix of ['pa.', 'im.', 'browser.', 'computer.', 'schedule.']) {
+    for (const prefix of ['pa.', 'im.', 'browser.', 'cua_', 'schedule.']) {
       assert.equal(externalDefaults.actor.grants.some(method => method.startsWith(prefix)), false, prefix);
     }
-    for (const method of ['browser.snapshot', 'browser.scroll', 'computer.status', 'im.messages.send', 'pa.memory.write'] as const) {
+    for (const method of ['browser.snapshot', 'browser.scroll', 'im.messages.send', 'pa.memory.write'] as const) {
       assert.throws(() => manager.issueExternalController({
         clientId: `external-${method}`,
         role: 'admin',

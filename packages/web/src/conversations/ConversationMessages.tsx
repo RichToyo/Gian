@@ -340,7 +340,7 @@ function MessageRow({ message, bots, children, via, testId, channelId, hint, onR
         <ImMessageActions message={message} text={text} picker={picker} setPicker={setPicker} {...(onReply ? { onReply } : {})}
                           {...(canEdit ? { onEdit: () => { setEditing(true); setEditError(null); setConfirmingDelete(false); } } : {})}
                           {...(canDelete ? { onDelete: () => { setConfirmingDelete(true); setDeleteError(null); setEditing(false); } } : {})}
-                          items={acts.menu?.(message, text) ?? []} />
+                          buildItems={acts.menu} />
       ) : <ReactionAction entryId={message.id} picker={picker} setPicker={setPicker} />}
     </article>
   );
@@ -475,40 +475,17 @@ export function ImActionMenu({ label, entries, onClose, returnTo, testId, classN
  * positioned: it never changes the row's layout) and stays while its menu or
  * the emoji picker is open. Tab into the row shows it; ← / → move along it.
  */
-function ImMessageActions({ message, text, picker, setPicker, onReply, onEdit, onDelete, items }: {
-  message: ConversationMessage; text: string; picker: PickerFrom; setPicker: (from: PickerFrom) => void;
-  onReply?: () => void; onEdit?: () => void; onDelete?: () => void; items: readonly MessageMenuItem[];
+function ImMessageActions(props: MessageMenuProps & {
+  picker: PickerFrom; setPicker: (from: PickerFrom) => void; onReply?: () => void;
 }) {
+  const { message, picker, setPicker, onReply } = props;
   const t = useT();
   const reactions = useConversationReactions();
   const entry = reactions?.of(message.id) ?? null;
   const [menu, setMenu] = useState(false);
-  const [copied, setCopied] = useState(false);
   const moreRef = useRef<HTMLButtonElement>(null);
   const barRef = useRef<HTMLDivElement>(null);
-  const copyTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  useEffect(() => () => { if (copyTimer.current) clearTimeout(copyTimer.current); }, []);
   const mine = new Set((entry?.reactions ?? []).filter(item => item.actorId === reactions?.viewerId).map(item => item.emoji));
-  const close = (refocus: boolean) => {
-    setMenu(false);
-    if (refocus) moreRef.current?.focus();
-  };
-  const pick = (run: () => void) => () => { setMenu(false); run(); };
-  const copy = () => {
-    void navigator.clipboard?.writeText(text).then(() => {
-      // The item reads "Copied" for 1.5 s, then the menu closes.
-      setCopied(true);
-      copyTimer.current = setTimeout(() => { setCopied(false); setMenu(false); }, 1500);
-    }, () => undefined);
-  };
-  const id = message.id;
-  const entries: ImMenuEntry[] = [
-    { id: 'copy', label: t(copied ? 'im.acts.copied' : 'im.acts.copyText'), icon: copied ? Check : Copy, onSelect: copy, active: copied, testId: `act-copy-${id}` },
-    ...(onEdit ? [{ id: 'edit', label: t('im.acts.edit'), icon: Pencil, onSelect: pick(onEdit), testId: `act-edit-${id}` }] : []),
-    ...items.map(item => ({ ...item, onSelect: pick(item.onSelect), testId: item.testId ?? `act-${item.id}-${id}` })),
-    ...(onDelete ? [{ separator: true as const, id: 'sep-delete' },
-      { id: 'delete', label: t('im.acts.deleteMenu'), icon: Trash2, onSelect: pick(onDelete), danger: true, testId: `act-delete-${id}` }] : []),
-  ];
   const buttons = () => [...(barRef.current?.querySelectorAll<HTMLElement>(':scope > button') ?? [])];
   return (
     <div ref={barRef} className="cv-acts cv-acts-im" role="toolbar" aria-label={t('im.acts.label')}
@@ -531,9 +508,51 @@ function ImMessageActions({ message, text, picker, setPicker, onReply, onEdit, o
               onClick={() => { setPicker(null); setMenu(open => !open); }}>
         <MoreHorizontal aria-hidden />
       </button>
-      {menu && <ImActionMenu label={t('im.acts.more')} entries={entries} onClose={close} returnTo={moreRef} testId={`more-menu-${id}`} />}
+      {menu && <MessageMenu {...props} moreRef={moreRef} setMenu={setMenu} />}
     </div>
   );
+}
+
+interface MessageMenuProps {
+  message: ConversationMessage;
+  text: string;
+  onEdit?: () => void;
+  onDelete?: () => void;
+  buildItems: MessageActions['menu'];
+}
+
+function MessageMenu({ message, text, onEdit, onDelete, buildItems, moreRef, setMenu }: MessageMenuProps & {
+  moreRef: RefObject<HTMLButtonElement | null>;
+  setMenu: (open: boolean) => void;
+}) {
+  const t = useT();
+  const [copied, setCopied] = useState(false);
+  useEffect(() => {
+    if (!copied) return;
+    const timer = setTimeout(() => setMenu(false), 1500);
+    return () => clearTimeout(timer);
+  }, [copied, setMenu]);
+  const items = buildItems?.(message, text) ?? [];
+  const close = (refocus: boolean) => {
+    setMenu(false);
+    if (refocus) moreRef.current?.focus();
+  };
+  const pick = (run: () => void) => () => { setMenu(false); run(); };
+  const copy = () => {
+    void navigator.clipboard?.writeText(text).then(() => {
+      // The item reads "Copied" for 1.5 s, then the menu closes.
+      setCopied(true);
+    }, () => undefined);
+  };
+  const id = message.id;
+  const entries: ImMenuEntry[] = [
+    { id: 'copy', label: t(copied ? 'im.acts.copied' : 'im.acts.copyText'), icon: copied ? Check : Copy, onSelect: copy, active: copied, testId: `act-copy-${id}` },
+    ...(onEdit ? [{ id: 'edit', label: t('im.acts.edit'), icon: Pencil, onSelect: pick(onEdit), testId: `act-edit-${id}` }] : []),
+    ...items.map(item => ({ ...item, onSelect: pick(item.onSelect), testId: item.testId ?? `act-${item.id}-${id}` })),
+    ...(onDelete ? [{ separator: true as const, id: 'sep-delete' },
+      { id: 'delete', label: t('im.acts.deleteMenu'), icon: Trash2, onSelect: pick(onDelete), danger: true, testId: `act-delete-${id}` }] : []),
+  ];
+  return <ImActionMenu label={t('im.acts.more')} entries={entries} onClose={close} returnTo={moreRef} testId={`more-menu-${id}`} />;
 }
 
 /** Retries a channel delivery by its dispatch (0.7.7). Absent: no Retry. */

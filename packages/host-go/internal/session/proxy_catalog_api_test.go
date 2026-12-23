@@ -225,7 +225,9 @@ func TestProxyCatalogAPI_RealVersionsUpdateRollbackSyncAndLiveReload(t *testing.
 	mgr.RegisterRoutes(mux)
 
 	type catalogItemDTO struct {
-		PluginID      string `json:"pluginId"`
+		Documentation map[string]string `json:"documentation"`
+		Logo          map[string]string `json:"logo"`
+		PluginID      string            `json:"pluginId"`
 		Compatibility struct {
 			HostVersions []string `json:"hostVersions"`
 		} `json:"compatibility"`
@@ -256,6 +258,22 @@ func TestProxyCatalogAPI_RealVersionsUpdateRollbackSyncAndLiveReload(t *testing.
 	}
 	if err := json.Unmarshal(rec.Body.Bytes(), &listResp); err != nil {
 		t.Fatalf("decode GET /api/proxies: %v", err)
+	}
+
+	for _, item := range listResp.Catalog.Items {
+		if len(item.Documentation) > 0 || item.Logo != nil {
+			t.Fatal("catalog must not advertise remote presentation assets")
+		}
+	}
+	for _, p := range listResp.Proxies {
+		if _, ok := p["logo"]; ok {
+			t.Fatal("unexpected legacy logo link")
+		}
+	}
+	doc := httptest.NewRecorder()
+	mux.ServeHTTP(doc, httptest.NewRequest(http.MethodGet, "/api/proxies/codex/docs/overview", nil))
+	if doc.Code != http.StatusNotFound || !json.Valid(doc.Body.Bytes()) {
+		t.Fatalf("unexpected legacy docs response: %d %s", doc.Code, doc.Body.String())
 	}
 
 	findItem := func(items []catalogItemDTO, id string) *catalogItemDTO {

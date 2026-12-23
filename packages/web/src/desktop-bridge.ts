@@ -147,6 +147,9 @@ export interface GianDesktopBridge {
   platform?: string;
   retryConnection?: () => Promise<boolean>;
   openLogs?: () => Promise<string>;
+  /** Opens an http(s) URL in the OS default browser (0.8.3 WS-1). The main
+   *  process re-validates the scheme; false when it refused the URL. */
+  openExternalUrl?: (url: string) => Promise<boolean>;
   /** macOS Quick Look for a local file. */
   quickLook?: (path: string) => Promise<'shown' | 'denied' | 'unsupported' | 'invalid' | 'missing'>;
   restartApp?: () => Promise<boolean>;

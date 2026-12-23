@@ -543,6 +543,10 @@ func (d *ChannelDriver) callManageConversation(ctx context.Context, botID string
 	convID := paramString(params, "conversation_id")
 	switch action {
 	case "create_channel":
+		if snap.companyID == DefaultLocalCompanyID {
+			d.rt.channelInitMu.RLock()
+			defer d.rt.channelInitMu.RUnlock()
+		}
 		conv, err := snap.client.CreateConversation(ctx, contract.CreateConversationCmd{
 			OpID:         uuid.NewString(),
 			Actor:        actor,

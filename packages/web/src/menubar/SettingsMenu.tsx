@@ -1,9 +1,10 @@
 import type { MenubarPreferences } from '@gian/shared';
 
-/** Settings overlay: menu-bar display toggles and the destructive clear
- * action. Panel appearance follows the main App; there is no panel-local
- * theme setting. Quit lives in the native tray menu owned by Desktop Main,
- * not here. */
+/** Settings overlay: the menu-bar token toggle and the destructive clear
+ * action. The retired Todo count badge has no toggle; showTodoCount passes
+ * through unchanged as an ignored preference. Panel appearance follows the
+ * main App; there is no panel-local theme setting. Quit lives in the native
+ * tray menu owned by Desktop Main, not here. */
 export function SettingsMenu({
   preferences,
   onPreferencesChange,
@@ -16,22 +17,12 @@ export function SettingsMenu({
   return (
     <div className="mb-menu" role="menu" aria-label="Menu bar settings">
       <label className="mb-menu-toggle">
-        Show today’s tokens in menu bar
+        Show today’s active tokens in menu bar
         <span className="mb-switch">
           <input
             type="checkbox"
             checked={preferences.showTokens}
             onChange={event => onPreferencesChange({ ...preferences, showTokens: event.target.checked })}
-          />
-        </span>
-      </label>
-      <label className="mb-menu-toggle">
-        Show todo count in menu bar
-        <span className="mb-switch">
-          <input
-            type="checkbox"
-            checked={preferences.showTodoCount}
-            onChange={event => onPreferencesChange({ ...preferences, showTodoCount: event.target.checked })}
           />
         </span>
       </label>

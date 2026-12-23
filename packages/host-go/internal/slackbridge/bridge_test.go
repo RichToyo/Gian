@@ -25,7 +25,15 @@ import (
 	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/im"
 )
 
+func (h *testHostAdapter) SetSlackDirectory(p []MemberProfile) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.directory = p
+}
+func (h *testHostAdapter) SlackChannelReady(context.Context, c.Conversation) {}
+
 type testHostAdapter struct {
+	directory  []MemberProfile
 	client     sdk.Client
 	owner      c.Actor
 	bots       map[string]LocalBotInfo
@@ -62,6 +70,10 @@ func newTestHostAdapter(t *testing.T, bots ...LocalBotInfo) *testHostAdapter {
 		localConvs: make(map[string]bool),
 		receiptCh:  make(chan WorkingStatusEvent, 64),
 	}
+}
+
+func (h *testHostAdapter) LocalChannelMembers(ctx context.Context, id string) ([]c.Member, error) {
+	return h.client.ListMembers(ctx, id)
 }
 
 func (h *testHostAdapter) LocalClient() sdk.Client { return h.client }
@@ -389,7 +401,7 @@ func TestAssistantAppThreadSlackThreadTSFixAndThinkingLoop(t *testing.T) {
 		t.Fatalf("expected SlackThreadTS=1700.001, got %q", mapping.SlackThreadTS)
 	}
 
-	// Verify Trigger A immediately called assistant.threads.setStatus (on thread_ts=1700.001) + :eyes: reaction (on ts=1700.002).
+	// Messages mode uses reactions only.
 	calls := slackSrv.snapshotCalls()
 	sawAssistantStart := false
 	sawEyes := false
@@ -401,11 +413,11 @@ func TestAssistantAppThreadSlackThreadTSFixAndThinkingLoop(t *testing.T) {
 			sawEyes = true
 		}
 	}
-	if !sawAssistantStart || !sawEyes {
-		t.Fatalf("expected assistant.threads.setStatus(1700.001) + :eyes:(1700.002), got calls: %+v", calls)
+	if sawAssistantStart || !sawEyes {
+		t.Fatalf("expected only :eyes:(1700.002), got calls: %+v", calls)
 	}
 
-	// 2. Host emits a working receipt -> assistant status updates to "is working...".
+	// A working receipt extends the reaction without calling Assistant APIs.
 	slackSrv.clearCalls()
 	mgr.HandleWorkingStatus(ctx, WorkingStatusEvent{
 		ConversationID: gianConvID,
@@ -420,8 +432,8 @@ func TestAssistantAppThreadSlackThreadTSFixAndThinkingLoop(t *testing.T) {
 			sawWorkingUpdate = true
 		}
 	}
-	if !sawWorkingUpdate {
-		t.Fatalf("expected assistant status update to 'is working...', got calls: %+v", slackSrv.snapshotCalls())
+	if sawWorkingUpdate {
+		t.Fatalf("unexpected assistant status update to 'is working...', got calls: %+v", slackSrv.snapshotCalls())
 	}
 
 	// 3. Bot replies in Gian thread with RootID = mapping.GianMsgID!
@@ -476,7 +488,7 @@ func TestAssistantAppThreadSlackThreadTSFixAndThinkingLoop(t *testing.T) {
 			}
 		}
 	}
-	if !sawCorrectThreadTS || !sawAssistantClear || !sawEyesRemoved || !sawDoneCheckmark {
+	if !sawCorrectThreadTS || sawAssistantClear || !sawEyesRemoved || !sawDoneCheckmark {
 		t.Fatalf("incomplete reply/thinking completion lifecycle: thread=%v clear=%v eyesRemoved=%v done=%v calls=%+v",
 			sawCorrectThreadTS, sawAssistantClear, sawEyesRemoved, sawDoneCheckmark, replyCalls)
 	}

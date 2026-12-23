@@ -74,8 +74,8 @@ export async function launchBrowser() {
  * A fresh context at 1440 x 900 (device scale 1) that aborts every request
  * `allow(url)` rejects. Returns the page plus the lists the run reports.
  */
-export async function offlinePage(browser, allow, { colorScheme = 'light', clock = true } = {}) {
-  const context = await browser.newContext({ viewport: VIEWPORT, deviceScaleFactor: 1, colorScheme, locale: 'en-US', timezoneId: 'UTC', reducedMotion: 'reduce' });
+export async function offlinePage(browser, allow, { colorScheme = 'light', clock = true, viewport = VIEWPORT, deviceScaleFactor = 1 } = {}) {
+  const context = await browser.newContext({ viewport, deviceScaleFactor, colorScheme, locale: 'en-US', timezoneId: 'UTC', reducedMotion: 'reduce' });
   const blocked = [];
   await context.route('**/*', route => {
     const url = route.request().url();
@@ -115,10 +115,15 @@ export function harnessUrl(base, scene, theme) {
 
 /**
  * Shoots one registry scene in the harness. Returns the record the index
- * keeps; `ok` is false on a page error or a failed step.
+ * keeps; `ok` is false on a page error or a failed step. A scene may set its
+ * own `viewport` and a `shot` selector (the element is shot with a
+ * transparent background, e.g. the menubar panel at its real size).
  */
-export async function shootBuildScene(browser, server, scene, theme, file, { clock = true, probe = false } = {}) {
-  const { context, page, blocked, pageErrors, consoleErrors } = await offlinePage(browser, harnessAllow(server.origin), { clock });
+export async function shootBuildScene(browser, server, scene, theme, file, { clock = true, probe = false, page: pageOptions = {} } = {}) {
+  const { context, page, blocked, pageErrors, consoleErrors } = await offlinePage(browser, pageOptions.allow ?? harnessAllow(server.origin), {
+    clock, ...(scene.viewport ? { viewport: scene.viewport } : {}), ...(pageOptions.deviceScaleFactor ? { deviceScaleFactor: pageOptions.deviceScaleFactor } : {}),
+  });
+  if (pageOptions.route) await context.route(pageOptions.route.pattern, pageOptions.route.handler);
   let stepError = null;
   let testids = null;
   try {
@@ -133,7 +138,7 @@ export async function shootBuildScene(browser, server, scene, theme, file, { clo
   } catch (error) {
     stepError = String(error?.message ?? error).split('\n')[0].slice(0, 300);
   }
-  if (!scene.keepMouse) await page.mouse.move(720, 890);
+  if (!scene.keepMouse) await page.mouse.move(scene.viewport ? 0 : 720, scene.viewport ? 0 : 890);
   await page.waitForTimeout(scene.settle ?? 900);
   // A React error boundary swallows the error, so no pageerror fires. Checked
   // after the settle wait, because data that crashes a view often loads late.
@@ -154,7 +159,8 @@ export async function shootBuildScene(browser, server, scene, theme, file, { clo
   }).catch(() => []);
   if (probe) testids = await page.evaluate(() => [...new Set([...document.querySelectorAll('[data-testid]')]
     .filter(el => el.getClientRects().length > 0).map(el => el.getAttribute('data-testid')))]);
-  await page.screenshot({ path: file, animations: 'disabled' });
+  if (scene.shot) await page.locator(scene.shot).first().screenshot({ path: file, animations: 'disabled', omitBackground: true });
+  else await page.screenshot({ path: file, animations: 'disabled' });
   await context.close();
   return { ok: !stepError && pageErrors.length === 0, stepError, pageErrors, consoleErrors, blocked, rawKeys, ...(testids ? { testids } : {}) };
 }

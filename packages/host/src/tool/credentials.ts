@@ -15,12 +15,12 @@ const DUMMY_HASH = createHash('sha256').update('gian-tool-invalid-credential').d
 const KNOWN_METHODS = new Set<string>(GIAN_TOOL_METHODS);
 const ADMIN_ONLY_METHODS = new Set<GianToolMethod>(['task.create', 'task.update']);
 // Keep internal-only prefixes aligned with packages/host-go/internal/mcp/rbac.go
-// so external controllers cannot obtain pa.*, im.*, browser.*, computer.*, or schedule.*.
+// so external controllers cannot obtain pa.*, im.*, browser.*, cua_*, or schedule.*.
 function isInternalOnlyMethod(method: GianToolMethod): boolean {
   return method.startsWith('pa.')
     || method.startsWith('im.')
     || method.startsWith('browser.')
-    || method.startsWith('computer.')
+    || method.startsWith('cua_')
     || method.startsWith('schedule.');
 }
 

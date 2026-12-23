@@ -83,6 +83,7 @@ function useMembers(channelId: string): MemberRow[] {
         name: member.name,
         color: local?.color ?? null,
         look: local?.look ?? null,
+        avatarUrl: member.avatarUrl ?? null,
         remote: member.remote ? { environmentName: member.remote.environmentName, connected: member.remote.connected } : null,
       };
     });

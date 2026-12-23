@@ -170,12 +170,60 @@ func (m *Manager) SyncFromAnonymousGitHub(ctx context.Context) (*CatalogIndexV1,
 		if len(via) >= 5 {
 			return fmt.Errorf("%w: too many redirects", ErrUntrustedURL)
 		}
-		if !customTestEndpoints {
+		if dlBase == defaultGitHubDownloadBaseURL {
 			if err := ValidateRedirectURL(req.URL.String(), false); err != nil {
 				return err
 			}
 		}
 		return nil
+	}
+
+	var selectedTag string
+	downloadAsset := func(ctx context.Context, relPath string, maxBytes int64) ([]byte, error) {
+		canon, err := ValidateCanonicalRelPath(relPath)
+		if err != nil {
+			return nil, err
+		}
+		encodedName := url.PathEscape(EncodeGitHubCatalogAssetName(canon))
+		assetURL := fmt.Sprintf("%s/%s/releases/download/%s/%s",
+			dlBase, OfficialCatalogRepository, url.PathEscape(selectedTag), encodedName)
+		if selectedTag == "" {
+			assetURL = dlBase + "/" + OfficialCatalogRepository + "/releases/latest/download/" + encodedName
+		} else if !customTestEndpoints {
+			if err := ValidateDownloadURL(assetURL, false); err != nil {
+				return nil, err
+			}
+		}
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, assetURL, nil)
+		if err != nil {
+			return nil, fmt.Errorf("%w: build catalog asset request: %v", ErrNetworkUnavailable, err)
+		}
+		req.Header.Set("Accept", "application/octet-stream")
+		req.Header.Set("User-Agent", anonymousCatalogUserAgent)
+
+		resp, err := dlClient.Do(req)
+		if err != nil {
+			return nil, fmt.Errorf("%w: download catalog asset %q: %v", ErrNetworkUnavailable, canon, err)
+		}
+		defer resp.Body.Close()
+		if selectedTag == "" && resp.StatusCode == http.StatusNotFound {
+			return nil, errLatestMissing
+		}
+		if err := githubResponseError(resp); err != nil {
+			return nil, fmt.Errorf("catalog asset %q: %w", canon, err)
+		}
+		raw, err := io.ReadAll(io.LimitReader(resp.Body, maxBytes+1))
+		if err != nil {
+			return nil, fmt.Errorf("%w: read catalog asset %q: %v", ErrNetworkUnavailable, canon, err)
+		}
+		if len(raw) == 0 || int64(len(raw)) > maxBytes {
+			return nil, fmt.Errorf("%w: catalog asset %q size out of bounds", ErrArchiveLimit, canon)
+		}
+		return raw, nil
+	}
+
+	if idx, err := m.syncLatest(ctx, downloadAsset); !errors.Is(err, errLatestMissing) {
+		return idx, err
 	}
 
 	m.mu.RLock()
@@ -195,7 +243,6 @@ func (m *Manager) SyncFromAnonymousGitHub(ctx context.Context) (*CatalogIndexV1,
 	}
 
 	var (
-		selectedTag    string
 		selectedSeq    int
 		selectedAssets []ghReleaseAsset
 		firstPageETag  string
@@ -289,72 +336,14 @@ func (m *Manager) SyncFromAnonymousGitHub(ctx context.Context) (*CatalogIndexV1,
 		return nil, fmt.Errorf("%w: invalid catalog release asset count %d", ErrInvalidCatalogBundle, len(selectedAssets))
 	}
 
-	downloadAsset := func(ctx context.Context, relPath string, maxBytes int64) ([]byte, error) {
-		canon, err := ValidateCanonicalRelPath(relPath)
-		if err != nil {
-			return nil, err
+	sizes := make(map[string]int64)
+	for _, a := range selectedAssets {
+		if _, dup := sizes[a.Name]; dup {
+			return nil, ErrInvalidCatalogBundle
 		}
-		encodedName := url.PathEscape(EncodeGitHubCatalogAssetName(canon))
-		assetURL := fmt.Sprintf("%s/%s/releases/download/%s/%s",
-			dlBase, OfficialCatalogRepository, url.PathEscape(selectedTag), encodedName)
-		if !customTestEndpoints {
-			if err := ValidateDownloadURL(assetURL, false); err != nil {
-				return nil, err
-			}
-		}
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, assetURL, nil)
-		if err != nil {
-			return nil, fmt.Errorf("%w: build catalog asset request: %v", ErrNetworkUnavailable, err)
-		}
-		req.Header.Set("Accept", "application/octet-stream")
-		req.Header.Set("User-Agent", anonymousCatalogUserAgent)
-
-		resp, err := dlClient.Do(req)
-		if err != nil {
-			return nil, fmt.Errorf("%w: download catalog asset %q: %v", ErrNetworkUnavailable, canon, err)
-		}
-		defer resp.Body.Close()
-		if err := githubResponseError(resp); err != nil {
-			return nil, fmt.Errorf("catalog asset %q: %w", canon, err)
-		}
-		raw, err := io.ReadAll(io.LimitReader(resp.Body, maxBytes+1))
-		if err != nil {
-			return nil, fmt.Errorf("%w: read catalog asset %q: %v", ErrNetworkUnavailable, canon, err)
-		}
-		if len(raw) == 0 || int64(len(raw)) > maxBytes {
-			return nil, fmt.Errorf("%w: catalog asset %q size out of bounds", ErrArchiveLimit, canon)
-		}
-		return raw, nil
+		sizes[a.Name] = a.Size
 	}
-
-	sigBytes, err := downloadAsset(ctx, CatalogSignatureAssetName, MaxCatalogBundleBytes)
-	if err != nil {
-		return nil, err
-	}
-	assetsBytes, err := downloadAsset(ctx, OfficialSignedAssetName, MaxCatalogBundleBytes)
-	if err != nil {
-		return nil, err
-	}
-	if _, err := m.verifier.VerifyAssetsSignature(sigBytes, assetsBytes); err != nil {
-		return nil, err
-	}
-	var manifest CatalogAssetManifestV1
-	if err := json.Unmarshal(assetsBytes, &manifest); err != nil {
-		return nil, fmt.Errorf("%w: parse catalog assets manifest: %v", ErrInvalidCatalogBundle, err)
-	}
-	files, err := fetchCatalogFiles(ctx, manifest.Files, downloadAsset)
-	if err != nil {
-		return nil, err
-	}
-	if rawIdx, ok := files[CatalogIndexAssetName]; ok {
-		var seqPeek struct {
-			Sequence int `json:"sequence"`
-		}
-		if json.Unmarshal(rawIdx, &seqPeek) != nil || seqPeek.Sequence != selectedSeq {
-			return nil, fmt.Errorf("%w: catalog-v1.json sequence %d != release sequence %d", ErrInvalidCatalogBundle, seqPeek.Sequence, selectedSeq)
-		}
-	}
-	return m.VerifyAndApplyCatalogWithETag(sigBytes, assetsBytes, files, firstPageETag)
+	return m.syncRelease(ctx, selectedSeq, firstPageETag, sizes, downloadAsset)
 }
 
 // ReadCatalogAsset reads a verified asset (e.g. documentation Markdown or logo PNG/WebP)

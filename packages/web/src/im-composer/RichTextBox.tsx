@@ -17,7 +17,10 @@
  *   message (`onArrowUpEmpty`), and a non-empty selection is reported
  *   (`onSelectionChange`) so the format toolbar can show for it.
  */
-import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef } from 'react';
+import { forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react';
+import { LexicalTypeaheadMenuPlugin, MenuOption, useBasicTypeaheadTriggerMatch } from '@lexical/react/LexicalTypeaheadMenuPlugin';
+import { BotAvatar } from '../components/AssistantAvatar.js';
+import type { ConversationActor } from '../conversations/shared-types.js';
 import { LexicalComposer } from '@lexical/react/LexicalComposer';
 import { ContentEditable } from '@lexical/react/LexicalContentEditable';
 import { HistoryPlugin } from '@lexical/react/LexicalHistoryPlugin';
@@ -38,7 +41,7 @@ import {
   ITALIC_STAR, ITALIC_UNDERSCORE, LINK, ORDERED_LIST, QUOTE, STRIKETHROUGH, UNORDERED_LIST, type Transformer,
 } from '@lexical/markdown';
 import {
-  $createParagraphNode, $getRoot, $getSelection, $isRangeSelection, $isTextNode, $selectAll, COMMAND_PRIORITY_HIGH, DROP_COMMAND, FORMAT_TEXT_COMMAND,
+  $createParagraphNode, $getRoot, $getSelection, $isRangeSelection, $isTextNode, $selectAll, COMMAND_PRIORITY_CRITICAL, COMMAND_PRIORITY_HIGH, DROP_COMMAND, FORMAT_TEXT_COMMAND,
   INSERT_PARAGRAPH_COMMAND, KEY_ARROW_UP_COMMAND, KEY_ENTER_COMMAND, KEY_ESCAPE_COMMAND, PASTE_COMMAND, type LexicalEditor, type TextFormatType,
 } from 'lexical';
 
@@ -56,6 +59,8 @@ export interface RichTextBoxHandle {
 }
 
 export interface RichTextBoxProps {
+  mentionBots?: readonly ConversationActor[];
+  onPick?: (id: string, name: string) => void;
   value: string;
   onChange: (markdown: string) => void;
   onSubmit: () => void;
@@ -151,7 +156,47 @@ function KeysPlugin({ submit, paste, submitOn, escape, arrowUpEmpty, selection }
   return null;
 }
 
+class BotOption extends MenuOption {
+  constructor(readonly bot: ConversationActor) { super(bot.id); }
+}
+
+function BotTypeahead({ bots, pick }: { bots: readonly ConversationActor[]; pick: (bot: ConversationActor) => void }) {
+  const [query, setQuery] = useState<string | null>(null);
+  const match = useBasicTypeaheadTriggerMatch('@', { minLength: 0 });
+  const options = useMemo(() => bots.filter(bot => bot.name.toLocaleLowerCase().includes((query ?? '').toLocaleLowerCase()))
+    .map(bot => new BotOption(bot)), [bots, query]);
+  return <LexicalTypeaheadMenuPlugin
+    commandPriority={COMMAND_PRIORITY_CRITICAL}
+    triggerFn={(text, editor) => inCode() ? null : match(text, editor)}
+    onQueryChange={setQuery}
+    options={options}
+    onSelectOption={({ bot }, node, close) => {
+      if (node) {
+        node.setTextContent(`@${bot.name} `).selectEnd();
+        pick(bot);
+      }
+      close();
+    }}
+    menuRenderFn={(_, { selectedIndex, selectOptionAndCleanUp, setHighlightedIndex }) => options.length ? (
+      <div className="grp-pop grp-pop-up imc-bot-menu">
+        <ul className="grp-list" role="listbox">
+          {options.map((option, index) => (
+            <li key={option.key} ref={option.setRefElement} role="option" aria-selected={selectedIndex === index}
+                onMouseEnter={() => setHighlightedIndex(index)} onMouseDown={event => event.preventDefault()}
+                onClick={() => selectOptionAndCleanUp(option)}>
+              <BotAvatar bot={option.bot} remote={option.bot.remote ? { avatarUrl: option.bot.avatarUrl } : undefined} />
+              <span className="grp-name">@{option.bot.name}</span>
+              {option.bot.remote && <small>{option.bot.remote.environmentName}</small>}
+            </li>
+          ))}
+        </ul>
+      </div>
+    ) : null}
+  />;
+}
+
 export const RichTextBox = forwardRef<RichTextBoxHandle, RichTextBoxProps>(function RichTextBox({
+  mentionBots, onPick,
   value, onChange, onSubmit, onPaste, placeholder, disabled = false, testId, submitOn = 'enter', onEscape, onArrowUpEmpty, onSelectionChange,
 }, ref) {
   const editorRef = useRef<LexicalEditor | null>(null);
@@ -226,6 +271,12 @@ export const RichTextBox = forwardRef<RichTextBoxHandle, RichTextBoxProps>(funct
     <LexicalComposer initialConfig={initialConfig}>
       <Bridge onReady={onReady} value={value} emitted={emitted} />
       <div className="imc-editor cv-rich-editor">
+        {mentionBots?.length && onPick ? <BotTypeahead bots={mentionBots} pick={bot => {
+          // Commit the replacement before recording the ID so the draft does not append a second tag.
+          emitted.current = $convertToMarkdownString(RICH_TRANSFORMERS, undefined, true);
+          onChange(emitted.current);
+          onPick(bot.id, bot.name);
+        }} /> : null}
         <RichTextPlugin
           contentEditable={<ContentEditable className="imc-input" aria-label={placeholder} aria-multiline data-testid={`${testId}-input`} />}
           placeholder={<div className="imc-placeholder">{placeholder}</div>}

@@ -152,12 +152,6 @@ test('MCP validates and dispatches all methods through the local RPC client', as
     'browser.go_back': { tab_id: 'tab-1' },
     'browser.reload': { tab_id: 'tab-1' },
     'browser.close': { tab_id: 'tab-1' },
-    'computer.status': {},
-    'computer.screenshot': {},
-    'computer.mouse': { action: 'click', x: 10, y: 10 },
-    'computer.keyboard': { action: 'type', text: 'hello' },
-    'computer.windows': { action: 'list' },
-    'computer.wait': { ms: 0 },
     'interaction.list': {},
     'interaction.respond': {
       session_id: 'session-1',

@@ -1,4 +1,5 @@
-import { AgentApiError, type IntegrationUninstallReceipt, type ProxyCatalogSource, type ProxyItem, type ProxyListResponse, type ProxyProgressFrame, type ProxyStatusEvent } from '../api.js';
+import type { ProxyCatalogEntry } from '@gian/shared';
+import { AgentApiError, type IntegrationUninstallReceipt, type ProxyPluginEntry, type ProxyCatalogSource, type ProxyItem, type ProxyListResponse, type ProxyProgressFrame, type ProxyStatusEvent } from '../api.js';
 import type { ProxiesApi } from './proxy-adapter.js';
 import { PROXY_STAGES } from './proxy-model.js';
 
@@ -10,7 +11,14 @@ import { PROXY_STAGES } from './proxy-model.js';
  * shapes of proxy-download-mode.md @ dc657e18: `installation.operation`
  * (`kind`, its alias `operation`, `stage`, `startedAt`) and
  * `installation.previousVersion`. Running scenarios are served the way a
- * reload sees them, from `installation.operation`. Sample data only.
+ * reload sees them, from `installation.operation`. 0.8.3 WS-2: items follow
+ * the slim 2-file signed catalog (no guide documents, no logo assets; the
+ * shared type still has both fields, so they stay empty), the legacy
+ * `proxies` list carries each official product's `officialInstallUrl`, the
+ * signed catalog's `plugins[]` gives Claude Code a `homepageUrl` (preferred
+ * over the legacy link; the others fall back to it), and
+ * `third-party` adds an installed Proxy with neither a built-in logo nor a
+ * homepage. Sample data only.
  */
 
 export type ProxyScenario =
@@ -30,25 +38,37 @@ export type ProxyScenario =
   | 'catalog-stale'
   | 'catalog-error'
   | 'catalog-empty'
-  | 'catalog-rate-limited';
+  | 'catalog-rate-limited'
+  | 'third-party';
 
 export const PROXY_SCENARIOS: readonly ProxyScenario[] = [
   'installed', 'available', 'downloading', 'verifying', 'update', 'updating', 'error-checksum', 'error-offline',
   'incompatible', 'noargs', 'rollback', 'uninstall', 'uninstalling', 'catalog-stale', 'catalog-error', 'catalog-empty',
-  'catalog-rate-limited',
+  'catalog-rate-limited', 'third-party',
 ];
 
 const SHA = '0fb438892387349fd865b126134cc019b18f30500ed419e37a836067e1303dbb';
 const SHA_NEXT = '7c2e91d04b5a3f6e8d1c0b9a8f7e6d5c4b3a29180f7e6d5c4b3a2918a0b13dbb';
 
-function docs(id: string): ProxyItem['documentation'] {
-  return {
-    overview: `/api/proxies/${id}/docs/overview`,
-    setup: `/api/proxies/${id}/docs/setup`,
-    usage: `/api/proxies/${id}/docs/usage`,
-    troubleshooting: `/api/proxies/${id}/docs/troubleshooting`,
-  };
-}
+/** The slim catalog ships no guide documents. */
+const NO_DOCUMENTS: ProxyItem['documentation'] = { overview: '', setup: '', usage: '', troubleshooting: '' };
+
+/** The legacy `proxies` list: names and each product's external homepage,
+ *  as the Host sends them for the official products. */
+/** The signed catalog's `plugins[]` (contract: optional HTTPS `homepageUrl`).
+ *  Only Claude Code carries one, so Codex and Kimi use the legacy fallback. */
+export const FIXTURE_PLUGINS: readonly ProxyPluginEntry[] = [
+  { pluginId: 'claude', homepageUrl: 'https://www.anthropic.com/claude-code' },
+  { pluginId: 'codex' },
+  { pluginId: 'grok' },
+  { pluginId: 'kimi' },
+];
+
+export const FIXTURE_LEGACY_PROXIES: readonly ProxyCatalogEntry[] = [
+  { id: 'claude', name: 'Claude Code', logo: { light: '', dark: '' }, tagline: 'Claude Code sessions in Gian.', officialInstallUrl: 'https://docs.anthropic.com/en/docs/claude-code' },
+  { id: 'codex', name: 'Codex', logo: { light: '', dark: '' }, tagline: 'Codex sessions in Gian.', officialInstallUrl: 'https://github.com/openai/codex' },
+  { id: 'kimi', name: 'Kimi', logo: { light: '', dark: '' }, tagline: 'Kimi sessions in Gian.', officialInstallUrl: 'https://kimi.moonshot.cn' },
+];
 
 export interface FixtureItemInput {
   pluginId: string;
@@ -88,7 +108,7 @@ export function fixtureItem(input: FixtureItemInput): ProxyItem {
     error: input.error ?? null,
     capabilities: { launchArgs: input.launchArgs ?? true },
     logo: { light: '', dark: '' },
-    documentation: docs(input.pluginId),
+    documentation: NO_DOCUMENTS,
     compatibility: { state: 'compatible', hostVersions: ['0.8.2'], protocolRange: '2.2 – 3.0', reason: null, ...input.compatibility },
     installation: {
       state: installed ? 'installed' : 'not_installed',
@@ -125,6 +145,8 @@ export function fixtureOperation(
 const CODEX = () => fixtureItem({ pluginId: 'codex', displayName: 'Codex', status: 'installed', installedVersion: '0.8.0', downloadSize: 1_610_000, runtimeVersion: '0.51.0' });
 const GROK = () => fixtureItem({ pluginId: 'grok', displayName: 'Grok', status: 'available', latestVersion: '0.8.0', downloadSize: 1_540_000 });
 const KIMI = () => fixtureItem({ pluginId: 'kimi', displayName: 'Kimi', status: 'available', latestVersion: '0.8.0', downloadSize: 2_980_000 });
+// An open pluginId the app ships no logo for, with no homepage.
+const RELAY = () => fixtureItem({ pluginId: 'io.acme.relay', displayName: 'Acme Relay', status: 'installed', installedVersion: '1.2.0', downloadSize: 1_204_000, runtimeVersion: '1.2.0' });
 
 function claude(scenario: ProxyScenario): ProxyItem | null {
   const name = 'Claude Code';
@@ -180,7 +202,7 @@ export function fixtureCatalog(scenario: ProxyScenario): ProxyListResponse['cata
   const head = claude(scenario);
   const items = scenario === 'catalog-error'
     ? [CODEX()]
-    : [...(head ? [head] : []), CODEX(), GROK(), KIMI()];
+    : [...(head ? [head] : []), CODEX(), GROK(), KIMI(), ...(scenario === 'third-party' ? [RELAY()] : [])];
   return { source: source(scenario), items };
 }
 
@@ -198,6 +220,10 @@ export interface FixtureProxiesOptions {
   rollbackUnavailable?: boolean;
   /** Whether the socket is up (Q-PD8 polling). */
   live?: boolean;
+  /** The legacy `proxies` list; FIXTURE_LEGACY_PROXIES by default. */
+  legacy?: readonly ProxyCatalogEntry[];
+  /** The signed catalog's `plugins[]`; FIXTURE_PLUGINS by default. */
+  plugins?: readonly ProxyPluginEntry[];
 }
 
 export interface FixtureProxiesApi extends ProxiesApi {
@@ -233,7 +259,11 @@ export function createFixtureProxiesApi(options: FixtureProxiesOptions = {}): Fi
     setItem,
     async list() {
       calls.push('list');
-      return { proxies: [], catalog: structuredClone(catalog) };
+      return {
+        proxies: structuredClone([...(options.legacy ?? FIXTURE_LEGACY_PROXIES)]),
+        plugins: structuredClone([...(options.plugins ?? FIXTURE_PLUGINS)]),
+        catalog: structuredClone(catalog),
+      };
     },
     async item(pluginId) {
       calls.push(`item:${pluginId}`);

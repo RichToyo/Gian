@@ -579,6 +579,9 @@ func TestP07_PausedHoldAndResumePlusAnswerAskAndOpenWorkWake(t *testing.T) {
 		t.Fatalf("CreateBot: %v", err)
 	}
 
+	if !engine.CanAutoWake(ctx, bot.ID) {
+		t.Fatal("active bot excluded")
+	}
 	// 1. Unpaused OpenWork wakes bot session immediately.
 	job, err := engine.OpenWork(ctx, bot.ID, "Ship 0.8.1", "Complete PA parity")
 	if err != nil {
@@ -628,6 +631,9 @@ func TestP07_PausedHoldAndResumePlusAnswerAskAndOpenWorkWake(t *testing.T) {
 	// 3. Pause bot -> SendBotMessage, OpenWork, and AnswerAsk MUST NOT start a turn; they hold events until resume.
 	if _, err := engine.SetBotPaused(ctx, bot.ID, true); err != nil {
 		t.Fatalf("SetBotPaused(true): %v", err)
+	}
+	if engine.CanAutoWake(ctx, bot.ID) {
+		t.Fatal("paused bot eligible for implicit wake")
 	}
 	var turnsBefore int
 	_ = db.Reader().QueryRowContext(ctx, `SELECT COUNT(1) FROM turns WHERE session_id = ?`, bot.SessionID).Scan(&turnsBefore)

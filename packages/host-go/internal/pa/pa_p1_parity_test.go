@@ -48,6 +48,15 @@ func TestP1FinishGuardsAndDeadlineCancellation(t *testing.T) {
 	if _, err := engine.FinishWork(ctx, bot.ID, job.ID, "still waiting", "succeeded"); !errors.Is(err, pa.ErrConflict) {
 		t.Fatalf("awaiting reply without follow-up must block finish: %v", err)
 	}
+	if _, err := db.Writer().ExecContext(ctx, `
+		INSERT INTO pa_events(id, bot_id, job_id, assignment_id, kind, turn_source, payload_json)
+		VALUES ('expired', ?, ?, ?, 'deadline.scheduled', 'dm', '{"timer_id":"past","due_at":"2000-01-01T00:00:00Z"}')
+	`, bot.ID, job.ID, worker.AssignmentID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := engine.FinishWork(ctx, bot.ID, job.ID, "expired", "succeeded"); !errors.Is(err, pa.ErrConflict) {
+		t.Fatalf("expired deadline must not bypass a pending question: %v", err)
+	}
 	deadline, err := engine.ScheduleDeadline(ctx, bot.ID, pa.DeadlineRequest{
 		JobID: job.ID, AssignmentID: worker.AssignmentID, DueAt: time.Now().Add(time.Hour).UTC().Format(time.RFC3339), Note: "reply follow-up",
 	})

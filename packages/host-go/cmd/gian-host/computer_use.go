@@ -22,7 +22,15 @@ func (r *m4m5Runtime) computerUseResponse(enabled bool) map[string]any {
 	if r.Computer != nil && r.Computer.Available() {
 		status, err := r.Computer.Call(context.Background(), "computer.status", map[string]any{}, computerActor())
 		if err == nil {
-			response["status"] = json.RawMessage(status)
+			var live map[string]any
+			if json.Unmarshal(status, &live) == nil && live != nil {
+				active := enabled && live["enabled"] == true && live["emergency_stopped"] == false
+				response["enabled"] = active
+				if active {
+					live["tools"] = r.Dispatcher.ComputerToolNames()
+				}
+				response["status"] = live
+			}
 		} else {
 			response["status_error"] = err.Error()
 		}
@@ -56,6 +64,7 @@ func (r *m4m5Runtime) handleComputerUse(w http.ResponseWriter, req *http.Request
 				return
 			}
 		} else if r.Computer != nil && r.Computer.Available() {
+			r.Dispatcher.StopComputerUse()
 			_, _ = r.Computer.Call(req.Context(), "computer.configure", map[string]any{"enabled": false}, computerActor())
 		}
 		if err := mcp.SetComputerUseEnabled(req.Context(), r.Dispatcher, *body.Enabled); err != nil {

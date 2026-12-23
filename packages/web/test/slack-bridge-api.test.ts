@@ -1,11 +1,20 @@
 /**
  * Settings › Slack Bridge api.ts block (v0.8.2 WS-3d, slack-bridge.md §10,
  * §11): capability gating, the Host's error shape, `cache: 'no-store'`,
- * and empty token fields left out of every request body.
+ * and empty token fields left out of every request body. 0.8.3 WS-4
+ * (slack-bridge-contract.md @ c273598e): the gate is `features.slackBridge`;
+ * `PUT /config` is partial (no `channelMap` unless replacing it, never
+ * `primaryUserToken`); sync, the app management pair and the manifest API.
  */
 import { describe, expect, it, vi } from 'vitest';
 import {
+  configPatchBody,
+  createSlackBridgeApp,
+  deleteSlackBridgeApp,
   deleteSlackBridgeChannel,
+  saveSlackBridgeAppTokens,
+  syncSlackBridge,
+  updateSlackBridgeApp,
   loadSlackBridgeAvailability,
   loadSlackBridgeStatus,
   SlackBridgeRequestError,
@@ -37,6 +46,9 @@ describe('capability gating', () => {
     [{ features: { slackBridge: false, slackBridgeStatus: { available: false } } }, { available: false, reason: 'unsupported' }],
     [{ features: { slackBridge: true } }, { available: true }],
     [{ features: {} }, { available: false, reason: 'unsupported' }],
+    // 0.8.3: the gate is `features.slackBridge`; absent or false hides the page.
+    [{ features: { slackBridgeStatus: { available: true } } }, { available: false, reason: 'unsupported' }],
+    [{ features: { slackBridge: false, slackBridgeStatus: { available: true } } }, { available: false, reason: 'unsupported' }],
     [{}, { available: false, reason: 'unsupported' }],
   ])('%o → %o', async (body, flag) => {
     const { calls } = respond(200, body);
@@ -94,11 +106,13 @@ describe('writes', () => {
     expect(sentBody(calls[1])).toEqual({ userToken: 'xoxp-EXAMPLE-0003' });
   });
 
-  it('keeps "" for a shared app token (the contract removes it that way)', async () => {
+  it('keeps "" for a token (the contract clears it that way)', async () => {
     const { calls } = respond(200, {});
-    await updateSlackBridgeConfig({ primaryUserToken: '' });
+    await updateSlackBridgeConfig({ primaryBotToken: '' });
     expect(calls[0]?.init?.method).toBe('PUT');
-    expect(sentBody(calls[0])).toEqual({ primaryUserToken: '' });
+    expect(sentBody(calls[0])).toEqual({ primaryBotToken: '' });
+    await updateSlackBridgeConfig({ userToken: '' });
+    expect(sentBody(calls[1])).toEqual({ userToken: '' });
   });
 
   it('stops relaying one channel with DELETE /channels/{gianConvId}', async () => {
@@ -113,5 +127,65 @@ describe('writes', () => {
     respond(500, { code: 'INTERNAL_ERROR', error: 'boom' });
     await upsertSlackBridgeBot('bot-01', { botToken: 'xoxb-EXAMPLE-0004', appToken: 'xapp-EXAMPLE-0004' }).catch(() => {});
     for (const spy of spies) expect(spy).not.toHaveBeenCalled();
+  });
+});
+
+describe('0.8.3 client: partial config, sync, app management', () => {
+  it('sends only the fields given to PUT /config: no channelMap unless replacing it, never primaryUserToken', async () => {
+    const { calls } = respond(200, {});
+    await updateSlackBridgeConfig({ ownerSlackUserId: 'U0EXAMPLE01' });
+    expect(sentBody(calls[0])).toEqual({ ownerSlackUserId: 'U0EXAMPLE01' });
+    expect(sentBody(calls[0])).not.toHaveProperty('channelMap');
+    await updateSlackBridgeConfig({ userToken: 'xoxp-EXAMPLE-0005' });
+    expect(sentBody(calls[1])).toEqual({ userToken: 'xoxp-EXAMPLE-0005' });
+    await updateSlackBridgeConfig({ channelMap: { 'ch-design-review': 'C0EXAMPLE01' } });
+    expect(sentBody(calls[2])).toEqual({ channelMap: { 'ch-design-review': 'C0EXAMPLE01' } });
+    // A legacy alias smuggled in by an untyped caller is still never sent.
+    await updateSlackBridgeConfig({ userToken: 'xoxp-EXAMPLE-0006', primaryUserToken: 'xoxp-EXAMPLE-0007' } as never);
+    expect(sentBody(calls[3])).toEqual({ userToken: 'xoxp-EXAMPLE-0006' });
+  });
+
+  it('builds the partial body without undefined fields or a non-object channelMap', () => {
+    expect(configPatchBody({ enabled: true, thinkingEmoji: undefined })).toEqual({ enabled: true });
+    expect(configPatchBody({ channelMap: undefined })).toEqual({});
+    expect(configPatchBody({ channelMap: null as never })).toEqual({});
+    expect(configPatchBody({ channelMap: {} })).toEqual({ channelMap: {} });
+  });
+
+  it('POST /sync has no body and answers 202 { queued }; a stopped bridge is a 409 BRIDGE_STOPPED', async () => {
+    const { calls } = respond(202, { queued: true });
+    await expect(syncSlackBridge()).resolves.toEqual({ queued: true });
+    expect(calls[0]).toMatchObject({ url: '/api/slack-bridge/sync', init: { method: 'POST', cache: 'no-store' } });
+    expect(calls[0]?.init?.body).toBeUndefined();
+    respond(409, { code: 'BRIDGE_STOPPED', error: 'enable the Slack bridge first' });
+    await expect(syncSlackBridge()).rejects.toMatchObject({ status: 409, code: 'BRIDGE_STOPPED' });
+  });
+
+  it('PUT /apps/tokens always sends both fields (two "" clear the pair)', async () => {
+    const { calls } = respond(200, {});
+    await saveSlackBridgeAppTokens({ configurationToken: 'xoxe.xoxp-EXAMPLE-0008', refreshToken: 'xoxe-EXAMPLE-0008' });
+    expect(calls[0]).toMatchObject({ url: '/api/slack-bridge/apps/tokens', init: { method: 'PUT' } });
+    expect(sentBody(calls[0])).toEqual({ configurationToken: 'xoxe.xoxp-EXAMPLE-0008', refreshToken: 'xoxe-EXAMPLE-0008' });
+    await saveSlackBridgeAppTokens({ configurationToken: '', refreshToken: '' });
+    expect(sentBody(calls[1])).toEqual({ configurationToken: '', refreshToken: '' });
+  });
+
+  it('create, update and delete send the contract bodies', async () => {
+    const result = { ok: true, appId: 'A0EXAMPLE11', status: 'install_required', installUrl: 'https://api.slack.com/apps/A0EXAMPLE11/install-on-team', appTokenUrl: 'https://api.slack.com/apps/A0EXAMPLE11/general' };
+    const { calls } = respond(200, result);
+    await expect(createSlackBridgeApp('bot-03')).resolves.toEqual(result);
+    expect(calls[0]).toMatchObject({ url: '/api/slack-bridge/apps/create', init: { method: 'POST' } });
+    expect(sentBody(calls[0])).toEqual({ botId: 'bot-03' });
+    await updateSlackBridgeApp('bot-01', 'A0EXAMPLE01');
+    expect(calls[1]?.url).toBe('/api/slack-bridge/apps/update');
+    expect(sentBody(calls[1])).toEqual({ botId: 'bot-01', appId: 'A0EXAMPLE01' });
+    await deleteSlackBridgeApp('A0EXAMPLE01', 'A0EXAMPLE01');
+    expect(calls[2]?.url).toBe('/api/slack-bridge/apps/delete');
+    expect(sentBody(calls[2])).toEqual({ appId: 'A0EXAMPLE01', confirmAppId: 'A0EXAMPLE01' });
+  });
+
+  it('keeps the Slack detail code of a 502', async () => {
+    respond(502, { code: 'SLACK_API_ERROR', error: 'Slack app operation failed', errorCode: 'invalid_auth' });
+    await expect(createSlackBridgeApp('bot-03')).rejects.toMatchObject({ status: 502, code: 'SLACK_API_ERROR', errorCode: 'invalid_auth' });
   });
 });

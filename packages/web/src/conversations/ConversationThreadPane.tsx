@@ -100,7 +100,7 @@ export function ConversationThreadPane({ thread, kind, bots, onClose, onSend, mo
   /** Puts the composer's images and files in the Host store. */
   upload?: ImUploader | null;
   /** The 0.8 IM composer (rich box, region capture) for this thread. */
-  composerOptions?: Pick<ImComposerProps, 'rich' | 'capture' | 'tools' | 'failure'>;
+  composerOptions?: Pick<ImComposerProps, 'rich' | 'capture' | 'tools' | 'failure' | 'mentionBots'>;
   /** Rows after the replies (merged forwards into this thread). */
   extraRows?: ReactNode;
   /** Disables the thread composer (e.g. offline read-only gating). */

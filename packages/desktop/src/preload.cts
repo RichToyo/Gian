@@ -47,6 +47,10 @@ contextBridge.exposeInMainWorld(
       },
     }),
     openLogs: () => ipcRenderer.invoke('desktop:open-logs'),
+    /** Option-click on a web link: the OS default browser (http/https only;
+     *  the main process re-validates the URL). */
+    openExternalUrl: (url: string) =>
+      ipcRenderer.invoke('desktop:open-external-url', url) as Promise<boolean>,
     /** macOS Quick Look for a local file the app cannot show itself. */
     quickLook: (path: string) => ipcRenderer.invoke('desktop:quick-look', path),
     restartApp: () => ipcRenderer.invoke('desktop:restart-app'),

@@ -8,6 +8,7 @@ import { Button, Chip, EmptyState, cx } from '../ui/index.js';
 import { ProxyBar, Spinner, StatusWord, fill, stageLabel } from './ProxyProgress.js';
 import {
   catalogDate,
+  localProxiesReady,
   catalogNote,
   catalogWantsGitHub,
   formatSize,
@@ -130,7 +131,8 @@ function proxyRowState(t: (key: string) => string, row: ProxyRowModel): { node: 
   }
 }
 
-function CatalogNoteView({ source, syncing, onSync, onGitHubSignIn }: {
+function CatalogNoteView({ ready, source, syncing, onSync, onGitHubSignIn }: {
+  ready: boolean;
   source: ProxyCatalogSource | null;
   syncing: boolean;
   onSync: () => void;
@@ -147,13 +149,14 @@ function CatalogNoteView({ source, syncing, onSync, onGitHubSignIn }: {
       </div>
     );
   }
+  const quiet = ready && note === 'error';
   const stale = note === 'stale';
   const date = shortDate(catalogDate(source));
   return (
-    <div className={cx('agp-catn', stale ? 'tone-warning' : 'tone-danger')} role={stale ? 'status' : 'alert'}
+    <div className={cx('agp-catn', !quiet && (stale ? 'tone-warning' : 'tone-danger'))} role={quiet || stale ? 'status' : 'alert'}
          data-testid="catalog-source-state" data-state={note} title={source?.error?.message ?? undefined}>
-      {stale ? <WifiOff aria-hidden className="agp-catn-ic" /> : <AlertTriangle aria-hidden className="agp-catn-ic" />}
-      <div>
+      {quiet || stale ? <WifiOff aria-hidden className="agp-catn-ic" /> : <AlertTriangle aria-hidden className="agp-catn-ic" />}
+      {quiet ? <div><span>{t('agents.proxy.catalog.localReady')}</span></div> : <div>
         <strong>{stale
           ? (date ? fill(t('agents.proxy.catalog.stale.title'), { date }) : t('agents.proxy.catalog.stale.titleNoDate'))
           : t('agents.proxy.catalog.error.title')}</strong>
@@ -169,7 +172,7 @@ function CatalogNoteView({ source, syncing, onSync, onGitHubSignIn }: {
             </button>
           </span>
         )}
-      </div>
+      </div>}
       <Button variant="ghost" size="sm" icon={syncing ? <Spinner /> : <RefreshCw />} disabled={syncing}
               data-testid="catalog-sync" onClick={onSync}>
         {t(stale ? 'agents.proxy.catalog.refresh' : 'agents.proxy.catalog.retry')}
@@ -290,7 +293,8 @@ export function AgentsListDetail({
             </div>
 
             <div className="agp-group-label" id="agp-group-proxies">{t('agents.group.integrations')}</div>
-            <CatalogNoteView source={source} syncing={syncing} onSync={onSync} onGitHubSignIn={onGitHubSignIn} />
+            <CatalogNoteView ready={localProxiesReady(agents.map(row => row.agent), proxies.map(row => row.item))}
+                             source={source} syncing={syncing} onSync={onSync} onGitHubSignIn={onGitHubSignIn} />
             {catalogLoadError && (
               <div className="agp-catn tone-danger" role="alert" data-testid="catalog-load-error">
                 <AlertTriangle aria-hidden className="agp-catn-ic" />

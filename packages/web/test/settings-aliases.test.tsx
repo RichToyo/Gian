@@ -23,6 +23,7 @@ import {
   type SettingsItemKey,
 } from '../src/settings/registry.js';
 import { SettingsNav, SettingsView } from '../src/settings/SettingsView.js';
+import { resetSlackBridgeCapability } from '../src/settings/slack-bridge/capability.js';
 import { fixtureHost } from './fixtures/conversation-host.js';
 import { sessionContractFixture, stateSyncFixture } from './fixtures/ws-contract.js';
 import { getMockWebSockets, mockFetch } from './setup.js';
@@ -49,7 +50,12 @@ const ALIAS_TABLE: ReadonlyArray<[old: string, item: SettingsItemKey, section: s
   ['companyIm', 'company-im', null],
   ['remote', 'general', null],
   ['custom', 'connectors', null],
+  // v0.8.3 WS-4: the Slack Bridge search key (shown behind features.slackBridge).
+  ['slackBridge', 'slack-bridge', null],
 ];
+
+// The Slack Bridge gate is module state: start every test from "unknown".
+afterEach(() => resetSlackBridgeCapability());
 
 /** The 0.8.1 sidebar keys still open the same place. */
 const V081_SECTIONS: ReadonlyArray<SettingsItemKey> = ['general', 'appearance', 'chat', 'agents', 'automations', 'connectors', 'company-im', 'profile'];
@@ -76,15 +82,15 @@ function shownSections(): string[] {
 }
 
 describe('Settings registry', () => {
-  it('has the 17 keys once each, in five groups (4 · 3 · 3 · 4 · 2) plus the profile row', () => {
+  it('has the 18 keys once each, in five groups (4 · 4 · 3 · 4 · 2) plus the profile row', () => {
     const keys = SETTINGS_ITEMS.map(item => item.key);
-    expect(keys).toHaveLength(17);
-    expect(new Set(keys).size).toBe(17);
+    expect(keys).toHaveLength(18);
+    expect(new Set(keys).size).toBe(18);
     expect([...keys].sort()).toEqual([...SETTINGS_ITEM_KEYS].sort());
     expect(SETTINGS_ITEMS.filter(item => item.group === null).map(item => item.key)).toEqual(['profile']);
     expect(SETTINGS_GROUPS.map(group => settingsGroupItems(group.key).map(item => item.key))).toEqual([
       ['general', 'appearance', 'notifications', 'shortcuts'],
-      ['chat', 'translation', 'company-im'],
+      ['chat', 'translation', 'company-im', 'slack-bridge'],
       ['agents', 'automations', 'connectors'],
       ['files', 'browser', 'terminal', 'openwith'],
       ['archive', 'updates'],
@@ -93,6 +99,8 @@ describe('Settings registry', () => {
       expect(item.page, item.key).toBeTypeOf('function');
       expect(['form', 'list-detail'], item.key).toContain(item.header);
     }
+    // Only Slack Bridge needs a Host feature (0.8.3: features.slackBridge).
+    expect(SETTINGS_ITEMS.filter(item => item.capability).map(item => [item.key, item.capability])).toEqual([['slack-bridge', 'slackBridge']]);
   });
 });
 
@@ -102,6 +110,7 @@ describe('Settings alias table', () => {
   });
 
   it.each(ALIAS_TABLE)('%s opens %s', (old, item, section) => {
+    if (item === 'slack-bridge') resetSlackBridgeCapability('available');
     const link = resolveSettingsLink(old);
     expect(link.section).toBe(item);
     renderAt(link.section);
@@ -127,18 +136,23 @@ describe('Settings alias table', () => {
     expect(resolveSettingsLink('toString').section).toBe('general');
   });
 
-  it('keeps Slack Bridge out of search and opens General for its old key', () => {
-    expect(resolveSettingsLink('slack-bridge')).toEqual({ section: 'general', anchor: null, notice: null });
-    for (const { id, navKey, titleKey, aliases } of SETTINGS_SEARCH_REGISTRY) {
-      expect([id, navKey, titleKey, ...aliases].join(' ')).not.toMatch(/slack[ ._-]?bridge/i);
-    }
+  it('opens Slack Bridge for its key again (0.8.3), and gates its search entries on features.slackBridge', () => {
+    expect(resolveSettingsLink('slack-bridge')).toEqual({ section: 'slack-bridge', anchor: null, notice: null });
+    expect(resolveSettingsLink('slackBridge')).toEqual({ section: 'slack-bridge', anchor: null, notice: null });
+    const slack = SETTINGS_SEARCH_REGISTRY.filter(entry => /slack/i.test(`${entry.id} ${entry.navKey}`));
+    expect(slack.map(entry => entry.id)).toEqual(['slackBridge', 'slackBridge.channels', 'slackBridge.ownerToken', 'slackBridge.appManagement']);
+    for (const entry of slack) expect(entry.capability, entry.id).toBe('slackBridge');
   });
 
   it('routes every Settings search result to an item that shows it', () => {
     for (const entry of SETTINGS_SEARCH_REGISTRY) {
       const link = resolveSettingsLink(entry.navKey);
+      if (entry.capability) resetSlackBridgeCapability('available');
       const { unmount } = renderAt(link.section);
-      if (entry.navKey === 'account') expect(screen.getByTestId('settings8-account'), entry.id).toBeInTheDocument();
+      // Slack Bridge anchors are drawn once the page has read the status
+      // (slack-bridge-v083.test.tsx checks them); the item opens here.
+      if (entry.capability) expect(screen.getByTestId('settings-page'), entry.id).toHaveAttribute('data-section', 'slack-bridge');
+      else if (entry.navKey === 'account') expect(screen.getByTestId('settings8-account'), entry.id).toBeInTheDocument();
       // Agents has no section anchor: Run bots (WS-7) scrolls to its control
       // in the page header (agents-page.test.tsx checks the anchor).
       else if (link.section === 'agents') expect(screen.getByTestId('settings-page'), entry.id).toHaveAttribute('data-section', 'agents');
@@ -198,6 +212,9 @@ async function boot() {
     if (url === '/api/sessions') return json(sync.sessions);
     if (url === '/api/tasks') return json([]);
     if (url === '/api/working_trees') return json([]);
+    // Slack Bridge is gated on features.slackBridge (0.8.3); this Host has it.
+    if (url === '/api/capabilities') return json({ features: { slackBridge: true }, slackBridgeStatus: { available: true } });
+    if (url.startsWith('/api/slack-bridge/')) return json({ error: 'Slack Bridge status is not part of this fixture', code: 'INTERNAL' }, 500);
     return json({ error: `Unexpected fixture request: ${url}` }, 404);
   });
   render(<App />);

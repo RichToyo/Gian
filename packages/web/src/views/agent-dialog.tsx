@@ -5,7 +5,7 @@ import {
   type UserAgentStatus,
 } from '@gian/shared';
 import { loadAgentDraftDefaults } from '../api.js';
-import { AgentLogo } from '../components/AgentLogo.js';
+import { AgentLogo, NO_AGENT_LOGO, builtInAgentLogo } from '../components/AgentLogo.js';
 import { useT } from '../i18n/index.js';
 import { Button, Dialog } from '../ui/index.js';
 
@@ -301,7 +301,7 @@ export function AgentDialog({
           )}
           {selected && (
             <span className="rt-line">
-              <AgentLogo proxy={null} logo={selected.logo} fallback={selected.displayName} size={20} />
+              <AgentLogo proxy={null} logo={builtInAgentLogo(selected.pluginId) ?? NO_AGENT_LOGO} fallback={selected.displayName} size={20} />
               <span className="hint">{selected.tagline}</span>
             </span>
           )}

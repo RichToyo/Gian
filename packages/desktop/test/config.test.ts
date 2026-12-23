@@ -2,12 +2,15 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { environmentSettings, productionHostIsOccupied, resolveDevStartupEnvironment } from '../src/dev-environment.js';
 import {
+  createOpenExternalLinkHandler,
   desktopRequestBoundaryUrls,
   DEV_HOST_URL,
   DEV_WEB_URL,
   isIsolatedMultiInstanceMode,
   isSafeExternalUrl,
   isTrustedDesktopUrl,
+  MAX_EXTERNAL_URL_LENGTH,
+  parseExternalWebUrl,
   parseUserDataDirArg,
   PROD_HOST_URL,
   resolveDesktopApplicationIdentity,
@@ -353,4 +356,79 @@ test('GianDev auto-boots directly into dev mode without an environment picker an
     () => resolveDevStartupEnvironment({ GIAN_DEV_MULTI_INSTANCE: '1', GIAN_DATA_DIR: '/tmp/home/.gian-dev' }, '/tmp/home'),
     /dedicated GIAN_DATA_DIR/,
   );
+});
+
+// 0.8.3 WS-1: the Option-click allowlist (http and https only).
+test('only http and https URLs are allowed, in canonical form', () => {
+  assert.equal(parseExternalWebUrl('https://example.com/docs?q=1#top'), 'https://example.com/docs?q=1#top');
+  assert.equal(parseExternalWebUrl('http://example.com'), 'http://example.com/');
+  assert.equal(parseExternalWebUrl('HTTPS://Example.COM/A'), 'https://example.com/A');
+  assert.equal(parseExternalWebUrl('  https://example.com/a b  '), 'https://example.com/a%20b');
+});
+
+test('every other scheme, relative input and malformed input is refused', () => {
+  for (const candidate of [
+    'mailto:dev@example.com',
+    'file:///etc/passwd',
+    'javascript:alert(1)',
+    'JaVaScRiPt:alert(1)',
+    'data:text/html,<script>alert(1)</script>',
+    'vscode://file/tmp/a.ts',
+    'gian://session/1',
+    'x-apple.systempreferences:com.apple.preference.security',
+    'ftp://example.com/file',
+    'blob:https://example.com/0000',
+    'ws://example.com/socket',
+    '/relative/path',
+    '//example.com/protocol-relative',
+    'example.com',
+    'https://',
+    '',
+    '   ',
+  ]) {
+    assert.equal(parseExternalWebUrl(candidate), null, candidate);
+  }
+});
+
+test('non-string and oversized input is refused', () => {
+  for (const candidate of [undefined, null, 42, {}, ['https://example.com'], new URL('https://example.com')]) {
+    assert.equal(parseExternalWebUrl(candidate), null);
+  }
+  const long = `https://example.com/${'a'.repeat(MAX_EXTERNAL_URL_LENGTH)}`;
+  assert.equal(parseExternalWebUrl(long), null);
+});
+
+test('the IPC handler opens an allowed URL for the main window only', async () => {
+  const opened: string[] = [];
+  const main = { id: 'main' };
+  const handler = createOpenExternalLinkHandler<object>({
+    isTrustedSender: sender => sender === main,
+    openExternal: async url => { opened.push(url); },
+  });
+  assert.equal(await handler({ sender: main }, 'https://example.com/a'), true);
+  assert.equal(await handler({ sender: { id: 'other' } }, 'https://example.com/b'), false);
+  assert.deepEqual(opened, ['https://example.com/a']);
+});
+
+test('the IPC handler never hands a refused scheme to the OS', async () => {
+  const opened: string[] = [];
+  const handler = createOpenExternalLinkHandler<string>({
+    isTrustedSender: () => true,
+    openExternal: async url => { opened.push(url); },
+  });
+  for (const candidate of ['mailto:dev@example.com', 'file:///etc/passwd', 'javascript:alert(1)', 'data:,x', 'gian://x', '/a', 7]) {
+    assert.equal(await handler({ sender: 'main' }, candidate), false);
+  }
+  assert.deepEqual(opened, []);
+});
+
+test('an OS failure reports false instead of throwing', async () => {
+  const errors: unknown[] = [];
+  const handler = createOpenExternalLinkHandler<string>({
+    isTrustedSender: () => true,
+    openExternal: async () => { throw new Error('no default browser'); },
+    onError: error => { errors.push(error); },
+  });
+  assert.equal(await handler({ sender: 'main' }, 'https://example.com'), false);
+  assert.equal(errors.length, 1);
 });

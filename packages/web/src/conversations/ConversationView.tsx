@@ -37,6 +37,7 @@ import type { DecisionTarget } from './decision-answers.js';
 import { ConversationThreadPane, ThreadHead, type FollowControl, type ThreadSend } from './ConversationThreadPane.js';
 import { TasksSection, type TaskActions } from './TasksSection.js';
 import { Slot, useGroupSlots } from './group-slots.js';
+import { memberBots } from '../bots/groups/group-model.js';
 import { messageTitle, ownerPost, ownerReply, rootSummary, timelineItems, visibleReadAck } from './thread-model.js';
 import type { FollowedThread } from './followed-threads.js';
 import { observeRead, readFollowed } from './thread-reads.js';
@@ -159,6 +160,7 @@ export function ConversationView({ store, channelId, bots: botLooks, pane, onPan
   const state = snapshot.channels.get(channelId) ?? store.channel(channelId);
   const entry = snapshot.directory.find(item => item.channelId === channelId) ?? null;
   const kind = entry?.kind ?? 'dm';
+  const mentionBots = useMemo(() => kind === 'group' ? memberBots(entry) : [], [kind, entry]);
   // Members without a look here (a bot on another of the owner's Gians,
   // 0.7.7) go by their member names; this Gian's bots keep their looks.
   const bots = useMemo(() => {
@@ -737,7 +739,7 @@ export function ConversationView({ store, channelId, bots: botLooks, pane, onPan
         disabled={offlineReadOnly}
         offlineNotice={threadOfflineNotice}
         extraRows={cards.filter(card => card.target.rootId === thread.root.id && !threadIds.has(card.id)).map(card => <ForwardedRow key={card.id} card={card} bots={bots} />)}
-        {...(im ? { composerOptions: { rich: true, capture: captureFor(thread.root.id),
+        {...(im ? { composerOptions: { rich: true, mentionBots, capture: captureFor(thread.root.id),
           tools: <SendTranslateToggle translation={tr} testId="thread-composer" />,
           failure: translateFailure(scopeKey(channelId, thread.root.id)) } } : {})}
       />
@@ -757,8 +759,11 @@ export function ConversationView({ store, channelId, bots: botLooks, pane, onPan
 
   // This conversation's threads (the head's Threads button): roots with
   // replies in the loaded history, latest reply first.
-  const threadRoots = [...roots.values()].filter(root => rootSummary(root) !== null && !(root.deletedAt != null && root.deletedAt > 0))
-    .sort((a, b) => (b.summary.latestReply?.at ?? b.createdAt) - (a.summary.latestReply?.at ?? a.createdAt));
+  const threadRoots = useMemo(() => {
+    if (!threadsOpen) return [];
+    return [...roots.values()].filter(root => rootSummary(root) !== null && !(root.deletedAt != null && root.deletedAt > 0))
+      .sort((a, b) => (b.summary.latestReply?.at ?? b.createdAt) - (a.summary.latestReply?.at ?? a.createdAt));
+  }, [threadsOpen, roots]);
   const threadsPane = threadsOpen ? (
     <PanelSideDrawer hostRef={viewRef} storageId="conversation-threads" scope="conversation-threads" defaultWidth={THREAD_PANE_DEFAULT_WIDTH} minWidth={THREAD_PANE_MIN_WIDTH}
                      ariaLabel={t('im.head.threads')} testId="threads-pane" className="cv-thread-drawer" title={t('im.head.threads')}
@@ -936,7 +941,7 @@ export function ConversationView({ store, channelId, bots: botLooks, pane, onPan
               {offlineNotice}
               <ImComposer composer={composer} upload={composerUpload} placeholder={placeholder} testId="main-composer" retryTestId="main-retry"
                           className="cv-main-composer" disabled={!history || offlineReadOnly}
-                      {...(im ? { rich: true, capture: captureFor(null), hideMentionButton: kind === 'group' && Boolean(slots.mentionPicker), onEditLast: editLast,
+                      {...(im ? { rich: true, mentionBots, capture: captureFor(null), hideMentionButton: kind === 'group' && Boolean(slots.mentionPicker), onEditLast: editLast,
                         tools: <SendTranslateToggle translation={tr} testId="main-composer" />,
                         failure: translateFailure(scope) } : {})}
                       failedLabel={t('channel.failed')} sendLabel={t('conversations.composer.send')} retryLabel={t('conversations.composer.retry')}

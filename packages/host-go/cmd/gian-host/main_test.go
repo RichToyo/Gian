@@ -751,7 +751,7 @@ func TestNodeSpawnParentManagedStdinEOF(t *testing.T) {
 
 	tmpDir := t.TempDir()
 	binPath := filepath.Join(tmpDir, "gian-host-testbin")
-	buildCmd := exec.Command("go", "build", "-tags", "sqlite_fts5", "-o", binPath, ".")
+	buildCmd := exec.Command("go", "build", "-tags", "sqlite_fts5,gian_test_keychain", "-o", binPath, ".")
 	if out, err := buildCmd.CombinedOutput(); err != nil {
 		t.Fatalf("build gian-host test binary: %v\n%s", err, string(out))
 	}

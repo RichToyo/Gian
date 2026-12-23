@@ -34,6 +34,13 @@ func TestOwnerProfileHostPersistence(t *testing.T) {
 		t.Fatalf("unexpected save state: %+v", saved)
 	}
 
+	saved.Look = json.RawMessage(`{"kind":"letter","color":"teal","dataUrl":"data:image/png;base64,iVBORw0KGgo="}`)
+	if _, err := svc.PutProfile(ctx, saved); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.PutProfile(ctx, im.OwnerProfile{Look: json.RawMessage(`{"kind":"letter","color":"teal","dataUrl":"invalid"}`)}); err == nil {
+		t.Fatal("accepted an invalid retained upload")
+	}
 	restarted, err := im.NewService(ctx, im.ServiceOptions{Store: store})
 	if err != nil {
 		t.Fatal(err)

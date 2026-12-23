@@ -98,6 +98,7 @@ func newM2Runtime(
 		BundledProxies:     bundledEntries,
 		DevRuntimeBins:     devRuntimes,
 		AutoSpawnOnInspect: true,
+		BackgroundQuota:    true,
 		DataDir:            cfg.DataDir,
 		SecretStore:        secStore,
 	})

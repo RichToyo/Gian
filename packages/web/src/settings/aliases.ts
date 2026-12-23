@@ -22,7 +22,8 @@ export type NavKey =
   | 'notifications'
   | 'updates'
   | 'account'
-  | 'companyIm';
+  | 'companyIm'
+  | 'slackBridge';
 
 /**
  * Old Settings deep links (v0.8.2 WS-3a, ia-removal-map.md §2.3). Every key
@@ -63,6 +64,8 @@ export const SETTINGS_LINK_ALIASES: Readonly<Record<NavKey | 'remote' | 'custom'
   updates: { section: 'updates', anchor: 'settings-section-updates' },
   account: { section: 'profile', anchor: 'settings-section-account' },
   companyIm: { section: 'company-im' },
+  // v0.8.3 WS-4: Slack Bridge search entries (gated on features.slackBridge).
+  slackBridge: { section: 'slack-bridge' },
   remote: { section: 'general', anchor: false, notice: 'remote-removed' },
   custom: { section: 'connectors' },
 };
@@ -77,6 +80,7 @@ const ITEM_KEYS: Readonly<Record<SettingsItemKey, true>> = {
   chat: true,
   translation: true,
   'company-im': true,
+  'slack-bridge': true,
   agents: true,
   automations: true,
   connectors: true,

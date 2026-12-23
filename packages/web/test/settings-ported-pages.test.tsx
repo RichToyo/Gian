@@ -94,6 +94,28 @@ describe('Settings › ported pages (moved from the Panel-2 redesign tests)', ()
     expect(screen.queryByTestId('settings8-shortcuts-im')).toBeNull();
   });
 
+  // 0.8.3 WS-1: Option-click opens a link in the default browser. One fixed,
+  // read-only row under Navigation, found by its label or the modifier words.
+  it('lists Option-click for links under Navigation and finds it by search', () => {
+    renderSettingsPage('shortcuts', config());
+    const section = screen.getByTestId('settings8-shortcuts-navigation');
+    const card = screen.getByTestId('settings8-shortcuts-links');
+    expect(section.contains(card)).toBe(true);
+    expect(card.querySelectorAll('.set-shortcut')).toHaveLength(1);
+    expect(card.textContent).toContain('Open a link in your default browser');
+    expect([...card.querySelectorAll('kbd')].map(kbd => kbd.textContent)).toEqual(['⌥', 'Click']);
+    expect(card.querySelector('button')).toBeNull();
+    const search = screen.getByTestId('settings8-shortcuts-search');
+    for (const query of ['default browser', 'option', 'alt', 'click']) {
+      fireEvent.change(search, { target: { value: query } });
+      expect(screen.getByTestId('settings8-shortcuts-links')).toBeTruthy();
+    }
+    fireEvent.change(search, { target: { value: 'unread' } });
+    expect(screen.queryByTestId('settings8-shortcuts-links')).toBeNull();
+    fireEvent.change(search, { target: { value: 'terminal' } });
+    expect(screen.queryByTestId('settings8-shortcuts-links')).toBeNull();
+  });
+
   it('gives Diffs a functional settings page backed by tools preferences', async () => {
     renderSettingsPage('files', config());
     fireEvent.change(screen.getByRole('combobox', { name: 'Default layout' }), {

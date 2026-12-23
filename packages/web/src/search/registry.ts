@@ -42,6 +42,9 @@ export interface SettingSearchEntry {
   titleKey: string;
   /** Extra manual aliases (either language), matched case-insensitively. */
   aliases: string[];
+  /** A Host feature the entry needs; left out of search while it is not
+   *  available (0.8.3: Slack Bridge, `features.slackBridge`). */
+  capability?: 'slackBridge';
 }
 
 const SECTION_ENTRIES: readonly SettingSearchEntry[] = [
@@ -60,6 +63,7 @@ const SECTION_ENTRIES: readonly SettingSearchEntry[] = [
   { id: 'notifications', navKey: 'notifications', titleKey: 'settings.section.notifications', aliases: ['alerts'] },
   { id: 'updates', navKey: 'updates', titleKey: 'settings.section.updates', aliases: ['upgrade'] },
   { id: 'account', navKey: 'account', titleKey: 'settings.section.account', aliases: ['sign in', 'login'] },
+  { id: 'slackBridge', navKey: 'slackBridge', titleKey: 'settings8.nav.slackBridge', aliases: ['slack', 'bridge', 'slack app'], capability: 'slackBridge' },
 ];
 
 /** Control-level entries: every `control` is a real `settings-control-*`
@@ -82,12 +86,21 @@ const CONTROL_ENTRIES: readonly SettingSearchEntry[] = [
   { id: 'chat.minimap', navKey: 'chat', control: 'chat.minimap', titleKey: 'settings.display.minimap.hint', aliases: ['minimap'] },
   { id: 'files.openOn', navKey: 'files', control: 'files.openOn', titleKey: 'settings.tool.files.openOn', aliases: ['open files in'] },
   { id: 'diffs.layout', navKey: 'diffs', control: 'diffs.layout', titleKey: 'settings.tool.diffs.layout', aliases: ['diff layout', 'split diff'] },
+  // v0.8.3 WS-4: Settings › Slack Bridge (anchors rendered by SlackBridgePage).
+  { id: 'slackBridge.channels', navKey: 'slackBridge', control: 'slackBridge.channels', titleKey: 'slackBridge.channels.caption', aliases: ['slack channels', 'channel discovery', 'sync slack'], capability: 'slackBridge' },
+  { id: 'slackBridge.ownerToken', navKey: 'slackBridge', control: 'slackBridge.ownerToken', titleKey: 'slackBridge.ownerToken.label', aliases: ['slack user token', 'xoxp', 'owner token'], capability: 'slackBridge' },
+  { id: 'slackBridge.appManagement', navKey: 'slackBridge', control: 'slackBridge.appManagement', titleKey: 'slackBridge.apps.caption', aliases: ['slack app manifest', 'configuration token', 'create slack app'], capability: 'slackBridge' },
 ];
 
 export const SETTINGS_SEARCH_REGISTRY: readonly SettingSearchEntry[] = [
   ...SECTION_ENTRIES,
   ...CONTROL_ENTRIES,
 ];
+
+/** The entries search offers, given which Host features are available. */
+export function availableSettingEntries(available: { slackBridge: boolean }): SettingSearchEntry[] {
+  return SETTINGS_SEARCH_REGISTRY.filter(entry => !entry.capability || available[entry.capability]);
+}
 
 /** The DOM anchor a settings deep link scrolls to. `null` for standalone
  *  sections (archive/adopt render their own page — no scroll target). */

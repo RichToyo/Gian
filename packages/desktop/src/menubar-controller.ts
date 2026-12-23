@@ -1,14 +1,14 @@
 import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, nativeTheme, powerMonitor, screen, session, Tray } from 'electron';
 import {
   DEFAULT_DARK_SKIN, DEFAULT_LIGHT_SKIN, isAppearanceMode, isAttentionNavigationTarget, isDarkSkinId,
-  isLightSkinId, isMenubarAppearance, isMenubarId, isMenubarNavigation, isMenubarPending,
+  isLightSkinId, isMenubarAppearance, isMenubarId, isMenubarNavigation,
   isMenubarPreferences, isMenubarSnapshot, isOfficialQuotaSnapshot, isSidebarTranslucency,
   isUsageClearRequest, isUsageSelection, lookupSkin, resolveSkinFrameState,
   type MenubarAppearance, type MenubarChange, type MenubarPreferences, type SkinId,
 } from '@gian/shared';
-import { FileMenubarPreferences, formatTrayTitle, isMenubarResource, menubarBounds, MenubarPanelAnchor, MENUBAR_MAX_HEIGHT, MENUBAR_WIDTH } from './menubar-state.js';
+import { FileMenubarPreferences, formatTrayTitle, isMenubarResource, isMenubarSnapshotV2, menubarBounds, MenubarPanelAnchor, MENUBAR_MAX_HEIGHT, MENUBAR_WIDTH } from './menubar-state.js';
 
-const CHANNELS = ['snapshot', 'pending', 'quota', 'quota-refresh', 'preferences', 'preferences-set', 'appearance', 'navigate', 'clear', 'hide'];
+const CHANNELS = ['snapshot', 'snapshot-v2', 'pending', 'quota', 'quota-refresh', 'preferences', 'preferences-set', 'appearance', 'navigate', 'clear', 'hide'];
 
 export class MenubarController {
   private panel: BrowserWindow | null = null;
@@ -93,8 +93,6 @@ export class MenubarController {
     this.tray.on('right-click', () => this.tray.popUpContextMenu(Menu.buildFromTemplate([
       { label: 'Show Today Tokens', type: 'checkbox', checked: this.preferences.showTokens,
         click: item => { this.preferences.showTokens = item.checked; store.save(this.preferences); void this.refreshLocal(); } },
-      { label: 'Show Todo Count', type: 'checkbox', checked: this.preferences.showTodoCount,
-        click: item => { this.preferences.showTodoCount = item.checked; store.save(this.preferences); void this.refreshLocal(); } },
       { type: 'separator' }, { label: 'Quit Gian', click: options.quit },
     ])));
     for (const name of CHANNELS) ipcMain.handle(`menubar:${name}`, async (event, value: unknown) => {
@@ -102,10 +100,13 @@ export class MenubarController {
         || event.senderFrame !== this.panel.webContents.mainFrame
         || event.senderFrame.url !== this.entry.href || this.suspended) throw new Error('Menubar request rejected');
       switch (name) {
+        case 'snapshot-v2':
+          if (!isUsageSelection(value)) throw new Error('Invalid selection');
+          return this.checked(`/api/menubar/snapshot?version=2&mode=${value.mode}&period=${value.period}`, isMenubarSnapshotV2);
         case 'snapshot':
           if (!isUsageSelection(value)) throw new Error('Invalid selection');
           return this.checked(`/api/menubar/snapshot?mode=${value.mode}&period=${value.period}`, isMenubarSnapshot);
-        case 'pending': return this.checked('/api/menubar/pending', isMenubarPending);
+        case 'pending': return { pendingTotal: 0, pending: [] };
         case 'quota': return this.checked('/api/agents/official-quota', isOfficialQuotaSnapshot);
         case 'quota-refresh':
           if (!isMenubarId(value)) throw new Error('Invalid Agent');
@@ -292,13 +293,12 @@ export class MenubarController {
     try {
       const snapshot = await this.checked('/api/menubar/snapshot?mode=calendar&period=day', isMenubarSnapshot);
       if (this.disposed || this.suspended || revision !== this.lifecycleRevision) return;
-      const tokens = snapshot.today.totalTokens;
-      const count = snapshot.pendingTotal;
-      if (!Number.isSafeInteger(tokens) || tokens < 0 || !Number.isSafeInteger(count) || count < 0) throw new Error('Invalid local snapshot');
-      const title = formatTrayTitle(tokens, count, this.preferences);
+      const reads = snapshot.today.cacheReadTokens ?? 0;
+      const tokens = Math.max(0, snapshot.today.totalTokens - reads);
+      const title = formatTrayTitle(tokens, this.preferences);
       if (title !== this.lastTitle) { this.tray.setTitle(title, { fontType: 'monospacedDigit' }); this.lastTitle = title; }
-      this.tray.setToolTip(`Gian: ${tokens.toLocaleString('en')} tokens today, ${count} Todo`);
-      const localKey = JSON.stringify([snapshot.today.generation, snapshot.today.revision, snapshot.today.from, snapshot.pendingTotal, snapshot.pending]);
+      this.tray.setToolTip(`Gian: ${tokens.toLocaleString('en')} active tokens today, ${reads.toLocaleString('en')} cache reads`);
+      const localKey = JSON.stringify([snapshot.today.generation, snapshot.today.revision, snapshot.today.from]);
       const minute = Math.floor(snapshot.asOf / 60_000);
       if (this.panel?.isVisible() && (localKey !== this.lastLocalKey || minute !== this.lastPanelMinute)) {
         this.changed({ type: 'local' });

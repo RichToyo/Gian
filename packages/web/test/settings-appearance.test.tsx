@@ -145,15 +145,25 @@ describe('Settings › Appearance', () => {
     await waitFor(() => expect(saved()).toEqual([{ appearance_mode: 'system' }]));
   });
 
-  it('lists ten light and ten dark skins, solid before gradient, with names and characters', () => {
+  it('lists 17 light and 15 dark skins, solid before gradient, with names and characters', () => {
     renderSettingsPage('appearance', skinConfig());
     const light = within(screen.getByTestId('appearance-skins-light')).getAllByRole('radio');
     const dark = within(screen.getByTestId('appearance-skins-dark')).getAllByRole('radio');
     expect(light.map(radio => radio.dataset.testid)).toEqual([
       'default-light', 'porcelain', 'wisteria', 'harbor', 'spruce', 'terracotta',
       'opaline', 'celadon', 'marmalade', 'kingfisher',
+      'peony-mist', 'apricot-glow', 'meadow-sky', 'almond-rose', 'sky-blush', 'lagoon-iris', 'coral-silk',
     ].map(id => `appearance-skin-${id}`));
-    expect(dark).toHaveLength(10);
+    expect(dark.map(radio => radio.dataset.testid)).toEqual([
+      'default-dark', 'basalt', 'lantern', 'tidewater', 'fernlight', 'mulberry',
+      'nocturne', 'abyssal', 'cinder', 'moonstone',
+      'indigo-slate', 'emerald-tide', 'olive-grove', 'amber-canopy', 'chestnut-gold',
+    ].map(id => `appearance-skin-${id}`));
+    expect(within(screen.getByTestId('appearance-skins-light')).getByRole('group', { name: 'Gradient' }).querySelectorAll('[role="radio"]')).toHaveLength(11);
+    expect(within(screen.getByTestId('appearance-skins-dark')).getByRole('group', { name: 'Gradient' }).querySelectorAll('[role="radio"]')).toHaveLength(9);
+    expect(screen.getByTestId('appearance-skin-sky-blush')).toHaveAccessibleName('Sky Blush, gradient sidebar');
+    expect(screen.getByTestId('appearance-skin-sky-blush')).toHaveAccessibleDescription(/cotton-candy pink/);
+    expect(screen.getByTestId('appearance-skin-chestnut-gold')).toHaveAccessibleName('Chestnut Gold, gradient sidebar');
     expect(screen.getByTestId('appearance-skin-harbor')).toHaveAccessibleName('Harbor, solid sidebar');
     expect(screen.getByTestId('appearance-skin-default-light')).toHaveAccessibleName('Default Light, translucent sidebar');
     expect(screen.getByTestId('appearance-skin-opaline')).toHaveAccessibleName('Opaline, gradient sidebar');
@@ -177,6 +187,31 @@ describe('Settings › Appearance', () => {
     expect(document.activeElement).toBe(screen.getByTestId('appearance-skin-porcelain'));
     fireEvent.keyDown(screen.getByTestId('appearance-skin-default-light'), { key: 'ArrowDown' });
     await waitFor(() => expect(saved()).toContainEqual({ skin_light: 'opaline' }));
+    // The gradient group wraps to a second row of the same six columns.
+    fireEvent.keyDown(screen.getByTestId('appearance-skin-opaline'), { key: 'ArrowDown' });
+    await waitFor(() => expect(saved()).toContainEqual({ skin_light: 'meadow-sky' }));
+    fireEvent.keyDown(screen.getByTestId('appearance-skin-meadow-sky'), { key: 'End' });
+    await waitFor(() => expect(saved()).toContainEqual({ skin_light: 'coral-silk' }));
+  });
+
+  it('moves by three when a narrow page lays the grid out in three columns (720 px window)', async () => {
+    const real = window.getComputedStyle.bind(window);
+    const spy = vi.spyOn(window, 'getComputedStyle').mockImplementation((element, pseudo) => {
+      const style = real(element, pseudo);
+      if (!(element as Element).classList?.contains('apr-grid')) return style;
+      return new Proxy(style, { get: (target, key) => (key === 'gridTemplateColumns' ? '109px 109px 109px' : Reflect.get(target, key)) });
+    });
+    try {
+      renderSettingsPage('appearance', skinConfig());
+      fireEvent.keyDown(screen.getByTestId('appearance-skin-default-light'), { key: 'ArrowDown' });
+      await waitFor(() => expect(saved()).toEqual([{ skin_light: 'harbor' }]));
+      fireEvent.keyDown(screen.getByTestId('appearance-skin-harbor'), { key: 'ArrowDown' });
+      await waitFor(() => expect(saved()).toContainEqual({ skin_light: 'opaline' }));
+      fireEvent.keyDown(screen.getByTestId('appearance-skin-opaline'), { key: 'ArrowDown' });
+      await waitFor(() => expect(saved()).toContainEqual({ skin_light: 'kingfisher' }));
+    } finally {
+      spy.mockRestore();
+    }
   });
 
   it('Q18: a skin picked for the mode not on screen is only stored (no flip, a note with Undo)', async () => {

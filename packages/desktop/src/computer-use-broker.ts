@@ -24,7 +24,7 @@ export interface ComputerUseBrokerCall {
 
 export interface ComputerUseBrokerHandler {
   call(method: ComputerUseMethod, params: ComputerUseParams): Promise<unknown>;
-  setEnabled?(enabled: boolean): void;
+  setEnabled?(enabled: boolean, restore?: boolean): void;
 }
 
 export function resolveComputerUseBrokerSocketPath(identity: string, temporaryDirectory = tmpdir()): string {
@@ -89,7 +89,7 @@ export class ComputerUseBroker {
       }
       if (call.method === 'computer.configure') {
         if (!handler.setEnabled) throw new ComputerUseError('EXECUTOR_NOT_READY', 'Computer Use control is not available');
-        handler.setEnabled(call.params['enabled'] === true);
+        handler.setEnabled(call.params['enabled'] === true, call.params['restore'] === true);
         sendJson(response, 200, { ok: true, data: { enabled: call.params['enabled'] === true } });
         return;
       }
@@ -121,8 +121,11 @@ function parseCall(value: unknown): ComputerUseBrokerCall | null {
   if (typeof identity['session_id'] !== 'string' || !identity['session_id'].trim() || identity['session_id'].length > 512
     || identity['caller_id'] !== `internal-session:${identity['session_id']}`) return null;
   if (!input['params'] || typeof input['params'] !== 'object' || Array.isArray(input['params'])) return null;
-  if (input['method'] === 'computer.configure'
-    && (Object.keys(input['params']).length !== 1 || typeof (input['params'] as ComputerUseParams)['enabled'] !== 'boolean')) return null;
+  if (input['method'] === 'computer.configure') {
+    const params = input['params'] as ComputerUseParams;
+    if (typeof params['enabled'] !== 'boolean' || Object.keys(params).some(key => !['enabled', 'restore'].includes(key))) return null;
+    if ('restore' in params && params['restore'] !== true) return null;
+  }
   return {
     method: input['method'],
     params: input['params'] as ComputerUseParams,

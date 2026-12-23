@@ -118,16 +118,26 @@ func TestSettingsSkinsPersistenceAndValidation(t *testing.T) {
 		t.Fatalf("expected nil after clearing, got trans=%v opacity=%v", cleared.SidebarTranslucency, cleared.FrameOpacity)
 	}
 
-	// 5. All 8 gradient skins are accepted in their respective mode slots.
-	for _, lightGrad := range []string{"opaline", "celadon", "marmalade", "kingfisher"} {
+	// 5. All 20 gradient skins (8 from v0.8.2, 12 from v0.8.3) are accepted in their respective mode slots.
+	for _, lightGrad := range []string{"opaline", "celadon", "marmalade", "kingfisher",
+		"peony-mist", "apricot-glow", "meadow-sky", "almond-rose", "sky-blush", "lagoon-iris", "coral-silk"} {
 		if _, err := db.Settings().Patch(ctx, map[string]any{"skin_light": lightGrad}); err != nil {
 			t.Fatalf("expected light gradient skin %q accepted, got %v", lightGrad, err)
 		}
 	}
-	for _, darkGrad := range []string{"nocturne", "abyssal", "cinder", "moonstone"} {
+	for _, darkGrad := range []string{"nocturne", "abyssal", "cinder", "moonstone",
+		"indigo-slate", "emerald-tide", "olive-grove", "amber-canopy", "chestnut-gold"} {
 		if _, err := db.Settings().Patch(ctx, map[string]any{"skin_dark": darkGrad}); err != nil {
 			t.Fatalf("expected dark gradient skin %q accepted, got %v", darkGrad, err)
 		}
+	}
+	// The last v0.8.3 picks persist and load back unchanged.
+	persisted, err := db.Settings().Load(ctx)
+	if err != nil {
+		t.Fatalf("reload v0.8.3 gradient skins: %v", err)
+	}
+	if persisted.SkinLight != "coral-silk" || persisted.SkinDark != "chestnut-gold" {
+		t.Fatalf("expected coral-silk / chestnut-gold after reload, got %q / %q", persisted.SkinLight, persisted.SkinDark)
 	}
 
 	// 6. Reject mode mismatches, unknown skin IDs, removed reduce_transparency, and invalid translucency/opacity.
@@ -137,6 +147,8 @@ func TestSettingsSkinsPersistenceAndValidation(t *testing.T) {
 		{"skin_light": "nocturne"},     // dark gradient skin in light slot
 		{"skin_dark": "default-light"}, // light skin in dark slot
 		{"skin_dark": "opaline"},       // light gradient skin in dark slot
+		{"skin_light": "indigo-slate"}, // v0.8.3 dark gradient skin in light slot
+		{"skin_dark": "sky-blush"},     // v0.8.3 light gradient skin in dark slot
 		{"skin_light": "nonexistent"},
 		{"skin_dark": "nonexistent"},
 		{"sidebar_translucency": "yes"},

@@ -25,14 +25,11 @@ func newSplitClient(rt *Runtime, local, remote sdk.Client) *splitClient {
 	return &splitClient{rt: rt, local: local, remote: remote}
 }
 
-func (s *splitClient) isLocal(convID string) bool {
-	if s.local == nil {
-		return false
+func (s *splitClient) isLocal(ctx context.Context, convID string) (bool, error) {
+	if s.local == nil || s.remote == nil {
+		return s.local != nil, nil
 	}
-	if s.remote == nil {
-		return true
-	}
-	return s.rt.IsLocalConversation(convID)
+	return s.rt.resolveRoute(ctx, convID)
 }
 
 func (s *splitClient) mapActor(actor contract.Actor) contract.Actor {
@@ -82,7 +79,11 @@ func (s *splitClient) mapMemberIDs(ids []string) []string {
 // --- store.Reader ---
 
 func (s *splitClient) GetConversation(ctx context.Context, id string) (contract.Conversation, error) {
-	if s.isLocal(id) {
+	local, routeErr := s.isLocal(ctx, id)
+	if routeErr != nil {
+		return contract.Conversation{}, routeErr
+	}
+	if local {
 		return s.local.GetConversation(ctx, id)
 	}
 	return s.remote.GetConversation(ctx, id)
@@ -103,18 +104,25 @@ func (s *splitClient) ListConversations(ctx context.Context, company string) ([]
 		if s.local == nil {
 			return nil, nil
 		}
-		return s.local.ListConversations(ctx, DefaultLocalCompanyID)
+		return s.rt.ListLocalConversations(ctx)
 	}
 
+	epoch := s.rt.routeVersion()
 	var localConvs []contract.Conversation
+	var localErr error
 	if s.local != nil {
-		if lc, err := s.local.ListConversations(ctx, DefaultLocalCompanyID); err == nil && len(lc) > 0 {
-			localConvs = lc
-			s.rt.recordLocalConversations(lc)
+		localConvs, localErr = s.local.ListConversations(ctx, DefaultLocalCompanyID)
+		if localErr != nil {
+			localConvs = nil
 		}
 	}
-
 	remoteConvs, remoteErr := s.remote.ListConversations(ctx, company)
+	if s.local != nil && localErr == nil {
+		if remoteErr != nil {
+			remoteConvs = nil
+		}
+		s.rt.recordRoutes(epoch, localConvs, remoteConvs)
+	}
 	if remoteErr != nil {
 		// If remote is unavailable or auth-blocked, keep local-only conversations
 		// accessible when any exist; otherwise preserve remote error semantics.
@@ -178,28 +186,44 @@ func (s *splitClient) ListDiscoverableChannels(ctx context.Context, companyID, q
 }
 
 func (s *splitClient) GetMember(ctx context.Context, id, member string) (contract.Member, error) {
-	if s.isLocal(id) {
+	local, routeErr := s.isLocal(ctx, id)
+	if routeErr != nil {
+		return contract.Member{}, routeErr
+	}
+	if local {
 		return s.local.GetMember(ctx, id, s.mapMemberID(member))
 	}
 	return s.remote.GetMember(ctx, id, member)
 }
 
 func (s *splitClient) ListMembers(ctx context.Context, id string) ([]contract.Member, error) {
-	if s.isLocal(id) {
+	local, routeErr := s.isLocal(ctx, id)
+	if routeErr != nil {
+		return nil, routeErr
+	}
+	if local {
 		return s.local.ListMembers(ctx, id)
 	}
 	return s.remote.ListMembers(ctx, id)
 }
 
 func (s *splitClient) GetMessage(ctx context.Context, id, message string) (contract.Message, error) {
-	if s.isLocal(id) {
+	local, routeErr := s.isLocal(ctx, id)
+	if routeErr != nil {
+		return contract.Message{}, routeErr
+	}
+	if local {
 		return s.local.GetMessage(ctx, id, message)
 	}
 	return s.remote.GetMessage(ctx, id, message)
 }
 
 func (s *splitClient) ListMessages(ctx context.Context, id, root string) ([]contract.Message, error) {
-	if s.isLocal(id) {
+	local, routeErr := s.isLocal(ctx, id)
+	if routeErr != nil {
+		return nil, routeErr
+	}
+	if local {
 		return s.local.ListMessages(ctx, id, root)
 	}
 	return s.remote.ListMessages(ctx, id, root)
@@ -207,7 +231,11 @@ func (s *splitClient) ListMessages(ctx context.Context, id, root string) ([]cont
 
 func (s *splitClient) SearchMessages(ctx context.Context, companyID, convID string, visibleActorIDs []string, query string, limit int) ([]contract.Message, error) {
 	if convID != "" {
-		if s.isLocal(convID) {
+		local, routeErr := s.isLocal(ctx, convID)
+		if routeErr != nil {
+			return nil, routeErr
+		}
+		if local {
 			return s.local.SearchMessages(ctx, DefaultLocalCompanyID, convID, s.mapMemberIDs(visibleActorIDs), query, limit)
 		}
 		return s.remote.SearchMessages(ctx, companyID, convID, visibleActorIDs, query, limit)
@@ -249,7 +277,11 @@ func (s *splitClient) SearchMessages(ctx context.Context, companyID, convID stri
 }
 
 func (s *splitClient) ListPins(ctx context.Context, id string) ([]contract.Pin, error) {
-	if s.isLocal(id) {
+	local, routeErr := s.isLocal(ctx, id)
+	if routeErr != nil {
+		return nil, routeErr
+	}
+	if local {
 		return s.local.ListPins(ctx, id)
 	}
 	return s.remote.ListPins(ctx, id)
@@ -257,7 +289,11 @@ func (s *splitClient) ListPins(ctx context.Context, id string) ([]contract.Pin, 
 
 func (s *splitClient) ListSaved(ctx context.Context, id, member string) ([]contract.SavedItem, error) {
 	if id != "" {
-		if s.isLocal(id) {
+		local, routeErr := s.isLocal(ctx, id)
+		if routeErr != nil {
+			return nil, routeErr
+		}
+		if local {
 			return s.local.ListSaved(ctx, id, s.mapMemberID(member))
 		}
 		return s.remote.ListSaved(ctx, id, member)
@@ -281,7 +317,11 @@ func (s *splitClient) ListSaved(ctx context.Context, id, member string) ([]contr
 
 func (s *splitClient) ListDrafts(ctx context.Context, id, member string) ([]contract.Draft, error) {
 	if id != "" {
-		if s.isLocal(id) {
+		local, routeErr := s.isLocal(ctx, id)
+		if routeErr != nil {
+			return nil, routeErr
+		}
+		if local {
 			return s.local.ListDrafts(ctx, id, s.mapMemberID(member))
 		}
 		return s.remote.ListDrafts(ctx, id, member)
@@ -304,28 +344,44 @@ func (s *splitClient) ListDrafts(ctx context.Context, id, member string) ([]cont
 }
 
 func (s *splitClient) ListThreadFollows(ctx context.Context, id, member string) ([]contract.ThreadFollow, error) {
-	if s.isLocal(id) {
+	local, routeErr := s.isLocal(ctx, id)
+	if routeErr != nil {
+		return nil, routeErr
+	}
+	if local {
 		return s.local.ListThreadFollows(ctx, id, s.mapMemberID(member))
 	}
 	return s.remote.ListThreadFollows(ctx, id, member)
 }
 
 func (s *splitClient) GetReadCursor(ctx context.Context, id, member string) (contract.ReadCursor, error) {
-	if s.isLocal(id) {
+	local, routeErr := s.isLocal(ctx, id)
+	if routeErr != nil {
+		return contract.ReadCursor{}, routeErr
+	}
+	if local {
 		return s.local.GetReadCursor(ctx, id, s.mapMemberID(member))
 	}
 	return s.remote.GetReadCursor(ctx, id, member)
 }
 
 func (s *splitClient) GetThreadReadCursor(ctx context.Context, id, member, root string) (contract.ThreadReadCursor, error) {
-	if s.isLocal(id) {
+	local, routeErr := s.isLocal(ctx, id)
+	if routeErr != nil {
+		return contract.ThreadReadCursor{}, routeErr
+	}
+	if local {
 		return s.local.GetThreadReadCursor(ctx, id, s.mapMemberID(member), root)
 	}
 	return s.remote.GetThreadReadCursor(ctx, id, member, root)
 }
 
 func (s *splitClient) GetAsk(ctx context.Context, convID, askID string) (contract.Ask, error) {
-	if s.isLocal(convID) {
+	local, routeErr := s.isLocal(ctx, convID)
+	if routeErr != nil {
+		return contract.Ask{}, routeErr
+	}
+	if local {
 		return s.local.GetAsk(ctx, convID, askID)
 	}
 	return s.remote.GetAsk(ctx, convID, askID)
@@ -333,7 +389,11 @@ func (s *splitClient) GetAsk(ctx context.Context, convID, askID string) (contrac
 
 func (s *splitClient) ListPendingAsks(ctx context.Context, companyID, convID string, visibleActorIDs []string) ([]contract.Ask, error) {
 	if convID != "" {
-		if s.isLocal(convID) {
+		local, routeErr := s.isLocal(ctx, convID)
+		if routeErr != nil {
+			return nil, routeErr
+		}
+		if local {
 			return s.local.ListPendingAsks(ctx, DefaultLocalCompanyID, convID, s.mapMemberIDs(visibleActorIDs))
 		}
 		return s.remote.ListPendingAsks(ctx, companyID, convID, visibleActorIDs)
@@ -413,7 +473,11 @@ func (s *splitClient) GetOrCreateDM(ctx context.Context, cmd contract.GetOrCreat
 }
 
 func (s *splitClient) JoinConversation(ctx context.Context, cmd contract.JoinConversationCmd) error {
-	if s.isLocal(cmd.ConversationID) {
+	local, routeErr := s.isLocal(ctx, cmd.ConversationID)
+	if routeErr != nil {
+		return routeErr
+	}
+	if local {
 		cmd.Actor = s.mapActor(cmd.Actor)
 		return s.local.JoinConversation(ctx, cmd)
 	}
@@ -421,7 +485,11 @@ func (s *splitClient) JoinConversation(ctx context.Context, cmd contract.JoinCon
 }
 
 func (s *splitClient) UpdateConversation(ctx context.Context, cmd contract.UpdateConversationCmd) error {
-	if s.isLocal(cmd.ConversationID) {
+	local, routeErr := s.isLocal(ctx, cmd.ConversationID)
+	if routeErr != nil {
+		return routeErr
+	}
+	if local {
 		cmd.Actor = s.mapActor(cmd.Actor)
 		return s.local.UpdateConversation(ctx, cmd)
 	}
@@ -429,7 +497,11 @@ func (s *splitClient) UpdateConversation(ctx context.Context, cmd contract.Updat
 }
 
 func (s *splitClient) DeleteConversation(ctx context.Context, cmd contract.DeleteConversationCmd) error {
-	if s.isLocal(cmd.ConversationID) {
+	local, routeErr := s.isLocal(ctx, cmd.ConversationID)
+	if routeErr != nil {
+		return routeErr
+	}
+	if local {
 		cmd.Actor = s.mapActor(cmd.Actor)
 		err := s.local.DeleteConversation(ctx, cmd)
 		if err == nil {
@@ -441,7 +513,11 @@ func (s *splitClient) DeleteConversation(ctx context.Context, cmd contract.Delet
 }
 
 func (s *splitClient) UpsertMember(ctx context.Context, cmd contract.UpsertMemberCmd) error {
-	if s.isLocal(cmd.ConversationID) {
+	local, routeErr := s.isLocal(ctx, cmd.ConversationID)
+	if routeErr != nil {
+		return routeErr
+	}
+	if local {
 		cmd.Actor = s.mapActor(cmd.Actor)
 		cmd.Member = s.mapMember(cmd.Member)
 		return s.local.UpsertMember(ctx, cmd)
@@ -450,7 +526,11 @@ func (s *splitClient) UpsertMember(ctx context.Context, cmd contract.UpsertMembe
 }
 
 func (s *splitClient) RemoveMember(ctx context.Context, cmd contract.RemoveMemberCmd) error {
-	if s.isLocal(cmd.ConversationID) {
+	local, routeErr := s.isLocal(ctx, cmd.ConversationID)
+	if routeErr != nil {
+		return routeErr
+	}
+	if local {
 		cmd.Actor = s.mapActor(cmd.Actor)
 		cmd.MemberID = s.mapMemberID(cmd.MemberID)
 		return s.local.RemoveMember(ctx, cmd)
@@ -459,7 +539,11 @@ func (s *splitClient) RemoveMember(ctx context.Context, cmd contract.RemoveMembe
 }
 
 func (s *splitClient) SendMessage(ctx context.Context, cmd contract.SendMessageCmd) (contract.Message, error) {
-	if s.isLocal(cmd.ConversationID) {
+	local, routeErr := s.isLocal(ctx, cmd.ConversationID)
+	if routeErr != nil {
+		return contract.Message{}, routeErr
+	}
+	if local {
 		cmd.Actor = s.mapActor(cmd.Actor)
 		cmd.Mentions = s.mapActors(cmd.Mentions)
 		return s.local.SendMessage(ctx, cmd)
@@ -468,7 +552,11 @@ func (s *splitClient) SendMessage(ctx context.Context, cmd contract.SendMessageC
 }
 
 func (s *splitClient) EditMessage(ctx context.Context, cmd contract.EditMessageCmd) error {
-	if s.isLocal(cmd.ConversationID) {
+	local, routeErr := s.isLocal(ctx, cmd.ConversationID)
+	if routeErr != nil {
+		return routeErr
+	}
+	if local {
 		cmd.Actor = s.mapActor(cmd.Actor)
 		return s.local.EditMessage(ctx, cmd)
 	}
@@ -476,7 +564,11 @@ func (s *splitClient) EditMessage(ctx context.Context, cmd contract.EditMessageC
 }
 
 func (s *splitClient) DeleteMessage(ctx context.Context, cmd contract.DeleteMessageCmd) error {
-	if s.isLocal(cmd.ConversationID) {
+	local, routeErr := s.isLocal(ctx, cmd.ConversationID)
+	if routeErr != nil {
+		return routeErr
+	}
+	if local {
 		cmd.Actor = s.mapActor(cmd.Actor)
 		return s.local.DeleteMessage(ctx, cmd)
 	}
@@ -484,7 +576,11 @@ func (s *splitClient) DeleteMessage(ctx context.Context, cmd contract.DeleteMess
 }
 
 func (s *splitClient) ToggleReaction(ctx context.Context, cmd contract.ToggleReactionCmd) error {
-	if s.isLocal(cmd.ConversationID) {
+	local, routeErr := s.isLocal(ctx, cmd.ConversationID)
+	if routeErr != nil {
+		return routeErr
+	}
+	if local {
 		cmd.Actor = s.mapActor(cmd.Actor)
 		return s.local.ToggleReaction(ctx, cmd)
 	}
@@ -492,7 +588,11 @@ func (s *splitClient) ToggleReaction(ctx context.Context, cmd contract.ToggleRea
 }
 
 func (s *splitClient) SetPin(ctx context.Context, cmd contract.SetPinCmd) error {
-	if s.isLocal(cmd.ConversationID) {
+	local, routeErr := s.isLocal(ctx, cmd.ConversationID)
+	if routeErr != nil {
+		return routeErr
+	}
+	if local {
 		cmd.Actor = s.mapActor(cmd.Actor)
 		return s.local.SetPin(ctx, cmd)
 	}
@@ -500,7 +600,11 @@ func (s *splitClient) SetPin(ctx context.Context, cmd contract.SetPinCmd) error 
 }
 
 func (s *splitClient) MarkRead(ctx context.Context, cmd contract.MarkReadCmd) error {
-	if s.isLocal(cmd.ConversationID) {
+	local, routeErr := s.isLocal(ctx, cmd.ConversationID)
+	if routeErr != nil {
+		return routeErr
+	}
+	if local {
 		cmd.Actor = s.mapActor(cmd.Actor)
 		return s.local.MarkRead(ctx, cmd)
 	}
@@ -508,7 +612,11 @@ func (s *splitClient) MarkRead(ctx context.Context, cmd contract.MarkReadCmd) er
 }
 
 func (s *splitClient) MarkThreadRead(ctx context.Context, cmd contract.MarkThreadReadCmd) error {
-	if s.isLocal(cmd.ConversationID) {
+	local, routeErr := s.isLocal(ctx, cmd.ConversationID)
+	if routeErr != nil {
+		return routeErr
+	}
+	if local {
 		cmd.Actor = s.mapActor(cmd.Actor)
 		return s.local.MarkThreadRead(ctx, cmd)
 	}
@@ -516,7 +624,11 @@ func (s *splitClient) MarkThreadRead(ctx context.Context, cmd contract.MarkThrea
 }
 
 func (s *splitClient) MarkAllThreadsRead(ctx context.Context, cmd contract.MarkAllThreadsReadCmd) error {
-	if s.isLocal(cmd.ConversationID) {
+	local, routeErr := s.isLocal(ctx, cmd.ConversationID)
+	if routeErr != nil {
+		return routeErr
+	}
+	if local {
 		cmd.Actor = s.mapActor(cmd.Actor)
 		return s.local.MarkAllThreadsRead(ctx, cmd)
 	}
@@ -524,7 +636,11 @@ func (s *splitClient) MarkAllThreadsRead(ctx context.Context, cmd contract.MarkA
 }
 
 func (s *splitClient) SetThreadFollow(ctx context.Context, cmd contract.SetThreadFollowCmd) error {
-	if s.isLocal(cmd.ConversationID) {
+	local, routeErr := s.isLocal(ctx, cmd.ConversationID)
+	if routeErr != nil {
+		return routeErr
+	}
+	if local {
 		cmd.Actor = s.mapActor(cmd.Actor)
 		return s.local.SetThreadFollow(ctx, cmd)
 	}
@@ -532,7 +648,11 @@ func (s *splitClient) SetThreadFollow(ctx context.Context, cmd contract.SetThrea
 }
 
 func (s *splitClient) SetSaved(ctx context.Context, cmd contract.SetSavedCmd) error {
-	if s.isLocal(cmd.ConversationID) {
+	local, routeErr := s.isLocal(ctx, cmd.ConversationID)
+	if routeErr != nil {
+		return routeErr
+	}
+	if local {
 		cmd.Actor = s.mapActor(cmd.Actor)
 		return s.local.SetSaved(ctx, cmd)
 	}
@@ -540,7 +660,11 @@ func (s *splitClient) SetSaved(ctx context.Context, cmd contract.SetSavedCmd) er
 }
 
 func (s *splitClient) SetSavedDone(ctx context.Context, cmd contract.SetSavedDoneCmd) error {
-	if s.isLocal(cmd.ConversationID) {
+	local, routeErr := s.isLocal(ctx, cmd.ConversationID)
+	if routeErr != nil {
+		return routeErr
+	}
+	if local {
 		cmd.Actor = s.mapActor(cmd.Actor)
 		return s.local.SetSavedDone(ctx, cmd)
 	}
@@ -548,7 +672,11 @@ func (s *splitClient) SetSavedDone(ctx context.Context, cmd contract.SetSavedDon
 }
 
 func (s *splitClient) SaveDraft(ctx context.Context, cmd contract.SaveDraftCmd) error {
-	if s.isLocal(cmd.ConversationID) {
+	local, routeErr := s.isLocal(ctx, cmd.ConversationID)
+	if routeErr != nil {
+		return routeErr
+	}
+	if local {
 		cmd.Actor = s.mapActor(cmd.Actor)
 		return s.local.SaveDraft(ctx, cmd)
 	}
@@ -556,7 +684,11 @@ func (s *splitClient) SaveDraft(ctx context.Context, cmd contract.SaveDraftCmd) 
 }
 
 func (s *splitClient) PublishAsk(ctx context.Context, cmd contract.PublishAskCmd) (contract.Ask, error) {
-	if s.isLocal(cmd.ConversationID) {
+	local, routeErr := s.isLocal(ctx, cmd.ConversationID)
+	if routeErr != nil {
+		return contract.Ask{}, routeErr
+	}
+	if local {
 		cmd.Actor = s.mapActor(cmd.Actor)
 		return s.local.PublishAsk(ctx, cmd)
 	}
@@ -564,7 +696,11 @@ func (s *splitClient) PublishAsk(ctx context.Context, cmd contract.PublishAskCmd
 }
 
 func (s *splitClient) AnswerAsk(ctx context.Context, cmd contract.AnswerAskCmd) (contract.Ask, error) {
-	if s.isLocal(cmd.ConversationID) {
+	local, routeErr := s.isLocal(ctx, cmd.ConversationID)
+	if routeErr != nil {
+		return contract.Ask{}, routeErr
+	}
+	if local {
 		cmd.Actor = s.mapActor(cmd.Actor)
 		return s.local.AnswerAsk(ctx, cmd)
 	}
@@ -572,7 +708,11 @@ func (s *splitClient) AnswerAsk(ctx context.Context, cmd contract.AnswerAskCmd) 
 }
 
 func (s *splitClient) AckAsk(ctx context.Context, cmd contract.AckAskCmd) (contract.Ask, error) {
-	if s.isLocal(cmd.ConversationID) {
+	local, routeErr := s.isLocal(ctx, cmd.ConversationID)
+	if routeErr != nil {
+		return contract.Ask{}, routeErr
+	}
+	if local {
 		cmd.Actor = s.mapActor(cmd.Actor)
 		return s.local.AckAsk(ctx, cmd)
 	}
@@ -580,7 +720,11 @@ func (s *splitClient) AckAsk(ctx context.Context, cmd contract.AckAskCmd) (contr
 }
 
 func (s *splitClient) CancelAsk(ctx context.Context, cmd contract.CancelAskCmd) (contract.Ask, error) {
-	if s.isLocal(cmd.ConversationID) {
+	local, routeErr := s.isLocal(ctx, cmd.ConversationID)
+	if routeErr != nil {
+		return contract.Ask{}, routeErr
+	}
+	if local {
 		cmd.Actor = s.mapActor(cmd.Actor)
 		return s.local.CancelAsk(ctx, cmd)
 	}
@@ -597,21 +741,33 @@ func (s *splitClient) Subscribe(ctx context.Context) (<-chan contract.Event, err
 }
 
 func (s *splitClient) CanSendOffline(ctx context.Context, convID string) (bool, error) {
-	if s.isLocal(convID) {
+	local, routeErr := s.isLocal(ctx, convID)
+	if routeErr != nil {
+		return false, routeErr
+	}
+	if local {
 		return true, nil
 	}
 	return s.remote.CanSendOffline(ctx, convID)
 }
 
 func (s *splitClient) UploadAttachment(ctx context.Context, convID, filename string, content io.Reader) (contract.AttachmentRef, error) {
-	if s.isLocal(convID) {
+	local, routeErr := s.isLocal(ctx, convID)
+	if routeErr != nil {
+		return contract.AttachmentRef{}, routeErr
+	}
+	if local {
 		return s.local.UploadAttachment(ctx, convID, filename, content)
 	}
 	return s.remote.UploadAttachment(ctx, convID, filename, content)
 }
 
 func (s *splitClient) DownloadAttachment(ctx context.Context, convID, attachmentID string) (contract.AttachmentRef, io.ReadCloser, error) {
-	if s.isLocal(convID) {
+	local, routeErr := s.isLocal(ctx, convID)
+	if routeErr != nil {
+		return contract.AttachmentRef{}, nil, routeErr
+	}
+	if local {
 		return s.local.DownloadAttachment(ctx, convID, attachmentID)
 	}
 	return s.remote.DownloadAttachment(ctx, convID, attachmentID)

@@ -9,6 +9,7 @@ import {
   loadOfficialQuota,
   type ProxyItem,
 } from '../api.js';
+import { NO_AGENT_LOGO, builtInAgentLogo } from '../components/agent-logos.js';
 import { ContextMenuProvider } from '../components/ContextMenu.js';
 import { toast } from '../feedback.js';
 import { showGettingStarted } from '../getting-started/state.js';
@@ -37,6 +38,7 @@ import {
   agentStatus,
   formatSize,
   itemForAgent,
+  proxyHomepage,
   rollbackOffered,
   type AgentStatus,
   type ProxyView,
@@ -167,10 +169,12 @@ export function AgentsView({ ws, terminalPreferences, focusAgent }: {
   const missingWithoutItem = (agent: UserAgentStatus) => !itemForAgent(agent, items) && agent.plugin.state === 'missing';
   const displayFor = (agent: UserAgentStatus) => {
     const item = itemForAgent(agent, items);
-    if (item) return { name: item.displayName, tagline: item.tagline, logo: item.logo };
+    // 0.8.3 WS-2: built-in logos only; no logo asset comes from the catalog.
+    const logo = builtInAgentLogo(agent.pluginId) ?? builtInAgentLogo(agent.proxy) ?? NO_AGENT_LOGO;
+    if (item) return { name: item.displayName, tagline: item.tagline, logo };
     const legacy = agent.proxy ? proxies.legacy.find(candidate => candidate.id === agent.proxy) : undefined;
-    if (legacy) return { name: legacy.name, tagline: legacy.tagline, logo: legacy.logo };
-    return { name: agent.proxyName || String(agent.pluginId ?? ''), tagline: '', logo: null };
+    if (legacy) return { name: legacy.name, tagline: legacy.tagline, logo };
+    return { name: agent.proxyName || String(agent.pluginId ?? ''), tagline: '', logo };
   };
   const statusFor = (agent: UserAgentStatus): AgentStatus => {
     // V6 on the row too while this Agent's runtime is being re-checked.
@@ -522,8 +526,8 @@ export function AgentsView({ ws, terminalPreferences, focusAgent }: {
           item={item}
           view={view}
           users={proxyUsers(item.pluginId)}
+          homepage={proxyHomepage(item, proxies.plugins, proxies.legacy)}
           rollbackOffered={rollbackOffered(item, proxies.rollbackUnavailable)}
-          docGeneration={proxies.source?.sequence ?? null}
           syncing={syncing}
           showBack={narrow}
           onBack={() => select(null)}

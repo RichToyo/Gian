@@ -136,7 +136,7 @@ func init() {
 	}
 }
 
-// AllCanonicalTools returns a copy of all 84 canonical Gian Tool definitions.
+// AllCanonicalTools returns a copy of all canonical Gian Tool definitions.
 func AllCanonicalTools() []ToolDefinition {
 	out := make([]ToolDefinition, len(canonicalTools))
 	copy(out, canonicalTools)
@@ -149,7 +149,7 @@ func LookupTool(name string) (ToolDefinition, bool) {
 	return t, ok
 }
 
-// AllMethodNames returns all 84 canonical method names in canonical order.
+// AllMethodNames returns all canonical method names in canonical order.
 func AllMethodNames() []string {
 	out := make([]string, len(canonicalTools))
 	for i, t := range canonicalTools {

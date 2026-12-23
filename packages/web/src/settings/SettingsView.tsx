@@ -8,11 +8,14 @@ import { SettingsHostProvider, type SettingsHost } from './host.js';
 import { ownerWhere, useOwnerName } from './pages/ProfilePage.js';
 import type { AppIdentity } from '../controllers/use-app-auth.js';
 import { useV08Prefs } from './prefs-adapter.js';
+import { useSlackBridgeCapability } from './slack-bridge/capability.js';
 import {
   SETTINGS_GROUPS,
   settingsGroupItems,
   settingsItem,
+  settingsItemShown,
   settingsPageFor,
+  type SettingsCapability,
   type SettingsItemDef,
   type SettingsItemKey,
   type SettingsLocation,
@@ -36,6 +39,8 @@ export function SettingsNav({ active, onSelect, identity = null }: {
   const name = useOwnerName();
   const navRef = useRef<HTMLElement>(null);
   const profileOn = active === 'profile';
+  // Gated items (0.8.3: Slack Bridge) appear once the Host reports them.
+  const available = useAvailableCapabilities();
 
   // Below ~890 px the list scrolls: keep the active item in view.
   useEffect(() => {
@@ -82,12 +87,20 @@ export function SettingsNav({ active, onSelect, identity = null }: {
       {SETTINGS_GROUPS.map(group => (
         <div key={group.key} className="set-nav-group" role="group" aria-labelledby={`set-nav-group-${group.key}`}>
           <div className="set-nav-label" id={`set-nav-group-${group.key}`}>{t(group.labelKey)}</div>
-          <ul>{settingsGroupItems(group.key).map(itemButton)}</ul>
+          <ul>{settingsGroupItems(group.key).filter(item => settingsItemShown(item, available)).map(itemButton)}</ul>
         </div>
       ))}
     </nav>
   );
 }
+
+/** The Host features gated Settings items need, as far as they are known. */
+function useAvailableCapabilities(): ReadonlySet<SettingsCapability> {
+  const slackBridge = useSlackBridgeCapability();
+  return slackBridge === 'available' ? SLACK_ONLY : NONE;
+}
+const NONE: ReadonlySet<SettingsCapability> = new Set();
+const SLACK_ONLY: ReadonlySet<SettingsCapability> = new Set(['slackBridge']);
 
 const HeaderActionsSlot = createContext<HTMLElement | null>(null);
 
@@ -118,7 +131,14 @@ export interface SettingsViewProps {
  */
 export function SettingsView({ location, config, patch, onNavigate, host }: SettingsViewProps) {
   const t = useT();
-  const def = settingsItem(location.section);
+  const slackBridge = useSlackBridgeCapability(settingsItem(location.section).capability === 'slackBridge');
+  // A deep link to a gated item the Host does not offer opens General.
+  const blocked = settingsItem(location.section).capability === 'slackBridge' && slackBridge === 'unavailable';
+  useEffect(() => {
+    if (blocked) onNavigate({ section: 'general' });
+    // Only when the gate closes; `onNavigate` may change on each render.
+  }, [blocked]);
+  const def = settingsItem(blocked ? 'general' : location.section);
   const PageBody = settingsPageFor(def.key);
   const [slot, setSlot] = useState<HTMLElement | null>(null);
   const navigate = (section: SettingsItemKey) => onNavigate({ section });

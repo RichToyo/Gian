@@ -19,6 +19,8 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+
+	"github.com/RichToyo/Gian-Dev/packages/host-go/internal/testkeychain"
 )
 
 // SecretStore persists per-agent secret environment variable values outside SQLite.
@@ -332,6 +334,13 @@ func NewKeychainSecretStore(dataDir string) *KeychainSecretStore {
 }
 
 func defaultSecurityRunner(ctx context.Context, stdin string, args ...string) (string, string, error) {
+	if testkeychain.Enabled() {
+		out, _, err := testkeychain.Run(args, stdin)
+		if err != nil {
+			return "", err.Error(), err
+		}
+		return out, "", nil
+	}
 	cmd := exec.CommandContext(ctx, "/usr/bin/security", args...)
 	if stdin != "" {
 		cmd.Stdin = strings.NewReader(stdin)

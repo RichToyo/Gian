@@ -2,10 +2,8 @@
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import {
-  compileOfficialCatalogSource,
-  writeCompiledCatalogBundle,
-} from '../packages/proxy-catalog-contract/dist/src/index.js';
+import { compileSlimCatalog } from '../catalog/slim.mjs';
+import { writeCompiledCatalogBundle } from '../packages/proxy-catalog-contract/dist/src/index.js';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const defaultSourceRoot = join(root, 'catalog', 'official-source');
@@ -43,7 +41,7 @@ if (Number.isNaN(Date.parse(issuedAt))) {
 
 const outDir = optionalArg('--out', join(root, 'catalog', 'official-source', 'dist'));
 const sourceRoot = optionalArg('--source-root', defaultSourceRoot);
-const bundle = await compileOfficialCatalogSource({
+const bundle = await compileSlimCatalog({
   sourceRoot,
   sequence,
   issuedAt,

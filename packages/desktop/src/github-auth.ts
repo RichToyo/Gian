@@ -102,6 +102,7 @@ export class FileGitHubCredentialStore implements GitHubCredentialStore {
 interface GitHubAuthServiceOptions {
   clientId: string | null;
   store: GitHubCredentialStore;
+  assetFetch?: (input: string, init?: RequestInit) => Promise<Response>;
   fetch?: (input: string, init?: RequestInit) => Promise<Response>;
   now?: () => number;
   sleep?: (milliseconds: number, signal: AbortSignal) => Promise<void>;
@@ -349,13 +350,18 @@ export class GitHubAuthService {
     if (!request.tag || !request.asset) {
       return new Response(JSON.stringify({ error: 'invalid_request' }), { status: 400 });
     }
+    const assetFetch = this.options.assetFetch ?? this.fetchImpl;
+    if (request.operation === 'catalog-asset' && request.tag === 'latest') {
+      return fetchApprovedAsset(assetFetch,
+        `https://github.com/${request.repository}/releases/latest/download/${encodeURIComponent(request.asset)}`, signal);
+    }
     // Public release download URLs are deterministic, and the Catalog
     // signature / package SHA-256 checks authorize the bytes anyway. Fetching
     // them directly costs no GitHub API call: looking each one up through the
     // Releases API cost one call per file, so a fresh Catalog sync (100+
     // files) exceeded GitHub's 60 requests/hour for anonymous clients.
     const direct = await fetchApprovedAsset(
-      this.fetchImpl,
+      assetFetch,
       releaseDownloadUrl(request.repository, request.tag, encodeGitHubCatalogAssetName(request.asset)),
       signal,
     );
@@ -378,7 +384,7 @@ export class GitHubAuthService {
     if (!isRecord(asset) || typeof asset.browser_download_url !== 'string') {
       return new Response(JSON.stringify({ error: 'asset_not_found' }), { status: 404 });
     }
-    return fetchApprovedAsset(this.fetchImpl, asset.browser_download_url, signal);
+    return fetchApprovedAsset(assetFetch, asset.browser_download_url, signal);
   }
 
   private async poll(pending: PendingAuthorization): Promise<GitHubAuthFinishResult> {
@@ -540,7 +546,7 @@ export function decodeGitHubCatalogAssetName(name: string): string {
   return name.replaceAll('__', '/');
 }
 
-function isApprovedAssetUrl(value: string): boolean {
+export function isApprovedAssetUrl(value: string): boolean {
   try {
     const url = new URL(value);
     return url.protocol === 'https:'
@@ -562,12 +568,12 @@ async function fetchApprovedAsset(
     return new Response(JSON.stringify({ error: 'redirect_not_allowed' }), { status: 502 });
   }
   // Electron net.fetch cancels a 30x response when redirect='manual' instead
-  // of exposing Location. The URL itself comes from the authenticated or
-  // anonymous GitHub Releases API and is allowlisted above. Follow it without
+  // of exposing Location. The dedicated asset session checks every hop without
   // Authorization; Catalog signatures and package SHA-256 checks remain the
   // execution authority for the returned bytes.
   return fetchImpl(url, {
     redirect: 'follow',
+    credentials: 'omit',
     ...(signal ? { signal } : {}),
     headers: {
       accept: 'application/octet-stream',

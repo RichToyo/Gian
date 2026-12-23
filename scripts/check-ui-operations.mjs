@@ -153,12 +153,18 @@ export const REST_MUTATION_TO_OPERATION = {
   markPaBotChannelRead: ['bot.channel.read'],
   retryPaBotEntry: ['bot.channel.retry'],
   // Slack Bridge (v0.8.2 WS-3d): every /api/slack-bridge write (operations/slack-bridge.ts).
-  updateSlackBridgeConfig: ['slackBridge.setEnabled', 'slackBridge.saveConfig', 'slackBridge.saveSharedTokens'],
+  updateSlackBridgeConfig: ['slackBridge.setEnabled', 'slackBridge.saveConfig', 'slackBridge.saveSharedTokens', 'slackBridge.saveOwnerToken'],
   upsertSlackBridgeBot: ['slackBridge.bindBot'],
   deleteSlackBridgeBot: ['slackBridge.unbindBot'],
   testSlackBridgeBot: ['slackBridge.testBot'],
   testSlackBridgePrimary: ['slackBridge.testShared'],
   deleteSlackBridgeChannel: ['slackBridge.unmapChannel'],
+  // Slack Bridge (v0.8.3 WS-4): sync, the app management pair and the manifest API.
+  syncSlackBridge: ['slackBridge.sync'],
+  saveSlackBridgeAppTokens: ['slackBridge.saveAppTokens'],
+  createSlackBridgeApp: ['slackBridge.createApp'],
+  updateSlackBridgeApp: ['slackBridge.updateApp'],
+  deleteSlackBridgeApp: ['slackBridge.deleteApp'],
 };
 
 /** Files whose `ws.send`/`fetch` use is transport-private by design (§4.1). */

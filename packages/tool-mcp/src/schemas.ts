@@ -215,16 +215,6 @@ function write(
   };
 }
 
-function computerWrite(
-  name: GianToolMethod,
-  description: string,
-  inputSchema: GianMcpInputSchema,
-): GianMcpToolDefinition {
-  const tool = write(name, description, inputSchema, false, true);
-  tool.inputSchema.properties['idempotency_key'] = { type: 'string', minLength: 1, maxLength: 256 };
-  return tool;
-}
-
 function action(
   name: GianToolMethod,
   description: string,
@@ -472,38 +462,6 @@ const METHOD_TOOL_DEFINITIONS: GianMcpToolDefinition[] = [
   write('browser.close', 'Close a Gian Browser tab.', input({
     tab_id: id('Browser tab ID.'),
   }, ['tab_id']), true, true),
-  read('computer.status', 'Read Computer Use enablement, emergency-stop state, macOS permissions, and displays.', input({}), true),
-  read('computer.screenshot', 'Capture a macOS display or display region to a managed PNG artifact path. Private DM sessions only.', input({
-    display_id: { type: 'integer', description: 'Optional display ID from computer.status.' },
-    region: {
-      type: 'object',
-      properties: {
-        x: { type: 'number', minimum: 0 }, y: { type: 'number', minimum: 0 },
-        width: { type: 'number', minimum: 0, description: 'Must be greater than zero.' },
-        height: { type: 'number', minimum: 0, description: 'Must be greater than zero.' },
-      },
-      required: ['x', 'y', 'width', 'height'],
-      additionalProperties: false,
-    },
-  }), true),
-  computerWrite('computer.mouse', 'Move, click, drag, or scroll the macOS pointer at validated display coordinates. Private DM sessions only.', input({
-    action: { type: 'string', enum: ['move', 'click', 'double_click', 'right_click', 'drag', 'scroll'] },
-    x: { type: 'number' }, y: { type: 'number' }, to_x: { type: 'number' }, to_y: { type: 'number' },
-    delta_x: { type: 'number' }, delta_y: { type: 'number' }, display_id: { type: 'integer' },
-  }, ['action', 'x', 'y'])),
-  computerWrite('computer.keyboard', 'Type Unicode text or press a key combination through native macOS events. Private DM sessions only.', input({
-    action: { type: 'string', enum: ['type', 'key_combo'] },
-    text: { type: 'string', maxLength: 100000 },
-    keys: { type: 'array', minItems: 1, maxItems: 8, items: { type: 'string', minLength: 1 } },
-  }, ['action'])),
-  computerWrite('computer.windows', 'List visible macOS windows or focus a matching application window. Private DM sessions only.', input({
-    action: { type: 'string', enum: ['list', 'focus'] },
-    app_name: { type: 'string', minLength: 1, maxLength: 512 },
-    window_title: { type: 'string', minLength: 1, maxLength: 512 },
-  }, ['action'])),
-  read('computer.wait', 'Wait between Computer Use actions, up to 10 seconds.', input({
-    ms: { type: 'integer', minimum: 0, maximum: 10000 },
-  }, ['ms']), true),
   read('interaction.list', 'List pending approvals, questions, and native choices.',
     input({ session_id: id('Optional Session ID filter.') })),
   write('interaction.respond', 'Resolve one pending interaction using only its advertised choices. Besides session_id and interaction_id, supply decision, answers or native_option_id.', input({

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"net/http"
 	"sync"
 	"time"
 
@@ -58,6 +59,13 @@ type SlackReactionItem struct {
 
 // SlackEvent represents the union of Slack Events API fields handled by the bridge.
 type SlackEvent struct {
+	AppID      string `json:"app_id"`
+	ReplyCount int    `json:"reply_count"`
+	Username   string `json:"username"`
+	BotProfile struct {
+		Name string `json:"name"`
+	} `json:"bot_profile"`
+	history         bool
 	Type            string               `json:"type"`
 	Subtype         string               `json:"subtype"`
 	Channel         string               `json:"channel"`
@@ -101,10 +109,16 @@ func NewSocketModeRunner(
 	if label == "" {
 		label = "slack-ws"
 	}
+	dialer := *websocket.DefaultDialer
+	if slackClient != nil && slackClient.http != nil {
+		if transport, ok := slackClient.http.Transport.(*http.Transport); ok {
+			dialer.Proxy = transport.Proxy
+		}
+	}
 	return &SocketModeRunner{
 		label:         label,
 		slack:         slackClient,
-		dialer:        websocket.DefaultDialer,
+		dialer:        &dialer,
 		logger:        logger,
 		onEvent:       onEvent,
 		onStateChange: onStateChange,

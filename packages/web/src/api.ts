@@ -660,16 +660,6 @@ export async function loadProxyCatalog(): Promise<ProxyCatalogResponse> {
   return agentResponse<ProxyCatalogResponse>(response);
 }
 
-/** One signed Catalog Markdown document. `url` comes from
- *  `ProxyCatalogItem.documentation[...]`; 404 means the cached Bundle has no
- *  such document (offline/stale cache) — the caller renders a placeholder. */
-export async function loadCatalogDocument(url: string): Promise<string | null> {
-  const response = await fetch(url);
-  if (response.status === 404) return null;
-  if (!response.ok) throw new Error(`Catalog document load failed (${response.status})`);
-  return response.text();
-}
-
 /** Ask the Host to sync the official Catalog (conditional fetch; the
  *  last-known-good cache survives failures Host-side). Returns the fresh
  *  projection. */
@@ -1139,8 +1129,19 @@ export interface ProxyCatalogSource extends ProxyCatalogSourceState {
   issuedAt?: string | null;
 }
 
+/** One `plugins[]` entry of `GET /api/proxies`: the signed catalog's plugin
+ *  projection (slim catalog v2, docs/releases/0.8.3/slim-catalog-contract.md).
+ *  Only the fields the Web reads. `homepageUrl` is optional and HTTPS; Hosts
+ *  before the slim catalog never send it. */
+export interface ProxyPluginEntry {
+  pluginId: string;
+  homepageUrl?: string | null;
+}
+
 export interface ProxyListResponse {
   proxies: ProxyCatalogEntry[];
+  /** Absent in fixtures and test doubles that predate the slim catalog. */
+  plugins?: ProxyPluginEntry[];
   catalog: { source: ProxyCatalogSource; items: ProxyItem[] };
 }
 
@@ -1150,6 +1151,9 @@ export async function loadProxyList(): Promise<ProxyListResponse> {
   const body = await agentResponse<Partial<ProxyListResponse>>(response);
   return {
     proxies: body.proxies ?? [],
+    plugins: Array.isArray(body.plugins)
+      ? body.plugins.filter((entry): entry is ProxyPluginEntry => typeof entry?.pluginId === 'string')
+      : [],
     catalog: {
       source: body.catalog?.source ?? { id: null, sequence: null, state: 'empty', error: null },
       items: body.catalog?.items ?? [],
@@ -2732,16 +2736,22 @@ export async function hostFetch(path: RequestInfo | URL, init?: RequestInit): Pr
   return fetch(path, { credentials: 'same-origin', cache: 'no-store', ...init });
 }
 
-// ── Slack Bridge (v0.8.2) ────────────────────────────────────────────────
-// WS-3d (docs/releases/0.8.2/design/slack-bridge.md §10). The Local
-// Direct-to-Slack Bridge routes, `/api/slack-bridge/*`, plus its capability
-// flag on `/api/capabilities`. Contract: `feat/0.8.2-local-slack-bridge` @
-// 51493dc6, `docs/releases/0.8.2/local-slack-bridge-contract.md`.
+// ── Slack Bridge (v0.8.2, extended in v0.8.3) ───────────────────────────
+// WS-3d (docs/releases/0.8.2/design/slack-bridge.md §10) and 0.8.3 WS-4.
+// The Local Direct-to-Slack Bridge routes, `/api/slack-bridge/*`, plus its
+// capability flag on `/api/capabilities`. Contract: 0.8.3
+// `docs/releases/0.8.3/slack-bridge-contract.md` on
+// `feat/0.8.3-slack-channel-backbone` @ c273598e (channel discovery, sync,
+// the owner token, the app management token pair and the manifest API). It
+// supersedes the 0.8.2 contract for the channel boundary, Messages mode and
+// the credential indicators; verification, binding and socket fields still
+// follow `docs/releases/0.8.2/local-slack-bridge-contract.md`.
 // Secrets: token fields are write-only. They only ever travel in a request
 // body built here; they are never logged, echoed into an error or returned
-// (the Host answers masked values such as `xoxb-...1234`). Empty bot token
-// fields are dropped before sending, so an empty field keeps the saved token.
-// The app-socket event and connection states live in the shared wire contract.
+// (the Host answers presence flags such as `hasUserToken`, and masked bot
+// values such as `xoxb-...1234`). Empty bot token fields are dropped before
+// sending, so an empty field keeps the saved token. The app-socket event and
+// connection states live in the shared wire contract.
 
 /** The contract's stable codes; any other string is read as unknown. */
 export type SlackBridgeErrorCode =
@@ -2773,13 +2783,18 @@ export interface SlackBridgeBot {
   connectedAt?: string;
 }
 
+/** The legacy shared ("primary") app. 0.8.3: the owner token is reported by
+ *  `SlackBridgeStatus.hasUserToken`, never by `userTokenSet`/`userTokenMasked`
+ *  (older Hosts may still send them; the web ignores them). */
 export interface SlackBridgePrimaryApp {
   configured: boolean;
   botTokenSet: boolean;
   botTokenMasked?: string;
   appTokenSet: boolean;
   appTokenMasked?: string;
-  userTokenSet: boolean;
+  /** @deprecated 0.8.3: read `SlackBridgeStatus.hasUserToken`. */
+  userTokenSet?: boolean;
+  /** @deprecated 0.8.3: never shown. */
   userTokenMasked?: string;
   connectionState: SlackConnectionState;
   lastError?: string;
@@ -2809,6 +2824,18 @@ export interface SlackBridgeStatus {
   doneEmoji: string;
   autoChannels: boolean;
   secretBackend: SlackBridgeSecretBackend;
+  /** 0.8.3: a channel discovery pass is running (`POST /sync` or the timer). */
+  syncing?: boolean;
+  /** 0.8.3: the most recent completed pass (UTC, process-local). */
+  lastSyncAt?: string;
+  /** 0.8.3: the last pass was partial or failed (channels that synced stay). */
+  syncErrorCode?: string;
+  /** 0.8.3: an owner `xoxp-` token is stored (never its value). */
+  hasUserToken?: boolean;
+  /** 0.8.3: the app management configuration token is stored. */
+  hasConfigurationToken?: boolean;
+  /** 0.8.3: the app management refresh token is stored. */
+  hasRefreshToken?: boolean;
   primaryApp: SlackBridgePrimaryApp;
   bots: SlackBridgeBot[];
   localChannelMappings: SlackBridgeChannelMapping[];
@@ -2866,14 +2893,17 @@ export interface SlackBridgeAvailability {
   reason?: SlackBridgeUnavailableReason | (string & {});
 }
 
-/** `PUT /config`. Omitted fields keep their value; `""` on a primary token
- *  removes it; `channelMap`, when sent, is the full non-DM map. */
+/** `PUT /config`, a partial update. Omitted fields keep their value; `""` on
+ *  a token removes it. `channelMap` is omitted unless the whole non-DM map
+ *  (discoveries included) is being replaced. The owner token is `userToken`;
+ *  the legacy alias `primaryUserToken` is never sent. */
 export interface SlackBridgeConfigPatch {
   enabled?: boolean;
   ownerSlackUserId?: string;
+  /** 0.8.3: the optional owner `xoxp-` token; `""` clears it. */
+  userToken?: string;
   primaryBotToken?: string;
   primaryAppToken?: string;
-  primaryUserToken?: string;
   thinkingEmoji?: string;
   doneEmoji?: string;
   autoChannels?: boolean;
@@ -2914,14 +2944,34 @@ export class SlackBridgeRequestError extends Error {
   readonly code: string;
   readonly error: string;
   readonly verification?: SlackBridgeVerification;
-  constructor(status: number, code: string, error: string, verification?: SlackBridgeVerification) {
+  /** 0.8.3: the Slack detail code of a 502 `SLACK_API_ERROR` (or any error). */
+  readonly errorCode?: string;
+  constructor(status: number, code: string, error: string, verification?: SlackBridgeVerification, errorCode?: string) {
     super(error || `Slack Bridge request failed (${status || 'network'})`);
     this.name = 'SlackBridgeRequestError';
     this.status = status;
     this.code = code;
     this.error = error;
     if (verification) this.verification = verification;
+    if (errorCode) this.errorCode = errorCode;
   }
+}
+
+/** `POST /apps/create` and `POST /apps/update` (0.8.3). Opening either URL
+ *  is not verification: the bot is bound and checked with `PUT /bots/{id}`. */
+export interface SlackBridgeAppResult {
+  ok: boolean;
+  appId: string;
+  /** `install_required` after create/update, `deleted` after delete. */
+  status: 'install_required' | 'deleted' | (string & {});
+  installUrl?: string;
+  appTokenUrl?: string;
+}
+
+/** `PUT /apps/tokens`: both fields, always (two empty strings clear). */
+export interface SlackBridgeAppTokens {
+  configurationToken: string;
+  refreshToken: string;
 }
 
 const SLACK_BRIDGE_JSON = { 'content-type': 'application/json' } as const;
@@ -2939,15 +2989,32 @@ async function slackBridgeJson<T>(send: () => Promise<Response>): Promise<T> {
   let body: unknown = null;
   try { body = await response.json(); } catch { body = null; }
   if (!response.ok) {
-    const fields = (body && typeof body === 'object' ? body : {}) as { code?: unknown; error?: unknown; verification?: unknown };
+    const fields = (body && typeof body === 'object' ? body : {}) as { code?: unknown; error?: unknown; verification?: unknown; errorCode?: unknown };
     throw new SlackBridgeRequestError(
       response.status,
       typeof fields.code === 'string' ? fields.code : `HTTP_${response.status}`,
       typeof fields.error === 'string' ? fields.error : '',
       fields.verification && typeof fields.verification === 'object' ? fields.verification as SlackBridgeVerification : undefined,
+      typeof fields.errorCode === 'string' ? fields.errorCode : undefined,
     );
   }
   return body as T;
+}
+
+/**
+ * The `PUT /config` body: only the fields the caller set. `channelMap` goes
+ * only when given (it replaces the whole non-DM map), and the legacy owner
+ * token alias never goes, so `userToken` and `primaryUserToken` are never
+ * sent together.
+ */
+export function configPatchBody(patch: SlackBridgeConfigPatch): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(patch)) {
+    if (value === undefined || key === 'primaryUserToken') continue;
+    if (key === 'channelMap' && (value === null || typeof value !== 'object')) continue;
+    out[key] = value;
+  }
+  return out;
 }
 
 /** Drops empty token fields (an empty field keeps the saved token). */
@@ -2957,8 +3024,10 @@ function withoutEmptyTokens<T extends object>(body: T, keys: readonly string[]):
   return out as T;
 }
 
-/** `features.slackBridgeStatus` from `GET /api/capabilities`; a Host without
- *  the route (404, an older Host) reads as `unsupported`. */
+/** The gate is `features.slackBridge` on `GET /api/capabilities` (0.8.3
+ *  contract): absent or false hides every Slack Bridge control. The reason
+ *  comes from `features.slackBridgeStatus.reason` when the Host sends one; a
+ *  Host without the route (404, an older Host) reads as `unsupported`. */
 export async function loadSlackBridgeAvailability(signal?: AbortSignal): Promise<SlackBridgeAvailability> {
   let response: Response;
   try {
@@ -2971,11 +3040,9 @@ export async function loadSlackBridgeAvailability(signal?: AbortSignal): Promise
   if (!response.ok) throw new SlackBridgeRequestError(response.status, `HTTP_${response.status}`, '');
   type Capabilities = { features?: { slackBridge?: unknown; slackBridgeStatus?: { available?: unknown; reason?: unknown } } };
   const body = await response.json().then(value => value as Capabilities | null, () => null);
-  const flag = body?.features?.slackBridgeStatus;
-  if (flag && typeof flag.available === 'boolean') {
-    return flag.available ? { available: true } : { available: false, reason: typeof flag.reason === 'string' ? flag.reason : 'unsupported' };
-  }
-  return body?.features?.slackBridge === true ? { available: true } : { available: false, reason: 'unsupported' };
+  if (body?.features?.slackBridge === true) return { available: true };
+  const reason = body?.features?.slackBridgeStatus?.reason;
+  return { available: false, reason: typeof reason === 'string' && reason ? reason : 'unsupported' };
 }
 
 /** `GET /api/slack-bridge/status`; a 404 (the bridge went away) reads as unavailable. */
@@ -3003,7 +3070,7 @@ export async function loadSlackBridgePrimaryManifest(): Promise<SlackBridgeManif
 }
 
 export async function updateSlackBridgeConfig(patch: SlackBridgeConfigPatch): Promise<SlackBridgeStatus> {
-  const body = JSON.stringify(patch);
+  const body = JSON.stringify(configPatchBody(patch));
   return slackBridgeJson<SlackBridgeStatus>(() => fetch(slackBridgePath('config'), {
     method: 'PUT', cache: 'no-store', credentials: 'same-origin', headers: SLACK_BRIDGE_JSON, body,
   }));
@@ -3041,4 +3108,49 @@ export async function deleteSlackBridgeChannel(gianConvId: string): Promise<{ ok
     method: 'DELETE', cache: 'no-store', credentials: 'same-origin',
   }));
 }
-// ── end Slack Bridge (v0.8.2) ────────────────────────────────────────────
+/** `POST /sync` (0.8.3): asks for a channel discovery pass; 202 `{queued}`.
+ *  Passes coalesce; watch `syncing`, `lastSyncAt` and `syncErrorCode`. A
+ *  stopped bridge answers 409 `BRIDGE_STOPPED`. */
+export async function syncSlackBridge(): Promise<{ queued: boolean }> {
+  return slackBridgeJson<{ queued: boolean }>(() => fetch(slackBridgePath('sync'), {
+    method: 'POST', cache: 'no-store', credentials: 'same-origin',
+  }));
+}
+
+/** `PUT /apps/tokens` (0.8.3): the app management pair, both fields always;
+ *  two empty strings clear it. Returns the status (presence flags only). */
+export async function saveSlackBridgeAppTokens(tokens: SlackBridgeAppTokens): Promise<SlackBridgeStatus> {
+  const body = JSON.stringify({ configurationToken: tokens.configurationToken, refreshToken: tokens.refreshToken });
+  return slackBridgeJson<SlackBridgeStatus>(() => fetch(slackBridgePath('apps/tokens'), {
+    method: 'PUT', cache: 'no-store', credentials: 'same-origin', headers: SLACK_BRIDGE_JSON, body,
+  }));
+}
+
+/** `POST /apps/create` (0.8.3): a new Slack app from the bot's Messages
+ *  manifest. It does not install, bind or start the app. */
+export async function createSlackBridgeApp(botId: string): Promise<SlackBridgeAppResult> {
+  const body = JSON.stringify({ botId });
+  return slackBridgeJson<SlackBridgeAppResult>(() => fetch(slackBridgePath('apps/create'), {
+    method: 'POST', cache: 'no-store', credentials: 'same-origin', headers: SLACK_BRIDGE_JSON, body,
+  }));
+}
+
+/** `POST /apps/update` (0.8.3): REPLACES the app's manifest in Slack with
+ *  the bot's generated one, custom features included. */
+export async function updateSlackBridgeApp(botId: string, appId: string): Promise<SlackBridgeAppResult> {
+  const body = JSON.stringify({ botId, appId });
+  return slackBridgeJson<SlackBridgeAppResult>(() => fetch(slackBridgePath('apps/update'), {
+    method: 'POST', cache: 'no-store', credentials: 'same-origin', headers: SLACK_BRIDGE_JSON, body,
+  }));
+}
+
+/** `POST /apps/delete` (0.8.3): deletes the Slack app itself, never the
+ *  local binding. `confirmAppId` is what the owner typed; the Host refuses
+ *  (400) unless it equals `appId`. Never used for a local disconnect. */
+export async function deleteSlackBridgeApp(appId: string, confirmAppId: string): Promise<SlackBridgeAppResult> {
+  const body = JSON.stringify({ appId, confirmAppId });
+  return slackBridgeJson<SlackBridgeAppResult>(() => fetch(slackBridgePath('apps/delete'), {
+    method: 'POST', cache: 'no-store', credentials: 'same-origin', headers: SLACK_BRIDGE_JSON, body,
+  }));
+}
+// ── end Slack Bridge (v0.8.2 / v0.8.3) ──────────────────────────────────

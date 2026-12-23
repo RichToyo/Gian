@@ -15,6 +15,21 @@
  * load-error. `&slackhang=bind|config|test` leaves that write unanswered
  * (the checking and saving states). `&slackbind=fail` makes Connect's
  * verification fail (422).
+ *
+ * 0.8.3 WS-4 (docs/releases/0.8.3/slack-bridge-contract.md @ c273598e) adds
+ * the discovery, owner token and app management routes (`POST /sync`,
+ * `DELETE /channels/{id}`, `PUT /config` `userToken`, `PUT /apps/tokens`,
+ * `POST /apps/create|update|delete`) and these scenarios:
+ * - `no-capability`  `features.slackBridge: false` (the page is hidden)
+ * - `discovery`      running, three discovered channels, owner token and the
+ *                    app management pair saved, last synced 09:40
+ * - `syncing`        the same while a discovery pass runs (it never ends)
+ * - `sync-error`     the last pass failed with `missing_scope`
+ * - `apps`           the pair saved and two bots without an app (Create
+ *                    Slack app), the shared app off
+ * `&slackhang=sync|apps` leaves that write unanswered. Every value is
+ * fictional (A0EXAMPLE…, C0EXAMPLE…, `xoxe-...`); links point at
+ * api.slack.com paths built from the fake app ID.
  */
 import type {
   SlackBridgeBot,
@@ -28,7 +43,8 @@ import type {
 
 export type SlackScenario =
   | 'setup' | 'empty' | 'connected' | 'connecting' | 'error' | 'stopped' | 'dm-error'
-  | 'unavailable-unsupported' | 'unavailable-im' | 'capabilities-404' | 'load-error';
+  | 'unavailable-unsupported' | 'unavailable-im' | 'capabilities-404' | 'load-error'
+  | 'no-capability' | 'discovery' | 'syncing' | 'sync-error' | 'apps';
 
 export interface SlackFakeHostOptions {
   scenario?: string | null;
@@ -60,6 +76,7 @@ const LOCAL_CHANNELS: SlackBridgeLocalChannel[] = [
   { gianConvId: 'ch-design-review', name: 'design-review', kind: 'channel' },
   { gianConvId: 'ch-release-notes', name: 'release-notes', kind: 'channel' },
   { gianConvId: 'ch-standup', name: 'standup', kind: 'channel' },
+  { gianConvId: 'ch-launch-plan', name: 'launch-plan', kind: 'channel' },
 ];
 
 const BOTS: Array<Pick<SlackBridgeBot, 'botId' | 'displayName' | 'handle' | 'gianConvId'>> = [
@@ -99,7 +116,7 @@ function boundBot(base: (typeof BOTS)[number], state: SlackBridgeBot['connection
 }
 
 function primaryOff(): SlackBridgePrimaryApp {
-  return { configured: false, botTokenSet: false, appTokenSet: false, userTokenSet: false, connectionState: 'unconfigured' };
+  return { configured: false, botTokenSet: false, appTokenSet: false, connectionState: 'unconfigured' };
 }
 
 function primaryOn(state: SlackBridgePrimaryApp['connectionState'], connectedAt: string): SlackBridgePrimaryApp {
@@ -107,7 +124,6 @@ function primaryOn(state: SlackBridgePrimaryApp['connectionState'], connectedAt:
     configured: true,
     botTokenSet: true, botTokenMasked: mask('bot', null),
     appTokenSet: true, appTokenMasked: mask('app', null),
-    userTokenSet: false,
     connectionState: state,
     ...(state === 'connected' ? { connectedAt } : {}),
   };
@@ -128,6 +144,9 @@ export function seedStatus(scenario: string, now: Date = new Date()): SlackBridg
     { gianConvId: 'dm-gian-ops', slackChannelId: 'D0EXAMPLE01', name: 'Gian Ops', kind: 'dm' },
     { gianConvId: 'dm-research', slackChannelId: 'D0EXAMPLE02', name: 'Research', kind: 'dm' },
   ];
+  const synced = new Date(now);
+  synced.setHours(9, 40, 0, 0);
+  const lastSyncAt = synced.toISOString();
   const base: SlackBridgeStatus = {
     enabled: true,
     running: true,
@@ -136,15 +155,42 @@ export function seedStatus(scenario: string, now: Date = new Date()): SlackBridg
     doneEmoji: 'white_check_mark',
     autoChannels: false,
     secretBackend: 'keychain',
+    syncing: false,
+    lastSyncAt,
+    hasUserToken: false,
+    hasConfigurationToken: false,
+    hasRefreshToken: false,
     primaryApp: primaryOn('connected', connectedAt),
     bots: [boundBot(ops, 'connected', connectedAt), boundBot(research, 'connected', connectedAt), unconfigured(release), unconfigured(scribe)],
     localChannelMappings: [...relayed, ...dms],
+    unmappedLocalChannels: [LOCAL_CHANNELS[2]!, LOCAL_CHANNELS[3]!],
+  };
+  // 0.8.3: the per-bot apps relay every channel they are invited to.
+  const discovered: SlackBridgeChannelMapping[] = [
+    ...relayed,
+    { gianConvId: 'ch-launch-plan', slackChannelId: 'C0EXAMPLE04', name: 'launch-plan', kind: 'channel' },
+  ];
+  const discovery: SlackBridgeStatus = {
+    ...base,
+    primaryApp: primaryOff(),
+    hasUserToken: true,
+    hasConfigurationToken: true,
+    hasRefreshToken: true,
+    localChannelMappings: [...discovered, ...dms],
     unmappedLocalChannels: [LOCAL_CHANNELS[2]!],
   };
   switch (scenario) {
+    case 'discovery':
+      return discovery;
+    case 'syncing':
+      return { ...discovery, syncing: true };
+    case 'sync-error':
+      return { ...discovery, syncErrorCode: 'missing_scope' };
+    case 'apps':
+      return { ...discovery, hasUserToken: false };
     case 'setup':
       return {
-        ...base, enabled: false, running: false, ownerSlackUserId: '', primaryApp: primaryOff(),
+        ...base, enabled: false, running: false, ownerSlackUserId: '', primaryApp: primaryOff(), lastSyncAt: undefined,
         bots: BOTS.map(unconfigured), localChannelMappings: [], unmappedLocalChannels: [...LOCAL_CHANNELS],
       };
     case 'empty':
@@ -198,14 +244,23 @@ function verification(bot: SlackBridgeBot, ownerSet: boolean, fail: boolean): Sl
 }
 
 function manifest(name: string, handle: string): string {
+  // 0.8.3: traditional Messages only (no assistant view, scopes or events).
   return JSON.stringify({
     display_information: { name },
-    features: { bot_user: { display_name: name } },
-    settings: { socket_mode_enabled: true, event_subscriptions: { bot_events: ['app_mention', 'message.im'] } },
-    oauth_config: { scopes: { bot: ['assistant:write', 'chat:write', 'im:history', 'im:write', 'reactions:write'] } },
-    _example: `@${handle}`,
+    features: {
+      app_home: { messages_tab_enabled: true, messages_tab_read_only_enabled: false },
+      bot_user: { display_name: handle },
+    },
+    settings: { socket_mode_enabled: true, event_subscriptions: { bot_events: ['app_mention', 'message.channels', 'message.groups', 'message.im', 'member_joined_channel'] } },
+    oauth_config: { scopes: { bot: ['channels:history', 'channels:read', 'chat:write', 'files:write', 'groups:history', 'groups:read', 'im:history', 'im:write', 'reactions:write', 'users:read'] } },
   }, null, 2);
 }
+
+const APP_ID = /^A[A-Z0-9_]{2,31}$/;
+const appLinks = (appId: string) => ({
+  installUrl: `https://api.slack.com/apps/${appId}/install-on-team`,
+  appTokenUrl: `https://api.slack.com/apps/${appId}/general`,
+});
 
 const never = () => new Promise<SlackFakeAnswer>(() => {});
 const answer = (body: unknown, status = 200): Promise<SlackFakeAnswer> => Promise.resolve({ status, body });
@@ -223,6 +278,9 @@ export function createSlackBridgeFakeHost(options: SlackFakeHostOptions = {}): S
   const scenario = options.scenario || 'connected';
   const hang = options.hang ?? null;
   const bindFails = options.bind === 'fail';
+  // 0.8.3: a queued pass shows `syncing` for one read, then completes.
+  let syncReadsLeft = 0;
+  let nextApp = 11;
   const host: SlackFakeHost = {
     status: seedStatus(scenario, options.now),
     requests: [],
@@ -245,15 +303,50 @@ export function createSlackBridgeFakeHost(options: SlackFakeHostOptions = {}): S
   function route(method: string, path: string, body: Record<string, unknown>): Promise<SlackFakeAnswer> {
     if (path === '/api/capabilities') {
       if (scenario === 'capabilities-404') return notFound('Not found');
+      if (scenario === 'no-capability') return answer({ features: { slackBridge: false, slackBridgeStatus: { available: false, reason: 'unsupported' } } });
       if (scenario === 'unavailable-unsupported') return answer({ features: { slackBridge: false, slackBridgeStatus: { available: false, reason: 'unsupported' } } });
       if (scenario === 'unavailable-im') return answer({ features: { slackBridge: false, slackBridgeStatus: { available: false, reason: 'im_unavailable' } } });
       return answer({ features: { slackBridge: true, slackBridgeStatus: { available: true } } });
     }
     const rest = path.slice('/api/slack-bridge/'.length).split('/').map(decodeURIComponent);
     const [head, id, tail] = rest;
+    if (scenario === 'no-capability') return notFound('Not found');
     if (method === 'GET' && head === 'status') {
       if (scenario === 'load-error') return answer({ code: 'INTERNAL_ERROR', error: 'The bridge state could not be read.' }, 500);
+      if (host.status.syncing && scenario !== 'syncing') {
+        if (syncReadsLeft > 0) syncReadsLeft -= 1;
+        else host.status = { ...host.status, syncing: false, lastSyncAt: nowIso(), syncErrorCode: undefined };
+      }
       return answer(host.status);
+    }
+    if (method === 'POST' && head === 'sync') {
+      if (hang === 'sync') return never();
+      if (!host.status.running) return answer({ code: 'BRIDGE_STOPPED', error: 'enable the Slack bridge first' }, 409);
+      host.status = { ...host.status, syncing: true };
+      syncReadsLeft = 1;
+      return answer({ queued: true }, 202);
+    }
+    if (method === 'PUT' && head === 'apps' && id === 'tokens') {
+      if (hang === 'apps') return never();
+      const config = body.configurationToken;
+      const refresh = body.refreshToken;
+      if (typeof config !== 'string' || typeof refresh !== 'string') return invalid('supply both configurationToken and refreshToken');
+      if ((config !== '' || refresh !== '') && (!config.startsWith('xoxe.xoxp-') || !refresh.startsWith('xoxe-'))) return invalid('invalid Slack configuration token pair');
+      host.status = { ...host.status, hasConfigurationToken: config !== '', hasRefreshToken: refresh !== '' };
+      return answer(host.status);
+    }
+    if (method === 'POST' && head === 'apps' && (id === 'create' || id === 'update' || id === 'delete')) {
+      if (hang === 'apps') return never();
+      const appId = typeof body.appId === 'string' ? body.appId : '';
+      if (id !== 'create' && !APP_ID.test(appId)) return invalid('invalid app request; deletion requires confirmAppId equal to appId');
+      if (id === 'create' && appId !== '') return invalid('invalid app request; deletion requires confirmAppId equal to appId');
+      if (id === 'delete' && body.confirmAppId !== appId) return invalid('invalid app request; deletion requires confirmAppId equal to appId');
+      if (!host.status.hasConfigurationToken) return invalid('configuration token required');
+      if (id === 'delete') return answer({ ok: true, appId, status: 'deleted' });
+      const bot = typeof body.botId === 'string' ? findBot(body.botId) : undefined;
+      if (!bot) return notFound('Unknown bot');
+      const created = id === 'create' ? `A0EXAMPLE${nextApp++}` : appId;
+      return answer({ ok: true, appId: created, status: 'install_required', ...appLinks(created) });
     }
     if (method === 'GET' && head === 'manifest') {
       if (id === 'primary') return answer({ botId: 'primary', botName: 'Gian Bridge', manifestJson: manifest('Gian Bridge', 'gian-bridge') });
@@ -277,8 +370,13 @@ export function createSlackBridgeFakeHost(options: SlackFakeHostOptions = {}): S
       if (typeof body.thinkingEmoji === 'string') next.thinkingEmoji = body.thinkingEmoji;
       if (typeof body.doneEmoji === 'string') next.doneEmoji = body.doneEmoji;
       if (typeof body.autoChannels === 'boolean') next.autoChannels = body.autoChannels;
+      if (typeof body.userToken === 'string') {
+        if (body.primaryUserToken !== undefined) return invalid('send only userToken');
+        if (body.userToken !== '' && !body.userToken.startsWith('xoxp-')) return invalid('primaryUserToken must start with "xoxp-"');
+        next.hasUserToken = body.userToken !== '';
+      }
       const primary = { ...next.primaryApp };
-      for (const kind of ['bot', 'app', 'user'] as const) {
+      for (const kind of ['bot', 'app'] as const) {
         const key = `primary${kind[0]!.toUpperCase()}${kind.slice(1)}Token`;
         const value = body[key];
         if (typeof value !== 'string') continue;
@@ -286,7 +384,7 @@ export function createSlackBridgeFakeHost(options: SlackFakeHostOptions = {}): S
         const maskKey = `${kind}TokenMasked` as 'botTokenMasked';
         if (value === '') { primary[setKey] = false; delete primary[maskKey]; } else { primary[setKey] = true; primary[maskKey] = mask(kind, value); }
       }
-      primary.configured = primary.botTokenSet || primary.appTokenSet || primary.userTokenSet;
+      primary.configured = primary.botTokenSet || primary.appTokenSet;
       if (!primary.configured) primary.connectionState = 'unconfigured';
       else if (primary.connectionState === 'unconfigured') primary.connectionState = next.enabled ? 'connected' : 'stopped';
       next.primaryApp = primary;
@@ -348,8 +446,7 @@ export function createSlackBridgeFakeHost(options: SlackFakeHostOptions = {}): S
       }
     }
     if (method === 'POST' && head === 'primary' && id === 'test') {
-      const primary = host.status.primaryApp;
-      const userToken = typeof body.userToken === 'string' || primary.userTokenSet;
+      const userToken = typeof body.userToken === 'string' || host.status.hasUserToken === true;
       const result: SlackBridgePrimaryTestResult = {
         ok: true, team: TEAM, teamId: 'T0EXAMPLE01', botUser: 'gian-bridge',
         authTest: ok, socketMode: ok,

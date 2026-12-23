@@ -1516,6 +1516,8 @@ type UsageConversationInfo struct {
 	InputTokens       *int64 `json:"inputTokens,omitempty"`
 	OutputTokens      *int64 `json:"outputTokens,omitempty"`
 	CachedInputTokens *int64 `json:"cachedInputTokens,omitempty"`
+	CacheWriteTokens  *int64 `json:"-"`
+	ReasoningTokens   *int64 `json:"-"`
 	TotalTokens       *int64 `json:"totalTokens,omitempty"`
 }
 
@@ -1865,12 +1867,25 @@ func ParseNotificationWithMode(method string, rawParams json.RawMessage, ext Ext
 			}
 		}
 		if d.Conversation != nil {
+			if extra, ok := ext["io.gian.usage"]; ok && extra.SchemaVersion == 1 {
+				var counters struct {
+					Write     *int64 `json:"cacheWriteTokens"`
+					Reasoning *int64 `json:"reasoningTokens"`
+				}
+				if json.Unmarshal(extra.Payload, &counters) != nil {
+					return nil, fmt.Errorf("%w: invalid usage extension", ErrProtocolViolation)
+				}
+				d.Conversation.CacheWriteTokens = counters.Write
+				d.Conversation.ReasoningTokens = counters.Reasoning
+			}
 			switch d.Conversation.Mode {
 			case "absolute", "delta":
 				for _, tok := range []*int64{
 					d.Conversation.InputTokens,
 					d.Conversation.OutputTokens,
 					d.Conversation.CachedInputTokens,
+					d.Conversation.CacheWriteTokens,
+					d.Conversation.ReasoningTokens,
 					d.Conversation.TotalTokens,
 				} {
 					if tok != nil && (*tok < 0 || *tok > maxSafeInteger) {
@@ -1879,7 +1894,8 @@ func ParseNotificationWithMode(method string, rawParams json.RawMessage, ext Ext
 				}
 			case "reset":
 				if d.Conversation.InputTokens != nil || d.Conversation.OutputTokens != nil ||
-					d.Conversation.CachedInputTokens != nil || d.Conversation.TotalTokens != nil {
+					d.Conversation.CachedInputTokens != nil || d.Conversation.CacheWriteTokens != nil ||
+					d.Conversation.ReasoningTokens != nil || d.Conversation.TotalTokens != nil {
 					return nil, fmt.Errorf("%w: %s mode=reset forbids token fields", ErrProtocolViolation, method)
 				}
 			default:

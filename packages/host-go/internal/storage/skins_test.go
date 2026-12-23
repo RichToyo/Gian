@@ -2,10 +2,31 @@ package storage
 
 import "testing"
 
+// v082SkinIDs are the 20 skins shipped in v0.8.2. Saved settings may hold any
+// of them, so they must stay valid, in the same mode and kind, for good.
+var v082SkinIDs = []struct{ id, mode, kind string }{
+	{"default-light", "light", SkinKindSolid}, {"porcelain", "light", SkinKindSolid}, {"wisteria", "light", SkinKindSolid},
+	{"harbor", "light", SkinKindSolid}, {"spruce", "light", SkinKindSolid}, {"terracotta", "light", SkinKindSolid},
+	{"opaline", "light", SkinKindGradient}, {"celadon", "light", SkinKindGradient}, {"marmalade", "light", SkinKindGradient},
+	{"kingfisher", "light", SkinKindGradient},
+	{"default-dark", "dark", SkinKindSolid}, {"basalt", "dark", SkinKindSolid}, {"lantern", "dark", SkinKindSolid},
+	{"tidewater", "dark", SkinKindSolid}, {"fernlight", "dark", SkinKindSolid}, {"mulberry", "dark", SkinKindSolid},
+	{"nocturne", "dark", SkinKindGradient}, {"abyssal", "dark", SkinKindGradient}, {"cinder", "dark", SkinKindGradient},
+	{"moonstone", "dark", SkinKindGradient},
+}
+
+// v083LightGradientSkinIDs and v083DarkGradientSkinIDs are the gradient skins added in v0.8.3.
+var v083LightGradientSkinIDs = []string{"peony-mist", "apricot-glow", "meadow-sky", "almond-rose", "sky-blush", "lagoon-iris", "coral-silk"}
+var v083DarkGradientSkinIDs = []string{"indigo-slate", "emerald-tide", "olive-grove", "amber-canopy", "chestnut-gold"}
+
+// oneWayPartners: v0.8.3 adds 7 light and 5 dark gradient skins, so two light
+// skins suggest a dark partner that is already paired with another light skin.
+var oneWayPartners = map[string]string{"peony-mist": "indigo-slate", "coral-silk": "chestnut-gold"}
+
 func TestSkinCatalogInvariants(t *testing.T) {
 	skins := SkinCatalog()
-	if len(skins) != 20 {
-		t.Fatalf("expected 20 curated skins, got %d", len(skins))
+	if len(skins) != 32 {
+		t.Fatalf("expected 32 curated skins, got %d", len(skins))
 	}
 	lightCount, darkCount := 0, 0
 	solidLight, gradientLight := 0, 0
@@ -85,16 +106,70 @@ func TestSkinCatalogInvariants(t *testing.T) {
 		if partner.Mode == s.Mode {
 			t.Fatalf("skin %q and partner %q share mode %q", s.ID, partner.ID, s.Mode)
 		}
-		if partner.Partner != s.ID {
+		if want, oneWay := oneWayPartners[s.ID]; oneWay {
+			if s.Partner != want || partner.Partner == s.ID {
+				t.Fatalf("skin %q: expected one-way partner %q, got %q (points back to %q)", s.ID, want, s.Partner, partner.Partner)
+			}
+		} else if partner.Partner != s.ID {
 			t.Fatalf("skin %q partner %q is not symmetric (points to %q)", s.ID, partner.ID, partner.Partner)
 		}
 	}
-	if lightCount != 10 || darkCount != 10 {
-		t.Fatalf("expected 10 light + 10 dark skins, got %d light + %d dark", lightCount, darkCount)
+	if lightCount != 17 || darkCount != 15 {
+		t.Fatalf("expected 17 light + 15 dark skins, got %d light + %d dark", lightCount, darkCount)
 	}
-	if solidLight != 6 || gradientLight != 4 || solidDark != 6 || gradientDark != 4 {
-		t.Fatalf("expected 6+4 light and 6+4 dark skins, got %d+%d light and %d+%d dark",
+	if solidLight != 6 || gradientLight != 11 || solidDark != 6 || gradientDark != 9 {
+		t.Fatalf("expected 6+11 light and 6+9 dark skins, got %d+%d light and %d+%d dark",
 			solidLight, gradientLight, solidDark, gradientDark)
+	}
+}
+
+func TestSkinCatalogKeepsV082IDs(t *testing.T) {
+	for _, want := range v082SkinIDs {
+		s, ok := LookupSkin(want.id)
+		if !ok || s.Mode != want.mode || s.Kind != want.kind {
+			t.Fatalf("v0.8.2 skin %q changed or missing: %+v (ok=%v)", want.id, s, ok)
+		}
+	}
+	// The catalog is append-only: the v0.8.2 skins stay first, in their v0.8.2 order.
+	skins := SkinCatalog()
+	for i, want := range v082SkinIDs {
+		if skins[i].ID != want.id {
+			t.Fatalf("catalog[%d]=%q, want %q", i, skins[i].ID, want.id)
+		}
+	}
+}
+
+func TestSkinCatalogV083GradientSkins(t *testing.T) {
+	for _, group := range []struct {
+		mode string
+		ids  []string
+	}{{"light", v083LightGradientSkinIDs}, {"dark", v083DarkGradientSkinIDs}} {
+		for _, id := range group.ids {
+			s, ok := LookupSkin(id)
+			if !ok || s.Mode != group.mode || !IsGradientSkinID(id) || IsSolidSkinID(id) {
+				t.Fatalf("v0.8.3 skin %q: got %+v (ok=%v), want a %s gradient skin", id, s, ok, group.mode)
+			}
+			if s.Translucency != gradientLockedTranslucency || s.Translucency.Reason != GradientTranslucencyReason {
+				t.Fatalf("v0.8.3 skin %q must use the shared locked translucency: %+v", id, s.Translucency)
+			}
+			if group.mode == "light" && (!IsValidLightSkinID(id) || IsValidDarkSkinID(id)) {
+				t.Fatalf("v0.8.3 skin %q mode helpers disagree", id)
+			}
+			if group.mode == "dark" && (!IsValidDarkSkinID(id) || IsValidLightSkinID(id)) {
+				t.Fatalf("v0.8.3 skin %q mode helpers disagree", id)
+			}
+		}
+	}
+	// The legacy fields derived from a new skin stay valid.
+	for _, light := range v083LightGradientSkinIDs {
+		for _, dark := range v083DarkGradientSkinIDs {
+			for _, mode := range []string{"light", "dark", "system"} {
+				theme, accent, sysLight := DeriveDeprecatedAppearance(mode, light, dark)
+				if theme == "" || accent == "" || (sysLight != "light" && sysLight != "warm") {
+					t.Fatalf("derive(%s,%s,%s) = %q %q %q", mode, light, dark, theme, accent, sysLight)
+				}
+			}
+		}
 	}
 }
 

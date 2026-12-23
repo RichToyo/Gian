@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
-import { createHash } from 'node:crypto';
+import { cp, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { generateKeyPairSync, createHash } from 'node:crypto';
 import {
   assertApprovedBaseCatalog, assertNextCatalogSequence, assertSameCatalogExecutables,
   assertSelectedCatalogExecutables, CATALOG_SEQUENCE_REPOSITORIES, catalogDocumentationReleaseNotes,
@@ -114,8 +117,8 @@ test('bootstrap base repository is an approved pair and the next sequence clears
   assert.match(workflow, /--repo "\$BASE_REPOSITORY"/);
   assert.doesNotMatch(workflow, /\$GITHUB_REPOSITORY\/releases\/tags|release download "\$BASE_TAG" --repo "\$GITHUB_REPOSITORY"/);
   const notes = catalogDocumentationReleaseNotes(24, 'RichLogic/Gian-Proxies', 'catalog-v1.23.0');
-  assert.match(notes, /English Proxy descriptions, tutorials, and version histories/);
-  assert.match(notes, /Legacy locale keys remain only for wire compatibility/);
+  assert.match(notes, /catalog\.json and catalog\.sig/);
+  assert.doesNotMatch(notes, /tutorials|locale keys/);
   assert.doesNotMatch(notes, /Chinese|UI language/);
 });
 
@@ -254,4 +257,45 @@ test('package-owned Runtime publication binds the exact qualified archive and im
     const invalid = structuredClone(record); mutate(invalid);
     assert.throws(() => assertQualifiedRuntime(invalid, definition, certificate), /published Runtime/);
   }
+});
+
+test('slim Catalog signs exactly two files and preserves certified tuples across base upgrades', async t => {
+  const { compileSlimCatalog, loadSlimSource, verifyBaseCatalog } = await import(join(process.cwd(), 'catalog/slim.mjs'));
+  const sourceRoot = await mkdtemp(join(tmpdir(), 'slim-source-'));
+  t.after(() => rm(sourceRoot, { recursive: true, force: true }));
+  await cp('catalog/official-source', sourceRoot, { recursive: true,
+    filter: path => !/\.(md|png|webp)$/.test(path) });
+  const digest = value => createHash('sha256').update(value).digest('hex');
+  const url = 'https://github.com/RichToyo/Gian-Proxies/releases/download/test/';
+  const asset = name => ({ url: url + name, size: 3, sha256: digest(name) });
+  for (const { entry, manifest } of await loadSlimSource(sourceRoot)) {
+    const dir = join(sourceRoot, 'plugins', entry.pluginId);
+    const raw = await readFile(join(dir, 'sidecar.json'));
+    Object.assign(entry.channels.stable, {
+      manifest: { url: url + 'manifest.json', size: raw.length, sha256: digest(raw) },
+      artifacts: { 'darwin-arm64': asset('proxy.tar.gz') },
+      combination: {
+        generationId: 'generation', certificate: { id: 'certificate', sha256: digest('certificate') },
+        runtime: { kind: 'native-binary', runtimeId: manifest.runtime.id, version: manifest.runtime.verifiedVersions[0],
+          asset: asset('runtime.tar.gz'), format: 'tar.gz', entryRelativePath: 'bin/runtime' },
+        companions: [],
+      },
+    });
+    await writeFile(join(dir, 'entry.json'), JSON.stringify(entry));
+  }
+  const { publicKey, privateKey } = generateKeyPairSync('ed25519');
+  const input = { sourceRoot, sequence: 95, issuedAt: '2026-12-22T00:00:00Z', signingKey: { keyId: 'test', privateKey } };
+  const { files, index } = await compileSlimCatalog(input);
+  assert.deepEqual([...files.keys()], ['catalog.json', 'catalog.sig']);
+  assert.deepEqual((await compileSlimCatalog(input)).files, files);
+  const raw = files.get('catalog.json');
+  assert.doesNotMatch(raw.toString(), /documentation|branding|localizations|logo-|\.md"/);
+  const verify = files => verifyBaseCatalog({ files, expectedSourceId: 'gian-official',
+    pinnedPublicKeys: { test: publicKey.export({ format: 'pem', type: 'spki' }) } });
+  const previous = verify(files);
+  assert.deepEqual(previous, index);
+  assertSameCatalogExecutables(previous, (await compileSlimCatalog({ ...input, sequence: 96 })).index);
+  assert.throws(() => verify(new Map(files).set('catalog.json', Buffer.concat([raw, Buffer.from(' ')]))), /signature/);
+  assert.throws(() => verify(new Map(files).set('extra.md', Buffer.alloc(0))), /only/);
+  assert.throws(() => verify(new Map([['catalog.json', raw]])), /only/);
 });
