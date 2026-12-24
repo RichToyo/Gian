@@ -4,7 +4,18 @@ import { fileURLToPath } from 'node:url';
 export function assertExecutionAllowed(kind, env = process.env) {
   const hosted = env.GITHUB_ACTIONS === 'true' && env.RUNNER_ENVIRONMENT === 'github-hosted';
   if (kind === 'package') {
-    if (!hosted) throw new Error('App packaging is restricted to GitHub-hosted CI. Download a CI artifact instead.');
+    const selfHostedRelease = env.GITHUB_ACTIONS === 'true'
+      && env.RUNNER_ENVIRONMENT === 'self-hosted'
+      && env.GITHUB_REPOSITORY === 'RichToyo/Gian'
+      && env.GITHUB_REF === 'refs/heads/main'
+      && env.GITHUB_WORKFLOW === 'Release Gian'
+      && env.GITHUB_JOB === 'macos-arm64'
+      && env.RUNNER_NAME === 'home-gian-release';
+    if (!hosted && !selfHostedRelease) {
+      throw new Error('App packaging is restricted to GitHub-hosted CI or the approved Release Gian job. Download a CI artifact instead.');
+    }
+  } else if (env.RUNNER_ENVIRONMENT === 'self-hosted') {
+    throw new Error('Self-hosted runners may only package the approved Gian release.');
   } else if (kind === 'dev-package-local') {
     if (hosted || env.GIAN_ALLOW_LOCAL_DEV_PACKAGE !== '1') {
       throw new Error('Local GianDev packaging requires explicit permission for this run (GIAN_ALLOW_LOCAL_DEV_PACKAGE=1).');

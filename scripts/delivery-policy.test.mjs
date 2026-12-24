@@ -23,7 +23,44 @@ import { assertDevOAuthConfiguration, assertDevSigningEntitlements, devPackageCo
 const require = createRequire(import.meta.url);
 const { assertLocalDevPackageContext } = require('./local-dev-package-guard.cjs');
 
-test('formal packaging stays hosted; local packaging permits only a selected ad-hoc GianDev', () => {
+test('self-hosted packaging requires the exact production Release Gian job', () => {
+  const release = {
+    GITHUB_ACTIONS: 'true',
+    RUNNER_ENVIRONMENT: 'self-hosted',
+    GITHUB_REPOSITORY: 'RichToyo/Gian',
+    GITHUB_REF: 'refs/heads/main',
+    GITHUB_WORKFLOW: 'Release Gian',
+    GITHUB_JOB: 'macos-arm64',
+    RUNNER_NAME: 'home-gian-release',
+  };
+  assert.doesNotThrow(() => assertExecutionAllowed('package', release));
+  for (const override of [
+    { GITHUB_ACTIONS: undefined },
+    { GITHUB_ACTIONS: 'false' },
+    { RUNNER_ENVIRONMENT: undefined },
+    { GITHUB_REPOSITORY: 'RichToyo/Gian-Dev' },
+    { GITHUB_REF: 'refs/heads/dev' },
+    { GITHUB_REF: 'refs/tags/v0.8.4' },
+    { GITHUB_WORKFLOW: 'Release Gian Preview' },
+    { GITHUB_JOB: 'source' },
+    { RUNNER_NAME: 'home-gian-release-2' },
+  ]) {
+    assert.throws(() => assertExecutionAllowed('package', { ...release, ...override }), /restricted/, Object.keys(override)[0]);
+  }
+
+  const permissions = {
+    GIAN_ALLOW_LOCAL_DEV_PACKAGE: '1',
+    GIAN_ALLOW_DESKTOP_E2E: '1',
+    GIAN_ALLOW_LOCAL_VERIFICATION: '1',
+  };
+  for (const kind of ['dev-package-local', 'desktop', 'verification']) {
+    assert.throws(() => assertExecutionAllowed(kind, release));
+    assert.throws(() => assertExecutionAllowed(kind, { ...release, ...permissions }));
+    assert.throws(() => assertExecutionAllowed(kind, { ...release, ...permissions, GITHUB_JOB: 'source' }));
+  }
+});
+
+test('local packaging permits only a selected ad-hoc GianDev', () => {
   for (const env of [{}, { CI: 'true' }, { GITHUB_ACTIONS: 'true' }, { GITHUB_ACTIONS: 'true', RUNNER_ENVIRONMENT: 'self-hosted' }, { GIAN_ALLOW_DESKTOP_E2E: '1' }]) {
     assert.throws(() => assertExecutionAllowed('package', env), /restricted/);
   }

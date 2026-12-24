@@ -59,7 +59,7 @@ jobs:
     permissions:
       contents: write
     environment: production
-    runs-on: macos-26
+    runs-on: [self-hosted, macOS, ARM64, gian-release-mac]
     timeout-minutes: 120
     steps:
       - name: Check out source
@@ -129,6 +129,7 @@ jobs:
           CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
         shell: bash
         run: |
+          umask 077
           mkdir -p "${RUNNER_TEMP}/gian-notary"
           printf '%s' "${APPLE_API_KEY_BASE64}" | base64 -D > "${RUNNER_TEMP}/gian-notary/AuthKey.p8"
           chmod 600 "${RUNNER_TEMP}/gian-notary/AuthKey.p8"
@@ -138,6 +139,9 @@ jobs:
           KEYCHAIN_PATH="${RUNNER_TEMP}/gian-notary/gian-signing.keychain"
           KEYCHAIN_PASSWORD="$(openssl rand -hex 32)"
           echo "::add-mask::${KEYCHAIN_PASSWORD}"
+          # Creating a keychain can itself change the search list.
+          security list-keychains -d user > "${RUNNER_TEMP}/gian-notary/orig-keychains.txt"
+          echo "CSC_KEYCHAIN=${KEYCHAIN_PATH}" >> "${GITHUB_ENV}"
           security create-keychain -p "${KEYCHAIN_PASSWORD}" "${KEYCHAIN_PATH}"
           security set-keychain-settings -lut 21600 "${KEYCHAIN_PATH}"
           security unlock-keychain -p "${KEYCHAIN_PASSWORD}" "${KEYCHAIN_PATH}"
@@ -153,7 +157,6 @@ jobs:
             "${KEYCHAIN_PATH}"
           security list-keychains -d user -s "${KEYCHAIN_PATH}"
           security find-identity -v -p codesigning | grep -F 'Developer ID Application:'
-          echo "CSC_KEYCHAIN=${KEYCHAIN_PATH}" >> "${GITHUB_ENV}"
 
       - name: Install agent-browser runtime
         run: |
@@ -174,12 +177,22 @@ jobs:
         if: always()
         shell: bash
         run: |
-          if [ -n "${CSC_KEYCHAIN:-}" ]; then
+          trap 'rm -rf "${RUNNER_TEMP}/gian-notary"' EXIT
+          if [[ "${CSC_KEYCHAIN:-}" == "${RUNNER_TEMP}/gian-notary/gian-signing.keychain" ]]; then
             security delete-keychain "${CSC_KEYCHAIN}" || true
+            saved="${RUNNER_TEMP}/gian-notary/orig-keychains.txt"
+            keychains=()
+            if [ -s "$saved" ]; then
+              while IFS='"' read -r _ keychain _; do
+                if [ -n "$keychain" ]; then
+                  keychains+=("$keychain")
+                fi
+              done < "$saved"
+            fi
+            if [ "${#keychains[@]}" -eq 0 ] || ! security list-keychains -d user -s "${keychains[@]}"; then
+              security list-keychains -d user -s "${HOME}/Library/Keychains/login.keychain-db"
+            fi
           fi
-          rm -f \
-            "${RUNNER_TEMP}/gian-notary/signing.p12" \
-            "${RUNNER_TEMP}/gian-notary/AuthKey.p8"
 
       - name: Verify signed, notarized stable artifacts
         run: |

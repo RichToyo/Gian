@@ -3,7 +3,7 @@
   "product": "Gian",
   "repository": "RichToyo/Gian",
   "sourceRepository": "RichToyo/Gian-Dev",
-  "sourceCommit": "b88d9e6ce586959b12c371b49f84abbc25a6c159",
+  "sourceCommit": "92ffb51c90da7c35ddff374b66091d21b1be5d6e",
   "workingTree": false,
   "files": [
     {
@@ -99,7 +99,7 @@
     {
       "path": ".github/workflows/release.yml",
       "mode": 420,
-      "sha256": "37b7a57051c9412778a39aacb1b91e9976745ed4e3da275b49754e244bcb2fe3"
+      "sha256": "1f7c4e57dce68e1df61c9c10780092468195fddf33832512d49dbbb68837eb2b"
     },
     {
       "path": ".github/workflows/remote-protocol-release.yml",
@@ -18199,7 +18199,7 @@
     {
       "path": "scripts/delivery-policy.test.mjs",
       "mode": 420,
-      "sha256": "3da54d5af823c03f12f5962f10195ac7c73e68255bb586621037d8da604fb668"
+      "sha256": "053dbb4f175dad402f10d986d90deee7c9f2362e78dfe351c9f284a7e024802c"
     },
     {
       "path": "scripts/desktop-runtime-portability.mjs",
@@ -18284,7 +18284,7 @@
     {
       "path": "scripts/execution-policy.mjs",
       "mode": 420,
-      "sha256": "dcd219f155a2ebefa0d2f9d63b598ab9ca0efc78c0e6edede75f9665ba07d085"
+      "sha256": "d7de8847dab93c715467f1184927294aaaacbea552789e6ccbd425c1976fb7b3"
     },
     {
       "path": "scripts/export-app.mjs",
