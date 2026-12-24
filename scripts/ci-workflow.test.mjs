@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
+import { execFileSync } from 'node:child_process';
+import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import test from 'node:test';
 import { isPublicPath } from './delivery-certificate.mjs';
 
@@ -199,6 +202,47 @@ test('public release checks its own exact revision before unlocking the signing 
   assert.match(signing, /permissions:\n      contents: write/);
   assert.doesNotMatch(signing.split('steps:')[0], /always\(\)|continue-on-error/);
   assert.doesNotMatch(workflow, /checkout@v6\n\s+with:\n\s+ref:/);
+});
+
+test('release imports each Developer ID intermediate before isolating the signing keychain', async t => {
+  const workflow = await readFile(releaseWorkflowUrl, 'utf8');
+  const start = workflow.indexOf('CA_DIR=');
+  const importP12 = workflow.indexOf('security import "${RUNNER_TEMP}/gian-notary/signing.p12"');
+  const isolate = workflow.indexOf('security list-keychains -d user -s "${KEYCHAIN_PATH}"');
+  assert.ok(start >= 0 && start < importP12 && importP12 < isolate);
+  assert.ok(workflow.slice(isolate).includes('security find-identity -v -p codesigning "${KEYCHAIN_PATH}"'));
+  assert.match(workflow, /Remove temporary signing keychain\s+if: always\(\)[\s\S]*orig-keychains\.txt/);
+
+  const temp = await mkdtemp(join(tmpdir(), 'gian signing '));
+  t.after(() => rm(temp, { recursive: true, force: true }));
+  await mkdir(join(temp, 'gian-notary'));
+  const pem = name => `-----BEGIN CERTIFICATE-----\n${name}\n-----END CERTIFICATE-----\n`;
+  // Run only the staging block, with a shell function standing in for macOS security.
+  const result = execFileSync('bash', ['-eo', 'pipefail', '-c', `
+    security() {
+      case "$1" in
+        find-certificate)
+          [[ "$#" == 5 && "$*" == "find-certificate -a -p -c Developer ID Certification Authority" ]] || return 1
+          printf '%s' "$CERTS" ;;
+        create-keychain|set-keychain-settings|unlock-keychain) : ;;
+        import)
+          [[ "$3" == -k && "$4" == "$KEYCHAIN_PATH" ]] || return 1
+          echo import
+          cat "$2" ;;
+        *) return 1 ;;
+      esac
+    }
+    ${workflow.slice(start, importP12)}
+  `], {
+    encoding: 'utf8',
+    env: {
+      RUNNER_TEMP: temp,
+      GITHUB_ENV: join(temp, 'env'),
+      KEYCHAIN_PATH: join(temp, 'test.keychain'),
+      CERTS: pem('G1') + pem('G2'),
+    },
+  });
+  assert.equal(result, `import\n${pem('G1')}import\n${pem('G2')}`);
 });
 
 test('release and desktop packaging fail closed before expensive builds', async () => {

@@ -3,7 +3,7 @@
   "product": "Gian",
   "repository": "RichToyo/Gian",
   "sourceRepository": "RichToyo/Gian-Dev",
-  "sourceCommit": "92ffb51c90da7c35ddff374b66091d21b1be5d6e",
+  "sourceCommit": "1b51f0f68504c4721d8339a56e8bc0d794cb26f2",
   "workingTree": false,
   "files": [
     {
@@ -99,7 +99,7 @@
     {
       "path": ".github/workflows/release.yml",
       "mode": 420,
-      "sha256": "1f7c4e57dce68e1df61c9c10780092468195fddf33832512d49dbbb68837eb2b"
+      "sha256": "2f641f2e1b8fef30abf895ee02aafc8a062241ce828cf43f39cfd695013c1546"
     },
     {
       "path": ".github/workflows/remote-protocol-release.yml",
@@ -18179,7 +18179,7 @@
     {
       "path": "scripts/ci-workflow.test.mjs",
       "mode": 420,
-      "sha256": "58d35ea9f15e7f946424f9f58ab047320f181e8bde73c80a879f2907dab54f2f"
+      "sha256": "792b04ec884e930bb364c6d82de21e6414615561252fbf9961dc247779ef0028"
     },
     {
       "path": "scripts/compile-official-catalog.mjs",

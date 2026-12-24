@@ -141,10 +141,22 @@ jobs:
           echo "::add-mask::${KEYCHAIN_PASSWORD}"
           # Creating a keychain can itself change the search list.
           security list-keychains -d user > "${RUNNER_TEMP}/gian-notary/orig-keychains.txt"
+          # G1 and G2 may live only in the login keychain. Import needs one PEM per file.
+          CA_DIR="$(mktemp -d "${RUNNER_TEMP}/gian-notary/developer-id.XXXXXX")"
+          security find-certificate -a -p -c "Developer ID Certification Authority" |
+            awk -v dir="${CA_DIR}" '
+              /^-----BEGIN CERTIFICATE-----$/ { file = sprintf("%s/%d.pem", dir, ++n) }
+              file != "" { print > file }
+              /^-----END CERTIFICATE-----$/ { close(file); file = "" }
+            '
           echo "CSC_KEYCHAIN=${KEYCHAIN_PATH}" >> "${GITHUB_ENV}"
           security create-keychain -p "${KEYCHAIN_PASSWORD}" "${KEYCHAIN_PATH}"
           security set-keychain-settings -lut 21600 "${KEYCHAIN_PATH}"
           security unlock-keychain -p "${KEYCHAIN_PASSWORD}" "${KEYCHAIN_PATH}"
+          for CA_PEM in "${CA_DIR}"/*.pem; do
+            [[ -f "${CA_PEM}" ]] || continue
+            security import "${CA_PEM}" -k "${KEYCHAIN_PATH}"
+          done
           security import "${RUNNER_TEMP}/gian-notary/signing.p12" \
             -k "${KEYCHAIN_PATH}" \
             -P "${CSC_KEY_PASSWORD}" \
@@ -156,7 +168,7 @@ jobs:
             -k "${KEYCHAIN_PASSWORD}" \
             "${KEYCHAIN_PATH}"
           security list-keychains -d user -s "${KEYCHAIN_PATH}"
-          security find-identity -v -p codesigning | grep -F 'Developer ID Application:'
+          security find-identity -v -p codesigning "${KEYCHAIN_PATH}" | grep -F 'Developer ID Application:'
 
       - name: Install agent-browser runtime
         run: |
